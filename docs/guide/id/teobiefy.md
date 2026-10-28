@@ -1,11 +1,11 @@
-<!-- source: teobiefy.md sha256:46a21c876187 -->
+<!-- source: teobiefy.md sha256:7a0d7224b18f -->
 # Teobiefy
 
-`daravel_teobiefy` berbicara dengan protokol payload terenkripsi dari API
-Laravel sebuah aplikasi percontohan (teobiefy, protokol v1), sehingga client web dan
-mobile-nya bisa berkomunikasi dengan backend Daravel tanpa perubahan satu
-baris pun, dan backend Laravel serta Daravel bisa melayani client yang sama
-selama migrasi.
+`daravel_teobiefy` berbicara dengan protokol payload terenkripsi teobiefy
+(v1) seperti yang diimplementasikan sebuah API Laravel, sehingga client web
+dan mobile dari API tersebut bisa berkomunikasi dengan backend Daravel
+tanpa perubahan satu baris pun, dan backend Laravel serta Daravel bisa
+melayani client yang sama selama migrasi.
 
 Protokolnya, seperti yang diimplementasikan aplikasi Laravel:
 
