@@ -2040,11 +2040,23 @@ String _attributeList(ValidationContext context, List<String> fields) =>
 ///
 /// Two lists or two maps are compared on a stack of the function's own, so
 /// the depth of the comparison is not the call stack's: values nested tens
-/// of thousands of levels deep are compared like any other. A pair of
-/// lists or maps met again inside itself is not compared again and decides
-/// nothing: the two values are identical unless they differ somewhere else
-/// (a PHP array cannot contain itself, so Laravel has no answer there). A
-/// pair met twice side by side is compared twice.
+/// of thousands of levels deep are compared like any other. Memory is then
+/// the only bound: each list or map being compared holds some 160 to 200
+/// bytes until it is done (measured on a chain of 1 000 000 lists).
+///
+/// A pair of lists or maps met again inside itself is not compared again
+/// and decides nothing: the two values are identical unless they differ
+/// somewhere else. Only a value that contains itself gives one; a request
+/// body cannot, and Laravel defines no answer to follow there. A pair met
+/// twice side by side is compared twice, as it always was: a value that
+/// holds one list in many places costs what its copies would, growing as
+/// fast as before, and looking for an open pair adds to each list or map
+/// opened ([OpenPairs] has the figures).
+///
+/// The comparison ends at the first difference, and what comes after it
+/// is not read. It used to read every element of two lists before it
+/// decided, so a list whose element throws when read (a class of the
+/// application's) threw then; now it is read only up to the difference.
 bool _phpIdentical(Object? a, Object? b) {
   // The pairs of lists or maps being compared, the outermost first.
   final stack = <_ComparedPair>[];
