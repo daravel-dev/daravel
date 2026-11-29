@@ -152,6 +152,41 @@ foreach ([
     ['accepted_if', 'abc', ['x' => 'no', 'b' => 0], false],
     ['accepted_if', '1abc', ['x' => 'no', 'b' => 1], false],
     ['accepted_if', '1', ['x' => 'no', 'b' => '1abc'], false],
+    // Twenty or more integer digits with a fraction or an exponent.
+    ['accepted_if', '10000000000000000000', ['x' => 'no', 'b' => '10000000000000000000.0'], false],
+    ['accepted_if', '10000000000000000000.0', ['x' => 'no', 'b' => '10000000000000000000'], false],
+    ['accepted_if', '10000000000000000000.00', ['x' => 'no', 'b' => '10000000000000000000.0'], false],
+    ['accepted_if', '10000000000000000000.0', ['x' => 'no', 'b' => '10000000000000000000.0'], false],
+    ['accepted_if', '123456789012345678901.6', ['x' => 'no', 'b' => '123456789012345678901.5'], false],
+    ['accepted_if', '100000000000000000000', ['x' => 'no', 'b' => '100000000000000000000e0'], false],
+    ['accepted_if', '1e19', ['x' => 'no', 'b' => '10000000000000000000.0'], false],
+    ['accepted_if', '9999999999999999999.5', ['x' => 'no', 'b' => '10000000000000000000.5'], false],
+    ['accepted_if', '9223372036854775808', ['x' => 'no', 'b' => '9223372036854775808.0'], false],
+    ['accepted_if', '1000000000000000000', ['x' => 'no', 'b' => '1000000000000000000.0'], false],
+    ['accepted_if', '1e20', ['x' => 'no', 'b' => '100000000000000000000.0'], false],
+    ['accepted_if', '100000000000000000000.0', ['x' => 'no', 'b' => '1e20'], false],
+    // The text comparison is of the strings as sent.
+    ['accepted_if', '99999999999999999999', ['x' => 'no', 'b' => ' 99999999999999999999'], false],
+    ['accepted_if', '99999999999999999999', ['x' => 'no', 'b' => "99999999999999999999\n"], false],
+    ['accepted_if', '99999999999999999999', ['x' => 'no', 'b' => '+99999999999999999999'], false],
+    ['accepted_if', '99999999999999999999', ['x' => 'no', 'b' => '099999999999999999999'], false],
+    ['accepted_if', '9223372036854775808', ['x' => 'no', 'b' => '00009223372036854775808'], false],
+    ['accepted_if', '9223372036854775807', ['x' => 'no', 'b' => '00009223372036854775807'], false],
+    ['accepted_if', '1', ['x' => 'no', 'b' => '0000000000000000000000001'], false],
+    // The smallest integer.
+    ['accepted_if', '-9223372036854775808', ['x' => 'no', 'b' => '-9223372036854775808'], false],
+    ['accepted_if', '-9223372036854775808', ['x' => 'no', 'b' => '-9223372036854775808 '], false],
+    ['accepted_if', '-9223372036854775808', ['x' => 'no', 'b' => ' -9223372036854775808'], false],
+    ['accepted_if', '-9223372036854775809', ['x' => 'no', 'b' => '-9223372036854775808'], false],
+    ['accepted_if', '-9223372036854775808.0', ['x' => 'no', 'b' => '-9223372036854775808'], false],
+    ['accepted_if', '9223372036854775807', ['x' => 'no', 'b' => '9223372036854775807 '], false],
+    // Infinities written differently.
+    ['accepted_if', str_repeat('9', 400), ['x' => 'no', 'b' => '1e999'], false],
+    ['accepted_if', str_repeat('9', 399).'8', ['x' => 'no', 'b' => str_repeat('9', 400)], false],
+    // A number against an integer beyond 64 bits.
+    ['accepted_if', '-9223372036854775809', ['x' => 'no', 'b' => PHP_INT_MIN], false],
+    ['accepted_if', '9223372036854775807', ['x' => 'no', 'b' => 9.2233720368547758E+18], false],
+    ['accepted_if', '100000000000000000001', ['x' => 'no', 'b' => 1.0E+20], false],
 ] as [$rule, $parameter, $data, $boolean]) {
     $runWith($rule, $parameter, $data, $boolean);
 }
