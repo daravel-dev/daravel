@@ -13,21 +13,22 @@ import 'package:test/test.dart';
 /// `validateDifferent` of Laravel 13's `ValidatesAttributes`), and two
 /// arrays are identical when they hold "the same key/value pairs in the
 /// same order and of the same types" (PHP manual, Comparison Operators).
-/// The comparison called itself for every level, so two values thousands
-/// of levels deep overflowed the stack (two lists of 8 000 levels or of
-/// 20 000, by what else was on it). It now keeps its own stack.
+/// The comparison called itself for every level, so two values a few
+/// thousand levels deep overflowed the stack: between about 3 000 and
+/// 20 000 levels in our runs, by the shape of the value and by what the
+/// process ran before. It now keeps its own stack.
 ///
 /// `distinct` compares a list or map with itself in one case: the field
 /// holds one, while a key written with a dot gives a leaf the same dotted
 /// key (`{"a.b": 5, "a": {"b": [...]}}` under `a.b` or `a.*`). That went
 /// through `phpIdentical` or `phpLooseEquals`, which called themselves the
-/// same way, and overflowed from 4 000 levels (`distinct:strict`) or 8 000.
+/// same way and overflowed likewise.
 ///
 /// A pair of lists or maps met again inside itself is not compared again
 /// and decides nothing: two such values are identical unless they differ
-/// somewhere else. A PHP array is a value and cannot contain itself, so
-/// Laravel has no answer there; this is the rule chosen here, as for
-/// `in_array`.
+/// somewhere else. A request body cannot give a value that contains
+/// itself, and Laravel defines no answer to follow there; this is the rule
+/// chosen here, as for `in_array`.
 ///
 /// What the three comparisons decide is compared with the functions as
 /// they were, kept below ([_rulesIdenticalBefore], [_identicalBefore],
@@ -351,6 +352,34 @@ void main() {
       expect(await failing(long, short), differing);
     });
 
+    test('the same two lists the other way round are another pair', () async {
+      // x = [y, {1: null}] and y = [x, {'1': 5}]. Comparing x with y meets
+      // y with x, which is not the pair being compared and is compared
+      // too. There `{'1': 5}` stands on the left, and its key `'1'` reads
+      // nothing in `{1: null}`: 5 against null, so x and y differ. The
+      // two maps in the order of x against y would not tell: the key `1`
+      // reads null on both sides.
+      final x = _BudgetList([
+        null,
+        <Object?, Object?>{1: null},
+      ]);
+      final y = _BudgetList([
+        x,
+        <Object?, Object?>{'1': 5},
+      ]);
+      x.items[0] = y;
+      expect(await failing(x, y), differing);
+      expect(await failing(y, x), differing);
+      expect(
+        await failing(<Object?, Object?>{1: null}, <Object?, Object?>{'1': 5}),
+        identicalOnes,
+      );
+      expect(
+        await failing(<Object?, Object?>{'1': 5}, <Object?, Object?>{1: null}),
+        differing,
+      );
+    });
+
     test('against a value that ends', () async {
       final list = selfList([1, self]);
       final ending = [
@@ -477,8 +506,12 @@ void main() {
           // One side of an open pair beside another instance is another
           // pair.
           expect(pairs.enter(lists[n], lists[0]), isTrue, reason: 'left $n');
-          pairs.leave();
+          // And so are the same two the other way round, while the first
+          // is still open.
           expect(pairs.enter(lists[0], lists[n]), isTrue, reason: 'right $n');
+          expect(pairs.enter(lists[n], lists[0]), isFalse, reason: 'left $n');
+          expect(pairs.enter(lists[0], lists[n]), isFalse, reason: 'right $n');
+          pairs.leave();
           pairs.leave();
           expect(pairs.enter(lists[n], lists[0]), isTrue, reason: 'again $n');
           pairs.leave();
@@ -544,6 +577,22 @@ void main() {
         }
       }
     }
+
+    // Two maps with keys that collide as text, each followed by a map of
+    // the entries that are left of it once its keys are text.
+    List<Map<Object?, Object?>> collidingKeys() => [
+      <Object?, Object?>{1: 'a', '1': 'b'},
+      <Object?, Object?>{'1': 'b'},
+      <Object?, Object?>{
+        1: [1, null],
+        true: <Object?, Object?>{0: 2},
+        '1': <Object?>[],
+      },
+      <Object?, Object?>{
+        true: <Object?, Object?>{0: 2},
+        '1': <Object?>[],
+      },
+    ];
 
     test('handwritten values, each against each', () {
       final object = Object();
@@ -616,12 +665,38 @@ void main() {
         <Object?, Object?>{'null': 1},
         <Object?, Object?>{true: 1, 1.5: 2},
         <Object?, Object?>{'true': 1, '1.5': 2},
+        // Two keys that are one as text in one map: with its keys as text
+        // it holds the later value at the place of the first, and has
+        // fewer entries than the map has here.
+        ...collidingKeys(),
       ];
       for (final a in values) {
         for (final b in values) {
           sameAnswers(a, b);
         }
         sameAnswers(a, _Trees.copy(a));
+      }
+    });
+
+    test('a map with fewer keys as text than it has here', () {
+      final [twoAsOne, one, threeAsTwo, two] = collidingKeys();
+      // {1: 'a', '1': 'b'} is {'1': 'b'} once its keys are text.
+      for (final (a, b) in [(twoAsOne, one), (one, twoAsOne)]) {
+        expect(_identicalBefore(a, b), isTrue);
+        expect(phpIdentical(a, b), isTrue);
+        expect(_looseEqualsBefore(a, b), isTrue);
+        expect(phpLooseEquals(a, b), isTrue);
+        // `same` counts the keys as they are here: two against one.
+        sameAnswers(a, b);
+      }
+      // {1: [1, null], true: {0: 2}, '1': []} is {'1': [], 'true': {'0':
+      // 2}}: the entries of the other map, in another order.
+      for (final (a, b) in [(threeAsTwo, two), (two, threeAsTwo)]) {
+        expect(_identicalBefore(a, b), isFalse);
+        expect(phpIdentical(a, b), isFalse);
+        expect(_looseEqualsBefore(a, b), isTrue);
+        expect(phpLooseEquals(a, b), isTrue);
+        sameAnswers(a, b);
       }
     });
 
@@ -656,20 +731,25 @@ void main() {
   });
 
   group('the cost', () {
-    // One comparison, without the validator around it.
-    int micros(Object? a, Object? b) {
-      const rule = SameRule('b');
-      final context = ValidationContext(
-        attribute: 'a',
-        pattern: 'a',
-        value: a,
-        present: true,
-        data: {'a': a, 'b': b},
-      );
+    // `same` of [a] and [b], without the validator around it.
+    bool same(Object? a, Object? b) =>
+        const SameRule('b').passes(
+          ValidationContext(
+            attribute: 'a',
+            pattern: 'a',
+            value: a,
+            present: true,
+            data: {'a': a, 'b': b},
+          ),
+        ) ==
+        null;
+
+    // One comparison of [a] with [b]: the best of nine.
+    int micros(Object? a, Object? b, [bool Function(Object?, Object?)? equal]) {
       var best = 1 << 62;
-      for (var i = 0; i < 5; i++) {
+      for (var i = 0; i < 9; i++) {
         final watch = Stopwatch()..start();
-        rule.passes(context);
+        (equal ?? same)(a, b);
         best = min(best, watch.elapsedMicroseconds);
       }
       return best;
@@ -692,6 +772,34 @@ void main() {
           reason: '2 000 levels: $small us, 16 000: $large us',
         );
       });
+    }
+
+    // Eight times the entries is eight times the work when the two arrays
+    // are read side by side; finding the other array's key by its place,
+    // or in the list of its keys, at every entry is 64 times.
+    for (final (shape, wide) in <(String, Object? Function(int))>[
+      ('list', (n) => [for (var i = 0; i < n; i++) i]),
+      ('map', (n) => {for (var i = 0; i < n; i++) 'k$i': i}),
+    ]) {
+      for (final (name, equal) in <(String, bool Function(Object?, Object?))>[
+        ('same', same),
+        ('phpIdentical', phpIdentical),
+        ('phpLooseEquals', phpLooseEquals),
+      ]) {
+        test('$name of a wide $shape: linear in its size', () {
+          // Once at the size measured first, so that both are measured on
+          // code as the VM has it after some thousands of entries.
+          micros(wide(4000), wide(4000), equal);
+          final small = micros(wide(4000), wide(4000), equal);
+          final large = micros(wide(32000), wide(32000), equal);
+          expect(
+            // Under 5 ms the ratio is timer noise: linear either way.
+            large < 5000 || large / max(small, 1) < 30,
+            isTrue,
+            reason: '4 000 entries: $small us, 32 000: $large us',
+          );
+        });
+      }
     }
   });
 }

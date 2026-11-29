@@ -306,11 +306,17 @@ bool phpIdentical(Object? a, Object? b) => switch ((a, b)) {
 ///
 /// Two arrays are compared on a stack of the function's own, so the depth
 /// of the comparison is not the call stack's: arrays nested tens of
-/// thousands of levels deep are compared like any other. A pair of arrays
-/// met again inside itself is not compared again and decides nothing: the
-/// two are equal unless they differ somewhere else (a PHP array cannot
-/// contain itself, so Laravel has no answer there). A pair met twice side
-/// by side is compared twice.
+/// thousands of levels deep are compared like any other. Memory is then
+/// the only bound: each pair being compared holds the entries of its two
+/// arrays with their keys as text, some 600 to 800 bytes for two lists of
+/// one element (measured on a chain of 1 000 000 lists).
+///
+/// A pair of arrays met again inside itself is not compared again and
+/// decides nothing: the two are equal unless they differ somewhere else.
+/// Only a value that contains itself gives one; a request body cannot,
+/// and Laravel defines no answer to follow there. A pair met twice side by
+/// side is compared twice, as it always was ([OpenPairs] has what that
+/// costs now).
 bool _arraysEqual(Object a, Object b, {required bool strict}) {
   // The pairs of arrays being compared, the outermost first.
   final stack = <_ArrayPair>[];
@@ -386,9 +392,21 @@ final class _ArrayPair {
 /// tells a pair met again inside itself, which only a value that contains
 /// itself gives.
 ///
-/// Ordinary input is a few levels deep, so the pairs are searched one by
-/// one while they are few; past [_searched] of them they are kept in a set
-/// as well, so each level of a long chain costs the same.
+/// Ordinary input is a few levels deep, so the open pairs are searched one
+/// by one while there are at most [_searched]. Once there are more they are
+/// kept in a set as well, for the rest of the comparison, so that a list
+/// or map opened below many others costs no more than one opened below a
+/// few more than that.
+///
+/// Either way the cost is paid for every list or map opened, by how many
+/// are open then, not for its entries. Measured in a compiled binary on
+/// 20 000 lists of one element, 1.65 ms with the comparison as it was:
+/// the same with one pair open above them, 1.8 ms with 3, 2.1 ms with 7,
+/// 2.4 ms with 11, 2.7 ms with 15, and 3.9 to 4.1 ms with 16 or more,
+/// where the set is kept. A value that holds one list in many places is
+/// compared once for each place, as it always was, and pays this each
+/// time: lists of twice the list before took 1.6 to 2 times as long as
+/// they did up to 16 levels, about 3 times beyond (4 under `dart run`).
 final class OpenPairs {
   static const int _searched = 16;
 
