@@ -20,10 +20,14 @@ lines and the merge queue can take them one after the other (Blueprint
 - **Security notes** start with exactly `- Security: ` (capital S, the
   colon, one space) and then their text, under `### Fixed` (or `### Added`,
   `### Changed`). A release moves them to `### Security`, without the
-  prefix and with a capital first letter. Any other spelling at the start
-  of a note is refused, because the note would stay among the fixes:
-  `- security: …`, `- Security:…` without the space, `- Security:  …` with
-  two, `- **Security:** …`. `### Security` is not a header of a fragment,
+  prefix and with a capital first letter. A note that starts with the word
+  `security`, in any case and with or without `*` or `_` around it, and
+  then a colon is refused unless it is spelt exactly so, because it would
+  stay among the fixes: `- security: …`, `- Security:…` without the space,
+  `- Security:  …` with two, `- **Security:** …`. Only that shape is
+  caught: `- [Security] …` or a misspelt word is an ordinary note, and a
+  note about a thing named `security:` needs backticks around the name.
+  `### Security` is not a header of a fragment,
   and a `- Security: ` note under `### Upgrade notes` is refused: upgrade
   notes are never moved.
 
@@ -123,6 +127,6 @@ refused if nothing was.
 
 All three refuse an option they do not know (exit code 64) instead of
 ignoring it: `tool/release.dart` has no `--dry-run`, the preview is the dry
-run.
+run. An option given twice is not refused: the first one counts.
 
 This file is not a fragment.
