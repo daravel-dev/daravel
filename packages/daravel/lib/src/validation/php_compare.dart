@@ -97,6 +97,66 @@ String? _phpNumericText(String value) {
 bool phpNumbersEqual(num a, num b) =>
     a is int && b is int ? a == b : a.toDouble() == b.toDouble();
 
+/// A string as PHP 8's `==` reads it, read once to be compared with many
+/// others: its number ([phpNumeric]) and whether it is written as an
+/// integer that does not fit 64 bits.
+///
+/// Two numeric strings are compared as numbers, except where the numbers
+/// cannot tell them apart (`zendi_smart_str_equal`): an integer beyond 64
+/// bits equals no integer that fits, two such integers of one float value
+/// are equal only as the same text (`'99999999999999999998'` is not
+/// `'99999999999999999999'`), and so are two infinities (`'1e999'` is not
+/// `'2e999'`). Against a string written as a float the float values
+/// decide: `'1e20'` is `'99999999999999999999'`.
+final class PhpLooseString {
+  /// [text] as PHP's `==` reads it.
+  PhpLooseString(this.text) : number = phpNumeric(text) {
+    _beyond = number is double && !_writtenAsFloat(text);
+  }
+
+  /// The string itself.
+  final String text;
+
+  /// Its number when it is numeric, as [phpNumeric].
+  final num? number;
+
+  late final bool _beyond;
+
+  static bool _writtenAsFloat(String text) {
+    for (var i = 0; i < text.length; i++) {
+      final c = text.codeUnitAt(i);
+      if (c == 0x2E || c == 0x45 || c == 0x65) {
+        return true; // . E e
+      }
+    }
+    return false;
+  }
+
+  /// PHP 8's `==` with the string [other].
+  bool equals(String other) => equalsLoose(PhpLooseString(other));
+
+  /// PHP 8's `==` with [other].
+  bool equalsLoose(PhpLooseString other) {
+    final (x, y) = (number, other.number);
+    if (x == null || y == null) {
+      return text == other.text;
+    }
+    if (x is int && y is int) {
+      return x == y;
+    }
+    if (x is int) {
+      return !other._beyond && x.toDouble() == y;
+    }
+    if (y is int) {
+      return !_beyond && x == y.toDouble();
+    }
+    if (x == y && ((_beyond && other._beyond) || x.isInfinite)) {
+      return text == other.text;
+    }
+    return x == y;
+  }
+}
+
 /// PHP's truthiness of an input value: `''`, `'0'`, `0`, `0.0` and an
 /// empty list or map are false.
 bool phpTruthy(Object? value) => switch (value) {

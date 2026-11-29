@@ -835,29 +835,42 @@ bool _dependentMatches(ValidationContext c, String other, List<String> values) {
       (value) => value == input && (value == null) == (input == null),
     );
   }
-  return converted.any((value) => _phpLooseEquals(input, value));
+  final text = input is String ? _looseString(c, input) : null;
+  return converted.any((value) => _phpLooseEquals(input, text, value));
+}
+
+/// [input] as PHP's `==` reads it, read as a number once for the run and
+/// not once for each rule value and each attribute that depends on it: it
+/// may be as long as the request allows.
+PhpLooseString _looseString(ValidationContext c, String input) {
+  final memo = c.memo;
+  if (memo == null) {
+    return PhpLooseString(input);
+  }
+  final key = ('PhpLooseString', input);
+  return memo.putIfAbsent(key, () => PhpLooseString(input))! as PhpLooseString;
 }
 
 /// PHP 8's `==` between an input value ([a]: a string, number, list or
-/// map) and a rule value ([b]: a string or a bool), for `in_array`
-/// without strict.
-bool _phpLooseEquals(Object a, Object? b) {
+/// map; [text] is [a] when it is a string) and a rule value ([b]: a string
+/// or a bool), for `in_array` without strict.
+bool _phpLooseEquals(Object a, PhpLooseString? text, Object? b) {
   if (b is bool) {
     return phpTruthy(a) == b;
   }
   if (b is! String) {
     return a == b;
   }
+  if (text != null) {
+    return text.equals(b);
+  }
+  if (a is! num) {
+    return false;
+  }
   final bNumber = phpNumeric(b);
-  return switch (a) {
-    String() => switch ((phpNumeric(a), bNumber)) {
-      (final num x, final num y) => phpNumbersEqual(x, y),
-      _ => a == b,
-    },
-    num() =>
-      bNumber != null ? phpNumbersEqual(a, bNumber) : phpNumberString(a) == b,
-    _ => false,
-  };
+  return bNumber != null
+      ? phpNumbersEqual(a, bNumber)
+      : phpNumberString(a) == b;
 }
 
 /// Whether [other]'s input is one of [values] for the rules that Laravel
@@ -868,13 +881,14 @@ bool _phpLooseEquals(Object a, Object? b) {
 ///
 /// One case is Daravel's own. Its `boolean` rule passes the strings
 /// `'true'` and `'false'`, which Laravel's rejects (ADR-030), so with that
-/// rule on [other] they are the booleans they name: `'false'` matches
-/// `false`, where PHP's loose `==` would match it to `true`. Comparing
-/// these two strings as text does that, and without a `boolean` rule it is
-/// what [_dependentMatches] does with them anyway.
+/// rule on [other] they are the booleans they name. For `'true'` that is
+/// what [_dependentMatches] answers already; `'false'` it would match to
+/// `true`, as PHP's loose `==` takes any other text than `'0'` for true.
+/// Comparing `'false'` as text matches it to `false` instead, and without
+/// a `boolean` rule text is how [_dependentMatches] compares it anyway.
 bool _otherMatches(ValidationContext c, String other, List<String> values) {
   final value = c.root(other);
-  if (value == 'true' || value == 'false') {
+  if (value == 'false') {
     return values.contains(value);
   }
   return _dependentMatches(c, other, values);

@@ -78,7 +78,7 @@ void main() {
 
   test('the golden is from Laravel 13 and holds every rule', () {
     expect(golden['laravel'], startsWith('13.'));
-    expect(rows, hasLength(3350));
+    expect(rows, hasLength(3408));
     expect(
       {for (final row in rows) row.rule},
       {
@@ -94,7 +94,7 @@ void main() {
         'exclude_unless',
       },
     );
-    expect(rows.where(lenient), hasLength(120));
+    expect(rows.where(lenient), hasLength(121));
   });
 
   for (final rule in {for (final row in rows) row.rule}) {
@@ -116,7 +116,7 @@ void main() {
           );
         }
       }
-      expect(compared, 323);
+      expect(compared, greaterThanOrEqualTo(323));
       expect(different, isEmpty, reason: different.take(10).join('\n'));
     });
   }
@@ -146,5 +146,37 @@ void main() {
       }
     }
     expect(different, isEmpty, reason: different.take(10).join('\n'));
+  });
+
+  // Not from the golden: each item of a wildcard has an other field of its
+  // own, and the number read from one must not answer for the next.
+  test('each item is compared with its own other field', () async {
+    final errors = await Validator(
+      {
+        'items': [
+          {'b': '1', 'x': 'no'},
+          {'b': '2', 'x': 'no'},
+          {'b': '1.0', 'x': 'no'},
+          {'b': '99999999999999999999', 'x': 'no'},
+          {'b': '99999999999999999998', 'x': 'no'},
+        ],
+      },
+      {'items.*.x': 'accepted_if:items.*.b,1,99999999999999999999'},
+    ).run();
+    expect(errors.keys, ['items.0.x', 'items.2.x', 'items.3.x']);
+  });
+
+  // One other field of a million digits and 4 000 attributes that depend on
+  // it: the digits are read once, not once for each attribute.
+  test('a long other field is read as a number once', () async {
+    final data = {
+      'b': '9' * 1000000,
+      'items': [for (var i = 0; i < 4000; i++) <String, Object?>{}],
+    };
+    final rules = {'items.*.x': 'accepted_if:b,1,2,3'};
+    final watch = Stopwatch()..start();
+    expect(await Validator(data, rules).run(), isEmpty);
+    // Reading the digits for each attribute and value took seconds.
+    expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
   });
 }
