@@ -98,39 +98,80 @@ bool phpNumbersEqual(num a, num b) =>
     a is int && b is int ? a == b : a.toDouble() == b.toDouble();
 
 /// A string as PHP 8's `==` reads it, read once to be compared with many
-/// others: its number ([phpNumeric]) and whether it is written as an
-/// integer that does not fit 64 bits.
+/// others: its number ([phpNumeric]) and whether PHP marks it as an
+/// integer that overflowed 64 bits.
 ///
 /// Two numeric strings are compared as numbers, except where the numbers
-/// cannot tell them apart (`zendi_smart_str_equal`): an integer beyond 64
-/// bits equals no integer that fits, two such integers of one float value
+/// cannot tell them apart (`zendi_smart_streq`): an overflowed integer
+/// equals no integer that fits, two overflowed integers of one float value
 /// are equal only as the same text (`'99999999999999999998'` is not
 /// `'99999999999999999999'`), and so are two infinities (`'1e999'` is not
-/// `'2e999'`). Against a string written as a float the float values
-/// decide: `'1e20'` is `'99999999999999999999'`.
+/// `'2e999'`). Against a string PHP does not mark the float values decide:
+/// `'1e20'` is `'99999999999999999999'`.
+///
+/// What PHP marks (`_is_numeric_string_ex`): a number with twenty or more
+/// integer digits after its leading zeros, with or without a fraction or
+/// an exponent (`'10000000000000000000.0'` is marked, so it is not
+/// `'10000000000000000000'`); an integer of nineteen digits beyond the
+/// 64-bit range; and the smallest integer when white space follows it
+/// (`'-9223372036854775808 '`), which PHP compares to the end of the
+/// string.
 final class PhpLooseString {
   /// [text] as PHP's `==` reads it.
-  PhpLooseString(this.text) : number = phpNumeric(text) {
-    _beyond = number is double && !_writtenAsFloat(text);
+  factory PhpLooseString(String text) {
+    final number = phpNumeric(text);
+    if (number == null) {
+      return PhpLooseString._(text, null, false);
+    }
+    final length = text.length;
+    var i = 0;
+    while (i < length && _space(text.codeUnitAt(i))) {
+      i++;
+    }
+    if (i < length &&
+        (text.codeUnitAt(i) == 0x2B || text.codeUnitAt(i) == 0x2D)) {
+      i++;
+    }
+    while (i < length && text.codeUnitAt(i) == 0x30) {
+      i++;
+    }
+    final first = i;
+    while (i < length && _digit(text.codeUnitAt(i))) {
+      i++;
+    }
+    final digits = i - first;
+    if (digits >= _digitsOfOverflow) {
+      return PhpLooseString._(text, number.toDouble(), true);
+    }
+    final next = i < length ? text.codeUnitAt(i) : 0;
+    if (next == 0x2E || next == 0x45 || next == 0x65) {
+      return PhpLooseString._(text, number, false); // . E e
+    }
+    if (number is double) {
+      return PhpLooseString._(text, number, true);
+    }
+    return number == _smallest && i < length
+        ? PhpLooseString._(text, number.toDouble(), true)
+        : PhpLooseString._(text, number, false);
   }
+
+  PhpLooseString._(this.text, this.number, this._beyond);
+
+  // PHP's MAX_LENGTH_OF_LONG on 64 bits.
+  static const int _digitsOfOverflow = 20;
+  static const int _smallest = -0x8000000000000000;
+
+  static bool _space(int c) => c == 0x20 || (c >= 0x09 && c <= 0x0D);
+  static bool _digit(int c) => c >= 0x30 && c <= 0x39;
 
   /// The string itself.
   final String text;
 
-  /// Its number when it is numeric, as [phpNumeric].
+  /// Its number when it is numeric: as [phpNumeric], a float when PHP
+  /// marks it as overflowed.
   final num? number;
 
-  late final bool _beyond;
-
-  static bool _writtenAsFloat(String text) {
-    for (var i = 0; i < text.length; i++) {
-      final c = text.codeUnitAt(i);
-      if (c == 0x2E || c == 0x45 || c == 0x65) {
-        return true; // . E e
-      }
-    }
-    return false;
-  }
+  final bool _beyond;
 
   /// PHP 8's `==` with the string [other].
   bool equals(String other) => equalsLoose(PhpLooseString(other));

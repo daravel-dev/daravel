@@ -78,7 +78,7 @@ void main() {
 
   test('the golden is from Laravel 13 and holds every rule', () {
     expect(golden['laravel'], startsWith('13.'));
-    expect(rows, hasLength(3408));
+    expect(rows, hasLength(3438));
     expect(
       {for (final row in rows) row.rule},
       {
