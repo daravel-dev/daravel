@@ -1,6 +1,6 @@
 # ADR-030: Validation exception type and rule parity
 
-- **Status:** accepted 2026-11-25; revised 2026-11-25: `boolean:strict` now follows Laravel (section 2), and the plain `boolean` deviation stands.
+- **Status:** accepted 2026-11-25; revised 2026-11-25: `boolean:strict` now follows Laravel (section 2), and the plain `boolean` deviation stands; revised 2026-11-30: a value taken from the request is shown in a validation message up to 255 characters (section 4).
 - **Context:** Daravel and Laravel are meant to run side by side, and an application that validates the same payload in both expects the same answer. Two things decide how closely that holds: what type a failed validation is thrown as, and how each rule reads its input. This record fixes the first for the whole 1.x line and records one rule where the two differ today, so neither is left to be found by accident.
 
 ## Decision
@@ -77,8 +77,35 @@ A rule's behaviour changes toward Laravel in a minor release only when:
 
 A difference whose fix would reject input that is accepted today is recorded in an ADR first, together with who is affected, and the fix waits for the decision there. Until then it is also named in the `note:` of the rule's row in `parity.yaml`, so the parity page shows it.
 
+### 4. Rule parity: a value taken from the request is shown up to 255 characters
+
+Some messages show a value that the request supplied. For `required_if`, `accepted_if`, `declined_if`, `prohibited_if`, `missing_if` and `present_if`, the placeholder `:value` is the input of the other field (`The x field is required when plan is paid.`), as in Laravel (`replaceRequiredIf` is `replaceAcceptedIf`, which writes the input through `getDisplayableValue`); the messages of Laravel 13 are pinned by `packages/daravel/test/validation/fixtures/laravel_required_if.json` and `laravel_dependent_messages.json`. For `array_keys`, `:unexpected` (in a custom message; the default message does not use it) is the list of the keys the request sent that the rule does not allow.
+
+Laravel shows such a value whole. From this revision Daravel shows at most 255 characters of it:
+
+| The value has | Laravel | Daravel before this revision | Daravel from this revision |
+| :-- | :-- | :-- | :-- |
+| 255 characters or fewer | whole | whole | whole |
+| more than 255 characters | whole | whole | its first 255 characters, then `...` |
+
+So for a value of 255 characters or fewer, the message is byte for byte what it was and what Laravel writes. `empty` (a null), `array` (a list or a map), a number and a bool are shown as before. For `:unexpected` the limit is on the whole list of keys, not on each key.
+
+The form is that of Laravel's `Str::limit($value, 255)` (`src/Illuminate/Support/Str.php`, tag `v13.44.1`, lines 771 to 779), with two differences:
+
+- **A character is a Unicode code point**, and each counts one. A character outside the Basic Multilingual Plane (an emoji, for one) is two UTF-16 code units in Dart; it counts once and is never cut in half. `Str::limit` measures `mb_strwidth`, where a wide character (CJK, for one) counts two.
+- **The characters kept are not trimmed.** `Str::limit` removes the whitespace at the end of what it keeps (`rtrim`) before the dots.
+
+**Why:** one field can be shown in the message of every attribute that depends on it (`items.*.x` with `required_if:plan,paid` has one such attribute for each item). The size of the error messages of one request therefore grew with the length of that field times the number of those attributes; it now grows with the number of attributes only. PHP bounds what one request can allocate with `memory_limit`; the isolates of a Daravel server share one process, so the limit is put on the message.
+
+**What is not limited:** everything the developer writes in the rule, however long: `:values` of `in:`, `starts_with:` or `required_unless:`, `:value` of `missing_unless` and `present_unless` (the rule's own first value), `:min`, `:max`, `:format`, `:date`. Attribute names are not values and are shown whole too: `:attribute`, `:other`, and the lists of fields of `required_with` and its relatives, with a custom name from `attributes:` or with the keys of the request in place of `*` (`items.0.x`). A size (`:value` of `gt:other` is the size of the other field) is a number.
+
+**Who is affected:** an application or a client that reads the other field's value back out of the message, or that compares the message with Laravel's, for a value longer than 255 characters. A custom message that uses `:value` (or `:unexpected`) gets the limited value too. Nothing else changes: which attributes fail, their keys in `errors`, and the rule names in `failed()` are the same.
+
+**To show the whole value:** the limit is not configurable. Write a custom message for the rule that does not use `:value` (`messages: {'x.required_if': 'A company needs a tax number.'}`), or show the value in the application: the client still has what it sent, and on the server an `after` hook can add an error with any text (`validator.after((v) => v.addError('x', '...'))`), built from the input the application holds.
+
 ## Consequences
 
 - `docs/guide/parity.md` lists the `boolean` rule with a note that points here.
 - The first version of this record changed nothing in `lib/`. The revision implements `boolean:strict` (`BooleanRule.strict`, `Rules.boolean(strict:)`, the `boolean({strict})` step of `RuleBuilder` and rule chains) and ships with an upgrade note.
 - A later revision of this ADR decides the `boolean` alignment; if it changes behaviour, it ships with an upgrade note.
+- The revision of 2026-11-30 limits a displayed request value (section 4): `_displayedValue` in `packages/daravel/lib/src/validation/rules.dart`, tested by `packages/daravel/test/validation/message_value_length_test.dart`, with an upgrade note. The rows of `required_if` and of `accepted_if` / `declined_if` in `docs/guide/parity.md` name it.
