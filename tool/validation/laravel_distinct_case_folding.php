@@ -3,14 +3,17 @@
 // Writes the golden for `distinct:ignore_case` and case folding: for every
 // entry of Unicode's CaseFolding.txt, whether Laravel reports the code
 // point and its folding as duplicates, and the same for a list of named
-// pairs (trailing newlines, the Turkish i).
+// pairs (trailing newlines, the Turkish i), for seeded lists of two to six
+// strings, and for rows with values that are not strings.
 //
 //   php laravel_distinct_case_folding.php <vendor/autoload.php> <CaseFolding.txt> > laravel_distinct_case_folding.json
 //
 // A fold row is [status, code point, [folded code points], indexes with an
 // error]; a named row is [label, items, indexes with an error]; a list row
-// is [items, indexes with an error]. Items are written as lists of code
-// points, so the file is ASCII.
+// is [items, indexes with an error]. Items of these three are written as
+// lists of code points. A mixed row is [label, items, indexes with an error
+// under distinct:ignore_case, the same under distinct:strict,ignore_case],
+// its items as JSON values. The file is ASCII.
 
 use Illuminate\Container\Container;
 use Illuminate\Translation\ArrayLoader;
