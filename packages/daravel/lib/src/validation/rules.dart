@@ -1727,6 +1727,12 @@ final class InRule extends Rule {
 /// compared, and nothing below the pattern's last part is read: a value
 /// nested deep, or one that contains itself, costs nothing more. An object
 /// (an uploaded file) equals itself only, the same instance.
+///
+/// One input has a whole list or map compared, with itself: a key written
+/// with a dot that gives a leaf the field's own dotted key
+/// (`{"a.b": 5, "a": {"b": [1]}}` under `a.b`). [phpIdentical] and
+/// [phpLooseEquals] make that comparison on a stack of their own, so a
+/// value nested deep, or one that contains itself, is compared to an end.
 final class DistinctRule extends Rule {
   /// The distinct rule; use [Rules.distinct].
   const DistinctRule({this.strict = false, this.ignoreCase = false});
@@ -2031,22 +2037,132 @@ String _attributeList(ValidationContext context, List<String> fields) =>
 /// (Comparison Operators) defines `$a === $b` as "the same key/value pairs
 /// in the same order and of the same types", so lists and maps compare
 /// element by element and maps in the same key order.
-bool _phpIdentical(Object? a, Object? b) => switch ((a, b)) {
-  (null, null) => true,
-  (final bool x, final bool y) => x == y,
-  (final int x, final int y) => x == y,
-  (final double x, final double y) => x == y,
-  (final String x, final String y) => x == y,
-  (final List<Object?> x, final List<Object?> y) =>
-    x.length == y.length &&
-        [for (var i = 0; i < x.length; i++) _phpIdentical(x[i], y[i])]
-            .every((same) => same),
-  (final Map<Object?, Object?> x, final Map<Object?, Object?> y) =>
-    x.length == y.length &&
-        _sameKeyOrder(x.keys, y.keys) &&
-        x.keys.every((key) => _phpIdentical(x[key], y[key])),
-  _ => false,
-};
+///
+/// Two lists or two maps are compared on a stack of the function's own, so
+/// the depth of the comparison is not the call stack's: values nested tens
+/// of thousands of levels deep are compared like any other. Memory is then
+/// the only bound: each list or map being compared holds some 160 to 200
+/// bytes until it is done (measured on a chain of 1 000 000 lists).
+///
+/// A pair of lists or maps met again inside itself is not compared again
+/// and decides nothing: the two values are identical unless they differ
+/// somewhere else. Only a value that contains itself gives one; a request
+/// body cannot, and Laravel defines no answer to follow there. A pair met
+/// twice side by side is compared twice, as it always was: a value that
+/// holds one list in many places costs what its copies would, growing as
+/// fast as before, and looking for an open pair adds to each list or map
+/// opened ([OpenPairs] has the figures).
+///
+/// The comparison ends at the first difference, and what comes after it
+/// is not read. It used to read every element of two lists before it
+/// decided, so a list whose element throws when read (a class of the
+/// application's) threw then; now it is read only up to the difference.
+bool _phpIdentical(Object? a, Object? b) {
+  // The pairs of lists or maps being compared, the outermost first.
+  final stack = <_ComparedPair>[];
+  // The same pairs by instance, to know one met again inside itself.
+  final open = OpenPairs();
+
+  // Whether [x] and [y] can still be identical: false once they differ.
+  // Two lists or two maps that do not differ in length or in the order of
+  // their keys are put on the stack, their entries still to compare.
+  bool agree(Object? x, Object? y) {
+    switch ((x, y)) {
+      case (null, null):
+        return true;
+      case (final bool x, final bool y):
+        return x == y;
+      case (final int x, final int y):
+        return x == y;
+      case (final double x, final double y):
+        return x == y;
+      case (final String x, final String y):
+        return x == y;
+      case (final List<Object?> x, final List<Object?> y):
+        if (x.length != y.length) {
+          return false;
+        }
+        if (x.isNotEmpty && open.enter(x, y)) {
+          stack.add(_ComparedPair.lists(x, y));
+        }
+        return true;
+      case (final Map<Object?, Object?> x, final Map<Object?, Object?> y):
+        if (x.length != y.length || !_sameKeyOrder(x.keys, y.keys)) {
+          return false;
+        }
+        if (x.isNotEmpty && open.enter(x, y)) {
+          stack.add(_ComparedPair.maps(x, y));
+        }
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  if (!agree(a, b)) {
+    return false;
+  }
+  while (stack.isNotEmpty) {
+    final pair = stack.last;
+    final Object? x;
+    final Object? y;
+    if (pair.leftList case final left?) {
+      if (pair.index == left.length) {
+        open.leave();
+        stack.removeLast();
+        continue;
+      }
+      final index = pair.index++;
+      x = left[index];
+      y = pair.rightList![index];
+    } else {
+      final keys = pair.keys!;
+      if (!keys.moveNext()) {
+        open.leave();
+        stack.removeLast();
+        continue;
+      }
+      // The value of the left map's key in both: the keys are in the same
+      // order as text, and a key that is not the same key in the right map
+      // (`1` beside `'1'`) reads null there.
+      final key = keys.current;
+      x = pair.leftMap![key];
+      y = pair.rightMap![key];
+    }
+    if (!agree(x, y)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Two lists, or two maps, that [_phpIdentical] is comparing entry by
+// entry.
+final class _ComparedPair {
+  _ComparedPair.lists(List<Object?> left, List<Object?> right)
+    : leftList = left,
+      rightList = right,
+      leftMap = null,
+      rightMap = null,
+      keys = null;
+
+  _ComparedPair.maps(Map<Object?, Object?> left, Map<Object?, Object?> right)
+    : leftList = null,
+      rightList = null,
+      leftMap = left,
+      rightMap = right,
+      keys = left.keys.iterator;
+
+  final List<Object?>? leftList;
+  final List<Object?>? rightList;
+  final Map<Object?, Object?>? leftMap;
+  final Map<Object?, Object?>? rightMap;
+
+  // How far the comparison is: the index in the lists, or the [keys] of
+  // the left map.
+  int index = 0;
+  final Iterator<Object?>? keys;
+}
 
 bool _sameKeyOrder(Iterable<Object?> a, Iterable<Object?> b) {
   final left = a.toList();
