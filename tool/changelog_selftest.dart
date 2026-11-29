@@ -176,12 +176,17 @@ Future<void> main() async {
   _fragmentChecks(check, head, older, empty);
   _kindChecks(check, empty);
   _mainChecks(check, empty);
+  _openingChecks(check, empty);
+  _hidingNoteChecks(check);
+  _packageChangelogChecks(check);
   _inputChecks(check);
   _propertyChecks(check);
   _releaseChecks(check);
   _firstReleaseChecks(check);
   await _entryPointChecks(check);
   await _previewAndSwitchChecks(check);
+  await _commandChecks(check);
+  await _utf8Checks(check);
 
   if (failures > 0) {
     stderr.writeln('$failures failure(s).');
@@ -270,13 +275,14 @@ void _fragmentChecks(
     true,
   );
 
-  // "Security:" from a fragment, from any section but the upgrade notes.
+  // "Security:" from a fragment, from any section (among the upgrade notes
+  // it is refused: see the notes that hide).
   final secure = [
     fragment(
       'c-hole',
       '### Fixed\n\n- Security: `Thing` leaked.\n- Plain fix.\n\n'
           '### Changed\n\n- Security: a default, tightened.\n\n'
-          '### Upgrade notes\n\n- Security: stays an upgrade note.\n',
+          '### Upgrade notes\n\n- Stays an upgrade note.\n',
     ),
   ];
   check(
@@ -286,7 +292,7 @@ void _fragmentChecks(
     '## 1.27.8\n\n'
         '### Security\n\n- A default, tightened.\n- `Thing` leaked.\n\n'
         '### Fixed\n\n- Plain fix.\n\n'
-        '### Changed\n\n$upgradeLabel\n\n- Security: stays an upgrade note.\n\n',
+        '### Changed\n\n$upgradeLabel\n\n- Stays an upgrade note.\n\n',
   );
   var refused = false;
   try {
@@ -398,6 +404,11 @@ void _fragmentChecks(
   // notes as "Security: " notes under Fixed) and their opening paragraph
   // by hand give back the section as released. So do the minors before
   // them, which the tool writes in a minor's order.
+  //
+  // The notes are taken from the released section itself, so rewording a
+  // note there changes nothing here. What fails these checks is a change
+  // of the section's structure that the tool would not write: sections in
+  // another order, an unknown header, an empty line the tool drops.
   final changelog = File('CHANGELOG.md').readAsStringSync();
   for (final (previous, version) in [
     ('1.27.4', '1.27.5'),
@@ -407,6 +418,10 @@ void _fragmentChecks(
     ('1.27.7', '1.27.8'),
     ('1.26.0', '1.27.0'),
     ('1.25.0', '1.26.0'),
+    ('1.24.1', '1.25.0'),
+    // A patch whose opening has two paragraphs, with the empty line
+    // between them.
+    ('1.21.0', '1.21.1'),
   ]) {
     // Above the version that was the current one before the release.
     final above = empty.replaceFirst('## 1.0.0\n', '## $previous\n');
@@ -420,12 +435,18 @@ void _fragmentChecks(
       } else if (line == upgradeLabel) {
         part = 'Upgrade notes';
       } else if (line.trim().isEmpty) {
-        continue;
+        // The opening keeps the empty lines between its paragraphs.
+        if (part == null && intro.isNotEmpty) {
+          intro.add('');
+        }
       } else if (part == null) {
         intro.add(line);
       } else {
         (parts[part] ??= []).add(line);
       }
+    }
+    while (intro.isNotEmpty && intro.last.isEmpty) {
+      intro.removeLast();
     }
     // A Security note becomes "- Security: <note, first letter lower>";
     // the lines under it stay as they are.
@@ -492,8 +513,8 @@ String _sectionOf(String changelog, String version) {
 }
 
 /// The kind of a release decides the order of its sections, in one place
-/// ([releaseSections]): a patch as the 1.27.x patches, a minor or major
-/// release as the 1.x minors.
+/// ([releaseSections]): a patch as 1.27.5 to 1.27.8, a minor or major
+/// release as 1.24.0 to 1.27.0.
 void _kindChecks(void Function(String, Object?, Object?) check, String empty) {
   check(
     'the kind of a version',
@@ -503,9 +524,10 @@ void _kindChecks(void Function(String, Object?, Object?) check, String empty) {
         '1.28.0',
         '2.0.0',
         '1.28.0-beta.1',
+        '1.28.0-beta-1',
         '1.27.9-rc.1',
         '1.0.10',
-        '1.0.00',
+        '0.0.0',
       ])
         '$version: ${isPatchRelease(version) ? 'patch' : 'minor or major'}',
     ],
@@ -514,11 +536,75 @@ void _kindChecks(void Function(String, Object?, Object?) check, String empty) {
       '1.28.0: minor or major',
       '2.0.0: minor or major',
       '1.28.0-beta.1: minor or major',
+      '1.28.0-beta-1: minor or major',
       '1.27.9-rc.1: patch',
       '1.0.10: patch',
-      '1.0.00: minor or major',
+      '0.0.0: minor or major',
     ],
   );
+  // Semantic Versioning, without build metadata: what is no version.
+  check(
+    'what is a version and what is not',
+    [
+      for (final text in [
+        '1.28.0',
+        '1.28.0-rc.1',
+        '1.28.0-beta-1',
+        '1.28.0-0',
+        '1.28.0-0a.x-y',
+        '10.20.30',
+        '01.28.0',
+        '1.028.0',
+        '1.0.00',
+        '1.28.0+1',
+        '1.28.0-rc.1+build',
+        '1.28.0-01',
+        '1.28.0-rc..1',
+        '1.28.0-',
+        '1.28.0-rc_1',
+        '1.28',
+        '1.28.0.1',
+        ' 1.28.0',
+        '1.28.0\n',
+      ])
+        if (releaseVersion.hasMatch(text)) text,
+    ],
+    [
+      '1.28.0',
+      '1.28.0-rc.1',
+      '1.28.0-beta-1',
+      '1.28.0-0',
+      '1.28.0-0a.x-y',
+      '10.20.30',
+    ],
+  );
+  // Precedence: each version comes before the next one of this list.
+  const ascending = [
+    '1.27.8',
+    '1.27.10',
+    '1.28.0-0',
+    '1.28.0-2',
+    '1.28.0-10',
+    '1.28.0-alpha',
+    '1.28.0-alpha.1',
+    '1.28.0-alpha.beta',
+    '1.28.0-beta',
+    '1.28.0-beta.2',
+    '1.28.0-beta.11',
+    '1.28.0-rc.1',
+    '1.28.0',
+    '1.100.0',
+    '2.0.0',
+    '99999999999999999999.0.0',
+    '100000000000000000000.0.0',
+  ];
+  check('the order of versions (Semantic Versioning precedence)', [
+    for (var i = 0; i < ascending.length; i++)
+      for (var j = 0; j < ascending.length; j++)
+        if (compareReleaseVersions(ascending[i], ascending[j]).sign !=
+            i.compareTo(j))
+          '${ascending[i]} against ${ascending[j]}',
+  ], <String>[]);
   check('the sections of a patch', releaseSections('1.27.9'), [
     'Security',
     'Fixed',
@@ -531,7 +617,16 @@ void _kindChecks(void Function(String, Object?, Object?) check, String empty) {
     'Changed',
     'Fixed',
   ]);
-  for (final bad in ['<next>', '1.28', 'v1.28.0', '1.28.0 (draft)', '']) {
+  for (final bad in [
+    '<next>',
+    '1.28',
+    'v1.28.0',
+    '1.28.0 (draft)',
+    '',
+    '1.0.00',
+    '01.28.0',
+    '1.28.0+1',
+  ]) {
     String? error;
     try {
       _release(empty, bad);
@@ -540,11 +635,7 @@ void _kindChecks(void Function(String, Object?, Object?) check, String empty) {
     } on StateError catch (e) {
       error = 'read the notes first: ${e.message}';
     }
-    check(
-      '"$bad" is not a version: no order, no release',
-      error,
-      'not a version (1.2.3, or 1.2.3-beta.1)',
-    );
+    check('"$bad" is not a version: no order, no release', error, notAVersion);
   }
   check(
     'the next minor, which the preview shows by default',
@@ -669,6 +760,36 @@ void _kindChecks(void Function(String, Object?, Object?) check, String empty) {
     ),
     '## 1.28.0\n\n### Added\n\n- New.\n\n### Fixed\n\n- Repaired.\n\n',
   );
+
+  // The upgrade label stands only above upgrade notes: "### Changed" with
+  // notes and none of them has no label, in either order.
+  final changedOnly = [
+    parseFragment(
+      'plain',
+      '### Changed\n\n- Behaves otherwise.\n\n### Fixed\n\n- Repaired.\n',
+    ),
+  ];
+  check(
+    'a minor with "### Changed" and no upgrade note: no upgrade label',
+    _assemble(empty, changedOnly, version: '1.28.0'),
+    '### Changed\n\n- Behaves otherwise.\n\n### Fixed\n\n- Repaired.\n\n',
+  );
+  check(
+    'a patch with "### Changed" and no upgrade note: no upgrade label',
+    _assemble(empty, changedOnly, version: '1.27.9'),
+    '### Fixed\n\n- Repaired.\n\n### Changed\n\n- Behaves otherwise.\n\n',
+  );
+  final upgradeOnly = [
+    parseFragment('plain', '### Upgrade notes\n\n- New name `X`.\n'),
+  ];
+  for (final version in ['1.28.0', '1.27.9']) {
+    check(
+      '$version with an upgrade note and no other change: "### Changed" '
+          'and the label',
+      _assemble(empty, upgradeOnly, version: version),
+      '### Changed\n\n$upgradeLabel\n\n- New name `X`.\n\n',
+    );
+  }
 }
 
 /// What the tool of `main` had before the tool of `1.x` replaced it, kept:
@@ -698,6 +819,19 @@ void _mainChecks(void Function(String, Object?, Object?) check, String empty) {
       headFragments: [upgrade],
     ).length,
     1,
+  );
+
+  // The fragments of a section follow each other by slug, the file name
+  // without ".md": "a" before "a-b", though a listing by file name shows
+  // "a-b.md" before "a.md".
+  check(
+    'fragments are taken by slug, not by file name',
+    _assemble(empty, [
+      parseFragment('a-b', '### Fixed\n\n- From a-b.\n'),
+      parseFragment('a0', '### Fixed\n\n- From a0.\n'),
+      parseFragment('a', '### Fixed\n\n- From a.\n'),
+    ]),
+    '### Fixed\n\n- From a.\n- From a-b.\n- From a0.\n\n',
   );
 
   // --fragments-only: the notes a change adds to "## Unreleased".
@@ -742,6 +876,63 @@ void _mainChecks(void Function(String, Object?, Object?) check, String empty) {
   check(
     '--fragments-only with CRLF line endings on one side',
     addedUnreleasedNotes(withNotes.replaceAll('\n', '\r\n'), withNotes),
+    <String>[],
+  );
+  // A note that is corrected is not a note that is added: new notes count
+  // only when they outnumber the ones that are gone.
+  check(
+    '--fragments-only: a corrected note is no added note',
+    addedUnreleasedNotes(
+      withNotes,
+      withNotes.replaceFirst('- A bug.', '- A bug, corrected.'),
+    ),
+    <String>[],
+  );
+  check(
+    '--fragments-only: a corrected note and one more: every new line is '
+    'named',
+    addedUnreleasedNotes(
+      withNotes,
+      withNotes.replaceFirst(
+        '- A bug.\n',
+        '- A bug, corrected.\n- One more.\n',
+      ),
+    ),
+    ['- A bug, corrected.', '- One more.'],
+  );
+  check(
+    '--fragments-only: removing notes adds none',
+    addedUnreleasedNotes(withNotes, empty),
+    <String>[],
+  );
+  check(
+    '--fragments-only: a note moved to another section is no added note',
+    addedUnreleasedNotes(
+      withNotes,
+      empty.replaceFirst(
+        '### Fixed\n\n',
+        '### Fixed\n\n- A thing.\n- A bug.\n\n',
+      ),
+    ),
+    <String>[],
+  );
+  check(
+    '--fragments-only: the same note written a second time is one more',
+    addedUnreleasedNotes(
+      withNotes,
+      withNotes.replaceFirst('- A bug.\n', '- A bug.\n- A bug.\n'),
+    ),
+    ['- A bug.'],
+  );
+  check(
+    '--fragments-only: a list in the opening paragraphs is no note',
+    addedUnreleasedNotes(
+      withNotes,
+      withNotes.replaceFirst(
+        '## Unreleased\n\n',
+        '## Unreleased\n\nA patch:\n\n- point one\n- point two\n\n',
+      ),
+    ),
     <String>[],
   );
 
@@ -964,7 +1155,7 @@ void _firstReleaseChecks(void Function(String, Object?, Object?) check) {
       ['$code $errors', _snapshot(root) == before],
       [
         '1 Fix these before the release:\n'
-            '- "next" is not a version (1.2.3, or 1.2.3-beta.1).\n'
+            '- "next" is $notAVersion.\n'
             'No file was changed.\n',
         true,
       ],
@@ -1087,19 +1278,76 @@ Future<void> _previewAndSwitchChecks(
       errors,
       fragmentsOnly: true,
     );
+    const refusal =
+        'This change leaves more notes under "## Unreleased" of '
+        'CHANGELOG.md than it found. These are new there:\n';
+    const advice =
+        'Write new notes in a fragment, changelog.d/<branch>.md, instead '
+        '(changelog.d/README.md); correcting a note that is there is fine.\n';
     check(
       '--fragments-only: a note added to CHANGELOG.md is refused, named '
           '(its first 100 characters)',
       '$code $errors',
-      '1 This change adds notes to "## Unreleased" of CHANGELOG.md:\n'
-          '  ${long.substring(0, 100)}...\n'
-          'Write them in a fragment, changelog.d/<branch>.md, instead '
-          '(changelog.d/README.md).\n',
+      '1 $refusal  ${long.substring(0, 100)}...\n$advice',
     );
     errors = StringBuffer();
     code = await checkChangelog(root.path, 'HEAD~1', StringBuffer(), errors);
     check(
       'without --fragments-only the same change is in order',
+      '$code $errors',
+      '0 ',
+    );
+    // The command line: the switch is honoured, and only when given.
+    for (final (args, expected) in [
+      (['--base=HEAD~1', '--fragments-only'], 1),
+      (['--fragments-only', '--base=HEAD~1'], 1),
+      (['--base=HEAD~1'], 0),
+    ]) {
+      errors = StringBuffer();
+      code = await checkCommand(
+        args,
+        root: root.path,
+        out: StringBuffer(),
+        err: errors,
+      );
+      check(
+        'changelog_check.dart ${args.join(' ')}: exit code $expected',
+        '$code ${'$errors'.startsWith(refusal)}',
+        '$expected ${expected == 1}',
+      );
+    }
+    for (final args in [
+      ['--fragment-only'],
+      ['--base=HEAD~1', '--verbose'],
+      ['HEAD~1'],
+      ['--base='],
+      ['--base'],
+    ]) {
+      errors = StringBuffer();
+      final said = StringBuffer();
+      code = await checkCommand(args, root: root.path, out: said, err: errors);
+      check(
+        'changelog_check.dart ${args.join(' ')}: refused as an argument it '
+        'does not know (64), nothing checked',
+        [code, '$said', '$errors'.startsWith('Unknown argument ')],
+        [64, '', true],
+      );
+    }
+
+    // A commit that corrects the note is in order with the switch.
+    changelog.writeAsStringSync(
+      changelog.readAsStringSync().replaceFirst('long end.', 'long, end.'),
+    );
+    _commit(root, 'The note, corrected');
+    errors = StringBuffer();
+    code = await checkCommand(
+      ['--base=HEAD~1', '--fragments-only'],
+      root: root.path,
+      out: StringBuffer(),
+      err: errors,
+    );
+    check(
+      '--fragments-only: a commit that corrects a note by hand is in order',
       '$code $errors',
       '0 ',
     );
@@ -1130,6 +1378,742 @@ Future<void> _previewAndSwitchChecks(
     );
   } on Object catch (e) {
     check('--fragments-only on a workspace', 'threw $e', 'two checks');
+  } finally {
+    _delete(root);
+  }
+}
+
+/// The opening paragraphs, written by hand above the first sub-header of
+/// `## Unreleased`, are kept as written, the empty lines between them
+/// too. An empty line inside a note written by hand is another matter and
+/// is dropped, as before.
+void _openingChecks(
+  void Function(String, Object?, Object?) check,
+  String empty,
+) {
+  String withOpening(String opening) => empty
+      .replaceFirst('## Unreleased\n\n', '## Unreleased\n\n$opening\n\n')
+      .replaceFirst('### Fixed\n\n', '### Fixed\n\n- A bug.\n\n');
+  String released(String changelog, String version) {
+    try {
+      return _sectionOf(_release(changelog, version), version);
+    } on StateError catch (e) {
+      return 'refused: ${e.message}';
+    }
+  }
+
+  for (final (name, opening) in [
+    ('one paragraph of two lines', 'A release. Two lines\nof it.'),
+    ('two paragraphs', 'Para one.\n\nPara two.'),
+    (
+      'three paragraphs',
+      'Para one,\nwrapped.\n\n**Para two** says more.\n\nPara three.',
+    ),
+    ('two paragraphs two empty lines apart', 'Para one.\n\n\nPara two.'),
+    (
+      'a list between two paragraphs',
+      'Opening:\n\n- point one\n- point two\n\nAnd a last word.',
+    ),
+    (
+      'a code block between two paragraphs',
+      'Run:\n\n```bash\ndart run x\n\n- no note\n### no header\n```\n\n'
+          'Then read on.',
+    ),
+  ]) {
+    for (final version in ['1.0.1', '1.1.0']) {
+      check(
+        'an opening of $name is kept as written ($version)',
+        released(withOpening(opening), version),
+        '## $version\n\n$opening\n\n### Fixed\n\n- A bug.\n\n',
+      );
+    }
+  }
+  check(
+    'a line of spaces between two paragraphs comes out as an empty line',
+    released(withOpening('Para one.\n   \nPara two.'), '1.0.1'),
+    '## 1.0.1\n\nPara one.\n\nPara two.\n\n### Fixed\n\n- A bug.\n\n',
+  );
+  check(
+    'empty lines above the opening and below it are not part of it',
+    released(withOpening('\n\nPara one.\n\nPara two.\n\n\n'), '1.0.1'),
+    '## 1.0.1\n\nPara one.\n\nPara two.\n\n### Fixed\n\n- A bug.\n\n',
+  );
+  check(
+    'an empty line inside a note written by hand is dropped, as before',
+    released(
+      empty.replaceFirst(
+        '### Fixed\n\n',
+        '### Fixed\n\n- A note:\n  - nested\n\n  A paragraph of the note.\n\n'
+            '- The next note.\n\n',
+      ),
+      '1.0.1',
+    ),
+    '## 1.0.1\n\n### Fixed\n\n- A note:\n  - nested\n'
+        '  A paragraph of the note.\n- The next note.\n\n',
+  );
+  for (final (line, naming) in [
+    ('* a star', 'CHANGELOG.md:9: "* a star": a note starts with "- "'),
+    ('#### Deep', 'CHANGELOG.md:9: unknown header "#### Deep" under'),
+  ]) {
+    final problems = _validate(withOpening('Para one.\n\n$line')).problems;
+    check(
+      '"$line" in the opening is refused, as before',
+      [
+        problems.length,
+        problems.join('\n').contains(naming) ? naming : problems.join('\n'),
+      ],
+      [1, naming],
+    );
+  }
+}
+
+/// Notes that would hide in a release are refused with their file and
+/// line: a fragment in a directory under `changelog.d/`, a note without
+/// text, a security note whose prefix is not exactly `- Security: `, and
+/// a `- Security: ` note among the upgrade notes.
+void _hidingNoteChecks(void Function(String, Object?, Object?) check) {
+  const top = '### Added\n\n### Changed\n\n$upgradeLabel\n\n';
+  String fixed(String note) =>
+      _withOlder('## Unreleased\n\n$top### Fixed\n\n$note\n\n');
+  // One problem, at [start], saying [naming]; else the problems themselves.
+  List<String> seen(List<String> problems, String start, String naming) => [
+    for (final problem in problems)
+      problem.startsWith(start) && problem.contains(naming)
+          ? 'refused'
+          : problem,
+  ];
+
+  const exactly = 'a security note starts with exactly "- Security: "';
+  for (final (name, note, naming) in [
+    ('an empty note', '- ', 'the note is empty.'),
+    ('a note of spaces', '-    ', 'the note is empty.'),
+    ('"security:" in lower case', '- security: a hole.', exactly),
+    ('"SECURITY:"', '- SECURITY: a hole.', exactly),
+    ('"Security:" without the space', '- Security:a hole.', exactly),
+    ('"Security:" and nothing', '- Security:', exactly),
+    ('"**Security:**"', '- **Security:** a hole.', exactly),
+    ('"**Security**:"', '- **Security**: a hole.', exactly),
+    ('"_Security:_"', '- _Security:_ a hole.', exactly),
+    ('"Security :"', '- Security : a hole.', exactly),
+    ('"Security:" after two spaces', '-  Security: a hole.', exactly),
+    (
+      '"Security:" and two spaces',
+      '- Security:  a hole.',
+      'one space follows "Security:"',
+    ),
+    (
+      '"Security: " and nothing',
+      '- Security: ',
+      'the note has no text after "Security: ".',
+    ),
+  ]) {
+    check(
+      '$name by hand under "### Fixed": refused, naming the line',
+      seen(
+        _validate(fixed(note)).problems,
+        'CHANGELOG.md:13: "$note": ',
+        naming,
+      ),
+      ['refused'],
+    );
+    check(
+      '$name by hand under "### Security": refused, naming the line',
+      seen(
+        _validate(
+          _withOlder(
+            '## Unreleased\n\n### Security\n\n$note\n\n$top### Fixed\n\n',
+          ),
+        ).problems,
+        'CHANGELOG.md:7: "$note": ',
+        naming,
+      ),
+      ['refused'],
+    );
+    check(
+      '$name in a fragment: refused, naming the line',
+      seen(
+        fragmentProblems('bad.md', '### Fixed\n\n- A note.\n$note\n'),
+        'changelog.d/bad.md:4: "$note": ',
+        naming,
+      ),
+      ['refused'],
+    );
+  }
+  for (final note in [
+    '- Security fix: the hole is closed.',
+    '- Security of sessions: tighter.',
+    '- `Security: ` is the prefix of a security note.',
+    '- Insecurity: none.',
+    '- A note on security: it matters.',
+  ]) {
+    check('"$note" is an ordinary note', [
+      ..._validate(fixed(note)).problems,
+      ...fragmentProblems('ok.md', '### Fixed\n\n$note\n'),
+    ], <String>[]);
+  }
+
+  // Among the upgrade notes a security note would stay: refused.
+  const stays = 'a "- Security: " note among the upgrade notes would stay';
+  check(
+    'a "- Security: " note under the upgrade label by hand: refused',
+    seen(
+      _validate(
+        _withOlder('## Unreleased\n\n$top- Security: a hole.\n\n### Fixed\n\n'),
+      ).problems,
+      'CHANGELOG.md:11: "- Security: a hole.": ',
+      stays,
+    ),
+    ['refused'],
+  );
+  check(
+    'a "- Security: " note under "### Upgrade notes" of a fragment: refused',
+    seen(
+      fragmentProblems('bad.md', '### Upgrade notes\n\n- Security: a hole.\n'),
+      'changelog.d/bad.md:3: "- Security: a hole.": ',
+      stays,
+    ),
+    ['refused'],
+  );
+  // Under "### Security" written by hand the prefix is dropped, as from
+  // any other section.
+  check(
+    'a "- Security: " note under "### Security" by hand loses the prefix',
+    _assemble(
+      _withOlder(
+        '## Unreleased\n\n### Security\n\n'
+        '- Security: written with the prefix.\n- Written without it.\n\n'
+        '$top### Fixed\n\n- Security: from the fixes.\n\n',
+      ),
+      const [],
+    ),
+    '### Security\n\n- Written with the prefix.\n- Written without it.\n'
+        '- From the fixes.\n\n',
+  );
+
+  // A file in a directory under changelog.d/ is read, to be refused.
+  check(
+    'a fragment in a directory under changelog.d/: refused, naming it',
+    fragmentProblems('later/c-lost.md', '### Fixed\n\n- A lost note.\n'),
+    [
+      'changelog.d/later/c-lost.md: a fragment is a file of changelog.d/ '
+          'itself; this one is in a directory under it, where no release '
+          'reads it. Move it up.',
+    ],
+  );
+  final directory = Directory.systemTemp.createTempSync('daravel_fragments_');
+  try {
+    for (final name in [
+      'b.md',
+      'README.md',
+      'later/c-lost.md',
+      'later/deep/d.md',
+      'a.md',
+    ]) {
+      File('${directory.path}/$name')
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync('### Fixed\n\n- From $name.\n');
+    }
+    final files = readFragmentFiles(directory);
+    check(
+      'the fragment files: those of the directory by name, README.md left '
+      'out, and those under it by their path',
+      files.keys.toList(),
+      ['a.md', 'b.md', 'later/c-lost.md', 'later/deep/d.md'],
+    );
+    final problems = <String>[];
+    final fragments = readFragments(directory, problems: problems);
+    check(
+      'reading the fragments: two fragments, two files refused for their '
+      'place',
+      [
+        [for (final f in fragments) f.name],
+        [for (final p in problems) p.split(': ').first],
+      ],
+      [
+        ['a', 'b'],
+        ['changelog.d/later/c-lost.md', 'changelog.d/later/deep/d.md'],
+      ],
+    );
+  } finally {
+    directory.deleteSync(recursive: true);
+  }
+}
+
+/// The CHANGELOG.md of a package at a release: `## Unreleased` becomes the
+/// version and loses its "Not on pub.dev yet:" line, exactly, or the file
+/// is refused with its path and line.
+void _packageChangelogChecks(void Function(String, Object?, Object?) check) {
+  const path = 'packages/extra/CHANGELOG.md';
+  const sentence = 'Not on pub.dev yet: first published after 1.0.0.';
+  const older =
+      '## 1.0.0\n\n'
+      'Not on pub.dev yet: a line of an older section, which stays.\n\n'
+      '- Version number aligned with 1.0.0.\n';
+  // The text, whether it is a first release, and the problems.
+  List<Object?> of(String text) {
+    final released = releasePackageChangelog(path, text, '1.1.0');
+    return [released.text, released.firstRelease, released.problems];
+  }
+
+  check(
+    'a package not on pub.dev yet: the one line goes, with the empty line '
+    'after it; the same line of an older section stays',
+    of(
+      '# Changelog\n\n## Unreleased\n\n$sentence\n\n'
+      '- First [P1].\n- Second [P2].\n\n$older',
+    ),
+    [
+      '# Changelog\n\n## 1.1.0\n\n- First [P1].\n- Second [P2].\n\n$older',
+      true,
+      <String>[],
+    ],
+  );
+  check(
+    'the line right above the first note: only the line goes',
+    of('# Changelog\n\n## Unreleased\n\n$sentence\n- First [P1].\n\n$older'),
+    ['# Changelog\n\n## 1.1.0\n\n- First [P1].\n\n$older', true, <String>[]],
+  );
+  check(
+    'the unreleased section as the last of the file',
+    of('# Changelog\n\n## Unreleased\n\n$sentence\n\n- First [P1].\n'),
+    ['# Changelog\n\n## 1.1.0\n\n- First [P1].\n', true, <String>[]],
+  );
+  check(
+    'notes written ahead, without the line: the header alone changes',
+    of('# Changelog\n\n## Unreleased\n\n- Ahead [P1].\n\n$older'),
+    ['# Changelog\n\n## 1.1.0\n\n- Ahead [P1].\n\n$older', false, <String>[]],
+  );
+  const hasVersion =
+      '# Changelog\n\n## Unreleased\n\n$sentence\n\n- Ahead [P1].\n\n'
+      '## 1.1.0\n\n- Written by hand.\n';
+  check('the version there already: the file stays as it is', of(hasVersion), [
+    hasVersion,
+    false,
+    <String>[],
+  ]);
+  check(
+    'neither: the entry of the version goes under "# Changelog"',
+    of('# Changelog\n\n$older'),
+    [
+      '# Changelog\n\n## 1.1.0\n\n'
+          '- Version aligned with Daravel 1.1.0; see the '
+          '[changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).\n\n'
+          '$older',
+      false,
+      <String>[],
+    ],
+  );
+  check(
+    '"## Unreleased" and the line inside a code block of an older note are '
+    'text: the entry goes under "# Changelog"',
+    (of(
+              '# Changelog\n\n## 1.0.0\n\n- An example:\n  ```\n'
+              '## Unreleased\n$sentence\n  ```\n',
+            )[0]
+            as String?)
+        ?.startsWith('# Changelog\n\n## 1.1.0\n\n- Version aligned'),
+    true,
+  );
+
+  // Refused: nothing to write, one problem that names the line.
+  const head = '# Changelog\n\n## Unreleased\n\n';
+  for (final (name, text, naming) in [
+    (
+      'a sentence wrapped over two lines',
+      '${head}Not on pub.dev yet: first published\nafter 1.0.0.\n\n'
+          '- First [P1].\n\n$older',
+      '$path:6: "after 1.0.0." goes on with the "Not on pub.dev yet:" '
+          'sentence of the line above',
+    ),
+    (
+      'two such lines',
+      '$head$sentence\n\nNot on pub.dev yet: once more.\n\n'
+          '- First [P1].\n\n$older',
+      '$path:7: a second "Not on pub.dev yet:" line under "## Unreleased" '
+          '(the first is at line 5)',
+    ),
+    (
+      'the line as all there is',
+      '$head$sentence\n\n$older',
+      '$path:3: "## Unreleased" has no "- " note besides the '
+          '"Not on pub.dev yet:" line: "## 1.1.0" would be an empty section.',
+    ),
+    (
+      'the line and prose, no note',
+      '$head$sentence\n\nIt will bring much.\n\n$older',
+      '$path:3: "## Unreleased" has no "- " note besides the',
+    ),
+    (
+      'an unreleased section with nothing in it',
+      '$head$older',
+      '$path:3: "## Unreleased" has no "- " note: "## 1.1.0" would be an '
+          'empty section.',
+    ),
+    (
+      'the line inside a code block',
+      '$head- First [P1]:\n  ```\n$sentence\n  ```\n\n$older',
+      '$path:7: the "Not on pub.dev yet:" line is inside a code block',
+    ),
+    (
+      '"### Unreleased"',
+      '# Changelog\n\n### Unreleased\n\n$sentence\n\n- First [P1].\n\n$older',
+      '$path:3: "### Unreleased" reads as the header of the unreleased notes',
+    ),
+    (
+      '"## Unreleased " with a space after it',
+      '# Changelog\n\n## Unreleased \n\n- First [P1].\n\n$older',
+      '$path:3: "## Unreleased " reads as the header of the unreleased notes',
+    ),
+    (
+      '"## [Unreleased]"',
+      '# Changelog\n\n## [Unreleased]\n\n- First [P1].\n\n$older',
+      '$path:3: "## [Unreleased]" reads as the header of the unreleased notes',
+    ),
+    (
+      '"## unreleased"',
+      '# Changelog\n\n## unreleased\n\n- First [P1].\n\n$older',
+      '$path:3: "## unreleased" reads as the header of the unreleased notes',
+    ),
+    (
+      '"## Unreleased" twice',
+      '$head- First [P1].\n\n## Unreleased\n\n- Second [P2].\n\n$older',
+      '$path:7: "## Unreleased" is there twice (the first at line 3)',
+    ),
+    (
+      'CRLF line endings',
+      '$head$sentence\n\n- First [P1].\n\n$older'.replaceAll('\n', '\r\n'),
+      '$path:1: the file has a carriage return (CRLF line endings, or a '
+          'stray one).',
+    ),
+    (
+      'a carriage return inside a line',
+      '$head- First [P1].\rmore\n\n$older',
+      '$path:5: the file has a carriage return',
+    ),
+    (
+      'no "# Changelog" header',
+      'Notes without a header.\n',
+      '$path has no "# Changelog" header followed by an empty line',
+    ),
+  ]) {
+    final released = releasePackageChangelog(path, text, '1.1.0');
+    final problems = released.problems.join('\n');
+    check(
+      'a package changelog, $name: refused with one problem that names '
+      'the line, nothing to write',
+      [
+        released.text,
+        released.firstRelease,
+        released.problems.length,
+        problems.startsWith(naming) ? naming : problems,
+      ],
+      [null, false, 1, naming],
+    );
+  }
+
+  // The package changelogs of this repository, at the next minor release:
+  // none is refused, and each that says "Not on pub.dev yet:" under
+  // "## Unreleased" (told here by the text alone) is a first release whose
+  // new section no longer says so.
+  final current = daravelVersionIn(File(versionFile).readAsStringSync());
+  final next = current == null ? null : nextMinorAfter(current);
+  final packages = [
+    for (final entity in Directory('packages').listSync())
+      if (entity is Directory &&
+          File('${entity.path}/CHANGELOG.md').existsSync())
+        entity.path.replaceAll(r'\', '/'),
+  ]..sort();
+  final wrong = <String>[];
+  var first = 0;
+  for (final package in packages) {
+    final text = File('$package/CHANGELOG.md').readAsStringSync();
+    final unpublished = text.contains('\n## Unreleased\n\n$notOnPubDevYet');
+    final released = releasePackageChangelog(
+      '$package/CHANGELOG.md',
+      text,
+      next ?? '',
+    );
+    final written = released.text;
+    if (unpublished) {
+      first++;
+    }
+    if (released.problems.isNotEmpty || written == null) {
+      wrong.add('$package: ${released.problems}');
+    } else if (released.firstRelease != unpublished) {
+      wrong.add('$package: first release ${released.firstRelease}');
+    } else if (!written.contains('\n## $next\n') ||
+        _sectionOf(written, next ?? '').contains(notOnPubDevYet) ||
+        written.contains('## Unreleased')) {
+      wrong.add('$package: ${written.substring(0, 200)}');
+    }
+  }
+  check(
+    'the package changelogs of this repository (${packages.length}, $first '
+    'not on pub.dev yet) are written exactly at $next',
+    [next != null && packages.isNotEmpty, wrong],
+    [true, <String>[]],
+  );
+}
+
+/// The command lines: an argument a tool does not know is refused (64),
+/// nothing is ignored; the preview refuses a version the release refuses.
+Future<void> _commandChecks(
+  void Function(String, Object?, Object?) check,
+) async {
+  final root = _workspace();
+  try {
+    final before = _snapshot(root);
+    (int, String, String) previewOf(List<String> args) {
+      final out = StringBuffer();
+      final err = StringBuffer();
+      final code = previewCommand(args, root: root.path, out: out, err: err);
+      return (code, '$out', '$err');
+    }
+
+    (int, String) releaseOf(List<String> args) {
+      final err = StringBuffer();
+      final code = releaseCommand(
+        args,
+        root: root.path,
+        out: StringBuffer(),
+        err: err,
+      );
+      return (code, '$err');
+    }
+
+    const patch =
+        '## 1.0.1\n\n### Security\n\n- A hole [R3].\n\n'
+        '### Fixed\n\n- By hand [R1].\n- Fragment fix [R2].\n\n'
+        '### Changed\n\n$upgradeLabel\n\n- New name [R4].\n\n';
+    for (final args in [
+      ['--preview', '1.0.1'],
+      ['1.0.1', '--preview'],
+    ]) {
+      check(
+        'changelog.dart ${args.join(' ')}: the section, exit code 0',
+        previewOf(args),
+        (0, patch, ''),
+      );
+    }
+    for (final args in [
+      ['--preview', '--verbose', '1.0.1'],
+      ['--preview', '1.0.1', '--dry-run'],
+      ['--preview', '1.0.1', '1.0.2'],
+      ['--preview', 'next'],
+      ['--preview', '1.0.01'],
+      ['--preview', '1.0.1+1'],
+      ['--preview=1.0.1'],
+      ['1.0.1'],
+      <String>[],
+    ]) {
+      final (code, out, err) = previewOf(args);
+      check(
+        'changelog.dart ${args.join(' ')}: refused as arguments it cannot '
+        'take (64), no section',
+        [
+          code,
+          out,
+          err.contains('Usage: dart run tool/changelog.dart --preview'),
+        ],
+        [64, '', true],
+      );
+    }
+    const backwards =
+        '0.9.9 does not come after 1.0.0, the version the workspace is at: '
+        'a release goes forward (by the order of Semantic Versioning, in '
+        'which a pre-release such as 1.28.0-rc.1 comes before 1.28.0).';
+    for (final (version, line) in [
+      ('1.0.0', 'The workspace is already at 1.0.0.'),
+      ('0.9.9', backwards),
+    ]) {
+      check(
+        'changelog.dart --preview $version: refused as the release is, no '
+        'section',
+        previewOf(['--preview', version]),
+        (1, '', '$line\n'),
+      );
+      check(
+        'release.dart $version: refused with that line',
+        releaseOf([version, '--summary=a', '--summary-id=b']),
+        (1, 'Fix these before the release:\n- $line\nNo file was changed.\n'),
+      );
+    }
+    for (final args in [
+      ['1.0.1', '--summary=a', '--summary-id=b', '--dry-run'],
+      ['--dry-run', '1.0.1', '--summary=a', '--summary-id=b'],
+      ['1.0.1', '--summary=a', '--summary-id=b', '--force'],
+      ['1.0.1', '--summary=a', '--summary-id=b', '--summaryid=c'],
+      ['1.0.1', '1.0.2', '--summary=a', '--summary-id=b'],
+      ['--summary=a', '--summary-id=b'],
+      ['1.0.1', '--summary=a'],
+      ['1.0.01', '--summary=a', '--summary-id=b'],
+      ['1.0.1+1', '--summary=a', '--summary-id=b'],
+      ['v1.0.1', '--summary=a', '--summary-id=b'],
+    ]) {
+      check(
+        'release.dart ${args.join(' ')}: refused as arguments it cannot '
+        'take (64)',
+        releaseOf(args).$1,
+        64,
+      );
+    }
+    check(
+      'the command lines that were refused changed no file',
+      _snapshot(root) == before,
+      true,
+    );
+
+    // What git has does not stop a preview: a fragment being written is
+    // shown; the release waits for it to be committed.
+    final draft = File('${root.path}/changelog.d/c-draft.md')
+      ..writeAsStringSync('### Fixed\n\n- Being written [R9].\n');
+    final (code, out, _) = previewOf(['--preview', '1.0.1']);
+    check(
+      'changelog.dart --preview shows a fragment git does not track yet',
+      [code, out.contains('- Fragment fix [R2].\n- Being written [R9].\n')],
+      [0, true],
+    );
+    final (releaseCode, releaseErrors) = releaseOf([
+      '1.0.1',
+      '--summary=a',
+      '--summary-id=b',
+    ]);
+    check(
+      'release.dart refuses while that fragment is not tracked',
+      [
+        releaseCode,
+        releaseErrors.contains('changelog.d/c-draft.md is not tracked by git'),
+      ],
+      [1, true],
+    );
+    draft.deleteSync();
+
+    // And the command that releases.
+    check(
+      'release.dart 1.0.1 --summary=... --summary-id=...: released',
+      releaseOf(['1.0.1', '--summary=A patch', '--summary-id=Sebuah patch']),
+      (0, ''),
+    );
+    check(
+      'release.dart: the section is the one changelog.dart --preview 1.0.1 '
+      'printed',
+      _sectionOf(File('${root.path}/CHANGELOG.md').readAsStringSync(), '1.0.1'),
+      patch,
+    );
+    check(
+      'changelog_check.dart --base=HEAD after the release: in order',
+      await checkCommand(
+        ['--base=HEAD'],
+        root: root.path,
+        out: StringBuffer(),
+        err: StringBuffer(),
+      ),
+      0,
+    );
+  } on Object catch (e) {
+    check('the command lines', 'threw $e', 'exit codes');
+  } finally {
+    _delete(root);
+  }
+}
+
+/// What git prints is read as UTF-8, like the files: a note with `→` or
+/// `é` on the base is the same note in the working tree. With the code
+/// page of a Windows console they differed, and both rules that compare
+/// the two sides went wrong.
+Future<void> _utf8Checks(void Function(String, Object?, Object?) check) async {
+  final root = _workspace(
+    replace: {
+      'CHANGELOG.md':
+          '# Changelog\n\n## Unreleased\n\n### Added\n\n### Changed\n\n'
+          '$upgradeLabel\n\n- `Naïve` → `Naive`: renamed [R0].\n\n'
+          '### Fixed\n\n- By hand: A → B, café [R1].\n\n'
+          '## 1.0.0\n\n- First.\n',
+      'changelog.d/b-new.md':
+          '### Added\n\n- Security: a hole [R3].\n\n'
+          '### Upgrade notes\n\n- New name `Ünïcode` → hide it [R4].\n',
+      'packages/daravel/lib/daravel.dart':
+          "export 'src/foundation/version.dart';\n",
+    },
+  );
+  try {
+    Future<String> checked({bool fragmentsOnly = false}) async {
+      final out = StringBuffer();
+      final err = StringBuffer();
+      final code = await checkChangelog(
+        root.path,
+        'HEAD~1',
+        out,
+        err,
+        fragmentsOnly: fragmentsOnly,
+      );
+      return '$code $out|$err';
+    }
+
+    File file(String path) => File('${root.path}/$path');
+    file('changelog.d/c-more.md')
+        .writeAsStringSync('### Fixed\n\n- One more: x → y [R5].\n');
+    _commit(root, 'A fragment');
+    check(
+      'notes with "→" and "é" on the base: a change that adds a fragment '
+          'passes --fragments-only',
+      await checked(fragmentsOnly: true),
+      '0 CHANGELOG.md is in order, 3 fragment(s).\n|',
+    );
+
+    file('CHANGELOG.md').writeAsStringSync(
+      file('CHANGELOG.md').readAsStringSync().replaceFirst(
+        'café [R1].\n',
+        'café [R1].\n- One more by hand [R8].\n',
+      ),
+    );
+    _commit(root, 'A note by hand');
+    check(
+      'notes with "→" and "é" on the base: --fragments-only names the one '
+          'note that is new, and no other',
+      await checked(fragmentsOnly: true),
+      '1 |This change leaves more notes under "## Unreleased" of '
+          'CHANGELOG.md than it found. These are new there:\n'
+          '  - One more by hand [R8].\n'
+          'Write new notes in a fragment, changelog.d/<branch>.md, instead '
+          '(changelog.d/README.md); correcting a note that is there is '
+          'fine.\n',
+    );
+
+    final library = file('packages/daravel/lib/daravel.dart');
+    library.writeAsStringSync(
+      "${library.readAsStringSync()}export 'src/x.dart';\n",
+    );
+    _commit(root, 'An export without an upgrade note');
+    final withoutNote = await checked();
+    check(
+      'upgrade notes with "→" on the base: a new export without a new '
+          'upgrade note is refused',
+      withoutNote.startsWith(
+            '1 |This change adds to a package\'s public API:\n'
+            "  packages/daravel/lib/daravel.dart: export 'src/x.dart';\n",
+          )
+          ? 'refused'
+          : withoutNote,
+      'refused',
+    );
+
+    library.writeAsStringSync(
+      "${library.readAsStringSync()}export 'src/y.dart';\n",
+    );
+    file('changelog.d/c-export.md').writeAsStringSync(
+      '### Upgrade notes\n\n- New public name `Y` → hide it [R7].\n',
+    );
+    _commit(root, 'An export with its upgrade note');
+    check(
+      'upgrade notes with "→" on the base: a new export with its upgrade '
+          'note passes',
+      await checked(),
+      '0 CHANGELOG.md is in order, 4 fragment(s) (1 new export line(s), '
+          'upgrade note present).\n|',
+    );
+  } on Object catch (e) {
+    check('text from git as UTF-8', 'threw $e', 'four checks');
   } finally {
     _delete(root);
   }
@@ -2060,12 +3044,17 @@ final class _GeneratedInput {
 /// A release that is refused leaves every file as it was (the release is
 /// run on a small workspace of its own, in a temporary git repository).
 void _releaseChecks(void Function(String, Object?, Object?) check) {
-  // Runs a release after [prepare]; whether the tree stayed as it was.
+  // Runs a release of [version] after [prepare]; whether the tree stayed
+  // as it was. The preview of that version refuses with the same lines,
+  // unless the refusal is about what git has ([previewRefuses] false: a
+  // change that is not committed, a fragment that is not tracked).
   void refusedUntouched(
     String name,
     void Function(Directory root) prepare,
     String naming, {
     bool commit = true,
+    bool? previewRefuses,
+    String version = '1.0.1',
   }) {
     final root = _workspace();
     try {
@@ -2077,7 +3066,7 @@ void _releaseChecks(void Function(String, Object?, Object?) check) {
       final errors = StringBuffer();
       final code = release(
         root.path,
-        '1.0.1',
+        version,
         summary: 'A patch',
         summaryId: 'Sebuah patch',
         out: StringBuffer(),
@@ -2088,6 +3077,29 @@ void _releaseChecks(void Function(String, Object?, Object?) check) {
         [code != 0, '$errors'.contains(naming) ? naming : '$errors'],
         [true, naming],
       );
+      final shown = StringBuffer();
+      final said = StringBuffer();
+      final previewCode = preview(root.path, shown, said, version: version);
+      if (previewRefuses ?? commit) {
+        check(
+          'release, $name: the preview of $version refuses with the same '
+          'lines and prints no section',
+          [
+            previewCode,
+            '$shown',
+            'Fix these before the release:\n'
+                '${'$said'.trimRight().split('\n').map((l) => '- $l\n').join()}'
+                'No file was changed.\n',
+          ],
+          [1, '', '$errors'],
+        );
+      } else {
+        check(
+          'release, $name: the preview is not refused for what git has',
+          [previewCode, '$said'],
+          [0, ''],
+        );
+      }
       check('release, $name: no file changed', _snapshot(root) == before, true);
     } on Object catch (e) {
       check('release, $name: refused', 'threw $e', 'an exit code');
@@ -2193,6 +3205,95 @@ void _releaseChecks(void Function(String, Object?, Object?) check) {
     _validate(star).problems.firstOrNull ?? 'a problem',
   );
 
+  // No note at all: nothing to release, and nothing to preview. A list in
+  // the opening paragraphs is no note.
+  const noNotes =
+      'CHANGELOG.md has no notes under "## Unreleased" and changelog.d/ no '
+      'fragment; write them first.';
+  for (final (name, unreleased) in [
+    ('no note at all', unreleasedTemplate),
+    (
+      'an opening with a list and no note',
+      '## Unreleased\n\nA release:\n\n- point one\n- point two\n\n'
+          '### Added\n\n### Changed\n\n$upgradeLabel\n\n### Fixed\n\n',
+    ),
+  ]) {
+    refusedUntouched(name, (root) {
+      file(root, 'changelog.d/a-fix.md').deleteSync();
+      file(root, 'changelog.d/b-new.md').deleteSync();
+      file(
+        root,
+        'CHANGELOG.md',
+      ).writeAsStringSync('# Changelog\n\n$unreleased## 1.0.0\n\n- First.\n');
+    }, noNotes);
+  }
+
+  // A release goes forward, to a version of Semantic Versioning.
+  for (final (name, version, naming) in [
+    (
+      'the version the workspace is at',
+      '1.0.0',
+      'The workspace is already at 1.0.0.',
+    ),
+    (
+      'a version before the one the workspace is at',
+      '0.9.9',
+      '0.9.9 does not come after 1.0.0, the version the workspace is at',
+    ),
+    (
+      'a pre-release of the version the workspace is at',
+      '1.0.0-rc.1',
+      '1.0.0-rc.1 does not come after 1.0.0, the version the workspace is',
+    ),
+    ('a version with a leading zero', '1.0.01', '"1.0.01" is $notAVersion.'),
+    ('a version with build metadata', '1.0.1+1', '"1.0.1+1" is $notAVersion.'),
+  ]) {
+    refusedUntouched(
+      name,
+      (_) {},
+      naming,
+      commit: false,
+      previewRefuses: true,
+      version: version,
+    );
+  }
+
+  // A package changelog the release could not write exactly.
+  for (final (name, text, naming) in [
+    (
+      'whose "Not on pub.dev yet:" sentence is wrapped',
+      '# Changelog\n\n## Unreleased\n\nNot on pub.dev yet: first published\n'
+          'with the next release.\n\n- First [P1].\n\n## 1.0.0\n\n- First.\n',
+      'packages/extra/CHANGELOG.md:6: "with the next release." goes on with',
+    ),
+    (
+      'with that line as all its unreleased content',
+      '# Changelog\n\n## Unreleased\n\nNot on pub.dev yet: later.\n\n'
+          '## 1.0.0\n\n- First.\n',
+      'packages/extra/CHANGELOG.md:3: "## Unreleased" has no "- " note '
+          'besides the "Not on pub.dev yet:" line',
+    ),
+    (
+      'with "### Unreleased"',
+      '# Changelog\n\n### Unreleased\n\n- First [P1].\n\n'
+          '## 1.0.0\n\n- First.\n',
+      'packages/extra/CHANGELOG.md:3: "### Unreleased" reads as the header',
+    ),
+    (
+      'with CRLF line endings',
+      '# Changelog\r\n\r\n## 1.0.0\r\n\r\n- First.\r\n',
+      'packages/extra/CHANGELOG.md:1: the file has a carriage return (CRLF '
+          'line endings',
+    ),
+  ]) {
+    refusedUntouched(
+      'a package changelog $name',
+      (root) =>
+          file(root, 'packages/extra/CHANGELOG.md').writeAsStringSync(text),
+      naming,
+    );
+  }
+
   // And one that goes through, from the first check to the last file. A
   // file git does not track is no change to a tracked one.
   final root = _workspace();
@@ -2278,24 +3379,66 @@ Future<void> _entryPointChecks(
   const top =
       '# Changelog\n\n## Unreleased\n\n### Added\n\n### Changed\n\n'
       '$upgradeLabel\n\n### Fixed\n\n';
-  for (final (name, changelog, naming) in [
+  for (final (name, replace, naming) in [
     (
       'a section of a later version under "## Unreleased"',
-      '$top- By hand [R1].\n\n## 1.0.1\n\n### Security\n\n- A hole [R5].\n\n'
-          '## 1.0.0\n\n- First.\n',
+      {
+        'CHANGELOG.md':
+            '$top- By hand [R1].\n\n## 1.0.1\n\n### Security\n\n'
+            '- A hole [R5].\n\n## 1.0.0\n\n- First.\n',
+      },
       'CHANGELOG.md:15: "## 1.0.1" under "## Unreleased" is neither',
     ),
     (
       'a line of a note that reads as a version header',
-      '$top- By hand [R1].\n## 2.0.0 will drop it\n\n- Another [R5].\n\n'
-          '## 1.0.0\n\n- First.\n',
+      {
+        'CHANGELOG.md':
+            '$top- By hand [R1].\n## 2.0.0 will drop it\n\n- Another [R5].\n\n'
+            '## 1.0.0\n\n- First.\n',
+      },
       'CHANGELOG.md:14: "## 2.0.0 will drop it" under "## Unreleased" is',
     ),
+    // Notes that would hide: lost, empty, or left out of "### Security".
+    (
+      'a fragment in a directory under changelog.d/',
+      {'changelog.d/later/c-lost.md': '### Fixed\n\n- A lost note [R9].\n'},
+      'changelog.d/later/c-lost.md: a fragment is a file of changelog.d/ '
+          'itself',
+    ),
+    (
+      'a note without text in a fragment',
+      {'changelog.d/c-empty.md': '### Fixed\n\n- A note [R9].\n- \n'},
+      'changelog.d/c-empty.md:4: "- ": the note is empty.',
+    ),
+    (
+      'a security note with a misspelt prefix in a fragment',
+      {'changelog.d/c-hole.md': '### Fixed\n\n- security: a hole [R9].\n'},
+      'changelog.d/c-hole.md:3: "- security: a hole [R9].": a security '
+          'note starts with exactly "- Security: "',
+    ),
+    (
+      'a security note with emphasis by hand',
+      {
+        'CHANGELOG.md':
+            '$top- **Security:** a hole [R9].\n\n## 1.0.0\n\n- First.\n',
+      },
+      'CHANGELOG.md:13: "- **Security:** a hole [R9].": a security note '
+          'starts with exactly "- Security: "',
+    ),
+    (
+      'a "- Security: " note among the upgrade notes of a fragment',
+      {
+        'changelog.d/c-hole.md':
+            '### Upgrade notes\n\n- Security: a hole [R9].\n',
+      },
+      'changelog.d/c-hole.md:3: "- Security: a hole [R9].": a '
+          '"- Security: " note among the upgrade notes would stay there.',
+    ),
   ]) {
-    final root = _workspace(replace: {'CHANGELOG.md': changelog});
+    final root = _workspace(replace: replace);
     try {
       final problems = _validate(
-        changelog,
+        File('${root.path}/CHANGELOG.md').readAsStringSync(),
         fragments: readFragmentFiles(Directory('${root.path}/changelog.d')),
       ).problems;
       final text = problems.map((p) => '$p\n').join();
@@ -2428,7 +3571,13 @@ Directory _workspace({Map<String, String> replace = const {}}) {
 }
 
 String _git(Directory root, List<String> args) {
-  final result = Process.runSync('git', args, workingDirectory: root.path);
+  final result = Process.runSync(
+    'git',
+    args,
+    workingDirectory: root.path,
+    stdoutEncoding: gitText,
+    stderrEncoding: gitMessage,
+  );
   if (result.exitCode != 0) {
     throw StateError('git ${args.join(' ')} failed: ${result.stderr}');
   }
