@@ -22,55 +22,97 @@ import 'publish_checks.dart';
 /// release notes themselves are written by hand under `## Unreleased`, or
 /// one fragment per pull request in `changelog.d/` (assembled into the
 /// version and removed with `git rm`), before; the tool refuses to run
-/// without them. The version's notes start with the opening paragraph
+/// without them. The version's notes start with the opening paragraphs
 /// (text above the first sub-header of `## Unreleased`, written by hand;
 /// `--summary` is only the release table's line), then `### Security`
 /// (notes that start with `Security: `). The other sections follow in the
 /// order of the kind of release (`releaseSections` in tool/changelog.dart):
-/// a patch (`1.27.9`) has `### Fixed`, `### Added`, `### Changed`, as the
-/// 1.27.x patches; a minor or major release (`1.28.0`) has `### Added`,
-/// `### Changed`, `### Fixed`, as the 1.x minors. Sub-headers left empty
+/// a patch (`1.27.9`) has `### Fixed`, `### Added`, `### Changed`, as
+/// 1.27.5 to 1.27.8; a minor or major release (`1.28.0`) has `### Added`,
+/// `### Changed`, `### Fixed`, as 1.24.0 to 1.27.0. Sub-headers left empty
 /// are dropped, and a fresh empty `## Unreleased` (tool/changelog.dart)
 /// goes back on top.
 ///
+/// The version is one of Semantic Versioning (`1.28.0`, `1.28.0-rc.1`; no
+/// leading zeros, no `+build`) and comes after the version the workspace
+/// is at. A pre-release takes every note and fragment there is, like any
+/// release: `1.28.0` after `1.28.0-rc.1` has only what was written since.
+///
 /// A package that was not on pub.dev yet says so under `## Unreleased` of
 /// its own CHANGELOG.md (a line that starts with `Not on pub.dev yet:`);
-/// the release that turns that section into the version removes the line.
+/// the release that turns that section into the version removes the line
+/// (`releasePackageChangelog`).
 ///
 /// Everything is checked before the first file is written ([planRelease]):
-/// a release that is refused leaves the tree as it was.
+/// a release that is refused leaves the tree as it was. An option the tool
+/// does not know is refused as well (exit code 64): there is no dry run
+/// but `dart run tool/changelog.dart --preview <version>`, which refuses
+/// what this would refuse and prints the notes.
 ///
 /// Afterwards: review `git diff`, commit `Release <version>`, push, wait for
 /// CI, then `git tag -a v<version>` and push the tag (publish.yml).
 void main(List<String> args) {
-  final version = args.where((a) => !a.startsWith('--')).firstOrNull;
+  exitCode = releaseCommand(args);
+}
+
+const String _releaseUsage =
+    'Usage: dart run tool/release.dart <version> '
+    '--summary="..." --summary-id="..."';
+
+/// `dart run tool/release.dart` with [args], in the workspace under [root]
+/// (the current directory by default); the exit code. 64 for arguments it
+/// cannot take: an option other than `--summary=` and `--summary-id=`
+/// (nothing is ignored: `--dry-run` would otherwise release), no version
+/// or more than one, a version that is not one, a summary missing.
+int releaseCommand(
+  List<String> args, {
+  String? root,
+  StringSink? out,
+  StringSink? err,
+}) {
+  final errors = err ?? stderr;
   String? option(String name) => args
       .where((a) => a.startsWith('--$name='))
       .map((a) => a.substring(name.length + 3))
       .firstOrNull;
-  if (version == null || !releaseVersion.hasMatch(version)) {
-    stderr.writeln(
-      'Usage: dart run tool/release.dart <version> '
-      '--summary="..." --summary-id="..."',
+  final unknown = [
+    for (final a in args)
+      if (a.startsWith('--') &&
+          !a.startsWith('--summary=') &&
+          !a.startsWith('--summary-id='))
+        a,
+  ];
+  if (unknown.isNotEmpty) {
+    errors.writeln(
+      'Unknown option ${unknown.join(', ')}: nothing was done.\n'
+      '$_releaseUsage',
     );
-    exitCode = 64;
-    return;
+    return 64;
+  }
+  final versions = args.where((a) => !a.startsWith('--')).toList();
+  if (versions.length != 1 || !releaseVersion.hasMatch(versions.single)) {
+    errors.writeln(
+      '${versions.length == 1 ? '"${versions.single}" is $notAVersion.\n' : ''}'
+      '$_releaseUsage',
+    );
+    return 64;
   }
   final summary = option('summary');
   final summaryId = option('summary-id');
   if (summary == null || summaryId == null) {
-    stderr.writeln(
+    errors.writeln(
       'Give --summary and --summary-id: one line for the release table of '
       'docs/guide/releases.md and docs/guide/id/releases.md.',
     );
-    exitCode = 64;
-    return;
+    return 64;
   }
-  exitCode = release(
-    Directory.current.path,
-    version,
+  return release(
+    root ?? Directory.current.path,
+    versions.single,
     summary: summary,
     summaryId: summaryId,
+    out: out,
+    err: err,
   );
 }
 
@@ -78,46 +120,16 @@ const String _bugReport = '.github/ISSUE_TEMPLATE/bug_report.yml';
 const String _releases = 'docs/guide/releases.md';
 const String _releasesId = 'docs/guide/id/releases.md';
 
-/// How the CHANGELOG.md of a package that is not on pub.dev yet says so
-/// under its `## Unreleased`: one line that starts with this. It keeps
-/// `dart pub publish --dry-run` content (a package's changelog must name
-/// its current version) until the package's first release, which removes
-/// it ([planRelease]).
-const String notOnPubDevYet = 'Not on pub.dev yet:';
-
-/// [changelog] of a package without the [notOnPubDevYet] line (and the
-/// empty line after it) in its `## <version>` section; other sections are
-/// left as they are.
-String _withoutNotOnPubDevYet(String changelog, String version) {
-  final start = changelog.indexOf('## $version\n');
-  if (start == -1) {
-    return changelog;
-  }
-  final next = changelog.indexOf('\n## ', start);
-  final end = next == -1 ? changelog.length : next + 1;
-  return changelog.replaceRange(
-    start,
-    end,
-    changelog
-        .substring(start, end)
-        .replaceFirst(
-          RegExp(
-            '^${RegExp.escape(notOnPubDevYet)}[^\\n]*\\n\\n?',
-            multiLine: true,
-          ),
-          '',
-        ),
-  );
-}
-
 /// What a release of the workspace under a root directory would do,
 /// worked out without writing anything ([planRelease]).
 final class ReleasePlan {
   /// A plan from [current] with [writes] and [fragments], or [problems].
   const ReleasePlan({
     required this.current,
+    required this.version,
     required this.members,
     required this.writes,
+    required this.notes,
     required this.fragments,
     required this.firstReleases,
     required this.problems,
@@ -126,11 +138,18 @@ final class ReleasePlan {
   /// The version the workspace is at (null when it could not be read).
   final String? current;
 
+  /// The version the plan releases (null when it could not be decided).
+  final String? version;
+
   /// The workspace members, as the root pubspec lists them.
   final List<String> members;
 
   /// The files to write, path (from the root) → new text.
   final Map<String, String> writes;
+
+  /// The notes of [version] as CHANGELOG.md gets them under
+  /// `## <version>` (null when they were refused): what `--preview` prints.
+  final String? notes;
 
   /// The fragments to remove with `git rm`, paths from the root.
   final List<String> fragments;
@@ -149,7 +168,8 @@ final class ReleasePlan {
 ///
 /// - [version] is a version (`releaseVersion`): its kind, patch or not,
 ///   decides the order of the notes;
-/// - `daravelVersion` is declared and is not [version] yet;
+/// - `daravelVersion` is declared, is a version too, and [version] comes
+///   after it (`compareReleaseVersions`): a release goes forward;
 /// - no tracked file has a change that is not committed: the release
 ///   commit contains only what the tool writes;
 /// - CHANGELOG.md and the fragments pass `validateReleaseInput` and hold a
@@ -158,16 +178,35 @@ final class ReleasePlan {
 ///   uncommitted change);
 /// - every workspace pubspec is there with its `name:` and the current
 ///   `version:` line; the bug report template has its placeholder;
-/// - every package's CHANGELOG.md is there with `## Unreleased`, the
-///   version, or the `# Changelog` header the entry goes under; one whose
-///   `## Unreleased` becomes the version loses its [notOnPubDevYet] line
-///   ([ReleasePlan.firstReleases]);
+/// - every package's CHANGELOG.md is there and `releasePackageChangelog`
+///   can do exactly what it is asked: `## Unreleased` becomes the version
+///   without its [notOnPubDevYet] line ([ReleasePlan.firstReleases]), the
+///   version is there already, or the entry goes under `# Changelog`;
 /// - both release pages of the guide are there with a row in their table.
 ReleasePlan planRelease(
   String root,
   String version, {
   required String summary,
   required String summaryId,
+}) => _plan(
+  root,
+  version,
+  summary: summary,
+  summaryId: summaryId,
+  committed: true,
+);
+
+/// [planRelease]; without [version], of the next minor release after the
+/// version the workspace is at. Without [committed] the two checks of what
+/// git has are left out (a change that is not committed, a fragment git
+/// does not track or would not remove): a preview shows the notes of a
+/// fragment while it is being written.
+ReleasePlan _plan(
+  String root,
+  String? version, {
+  required String summary,
+  required String summaryId,
+  required bool committed,
 }) {
   final problems = <String>[];
   final writes = <String, String>{};
@@ -183,19 +222,23 @@ ReleasePlan planRelease(
 
   ReleasePlan plan({
     String? current,
+    String? target,
+    String? notes,
     List<String> members = const [],
     List<String> fragments = const [],
   }) => ReleasePlan(
     current: current,
+    version: target,
     members: members,
     writes: writes,
+    notes: notes,
     fragments: fragments,
     firstReleases: firstReleases,
     problems: problems,
   );
 
-  if (!releaseVersion.hasMatch(version)) {
-    problems.add('"$version" is not a version (1.2.3, or 1.2.3-beta.1).');
+  if (version != null && !releaseVersion.hasMatch(version)) {
+    problems.add('"$version" is $notAVersion.');
     return plan();
   }
   final versionSource = read(versionFile);
@@ -208,16 +251,36 @@ ReleasePlan planRelease(
     }
     return plan();
   }
-  if (current == version) {
-    problems.add('The workspace is already at $version.');
-    return plan(current: current);
+  if (!releaseVersion.hasMatch(current)) {
+    problems.add(
+      '$versionFile declares daravelVersion as "$current", which is '
+      '$notAVersion: a release must know that it comes after it.',
+    );
+    return plan();
+  }
+  final target = version ?? nextMinorAfter(current)!;
+  final order = compareReleaseVersions(target, current);
+  if (order == 0) {
+    problems.add('The workspace is already at $target.');
+    return plan(current: current, target: target);
+  }
+  if (order < 0) {
+    problems.add(
+      '$target does not come after $current, the version the workspace is '
+      'at: a release goes forward (by the order of Semantic Versioning, in '
+      'which a pre-release such as 1.28.0-rc.1 comes before 1.28.0).',
+    );
+    return plan(current: current, target: target);
   }
 
-  problems.addAll(_uncommittedChanges(root));
+  if (committed) {
+    problems.addAll(_uncommittedChanges(root));
+  }
 
   // The notes: CHANGELOG.md and one fragment per pull request, in the
   // order of the version's kind (patch, or minor and major).
   String? changelog;
+  String? notes;
   var fragments = const <String>[];
   if (File('$root/CHANGELOG.md').existsSync()) {
     final input = readReleaseInput(root: root);
@@ -226,9 +289,15 @@ ReleasePlan planRelease(
       try {
         changelog = releaseChangelog(
           input.changelog,
-          version,
+          target,
           currentVersion: current,
           fragments: input.fragments,
+        );
+        notes = assembleRelease(
+          input.changelog,
+          input.fragments,
+          currentVersion: current,
+          version: target,
         );
       } on StateError catch (e) {
         problems.add(e.message);
@@ -236,7 +305,9 @@ ReleasePlan planRelease(
       fragments = [
         for (final f in input.fragments) '$fragmentsDirectory/${f.name}.md',
       ];
-      problems.addAll(_fragmentRemovalProblems(root, fragments));
+      if (committed) {
+        problems.addAll(_fragmentRemovalProblems(root, fragments));
+      }
     }
   } else {
     problems.add('CHANGELOG.md is missing.');
@@ -277,16 +348,16 @@ ReleasePlan planRelease(
       continue;
     }
     writes[path] = text
-        .replaceFirst(ownVersion, 'version: $version')
-        .replaceAllMapped(dependency, (m) => '${m[1]}: ^$version');
+        .replaceFirst(ownVersion, 'version: $target')
+        .replaceAllMapped(dependency, (m) => '${m[1]}: ^$target');
   }
-  writes[versionFile] = versionSource!.replaceFirst("'$current'", "'$version'");
+  writes[versionFile] = versionSource!.replaceFirst("'$current'", "'$target'");
   final bugReport = read(_bugReport);
   if (bugReport != null) {
     if (bugReport.contains('placeholder: $current')) {
       writes[_bugReport] = bugReport.replaceFirst(
         'placeholder: $current',
-        'placeholder: $version',
+        'placeholder: $target',
       );
     } else {
       problems.add('$_bugReport does not contain "placeholder: $current".');
@@ -299,38 +370,22 @@ ReleasePlan planRelease(
 
   for (final member in members.where((m) => m.startsWith('packages/'))) {
     final path = '$member/CHANGELOG.md';
-    var text = read(path);
+    final text = read(path);
     if (text == null) {
       continue;
     }
-    // Notes written ahead under `## Unreleased` become the version's.
-    if (text.contains('## Unreleased\n') && !text.contains('## $version\n')) {
-      text = text.replaceFirst('## Unreleased\n', '## $version\n');
-      // A package not yet on pub.dev says so under `## Unreleased`;
-      // released, the sentence no longer holds.
-      final published = _withoutNotOnPubDevYet(text, version);
-      if (published != text) {
+    // Notes written ahead under `## Unreleased` become the version's, a
+    // package not yet on pub.dev stops saying so, or the version gets an
+    // entry: whatever cannot be done exactly is a problem instead.
+    final released = releasePackageChangelog(path, text, target);
+    problems.addAll(released.problems);
+    final written = released.text;
+    if (written != null) {
+      writes[path] = written;
+      if (released.firstRelease) {
         firstReleases.add(path);
-        text = published;
       }
     }
-    if (!text.contains('## $version\n')) {
-      if (!text.contains('# Changelog\n\n')) {
-        problems.add(
-          '$path has no "# Changelog" header followed by an empty line '
-          '(the entry of $version goes under it), nor "## Unreleased" or '
-          '"## $version".',
-        );
-        continue;
-      }
-      text = text.replaceFirst(
-        '# Changelog\n\n',
-        '# Changelog\n\n## $version\n\n'
-            '- Version aligned with Daravel $version; see the '
-            '[changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).\n\n',
-      );
-    }
-    writes[path] = text;
   }
 
   final row = RegExp(r'^\| `[^`]+` \|', multiLine: true);
@@ -347,10 +402,16 @@ ReleasePlan planRelease(
     writes[path] = page.replaceRange(
       first.start,
       first.start,
-      '| `$version` | $text |\n',
+      '| `$target` | $text |\n',
     );
   }
-  return plan(current: current, members: members, fragments: fragments);
+  return plan(
+    current: current,
+    target: target,
+    notes: notes,
+    members: members,
+    fragments: fragments,
+  );
 }
 
 /// The problem when a tracked file under [root] has a change that is not
@@ -360,11 +421,13 @@ ReleasePlan planRelease(
 /// release started from. Files git does not track do not count (a
 /// fragment among them is refused by [_fragmentRemovalProblems]).
 List<String> _uncommittedChanges(String root) {
-  final status = Process.runSync('git', [
-    'status',
-    '--porcelain',
-    '--untracked-files=no',
-  ], workingDirectory: root);
+  final status = Process.runSync(
+    'git',
+    ['status', '--porcelain', '--untracked-files=no'],
+    workingDirectory: root,
+    stdoutEncoding: gitText,
+    stderrEncoding: gitMessage,
+  );
   if (status.exitCode != 0) {
     return [
       '"git status" failed, so the tree cannot be checked for changes that '
@@ -385,12 +448,13 @@ List<String> _uncommittedChanges(String root) {
 List<String> _fragmentRemovalProblems(String root, List<String> fragments) {
   final problems = <String>[];
   for (final path in fragments) {
-    final tracked = Process.runSync('git', [
-      'ls-files',
-      '--error-unmatch',
-      '--',
-      path,
-    ], workingDirectory: root);
+    final tracked = Process.runSync(
+      'git',
+      ['ls-files', '--error-unmatch', '--', path],
+      workingDirectory: root,
+      stdoutEncoding: gitText,
+      stderrEncoding: gitMessage,
+    );
     if (tracked.exitCode != 0) {
       problems.add(
         '$path is not tracked by git: commit it first (the release removes '
@@ -399,13 +463,13 @@ List<String> _fragmentRemovalProblems(String root, List<String> fragments) {
     }
   }
   if (problems.isEmpty && fragments.isNotEmpty) {
-    final removable = Process.runSync('git', [
-      'rm',
-      '--dry-run',
-      '-q',
-      '--',
-      ...fragments,
-    ], workingDirectory: root);
+    final removable = Process.runSync(
+      'git',
+      ['rm', '--dry-run', '-q', '--', ...fragments],
+      workingDirectory: root,
+      stdoutEncoding: gitText,
+      stderrEncoding: gitMessage,
+    );
     if (removable.exitCode != 0) {
       problems.add(
         '"git rm" would refuse the fragments; commit or discard their '
@@ -415,6 +479,13 @@ List<String> _fragmentRemovalProblems(String root, List<String> fragments) {
   }
   return problems;
 }
+
+/// What the publish checks say of the workspace under [root]: a package
+/// without an example or a publish step, or published before its
+/// dependencies, loses pub points (Blueprint #55). Not asked when [plan]
+/// could not read the version the workspace is at.
+List<String> _publishProblemsFor(String root, ReleasePlan plan) =>
+    plan.current == null ? const [] : publishProblems(root);
 
 /// Releases [version] in the workspace under [root]; the exit code. What
 /// it says goes to [out] and [err] (stdout and stderr by default).
@@ -441,15 +512,7 @@ int release(
     summary: summary,
     summaryId: summaryId,
   );
-  if (plan.current == version) {
-    errors.writeln('The workspace is already at $version.');
-    return 1;
-  }
-  // A package without an example or a publish step, or published before
-  // its dependencies, loses pub points (Blueprint #55).
-  final publish = plan.current == null
-      ? const <String>[]
-      : publishProblems(root);
+  final publish = _publishProblemsFor(root, plan);
   if (publish.isNotEmpty) {
     errors.writeln(
       'Fix these before the release (dart run tool/publish_checks.dart):',
@@ -474,12 +537,13 @@ int release(
   const restoreFragments =
       'git restore --staged --worktree -- $fragmentsDirectory';
   if (plan.fragments.isNotEmpty) {
-    final removed = Process.runSync('git', [
-      'rm',
-      '-q',
-      '--',
-      ...plan.fragments,
-    ], workingDirectory: root);
+    final removed = Process.runSync(
+      'git',
+      ['rm', '-q', '--', ...plan.fragments],
+      workingDirectory: root,
+      stdoutEncoding: gitText,
+      stderrEncoding: gitMessage,
+    );
     if (removed.exitCode != 0) {
       errors.writeln(
         'git rm of the fragments failed: ${removed.stderr}\n'
@@ -522,6 +586,87 @@ ${first}Next:
   git commit -am "Release $version"
   git push                                # wait for CI, then:
   git tag -a v$version -m "Daravel $version" && git push origin v$version''');
+  return 0;
+}
+
+const String _previewUsage =
+    'Usage: dart run tool/changelog.dart --preview [<version>]\n'
+    'The version (1.28.0, 1.27.9) decides the order of the sections; '
+    'without one, the next minor release is shown.';
+
+/// `dart run tool/changelog.dart` with [args], in the workspace under
+/// [root]; the exit code. 64 for arguments it cannot take: no `--preview`,
+/// any other option (nothing is ignored), more than one version, a version
+/// that is not one.
+int previewCommand(
+  List<String> args, {
+  String root = '.',
+  StringSink? out,
+  StringSink? err,
+}) {
+  final errors = err ?? stderr;
+  final unknown = [
+    for (final a in args)
+      if (a.startsWith('--') && a != '--preview') a,
+  ];
+  final versions = args.where((a) => !a.startsWith('--')).toList();
+  if (unknown.isNotEmpty) {
+    errors.writeln('Unknown option ${unknown.join(', ')}.\n$_previewUsage');
+    return 64;
+  }
+  if (!args.contains('--preview') ||
+      versions.length > 1 ||
+      versions.any((v) => !releaseVersion.hasMatch(v))) {
+    errors.writeln(
+      '${versions.length == 1 && !releaseVersion.hasMatch(versions.single) ? '"${versions.single}" is $notAVersion.\n' : ''}'
+      '$_previewUsage',
+    );
+    return 64;
+  }
+  return preview(root, out ?? stdout, errors, version: versions.firstOrNull);
+}
+
+/// The preview of the repository under [root], to [out]: the section of
+/// [version] as a release writes it, under `## <version>`; the exit code.
+///
+/// It refuses what `tool/release.dart` would refuse for that version, with
+/// the same lines to [err] and exit code 1: the plan of the release is
+/// made ([planRelease]) and the publish checks are asked, only nothing is
+/// written. So a version that does not come after the one the workspace is
+/// at, input that is refused, no note at all, a package changelog the
+/// release could not write: none of them prints a section. The one
+/// difference is what git has: a change that is not committed and a
+/// fragment that is not tracked yet are no problem here, since a preview
+/// is for notes while they are written.
+///
+/// Without [version] the next minor release after the version the
+/// workspace is at is shown, and [err] receives one line that names it and
+/// says how to see a patch.
+int preview(String root, StringSink out, StringSink err, {String? version}) {
+  final plan = _plan(
+    root,
+    version,
+    summary: '',
+    summaryId: '',
+    committed: false,
+  );
+  final problems = [...plan.problems, ..._publishProblemsFor(root, plan)];
+  for (final problem in problems) {
+    err.writeln(problem);
+  }
+  final shown = plan.version;
+  final notes = plan.notes;
+  if (problems.isNotEmpty || shown == null || notes == null) {
+    return 1;
+  }
+  out.write('## $shown\n\n$notes');
+  if (version == null) {
+    err.writeln(
+      'Shown as $shown, the next minor release after ${plan.current} '
+      '(sections: ${releaseSections(shown).join(', ')}). A patch has '
+      'another order: dart run tool/changelog.dart --preview <version>.',
+    );
+  }
   return 0;
 }
 

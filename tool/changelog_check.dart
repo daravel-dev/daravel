@@ -15,8 +15,10 @@ import 'changelog.dart';
 ///   (`packages/<pkg>/lib/*.dart`) also adds an upgrade note, under the
 ///   upgrade label or under `### Upgrade notes` of a fragment, since a new
 ///   public name can break an application that declares the same name;
-/// - with `--fragments-only`, the change adds no note to `## Unreleased` of
-///   CHANGELOG.md: notes go in `changelog.d/` (`addedUnreleasedNotes`).
+/// - with `--fragments-only`, the change leaves no more notes written by
+///   hand under `## Unreleased` of CHANGELOG.md than the base has: new
+///   notes go in `changelog.d/`. Correcting or removing a note there is
+///   allowed, and so is the opening paragraph (`addedUnreleasedNotes`).
 ///
 /// ```bash
 /// dart run tool/changelog_check.dart               # against origin/main
@@ -24,17 +26,48 @@ import 'changelog.dart';
 /// dart run tool/changelog_check.dart --fragments-only
 /// ```
 ///
-/// Exits 1 with the problems, 0 when there are none.
+/// On Windows, through the `fvm` shim (a batch file), write `--base=HEAD~1`:
+/// the caret of `HEAD^1` is the shell's escape character there and never
+/// reaches the tool.
+///
+/// Exits 1 with the problems, 0 when there are none, 2 when git fails, and
+/// 64 for an argument it does not know (nothing is ignored).
 Future<void> main(List<String> args) async {
-  final given = args
-      .where((a) => a.startsWith('--base='))
-      .map((a) => a.substring(7))
-      .firstOrNull;
-  exitCode = await checkChangelog(
-    '.',
-    given,
-    stdout,
-    stderr,
+  exitCode = await checkCommand(args);
+}
+
+/// `dart run tool/changelog_check.dart` with [args], in the repository
+/// under [root]; the exit code. 64 for an argument other than
+/// `--base=<commit>` and `--fragments-only`.
+Future<int> checkCommand(
+  List<String> args, {
+  String root = '.',
+  StringSink? out,
+  StringSink? err,
+}) async {
+  final errors = err ?? stderr;
+  final unknown = [
+    for (final a in args)
+      if (a != '--fragments-only' &&
+          !(a.startsWith('--base=') && a.length > '--base='.length))
+        a,
+  ];
+  if (unknown.isNotEmpty) {
+    errors.writeln(
+      'Unknown argument ${unknown.join(', ')}.\n'
+      'Usage: dart run tool/changelog_check.dart [--base=<commit>] '
+      '[--fragments-only]',
+    );
+    return 64;
+  }
+  return checkChangelog(
+    root,
+    args
+        .where((a) => a.startsWith('--base='))
+        .map((a) => a.substring(7))
+        .firstOrNull,
+    out ?? stdout,
+    errors,
     fragmentsOnly: args.contains('--fragments-only'),
   );
 }
@@ -42,8 +75,8 @@ Future<void> main(List<String> args) async {
 /// The check of the repository under [root] against commit [base] (the
 /// merge base with `origin/main` when null): what is in order to [out],
 /// the problems to [err]. The exit code: 1 with problems, 2 when git
-/// fails. With [fragmentsOnly], a note the change adds to `## Unreleased`
-/// of CHANGELOG.md is a problem.
+/// fails. With [fragmentsOnly], a change that leaves more notes by hand
+/// under `## Unreleased` of CHANGELOG.md than [base] has is a problem.
 Future<int> checkChangelog(
   String root,
   String? base,
@@ -98,10 +131,11 @@ Future<String> _check(
     );
     if (added.isNotEmpty) {
       problems.add(
-        'This change adds notes to "## Unreleased" of CHANGELOG.md:\n'
+        'This change leaves more notes under "## Unreleased" of '
+        'CHANGELOG.md than it found. These are new there:\n'
         '${added.map((l) => '  ${l.length > 100 ? '${l.substring(0, 100)}...' : l}').join('\n')}\n'
-        'Write them in a fragment, changelog.d/<branch>.md, instead '
-        '(changelog.d/README.md).',
+        'Write new notes in a fragment, changelog.d/<branch>.md, instead '
+        '(changelog.d/README.md); correcting a note that is there is fine.',
       );
     }
   }
@@ -153,12 +187,13 @@ Future<String> _check(
 /// The valid fragments of `changelog.d/` at commit [ref] (none before the
 /// directory existed).
 Future<List<Fragment>> _fragmentsAt(String root, String ref) async {
-  final listing = await Process.run('git', [
-    'ls-tree',
-    '--name-only',
-    ref,
-    '$fragmentsDirectory/',
-  ], workingDirectory: root);
+  final listing = await Process.run(
+    'git',
+    ['ls-tree', '--name-only', ref, '$fragmentsDirectory/'],
+    workingDirectory: root,
+    stdoutEncoding: gitText,
+    stderrEncoding: gitMessage,
+  );
   if (listing.exitCode != 0) {
     return const [];
   }
@@ -183,8 +218,17 @@ final class _GitFailure implements Exception {
   final String message;
 }
 
+/// What git prints for [args] under [root], read as UTF-8 like the files
+/// it is compared with (`gitText`): a note with `→` in a commit is then
+/// the same note as in the working tree, on Windows too.
 Future<String> _git(String root, List<String> args) async {
-  final result = await Process.run('git', args, workingDirectory: root);
+  final result = await Process.run(
+    'git',
+    args,
+    workingDirectory: root,
+    stdoutEncoding: gitText,
+    stderrEncoding: gitMessage,
+  );
   if (result.exitCode != 0) {
     throw _GitFailure('git ${args.join(' ')} failed: ${result.stderr}');
   }
