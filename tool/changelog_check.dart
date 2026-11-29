@@ -14,11 +14,14 @@ import 'changelog.dart';
 /// - a change that adds an `export` to a package's top-level library
 ///   (`packages/<pkg>/lib/*.dart`) also adds an upgrade note, under the
 ///   upgrade label or under `### Upgrade notes` of a fragment, since a new
-///   public name can break an application that declares the same name.
+///   public name can break an application that declares the same name;
+/// - with `--fragments-only`, the change adds no note to `## Unreleased` of
+///   CHANGELOG.md: notes go in `changelog.d/` (`addedUnreleasedNotes`).
 ///
 /// ```bash
 /// dart run tool/changelog_check.dart               # against origin/main
 /// dart run tool/changelog_check.dart --base=HEAD^1 # CI: the PR merge commit
+/// dart run tool/changelog_check.dart --fragments-only
 /// ```
 ///
 /// Exits 1 with the problems, 0 when there are none.
@@ -27,25 +30,34 @@ Future<void> main(List<String> args) async {
       .where((a) => a.startsWith('--base='))
       .map((a) => a.substring(7))
       .firstOrNull;
-  exitCode = await checkChangelog('.', given, stdout, stderr);
+  exitCode = await checkChangelog(
+    '.',
+    given,
+    stdout,
+    stderr,
+    fragmentsOnly: args.contains('--fragments-only'),
+  );
 }
 
 /// The check of the repository under [root] against commit [base] (the
 /// merge base with `origin/main` when null): what is in order to [out],
 /// the problems to [err]. The exit code: 1 with problems, 2 when git
-/// fails.
+/// fails. With [fragmentsOnly], a note the change adds to `## Unreleased`
+/// of CHANGELOG.md is a problem.
 Future<int> checkChangelog(
   String root,
   String? base,
   StringSink out,
-  StringSink err,
-) async {
+  StringSink err, {
+  bool fragmentsOnly = false,
+}) async {
   try {
     final problems = <String>[];
     final summary = await _check(
       root,
       base ?? (await _git(root, ['merge-base', 'origin/main', 'HEAD'])).trim(),
       problems,
+      fragmentsOnly: fragmentsOnly,
     );
     if (problems.isEmpty) {
       out.writeln(summary);
@@ -62,12 +74,37 @@ Future<int> checkChangelog(
 }
 
 /// Adds what is wrong to [problems]; what to say when nothing is.
-Future<String> _check(String root, String base, List<String> problems) async {
+Future<String> _check(
+  String root,
+  String base,
+  List<String> problems, {
+  required bool fragmentsOnly,
+}) async {
   // What `--preview` and tool/release.dart refuse, this refuses too.
   final input = readReleaseInput(root: root);
   final head = input.changelog;
   problems.addAll(input.problems);
   final headFragments = input.fragments;
+
+  if (fragmentsOnly) {
+    // Each `## Unreleased` ends at the version its side is at.
+    final added = addedUnreleasedNotes(
+      await _git(root, ['show', '$base:CHANGELOG.md']),
+      head,
+      baseVersion: daravelVersionIn(
+        await _git(root, ['show', '$base:$versionFile']),
+      ),
+      headVersion: input.currentVersion,
+    );
+    if (added.isNotEmpty) {
+      problems.add(
+        'This change adds notes to "## Unreleased" of CHANGELOG.md:\n'
+        '${added.map((l) => '  ${l.length > 100 ? '${l.substring(0, 100)}...' : l}').join('\n')}\n'
+        'Write them in a fragment, changelog.d/<branch>.md, instead '
+        '(changelog.d/README.md).',
+      );
+    }
+  }
 
   final diff = await _git(root, [
     'diff',

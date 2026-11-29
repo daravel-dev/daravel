@@ -6,9 +6,10 @@
 /// section. `tool/release.dart` turns it into the version's section with
 /// [releaseChangelog] and puts a fresh empty one above it.
 ///
-/// On `1.x` the notes can also come one file per pull request from
-/// `changelog.d/` ([readFragments], the format of `main`), and a release
-/// writes them in the order of the 1.27.x patches ([assembleRelease]).
+/// The notes can also come one file per pull request from `changelog.d/`
+/// ([readFragments]), and a release writes them in the order of its kind
+/// ([releaseSections], [assembleRelease]): a patch as the 1.27.x patches,
+/// a minor or major release as the 1.x minors.
 ///
 /// Every line of the notes reaches the version's section exactly once, or
 /// the input is refused with the file, the line number and the line
@@ -106,6 +107,56 @@ String _quoted(String line) => '"${line.replaceAll('\r', r'\r')}"';
 /// The header of a released version. Without the version the workspace is
 /// at, `## Unreleased` is taken to end at the first of these.
 final RegExp _versionHeader = RegExp(r'^## \d+\.\d+\.\d+([-+ ].*)?$');
+
+/// A version a release can have: `1.2.3`, or `1.2.3-beta.1`. What
+/// `tool/release.dart` and `--preview` accept, and what [isPatchRelease]
+/// reads.
+final RegExp releaseVersion = RegExp(r'^(\d+)\.(\d+)\.(\d+)(-[\w.]+)?$');
+
+/// Whether [version] is a patch release: `x.y.z` with `z > 0` (a
+/// pre-release of one too, `1.27.9-rc.1`). `x.y.0` is a minor or major
+/// release. Throws an [ArgumentError] when [version] is not a
+/// [releaseVersion].
+bool isPatchRelease(String version) {
+  final match = releaseVersion.firstMatch(version);
+  if (match == null) {
+    throw ArgumentError.value(
+      version,
+      'version',
+      'not a version (1.2.3, or 1.2.3-beta.1)',
+    );
+  }
+  // Any digit but 0: the number is not parsed, so its length cannot matter.
+  return match[3]!.contains(RegExp('[1-9]'));
+}
+
+/// The `### ` sections of the notes of [version], in the order
+/// [assembleRelease] writes them (the opening paragraph comes before them;
+/// the upgrade label and its notes are the end of `Changed`). This is the
+/// one place where the order of a release is decided:
+///
+/// - a patch release ([isPatchRelease]) is read for what it repairs:
+///   `Security`, `Fixed`, `Added`, `Changed`, as 1.27.5 to 1.27.8;
+/// - a minor or major release is read for what it brings: `Security`,
+///   `Added`, `Changed`, `Fixed`, as 1.26.0 and 1.27.0 (which had no
+///   `Security` section; it comes first in either kind).
+List<String> releaseSections(String version) => isPatchRelease(version)
+    ? const ['Security', 'Fixed', 'Added', 'Changed']
+    : const ['Security', 'Added', 'Changed', 'Fixed'];
+
+/// The minor release after [current] (`1.27.8` gives `1.28.0`, and so does
+/// its own pre-release `1.28.0-beta.1`): the version `--preview` shows
+/// when it is given none. Null when [current] is not a [releaseVersion].
+String? nextMinorAfter(String current) {
+  final match = releaseVersion.firstMatch(current);
+  final minor = match == null ? null : int.tryParse(match[2]!);
+  if (match == null || minor == null) {
+    return null;
+  }
+  return match[4] != null && !isPatchRelease(current)
+      ? '${match[1]}.${match[2]}.${match[3]}'
+      : '${match[1]}.${minor + 1}.0';
+}
 
 /// What is wrong with [line] whatever it is: a carriage return that is not
 /// part of a line ending would hide the text after it.
@@ -506,14 +557,16 @@ List<String> addedExportsIn(String diff) {
 }
 
 /// [changelog] with `## Unreleased` released as [version]: the section's
-/// notes with those of [fragments], arranged by [assembleRelease], under
-/// `## <version>`, without the sub-headers (and the upgrade label) that
-/// stayed empty, and a fresh [unreleasedTemplate] above it.
+/// notes with those of [fragments], arranged by [assembleRelease] in the
+/// order of [version]'s kind ([releaseSections]), under `## <version>`,
+/// without the sub-headers (and the upgrade label) that stayed empty, and
+/// a fresh [unreleasedTemplate] above it.
 ///
 /// [currentVersion] is the version the workspace is at, whose header ends
 /// `## Unreleased`. Throws a [StateError] with the lines of
 /// [unreleasedInputProblems] when there are any, and when there is no note
-/// to release.
+/// to release; an [ArgumentError] when [version] is not a
+/// [releaseVersion].
 String releaseChangelog(
   String changelog,
   String version, {
@@ -525,6 +578,7 @@ String releaseChangelog(
     text,
     fragments,
     currentVersion: currentVersion,
+    version: version,
   );
   if (!hasNotes(notes)) {
     throw StateError(_noNotes);
@@ -540,7 +594,8 @@ String releaseChangelog(
   return after.isEmpty ? '${released.trimRight()}\n' : '$released$after';
 }
 
-/// The sections a fragment may have (as on `main`).
+/// The sections a fragment may have, in the order a fragment's notes are
+/// read (the order a release writes them in is [releaseSections]).
 const List<String> fragmentSections = [
   'Added',
   'Changed',
@@ -795,11 +850,14 @@ List<String> allUpgradeNotes(
     ...?fragment.lines['Upgrade notes'],
 ];
 
-/// A version's notes from `## Unreleased` of [changelog] and [fragments],
-/// in the order of the 1.27.x patches: the text before the first
-/// sub-header (the opening paragraph, written by hand), then
-/// `### Security`, `### Fixed`, `### Added` and `### Changed` with
-/// [upgradeLabel] and the upgrade notes. In each section the changelog's
+/// The notes of [version] from `## Unreleased` of [changelog] and
+/// [fragments]: the text before the first sub-header (the opening
+/// paragraph, written by hand), then the sections in the order of
+/// [releaseSections] for [version]. A patch release (`1.27.9`) has
+/// `### Security`, `### Fixed`, `### Added` and `### Changed`; a minor or
+/// major release (`1.28.0`) has `### Security`, `### Added`, `### Changed`
+/// and `### Fixed`. In either, `### Changed` ends with [upgradeLabel] and
+/// the upgrade notes. In each section the changelog's
 /// own notes come first, then the fragments' by file name. A note that
 /// starts with [securityPrefix] goes under `### Security` without it, from
 /// any section but the upgrade notes; a line under a note that does not
@@ -814,12 +872,16 @@ List<String> allUpgradeNotes(
 /// [currentVersion] is the version the workspace is at, whose header ends
 /// `## Unreleased`. Throws a [StateError] with the lines of
 /// [unreleasedInputProblems] when there are any: no line is dropped or
-/// moved in silence.
+/// moved in silence. Throws an [ArgumentError] when [version] is not a
+/// [releaseVersion].
 String assembleRelease(
   String changelog,
   List<Fragment> fragments, {
   required String currentVersion,
+  required String version,
 }) {
+  // Read first: a version that is not one is refused before the notes.
+  final order = releaseSections(version);
   final text = normalizeChangelogText(changelog);
   final problems = unreleasedInputProblems(
     text,
@@ -840,39 +902,83 @@ String assembleRelease(
   List<String> of(String name) => section.notes[name]!;
   final parts = [
     if (section.intro.isNotEmpty) section.intro.join('\n'),
-    for (final name in ['Security', 'Fixed', 'Added'])
-      if (of(name).isNotEmpty) '### $name\n\n${of(name).join('\n')}',
-    if (of('Changed').isNotEmpty || of('Upgrade notes').isNotEmpty)
-      [
-        '### Changed',
-        if (of('Changed').isNotEmpty) of('Changed').join('\n'),
-        // The label stays as long as a line stands under it.
-        if (of('Upgrade notes').isNotEmpty) ...[
-          upgradeLabel,
-          of('Upgrade notes').join('\n'),
-        ],
-      ].join('\n\n'),
+    for (final name in order)
+      if (name == 'Changed') ...[
+        if (of('Changed').isNotEmpty || of('Upgrade notes').isNotEmpty)
+          [
+            '### Changed',
+            if (of('Changed').isNotEmpty) of('Changed').join('\n'),
+            // The label stays as long as a line stands under it.
+            if (of('Upgrade notes').isNotEmpty) ...[
+              upgradeLabel,
+              of('Upgrade notes').join('\n'),
+            ],
+          ].join('\n\n'),
+      ] else if (of(name).isNotEmpty)
+        '### $name\n\n${of(name).join('\n')}',
   ];
   return parts.isEmpty
       ? ''
       : '${parts.map((p) => p.trimRight()).join('\n\n')}\n\n';
 }
 
-/// `dart run tool/changelog.dart --preview`: prints the notes the next
-/// release writes from `## Unreleased` of CHANGELOG.md and the fragments
-/// of `changelog.d/`, or what is wrong with them (exit code 1).
+/// The notes [headChangelog] adds to `## Unreleased` compared with
+/// [baseChangelog] (the `- ` lines outside code blocks that the base does
+/// not have): what `--fragments-only` of `tool/changelog_check.dart`
+/// refuses. [baseVersion] and [headVersion] are the versions the workspace
+/// is at on either side, where each `## Unreleased` ends.
+List<String> addedUnreleasedNotes(
+  String baseChangelog,
+  String headChangelog, {
+  String? baseVersion,
+  String? headVersion,
+}) {
+  List<String> notes(String changelog, String? version) {
+    final body = unreleasedBody(changelog, currentVersion: version) ?? '';
+    final fences = _Fences();
+    return [
+      for (final line in body.split('\n'))
+        if (!fences.takes(line) && line.startsWith('- ')) line,
+    ];
+  }
+
+  final before = notes(baseChangelog, baseVersion).toSet();
+  return [
+    for (final line in notes(headChangelog, headVersion))
+      if (!before.contains(line)) line,
+  ];
+}
+
+/// `dart run tool/changelog.dart --preview [<version>]`: prints the
+/// section a release of `<version>` writes from `## Unreleased` of
+/// CHANGELOG.md and the fragments of `changelog.d/`, or what is wrong with
+/// them (exit code 1). The order of the sections is that of the version's
+/// kind ([releaseSections]); without a version it is the next minor
+/// release ([nextMinorAfter]), and a line on stderr says so.
 void main(List<String> args) {
-  if (!args.contains('--preview')) {
-    stderr.writeln('Usage: dart run tool/changelog.dart --preview');
+  final versions = args.where((a) => !a.startsWith('--')).toList();
+  if (!args.contains('--preview') ||
+      versions.length > 1 ||
+      versions.any((v) => !releaseVersion.hasMatch(v))) {
+    stderr.writeln(
+      'Usage: dart run tool/changelog.dart --preview [<version>]\n'
+      'The version (1.28.0, 1.27.9) decides the order of the sections; '
+      'without one, the next minor release is shown.',
+    );
     exitCode = 64;
     return;
   }
-  exitCode = preview('.', stdout, stderr);
+  exitCode = preview('.', stdout, stderr, version: versions.firstOrNull);
 }
 
-/// The preview of the repository under [root], to [out]; what is wrong
-/// with the input to [err]. The exit code.
-int preview(String root, StringSink out, StringSink err) {
+/// The preview of the repository under [root], to [out]: the section of
+/// [version] as a release writes it, under `## <version>`. What is wrong
+/// with the input goes to [err]. The exit code.
+///
+/// Without [version] the next minor release after the version the
+/// workspace is at is shown, and [err] receives one line that names it and
+/// says how to see a patch.
+int preview(String root, StringSink out, StringSink err, {String? version}) {
   final input = readReleaseInput(root: root);
   for (final problem in input.problems) {
     err.writeln(problem);
@@ -881,11 +987,27 @@ int preview(String root, StringSink out, StringSink err) {
   if (input.problems.isNotEmpty || current == null) {
     return 1;
   }
+  final next = version ?? nextMinorAfter(current);
+  if (next == null) {
+    err.writeln(
+      '$versionFile declares daravelVersion as "$current", which is not a '
+      'version (1.2.3): give the version to preview.',
+    );
+    return 1;
+  }
   final notes = assembleRelease(
     input.changelog,
     input.fragments,
     currentVersion: current,
+    version: next,
   );
-  out.write('## <next>\n\n$notes');
+  out.write('## $next\n\n$notes');
+  if (version == null) {
+    err.writeln(
+      'Shown as $next, the next minor release after $current (sections: '
+      '${releaseSections(next).join(', ')}). A patch has another order: '
+      'dart run tool/changelog.dart --preview <version>.',
+    );
+  }
   return 0;
 }
