@@ -26,9 +26,9 @@ import 'package:test/test.dart';
 /// rows of a string are used as they are, the rows of another value are
 /// checked against plain `distinct` and `distinct:strict` instead. Laravel
 /// itself was not run for this file: what it decides is in
-/// `distinct_in_array_golden_test.dart`. Known limit: PCRE's `$` also
-/// matches before a final newline (`"a"` against `"a\n"`), which is not
-/// imitated.
+/// `distinct_in_array_golden_test.dart`, and for case folding and PCRE's
+/// `$` before a last line feed (`"a"` against `"a\n"`) in
+/// `distinct_case_folding_golden_test.dart`.
 void main() {
   final eAcute = String.fromCharCode(0xE9);
   final eAcuteUpper = String.fromCharCode(0xC9);
@@ -784,6 +784,52 @@ void main() {
         'items.0',
         'items.1',
       });
+    });
+
+    // `'/^'.preg_quote($value, '/').'$/iu'`: PCRE's `$` is the end of the
+    // text or the place before a last line feed, so an item is reported
+    // when another one is its text, or its text and one line feed. The
+    // pairs are rows of the golden (`distinct_case_folding_golden_test.dart`);
+    // the longer lists follow from the expression and were not run in
+    // Laravel.
+    test('a last line feed, as the dollar of PCRE', () async {
+      const rule = 'distinct:ignore_case';
+      expect(await failing(rule, ['a', 'a\n']), {'items.0'});
+      expect(await failing(rule, ['a\n', 'a']), {'items.1'});
+      expect(await failing(rule, ['a\n', 'A\n']), {'items.0', 'items.1'});
+      expect(await failing(rule, ['a\n', 'a\n\n']), {'items.0'});
+      expect(await failing(rule, ['a', 'a\n\n']), isEmpty);
+      expect(await failing(rule, ['a', 'a\r\n']), isEmpty);
+      expect(await failing(rule, ['a', 'b', 'A\n']), {'items.0'});
+      // Never against itself, with or without the line feed.
+      expect(await failing(rule, ['a']), isEmpty);
+      expect(await failing(rule, ['a\n']), isEmpty);
+      expect(await failing(rule, ['a\n', 'b', 'c\n\n']), isEmpty);
+      // Each item against every other one.
+      expect(await failing(rule, ['a\n', 'a', 'A']), {'items.1', 'items.2'});
+      expect(await failing(rule, ['a', 'a\n', 'A\n']), {
+        'items.0',
+        'items.1',
+        'items.2',
+      });
+      expect(await failing(rule, ['a\n', 'a\n\n', 'a\n\n\n']), {
+        'items.0',
+        'items.1',
+      });
+      // Texts also where both read as one number.
+      expect(await failing(rule, ['1', '1\n']), {'items.0'});
+      expect(await failing(rule, ['1.5\n', '1.5']), {'items.1'});
+      // Folded first: the capital sigma is the small one.
+      expect(
+        await failing(rule, [
+          String.fromCharCode(0x3A3),
+          '${String.fromCharCode(0x3C3)}\n',
+        ]),
+        {'items.0'},
+      );
+      // Without ignore_case nothing of this: the texts differ.
+      expect(await failing('distinct', ['a', 'a\n']), isEmpty);
+      expect(await failing('distinct:strict', ['a', 'a\n']), isEmpty);
     });
 
     test('plain distinct and distinct:strict', () async {
