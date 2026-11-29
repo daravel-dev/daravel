@@ -100,6 +100,77 @@ for ($i = 0; $i < 600; $i++) {
     $lists[] = [array_map($points, $items), $duplicates($items)];
 }
 
+// Items that are not strings, other line ends, folding inside longer
+// strings, and pairs that only a later Unicode version folds: each row is
+// [label, items, indexes with an error under distinct:ignore_case, the same
+// under distinct:strict,ignore_case]. The items are written as JSON values.
+$BS = chr(92);
+$mixed = [];
+foreach ([
+    'string 1, int 1' => ['1', 1],
+    'string 1, float 1.0' => ['1', 1.0],
+    'string 1, true' => ['1', true],
+    'string 1, null' => ['1', null],
+    'string 0, false' => ['0', false],
+    'string -0, float -0.0' => ['-0', -0.0],
+    'string 0, float -0.0' => ['0', -0.0],
+    'int 1, string 1 LF' => [1, "1\n"],
+    'int 1, string space 1' => [1, ' 1'],
+    'int 1, string 1.0' => [1, '1.0'],
+    'true, string a' => [true, 'a'],
+    'true, string 1 LF' => [true, "1\n"],
+    'null, empty string, false' => [null, '', false],
+    'string 1, int 1, string 1 LF' => ['1', 1, "1\n"],
+    'int 1, 1 LF, 1 LF LF' => [1, "1\n", "1\n\n"],
+    'string 1.0e+25, float 1e25' => ['1.0e+25', 1e25],
+    'string 0.3, float 0.1 + 0.2' => ['0.3', 0.1 + 0.2],
+    'float 0.1 + 0.2, string 0.3 LF' => [0.1 + 0.2, "0.3\n"],
+    'string of digits, float 1e14' => ['100000000000000', 1e14],
+    'string 1.0e-5, float 1e-5' => ['1.0e-5', 1e-5],
+    'float 1.5, string 1.5 LF' => [1.5, "1.5\n"],
+    'a, a LF, a LF LF' => ['a', "a\n", "a\n\n"],
+    'a LF three times' => ["a\n", "a\n", "a\n"],
+    'a, A, a, a LF' => ['a', 'A', 'a', "a\n"],
+    'a CR, a CR LF' => ["a\r", "a\r\n"],
+    'a, a NEL' => ['a', "a\u{85}"],
+    'a, a line separator' => ['a', "a\u{2028}"],
+    'a, a paragraph separator' => ['a', "a\u{2029}"],
+    'a, a VT' => ['a', "a\v"],
+    'a, a FF' => ['a', "a\f"],
+    'a, a NUL' => ['a', "a\0"],
+    'a NUL, A NUL LF' => ["a\0", "A\0\n"],
+    'a hash, A hash LF' => ['a#', "A#\n"],
+    'a dot star, A dot star LF' => ['a.*', "A.*\n"],
+    'a slash, A slash LF' => ['a/', "A/\n"],
+    'a backslash, A backslash LF' => ['a'.$BS, 'A'.$BS."\n"],
+    'space, space LF' => [' ', " \n"],
+    'tab CR twice' => ["\t\r", "\t\r"],
+    'deseret inside a word' => ["x\u{10400}y", "X\u{10428}Y"],
+    'two adlam letters' => ["\u{1E900}\u{1E921}", "\u{1E922}\u{1E943}"],
+    'osage after ascii, LF' => ["a\u{104B0}", "A\u{104D8}\n"],
+    'a cherokee word' => ["\u{13A0}\u{AB71}\u{13F8}", "\u{AB70}\u{13A1}\u{13F0}"],
+    'K, k, kelvin' => ['K', 'k', "\u{212A}"],
+    'final sigma, capital sigma LF' => ["\u{3C2}", "\u{3A3}\n"],
+    'the four iotas' => ["\u{345}", "\u{3B9}", "\u{1FBE}", "\u{399}"],
+    'capital sharp s, sharp s LF' => ["\u{1E9E}", "\u{DF}\n"],
+    'two emoji' => ["\u{1F600}", "\u{1F601}"],
+    'two CJK ideographs' => ["\u{4E00}", "\u{4E8C}"],
+    'hyphen, underscore' => ['-', '_'],
+    'U+1FD3, U+0390 (folded from Unicode 15.1)' => ["\u{1FD3}", "\u{390}"],
+    'U+1FE3, U+03B0 (folded from Unicode 15.1)' => ["\u{1FE3}", "\u{3B0}"],
+    'U+FB05, U+FB06 (folded from Unicode 15.1)' => ["\u{FB05}", "\u{FB06}"],
+    'U+1C89, U+1C8A (Unicode 16)' => ["\u{1C89}", "\u{1C8A}"],
+    'U+A7CB, U+0264 (Unicode 16)' => ["\u{A7CB}", "\u{264}"],
+    'U+10D50, U+10D70 (Unicode 16)' => ["\u{10D50}", "\u{10D70}"],
+] as $label => $items) {
+    $errors = function (string $rule) use ($factory, $items): array {
+        $validator = $factory->make(['items' => $items], ['items.*' => $rule]);
+
+        return array_map(fn ($key) => (int) substr($key, 6), array_keys($validator->errors()->toArray()));
+    };
+    $mixed[] = [$label, $items, $errors('distinct:ignore_case'), $errors('distinct:strict,ignore_case')];
+}
+
 echo "{\n";
 echo '  "laravel": '.json_encode(ltrim(Composer\InstalledVersions::getPrettyVersion('laravel/framework'), 'v')).",\n";
 echo '  "php": '.json_encode(PHP_VERSION).",\n";
@@ -115,5 +186,9 @@ foreach ($named as $i => $row) {
 echo "  ],\n  \"lists\": [\n";
 foreach ($lists as $i => $row) {
     echo '    '.json_encode($row).($i + 1 < count($lists) ? ',' : '')."\n";
+}
+echo "  ],\n  \"mixed\": [\n";
+foreach ($mixed as $i => $row) {
+    echo '    '.json_encode($row, JSON_PRESERVE_ZERO_FRACTION).($i + 1 < count($mixed) ? ',' : '')."\n";
 }
 echo "  ]\n}\n";

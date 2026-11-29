@@ -786,12 +786,13 @@ void main() {
       });
     });
 
-    // `'/^'.preg_quote($value, '/').'$/iu'`: PCRE's `$` is the end of the
-    // text or the place before a last line feed, so an item is reported
-    // when another one is its text, or its text and one line feed. The
-    // pairs are rows of the golden (`distinct_case_folding_golden_test.dart`);
-    // the longer lists follow from the expression and were not run in
-    // Laravel.
+    // `preg_grep('/^'.preg_quote($value, '/').'$/iu', $data)`, as in the
+    // header: PCRE's `$` is the end of the text or the place before a last
+    // line feed, so an item is reported when another one is its text, or
+    // its text and one line feed. The pairs are rows of the golden
+    // (`distinct_case_folding_golden_test.dart`, recorded with Laravel
+    // 13.44.1, which also holds lists of up to six such items); the longer
+    // lists here follow from the expression and were not run in Laravel.
     test('a last line feed, as the dollar of PCRE', () async {
       const rule = 'distinct:ignore_case';
       expect(await failing(rule, ['a', 'a\n']), {'items.0'});
