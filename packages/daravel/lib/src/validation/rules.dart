@@ -860,19 +860,24 @@ bool _phpLooseEquals(Object a, Object? b) {
   };
 }
 
-/// `parseDependentRuleParameters`: with a `boolean` rule on [other], `true`
-/// and `false` compare as booleans, so `'1'` matches `true`.
+/// Whether [other]'s input is one of [values] for the rules that Laravel
+/// 13.x decides as it decides `required_if` (`accepted_if`, `declined_if`,
+/// `prohibited_if`, `missing_if`, `present_if`, `exclude_if` and their
+/// `unless` forms): [_dependentMatches], so `1.0`, `'1.0'` and `'01'` match
+/// `1` by PHP's loose `==`.
+///
+/// One case is Daravel's own. Its `boolean` rule passes the strings
+/// `'true'` and `'false'`, which Laravel's rejects (ADR-030), so with that
+/// rule on [other] they are the booleans they name: `'false'` matches
+/// `false`, where PHP's loose `==` would match it to `true`. Comparing
+/// these two strings as text does that, and without a `boolean` rule it is
+/// what [_dependentMatches] does with them anyway.
 bool _otherMatches(ValidationContext c, String other, List<String> values) {
   final value = c.root(other);
-  // Laravel reads the rules of the parameter with `*` replaced; a pattern
-  // (`items.*.on`) is kept too.
-  if (c.booleans.contains(c.resolve(other)) || c.booleans.contains(other)) {
-    final flag = BooleanRule.asBool(value);
-    if (flag != null && values.contains('$flag')) {
-      return true;
-    }
+  if (value == 'true' || value == 'false') {
+    return values.contains(value);
   }
-  return values.contains('$value');
+  return _dependentMatches(c, other, values);
 }
 
 /// `replaceAcceptedIf`: `:value` is the input, not the rule's argument.
