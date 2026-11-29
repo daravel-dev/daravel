@@ -8,6 +8,8 @@ library;
 
 import 'dart:typed_data';
 
+import 'case_folding.dart';
+
 /// The number of a PHP 8 numeric string (`'5'`, `' 1.5 '`, `'1e3'`,
 /// `'.5'`), `null` for any other (`'0x1A'`, `'1,5'`, `'abc'`). An integer
 /// beyond 64 bits is a float, as in PHP (`'99999999999999999999'` is
@@ -319,18 +321,13 @@ Map<String, Object?> _entries(Object? array) => switch (array) {
   _ => const {},
 };
 
-/// [value] with each code point case-folded, so two strings are equal when
-/// PCRE's `/iu` would match one with the other: `ſ` is `s`, the Kelvin sign
-/// is `k`, `ß` stays `ß` (simple folding, never `ss`).
-String phpCaseFold(String value) =>
-    String.fromCharCodes([for (final rune in value.runes) _fold(rune)]);
-
-int _fold(int rune) {
-  final char = String.fromCharCode(rune);
-  final upper = char.toUpperCase();
-  final lower = (upper.runes.length == 1 ? upper : char).toLowerCase();
-  return lower.runes.length == 1 ? lower.runes.first : rune;
-}
+/// [value] in Unicode simple case folding (the entries of status C and S of
+/// `CaseFolding.txt`, [tryCaseFold]), so two strings are equal when PCRE's
+/// `/iu` would match one with the other: `ſ` is `s`, the Kelvin sign is
+/// `k`, `ß` stays `ß` (never `ss`), and the Turkish `ı` and `İ` stay what
+/// they are (neither is `i`). `null` for text with an unpaired surrogate:
+/// it is no UTF-8, and PCRE matches nothing with it.
+String? phpCaseFold(String value) => tryCaseFold(value);
 
 /// How many of a fixed set of input values equal a given one, by PHP's
 /// `==`, `===` or a case-insensitive string comparison, each in constant
@@ -461,19 +458,28 @@ final class PhpValueIndex {
   };
 
   /// How many of the values, as PHP writes them in a string, equal
-  /// [value] ignoring case (`preg_grep('/^value$/iu')`). Lists and maps
-  /// are never equal (PHP warns, and Laravel's request fails).
+  /// [value] ignoring case (`preg_grep('/^value$/iu')`): the same text in
+  /// simple case folding ([phpCaseFold]), or that text with one line feed
+  /// after it, as PCRE's `$` also matches before a last line feed: `a`
+  /// takes `a` and a line feed for equal, while that one does not take
+  /// `a`, nor `a` the text with two line feeds. Lists and maps are never
+  /// equal (PHP warns, and Laravel's request fails), nor is text with an
+  /// unpaired surrogate.
   int caseInsensitive(String value) {
     final folded = _folded ??= () {
       final counts = <String, int>{};
       for (final other in _values) {
         if (phpStringForm(other) case final form?) {
-          _count(counts, phpCaseFold(form));
+          if (phpCaseFold(form) case final key?) {
+            _count(counts, key);
+          }
         }
       }
       return counts;
     }();
-    return folded[phpCaseFold(value)] ?? 0;
+    final key = phpCaseFold(value);
+    // Two lookups, whatever the number of values.
+    return key == null ? 0 : (folded[key] ?? 0) + (folded['$key\n'] ?? 0);
   }
 }
 
