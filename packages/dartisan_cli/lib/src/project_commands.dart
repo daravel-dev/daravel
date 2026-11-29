@@ -919,12 +919,11 @@ final class DoctorCommand extends DaravelCommand {
     // Measured on Dart 3.13 with the limit off, when `distinct` still
     // walked a whole value: `distinct` over `a.*` answered 500 (a stack
     // overflow) from 2 345 nested levels, a response echoing the input
-    // from 3 433. `distinct` now stops at its pattern's depth and
-    // `in_array` keeps its own stack; a rule that compares two whole
-    // values still calls itself for every level (`same` on two lists
-    // passed at 4 000 levels and overflowed at 8 000, Windows, JIT), and
-    // so does `jsonEncode` of the input (passed at 2 000, overflowed at
-    // 4 000). 1 024 keeps a wide margin.
+    // from 3 433. `distinct` now stops at its pattern's depth, and
+    // `in_array` and the rules that compare two whole values (`same`,
+    // `confirmed`, `different`) keep their own stack; `jsonEncode` of the
+    // input still calls itself for every level (passed at 2 000,
+    // overflowed at 4 000, Windows, JIT). 1 024 keeps a wide margin.
     const deepestSafeJson = 1024;
     final jsonDepth = Request.jsonMaxDepthFromEnv(app.env);
     if (jsonDepth == null || jsonDepth > deepestSafeJson) {

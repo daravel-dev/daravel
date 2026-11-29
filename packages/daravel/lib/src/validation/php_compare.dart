@@ -281,9 +281,7 @@ bool phpLooseEquals(Object? a, Object? b) {
     return phpLooseEquals(b, a);
   }
   if (_isArray(a) && _isArray(b)) {
-    final (x, y) = (_entries(a), _entries(b));
-    return x.length == y.length &&
-        x.keys.every((k) => y.containsKey(k) && phpLooseEquals(x[k], y[k]));
+    return _arraysEqual(a, b, strict: false);
   }
   return _isObject(a) && identical(a, b);
 }
@@ -297,17 +295,159 @@ bool phpIdentical(Object? a, Object? b) => switch ((a, b)) {
   (final int x, final int y) => x == y,
   (final double x, final double y) => x == y,
   (final String x, final String y) => x == y,
-  _ when _isArray(a) && _isArray(b) => () {
-    final (x, y) = (_entries(a), _entries(b));
-    final keys = x.keys.toList();
-    return x.length == y.length &&
-        keys.indexed.every(
-          (e) =>
-              y.keys.elementAt(e.$1) == e.$2 && phpIdentical(x[e.$2], y[e.$2]),
-        );
-  }(),
+  (final Object x, final Object y) when _isArray(x) && _isArray(y) =>
+    _arraysEqual(x, y, strict: true),
   _ => _isObject(a) && identical(a, b),
 };
+
+/// Whether the arrays [a] and [b] have the same keys and, at each key,
+/// values that are equal: with [strict] by [phpIdentical], the keys in the
+/// same order too; otherwise by [phpLooseEquals].
+///
+/// Two arrays are compared on a stack of the function's own, so the depth
+/// of the comparison is not the call stack's: arrays nested tens of
+/// thousands of levels deep are compared like any other. A pair of arrays
+/// met again inside itself is not compared again and decides nothing: the
+/// two are equal unless they differ somewhere else (a PHP array cannot
+/// contain itself, so Laravel has no answer there). A pair met twice side
+/// by side is compared twice.
+bool _arraysEqual(Object a, Object b, {required bool strict}) {
+  // The pairs of arrays being compared, the outermost first.
+  final stack = <_ArrayPair>[];
+  // The same pairs by instance, to know one met again inside itself.
+  final open = OpenPairs();
+
+  // Whether the arrays [x] and [y] can still be equal: false when their
+  // sizes differ. Otherwise they go on the stack, their entries still to
+  // compare.
+  bool enter(Object x, Object y) {
+    final pair = _ArrayPair(_entries(x), _entries(y));
+    if (pair.left.length != pair.right.length) {
+      return false;
+    }
+    if (pair.left.isNotEmpty && open.enter(x, y)) {
+      stack.add(pair);
+    }
+    return true;
+  }
+
+  if (!enter(a, b)) {
+    return false;
+  }
+  while (stack.isNotEmpty) {
+    final pair = stack.last;
+    final entries = pair.entries;
+    if (!entries.moveNext()) {
+      open.leave();
+      stack.removeLast();
+      continue;
+    }
+    final MapEntry(:key, value: x) = entries.current;
+    if (strict) {
+      // The same key at the same place: the two are the same size, so the
+      // other has a key here.
+      final keys = pair.rightKeys..moveNext();
+      if (keys.current != key) {
+        return false;
+      }
+    } else if (!pair.right.containsKey(key)) {
+      return false;
+    }
+    final y = pair.right[key];
+    if (x != null && y != null && _isArray(x) && _isArray(y)) {
+      if (!enter(x, y)) {
+        return false;
+      }
+    } else if (!(strict ? phpIdentical(x, y) : phpLooseEquals(x, y))) {
+      // Not two arrays: neither function comes back here.
+      return false;
+    }
+  }
+  return true;
+}
+
+// Two arrays that [_arraysEqual] is comparing entry by entry: their
+// entries, the keys as text.
+final class _ArrayPair {
+  _ArrayPair(this.left, this.right)
+    : entries = left.entries.iterator,
+      rightKeys = right.keys.iterator;
+
+  final Map<String, Object?> left;
+  final Map<String, Object?> right;
+
+  // How far the comparison is: in the entries of [left] and, where the
+  // order counts, in the keys of [right].
+  final Iterator<MapEntry<String, Object?>> entries;
+  final Iterator<String> rightKeys;
+}
+
+/// The pairs of lists or maps a comparison is inside of, by instance: what
+/// tells a pair met again inside itself, which only a value that contains
+/// itself gives.
+///
+/// Ordinary input is a few levels deep, so the pairs are searched one by
+/// one while they are few; past [_searched] of them they are kept in a set
+/// as well, so each level of a long chain costs the same.
+final class OpenPairs {
+  static const int _searched = 16;
+
+  // The two sides of each pair, the outermost first.
+  final List<Object> _left = [];
+  final List<Object> _right = [];
+  Set<_Pair>? _set;
+
+  /// Opens the pair of [left] and [right] unless it is open already, and
+  /// says whether it opened it.
+  bool enter(Object left, Object right) {
+    final set = _set;
+    if (set != null) {
+      if (!set.add(_Pair(left, right))) {
+        return false;
+      }
+    } else {
+      for (var i = _left.length - 1; i >= 0; i--) {
+        if (identical(_left[i], left) && identical(_right[i], right)) {
+          return false;
+        }
+      }
+      if (_left.length == _searched) {
+        _set = {
+          for (var i = 0; i < _left.length; i++) _Pair(_left[i], _right[i]),
+          _Pair(left, right),
+        };
+      }
+    }
+    _left.add(left);
+    _right.add(right);
+    return true;
+  }
+
+  /// Closes the pair opened last.
+  void leave() {
+    final left = _left.removeLast();
+    final right = _right.removeLast();
+    _set?.remove(_Pair(left, right));
+  }
+}
+
+// Two instances as one key: equal to another pair of the same two.
+final class _Pair {
+  const _Pair(this.left, this.right);
+
+  final Object left;
+  final Object right;
+
+  @override
+  bool operator ==(Object other) =>
+      other is _Pair &&
+      identical(left, other.left) &&
+      identical(right, other.right);
+
+  @override
+  int get hashCode =>
+      Object.hash(identityHashCode(left), identityHashCode(right));
+}
 
 Map<String, Object?> _entries(Object? array) => switch (array) {
   final List<Object?> list => {
