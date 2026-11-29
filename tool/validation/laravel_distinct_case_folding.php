@@ -8,8 +8,9 @@
 //   php laravel_distinct_case_folding.php <vendor/autoload.php> <CaseFolding.txt> > laravel_distinct_case_folding.json
 //
 // A fold row is [status, code point, [folded code points], indexes with an
-// error]; a named row is [label, items, indexes with an error]. Items are
-// written as lists of code points, so the file is ASCII.
+// error]; a named row is [label, items, indexes with an error]; a list row
+// is [items, indexes with an error]. Items are written as lists of code
+// points, so the file is ASCII.
 
 use Illuminate\Container\Container;
 use Illuminate\Translation\ArrayLoader;
@@ -80,6 +81,25 @@ foreach ([
     $named[] = [$label, array_map($points, $items), $duplicates($items)];
 }
 
+// Lists of two to six strings drawn from texts that fold to each other or
+// differ by a last line feed. Laravel compares an item with a few
+// candidates of its group, not with every other item; these rows show
+// what that reports for more than two items.
+$pool = [
+    'a', 'A', "a\n", "A\n", "a\n\n", 'b', "b\n", 's', 'S', "\u{17F}", "s\n", "\u{17F}\n",
+    'i', 'I', "\u{130}", "\u{131}", "\u{13A0}", "\u{AB70}", "\u{DF}", "\u{1E9E}", 'ss',
+    '1', "1\n", '', "\n", 'ab', "AB\n", 'aB',
+];
+mt_srand(13441);
+$lists = [];
+for ($i = 0; $i < 600; $i++) {
+    $items = [];
+    for ($n = mt_rand(2, 6); $n > 0; $n--) {
+        $items[] = $pool[mt_rand(0, count($pool) - 1)];
+    }
+    $lists[] = [array_map($points, $items), $duplicates($items)];
+}
+
 echo "{\n";
 echo '  "laravel": '.json_encode(ltrim(Composer\InstalledVersions::getPrettyVersion('laravel/framework'), 'v')).",\n";
 echo '  "php": '.json_encode(PHP_VERSION).",\n";
@@ -91,5 +111,9 @@ foreach ($folds as $i => $row) {
 echo "  ],\n  \"named\": [\n";
 foreach ($named as $i => $row) {
     echo '    '.json_encode($row).($i + 1 < count($named) ? ',' : '')."\n";
+}
+echo "  ],\n  \"lists\": [\n";
+foreach ($lists as $i => $row) {
+    echo '    '.json_encode($row).($i + 1 < count($lists) ? ',' : '')."\n";
 }
 echo "  ]\n}\n";
