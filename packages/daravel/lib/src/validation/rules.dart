@@ -875,16 +875,64 @@ bool _otherMatches(ValidationContext c, String other, List<String> values) {
   return values.contains('$value');
 }
 
-/// `replaceAcceptedIf`: `:value` is the input, not the rule's argument.
+/// The most characters of a value taken from the request that a
+/// validation message shows; see [_displayedValue].
+const int _displayedValueLimit = 255;
+
+/// [value], text taken from the request, as a validation message shows
+/// it: whole when it has [_displayedValueLimit] characters or fewer, else
+/// its first [_displayedValueLimit] characters followed by `...`.
+///
+/// Laravel shows such a value whole (`getDisplayableValue`), so this is a
+/// deliberate difference, for a longer value only (ADR-030, section 4):
+/// one field can be shown in the message of every attribute that depends
+/// on it, and the size of the messages must not grow with the length of
+/// the field times the number of those attributes.
+///
+/// The form is that of Laravel's `Str::limit($value, 255)`, with two
+/// differences. A character here is a Unicode code point, never half of a
+/// surrogate pair, and each counts one; `Str::limit` measures
+/// `mb_strwidth`, where a wide character (CJK, for one) counts two. And
+/// the characters kept are not trimmed, where `Str::limit` removes the
+/// whitespace at their end before the dots.
+///
+/// Only for what the request supplies. What the developer writes in the
+/// rule (`:values` of `in:`, `:other`, `:min`) is never limited.
+String _displayedValue(String value) {
+  // A code point is one or two code units: no more code points than code
+  // units, so the usual value is answered without reading it.
+  if (value.length <= _displayedValueLimit) {
+    return value;
+  }
+  var end = 0;
+  for (var shown = 0; shown < _displayedValueLimit; shown++) {
+    final unit = value.codeUnitAt(end++);
+    // A high surrogate with its low one is one character of two units; a
+    // lone surrogate counts as one, as in [String.runes].
+    if (unit >= 0xD800 &&
+        unit <= 0xDBFF &&
+        end < value.length &&
+        (value.codeUnitAt(end) & 0xFC00) == 0xDC00) {
+      end++;
+    }
+    if (end == value.length) {
+      return value;
+    }
+  }
+  return '${value.substring(0, end)}...';
+}
+
+/// `replaceAcceptedIf`: `:value` is the input, not the rule's argument,
+/// through [_displayedValue].
 Map<String, Object?> _otherParameters(ValidationContext c, String other) => {
   'other': c.displayName(other),
-  'value': switch (c.root(other)) {
+  'value': _displayedValue(switch (c.root(other)) {
     null => 'empty',
     List<Object?>() || Map<Object?, Object?>() => 'array',
     // getDisplayableValue's (string) cast: 5.0 is "5", as PHP writes it.
     final num value => phpNumberString(value),
     final value => '$value',
-  },
+  }),
 };
 
 // `in_array($value, $acceptable, true)`: strict, so 1.0 is neither.
@@ -3649,15 +3697,18 @@ final class ArrayKeysRule extends Rule {
   };
 
   // `replaceArrayKeys` also fills `:unexpected`, the keys that are not
-  // allowed.
+  // allowed. They are the request's, so the list goes through
+  // [_displayedValue]; `:values` is the rule's and is whole.
   @override
   Map<String, Object?> parametersFor(ValidationContext context) => {
     'values': keys.join(', '),
     if (name == 'array_keys')
-      'unexpected': [
-        for (final k in _keysOf(context.value) ?? const <String>[])
-          if (!keys.contains(k)) k,
-      ].join(', '),
+      'unexpected': _displayedValue(
+        [
+          for (final k in _keysOf(context.value) ?? const <String>[])
+            if (!keys.contains(k)) k,
+        ].join(', '),
+      ),
   };
 
   @override
