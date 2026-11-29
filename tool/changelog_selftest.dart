@@ -43,10 +43,17 @@ Future<void> main() async {
       .replaceFirst('### Added\n\n', '### Added\n\n- A thing.\n\n')
       .replaceFirst('### Fixed\n\n', '### Fixed\n\n- A bug.\n\n');
   check(
-    'release drops empty Changed and the empty label',
+    'release drops empty Changed and the empty label (a minor: Added first)',
     _release(withNotes, '1.1.0'),
     '$head$unreleasedTemplate'
-        '## 1.1.0\n\n### Fixed\n\n- A bug.\n\n### Added\n\n- A thing.\n\n'
+        '## 1.1.0\n\n### Added\n\n- A thing.\n\n### Fixed\n\n- A bug.\n\n'
+        '$older',
+  );
+  check(
+    'release drops empty Changed and the empty label (a patch: Fixed first)',
+    _release(withNotes, '1.0.1'),
+    '$head$unreleasedTemplate'
+        '## 1.0.1\n\n### Fixed\n\n- A bug.\n\n### Added\n\n- A thing.\n\n'
         '$older',
   );
   final withUpgrade = empty.replaceFirst(
@@ -167,10 +174,14 @@ Future<void> main() async {
   );
 
   _fragmentChecks(check, head, older, empty);
+  _kindChecks(check, empty);
+  _mainChecks(check, empty);
   _inputChecks(check);
   _propertyChecks(check);
   _releaseChecks(check);
+  _firstReleaseChecks(check);
   await _entryPointChecks(check);
+  await _previewAndSwitchChecks(check);
 
   if (failures > 0) {
     stderr.writeln('$failures failure(s).');
@@ -385,12 +396,17 @@ void _fragmentChecks(
 
   // The released patches, rebuilt: their notes as fragments (Security
   // notes as "Security: " notes under Fixed) and their opening paragraph
-  // by hand give back the section as released.
+  // by hand give back the section as released. So do the minors before
+  // them, which the tool writes in a minor's order.
   final changelog = File('CHANGELOG.md').readAsStringSync();
   for (final (previous, version) in [
     ('1.27.4', '1.27.5'),
     ('1.27.5', '1.27.6'),
     ('1.27.6', '1.27.7'),
+    // The patch after them, and the minors before them, in a minor's order.
+    ('1.27.7', '1.27.8'),
+    ('1.26.0', '1.27.0'),
+    ('1.25.0', '1.26.0'),
   ]) {
     // Above the version that was the current one before the release.
     final above = empty.replaceFirst('## 1.0.0\n', '## $previous\n');
@@ -465,6 +481,657 @@ void _fragmentChecks(
       section(rebuilt, version),
       released,
     );
+  }
+}
+
+/// The `## <version>` section of [changelog], up to the next `## ` header.
+String _sectionOf(String changelog, String version) {
+  final start = changelog.indexOf('## $version\n');
+  final end = changelog.indexOf('\n## ', start + 1);
+  return changelog.substring(start, end == -1 ? null : end + 1);
+}
+
+/// The kind of a release decides the order of its sections, in one place
+/// ([releaseSections]): a patch as the 1.27.x patches, a minor or major
+/// release as the 1.x minors.
+void _kindChecks(void Function(String, Object?, Object?) check, String empty) {
+  check(
+    'the kind of a version',
+    [
+      for (final version in [
+        '1.27.9',
+        '1.28.0',
+        '2.0.0',
+        '1.28.0-beta.1',
+        '1.27.9-rc.1',
+        '1.0.10',
+        '1.0.00',
+      ])
+        '$version: ${isPatchRelease(version) ? 'patch' : 'minor or major'}',
+    ],
+    [
+      '1.27.9: patch',
+      '1.28.0: minor or major',
+      '2.0.0: minor or major',
+      '1.28.0-beta.1: minor or major',
+      '1.27.9-rc.1: patch',
+      '1.0.10: patch',
+      '1.0.00: minor or major',
+    ],
+  );
+  check('the sections of a patch', releaseSections('1.27.9'), [
+    'Security',
+    'Fixed',
+    'Added',
+    'Changed',
+  ]);
+  check('the sections of a minor', releaseSections('1.28.0'), [
+    'Security',
+    'Added',
+    'Changed',
+    'Fixed',
+  ]);
+  for (final bad in ['<next>', '1.28', 'v1.28.0', '1.28.0 (draft)', '']) {
+    String? error;
+    try {
+      _release(empty, bad);
+    } on ArgumentError catch (e) {
+      error = '${e.message}';
+    } on StateError catch (e) {
+      error = 'read the notes first: ${e.message}';
+    }
+    check(
+      '"$bad" is not a version: no order, no release',
+      error,
+      'not a version (1.2.3, or 1.2.3-beta.1)',
+    );
+  }
+  check(
+    'the next minor, which the preview shows by default',
+    [
+      for (final current in [
+        '1.27.8',
+        '1.9.0',
+        '1.28.0-beta.1',
+        '1.27.9-rc.1',
+        'main',
+      ])
+        nextMinorAfter(current),
+    ],
+    ['1.28.0', '1.10.0', '1.28.0', '1.28.0', null],
+  );
+
+  // Notes of every kind, by hand and from a fragment: a "- Security: " note
+  // under "### Fixed" of either, and one written under "### Security".
+  final byHand = empty
+      .replaceFirst(
+        '## Unreleased\n\n',
+        '## Unreleased\n\nA release. Two lines\nof opening paragraph [K0].\n\n'
+            '### Security\n\n- Written under the header [K1].\n\n',
+      )
+      .replaceFirst('### Added\n\n', '### Added\n\n- `X.y`, new [K4].\n\n')
+      .replaceFirst(
+        '### Changed\n\n',
+        '### Changed\n\n- Behaves otherwise [K6].\n\n',
+      )
+      .replaceFirst(
+        '$upgradeLabel\n\n',
+        '$upgradeLabel\n\n- New public name: `X.y` [K8].\n\n',
+      )
+      .replaceFirst(
+        '### Fixed\n\n',
+        '### Fixed\n\n- A bug [K10].\n- Security: a hole, closed [K2].\n\n',
+      );
+  const fragmentText =
+      '### Added\n\n- From a fragment [K5].\n\n'
+      '### Changed\n\n- Changed by a fragment [K7].\n\n'
+      '### Upgrade notes\n\n- Said by a fragment [K9].\n\n'
+      '### Fixed\n\n- Security: `Thing` leaked [K3].\n'
+      '- Fixed by a fragment [K11].\n';
+  check(
+    'the fragment of the kind checks is valid',
+    fragmentProblems('e2-hole.md', fragmentText),
+    <String>[],
+  );
+  final fragments = [parseFragment('e2-hole', fragmentText)];
+  const opening = 'A release. Two lines\nof opening paragraph [K0].\n\n';
+  const security =
+      '### Security\n\n- Written under the header [K1].\n'
+      '- A hole, closed [K2].\n- `Thing` leaked [K3].\n\n';
+  const added = '### Added\n\n- `X.y`, new [K4].\n- From a fragment [K5].\n\n';
+  const changed =
+      '### Changed\n\n- Behaves otherwise [K6].\n'
+      '- Changed by a fragment [K7].\n\n'
+      '$upgradeLabel\n\n- New public name: `X.y` [K8].\n'
+      '- Said by a fragment [K9].\n\n';
+  const fixed = '### Fixed\n\n- A bug [K10].\n- Fixed by a fragment [K11].\n\n';
+  final minor = _sectionOf(
+    _release(byHand, '1.28.0', fragments: fragments),
+    '1.28.0',
+  );
+  check(
+    'a minor: opening paragraph, Security, Added, Changed, Fixed; a '
+        '"- Security: " note under "### Fixed" of a fragment is under Security',
+    minor,
+    '## 1.28.0\n\n$opening$security$added$changed$fixed',
+  );
+  final patch = _sectionOf(
+    _release(byHand, '1.27.9', fragments: fragments),
+    '1.27.9',
+  );
+  check(
+    'a patch, from the same notes: opening paragraph, Security, Fixed, '
+        'Added, Changed',
+    patch,
+    '## 1.27.9\n\n$opening$security$fixed$added$changed',
+  );
+  check(
+    'either kind holds the same lines, each once',
+    (minor.split('\n').skip(1).toList()..sort()).join('\n'),
+    (patch.split('\n').skip(1).toList()..sort()).join('\n'),
+  );
+  for (final version in ['2.0.0', '1.28.0-beta.1']) {
+    check(
+      '$version is written in the order of a minor',
+      _sectionOf(_release(byHand, version, fragments: fragments), version),
+      '## $version\n\n$opening$security$added$changed$fixed',
+    );
+  }
+  check(
+    '1.27.9-rc.1 is written in the order of a patch',
+    _sectionOf(
+      _release(byHand, '1.27.9-rc.1', fragments: fragments),
+      '1.27.9-rc.1',
+    ),
+    '## 1.27.9-rc.1\n\n$opening$security$fixed$added$changed',
+  );
+  check(
+    'the assembled notes are the section without its header',
+    _assemble(byHand, fragments, version: '1.28.0'),
+    '$opening$security$added$changed$fixed',
+  );
+
+  // A minor without a Security note, as 1.26.0 and 1.27.0: Added first.
+  check(
+    'a minor without a "- Security: " note has no Security section',
+    _sectionOf(
+      _release(
+        empty,
+        '1.28.0',
+        fragments: [
+          parseFragment(
+            'plain',
+            '### Added\n\n- New.\n\n### Fixed\n\n- Repaired.\n',
+          ),
+        ],
+      ),
+      '1.28.0',
+    ),
+    '## 1.28.0\n\n### Added\n\n- New.\n\n### Fixed\n\n- Repaired.\n\n',
+  );
+}
+
+/// What the tool of `main` had before the tool of `1.x` replaced it, kept:
+/// its checks of a fragment, the rule on new exports counted against the
+/// fragments of the base, `--fragments-only`, and the example of
+/// `changelog.d/README.md`.
+void _mainChecks(void Function(String, Object?, Object?) check, String empty) {
+  check(
+    'a repeated header in a fragment is reported',
+    fragmentProblems('b.md', '### Added\n\n- X.\n\n### Added\n\n- Y.\n'),
+    ['changelog.d/b.md:5: "### Added" is there twice.'],
+  );
+  check(
+    'a "## " header in a fragment is reported',
+    fragmentProblems('b.md', '## 1.0.0\n\n### Added\n\n- X.\n').length,
+    1,
+  );
+  const export = ["packages/daravel/lib/daravel.dart: export 'src/x.dart';"];
+  final upgrade = parseFragment('x', '### Upgrade notes\n\n- New `X`.\n');
+  check(
+    'an upgrade note in a fragment already on the base does not count again',
+    upgradeNoteProblems(
+      baseChangelog: empty,
+      headChangelog: empty,
+      addedExports: export,
+      baseFragments: [upgrade],
+      headFragments: [upgrade],
+    ).length,
+    1,
+  );
+
+  // --fragments-only: the notes a change adds to "## Unreleased".
+  final withNotes = empty
+      .replaceFirst('### Added\n\n', '### Added\n\n- A thing.\n\n')
+      .replaceFirst('### Fixed\n\n', '### Fixed\n\n- A bug.\n\n');
+  check(
+    '--fragments-only sees notes added to CHANGELOG.md',
+    addedUnreleasedNotes(empty, withNotes),
+    ['- A thing.', '- A bug.'],
+  );
+  check(
+    '--fragments-only lets older notes be',
+    addedUnreleasedNotes(withNotes, withNotes),
+    <String>[],
+  );
+  check(
+    '--fragments-only: an opening paragraph, a wrapped line and a "- " '
+    'line inside a code block are no new notes',
+    addedUnreleasedNotes(
+      withNotes,
+      withNotes
+          .replaceFirst('## Unreleased\n\n', '## Unreleased\n\nA patch.\n\n')
+          .replaceFirst(
+            '- A bug.\n',
+            '- A bug.\n  wrapped\n  ```\n- in code\n  ```\n',
+          ),
+    ),
+    <String>[],
+  );
+  check(
+    '--fragments-only reads each side up to the version it is at (a '
+    'release commit adds no note)',
+    addedUnreleasedNotes(
+      withNotes,
+      _release(withNotes, '1.1.0'),
+      baseVersion: '1.0.0',
+      headVersion: '1.1.0',
+    ),
+    <String>[],
+  );
+  check(
+    '--fragments-only with CRLF line endings on one side',
+    addedUnreleasedNotes(withNotes.replaceAll('\n', '\r\n'), withNotes),
+    <String>[],
+  );
+
+  // The example of changelog.d/README.md obeys the rules it documents.
+  final readme = normalizeChangelogText(
+    File('$fragmentsDirectory/README.md').readAsStringSync(),
+  );
+  final example = RegExp(
+    r'^```markdown\n(.*?)^```$',
+    multiLine: true,
+    dotAll: true,
+  ).firstMatch(readme)?[1];
+  check(
+    'changelog.d/README.md: its example is a valid fragment',
+    example == null
+        ? ['no ```markdown block']
+        : fragmentProblems('example.md', example),
+    <String>[],
+  );
+  final parsed = parseFragment('example', example ?? '');
+  check(
+    'changelog.d/README.md: the example shows every section',
+    parsed.lines.keys.toList(),
+    fragmentSections,
+  );
+  check(
+    'changelog.d/README.md: the example shows a "- Security: " note, which '
+    'a release puts under "### Security"',
+    _assemble(empty, [parsed], version: '1.1.0').startsWith('### Security\n'),
+    true,
+  );
+}
+
+/// A package that is not on pub.dev yet: the release that turns the
+/// `## Unreleased` of its CHANGELOG.md into the version removes the
+/// "Not on pub.dev yet:" line, as part of the plan. A minor release, so
+/// the notes of the workspace are written in a minor's order.
+void _firstReleaseChecks(void Function(String, Object?, Object?) check) {
+  const unpublished =
+      '# Changelog\n\n## Unreleased\n\n'
+      'Not on pub.dev yet: first published with the release after 1.0.0.\n\n'
+      '- First slice [P1].\n- Second slice [P2].\n\n'
+      '## 1.0.0\n\n'
+      'Not on pub.dev yet: a line of an older section, which stays.\n\n'
+      '- Version number aligned with 1.0.0.\n';
+  const replace = {
+    'packages/extra/CHANGELOG.md': unpublished,
+    'changelog.d/c-add.md':
+        '### Added\n\n- A new thing [R6].\n\n'
+        '### Fixed\n\n- Security: a leak [R7].\n',
+  };
+  File file(Directory root, String path) => File('${root.path}/$path');
+
+  // Refused for another reason: the line is still there.
+  var root = _workspace(replace: replace);
+  try {
+    file(root, 'docs/guide/releases.md').deleteSync();
+    _commit(root, 'Without a release page');
+    final before = _snapshot(root);
+    final code = release(
+      root.path,
+      '1.1.0',
+      summary: 'A minor',
+      summaryId: 'Sebuah minor',
+      out: StringBuffer(),
+      err: StringBuffer(),
+    );
+    check(
+      'first release, refused for a missing release page: no file changed',
+      [code != 0, _snapshot(root) == before],
+      [true, true],
+    );
+  } on Object catch (e) {
+    check('first release, refused', 'threw $e', 'an exit code');
+  } finally {
+    _delete(root);
+  }
+
+  root = _workspace(replace: replace);
+  try {
+    final plan = planRelease(
+      root.path,
+      '1.1.0',
+      summary: 'A minor',
+      summaryId: 'Sebuah minor',
+    );
+    check(
+      'first release: the plan names the package changelog and writes '
+      'nothing',
+      [
+        plan.problems,
+        plan.firstReleases,
+        file(root, 'packages/extra/CHANGELOG.md').readAsStringSync() ==
+            unpublished,
+      ],
+      [
+        <String>[],
+        ['packages/extra/CHANGELOG.md'],
+        true,
+      ],
+    );
+    final out = StringBuffer();
+    final errors = StringBuffer();
+    final code = release(
+      root.path,
+      '1.1.0',
+      summary: 'A minor',
+      summaryId: 'Sebuah minor',
+      out: out,
+      err: errors,
+    );
+    check('first release: a minor is released', '$code $errors', '0 ');
+    check(
+      'first release: "## Unreleased" of the package is the version, '
+          'without the line; the older section keeps its own',
+      file(root, 'packages/extra/CHANGELOG.md').readAsStringSync(),
+      '# Changelog\n\n## 1.1.0\n\n'
+          '- First slice [P1].\n- Second slice [P2].\n\n'
+          '## 1.0.0\n\n'
+          'Not on pub.dev yet: a line of an older section, which stays.\n\n'
+          '- Version number aligned with 1.0.0.\n',
+    );
+    check(
+      'first release: a package without "## Unreleased" gets the aligned '
+      'entry, as before',
+      file(root, 'packages/daravel/CHANGELOG.md').readAsStringSync().startsWith(
+        '# Changelog\n\n## 1.1.0\n\n- Version aligned with Daravel 1.1.0; ',
+      ),
+      true,
+    );
+    check(
+      'first release: the output names the package',
+      '$out'.contains(
+        'First release, the "Not on pub.dev yet:" line removed from:\n'
+        '  packages/extra/CHANGELOG.md\n',
+      ),
+      true,
+    );
+    check(
+      'first release: the notes of the workspace in the order of a minor',
+      file(root, 'CHANGELOG.md').readAsStringSync(),
+      '# Changelog\n\n$unreleasedTemplate'
+          '## 1.1.0\n\n'
+          '### Security\n\n- A hole [R3].\n- A leak [R7].\n\n'
+          '### Added\n\n- A new thing [R6].\n\n'
+          '### Changed\n\n$upgradeLabel\n\n- New name [R4].\n\n'
+          '### Fixed\n\n- By hand [R1].\n- Fragment fix [R2].\n\n'
+          '## 1.0.0\n\n- First.\n',
+    );
+    check(
+      'first release: the three fragments are removed with git rm',
+      _git(root, [
+        'status',
+        '--porcelain',
+        '--',
+        'changelog.d',
+      ]).replaceAll('\r', ''),
+      'D  changelog.d/a-fix.md\nD  changelog.d/b-new.md\n'
+          'D  changelog.d/c-add.md\n',
+    );
+  } on Object catch (e) {
+    check('first release: a minor is released', 'threw $e', 'released');
+  } finally {
+    _delete(root);
+  }
+
+  // A package already released at the version keeps its "## Unreleased".
+  root = _workspace(
+    replace: {
+      'packages/extra/CHANGELOG.md':
+          '# Changelog\n\n## Unreleased\n\n'
+          'Not on pub.dev yet: later.\n\n- Ahead [P1].\n\n'
+          '## 1.1.0\n\n- Written by hand.\n',
+    },
+  );
+  try {
+    final plan = planRelease(
+      root.path,
+      '1.1.0',
+      summary: 'A minor',
+      summaryId: 'Sebuah minor',
+    );
+    check(
+      'first release: a package changelog that has the version already is '
+      'left as it is',
+      [
+        plan.problems,
+        plan.firstReleases,
+        plan.writes['packages/extra/CHANGELOG.md'],
+      ],
+      [
+        <String>[],
+        <String>[],
+        '# Changelog\n\n## Unreleased\n\n'
+            'Not on pub.dev yet: later.\n\n- Ahead [P1].\n\n'
+            '## 1.1.0\n\n- Written by hand.\n',
+      ],
+    );
+  } on Object catch (e) {
+    check('first release: the version already there', 'threw $e', 'a plan');
+  } finally {
+    _delete(root);
+  }
+
+  // A version that is not one is refused before anything is read.
+  root = _workspace();
+  try {
+    final before = _snapshot(root);
+    final errors = StringBuffer();
+    final code = release(
+      root.path,
+      'next',
+      summary: 'A patch',
+      summaryId: 'Sebuah patch',
+      out: StringBuffer(),
+      err: errors,
+    );
+    check(
+      'release, a version that is not one: refused, no file changed',
+      ['$code $errors', _snapshot(root) == before],
+      [
+        '1 Fix these before the release:\n'
+            '- "next" is not a version (1.2.3, or 1.2.3-beta.1).\n'
+            'No file was changed.\n',
+        true,
+      ],
+    );
+  } on Object catch (e) {
+    check('release, a version that is not one', 'threw $e', 'an exit code');
+  } finally {
+    _delete(root);
+  }
+}
+
+/// The preview shows the section of a version in the order of its kind,
+/// and `--fragments-only` of the check refuses a note added to
+/// CHANGELOG.md; each on a workspace in a git repository of its own.
+Future<void> _previewAndSwitchChecks(
+  void Function(String, Object?, Object?) check,
+) async {
+  const security = '### Security\n\n- A hole [R3].\n\n';
+  const changed = '### Changed\n\n$upgradeLabel\n\n- New name [R4].\n\n';
+  const fixed = '### Fixed\n\n- By hand [R1].\n- Fragment fix [R2].\n\n';
+  var root = _workspace();
+  try {
+    final before = _snapshot(root);
+    var out = StringBuffer();
+    var errors = StringBuffer();
+    var code = preview(root.path, out, errors);
+    check(
+      'preview without a version: the next minor, in a minor\'s order',
+      '$code $out',
+      '0 ## 1.1.0\n\n$security$changed$fixed',
+    );
+    check(
+      'preview without a version: one line says which version is shown',
+      '$errors',
+      'Shown as 1.1.0, the next minor release after 1.0.0 (sections: '
+          'Security, Added, Changed, Fixed). A patch has another order: '
+          'dart run tool/changelog.dart --preview <version>.\n',
+    );
+    out = StringBuffer();
+    errors = StringBuffer();
+    code = preview(root.path, out, errors, version: '1.0.1');
+    check(
+      'preview of a patch: its order, and nothing else said',
+      '$code $out|$errors',
+      '0 ## 1.0.1\n\n$security$fixed$changed|',
+    );
+    out = StringBuffer();
+    code = preview(root.path, out, StringBuffer(), version: '2.0.0');
+    check(
+      'preview of a major: a minor\'s order',
+      '$code $out',
+      '0 ## 2.0.0\n\n$security$changed$fixed',
+    );
+    check('preview: no file changed', _snapshot(root) == before, true);
+
+    // The release writes what the preview of the same version showed.
+    final shown = StringBuffer();
+    preview(root.path, shown, StringBuffer(), version: '1.1.0');
+    final released = release(
+      root.path,
+      '1.1.0',
+      summary: 'A minor',
+      summaryId: 'Sebuah minor',
+      out: StringBuffer(),
+      err: StringBuffer(),
+    );
+    check(
+      'the release of a version writes the section its preview showed',
+      [
+        released,
+        _sectionOf(
+          File('${root.path}/CHANGELOG.md').readAsStringSync(),
+          '1.1.0',
+        ),
+      ],
+      [0, '$shown'],
+    );
+
+    // The release commit itself passes the check, with the switch too.
+    _commit(root, 'Release 1.1.0');
+    for (final fragmentsOnly in [false, true]) {
+      final checkErrors = StringBuffer();
+      final checkCode = await checkChangelog(
+        root.path,
+        'HEAD~1',
+        StringBuffer(),
+        checkErrors,
+        fragmentsOnly: fragmentsOnly,
+      );
+      check(
+        'check of a release commit'
+            '${fragmentsOnly ? ' with --fragments-only' : ''}: in order',
+        '$checkCode $checkErrors',
+        '0 ',
+      );
+    }
+  } on Object catch (e) {
+    check('preview: the section of a version', 'threw $e', 'a section');
+  } finally {
+    _delete(root);
+  }
+
+  // --fragments-only: a commit that adds a note to CHANGELOG.md.
+  root = _workspace();
+  try {
+    final changelog = File('${root.path}/CHANGELOG.md');
+    final long = '- Another by hand [R8], ${'long ' * 30}end.';
+    changelog.writeAsStringSync(
+      changelog.readAsStringSync().replaceFirst(
+        '- By hand [R1].\n',
+        '- By hand [R1].\n$long\n  (its second line)\n',
+      ),
+    );
+    _commit(root, 'A note by hand');
+    var errors = StringBuffer();
+    var code = await checkChangelog(
+      root.path,
+      'HEAD~1',
+      StringBuffer(),
+      errors,
+      fragmentsOnly: true,
+    );
+    check(
+      '--fragments-only: a note added to CHANGELOG.md is refused, named '
+          '(its first 100 characters)',
+      '$code $errors',
+      '1 This change adds notes to "## Unreleased" of CHANGELOG.md:\n'
+          '  ${long.substring(0, 100)}...\n'
+          'Write them in a fragment, changelog.d/<branch>.md, instead '
+          '(changelog.d/README.md).\n',
+    );
+    errors = StringBuffer();
+    code = await checkChangelog(root.path, 'HEAD~1', StringBuffer(), errors);
+    check(
+      'without --fragments-only the same change is in order',
+      '$code $errors',
+      '0 ',
+    );
+
+    // The next commit adds a fragment and an opening paragraph only.
+    File('${root.path}/changelog.d/c-more.md')
+        .writeAsStringSync('### Fixed\n\n- One more [R9].\n');
+    changelog.writeAsStringSync(
+      changelog.readAsStringSync().replaceFirst(
+        '## Unreleased\n\n',
+        '## Unreleased\n\nA patch. Upgrade.\n\n',
+      ),
+    );
+    _commit(root, 'A fragment and the opening paragraph');
+    final out = StringBuffer();
+    errors = StringBuffer();
+    code = await checkChangelog(
+      root.path,
+      'HEAD~1',
+      out,
+      errors,
+      fragmentsOnly: true,
+    );
+    check(
+      '--fragments-only: a fragment and an opening paragraph are in order',
+      '$code $out|$errors',
+      '0 CHANGELOG.md is in order, 3 fragment(s).\n|',
+    );
+  } on Object catch (e) {
+    check('--fragments-only on a workspace', 'threw $e', 'two checks');
+  } finally {
+    _delete(root);
   }
 }
 
@@ -999,12 +1666,19 @@ ReleaseInput _validate(
   fragmentFiles: fragments,
 );
 
-/// [assembleRelease] at [current].
+/// [assembleRelease] of [version] (a patch unless a test says otherwise)
+/// at [current].
 String _assemble(
   String changelog,
   List<Fragment> fragments, {
   String current = '1.0.0',
-}) => assembleRelease(changelog, fragments, currentVersion: current);
+  String version = '9.9.9',
+}) => assembleRelease(
+  changelog,
+  fragments,
+  currentVersion: current,
+  version: version,
+);
 
 /// [releaseChangelog] at [current].
 String _release(
@@ -1085,8 +1759,19 @@ void _propertyChecks(void Function(String, Object?, Object?) check) {
       }
       final section = _assemble(read.changelog, read.fragments);
       final found = [for (final m in marker.allMatches(section)) m[0]!];
+      // The same notes as a minor: only the order of the sections differs.
+      final minor = _assemble(
+        read.changelog,
+        read.fragments,
+        version: '9.10.0',
+      );
+      final foundMinor = [for (final m in marker.allMatches(minor)) m[0]!];
       if ('$found' != '${input.expected}') {
         fail('markers $found, expected ${input.expected}');
+      } else if ('$foundMinor' != '${input.expectedMinor}') {
+        fail(
+          'as a minor: markers $foundMinor, expected ${input.expectedMinor}',
+        );
       } else if (released == null) {
         // Only an opening paragraph, or nothing at all: no note to release.
         if (hasNotes(section)) {
@@ -1101,8 +1786,8 @@ void _propertyChecks(void Function(String, Object?, Object?) check) {
     }
   }
   check(
-    'generated input ($runs): every note once in its section, or refused '
-        'at the wrong lines',
+    'generated input ($runs): every note once in its section, as a patch '
+        'and as a minor, or refused at the wrong lines',
     wrong.join('\n'),
     '',
   );
@@ -1339,6 +2024,17 @@ final class _GeneratedInput {
       ])
         ...notes[name]!,
     ];
+    expectedMinor = [
+      for (final name in [
+        'Intro',
+        'Security',
+        'Added',
+        'Changed',
+        'Upgrade notes',
+        'Fixed',
+      ])
+        ...notes[name]!,
+    ];
   }
 
   /// The text of CHANGELOG.md.
@@ -1353,8 +2049,12 @@ final class _GeneratedInput {
   /// The shapes this input holds, for the count over all inputs.
   final Set<String> shapes = {};
 
-  /// The markers in the order the section must hold them.
+  /// The markers in the order the section of a patch must hold them.
   late final List<String> expected;
+
+  /// The markers in the order the section of a minor or major release must
+  /// hold them.
+  late final List<String> expectedMinor;
 }
 
 /// A release that is refused leaves every file as it was (the release is

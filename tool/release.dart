@@ -22,13 +22,20 @@ import 'publish_checks.dart';
 /// release notes themselves are written by hand under `## Unreleased`, or
 /// one fragment per pull request in `changelog.d/` (assembled into the
 /// version and removed with `git rm`), before; the tool refuses to run
-/// without them. The version's notes follow the 1.27.x patches: the
-/// opening paragraph (text above the first sub-header of
-/// `## Unreleased`, written by hand; `--summary` is only the release
-/// table's line), then `### Security` (notes that start with
-/// `Security: `), `### Fixed`, `### Added`, `### Changed`. Sub-headers
-/// left empty are dropped, and a fresh empty `## Unreleased`
-/// (tool/changelog.dart) goes back on top.
+/// without them. The version's notes start with the opening paragraph
+/// (text above the first sub-header of `## Unreleased`, written by hand;
+/// `--summary` is only the release table's line), then `### Security`
+/// (notes that start with `Security: `). The other sections follow in the
+/// order of the kind of release (`releaseSections` in tool/changelog.dart):
+/// a patch (`1.27.9`) has `### Fixed`, `### Added`, `### Changed`, as the
+/// 1.27.x patches; a minor or major release (`1.28.0`) has `### Added`,
+/// `### Changed`, `### Fixed`, as the 1.x minors. Sub-headers left empty
+/// are dropped, and a fresh empty `## Unreleased` (tool/changelog.dart)
+/// goes back on top.
+///
+/// A package that was not on pub.dev yet says so under `## Unreleased` of
+/// its own CHANGELOG.md (a line that starts with `Not on pub.dev yet:`);
+/// the release that turns that section into the version removes the line.
 ///
 /// Everything is checked before the first file is written ([planRelease]):
 /// a release that is refused leaves the tree as it was.
@@ -41,8 +48,7 @@ void main(List<String> args) {
       .where((a) => a.startsWith('--$name='))
       .map((a) => a.substring(name.length + 3))
       .firstOrNull;
-  if (version == null ||
-      !RegExp(r'^\d+\.\d+\.\d+(-[\w.]+)?$').hasMatch(version)) {
+  if (version == null || !releaseVersion.hasMatch(version)) {
     stderr.writeln(
       'Usage: dart run tool/release.dart <version> '
       '--summary="..." --summary-id="..."',
@@ -72,6 +78,38 @@ const String _bugReport = '.github/ISSUE_TEMPLATE/bug_report.yml';
 const String _releases = 'docs/guide/releases.md';
 const String _releasesId = 'docs/guide/id/releases.md';
 
+/// How the CHANGELOG.md of a package that is not on pub.dev yet says so
+/// under its `## Unreleased`: one line that starts with this. It keeps
+/// `dart pub publish --dry-run` content (a package's changelog must name
+/// its current version) until the package's first release, which removes
+/// it ([planRelease]).
+const String notOnPubDevYet = 'Not on pub.dev yet:';
+
+/// [changelog] of a package without the [notOnPubDevYet] line (and the
+/// empty line after it) in its `## <version>` section; other sections are
+/// left as they are.
+String _withoutNotOnPubDevYet(String changelog, String version) {
+  final start = changelog.indexOf('## $version\n');
+  if (start == -1) {
+    return changelog;
+  }
+  final next = changelog.indexOf('\n## ', start);
+  final end = next == -1 ? changelog.length : next + 1;
+  return changelog.replaceRange(
+    start,
+    end,
+    changelog
+        .substring(start, end)
+        .replaceFirst(
+          RegExp(
+            '^${RegExp.escape(notOnPubDevYet)}[^\\n]*\\n\\n?',
+            multiLine: true,
+          ),
+          '',
+        ),
+  );
+}
+
 /// What a release of the workspace under a root directory would do,
 /// worked out without writing anything ([planRelease]).
 final class ReleasePlan {
@@ -81,6 +119,7 @@ final class ReleasePlan {
     required this.members,
     required this.writes,
     required this.fragments,
+    required this.firstReleases,
     required this.problems,
   });
 
@@ -96,6 +135,11 @@ final class ReleasePlan {
   /// The fragments to remove with `git rm`, paths from the root.
   final List<String> fragments;
 
+  /// The package changelogs (paths from the root) whose `## Unreleased`
+  /// becomes the version and loses its [notOnPubDevYet] line: the packages
+  /// this release publishes for the first time.
+  final List<String> firstReleases;
+
   /// Why the release cannot run. Nothing is written unless it is empty.
   final List<String> problems;
 }
@@ -103,6 +147,8 @@ final class ReleasePlan {
 /// Checks everything a release of [version] under [root] relies on and
 /// works out every file it writes, without changing a file:
 ///
+/// - [version] is a version (`releaseVersion`): its kind, patch or not,
+///   decides the order of the notes;
 /// - `daravelVersion` is declared and is not [version] yet;
 /// - no tracked file has a change that is not committed: the release
 ///   commit contains only what the tool writes;
@@ -113,7 +159,9 @@ final class ReleasePlan {
 /// - every workspace pubspec is there with its `name:` and the current
 ///   `version:` line; the bug report template has its placeholder;
 /// - every package's CHANGELOG.md is there with `## Unreleased`, the
-///   version, or the `# Changelog` header the entry goes under;
+///   version, or the `# Changelog` header the entry goes under; one whose
+///   `## Unreleased` becomes the version loses its [notOnPubDevYet] line
+///   ([ReleasePlan.firstReleases]);
 /// - both release pages of the guide are there with a row in their table.
 ReleasePlan planRelease(
   String root,
@@ -123,6 +171,7 @@ ReleasePlan planRelease(
 }) {
   final problems = <String>[];
   final writes = <String, String>{};
+  final firstReleases = <String>[];
   String? read(String path) {
     final file = File('$root/$path');
     if (!file.existsSync()) {
@@ -141,9 +190,14 @@ ReleasePlan planRelease(
     members: members,
     writes: writes,
     fragments: fragments,
+    firstReleases: firstReleases,
     problems: problems,
   );
 
+  if (!releaseVersion.hasMatch(version)) {
+    problems.add('"$version" is not a version (1.2.3, or 1.2.3-beta.1).');
+    return plan();
+  }
   final versionSource = read(versionFile);
   final current = versionSource == null
       ? null
@@ -161,7 +215,8 @@ ReleasePlan planRelease(
 
   problems.addAll(_uncommittedChanges(root));
 
-  // The notes: CHANGELOG.md and one fragment per pull request (as on main).
+  // The notes: CHANGELOG.md and one fragment per pull request, in the
+  // order of the version's kind (patch, or minor and major).
   String? changelog;
   var fragments = const <String>[];
   if (File('$root/CHANGELOG.md').existsSync()) {
@@ -251,6 +306,13 @@ ReleasePlan planRelease(
     // Notes written ahead under `## Unreleased` become the version's.
     if (text.contains('## Unreleased\n') && !text.contains('## $version\n')) {
       text = text.replaceFirst('## Unreleased\n', '## $version\n');
+      // A package not yet on pub.dev says so under `## Unreleased`;
+      // released, the sentence no longer holds.
+      final published = _withoutNotOnPubDevYet(text, version);
+      if (published != text) {
+        firstReleases.add(path);
+        text = published;
+      }
     }
     if (!text.contains('## $version\n')) {
       if (!text.contains('# Changelog\n\n')) {
@@ -448,9 +510,13 @@ int release(
     return 1;
   }
 
+  final first = plan.firstReleases.isEmpty
+      ? ''
+      : 'First release, the "$notOnPubDevYet" line removed from:\n'
+            '${plan.firstReleases.map((path) => '  $path\n').join()}';
   (out ?? stdout).writeln('''
 Prepared ${plan.current} → $version in ${plan.members.length} packages.
-Next:
+${first}Next:
   dart run tool/docs/generate.dart        # refresh the generated docs
   git diff                                # review, then:
   git commit -am "Release $version"
