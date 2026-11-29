@@ -18,7 +18,10 @@ import 'package:test/test.dart';
 /// dotless i). A named row is `[label, items, indexes with an error]`, the
 /// items as lists of code points: PCRE's `$` also matches before a last
 /// line feed, so `a` is reported next to `a` and a line feed, and the
-/// item with the line feed is not.
+/// item with the line feed is not. A list row is `[items, indexes with an
+/// error]` for two to six items drawn from such texts: Laravel compares an
+/// item with a few candidates of its group and not with every other item,
+/// and the answer must be the same for more than two items.
 void main() {
   final golden = jsonDecode(
     File('test/validation/fixtures/laravel_distinct_case_folding.json')
@@ -26,6 +29,7 @@ void main() {
   ) as Map<String, Object?>;
   final folds = (golden['folds']! as List<Object?>).cast<List<Object?>>();
   final named = (golden['named']! as List<Object?>).cast<List<Object?>>();
+  final lists = (golden['lists']! as List<Object?>).cast<List<Object?>>();
 
   List<int> ints(Object? list) => (list! as List<Object?>).cast<int>();
 
@@ -55,6 +59,12 @@ void main() {
     expect(golden['laravel'], startsWith('13.'));
     expect(folds, hasLength(1560));
     expect(named, hasLength(32));
+    expect(lists, hasLength(600));
+    expect(
+      lists.where((row) => ints(row[1]).isNotEmpty),
+      hasLength(287),
+      reason: 'lists with a duplicate',
+    );
     final byStatus = <String, int>{};
     for (final row in folds) {
       final status = row[0]! as String;
@@ -108,5 +118,23 @@ void main() {
       }
     }
     expectNone(mismatches, named.length);
+  });
+
+  test('lists of two to six items', () async {
+    final mismatches = <String>[];
+    for (final row in lists) {
+      final items = [for (final item in row[0]! as List<Object?>) ints(item)];
+      final expected = ints(row[1]);
+      final actual = await duplicates([
+        for (final item in items) String.fromCharCodes(item),
+      ]);
+      if ('$actual' != '$expected') {
+        mismatches.add(
+          '${items.map(hex).join(' | ')}: '
+          'Laravel $expected, Daravel $actual',
+        );
+      }
+    }
+    expectNone(mismatches, lists.length);
   });
 }
