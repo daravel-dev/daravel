@@ -5,13 +5,20 @@ import 'package:test/test.dart';
 /// 255 characters (code points), then `...` (ADR-030, section 4). Laravel
 /// shows it whole; for 255 characters or fewer the message is Laravel's,
 /// which the goldens pin (`required_if_golden_test.dart`,
-/// `dependent_messages_golden_test.dart`). What the developer writes in a
-/// rule is never limited.
+/// `dependent_messages_golden_test.dart`). The limit is on what `:value`
+/// of the six rules and `:unexpected` of `array_keys` show, whatever its
+/// origin: a rule value of more than 255 characters that the input matches
+/// is cut too. Everything else the developer writes in a rule is whole.
 void main() {
   // U+1F600: one character, two UTF-16 code units.
   final astral = String.fromCharCode(0x1F600);
   // The first half of a surrogate pair alone, as JSON's "\ud83d" decodes.
   final loneHigh = String.fromCharCode(0xD83D);
+  // The second half of a surrogate pair alone.
+  final loneLow = String.fromCharCode(0xDE00);
+  // The first BMP character after the surrogates, and the last but two.
+  final privateUse = String.fromCharCode(0xE000);
+  final replacement = String.fromCharCode(0xFFFD);
 
   /// One rule whose `:value` is the input of the other field `b`: the rule
   /// that turns on when `b` is [value], the input of `x` that then fails
@@ -123,6 +130,58 @@ void main() {
         expect(await shown(c, whole, whole), whole);
       });
 
+      test('whole at 255 characters in 256 code units that end in the first '
+          'half of a pair', () async {
+        // Nothing follows the last unit: there is no second half to read.
+        final whole = '$astral${'a' * 253}$loneHigh';
+        expect(whole.length, 256);
+        expect(whole.runes, hasLength(255));
+        expect(await shown(c, whole, whole), whole);
+        // The same shape with a 256th character: cut after the lone half.
+        final past = '$astral${'a' * 253}${loneHigh}b';
+        expect(past.runes, hasLength(256));
+        expect(await shown(c, past, past), '$astral${'a' * 253}$loneHigh...');
+        final further = '$astral${'a' * 253}$loneHigh${'b' * 40}$loneHigh';
+        expect(
+          await shown(c, further, further),
+          '$astral${'a' * 253}$loneHigh...',
+        );
+      });
+
+      test('with two second halves in a row counted as two characters, 255 '
+          'kept', () async {
+        // The 254th and 255th characters, and a 256th after them.
+        final value = '${'a' * 253}$loneLow${loneLow}b';
+        expect(value.runes, hasLength(256));
+        final cut = await shown(c, value, value);
+        expect(cut, '${'a' * 253}$loneLow$loneLow...');
+        expect(cut.runes, hasLength(255 + 3));
+        // The 255th and 256th: the second one goes.
+        final at256 = '${'a' * 254}$loneLow$loneLow';
+        expect(at256.runes, hasLength(256));
+        final cutAt256 = await shown(c, at256, at256);
+        expect(cutAt256, '${'a' * 254}$loneLow...');
+        expect(cutAt256.runes, hasLength(255 + 3));
+      });
+
+      test('with a first half before a character above U+DFFF counted as '
+          'two characters, 255 kept', () async {
+        for (final bmp in [privateUse, replacement]) {
+          // The 254th and 255th characters, and a 256th after them.
+          final value = '${'a' * 253}$loneHigh${bmp}b';
+          expect(value.runes, hasLength(256));
+          final cut = await shown(c, value, value);
+          expect(cut, '${'a' * 253}$loneHigh$bmp...');
+          expect(cut.runes, hasLength(255 + 3));
+          // The 255th and 256th: the character after the half goes.
+          final at256 = '${'a' * 254}$loneHigh$bmp';
+          expect(at256.runes, hasLength(256));
+          final cutAt256 = await shown(c, at256, at256);
+          expect(cutAt256, '${'a' * 254}$loneHigh...');
+          expect(cutAt256.runes, hasLength(255 + 3));
+        }
+      });
+
       test('unchanged for null, a number and a bool', () async {
         expect(await shown(c, null, 'null'), 'empty');
         expect(await shown(c, 5, '5'), '5');
@@ -141,6 +200,36 @@ void main() {
       expect(await shown(c, list, '$list'), 'array');
       expect(await shown(c, map, '$map'), 'array');
     }
+  });
+
+  test('an object of the other field is limited by its text', () async {
+    // In a Validator built in code the input can be any object. It is
+    // shown as its `toString()`; `required_if` never matches one, so the
+    // five others.
+    final text = 'o' * 5000;
+    for (final c in dependent.skip(1)) {
+      expect(await shown(c, const _Text(5000), text), '${'o' * 255}...');
+      expect(await shown(c, const _Text(255), 'o' * 255), 'o' * 255);
+    }
+    final errors = await Validator(
+      {'b': const _Text(5000), 'x': 'no'},
+      {
+        'x': [
+          Rules.acceptedIf('b', [text]),
+        ],
+      },
+    ).run();
+    expect(errors['x']!.single, hasLength(298));
+  });
+
+  test('a rule value of more than 255 characters that the input matches is '
+      'shown cut: :value is the input', () async {
+    final value = 'v' * 300;
+    final errors = await Validator(
+      {'b': value},
+      {'x': 'required_if:b,$value'},
+    ).run();
+    expect(errors['x'], ['The x field is required when b is ${'v' * 255}....']);
   });
 
   group('array_keys :unexpected, the keys of the request', () {
@@ -173,8 +262,70 @@ void main() {
     });
   });
 
-  group('what the developer writes in the rule is shown whole', () {
+  group('everything else the developer writes in a rule is shown whole', () {
     final words = [for (var i = 0; i < 400; i++) 'word$i'];
+
+    test('the values of prohibited_unless', () async {
+      final errors = await Validator(
+        {'b': 'none', 'x': 'filled'},
+        {
+          'x': [Rules.prohibitedUnless('b', words)],
+        },
+      ).run();
+      expect(words.join(', ').length, greaterThan(255));
+      expect(errors['x'], [
+        'The x field is prohibited unless b is in ${words.join(', ')}.',
+      ]);
+    });
+
+    test('the fields of required_with, required_without, required_with_all '
+        'and required_without_all', () async {
+      final fields = [for (var i = 0; i < 40; i++) 'field$i'];
+      final list = fields.join(' / ');
+      expect(list.length, greaterThan(255));
+      final present = {for (final field in fields) field: 'here'};
+      expect(
+        await Validator(present, {
+          'w': [Rules.requiredWith(fields)],
+          'a': [Rules.requiredWithAll(fields)],
+        }).run(),
+        {
+          'w': ['The w field is required when $list is present.'],
+          'a': ['The a field is required when $list are present.'],
+        },
+      );
+      expect(
+        await Validator(const <String, Object?>{}, {
+          'o': [Rules.requiredWithout(fields)],
+          'n': [Rules.requiredWithoutAll(fields)],
+        }).run(),
+        {
+          'o': ['The o field is required when $list is not present.'],
+          'n': ['The n field is required when none of $list are present.'],
+        },
+      );
+    });
+
+    test('the fields of missing_with, present_with and prohibits', () async {
+      final fields = [for (var i = 0; i < 40; i++) 'field$i'];
+      final list = fields.join(' / ');
+      final present = {for (final field in fields) field: 'here'};
+      expect(
+        await Validator(
+          {...present, 'm': 'here', 'h': 'here'},
+          {
+            'm': [Rules.missingWith(fields)],
+            'p': [Rules.presentWith(fields)],
+            'h': [Rules.prohibits(fields)],
+          },
+        ).run(),
+        {
+          'm': ['The m field must be missing when $list is present.'],
+          'p': ['The p field must be present when $list is present.'],
+          'h': ['The h field prohibits $list from being present.'],
+        },
+      );
+    });
 
     test('a long in: list', () async {
       final errors = await Validator(
@@ -261,12 +412,17 @@ void main() {
       );
     });
 
-    test('the size of a compared field is its number', () async {
+    test('gt shows the size of the other field, or its name when it is '
+        'absent', () async {
       final errors = await Validator(
         {'x': 'short', 'b': 'b' * 300},
         {'x': 'gt:b'},
       ).run();
       expect(errors['x'], ['The x field must be greater than 300 characters.']);
+      final field = 'f' * 300;
+      expect(await Validator({'x': 'short'}, {'x': 'gt:$field'}).run(), {
+        'x': ['The x field must be greater than $field characters.'],
+      });
     });
   });
 
@@ -289,4 +445,15 @@ void main() {
       'The items.0.x field is required when b is 1${' ' * 254}....',
     ]);
   });
+}
+
+/// An input that is no string, number, bool, list or map: its text is
+/// [length] times `o`.
+final class _Text {
+  const _Text(this.length);
+
+  final int length;
+
+  @override
+  String toString() => 'o' * length;
 }

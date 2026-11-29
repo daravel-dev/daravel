@@ -894,10 +894,17 @@ const int _displayedValueLimit = 255;
 /// surrogate pair, and each counts one; `Str::limit` measures
 /// `mb_strwidth`, where a wide character (CJK, for one) counts two. And
 /// the characters kept are not trimmed, where `Str::limit` removes the
-/// whitespace at their end before the dots.
+/// whitespace at their end before the dots. A code point is not a
+/// grapheme: a combining mark or a ZWJ sequence can be separated from its
+/// base at the cut.
 ///
-/// Only for what the request supplies. What the developer writes in the
-/// rule (`:values` of `in:`, `:other`, `:min`) is never limited.
+/// The limit is on what `:value` of `required_if`, `accepted_if`,
+/// `declined_if`, `prohibited_if`, `missing_if` and `present_if` shows and
+/// on `:unexpected` of `array_keys`, whatever its origin: `:value` is the
+/// input, so a rule value of more than [_displayedValueLimit] characters
+/// that the input matches is shown cut too. Everything else the developer
+/// writes in a rule (`:values`, `:min`, the `:value` of `missing_unless`
+/// and `present_unless`, field names) is shown whole.
 String _displayedValue(String value) {
   // A code point is one or two code units: no more code points than code
   // units, so the usual value is answered without reading it.
