@@ -574,7 +574,9 @@ final class Application {
         ),
       )
       ..singleton<HashManager>(
-        (c) => HashManager(c.make<ConfigRepository>().section<HashConfig>()),
+        (c) =>
+            HashManager(c.make<ConfigRepository>().section<HashConfig>())
+              ..onRefusedHash = _refusedHashWarning(c),
       )
       ..singleton<Encrypter>((c) => _encrypter(c.make<Env>()))
       ..singleton<HttpClientFactory>((_) => HttpClientFactory())
@@ -2539,6 +2541,28 @@ final class _ReverbMetrics extends PusherObserver {
   @override
   void rejected(String app, String reason) =>
       _metrics.recordReverbRejected(reason, app: app);
+}
+
+/// The warning for a login that met a stored hash `HASH_VERIFY` refuses
+/// ([HashManager.onRefusedHash]): the login is answered like any failed
+/// one, so the log is where an operator learns of it. One line a minute at
+/// most in an isolate, naming the two drivers and `HASH_VERIFY`, never a
+/// hash, an account or a credential.
+void Function(HashDriver stored, HashDriver configured) _refusedHashWarning(
+  Container container,
+) {
+  final warning = ThrottledReporter(
+    (drivers, skipped) => container.make<Logger>().warning(
+      'A login failed because the stored password hash uses $drivers, and '
+      'HASH_VERIFY refuses that. Set HASH_VERIFY=false to accept such '
+      'hashes and have them rehashed at login.'
+      '${skipped == 0 ? '' : ' ($skipped more since the last warning)'}',
+    ),
+    interval: const Duration(minutes: 1),
+  );
+  return (stored, configured) => warning(
+    'the ${stored.name} driver while HASH_DRIVER is ${configured.name}',
+  );
 }
 
 /// `current_password` from the auth module: the password of the guard's

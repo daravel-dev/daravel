@@ -40,56 +40,253 @@ final class CreateAccounts extends Migration {
   Future<void> down(SchemaBuilder schema) => schema.dropIfExists('accounts');
 }
 
+/// A provider that hashes nothing: it finds an account by its e-mail and
+/// checks a one-time code (kept in `password_hint` here).
+final class CodeProvider implements UserProvider<Account> {
+  const CodeProvider();
+
+  @override
+  String get morphClass => 'account';
+
+  @override
+  Future<Account?> retrieveById(Object id) =>
+      Account.definition.query().find(id);
+
+  @override
+  Future<Account?> retrieveByCredentials(Map<String, Object?> credentials) =>
+      Account.definition.query().where('email', credentials['email']).first();
+
+  @override
+  Future<bool> validateCredentials(
+    Account user,
+    Map<String, Object?> credentials,
+  ) async => credentials['code'] == user.getAttr<String?>('password_hint');
+
+  @override
+  Future<Account?> retrieveByToken(Object id, String token) async => null;
+
+  @override
+  Future<void> updateRememberToken(Account user, String token) async {}
+
+  @override
+  Future<void> rehashPasswordIfRequired(
+    Account user,
+    Map<String, Object?> credentials, {
+    bool force = false,
+  }) async {}
+}
+
 /// A credential that is left out of the map altogether.
 const Object absent = #absent;
 
-/// One way a login fails: who it names and what it sends as the password.
-typedef Failure = ({String name, String? email, Object? password});
-
 const String right = 'secret';
 
-const List<Failure> failures = [
-  (name: 'no such user', email: 'ghost@x.io', password: right),
-  (name: 'no such user, null password', email: 'ghost@x.io', password: null),
-  (name: 'no such user, no password', email: 'ghost@x.io', password: absent),
-  (name: 'no such user, a number', email: 'ghost@x.io', password: 1234),
-  (name: 'no such user, empty password', email: 'ghost@x.io', password: ''),
-  (name: 'a password and nothing else', email: null, password: right),
-  (name: 'nothing at all', email: null, password: absent),
-  (name: 'no stored hash', email: 'nohash@x.io', password: right),
-  (name: 'an empty stored hash', email: 'empty@x.io', password: right),
-  (
-    name: 'a stored value no driver reads',
-    email: 'plain@x.io',
-    password: right,
+/// The account of a guard whose stored hash its hasher made of [right].
+const String known = 'known';
+
+/// The one-time code of every account, for [CodeProvider].
+const String code = '246810';
+
+/// Sixteen bytes and thirty-two, in base64 without padding: what stands
+/// where a hash has its salt and its digest.
+const String salt = 'c2FsdHNhbHRzYWx0c2FsdA';
+const String digest = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+
+/// A stored value that is the hash of no password used here. [runs] is the
+/// driver whose check runs against the value itself, where `HASH_VERIFY`
+/// lets it; null when no check runs against it. [weight] is 0 for a check
+/// that takes milliseconds, 1 for one that is run once, 2 for one that is
+/// never run here.
+typedef Stored = ({String name, String? value, HashDriver? runs, int weight});
+
+Stored stored(String name, String? value, {HashDriver? runs, int weight = 0}) =>
+    (name: name, value: value, runs: runs, weight: weight);
+
+String argon2id(
+  String parameters, {
+  String salt = salt,
+  String digest = digest,
+}) => '\$argon2id\$v=19\$$parameters\$$salt\$$digest';
+
+String pbkdf2(
+  String iterations, {
+  String salt = salt,
+  String digest = digest,
+}) => '\$pbkdf2-sha256\$i=$iterations\$$salt\$$digest';
+
+final List<Stored> storedValues = [
+  stored('no stored hash', null),
+  stored('an empty string', ''),
+  stored('whitespace', ' '),
+  stored('text no driver reads', right),
+  stored('bcrypt, one character short', '\$2y\$04\$${'a' * 52}'),
+  stored('bcrypt, one character more', '\$2y\$04\$${'a' * 54}'),
+  stored('bcrypt, cost 03', '\$2y\$03\$${'a' * 53}'),
+  stored('bcrypt, cost 32', '\$2y\$32\$${'a' * 53}'),
+  stored('bcrypt, characters outside its alphabet', '\$2y\$04\$${'!' * 53}'),
+  stored(r'a $2x$ prefix', '\$2x\$04\$${'a' * 53}'),
+  stored(
+    'argon2id, a salt that is not base64',
+    argon2id('m=1024,t=1,p=1', salt: 'A'),
   ),
-  (name: 'a hash HASH_VERIFY refuses', email: 'legacy@x.io', password: right),
-  (name: 'a bcrypt prefix, unreadable', email: 'lowcost@x.io', password: right),
-  (name: 'an argon2id shape, unreadable', email: 'argon@x.io', password: right),
-  (name: 'a wrong password', email: 'ana@x.io', password: 'nope'),
-  (name: 'a null password', email: 'ana@x.io', password: null),
-  (name: 'no password', email: 'ana@x.io', password: absent),
-  (name: 'a number as the password', email: 'ana@x.io', password: 1234),
-  (name: 'a list as the password', email: 'ana@x.io', password: [right]),
-  (name: 'an empty password', email: 'ana@x.io', password: ''),
+  stored(
+    'argon2id, another digest',
+    argon2id('m=16384,t=2,p=1', digest: 'AAAA'),
+    runs: HashDriver.argon2id,
+    weight: 1,
+  ),
+  stored('argon2id without t and p', argon2id('m=1024')),
+  stored('argon2id, t=0', argon2id('m=1024,t=0,p=1')),
+  stored('argon2id, p=0', argon2id('m=1024,t=1,p=0')),
+  stored('argon2id, m=1', argon2id('m=1,t=1,p=1')),
+  stored('argon2id, m=7 for p=1', argon2id('m=7,t=1,p=1')),
+  stored('argon2id, m=31 for p=4', argon2id('m=31,t=1,p=4')),
+  stored(
+    'argon2id, m=8 and t=1',
+    argon2id('m=8,t=1,p=1'),
+    runs: HashDriver.argon2id,
+  ),
+  stored('argon2id, m=4294967296', argon2id('m=4294967296,t=1,p=1')),
+  stored(
+    'argon2id, one KiB above the most memory',
+    argon2id('m=${HashManager.maxArgonMemory + 1},t=1,p=1'),
+  ),
+  stored(
+    'argon2id, m=131072 and t=2',
+    argon2id('m=131072,t=2,p=1'),
+    runs: HashDriver.argon2id,
+    weight: 1,
+  ),
+  stored(
+    'argon2id, m of twenty digits',
+    argon2id('m=99999999999999999999,t=1,p=1'),
+  ),
+  stored(
+    'argon2id, t of twenty digits',
+    argon2id('m=1024,t=99999999999999999999,p=1'),
+  ),
+  stored(
+    'argon2id, p of nineteen digits',
+    argon2id('m=1024,t=1,p=4611686018427387904'),
+  ),
+  stored(
+    'argon2id, p=64 with m=16384 and t=2',
+    argon2id('m=16384,t=2,p=64'),
+    runs: HashDriver.argon2id,
+    weight: 1,
+  ),
+  stored('pbkdf2, i=0', pbkdf2('0')),
+  stored('pbkdf2, i=1', pbkdf2('1'), runs: HashDriver.pbkdf2),
+  stored('pbkdf2, a salt that is not base64', pbkdf2('1000', salt: 'A')),
+  stored(
+    'pbkdf2, another digest',
+    pbkdf2('1000', digest: 'AAAA'),
+    runs: HashDriver.pbkdf2,
+  ),
+  stored('pbkdf2, i of twenty digits', pbkdf2('99999999999999999999')),
+  stored(
+    'pbkdf2, i=2000000',
+    pbkdf2('2000000'),
+    runs: HashDriver.pbkdf2,
+    weight: 2,
+  ),
 ];
 
-/// The guards of the application, and the credential key of each.
-const Map<String, String> guards = {
-  'token': 'password',
-  'jwt': 'password',
-  'pin': 'pin',
-  'code': 'secret_code',
+/// Whether a login checks its password against [value] itself under
+/// [config]; otherwise it checks against the dummy hash.
+bool checksStored(Stored value, HashConfig config) {
+  final runs = value.runs;
+  return runs != null &&
+      !(config.verify &&
+          runs != config.driver &&
+          !strongDrivers.contains(runs));
+}
+
+/// The parameters of a hash made with [config].
+Map<String, int> configured(HashConfig config) => switch (config.driver) {
+  HashDriver.bcrypt => {'rounds': config.bcryptRounds},
+  HashDriver.argon2id => {
+    'memory': config.argonMemory,
+    'time': config.argonTime,
+    'threads': config.argonThreads,
+  },
+  HashDriver.pbkdf2 => {'iterations': config.pbkdf2Iterations},
+};
+
+/// One way a login fails: who it names, what it sends as the password, and
+/// whether the check runs against the stored hash ([real]) or the dummy.
+typedef Failure = ({String name, String? email, Object? password, bool real});
+
+const List<Failure> byCredentials = [
+  (name: 'no such user', email: 'ghost@x.io', password: right, real: false),
+  (
+    name: 'no such user, null',
+    email: 'ghost@x.io',
+    password: null,
+    real: false,
+  ),
+  (
+    name: 'no such user, none',
+    email: 'ghost@x.io',
+    password: absent,
+    real: false,
+  ),
+  (
+    name: 'no such user, a number',
+    email: 'ghost@x.io',
+    password: 1234,
+    real: false,
+  ),
+  (name: 'no such user, empty', email: 'ghost@x.io', password: '', real: false),
+  (
+    name: 'a password and nothing else',
+    email: null,
+    password: right,
+    real: false,
+  ),
+  (name: 'nothing at all', email: null, password: absent, real: false),
+  // The right password of an account whose hash `HASH_VERIFY` refuses.
+  (name: 'a refused hash', email: 'legacy@x.io', password: right, real: false),
+  (name: 'a wrong password', email: known, password: 'nope', real: true),
+  (name: 'a null password', email: known, password: null, real: false),
+  (name: 'no password', email: known, password: absent, real: false),
+  (name: 'a number as the password', email: known, password: 1234, real: false),
+  (
+    name: 'a list as the password',
+    email: known,
+    password: [right],
+    real: false,
+  ),
+  (name: 'an empty password', email: known, password: '', real: true),
+];
+
+/// The guards of the application: the credential each provider reads the
+/// password from, and whether the provider has a hasher of its own.
+const Map<String, ({String key, bool own})> guards = {
+  'token': (key: 'password', own: false),
+  'jwt': (key: 'password', own: false),
+  'pin': (key: 'pin', own: false),
+  'code': (key: 'secret_code', own: false),
+  'own': (key: 'password', own: true),
+  'own-jwt': (key: 'pin', own: true),
 };
 
 Map<String, Object?> credentials(String key, String? email, Object? password) =>
     {'email': ?email, if (!identical(password, absent)) key: password};
 
+typedef Check = ({
+  HashDriver driver,
+  Map<String, int> options,
+  bool dummy,
+  int plainLength,
+});
+
 void main() {
   late Application app;
+
+  /// The hasher of the container, and the one two providers were given.
   late HashManager hash;
-  final checked = <String>[];
-  final made = <String>[];
+  final own = HashManager(const HashConfig(bcryptRounds: 5, concurrency: 1));
 
   setUpAll(() async {
     app = Application.configure(basePath: Directory.systemTemp.path)
@@ -101,61 +298,93 @@ void main() {
         .withLogLevel(LogLevel.critical)
         .withMigrations(const [CreateAccounts()])
         .withAuth((auth) {
-          ModelUserProvider<Account> provider(String key) =>
-              ModelUserProvider<Account>(Account.definition, passwordKey: key);
+          ModelUserProvider<Account> provider(String guard) =>
+              ModelUserProvider<Account>(
+                Account.definition,
+                passwordKey: guards[guard]!.key,
+                hasher: guards[guard]!.own ? own : null,
+              );
           auth
-            ..token<Account>('token', provider('password'))
+            ..token<Account>('token', provider('token'))
             ..jwt<Account>(
               'jwt',
-              provider('password'),
+              provider('jwt'),
               denylist: MemoryJwtDenylist(),
             )
             ..token<Account>('pin', provider('pin'))
-            ..token<Account>('code', provider('secret_code'));
+            ..token<Account>('code', provider('code'))
+            ..token<Account>('own', provider('own'))
+            ..jwt<Account>(
+              'own-jwt',
+              provider('own-jwt'),
+              denylist: MemoryJwtDenylist(),
+            )
+            ..token<Account>('otp', const CodeProvider())
+            ..viaRequest<Account>('bare', (_) => null);
         })
         .create();
     await app.boot();
     hash = await app.run(() => Hash.manager);
     await app.run(() async {
       await App.make<Migrator>().run();
-      final stored = <String, String?>{
+      final accounts = <String, String?>{
         'ana@x.io': await hash.make(right),
-        'nohash@x.io': null,
-        'empty@x.io': '',
-        'plain@x.io': right,
+        'bo@x.io': await own.make(right),
         'legacy@x.io': await hash.make(right, driver: HashDriver.pbkdf2),
-        'lowcost@x.io': '\$2y\$03\$${'a' * 53}',
-        'argon@x.io': r'$argon2id$v=19$m=1024,t=1,p=1$A$AAAA',
+        for (final (i, value) in storedValues.indexed) 's$i@x.io': value.value,
       };
-      for (final MapEntry(key: email, value: password) in stored.entries) {
+      for (final MapEntry(key: email, value: password) in accounts.entries) {
         await Account.definition.query().create({
           'email': email,
           'password': password,
-          'password_hint': 'first pet',
+          'password_hint': code,
         });
       }
     });
-    hash
-      ..onCheck = checked.add
-      ..onMake = made.add;
   });
 
-  tearDownAll(() => app.shutdown());
+  tearDownAll(() async {
+    await own.close();
+    await app.shutdown();
+  });
 
-  setUp(checked.clear);
-
-  /// The checks [body] cost, each of the configured driver and cost; it
-  /// makes no hash.
-  Future<(T, int)> counting<T>(Future<T> Function() body) async {
-    checked.clear();
-    made.clear();
+  /// What [body] cost [worker]: its result, how many checks ran and the
+  /// last of them. No hash is made, and the other hasher does nothing.
+  Future<(T, int, Check?)> counting<T>(
+    HashManager worker,
+    Future<T> Function() body,
+  ) async {
+    final idle = identical(worker, hash) ? own : hash;
+    final before = (worker.checks, worker.makes, idle.checks, idle.makes);
     final result = await app.run(body);
-    expect(made, isEmpty);
-    for (final hashed in checked) {
-      expect(hash.info(hashed).driver, hash.config.driver, reason: hashed);
-      expect(hash.needsRehash(hashed), isFalse, reason: hashed);
+    expect(worker.makes, before.$2, reason: 'no hash is made');
+    expect((idle.checks, idle.makes), (before.$3, before.$4));
+    final checks = worker.checks - before.$1;
+    return (result, checks, checks == 0 ? null : worker.lastCheck);
+  }
+
+  /// One check, against the stored hash or the dummy one as [real] says,
+  /// of the password [password] (the empty string when it is not one).
+  void expectOneCheck(
+    HashManager worker,
+    int checks,
+    Check? last, {
+    required bool real,
+    required Object? password,
+    required String reason,
+  }) {
+    expect(checks, 1, reason: reason);
+    expect(last!.dummy, !real, reason: reason);
+    expect(
+      last.plainLength,
+      password is String ? password.length : 0,
+      reason: reason,
+    );
+    if (last.dummy) {
+      // The dummy hash is one of the hasher's own configuration.
+      expect(last.driver, worker.config.driver, reason: reason);
+      expect(last.options, configured(worker.config), reason: reason);
     }
-    return (result, checked.length);
   }
 
   /// Each way into a guard that checks credentials: its name, and what it
@@ -170,17 +399,47 @@ void main() {
   };
 
   group('a failed login costs one password check, whatever the reason', () {
-    for (final MapEntry(key: guard, value: key) in guards.entries) {
+    for (final MapEntry(key: guard, value: (:key, own: usesOwn))
+        in guards.entries) {
       for (final entry in entries(guard).keys) {
         test('$guard guard ($key), $entry', () async {
+          final worker = usesOwn ? own : hash;
+          final failures = <Failure>[
+            for (final failure in byCredentials)
+              (
+                name: failure.name,
+                email: failure.email == known
+                    ? (usesOwn ? 'bo@x.io' : 'ana@x.io')
+                    : failure.email,
+                password: failure.password,
+                real: failure.real,
+              ),
+            for (final (i, value) in storedValues.indexed)
+              // A check that takes seconds is run once, further down.
+              if (value.weight == 0 || !checksStored(value, worker.config))
+                (
+                  name: 'stored: ${value.name}',
+                  email: 's$i@x.io',
+                  password: right,
+                  real: checksStored(value, worker.config),
+                ),
+          ];
           final answers = <Object?>{};
           for (final failure in failures) {
-            final (answer, checks) = await counting(
+            final (answer, checks, last) = await counting(
+              worker,
               () => entries(guard)[entry]!(
                 credentials(key, failure.email, failure.password),
               ),
             );
-            expect(checks, 1, reason: failure.name);
+            expectOneCheck(
+              worker,
+              checks,
+              last,
+              real: failure.real,
+              password: failure.password,
+              reason: failure.name,
+            );
             answers.add(answer);
           }
           // Every failure answers alike, and none throws.
@@ -190,111 +449,387 @@ void main() {
     }
 
     test('and so does a login that succeeds', () async {
-      for (final MapEntry(key: guard, value: key) in guards.entries) {
+      for (final MapEntry(key: guard, value: (:key, own: usesOwn))
+          in guards.entries) {
+        final worker = usesOwn ? own : hash;
+        final email = usesOwn ? 'bo@x.io' : 'ana@x.io';
         for (final entry in entries(guard).keys) {
-          final (answer, checks) = await counting(
-            () => entries(guard)[entry]!(credentials(key, 'ana@x.io', right)),
+          final (answer, checks, last) = await counting(
+            worker,
+            () => entries(guard)[entry]!(credentials(key, email, right)),
           );
-          expect(checks, 1, reason: '$guard $entry');
+          expectOneCheck(
+            worker,
+            checks,
+            last,
+            real: true,
+            password: right,
+            reason: '$guard $entry',
+          );
+          expect(last!.options, configured(worker.config));
           expect(
             answer,
-            entry == 'retrieveByCredentials' ? 'ana@x.io' : true,
+            entry == 'retrieveByCredentials' ? email : true,
             reason: '$guard $entry',
           );
         }
       }
     });
+
+    test('the password is the credential named by passwordKey, also when '
+        'a credential named password is sent with it', () async {
+      for (final guard in ['pin', 'own-jwt']) {
+        final worker = guards[guard]!.own ? own : hash;
+        final email = guards[guard]!.own ? 'bo@x.io' : 'ana@x.io';
+        Future<(Object?, int, Check?)> login(Map<String, Object?> sent) =>
+            counting(worker, () => Auth.validate(sent, guard: guard));
+
+        var (answer, checks, last) = await login({
+          'email': email,
+          'pin': right,
+          'password': 'not-the-pin',
+        });
+        expect(answer, isTrue, reason: guard);
+        expect((checks, last!.plainLength), (1, right.length));
+
+        (answer, checks, last) = await login({
+          'email': email,
+          'pin': 'not-it',
+          'password': right,
+        });
+        expect(answer, isFalse, reason: guard);
+        expect((checks, last!.dummy, last.plainLength), (1, false, 6));
+
+        // No such user: the dummy check is given the pin, too.
+        (answer, checks, last) = await login({
+          'email': 'ghost@x.io',
+          'pin': '1234',
+          'password': 'a-longer-password',
+        });
+        expect(answer, isFalse, reason: guard);
+        expect((checks, last!.dummy, last.plainLength), (1, true, 4));
+      }
+    });
+  });
+
+  group('a provider that is not a ModelUserProvider', () {
+    Future<(Object?, int, Check?)> login(
+      String method,
+      Map<String, Object?> sent, {
+      String guard = 'otp',
+    }) => counting(hash, () => entries(guard)[method]!(sent));
+
+    for (final method in ['validate', 'retrieveByCredentials', 'once']) {
+      test('and checks no password costs no password check: $method', () async {
+        // No such user.
+        var (answer, checks, _) = await login(method, {
+          'email': 'ghost@x.io',
+          'code': code,
+        });
+        expect(checks, 0);
+        expect(answer, anyOf(false, isNull));
+        // A user, and another code.
+        (answer, checks, _) = await login(method, {
+          'email': 'ana@x.io',
+          'code': '000000',
+        });
+        expect(checks, 0);
+        expect(answer, anyOf(false, isNull));
+        // A user, and the code.
+        (answer, checks, _) = await login(method, {
+          'email': 'ana@x.io',
+          'code': code,
+        });
+        expect(checks, 0);
+        expect(answer, anyOf(true, 'ana@x.io'));
+        // Nothing a password could be read from.
+        (answer, checks, _) = await login(method, {
+          'email': 'ghost@x.io',
+          'password': 1234,
+          'api_key': 'k',
+        });
+        expect(checks, 0);
+      });
+
+      test('and is sent a password costs one check when no user matches: '
+          '$method', () async {
+        final (answer, checks, last) = await login(method, {
+          'email': 'ghost@x.io',
+          'password': 'guess-it',
+        });
+        expect(answer, anyOf(false, isNull));
+        expectOneCheck(
+          hash,
+          checks,
+          last,
+          real: false,
+          password: 'guess-it',
+          reason: method,
+        );
+      });
+    }
+
+    test('a guard without a provider checks a password it is sent, and '
+        'nothing otherwise', () async {
+      var (answer, checks, last) = await login('validate', {
+        'api_key': 'k',
+      }, guard: 'bare');
+      expect((answer, checks), (false, 0));
+      (answer, checks, last) = await login('validate', const {}, guard: 'bare');
+      expect((answer, checks), (false, 0));
+      (answer, checks, last) = await login('validate', {
+        'password': 'guess-it',
+      }, guard: 'bare');
+      expect(answer, isFalse);
+      expectOneCheck(
+        hash,
+        checks,
+        last,
+        real: false,
+        password: 'guess-it',
+        reason: 'bare',
+      );
+    });
   });
 
   group('HashManager.checkLogin', () {
+    HashManager manager(HashConfig config) {
+      final manager = HashManager(config);
+      addTearDown(manager.close);
+      return manager;
+    }
+
     test('answers as check does for a password and a hash it reads', () async {
       final hashed = await hash.make(right);
-      checked.clear();
+      final before = hash.checks;
       expect(await hash.checkLogin(right, hashed), isTrue);
       expect(await hash.checkLogin('nope', hashed), isFalse);
-      expect(checked, [hashed, hashed]);
+      expect(await hash.check(right, hashed), isTrue);
+      expect(hash.checks, before + 3);
+      expect(hash.lastCheck!.dummy, isFalse);
     });
 
-    test(
-      'checks against the dummy hash otherwise, and answers false',
-      () async {
-        final legacy = await hash.make(right, driver: HashDriver.pbkdf2);
-        final cases = <(Object?, String?)>[
-          (right, null),
-          (right, ''),
-          (right, 'plain'),
-          (right, legacy),
-          (right, '\$2y\$03\$${'a' * 53}'),
-          (right, r'$argon2id$v=19$m=1024,t=1,p=1$A$AAAA'),
-          (null, await hash.make(right)),
-          (1234, await hash.make(right)),
-        ];
-        final dummies = <String>{};
-        for (final (plain, hashed) in cases) {
-          checked.clear();
-          made.clear();
-          expect(await hash.checkLogin(plain, hashed), isFalse, reason: hashed);
-          expect(checked, hasLength(1), reason: hashed);
-          expect(made, isEmpty, reason: hashed);
-          expect(checked.single, isNot(hashed));
-          dummies.add(checked.single);
-        }
-        // One dummy hash, of the configured driver and cost.
-        expect(dummies, hasLength(1));
-        expect(hash.info(dummies.single).driver, hash.config.driver);
-        expect(hash.needsRehash(dummies.single), isFalse);
-      },
-    );
+    test('checks against the dummy hash without a password, and answers '
+        'false', () async {
+      final hashed = await hash.make(right);
+      for (final plain in <Object?>[
+        null,
+        1234,
+        [right],
+        true,
+      ]) {
+        final before = (hash.checks, hash.makes);
+        expect(await hash.checkLogin(plain, hashed), isFalse);
+        expect((hash.checks, hash.makes), (before.$1 + 1, before.$2));
+        expect((hash.lastCheck!.dummy, hash.lastCheck!.plainLength), (true, 0));
+      }
+    });
 
-    test('Hash.check still throws for a hash HASH_VERIFY refuses', () async {
-      final legacy = await hash.make(right, driver: HashDriver.pbkdf2);
-      expect(() => hash.check(right, legacy), throwsA(isA<HashException>()));
+    const configs = <String, HashConfig>{
+      'bcrypt': HashConfig(bcryptRounds: 4, concurrency: 1),
+      'bcrypt, HASH_VERIFY off': HashConfig(
+        bcryptRounds: 4,
+        pbkdf2Iterations: 1000,
+        verify: false,
+        concurrency: 1,
+      ),
+      'argon2id': HashConfig(
+        driver: HashDriver.argon2id,
+        argonMemory: 512,
+        argonTime: 2,
+        concurrency: 1,
+      ),
+    };
+
+    for (final MapEntry(key: name, value: config) in configs.entries) {
+      test('a stored value that is not the hash of the password costs one '
+          'check and answers false, and none throws: $name', () async {
+        final hash = manager(config);
+        for (final value in storedValues) {
+          final real = checksStored(value, config);
+          // A check that takes seconds runs once, with the first
+          // configuration; one that takes longer, never.
+          if (real &&
+              (value.weight == 2 || (value.weight == 1 && name != 'bcrypt'))) {
+            continue;
+          }
+          final before = (hash.checks, hash.makes);
+          expect(
+            await hash.checkLogin(right, value.value),
+            isFalse,
+            reason: value.name,
+          );
+          expect(
+            (hash.checks, hash.makes),
+            (before.$1 + 1, before.$2),
+            reason: value.name,
+          );
+          final last = hash.lastCheck!;
+          expect(
+            (last.dummy, last.plainLength),
+            (!real, 6),
+            reason: value.name,
+          );
+          if (last.dummy) {
+            expect(last.driver, config.driver, reason: value.name);
+            expect(last.options, configured(config), reason: value.name);
+          }
+        }
+      });
+
+      test('info, isHashed, needsRehash and isReadable read every stored '
+          'value without throwing, and check answers false for one it '
+          'does not run: $name', () async {
+        final hash = manager(config);
+        for (final value in storedValues) {
+          final text = value.value;
+          if (text == null) {
+            continue;
+          }
+          final parsed = hash.info(text);
+          expect(hash.isHashed(text), parsed.driver != null);
+          hash.needsRehash(text);
+          // Readable or not is read from the text, whatever HASH_VERIFY.
+          expect(hash.isReadable(text), value.runs != null, reason: value.name);
+          final refused =
+              parsed.driver != null &&
+              config.verify &&
+              parsed.driver != config.driver &&
+              !strongDrivers.contains(parsed.driver);
+          if (refused) {
+            expect(
+              () => hash.check(right, text),
+              throwsA(isA<HashException>()),
+              reason: value.name,
+            );
+          } else if (value.runs == null) {
+            expect(await hash.check(right, text), isFalse, reason: value.name);
+          }
+        }
+        // Nothing above ran a derivation.
+        expect((hash.checks, hash.makes, hash.isolates), (0, 0, 0));
+      });
+    }
+
+    test('a parameter that does not fit an integer is left out of the '
+        'options', () {
+      expect(hash.info(argon2id('m=99999999999999999999,t=3,p=1')).options, {
+        'time': 3,
+        'threads': 1,
+      });
+      expect(hash.info(pbkdf2('99999999999999999999')).options, isEmpty);
+      expect(
+        hash.info(pbkdf2('99999999999999999999')).driver,
+        HashDriver.pbkdf2,
+      );
+    });
+
+    test('argon2id is read up to maxArgonMemory KiB, or up to the '
+        'configured memory when that is more', () {
+      const most = HashManager.maxArgonMemory;
+      expect(most, 1048576);
+      expect(hash.isReadable(argon2id('m=$most,t=1,p=1')), isTrue);
+      expect(hash.isReadable(argon2id('m=${most + 1},t=1,p=1')), isFalse);
+      // As many lanes as the memory holds, and not one more.
+      expect(hash.isReadable(argon2id('m=$most,t=1,p=${most ~/ 8}')), isTrue);
+      expect(
+        hash.isReadable(argon2id('m=$most,t=1,p=${most ~/ 8 + 1}')),
+        isFalse,
+      );
+
+      final larger = manager(
+        const HashConfig(driver: HashDriver.argon2id, argonMemory: most * 2),
+      );
+      expect(larger.isReadable(argon2id('m=${most * 2},t=1,p=1')), isTrue);
+      expect(larger.isReadable(argon2id('m=${most * 2 + 1},t=1,p=1')), isFalse);
+      // Reading derives nothing.
+      expect((larger.checks, larger.isolates), (0, 0));
+    });
+
+    group('a hash HASH_VERIFY refuses', () {
+      test('is told to onRefusedHash with the two drivers, checked against '
+          'the dummy hash and answered false', () async {
+        final hash = manager(const HashConfig(bcryptRounds: 4, concurrency: 1));
+        final legacy = await hash.make(right, driver: HashDriver.pbkdf2);
+        final told = <(HashDriver, HashDriver)>[];
+        hash.onRefusedHash = (stored, configured) =>
+            told.add((stored, configured));
+        for (final plain in <Object?>[right, 'nope', null]) {
+          final before = hash.checks;
+          expect(await hash.checkLogin(plain, legacy), isFalse);
+          expect((hash.checks, hash.lastCheck!.dummy), (before + 1, true));
+        }
+        expect(told, List.filled(3, (HashDriver.pbkdf2, HashDriver.bcrypt)));
+
+        // Nothing is told for a hash that is checked, or is not one.
+        told.clear();
+        await hash.checkLogin('nope', await hash.make(right));
+        await hash.checkLogin(right, null);
+        await hash.checkLogin(right, 'text');
+        await hash.checkLogin(right, argon2id('m=1,t=1,p=1'));
+        expect(told, isEmpty);
+        expect(() => hash.check(right, legacy), throwsA(isA<HashException>()));
+        expect(told, isEmpty, reason: 'check throws instead');
+      });
+
+      test('is answered the same when the listener throws', () async {
+        final hash = manager(const HashConfig(bcryptRounds: 4, concurrency: 1));
+        final legacy = await hash.make(right, driver: HashDriver.pbkdf2);
+        var calls = 0;
+        hash.onRefusedHash = (_, _) {
+          calls++;
+          throw StateError('a listener that fails');
+        };
+        final before = hash.checks;
+        expect(await hash.checkLogin(right, legacy), isFalse);
+        expect(
+          (calls, hash.checks, hash.lastCheck!.dummy),
+          (1, before + 1, true),
+        );
+      });
+
+      test('is checked when HASH_VERIFY is off, and nothing is told', () async {
+        final hash = manager(configs['bcrypt, HASH_VERIFY off']!);
+        final legacy = await hash.make(right, driver: HashDriver.pbkdf2);
+        var calls = 0;
+        hash.onRefusedHash = (_, _) => calls++;
+        expect(await hash.checkLogin(right, legacy), isTrue);
+        expect(await hash.checkLogin('nope', legacy), isFalse);
+        expect((calls, hash.lastCheck!.dummy), (0, false));
+      });
     });
   });
 
   group('the dummy hash', () {
-    HashManager manager(HashDriver driver) {
-      final manager = HashManager(
-        HashConfig(
-          driver: driver,
-          bcryptRounds: 5,
-          argonMemory: 512,
-          argonTime: 2,
-          pbkdf2Iterations: 1200,
-          concurrency: 1,
-        ),
-      );
+    HashManager manager(HashConfig config) {
+      final manager = HashManager(config);
       addTearDown(manager.close);
       return manager;
     }
 
     for (final driver in HashDriver.values) {
       test('of ${driver.name} is one a check derives against', () async {
-        final hash = manager(driver);
-        final seen = <String>[];
-        hash.onCheck = seen.add;
+        final config = HashConfig(
+          driver: driver,
+          bcryptRounds: 5,
+          argonMemory: 512,
+          argonTime: 2,
+          pbkdf2Iterations: 1200,
+          concurrency: 1,
+        );
+        final hash = manager(config);
         await hash.checkAgainstDummy('guess');
         expect(await hash.checkLogin('guess', null), isFalse);
-        // The same hash both times, of this configuration.
-        expect(seen, hasLength(2));
-        expect(seen.toSet(), hasLength(1));
-        expect(hash.info(seen.first).driver, driver);
-        expect(hash.needsRehash(seen.first), isFalse);
-        // And one a real hash is shaped like.
-        final real = await hash.make('guess');
-        expect(seen.first, hasLength(real.length));
-        expect(await hash.check('guess', seen.first), isFalse);
+        expect((hash.checks, hash.makes), (2, 0));
+        final last = hash.lastCheck!;
+        expect((last.dummy, last.driver, last.plainLength), (true, driver, 5));
+        expect(last.options, configured(config));
       });
     }
 
     test('is not made by a derivation: the first checks of a manager each '
         'ask for one hashing isolate at once', () async {
-      final hash = manager(HashDriver.bcrypt);
-      final seen = <String>[];
-      final made = <String>[];
-      hash
-        ..onCheck = seen.add
-        ..onMake = made.add;
+      final hash = manager(const HashConfig(bcryptRounds: 5, concurrency: 1));
       final first = [
         for (final guess in ['a', 'b', 'c']) hash.checkAgainstDummy(guess),
       ];
@@ -302,9 +837,140 @@ void main() {
       // was put ahead of them.
       expect(hash.waiting, 2);
       await Future.wait(first);
-      expect(seen, hasLength(3));
-      expect(seen.toSet(), hasLength(1));
-      expect(made, isEmpty);
+      expect((hash.checks, hash.makes), (3, 0));
+    });
+
+    const unusable = <String, (HashConfig, String)>{
+      'bcrypt rounds 3': (HashConfig(bcryptRounds: 3), 'BCRYPT_ROUNDS'),
+      'bcrypt rounds 0': (HashConfig(bcryptRounds: 0), 'BCRYPT_ROUNDS'),
+      'bcrypt rounds -1': (HashConfig(bcryptRounds: -1), 'BCRYPT_ROUNDS'),
+      'bcrypt rounds 32': (HashConfig(bcryptRounds: 32), 'BCRYPT_ROUNDS'),
+      'bcrypt rounds 100': (HashConfig(bcryptRounds: 100), 'BCRYPT_ROUNDS'),
+      'argon2id m=31 p=4': (
+        HashConfig(
+          driver: HashDriver.argon2id,
+          argonMemory: 31,
+          argonThreads: 4,
+        ),
+        'ARGON_MEMORY',
+      ),
+      'argon2id m=4': (
+        HashConfig(driver: HashDriver.argon2id, argonMemory: 4),
+        'ARGON_MEMORY',
+      ),
+      'argon2id t=0': (
+        HashConfig(
+          driver: HashDriver.argon2id,
+          argonMemory: 1024,
+          argonTime: 0,
+        ),
+        'ARGON_TIME',
+      ),
+      'argon2id t=-1': (
+        HashConfig(
+          driver: HashDriver.argon2id,
+          argonMemory: 1024,
+          argonTime: -1,
+        ),
+        'ARGON_TIME',
+      ),
+      'argon2id p=0': (
+        HashConfig(
+          driver: HashDriver.argon2id,
+          argonMemory: 1024,
+          argonThreads: 0,
+        ),
+        'ARGON_THREADS',
+      ),
+      'argon2id m=-5': (
+        HashConfig(driver: HashDriver.argon2id, argonMemory: -5),
+        'ARGON_MEMORY',
+      ),
+      'pbkdf2 i=0': (
+        HashConfig(driver: HashDriver.pbkdf2, pbkdf2Iterations: 0),
+        'PBKDF2_ITERATIONS',
+      ),
+      'pbkdf2 i=-1': (
+        HashConfig(driver: HashDriver.pbkdf2, pbkdf2Iterations: -1),
+        'PBKDF2_ITERATIONS',
+      ),
+    };
+
+    for (final MapEntry(key: name, value: (config, setting))
+        in unusable.entries) {
+      test('of a cost the driver does not run is a ConfigException naming '
+          '$setting: $name', () async {
+        final hash = manager(config);
+        final names = throwsA(
+          isA<ConfigException>().having(
+            (e) => e.message,
+            'message',
+            contains(setting),
+          ),
+        );
+        await expectLater(hash.checkAgainstDummy('guess'), names);
+        await expectLater(hash.checkLogin('guess', null), names);
+        await expectLater(hash.checkLogin(null, 'text'), names);
+        expect((hash.checks, hash.makes, hash.isolates), (0, 0, 0));
+      });
+    }
+  });
+
+  group('a login that meets a hash HASH_VERIFY refuses', () {
+    test('is logged as one warning for many of them, naming the drivers and '
+        'HASH_VERIFY and nothing of the account', () async {
+      final app = Application.configure(basePath: Directory.systemTemp.path)
+          .withEnv({
+            'APP_ENV': 'testing',
+            'DB_DATABASE': ':memory:',
+            'APP_KEY': Encrypter.generateKey(),
+          })
+          .withLogLevel(LogLevel.warning)
+          .withMigrations(const [CreateAccounts()])
+          .withAuth(
+            (auth) => auth.token<Account>(
+              'token',
+              ModelUserProvider<Account>(Account.definition),
+            ),
+          )
+          .create();
+      await app.boot();
+      addTearDown(app.shutdown);
+      final hash = await app.run(() => Hash.manager);
+      final legacy = await hash.make(right, driver: HashDriver.pbkdf2);
+      final logs = await app.run(() async {
+        await App.make<Migrator>().run();
+        for (final email in ['legacy@x.io', 'older@x.io']) {
+          await Account.definition.query().create({
+            'email': email,
+            'password': legacy,
+          });
+        }
+        return Log.spy();
+      });
+
+      for (var i = 0; i < 6; i++) {
+        final before = (hash.checks, hash.makes);
+        final answer = await app.run(
+          () => Auth.validate({
+            'email': i.isEven ? 'legacy@x.io' : 'older@x.io',
+            'password': right,
+          }),
+        );
+        expect(answer, isFalse);
+        expect((hash.checks, hash.makes), (before.$1 + 1, before.$2));
+        expect(hash.lastCheck!.dummy, isTrue);
+      }
+
+      final warnings = logs.matching(LogLevel.warning);
+      expect(warnings, hasLength(1));
+      final line = '${warnings.single.message} ${warnings.single.context}';
+      expect(line, contains('HASH_VERIFY'));
+      expect(line, contains('pbkdf2'));
+      expect(line, contains('HASH_DRIVER is bcrypt'));
+      for (final secret in [legacy, r'$pbkdf2', '@x.io', right, 'legacy']) {
+        expect(line, isNot(contains(secret)));
+      }
     });
   });
 
@@ -358,6 +1024,13 @@ void main() {
       }
     });
 
+    test('finds nobody when passwordKey names the column the account is '
+        'looked up by', () async {
+      final (user, queries) = await lookup('email', {'email': 'ana@x.io'});
+      expect(user, isNull);
+      expect(queries, isEmpty);
+    });
+
     test('matches a list with whereIn', () async {
       final (user, queries) = await lookup('pin', {
         'email': ['ana@x.io', 'ghost@x.io'],
@@ -373,7 +1046,8 @@ void main() {
 
     test('no query of a login names the password credential or holds its '
         'value, on any guard', () async {
-      for (final MapEntry(key: guard, value: key) in guards.entries) {
+      for (final MapEntry(key: guard, value: (:key, own: _))
+          in guards.entries) {
         for (final email in ['ana@x.io', 'ghost@x.io']) {
           final (_, _, queries) = await app.run(
             () => DB.withQueryCount(
