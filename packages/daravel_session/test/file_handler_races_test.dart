@@ -77,6 +77,8 @@ void main() {
     final handler = FileSessionHandler(
       dir.path,
       lifetime: const Duration(hours: 2),
+      // Both files in one call, however slowly the machine examines them.
+      gcBudget: const Duration(hours: 1),
     );
     await handler.gc(const Duration(hours: 2));
     expect(keep.existsSync(), isTrue);
