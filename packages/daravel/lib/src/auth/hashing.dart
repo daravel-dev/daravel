@@ -6,12 +6,12 @@ import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart' as cg;
 import 'package:cryptography/dart.dart' as cgd;
+import 'package:meta/meta.dart';
 
 import '../concurrency/compute_pool.dart';
 import '../foundation/config.dart';
 import 'bcrypt.dart';
 import '../foundation/env.dart';
-import '../foundation/shared_result.dart';
 import '../foundation/exceptions.dart';
 import '../http/http_exceptions.dart';
 
@@ -203,8 +203,13 @@ final class HashManager {
   int get waiting => _pool.waiting;
 
   /// Hashes [plain] with the configured driver (or [driver]).
-  Future<String> make(String plain, {HashDriver? driver}) =>
-      _run(_makeTask(plain, driver ?? config.driver, config));
+  Future<String> make(String plain, {HashDriver? driver}) async {
+    final hashed = await _run(
+      _makeTask(plain, driver ?? config.driver, config),
+    );
+    onMake?.call(hashed);
+    return hashed;
+  }
 
   /// Stops the hashing isolates (`Application.shutdown`); the next hash
   /// starts them again.
@@ -226,12 +231,23 @@ final class HashManager {
   ) =>
       () => _make(plain, driver, cfg);
 
-  static FutureOr<bool> Function() _checkTask(
+  static FutureOr<bool?> Function() _checkTask(
     String plain,
     String hashed,
     HashDriver driver,
   ) =>
       () => _check(plain, hashed, driver);
+
+  /// Called with the hash of each password check that ran: a test counts
+  /// the checks an operation costs, and reads their driver and cost with
+  /// [info].
+  @visibleForTesting
+  void Function(String hashed)? onCheck;
+
+  /// Called with each hash [make] made: with [onCheck], a test counts every
+  /// derivation an operation costs.
+  @visibleForTesting
+  void Function(String hashed)? onMake;
 
   /// Verifies [plain] against [hashed]; the driver is detected from the
   /// hash prefix. Unknown or malformed hashes never match.
@@ -240,41 +256,62 @@ final class HashManager {
     if (detected == null) {
       return Future<bool>.value(false);
     }
-    if (config.verify &&
-        detected != config.driver &&
-        !strongDrivers.contains(detected)) {
+    if (_refuses(detected)) {
       throw HashException(
         'This password does not use the ${config.driver.name} algorithm. '
         'Set HASH_VERIFY=false to accept ${detected.name} hashes.',
       );
     }
-    return _run(_checkTask(plain, hashed, detected));
+    return _verify(plain, hashed, detected).then((matched) => matched ?? false);
   }
 
-  // Shared by every login with no matching user: a SharedResult, so a
-  // failing first hash (HashingSaturatedException) reaches all of them, as
-  // the same error, instead of hanging those waiting from another zone.
-  SharedResult<String>? _dummy;
-
-  /// Spends the same time as a real [check] of [plain], for when no user
-  /// matched the credentials, so response timing does not reveal which
-  /// accounts exist (BLUEPRINT_V2 §9.2 item 9). Completes normally, whatever
-  /// [plain] is, unless hashing itself fails ([HashingSaturatedException]);
-  /// a failed dummy hash is made again by the next call.
-  Future<void> checkAgainstDummy(String plain) async {
-    final dummy = _dummy ??= SharedResult<String>(
-      () => make('daravel-timing-equalizer'),
-    );
-    final String hashed;
-    try {
-      hashed = await dummy.value;
-    } catch (_) {
-      if (identical(_dummy, dummy)) {
-        _dummy = null;
+  /// Checks the password of a login: [check], where every answer costs one
+  /// password check. `false` for a [plain] that is not a string and for a
+  /// [hashed] that is null, empty, read by no driver or refused by
+  /// `HASH_VERIFY`, each after a check against the dummy hash (see
+  /// [checkAgainstDummy]), so a failed login takes the time of a password
+  /// check whatever the reason it failed.
+  Future<bool> checkLogin(Object? plain, String? hashed) async {
+    if (plain is String && hashed != null) {
+      final detected = info(hashed).driver;
+      if (detected != null && !_refuses(detected)) {
+        final matched = await _verify(plain, hashed, detected);
+        if (matched != null) {
+          return matched;
+        }
       }
-      rethrow;
     }
-    await check(plain, hashed);
+    await checkAgainstDummy(plain is String ? plain : '');
+    return false;
+  }
+
+  /// Whether `HASH_VERIFY` keeps hashes of [detected] from being checked.
+  bool _refuses(HashDriver detected) =>
+      config.verify &&
+      detected != config.driver &&
+      !strongDrivers.contains(detected);
+
+  /// One password check in a hashing isolate; null when [hashed] turned out
+  /// unreadable there, before anything was derived.
+  Future<bool?> _verify(String plain, String hashed, HashDriver driver) async {
+    final matched = await _run(_checkTask(plain, hashed, driver));
+    if (matched != null) {
+      onCheck?.call(hashed);
+    }
+    return matched;
+  }
+
+  // A well-formed hash of the configured driver and cost that matches no
+  // password: random characters where the salt and the digest go, so making
+  // it derives nothing and a check against it costs what a real one does.
+  late final String _dummy = _dummyHash(config);
+
+  /// Spends the same time as a real [check] of [plain], for a login that
+  /// has no stored hash to check, so response timing does not reveal which
+  /// accounts exist (BLUEPRINT_V2 §9.2 item 9). Completes normally, whatever
+  /// [plain] is, unless hashing itself fails ([HashingSaturatedException]).
+  Future<void> checkAgainstDummy(String plain) async {
+    await _verify(plain, _dummy, config.driver);
   }
 
   /// Whether [hashed] was produced by a different driver or cost than the
@@ -355,7 +392,9 @@ final class HashManager {
     ),
   };
 
-  static Future<bool> _check(
+  // Null when [hashed] is not a hash of [driver] after all: nothing was
+  // derived, and the caller decides what that costs.
+  static Future<bool?> _check(
     String plain,
     String hashed,
     HashDriver driver,
@@ -363,7 +402,7 @@ final class HashManager {
     try {
       switch (driver) {
         case .bcrypt:
-          return Bcrypt.verify(plain, hashed);
+          return Bcrypt.reads(hashed) ? Bcrypt.verify(plain, hashed) : null;
         case .argon2id:
           final parts = hashed.split(r'$');
           final params = <String, int>{
@@ -389,12 +428,27 @@ final class HashManager {
           return constantTimeEquals(recomputed, hashed);
       }
     } on FormatException {
-      return false;
+      return null;
     } on RangeError {
-      return false;
+      return null;
     } on ArgumentError {
-      return false;
+      return null;
     }
+  }
+
+  static String _dummyHash(HashConfig cfg) {
+    String filler(int bytes) => _b64encodeNoPad(_randomBytes(bytes));
+    return switch (cfg.driver) {
+      .bcrypt =>
+        '\$2y\$${cfg.bcryptRounds.toString().padLeft(2, '0')}\$'
+            '${Bcrypt.filler()}',
+      .argon2id =>
+        '\$argon2id\$v=19\$m=${cfg.argonMemory},t=${cfg.argonTime},'
+            'p=${cfg.argonThreads}\$${filler(16)}\$${filler(32)}',
+      .pbkdf2 =>
+        '\$pbkdf2-sha256\$i=${cfg.pbkdf2Iterations}\$'
+            '${filler(16)}\$${filler(32)}',
+    };
   }
 
   static Future<String> _argon2(

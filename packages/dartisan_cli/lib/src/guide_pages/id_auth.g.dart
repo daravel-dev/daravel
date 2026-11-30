@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/auth.md`.
-const String pageIdAuth = r'''<!-- source: auth.md sha256:d61977ea59e3 -->
+const String pageIdAuth = r'''<!-- source: auth.md sha256:2a39324c0e37 -->
 # Autentikasi dan otorisasi
 
 Guard didaftarkan di `bootstrap/app.dart`:
@@ -49,9 +49,14 @@ token baru mendapat UUID atau ULID dan hanya id seperti itu yang dicari:
 `auth.token<User>('token', provider, keyType: KeyType.uuid)`. Token yang
 id-nya tidak mungkin menjadi key tabel ditolak sebelum database ditanya.
 
-Bila tidak ada akun yang cocok dengan e-mail, password tetap di-hash
-terhadap hash dummy, sehingga login yang gagal memakan waktu yang sama,
-baik akunnya ada maupun tidak.
+Login yang gagal memakan satu pemeriksaan password, apa pun penyebabnya:
+tidak ada akun yang cocok, akun tidak punya password, hash tersimpan tidak
+diperiksa `Hash.check` (tidak terbaca, atau ditolak `HASH_VERIFY`), atau
+password tidak dikirim. Tanpa hash tersimpan yang bisa diperiksa,
+pemeriksaan berjalan terhadap hash dummy dengan driver dan cost yang
+dikonfigurasi, dan jawabannya `false` yang sama. `ModelUserProvider` mencari
+akun dengan semua credential kecuali yang dinamai `passwordKey` dan yang
+namanya mengandung `password`, seperti Laravel.
 
 ## JWT
 
