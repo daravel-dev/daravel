@@ -646,36 +646,12 @@ final class ServerEngine {
     // Closed by detachSocket below.
     // ignore: close_sinks
     final out = httpRequest.response;
-    out.statusCode = response.status;
-    for (final entry in response.headers.entries) {
-      if (entry.key == 'content-length') {
-        continue;
-      }
-      out.headers.removeAll(entry.key);
-      for (final value in entry.value) {
-        out.headers.add(entry.key, value);
-      }
-    }
+    // The status, the headers and the length, by the rules of writeTo.
+    final payload = response.writeHeadTo(
+      out,
+      head: httpRequest.method == 'HEAD',
+    );
     out.persistentConnection = false;
-    final status = response.status;
-    final allowsBody = status >= 200 && status != 204 && status != 304;
-    var payload = const <int>[];
-    switch (response.body) {
-      case EmptyBody():
-        if (allowsBody) {
-          out.contentLength = response.contentLengthOverride ?? 0;
-        }
-      case BytesBody(:final bytes):
-        if (allowsBody) {
-          out.contentLength = bytes.length;
-          payload = bytes;
-        }
-      case StreamBody():
-        throw StateError('A streamed response is written by writeTo.');
-    }
-    if (httpRequest.method == 'HEAD') {
-      payload = const <int>[];
-    }
     final socket = await out.detachSocket();
     final closed = Completer<void>();
     void end() {
@@ -1536,7 +1512,11 @@ final class ServerEngine {
                       // body still arriving.
                       raw!.response.persistentConnection = false;
                     }
-                    await response.writeTo(raw!.response, sinkZone: _zone);
+                    await response.writeTo(
+                      raw!.response,
+                      sinkZone: _zone,
+                      head: raw!.method == 'HEAD',
+                    );
                     if (refused) {
                       // Written and flushed: the connection may go now.
                       await request.releaseRefusedBody();

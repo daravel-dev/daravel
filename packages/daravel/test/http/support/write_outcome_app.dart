@@ -30,6 +30,9 @@ final class _SetMethod implements Middleware {
 
   @override
   Future<Response> handle(Request request, Next next) {
+    if (request.header('x-test-throw') != null) {
+      throw StateError('thrown by a middleware');
+    }
     final method = request.header('x-test-method');
     if (method != null) {
       request.overrideMethod(method);
@@ -66,6 +69,17 @@ final class _FailingLog implements LogHandler {
 
   @override
   Future<void> close() async {}
+}
+
+/// A stream that cannot be listened to.
+final class _ThrowsOnListen extends Stream<List<int>> {
+  @override
+  StreamSubscription<List<int>> listen(
+    void Function(List<int> event)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) => throw StateError('thrown when listened to');
 }
 
 /// An application on a real socket that answers with every kind of
@@ -119,6 +133,62 @@ final class WriteOutcomeApp {
     final bytes = Uint8List(size)..fillRange(0, size, 0x78);
     bytes.setRange(0, bodyMarker.length, ascii.encode(bodyMarker));
     return bytes;
+  }
+
+  /// The sources of [source] whose `finally` ran.
+  static final Set<String> _sourcesEnded = <String>{};
+
+  /// A stream that is not sent, of each [kind] a response may hold: one
+  /// that throws when listened to (`throws-on-listen`) or when cancelled
+  /// (`throws-on-cancel`), whose cancelling fails (`fails-on-cancel`) or
+  /// never completes (`cancel-never`), one read already (`listened`), a
+  /// generator without end (`endless`, or any other name) and one of two
+  /// chunks (`finally`); a generator's `finally` puts its name in
+  /// [_sourcesEnded].
+  static Stream<List<int>> source(String kind) {
+    switch (kind) {
+      case 'throws-on-listen':
+        return _ThrowsOnListen();
+      case 'throws-on-cancel':
+        return StreamController<List<int>>(
+          onCancel: () => throw StateError('thrown while cancelled'),
+        ).stream;
+      case 'fails-on-cancel':
+        return StreamController<List<int>>(
+          onCancel: () => Future<void>.error(StateError('cancelling failed')),
+        ).stream;
+      case 'cancel-never':
+        return StreamController<List<int>>(
+          onCancel: () => Completer<void>().future,
+        ).stream;
+      case 'listened':
+        final stream = StreamController<List<int>>().stream;
+        // Never cancelled: it is the reader the response does not get to be.
+        // ignore: cancel_subscriptions
+        stream.listen(null);
+        return stream;
+      default:
+        return _generated(kind);
+    }
+  }
+
+  static Stream<List<int>> _generated(String kind) async* {
+    final chunk = marked(1024);
+    try {
+      if (kind == 'finally') {
+        yield chunk;
+        yield chunk;
+      } else {
+        while (true) {
+          yield chunk;
+          // A turn of the event loop between two chunks: a reader that
+          // never stops still lets timers run.
+          await Future<void>.delayed(Duration.zero);
+        }
+      }
+    } finally {
+      _sourcesEnded.add(kind);
+    }
   }
 
   /// [count] chunks of [size] bytes; with [failWith] the stream then
@@ -268,6 +338,28 @@ final class WriteOutcomeApp {
             )
             // A file replaced by a smaller one between the moment its
             // length was read and the moment its bytes are.
+            // A status without a body that holds a source of each kind.
+            ..get(
+              '/no-content-source',
+              (request) => _stream(
+                source(request.query['kind']!),
+                length: 4096,
+                status: 204,
+              ),
+            )
+            // A stream without end, and a file to delete once sent.
+            ..get('/endless', (_) => _stream(source('endless-200')))
+            ..get(
+              '/negative-length',
+              (_) => Response(contentLengthOverride: -1),
+            )
+            ..get('/file-once', (request) async {
+              final once = File(
+                '${temp.path}${Platform.pathSeparator}once_${_files++}.bin',
+              );
+              await once.writeAsBytes(marked(8192), flush: true);
+              return Response.download(once, deleteFileAfterSend: true);
+            })
             // A 204 that holds a file to delete once it was sent.
             ..get('/no-content-file', (request) async {
               final once = File(
@@ -300,6 +392,7 @@ final class WriteOutcomeApp {
                     .where((entry) => entry.path.contains('once_'))
                     .length,
                 'upstreamConnections': _upstreamConnections,
+                'sourcesEnded': _sourcesEnded.toList(),
                 'metric':
                     RegExp(r'http_response_write_failures_total\{[^}]*\} (\d+)')
                         .firstMatch(
@@ -350,6 +443,11 @@ final class WriteOutcomeApp {
       kernel: app.kernel,
       logger: Logger(handlers: [logs, const _FailingLog()]),
       onWriteFailure: app.container.make<AppMetrics>().recordWriteFailure,
+      prepare: (request) {
+        if (request.header('x-test-prepare') != null) {
+          throw StateError('thrown before the kernel');
+        }
+      },
     );
     // A handshake with `x-test-upgrade` fails in the application's
     // upgrade, after it declared a length for the response.

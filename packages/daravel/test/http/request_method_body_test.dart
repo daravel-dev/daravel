@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
@@ -218,6 +219,26 @@ void cells(Target Function() target) {
     expect(logged.where((line) => line.contains('A' * 33)), isEmpty);
   });
 
+  for (final (header, line) in const [
+    ('x-test-throw: 1', 'Unhandled exception while handling'),
+    ('x-test-prepare: 1', 'Unhandled error while handling'),
+  ]) {
+    test('the line "$line" holds the first 32 characters of a method of '
+        '1000', () async {
+      final answer = await exchange(
+        target().port,
+        '${'A' * 1000} /bytes',
+        headers: [header],
+      );
+      expect(answer.status, 500, reason: '$answer');
+      final logged = messages(await serverStats(target().port));
+      expect(logged.where((text) => text.startsWith('$line $cut /bytes')), [
+        anything,
+      ]);
+      expect(logged.where((text) => text.contains('A' * 33)), isEmpty);
+    });
+  }
+
   test(
     'a method of 40000 characters is answered, by the limit on request '
     'headers where the server has one (431) or as any method no route '
@@ -343,5 +364,69 @@ void main() {
     expect(Request.methodTextOf('A' * 32), 'A' * 32);
     expect(Request.methodTextOf('A' * 33), '${'A' * 32}$mark');
     expect(Request.methodTextOf('a' * 40000), '${'a' * 32}$mark');
+  });
+
+  test('a request refused under load is logged with the first 32 characters '
+      'of its method', () async {
+    final gate = Completer<void>();
+    final logs = MemoryHandler();
+    final app = Application.configure(basePath: Directory.systemTemp.path)
+        .withEnv(const {
+          'APP_ENV': 'testing',
+          'DB_DATABASE': ':memory:',
+          'LOG_CHANNEL': 'null',
+        })
+        .withRouting(
+          apiPrefix: '',
+          api: (router) => router.get('/wait', (_) async {
+            await gate.future;
+            return 'ok';
+          }),
+        )
+        .create();
+    await app.boot();
+    addTearDown(app.shutdown);
+    final engine = ServerEngine(
+      app,
+      const ServeOptions(
+        host: '127.0.0.1',
+        port: 0,
+        handleSignals: false,
+        maxInFlight: 1,
+      ),
+      kernel: app.kernel,
+      logger: Logger(handlers: [logs]),
+    );
+    await engine.start();
+    addTearDown(engine.stop);
+    addTearDown(() {
+      if (!gate.isCompleted) {
+        gate.complete();
+      }
+    });
+    final held = exchange(engine.port!, 'GET /wait');
+    final deadline = DateTime.now().add(ceiling);
+    while (engine.inFlight != 1) {
+      if (DateTime.now().isAfter(deadline)) {
+        fail('the first request did not take the slot');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    final refused = await exchange(engine.port!, '${'A' * 1000} /wait');
+    expect(refused.status, 503, reason: '$refused');
+    final mark = String.fromCharCode(0x2026);
+    expect(
+      logs.records.where(
+        (record) =>
+            record.message.contains('refused ${'A' * 32}$mark /wait with 503'),
+      ),
+      hasLength(1),
+    );
+    expect(
+      logs.records.where((record) => record.message.contains('A' * 33)),
+      isEmpty,
+    );
+    gate.complete();
+    expect((await held).status, 200);
   });
 }
