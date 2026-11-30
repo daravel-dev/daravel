@@ -1,10 +1,11 @@
-import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
+
+import 'support/counting.dart';
 
 /// `validated()` keeps the shape of what was sent: a map stays a map with
 /// the keys as sent, a list stays a list, and a key from the client never
@@ -648,70 +649,4 @@ void main() {
       });
     }
   });
-}
-
-/// Counts the reads of the maps and lists it builds.
-final class ReadCounter {
-  int reads = 0;
-
-  Map<String, Object?> map(Map<String, Object?> source) =>
-      _CountingMap(source, this);
-
-  List<Object?> list(List<Object?> source) => _CountingList(source, this);
-}
-
-final class _CountingMap extends MapBase<String, Object?> {
-  _CountingMap(this._source, this._counter);
-
-  final Map<String, Object?> _source;
-  final ReadCounter _counter;
-
-  @override
-  Object? operator [](Object? key) {
-    _counter.reads++;
-    return _source[key];
-  }
-
-  @override
-  bool containsKey(Object? key) {
-    _counter.reads++;
-    return _source.containsKey(key);
-  }
-
-  @override
-  void operator []=(String key, Object? value) => _source[key] = value;
-
-  @override
-  void clear() => _source.clear();
-
-  @override
-  Iterable<String> get keys => _source.keys.map((key) {
-    _counter.reads++;
-    return key;
-  });
-
-  @override
-  Object? remove(Object? key) => _source.remove(key);
-}
-
-final class _CountingList extends ListBase<Object?> {
-  _CountingList(this._source, this._counter);
-
-  final List<Object?> _source;
-  final ReadCounter _counter;
-
-  @override
-  int get length => _source.length;
-
-  @override
-  set length(int value) => _source.length = value;
-
-  @override
-  Object? operator [](int index) {
-    _counter.reads++;
-    return _source[index];
-  }
-
-  @override
-  void operator []=(int index, Object? value) => _source[index] = value;
 }

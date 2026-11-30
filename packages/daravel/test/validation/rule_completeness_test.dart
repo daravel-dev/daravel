@@ -7,6 +7,8 @@ import 'package:daravel_lints/daravel_lints.dart';
 import 'package:daravel_test/conformance.dart';
 import 'package:test/test.dart';
 
+import 'support/rule_catalog.dart' show objectOnlyRules;
+
 enum _Status { draft }
 
 /// Rule completeness in four directions (W9.4c), so a rule that exists only
@@ -34,16 +36,9 @@ void main() {
   };
 
   // Builders with no string form, in Laravel as here (`Rule::enum`, a
-  // closure, `Rule::when`/`unless`/`forEach`/`anyOf`/`can`).
-  const objectOnly = <String>{
-    'enum',
-    'custom',
-    'when',
-    'unless',
-    'for_each',
-    'any_of',
-    'can',
-  };
+  // closure, `Rule::when`/`unless`/`forEach`/`anyOf`/`can`): one list with
+  // the catalogue that `rule_linearity_test.dart` runs over.
+  const objectOnly = objectOnlyRules;
 
   test('1. every string name builds a rule of that name', () {
     for (final name in known) {
