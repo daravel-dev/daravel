@@ -50,8 +50,6 @@ const List<_Row> _mysql = [
   ('timestamp(3)', 'String', _date),
   ('time', 'String', _date),
   ('time(6)', 'String', _date),
-  ('year', 'String', null),
-  ('year(4)', 'String', null),
   ('json', 'Object', _json),
   ('varchar(255)', 'String', null),
   ('char(36)', 'String', null),
@@ -60,21 +58,12 @@ const List<_Row> _mysql = [
   ('tinytext', 'String', null),
   ('mediumtext', 'String', null),
   ('longtext', 'String', null),
-  ('bit(1)', 'String', null),
-  ('bit(8)', 'String', null),
   ('blob', 'List<int>', null),
   ('tinyblob', 'List<int>', null),
   ('mediumblob', 'List<int>', null),
   ('longblob', 'List<int>', null),
   ('binary(16)', 'List<int>', null),
   ('varbinary(255)', 'List<int>', null),
-  ('geometry', 'String', null),
-  ('polygon', 'String', null),
-  ('linestring', 'String', null),
-  ('multipolygon', 'String', null),
-  ('multilinestring', 'String', null),
-  ('geometrycollection', 'String', null),
-  ('geomcollection', 'String', null),
   ('uuid', 'String', null),
   ('inet4', 'String', null),
   ('inet6', 'String', null),
@@ -92,10 +81,32 @@ const List<_Row> _mysql = [
   ('numeric(8,2)', 'Object', 'decimal:2'),
 ];
 
-/// The rows a value, or a name that only holds the letters of another
-/// one, decided before #351.
+/// The types `daravel_mysql` does not hand over as text: `year` as a
+/// number, `bit` and the spatial types as bytes. They were typed `String`,
+/// and `point` and `multipoint`, which hold the letters of `int`, `int`.
+/// From the drivers' source; `daravel_mysql`'s
+/// `model_sync_types_integration_test.dart` asks a real server.
+const List<_Row> _mysqlAsDriver = [
+  ('year', 'int', null),
+  ('year(4)', 'int', null),
+  ('bit(1)', 'List<int>', null),
+  ('bit(8)', 'List<int>', null),
+  ('geometry', 'List<int>', null),
+  ('point', 'List<int>', null),
+  ('linestring', 'List<int>', null),
+  ('polygon', 'List<int>', null),
+  ('multipoint', 'List<int>', null),
+  ('multilinestring', 'List<int>', null),
+  ('multipolygon', 'List<int>', null),
+  ('geometrycollection', 'List<int>', null),
+  ('geomcollection', 'List<int>', null),
+];
+
+/// The rows a value decided before #351.
 const List<_Row> _mysqlFixed = [
   ("enum('question','technical','integrity')", 'String', null),
+  ("enum('float','fixed')", 'String', null),
+  ("enum('double','single')", 'String', null),
   ("enum('interval','other')", 'String', null),
   ("enum('print','scan')", 'String', null),
   ("enum('point','line')", 'String', null),
@@ -112,8 +123,6 @@ const List<_Row> _mysqlFixed = [
   ("set('print','scan')", 'String', null),
   ("set('integrity','boolean','json')", 'String', null),
   ("SET('REAL','TIME')", 'String', null),
-  ('point', 'String', null),
-  ('multipoint', 'String', null),
 ];
 
 /// The declared type of a SQLite column (`PRAGMA table_info`): what the
@@ -162,6 +171,9 @@ const List<_Row> _sqlite = [
   ('JSON', 'Object', _json),
   ('JSONB', 'Object', _json),
   ('BLOB', 'List<int>', null),
+  ('BINARY(16)', 'List<int>', null),
+  ('VARBINARY(255)', 'List<int>', null),
+  ('BYTEA', 'List<int>', null),
   // SQLite gives a declared type that holds INT integer affinity
   // (sqlite.org/datatype3.html, 3.1), whatever the rest of the name says.
   ('POINT', 'int', null),
@@ -208,6 +220,24 @@ const List<_Row> _postgres = [
   ('numeric(10,2)', 'Object', null),
 ];
 
+/// A model without accessors yet.
+const String _ticket = '''
+import 'package:daravel/daravel.dart';
+
+final class Ticket extends Model {
+  static final ModelDefinition<Ticket> definition = ModelDefinition<Ticket>(
+    table: 'tickets',
+    factory: Ticket.new,
+  );
+
+  @override
+  ModelDefinition<Ticket> get modelDefinition => Ticket.definition;
+
+  // <dartisan:accessors>
+  // </dartisan:accessors>
+}
+''';
+
 /// Fails once with every row of [rows] that differs, so a change of the
 /// mapping shows all of what it changes.
 void _check(List<_Row> rows, SqlDialect dialect) {
@@ -234,9 +264,10 @@ void _check(List<_Row> rows, SqlDialect dialect) {
 
 void main() {
   test('the table holds real type texts of three dialects', () {
-    final all = [..._mysql, ..._mysqlFixed, ..._sqlite, ..._postgres];
+    final mysql = [..._mysql, ..._mysqlAsDriver, ..._mysqlFixed];
+    final all = [...mysql, ..._sqlite, ..._postgres];
     expect(all.length, greaterThanOrEqualTo(60));
-    for (final rows in [_mysql + _mysqlFixed, _sqlite, _postgres]) {
+    for (final rows in [mysql, _sqlite, _postgres]) {
       expect({for (final row in rows) row.$1}.length, rows.length);
     }
   });
@@ -247,13 +278,22 @@ void main() {
         _check(_mysql, dialect);
       });
 
-      test('${dialect.name}: no value and no part of a name decides', () {
+      test('${dialect.name}: year, bit and the spatial types as the driver '
+          'hands them over', () {
+        _check(_mysqlAsDriver, dialect);
+      });
+
+      test('${dialect.name}: no value of an enum or a set decides', () {
         _check(_mysqlFixed, dialect);
       });
     }
 
     test('a name in upper case or with spaces around is the same name', () {
-      for (final (text, type, hint) in [..._mysql, ..._mysqlFixed]) {
+      for (final (text, type, hint) in [
+        ..._mysql,
+        ..._mysqlAsDriver,
+        ..._mysqlFixed,
+      ]) {
         _check([(text.toUpperCase(), type, hint)], SqlDialect.mysql);
         _check([('  $text ', type, hint)], SqlDialect.mysql);
       }
@@ -271,9 +311,6 @@ void main() {
     test('an enum or set text is a String there too', () {
       // The dialect is sqlite unless a caller names another one.
       for (final (text, type, hint) in _mysqlFixed) {
-        if (!text.contains('(')) {
-          continue;
-        }
         _check([(text, type, hint)], SqlDialect.sqlite);
         final mapped = dartTypeFor(
           ColumnInfo(name: 'c', type: text, nullable: false),
@@ -339,22 +376,7 @@ void main() {
   });
 
   test('the enumeration of #351 gets a String accessor', () {
-    const source = '''
-import 'package:daravel/daravel.dart';
-
-final class Ticket extends Model {
-  static final ModelDefinition<Ticket> definition = ModelDefinition<Ticket>(
-    table: 'tickets',
-    factory: Ticket.new,
-  );
-
-  @override
-  ModelDefinition<Ticket> get modelDefinition => Ticket.definition;
-
-  // <dartisan:accessors>
-  // </dartisan:accessors>
-}
-''';
+    const source = _ticket;
     // As MySqlSchemaGrammar.columnInfo reads information_schema.columns
     // for table.enumeration('kind', ['question', 'technical', 'integrity']).
     const columns = [
@@ -403,5 +425,100 @@ final class Ticket extends Model {
       expect(synced, contains("String get kind => getAttr('kind');"));
       expect(synced, isNot(contains('int get kind')));
     }
+  });
+
+  // dartTypeFor types a column for the default dialect, SQLite, unless its
+  // caller hands the dialect on: a `year` is a number and a `point` bytes
+  // on MySQL only, and PostgreSQL alone hands over a bool.
+  group('each caller types a column for its dialect', () {
+    final model = ModelSource.parse(_ticket)!;
+    const made = ColumnInfo(name: 'made', type: 'year', nullable: false);
+    const shape = ColumnInfo(name: 'shape', type: 'point', nullable: true);
+    const active = ColumnInfo(name: 'active', type: 'boolean', nullable: false);
+
+    test('columnType', () {
+      for (final dialect in [SqlDialect.mysql, SqlDialect.mariadb]) {
+        expect(columnType(model, made, dialect: dialect), 'int');
+        expect(columnType(model, shape, dialect: dialect), 'List<int>?');
+      }
+      expect(columnType(model, made), 'String');
+      expect(columnType(model, shape), 'int?');
+      expect(columnType(model, active, dialect: SqlDialect.postgres), 'bool');
+      expect(columnType(model, active), 'Object?');
+    });
+
+    test('planAccessors: the accessor, the cols entry and the hint', () {
+      final mysql = planAccessors(model, const [
+        made,
+        shape,
+      ], dialect: SqlDialect.mysql);
+      expect(
+        mysql.lines,
+        containsAll([
+          "    made: ModelColumn<Ticket, int>('made'),",
+          "    shape: ModelColumn<Ticket, List<int>?>('shape'),",
+          "  int get made => getAttr('made');",
+          "  List<int>? get shape => getAttr('shape');",
+        ]),
+      );
+      final sqlite = planAccessors(model, const [made, shape]);
+      expect(
+        sqlite.lines,
+        containsAll([
+          "    made: ModelColumn<Ticket, String>('made'),",
+          "    shape: ModelColumn<Ticket, int?>('shape'),",
+          "  String get made => getAttr('made');",
+          "  int? get shape => getAttr('shape');",
+        ]),
+      );
+      // The hint comes from a call of its own.
+      const hint = 'Column [active]: add Cast.boolean for a bool accessor.';
+      expect(planAccessors(model, const [active]).warnings, contains(hint));
+      expect(
+        planAccessors(model, const [
+          active,
+        ], dialect: SqlDialect.postgres).warnings,
+        isNot(contains(hint)),
+      );
+    });
+
+    test('typedIdRepresentation', () {
+      const key = [
+        ColumnInfo(name: 'id', type: 'year', nullable: false, primary: true),
+      ];
+      for (final dialect in [SqlDialect.mysql, SqlDialect.mariadb]) {
+        expect(
+          typedIdRepresentation(model, key, dialect: dialect).representation,
+          'int',
+        );
+      }
+      expect(typedIdRepresentation(model, key).representation, 'String');
+      const bytes = [
+        ColumnInfo(name: 'id', type: 'point', nullable: false, primary: true),
+      ];
+      expect(
+        typedIdRepresentation(model, bytes, dialect: SqlDialect.mysql).warning,
+        contains('is a List<int>'),
+      );
+      expect(typedIdRepresentation(model, bytes).representation, 'int');
+    });
+
+    test('syncModelSource', () {
+      String synced(SqlDialect? dialect) =>
+          (dialect == null
+                  ? syncModelSource(_ticket, model, const [
+                      made,
+                    ], formatter: RegionFormatter())
+                  : syncModelSource(
+                      _ticket,
+                      model,
+                      const [made],
+                      dialect: dialect,
+                      formatter: RegionFormatter(),
+                    ))
+              .source!;
+      expect(synced(SqlDialect.mysql), contains('int get made =>'));
+      expect(synced(null), contains('String get made =>'));
+    });
   });
 }
