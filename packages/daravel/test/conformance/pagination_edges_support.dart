@@ -14,7 +14,7 @@ const edgeGrammars = <String, SqlDialect>{
   'sqlite': SqlDialect.sqlite,
 };
 
-/// One row of `fixtures/laravel_pagination_edges*.json`: a paginator call,
+/// One row of `fixtures/laravel_pagination_edges.json`: a paginator call,
 /// the request it reads and the rows the database answers with, then what
 /// Laravel made of it.
 ///
@@ -94,19 +94,31 @@ String encodeCursorText(String text) => base64Url
     .encode(utf8.encode(text.replaceAll('`', '"')))
     .replaceAll('=', '');
 
-/// A statement of Laravel in the form both frameworks are compared in:
-/// Laravel writes `offset 0` where Daravel writes no offset.
+// The statements of the two frameworks are compared in a common form. Four
+// things are written differently by design and are brought together here;
+// everything else (the columns, the quoting of names and aliases, the
+// conditions, their order, their brackets and their bindings) is compared as
+// each framework wrote it.
+//
+// 1. Keywords: Daravel writes them in upper case, Laravel in lower case.
+//    [daravelForm] lowers what is outside a quoted name.
+// 2. Placeholders: Daravel numbers PostgreSQL's (`$1`), as its driver takes
+//    them; Laravel writes `?` for every grammar, as PDO takes them.
+//    [daravelForm] writes `?`.
+// 3. `LIMIT` and `OFFSET`: Daravel binds the two numbers, Laravel writes
+//    them into the statement. [daravelForm] moves the two bindings into
+//    the statement.
+// 4. `offset 0`: Laravel writes it on the first page of `paginate` and
+//    `simplePaginate`, Daravel writes no offset there. [laravelForm] drops
+//    a closing `offset 0`.
+
+/// A statement of Laravel in the common form (4 above).
 (String, List<Object?>) laravelForm(String sql, List<Object?> bindings) => (
   sql.endsWith(' offset 0') ? sql.substring(0, sql.length - 9) : sql,
   bindings,
 );
 
-/// A statement of Daravel in the form both frameworks are compared in.
-/// Daravel writes keywords in upper case, quotes the `aggregate` alias,
-/// numbers PostgreSQL's placeholders and binds `LIMIT` and `OFFSET`;
-/// Laravel writes them in lower case, unquoted, as `?`, and with the
-/// numbers in the statement. Nothing else is touched: the conditions, their
-/// order, their brackets and their bindings are compared as written.
+/// A statement of Daravel in the common form (1, 2 and 3 above).
 (String, List<Object?>) daravelForm(String sql, List<Object?> bindings) {
   final values = List<Object?>.of(bindings);
   final text = StringBuffer();
@@ -119,10 +131,7 @@ String encodeCursorText(String text) => base64Url
     }
     text.write(quote == null ? char.toLowerCase() : char);
   }
-  var result = text.toString().replaceAll(
-    RegExp('count\\(\\*\\) as ["`]aggregate["`]'),
-    'count(*) as aggregate',
-  );
+  var result = text.toString();
   if (result.endsWith(' offset ?')) {
     final offset = values.removeLast();
     result = '${result.substring(0, result.length - 1)}$offset';
@@ -135,6 +144,23 @@ String encodeCursorText(String text) => base64Url
   }
   return (result, values);
 }
+
+/// Whether two decoded JSON values are the same: a map key for key in the
+/// same order, a list item for item, a number by its value (`1e20` and
+/// `100000000000000000000.0` are one number, however each side prints it),
+/// anything else by equality.
+bool sameJson(Object? a, Object? b) => switch ((a, b)) {
+  (final Map<Object?, Object?> a, final Map<Object?, Object?> b) =>
+    a.length == b.length &&
+        sameJson(a.keys.toList(), b.keys.toList()) &&
+        sameJson(a.values.toList(), b.values.toList()),
+  (final List<Object?> a, final List<Object?> b) =>
+    a.length == b.length &&
+        [for (var i = 0; i < a.length; i++) i]
+            .every((i) => sameJson(a[i], b[i])),
+  (final num a, final num b) => a == b,
+  _ => a == b,
+};
 
 /// A database that records each statement and answers with the rows of
 /// the row being run: no table is read, as in the generator.

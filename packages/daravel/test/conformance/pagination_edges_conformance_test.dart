@@ -21,33 +21,22 @@ const _generator = '../../tool/conformance/laravel_pagination_edges.php';
 /// grammars and its paginator's `toArray()` (or what it threw). See
 /// [EdgeCase] for the row.
 ///
-/// The golden is `fixtures/laravel_pagination_edges.json`, written by
-/// `tool/conformance/laravel_pagination_edges.php` with a real Laravel
-/// 13.44.1. Until that file is recorded, the test reads
-/// `laravel_pagination_edges.expected-from-source.json` instead: the same
-/// rows with the answers expected from reading the source at that tag.
-/// The names of the tests say which of the two was read.
+/// The golden is `fixtures/laravel_pagination_edges.json`, recorded by
+/// `tool/conformance/laravel_pagination_edges.php` with Laravel 13.44.1 on
+/// PHP 8.4.28 (the file names both). The test reads the file and needs no
+/// PHP.
 ///
 /// Daravel runs each row through a route, with a database that records the
 /// statements and answers with the same rows. A row either equals Laravel's
-/// (the statements in the common form of [daravelForm] and [laravelForm],
-/// the page key for key) or is one of [knownDifferences], where Daravel
-/// answers differently by design and its answer is pinned in
+/// (the statements in the common form described in
+/// `pagination_edges_support.dart`, the page key for key, numbers by their
+/// value) or is one of [knownDifferences], where Daravel answers
+/// differently by design and its answer is pinned in
 /// `fixtures/daravel_pagination_edges.json`.
 void main() {
-  final measured = File('$_fixtures/laravel_pagination_edges.json');
   final golden = jsonDecode(
-    (measured.existsSync()
-            ? measured
-            : File(
-                '$_fixtures/laravel_pagination_edges.expected-from-source.json',
-              ))
-        .readAsStringSync(),
+    File('$_fixtures/laravel_pagination_edges.json').readAsStringSync(),
   ) as Map<String, Object?>;
-  final source = measured.existsSync()
-      ? 'measured with Laravel ${golden['laravel']}'
-      : 'expected from the source of Laravel ${golden['laravel']}, not '
-            'measured';
   final rows = [
     for (final row in golden['rows']! as List<Object?>)
       EdgeCase(row! as List<Object?>),
@@ -56,9 +45,10 @@ void main() {
     File('$_fixtures/daravel_pagination_edges.json').readAsStringSync(),
   ) as Map<String, Object?>;
 
-  group('the golden ($source)', () {
-    test('is of Laravel 13, with every row', () {
+  group('the golden', () {
+    test('is recorded with Laravel 13, with every row', () {
       expect(golden['laravel'], startsWith('13.'));
+      expect(golden['php'], isA<String>());
       expect(rows, hasLength(109));
       expect({for (final row in rows) row.id}, hasLength(rows.length));
     });
@@ -91,7 +81,7 @@ void main() {
   });
 
   for (final grammar in edgeGrammars.keys) {
-    group('$grammar ($source)', () {
+    group(grammar, () {
       late EdgeApp app;
 
       setUpAll(() async => app = await EdgeApp.boot(grammar));
@@ -103,52 +93,56 @@ void main() {
         var same = 0;
         for (final row in rows) {
           final (statements, status, body) = await app.run(row);
-          final daravel = jsonEncode({
+          final daravel = {
             'sql': [
               for (final (sql, bindings) in statements) [sql, bindings],
             ],
             'page': body,
-          });
-          final laravel = jsonEncode({
+          };
+          final laravel = {
             'sql': [
               for (final (sql, bindings) in row.laravelStatements(grammar))
                 [sql, bindings],
             ],
             'page': row.outcome['page'],
-          });
+          };
           if (status != 200) {
             different.add('${row.id}: status $status, $body');
           } else if (!knownDifferences.containsKey(row.id)) {
-            if (daravel == laravel) {
+            if (sameJson(daravel, laravel)) {
               same++;
             } else {
               different.add(
-                '${row.id}:\n  Laravel ${row.outcome.containsKey('error') ? jsonEncode(row.outcome) : laravel}\n'
-                '  Daravel $daravel',
+                '${row.id}:\n'
+                '  Laravel ${jsonEncode(row.outcome.containsKey('error') ? row.outcome : laravel)}\n'
+                '  Daravel ${jsonEncode(daravel)}',
               );
             }
           } else {
-            final answer = jsonEncode({
+            // A known difference: Daravel's own statements, as it wrote
+            // them, and its page are the pinned ones.
+            final answer = {
               'sql': [
                 for (final (sql, bindings) in app.driver.statements)
                   [sql, bindings],
               ],
               'page': body,
-            });
+            };
             final entry = pinned[row.id]! as Map<String, Object?>;
-            final expected = jsonEncode({
+            final expected = {
               'sql': (entry['sql']! as Map<String, Object?>)[grammar],
               'page': entry['page'],
-            });
-            if (answer != expected) {
+            };
+            if (!sameJson(answer, expected)) {
               different.add(
-                '${row.id} (a known difference):\n  pinned  $expected\n'
-                '  Daravel $answer',
+                '${row.id} (a known difference):\n'
+                '  pinned  ${jsonEncode(expected)}\n'
+                '  Daravel ${jsonEncode(answer)}',
               );
-            } else if (daravel == laravel) {
+            } else if (sameJson(daravel, laravel)) {
               different.add(
                 '${row.id} is listed as a known difference, but Daravel '
-                'answers as Laravel does: $daravel',
+                'answers as Laravel does: ${jsonEncode(daravel)}',
               );
             }
           }
