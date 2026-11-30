@@ -38,6 +38,7 @@ final class MySqlDriver
         RetryableErrors,
         QueryErrors,
         DataExceptionErrors,
+        RefusedValueErrors,
         UnpreparedExecutor {
   /// A pooled MySQL or MariaDB connection; usually made by
   /// [MySqlDriver.fromConfig] from the `DB_*` settings.
@@ -542,6 +543,24 @@ final class MySqlDriver
   bool isDataException(Object error) =>
       error is MySQLServerException &&
       const {1264, 1292, 1366, 1406, 1690}.contains(error.errorCode);
+
+  /// The server refusing the text of a bound value as the type of the
+  /// column it is compared with: `ER_TRUNCATED_WRONG_VALUE` (1292,
+  /// "Truncated incorrect %s value: '%s'"), `ER_WRONG_VALUE` (1525,
+  /// "Incorrect %s value: '%s'": a text that is no date for a date column)
+  /// and MySQL's `ER_CANNOT_CONVERT_STRING` (3854, "Cannot convert string
+  /// '%s' from %s to %s": a text the column's character set does not
+  /// hold).
+  ///
+  /// The other codes of [isDataException] are not here: 1264, 1366 and 1406
+  /// name a column and a row, so a row being written, and 1690 names an
+  /// expression of the query whose value is out of range. A `CAST` of the
+  /// query can raise 1292 on a row too; the code does not tell the two
+  /// apart.
+  @override
+  bool isRefusedValue(Object error) =>
+      error is MySQLServerException &&
+      const {1292, 1525, 3854}.contains(error.errorCode);
 
   /// The roots the server certificate is checked against: [securityContext],
   /// or the system roots plus [sslCa]; null (the system roots) without

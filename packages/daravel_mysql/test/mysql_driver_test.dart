@@ -291,6 +291,42 @@ void main() {
     );
   });
 
+  test('the text of a value refused for its column is told from an error '
+      'of the query or of a write', () {
+    final driver = MySqlDriver(host: 'x', database: 'y');
+    // Truncated incorrect value, incorrect value, cannot convert string.
+    for (final code in [1292, 1525, 3854]) {
+      expect(
+        driver.isRefusedValue(MySQLServerException('refused', code)),
+        isTrue,
+        reason: '$code',
+      );
+    }
+    // Out of range for a column, incorrect value for a column, data too
+    // long (writes), a value out of range in an expression, a duplicate, a
+    // deadlock, a syntax error.
+    for (final code in [1264, 1366, 1406, 1690, 1062, 1213, 1064]) {
+      expect(
+        driver.isRefusedValue(MySQLServerException('other', code)),
+        isFalse,
+        reason: '$code',
+      );
+    }
+    expect(driver.isRefusedValue(const FormatException('x')), isFalse);
+    // What route model binding reads as "no such row" is unchanged.
+    for (final code in [1264, 1292, 1366, 1406, 1690]) {
+      expect(
+        driver.isDataException(MySQLServerException('data', code)),
+        isTrue,
+        reason: '$code',
+      );
+    }
+    expect(
+      driver.isDataException(const MySQLServerException('date', 1525)),
+      isFalse,
+    );
+  });
+
   test('without the package registered, the error says what to add', () {
     final db = DatabaseManager(
       const DatabaseConfig(

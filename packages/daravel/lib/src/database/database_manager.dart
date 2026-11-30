@@ -851,6 +851,31 @@ final class DatabaseManager {
         };
   }
 
+  /// Whether [error], thrown by a query on [connection], is the database
+  /// refusing the text of a bound value as the type of the column it is
+  /// compared with (PostgreSQL's [PostgresDriver.refusedValueCodes], or a
+  /// driver's [RefusedValueErrors]). Narrower than [isDataException]: an
+  /// error the query's own expressions raise on a row is none.
+  /// `cursorPaginate()` reads a cursor refused this way as no cursor.
+  Future<bool> isRefusedValue(Object error, {String? connection}) async {
+    final cause = error is QueryException ? error.previous : error;
+    return PostgresDriver.isRefusedValue(cause) ||
+        switch (await this.connection(connection)) {
+          final RefusedValueErrors errors => errors.isRefusedValue(cause),
+          _ => false,
+        };
+  }
+
+  /// Logs, as a warning, that `cursorPaginate()` answered the first page
+  /// because the database refused a value of the cursor ([error] is that
+  /// statement's failure), so the failure leaves a trace although no
+  /// exception reaches the application. The bound values stay out of the
+  /// line, as in [QueryException.message].
+  void reportRefusedCursorValue(QueryException error) => _logger?.warning(
+    'A cursor value the database refused; the first page was returned.',
+    {'connection': error.connectionName, 'error': error.message},
+  );
+
   static bool _isRetryable(DatabaseDriver driver, Object error) {
     // A statement's error arrives wrapped; the driver knows its own.
     final cause = error is QueryException ? error.previous : error;
