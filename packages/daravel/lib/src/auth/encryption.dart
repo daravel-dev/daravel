@@ -58,7 +58,10 @@ final class EncryptException extends DaravelException {
 /// [encrypt]/[decrypt] carry arbitrary values as PHP `serialize()` text, as
 /// Laravel's `Crypt::encrypt` does, so both runtimes read each other's
 /// payloads; a payload made by Daravel 1.17 or earlier (JSON inside) is
-/// still decrypted.
+/// still decrypted. A value whose arrays and objects nest deeper than
+/// [phpSerializeMaxDepth] levels is neither written ([encrypt] throws
+/// [ArgumentError]) nor read ([decrypt] throws [DecryptException]); PHP
+/// itself reads 4096 levels by default.
 final class Encrypter {
   /// An encrypter with the application key, compatible with Laravel's
   /// `Crypt` payloads.
@@ -122,13 +125,20 @@ final class Encrypter {
   /// Serializes [value] as PHP `serialize()` would (Laravel's
   /// `Crypt::encrypt`) then encrypts it: maps and lists become PHP arrays,
   /// so a Laravel application with the same key reads the value back.
+  ///
+  /// A value that cannot be serialized (a type the format has no form for,
+  /// a value nested deeper than [phpSerializeMaxDepth] levels, or one that
+  /// holds itself) throws [ArgumentError] before anything is encrypted: the
+  /// call itself throws, no future is returned.
   Future<String> encrypt(Object? value) => encryptString(phpSerialize(value));
 
   /// Decrypts a payload produced by [encrypt] or by Laravel's
   /// `Crypt::encrypt` and unserializes it (a PHP array with keys 0..n-1 is
   /// a `List`, any other a `Map<String, Object?>`, an object a
   /// [PhpObject]). A JSON payload from Daravel 1.17 or earlier is decoded
-  /// as before.
+  /// as before. A decrypted text that is not readable, one nested deeper
+  /// than [phpSerializeMaxDepth] levels among them, throws
+  /// [DecryptException].
   Future<T> decrypt<T>(String payload) async {
     final text = await decryptString(payload);
     final Object? decoded;
