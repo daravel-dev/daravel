@@ -21,7 +21,7 @@ framework, so everything shown here is checked on every commit.
 
 ## Requirements
 
-- The Dart SDK 3.13 or newer: `dart --version`. The repository pins the
+- The Dart SDK 3.14 or newer: `dart --version`. The repository pins the
   version in `.fvmrc`; with [fvm](https://fvm.app), put `fvm` before every
   `dart` command below.
 - Git. SQLite needs no installation: the `sqlite3` package ships it.
@@ -81,7 +81,7 @@ build/server/bundle/bin/server            # .exe on Windows; needs .env beside i
 
 | Symptom | Cause and fix |
 | :-- | :-- |
-| `pub get` rejects the SDK constraint | The Dart SDK is older than 3.13: upgrade it, or use `fvm dart` |
+| `pub get` rejects the SDK constraint | The Dart SDK is older than 3.14: upgrade it, or use `fvm dart` |
 | `Address already in use` | Another program has port 8000: set `APP_PORT` in `.env` |
 | `APP_KEY is not set` | `.env` has no key: run `key:generate` |
 | Windows: `Cannot delete file ... sqlite3.dll` when testing | A running server holds the SQLite library: stop it, then test |
