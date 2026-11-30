@@ -36,12 +36,14 @@ final class ServerProcess {
   /// The server tells its port with a line `PORT <port>`. One that cannot
   /// (an application served by `Application.serveWith`) gets, when
   /// [givenPort], a free port as its first argument, and is ready once
-  /// `GET /ok` is answered. Every server finds a directory of its own in
-  /// the environment variable `SERVED_DIRECTORY`.
+  /// `GET /ok` is answered; [onPort] is that port when the caller chose
+  /// it. Every server finds a directory of its own in the environment
+  /// variable `SERVED_DIRECTORY`.
   static Future<ServerProcess> start({
     String script = 'test/http/support/write_outcome_server.dart',
     List<String> arguments = const <String>[],
     bool givenPort = false,
+    int? onPort,
   }) async {
     final scratch = Directory.systemTemp.createTempSync('daravel_write_proc_');
     try {
@@ -56,8 +58,8 @@ final class ServerProcess {
       if (compiled.exitCode != 0) {
         throw StateError('Could not compile $script: ${compiled.stderr}');
       }
-      int? given;
-      if (givenPort) {
+      var given = onPort;
+      if (givenPort && given == null) {
         final free = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
         given = free.port;
         await free.close();
