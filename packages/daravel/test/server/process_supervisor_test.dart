@@ -14,7 +14,7 @@ void main() {
 
   /// A port whose next one is free too: the children take `port` and
   /// `port + 1`. Checking only `port` let another test's server sit on
-  /// `port + 1` and pass the readiness probe for child 1 (CI, Dart 3.13.0).
+  /// `port + 1` and pass the readiness probe for child 1 (CI, the oldest SDK).
   ///
   /// Picked below every ephemeral range (Linux 32768+, macOS and Windows
   /// 49152+): a port the OS hands out for `bind(0)` is also handed out as

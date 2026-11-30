@@ -22,7 +22,7 @@ ditunjukkan di sini diperiksa di setiap commit.
 
 ## Kebutuhan
 
-- Dart SDK 3.13 atau lebih baru: `dart --version`. Repositori mengunci
+- Dart SDK 3.14 atau lebih baru: `dart --version`. Repositori mengunci
   versinya di `.fvmrc`; dengan [fvm](https://fvm.app), tambahkan `fvm` di
   depan setiap perintah `dart` di bawah.
 - Git. SQLite tidak perlu dipasang: paket `sqlite3` sudah membawanya.
@@ -82,7 +82,7 @@ build/server/bundle/bin/server            # .exe di Windows; butuh .env di sebel
 
 | Gejala | Penyebab dan solusi |
 | :-- | :-- |
-| `pub get` menolak constraint SDK | Dart SDK lebih lama dari 3.13: perbarui, atau pakai `fvm dart` |
+| `pub get` menolak constraint SDK | Dart SDK lebih lama dari 3.14: perbarui, atau pakai `fvm dart` |
 | `Address already in use` | Port 8000 dipakai program lain: ubah `APP_PORT` di `.env` |
 | `APP_KEY is not set` | `.env` belum punya key: jalankan `key:generate` |
 | Windows: `Cannot delete file ... sqlite3.dll` saat test | Server yang sedang jalan memegang library SQLite: hentikan dulu, lalu jalankan test |

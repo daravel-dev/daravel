@@ -19,7 +19,7 @@ void main() {
   String read(String path) => File(p.join(root.path, path)).readAsStringSync();
 
   test('a standalone project gets the hooks only during the build', () {
-    const pubspec = 'name: app\nenvironment:\n  sdk: ^3.13.0\n';
+    const pubspec = 'name: app\nenvironment:\n  sdk: ^3.14.0\n';
     write('app/pubspec.yaml', pubspec);
     final appRoot = p.join(root.path, 'app');
     expect(hooksPubspec(appRoot).path, p.join(appRoot, 'pubspec.yaml'));
