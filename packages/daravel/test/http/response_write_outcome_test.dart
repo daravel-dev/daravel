@@ -104,6 +104,12 @@ const List<Case> cases = <Case>[
     length: 0,
   ),
   Case('an answer of the upstream', 'GET /u-whole', status: 200, length: 8),
+  Case(
+    'a method written head, sent to the upstream as a GET',
+    'head /u-whole',
+    status: 200,
+    length: 8,
+  ),
   // Not written whole.
   Case('a stream shorter than its declared length', 'GET /short', failed: true),
   Case('a stream longer than its declared length', 'GET /long', failed: true),
@@ -309,12 +315,10 @@ Future<void> check(Target target, Case c) async {
     );
   }
   // One access line per request, written or not.
-  final method = c.request.split(' ').first;
+  final line = RegExp('^[A-Z]+ ${RegExp.escape(c.path)} ');
   expect(
     fresh.where(
-      (record) =>
-          record[0] == 'info' &&
-          (record[1]! as String).startsWith('$method ${c.path} '),
+      (record) => record[0] == 'info' && line.hasMatch(record[1]! as String),
     ),
     hasLength(c.times),
   );

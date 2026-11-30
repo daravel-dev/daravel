@@ -138,8 +138,10 @@ final class HttpKernel {
       response = await exceptions.handle(error, stackTrace, request);
     }
     // Last, after every middleware (compression, cache headers) has seen the
-    // body a GET would get: HEAD answers the same headers without it.
-    if (request.method == 'HEAD') {
+    // body a GET would get: HEAD answers the same headers without it. The
+    // method on the wire decides, as it does for the socket: a request
+    // made a HEAD by overrideMethod alone keeps its body.
+    if (request.method == 'HEAD' && request.originalMethod == 'HEAD') {
       if (response.webSocket != null) {
         response = Response.json(const <String, Object?>{
           'message': 'Upgrade Required',
