@@ -1,6 +1,7 @@
 ### Changed
 
 - The method of a request decides whether its response has a body as the socket does: only a request line that says exactly `HEAD` is a `HEAD` request, answered with the headers of the `GET` and no body. Any other spelling of it (`head`, `Head`) is a `GET`: routed and answered as one, with its body, and `Request.method` and `Request.originalMethod` say `GET`; other methods are upper-cased as `get` is. A request that only `Request.overrideMethod` makes a `HEAD` keeps its body.
+- An error nothing in the server caught is logged at `error` (`Uncaught error in the server's zone`, with its stack trace; at most one line a second, which says how many more came since the last one), counted in `ServerEngine.uncaughtErrors` and `http_server_uncaught_errors_total{worker}`, and the server goes on serving, in every worker isolate. An `OutOfMemoryError` or a `StackOverflowError` is counted and handed on to the zone around the server's, where it ends the isolate: its text is then on the error output, and its line is in the log when the isolate lives long enough to write it. A request reports its own errors (`Uncaught asynchronous error in request`), and a failure to bind is thrown by `serve()`.
 
 ### Fixed
 

@@ -322,6 +322,8 @@ Future<void> check(Target target, Case c) async {
   );
   final failures = c.failed ? c.times : 0;
   expect(after['writeFailures'], failuresBefore + failures);
+  // Nothing reached the server's zone uncaught.
+  expect(after['uncaughtErrors'], before['uncaughtErrors']);
   if (after['writeFailures'] != 0) {
     expect(after['metric'], '${after['writeFailures']}');
   }
@@ -426,6 +428,137 @@ void handshakes(Target Function() target) {
   );
 }
 
+/// The server runs in an error zone of its own: what nothing in it caught
+/// is logged and counted there, and the server goes on.
+/// A second without a line of the server's zone: the next error is logged.
+Future<void> apart() =>
+    Future<void>.delayed(const Duration(milliseconds: 1100));
+
+/// Waits until the server's zone was handed [count] errors.
+Future<Map<String, Object?>> handed(int port, int count) async {
+  final deadline = DateTime.now().add(ceiling);
+  while (true) {
+    final stats = await serverStats(port);
+    if (stats['inFlight'] == 0 && stats['uncaughtErrors'] == count) {
+      return stats;
+    }
+    if (DateTime.now().isAfter(deadline)) {
+      fail('the zone was handed ${stats['uncaughtErrors']} of $count');
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+  }
+}
+
+/// The lines of the server's zone logged between [before] and [after].
+List<String> zoneLines(
+  Map<String, Object?> before,
+  Map<String, Object?> after,
+) => [
+  for (final record in logsOf(after).sublist(logsOf(before).length))
+    if (record[0] == 'error') record[1]! as String,
+];
+
+void serverZone(Target Function() target) {
+  test("an error the server's zone is handed is logged once at error level, "
+      'with a text that holds no part of a response and no URL, counted, '
+      'and the server answers the next request', () async {
+    final port = target().port;
+    await apart();
+    final before = await serverStats(port);
+    expect((await exchange(port, 'GET /__inject')).status, 200);
+    final after = await handed(port, (before['uncaughtErrors']! as int) + 1);
+    expect(zoneLines(before, after), [
+      "Uncaught error in the server's zone: StateError: Bad state: Content "
+          'size exceeds what was declared.',
+    ]);
+    final next = await exchange(port, 'GET /ok');
+    expect(utf8.decode(next.body), 'ok');
+    expect(target().running(), isTrue);
+    // It stayed in the server's zone: the zone around it was handed none.
+    expect(target().uncaught, isEmpty);
+  });
+
+  test('of bursts of errors more than a second apart each has one line, '
+      'which says how many more came since the line before it', () async {
+    final port = target().port;
+    await apart();
+    final before = await serverStats(port);
+    var counted = before['uncaughtErrors']! as int;
+    // The last, of one, is there for the line that tells of the third.
+    for (final burst in const [5, 3, 7, 1]) {
+      final answer = await exchange(port, 'GET /__inject?count=$burst');
+      expect(answer.status, 200);
+      counted += burst;
+      await handed(port, counted);
+      await apart();
+    }
+    final more = RegExp(r' \((\d+) more since the last line\)$');
+    expect(
+      [
+        for (final line in zoneLines(before, await serverStats(port)))
+          int.parse(more.firstMatch(line)?[1] ?? '0'),
+      ],
+      // Not what came since the first line: what came since the last.
+      [0, 4, 2, 6],
+    );
+    expect(target().uncaught, isEmpty);
+  });
+
+  test('a thousand errors handed at once are each counted and logged in a '
+      'few lines, and the next line says how many more there were', () async {
+    final port = target().port;
+    await apart();
+    final before = await serverStats(port);
+    final counted = before['uncaughtErrors']! as int;
+    expect((await exchange(port, 'GET /__inject?count=1000')).status, 200);
+    final burst = await handed(port, counted + 1000);
+    expect(zoneLines(before, burst).length, inInclusiveRange(1, 3));
+    await apart();
+    expect((await exchange(port, 'GET /__inject')).status, 200);
+    final after = await handed(port, counted + 1001);
+    final lines = zoneLines(before, after);
+    expect(lines.length, inInclusiveRange(2, 4));
+    // Every error is in a line or in the number of a later one.
+    final more = RegExp(r' \((\d+) more since the last line\)$');
+    var told = lines.length;
+    for (final line in lines) {
+      told += int.parse(more.firstMatch(line)?[1] ?? '0');
+    }
+    expect(told, 1001, reason: '$lines');
+    expect(more.hasMatch(lines.last), isTrue, reason: '$lines');
+    expect((await exchange(port, 'GET /ok')).status, 200);
+    expect(target().uncaught, isEmpty);
+  });
+
+  for (final (how, what) in const [
+    ('throws', 'throws'),
+    ('later', 'leaves a future that fails behind'),
+  ]) {
+    test('an error whose line a log handler $what is counted, and nothing '
+        'of the handler reaches the zone around the server', () async {
+      final port = target().port;
+      await apart();
+      final before = await serverStats(port);
+      expect((await exchange(port, 'GET /__log?how=$how')).status, 200);
+      addTearDown(() => exchange(port, 'GET /__log?how=off'));
+      expect((await exchange(port, 'GET /__inject')).status, 200);
+      final after = await handed(port, (before['uncaughtErrors']! as int) + 1);
+      // The line was on its way to the handler.
+      expect(zoneLines(before, after), hasLength(1));
+      // Time for what the handler left behind.
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect((await exchange(port, 'GET /ok')).status, 200);
+      expect(target().running(), isTrue);
+      expect(target().uncaught, isEmpty);
+      // Not an error of the server's zone either: the count is as it was.
+      expect(
+        (await serverStats(port))['uncaughtErrors'],
+        after['uncaughtErrors'],
+      );
+    });
+  }
+}
+
 void main() {
   group('a server in an error zone of the test', () {
     final uncaught = <Object>[];
@@ -459,6 +592,30 @@ void main() {
     }
 
     handshakes(() => target);
+    serverZone(() => target);
+
+    test('a StackOverflowError and an OutOfMemoryError are counted, logged '
+        "and handed on to the zone around the server's", () async {
+      for (final (kind, type) in const [
+        ('stack-overflow', 'StackOverflowError'),
+        ('out-of-memory', 'OutOfMemoryError'),
+      ]) {
+        final before = await serverStats(target.port);
+        final answer = await exchange(target.port, 'GET /__inject?kind=$kind');
+        expect(answer.status, 200);
+        final after = await handed(
+          target.port,
+          (before['uncaughtErrors']! as int) + 1,
+        );
+        // Without waiting a second: these are logged each.
+        expect(zoneLines(before, after), [
+          startsWith("Uncaught error in the server's zone: $type: "),
+        ]);
+      }
+      expect(uncaught, [isA<StackOverflowError>(), isA<OutOfMemoryError>()]);
+      uncaught.clear();
+      expect((await exchange(target.port, 'GET /ok')).status, 200);
+    });
   });
 
   group('a server in a process of its own', () {
@@ -477,6 +634,7 @@ void main() {
     }
 
     handshakes(() => target);
+    serverZone(() => target);
 
     test('the server stops when told, with code 0 and an empty error '
         'output', () async {
@@ -485,8 +643,44 @@ void main() {
       final answer = await exchange(target.port, 'GET /__stop');
       expect(answer.status, 200);
       expect(await server.ended(), 0, reason: '${server.errorOutput}');
-      expect('${server.errorOutput}', isEmpty);
+      // Nothing but the logger's own word of the handler that threw.
+      expect(
+        const LineSplitter()
+            .convert('${server.errorOutput}')
+            .where((line) => !line.startsWith('[daravel] Log handler ')),
+        isEmpty,
+      );
     });
+  });
+
+  test('a port that is taken makes start() throw, to its caller', () async {
+    final taken = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(taken.close);
+    final app = Application.configure(basePath: Directory.systemTemp.path)
+        .withEnv(const {
+          'APP_ENV': 'testing',
+          'DB_DATABASE': ':memory:',
+          'LOG_CHANNEL': 'null',
+        })
+        .create();
+    await app.boot();
+    addTearDown(app.shutdown);
+    final engine = ServerEngine(
+      app,
+      ServeOptions(
+        host: '127.0.0.1',
+        port: taken.port,
+        shared: false,
+        handleSignals: false,
+      ),
+      kernel: app.kernel,
+      logger: Logger(handlers: const []),
+    );
+    await expectLater(
+      engine.start().timeout(const Duration(seconds: 20)),
+      throwsA(isA<SocketException>()),
+    );
+    expect(engine.uncaughtErrors, 0);
   });
 
   group('the text of a failed write', () {

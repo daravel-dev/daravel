@@ -248,6 +248,7 @@ final class ServerEngine {
     this.prepare,
     this.onShed,
     this.onWriteFailure,
+    this.onUncaughtError,
   });
 
   /// The application served.
@@ -274,6 +275,10 @@ final class ServerEngine {
   /// Called for every response that could not be written whole (the
   /// application counts them in `http_response_write_failures_total`).
   final void Function()? onWriteFailure;
+
+  /// Called for every error the server's zone was handed (the application
+  /// counts them in `http_server_uncaught_errors_total`).
+  final void Function()? onUncaughtError;
 
   HttpServer? _server;
 
@@ -316,6 +321,12 @@ final class ServerEngine {
   int _shed = 0;
   int _lastShedLogMs = -1;
   int _writeFailures = 0;
+  int _uncaughtErrors = 0;
+  int _uncaughtUnlogged = 0;
+
+  /// The time since the last line of the server's zone, by a clock that
+  /// only goes forward; it does not run before the first line.
+  final Stopwatch _uncaughtLogClock = Stopwatch();
 
   /// The zone the server listens in, where `dart:io` completes the end of
   /// each response; requests run in error zones of their own.
@@ -361,6 +372,17 @@ final class ServerEngine {
   /// be ended. Each is logged (`Failed to write response`), its request is
   /// terminated as any other and its connection is closed.
   int get writeFailures => _writeFailures;
+
+  /// Errors nothing in the server's zone caught (see [start]). Each is
+  /// counted. They are logged at `error` (`Uncaught error in the server's
+  /// zone`, with the stack trace and the text a failed write is logged
+  /// with), one line a second at most, which says how many more came
+  /// since the last line.
+  int get uncaughtErrors => _uncaughtErrors;
+
+  /// The zone the server runs in, for a test that hands it an error.
+  @visibleForTesting
+  Zone get zone => _zone;
 
   /// The event loop's current lag: how late the last lag tick ran, smoothed
   /// over the last few ticks, or how overdue the next tick already is when
@@ -643,7 +665,65 @@ final class ServerEngine {
   int? get port => _server?.port;
 
   /// Binds and starts listening.
-  Future<void> start() async {
+  ///
+  /// The server runs in an error zone of its own, the requests in error
+  /// zones inside it, which report their own errors as before. An error
+  /// nothing in the server's zone caught is logged, counted
+  /// ([uncaughtErrors]), and the server goes on serving. An
+  /// [OutOfMemoryError] or a [StackOverflowError] is counted and handed on
+  /// to the zone around the server's, where it ends the isolate: its text
+  /// is then on the error output, and its line is in the log when the
+  /// isolate lives long enough to write it. A failure to bind is thrown
+  /// here, to the caller.
+  Future<void> start() {
+    // Made outside that zone, where the caller is: a future hands its
+    // error to the listeners of its own error zone only.
+    final started = Completer<void>();
+    runZonedGuarded(() {
+      unawaited(
+        _start().then<void>(
+          (_) => started.complete(),
+          onError: started.completeError,
+        ),
+      );
+    }, _uncaught);
+    return started.future;
+  }
+
+  void _uncaught(Object error, StackTrace stackTrace) {
+    _uncaughtErrors++;
+    final fatal = error is OutOfMemoryError || error is StackOverflowError;
+    // The report runs in a zone of its own, which drops what it throws or
+    // leaves behind (a log handler that fails): nothing of it is handed
+    // to the zone around the server's, and nothing reports it.
+    runZonedGuarded(() {
+      onUncaughtError?.call();
+      if (!fatal &&
+          _uncaughtLogClock.isRunning &&
+          _uncaughtLogClock.elapsedMilliseconds < 1000) {
+        _uncaughtUnlogged++;
+        return;
+      }
+      _uncaughtLogClock
+        ..reset()
+        ..start();
+      final unlogged = _uncaughtUnlogged;
+      _uncaughtUnlogged = 0;
+      logger.error(
+        "Uncaught error in the server's zone: "
+        '${writeFailureText(error)}'
+        '${unlogged == 0 ? '' : ' ($unlogged more since the last line)'}',
+        stackTrace: stackTrace,
+      );
+    }, (Object _, StackTrace _) {});
+    if (fatal) {
+      // Not a state to go on serving in: handed on to the zone around the
+      // server's, as an error outside the server's zone is.
+      Error.throwWithStackTrace(error, stackTrace);
+    }
+  }
+
+  Future<void> _start() async {
     if (_server != null) {
       throw StateError('ServerEngine is already running.');
     }

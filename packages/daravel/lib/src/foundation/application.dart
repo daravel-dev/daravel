@@ -1340,6 +1340,7 @@ final class Application {
       logger: logger,
       onShed: metrics.recordShed,
       onWriteFailure: metrics.recordWriteFailure,
+      onUncaughtError: metrics.recordUncaughtError,
     );
     _engine = engine;
     await engine.start();

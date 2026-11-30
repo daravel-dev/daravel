@@ -38,6 +38,36 @@ final class _SetMethod implements Middleware {
   }
 }
 
+/// A log handler that fails on the line of the server's zone: it throws
+/// (`throws`), leaves a future that fails behind (`later`), or does
+/// neither (`off`).
+final class _FailingLog implements LogHandler {
+  const _FailingLog();
+
+  static String how = 'off';
+
+  @override
+  void handle(LogRecord record) {
+    if (!record.message.startsWith('Uncaught error in')) {
+      return;
+    }
+    if (how == 'throws') {
+      throw StateError('a log handler that throws');
+    }
+    if (how == 'later') {
+      unawaited(
+        Future<void>.delayed(
+          Duration.zero,
+          () => throw StateError('a log handler that fails later'),
+        ),
+      );
+    }
+  }
+
+  @override
+  Future<void> close() async {}
+}
+
 /// An application on a real socket that answers with every kind of
 /// response body, whole ones and ones that cannot be written whole (a
 /// stream shorter or longer than its declared length, a source that
@@ -245,6 +275,7 @@ final class WriteOutcomeApp {
               (_) => <String, Object?>{
                 'inFlight': engine.inFlight - 1,
                 'writeFailures': engine.writeFailures,
+                'uncaughtErrors': engine.uncaughtErrors,
                 'terminated': terminated,
                 'metric':
                     RegExp(r'http_response_write_failures_total\{[^}]*\} (\d+)')
@@ -257,6 +288,30 @@ final class WriteOutcomeApp {
                 ],
               },
             )
+            // Hands the server's own zone errors nothing catches: `count`
+            // of them, of a `kind`.
+            ..get('/__inject', (request) {
+              final count = int.parse(request.query['count'] ?? '1');
+              final Object error = switch (request.query['kind']) {
+                'stack-overflow' => const StackOverflowError(),
+                'out-of-memory' => const OutOfMemoryError(),
+                _ => StateError(
+                  'Content size exceeds what was declared. '
+                  '[$bodyMarker], uri = /a?token=1',
+                ),
+              };
+              engine.zone.run(() {
+                for (var i = 0; i < count; i++) {
+                  Future<void>.error(error);
+                }
+              });
+              return 'handed';
+            })
+            // How the log of the server's zone fails from now on.
+            ..get('/__log', (request) {
+              _FailingLog.how = request.query['how']!;
+              return 'set';
+            })
             ..get('/__stop', (_) {
               Timer(const Duration(milliseconds: 50), engine.stop);
               return 'stopping';
@@ -270,7 +325,7 @@ final class WriteOutcomeApp {
       app,
       const ServeOptions(host: '127.0.0.1', port: 0, handleSignals: false),
       kernel: app.kernel,
-      logger: Logger(handlers: [logs]),
+      logger: Logger(handlers: [logs, const _FailingLog()]),
       onWriteFailure: app.container.make<AppMetrics>().recordWriteFailure,
     );
     // A handshake with `x-test-upgrade` fails in the application's
