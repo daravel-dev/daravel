@@ -237,6 +237,12 @@ DatabaseManager _typed(
   drivers: {kind: (name, _) => driver(name)},
 );
 
+/// The body of [page]'s response, decoded: the page as a client reads it,
+/// each value written by the encoder of a response.
+Object? _body(Responsable page) => jsonDecode(
+  utf8.decode((page.toResponse(Request.fake()).body as BytesBody).bytes),
+);
+
 /// [json] as a `cursor` value: unpadded base64url, as Laravel encodes one.
 String encoded(String json) =>
     base64Url.encode(utf8.encode(json)).replaceAll('=', '');
@@ -550,10 +556,7 @@ void main() {
         currentPage: 1,
       );
       expect(page.lastPage, 3);
-      expect(
-        jsonDecode(jsonEncode(page.toJson())),
-        isA<Map<String, Object?>>(),
-      );
+      expect(_body(page), isA<Map<String, Object?>>());
       expect(
         LengthAwarePaginator<int>(
           items: const [],
@@ -623,7 +626,7 @@ void main() {
           expect(result.currentPage, greaterThanOrEqualTo(1), reason: reason);
           expect(result.total, 7, reason: reason);
           expect(result.items.length, lessThanOrEqualTo(7), reason: reason);
-          expect(jsonEncode(result.toJson()), isNotEmpty, reason: reason);
+          expect(_body(result), isA<Map<String, Object?>>(), reason: reason);
         }
       }
     });
@@ -651,7 +654,7 @@ void main() {
           );
           expect(result.perPage, limit - 1, reason: reason);
           expect(result.currentPage, greaterThanOrEqualTo(1), reason: reason);
-          expect(jsonEncode(result.toJson()), isNotEmpty, reason: reason);
+          expect(_body(result), isA<Map<String, Object?>>(), reason: reason);
         }
       }
     });
@@ -670,7 +673,7 @@ void main() {
         );
         expect(offset, isNull);
         expect(result.perPage, limit - 1);
-        expect(jsonEncode(result.toJson()), isNotEmpty);
+        expect(_body(result), isA<Map<String, Object?>>());
       }
     });
 
@@ -1385,10 +1388,7 @@ void main() {
         }
         expect(page.items.length, lessThanOrEqualTo(perPage));
         expect(known.containsAll(ids(page)), isTrue);
-        expect(
-          jsonDecode(jsonEncode(page.toJson())),
-          isA<Map<String, Object?>>(),
-        );
+        expect(_body(page), isA<Map<String, Object?>>());
         expect(queries, hasLength(1));
         if (queries.single.sql.contains('WHERE')) {
           withConditions++;
@@ -1878,7 +1878,41 @@ void main() {
         'created_at': '2026-01-01 10:00:00.5',
         'id': 2,
       });
-      expect(jsonEncode(page.toJson()['next_cursor']), isNotEmpty);
+      final body = _body(page)! as Map<String, Object?>;
+      expect(body['next_cursor'], page.nextCursor!.encode());
+      expect(body['data'], hasLength(1));
+    });
+
+    test('the response of a page whose rows hold a date of PostgreSQL '
+        'writes the date as the database\'s text of it', () async {
+      final date = DatabaseDateTime(
+        DateTime.utc(2026, 1, 1, 10, 0, 0, 500),
+        '2026-01-01 10:00:00.5',
+      );
+      final day = DatabaseDateTime(DateTime.utc(2000, 5, 15), '2000-05-15');
+      final typed = _typed(
+        (name) => _TypedDriver(
+          name,
+          rows: [
+            {'id': 1, 'seen_at': date, 'born_on': day},
+            {'id': 2, 'seen_at': date, 'born_on': day},
+          ],
+        ),
+      );
+      QueryBuilder query() => typed.table('items').orderBy('id');
+      for (final page in <Responsable>[
+        await query().cursorPaginate(perPage: 1),
+        await query().simplePaginate(perPage: 1),
+        await query().orderBy('seen_at').cursorPaginate(perPage: 1),
+      ]) {
+        final body = _body(page)! as Map<String, Object?>;
+        final item = (body['data']! as List<Object?>).first;
+        expect(item, {
+          'id': 1,
+          'seen_at': '2026-01-01 10:00:00.5',
+          'born_on': '2000-05-15',
+        });
+      }
     });
 
     test('a cursor built in code encodes a date and a BigInt the same way, '
