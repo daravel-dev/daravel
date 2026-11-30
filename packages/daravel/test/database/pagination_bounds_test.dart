@@ -17,6 +17,20 @@ final class Item extends Model {
   ModelDefinition<Item> get modelDefinition => Item.definition;
 }
 
+/// The same rows with `rank` left out of the JSON.
+final class HiddenRank extends Model {
+  static final ModelDefinition<HiddenRank> definition =
+      ModelDefinition<HiddenRank>(
+        table: 'items',
+        factory: HiddenRank.new,
+        timestamps: false,
+        hidden: ['rank'],
+      );
+
+  @override
+  ModelDefinition<HiddenRank> get modelDefinition => HiddenRank.definition;
+}
+
 /// Seven rows; `title` and `rank` hold NULL in some. By `title`, then
 /// `id`, SQLite reads them (NULL first) as 1, 3, 5, 4, 7, 2, 6.
 const _items = <Map<String, Object?>>[
@@ -86,7 +100,7 @@ final class _TypedDriver implements DatabaseDriver, DataExceptionErrors {
       throw const FormatException('invalid input syntax for type integer');
     }
     return [
-      {'id': 1},
+      {'id': 1, 'title': 'a'},
     ];
   }
 
@@ -962,6 +976,133 @@ void main() {
       );
     });
 
+    group('an ordered column that is not a column of the rows', () {
+      setUp(() async {
+        await db.statement(
+          'CREATE TABLE posts ("id" INTEGER PRIMARY KEY, "title" TEXT, '
+          '"meta" TEXT)',
+        );
+        await db.table('posts').insert([
+          for (var id = 1; id <= 9; id++)
+            {'id': id, 'title': 't$id', 'meta': '{"rank":$id}'},
+        ]);
+      });
+
+      QueryBuilder posts() => db.table('posts');
+
+      // Each query, and the ordered column its rows do not hold.
+      final queries = <String, (QueryBuilder Function(), String)>{
+        'not selected': (() => posts().select(['title']).orderBy('id'), 'id'),
+        'selected under another name': (
+          () => posts().select(['id as k', 'title']).orderBy('id'),
+          'id',
+        ),
+        'written in another case': (() => posts().orderBy('ID'), 'ID'),
+        'qualified, in another case': (
+          () => posts().orderBy('posts.ID'),
+          'posts.ID',
+        ),
+        'the first of two, in another case': (
+          () => posts().orderBy('Title').orderBy('id'),
+          'Title',
+        ),
+        'a path into a JSON column': (
+          () => posts().orderBy('meta->rank'),
+          'meta->rank',
+        ),
+        'descending, in another case': (() => posts().orderByDesc('ID'), 'ID'),
+        'descending, not selected': (
+          () => posts().select(['title']).orderByDesc('id'),
+          'id',
+        ),
+      };
+      queries.forEach((name, entry) {
+        final (query, column) = entry;
+        test('$name: the page that would issue a cursor is a StateError '
+            'naming the column', () async {
+          await expectLater(
+            query().cursorPaginate(perPage: 4),
+            throwsA(
+              isA<StateError>().having(
+                (error) => error.message,
+                'message',
+                allOf(contains('[$column]'), contains('cursorPaginate()')),
+              ),
+            ),
+          );
+          // A page that issues no cursor is a page.
+          final all = await query().cursorPaginate(perPage: 9);
+          expect(all.items, hasLength(9));
+          expect(all.nextCursor, isNull);
+          expect(all.previousCursor, isNull);
+        });
+      });
+
+      test('a column under its own name gives its cursor: qualified, by a '
+          'table alias, and beside other columns', () async {
+        for (final query in <QueryBuilder Function()>[
+          () => posts().orderBy('id'),
+          () => posts().orderBy('posts.id'),
+          () => posts().from('posts', alias: 'p').orderBy('p.id'),
+          () => posts().select(['title', 'id']).orderBy('id'),
+          () => posts().select(['posts.id', 'title']).orderBy('posts.id'),
+        ]) {
+          final pages = <List<Object?>>[];
+          Cursor? cursor;
+          do {
+            final page = await query().cursorPaginate(
+              perPage: 4,
+              cursor: Cursor.decode(cursor?.encode()),
+            );
+            pages.add([for (final row in page.items) row['id']]);
+            cursor = page.nextCursor;
+          } while (cursor != null && pages.length < 9);
+          expect(pages, [
+            [1, 2, 3, 4],
+            [5, 6, 7, 8],
+            [9],
+          ]);
+        }
+      });
+
+      test('a model: a select without the ordered column is the same '
+          'StateError, a hidden one gives its cursor', () async {
+        await expectLater(
+          Item.definition
+              .query(db: db)
+              .select(['title'])
+              .orderBy('id')
+              .cursorPaginate(perPage: 2),
+          throwsA(
+            isA<StateError>().having(
+              (error) => error.message,
+              'message',
+              contains('[id]'),
+            ),
+          ),
+        );
+        final page = await HiddenRank.definition
+            .query(db: db)
+            .orderBy('rank')
+            .orderBy('id')
+            .cursorPaginate(perPage: 2);
+        expect(page.items.first.toJson().keys, isNot(contains('rank')));
+        expect(page.nextCursor!.values, {'rank': 20, 'id': 2});
+        final next = await HiddenRank.definition
+            .query(db: db)
+            .orderBy('rank')
+            .orderBy('id')
+            .cursorPaginate(
+              perPage: 2,
+              cursor: Cursor.decode(page.nextCursor!.encode()),
+            );
+        expect(
+          [for (final item in next.items) item.getAttr<int>('id')],
+          [3, 4],
+        );
+      });
+    });
+
     test('any cursor a client can write gives a page', () async {
       final random = Random(20261130);
       const keys = ['title', 'id', 'rank', '_pointsToNextItems', 'x', ''];
@@ -1084,7 +1225,7 @@ void main() {
             path: '/items',
           );
       expect(page.items, [
-        {'id': 1},
+        {'id': 1, 'title': 'a'},
       ]);
       expect(page.previousCursor, isNull);
       expect(driver.statements, [
