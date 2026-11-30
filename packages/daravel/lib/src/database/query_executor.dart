@@ -272,6 +272,23 @@ abstract interface class DataExceptionErrors {
   bool isDataException(Object error);
 }
 
+/// A driver that recognises its database refusing the text of a bound
+/// value as the type of the column it is compared with (a word for an
+/// integer or a date column). Narrower than [DataExceptionErrors]: an error
+/// an expression of the query raises on a row (a division by zero) is none.
+/// `cursorPaginate()` reads a cursor whose value is refused this way as no
+/// cursor. PostgreSQL's is built in.
+abstract interface class RefusedValueErrors {
+  /// Whether [error] is the database refusing a bound value's text as its
+  /// column's type.
+  bool isRefusedValue(Object error);
+
+  /// The database's own code of [error] (an SQLSTATE, an error number), or
+  /// null when it is not one of the database's errors. It is what a log
+  /// line names instead of the error's message, which can quote a value.
+  String? errorCode(Object error);
+}
+
 /// An executor that runs SQL as it is, unprepared (`DB.unprepared`,
 /// Laravel's `DB::unprepared`): several statements in one call, and
 /// statements a server cannot prepare. `select`, `statement` and

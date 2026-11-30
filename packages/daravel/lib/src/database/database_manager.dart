@@ -851,6 +851,62 @@ final class DatabaseManager {
         };
   }
 
+  /// Whether [error], thrown by a query on [connection], is the database
+  /// refusing the text of a bound value as the type of the column it is
+  /// compared with (PostgreSQL's [PostgresDriver.refusedValueCodes], or a
+  /// driver's [RefusedValueErrors]). Narrower than [isDataException]: an
+  /// error the query's own expressions raise on a row is none.
+  /// `cursorPaginate()` reads a cursor refused this way as no cursor.
+  Future<bool> isRefusedValue(Object error, {String? connection}) async {
+    final cause = error is QueryException ? error.previous : error;
+    return PostgresDriver.isRefusedValue(cause) ||
+        switch (await this.connection(connection)) {
+          final RefusedValueErrors errors => errors.isRefusedValue(cause),
+          _ => false,
+        };
+  }
+
+  /// Logs, as a warning, that `cursorPaginate()` answered the first page
+  /// because the database refused a value of the cursor ([error] is that
+  /// statement's failure, on [connection]), so the failure leaves a trace
+  /// although no exception reaches the application.
+  ///
+  /// The record names the connection, the database's code of the error
+  /// (PostgreSQL's SQLSTATE, or a driver's [RefusedValueErrors.errorCode])
+  /// and the ordered [columns] of the query. It holds nothing the client
+  /// sent and does not grow with it: not the database's message, which
+  /// quotes the refused value, not the statement, its bindings or the
+  /// cursor. The code and the columns are cut at a fixed length.
+  Future<void> reportRefusedCursorValue(
+    QueryException error, {
+    required List<String> columns,
+    String? connection,
+  }) async {
+    final logger = _logger;
+    if (logger == null) {
+      return;
+    }
+    final cause = error.previous;
+    final code =
+        PostgresDriver.errorCode(cause) ??
+        switch (await this.connection(connection)) {
+          final RefusedValueErrors errors => errors.errorCode(cause),
+          _ => null,
+        };
+    logger.warning(
+      'A cursor value the database refused; the first page was returned.',
+      {
+        'connection': error.connectionName,
+        'code': _cut(code ?? 'unknown', 32),
+        'columns': _cut(columns.join(', '), 256),
+      },
+    );
+  }
+
+  /// [text], or its first [length] characters and `...`.
+  static String _cut(String text, int length) =>
+      text.length <= length ? text : '${text.substring(0, length)}...';
+
   static bool _isRetryable(DatabaseDriver driver, Object error) {
     // A statement's error arrives wrapped; the driver knows its own.
     final cause = error is QueryException ? error.previous : error;

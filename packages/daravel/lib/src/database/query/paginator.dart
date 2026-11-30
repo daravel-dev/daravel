@@ -1,5 +1,8 @@
 import 'dart:convert';
 
+import 'package:meta/meta.dart';
+
+import '../../foundation/clock.dart';
 import '../../foundation/slashes.dart';
 import '../../foundation/config.dart';
 import '../../foundation/container.dart';
@@ -7,10 +10,13 @@ import '../../foundation/locale.dart';
 import '../../foundation/php.dart';
 import '../../http/request.dart';
 import '../../http/response.dart';
+import '../orm/casts.dart' show formatDateTime;
 
 /// Resolves pagination input from the current request, like Laravel's
-/// `PaginationState` (page from the query string, path from
-/// `$request->url()`). Outside a request it falls back to page 1 and `/`.
+/// `PaginationState` (path from `$request->url()`). The page and the cursor
+/// are read from the query string only; Laravel reads them from
+/// `$request->input()`, which also holds the body, after the application's
+/// middleware. Outside a request it falls back to page 1 and `/`.
 abstract final class Pagination {
   static Request? _request() {
     try {
@@ -20,10 +26,105 @@ abstract final class Pagination {
     }
   }
 
-  /// `?page=` of the current request (1 when missing or invalid).
-  static int resolvePage([String pageName = 'page']) {
-    final page = int.tryParse(_request()?.query[pageName] ?? '');
+  /// The largest number of rows a page skips (`2^62`): the `OFFSET` of a
+  /// page further on than this is this number, a 64-bit integer on every
+  /// database. In `paginate()` and `simplePaginate()`, whose page size is
+  /// at most [maxPerPage], the sum of `LIMIT` and `OFFSET` is one too.
+  /// `QueryBuilder.forPage` bounds its offset by this number and takes its
+  /// page size as it is. The page number a paginator reports is the one
+  /// asked for.
+  static const int maxOffset = 0x4000000000000000;
+
+  /// The largest page size (`2^31 - 1`); a larger one is read as this.
+  static const int maxPerPage = 0x7FFFFFFF;
+
+  /// `?page=` of the current request's query string, read by the rule
+  /// Laravel's `PaginationState` applies to its input ([pageOf]): 1 when it
+  /// is missing or no page number.
+  static int resolvePage([String pageName = 'page']) =>
+      pageOf(_request()?.query[pageName]);
+
+  /// The page number a query value stands for: the value when PHP's
+  /// `FILTER_VALIDATE_INT` reads it as an integer ([filterValidateInt]) of
+  /// at least 1, otherwise 1.
+  @internal
+  static int pageOf(String? value) {
+    final page = value == null ? null : filterValidateInt(value);
     return page != null && page >= 1 ? page : 1;
+  }
+
+  /// [value] as PHP's `filter_var($value, FILTER_VALIDATE_INT)` reads it
+  /// (`php_filter_int` of ext/filter/logical_filters.c), or null where that
+  /// is `false`.
+  ///
+  /// Spaces, tabs, line feeds, carriage returns and vertical tabs around
+  /// the value are dropped. What is left is an optional `+` or `-` and then
+  /// `0` or digits that do not start with 0, within 64 bits: `010`, `0x10`,
+  /// `1e2`, `5.0`, `5_0`, a digit of another script and the empty value are
+  /// no integer.
+  @internal
+  static int? filterValidateInt(String value) {
+    var start = 0;
+    var end = value.length;
+    while (start < end && _trimmed(value.codeUnitAt(start))) {
+      start++;
+    }
+    while (end > start && _trimmed(value.codeUnitAt(end - 1))) {
+      end--;
+    }
+    final sign =
+        start < end && const [0x2B, 0x2D].contains(value.codeUnitAt(start));
+    final digits = start + (sign ? 1 : 0);
+    // No digit, a leading zero, or more digits than a 64-bit integer has.
+    if (digits == end ||
+        end - digits > 19 ||
+        (value.codeUnitAt(digits) == 0x30 && end - digits > 1)) {
+      return null;
+    }
+    for (var i = digits; i < end; i++) {
+      final unit = value.codeUnitAt(i);
+      if (unit < 0x30 || unit > 0x39) {
+        return null;
+      }
+    }
+    // Null beyond 64 bits.
+    return int.tryParse(value.substring(start, end));
+  }
+
+  /// PHP's `PHP_FILTER_TRIM_DEFAULT`: space, tab, line feed, vertical tab
+  /// and carriage return.
+  static bool _trimmed(int unit) =>
+      unit == 0x20 || (unit >= 0x09 && unit <= 0x0B) || unit == 0x0D;
+
+  /// The page a paginator shows: [page] when it is given and not 0,
+  /// otherwise the request's `?page=` ([resolvePage]), as Laravel's
+  /// `$page ?: Paginator::resolveCurrentPage()`; a number below 1 is page 1.
+  @internal
+  static int pageNumber(int? page, [String pageName = 'page']) {
+    final asked = page == null || page == 0 ? resolvePage(pageName) : page;
+    return asked < 1 ? 1 : asked;
+  }
+
+  /// [perPage] as a page size: at least 1 and at most [maxPerPage], so a
+  /// paginator's `LIMIT` is always a positive number.
+  @internal
+  static int pageSize(int perPage) => perPage < 1
+      ? 1
+      : perPage > maxPerPage
+      ? maxPerPage
+      : perPage;
+
+  /// The rows before page [page] of [perPage] rows, `(page - 1) * perPage`:
+  /// 0 for a page or a size below 1, and never more than [maxOffset]. The
+  /// page is compared with the last one below that bound before the two
+  /// numbers are multiplied, so the product is never beyond 64 bits.
+  @internal
+  static int offset(int page, int perPage) {
+    if (page <= 1 || perPage < 1) {
+      return 0;
+    }
+    final before = page - 1;
+    return before > maxOffset ~/ perPage ? maxOffset : before * perPage;
   }
 
   /// Absolute URL of the current request without query string.
@@ -33,7 +134,7 @@ abstract final class Pagination {
   static Map<String, String> resolveQuery() =>
       _request()?.query ?? const <String, String>{};
 
-  /// `?cursor=` of the current request.
+  /// `?cursor=` of the current request's query string ([Cursor.decode]).
   static Cursor? resolveCursor([String cursorName = 'cursor']) =>
       Cursor.decode(_request()?.query[cursorName]);
 }
@@ -90,8 +191,12 @@ final class LengthAwarePaginator<T> extends _UrlPaginator
   /// Pages shown on each side of the current one in [links].
   final int onEachSide;
 
-  /// The number of the last page, at least 1.
-  int get lastPage => total == 0 ? 1 : (total / perPage).ceil();
+  /// The number of the last page, at least 1; a [perPage] below 1 counts
+  /// as 1, as in Laravel.
+  int get lastPage {
+    final pages = (total / (perPage < 1 ? 1 : perPage)).ceil();
+    return pages < 1 ? 1 : pages;
+  }
 
   /// The position of this page's first row, from 1, or null when empty.
   int? get from => items.isEmpty ? null : (currentPage - 1) * perPage + 1;
@@ -309,45 +414,155 @@ final class SimplePaginator<T> extends _UrlPaginator
 final class Cursor {
   /// The position after (or before, unless [pointsToNext]) the row whose
   /// ordered columns hold [values].
-  const Cursor(this.values, {this.pointsToNext = true});
+  const Cursor(this.values, {this.pointsToNext = true}) : _decoded = false;
+
+  /// A cursor read from text ([decode]).
+  const Cursor._decoded(this.values, this.pointsToNext) : _decoded = true;
 
   /// The ordered columns' values of the row the cursor points past.
+  ///
+  /// A cursor that `cursorPaginate()` makes holds each value as the row
+  /// holds it, except a date and a [BigInt], which it holds as text
+  /// ([held]). Passed on in code (`cursorPaginate(cursor: page.nextCursor)`)
+  /// the values are bound as they are; [encode] writes numbers, text,
+  /// booleans and null only.
   final Map<String, Object?> values;
 
   /// Whether the cursor reads forward (the next page) or backward.
   final bool pointsToNext;
 
-  /// The cursor in a `?cursor=` value, or null when it is missing or
-  /// invalid.
+  /// Whether the values were read from text, where a list, a map or a
+  /// number that is not finite is not the value of a column ([forColumns]).
+  final bool _decoded;
+
+  /// The cursor in a `?cursor=` value, or null when there is none: the
+  /// value is missing, is not base64 of a JSON object, or the object has no
+  /// `_pointsToNextItems`, as Laravel's `Cursor::fromEncoded` reads it. The
+  /// direction is that entry's truth in PHP (`false`, `0`, `''`, `'0'`,
+  /// `null` and an empty list or object point to the previous items).
+  ///
+  /// The base64 is read more strictly than PHP's `base64_decode` reads it:
+  /// a character outside the alphabet (a space, a line feed, `!`), which
+  /// PHP skips, makes the value no cursor here.
   static Cursor? decode(String? encoded) {
     if (encoded == null || encoded.isEmpty) {
       return null;
     }
+    final Object? decoded;
     try {
-      final decoded = jsonDecode(
+      decoded = jsonDecode(
         utf8.decode(base64Url.decode(base64Url.normalize(encoded))),
       );
-      if (decoded is! Map<String, Object?>) {
-        return null;
-      }
-      final direction = decoded.remove('_pointsToNextItems');
-      return Cursor(decoded, pointsToNext: direction != false);
     } on FormatException {
       return null;
     }
+    if (decoded is! Map<String, Object?> || !decoded.containsKey(_direction)) {
+      return null;
+    }
+    final direction = decoded.remove(_direction);
+    return Cursor._decoded(decoded, _phpTruthy(direction));
+  }
+
+  static const String _direction = '_pointsToNextItems';
+
+  /// PHP's truth of a decoded JSON value.
+  static bool _phpTruthy(Object? value) => switch (value) {
+    null || false || '' || '0' => false,
+    final num number => number != 0,
+    final List<Object?> list => list.isNotEmpty,
+    final Map<Object?, Object?> map => map.isNotEmpty,
+    _ => true,
+  };
+
+  /// This cursor when a query ordered by [columns] can read it: it has an
+  /// entry for each of them. Otherwise null, which a paginator reads as no
+  /// cursor. Other entries are ignored.
+  ///
+  /// A cursor read from text ([decode]) must also hold, for each of them, a
+  /// value a column holds: `null`, a string, a bool or a finite number. A
+  /// list, a map or a number that is not finite makes it no cursor. The
+  /// values of a cursor built in code are taken as they are.
+  @internal
+  Cursor? forColumns(Iterable<String> columns) {
+    for (final column in columns) {
+      if (!values.containsKey(column)) {
+        return null;
+      }
+      if (_decoded && !_written(values[column])) {
+        return null;
+      }
+    }
+    return this;
+  }
+
+  /// Whether [value] is one [encode] writes and [decode] reads back as the
+  /// value of a column: `null`, a string, a bool, an integer or a finite
+  /// float.
+  static bool _written(Object? value) =>
+      value == null ||
+      value is String ||
+      value is bool ||
+      value is int ||
+      (value is double && value.isFinite);
+
+  /// [value], a row's entry under an ordered column, as a cursor that
+  /// `cursorPaginate()` makes holds it. Laravel's
+  /// `ensureParameterIsPrimitive` makes a cursor parameter a primitive the
+  /// same way.
+  ///
+  /// A date is held as text: a [DatabaseDateTime] (PostgreSQL's date,
+  /// timestamp and timestamptz columns) as the database's own text of it,
+  /// fractional seconds and offset included, and any other [DateTime] as
+  /// the framework writes dates (`yyyy-MM-dd HH:mm:ss` in UTC,
+  /// [formatDateTime]) followed, when it has a fraction of a second, by
+  /// `.` and its microseconds without trailing zeros. A [BigInt] (an
+  /// unsigned BIGINT of MySQL above the range of an `int`) is held as its
+  /// digits. Any other value is held as it is.
+  @internal
+  static Object? held(Object? value) => switch (value) {
+    final DatabaseDateTime date => date.text,
+    final DateTime date => '${formatDateTime(date)}${_fraction(date)}',
+    final BigInt number => '$number',
+    _ => value,
+  };
+
+  /// The fraction of a second of [date] as PostgreSQL writes one: nothing
+  /// when it is zero, else `.` and the microseconds without trailing zeros.
+  static String _fraction(DateTime date) {
+    final micros = date.millisecond * 1000 + date.microsecond;
+    if (micros == 0) {
+      return '';
+    }
+    final digits = micros.toString().padLeft(6, '0');
+    return '.${digits.replaceFirst(RegExp(r'0+$'), '')}';
   }
 
   /// The cursor as a URL-safe base64 string, as Laravel encodes it.
-  String encode() => base64Url
-      .encode(
-        utf8.encode(
-          phpJsonEncode(<String, Object?>{
-            ...values,
-            '_pointsToNextItems': pointsToNext,
-          }),
-        ),
-      )
-      .replaceAll('=', '');
+  ///
+  /// It writes numbers, text, booleans and null, and a date and a [BigInt]
+  /// as [held] holds them. An entry of any other value (bytes, a list, a
+  /// map, an object of a driver, a number that is not finite) is a
+  /// [StateError] that names the entry: [decode] would not read it back as
+  /// the value of a column.
+  String encode() {
+    final written = <String, Object?>{};
+    for (final MapEntry(:key, :value) in values.entries) {
+      final entry = held(value);
+      if (!_written(entry)) {
+        throw StateError(
+          'A cursor cannot be written with the value of [$key], '
+          '${value is double ? 'a number that is not finite' : 'a ${value.runtimeType}'}: '
+          'it writes numbers, text, booleans, dates and null. Order by a '
+          'column that holds those to hand the cursor to a client.',
+        );
+      }
+      written[key] = entry;
+    }
+    written[_direction] = pointsToNext;
+    return base64Url
+        .encode(utf8.encode(phpJsonEncode(written)))
+        .replaceAll('=', '');
+  }
 }
 
 /// `cursorPaginate()` result (keyset pagination).
@@ -389,6 +604,13 @@ final class CursorPaginator<T> extends _UrlPaginator
       ? null
       : _build(<String, String>{...query, cursorName: cursor.encode()});
 
+  /// The page as Laravel's `CursorPaginator` writes it, each cursor encoded
+  /// ([Cursor.encode]). A cursor whose value cannot be written (the first
+  /// or the last row of the page holds bytes, a list, a map, an object of a
+  /// driver or a number that is not finite in an ordered column) is a
+  /// [StateError] here, and so in [nextPageUrl], [previousPageUrl] and
+  /// [toResponse]; [nextCursor] and [previousCursor] hold it for a walk in
+  /// code.
   @override
   Map<String, Object?> toJson() => {
     'data': items,
