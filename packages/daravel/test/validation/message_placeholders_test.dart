@@ -205,13 +205,31 @@ void main() {
         ':attribute:attribute :attribute:attribute',
       ),
       (':attribute', '::', {'': '#'}, '::', '##'),
-      // A value that completes a placeholder with the text before it.
+      // The same for a value that is not a string.
+      (
+        ':a :b',
+        'f',
+        {
+          'a': [':b'],
+          'b': 'X',
+        },
+        '[:b] X',
+        '[X] X',
+      ),
+      // A value that completes a placeholder with the text before it: the
+      // attribute, then a parameter, neither with a colon.
       (':val:attribute', 'ue', {'value': 'V'}, ':value', 'V'),
       ('::attribute', 'other', {'other': 'O'}, ':other', 'O'),
+      (':oth:min', 'f', {'min': 'er', 'other': 'O'}, ':other', 'O'),
       // A value that starts a placeholder with the text after it.
       (':attributeother', 'x:', {'other': 'O'}, 'x:other', 'xO'),
-      // An empty value between two stretches that form one.
+      // An empty value between two stretches that form one: a parameter,
+      // then the attribute.
       (':val:minue', 'f', {'min': '', 'value': 'V'}, ':value', 'V'),
+      (':val:attributeue', '', {'value': 'V'}, ':value', 'V'),
+      // Two values that form one next to each other.
+      ('::attribute:min', 'oth', {'min': 'er', 'other': 'O'}, ':other', 'O'),
+      (':attribute:min', ':oth', {'min': 'er', 'other': 'O'}, ':other', 'O'),
     ];
     for (final (template, attribute, parameters, message, before) in changed) {
       test('"$template" with "$attribute" and $parameters as written', () {
@@ -252,6 +270,79 @@ void main() {
         ),
         'not a key a',
       );
+    });
+  });
+
+  group('the built-in messages', () {
+    // The message of `same` for an attribute that holds `:other`, whatever
+    // the locale and the Laravel the application is compatible with. The
+    // lines of a locale other than `en` are the same for every Laravel.
+    const expected = {
+      ('en', false): 'The a :other b field must match O.',
+      ('en', true): 'The a :other b and O must match.',
+      ('id', false): 'Kolom a :other b harus sama dengan O.',
+      ('id', true): 'Kolom a :other b harus sama dengan O.',
+    };
+    for (final locale in ['en', 'id']) {
+      for (final compat in [8, 9, 10, 11, 12, 13]) {
+        test('locale $locale, Laravel $compat: an attribute that holds '
+            ':other is shown as it is', () {
+          expect(
+            ValidationMessages.resolve(
+              'same',
+              locale: locale,
+              attribute: 'a :other b',
+              parameters: {'other': 'O'},
+              laravelCompat: compat,
+            ),
+            expected[(locale, compat <= 9)],
+          );
+        });
+      }
+    }
+
+    test('locale id through the validator: a custom attribute name that '
+        'holds :other is shown as it is', () async {
+      final errors = await Validator(
+        {'a': 1, 'b': 2},
+        {'a': 'same:b'},
+        attributes: {'a': 'Nama :other'},
+        locale: 'id',
+      ).run();
+      expect(errors, {
+        'a': ['Kolom Nama :other harus sama dengan b.'],
+      });
+    });
+
+    // With such templates, and names of parameters without a space, no
+    // value without a colon forms a placeholder with the text around it:
+    // only a value that itself holds a colon can read differently from
+    // the replacement as it was.
+    test('no template has two colons without a space between them, and '
+        'each placeholder ends at a space, a dot, a comma or the end', () {
+      final templates = {
+        for (final MapEntry(key: locale, value: lines)
+            in ValidationMessages.translations.entries)
+          for (final MapEntry(:key, :value) in lines.entries)
+            '$locale $key': value,
+        for (final MapEntry(:key, :value)
+            in ValidationMessages.legacyEnglish.entries)
+          'legacy $key': value,
+      };
+      expect(templates.length, greaterThan(200));
+      final glued = RegExp(':[^ ]*:');
+      final placeholder = RegExp(':[A-Za-z_]+');
+      for (final MapEntry(key: name, value: template) in templates.entries) {
+        expect(glued.hasMatch(template), isFalse, reason: '$name: $template');
+        for (final match in placeholder.allMatches(template)) {
+          final next = match.end == template.length ? '' : template[match.end];
+          expect(
+            ['', ' ', '.', ','],
+            contains(next),
+            reason: '$name: $template',
+          );
+        }
+      }
     });
   });
 
@@ -657,6 +748,29 @@ void main() {
           attributes: {'items.*.x': 'Entry :other :attribute'},
         ),
         'The Entry :other :attribute field must match b.',
+      );
+    });
+
+    // The replacement as it was put the rule's maximum into the name:
+    // `The Range (min5) field must be between 1 and 5.`
+    test('the custom attribute name Range (min:max) under between: the '
+        'name as it is written', () async {
+      expect(
+        await message(
+          {'range': 50},
+          {'range': 'integer|between:1,5'},
+          'range',
+          attributes: {'range': 'Range (min:max)'},
+        ),
+        'The Range (min:max) field must be between 1 and 5.',
+      );
+      expect(
+        sequential(
+          'The :attribute field must be between :min and :max.',
+          'Range (min:max)',
+          {'min': 1, 'max': 5},
+        ),
+        'The Range (min5) field must be between 1 and 5.',
       );
     });
 
