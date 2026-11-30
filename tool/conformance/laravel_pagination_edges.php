@@ -3,10 +3,17 @@
 // Writes the golden for what the paginators make of the page number, the
 // page size and the cursor they are given: `paginate`, `simplePaginate`
 // and `cursorPaginate` of a query builder and of an Eloquent model, with
-// the request's `page` and `cursor` read as an application reads them
-// (`PaginationState::resolveUsing`).
+// the request's `page` and `cursor` resolved as an application resolves
+// them (`PaginationState::resolveUsing`).
 //
 //   php laravel_pagination_edges.php <path to vendor/autoload.php> > laravel_pagination_edges.json
+//
+// This is the paginator alone. The request is given to it as it is: none
+// of an application's HTTP middleware runs, and a middleware may change a
+// value before the paginator reads it (the default `TrimStrings` trims it,
+// NUL, form feed and no-break space included). `PaginationState` reads
+// `$request->input()`, which also holds the body; the cases put `page` and
+// `cursor` in the query string.
 //
 // No database is used: the connection records each statement with its
 // bindings and answers with the rows the case gives, in order. Every case

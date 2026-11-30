@@ -495,7 +495,7 @@ void main() {
     });
   });
 
-  group('every page number and size gives a page', () {
+  group('page numbers and sizes out of range', () {
     const pages = [
       null,
       1,
@@ -766,6 +766,34 @@ void main() {
       }
     });
 
+    test('the base64 is read strictly: a character outside the alphabet '
+        'makes the value no cursor', () {
+      final cursor = encoded('{"id":2,"_pointsToNextItems":true}');
+      expect(Cursor.decode(cursor)!.values, {'id': 2});
+      // Both alphabets and padding are read.
+      expect(
+        Cursor.decode(
+          base64.encode(utf8.encode('{"a":"~~~>","_pointsToNextItems":true}')),
+        ),
+        isNotNull,
+      );
+      expect(
+        Cursor.decode(
+          base64Url.encode(utf8.encode('{"id":2,"_pointsToNextItems":true}')),
+        ),
+        isNotNull,
+      );
+      // PHP's base64_decode skips these; here they end the reading.
+      final half = cursor.length ~/ 2;
+      for (final inside in [' ', String.fromCharCode(0x0A), '!', '*', '.']) {
+        final broken =
+            '${cursor.substring(0, half)}$inside${cursor.substring(half)}';
+        expect(Cursor.decode(broken), isNull, reason: jsonEncode(inside));
+        expect(Cursor.decode('$cursor$inside'), isNull);
+        expect(Cursor.decode('$inside$cursor'), isNull);
+      }
+    });
+
     test('the direction is the entry\'s truth in PHP', () {
       const next = {
         'true': true,
@@ -909,7 +937,54 @@ void main() {
       expect(ids(back), [6, 2, 4, 7, 1]);
     });
 
-    test('one column: every value follows NULL ascending, none '
+    test('descending, NULL comes last: a page that ends on a row with a '
+        'value does not reach the rows that hold NULL', () async {
+      QueryBuilder query() => items().orderByDesc('title').orderBy('id');
+      // c 6, b 2, a 4, a 7, then NULL 1, 3, 5: with a page size below 5 the
+      // last cursor holds a value, and no row with NULL is "below" it.
+      expect(await forward(query, 1), [
+        [6],
+        [2],
+        [4],
+        [7],
+      ]);
+      expect(await forward(query, 2), [
+        [6, 2],
+        [4, 7],
+      ]);
+      expect(await forward(query, 3), [
+        [6, 2, 4],
+        [7],
+      ]);
+      // The first page saw a fifth row, so it issues a cursor; the page
+      // after it is empty.
+      expect(await forward(query, 4), [
+        [6, 2, 4, 7],
+        <Object?>[],
+      ]);
+      // From 5 on the first page ends on a row with NULL.
+      expect(await forward(query, 5), [
+        [6, 2, 4, 7, 1],
+        [3, 5],
+      ]);
+      expect(await forward(query, 6), [
+        [6, 2, 4, 7, 1, 3],
+        [5],
+      ]);
+      // Ascending, NULL comes first, and every page size reads them all.
+      for (var size = 1; size <= 7; size++) {
+        expect(
+          (await forward(
+            () => items().orderBy('title').orderBy('id'),
+            size,
+          )).expand((page) => page),
+          [1, 3, 5, 4, 7, 2, 6],
+          reason: 'page size $size',
+        );
+      }
+    });
+
+    test('one column: the values follow NULL ascending, none follows it '
         'descending', () async {
       final ascending = await items()
           .orderBy('rank')
@@ -1137,7 +1212,8 @@ void main() {
       });
     });
 
-    test('any cursor a client can write gives a page', () async {
+    test('generated cursors, random JSON at each position: each is read '
+        'as a page', () async {
       final random = Random(20261130);
       const keys = ['title', 'id', 'rank', '_pointsToNextItems', 'x', ''];
       final nul = String.fromCharCode(0);
@@ -1466,8 +1542,12 @@ void main() {
     });
 
     test('SQLite, inside a transaction: no savepoint', () async {
+      // A savepoint is a transaction of its own level to the manager.
+      final levels = <String>[];
+      db.listenTransactions((event) => levels.add('${event.runtimeType}'));
       await db.transaction(() async {
         queries.clear();
+        levels.clear();
         final page = await items()
             .orderBy('id')
             .cursorPaginate(perPage: 2, cursor: const Cursor({'id': 2}));
@@ -1476,6 +1556,7 @@ void main() {
           [for (final query in queries) query.sql],
           ['SELECT * FROM "items" WHERE ("id" > ?) ORDER BY "id" ASC LIMIT ?'],
         );
+        expect(levels, isEmpty);
       });
     });
 

@@ -26,11 +26,19 @@ const _generator = '../../tool/conformance/laravel_pagination_edges.php';
 /// PHP 8.4.28 (the file names both). The test reads the file and needs no
 /// PHP.
 ///
+/// It holds what Laravel's paginator classes make of the values, the
+/// paginator alone: the generator gives them a request and runs none of an
+/// application's HTTP middleware, which may change a value before the
+/// paginator reads it (a default Laravel application trims input, NUL,
+/// form feed and no-break space included). Laravel's page and cursor come
+/// from `$request->input()`, which also reads the body; the rows put them
+/// in the query string, where Daravel reads them.
+///
 /// Daravel runs each row through a route, with a database that records the
 /// statements and answers with the same rows. A row either equals Laravel's
 /// (the statements in the common form described in
-/// `pagination_edges_support.dart`, the page key for key, numbers by their
-/// value) or is one of [knownDifferences], where Daravel answers
+/// `pagination_edges_support.dart`, the page key for key, a number by its
+/// kind and value) or is one of [knownDifferences], where Daravel answers
 /// differently by design and its answer is pinned in
 /// `fixtures/daravel_pagination_edges.json`.
 void main() {
@@ -77,6 +85,44 @@ void main() {
         isEmpty,
       );
       expect(pinned.keys.toSet(), knownDifferences.keys.toSet());
+    });
+
+    test('is compared value for value: maps in order, an integer with an '
+        'integer and a float with a float', () {
+      expect(sameJson(2, 2), isTrue);
+      expect(sameJson(2.5, 2.5), isTrue);
+      expect(sameJson(2, 2.0), isFalse);
+      expect(sameJson(2.0, 2), isFalse);
+      // A statement whose binding is another kind of number is another.
+      expect(
+        sameJson(
+          [
+            'select 1',
+            [2],
+          ],
+          [
+            'select 1',
+            [2.0],
+          ],
+        ),
+        isFalse,
+      );
+      // A float is one float however it is printed.
+      expect(sameJson(1e20, jsonDecode('1.0e+20')), isTrue);
+      expect(
+        sameJson(jsonDecode('100000000000000000000.0'), jsonDecode('1.0e+20')),
+        isTrue,
+      );
+      expect(sameJson({'a': 1, 'b': 2}, {'a': 1, 'b': 2}), isTrue);
+      expect(sameJson({'a': 1, 'b': 2}, {'b': 2, 'a': 1}), isFalse);
+      expect(sameJson({'a': 1}, {'a': 1, 'b': 2}), isFalse);
+      expect(sameJson([1, 2], [1, 2]), isTrue);
+      expect(sameJson([1, 2], [2, 1]), isFalse);
+      expect(sameJson([1], [1, 2]), isFalse);
+      expect(sameJson('2', 2), isFalse);
+      expect(sameJson(true, 1), isFalse);
+      expect(sameJson(null, false), isFalse);
+      expect(sameJson(null, null), isTrue);
     });
   });
 
@@ -176,8 +222,8 @@ void main() {
         (post! as Map<String, Object?>)['id'],
     ];
 
-    test('every page number is answered 200: a page, page 1, or an empty '
-        'page', () async {
+    test('these page numbers are answered 200: a page, page 1, or an '
+        'empty page', () async {
       const pages = <String, (int, List<int>)>{
         '1': (1, [1, 2]),
         '2': (2, [3, 4]),
@@ -213,7 +259,7 @@ void main() {
       }
     });
 
-    test('every cursor is answered 200: its page, or the first '
+    test('these cursors are answered 200: their page, or the first '
         'page', () async {
       final cursors = <String, List<int>>{
         cursor('{"id":2,"_pointsToNextItems":true}'): [3, 4],

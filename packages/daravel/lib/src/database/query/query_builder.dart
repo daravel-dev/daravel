@@ -830,7 +830,8 @@ final class QueryBuilder {
   QueryBuilder skip(int value) => offset(value);
 
   /// The rows of page [page] (from 1) of [perPage] rows. The offset is
-  /// bounded by [Pagination.maxOffset].
+  /// bounded by [Pagination.maxOffset]; [perPage] is taken as it is, as in
+  /// Laravel (0 is `LIMIT 0`, a negative one no limit).
   QueryBuilder forPage(int page, [int perPage = 15]) =>
       offset(Pagination.offset(page, perPage)).limit(perPage);
 
@@ -1043,11 +1044,10 @@ final class QueryBuilder {
   /// JSON. [page] defaults to the request's `?page=` ([pageName]), [path] to
   /// the request path; [query] is kept in the page links.
   ///
-  /// Every page number and size gives a page: a [page] of 0 reads the
-  /// request's, one below 1 is page 1, and one beyond the last is an empty
-  /// page with the same metadata (its offset bounded by
-  /// [Pagination.maxOffset]); [perPage] is read as at least 1 and at most
-  /// [Pagination.maxPerPage].
+  /// A [page] of 0 reads the request's, one below 1 is page 1, and one
+  /// beyond the last is an empty page with the same metadata (its offset
+  /// bounded by [Pagination.maxOffset]); [perPage] is read as at least 1
+  /// and at most [Pagination.maxPerPage].
   Future<LengthAwarePaginator<Map<String, Object?>>> paginate({
     int? page,
     int perPage = 15,
@@ -1101,16 +1101,39 @@ final class QueryBuilder {
     );
   }
 
-  /// Keyset pagination over the builder's `orderBy` columns (required, and
-  /// they must identify rows uniquely, e.g. `orderBy('id')`); without them,
-  /// or with a raw order, a [StateError].
+  /// Keyset pagination over the builder's `orderBy` columns. They are
+  /// required: without them, or with a raw order, it is a [StateError]. And
+  /// each must be a column of the rows under its own name: where it is not
+  /// (not selected, selected under an alias, written in another case, a
+  /// path into a JSON column), the page that would issue a cursor is a
+  /// [StateError] naming it.
+  ///
+  /// A walk by `next_cursor` visits every row only when the ordered columns
+  /// together are unique and hold no `NULL` (`orderBy('id')`). A cursor
+  /// made from a row that holds a value is compared with `<` or `>`, which
+  /// is not true for `NULL`: the rows that hold `NULL` in an ordered column
+  /// are left out where the database sorts `NULL` after the values
+  /// (descending on SQLite, MySQL and MariaDB, ascending on PostgreSQL;
+  /// going back by `prev_cursor`, the other way round). A cursor made from
+  /// a row that holds `NULL` gives the rows the database sorts after that
+  /// row. With or without `NULL`, a walk ends.
   ///
   /// [perPage] is read as at least 1 and at most [Pagination.maxPerPage].
-  /// A cursor gives a page whatever it holds: one that has no value for an
-  /// ordered column, or a list or a map as one, or a value the database
-  /// does not read as its column's type, is read as no cursor (the first
-  /// page), and one whose value is `null` continues after the rows that
-  /// hold `NULL` there, in the order the database sorts `NULL`.
+  ///
+  /// A cursor that is not one of this query is read as no cursor, the
+  /// first page: one without a value for an ordered column, or with a list
+  /// or a map as one. A cursor whose value is of another type than its
+  /// column is answered in one of two ways. Where the database refuses the
+  /// value's text ([DatabaseManager.isRefusedValue]: PostgreSQL for a word
+  /// and an integer or a date column, MySQL for a text that is no date and
+  /// a date column), the cursor is read as no cursor: that costs a second
+  /// statement and is logged as a warning. Where the database compares
+  /// across types (SQLite; MySQL and MariaDB for most types), the page is
+  /// the one of its own comparison. Any other failure of the statement is
+  /// thrown.
+  ///
+  /// On PostgreSQL, inside a transaction, each page read from a cursor is
+  /// read in a savepoint, as a refused statement would end the transaction.
   Future<CursorPaginator<Map<String, Object?>>> cursorPaginate({
     int perPage = 15,
     Cursor? cursor,
