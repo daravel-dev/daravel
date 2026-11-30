@@ -815,6 +815,10 @@ abstract base class Model implements JsonSerializable, Responsable {
   }
 
   /// Shows [attributes] in [toJson] for this instance, even when hidden.
+  ///
+  /// As Eloquent's `makeVisible`: the attributes are no longer hidden, and
+  /// they join the model's `visible` list only when it has one. A model
+  /// without a `visible` list keeps showing every other attribute.
   Model makeVisible(List<String> attributes) {
     _visibleExtra.addAll(attributes);
     _hiddenExtra.removeAll(attributes);
@@ -840,7 +844,12 @@ abstract base class Model implements JsonSerializable, Responsable {
   @override
   Map<String, Object?> toJson() {
     final result = <String, Object?>{};
-    final visible = {...modelDefinition.visible, ..._visibleExtra};
+    // What `makeVisible` named joins the `visible` list of a model that has
+    // one. Without such a list every attribute is visible, and the names
+    // must not become a list of their own (`HidesAttributes::makeVisible`).
+    final visible = modelDefinition.visible.isEmpty
+        ? const <String>{}
+        : {...modelDefinition.visible, ..._visibleExtra};
     final hidden = {...modelDefinition.hidden, ..._hiddenExtra}
       ..removeAll(_visibleExtra);
     bool show(String key) =>

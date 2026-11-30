@@ -11,21 +11,65 @@ import 'package:test/test.dart';
 
 import 'support/raw_ws_client.dart';
 
+/// Deletes [dir], trying again for a moment when the OS still holds a file
+/// of it (a process that was just killed). A directory that stays does not
+/// fail the run: one line names it.
+Future<void> deleteDirectory(Directory dir) async {
+  const attempts = 5;
+  for (var attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      if (dir.existsSync()) {
+        dir.deleteSync(recursive: true);
+      }
+      return;
+    } on FileSystemException {
+      if (attempt < attempts) {
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+      }
+    }
+  }
+  print('could not delete the temporary directory ${dir.path}');
+}
+
 /// The WebSocket guard keeps a server's memory bounded against clients that
 /// send without end or never read. The server runs in a process of its own
 /// (support/guard_server.dart), so its memory is not mixed with the other
 /// test files the runner runs at the same time.
 void main() {
-  late Process server;
+  // Null until setUpAll created them, so tearDownAll can tell what exists
+  // when setUpAll failed half way.
+  Directory? scratch;
+  Process? server;
+  late String serverDill;
   late int port;
   final logs = <String>[];
 
   setUpAll(() async {
-    server = await Process.start(Platform.resolvedExecutable, [
+    // Compile guard_server.dart once to a kernel snapshot so spawning the
+    // dedicated server in the empty-frames test does not pay a second ~30 s
+    // front-end compile on a 2-vCPU runner.
+    final dir = Directory.systemTemp.createTempSync('daravel_ws_guard_mem_');
+    scratch = dir;
+    serverDill = '${dir.path}${Platform.pathSeparator}guard_server.dill';
+    final compiled = await Process.run(Platform.resolvedExecutable, [
+      'compile',
+      'kernel',
       'test/http/support/guard_server.dart',
+      '-o',
+      serverDill,
     ]);
+    if (compiled.exitCode != 0) {
+      fail(
+        'failed to compile guard_server.dart (exit ${compiled.exitCode}): '
+        '${compiled.stderr}',
+      );
+    }
+    final process = await Process.start(Platform.resolvedExecutable, [
+      serverDill,
+    ]);
+    server = process;
     final ready = Completer<int>();
-    server.stdout
+    process.stdout
         .transform(utf8.decoder)
         .transform(const LineSplitter())
         .listen((line) {
@@ -35,11 +79,26 @@ void main() {
             logs.add(line.substring(4));
           }
         });
-    server.stderr.drain<void>().ignore();
+    process.stderr.drain<void>().ignore();
     port = await ready.future.timeout(const Duration(seconds: 60));
   });
 
-  tearDownAll(() => server.kill());
+  tearDownAll(() async {
+    // Whatever setUpAll got to, the directory it created goes, also when
+    // stopping the server throws.
+    try {
+      final process = server;
+      if (process != null) {
+        process.kill();
+        await process.exitCode;
+      }
+    } finally {
+      final dir = scratch;
+      if (dir != null) {
+        await deleteDirectory(dir);
+      }
+    }
+  });
 
   /// A number the server answers on [path].
   Future<int> number(String path) async {
@@ -96,12 +155,31 @@ void main() {
     // The highest level before the 4x round, not the level just before it:
     // memory given back to the OS after a round lowers that one, and the
     // next round taking some of it again is not growth.
+    final grown = four - max(warm, once);
+    var highest = max(max(warm, once), four);
+    if (grown >= 8 << 20) {
+      // A level can also step up without the attack being kept (the heap
+      // growing: on a Linux runner 12 MiB and then 8.5 MiB more in the next
+      // round), and a round's own growth cannot tell that from a server
+      // that keeps a little of every round: the heap gives a real leak a
+      // quiet round too (26, 15 and then 6 MiB with 300 bytes kept for
+      // every eighth ping). What tells them apart is where the level ends:
+      // three more 4x rounds always run, and the total is held to the
+      // fence below. Kept memory adds up over them (87 MiB and more above
+      // the start after two of them for the smallest leak tried); a heap
+      // that stepped stops (39 MiB above the start on that runner).
+      for (var round = 2; round <= 4; round++) {
+        await attack(4);
+        final again = await rss();
+        print('$name: after 4x round $round: ${again >> 20} MiB');
+        highest = max(highest, again);
+      }
+    }
     expect(
-      four - max(warm, once),
-      lessThan(8 << 20),
+      highest - start,
+      lessThan(64 << 20),
       reason: 'grows with the attack',
     );
-    expect(max(once, four) - start, lessThan(96 << 20));
   }
 
   test('fragments without end: closed at the limit, the server does not grow '
@@ -312,11 +390,12 @@ void main() {
     }
     final bytes = frames.takeBytes();
     // A server of its own, whose resident memory only this test moves.
-
-    final own = await Process.start(Platform.resolvedExecutable, [
-      'test/http/support/guard_server.dart',
-    ]);
-    addTearDown(own.kill);
+    final own = await Process.start(Platform.resolvedExecutable, [serverDill]);
+    // Gone before tearDownAll deletes the kernel file it runs from.
+    addTearDown(() async {
+      own.kill();
+      await own.exitCode;
+    });
     own.stderr.drain<void>().ignore();
     final ownPort = await own.stdout
         .transform(utf8.decoder)
@@ -359,5 +438,5 @@ void main() {
     for (final client in [warm, ...clients]) {
       client.socket.destroy();
     }
-  });
+  }, timeout: const Timeout(Duration(minutes: 2)));
 }

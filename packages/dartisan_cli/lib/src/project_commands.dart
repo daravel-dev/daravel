@@ -192,8 +192,9 @@ DoctorCheck? idleTransactionTimeoutCheck(ConnectionConfig? connection) {
 /// The body limits a request of each type gets in [app] (served with
 /// [serve]), as `dartisan doctor` shows them: the global
 /// `BodyLimitsMiddleware`'s when the application uses one, otherwise the
-/// engine's (`HTTP_MAX_JSON_BODY`, `HTTP_MAX_FORM_BODY`, each never above
-/// `HTTP_MAX_BODY`). A route's `bodyLimit` still replaces them.
+/// engine's (`HTTP_MAX_JSON_BODY`, `HTTP_MAX_FORM_BODY`), each never above
+/// `HTTP_MAX_BODY`. A route's `bodyLimit` still replaces them and may be
+/// larger.
 DoctorCheck bodyLimitsCheck(Application app, ServeOptions serve) {
   String size(int? bytes) => switch (bytes) {
     null => 'no limit',
@@ -205,14 +206,16 @@ DoctorCheck bodyLimitsCheck(Application app, ServeOptions serve) {
   final middleware = app.kernel.middleware.orderedGlobal
       .whereType<BodyLimitsMiddleware>()
       .firstOrNull;
+  final other = serve.maxBodyBytes;
   if (middleware != null) {
     return DoctorCheck(
       CheckStatus.ok,
-      'Body limits (BodyLimitsMiddleware): JSON ${size(middleware.json)}, '
-      'form ${size(middleware.form)}, other ${size(middleware.other)}',
+      'Body limits (BodyLimitsMiddleware): '
+      'JSON ${size(lower(middleware.json, other))}, '
+      'form ${size(lower(middleware.form, other))}, '
+      'other ${size(lower(middleware.other, other))}',
     );
   }
-  final other = serve.maxBodyBytes;
   return DoctorCheck(
     CheckStatus.ok,
     'Body limits: JSON ${size(lower(app.kernel.jsonBodyLimit, other))}, '
@@ -927,9 +930,16 @@ final class DoctorCommand extends DaravelCommand {
         ),
       );
     }
-    // Measured on Dart 3.13 with the limit off: `distinct` over `a.*`
-    // answered 500 (a stack overflow) from 2 345 nested levels, a response
-    // echoing the input from 3 433. 1 024 keeps a wide margin.
+    // Measured on Dart 3.13 with the limit off, when the rules that walk
+    // or compare whole values still called themselves for every level: a
+    // 500 (a stack overflow) from a few thousand nested levels, between
+    // about 2 000 and 20 000 in our runs, depending on the rule, on the
+    // shape of the value and on what the process ran before (`distinct`
+    // over `a.*` at 2 345, a response echoing the input at 3 433,
+    // `jsonEncode` of the input at 4 000). `distinct`, `in_array`, `same`,
+    // `confirmed` and `different` no longer do; that is said of those
+    // five rules only, and other code that reads a whole value may. 1 024
+    // keeps a wide margin.
     const deepestSafeJson = 1024;
     final jsonDepth = Request.jsonMaxDepthFromEnv(app.env);
     if (jsonDepth == null || jsonDepth > deepestSafeJson) {

@@ -645,6 +645,9 @@ void teorionTests({String? databaseUrl}) {
       OpenPostQueryFilter(),
     ) as ModelCollection<Post>;
     expect(shown.first.toJson()['body'], 'About Dart tips');
+    // Showing a hidden attribute keeps the others (the model has no visible
+    // list), as Eloquent's makeVisible.
+    expect(shown.first.toJson().keys, containsAll(kept.first.toJson().keys));
     final one = await app.run(
       () => Post.definition.query().findFiltered(
         Request.fake(path: '/posts?visibles[]=body'),

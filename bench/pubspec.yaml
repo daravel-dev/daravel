@@ -1,10 +1,10 @@
 name: daravel_bench
 description: Daravel benchmark harness (BLUEPRINT_V2 §10.2).
-version: 1.27.7
+version: 1.27.8
 publish_to: none
 
 environment:
-  sdk: ^3.13.0
+  sdk: ^3.14.0
 resolution: workspace
 
 dependencies:
