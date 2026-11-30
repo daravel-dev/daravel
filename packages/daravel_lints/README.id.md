@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:5bc648d50c8a -->
+<!-- source: README.md sha256:533f35b3a9a2 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_lints
@@ -103,15 +103,24 @@ menaruh argumennya di baris tersendiri):
 ```dart
 // daravel-lint-ignore: no_sql_string_interpolation
 await DB.statement(
-  'ALTER TABLE `${c.table}` DROP COLUMN `${c.column}`',
+  'ALTER TABLE `${c.table}` DROP COLUMN `${c.column}`, DROP INDEX `${c.index}`',
 );
 ```
 
+Di atas statement, komentar itu harus berupa komentar `//` di baris
+tersendiri yang diawali `daravel-lint-ignore:`. Komentar di ujung baris
+terakhir statement sebelumnya tidak dihitung, padahal ke sanalah
+`dart format` memindahkan komentar di ujung baris ketika memecah sebuah
+statement. Karena itu, tulis komentar Anda di atas statement.
+
 Yang dihitung adalah statement terdekat: komentar di atas sebuah method,
 `if`, `for`, atau pemanggilan yang menerima closure tidak membungkam
-statement di dalam body-nya. Temuan yang tidak berada di dalam statement
-(initializer sebuah field atau variabel top-level, expression body)
-dibungkam dengan komentar di atas deklarasinya.
+statement di dalam body-nya. Closure dengan expression body
+(`(x) => ...`) tidak punya statement sendiri, sehingga temuan di dalamnya
+ikut dibungkam bersama statement tempat closure itu berada. Temuan yang
+tidak berada di dalam statement (initializer sebuah field atau variabel
+top-level, expression body) dibungkam dengan komentar di atas
+deklarasinya.
 
 ```dart
 import 'package:daravel_lints/daravel_lints.dart';
