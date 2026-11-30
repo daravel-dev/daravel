@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/dartisan.md`.
 const String pageIdDartisan =
-    r'''<!-- source: dartisan.md sha256:a27e5f1dd31e -->
+    r'''<!-- source: dartisan.md sha256:e5cdd2d1d914 -->
 # dartisan
 
 `dartisan` adalah `artisan`-nya Daravel. Pasang sekali, lalu pakai di proyek
@@ -25,7 +25,7 @@ sebuah command.
 | Command | Fungsinya |
 | :-- | :-- |
 | `about` | Versi, environment, driver, dan path |
-| `doctor [--production]` | Mengecek konfigurasi, database, storage, dan port |
+| `doctor [--production]` | Mengecek konfigurasi, database, storage, dan port, di proyek atau di build bundle: jalankan di direktori bundle; di sana hanya pengecekan source tree (`package_config.json`) yang dilewati, lihat [Deployment](deployment.md#vps-dengan-systemd-dan-caddy) |
 | `key:generate [--show] [--force]` | Menulis `APP_KEY` baru |
 | `env:encrypt`, `env:decrypt`, `env:obfuscate` | File `.env` terenkripsi, lihat [Konfigurasi](configuration.md) |
 | `adopt <laravel-path> [--check]` | Berbagi database dan kunci dengan aplikasi Laravel, lihat [Migrasi dari Laravel](migrating-from-laravel.md) |
