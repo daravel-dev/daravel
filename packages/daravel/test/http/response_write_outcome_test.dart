@@ -118,6 +118,11 @@ const List<Case> cases = <Case>[
   ),
   // Not written whole.
   Case('a stream shorter than its declared length', 'GET /short', failed: true),
+  Case(
+    'a stream shorter than its declared length, asked for with a query',
+    'GET /short?signature=$bodyMarker',
+    failed: true,
+  ),
   Case('a stream longer than its declared length', 'GET /long', failed: true),
   Case(
     'a first chunk longer than the declared length',
@@ -174,7 +179,7 @@ const List<Case> cases = <Case>[
   ),
   Case(
     'an upstream that closes before the length it declared, twice',
-    'GET /u-closes-early',
+    'GET /u-closes-early?signature=$bodyMarker',
     failed: true,
     times: 2,
   ),
@@ -352,9 +357,14 @@ Future<void> check(Target target, Case c) async {
     ),
     hasLength(c.times),
   );
-  // No record, of any level, holds a byte of a body.
+  // No record, of any level, holds a byte of a body, a query or the URL
+  // of an upstream.
   expect(
-    logsOf(after).where((r) => (r[1]! as String).contains(bodyMarker)),
+    logsOf(after).where(
+      (r) =>
+          (r[1]! as String).contains(bodyMarker) ||
+          (r[1]! as String).contains('uri = '),
+    ),
     isEmpty,
   );
   // The server goes on: a new connection is answered.
@@ -508,6 +518,18 @@ void main() {
           ),
         ),
         'FormatException: Invalid HTTP header field value',
+      );
+    });
+
+    test('ends before the URL dart:io appends', () {
+      expect(
+        ServerEngine.writeFailureText(
+          HttpException(
+            'Connection closed while receiving data',
+            uri: Uri.parse('http://upstream.test/a?signature=$bodyMarker'),
+          ),
+        ),
+        'HttpException: Connection closed while receiving data',
       );
     });
 
