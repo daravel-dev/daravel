@@ -1,0 +1,7 @@
+### Fixed
+
+- `dartisan doctor` run inside a deployed `dartisan build --with-cli` bundle (#456) reported a *Project root* error, because a bundle has no `pubspec.yaml` on purpose, so a deploy gate on its exit status failed for a healthy release. A directory with a compiled server (`bin/server` or `bin/server.exe`, not empty) and without `bin/server.dart` is now reported as *Build bundle at …* and checked like the release it is: its `.env`, that its `storage/` is writable (a release whose `storage` is not a writable directory fails) and, in production, the note about a plain `.env`. The bundle is the working directory, also when that lies inside the tree of the project it was built from (`build/server/bundle`) or holds a `pubspec.yaml`; a project with a compiled server left in `bin/` stays a project. Skipped in a bundle, and named once in the output, are only the checks of the source tree: `package_config.json` (with `--fix-tooling`, which now says that it applies to a project only) and the pubspec's sqlite3 hook. When the bundle is found beside the executable while the working directory is another one, `doctor` warns that the application reads `.env`, `storage/` and `public/` from the working directory and must be started in the bundle directory; with `--production` that warning fails the gate.
+
+### Upgrade notes
+
+- New public function `buildBundleRoot` in `package:dartisan_cli` (an application function of that name and the barrel import give an ambiguous-import error; `hide` it or rename yours).
