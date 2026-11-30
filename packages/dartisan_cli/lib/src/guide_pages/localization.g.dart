@@ -78,7 +78,10 @@ reads it. `SetLocaleMiddleware` picks it from `?lang=` or the
 ```
 
 Validation messages follow the current locale (English and Indonesian are
-bundled).
+bundled). The validator reads two kinds of lines of yours: `validation.<rule>`
+(`validation.required`, `validation.min.string`) replaces the bundled message
+of that locale, and `validation.attributes.<field>` names a field in the
+messages ([Validation](validation.md#field-names-in-messages)).
 
 ## Laravel equivalents
 

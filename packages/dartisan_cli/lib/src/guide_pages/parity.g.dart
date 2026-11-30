@@ -267,6 +267,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | Laravel | Daravel | Notes |
 | :-- | :-- | :-- |
 | `Validator::make($data, $rules)` | `Validator(data, rules)` | A placeholder of a validation message is found in the text of its template only: a name, a custom attribute name or a value that holds text such as :max is shown as written, where Laravel replaces that text too (deliberate, ADR 0030). |
+| `'attributes' => ['email' => 'email address'] in lang/en/validation.php` | `withTranslations({'en': {'validation': {'attributes': {'email': 'email address'}}}})` | Read after the attributes: argument, in Laravel's order. What differs (keys with *, the fallback locale, names with upper case letters or of wildcard rules, lines that are not strings, JSON lines) is listed in the validation guide under Field names in messages. |
 | `'date_format:Y-m-d'` | `'date_format:Y-m-d' or Rules.dateFormat(['M d, Y'])` | createFromFormat('!' . $format) and the value must format back exactly, as Laravel. |
 | `$validator->fails()` | `await validator.fails()` | **async** |
 | `$validator->validate()` | `await validator.validate()` | **async** |

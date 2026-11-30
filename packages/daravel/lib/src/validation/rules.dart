@@ -2366,8 +2366,7 @@ final class DateCompareRule extends Rule {
     }
     return {
       'date': operator == 'date_equals'
-          ? context.attributeNames[dateOrField] ??
-                dateOrField.replaceAll('_', ' ')
+          ? context.writtenDisplayName(dateOrField)
           : context.displayName(dateOrField),
     };
   }
@@ -3811,7 +3810,7 @@ final class InArrayRule extends Rule {
   // not one of Laravel's dependent rules).
   @override
   Map<String, Object?> parametersFor(ValidationContext context) => {
-    'other': context.attributeNames[other] ?? other.replaceAll('_', ' '),
+    'other': context.writtenDisplayName(other),
   };
 
   @override

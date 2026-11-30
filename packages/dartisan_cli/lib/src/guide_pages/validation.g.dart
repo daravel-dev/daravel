@@ -48,10 +48,64 @@ Failures throw `ValidationException`, rendered as Laravel's 422 body:
 }
 ```
 
-The default English messages are identical to Laravel 12's
+The default English messages are identical to Laravel 13's
 `lang/en/validation.php` (checked by the conformance suite against the
 upstream file). Indonesian ships as the second locale: set
 `request.attributes['locale'] = 'id'` (for example in a middleware).
+
+### Field names in messages
+
+A message shows the first name it finds for its field:
+
+1. the `attributes:` argument of `request.validate` (or the `attributes()`
+   of a `FormRequest`);
+2. the translation line `validation.attributes.<field>`, the `attributes`
+   array of Laravel's `lang/<locale>/validation.php`, in the locale of the
+   request and then in the fallback locale;
+3. the field itself, with `_` shown as a space.
+
+```dart
+.withTranslations({
+  'en': {
+    'validation': {
+      'attributes': {'email': 'email address', 'items.*.price': 'price'},
+    },
+  },
+  'id': {
+    'validation': {
+      'attributes': {'email': 'alamat email', 'items.*.price': 'harga'},
+    },
+  },
+})
+```
+
+For a field of a wildcard rule, both read the entry under the key of the
+item (`items.0.price`) and, without one, the entry under the rule key
+(`items.*.price`). A name that is empty or `'0'` counts as not given, as in
+Laravel. The other field a rule names (`:other` of `same`, `:values` of
+`required_with`, `:date` of `after`) is shown the same way. See
+[Localization](localization.md) for registering lines.
+
+The order is Laravel's, measured row by row in Laravel 13.44.1 (12.74.0
+answers the same). These things differ:
+
+- A key with `*` counts only when it is the rule key itself. Laravel
+  matches every such key against the field.
+- A line missing in the request's locale is taken from the fallback locale.
+  Laravel reads the whole `attributes` array of one locale.
+- The field itself is shown as written, with every `_` as a space:
+  `firstName` stays `firstName` (Laravel: `first name`), and
+  `items.0.first_name` of a wildcard rule is `items.0.first name` (Laravel
+  shows it as written).
+- A line that is not a string is shown as its text: a list as `[a, b]`,
+  `true` as `true`. Laravel shows `true` as `1` and takes a list, `false`
+  or a zero as no name.
+- A JSON line (`lang/<locale>.json`) keyed `validation.attributes.<field>`
+  names the field too. Laravel reads the keyed lines only.
+
+The Flutter client that `dartisan client:flutter` generates checks input
+with the names it was generated with: it does not read these lines, so its
+message can name a field differently from the server's.
 
 ## Semantics locked to Laravel
 

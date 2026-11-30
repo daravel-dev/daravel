@@ -1,4 +1,4 @@
-<!-- source: validation.md sha256:72fa079599ac -->
+<!-- source: validation.md sha256:ed87439dc69b -->
 # Validasi
 
 Validasi request secara inline dengan string rule Laravel, atau dengan objek
@@ -48,10 +48,67 @@ dari Laravel:
 }
 ```
 
-Pesan bahasa Inggris bawaan identik dengan `lang/en/validation.php` Laravel 12
+Pesan bahasa Inggris bawaan identik dengan `lang/en/validation.php` Laravel 13
 (dicek suite konformansi terhadap file aslinya). Bahasa Indonesia tersedia
 sebagai locale kedua: set `request.attributes['locale'] = 'id'` (misalnya di
 sebuah middleware).
+
+### Nama field dalam pesan
+
+Sebuah pesan menampilkan nama pertama yang ditemukan untuk field-nya:
+
+1. argumen `attributes:` pada `request.validate` (atau `attributes()` pada
+   sebuah `FormRequest`);
+2. baris terjemahan `validation.attributes.<field>`, yaitu array `attributes`
+   pada `lang/<locale>/validation.php` di Laravel, dalam locale request lalu
+   dalam locale fallback;
+3. field itu sendiri, dengan `_` ditampilkan sebagai spasi.
+
+```dart
+.withTranslations({
+  'en': {
+    'validation': {
+      'attributes': {'email': 'email address', 'items.*.price': 'price'},
+    },
+  },
+  'id': {
+    'validation': {
+      'attributes': {'email': 'alamat email', 'items.*.price': 'harga'},
+    },
+  },
+})
+```
+
+Untuk field dari rule ber-wildcard, keduanya membaca entri pada key item-nya
+(`items.0.price`) dan, bila tidak ada, entri pada key rule-nya
+(`items.*.price`). Nama yang kosong atau `'0'` dianggap tidak diberikan,
+seperti di Laravel. Field lain yang disebut sebuah rule (`:other` pada
+`same`, `:values` pada `required_with`, `:date` pada `after`) ditampilkan
+dengan cara yang sama. Lihat [Lokalisasi](localization.md) untuk cara
+mendaftarkan baris.
+
+Urutannya sama dengan Laravel, diukur baris demi baris di Laravel 13.44.1
+(12.74.0 memberi jawaban yang sama). Hal-hal berikut berbeda:
+
+- Key yang memuat `*` hanya dihitung bila key itu adalah key rule-nya
+  sendiri. Laravel mencocokkan setiap key semacam itu dengan field-nya.
+- Baris yang tidak ada dalam locale request diambil dari locale fallback.
+  Laravel membaca seluruh array `attributes` dari satu locale.
+- Field itu sendiri ditampilkan seperti tertulis, dengan setiap `_` sebagai
+  spasi: `firstName` tetap `firstName` (Laravel: `first name`), dan
+  `items.0.first_name` dari rule ber-wildcard menjadi `items.0.first name`
+  (Laravel menampilkannya seperti tertulis).
+- Baris yang bukan string ditampilkan sebagai teksnya: list sebagai
+  `[a, b]`, `true` sebagai `true`. Laravel menampilkan `true` sebagai `1`
+  dan menganggap list, `false`, atau nol sebagai tidak ada nama.
+- Baris JSON (`lang/<locale>.json`) dengan key
+  `validation.attributes.<field>` juga memberi nama field-nya. Laravel hanya
+  membaca baris ber-key.
+
+Klien Flutter yang dibangkitkan `dartisan client:flutter` memeriksa input
+dengan nama yang dipakai saat klien itu dibangkitkan: klien tidak membaca
+baris-baris ini, sehingga pesannya bisa menyebut sebuah field dengan nama
+yang berbeda dari pesan server.
 
 ## Semantik yang dikunci ke Laravel
 
