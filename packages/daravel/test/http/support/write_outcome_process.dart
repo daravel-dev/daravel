@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-/// write_outcome_server.dart running as a process of its own.
+import 'raw_exchange.dart';
+
+/// A server of test/http/support running as a process of its own.
 final class ServerProcess {
   ServerProcess._(this._process, this._scratch, this.port) {
     unawaited(_process.exitCode.then((code) => endedWith = code));
@@ -18,58 +20,109 @@ final class ServerProcess {
   /// What it wrote to its error output.
   final StringBuffer errorOutput = StringBuffer();
 
-  /// The code it ended with, null while it runs.
+  /// The lines it wrote to its output after it listened.
+  final List<String> output = <String>[];
+
+  /// The code it ended with, null while it is up.
   int? endedWith;
 
   /// Whether the process is up.
   bool get running => endedWith == null;
 
-  /// Compiles the server once to a kernel file (as
+  /// Compiles [script] once to a kernel file (as
   /// websocket_guard_memory_test does, so starting it takes no second
   /// compile) and starts it with [arguments].
-  static Future<ServerProcess> start([
+  ///
+  /// The server tells its port with a line `PORT <port>`. One that cannot
+  /// (an application served by `Application.serveWith`) gets, when
+  /// [givenPort], a free port as its first argument, and is ready once
+  /// `GET /ok` is answered. Every server finds a directory of its own in
+  /// the environment variable `SERVED_DIRECTORY`.
+  static Future<ServerProcess> start({
+    String script = 'test/http/support/write_outcome_server.dart',
     List<String> arguments = const <String>[],
-  ]) async {
+    bool givenPort = false,
+  }) async {
     final scratch = Directory.systemTemp.createTempSync('daravel_write_proc_');
     try {
       final dill = '${scratch.path}${Platform.pathSeparator}server.dill';
       final compiled = await Process.run(Platform.resolvedExecutable, [
         'compile',
         'kernel',
-        'test/http/support/write_outcome_server.dart',
+        script,
         '-o',
         dill,
       ]);
       if (compiled.exitCode != 0) {
-        throw StateError('Could not compile the server: ${compiled.stderr}');
+        throw StateError('Could not compile $script: ${compiled.stderr}');
       }
-      final process = await Process.start(Platform.resolvedExecutable, [
-        dill,
-        ...arguments,
-      ]);
+      int? given;
+      if (givenPort) {
+        final free = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+        given = free.port;
+        await free.close();
+      }
+      final process = await Process.start(
+        Platform.resolvedExecutable,
+        [dill, if (given != null) '$given', ...arguments],
+        environment: {'SERVED_DIRECTORY': scratch.path},
+      );
       final lines = StreamIterator(
         process.stdout.transform(utf8.decoder).transform(const LineSplitter()),
       );
-      final ready = () async {
-        while (await lines.moveNext()) {
-          if (lines.current.startsWith('PORT ')) {
-            return int.parse(lines.current.substring(5));
-          }
-        }
-        throw StateError('The server ended before it listened.');
-      }();
-      final int port;
+      final ServerProcess started;
       try {
-        port = await ready.timeout(const Duration(seconds: 120));
+        if (given == null) {
+          final port = await () async {
+            while (await lines.moveNext()) {
+              if (lines.current.startsWith('PORT ')) {
+                return int.parse(lines.current.substring(5));
+              }
+            }
+            throw StateError('The server ended before it listened.');
+          }().timeout(const Duration(seconds: 120));
+          started = ServerProcess._(process, scratch, port);
+        } else {
+          started = ServerProcess._(process, scratch, given);
+        }
       } on Object {
         process.kill();
         rethrow;
       }
-      // Whatever else it prints is read and dropped.
       unawaited(() async {
-        while (await lines.moveNext()) {}
+        while (await lines.moveNext()) {
+          started.output.add(lines.current);
+        }
       }());
-      return ServerProcess._(process, scratch, port);
+      if (given != null) {
+        final deadline = DateTime.now().add(const Duration(seconds: 120));
+        while (true) {
+          if (!started.running) {
+            throw StateError(
+              'The server ended with ${started.endedWith} before it '
+              'listened: ${started.errorOutput}',
+            );
+          }
+          try {
+            final answer = await exchange(
+              given,
+              'GET /ok',
+              ceiling: const Duration(seconds: 2),
+            );
+            if (answer.status == 200) {
+              break;
+            }
+          } on SocketException {
+            // Not listening yet.
+          }
+          if (DateTime.now().isAfter(deadline)) {
+            process.kill();
+            throw StateError('The server did not listen within 120 s.');
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        }
+      }
+      return started;
     } on Object {
       scratch.deleteSync(recursive: true);
       rethrow;
@@ -85,7 +138,7 @@ final class ServerProcess {
     return endedWith;
   }
 
-  /// Stops the process if it is up and removes its kernel file.
+  /// Stops the process if it is up and removes its directory.
   Future<void> dispose() async {
     try {
       if (running) {
@@ -93,8 +146,16 @@ final class ServerProcess {
         await _process.exitCode;
       }
     } finally {
-      if (_scratch.existsSync()) {
-        _scratch.deleteSync(recursive: true);
+      // A file the process held open goes a moment after it.
+      for (var i = 0; _scratch.existsSync(); i++) {
+        try {
+          _scratch.deleteSync(recursive: true);
+        } on FileSystemException {
+          if (i == 50) {
+            rethrow;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        }
       }
     }
   }
