@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:533f35b3a9a2 -->
+<!-- source: README.md sha256:cd52e8871f73 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_lints
@@ -109,9 +109,17 @@ await DB.statement(
 
 Di atas statement, komentar itu harus berupa komentar `//` di baris
 tersendiri yang diawali `daravel-lint-ignore:`. Komentar di ujung baris
-terakhir statement sebelumnya tidak dihitung, padahal ke sanalah
-`dart format` memindahkan komentar di ujung baris ketika memecah sebuah
-statement. Karena itu, tulis komentar Anda di atas statement.
+terakhir statement sebelumnya tidak membungkam statement di bawahnya,
+padahal ke sanalah `dart format` memindahkan komentar di ujung baris ketika
+memecah sebuah statement. Karena itu, tulis komentar Anda di atas
+statement. Satu pengecualian tetap berlaku seperti sebelumnya: temuan yang
+berada tepat di baris berikutnya masih dibungkam, sebab itu adalah
+penempatan lama, yaitu baris di atas temuan.
+
+Dua penempatan lama (baris temuan itu sendiri dan baris di atasnya) lebih
+longgar daripada penempatan baru. Keduanya membaca seluruh baris dan
+menerima penanda di mana pun pada baris itu: setelah kata-kata lain, di
+dalam komentar `///`, atau di dalam komentar `/* */`.
 
 Yang dihitung adalah statement terdekat: komentar di atas sebuah method,
 `if`, `for`, atau pemanggilan yang menerima closure tidak membungkam
