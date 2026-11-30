@@ -49,6 +49,14 @@ void cursorValueTests(DatabaseOpener open) {
   /// [cursor] as a client sends it back.
   Cursor? sent(Cursor? cursor) => Cursor.decode(cursor?.encode());
 
+  /// The body of [page]'s response, decoded: the page as a client reads
+  /// it, each value written by the encoder of a response.
+  Map<String, Object?> body(CursorPaginator<Map<String, Object?>> page) {
+    final response = page.toResponse(Request.fake());
+    return jsonDecode(utf8.decode((response.body as BytesBody).bytes))
+        as Map<String, Object?>;
+  }
+
   final orders = <String, QueryBuilder Function()>{
     'title, id': () => rows().orderBy('title').orderBy('id'),
     'title descending, id': () => rows().orderByDesc('title').orderBy('id'),
@@ -129,7 +137,11 @@ void cursorValueTests(DatabaseOpener open) {
             isTrue,
             reason: reason,
           );
-          expect(jsonEncode(page.toJson()), isNotEmpty, reason: reason);
+          expect(
+            body(page)['data'],
+            hasLength(page.items.length),
+            reason: reason,
+          );
         }
       }
     }
@@ -291,7 +303,15 @@ void cursorValueTests(DatabaseOpener open) {
               isTrue,
               reason: reason,
             );
-            expect(jsonEncode(page.toJson()), isNotEmpty, reason: reason);
+            // In the body of the response a date is the database's text of
+            // it, whatever the driver gives a row for a date.
+            final data = body(page)['data']! as List<Object?>;
+            expect(data, hasLength(page.items.length), reason: reason);
+            for (final item in data.cast<Map<String, Object?>>()) {
+              final id = item['id']! as int;
+              expect(item['seen_at'], '2026-01-0$id 10:00:00', reason: reason);
+              expect(item['born_on'], '2000-0${6 - id}-15', reason: reason);
+            }
             // A refused value leaves the first page's statement as the
             // only one that ran to its end.
             if (statements.last.toLowerCase().contains(' where ')) {
