@@ -23,7 +23,7 @@ options.
 | Command | What it does |
 | :-- | :-- |
 | `about` | Versions, environment, drivers and paths |
-| `doctor [--production]` | Checks configuration, database, storage and the port |
+| `doctor [--production]` | Checks configuration, database, storage and the port, in a project or in a build bundle: run it in the bundle directory, where only the checks of the source tree (`package_config.json`) are skipped, see [Deployment](deployment.md#vps-with-systemd-and-caddy) |
 | `key:generate [--show] [--force]` | Writes a new `APP_KEY` |
 | `env:encrypt`, `env:decrypt`, `env:obfuscate` | Encrypted `.env` files, see [Configuration](configuration.md) |
 | `adopt <laravel-path> [--check]` | Shares the database and keys of a Laravel app, see [Migrating from Laravel](migrating-from-laravel.md) |

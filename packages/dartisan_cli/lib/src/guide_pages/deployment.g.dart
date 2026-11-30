@@ -424,6 +424,18 @@ The application reads `.env` from its working directory, so each release
 links the shared `.env` and `storage/`. Rolling back means pointing
 `current` at the previous release and restarting.
 
+`doctor` checks the directory it runs in, which is why the command above
+changes to the release first: there it reports `Build bundle at ...` and
+checks the release's `.env`, that `storage/` is writable, the database and
+the port. Only the checks of the source tree (`package_config.json` with
+`--fix-tooling`, the pubspec's sqlite3 hook) do not apply to a bundle, and
+one line names them as skipped. Started by its path from another directory,
+`doctor` still finds the bundle beside its executable, but warns: the
+application reads `.env`, `storage/` and `public/` from the working
+directory, so `bin/server` and `bin/dartisan` must be started in the bundle
+directory (the units below set `WorkingDirectory`). With `--production` that
+warning fails the gate.
+
 `/etc/systemd/system/api.service`:
 
 ```ini

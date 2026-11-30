@@ -226,8 +226,11 @@ DoctorCheck bodyLimitsCheck(Application app, ServeOptions serve) {
 
 /// `doctor [--production]` — environment and configuration pre-flight.
 final class DoctorCommand extends DaravelCommand {
-  /// The `dartisan doctor` command.
-  DoctorCommand(super.createApp) {
+  /// The `dartisan doctor` command. [executable] is the path of the running
+  /// executable (tests), by default [Platform.resolvedExecutable]: a build
+  /// bundle is also found as the directory above its `bin/`.
+  DoctorCommand(super.createApp, {String? executable})
+    : executable = executable ?? Platform.resolvedExecutable {
     argParser
       ..addFlag(
         'production',
@@ -240,9 +243,12 @@ final class DoctorCommand extends DaravelCommand {
         help:
             'Run `dart pub get` here when .dart_tool/package_config.json '
             'was resolved on another system (Windows host vs WSL or a '
-            'container).',
+            'container). In a project only, not in a build bundle.',
       );
   }
+
+  /// The path of the running executable.
+  final String executable;
 
   @override
   String get name => 'doctor';
@@ -281,6 +287,14 @@ final class DoctorCommand extends DaravelCommand {
   /// was never the deployed one.
   /// [fixTooling] (`--fix-tooling`) resolves the packages again on this
   /// system when `package_config.json` came from another one.
+  ///
+  /// What is checked is a project or a build bundle ([buildBundleRoot]):
+  /// the working directory when it is a bundle, even inside a project's
+  /// tree (`build/server/bundle`); else the project found from the working
+  /// directory upwards; else the bundle [executable] belongs to. In a
+  /// bundle everything runs except the checks of the source tree
+  /// (`package_config.json` with `--fix-tooling`, and the pubspec's sqlite3
+  /// hook), which one notice names.
   Future<List<DoctorCheck>> diagnose({
     bool production = false,
     bool fixTooling = false,
@@ -303,17 +317,63 @@ final class DoctorCommand extends DaravelCommand {
             ),
     );
 
+    // The source tree; null in a build bundle.
     ProjectPaths? paths;
-    try {
-      paths = ProjectPaths.locate();
+    // The directory whose .env and storage/ are checked: the project, or
+    // a build bundle.
+    String? root;
+    // The bundle was found beside the executable, not as the working
+    // directory.
+    var besideExecutable = false;
+    if (buildBundleRoot(Directory.current.path) case final here?) {
+      // The working directory is a bundle: that is what would run, also
+      // inside the tree of the project it was built from.
+      root = here;
+      checks.add(DoctorCheck(CheckStatus.ok, 'Build bundle at $root'));
+    } else {
+      try {
+        paths = ProjectPaths.locate();
+        root = paths.root;
+        checks.add(
+          DoctorCheck(
+            CheckStatus.ok,
+            'Project ${paths.packageName} at ${paths.root}',
+          ),
+        );
+      } on StateError catch (e) {
+        root = buildBundleRoot(p.dirname(p.dirname(executable)));
+        besideExecutable = root != null;
+        checks.add(
+          root != null
+              ? DoctorCheck(CheckStatus.ok, 'Build bundle at $root')
+              : DoctorCheck(
+                  CheckStatus.error,
+                  'Project root',
+                  '${e.message} Nor a build bundle: no compiled bin/server '
+                      'in the working directory or beside this executable.',
+                ),
+        );
+      }
+    }
+    final rootCheck = checks.length;
+    if (paths == null && root != null) {
       checks.add(
-        DoctorCheck(
-          CheckStatus.ok,
-          'Project ${paths.packageName} at ${paths.root}',
+        const DoctorCheck(
+          CheckStatus.notice,
+          'Source-tree checks skipped in a build bundle',
+          'package_config.json (--fix-tooling) and the pubspec sqlite3 hook '
+              'belong to a project; every other check runs here.',
         ),
       );
-    } on StateError catch (e) {
-      checks.add(DoctorCheck(CheckStatus.error, 'Project root', e.message));
+      if (fixTooling) {
+        checks.add(
+          const DoctorCheck(
+            CheckStatus.notice,
+            '--fix-tooling applies to a project only',
+            'A build bundle has no packages to resolve; nothing was changed.',
+          ),
+        );
+      }
     }
     if (paths != null) {
       var tooling = packageConfigCheck(paths.root, windows: Platform.isWindows);
@@ -337,9 +397,11 @@ final class DoctorCommand extends DaravelCommand {
       if (tooling != null) {
         checks.add(tooling);
       }
-      final env = File(p.join(paths.root, '.env'));
-      final example = File(p.join(paths.root, '.env.example'));
-      final encrypted = File(p.join(paths.root, '.env.encrypted'));
+    }
+    if (root != null) {
+      final env = File(p.join(root, '.env'));
+      final example = File(p.join(root, '.env.example'));
+      final encrypted = File(p.join(root, '.env.encrypted'));
       final hasKey = EnvironmentEncrypter.keyVariables.any(
         (name) => (Platform.environment[name] ?? '').isNotEmpty,
       );
@@ -393,6 +455,24 @@ final class DoctorCommand extends DaravelCommand {
     }
 
     final app = createApp();
+    if (root != null &&
+        besideExecutable &&
+        !_sameDirectory(app.basePath, root)) {
+      // Said before the checks it explains: the application booted below is
+      // configured from its base path, not from the bundle.
+      checks.insert(
+        rootCheck,
+        DoctorCheck(
+          CheckStatus.warning,
+          'The application does not read from this bundle',
+          'It reads .env, storage/ and public/ from ${app.basePath} (its '
+              'base path: the working directory), not from $root. Start '
+              'bin/server and bin/dartisan with the bundle as the working '
+              'directory (cd there; systemd: WorkingDirectory=). The .env '
+              'and storage/ checks here are those of the bundle.',
+        ),
+      );
+    }
     try {
       await app.boot();
     } catch (error) {
@@ -401,7 +481,9 @@ final class DoctorCommand extends DaravelCommand {
     }
     try {
       await app.run(() async {
-        checks.addAll(await _appChecks(app, paths, production: production));
+        checks.addAll(
+          await _appChecks(app, paths, root, production: production),
+        );
       });
     } finally {
       await app.shutdown();
@@ -409,9 +491,26 @@ final class DoctorCommand extends DaravelCommand {
     return checks;
   }
 
+  /// Whether [a] and [b] are one directory, links resolved.
+  static bool _sameDirectory(String a, String b) {
+    String real(String path) {
+      try {
+        return Directory(path).resolveSymbolicLinksSync();
+      } on FileSystemException {
+        return p.normalize(p.absolute(path));
+      }
+    }
+
+    return p.equals(real(a), real(b));
+  }
+
+  /// The checks of the booted [app]. [paths] is the source tree (null in a
+  /// build bundle) and [root] the directory whose `.env` and `storage/`
+  /// are checked: the project's or the bundle's.
   Future<List<DoctorCheck>> _appChecks(
     Application app,
-    ProjectPaths? paths, {
+    ProjectPaths? paths,
+    String? root, {
     required bool production,
   }) async {
     final checks = <DoctorCheck>[];
@@ -435,7 +534,7 @@ final class DoctorCommand extends DaravelCommand {
         ),
       );
     }
-    checks.addAll(_productionChecks(app, appConfig, paths));
+    checks.addAll(_productionChecks(app, appConfig, root));
     if (horizonSqliteCheck(app, production: production) case final check?) {
       checks.add(check);
     }
@@ -653,8 +752,8 @@ final class DoctorCommand extends DaravelCommand {
     }
     checks.add(bodyLimitsCheck(app, serve));
 
-    if (paths != null) {
-      final storage = Directory(p.join(paths.root, 'storage'));
+    if (root != null) {
+      final storage = Directory(p.join(root, 'storage'));
       try {
         await storage.create(recursive: true);
         final probe = File(p.join(storage.path, '.doctor'));
@@ -762,7 +861,7 @@ final class DoctorCommand extends DaravelCommand {
   List<DoctorCheck> _productionChecks(
     Application app,
     AppConfig appConfig,
-    ProjectPaths? paths,
+    String? root,
   ) {
     if (!appConfig.isProduction) {
       return const [];
@@ -940,9 +1039,9 @@ final class DoctorCommand extends DaravelCommand {
         ),
       );
     }
-    if (paths != null &&
-        File(p.join(paths.root, '.env')).existsSync() &&
-        !File(p.join(paths.root, '.env.encrypted')).existsSync()) {
+    if (root != null &&
+        File(p.join(root, '.env')).existsSync() &&
+        !File(p.join(root, '.env.encrypted')).existsSync()) {
       checks.add(
         const DoctorCheck(
           CheckStatus.notice,
@@ -1380,6 +1479,24 @@ void removeBundledSqlite(String bundle) {
       file.deleteSync();
     }
   }
+}
+
+/// [directory], normalized, when it is a `dartisan build` bundle; otherwise
+/// `null`.
+///
+/// A bundle has the compiled server (`bin/server` or `bin/server.exe`, a
+/// file that is not empty) and not its source; a project has
+/// `bin/server.dart`, also when a compiled server lies beside it. A
+/// `pubspec.yaml` decides nothing: a deploy may copy one into a bundle.
+String? buildBundleRoot(String directory) {
+  if (File(p.join(directory, 'bin', 'server.dart')).existsSync()) {
+    return null;
+  }
+  final compiled = ['server', 'server.exe'].any((name) {
+    final file = File(p.join(directory, 'bin', name));
+    return file.existsSync() && file.lengthSync() > 0;
+  });
+  return compiled ? p.normalize(p.absolute(directory)) : null;
 }
 
 /// [key] from the process environment, else from the project's `.env`.
