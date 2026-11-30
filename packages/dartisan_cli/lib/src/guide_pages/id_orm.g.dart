@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/orm.md`.
-const String pageIdOrm = r'''<!-- source: orm.md sha256:0dc2b3dea2ee -->
+const String pageIdOrm = r'''<!-- source: orm.md sha256:db142471734a -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -71,6 +71,29 @@ cast). `create()` menyisipkannya dan model langsung bisa membacanya.
 accessor non-null seperti `String get status` melempar error pada model yang
 baru dibuat sampai `refresh()` (Laravel memberi `null` di sana).
 `model:sync` memberi peringatan untuk kolom seperti itu.
+
+### Serialisasi
+
+`hidden:` dan `visible:` menentukan apa yang ditulis `toJson`, seperti
+`$hidden` dan `$visible`, dan `appends:` menambahkan accessor ke dalamnya.
+Satu instance boleh berbeda dari definisinya:
+
+```dart
+user.makeVisible(['password']); // menampilkan atribut yang hidden
+user.makeHidden(['email']); // menyembunyikan satu atribut
+user.append(['label']); // menambahkan accessor `label`
+users.makeVisible(['password']); // ModelCollection: setiap model di dalamnya
+```
+
+Seperti di Eloquent, `makeVisible` mengeluarkan nama-nama itu dari yang
+hidden, dan menambahkannya ke `visible:` hanya bila model punya daftar itu:
+atribut lain tetap ada di output. `makeHidden` menang atas `visible:` dan
+atas `append`. Yang terakhir menyebut sebuah atribut, `makeVisible` atau
+`makeHidden`, yang berlaku. Relasi disembunyikan atau ditampilkan dengan
+nama saat dimuat (`blogPosts`), bukan dengan key-nya di output
+(`blog_posts`). `setVisible`, `setHidden`, `mergeVisible`, `mergeHidden`,
+`makeVisibleIf`, dan `makeHiddenIf` dari Eloquent tidak ada; `makeHidden`
+dan `makeVisible` tersedia pada `ModelCollection`, `append` tidak.
 
 `toJson` menulis key relasi dalam snake_case seperti Laravel: `tipeUjian`
 menjadi `tipe_ujian`. `Model.snakeAttributes = false` saat boot mempertahankan
