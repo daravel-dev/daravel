@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:25c60f9c808c -->
+<!-- source: README.md sha256:a5aa679506fa -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/svg/daravel-logo-horizontal-on-dark.svg">
@@ -18,7 +18,7 @@
 <p align="center">
   <a href="https://daravel.dev"><img src="https://img.shields.io/badge/website-daravel.dev-0175C2" alt="Website"></a>
   <a href="https://github.com/daravel-dev/daravel/actions/workflows/ci.yml"><img src="https://github.com/daravel-dev/daravel/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://dart.dev"><img src="https://img.shields.io/badge/Dart-%5E3.13-0175C2?logo=dart&logoColor=white" alt="Dart ^3.13"></a>
+  <a href="https://dart.dev"><img src="https://img.shields.io/badge/Dart-%5E3.14-0175C2?logo=dart&logoColor=white" alt="Dart ^3.14"></a>
   <a href="https://dart.dev/tools/dart-build"><img src="https://img.shields.io/badge/AOT-native%20bundle-16A34A" alt="AOT native bundle"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"></a>
   <a href="https://pub.dev/packages/daravel"><img src="https://img.shields.io/pub/v/daravel?include_prereleases&label=pub.dev" alt="pub.dev version"></a>
@@ -354,7 +354,7 @@ fake.assertPushed<SendWelcomeEmail>();
 
 ## Mulai cepat
 
-Membutuhkan [Dart SDK](https://dart.dev/get-dart) `^3.13` (Flutter 3.47+). SQLite sistem tidak
+Membutuhkan [Dart SDK](https://dart.dev/get-dart) `^3.14` (Flutter 3.50+). SQLite sistem tidak
 diperlukan: `package:sqlite3` mengunduh build SQLite yang hash-nya diverifikasi lewat build hook
 dan menyertakannya bersama aplikasi (set `hooks: user_defines: sqlite3: source: system` di
 `pubspec.yaml` untuk memakai library sistem operasi).
