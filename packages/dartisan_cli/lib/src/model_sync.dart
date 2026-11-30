@@ -219,11 +219,19 @@ String _typeName(String type) {
 /// What a column holds when the model does not cast it.
 enum _Stored { boolean, integer, float, decimal, temporal, json, bytes, text }
 
-/// What a MySQL or MariaDB column of the type [name] holds
-/// (`information_schema.columns.column_type` up to its first space, so
-/// without `unsigned`), and the aliases the servers accept. Every other
-/// name is text: `char`, `varchar`, the `text` types, `enum`, `set`, `bit`,
-/// `year`, `uuid`, the spatial types.
+/// What `daravel_mysql` hands over for a MySQL or MariaDB column of the type
+/// [name] (`information_schema.columns.column_type` up to its first space,
+/// so without `unsigned`), and for the aliases the servers accept:
+///
+/// - `year` is a number: `MySqlDriver` reads it with the integers;
+/// - `bit` and the spatial types are bytes: `mysql_dart` keeps the BIT and
+///   GEOMETRY types as it receives them (`columnShouldBeBinary`), and the
+///   driver passes them on;
+/// - a name that is not listed below is text: `char`, `varchar`, the `text`
+///   types, `enum`, `set`, `uuid`.
+///
+/// `test/model_sync_types_integration_test.dart` of `daravel_mysql` compares
+/// each kind with what a real server returns.
 _Stored _mysqlStored(String name) => switch (name) {
   'bool' || 'boolean' => .boolean,
   'tinyint' ||
@@ -232,7 +240,8 @@ _Stored _mysqlStored(String name) => switch (name) {
   'int' ||
   'integer' ||
   'bigint' ||
-  'serial' => .integer,
+  'serial' ||
+  'year' => .integer,
   'float' || 'double' || 'real' => .float,
   'decimal' || 'numeric' => .decimal,
   'date' || 'datetime' || 'timestamp' || 'time' => .temporal,
@@ -242,7 +251,17 @@ _Stored _mysqlStored(String name) => switch (name) {
   'mediumblob' ||
   'longblob' ||
   'binary' ||
-  'varbinary' => .bytes,
+  'varbinary' ||
+  'bit' ||
+  'geometry' ||
+  'point' ||
+  'linestring' ||
+  'polygon' ||
+  'multipoint' ||
+  'multilinestring' ||
+  'multipolygon' ||
+  'geometrycollection' ||
+  'geomcollection' => .bytes,
   _ => .text,
 };
 
