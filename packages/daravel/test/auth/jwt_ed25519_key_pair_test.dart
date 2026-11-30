@@ -518,6 +518,140 @@ void main() {
     });
   });
 
+  group('under way when the seed changes', () {
+    const claims = {'sub': '42'};
+    // What a codec without issuer, audience and kid signs for these claims
+    // at this clock: the header and the payload of [plainToken]. Signed as
+    // it is by signEd25519 too, so one signature per seed is right for
+    // both ways of asking.
+    final input = utf8.encode(
+      plainToken.substring(0, plainToken.lastIndexOf('.')),
+    );
+    // Both begin in the call itself, before anything is awaited.
+    final ways = <String, Future<List<int>> Function(Ed25519JwtKey key)>{
+      'signEd25519': (key) => signEd25519(key, key.seed!, input),
+      'JwtCodec.sign': (key) => codecOf(key).sign(claims).then(_signatureOf),
+    };
+    final before = _Before(input);
+
+    /// The signature is the one of the seed its key held at the call.
+    Future<void> expectItsSeed(_Asked asked, String reason) async {
+      final signature = await asked.signature;
+      expect(signature, await before.signature(asked.seed), reason: reason);
+      expect(
+        await before.verifies(signature, asked.seed),
+        isTrue,
+        reason: reason,
+      );
+    }
+
+    test('one signature, none beside it: it is signed by the seed at its '
+        'call, and the next one by the seed the key holds then', () async {
+      // As tokens first.
+      final seedList = List<int>.of(seed);
+      final key = Ed25519JwtKey(publicKey: public, seed: seedList);
+      final codec = codecOf(key);
+      final first = codec.sign(claims);
+      seedList.setAll(0, seed2);
+      expect(await first, plainToken);
+      // Nothing else was asked meanwhile: what the first signature left
+      // behind must not sign for the other seed.
+      final next = await codec.sign(claims);
+      expect(next, await _tokenBefore(keyOf(seed2, public2), claims, clock()));
+      expect((await codecOf(keyOf(seed2, public2)).verify(next)).subject, '42');
+      expect(await codec.sign(claims), next);
+      expect(ed25519DerivationsOf(key), 2);
+      seedList.setAll(0, seed);
+      expect(await codec.sign(claims), plainToken);
+
+      // And the seed changed at any microtask depth of the signature.
+      for (final MapEntry(key: way, value: ask) in ways.entries) {
+        for (var depth = 0; depth <= _depths; depth++) {
+          final reason = '$way, depth $depth';
+          final list = List<int>.of(seed);
+          final key = Ed25519JwtKey(publicKey: public, seed: list);
+          final first = _Asked(key, ask);
+          await _atDepth(depth, () => list.setAll(0, seed2));
+          await first.signature;
+          final next = _Asked(key, ask);
+          await next.signature;
+          await expectItsSeed(first, '$reason: first');
+          expect(first.seed, seed);
+          await expectItsSeed(next, '$reason: next');
+          expect(next.seed, seed2);
+          await expectItsSeed(_Asked(key, ask), '$reason: again');
+          expect(ed25519DerivationsOf(key), 2, reason: reason);
+        }
+      }
+    }, timeout: const Timeout(Duration(minutes: 3)));
+
+    test('a second signature for another seed, started at any microtask '
+        'depth of the first: each is signed by the seed at its own '
+        'call', () async {
+      for (final MapEntry(key: way, value: ask) in ways.entries) {
+        for (var depth = 0; depth <= _depths; depth++) {
+          // Two derivations: the first of the key, then one for the seed
+          // changed meanwhile.
+          var reason = '$way, depth $depth, miss + miss';
+          var list = List<int>.of(seed);
+          var key = Ed25519JwtKey(publicKey: public, seed: list);
+          final first = _Asked(key, ask);
+          final second = await _atDepth(depth, () {
+            list.setAll(0, seed2);
+            return _Asked(key, ask);
+          });
+          await first.signature;
+          await second.signature;
+          await expectItsSeed(first, '$reason: first');
+          await expectItsSeed(second, '$reason: second');
+          expect([first.seed, second.seed], [seed, seed2]);
+          await expectItsSeed(_Asked(key, ask), '$reason: after');
+          expect(ed25519DerivationsOf(key), 2, reason: reason);
+
+          // A pair is kept for the first seed; a derivation for the other
+          // seed is under way when a signature for the first seed, which
+          // needs no derivation, is asked for.
+          reason = '$way, depth $depth, hit during miss';
+          list = List<int>.of(seed);
+          key = Ed25519JwtKey(publicKey: public, seed: list);
+          await expectItsSeed(_Asked(key, ask), '$reason: kept');
+          list.setAll(0, seed2);
+          final miss = _Asked(key, ask);
+          final hit = await _atDepth(depth, () {
+            list.setAll(0, seed);
+            return _Asked(key, ask);
+          });
+          await hit.signature;
+          await miss.signature;
+          await expectItsSeed(hit, '$reason: hit');
+          await expectItsSeed(miss, '$reason: miss');
+          expect([miss.seed, hit.seed], [seed2, seed]);
+          await expectItsSeed(_Asked(key, ask), '$reason: after');
+          expect(ed25519DerivationsOf(key), 3, reason: reason);
+
+          // The other way round: a signature with the kept pair is under
+          // way when one for another seed is asked for.
+          reason = '$way, depth $depth, miss during hit';
+          list = List<int>.of(seed);
+          key = Ed25519JwtKey(publicKey: public, seed: list);
+          await expectItsSeed(_Asked(key, ask), '$reason: kept');
+          final early = _Asked(key, ask);
+          final late = await _atDepth(depth, () {
+            list.setAll(0, seed2);
+            return _Asked(key, ask);
+          });
+          await early.signature;
+          await late.signature;
+          await expectItsSeed(early, '$reason: hit');
+          await expectItsSeed(late, '$reason: miss');
+          expect([early.seed, late.seed], [seed, seed2]);
+          await expectItsSeed(_Asked(key, ask), '$reason: after');
+          expect(ed25519DerivationsOf(key), 2, reason: reason);
+        }
+      }
+    }, timeout: const Timeout(Duration(minutes: 3)));
+  });
+
   group('an application with JWT_ALGO=EdDSA', () {
     late Directory dir;
 
@@ -617,6 +751,88 @@ void main() {
       expect(ed25519DerivationsOf(keys.single), 3);
     });
   });
+}
+
+/// How deep into a signature the tests above go, in microtask turns: well
+/// past its end (a signature with its derivation takes about six).
+const int _depths = 40;
+
+/// Runs [body] after [depth] microtask turns; at once for 0.
+Future<T> _atDepth<T>(int depth, T Function() body) {
+  final done = Completer<T>();
+  void step(int left) {
+    if (left == 0) {
+      done.complete(body());
+    } else {
+      scheduleMicrotask(() => step(left - 1));
+    }
+  }
+
+  step(depth);
+  return done.future;
+}
+
+/// A signature asked for, and a copy of the seed its key held at the call.
+final class _Asked {
+  _Asked(Ed25519JwtKey key, Future<List<int>> Function(Ed25519JwtKey key) ask)
+    : seed = List<int>.of(key.seed!),
+      signature = ask(key);
+
+  /// Taken before the signature is asked for.
+  final List<int> seed;
+
+  final Future<List<int>> signature;
+}
+
+/// The code before, written out, for one message: the pair derived from
+/// the seed for one signature, with `package:cryptography` directly. A
+/// signature and a verification are pure, so each distinct question is
+/// computed once.
+final class _Before {
+  _Before(this.message);
+
+  final List<int> message;
+  final Map<String, List<int>> _publicKeys = {};
+  final Map<String, List<int>> _signatures = {};
+  final Map<String, bool> _verified = {};
+
+  /// What signing [message] with [seed] gave.
+  Future<List<int>> signature(List<int> seed) async {
+    final known = _signatures[seed.join(',')];
+    if (known != null) {
+      return known;
+    }
+    final pair = await cg.Ed25519().newKeyPairFromSeed(seed);
+    final signature = await cg.Ed25519().sign(message, keyPair: pair);
+    _publicKeys[seed.join(',')] = (await pair.extractPublicKey()).bytes;
+    return _signatures[seed.join(',')] = signature.bytes;
+  }
+
+  /// Whether the public key of [seed] verifies [signature].
+  Future<bool> verifies(List<int> signature, List<int> seed) async {
+    final question = '${signature.join(',')}/${seed.join(',')}';
+    final known = _verified[question];
+    if (known != null) {
+      return known;
+    }
+    await this.signature(seed);
+    return _verified[question] = await cg.Ed25519().verify(
+      message,
+      signature: cg.Signature(
+        signature,
+        publicKey: cg.SimplePublicKey(
+          _publicKeys[seed.join(',')]!,
+          type: cg.KeyPairType.ed25519,
+        ),
+      ),
+    );
+  }
+}
+
+/// The signature bytes of [token].
+List<int> _signatureOf(String token) {
+  final segment = token.substring(token.lastIndexOf('.') + 1);
+  return base64Url.decode(segment.padRight((segment.length + 3) ~/ 4 * 4, '='));
 }
 
 List<int> _hex(String text) => [

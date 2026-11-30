@@ -47,14 +47,18 @@ final class _Derived {
 ///
 /// - The pair is used again only while [seed] still holds the bytes it was
 ///   derived from. The seed of a key is a list: one changed in place is
-///   derived again, so a token is always signed by the seed its key holds
-///   when the signature is asked for.
+///   derived again. The seed is read when the signature is asked for,
+///   before anything is awaited.
 /// - Only a derived pair is kept, never a future and never a failure. A
 ///   seed that is not 32 bytes fails in every call that asks ([ArgumentError],
 ///   raised in that caller's own zone), and the next call derives again.
-/// - Signatures asked for before the first derivation has ended each derive
-///   for themselves: no caller waits for what another one started, so no
-///   error can be left in another caller's error zone.
+/// - Signatures asked for while a derivation is under way, the first of a
+///   key or the one after any change of its seed, each derive for
+///   themselves: no caller waits for what another one started, so no error
+///   can be left in another caller's error zone.
+/// - What is kept, a copy of the seed and its pair, lives as long as the
+///   key object: a seed list overwritten in place does not remove it until
+///   that key signs again or is collected.
 Future<List<int>> signEd25519(
   Object key,
   List<int> seed,
@@ -67,6 +71,7 @@ Future<List<int>> signEd25519(
 Future<cg.SimpleKeyPair> _keyPair(Object key, List<int> seed) async {
   final derived = _derived[key] ??= _Derived();
   final known = derived.pair;
+  // This null check and the one in isOf say the same (set together): both stay.
   if (known != null && derived.isOf(seed)) {
     return known;
   }
