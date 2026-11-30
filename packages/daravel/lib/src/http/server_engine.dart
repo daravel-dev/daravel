@@ -513,7 +513,19 @@ final class ServerEngine {
   /// half-closed after the response instead and keeps reading what arrives
   /// for up to [_linger]. Only for a response held in memory; a streamed
   /// one goes out through [Response.writeTo].
-  static Future<void> _writeClosing(
+  ///
+  /// The detached socket belongs to the zone the server accepts in, and
+  /// so do the futures of its end: all of this runs in that zone, and its
+  /// outcome is handed to the caller's (see [Response.writeTo]).
+  Future<void> _writeClosing(HttpRequest httpRequest, Response response) =>
+      _zone
+          .run(
+            () =>
+                SharedResult<void>(() => _writeDetached(httpRequest, response)),
+          )
+          .value;
+
+  static Future<void> _writeDetached(
     HttpRequest httpRequest,
     Response response,
   ) async {

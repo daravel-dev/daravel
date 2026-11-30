@@ -273,7 +273,9 @@ void main() {
     late Target target;
 
     setUpAll(() async {
-      final started = process = await ServerProcess.start(['--no-upstream']);
+      final started = process = await ServerProcess.start(
+        arguments: ['--no-upstream'],
+      );
       target = Target(started.port, const <Object>[], () => started.running);
     });
 
