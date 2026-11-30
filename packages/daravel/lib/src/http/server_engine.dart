@@ -896,14 +896,17 @@ final class ServerEngine {
   /// line of its text, [writeFailureTextLength] characters at most. Never
   /// the whole text: `dart:io` quotes in it what it did not take, the chunk
   /// that went past a declared length (`... expected 1024. [<the chunk>]`)
-  /// or a header value (`... field value: "<the value>"`). Both are parts
-  /// of the response, and the text ends before them.
+  /// or a header value (`... field value: "<the value>"`), which are parts
+  /// of the response, and it ends an `HttpException` with the URL of the
+  /// request or of an upstream (`, uri = ...`), whose query may hold a
+  /// signature or a token. The text ends before each of them.
   @visibleForTesting
   static String writeFailureText(Object error) {
     var text = '$error';
     for (final (said, quote) in const [
       ('Content size exceeds', '['),
       ('Invalid HTTP header field value', ': "'),
+      ('', ', uri = '),
     ]) {
       final quoted = text.indexOf(quote, text.indexOf(said) + 1);
       if (text.contains(said) && quoted >= 0) {
