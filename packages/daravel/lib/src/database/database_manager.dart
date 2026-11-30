@@ -868,13 +868,44 @@ final class DatabaseManager {
 
   /// Logs, as a warning, that `cursorPaginate()` answered the first page
   /// because the database refused a value of the cursor ([error] is that
-  /// statement's failure), so the failure leaves a trace although no
-  /// exception reaches the application. The bound values stay out of the
-  /// line, as in [QueryException.message].
-  void reportRefusedCursorValue(QueryException error) => _logger?.warning(
-    'A cursor value the database refused; the first page was returned.',
-    {'connection': error.connectionName, 'error': error.message},
-  );
+  /// statement's failure, on [connection]), so the failure leaves a trace
+  /// although no exception reaches the application.
+  ///
+  /// The record names the connection, the database's code of the error
+  /// (PostgreSQL's SQLSTATE, or a driver's [RefusedValueErrors.errorCode])
+  /// and the ordered [columns] of the query. It holds nothing the client
+  /// sent and does not grow with it: not the database's message, which
+  /// quotes the refused value, not the statement, its bindings or the
+  /// cursor. The code and the columns are cut at a fixed length.
+  Future<void> reportRefusedCursorValue(
+    QueryException error, {
+    required List<String> columns,
+    String? connection,
+  }) async {
+    final logger = _logger;
+    if (logger == null) {
+      return;
+    }
+    final cause = error.previous;
+    final code =
+        PostgresDriver.errorCode(cause) ??
+        switch (await this.connection(connection)) {
+          final RefusedValueErrors errors => errors.errorCode(cause),
+          _ => null,
+        };
+    logger.warning(
+      'A cursor value the database refused; the first page was returned.',
+      {
+        'connection': error.connectionName,
+        'code': _cut(code ?? 'unknown', 32),
+        'columns': _cut(columns.join(', '), 256),
+      },
+    );
+  }
+
+  /// [text], or its first [length] characters and `...`.
+  static String _cut(String text, int length) =>
+      text.length <= length ? text : '${text.substring(0, length)}...';
 
   static bool _isRetryable(DatabaseDriver driver, Object error) {
     // A statement's error arrives wrapped; the driver knows its own.

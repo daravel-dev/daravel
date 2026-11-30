@@ -61,14 +61,17 @@ Future<DatabaseManager> _database() async {
 }
 
 /// What a database with typed columns raises for a statement: [code] is its
-/// SQLSTATE.
+/// SQLSTATE, and its message quotes the text values bound to the statement,
+/// as PostgreSQL's quotes the value it refused.
 final class _Refusal implements Exception {
-  const _Refusal(this.code);
+  const _Refusal(this.code, this.quoted);
 
   final String code;
+  final String quoted;
 
   @override
-  String toString() => 'ERROR $code';
+  String toString() =>
+      'ERROR $code: invalid input syntax for type integer: "$quoted"';
 }
 
 /// A database of [dialect] that fails a statement with the SQLSTATE
@@ -118,6 +121,9 @@ final class _TypedDriver
       PostgresDriver.refusedValueCodes.contains(error.code);
 
   @override
+  String? errorCode(Object error) => error is _Refusal ? error.code : null;
+
+  @override
   Future<List<Map<String, Object?>>> select(
     String sql, [
     List<Object?> bindings = const <Object?>[],
@@ -125,7 +131,7 @@ final class _TypedDriver
     statements.add(sql);
     final code = failure(sql, bindings);
     if (code != null) {
-      throw _Refusal(code);
+      throw _Refusal(code, bindings.whereType<String>().join(', '));
     }
     return [
       {'id': 1, 'title': 'a'},
@@ -1127,23 +1133,29 @@ void main() {
       };
       queries.forEach((name, entry) {
         final (query, column) = entry;
-        test('$name: the page that would issue a cursor is a StateError '
-            'naming the column', () async {
-          await expectLater(
-            query().cursorPaginate(perPage: 4),
-            throwsA(
-              isA<StateError>().having(
-                (error) => error.message,
-                'message',
-                allOf(contains('[$column]'), contains('cursorPaginate()')),
-              ),
+        test('$name: a page with rows is a StateError naming the column, '
+            'whether or not it would issue a cursor', () async {
+          final refused = throwsA(
+            isA<StateError>().having(
+              (error) => error.message,
+              'message',
+              allOf(contains('[$column]'), contains('cursorPaginate()')),
             ),
           );
-          // A page that issues no cursor is a page.
-          final all = await query().cursorPaginate(perPage: 9);
-          expect(all.items, hasLength(9));
-          expect(all.nextCursor, isNull);
-          expect(all.previousCursor, isNull);
+          // A page with a next cursor, the whole table on one page, and a
+          // table of one row.
+          await expectLater(query().cursorPaginate(perPage: 4), refused);
+          await expectLater(query().cursorPaginate(perPage: 9), refused);
+          await expectLater(query().cursorPaginate(perPage: 50), refused);
+          await db.table('posts').where('id', '>', 1).delete();
+          await expectLater(query().cursorPaginate(perPage: 4), refused);
+          await expectLater(query().cursorPaginate(perPage: 1), refused);
+          // Without a row there is nothing to tell: a page.
+          await db.table('posts').delete();
+          final empty = await query().cursorPaginate(perPage: 4);
+          expect(empty.items, isEmpty);
+          expect(empty.nextCursor, isNull);
+          expect(empty.previousCursor, isNull);
         });
       });
 
@@ -1332,20 +1344,13 @@ void main() {
         'log', () async {
       late _TypedDriver driver;
       final log = StringBuffer();
-      final typed = _typed(
-        (name) => driver = _TypedDriver(
-          name,
-          failure: (_, bindings) =>
-              bindings.contains('zzz-word') ? '22P02' : null,
-        ),
-        log: log,
-      );
+      final typed = _typed((name) => driver = _TypedDriver(name), log: log);
       final page = await typed
           .table('items')
           .orderBy('id')
           .cursorPaginate(
             perPage: 2,
-            cursor: const Cursor({'id': 'zzz-word'}),
+            cursor: const Cursor({'id': 'refused'}),
             path: '/items',
           );
       expect(page.items, [
@@ -1354,10 +1359,70 @@ void main() {
       expect(page.previousCursor, isNull);
       expect(driver.statements, [afterId, firstPage]);
       expect(reported.allMatches('$log'), hasLength(1), reason: '$log');
-      expect('$log', contains('the first page was returned'));
-      expect('$log', contains('ERROR 22P02'));
-      // The value itself is not in the line.
-      expect('$log', isNot(contains('zzz-word')));
+    });
+
+    test('the line in the log names the connection, the code and the '
+        'ordered columns, and nothing of the value', () async {
+      // The database's message quotes the value it refused: a marker and
+      // ten thousand characters, as a client can put into a cursor.
+      const marker = 'zzz-marker';
+      final value = '$marker${'v' * 10000}';
+      final log = StringBuffer();
+      final typed = _typed(
+        (name) => _TypedDriver(
+          name,
+          failure: (_, bindings) => bindings.contains(value) ? '22P02' : null,
+        ),
+        log: log,
+      );
+      await typed
+          .table('items')
+          .orderBy('title')
+          .orderByDesc('id')
+          .cursorPaginate(
+            perPage: 2,
+            cursor: Cursor({'title': value, 'id': 3}),
+          );
+      final records = '$log'.trimRight().split('\n');
+      expect(records, hasLength(1));
+      // The record, after its time.
+      expect(
+        records.single,
+        matches(
+          RegExp(
+            r'^\S+ \[WARNING\] A cursor value the database refused; the '
+            r'first page was returned\. '
+            r'\{"connection":"pgsql","code":"22P02","columns":"title, id"\}$',
+          ),
+        ),
+      );
+      expect('$log', isNot(contains(marker)));
+      expect('$log', isNot(contains('vvv')));
+      expect('$log', isNot(contains('invalid input syntax')));
+      expect('$log', isNot(contains('SELECT')));
+      expect(records.single.length, lessThan(200));
+    });
+
+    test('the code and the columns of that line are cut at a fixed '
+        'length', () async {
+      final log = StringBuffer();
+      final typed = _typed((name) => _TypedDriver(name), log: log);
+      await typed.reportRefusedCursorValue(
+        QueryException('pgsql', 'SELECT 1', const [], _Refusal('C' * 500, '')),
+        columns: ['a' * 300, 'b' * 300],
+      );
+      expect('$log', contains('"code":"${'C' * 32}..."'));
+      expect('$log', contains('"columns":"${'a' * 256}..."'));
+      expect('$log', isNot(contains('bbb')));
+      expect('$log'.length, lessThan(500));
+      // An error that is none of the database's has no code.
+      log.clear();
+      await typed.reportRefusedCursorValue(
+        QueryException('pgsql', 'SELECT 1', const [], StateError('other')),
+        columns: ['id'],
+      );
+      expect('$log', contains('"code":"unknown"'));
+      expect('$log', isNot(contains('other')));
     });
 
     test('so is each code a value\'s text raises', () async {
@@ -1378,6 +1443,7 @@ void main() {
         expect(page.items, hasLength(1), reason: code);
         expect(driver.statements, [afterId, firstPage], reason: code);
         expect(reported.allMatches('$log'), hasLength(1), reason: code);
+        expect('$log', contains('"code":"$code"'), reason: code);
       }
     });
 
@@ -1416,7 +1482,7 @@ void main() {
             isA<QueryException>().having(
               (error) => '${error.previous}',
               'previous',
-              'ERROR $code',
+              startsWith('ERROR $code: '),
             ),
           ),
           reason: code,

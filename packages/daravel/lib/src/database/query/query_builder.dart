@@ -1105,8 +1105,8 @@ final class QueryBuilder {
   /// required: without them, or with a raw order, it is a [StateError]. And
   /// each must be a column of the rows under its own name: where it is not
   /// (not selected, selected under an alias, written in another case, a
-  /// path into a JSON column), the page that would issue a cursor is a
-  /// [StateError] naming it.
+  /// path into a JSON column), a page that holds rows is a [StateError]
+  /// naming it, whether or not it would issue a cursor.
   ///
   /// A walk by `next_cursor` visits every row only when the ordered columns
   /// together are unique and hold no `NULL` (`orderBy('id')`). A cursor
@@ -1165,9 +1165,21 @@ final class QueryBuilder {
           !await _db.isRefusedValue(error, connection: _connection)) {
         rethrow;
       }
-      _db.reportRefusedCursorValue(error);
+      await _db.reportRefusedCursorValue(
+        error,
+        columns: columns,
+        connection: _connection,
+      );
       from = null;
       rows = await _cursorRows(null, size);
+    }
+    // Every page with rows, also one that issues no cursor: a query whose
+    // rows lack an ordered column is told so before its table outgrows a
+    // page.
+    if (rows.isNotEmpty) {
+      for (final column in columns) {
+        _cursorValue(rows.first, column);
+      }
     }
     final forward = from?.pointsToNext ?? true;
     final hasMore = rows.length > size;

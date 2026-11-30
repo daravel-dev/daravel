@@ -396,6 +396,11 @@ final class PostgresDriver
   static bool isRefusedValue(Object error) =>
       error is pg.ServerException && refusedValueCodes.contains(error.code);
 
+  /// The SQLSTATE of [error], or null when it is not an error of the
+  /// server or carries none.
+  static String? errorCode(Object error) =>
+      error is pg.ServerException ? error.code : null;
+
   Future<void> _configure(pg.Connection connection) async {
     if (searchPath.isNotEmpty) {
       await connection.execute(searchPathStatement(searchPath));

@@ -381,15 +381,16 @@ void main() {
             expect(ids.toSet(), hasLength(ids.length), reason: label);
           }
         }
-        // Without an ordered column missing from the rows, a walk either
-        // issues no cursor or reads them all.
+        // With an ordered column that the rows do not hold, only a table
+        // without rows gives a page.
         if (absent.isNotEmpty) {
-          expect(walk.forward, hasLength(1), reason: label);
-          expect(count, lessThanOrEqualTo(perPage), reason: label);
+          expect(count, 0, reason: label);
+          expect(walk.forward, [isEmpty], reason: label);
         }
       } on StateError catch (error) {
         refused++;
         expect(absent, isNotEmpty, reason: '$label: $error');
+        expect(count, greaterThan(0), reason: label);
         expect(error.message, contains('[${absent.first}]'), reason: label);
       }
     }

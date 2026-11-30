@@ -327,6 +327,18 @@ void main() {
     );
   });
 
+  test('the code of an error is the server\'s number, without its '
+      'message', () {
+    final driver = MySqlDriver(host: 'x', database: 'y');
+    expect(
+      driver.errorCode(
+        const MySQLServerException("Incorrect DATE value: 'zzz-marker'", 1525),
+      ),
+      '1525',
+    );
+    expect(driver.errorCode(const FormatException('zzz-marker')), isNull);
+  });
+
   test('without the package registered, the error says what to add', () {
     final db = DatabaseManager(
       const DatabaseConfig(
