@@ -1134,12 +1134,15 @@ final class QueryBuilder {
     try {
       rows = await _cursorRows(from, size);
     } on QueryException catch (error) {
-      // A value the database refused as its column's type (a word for an
-      // integer column on PostgreSQL): not a cursor of this query.
+      // A value whose text the database refused as its column's type (a
+      // word for an integer column on PostgreSQL): not a cursor of this
+      // query. Any other failure, and any failure of a page read without a
+      // cursor, is thrown as it is.
       if (from == null ||
-          !await _db.isDataException(error, connection: _connection)) {
+          !await _db.isRefusedValue(error, connection: _connection)) {
         rethrow;
       }
+      _db.reportRefusedCursorValue(error);
       from = null;
       rows = await _cursorRows(null, size);
     }

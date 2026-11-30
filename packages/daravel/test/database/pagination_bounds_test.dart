@@ -60,22 +60,44 @@ Future<DatabaseManager> _database() async {
   return db;
 }
 
-/// A database that refuses a statement bound to the word `refused`, as a
-/// database with typed columns refuses a word for an integer column, and
-/// answers every other one with one row.
-final class _TypedDriver implements DatabaseDriver, DataExceptionErrors {
-  _TypedDriver(this.name, {this.dataException = true});
+/// What a database with typed columns raises for a statement: [code] is its
+/// SQLSTATE.
+final class _Refusal implements Exception {
+  const _Refusal(this.code);
+
+  final String code;
+
+  @override
+  String toString() => 'ERROR $code';
+}
+
+/// A database of [dialect] that fails a statement with the SQLSTATE
+/// [failure] gives for it and answers every other one with one row. It
+/// names its failures as the PostgreSQL driver names PostgreSQL's: a data
+/// exception is the whole class 22, a refused value one of
+/// [PostgresDriver.refusedValueCodes].
+final class _TypedDriver
+    implements DatabaseDriver, DataExceptionErrors, RefusedValueErrors {
+  _TypedDriver(
+    this.name, {
+    String? Function(String sql, List<Object?> bindings)? failure,
+    this.dialect = SqlDialect.postgres,
+  }) : failure = failure ?? _wordRefused;
+
+  /// A statement bound to the word `refused` fails as a word for an integer
+  /// column does (`22P02`).
+  static String? _wordRefused(String sql, List<Object?> bindings) =>
+      bindings.contains('refused') ? '22P02' : null;
 
   @override
   final String name;
 
-  /// Whether the refusal is one the driver calls a data exception.
-  final bool dataException;
+  @override
+  final SqlDialect dialect;
+
+  final String? Function(String sql, List<Object?> bindings) failure;
 
   final List<String> statements = [];
-
-  @override
-  SqlDialect get dialect => SqlDialect.postgres;
 
   @override
   bool get isConnected => true;
@@ -88,7 +110,12 @@ final class _TypedDriver implements DatabaseDriver, DataExceptionErrors {
 
   @override
   bool isDataException(Object error) =>
-      dataException && error is FormatException;
+      error is _Refusal && error.code.startsWith('22');
+
+  @override
+  bool isRefusedValue(Object error) =>
+      error is _Refusal &&
+      PostgresDriver.refusedValueCodes.contains(error.code);
 
   @override
   Future<List<Map<String, Object?>>> select(
@@ -96,8 +123,9 @@ final class _TypedDriver implements DatabaseDriver, DataExceptionErrors {
     List<Object?> bindings = const <Object?>[],
   ]) async {
     statements.add(sql);
-    if (bindings.contains('refused')) {
-      throw const FormatException('invalid input syntax for type integer');
+    final code = failure(sql, bindings);
+    if (code != null) {
+      throw _Refusal(code);
     }
     return [
       {'id': 1, 'title': 'a'},
@@ -121,16 +149,22 @@ final class _TypedDriver implements DatabaseDriver, DataExceptionErrors {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-DatabaseManager _typed(_TypedDriver Function(String name) driver) =>
-    DatabaseManager(
-      const DatabaseConfig(
-        defaultConnection: 'pgsql',
-        connections: {
-          'pgsql': ConnectionConfig(driver: 'pgsql', database: 'x'),
-        },
-      ),
-      drivers: {'pgsql': (name, _) => driver(name)},
-    );
+/// A manager of one connection, of the driver named [kind], to [driver]'s
+/// database, logging to [log].
+DatabaseManager _typed(
+  _TypedDriver Function(String name) driver, {
+  StringBuffer? log,
+  String kind = 'pgsql',
+}) => DatabaseManager(
+  DatabaseConfig(
+    defaultConnection: kind,
+    connections: {kind: ConnectionConfig(driver: kind, database: 'x')},
+  ),
+  logger: log == null
+      ? null
+      : Logger(out: log, err: log, minimumLevel: LogLevel.warning),
+  drivers: {kind: (name, _) => driver(name)},
+);
 
 /// [json] as a `cursor` value: unpadded base64url, as Laravel encodes one.
 String encoded(String json) =>
@@ -1212,59 +1246,237 @@ void main() {
     });
   });
 
-  group('a value the database refuses as its column\'s type', () {
-    test('is read as no cursor', () async {
+  group('a cursor value whose text the database refuses', () {
+    const reported = 'A cursor value the database refused';
+    const afterId =
+        r'SELECT * FROM "items" WHERE ("id" > $1) ORDER BY "id" ASC LIMIT $2';
+    const firstPage = r'SELECT * FROM "items" ORDER BY "id" ASC LIMIT $1';
+
+    test('is read as no cursor, with two statements and one line in the '
+        'log', () async {
       late _TypedDriver driver;
-      final typed = _typed((name) => driver = _TypedDriver(name));
+      final log = StringBuffer();
+      final typed = _typed(
+        (name) => driver = _TypedDriver(
+          name,
+          failure: (_, bindings) =>
+              bindings.contains('zzz-word') ? '22P02' : null,
+        ),
+        log: log,
+      );
       final page = await typed
           .table('items')
           .orderBy('id')
           .cursorPaginate(
             perPage: 2,
-            cursor: const Cursor({'id': 'refused'}),
+            cursor: const Cursor({'id': 'zzz-word'}),
             path: '/items',
           );
       expect(page.items, [
         {'id': 1, 'title': 'a'},
       ]);
       expect(page.previousCursor, isNull);
-      expect(driver.statements, [
-        r'SELECT * FROM "items" WHERE ("id" > $1) ORDER BY "id" ASC LIMIT $2',
-        r'SELECT * FROM "items" ORDER BY "id" ASC LIMIT $1',
-      ]);
+      expect(driver.statements, [afterId, firstPage]);
+      expect(reported.allMatches('$log'), hasLength(1), reason: '$log');
+      expect('$log', contains('the first page was returned'));
+      expect('$log', contains('ERROR 22P02'));
+      // The value itself is not in the line.
+      expect('$log', isNot(contains('zzz-word')));
     });
 
-    test('inside a transaction the page is read in a savepoint', () async {
-      late _TypedDriver driver;
-      final typed = _typed((name) => driver = _TypedDriver(name));
-      final page = await typed.transaction(
-        () => typed
+    test('so is each code a value\'s text raises', () async {
+      for (final code in PostgresDriver.refusedValueCodes) {
+        late _TypedDriver driver;
+        final log = StringBuffer();
+        final typed = _typed(
+          (name) => driver = _TypedDriver(
+            name,
+            failure: (sql, _) => sql.contains('WHERE') ? code : null,
+          ),
+          log: log,
+        );
+        final page = await typed
             .table('items')
             .orderBy('id')
-            .cursorPaginate(
-              perPage: 2,
-              cursor: const Cursor({'id': 'refused'}, pointsToNext: false),
-            ),
-      );
-      expect(page.items, hasLength(1));
-      expect(page.nextCursor, isNull);
-      expect(driver.statements, [
-        startsWith('SAVEPOINT '),
-        r'SELECT * FROM "items" WHERE ("id" < $1) ORDER BY "id" DESC LIMIT $2',
-        startsWith('ROLLBACK TO SAVEPOINT '),
-        r'SELECT * FROM "items" ORDER BY "id" ASC LIMIT $1',
-      ]);
+            .cursorPaginate(perPage: 2, cursor: const Cursor({'id': 7}));
+        expect(page.items, hasLength(1), reason: code);
+        expect(driver.statements, [afterId, firstPage], reason: code);
+        expect(reported.allMatches('$log'), hasLength(1), reason: code);
+      }
     });
 
-    test('another failure of the statement is thrown as it is', () async {
-      final typed = _typed((name) => _TypedDriver(name, dataException: false));
+    test('an error of the query itself on a cursor page is thrown after '
+        'one statement, and nothing is logged', () async {
+      // Division by zero, a floating point exception, a logarithm's
+      // argument, invalid JSON text, an array subscript, a string too
+      // long, a parameter value, the class without a condition, and an
+      // error outside the class.
+      for (final code in [
+        '22012',
+        '22P01',
+        '2201E',
+        '22032',
+        '2202E',
+        '22001',
+        '22023',
+        '22000',
+        'XX000',
+      ]) {
+        late _TypedDriver driver;
+        final log = StringBuffer();
+        final typed = _typed(
+          (name) => driver = _TypedDriver(
+            name,
+            failure: (sql, _) => sql.contains('WHERE') ? code : null,
+          ),
+          log: log,
+        );
+        await expectLater(
+          typed
+              .table('items')
+              .orderBy('id')
+              .cursorPaginate(perPage: 2, cursor: const Cursor({'id': 7})),
+          throwsA(
+            isA<QueryException>().having(
+              (error) => '${error.previous}',
+              'previous',
+              'ERROR $code',
+            ),
+          ),
+          reason: code,
+        );
+        expect(driver.statements, [afterId], reason: code);
+        expect('$log', isEmpty, reason: code);
+      }
+    });
+
+    test('a page read without a cursor that fails is thrown after one '
+        'statement', () async {
+      // No cursor, and a cursor that is none of the query: the failure is
+      // the first page's own, whatever its code.
+      for (final cursor in [
+        null,
+        const Cursor({'other': 1}),
+      ]) {
+        late _TypedDriver driver;
+        final log = StringBuffer();
+        final typed = _typed(
+          (name) => driver = _TypedDriver(name, failure: (_, _) => '22P02'),
+          log: log,
+        );
+        await expectLater(
+          typed
+              .table('items')
+              .orderBy('id')
+              .cursorPaginate(perPage: 2, cursor: cursor),
+          throwsA(isA<QueryException>()),
+        );
+        expect(driver.statements, [firstPage]);
+        expect('$log', isEmpty);
+      }
+    });
+
+    test('a first page that fails after a refused cursor is thrown as its '
+        'own failure', () async {
+      late _TypedDriver driver;
+      final typed = _typed(
+        (name) => driver = _TypedDriver(
+          name,
+          failure: (sql, _) => sql.contains('WHERE') ? '22P02' : 'XX000',
+        ),
+      );
       await expectLater(
         typed
             .table('items')
             .orderBy('id')
-            .cursorPaginate(cursor: const Cursor({'id': 'refused'})),
-        throwsA(isA<QueryException>()),
+            .cursorPaginate(perPage: 2, cursor: const Cursor({'id': 7})),
+        throwsA(
+          isA<QueryException>().having((error) => error.sql, 'sql', firstPage),
+        ),
       );
+      expect(driver.statements, [afterId, firstPage]);
+    });
+
+    test('PostgreSQL, inside a transaction: a cursor page is read in a '
+        'savepoint, a page without a cursor is not', () async {
+      late _TypedDriver driver;
+      final typed = _typed((name) => driver = _TypedDriver(name));
+      QueryBuilder items() => typed.table('items').orderBy('id');
+      await typed.transaction(() async {
+        driver.statements.clear();
+        await items().cursorPaginate(cursor: const Cursor({'id': 7}));
+        expect(driver.statements, [
+          startsWith('SAVEPOINT '),
+          afterId,
+          startsWith('RELEASE SAVEPOINT '),
+        ]);
+
+        driver.statements.clear();
+        final page = await items().cursorPaginate(
+          cursor: const Cursor({'id': 'refused'}, pointsToNext: false),
+        );
+        expect(page.items, hasLength(1));
+        expect(page.nextCursor, isNull);
+        expect(driver.statements, [
+          startsWith('SAVEPOINT '),
+          r'SELECT * FROM "items" WHERE ("id" < $1) ORDER BY "id" DESC '
+              r'LIMIT $2',
+          startsWith('ROLLBACK TO SAVEPOINT '),
+          firstPage,
+        ]);
+
+        driver.statements.clear();
+        await items().cursorPaginate();
+        expect(driver.statements, [firstPage]);
+      });
+    });
+
+    test('PostgreSQL, outside a transaction: no savepoint', () async {
+      late _TypedDriver driver;
+      final typed = _typed((name) => driver = _TypedDriver(name));
+      await typed
+          .table('items')
+          .orderBy('id')
+          .cursorPaginate(cursor: const Cursor({'id': 7}));
+      expect(driver.statements, [afterId]);
+    });
+
+    test('MySQL, inside a transaction: no savepoint, with or without a '
+        'refusal', () async {
+      late _TypedDriver driver;
+      final typed = _typed(
+        (name) => driver = _TypedDriver(name, dialect: SqlDialect.mysql),
+        kind: 'mysql',
+      );
+      QueryBuilder items() => typed.table('items').orderBy('id');
+      const after =
+          'SELECT * FROM `items` WHERE (`id` > ?) ORDER BY `id` ASC LIMIT ?';
+      await typed.transaction(() async {
+        driver.statements.clear();
+        await items().cursorPaginate(cursor: const Cursor({'id': 7}));
+        expect(driver.statements, [after]);
+
+        driver.statements.clear();
+        await items().cursorPaginate(cursor: const Cursor({'id': 'refused'}));
+        expect(driver.statements, [
+          after,
+          'SELECT * FROM `items` ORDER BY `id` ASC LIMIT ?',
+        ]);
+      });
+    });
+
+    test('SQLite, inside a transaction: no savepoint', () async {
+      await db.transaction(() async {
+        queries.clear();
+        final page = await items()
+            .orderBy('id')
+            .cursorPaginate(perPage: 2, cursor: const Cursor({'id': 2}));
+        expect(page.items.map((row) => row['id']), [3, 4]);
+        expect(
+          [for (final query in queries) query.sql],
+          ['SELECT * FROM "items" WHERE ("id" > ?) ORDER BY "id" ASC LIMIT ?'],
+        );
+      });
     });
 
     test('on PostgreSQL NULL sorts last: none follows it ascending, every '
