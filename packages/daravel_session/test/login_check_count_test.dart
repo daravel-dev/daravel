@@ -241,6 +241,8 @@ void main() {
         .create();
     await app.boot();
     hash = await app.run(() => Hash.manager);
+    hash.recordChecks = true;
+    own.recordChecks = true;
     await app.run(() async {
       await App.make<Migrator>().run();
       final accounts = <String, String?>{
