@@ -18,16 +18,9 @@ typedef _Row = ({
 });
 
 /// The output of `tool/validation/laravel_attribute_names.php`, run in
-/// Laravel.
+/// Laravel 13.44.1 on PHP 8.4.28. The test reads the file and needs no PHP.
 const String _measured =
     'test/validation/fixtures/laravel_attribute_names.json';
-
-/// The same rows with the errors Laravel 13.44.1 is expected to give, from
-/// reading `getDisplayableAttribute` and what it calls at the tag v13.44.1:
-/// read only while [_measured] does not exist, and deleted once it does.
-const String _expected =
-    'test/validation/fixtures/'
-    'laravel_attribute_names.expected-from-source.json';
 
 /// Where Daravel names a field differently from Laravel, by the reason and
 /// the rows (as [_Row.input]). The golden found them; none was changed with
@@ -85,13 +78,11 @@ const Map<String, List<String>> _knownDifferences = {
 /// `:attribute` and in the `:other`, `:values` and `:date` of the rules that
 /// name another field. The test reads the file and needs no PHP.
 void main() {
-  final measured = File(_measured).existsSync();
-  final golden = jsonDecode(
-    File(measured ? _measured : _expected).readAsStringSync(),
-  ) as Map<String, Object?>;
+  final golden =
+      jsonDecode(File(_measured).readAsStringSync()) as Map<String, Object?>;
   // Until the generator has run in Laravel, the rows are what its source
   // says, and every test here says so in its name.
-  final origin = measured ? 'Laravel' : 'Laravel as expected from its source';
+  const origin = 'Laravel';
   final rows = <_Row>[
     for (final row in (golden['rows']! as List<Object?>).cast<List<Object?>>())
       (
@@ -138,12 +129,7 @@ void main() {
   }
 
   test('the golden holds the grid ($origin)', () {
-    if (measured) {
-      expect(golden['laravel'], startsWith('13.'));
-    } else {
-      expect(golden['laravel'], isNull);
-      expect(golden['provisional'], startsWith('Not measured.'));
-    }
+    expect(golden['laravel'], startsWith('13.'));
     expect(rows, hasLength(125));
     expect({for (final row in rows) row.input}, hasLength(rows.length));
     expect(rows.where((row) => row.errors.isEmpty), isEmpty);
