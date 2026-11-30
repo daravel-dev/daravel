@@ -1817,6 +1817,17 @@ final class DistinctRule extends Rule {
   /// `distinct:ignore_case`: strings equal whatever their case.
   final bool ignoreCase;
 
+  /// The depth to which 1.27.8 compared a list or map by its content. It is
+  /// not read any more: `distinct` reads nothing below the last part of its
+  /// pattern, however deep a value is. The name stays so that code written
+  /// against 1.27.8 compiles.
+  @Deprecated(
+    'Not read any more: distinct reads nothing below the last part of its '
+    'pattern. The name stays only so that code written against 1.27.8 '
+    'compiles.',
+  )
+  static const int distinctKeyDepth = 512;
+
   @override
   String get name => 'distinct';
 
