@@ -148,7 +148,7 @@ application, so agents see the application as it is, not a guess:
 | `db_query` | One `SELECT`/`WITH`/`EXPLAIN` statement, at most 100 rows by default; always rolled back, read-only in the database (SQLite `query_only`, PostgreSQL `READ ONLY`, MySQL and MariaDB `START TRANSACTION READ ONLY`) and stopped after 10 seconds; `GET_LOCK` is refused on MySQL. On a shared database, give the connection a user that can only read |
 | `read_logs`, `last_error` | The newest records of the daily log files (`LOG_STACK` with `daily`), or the newest error |
 | `conventions` | Registries, generators, the model pattern, time, locked Laravel formats, lint rules |
-| `docs_search` | The best sections of this guide, for the installed version |
+| `docs_search` | The best sections of this guide, for the installed version. When no section has every word of the query, the closest sections, each with the words it lacks under `missing`. A long section is cut where the query matches |
 | `run_command` | Runs a dartisan command (`--allow-write` only) |
 
 It is read-only unless started with `--allow-write`. Even then,
