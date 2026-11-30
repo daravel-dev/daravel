@@ -105,7 +105,7 @@ The form is that of Laravel's `Str::limit($value, 255)` (`src/Illuminate/Support
 
 ### 5. Message placeholders: a name or a value put into a message is not read for placeholders again
 
-Laravel fills a validation message in steps, and each step reads the whole message so far (`src/Illuminate/Validation/Concerns/FormatsMessages.php`, tag `v13.44.1`): `makeReplacements` first calls `replaceAttributePlaceholder`, which puts the displayable name of the attribute in place of `:attribute` with `str_replace`, and then the replacer of the rule, another `str_replace` over the message that now holds that name. For `between` the replacer is `replaceBetween` (`src/Illuminate/Validation/Concerns/ReplacesAttributes.php`, the same tag), which replaces `:min` and `:max`. So text in a name or in a value that has the form of a placeholder of a later step is replaced as well. This is read from the source at that tag, not taken from a run. Daravel did the same up to this revision.
+Laravel fills a validation message in steps, and each step reads the whole message so far (`src/Illuminate/Validation/Concerns/FormatsMessages.php`, tag `v13.44.1`): `makeReplacements` first calls `replaceAttributePlaceholder`, which puts the displayable name of the attribute in place of `:attribute` with `str_replace`, and then the replacer of the rule, another `str_replace` over the message that now holds that name. For `between` the replacer is `replaceBetween` (`src/Illuminate/Validation/Concerns/ReplacesAttributes.php`, the same tag), which replaces `:min` and `:max`. So text in a name or in a value that has the form of a placeholder of a later step is replaced as well. This is read from the source at that tag, and the example below was run in Laravel 13.44.1 on PHP 8.4.28 with that result. Daravel did the same up to this revision.
 
 From this revision Daravel looks for a placeholder in the text of the template only. The order is as before: `:attribute` first, then each parameter of the rule in its order, and where two names start at the same place (`:value` and `:values`) the earlier one is replaced. A name or a value that was put in stays as it is written:
 
@@ -124,7 +124,7 @@ Validator(
 
 | | The message |
 | :-- | :-- |
-| Laravel 13.44.1 (from the source, not run) | `The Range (min5) field must be between 1 and 5.` |
+| Laravel 13.44.1 (run on PHP 8.4.28) | `The Range (min5) field must be between 1 and 5.` |
 | Daravel before this revision | `The Range (min5) field must be between 1 and 5.` |
 | Daravel from this revision | `The Range (min:max) field must be between 1 and 5.` |
 
