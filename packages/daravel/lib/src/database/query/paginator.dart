@@ -11,8 +11,10 @@ import '../../http/request.dart';
 import '../../http/response.dart';
 
 /// Resolves pagination input from the current request, like Laravel's
-/// `PaginationState` (page from the query string, path from
-/// `$request->url()`). Outside a request it falls back to page 1 and `/`.
+/// `PaginationState` (path from `$request->url()`). The page and the cursor
+/// are read from the query string only; Laravel reads them from
+/// `$request->input()`, which also holds the body, after the application's
+/// middleware. Outside a request it falls back to page 1 and `/`.
 abstract final class Pagination {
   static Request? _request() {
     try {
@@ -23,16 +25,20 @@ abstract final class Pagination {
   }
 
   /// The largest number of rows a page skips (`2^62`): the `OFFSET` of a
-  /// page further on than this is this number, so the statement and the sum
-  /// of its `LIMIT` and `OFFSET` stay 64-bit integers on every database.
-  /// The page number a paginator reports is the one asked for.
+  /// page further on than this is this number, a 64-bit integer on every
+  /// database. In `paginate()` and `simplePaginate()`, whose page size is
+  /// at most [maxPerPage], the sum of `LIMIT` and `OFFSET` is one too.
+  /// `QueryBuilder.forPage` bounds its offset by this number and takes its
+  /// page size as it is. The page number a paginator reports is the one
+  /// asked for.
   static const int maxOffset = 0x4000000000000000;
 
   /// The largest page size (`2^31 - 1`); a larger one is read as this.
   static const int maxPerPage = 0x7FFFFFFF;
 
-  /// `?page=` of the current request, read as Laravel's `PaginationState`
-  /// reads it ([pageOf]): 1 when it is missing or no page number.
+  /// `?page=` of the current request's query string, read by the rule
+  /// Laravel's `PaginationState` applies to its input ([pageOf]): 1 when it
+  /// is missing or no page number.
   static int resolvePage([String pageName = 'page']) =>
       pageOf(_request()?.query[pageName]);
 
@@ -126,7 +132,7 @@ abstract final class Pagination {
   static Map<String, String> resolveQuery() =>
       _request()?.query ?? const <String, String>{};
 
-  /// `?cursor=` of the current request.
+  /// `?cursor=` of the current request's query string ([Cursor.decode]).
   static Cursor? resolveCursor([String cursorName = 'cursor']) =>
       Cursor.decode(_request()?.query[cursorName]);
 }
@@ -419,6 +425,10 @@ final class Cursor {
   /// `_pointsToNextItems`, as Laravel's `Cursor::fromEncoded` reads it. The
   /// direction is that entry's truth in PHP (`false`, `0`, `''`, `'0'`,
   /// `null` and an empty list or object point to the previous items).
+  ///
+  /// The base64 is read more strictly than PHP's `base64_decode` reads it:
+  /// a character outside the alphabet (a space, a line feed, `!`), which
+  /// PHP skips, makes the value no cursor here.
   static Cursor? decode(String? encoded) {
     if (encoded == null || encoded.isEmpty) {
       return null;

@@ -1061,8 +1061,8 @@ final class ModelQuery<T extends Model> {
 
   /// A page of models with the total count, in Laravel's paginator JSON;
   /// [perPage] defaults to the model's `perPage` (also for 0, as in
-  /// Laravel), [page] to the request's `?page=`. Every page number and size
-  /// gives a page, as [QueryBuilder.paginate] reads them.
+  /// Laravel), [page] to the request's `?page=`. A page number and a page
+  /// size out of range are read as [QueryBuilder.paginate] reads them.
   Future<LengthAwarePaginator<T>> paginate({
     int? page,
     int? perPage,
@@ -1124,9 +1124,12 @@ final class ModelQuery<T extends Model> {
   }
 
   /// A page of models after [cursor] (default: the request's `?cursor=`),
-  /// ordered by the query's order columns: fast on large tables, as no rows
-  /// are skipped. Laravel's `cursorPaginate` JSON. A cursor gives a page
-  /// whatever it holds, as [QueryBuilder.cursorPaginate] reads it.
+  /// ordered by the query's order columns: fast on large tables, as the
+  /// database reads no rows to skip them. Laravel's `cursorPaginate` JSON.
+  /// The cursor is read as [QueryBuilder.cursorPaginate] reads it, and what
+  /// is said there holds here: each ordered column must be a column of the
+  /// rows, and a walk visits every row only when the ordered columns
+  /// together are unique and hold no `NULL`.
   Future<CursorPaginator<T>> cursorPaginate({
     int? perPage,
     Cursor? cursor,

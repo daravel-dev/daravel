@@ -860,20 +860,33 @@ simple pagination, and cursors encoded like Laravel's `Cursor::encode()` so
 a cursor issued by either framework works in the other. Use
 `withQueryString()` or `appends({...})` to keep extra query parameters.
 
-Every page number, page size and cursor gives a page. A `?page=` is read as
-Laravel reads it: a whole number written in digits, without a leading zero,
-with an optional sign and spaces around it. Anything else (`010`, `0x10`,
-`1e2`), a missing value and a number below 1 read as page 1, and a page
-beyond the last one is an empty page with the metadata of the request. A
-`page:` of 0 passed in code reads the request's, and `perPage:` is read as
-at least 1 and at most `Pagination.maxPerPage`; the paginator's `per_page`
-is the size used. A `?cursor=` that cannot be read is no cursor, so the
+A `?page=` is read from the query string by the rule Laravel's paginator
+applies to its input: a whole number written in digits, without a leading
+zero, with an optional sign and spaces around it. Anything else (`010`,
+`0x10`, `1e2`), a missing value and a number below 1 read as page 1, and a
+page beyond the last one is an empty page with the metadata of the request.
+A `page:` of 0 passed in code reads the request's, and `perPage:` is read
+as at least 1 and at most `Pagination.maxPerPage`; the paginator's
+`per_page` is the size used. In a Laravel application the middleware may
+change the value before the paginator reads it (the default one trims it),
+and the page may come from the body; Daravel reads the query string only.
+
+`cursorPaginate()` needs each ordered column in the rows under its own
+name, or the page that would issue a cursor is a `StateError`. A walk by
+`next_cursor` visits every row only when the ordered columns together are
+unique and hold no `NULL` (`orderBy('id')`): rows that hold `NULL` in an
+ordered column are left out where the database sorts `NULL` after the
+values (descending on SQLite, MySQL and MariaDB, ascending on PostgreSQL),
+and the walk ends.
+
+A `?cursor=` that is not one of the query is read as no cursor, so the
 first page: one that is not base64 of a JSON object with
 `_pointsToNextItems`, one without a value for a column the query orders by,
-one with a list or a map as such a value, and one whose value the database
-does not read as its column's type. A cursor for a row whose ordered column
-holds `NULL` continues after that row, in the order the database sorts
-`NULL`.
+and one with a list or a map as such a value. A cursor whose value is of
+another type than its column gives the first page where the database
+refuses the value (PostgreSQL; this costs a second statement and is logged
+as a warning), and the page of the database's own comparison where it
+compares across types (SQLite, and MySQL for most types).
 
 ## Laravel equivalents
 

@@ -150,4 +150,168 @@ void cursorValueTests(DatabaseOpener open) {
     expect(count, 8);
     expect(await rows().count(), 8);
   });
+
+  for (final MapEntry(key: name, value: query) in orders.entries) {
+    test('by $name: a walk ends, shows no row twice, and leaves out only '
+        'rows that hold NULL', () async {
+      final all = await query().get();
+      final order = [for (final row in all) row['id']];
+      for (var perPage = 1; perPage <= 4; perPage++) {
+        final seen = <Object?>[];
+        var pages = 0;
+        var page = await query().cursorPaginate(perPage: perPage);
+        seen.addAll(ids(page));
+        while (page.nextCursor != null) {
+          expect(
+            ++pages,
+            lessThanOrEqualTo(order.length + 2),
+            reason: 'page size $perPage',
+          );
+          page = await query().cursorPaginate(
+            perPage: perPage,
+            cursor: sent(page.nextCursor),
+          );
+          seen.addAll(ids(page));
+        }
+        // In the database's order, each row once at most.
+        expect(seen, [
+          for (final id in order)
+            if (seen.contains(id)) id,
+        ], reason: 'page size $perPage');
+        // What is left out holds NULL where the walk is ordered.
+        for (final row in all) {
+          if (!seen.contains(row['id'])) {
+            expect(row['title'], isNull, reason: 'page size $perPage: $row');
+          }
+        }
+      }
+    });
+  }
+
+  group('columns of other types', () {
+    const columns = ['seen_at', 'born_on', 'active', 'price'];
+
+    setUp(() async {
+      final schema = await freshSchema(db, ['cursor_typed']);
+      await schema.create('cursor_typed', (t) {
+        t.id();
+        t.timestamp('seen_at');
+        t.date('born_on');
+        t.boolean('active');
+        t.decimal('price', precision: 8, scale: 2);
+      });
+      await db.table('cursor_typed').insert([
+        for (var id = 1; id <= 5; id++)
+          {
+            'id': id,
+            'seen_at': '2026-01-0$id 10:00:00',
+            'born_on': '2000-0${6 - id}-15',
+            'active': id.isOdd ? 1 : 0,
+            'price': id * 2.5,
+          },
+      ]);
+    });
+    tearDown(() => freshSchema(db, ['cursor_typed']));
+
+    QueryBuilder typed() => db.table('cursor_typed');
+
+    test('a walk by each of them visits every row', () async {
+      for (final column in columns) {
+        for (final direction in ['asc', 'desc']) {
+          QueryBuilder query() =>
+              typed().orderBy(column, direction).orderBy('id');
+          final order = [for (final row in await query().get()) row['id']];
+          final seen = <Object?>[];
+          var page = await query().cursorPaginate(perPage: 2);
+          seen.addAll(ids(page));
+          var pages = 0;
+          while (page.nextCursor != null && pages++ < 7) {
+            page = await query().cursorPaginate(
+              perPage: 2,
+              cursor: sent(page.nextCursor),
+            );
+            seen.addAll(ids(page));
+          }
+          expect(seen, order, reason: '$column $direction');
+        }
+      }
+    });
+
+    test('a value of another type than the column gives a page: the first '
+        'one where the database refuses the value, the one of its own '
+        'comparison where it does not', () async {
+      final statements = <String>[];
+      db.listen((query) => statements.add(query.sql));
+      // A word, a number, a bool, a date that is none, a date out of
+      // range, the empty text, a float.
+      final values = <String, List<Object?>>{
+        'seen_at': [
+          'abc',
+          12345,
+          true,
+          '2026-02-30 00:00:00',
+          '9999-99-99 99:99:99',
+          '',
+          2.5,
+        ],
+        'born_on': ['abc', 12345, false, '2026-13-01', '9999-99-99', '', 2.5],
+        'active': ['abc', 12345, '2026-01-01', '', 2.5],
+        'price': ['abc', true, '2026-01-01', '', 1e30, '12abc'],
+      };
+      final firstPage = ids(
+        await typed().orderBy('id').cursorPaginate(perPage: 2),
+      );
+      for (final MapEntry(key: column, value: wrong) in values.entries) {
+        final refused = <String>[];
+        final compared = <String>[];
+        for (final value in wrong) {
+          for (final pointsToNext in [true, false]) {
+            final reason = '$column ${jsonEncode(value)} $pointsToNext';
+            statements.clear();
+            final CursorPaginator<Map<String, Object?>> page;
+            try {
+              page = await typed()
+                  .orderBy(column)
+                  .orderBy('id')
+                  .cursorPaginate(
+                    perPage: 2,
+                    cursor: sent(
+                      Cursor({
+                        column: value,
+                        'id': 3,
+                      }, pointsToNext: pointsToNext),
+                    ),
+                  );
+            } on Object catch (error) {
+              fail('$reason: $error');
+            }
+            expect(page.items.length, lessThanOrEqualTo(2), reason: reason);
+            expect(
+              ids(page).every((id) => id is int && id >= 1 && id <= 5),
+              isTrue,
+              reason: reason,
+            );
+            expect(jsonEncode(page.toJson()), isNotEmpty, reason: reason);
+            // A refused value leaves the first page's statement as the
+            // only one that ran to its end.
+            if (statements.last.toLowerCase().contains(' where ')) {
+              compared.add(jsonEncode(value));
+            } else {
+              refused.add(jsonEncode(value));
+              expect(page.items, hasLength(2), reason: reason);
+              expect(page.previousCursor, isNull, reason: reason);
+            }
+          }
+        }
+        // Which of the two the database did, for the record of the run.
+        // ignore: avoid_print
+        print(
+          '${db.config.defaultConnection} $column: refused '
+          '${refused.toSet().join(' ')}; compared '
+          '${compared.toSet().join(' ')}',
+        );
+      }
+      expect(firstPage, hasLength(2));
+    });
+  });
 }

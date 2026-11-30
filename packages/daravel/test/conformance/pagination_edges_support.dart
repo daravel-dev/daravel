@@ -149,9 +149,12 @@ String encodeCursorText(String text) => base64Url
 }
 
 /// Whether two decoded JSON values are the same: a map key for key in the
-/// same order, a list item for item, a number by its value (`1e20` and
-/// `100000000000000000000.0` are one number, however each side prints it),
+/// same order, a list item for item, a number by its kind and its value,
 /// anything else by equality.
+///
+/// An integer equals an integer and a float a float: `2` and `2.0` are two
+/// things, as they are two bindings. However each side prints a float,
+/// `1.0e+20` and `100000000000000000000.0` are one.
 bool sameJson(Object? a, Object? b) => switch ((a, b)) {
   (final Map<Object?, Object?> a, final Map<Object?, Object?> b) =>
     a.length == b.length &&
@@ -161,7 +164,7 @@ bool sameJson(Object? a, Object? b) => switch ((a, b)) {
     a.length == b.length &&
         [for (var i = 0; i < a.length; i++) i]
             .every((i) => sameJson(a[i], b[i])),
-  (final num a, final num b) => a == b,
+  (final num a, final num b) => (a is int) == (b is int) && a == b,
   _ => a == b,
 };
 
@@ -306,8 +309,8 @@ final class EdgeApp {
 
 const _nullInCursor =
     'Laravel raises InvalidArgumentException ("Illegal operator and value '
-    'combination.") for a cursor that holds null; Daravel continues after '
-    'the rows that hold NULL, in the order the database sorts it';
+    'combination.") for a cursor that holds null; Daravel compares it as '
+    'the database sorts NULL and gives the rows after that row';
 const _columnMissing =
     'Laravel raises UnexpectedValueException ("Unable to find parameter") '
     'for a cursor without a value for an ordered column; Daravel reads it '
