@@ -191,31 +191,52 @@ void main() {
     });
   }
 
+  // A list, a map or an object of the other field equals no rule value as
+  // PHP's loose `==` compares them. It is taken for `true` under a
+  // `boolean` rule on the other field, which it then fails as well, as in
+  // Laravel: that is where its text reaches a message.
+  Future<String> shownAsTrue(
+    ({String name, Rule Function(String value) rule, Object? x, String before})
+    c,
+    Object? b,
+  ) async {
+    final errors = await Validator(
+      {'b': b, if (c.x != '#absent') 'x': c.x},
+      {
+        'b': 'boolean',
+        'x': [c.rule('true')],
+      },
+    ).run();
+    expect(errors.keys, unorderedEquals(['b', 'x']), reason: c.name);
+    final message = errors['x']!.single;
+    expect(message, startsWith(c.before), reason: c.name);
+    expect(message, endsWith('.'), reason: c.name);
+    return message.substring(c.before.length, message.length - 1);
+  }
+
   test('a list or a map of the other field is still "array"', () async {
-    // `required_if` never matches an array, so the five others.
     final list = List<Object?>.generate(300, (i) => i);
     final map = <String, Object?>{for (var i = 0; i < 300; i++) 'k$i': i};
     expect('$list'.length, greaterThan(255));
-    for (final c in dependent.skip(1)) {
-      expect(await shown(c, list, '$list'), 'array');
-      expect(await shown(c, map, '$map'), 'array');
+    for (final c in dependent) {
+      expect(await shownAsTrue(c, list), 'array');
+      expect(await shownAsTrue(c, map), 'array');
     }
   });
 
   test('an object of the other field is limited by its text', () async {
     // In a Validator built in code the input can be any object. It is
-    // shown as its `toString()`; `required_if` never matches one, so the
-    // five others.
-    final text = 'o' * 5000;
-    for (final c in dependent.skip(1)) {
-      expect(await shown(c, const _Text(5000), text), '${'o' * 255}...');
-      expect(await shown(c, const _Text(255), 'o' * 255), 'o' * 255);
+    // shown as its `toString()`.
+    for (final c in dependent) {
+      expect(await shownAsTrue(c, const _Text(5000)), '${'o' * 255}...');
+      expect(await shownAsTrue(c, const _Text(255)), 'o' * 255);
     }
     final errors = await Validator(
       {'b': const _Text(5000), 'x': 'no'},
       {
+        'b': 'boolean',
         'x': [
-          Rules.acceptedIf('b', [text]),
+          Rules.acceptedIf('b', ['true']),
         ],
       },
     ).run();
