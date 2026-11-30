@@ -1,9 +1,20 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
+
+/// A model with the timestamp columns, for `latest()`.
+final class Dated extends Model {
+  static final ModelDefinition<Dated> definition = ModelDefinition<Dated>(
+    table: 'dated',
+    factory: Dated.new,
+  );
+  @override
+  ModelDefinition<Dated> get modelDefinition => Dated.definition;
+}
 
 final class Item extends Model {
   static final ModelDefinition<Item> definition = ModelDefinition<Item>(
@@ -85,7 +96,16 @@ final class _TypedDriver
     this.name, {
     String? Function(String sql, List<Object?> bindings)? failure,
     this.dialect = SqlDialect.postgres,
+    this.rows = const [
+      {'id': 1, 'title': 'a'},
+    ],
   }) : failure = failure ?? _wordRefused;
+
+  /// The rows every statement that does not fail answers with.
+  final List<Map<String, Object?>> rows;
+
+  /// The bindings of each statement, beside [statements].
+  final List<List<Object?>> bindings = [];
 
   /// A statement bound to the word `refused` fails as a word for an integer
   /// column does (`22P02`).
@@ -129,13 +149,12 @@ final class _TypedDriver
     List<Object?> bindings = const <Object?>[],
   ]) async {
     statements.add(sql);
+    this.bindings.add(List.of(bindings));
     final code = failure(sql, bindings);
     if (code != null) {
       throw _Refusal(code, bindings.whereType<String>().join(', '));
     }
-    return [
-      {'id': 1, 'title': 'a'},
-    ];
+    return [for (final row in rows) Map.of(row)];
   }
 
   @override
@@ -153,6 +172,52 @@ final class _TypedDriver
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// A PostgreSQL-dialect database of one table, `times`, whose five rows are
+/// a tenth of a second apart, read as the PostgreSQL driver gives a
+/// `timestamp` column. It answers a statement ordered by `seen_at`: a bound
+/// text is read as a timestamp, as the server reads one, and the last
+/// binding is the limit.
+final class _Timestamps extends _TypedDriver {
+  _Timestamps(super.name);
+
+  static final List<DateTime> _times = [
+    for (var i = 0; i < 5; i++) DateTime.utc(2026, 1, 1, 10, 0, 0, i * 100),
+  ];
+
+  @override
+  Future<List<Map<String, Object?>>> select(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) async {
+    statements.add(sql);
+    this.bindings.add(List.of(bindings));
+    final descending = sql.contains('ORDER BY "seen_at" DESC');
+    var times = descending ? _times.reversed.toList() : _times;
+    if (sql.contains('WHERE')) {
+      final from = DateTime.parse(
+        '${'${bindings.first}'.replaceFirst(' ', 'T')}Z',
+      );
+      times = [
+        for (final time in times)
+          if (descending ? time.isBefore(from) : time.isAfter(from)) time,
+      ];
+    }
+    return [
+      for (final time in times.take(bindings.last! as int))
+        {
+          'id': _times.indexOf(time) + 1,
+          // PostgreSQL's text of a timestamp: no fraction when it is zero,
+          // and no trailing zeros.
+          'seen_at': DatabaseDateTime(
+            time,
+            '2026-01-01 10:00:00'
+            '${time.millisecond == 0 ? '' : '.${time.millisecond ~/ 100}'}',
+          ),
+        },
+    ];
+  }
 }
 
 /// A manager of one connection, of the driver named [kind], to [driver]'s
@@ -1640,6 +1705,258 @@ void main() {
         r'SELECT * FROM "items" WHERE (("title" IS NULL AND ("id" IS NOT '
         r'NULL))) ORDER BY "title" ASC, "id" DESC LIMIT $1',
       );
+    });
+  });
+
+  group('the values a cursor holds', () {
+    /// The JSON a cursor is the base64 of.
+    Object? written(Cursor cursor) => jsonDecode(
+      utf8.decode(base64Url.decode(base64Url.normalize(cursor.encode()))),
+    );
+
+    /// A page of one row from a database whose rows hold [value] in `at`,
+    /// then the page after it: the cursor, and what the second statement
+    /// bound.
+    Future<(Cursor, List<Object?>)> nextAfter(Object? value) async {
+      late _TypedDriver driver;
+      final typed = _typed(
+        (name) => driver = _TypedDriver(
+          name,
+          rows: [
+            {'id': 1, 'at': value},
+            {'id': 2, 'at': value},
+          ],
+        ),
+      );
+      QueryBuilder query() => typed.table('items').orderBy('at').orderBy('id');
+      final page = await query().cursorPaginate(perPage: 1);
+      final cursor = page.nextCursor!;
+      // As a client sends it back.
+      await query().cursorPaginate(
+        perPage: 1,
+        cursor: Cursor.decode(cursor.encode()),
+      );
+      expect(
+        driver.statements.last,
+        r'SELECT * FROM "items" WHERE ("at" > $1 OR ("at" = $2 AND '
+        r'("id" > $3))) ORDER BY "at" ASC, "id" ASC LIMIT $4',
+      );
+      return (cursor, driver.bindings.last);
+    }
+
+    test('a date of PostgreSQL is held as the database\'s text of it, '
+        'fraction and offset included', () async {
+      for (final text in [
+        '2026-01-01 10:00:00',
+        '2026-01-01 10:00:00.1',
+        '2026-01-01 10:00:00.123456',
+        '2026-01-01 10:00:00.123456+00',
+        '2026-01-01',
+      ]) {
+        final date = DatabaseDateTime(
+          DateTime.utc(2026, 1, 1, 10, 0, 0, 123, 456),
+          text,
+        );
+        final (cursor, bound) = await nextAfter(date);
+        expect(cursor.values, {'at': text, 'id': 1}, reason: text);
+        expect(written(cursor), {
+          'at': text,
+          'id': 1,
+          '_pointsToNextItems': true,
+        }, reason: text);
+        expect(bound, [text, text, 1, 2], reason: text);
+      }
+    });
+
+    test('another date is held as the framework writes dates, to the '
+        'second', () async {
+      final (cursor, bound) = await nextAfter(
+        DateTime.utc(2026, 1, 2, 3, 4, 5, 678, 901),
+      );
+      expect(cursor.values, {'at': '2026-01-02 03:04:05', 'id': 1});
+      expect(bound, ['2026-01-02 03:04:05', '2026-01-02 03:04:05', 1, 2]);
+      // A local time is written in UTC, as a binding is.
+      final local = DateTime.fromMillisecondsSinceEpoch(1767323045000);
+      final (inUtc, _) = await nextAfter(local);
+      expect(inUtc.values['at'], formatDateTime(local));
+    });
+
+    test('a BigInt is held as its digits', () async {
+      final number = BigInt.parse('18446744073709551615');
+      final (cursor, bound) = await nextAfter(number);
+      expect(cursor.values, {'at': '18446744073709551615', 'id': 1});
+      expect(bound, ['18446744073709551615', '18446744073709551615', 1, 2]);
+    });
+
+    test('null, text, a bool, an integer and a float are held as they '
+        'are', () async {
+      for (final value in [null, 'a', '', true, false, 0, -7, 2.5]) {
+        late _TypedDriver driver;
+        final typed = _typed(
+          (name) => driver = _TypedDriver(
+            name,
+            rows: [
+              {'id': 1, 'at': value},
+              {'id': 2, 'at': value},
+            ],
+          ),
+        );
+        final page = await typed
+            .table('items')
+            .orderBy('at')
+            .orderBy('id')
+            .cursorPaginate(perPage: 1);
+        expect(page.nextCursor!.values, {'at': value, 'id': 1});
+        expect(written(page.nextCursor!), {
+          'at': value,
+          'id': 1,
+          '_pointsToNextItems': true,
+        });
+        expect(driver.statements, hasLength(1));
+      }
+    });
+
+    test('a value a cursor cannot hold is a StateError naming the column, '
+        'on a page with rows', () async {
+      for (final value in <Object>[
+        Uint8List.fromList([1, 2, 3]),
+        <String, Object?>{'a': 1},
+        <Object?>[1, 2],
+        double.nan,
+        double.infinity,
+        const Duration(seconds: 1),
+        Object(),
+      ]) {
+        final typed = _typed(
+          (name) => _TypedDriver(
+            name,
+            rows: [
+              {'id': 1, 'at': value},
+            ],
+          ),
+        );
+        // One row and a page size of 15: no cursor would be issued.
+        await expectLater(
+          typed.table('items').orderBy('id').orderBy('at').cursorPaginate(),
+          throwsA(
+            isA<StateError>().having(
+              (error) => error.message,
+              'message',
+              allOf(contains('[at]'), contains('cursorPaginate()')),
+            ),
+          ),
+          reason: '${value.runtimeType}',
+        );
+        // Not ordered by, the column is no concern of the cursor.
+        final page = await typed.table('items').orderBy('id').cursorPaginate();
+        expect(page.items, hasLength(1));
+      }
+    });
+
+    test('a model: the cursor is made from the row as the database gave '
+        'it, before a cast', () async {
+      final date = DatabaseDateTime(
+        DateTime.utc(2026, 1, 1, 10, 0, 0, 500),
+        '2026-01-01 10:00:00.5',
+      );
+      final typed = _typed(
+        (name) => _TypedDriver(
+          name,
+          rows: [
+            {'id': 2, 'created_at': date},
+            {'id': 1, 'created_at': date},
+          ],
+        ),
+      );
+      final page = await Dated.definition
+          .query(db: typed)
+          .latest()
+          .orderByDesc('id')
+          .cursorPaginate(perPage: 1);
+      expect(page.items.single.getAttr<DateTime>('created_at'), date.plain);
+      expect(page.nextCursor!.values, {
+        'created_at': '2026-01-01 10:00:00.5',
+        'id': 2,
+      });
+      expect(jsonEncode(page.toJson()['next_cursor']), isNotEmpty);
+    });
+
+    test('a cursor built in code encodes a date and a BigInt the same way, '
+        'and refuses what JSON cannot hold', () {
+      expect(
+        written(
+          Cursor({
+            'at': DateTime.utc(2026, 1, 2, 3, 4, 5, 678),
+            'pg': DatabaseDateTime(
+              DateTime.utc(2026),
+              '2026-01-01 00:00:00+00',
+            ),
+            'n': BigInt.from(10).pow(30),
+            'id': 7,
+          }),
+        ),
+        {
+          'at': '2026-01-02 03:04:05',
+          'pg': '2026-01-01 00:00:00+00',
+          'n': '1${'0' * 30}',
+          'id': 7,
+          '_pointsToNextItems': true,
+        },
+      );
+      for (final value in [double.nan, const Duration(seconds: 1), Object()]) {
+        expect(
+          () => Cursor({'at': value}).encode(),
+          throwsA(
+            isA<StateError>().having(
+              (error) => error.message,
+              'message',
+              contains('A cursor cannot hold'),
+            ),
+          ),
+          reason: '${value.runtimeType}',
+        );
+      }
+    });
+
+    test('rows a tenth of a second apart: a walk of one row a page reads '
+        'each once', () async {
+      for (final descending in [false, true]) {
+        late _Timestamps driver;
+        final typed = _typed((name) => driver = _Timestamps(name));
+        QueryBuilder query() => typed
+            .table('times')
+            .orderBy('seen_at', descending ? 'desc' : 'asc');
+        final seen = <Object?>[];
+        final cursors = <Object?>[];
+        var page = await query().cursorPaginate(perPage: 1);
+        seen.addAll(page.items.map((row) => row['id']));
+        while (page.nextCursor != null && seen.length < 12) {
+          cursors.add(page.nextCursor!.values['seen_at']);
+          page = await query().cursorPaginate(
+            perPage: 1,
+            cursor: Cursor.decode(page.nextCursor!.encode()),
+          );
+          seen.addAll(page.items.map((row) => row['id']));
+        }
+        expect(seen, descending ? [5, 4, 3, 2, 1] : [1, 2, 3, 4, 5]);
+        expect(
+          cursors,
+          descending
+              ? [
+                  '2026-01-01 10:00:00.4',
+                  '2026-01-01 10:00:00.3',
+                  '2026-01-01 10:00:00.2',
+                  '2026-01-01 10:00:00.1',
+                ]
+              : [
+                  '2026-01-01 10:00:00',
+                  '2026-01-01 10:00:00.1',
+                  '2026-01-01 10:00:00.2',
+                  '2026-01-01 10:00:00.3',
+                ],
+        );
+        expect(driver.statements, hasLength(5));
+      }
     });
   });
 }

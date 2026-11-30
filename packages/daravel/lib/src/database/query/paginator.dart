@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:meta/meta.dart';
 
+import '../../foundation/clock.dart';
 import '../../foundation/slashes.dart';
 import '../../foundation/config.dart';
 import '../../foundation/container.dart';
@@ -9,6 +10,7 @@ import '../../foundation/locale.dart';
 import '../../foundation/php.dart';
 import '../../http/request.dart';
 import '../../http/response.dart';
+import '../orm/casts.dart' show formatDateTime;
 
 /// Resolves pagination input from the current request, like Laravel's
 /// `PaginationState` (path from `$request->url()`). The page and the cursor
@@ -479,14 +481,72 @@ final class Cursor {
     return this;
   }
 
-  /// The cursor as a URL-safe base64 string, as Laravel encodes it.
-  String encode() => base64Url
-      .encode(
-        utf8.encode(
-          phpJsonEncode(<String, Object?>{...values, _direction: pointsToNext}),
-        ),
-      )
-      .replaceAll('=', '');
+  /// [value], a row's entry under the ordered column [column], as a cursor
+  /// holds it: a primitive, as Laravel's `ensureParameterIsPrimitive` makes
+  /// a cursor parameter one.
+  ///
+  /// `null`, a string, a bool, an integer and a finite float are held as
+  /// they are. A date is held as text: a [DatabaseDateTime] (PostgreSQL's
+  /// date, timestamp and timestamptz columns) as the database's own text
+  /// of it, fractional seconds and offset included, and any other
+  /// [DateTime] as the framework writes dates (`yyyy-MM-dd HH:mm:ss` in
+  /// UTC, [formatDateTime], which has no fraction of a second). A [BigInt]
+  /// (an unsigned BIGINT of MySQL above the range of an `int`) is held as
+  /// its digits.
+  ///
+  /// Any other value (bytes of a binary column, a decoded JSON column, an
+  /// array, a time of day or an interval object, a float that is not
+  /// finite) is a [StateError]: such a column cannot be an ordered column
+  /// of `cursorPaginate()`.
+  @internal
+  static Object? valueOf(String column, Object? value) {
+    final held = _held(value);
+    if (held == null ||
+        held is String ||
+        held is bool ||
+        held is int ||
+        (held is double && held.isFinite)) {
+      return held;
+    }
+    throw StateError(
+      'cursorPaginate() cannot order by [$column]: a cursor cannot hold its '
+      'value, ${_kind(value)}. An ordered column holds numbers, text, '
+      'booleans or dates.',
+    );
+  }
+
+  /// A date as its text and a [BigInt] as its digits ([valueOf]); any other
+  /// value as it is.
+  static Object? _held(Object? value) => switch (value) {
+    final DatabaseDateTime date => date.text,
+    final DateTime date => formatDateTime(date),
+    final BigInt number => '$number',
+    _ => value,
+  };
+
+  /// What [value] is, in the message of a value a cursor cannot hold.
+  static String _kind(Object? value) => value is double
+      ? 'a number that is not finite'
+      : 'a ${value.runtimeType}';
+
+  /// The cursor as a URL-safe base64 string, as Laravel encodes it. A date
+  /// and a [BigInt] among the [values] are written as [valueOf] holds them;
+  /// a value JSON cannot hold is a [StateError].
+  String encode() {
+    final String json;
+    try {
+      json = phpJsonEncode(<String, Object?>{
+        for (final MapEntry(:key, :value) in values.entries) key: _held(value),
+        _direction: pointsToNext,
+      });
+    } on JsonUnsupportedObjectError catch (error) {
+      throw StateError(
+        'A cursor cannot hold ${_kind(error.unsupportedObject)}: its values '
+        'are numbers, text, booleans, dates or null.',
+      );
+    }
+    return base64Url.encode(utf8.encode(json)).replaceAll('=', '');
+  }
 }
 
 /// `cursorPaginate()` result (keyset pagination).

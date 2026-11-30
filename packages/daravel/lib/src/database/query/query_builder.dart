@@ -1222,13 +1222,17 @@ final class QueryBuilder {
   /// written in another case than the database returns it, or is a path
   /// into a JSON column. An entry that is there and holds `null` is a
   /// value like any other.
+  ///
+  /// The entry is held as [Cursor.valueOf] holds it: a date as its text, a
+  /// [BigInt] as its digits, and a value a cursor cannot hold (bytes, a
+  /// decoded JSON value) as a [StateError] naming the column.
   static Object? _cursorValue(Map<String, Object?> row, String column) {
     if (row.containsKey(column)) {
-      return row[column];
+      return Cursor.valueOf(column, row[column]);
     }
     final name = column.split('.').last;
     if (row.containsKey(name)) {
-      return row[name];
+      return Cursor.valueOf(column, row[name]);
     }
     throw StateError(
       'cursorPaginate() needs each ordered column in the rows under its own '
