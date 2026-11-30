@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/deployment.md`.
 const String pageIdDeployment =
-    r'''<!-- source: deployment.md sha256:1be055b8fe04 -->
+    r'''<!-- source: deployment.md sha256:0fe8270f96ef -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Single Binary
@@ -444,6 +444,19 @@ ssh deploy@vps "cd $RELEASE && ln -s /srv/api/shared/.env .env \
 Aplikasi membaca `.env` dari direktori kerjanya, jadi setiap rilis menautkan
 `.env` dan `storage/` bersama. Rollback berarti mengarahkan `current` ke
 rilis sebelumnya lalu me-restart.
+
+`doctor` memeriksa direktori tempat command itu dijalankan; karena itu
+perintah di atas pindah dulu ke direktori rilis. Di sana `doctor` melaporkan
+`Build bundle at ...` dan memeriksa `.env` rilis itu, apakah `storage/` bisa
+ditulis, database, dan port. Hanya pengecekan source tree
+(`package_config.json` dengan `--fix-tooling`, hook sqlite3 di pubspec) yang
+tidak berlaku untuk bundle, dan satu baris menyebutnya sebagai dilewati.
+Bila dijalankan lewat path-nya dari direktori lain, `doctor` tetap menemukan
+bundle di samping executable-nya, tetapi memberi peringatan: aplikasi
+membaca `.env`, `storage/`, dan `public/` dari working directory, jadi
+`bin/server` dan `bin/dartisan` harus dijalankan di direktori bundle (unit
+di bawah mengatur `WorkingDirectory`). Dengan `--production`, peringatan itu
+menggagalkan gate.
 
 `/etc/systemd/system/api.service`:
 

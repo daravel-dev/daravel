@@ -610,31 +610,425 @@ void main() {
     },
   );
 
-  test(
-    'a build bundle is recognized instead of a Project root error',
-    () async {
-      // A deployed `dartisan build --with-cli` bundle: executables, no
-      // pubspec.yaml, and (here) no .env yet.
+  group('a build bundle', () {
+    late Directory elsewhere;
+
+    setUp(() {
+      elsewhere = Directory.systemTemp.createTempSync('dartisan_doctor_cwd');
+    });
+    tearDown(() => elsewhere.deleteSync(recursive: true));
+
+    /// What `dartisan build --with-cli` leaves in [directory]: compiled
+    /// executables and no sources.
+    void bundleIn(String directory, {String server = 'server'}) {
+      for (final name in [server, 'dartisan']) {
+        File(p.join(directory, 'bin', name))
+          ..createSync(recursive: true)
+          ..writeAsStringSync('compiled');
+      }
+    }
+
+    /// [root] as a deployed bundle: no pubspec.yaml, no bootstrap/.
+    void deployed() {
       File(p.join(root.path, 'pubspec.yaml')).deleteSync();
-      File(p.join(root.path, '.env')).deleteSync();
-      File(p.join(root.path, 'bin', 'server'))
+      Directory(p.join(root.path, 'bootstrap')).deleteSync();
+      bundleIn(root.path);
+    }
+
+    /// An application whose base path is [basePath], as the generated
+    /// `createApp` takes it from the working directory.
+    AppFactory appAt(String basePath, [Map<String, String> env = const {}]) =>
+        () => Application.configure(basePath: basePath).withEnv({
+          'APP_ENV': 'local',
+          'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+          'APP_PORT': '0',
+          'DB_DATABASE': p.join(root.path, 'database.sqlite'),
+          ...env,
+        }).create();
+
+    Future<T> inDirectory<T>(String directory, Future<T> Function() body) =>
+        IOOverrides.runZoned(
+          body,
+          getCurrentDirectory: () => Directory(directory),
+        );
+
+    /// `dartisan doctor` with [args] run in [directory]: the exit code and
+    /// what it printed.
+    Future<({int code, String output})> doctor(
+      String directory,
+      DoctorCommand command, [
+      List<String> args = const [],
+    ]) async {
+      final output = StringBuffer();
+      final runner = CommandRunner<int>('dartisan', 'test')
+        ..addCommand(command);
+      final code = await IOOverrides.runZoned(
+        () => runner.run(['doctor', ...args]),
+        getCurrentDirectory: () => Directory(directory),
+        stdout: () => _Captured(output),
+      );
+      return (code: code ?? 0, output: output.toString());
+    }
+
+    const skipped = 'Source-tree checks skipped in a build bundle';
+    const notHere = 'The application does not read from this bundle';
+    const projectOnly = '--fix-tooling applies to a project only';
+
+    test('is recognized by its compiled server, under both names', () {
+      for (final server in ['server', 'server.exe']) {
+        final directory = Directory(p.join(elsewhere.path, server))
+          ..createSync();
+        expect(buildBundleRoot(directory.path), isNull, reason: 'empty');
+        File(p.join(directory.path, 'bin', server))
+          ..createSync(recursive: true)
+          ..writeAsStringSync('compiled');
+        expect(
+          buildBundleRoot(directory.path),
+          p.normalize(directory.path),
+          reason: 'bin/$server',
+        );
+      }
+    });
+
+    test('is not a directory with an empty bin/server, a directory named '
+        'bin/server, or another executable', () async {
+      final empty = Directory(p.join(elsewhere.path, 'empty'))..createSync();
+      File(p.join(empty.path, 'bin', 'server')).createSync(recursive: true);
+      expect(buildBundleRoot(empty.path), isNull);
+
+      final folder = Directory(p.join(elsewhere.path, 'folder'))..createSync();
+      Directory(p.join(folder.path, 'bin', 'server'))
+          .createSync(recursive: true);
+      expect(buildBundleRoot(folder.path), isNull);
+
+      final other = Directory(p.join(elsewhere.path, 'other'))..createSync();
+      File(p.join(other.path, 'bin', 'dartisan'))
         ..createSync(recursive: true)
-        ..writeAsStringSync('');
+        ..writeAsStringSync('compiled');
+      expect(buildBundleRoot(other.path), isNull);
+
+      // doctor in the directory with the empty file: no bundle, no project.
+      final checks = await inDirectory(
+        empty.path,
+        () => DoctorCommand(appAt(empty.path)).diagnose(),
+      );
+      expect(titled(checks, CheckStatus.error), contains('Project root'));
+      expect(
+        checks.firstWhere((c) => c.title == 'Project root').detail,
+        allOf(contains('Not inside a Daravel project'), contains('bundle')),
+      );
+      expect(
+        titled(checks, CheckStatus.ok),
+        isNot(contains('storage/ is writable')),
+      );
+      expect(Directory(p.join(empty.path, 'storage')).existsSync(), isFalse);
+    });
+
+    test('is checked like a release: .env and storage/ in it, the '
+        'source-tree checks named once as skipped', () async {
+      deployed();
+      File(p.join(root.path, '.env')).deleteSync();
       expect(buildBundleRoot(root.path), p.normalize(root.path));
 
       final checks = await diagnose(const {});
+      expect(titled(checks, CheckStatus.error), isEmpty);
       expect(
-        titled(checks, CheckStatus.error),
-        isNot(contains('Project root')),
+        titled(checks, CheckStatus.ok),
+        containsAll([
+          'Build bundle at ${p.normalize(root.path)}',
+          'storage/ is writable',
+        ]),
+      );
+      // The .env checks run against the bundle.
+      expect(titled(checks, CheckStatus.warning), ['.env is missing']);
+      expect(
+        checks.where((c) => c.title == skipped),
+        hasLength(1),
+        reason: 'said once',
+      );
+      expect(
+        checks.firstWhere((c) => c.title == skipped).detail,
+        allOf(contains('package_config.json'), contains('sqlite3')),
+      );
+      expect(notices(checks), isNot(contains(projectOnly)));
+      expect(notices(checks), isNot(contains(notHere)));
+      expect(Directory(p.join(root.path, 'storage')).existsSync(), isTrue);
+    });
+
+    test('healthy: doctor passes and says so', () async {
+      deployed();
+      final result = await doctor(root.path, DoctorCommand(appWith(const {})));
+      expect(result.code, 0, reason: result.output);
+      expect(
+        result.output,
+        allOf(
+          contains('[ok]   Build bundle at ${p.normalize(root.path)}'),
+          contains('[ok]   storage/ is writable'),
+          contains('[note] $skipped'),
+          contains('All checks passed.'),
+        ),
+      );
+      expect(result.output, isNot(contains('[FAIL]')));
+      expect(result.output, isNot(contains('[warn]')));
+    });
+
+    test('with storage replaced by a file: doctor fails', () async {
+      deployed();
+      File(p.join(root.path, 'storage')).writeAsStringSync('not a directory');
+      final result = await doctor(root.path, DoctorCommand(appWith(const {})));
+      expect(result.code, 1, reason: result.output);
+      expect(result.output, contains('[FAIL] storage/ is not writable'));
+      expect(result.output, contains('1 check(s) need attention.'));
+      expect(result.output, isNot(contains('All checks passed.')));
+    });
+
+    test('the production gate: passes when healthy, notes a plain .env, '
+        'fails without storage/', () async {
+      deployed();
+      File(p.join(root.path, '.env')).writeAsStringSync('APP_ENV=production\n');
+      const env = {
+        'APP_ENV': 'production',
+        'QUEUE_CONNECTION': 'database',
+        'APP_URL': 'https://api.example.test',
+      };
+      final healthy = await doctor(root.path, DoctorCommand(appWith(env)), [
+        '--production',
+      ]);
+      expect(healthy.code, 0, reason: healthy.output);
+      expect(healthy.output, contains('[note] Secrets are in a plain .env'));
+
+      Directory(p.join(root.path, 'storage')).deleteSync(recursive: true);
+      File(p.join(root.path, 'storage')).writeAsStringSync('not a directory');
+      final broken = await doctor(root.path, DoctorCommand(appWith(env)), [
+        '--production',
+      ]);
+      expect(broken.code, 1, reason: broken.output);
+      expect(broken.output, contains('[FAIL] storage/ is not writable'));
+    });
+
+    test('that also holds a pubspec.yaml (and a bootstrap/) is still a '
+        'bundle', () async {
+      // setUp left pubspec.yaml and bootstrap/ in place: a deploy copied
+      // them next to the compiled server.
+      bundleIn(root.path);
+      expect(ProjectPaths.locate(root.path).root, root.path);
+      expect(buildBundleRoot(root.path), p.normalize(root.path));
+      var checks = await diagnose(const {});
+      expect(
+        titled(checks, CheckStatus.ok),
+        contains('Build bundle at ${p.normalize(root.path)}'),
+      );
+      expect(titled(checks, CheckStatus.error), isEmpty);
+
+      // The pubspec.yaml alone.
+      Directory(p.join(root.path, 'bootstrap')).deleteSync();
+      checks = await diagnose(const {});
+      expect(
+        titled(checks, CheckStatus.ok),
+        contains('Build bundle at ${p.normalize(root.path)}'),
+      );
+      expect(titled(checks, CheckStatus.error), isEmpty);
+    });
+
+    test(
+      'a project with a compiled server left in bin/ stays a project',
+      () async {
+        File(p.join(root.path, 'bin', 'server.dart'))
+          ..createSync(recursive: true)
+          ..writeAsStringSync('void main() {}');
+        bundleIn(root.path, server: 'server.exe');
+        bundleIn(root.path);
+        expect(buildBundleRoot(root.path), isNull);
+
+        final checks = await diagnose(const {});
+        expect(
+          titled(checks, CheckStatus.ok),
+          containsAll(['Project demo at ${root.path}', 'storage/ is writable']),
+        );
+        expect(
+          titled(checks, CheckStatus.ok),
+          isNot(contains(startsWith('Build bundle at'))),
+        );
+        expect(notices(checks), isNot(contains(skipped)));
+      },
+    );
+
+    test('inside the tree of its project: the bundle is checked, not the '
+        'project above it', () async {
+      // The project: sources, an .env and its example.
+      File(p.join(root.path, 'bin', 'server.dart'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync('void main() {}');
+      File(p.join(root.path, '.env')).writeAsStringSync('APP_NAME=demo\n');
+      File(p.join(root.path, '.env.example')).writeAsStringSync('APP_NAME=\n');
+      final bundle = p.join(root.path, 'build', 'server', 'bundle');
+      bundleIn(bundle);
+      expect(ProjectPaths.locate(bundle).root, root.path, reason: 'above');
+
+      final checks = await inDirectory(
+        bundle,
+        () => DoctorCommand(appAt(bundle)).diagnose(),
+      );
+      expect(
+        titled(checks, CheckStatus.ok),
+        contains('Build bundle at $bundle'),
+      );
+      expect(
+        titled(checks, CheckStatus.ok),
+        isNot(contains(startsWith('Project demo'))),
+      );
+      // The bundle has no .env; the project's is not the one that counts.
+      expect(titled(checks, CheckStatus.warning), ['.env is missing']);
+      expect(
+        titled(checks, CheckStatus.ok),
+        isNot(contains('.env has every key from .env.example')),
+      );
+      expect(Directory(p.join(bundle, 'storage')).existsSync(), isTrue);
+      expect(Directory(p.join(root.path, 'storage')).existsSync(), isFalse);
+      expect(notices(checks), isNot(contains(notHere)));
+
+      // From the project root it is the project.
+      final project = await diagnose(const {});
+      expect(
+        titled(project, CheckStatus.ok),
+        contains('Project demo at ${root.path}'),
+      );
+    });
+
+    test('found beside the executable from another working directory: a '
+        'warning says where the application reads from', () async {
+      deployed();
+      final executable = p.join(root.path, 'bin', 'dartisan');
+      // The generated createApp takes the working directory as base path.
+      final checks = await inDirectory(
+        elsewhere.path,
+        () => DoctorCommand(
+          appAt(elsewhere.path),
+          executable: executable,
+        ).diagnose(),
+      );
+      final bundleAt = 'Build bundle at ${p.normalize(root.path)}';
+      expect(titled(checks, CheckStatus.ok), contains(bundleAt));
+      expect(titled(checks, CheckStatus.warning), [notHere]);
+      final warning = checks.firstWhere((c) => c.title == notHere);
+      expect(
+        warning.detail,
+        allOf(
+          contains(elsewhere.path),
+          contains(p.normalize(root.path)),
+          contains('working directory'),
+          contains('.env, storage/ and public/'),
+        ),
+      );
+      expect(
+        checks.indexOf(warning),
+        checks.indexWhere((c) => c.title == bundleAt) + 1,
+        reason: 'right below the bundle it is about',
+      );
+      // The bundle is what is checked; the other directory is left alone.
+      expect(titled(checks, CheckStatus.ok), contains('storage/ is writable'));
+      expect(Directory(p.join(root.path, 'storage')).existsSync(), isTrue);
+      expect(elsewhere.listSync(), isEmpty);
+    });
+
+    test('found beside the executable: the warning fails the production '
+        'gate, and passes without --production', () async {
+      deployed();
+      final executable = p.join(root.path, 'bin', 'dartisan.exe');
+      const env = {
+        'APP_ENV': 'production',
+        'QUEUE_CONNECTION': 'database',
+        'APP_URL': 'https://api.example.test',
+      };
+      DoctorCommand command() =>
+          DoctorCommand(appAt(elsewhere.path, env), executable: executable);
+      final gate = await doctor(elsewhere.path, command(), ['--production']);
+      expect(gate.code, 1, reason: gate.output);
+      expect(gate.output, contains('[warn] $notHere'));
+      expect(gate.output, contains('1 check(s) need attention.'));
+
+      final plain = await doctor(elsewhere.path, command());
+      expect(plain.code, 0, reason: plain.output);
+      expect(plain.output, contains('[warn] $notHere'));
+    });
+
+    test('from its own bin/ directory: the same warning', () async {
+      deployed();
+      final bin = p.join(root.path, 'bin');
+      final checks = await inDirectory(
+        bin,
+        () => DoctorCommand(
+          appAt(bin),
+          executable: p.join(bin, 'dartisan'),
+        ).diagnose(),
       );
       expect(
         titled(checks, CheckStatus.ok),
         contains('Build bundle at ${p.normalize(root.path)}'),
       );
-      // The .env checks still run, against the bundle.
-      expect(titled(checks, CheckStatus.warning), contains('.env is missing'));
-    },
-  );
+      expect(titled(checks, CheckStatus.warning), contains(notHere));
+    });
+
+    test('found beside the executable by an application that takes the '
+        'bundle as its base path: no warning', () async {
+      deployed();
+      final checks = await inDirectory(
+        elsewhere.path,
+        () => DoctorCommand(
+          appAt(root.path),
+          executable: p.join(root.path, 'bin', 'dartisan'),
+        ).diagnose(),
+      );
+      expect(
+        titled(checks, CheckStatus.ok),
+        contains('Build bundle at ${p.normalize(root.path)}'),
+      );
+      expect(titled(checks, CheckStatus.warning), isEmpty);
+    });
+
+    test('an executable that belongs to no bundle finds none', () async {
+      // The Dart VM of this test run, and a dartisan beside no server.
+      for (final executable in [
+        Platform.resolvedExecutable,
+        p.join(elsewhere.path, 'bin', 'dartisan'),
+      ]) {
+        final checks = await inDirectory(
+          elsewhere.path,
+          () => DoctorCommand(
+            appAt(elsewhere.path),
+            executable: executable,
+          ).diagnose(),
+        );
+        expect(
+          titled(checks, CheckStatus.error),
+          contains('Project root'),
+          reason: executable,
+        );
+        expect(notices(checks), isNot(contains(skipped)));
+      }
+    });
+
+    test('--fix-tooling says that it applies to a project only', () async {
+      deployed();
+      final checks = await inProject(
+        () => DoctorCommand(appWith(const {})).diagnose(fixTooling: true),
+      );
+      final note = checks.firstWhere((c) => c.title == projectOnly);
+      expect(note.status, CheckStatus.notice);
+      expect(titled(checks, CheckStatus.error), isEmpty);
+      // Nothing was resolved here.
+      expect(Directory(p.join(root.path, '.dart_tool')).existsSync(), isFalse);
+      expect(File(p.join(root.path, 'pubspec.lock')).existsSync(), isFalse);
+
+      final printed = await doctor(
+        root.path,
+        DoctorCommand(appWith(const {})),
+        ['--fix-tooling'],
+      );
+      expect(printed.code, 0, reason: printed.output);
+      expect(printed.output, contains('[note] $projectOnly'));
+    });
+  });
 
   test('a directory with neither pubspec.yaml nor bin/server', () async {
     File(p.join(root.path, 'pubspec.yaml')).deleteSync();
@@ -642,6 +1036,22 @@ void main() {
     final checks = await diagnose(const {});
     expect(titled(checks, CheckStatus.error), contains('Project root'));
   });
+}
+
+/// A standard stream that writes to [_buffer].
+final class _Captured implements Stdout {
+  _Captured(this._buffer);
+
+  final StringBuffer _buffer;
+
+  @override
+  void write(Object? object) => _buffer.write(object);
+
+  @override
+  void writeln([Object? object = '']) => _buffer.writeln(object);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
 }
 
 /// A user model for the JWT guard of the denylist check.
