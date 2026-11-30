@@ -41,6 +41,20 @@ adds Sanctum's `token_prefix`; `AUTH_TOKEN_EXPIRATION` (minutes) sets a
 global lifetime. `tokenCan`, `revokeCurrent`, `revokeAll` and
 `sanctum:prune-expired` are available on `Auth.tokenGuard()`.
 
+Each guard keeps the token it authenticated the request with, and answers
+from that one only. `Auth.tokenGuard('api').currentAccessToken()`, `tokenCan`
+and `revokeCurrent` read the token the guard `api` authenticated with, and
+`Auth.jwtGuard('jwt').claims()` the claims of the JWT the guard `jwt`
+verified. On a request another guard authenticated, `currentAccessToken()`
+and `claims()` are `null`, `tokenCan` is `false`, and `revokeCurrent` and
+`invalidate()` revoke nothing. Sanctum keeps the token on the user
+(`$user->currentAccessToken()`); here the guard is asked. Without a name,
+`Auth.tokenGuard()` and `Auth.jwtGuard()` are the request's active guard (the
+one the `auth` middleware authenticated with, or else the default guard) when
+it is of that kind, and the first registered one otherwise. A guard of your
+own keeps its token with `AuthScope.state().setToken(name, token)` and reads
+it with `tokenOf(name)`.
+
 The token's `{id}` is the table's key: an integer, as Sanctum's migration
 makes it. When the Laravel side gives its `PersonalAccessToken` model
 `HasUuids` or `HasUlids`, register the guard with the same key, so new tokens
