@@ -1,7 +1,6 @@
 {
-  "laravel": null,
-  "php": null,
-  "provisional": "Not measured. The errors are what Laravel 13.44.1 is expected to answer, from reading FormatsMessages.php and Validator.php at the tag v13.44.1. Run tool/validation/laravel_attribute_names.php and put its output in laravel_attribute_names.json; this file is then deleted.",
+  "laravel": "13.44.1",
+  "php": "8.4.28",
   "rows": [
     [{},{"title":"required"},{},{},"en",{"title":["The title field is required."]}],
     [{},{"title":"required"},{"title":"headline"},{},"en",{"title":["The headline field is required."]}],
