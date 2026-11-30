@@ -1116,21 +1116,38 @@ final class QueryBuilder {
   /// (descending on SQLite, MySQL and MariaDB, ascending on PostgreSQL;
   /// going back by `prev_cursor`, the other way round). A cursor made from
   /// a row that holds `NULL` gives the rows the database sorts after that
-  /// row. With or without `NULL`, a walk ends.
+  /// row.
+  ///
+  /// With or without `NULL`, a walk ends when each cursor it issues is read
+  /// back as the values of the row it was made from. A cursor holds a
+  /// row's value as it is, a date and a [BigInt] as text ([Cursor.held]),
+  /// and [Cursor.encode] writes numbers, text, booleans and null, which
+  /// [Cursor.decode] reads back as they were written. For a date, the
+  /// built-in drivers return the database's own text of it (in a
+  /// [DatabaseDateTime] on PostgreSQL); a driver of another package
+  /// returns the same, or a [DateTime], which is held to the microsecond.
+  /// A page whose first or last row holds another value in an ordered
+  /// column (bytes, a list, a map, an object of the driver, a number that
+  /// is not finite) is read, and its cursors can be passed on in code;
+  /// writing such a cursor ([CursorPaginator.toJson]) is a [StateError].
   ///
   /// [perPage] is read as at least 1 and at most [Pagination.maxPerPage].
   ///
   /// A cursor that is not one of this query is read as no cursor, the
-  /// first page: one without a value for an ordered column, or with a list
-  /// or a map as one. A cursor whose value is of another type than its
-  /// column is answered in one of two ways. Where the database refuses the
+  /// first page: one without a value for an ordered column or, when it was
+  /// read from text, with a list or a map as one. A cursor whose value is
+  /// of another type than its column is answered in one of two ways. Where the database refuses the
   /// value's text ([DatabaseManager.isRefusedValue]: PostgreSQL for a word
   /// and an integer or a date column, MySQL for a text that is no date and
   /// a date column), the cursor is read as no cursor: that costs a second
-  /// statement and is logged as a warning. Where the database compares
+  /// statement and one warning in the log for each such request (the
+  /// warnings are not limited in number). Where the database compares
   /// across types (SQLite; MySQL and MariaDB for most types), the page is
   /// the one of its own comparison. Any other failure of the statement is
-  /// thrown.
+  /// thrown. The codes of a refused value do not tell who raised them: an
+  /// expression of the query that raises one of them on a page read from a
+  /// cursor is answered the same way (`PostgresDriver.refusedValueCodes`,
+  /// `MySqlDriver.isRefusedValue`).
   ///
   /// On PostgreSQL, inside a transaction, each page read from a cursor is
   /// read in a savepoint, as a refused statement would end the transaction.
@@ -1175,12 +1192,10 @@ final class QueryBuilder {
     }
     // Every page with rows, also one that issues no cursor: a query whose
     // rows lack an ordered column is told so before its table outgrows a
-    // page.
-    if (rows.isNotEmpty) {
-      for (final column in columns) {
-        _cursorValue(rows.first, column);
-      }
-    }
+    // page. Only the keys of the row are looked at, not what they hold.
+    final keys = rows.isEmpty
+        ? const <String>[]
+        : [for (final column in columns) _cursorKey(rows.first, column)];
     final forward = from?.pointsToNext ?? true;
     final hasMore = rows.length > size;
     if (hasMore) {
@@ -1190,7 +1205,8 @@ final class QueryBuilder {
       rows = rows.reversed.toList();
     }
     Cursor? make(Map<String, Object?> row, bool next) => Cursor({
-      for (final c in columns) c: _cursorValue(row, c),
+      for (final (i, column) in columns.indexed)
+        column: Cursor.held(row[keys[i]]),
     }, pointsToNext: next);
     final next = rows.isEmpty
         ? null
@@ -1213,26 +1229,21 @@ final class QueryBuilder {
     );
   }
 
-  /// The value a cursor holds for the ordered column [column] of [row]: the
-  /// row's entry under that name, or under its part after the last dot
-  /// (`posts.id` is read from `id`).
+  /// The key of [row] that holds the ordered column [column]: that name,
+  /// or its part after the last dot (`posts.id` is read from `id`).
   ///
-  /// A row without such an entry gives no cursor, and is a [StateError]:
-  /// the column was not selected, was selected under another name, is
-  /// written in another case than the database returns it, or is a path
-  /// into a JSON column. An entry that is there and holds `null` is a
-  /// value like any other.
-  ///
-  /// The entry is held as [Cursor.valueOf] holds it: a date as its text, a
-  /// [BigInt] as its digits, and a value a cursor cannot hold (bytes, a
-  /// decoded JSON value) as a [StateError] naming the column.
-  static Object? _cursorValue(Map<String, Object?> row, String column) {
+  /// A row without such a key gives no cursor, and is a [StateError]: the
+  /// column was not selected, was selected under another name, is written
+  /// in another case than the database returns it, or is a path into a
+  /// JSON column. What the entry holds is not looked at: `null` and any
+  /// other value are the row's value of the column.
+  static String _cursorKey(Map<String, Object?> row, String column) {
     if (row.containsKey(column)) {
-      return Cursor.valueOf(column, row[column]);
+      return column;
     }
     final name = column.split('.').last;
     if (row.containsKey(name)) {
-      return Cursor.valueOf(column, row[name]);
+      return name;
     }
     throw StateError(
       'cursorPaginate() needs each ordered column in the rows under its own '
