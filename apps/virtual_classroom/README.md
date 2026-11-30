@@ -20,7 +20,7 @@ the header, or `Accept-Language`.
 
 ## Requirements
 
-- The Dart SDK 3.13 or newer: `dart --version`. The repository pins the
+- The Dart SDK 3.14 or newer: `dart --version`. The repository pins the
   version in `.fvmrc`; with [fvm](https://fvm.app), put `fvm` before every
   `dart` command below.
 - Git, and a browser with a camera and microphone for the video.

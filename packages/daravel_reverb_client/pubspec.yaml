@@ -10,7 +10,7 @@ documentation: https://daravel.dev/flutter-client.html
 topics: [websocket, pusher, laravel, realtime, flutter]
 
 environment:
-  sdk: ^3.13.0
+  sdk: ^3.14.0
 resolution: workspace
 
 dependencies:
