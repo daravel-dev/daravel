@@ -1,4 +1,4 @@
-<!-- source: localization.md sha256:2bf381bc6f4a -->
+<!-- source: localization.md sha256:0c1b7f927c8a -->
 # Lokalisasi
 
 Terjemahan bekerja seperti di Laravel: baris ber-key dengan locale fallback,
@@ -77,7 +77,11 @@ membacanya. `SetLocaleMiddleware` memilihnya dari `?lang=` atau header
 ```
 
 Pesan validasi mengikuti locale saat ini (bahasa Inggris dan Indonesia sudah
-disertakan).
+disertakan). Validator membaca dua jenis baris yang Anda daftarkan:
+`validation.<rule>` (`validation.required`, `validation.min.string`)
+menggantikan pesan bawaan untuk locale itu, dan
+`validation.attributes.<field>` memberi nama sebuah field dalam pesan
+([Validasi](validation.md#nama-field-dalam-pesan)).
 
 ## Padanan Laravel
 

@@ -50,7 +50,11 @@ final class Validator {
   /// Custom messages keyed by `attribute.rule` or `rule`.
   final Map<String, String> messages;
 
-  /// Display names for attributes (`email` → `email address`).
+  /// Display names for attributes (`email` → `email address`), by the
+  /// attribute (`items.0.price`) or its rule key (`items.*.price`). An
+  /// attribute without one is named by the application's translation line
+  /// `validation.attributes.<attribute>` in [locale], else by itself with
+  /// `_` as spaces ([ValidationContext.displayName]).
   final Map<String, String> attributes;
 
   /// The container rules resolve services from (`unique`, `exists`).
@@ -369,10 +373,7 @@ final class Validator {
 
   String _message(String key, ValidationContext context, Rule rule) {
     final ValidationContext(:attribute, :pattern) = context;
-    final display =
-        attributes[pattern] ??
-        attributes[attribute] ??
-        attribute.replaceAll('_', ' ');
+    final display = context.ownDisplayName;
     final override =
         messages['$attribute.${rule.name}'] ??
         messages['$pattern.${rule.name}'] ??
