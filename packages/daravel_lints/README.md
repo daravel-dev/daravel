@@ -102,9 +102,16 @@ await DB.statement(
 
 Above a statement the comment must be a `//` comment on a line of its own
 that begins with `daravel-lint-ignore:`. A comment at the end of the
-previous statement's last line does not count, and that is where
-`dart format` moves a trailing comment when it splits a statement, so put
-the comment above the statement.
+previous statement's last line does not silence the statement below it,
+and that is where `dart format` moves a trailing comment when it splits a
+statement, so put the comment above the statement. One exception remains,
+as before: a finding on the very next line is still silenced, because that
+is the older placement, the line above the finding.
+
+The two older placements (the finding's own line and the line above it)
+are looser than the new one. They read the whole line and accept the marker
+anywhere on it: after other words, in a `///` comment or in a `/* */`
+comment.
 
 The statement is the nearest one: a comment above a method, an `if`, a
 `for` or a call that takes a closure does not silence the statements in the

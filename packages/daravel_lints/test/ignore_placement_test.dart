@@ -3,6 +3,7 @@ import 'package:analyzer/dart/ast/ast.dart';
 import 'package:analyzer/dart/ast/token.dart';
 import 'package:analyzer/dart/ast/visitor.dart';
 import 'package:daravel_lints/daravel_lints.dart';
+import 'package:daravel_lints/src/ignore_comments.dart';
 import 'package:test/test.dart';
 
 /// Where `// daravel-lint-ignore: <rule>` silences a finding (#511): on the
@@ -102,6 +103,47 @@ Future<void> f(String table) async {
 ''',
       findings: [3, 3],
       reported: [],
+    );
+
+    // The older placements read the whole line: the marker counts after
+    // other words, in a block comment and in a comment of three slashes.
+    // The placement above a statement of several lines takes none of these.
+    placement(
+      'on the line above the finding, after other words, in a block '
+          'comment, in a comment of three slashes',
+      r'''
+Future<void> f(String table) async {
+  // The table is a constant. daravel-lint-ignore: no_sql_string_interpolation
+  await DB.statement('DROP TABLE $table');
+  /* daravel-lint-ignore: no_sql_string_interpolation */
+  await DB.statement('DROP TABLE $table');
+
+  /// daravel-lint-ignore: no_sql_string_interpolation
+  await DB.statement('DROP TABLE $table');
+}
+''',
+      findings: [3, 5, 8],
+      reported: [],
+    );
+
+    // The old placement at work, not the new one: the comment that dart
+    // format moved to the end of a statement it split stands on the line
+    // above the next statement's finding when that statement is one line,
+    // and "the line above the finding" reads the whole line. The split
+    // statement's own finding, two lines above the comment, is reported.
+    placement(
+      'at the end of the statement before, for a statement of one line '
+          'below it (the line above the finding)',
+      r'''
+Future<void> up(dynamic c, String b) async {
+  await DB.statement(
+    'ALTER TABLE `${c.table}` DROP COLUMN `${c.column}`, DROP COLUMN x',
+  ); // daravel-lint-ignore: no_sql_string_interpolation
+  await DB.statement('DROP TABLE $b');
+}
+''',
+      findings: [3, 5],
+      reported: [3],
     );
   });
 
@@ -375,6 +417,23 @@ Future<void> f(String table) async {
     );
 
     placement(
+      'findings of two rules in one statement, the comment names one: the '
+          'answer is kept for each rule',
+      r'''
+Future<void> f(String table) async {
+  // daravel-lint-ignore: no_print_in_app
+  await DB.transaction(
+    () async => print(
+      await DB.select('SELECT name FROM $table WHERE deleted_at IS NULL'),
+    ),
+  );
+}
+''',
+      findings: [4, 5],
+      reported: [5],
+    );
+
+    placement(
       'the comment follows another comment line',
       r'''
 Future<void> f(String table) async {
@@ -594,6 +653,76 @@ void main() {}
       reported: [],
       rules: const [NoDartMirrors()],
     );
+
+    placement(
+      'above its doc comment when the doc comment follows an annotation',
+      r'''
+final class Repo extends Base {
+  @override
+  // daravel-lint-ignore: no_sql_string_interpolation
+  /// The users that can sign in.
+  Future<List<Object?>> get rows =>
+      DB.select('SELECT id, name, email FROM $usersTable WHERE active = 1');
+}
+''',
+      findings: [6],
+      reported: [],
+    );
+
+    placement(
+      'above its doc comment when the doc comment stands between two '
+          'annotations',
+      r'''
+@visibleForTesting
+// daravel-lint-ignore: no_sql_string_interpolation
+/// The users that can sign in.
+@Deprecated('Use users')
+final Future<List<Object?>> rows = DB.select(
+  'SELECT id, name, email FROM $usersTable WHERE active = 1',
+);
+''',
+      findings: [6],
+      reported: [],
+    );
+
+    placement(
+      'an enum constant of several lines, between its annotation and its '
+          'name',
+      r'''
+enum Report {
+  @Deprecated('Use all')
+  // daravel-lint-ignore: no_sql_string_interpolation
+  active(
+    RawExpression(
+      'SELECT id, name, email FROM $usersTable WHERE active = 1 ORDER BY 1',
+    ),
+  ),
+  all(RawExpression('SELECT id FROM users'));
+
+  const Report(this.sql);
+  final Object sql;
+}
+''',
+      findings: [6],
+      reported: [],
+    );
+
+    placement(
+      'a local function with an expression body, between its annotation '
+          'and the function (the function, not the statement that declares '
+          'it, holds the finding)',
+      r'''
+Future<void> f(String table) async {
+  @pragma('vm:prefer-inline')
+  // daravel-lint-ignore: no_sql_string_interpolation
+  Future<Object?> rows() =>
+      DB.select('SELECT id, name, email FROM $table WHERE active = 1');
+  await rows();
+}
+''',
+      findings: [5],
+      reported: [],
+    );
   });
 
   // The comment above a statement or declaration is read from the tokens:
@@ -807,21 +936,6 @@ Future<void> f(String table) async {
 ''',
       findings: [4],
       reported: [4],
-    );
-
-    placement(
-      'above a doc comment that stands between two annotations',
-      r'''
-@visibleForTesting
-// daravel-lint-ignore: no_sql_string_interpolation
-/// The users that can sign in.
-@Deprecated('Use users')
-final Future<List<Object?>> rows = DB.select(
-  'SELECT id, name, email FROM $usersTable WHERE active = 1',
-);
-''',
-      findings: [6],
-      reported: [6],
     );
 
     placement(
@@ -1221,6 +1335,52 @@ Future<void> f(Request request) async {
     expect(silencedByHolder, greaterThan(200));
   });
 
+  // The statement or declaration of an offset is searched in ranges read
+  // in one pass over the unit (StatementHolders). The oracle walks up from
+  // the node that covers the offset. The two must name the same node at
+  // every offset, also outside the source and in sources cut off anywhere.
+  test('the statement of every offset is the one a walk up from its node '
+      'finds, in sources that try the lookup, whole and cut off after '
+      'every character', () {
+    final sources = <String, String>{'the sample': _sample};
+    for (final MapEntry(key: name, value: text) in _adversarial.entries) {
+      for (var cut = 0; cut <= text.length; cut++) {
+        sources['$name, cut after $cut'] = text.substring(0, cut);
+      }
+    }
+    var held = 0;
+    var unparsed = 0;
+    for (final MapEntry(key: name, value: source) in sources.entries) {
+      final CompilationUnit unit;
+      try {
+        unit = parseString(content: source, throwIfDiagnostics: false).unit;
+      } on AssertionError {
+        // The parser fails an assertion of its own on this broken source.
+        unparsed++;
+        continue;
+      }
+      final holders = StatementHolders(unit);
+      for (var offset = -2; offset <= source.length + 2; offset++) {
+        final expected = _holderByWalk(unit, offset);
+        if (expected != null) {
+          held++;
+        }
+        final found = holders.of(offset);
+        if (!identical(found, expected)) {
+          fail(
+            '$name, offset $offset of ${source.length}: the walk finds '
+            '${expected.runtimeType} [${expected?.offset}, ${expected?.end}), '
+            'the lookup ${found.runtimeType} '
+            '[${found?.offset}, ${found?.end})',
+          );
+        }
+      }
+    }
+    // Not vacuous, and nearly every broken source was read.
+    expect(held, greaterThan(20000));
+    expect(unparsed, lessThan(sources.length ~/ 20));
+  });
+
   // One statement that is a chain of 2,000 calls, with a finding in each.
   // When the statement of each finding was looked up by going down the
   // chain from the unit, this took 30 s on the machine that measured it
@@ -1237,7 +1397,6 @@ Future<void> f(Request request) async {
   // a chain not much longer than this one, which is not what is measured.
   test('a chain of 2,000 calls with a finding in each is linted in about '
       'the time of 2,000 statements', () {
-    const rules = <LintRule>[_EveryName()];
     String chain(int calls) => [
       'Future<void> f(String a) async {',
       "  await DB.table('t')",
@@ -1252,26 +1411,93 @@ Future<void> f(Request request) async {
       '}',
       '',
     ].join('\n');
-    Duration time(String source, int findings) {
-      final watch = Stopwatch()..start();
-      final issues = lintSource(source, 'lib/app/a.dart', rules: rules);
-      watch.stop();
-      expect(issues, hasLength(findings));
-      return watch.elapsed;
-    }
 
     // Once each before measuring, so neither side pays for the first run.
-    time(chain(50), 50);
-    time(statements(50), 50);
-    final apart = time(statements(2000), 2000);
-    final chained = time(chain(2000), 2000);
+    _time(chain(50), 50);
+    _time(statements(50), 50);
+    final apart = _time(statements(2000), 2000);
+    final chained = _time(chain(2000), 2000);
     expect(
       chained,
       lessThan(apart * 20 + const Duration(milliseconds: 500)),
       reason: '2,000 statements took $apart, the chain $chained',
     );
   }, timeout: const Timeout(Duration(minutes: 5)));
+
+  // One declaration that holds 8,000 findings, with 8,000 comment lines
+  // directly above it. Whether a comment above the declaration silences a
+  // rule is the same for each of its findings; when the comments were read
+  // again for every finding this took 9.9 s on the machine that measured
+  // it (0.15 s for 1,000 and 2 s for 4,000: the square of the count), and
+  // with the answer kept per declaration and rule it takes the time of the
+  // declaration without the comments. The bound is relative, as above: five
+  // times that time (the two sides lint the same findings, so they are
+  // close) plus half a second. The declaration alone is run once
+  // before it is timed: its first run is several times slower than the
+  // next, which would make the bound that much wider.
+  test('8,000 comment lines above a declaration with 8,000 findings: '
+      'linted in about the time of the declaration alone', () {
+    String declaration(int findings, {required int comments}) => [
+      for (var i = 0; i < comments; i++) '// A note, line $i.',
+      'final all = [',
+      for (var i = 0; i < findings; i++) '  flagged($i),',
+      '];',
+      '',
+    ].join('\n');
+
+    _time(declaration(50, comments: 50), 50);
+    _time(declaration(8000, comments: 0), 8000);
+    final alone = _time(declaration(8000, comments: 0), 8000);
+    final commented = _time(declaration(8000, comments: 8000), 8000);
+    expect(
+      commented,
+      lessThan(alone * 5 + const Duration(milliseconds: 500)),
+      reason: 'alone it took $alone, with the comments $commented',
+    );
+  }, timeout: const Timeout(Duration(minutes: 5)));
 }
+
+/// The time `lintSource` takes on [source] with the rule that reports every
+/// token `flagged`, which must be [findings] of them.
+Duration _time(String source, int findings) {
+  final watch = Stopwatch()..start();
+  final issues = lintSource(
+    source,
+    'lib/app/a.dart',
+    rules: const [_EveryName()],
+  );
+  watch.stop();
+  expect(issues, hasLength(findings));
+  return watch.elapsed;
+}
+
+/// Sources that try the lookup of the statement at an offset: ranges that
+/// touch, a parent and a child with the same range, blocks in blocks,
+/// statements of one character, a file without a declaration. Each is also
+/// read cut off after every character, which breaks it in every place.
+const _adversarial = <String, String>{
+  'statements that touch': 'void f(){{}{{}}d();{}e();}',
+  'empty statements': 'void f(){;; ;if(a);else;for(;;);while(a);}',
+  'local functions, the range of the statement that declares them':
+      'void f(){g(){}h()=>1;@a g2(){}@a /** d */ h2()=>2;}',
+  'a local function with an annotation':
+      "void f() {\n  @pragma('x')\n  int g([int a = 1]) => a;\n  g();\n}\n",
+  'blocks in blocks': 'void f(){{{{a();}}b();}{}}',
+  'directives only': "library;\nimport 'a.dart';export 'b.dart';part 'c.dart';",
+  'nothing': '',
+  'a comment only': '// nothing\n',
+  'members that touch':
+      'class A{int a=1;int b=2;A();void m(){}}enum E{a,b;const E();}'
+      'mixin M{}extension X on A{}typedef T=int;int t=1;',
+  'closures and collections':
+      'final x=[for(var i in a)if(i)()=>{b();},(){c();}];',
+  'switches':
+      'void f(){switch(a){case 1:b();case 2:{c();}default:;}'
+      'var y=switch(a){1=>(){d();},_=>2};}',
+  'labels, loops and try':
+      'void f(){l:for(;;){break l;}do{}while(a);while(a){}'
+      'try{}catch(e){}finally{}}',
+};
 
 /// Statements, declarations, closures, initializers, annotations and doc
 /// comments of every kind the placement rules name.
@@ -1308,6 +1534,12 @@ final class Repo extends Base with Mixin {
   /// The table.
   @override
   final String table;
+
+  @deprecated
+  /// The size.
+  final int size = compute(
+    2,
+  );
 
   static int hits = 0,
       misses = compute(
@@ -1449,10 +1681,10 @@ final class _EveryName extends LintRule {
   }
 }
 
-/// The oracle: the offsets at which the statement or declaration that holds
-/// [offset] starts, found by walking up from the node that covers the
-/// offset (none when a block comes first).
-List<int> _startsOf(CompilationUnit unit, int offset) {
+/// The oracle: the statement or declaration that holds [offset], found by
+/// walking up from the node that covers the offset (none when a block comes
+/// first).
+AstNode? _holderByWalk(CompilationUnit unit, int offset) {
   for (
     AstNode? node = unit.nodeCovering(offset: offset, length: 1);
     node != null && node is! Block;
@@ -1463,16 +1695,27 @@ List<int> _startsOf(CompilationUnit unit, int offset) {
         node is EnumConstantDeclaration ||
         node is CompilationUnitMember ||
         node is Directive) {
-      return [
-        node.offset,
-        if (node is AnnotatedNode) ...[
-          if (node.metadata.isNotEmpty) node.metadata.first.offset,
-          node.firstTokenAfterCommentAndMetadata.offset,
-        ],
-      ];
+      return node;
     }
   }
-  return const [];
+  return null;
+}
+
+/// The offsets at which the statement or declaration that holds [offset]
+/// starts: its first token and, for a declaration, its doc comment, its
+/// first annotation and its first token after them.
+List<int> _startsOf(CompilationUnit unit, int offset) {
+  final node = _holderByWalk(unit, offset);
+  return [
+    if (node != null) ...[
+      node.offset,
+      if (node is AnnotatedNode) ...[
+        if (node.documentationComment case final comment?) comment.offset,
+        if (node.metadata.isNotEmpty) node.metadata.first.offset,
+        node.firstTokenAfterCommentAndMetadata.offset,
+      ],
+    ],
+  ];
 }
 
 /// Reports the closing brace of every block: a finding that is in a block
