@@ -36,6 +36,7 @@ final class Case {
     this.resetAfter,
     this.outgrowsBuffers = false,
     this.times = 1,
+    this.owesBody = false,
   });
 
   final String name;
@@ -63,6 +64,11 @@ final class Case {
   /// measured before the case (see [heldForPausedClient]), which is skipped
   /// where the kernel holds more than half of it.
   final bool outgrowsBuffers;
+
+  /// The request declares a body it does not send and its route does not
+  /// read: the response is handed to the connection, which the server
+  /// then closes, and the request is over before the response is.
+  final bool owesBody;
 
   /// How often the request is made, each on a new connection.
   final int times;
@@ -186,6 +192,22 @@ const List<Case> cases = <Case>[
     'GET /big-stream',
     resetAfter: 4096,
   ),
+  Case(
+    'a response written to the connection itself, its client gone (a '
+        'chunked request body)',
+    'GET /big',
+    headers: ['Transfer-Encoding: chunked'],
+    resetAfter: 0,
+    owesBody: true,
+  ),
+  Case(
+    'a response written to the connection itself, its client gone (a '
+        'request body with a length)',
+    'GET /big',
+    headers: ['Content-Length: 1048576'],
+    resetAfter: 0,
+    owesBody: true,
+  ),
 ];
 
 /// A server to run the cases against.
@@ -265,9 +287,17 @@ Future<void> check(Target target, Case c) async {
       untilClosed: c.failed,
       bodiless: c.request.startsWith('HEAD '),
       resetAfter: c.resetAfter,
-      // While its client takes no more of it, the response is not
-      // over and its request keeps its slot.
-      beforeReset: () => holding(target.port, 1),
+      beforeReset: () async {
+        if (c.owesBody) {
+          // The request is over once its response was handed to the
+          // connection; the bytes are still on their way.
+          await settled(target.port, c.path, terminatedBefore + i + 1);
+        } else {
+          // While its client takes no more of it, the response is not
+          // over and its request keeps its slot.
+          await holding(target.port, 1);
+        }
+      },
     );
     expect(answer.timedOut, isFalse, reason: '$answer');
     if (c.failed) {
@@ -335,6 +365,57 @@ Future<void> check(Target target, Case c) async {
   expect(target.uncaught, isEmpty);
 }
 
+/// A WebSocket route whose handshake is refused: answered 400 where the
+/// response can be ended, and its connection closed either way.
+void handshakes(Target Function() target) {
+  const upgrade = [
+    'Upgrade: websocket',
+    'Connection: Upgrade',
+    'Sec-WebSocket-Version: 13',
+    'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==',
+  ];
+
+  test('a handshake that cannot be upgraded is answered 400', () async {
+    final answer = await exchange(
+      target().port,
+      'GET /ws',
+      // The key given twice does not read as one handshake.
+      headers: [...upgrade, upgrade.last],
+      untilClosed: true,
+    );
+    expect(answer.status, 400, reason: '$answer');
+    expect(answer.closed, isTrue);
+    await settled(target().port, '/ws', 0);
+    expect(target().running(), isTrue);
+    expect(target().uncaught, isEmpty);
+  });
+
+  test(
+    'a refusal whose response cannot be ended closes the connection',
+    () async {
+      final before = await serverStats(target().port);
+      final terminated =
+          ((before['terminated']! as Map<String, Object?>)['/ws'] ?? 0) as int;
+      final answer = await exchange(
+        target().port,
+        'GET /ws',
+        // The application's upgrade fails after it declared a length the
+        // refusal's body does not have (see WriteOutcomeApp).
+        headers: [...upgrade, 'x-test-upgrade: declares-a-length'],
+        untilClosed: true,
+      );
+      expect(answer.timedOut, isFalse, reason: '$answer');
+      expect(answer.closed, isTrue);
+      final after = await settled(target().port, '/ws', terminated + 1);
+      expect(after['inFlight'], 0);
+      final next = await exchange(target().port, 'GET /ok');
+      expect(utf8.decode(next.body), 'ok');
+      expect(target().running(), isTrue);
+      expect(target().uncaught, isEmpty);
+    },
+  );
+}
+
 void main() {
   group('a server in an error zone of the test', () {
     final uncaught = <Object>[];
@@ -367,24 +448,7 @@ void main() {
       test(c.name, () => check(target, c));
     }
 
-    test('a handshake that cannot be upgraded is answered 400', () async {
-      final answer = await exchange(
-        target.port,
-        'GET /ws',
-        headers: [
-          'Upgrade: websocket',
-          'Connection: Upgrade',
-          'Sec-WebSocket-Version: 13',
-          'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==',
-          'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==',
-        ],
-        untilClosed: true,
-      );
-      expect(answer.status, 400, reason: '$answer');
-      expect(answer.closed, isTrue);
-      await settled(target.port, '/ws', 0);
-      expect(uncaught, isEmpty);
-    });
+    handshakes(() => target);
   });
 
   group('a server in a process of its own', () {
@@ -401,6 +465,8 @@ void main() {
     for (final c in cases) {
       test(c.name, () => check(target, c));
     }
+
+    handshakes(() => target);
 
     test('the server stops when told, with code 0 and an empty error '
         'output', () async {

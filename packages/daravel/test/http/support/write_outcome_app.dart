@@ -273,6 +273,23 @@ final class WriteOutcomeApp {
       logger: Logger(handlers: [logs]),
       onWriteFailure: app.container.make<AppMetrics>().recordWriteFailure,
     );
+    // A handshake with `x-test-upgrade` fails in the application's
+    // upgrade, after it declared a length for the response.
+    ServerEngine.webSocketUpgradeOverride =
+        (
+          request, {
+          compression = CompressionOptions.compressionDefault,
+          maxPayloadLength,
+        }) {
+          if (request.headers.value('x-test-upgrade') == null) {
+            return WebSocketTransformer.upgrade(
+              request,
+              compression: compression,
+            );
+          }
+          request.response.contentLength = 5;
+          throw StateError('the upgrade failed');
+        };
     await engine.start();
     return WriteOutcomeApp._(app, engine, logs, upstream, temp);
   }
@@ -321,6 +338,7 @@ final class WriteOutcomeApp {
   /// Stops the server and the application and removes the temp files.
   Future<void> stop() async {
     await engine.stop();
+    ServerEngine.webSocketUpgradeOverride = null;
     await app.shutdown();
     await _upstream.close();
     if (_temp.existsSync()) {
