@@ -385,6 +385,11 @@ void main() {
     });
   });
 
+  test('the depth constant of 1.27.8 keeps its name and value', () {
+    // Nothing reads it; code written against 1.27.8 may name it.
+    expect(DistinctRule.distinctKeyDepth, 512);
+  });
+
   group('records', () {
     // A record is no PHP value: it equals nothing, itself included, and
     // costs constant time. Kept in a list and scanned for every item, 4 000
