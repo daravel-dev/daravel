@@ -237,6 +237,7 @@ sections:
   - name: Validation
     symbols:
       - { php: "Validator::make($data, $rules)", dart: "Validator(data, rules)", symbol: Validator, note: "A placeholder of a validation message is found in the text of its template only: a name, a custom attribute name or a value that holds text such as :max is shown as written, where Laravel replaces that text too (deliberate, ADR 0030)." }
+      - { php: "'attributes' => ['email' => 'email address'] in lang/en/validation.php", dart: "withTranslations({'en': {'validation': {'attributes': {'email': 'email address'}}}})", symbol: ApplicationBuilder.withTranslations, note: "Read after the attributes: argument, for the field's own key and then its rule key (items.*.price). A key with * counts only as the rule key, a missing line is taken from the fallback locale line by line, and a field without a name is not split at upper case letters (firstName stays firstName)." }
       - { php: "'date_format:Y-m-d'", dart: "'date_format:Y-m-d' or Rules.dateFormat(['M d, Y'])", symbol: DateFormatRule, note: "createFromFormat('!' . $format) and the value must format back exactly, as Laravel." }
       - { php: "$validator->fails()", dart: "await validator.fails()", symbol: Validator.fails, async: true }
       - { php: "$validator->validate()", dart: "await validator.validate()", symbol: Validator.validate, async: true }

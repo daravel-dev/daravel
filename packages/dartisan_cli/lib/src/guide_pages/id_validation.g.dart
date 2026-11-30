@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/validation.md`.
 const String pageIdValidation =
-    r'''<!-- source: validation.md sha256:72fa079599ac -->
+    r'''<!-- source: validation.md sha256:95d0fd03197b -->
 # Validasi
 
 Validasi request secara inline dengan string rule Laravel, atau dengan objek
@@ -57,6 +57,50 @@ Pesan bahasa Inggris bawaan identik dengan `lang/en/validation.php` Laravel 12
 (dicek suite konformansi terhadap file aslinya). Bahasa Indonesia tersedia
 sebagai locale kedua: set `request.attributes['locale'] = 'id'` (misalnya di
 sebuah middleware).
+
+### Nama field dalam pesan
+
+Sebuah pesan menampilkan nama pertama yang ditemukan untuk field-nya:
+
+1. argumen `attributes:` pada `request.validate` (atau `attributes()` pada
+   sebuah `FormRequest`);
+2. baris terjemahan `validation.attributes.<field>`, yaitu array `attributes`
+   pada `lang/<locale>/validation.php` di Laravel, dalam locale request lalu
+   dalam locale fallback;
+3. field itu sendiri, dengan `_` ditampilkan sebagai spasi.
+
+```dart
+.withTranslations({
+  'en': {
+    'validation': {
+      'attributes': {'email': 'email address', 'items.*.price': 'price'},
+    },
+  },
+  'id': {
+    'validation': {
+      'attributes': {'email': 'alamat email', 'items.*.price': 'harga'},
+    },
+  },
+})
+```
+
+Untuk field dari rule ber-wildcard, keduanya membaca key item-nya
+(`items.0.price`) sebelum key rule-nya (`items.*.price`). Nama yang kosong
+atau `'0'` dianggap tidak diberikan, seperti di Laravel. Field lain yang
+disebut sebuah rule (`:other` pada `same`, `:values` pada `required_with`)
+ditampilkan dengan cara yang sama. Lihat [Lokalisasi](localization.md) untuk
+cara mendaftarkan baris.
+
+Ada tiga perbedaan dari Laravel:
+
+- Key yang memuat `*` hanya dihitung bila key itu adalah key rule-nya
+  sendiri. Laravel mencocokkan setiap key semacam itu dengan field-nya.
+- Baris yang tidak ada dalam locale request diambil dari locale fallback.
+  Laravel membaca seluruh array `attributes` dari satu locale.
+- Field itu sendiri ditampilkan seperti tertulis, dengan setiap `_` sebagai
+  spasi: `firstName` tetap `firstName` (Laravel: `first name`), dan
+  `items.0.first_name` dari rule ber-wildcard menjadi `items.0.first name`
+  (Laravel menampilkannya seperti tertulis).
 
 ## Semantik yang dikunci ke Laravel
 
