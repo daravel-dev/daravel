@@ -868,7 +868,7 @@ change the value before the paginator reads it (the default one trims it),
 and the page may come from the body; Daravel reads the query string only.
 
 `cursorPaginate()` needs each ordered column in the rows under its own
-name, or the page that would issue a cursor is a `StateError`. A walk by
+name, or a page that holds rows is a `StateError`. A walk by
 `next_cursor` visits every row only when the ordered columns together are
 unique and hold no `NULL` (`orderBy('id')`): rows that hold `NULL` in an
 ordered column are left out where the database sorts `NULL` after the

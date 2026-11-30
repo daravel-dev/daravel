@@ -1,4 +1,4 @@
-<!-- source: database.md sha256:a5c209a0600a -->
+<!-- source: database.md sha256:3c1d99f8fb91 -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -904,7 +904,7 @@ itu sebelum paginator membacanya (middleware default melakukan trim), dan
 halaman dapat berasal dari body; Daravel hanya membaca query string.
 
 `cursorPaginate()` memerlukan setiap kolom urutan ada di baris hasil dengan
-namanya sendiri; jika tidak, halaman yang akan menerbitkan cursor menjadi
+namanya sendiri; jika tidak, halaman yang berisi baris menjadi
 `StateError`. Penelusuran lewat `next_cursor` mengunjungi semua baris hanya
 jika gabungan kolom urutan unik dan tidak berisi `NULL` (`orderBy('id')`):
 baris yang berisi `NULL` pada kolom urutan terlewat ketika database

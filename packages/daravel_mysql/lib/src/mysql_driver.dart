@@ -562,6 +562,12 @@ final class MySqlDriver
       error is MySQLServerException &&
       const {1292, 1525, 3854}.contains(error.errorCode);
 
+  /// The server's error number of [error] as text (`1525`), or null when it
+  /// is not an error of the server.
+  @override
+  String? errorCode(Object error) =>
+      error is MySQLServerException ? '${error.errorCode}' : null;
+
   /// The roots the server certificate is checked against: [securityContext],
   /// or the system roots plus [sslCa]; null (the system roots) without
   /// either. A CA file that cannot be read throws a [StateError] naming the

@@ -282,6 +282,11 @@ abstract interface class RefusedValueErrors {
   /// Whether [error] is the database refusing a bound value's text as its
   /// column's type.
   bool isRefusedValue(Object error);
+
+  /// The database's own code of [error] (an SQLSTATE, an error number), or
+  /// null when it is not one of the database's errors. It is what a log
+  /// line names instead of the error's message, which can quote a value.
+  String? errorCode(Object error);
 }
 
 /// An executor that runs SQL as it is, unprepared (`DB.unprepared`,
