@@ -14,6 +14,13 @@ import 'handlers.dart';
 /// says: rewriting a row in the other format would log the user out of the
 /// Laravel application. [serialization] decides for new sessions only.
 ///
+/// As `serialize()` text, attributes whose arrays and objects nest deeper
+/// than `phpSerializeMaxDepth` levels are neither read nor written: a
+/// stored session that deep starts empty, as one does whose text is not a
+/// value `phpUnserialize` reads, and is saved as a new one; [save] of
+/// attributes that deep throws [ArgumentError], and the stored session
+/// keeps what it held.
+///
 /// Flash data (`_flash.new`, `_flash.old`), the CSRF token (`_token`) and
 /// the previous URL (`_previous.url`) use Laravel's keys.
 final class Session implements SessionStore {
