@@ -250,10 +250,11 @@ void main() {
         expect(reloaded.name, 'Ana');
         expect(reloaded.active, isTrue);
         expect(reloaded.settings?['theme'], 'dark');
-        expect(
-          reloaded.makeVisible(['password']).toJson()['password'],
-          'secret',
-        );
+        final shown = reloaded.makeVisible(['password']).toJson();
+        expect(shown['password'], 'secret');
+        // The model has no visible list: the other attributes stay.
+        expect(shown['name'], 'Ana');
+        expect(shown.keys, containsAll(json.keys));
       },
     );
 
