@@ -155,6 +155,8 @@
     [{},{"1.5":"required"},{},{"en":{"1.5":"one five"}},"en",{"1.5":["The one five field is required."]}],
     [{"user":{"id":1}},{"user":"string","user.name":"required"},{},{"en":{"user":"member","user.name":"member name"}},"en",{"user":["The member field must be a string."],"user.name":["The member name field is required."]}],
     [{},{"user":"required"},{},{"en":{"user":{"name":"nested"}}},"en",{"user":["The user field is required."]}],
-    [{"a.b":null},{"*":"required"},{},{"en":{"a":{"b":"nested line"}}},"en",{"a.b":["The nested line field is required."]}]
+    [{"a.b":null},{"*":"required"},{},{"en":{"a":{"b":"nested line"}}},"en",{"a.b":["The nested line field is required."]}],
+    [{"items":[{"id":1}]},{"items.*.name":"required"},{"items.0.name":"","items.*.name":"custom item name"},{},"en",{"items.0.name":["The custom item name field is required."]}],
+    [{"items":[{"id":1}]},{"items.*.name":"required"},{},{"en":{"items.0.name":"","items.*.name":"item line"}},"en",{"items.0.name":["The item line field is required."]}]
   ]
 }
