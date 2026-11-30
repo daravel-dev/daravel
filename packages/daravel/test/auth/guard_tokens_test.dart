@@ -1,0 +1,1198 @@
+@Tags(['security'])
+library;
+
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:daravel/daravel.dart';
+import 'package:test/test.dart';
+
+final class Member extends Model with AuthenticatableModel {
+  static final ModelDefinition<Member> definition = ModelDefinition<Member>(
+    table: 'members',
+    factory: Member.new,
+    fillable: ['name'],
+  );
+
+  @override
+  ModelDefinition<Member> get modelDefinition => Member.definition;
+}
+
+final class Partner extends Model with AuthenticatableModel {
+  static final ModelDefinition<Partner> definition = ModelDefinition<Partner>(
+    table: 'partners',
+    factory: Partner.new,
+    fillable: ['name'],
+  );
+
+  @override
+  ModelDefinition<Partner> get modelDefinition => Partner.definition;
+}
+
+final class CreatePrincipals extends Migration {
+  const CreatePrincipals();
+
+  @override
+  String get name => '2026_01_01_000000_create_principals';
+
+  @override
+  Future<void> up(SchemaBuilder schema) async {
+    for (final table in const ['members', 'partners']) {
+      await schema.create(table, (t) {
+        t.id();
+        t.string('name');
+        t.timestamps();
+      });
+    }
+  }
+
+  @override
+  Future<void> down(SchemaBuilder schema) async {
+    await schema.dropIfExists('members');
+    await schema.dropIfExists('partners');
+  }
+}
+
+/// A second tokens table, whose ids are those of `personal_access_tokens`.
+final class CreateVaultTokens extends Migration {
+  const CreateVaultTokens();
+
+  @override
+  String get name => '2026_01_01_000001_create_vault_tokens';
+
+  @override
+  Future<void> up(SchemaBuilder schema) => schema.create('vault_tokens', (t) {
+    t.id();
+    t.string('tokenable_type');
+    t.unsignedBigInteger('tokenable_id');
+    t.text('name');
+    t.string('token', length: 64).unique();
+    t.text('abilities').nullable();
+    t.timestamp('last_used_at').nullable();
+    t.timestamp('expires_at').nullable();
+    t.timestamps();
+  });
+
+  @override
+  Future<void> down(SchemaBuilder schema) =>
+      schema.dropIfExists('vault_tokens');
+}
+
+/// A guard of an application that keeps a token of its own: the value of
+/// the header `x-<name>`, for the member whose id follows the `:`.
+final class HeaderGuard extends RequestGuard<Member> {
+  HeaderGuard({required super.name});
+
+  @override
+  Future<Member?> resolveUser(Request request) async {
+    final key = request.header('x-$name');
+    if (key == null) {
+      return null;
+    }
+    AuthScope.state().setToken(name, key);
+    return Member()..setAttr('id', int.parse(key.split(':').last));
+  }
+
+  Future<String?> key() async {
+    await user();
+    final token = AuthScope.state().tokenOf(name);
+    return token is String ? token : null;
+  }
+}
+
+/// A guard that keeps its token in the value without a guard's name.
+final class UnnamedTokenGuard extends RequestGuard<Member> {
+  UnnamedTokenGuard({required super.name});
+
+  @override
+  Future<Member?> resolveUser(Request request) async {
+    final key = request.header('x-$name');
+    if (key == null) {
+      return null;
+    }
+    AuthScope.state().token = key;
+    return Member()..setAttr('id', 77);
+  }
+
+  Future<Object?> key() async {
+    await user();
+    return AuthScope.state().token;
+  }
+}
+
+const List<String> tokenGuards = ['api', 'mobile', 'partner', 'vault'];
+const List<String> jwtGuards = ['jwt', 'sso'];
+const List<String> guards = [...tokenGuards, ...jwtGuards];
+const List<String> tokenTables = ['personal_access_tokens', 'vault_tokens'];
+const List<String> askedAbilities = ['*', 'read', 'reports', 'vault:open', 'x'];
+const String everyGuard = 'api,mobile,partner,vault,jwt,sso';
+
+/// The credentials of the tests, by [Credential.label].
+const List<String> labels = [
+  'nothing',
+  'garbage',
+  'pat-ana',
+  'pat-bo',
+  'pat-acme',
+  'vault-bo',
+  'vault-ana',
+  'jwt-ana',
+  'jwt-bo',
+  'sso-acme',
+];
+
+/// What a client sends, and what it is to the guards that accept it.
+final class Credential {
+  const Credential(
+    this.label, {
+    this.bearer,
+    this.guards = const {},
+    this.principal,
+    this.row,
+    this.jti,
+    this.abilities = const [],
+  });
+
+  /// The name of the personal access token, when it is one.
+  final String label;
+  final String? bearer;
+
+  /// The guards that authenticate a request with it.
+  final Set<String> guards;
+
+  /// `Member#1`.
+  final String? principal;
+
+  /// `personal_access_tokens#1`.
+  final String? row;
+  final String? jti;
+  final List<String> abilities;
+
+  /// What tells this credential's token from every other one.
+  String get mark => jti ?? label;
+
+  bool can(String ability) =>
+      abilities.contains('*') || abilities.contains(ability);
+
+  @override
+  String toString() => label;
+}
+
+/// What outlives a request: the token rows and the revoked JWT ids.
+final class Stored {
+  final Set<String> rows = <String>{};
+  final Set<String> denied = <String>{};
+}
+
+/// The model the guards are held to: within one request every guard has a
+/// slot of its own, filled when the guard is first asked, with the
+/// credential the request carries at that moment if the guard accepts it.
+final class Slots {
+  Slots(this.stored);
+
+  final Stored stored;
+  final Map<String, Credential?> slot = <String, Credential?>{};
+  Credential presented = const Credential('nothing');
+  String? active;
+
+  bool _accepts(String guard, Credential credential) =>
+      credential.guards.contains(guard) &&
+      (credential.row == null || stored.rows.contains(credential.row)) &&
+      (credential.jti == null || !stored.denied.contains(credential.jti));
+
+  /// The credential [guard] authenticated with, asking it if need be.
+  Credential? resolve(String guard) => slot.putIfAbsent(
+    guard,
+    () => _accepts(guard, presented) ? presented : null,
+  );
+
+  void forget(String guard) => slot.remove(guard);
+
+  /// `revokeCurrent` / `invalidate`: rows deleted, for a token guard.
+  int revoke(String guard) {
+    final own = resolve(guard);
+    if (own == null) {
+      return 0;
+    }
+    forget(guard);
+    if (own.jti != null) {
+      stored.denied.add(own.jti!);
+      return 0;
+    }
+    return stored.rows.remove(own.row) ? 1 : 0;
+  }
+
+  /// The `auth:a,b` middleware.
+  bool authenticate(List<String> names) {
+    for (final name in names) {
+      if (resolve(name) != null) {
+        active = name;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// The guard `Auth.tokenGuard()` answers without a name.
+  String get unnamedTokenGuard =>
+      tokenGuards.contains(active) ? active! : 'api';
+
+  /// The guard `Auth.jwtGuard()` answers without a name.
+  String get unnamedJwtGuard => jwtGuards.contains(active) ? active! : 'jwt';
+
+  /// What [report] answers for [guard].
+  Map<String, Object?> read(String guard) {
+    final own = resolve(guard);
+    return {
+      'user': own?.principal,
+      if (tokenGuards.contains(guard)) ...{
+        'token': own?.label,
+        for (final ability in askedAbilities)
+          'can $ability': own?.can(ability) ?? false,
+      },
+      if (jwtGuards.contains(guard)) 'jti': own?.jti,
+    };
+  }
+
+  Map<String, Object?> report() => {
+    'active': active ?? 'api',
+    for (final guard in guards) guard: read(guard),
+  };
+}
+
+String? principalOf(Authenticatable? user) =>
+    user == null ? null : '${user.runtimeType}#${user.authIdentifier}';
+
+/// What every reader of [name] answers, as JSON.
+Future<Map<String, Object?>> readGuard(String name) async {
+  final guard = Auth.guard(name);
+  return {
+    'user': principalOf(await guard.user()),
+    if (guard is TokenGuard<Authenticatable>) ...{
+      'token': (await guard.currentAccessToken())?.name,
+      for (final ability in askedAbilities)
+        'can $ability': await guard.tokenCan(ability),
+    },
+    if (guard is JwtGuard<Authenticatable>) 'jti': (await guard.claims())?.jti,
+  };
+}
+
+Future<Map<String, Object?>> report() async => {
+  'active': Auth.manager.guard().name,
+  for (final name in guards) name: await readGuard(name),
+};
+
+/// `revokeCurrent` of a token guard, `invalidate` of a JWT guard.
+Future<int> revokeOn(String name) async {
+  if (tokenGuards.contains(name)) {
+    return Auth.tokenGuard(name).revokeCurrent();
+  }
+  await Auth.jwtGuard(name).invalidate();
+  return 0;
+}
+
+/// 403 unless the token of [guard] (the guard `Auth.tokenGuard()` answers
+/// when null) grants [ability].
+Middleware ability(String? guard, String ability) =>
+    FunctionalMiddleware((request, next) async {
+      if (!await Auth.tokenGuard(guard).tokenCan(ability)) {
+        throw const AuthorizationException();
+      }
+      return next(request);
+    });
+
+void main() {
+  late Application app;
+  late MemoryJwtDenylist denylist;
+  late Stored stored;
+  late List<Credential> credentials;
+
+  /// The credential called [label], as [seed] last issued it.
+  Credential named(String label) =>
+      credentials.firstWhere((credential) => credential.label == label);
+
+  /// The credentials that are somebody's.
+  List<Credential> real() => [
+    for (final credential in credentials)
+      if (credential.guards.isNotEmpty) credential,
+  ];
+
+  /// Empties the token tables and issues every credential anew.
+  Future<void> seed() => app.run(() async {
+    for (final table in tokenTables) {
+      await DB.table(table).truncate();
+    }
+    final ana = (await Member.definition.query().where('name', 'Ana').first())!;
+    final bo = (await Member.definition.query().where('name', 'Bo').first())!;
+    final acme = (await Partner.definition.query().first())!;
+    stored = Stored();
+
+    Future<Credential> pat(
+      Authenticatable user,
+      String label,
+      String guard,
+      Set<String> accepting, [
+      List<String> granted = const ['*'],
+    ]) async {
+      final issued = await Auth.issueToken(
+        user,
+        label,
+        abilities: granted,
+        guard: guard,
+      );
+      final table = Auth.tokenGuard(guard).table;
+      final row = '$table#${issued.accessToken.id}';
+      stored.rows.add(row);
+      return Credential(
+        label,
+        bearer: issued.plainTextToken,
+        guards: accepting,
+        principal: principalOf(user),
+        row: row,
+        abilities: granted,
+      );
+    }
+
+    Future<Credential> jwt(
+      Authenticatable user,
+      String label,
+      String guard,
+    ) async {
+      final token = await Auth.issueJwt(user, guard: guard);
+      final claims = await Auth.jwtGuard(guard).codec.verify(token);
+      return Credential(
+        label,
+        bearer: token,
+        guards: {guard},
+        principal: principalOf(user),
+        jti: claims.jti,
+      );
+    }
+
+    const members = {'api', 'mobile'};
+    credentials = [
+      const Credential('nothing'),
+      const Credential('garbage', bearer: 'nope'),
+      await pat(ana, 'pat-ana', 'api', members),
+      await pat(bo, 'pat-bo', 'api', members, ['read']),
+      await pat(acme, 'pat-acme', 'partner', {'partner'}, ['reports']),
+      await pat(bo, 'vault-bo', 'vault', {'vault'}, ['vault:open']),
+      await pat(ana, 'vault-ana', 'vault', {'vault'}),
+      await jwt(ana, 'jwt-ana', 'jwt'),
+      await jwt(bo, 'jwt-bo', 'jwt'),
+      await jwt(acme, 'sso-acme', 'sso'),
+    ];
+    await pat(ana, 'vault-spare', 'vault', {'vault'}, ['vault:close']);
+    expect([for (final credential in credentials) credential.label], labels);
+    // Every id of one tokens table is an id of the other: a guard deleting
+    // by another guard's token would delete somebody's row.
+    expect(
+      {for (final row in stored.rows) row.split('#').last},
+      hasLength(3),
+      reason: '${stored.rows}',
+    );
+  });
+
+  setUp(() async {
+    denylist = MemoryJwtDenylist();
+    app = Application.configure(basePath: Directory.systemTemp.path)
+        .withEnv({
+          'APP_ENV': 'testing',
+          'DB_DATABASE': ':memory:',
+          'APP_KEY': Encrypter.generateKey(),
+          'AUTH_GUARD': 'api',
+        })
+        .withMigrations(const [
+          CreatePrincipals(),
+          CreatePersonalAccessTokensTable(),
+          CreateVaultTokens(),
+        ])
+        .withAuth((auth) {
+          final members = ModelUserProvider<Member>(Member.definition);
+          final partners = ModelUserProvider<Partner>(Partner.definition);
+          auth.token<Member>('api', members);
+          auth.token<Member>(
+            'mobile',
+            members,
+            expiration: const Duration(days: 30),
+          );
+          auth.token<Partner>('partner', partners);
+          auth.token<Member>('vault', members, table: 'vault_tokens');
+          auth.jwt<Member>('jwt', members, denylist: denylist);
+          auth.jwt<Partner>(
+            'sso',
+            partners,
+            denylist: denylist,
+            codec: JwtCodec(
+              keys: [HmacJwtKey(List<int>.generate(32, (i) => i))],
+            ),
+          );
+          auth.register('key_a', HeaderGuard(name: 'key_a'));
+          auth.register('key_b', HeaderGuard(name: 'key_b'));
+          auth.register('unnamed', UnnamedTokenGuard(name: 'unnamed'));
+        })
+        .withRouting(
+          apiPrefix: '',
+          api: (router) {
+            for (final name in guards) {
+              router.get('/as/$name', (_) => report()).middleware([
+                'auth:$name',
+              ]);
+            }
+            router.get('/any', (_) => report()).middleware([
+              'auth:$everyGuard',
+            ]);
+            router.get('/open', (_) => report());
+            router
+                .post('/revoke/{guard}', (request) async {
+                  final deleted = await revokeOn(
+                    request.param<String>('guard'),
+                  );
+                  return {'deleted': deleted, 'report': await report()};
+                })
+                .middleware(['auth:$everyGuard']);
+            router.get('/reports', (_) => {'ok': true}).middleware([
+              'auth:$everyGuard',
+              ability(null, 'read'),
+            ]);
+            router.get('/partner/reports', (_) => {'ok': true}).middleware([
+              'auth:$everyGuard',
+              ability('partner', 'reports'),
+            ]);
+          },
+        )
+        .create();
+    await app.boot();
+    await app.run(() async {
+      await App.make<Migrator>().run();
+      await Member.definition.query().create({'name': 'Ana'});
+      await Member.definition.query().create({'name': 'Bo'});
+      await Partner.definition.query().create({'name': 'Acme'});
+    });
+    await seed();
+  });
+
+  tearDown(() => app.shutdown());
+
+  Request requestWith(
+    Credential credential, {
+    String method = 'GET',
+    String path = '/',
+    Map<String, String> headers = const {},
+  }) => Request.fake(
+    method: method,
+    path: path,
+    headers: {
+      if (credential.bearer != null)
+        'authorization': 'Bearer ${credential.bearer}',
+      ...headers,
+    },
+  );
+
+  /// Puts a request carrying [credential] into the scope: the guards asked
+  /// from now on read it, those asked before keep what they resolved.
+  void present(
+    Credential credential, {
+    Map<String, String> headers = const {},
+  }) {
+    Container.current.currentScope!.put<Request>(
+      requestWith(credential, headers: headers),
+    );
+  }
+
+  /// Runs [body] as one request carrying [credential].
+  Future<T> request<T>(
+    Credential credential,
+    Future<T> Function() body, {
+    Map<String, String> headers = const {},
+  }) => app.run(() {
+    present(credential, headers: headers);
+    return body();
+  }, scope: 'request');
+
+  Future<Set<String>> rows() async => {
+    for (final table in tokenTables)
+      for (final row in await DB.table(table).get()) '$table#${row['id']}',
+  };
+
+  /// What marks the token [guard] holds, without asking the guard.
+  String? held(String guard) => switch (AuthScope.state().tokenOf(guard)) {
+    null => null,
+    final PersonalAccessToken token => token.name,
+    final JwtClaims claims => claims.jti,
+    final other => 'a ${other.runtimeType}',
+  };
+
+  /// Asks every reader of [guard]; each answers from the guard's own slot.
+  Future<void> expectGuard(Slots model, String guard, String at) async {
+    final own = model.resolve(guard);
+    final asked = Auth.guard(guard);
+    final why = '$at: guard $guard';
+    expect(principalOf(await asked.user()), own?.principal, reason: why);
+    expect(await asked.check(), own != null, reason: why);
+    expect(await asked.guest(), own == null, reason: why);
+    expect(await readGuard(guard), model.read(guard), reason: why);
+    if (asked is TokenGuard<Authenticatable>) {
+      final token = await asked.currentAccessToken();
+      expect(
+        token == null ? null : '${asked.table}#${token.id}',
+        own?.row,
+        reason: why,
+      );
+    }
+    expect(held(guard), own?.mark, reason: why);
+  }
+
+  /// Compares everything the request and the database hold with [model],
+  /// without asking a guard (asking one resolves it).
+  Future<void> expectState(Slots model, String at) async {
+    final state = AuthScope.state();
+    for (final guard in guards) {
+      expect(held(guard), model.slot[guard]?.mark, reason: '$at: $guard');
+      expect(
+        state.resolved.contains(guard),
+        model.slot.containsKey(guard),
+        reason: '$at: $guard resolved',
+      );
+    }
+    expect(await rows(), model.stored.rows, reason: '$at: rows');
+    for (final credential in credentials) {
+      final jti = credential.jti;
+      if (jti != null) {
+        expect(
+          await denylist.contains(jti),
+          model.stored.denied.contains(jti),
+          reason: '$at: $credential revoked',
+        );
+      }
+    }
+    expect(Auth.manager.guard().name, model.active ?? 'api', reason: at);
+    expect(Auth.tokenGuard().name, model.unnamedTokenGuard, reason: at);
+    expect(Auth.jwtGuard().name, model.unnamedJwtGuard, reason: at);
+    final holders = model.slot.values.nonNulls.toList();
+    final unnamed = model.active != null
+        ? model.slot[model.active]
+        : holders.length == 1
+        ? holders.single
+        : null;
+    final token = switch (state.token) {
+      null => null,
+      final PersonalAccessToken token => token.name,
+      final JwtClaims claims => claims.jti,
+      final other => 'a ${other.runtimeType}',
+    };
+    expect(token, unnamed?.mark, reason: '$at: AuthState.token');
+  }
+
+  /// `revokeCurrent` / `invalidate` on [guard], held to [model].
+  Future<void> expectRevoke(Slots model, String guard, String at) async {
+    final deleted = await revokeOn(guard);
+    expect(deleted, model.revoke(guard), reason: '$at: revoke on $guard');
+    await expectState(model, '$at: after revoke on $guard');
+  }
+
+  group('what a guard answers on a request another guard authenticated', () {
+    test('a token guard, when the JWT guard authenticated', () async {
+      await request(named('jwt-ana'), () async {
+        expect(await Auth.guard('jwt').check(), isTrue);
+        final api = Auth.tokenGuard('api');
+        expect(await api.check(), isFalse);
+        expect(await api.tokenCan('*'), isFalse);
+        expect(await api.tokenCan('read'), isFalse);
+        expect(await api.currentAccessToken(), isNull);
+        expect(await api.revokeCurrent(), 0);
+        expect(
+          (await Auth.jwtGuard('jwt').claims())?.jti,
+          named('jwt-ana').jti,
+        );
+      });
+    });
+
+    test('the JWT guard, when a token guard authenticated', () async {
+      await request(named('pat-ana'), () async {
+        expect(await Auth.guard('api').check(), isTrue);
+        final jwt = Auth.jwtGuard('jwt');
+        expect(await jwt.check(), isFalse);
+        expect(await jwt.claims(), isNull);
+        await jwt.invalidate();
+        expect(await denylist.contains(named('jwt-ana').jti!), isFalse);
+        expect(await Auth.tokenGuard('api').tokenCan('*'), isTrue);
+      });
+    });
+
+    test('a token guard, when another token guard authenticated', () async {
+      final before = await app.run(rows);
+      await request(named('pat-ana'), () async {
+        expect(await Auth.guard('api').check(), isTrue);
+        for (final name in ['partner', 'vault']) {
+          final other = Auth.tokenGuard(name);
+          expect(await other.check(), isFalse, reason: name);
+          expect(await other.tokenCan('*'), isFalse, reason: name);
+          expect(await other.currentAccessToken(), isNull, reason: name);
+          expect(await other.revokeCurrent(), 0, reason: name);
+        }
+        expect(await rows(), before);
+        expect(
+          (await Auth.tokenGuard('api').currentAccessToken())?.name,
+          'pat-ana',
+        );
+      });
+      expect(await app.run(rows), before);
+    });
+
+    test('a JWT guard, when another JWT guard authenticated', () async {
+      await request(named('jwt-ana'), () async {
+        expect(await Auth.guard('jwt').check(), isTrue);
+        final sso = Auth.jwtGuard('sso');
+        expect(await sso.check(), isFalse);
+        expect(await sso.claims(), isNull);
+        await sso.invalidate();
+        expect(await denylist.contains(named('jwt-ana').jti!), isFalse);
+      });
+    });
+
+    test('the guard that authenticated revokes its own token', () async {
+      await request(named('pat-acme'), () async {
+        expect(await Auth.guard('partner').check(), isTrue);
+        expect(await Auth.tokenGuard('api').revokeCurrent(), 0);
+        expect(await Auth.tokenGuard('partner').revokeCurrent(), 1);
+        expect(await rows(), stored.rows.difference({named('pat-acme').row}));
+      });
+    });
+  });
+
+  group('every credential, every guard asked, every reader', () {
+    // By label: the credentials are issued in setUp, after the tests are
+    // named.
+    for (final label in labels) {
+      for (final asked in guards) {
+        test('$label, $asked asked', () async {
+          final credential = named(label);
+          final first = credential.guards.isEmpty
+              ? null
+              : credential.guards.first;
+
+          // Asked before any other guard, and again after them.
+          await request(credential, () async {
+            final model = Slots(stored)..presented = credential;
+            await expectState(model, '$credential: nothing asked');
+            await expectGuard(model, asked, '$credential: asked first');
+            await expectState(model, '$credential: asked first');
+            for (final other in guards) {
+              await expectGuard(model, other, '$credential: all asked');
+            }
+            await expectGuard(model, asked, '$credential: asked again');
+            await expectState(model, '$credential: all asked');
+          });
+
+          // Asked after the guard that authenticated, which is the
+          // request's active guard, as behind `auth:<guard>`.
+          await request(credential, () async {
+            final model = Slots(stored)..presented = credential;
+            if (first != null) {
+              await expectGuard(model, first, '$credential: authenticated');
+              Auth.manager.useForRequest(first);
+              model.active = first;
+            }
+            await expectGuard(model, asked, '$credential: asked second');
+            await expectState(model, '$credential: asked second');
+            await expectRevoke(model, asked, '$credential');
+            for (final other in guards) {
+              await expectGuard(model, other, '$credential: after revoke');
+            }
+            await expectState(model, '$credential: after revoke');
+          });
+
+          // The next request sees what the revocation left.
+          await request(credential, () async {
+            final model = Slots(stored)..presented = credential;
+            for (final other in guards) {
+              await expectGuard(model, other, '$credential: next request');
+            }
+            await expectState(model, '$credential: next request');
+          });
+        });
+      }
+    }
+
+    test('eight of the credentials are somebody\'s', () {
+      expect(real(), hasLength(8));
+      expect({
+        for (final credential in real()) ...credential.guards,
+      }, unorderedEquals(guards));
+    });
+  });
+
+  group('two credentials on one request', () {
+    test('each guard keeps the token it authenticated with', () async {
+      for (final one in real()) {
+        for (final two in real()) {
+          if (identical(one, two)) {
+            continue;
+          }
+          for (final revoked in [...one.guards, ...two.guards]) {
+            await seed();
+            // Looked up again: seed() issued them anew.
+            final first = named(one.label);
+            final second = named(two.label);
+            final at = '$first then $second';
+            await request(first, () async {
+              final model = Slots(stored)..presented = first;
+              for (final guard in first.guards) {
+                await expectGuard(model, guard, at);
+                expect(model.slot[guard], same(first), reason: at);
+              }
+              present(second);
+              model.presented = second;
+              for (final guard in second.guards) {
+                await expectGuard(model, guard, at);
+              }
+              for (final guard in guards) {
+                await expectGuard(model, guard, at);
+              }
+              await expectState(model, at);
+              await expectRevoke(model, revoked, at);
+              for (final guard in guards) {
+                await expectGuard(model, guard, '$at: after revoke');
+              }
+              await expectState(model, '$at: after revoke');
+            });
+          }
+        }
+      }
+    });
+
+    test('a bearer token and two header keys', () async {
+      await request(named('pat-bo'), () async {
+        final a = Auth.guard('key_a') as HeaderGuard;
+        final b = Auth.guard('key_b') as HeaderGuard;
+        expect(await a.key(), 'first:11');
+        expect(await b.key(), 'second:12');
+        expect(await a.id(), 11);
+        expect(await b.id(), 12);
+        final api = Auth.tokenGuard('api');
+        expect((await api.currentAccessToken())?.name, 'pat-bo');
+        expect(await api.tokenCan('read'), isTrue);
+        expect(await api.tokenCan('*'), isFalse);
+        final state = AuthScope.state();
+        expect(state.tokenOf('key_a'), 'first:11');
+        expect(state.tokenOf('key_b'), 'second:12');
+        expect(state.tokenOf('api'), isA<PersonalAccessToken>());
+        expect(state.tokenOf('partner'), isNull);
+
+        a.forgetUser();
+        expect(state.tokenOf('key_a'), isNull);
+        expect(state.tokenOf('key_b'), 'second:12');
+        expect((await api.currentAccessToken())?.name, 'pat-bo');
+        expect(await api.revokeCurrent(), 1);
+        expect(state.tokenOf('api'), isNull);
+        expect(await b.key(), 'second:12');
+        expect(await rows(), stored.rows.difference({named('pat-bo').row}));
+      }, headers: {'x-key_a': 'first:11', 'x-key_b': 'second:12'});
+    });
+
+    test('guards asked at once', () async {
+      for (final credential in credentials) {
+        await request(credential, () async {
+          final model = Slots(stored)..presented = credential;
+          await Future.wait([
+            for (final guard in guards) Auth.guard(guard).user(),
+            for (final guard in tokenGuards)
+              Auth.tokenGuard(guard).tokenCan('*'),
+            for (final guard in jwtGuards) Auth.jwtGuard(guard).claims(),
+          ]);
+          for (final guard in guards) {
+            model.resolve(guard);
+          }
+          await expectState(model, '$credential: asked at once');
+          for (final guard in guards) {
+            await expectGuard(model, guard, '$credential: asked at once');
+          }
+        });
+      }
+    });
+  });
+
+  group('AuthState', () {
+    test('tokenOf and setToken keep one token for each guard name', () {
+      final state = AuthState();
+      expect(state.tokenOf('api'), isNull);
+      state
+        ..setToken('api', 'a')
+        ..setToken('partner', 'b');
+      expect(state.tokenOf('api'), 'a');
+      expect(state.tokenOf('partner'), 'b');
+      expect(state.tokenOf('token'), isNull);
+      state.setToken('api', null);
+      expect(state.tokenOf('api'), isNull);
+      expect(state.tokenOf('partner'), 'b');
+    });
+
+    test('a token of another kind in a guard\'s slot is none for it', () async {
+      await request(named('nothing'), () async {
+        final claims = await Auth.jwtGuard('jwt').codec
+            .verify(named('jwt-ana').bearer!);
+        final token = (await Auth.tokenGuard('api')
+            .findToken(named('pat-ana').bearer!))!;
+        AuthScope.state()
+          ..setToken('api', claims)
+          ..setToken('jwt', token);
+        final api = Auth.tokenGuard('api');
+        expect(await api.currentAccessToken(), isNull);
+        expect(await api.tokenCan('*'), isFalse);
+        expect(await api.revokeCurrent(), 0);
+        final jwt = Auth.jwtGuard('jwt');
+        expect(await jwt.claims(), isNull);
+        await jwt.invalidate();
+        expect(await denylist.contains(named('jwt-ana').jti!), isFalse);
+        expect(await rows(), stored.rows);
+      });
+    });
+
+    test('token: the active guard\'s, or the only one held', () async {
+      await request(named('pat-ana'), () async {
+        final state = AuthScope.state();
+        expect(state.token, isNull);
+        await Auth.guard('api').user();
+        expect(state.token, same(state.tokenOf('api')));
+        expect(state.token, isA<PersonalAccessToken>());
+        await Auth.guard('partner').user();
+        await Auth.guard('jwt').user();
+        expect(state.token, same(state.tokenOf('api')));
+        await Auth.guard('mobile').user();
+        expect(state.tokenOf('mobile'), isNot(same(state.tokenOf('api'))));
+        expect(state.token, isNull, reason: 'two guards hold one');
+        Auth.manager.useForRequest('mobile');
+        expect(state.token, same(state.tokenOf('mobile')));
+        Auth.manager.useForRequest('api');
+        expect(state.token, same(state.tokenOf('api')));
+        Auth.manager.useForRequest('jwt');
+        expect(state.token, isNull, reason: 'the active guard holds none');
+      });
+    });
+
+    test('a value assigned to token is no guard\'s token', () async {
+      final everything = (await app.run(
+        () => Auth.tokenGuard('api').findToken(named('pat-ana').bearer!),
+      ))!;
+      expect(everything.can('*'), isTrue);
+      final claims = await app.run(
+        () => Auth.jwtGuard('jwt').codec.verify(named('jwt-ana').bearer!),
+      );
+      for (final assigned in <Object>[everything, claims]) {
+        await request(named('nothing'), () async {
+          final state = AuthScope.state();
+          final model = Slots(stored);
+          for (final active in [null, ...guards]) {
+            if (active != null) {
+              Auth.manager.useForRequest(active);
+              model.active = active;
+            }
+            state.token = assigned;
+            expect(state.token, same(assigned));
+            for (final guard in guards) {
+              expect(state.tokenOf(guard), isNull, reason: guard);
+              expect(await readGuard(guard), model.read(guard), reason: guard);
+              expect(await revokeOn(guard), 0, reason: guard);
+            }
+            expect(state.token, same(assigned));
+            expect(await rows(), stored.rows);
+            expect(await denylist.contains(named('jwt-ana').jti!), isFalse);
+            // Any guard's forgetUser drops it.
+            Auth.guard(active ?? 'partner').forgetUser();
+            model.forget(active ?? 'partner');
+            expect(state.token, isNull);
+          }
+        });
+      }
+    });
+
+    test('a guard keeping its token in the unnamed value', () async {
+      await request(named('pat-ana'), () async {
+        final state = AuthScope.state();
+        final unnamed = Auth.guard('unnamed') as UnnamedTokenGuard;
+        expect(await unnamed.key(), 'k');
+        expect(await unnamed.id(), 77);
+        final model = Slots(stored)..presented = named('pat-ana');
+        for (final guard in guards) {
+          expect(await readGuard(guard), model.read(guard), reason: guard);
+        }
+        expect(await unnamed.key(), 'k');
+        expect(state.tokenOf('unnamed'), isNull);
+        expect(await Auth.tokenGuard('partner').revokeCurrent(), 0);
+        expect(await rows(), stored.rows);
+        expect(await Auth.tokenGuard('api').revokeCurrent(), 1);
+        expect(await rows(), stored.rows.difference({named('pat-ana').row}));
+        // Dropped with the user of the guard that revoked; the guard that
+        // keeps it there assigns it again when it resolves again.
+        expect(state.token, isNot('k'));
+        for (final guard in guards) {
+          expect(state.tokenOf(guard), isNot('k'), reason: guard);
+        }
+        unnamed.forgetUser();
+        expect(await unnamed.key(), 'k');
+      }, headers: {'x-unnamed': 'k'});
+    });
+
+    test('forgetUser forgets the guard\'s own token only', () async {
+      await request(named('pat-ana'), () async {
+        final state = AuthScope.state();
+        await Auth.guard('api').user();
+        await Auth.guard('mobile').user();
+        present(named('jwt-ana'));
+        await Auth.guard('jwt').user();
+        final api = state.tokenOf('api');
+        final jwt = state.tokenOf('jwt');
+        expect(api, isA<PersonalAccessToken>());
+        expect(jwt, isA<JwtClaims>());
+        Auth.guard('mobile').forgetUser();
+        Auth.guard('partner').forgetUser();
+        Auth.guard('sso').forgetUser();
+        expect(state.tokenOf('mobile'), isNull);
+        expect(state.tokenOf('api'), same(api));
+        expect(state.tokenOf('jwt'), same(jwt));
+        expect(await Auth.tokenGuard('api').tokenCan('*'), isTrue);
+        expect(
+          (await Auth.jwtGuard('jwt').claims())?.jti,
+          named('jwt-ana').jti,
+        );
+      });
+    });
+  });
+
+  group('over HTTP', () {
+    Future<(int, Object?)> send(
+      Credential credential,
+      String path, {
+      String method = 'GET',
+    }) async {
+      final response = await app.handle(
+        requestWith(credential, method: method, path: path),
+      );
+      final text = await response.bodyText();
+      Object? json;
+      try {
+        json = text.isEmpty ? null : jsonDecode(text);
+      } on FormatException {
+        json = text;
+      }
+      return (response.status, json);
+    }
+
+    test('auth:<guard>: every guard answers from its own token', () async {
+      for (final credential in credentials) {
+        for (final route in [...guards, null]) {
+          final path = route == null ? '/any' : '/as/$route';
+          final model = Slots(stored)..presented = credential;
+          final passes = model.authenticate(route == null ? guards : [route]);
+          final (status, json) = await send(credential, path);
+          final at = '$credential on $path';
+          expect(status, passes ? 200 : 401, reason: at);
+          if (passes) {
+            expect(json, model.report(), reason: at);
+          }
+        }
+        final (status, json) = await send(credential, '/open');
+        final model = Slots(stored)..presented = credential;
+        expect(status, 200, reason: '$credential');
+        expect(json, model.report(), reason: '$credential on /open');
+      }
+      // Nothing was deleted or revoked by reading.
+      await request(
+        named('nothing'),
+        () => expectState(Slots(stored), 'after'),
+      );
+    });
+
+    test('one bearer token over HTTP, two guards that accept it', () async {
+      final (status, json) = await send(named('pat-bo'), '/as/mobile');
+      expect(status, 200);
+      final body = json! as Map<String, Object?>;
+      expect(body['active'], 'mobile');
+      for (final guard in ['api', 'mobile']) {
+        final read = body[guard]! as Map<String, Object?>;
+        expect(read['user'], named('pat-bo').principal, reason: guard);
+        expect(read['token'], 'pat-bo', reason: guard);
+        expect(read['can read'], isTrue, reason: guard);
+        expect(read['can *'], isFalse, reason: guard);
+      }
+      for (final guard in ['partner', 'vault']) {
+        final read = body[guard]! as Map<String, Object?>;
+        expect(read['user'], isNull, reason: guard);
+        expect(read['token'], isNull, reason: guard);
+        expect(read['can read'], isFalse, reason: guard);
+      }
+    });
+
+    test('an ability middleware reads the named guard\'s token', () async {
+      final expected = <String, int>{
+        'nothing': 401,
+        'garbage': 401,
+        // Every ability, of another guard's token.
+        'pat-ana': 403,
+        'pat-bo': 403,
+        'pat-acme': 200,
+        'vault-bo': 403,
+        'vault-ana': 403,
+        'jwt-ana': 403,
+        'jwt-bo': 403,
+        'sso-acme': 403,
+      };
+      for (final credential in credentials) {
+        final (status, _) = await send(credential, '/partner/reports');
+        expect(status, expected[credential.label], reason: '$credential');
+      }
+    });
+
+    test('an ability middleware reads the active guard\'s token', () async {
+      final expected = <String, int>{
+        'nothing': 401,
+        'garbage': 401,
+        'pat-ana': 200,
+        'pat-bo': 200,
+        'pat-acme': 403,
+        'vault-bo': 403,
+        'vault-ana': 200,
+        // No token guard authenticated.
+        'jwt-ana': 403,
+        'jwt-bo': 403,
+        'sso-acme': 403,
+      };
+      for (final credential in credentials) {
+        final model = Slots(stored)..presented = credential;
+        final passes =
+            model.authenticate(guards) &&
+            (model.resolve(model.unnamedTokenGuard)?.can('read') ?? false);
+        final (status, _) = await send(credential, '/reports');
+        expect(status, expected[credential.label], reason: '$credential');
+        expect(status == 200, passes, reason: '$credential: the model agrees');
+      }
+    });
+
+    test('revoking on a guard deletes that guard\'s token only', () async {
+      for (final label in labels) {
+        for (final revoked in guards) {
+          await seed();
+          final credential = named(label);
+          final at = '$credential, revoke on $revoked';
+          final model = Slots(stored)..presented = credential;
+          final passes = model.authenticate(guards);
+          final (status, json) = await send(
+            credential,
+            '/revoke/$revoked',
+            method: 'POST',
+          );
+          expect(status, passes ? 200 : 401, reason: at);
+          if (passes) {
+            final deleted = model.revoke(revoked);
+            expect(json, {
+              'deleted': deleted,
+              'report': model.report(),
+            }, reason: at);
+          }
+          await request(named('nothing'), () => expectState(Slots(stored), at));
+
+          final next = Slots(stored)..presented = credential;
+          final still = next.authenticate(guards);
+          final (again, after) = await send(credential, '/any');
+          expect(again, still ? 200 : 401, reason: '$at: next request');
+          if (still) {
+            expect(after, next.report(), reason: '$at: next request');
+          }
+        }
+      }
+    });
+  });
+
+  test(
+    'random guard calls on one request match a slot for each guard',
+    () async {
+      const sequences = 400;
+      const steps = 50;
+      // What the sequences reached, so that they cannot pass by asking
+      // nothing: a guard asked or revoked while only other guards held a
+      // token, a guard revoking its own, several credentials held at once.
+      var askedBesideOthers = 0;
+      var revokedBesideOthers = 0;
+      var revokedOwn = 0;
+      var severalHeld = 0;
+      for (var seedOf = 0; seedOf < sequences; seedOf++) {
+        await seed();
+        final random = Random(seedOf);
+        final log = <String>[];
+        await request(named('nothing'), () async {
+          final model = Slots(stored);
+          for (var step = 0; step < steps; step++) {
+            bool othersOnly(String asked) =>
+                model.resolve(asked) == null &&
+                model.slot.values.nonNulls.isNotEmpty;
+            // Half of the time a guard that accepts what the request
+            // carries, so that guards do authenticate.
+            final accepting = model.presented.guards.toList();
+            final guard = accepting.isNotEmpty && random.nextBool()
+                ? accepting[random.nextInt(accepting.length)]
+                : guards[random.nextInt(guards.length)];
+            final String did;
+            switch (random.nextInt(12)) {
+              case 0 || 1:
+                // Mostly somebody's: the first two credentials are nobody's.
+                final credential =
+                    credentials[random.nextInt(5) == 0
+                        ? random.nextInt(2)
+                        : 2 + random.nextInt(credentials.length - 2)];
+                present(credential);
+                model.presented = credential;
+                did = 'present $credential';
+              case 2 || 3:
+                await Auth.guard(guard).user();
+                model.resolve(guard);
+                did = 'user $guard';
+              case 4 || 5 || 6 || 7:
+                did = 'ask $guard';
+                askedBesideOthers += othersOnly(guard) ? 1 : 0;
+                await expectGuard(model, guard, 'seed $seedOf: $log, $did');
+              case 8:
+                did = 'revoke $guard';
+                revokedBesideOthers += othersOnly(guard) ? 1 : 0;
+                revokedOwn += model.resolve(guard) != null ? 1 : 0;
+                await expectRevoke(model, guard, 'seed $seedOf: $log, $did');
+              case 9:
+                Auth.guard(guard).forgetUser();
+                model.forget(guard);
+                did = 'forget $guard';
+              case 10:
+                Auth.manager.useForRequest(guard);
+                model.active = guard;
+                did = 'activate $guard';
+              default:
+                // The readers without a guard's name: the active guard's.
+                did = 'ask unnamed';
+                final own = model.resolve(model.unnamedTokenGuard);
+                expect(
+                  (await Auth.tokenGuard().currentAccessToken())?.name,
+                  own?.label,
+                  reason: 'seed $seedOf: $log, $did',
+                );
+                final claims = model.resolve(model.unnamedJwtGuard);
+                expect(
+                  (await Auth.jwtGuard().claims())?.jti,
+                  claims?.jti,
+                  reason: 'seed $seedOf: $log, $did',
+                );
+            }
+            log.add(did);
+            await expectState(model, 'seed $seedOf: $log');
+            severalHeld += model.slot.values.nonNulls.toSet().length > 1
+                ? 1
+                : 0;
+          }
+        });
+      }
+      expect(askedBesideOthers, greaterThan(1000));
+      expect(revokedBesideOthers, greaterThan(250));
+      expect(revokedOwn, greaterThan(200));
+      expect(severalHeld, greaterThan(1000));
+    },
+  );
+}

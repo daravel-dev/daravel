@@ -516,7 +516,7 @@ final class JwtGuard<T extends Authenticatable> extends RequestGuard<T> {
     if (user == null) {
       return null;
     }
-    AuthScope.state().token = claims;
+    AuthScope.state().setToken(name, claims);
     return user;
   }
 
@@ -542,14 +542,18 @@ final class JwtGuard<T extends Authenticatable> extends RequestGuard<T> {
     });
   }
 
-  /// Claims of the token authenticating the current request.
+  /// Claims of the token this guard authenticated the current request
+  /// with, or null: a request this guard did not authenticate has none
+  /// here, whatever token another guard authenticated it with.
   Future<JwtClaims?> claims() async {
     await user();
-    return AuthScope.state().token as JwtClaims?;
+    final token = AuthScope.state().tokenOf(name);
+    return token is JwtClaims ? token : null;
   }
 
-  /// Revokes [token] (defaults to the current request's token) via the
-  /// denylist until it expires. Throws [StateError] without a denylist.
+  /// Revokes [token] (defaults to the token this guard authenticated the
+  /// current request with, [claims]; without one nothing is revoked) via
+  /// the denylist until it expires. Throws [StateError] without a denylist.
   ///
   /// A [token] given is verified first: its signature must be one of the
   /// ring's (an expired token may still be revoked), or [JwtException] is
