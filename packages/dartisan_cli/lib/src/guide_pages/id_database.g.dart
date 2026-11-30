@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/database.md`.
 const String pageIdDatabase =
-    r"""<!-- source: database.md sha256:810c79d3dbb5 -->
+    r"""<!-- source: database.md sha256:1c06697ea8e5 -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -897,9 +897,12 @@ salah satu framework bekerja di framework lainnya. Pakai
 query tambahan.
 
 Setiap nomor halaman, ukuran halaman, dan cursor menghasilkan satu halaman.
-`?page=` yang tidak ada, bukan bilangan bulat, atau di bawah 1 dibaca
-sebagai halaman 1, dan halaman setelah halaman terakhir adalah halaman
-kosong dengan metadata dari request. `page:` bernilai 0 yang Anda berikan di
+`?page=` dibaca seperti Laravel membacanya: bilangan bulat yang ditulis
+dengan digit, tanpa nol di depan, boleh dengan tanda dan spasi di
+sekelilingnya. Selain itu (`010`, `0x10`, `1e2`), nilai yang tidak ada, dan
+bilangan di bawah 1 dibaca sebagai halaman 1, dan halaman setelah halaman
+terakhir adalah halaman kosong dengan metadata dari request. `page:`
+bernilai 0 yang Anda berikan di
 kode membaca nilai dari request, dan `perPage:` dibaca paling kecil 1 dan
 paling besar `Pagination.maxPerPage`; `per_page` pada paginator adalah
 ukuran yang dipakai. `?cursor=` yang tidak dapat dibaca dianggap tidak ada

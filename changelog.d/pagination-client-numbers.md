@@ -7,6 +7,7 @@
 ### Upgrade notes
 
 - A paginator's `per_page` is the page size that was used: 1 for a `perPage` below 1 and `Pagination.maxPerPage` for a larger one. A model's `paginate()`, `simplePaginate()` and `cursorPaginate()` use the model's own page size for a `perPage` of 0, as Laravel does. A `page` of 0 passed in code reads the request's `?page=` (Laravel's `$page ?: Paginator::resolveCurrentPage()`), and a negative one is page 1.
+- A request's `?page=` is read as Laravel 13 reads it, by the rule of PHP's `FILTER_VALIDATE_INT`: a whole number in digits without a leading zero, with an optional sign, and with spaces, tabs and line ends around it dropped. `010`, `0x10` and other ways of writing a number are page 1; they were read as pages 10 and 16.
 - A `?cursor=` without `_pointsToNextItems` is no cursor (the first page), and its direction is that entry's truth as PHP reads it (`0`, `""`, `"0"`, `null` and an empty list or object point to the previous items), both as Laravel's `Cursor::fromEncoded` reads a cursor. A cursor that lacks a value for an ordered column, or holds a list or a map as one, gives the first page.
 - The conditions of a cursor page are grouped as Laravel groups them, `(a > ? OR (a = ? AND (b > ?)))`; they select the same rows. `cursorPaginate()` over an `orderBy` of a raw expression is a `StateError`, as it is over `orderByRaw`.
 - New public names `Pagination.maxOffset` and `Pagination.maxPerPage` in `package:daravel` (constants of an existing class, so no top-level name is added and no import can clash).
