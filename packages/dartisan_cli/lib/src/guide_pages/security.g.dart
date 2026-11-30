@@ -23,7 +23,7 @@ Daravel is built with a **secure-by-default, defense-in-depth architecture**. Ra
 | 6 | **Abuse & Rate Limiting** | Starter template throttles `login` (5/min per e-mail + IP) and `register` (5/min per IP) | `bootstrap/app.dart` |
 | 7 | **Audit Log Sanitization** | Automatic redaction of secrets, passwords, tokens; request bodies are never logged to stdout | `Logger` |
 | 8 | **Secure File Uploads** | MIME types determined from file magic bytes (never extensions), PHP execution blocked, disk traversal prevented | `detectMimeType`, `normalizeDiskPath` |
-| 9 | **Anti-Timing User Enumeration** | Generic auth errors; missing accounts execute a dummy bcrypt hash to equalise response latency | `HashManager.equalizeLoginTiming` |
+| 9 | **Anti-Timing User Enumeration** | Generic auth errors; every failed login costs one password check, against a dummy hash when there is no stored hash to check | `HashManager.checkLogin`, `equalizeLoginTiming` |
 | 10 | **Production Readiness Audit** | `dartisan doctor --production` fails with actionable warnings on unsafe configurations | `dartisan_cli` |
 
 ```mermaid
@@ -135,7 +135,7 @@ Daravel's `Encrypter` implements **Encrypt-then-MAC** (`AES-256-CBC` + `HMAC-SHA
 * Zero-downtime key rotation is supported using `APP_PREVIOUS_KEYS`.
 
 ### Dummy Hash Timing Equalizer
-When a user attempts to log in with an email that does not exist in the database, `HashManager` executes a simulated bcrypt computation. This ensures response times remain indistinguishable (under 15 ms variation) regardless of whether an email exists, neutralizing automated user enumeration attacks.
+A failed login costs one password check of the configured driver and cost, whatever the reason it failed: an email no account has, an account without a password, a stored hash that is not checked, or no password in the request. When there is no stored hash to check, `HashManager` checks against a dummy hash instead, so the time a failed login takes does not tell which accounts exist.
 
 ---
 

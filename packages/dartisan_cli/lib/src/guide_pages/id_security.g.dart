@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/security.md`.
 const String pageIdSecurity =
-    r'''<!-- source: security.md sha256:3ac57b1f6826 -->
+    r'''<!-- source: security.md sha256:f9091435699f -->
 # Keamanan Sistem (Security Guide)
 
 Pelaporan kerentanan keamanan secara privat dijelaskan pada berkas
@@ -25,7 +25,7 @@ Daravel dirancang dengan arsitektur **Secure-by-Default** dan prinsip *defense-i
 | 6 | **Pencegahan Abuse & Brute Force** | Starter template membatasi login (5x/menit per email + IP) dan register (5x/menit per IP) | `bootstrap/app.dart` |
 | 7 | **Sanitasi Log Audit** | Redaksi otomatis pada password, token, dan data rahasia; request body tidak pernah dicatat mentah ke stdout | `Logger` |
 | 8 | **Proteksi File Upload** | Tipe MIME dibaca dari *magic bytes* konten asli (bukan ekstensi file), blokir file PHP, batasan ukuran, dan pembersihan file temporer | `detectMimeType`, `normalizeDiskPath` |
-| 9 | **Pencegahan User Enumeration** | Pesan error autentikasi generik; akun yang tidak ditemukan tetap memicu kalkulasi hash tiruan (*dummy hash*) | `HashManager.equalizeLoginTiming` |
+| 9 | **Pencegahan User Enumeration** | Pesan error autentikasi generik; setiap login yang gagal memakan satu pemeriksaan password, terhadap hash tiruan (*dummy hash*) bila tidak ada hash tersimpan yang bisa diperiksa | `HashManager.checkLogin`, `equalizeLoginTiming` |
 | 10 | **Audit Kesiapan Produksi** | Perintah `dartisan doctor --production` memeriksa konfigurasi sebelum aplikasi dirilis | `dartisan_cli` |
 
 ```mermaid
@@ -141,7 +141,7 @@ Class `Encrypter` di Daravel menggunakan skema **Encrypt-then-MAC** (`AES-256-CB
 * Mendukung rotasi kunci tanpa *downtime* melalui variabel `APP_PREVIOUS_KEYS`.
 
 ### Dummy Hash Timing Equalizer
-Jika pengguna mencoba login dengan email yang tidak terdaftar, Daravel tetap menjalankan kalkulasi hash `bcrypt` tiruan. Hal ini memastikan waktu pemrosesan antara email yang ada dan yang tidak ada tetap sama (variasi di bawah 15 ms), mencegah penyerang melakukan *user enumeration*.
+Login yang gagal memakan satu pemeriksaan password dengan driver dan cost yang dikonfigurasi, apa pun penyebabnya: email yang tidak dimiliki akun mana pun, akun tanpa password, hash tersimpan yang tidak diperiksa, atau request tanpa password. Bila tidak ada hash tersimpan yang bisa diperiksa, `HashManager` memeriksa terhadap hash tiruan, sehingga lama sebuah login yang gagal tidak menunjukkan akun mana yang ada.
 
 ---
 

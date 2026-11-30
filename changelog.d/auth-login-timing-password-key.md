@@ -1,0 +1,9 @@
+### Changed
+
+- A failed login takes the time of a password check whatever the reason it failed. `ModelUserProvider.validateCredentials` answers through the new `HashManager.checkLogin`: when there is no password to check (absent, null, not a string) or no stored hash the hasher checks (null, empty, read by no driver, or refused by `HASH_VERIFY`), it checks against a dummy hash of the configured driver and cost and answers `false`. `equalizeLoginTiming`, which the guards call when no account matches, runs its check whatever the credentials hold, with the password key and the hasher of the `ModelUserProvider` it is given. This holds for `Auth.validate`, `Auth.retrieveByCredentials`, `Auth.once` and for `attempt` and `validate` of the session guard. The dummy hash is assembled from the configured parameters and random characters, so making it derives nothing.
+- `ModelUserProvider.retrieveByCredentials` leaves the credential named by `passwordKey` out of the lookup, whatever its name, besides the credentials whose name contains `password` (the rule of Laravel's `EloquentUserProvider`).
+
+### Upgrade notes
+
+- With `HASH_VERIFY=true`, `ModelUserProvider.validateCredentials` answers `false` for a stored hash of a refused driver (`pbkdf2` under another `HASH_DRIVER`), as for a wrong password, and no longer throws `HashException`; `Hash.check` still throws it. To accept such hashes and have them rehashed at login, set `HASH_VERIFY=false`.
+- New public names in `package:daravel`: `HashManager.checkLogin`, `HashManager.onCheck` (for tests) and the optional `provider` parameter of `equalizeLoginTiming` (members of existing declarations, so no top-level name is added and no import can clash). A custom `UserProvider` that checks passwords itself can call `HashManager.checkLogin` in `validateCredentials`, so each of its answers costs one password check too.

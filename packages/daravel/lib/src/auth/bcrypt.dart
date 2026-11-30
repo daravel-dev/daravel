@@ -81,6 +81,17 @@ abstract final class Bcrypt {
     return difference == 0;
   }
 
+  /// Whether [hashed] is a hash [verify] reads: `$2a$`, `$2b$` or `$2y$`, a
+  /// cost of 4 to 31, then 53 characters of bcrypt's alphabet.
+  static bool reads(String hashed) => _format.hasMatch(hashed);
+
+  /// 53 random characters of bcrypt's alphabet, where a hash has its salt
+  /// and digest: after a `$2y$<cost>$` prefix, a hash [verify] reads that
+  /// matches no password.
+  static String filler() => String.fromCharCodes([
+    for (var i = 0; i < 53; i++) _alphabet.codeUnitAt(_random.nextInt(64)),
+  ]);
+
   static final RegExp _format = RegExp(
     r'^(\$2[aby])\$(0[4-9]|[12][0-9]|3[01])\$([./A-Za-z0-9]{22})[./A-Za-z0-9]{31}$',
   );

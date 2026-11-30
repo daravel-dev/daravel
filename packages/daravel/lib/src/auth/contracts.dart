@@ -65,7 +65,9 @@ abstract interface class UserProvider<T extends Authenticatable> {
   /// Looks a user up by every credential except password-like keys.
   Future<T?> retrieveByCredentials(Map<String, Object?> credentials);
 
-  /// Verifies the password credential against the stored hash.
+  /// Verifies the password credential against the stored hash. A guard
+  /// expects every answer to cost one password check, whatever it is
+  /// ([HashManager.checkLogin] does that).
   Future<bool> validateCredentials(T user, Map<String, Object?> credentials);
 
   /// The user with [id] whose remember token is [token], or null.
@@ -107,7 +109,8 @@ final class ModelUserProvider<T extends Authenticatable>
   final HashManager? _hasher;
   final String? _morphClass;
 
-  /// Credential key holding the plain password.
+  /// Credential key holding the plain password. [retrieveByCredentials]
+  /// leaves it out of the lookup, whatever its name.
   final String passwordKey;
 
   /// The hash manager checking passwords.
@@ -120,12 +123,16 @@ final class ModelUserProvider<T extends Authenticatable>
   Future<T?> retrieveById(Object id) async =>
       await definition.query().find(id) as T?;
 
+  /// The user matching every credential except the one named by
+  /// [passwordKey] and, as in Laravel, those whose name contains
+  /// `password`; a list is matched with `whereIn`. Null without any other
+  /// credential.
   @override
   Future<T?> retrieveByCredentials(Map<String, Object?> credentials) async {
     final query = definition.query();
     var constrained = false;
     for (final entry in credentials.entries) {
-      if (entry.key.contains('password')) {
+      if (entry.key == passwordKey || entry.key.contains('password')) {
         continue;
       }
       final value = entry.value;
@@ -142,18 +149,13 @@ final class ModelUserProvider<T extends Authenticatable>
     return await query.first() as T?;
   }
 
+  /// Whether the credential named by [passwordKey] is the user's password.
+  /// Every answer costs one password check: without a password to check, or
+  /// a stored hash the hasher checks, the check runs against a dummy hash
+  /// and the answer is `false` ([HashManager.checkLogin]).
   @override
-  Future<bool> validateCredentials(
-    T user,
-    Map<String, Object?> credentials,
-  ) async {
-    final plain = credentials[passwordKey];
-    final hashed = user.authPassword;
-    if (plain is! String || hashed == null || hashed.isEmpty) {
-      return false;
-    }
-    return hasher.check(plain, hashed);
-  }
+  Future<bool> validateCredentials(T user, Map<String, Object?> credentials) =>
+      hasher.checkLogin(credentials[passwordKey], user.authPassword);
 
   @override
   Future<T?> retrieveByToken(Object id, String token) async {
@@ -332,7 +334,7 @@ abstract base class RequestGuard<T extends Authenticatable>
   Future<bool> validate(Map<String, Object?> credentials) async {
     final found = await provider?.retrieveByCredentials(credentials);
     if (found == null) {
-      await equalizeLoginTiming(credentials);
+      await equalizeLoginTiming(credentials, provider: provider);
       return false;
     }
     return provider!.validateCredentials(found, credentials);
@@ -394,26 +396,36 @@ abstract final class AuthScope {
   }
 }
 
-/// When no user matched [credentials], hashes their password against a
-/// dummy hash so failed logins for unknown and known accounts take the same
-/// time (user enumeration mitigation, BLUEPRINT_V2 §9.2 item 9).
-Future<void> equalizeLoginTiming(Map<String, Object?> credentials) async {
-  String? plain;
-  for (final entry in credentials.entries) {
-    final value = entry.value;
-    if (entry.key.contains('password') && value is String) {
-      plain = value;
-      break;
+/// When no user matched [credentials], checks their password against a
+/// dummy hash, so a failed login takes the time of a password check whether
+/// or not the account exists (user enumeration mitigation, BLUEPRINT_V2
+/// §9.2 item 9). The check runs whatever the credentials hold: an absent
+/// password, or one that is not a string, is checked as the empty string.
+///
+/// A [ModelUserProvider] passed as [provider] names the password credential
+/// and the hasher; otherwise they are the first credential whose name
+/// contains `password` and the container's [HashManager].
+Future<void> equalizeLoginTiming(
+  Map<String, Object?> credentials, {
+  UserProvider<Authenticatable>? provider,
+}) async {
+  Object? plain;
+  final HashManager hasher;
+  if (provider is ModelUserProvider<Authenticatable>) {
+    plain = credentials[provider.passwordKey];
+    hasher = provider.hasher;
+  } else {
+    for (final entry in credentials.entries) {
+      if (entry.key.contains('password') && entry.value is String) {
+        plain = entry.value;
+        break;
+      }
+    }
+    try {
+      hasher = Container.current.make<HashManager>();
+    } on Object {
+      return; // No hashing configured (custom providers).
     }
   }
-  if (plain == null) {
-    return;
-  }
-  final HashManager hasher;
-  try {
-    hasher = Container.current.make<HashManager>();
-  } on Object {
-    return; // No hashing configured (custom providers).
-  }
-  await hasher.checkAgainstDummy(plain);
+  await hasher.checkAgainstDummy(plain is String ? plain : '');
 }

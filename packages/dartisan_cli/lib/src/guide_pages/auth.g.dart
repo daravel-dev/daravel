@@ -48,9 +48,14 @@ get a UUID or ULID and only such ids are looked up:
 `auth.token<User>('token', provider, keyType: KeyType.uuid)`. A token whose
 id cannot be the table's key is refused before the database is asked.
 
-When no account matches the e-mail, the password is still hashed against a
-dummy hash, so a failed login takes the same time whether or not the account
-exists.
+A failed login costs one password check, whatever the reason it failed: no
+account matches, the account has no password, the stored hash is one
+`Hash.check` does not check (unreadable, or refused by `HASH_VERIFY`), or no
+password was sent. Without a stored hash to check, the check runs against a
+dummy hash of the configured driver and cost, and the answer is the same
+`false`. `ModelUserProvider` looks the account up by every credential except
+the one named by its `passwordKey` and those whose name contains `password`,
+as Laravel does.
 
 ## JWT
 

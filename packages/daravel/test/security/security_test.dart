@@ -304,7 +304,7 @@ void main() {
         return watch.elapsedMicroseconds;
       }
 
-      await attempt('nobody@example.com'); // Builds the dummy hash once.
+      await attempt('nobody@example.com'); // Starts the hashing isolate.
       // One sample of each was flaky on CI runners (a pause in either
       // attempt moves the ratio): compare medians of interleaved samples.
       // Without the dummy hash an unknown e-mail takes microseconds and a
