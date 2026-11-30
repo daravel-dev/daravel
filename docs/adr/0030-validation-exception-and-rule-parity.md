@@ -1,6 +1,6 @@
 # ADR-030: Validation exception type and rule parity
 
-- **Status:** accepted 2026-11-25; revised 2026-11-25: `boolean:strict` now follows Laravel (section 2), and the plain `boolean` deviation stands; revised 2026-11-30: a value taken from the request is shown in a validation message up to 255 characters (section 4).
+- **Status:** accepted 2026-11-25; revised 2026-11-25: `boolean:strict` now follows Laravel (section 2), and the plain `boolean` deviation stands; revised 2026-11-30: a value taken from the request is shown in a validation message up to 255 characters (section 4); revised 2026-11-30: the placeholders of a validation message are found in the text of its template only, so a name or a value that holds the text of a placeholder is shown as written, where Laravel replaces that text (section 5).
 - **Context:** Daravel and Laravel are meant to run side by side, and an application that validates the same payload in both expects the same answer. Two things decide how closely that holds: what type a failed validation is thrown as, and how each rule reads its input. This record fixes the first for the whole 1.x line and records one rule where the two differ today, so neither is left to be found by accident.
 
 ## Decision
@@ -103,9 +103,43 @@ The form is that of Laravel's `Str::limit($value, 255)` (`src/Illuminate/Support
 
 **To show the whole value:** the limit is not configurable. Write a custom message for the rule that does not use `:value` (`'x.required_if': 'A company needs a tax number.'`): for a `FormRequest` (its `messages()`) and for `request.validate(rules, messages: ...)` that is the way. Or show the value in the application: the client still has what it sent. On a `Validator` that the application builds itself, and only there, an `after` hook can also add an error with any text (`validator.after((v) => v.addError('x', '...'))`), built from the input the application holds.
 
+### 5. Message placeholders: a name or a value put into a message is not read for placeholders again
+
+Laravel fills a validation message in steps, and each step reads the whole message so far (`src/Illuminate/Validation/Concerns/FormatsMessages.php`, tag `v13.44.1`): `makeReplacements` first calls `replaceAttributePlaceholder`, which puts the displayable name of the attribute in place of `:attribute` with `str_replace`, and then the replacer of the rule, another `str_replace` over the message that now holds that name. For `between` the replacer is `replaceBetween` (`src/Illuminate/Validation/Concerns/ReplacesAttributes.php`, the same tag), which replaces `:min` and `:max`. So text in a name or in a value that has the form of a placeholder of a later step is replaced as well. This is read from the source at that tag, not taken from a run. Daravel did the same up to this revision.
+
+From this revision Daravel looks for a placeholder in the text of the template only. The order is as before: `:attribute` first, then each parameter of the rule in its order, and where two names start at the same place (`:value` and `:values`) the earlier one is replaced. A name or a value that was put in stays as it is written:
+
+- text inside it that has the form of a placeholder is not replaced; and
+- it forms no placeholder with what stands next to it: not with the text of the template before or after it, not as an empty value between two pieces of that text, and not with another value next to it.
+
+The example is a field whose custom name holds such text:
+
+```dart
+Validator(
+  {'range': 50},
+  {'range': 'integer|between:1,5'},
+  attributes: {'range': 'Range (min:max)'},
+)
+```
+
+| | The message |
+| :-- | :-- |
+| Laravel 13.44.1 (from the source, not run) | `The Range (min5) field must be between 1 and 5.` |
+| Daravel before this revision | `The Range (min5) field must be between 1 and 5.` |
+| Daravel from this revision | `The Range (min:max) field must be between 1 and 5.` |
+
+The step for `between` finds `:max` in the name and puts the rule's maximum there; `:min` is not in the name, since no colon stands before `min`.
+
+**Why:** a name or a value is text to show, not a template. The template is what the developer or the language file wrote. A name can be a key of the request (the attribute of `items.*.x` is `items.`, the key the request sent, and `.x`), a custom name is a label, and a value can be the input of the request. What a message shows of them does not depend on which other placeholders its template has. Daravel's translator already reads a line this way (`Translator.makeReplacements` replaces the placeholders of a line in one pass).
+
+**Who is affected:** an application whose messages show a name or a value that holds a colon followed by the name of a placeholder of the same message (a key of the request under a rule with `*`, a custom name from `attributes:` or `FormRequest.attributes()`, a value of the rule or of the input), and that reads the message back or compares it with Laravel's: for such text Laravel gives the message of the middle row. A custom message in which a value completed a placeholder with what stood next to it (`::attribute` for an attribute named `other`) shows that text as written, too. Nothing else changes: which attributes fail, their keys in `errors`, the rule names in `failed()`, and where a template comes from (a custom message, `lang/<locale>/validation.php`, the built-in lines of each locale, the lines of Laravel 8 and 9 under `COMPAT_LARAVEL_VERSION`); the difference holds for all of them alike. A message is exactly what it was when no name or value put into it holds a colon and its template has no placeholder directly after a colon, or after a colon and text without a space (`::attribute`, `:val:attribute`; the names of the framework's placeholders hold no space). No built-in template has one: between two colons of a built-in line there is always a space, and each placeholder ends at a space, a `.`, a `,` or the end of the line, which a test pins.
+
+**Status of the deviation:** deliberate, and not configurable. A name that is meant to show a value of the rule belongs in the message, where placeholders are read: `messages: {'range.between': 'The range (:min to :max) is not met.'}`.
+
 ## Consequences
 
 - `docs/guide/parity.md` lists the `boolean` rule with a note that points here.
 - The first version of this record changed nothing in `lib/`. The revision implements `boolean:strict` (`BooleanRule.strict`, `Rules.boolean(strict:)`, the `boolean({strict})` step of `RuleBuilder` and rule chains) and ships with an upgrade note.
 - A later revision of this ADR decides the `boolean` alignment; if it changes behaviour, it ships with an upgrade note.
 - The revision of 2026-11-30 limits a displayed request value (section 4): `_displayedValue` in `packages/daravel/lib/src/validation/rules.dart`, tested by `packages/daravel/test/validation/message_value_length_test.dart`, with an upgrade note. The rows of `required_if`, of `accepted_if` / `declined_if`, of `prohibited_if`, of `missing_if` and of `array_keys` in `docs/guide/parity.md` name it.
+- The second revision of 2026-11-30 looks for message placeholders in the text of the template only (section 5): `ValidationMessages._fill` in `packages/daravel/lib/src/validation/messages.dart`, tested by `packages/daravel/test/validation/message_placeholders_test.dart`, with an upgrade note. The row of `Validator::make` in `docs/guide/parity.md` names it.
