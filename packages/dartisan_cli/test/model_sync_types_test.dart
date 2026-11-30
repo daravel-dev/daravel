@@ -84,8 +84,8 @@ const List<_Row> _mysql = [
 /// The types `daravel_mysql` does not hand over as text: `year` as a
 /// number, `bit` and the spatial types as bytes. They were typed `String`,
 /// and `point` and `multipoint`, which hold the letters of `int`, `int`.
-/// From the drivers' source; `daravel_mysql`'s
-/// `model_sync_types_integration_test.dart` asks a real server.
+/// From the drivers' source; `model_sync_types_integration_test.dart` beside
+/// this file asks a real server.
 const List<_Row> _mysqlAsDriver = [
   ('year', 'int', null),
   ('year(4)', 'int', null),
