@@ -314,4 +314,78 @@ void cursorValueTests(DatabaseOpener open) {
       expect(firstPage, hasLength(2));
     });
   });
+
+  group('a timestamp column that keeps fractions of a second', () {
+    // Microseconds after 10:00:00 of the rows 1 to 5: a tenth of a second
+    // apart, and two of them a microsecond apart.
+    const micros = [0, 100000, 100001, 200000, 300000];
+    final start = DateTime.utc(2026, 1, 1, 10);
+
+    setUp(() async {
+      await freshSchema(db, ['cursor_moments']);
+      // The schema builder writes a timestamp to the second; the column
+      // type is written here, with six digits.
+      final type = switch (db.dialectOf()) {
+        SqlDialect.postgres => 'TIMESTAMP(6) WITHOUT TIME ZONE',
+        SqlDialect.mysql || SqlDialect.mariadb => 'DATETIME(6)',
+        SqlDialect.sqlite => 'TEXT',
+      };
+      await db.unprepared(
+        'CREATE TABLE cursor_moments '
+        '(id INTEGER PRIMARY KEY, seen_at $type NOT NULL)',
+      );
+      await db.table('cursor_moments').insert([
+        for (final (index, micro) in micros.indexed)
+          {
+            'id': index + 1,
+            'seen_at': '2026-01-01 10:00:00.${'$micro'.padLeft(6, '0')}',
+          },
+      ]);
+    });
+    tearDown(() => freshSchema(db, ['cursor_moments']));
+
+    /// The microseconds after [start] of the time a cursor holds.
+    int held(Cursor cursor) {
+      final text = cursor.values['seen_at'];
+      expect(text, isA<String>());
+      return DateTime.parse('${'$text'.replaceFirst(' ', 'T')}Z')
+          .difference(start)
+          .inMicroseconds;
+    }
+
+    test('a walk of one row a page reads each row once, there and back, '
+        'and its cursors hold the time to the microsecond', () async {
+      for (final direction in ['asc', 'desc']) {
+        QueryBuilder query() =>
+            db.table('cursor_moments').orderBy('seen_at', direction);
+        final order = direction == 'asc' ? [1, 2, 3, 4, 5] : [5, 4, 3, 2, 1];
+        final seen = <Object?>[];
+        final times = <int>[];
+        var page = await query().cursorPaginate(perPage: 1);
+        seen.addAll(ids(page));
+        while (page.nextCursor != null && seen.length < 12) {
+          times.add(held(page.nextCursor!));
+          page = await query().cursorPaginate(
+            perPage: 1,
+            cursor: sent(page.nextCursor),
+          );
+          seen.addAll(ids(page));
+        }
+        expect(seen, order, reason: direction);
+        expect(times, [
+          for (final id in order.take(4)) micros[id - 1],
+        ], reason: direction);
+
+        final back = <Object?>[];
+        while (page.previousCursor != null && back.length < 12) {
+          page = await query().cursorPaginate(
+            perPage: 1,
+            cursor: sent(page.previousCursor),
+          );
+          back.addAll(ids(page));
+        }
+        expect(back, order.reversed.skip(1), reason: '$direction, back');
+      }
+    });
+  });
 }
