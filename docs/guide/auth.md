@@ -44,9 +44,28 @@ get a UUID or ULID and only such ids are looked up:
 `auth.token<User>('token', provider, keyType: KeyType.uuid)`. A token whose
 id cannot be the table's key is refused before the database is asked.
 
-When no account matches the e-mail, the password is still hashed against a
-dummy hash, so a failed login takes the same time whether or not the account
-exists.
+A failed login through `ModelUserProvider` costs one password check, whatever
+the stored value or the credentials hold: against the account's stored hash
+when a check can run against it, and otherwise against a dummy hash of the
+configured driver and cost; the answer is `false`. A check costs what the
+hash it runs against costs, so an account whose stored hash has other
+parameters than the configured ones is answered in another time until a
+successful login rehashes it. A stored hash `HASH_VERIFY` refuses is answered
+`false` as well, and the application logs a warning naming the two drivers,
+at most one a minute.
+
+With a provider of your own, a login that finds no account runs a password
+check only when it is sent a string credential whose name contains
+`password`: a provider that does not hash (a one-time code, an API key) and
+is sent none costs no password check. One that hashes can answer
+`validateCredentials` through `HashManager.checkLogin`; its failed logins
+then cost alike when it uses the container's `HashManager`, on which a login
+that finds no account is checked.
+
+`ModelUserProvider` looks the account up by every credential except those
+whose name contains `password`, which is Laravel's rule, and except the one
+named by its `passwordKey`, which Daravel leaves out in addition: a
+`passwordKey` is never a lookup column.
 
 ## JWT
 
@@ -97,6 +116,12 @@ argon2id), so switching `HASH_DRIVER` between those two keeps every
 existing password valid while `Hash.needsRehash` and
 `rehashPasswordIfRequired` upgrade hashes at login. Keep bcrypt while a
 Laravel app shares the users table: Laravel verifies only bcrypt by default.
+
+One bound applies to stored argon2id hashes: a hash that names more memory
+than 256 MiB, or than `ARGON_MEMORY` when that is more, is not read. The
+login fails and a warning says so (at most one a minute). Raising
+`ARGON_MEMORY` reads such hashes again, and it also raises the memory of
+every new argon2id hash.
 
 At most `HASH_CONCURRENCY` hashes (default: one per processor) run at once,
 each in a warm isolate that is reused, so a burst of logins waits its turn

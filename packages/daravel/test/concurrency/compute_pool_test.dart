@@ -141,8 +141,8 @@ void main() {
       expect(hashed, startsWith(r'$2y$04$'));
     });
 
-    test('a full queue is a 503, and checkAgainstDummy recovers from a '
-        'failed dummy hash', () async {
+    test('a full queue is a 503, and checkAgainstDummy runs again after a '
+        'refused check', () async {
       final hash = manager(concurrency: 1, maxQueue: 1);
       final running = hash.make('a');
       final queued = hash.make('b');
@@ -155,7 +155,7 @@ void main() {
               .having((e) => e.headers['Retry-After'], 'Retry-After', '1'),
         ),
       );
-      // The dummy hash is refused too, and not cached as a failure.
+      // The check against the dummy hash is refused too, and the next runs.
       await expectLater(
         hash.checkAgainstDummy('x'),
         throwsA(isA<HashingSaturatedException>()),

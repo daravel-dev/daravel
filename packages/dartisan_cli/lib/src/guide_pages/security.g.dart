@@ -23,7 +23,7 @@ Daravel is built with a **secure-by-default, defense-in-depth architecture**. Ra
 | 6 | **Abuse & Rate Limiting** | Starter template throttles `login` (5/min per e-mail + IP) and `register` (5/min per IP) | `bootstrap/app.dart` |
 | 7 | **Audit Log Sanitization** | Automatic redaction of secrets, passwords, tokens; request bodies are never logged to stdout | `Logger` |
 | 8 | **Secure File Uploads** | MIME types determined from file magic bytes (never extensions), PHP execution blocked, disk traversal prevented | `detectMimeType`, `normalizeDiskPath` |
-| 9 | **Anti-Timing User Enumeration** | Generic auth errors; missing accounts execute a dummy bcrypt hash to equalise response latency | `HashManager.equalizeLoginTiming` |
+| 9 | **Anti-Timing User Enumeration** | Generic auth errors; one password check per failed login, against the stored hash when the account has a usable one and otherwise against a dummy hash of the configured driver and cost | `HashManager.checkLogin`, `equalizeLoginTiming` |
 | 10 | **Production Readiness Audit** | `dartisan doctor --production` fails with actionable warnings on unsafe configurations | `dartisan_cli` |
 
 ```mermaid
@@ -135,7 +135,7 @@ Daravel's `Encrypter` implements **Encrypt-then-MAC** (`AES-256-CBC` + `HMAC-SHA
 * Zero-downtime key rotation is supported using `APP_PREVIOUS_KEYS`.
 
 ### Dummy Hash Timing Equalizer
-When a user attempts to log in with an email that does not exist in the database, `HashManager` executes a simulated bcrypt computation. This ensures response times remain indistinguishable (under 15 ms variation) regardless of whether an email exists, neutralizing automated user enumeration attacks.
+A failed login through `ModelUserProvider` costs one password check. The check runs against the account's stored hash when the account has one a check can run against, and otherwise against a dummy hash of the configured driver and cost. A check costs what the parameters of the hash it runs against cost: an account whose stored hash was made with other parameters than the configured ones is answered in another time, until a successful login rehashes it. A provider that is not a `ModelUserProvider` decides what its own checks cost.
 
 ---
 

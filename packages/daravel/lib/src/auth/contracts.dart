@@ -107,7 +107,8 @@ final class ModelUserProvider<T extends Authenticatable>
   final HashManager? _hasher;
   final String? _morphClass;
 
-  /// Credential key holding the plain password.
+  /// Credential key holding the plain password. [retrieveByCredentials]
+  /// leaves it out of the lookup, whatever its name.
   final String passwordKey;
 
   /// The hash manager checking passwords.
@@ -120,12 +121,16 @@ final class ModelUserProvider<T extends Authenticatable>
   Future<T?> retrieveById(Object id) async =>
       await definition.query().find(id) as T?;
 
+  /// The user matching every credential except the one named by
+  /// [passwordKey] and, as in Laravel, those whose name contains
+  /// `password`; a list is matched with `whereIn`. Null without any other
+  /// credential.
   @override
   Future<T?> retrieveByCredentials(Map<String, Object?> credentials) async {
     final query = definition.query();
     var constrained = false;
     for (final entry in credentials.entries) {
-      if (entry.key.contains('password')) {
+      if (entry.key == passwordKey || entry.key.contains('password')) {
         continue;
       }
       final value = entry.value;
@@ -142,18 +147,13 @@ final class ModelUserProvider<T extends Authenticatable>
     return await query.first() as T?;
   }
 
+  /// Whether the credential named by [passwordKey] is the user's password.
+  /// Every answer costs one password check: without a password to check, or
+  /// a stored hash the hasher checks, the check runs against a dummy hash
+  /// and the answer is `false` ([HashManager.checkLogin]).
   @override
-  Future<bool> validateCredentials(
-    T user,
-    Map<String, Object?> credentials,
-  ) async {
-    final plain = credentials[passwordKey];
-    final hashed = user.authPassword;
-    if (plain is! String || hashed == null || hashed.isEmpty) {
-      return false;
-    }
-    return hasher.check(plain, hashed);
-  }
+  Future<bool> validateCredentials(T user, Map<String, Object?> credentials) =>
+      hasher.checkLogin(credentials[passwordKey], user.authPassword);
 
   @override
   Future<T?> retrieveByToken(Object id, String token) async {
@@ -332,7 +332,7 @@ abstract base class RequestGuard<T extends Authenticatable>
   Future<bool> validate(Map<String, Object?> credentials) async {
     final found = await provider?.retrieveByCredentials(credentials);
     if (found == null) {
-      await equalizeLoginTiming(credentials);
+      await equalizeLoginTiming(credentials, provider: provider);
       return false;
     }
     return provider!.validateCredentials(found, credentials);
@@ -394,10 +394,35 @@ abstract final class AuthScope {
   }
 }
 
-/// When no user matched [credentials], hashes their password against a
-/// dummy hash so failed logins for unknown and known accounts take the same
-/// time (user enumeration mitigation, BLUEPRINT_V2 §9.2 item 9).
-Future<void> equalizeLoginTiming(Map<String, Object?> credentials) async {
+/// When no user matched [credentials], checks their password against a
+/// dummy hash, so a failed login takes the time of a password check whether
+/// or not the account exists (user enumeration mitigation, BLUEPRINT_V2
+/// §9.2 item 9).
+///
+/// With a [ModelUserProvider] as [provider] the check always runs, on the
+/// provider's hasher and with the credential named by its `passwordKey` (an
+/// absent one, or one that is not a string, is checked as the empty
+/// string): that provider checks a password for every user it finds.
+///
+/// With another provider, or none, the check runs only when a credential
+/// whose name contains `password` is a string, on the container's
+/// [HashManager]: a provider that does not hash (a one-time code, an API
+/// key) and is sent no such credential answers a found user without a
+/// password check, and so does a miss. A custom provider that does hash
+/// keeps its failed logins alike by answering `validateCredentials` through
+/// [HashManager.checkLogin] of the container's manager, with the password
+/// in a credential whose name contains `password`: a miss is checked on the
+/// container's manager, so a provider that hashes with a manager of its own
+/// has a miss cost what the container's configuration costs, not its own.
+Future<void> equalizeLoginTiming(
+  Map<String, Object?> credentials, {
+  UserProvider<Authenticatable>? provider,
+}) async {
+  if (provider is ModelUserProvider<Authenticatable>) {
+    final plain = credentials[provider.passwordKey];
+    await provider.hasher.checkAgainstDummy(plain is String ? plain : '');
+    return;
+  }
   String? plain;
   for (final entry in credentials.entries) {
     final value = entry.value;
