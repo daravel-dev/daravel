@@ -666,7 +666,9 @@ final class McpServer {
     _tool(
       'docs_search',
       'Searches the Daravel guide of the installed version; returns the '
-          'best matching sections.',
+          'best matching sections. When no section has every word, the '
+          'closest sections are returned with the words they lack under '
+          '"missing": read those as not found, not as absent from Daravel.',
       const {
         'query': {'type': 'string', 'description': 'Words to look for.'},
         'limit': {'type': 'integer', 'description': 'Sections (default 5).'},
@@ -1271,8 +1273,16 @@ String _rule(Rule rule) => rule.parameters.isEmpty
     ? rule.name
     : '${rule.name}:${rule.parameters.values.join(',')}';
 
-/// The best sections of the guide for [query]: headings count three times,
-/// every query word must appear. [locale] `id` adds the Indonesian pages.
+/// The best sections of the guide for [query]; a word in a heading counts
+/// three times. [locale] `id` adds the Indonesian pages.
+///
+/// A section that has every word of the query is a match, and the matches
+/// are the answer. When no section has every word, the answer is the
+/// sections that have the most telling words of it, each with the words it
+/// lacks under `missing`: one word the guide does not use no longer turns
+/// the answer into nothing. There a word tells more the fewer sections have
+/// it; a section is left out when it has only words that every section has,
+/// or tells less than half of what the best section tells.
 List<Map<String, Object?>> searchGuide(
   String query, {
   int limit = 5,
@@ -1286,7 +1296,11 @@ List<Map<String, Object?>> searchGuide(
   if (words.isEmpty) {
     return const [];
   }
-  final hits = <({String page, String heading, String text, int score})>[];
+  // The sections that have a word of the query, with how often (a heading
+  // three times), and the number of sections read.
+  final sections =
+      <({String page, String heading, String text, Map<String, int> counts})>[];
+  var read = 0;
   for (final MapEntry(key: page, value: content) in guidePages.entries) {
     if (page.startsWith('id/') && locale != 'id') {
       continue;
@@ -1299,18 +1313,25 @@ List<Map<String, Object?>> searchGuide(
       if (text.isEmpty) {
         return;
       }
+      read++;
       final body = text.toLowerCase();
       final title = heading.toLowerCase();
-      var score = 0;
+      final counts = <String, int>{};
       for (final word in words) {
-        final inBody = word.allMatches(body).length;
-        final inTitle = word.allMatches(title).length;
-        if (inBody + inTitle == 0) {
-          return;
+        final count =
+            word.allMatches(body).length + 3 * word.allMatches(title).length;
+        if (count > 0) {
+          counts[word] = count;
         }
-        score += inBody + 3 * inTitle;
       }
-      hits.add((page: page, heading: heading, text: text, score: score));
+      if (counts.isNotEmpty) {
+        sections.add((
+          page: page,
+          heading: heading,
+          text: text,
+          counts: counts,
+        ));
+      }
     }
 
     var inCode = false;
@@ -1327,18 +1348,101 @@ List<Map<String, Object?>> searchGuide(
     }
     flush();
   }
-  hits.sort((a, b) => b.score.compareTo(a.score));
+  int score(Map<String, int> counts) =>
+      counts.values.fold(0, (sum, count) => sum + count);
+  Map<String, Object?> hit(
+    ({String page, String heading, String text, Map<String, int> counts})
+    section, {
+    List<String>? missing,
+  }) => {
+    'page': section.page,
+    'section': section.heading,
+    'text': _excerpt(section.text, section.counts),
+    'missing': ?missing,
+  };
+
+  final complete = [
+    for (final section in sections)
+      if (section.counts.length == words.length) section,
+  ]..sort((a, b) => score(b.counts).compareTo(score(a.counts)));
+  if (complete.isNotEmpty) {
+    return [for (final section in complete.take(limit)) hit(section)];
+  }
+
+  // No section has every word. What a word tells: 0 when every section has
+  // it, close to 1 when one section has it.
+  final holders = <String, int>{};
+  for (final section in sections) {
+    for (final word in section.counts.keys) {
+      holders[word] = (holders[word] ?? 0) + 1;
+    }
+  }
+  double tells(Map<String, int> counts) =>
+      counts.keys.fold(0, (sum, word) => sum + 1 - holders[word]! / read);
+  final partial =
+      [
+        for (final section in sections)
+          (section: section, tells: tells(section.counts)),
+      ]..sort((a, b) {
+        final byTelling = b.tells.compareTo(a.tells);
+        return byTelling != 0
+            ? byTelling
+            : score(b.section.counts).compareTo(score(a.section.counts));
+      });
+  if (partial.isEmpty || partial.first.tells <= 0) {
+    return const [];
+  }
+  final least = partial.first.tells / 2;
   return [
-    for (final hit in hits.take(limit))
-      {
-        'page': hit.page,
-        'section': hit.heading,
-        'text': hit.text.length > 4000
-            ? '${hit.text.substring(0, 4000)}\n[...]'
-            : hit.text,
-      },
+    for (final entry in partial.where((e) => e.tells >= least).take(limit))
+      hit(
+        entry.section,
+        missing: [
+          for (final word in words)
+            if (!entry.section.counts.containsKey(word)) word,
+        ]..sort(),
+      ),
   ];
 }
+
+/// At most [_excerptLength] characters of a section's [text]. A long section
+/// is cut, and the cut shows what was asked for: when the word of the query
+/// that the section has least often (in [counts]) first stands beyond the
+/// start, the excerpt begins at the line of that word instead of at the top.
+String _excerpt(String text, Map<String, int> counts) {
+  if (text.length <= _excerptLength) {
+    return text;
+  }
+  final lower = text.toLowerCase();
+  // The word the section has least often; of two, the longer, then by name.
+  final words = counts.keys.toList()
+    ..sort((a, b) {
+      final byCount = counts[a]!.compareTo(counts[b]!);
+      if (byCount != 0) {
+        return byCount;
+      }
+      final byLength = b.length.compareTo(a.length);
+      return byLength != 0 ? byLength : a.compareTo(b);
+    });
+  var start = 0;
+  for (final word in words) {
+    final at = lower.indexOf(word);
+    if (at < 0) {
+      continue; // in the heading only
+    }
+    if (at + word.length > _excerptLength) {
+      start = lower.lastIndexOf('\n', at) + 1;
+    }
+    break;
+  }
+  final end = start + _excerptLength < text.length
+      ? start + _excerptLength
+      : text.length;
+  return '${start > 0 ? '[...]\n' : ''}${text.substring(start, end)}'
+      '${end < text.length ? '\n[...]' : ''}';
+}
+
+const int _excerptLength = 4000;
 
 /// The `conventions` tool: what an agent must know before writing code.
 const String daravelConventions = '''
