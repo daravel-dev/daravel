@@ -357,7 +357,7 @@ final class Application {
     exceptions.debug = appConfig.debug;
 
     final validator = ConfigValidator(
-      extraChecks: [AuthConfig.check, ...configChecks],
+      extraChecks: [AuthConfig.check, HashConfig.check, ...configChecks],
     );
     for (final issue in validator.validateOrThrow(env, config)) {
       logger.warning('Config: ${issue.message}');

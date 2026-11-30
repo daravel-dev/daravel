@@ -1,4 +1,4 @@
-<!-- source: auth.md sha256:f926e1caa3d6 -->
+<!-- source: auth.md sha256:f65fd907de55 -->
 # Autentikasi dan otorisasi
 
 Guard didaftarkan di `bootstrap/app.dart`:
@@ -54,10 +54,16 @@ akun yang hash tersimpannya memakai parameter lain daripada yang
 dikonfigurasi dijawab dalam waktu yang berbeda sampai login yang berhasil
 meng-hash ulang password-nya. Hash tersimpan yang ditolak `HASH_VERIFY` juga
 dijawab `false`, dan aplikasi mencatat warning yang menyebut kedua driver,
-paling banyak satu per menit. Provider buatan Anda yang tidak melakukan
-hashing (kode sekali pakai, API key) tidak memakan pemeriksaan password;
-provider yang melakukan hashing bisa menjawab `validateCredentials` lewat
-`HashManager.checkLogin`.
+paling banyak satu per menit.
+
+Dengan provider buatan Anda, login yang tidak menemukan akun menjalankan
+pemeriksaan password hanya bila dikirimi credential berupa string yang
+namanya mengandung `password`: provider yang tidak melakukan hashing (kode
+sekali pakai, API key) dan tidak dikirimi credential seperti itu tidak
+memakan pemeriksaan password. Provider yang melakukan hashing bisa menjawab
+`validateCredentials` lewat `HashManager.checkLogin`; biaya login yang gagal
+lalu sama bila provider itu memakai `HashManager` dari container, tempat
+login yang tidak menemukan akun diperiksa.
 
 `ModelUserProvider` mencari akun dengan semua credential kecuali yang
 namanya mengandung `password`, yaitu aturan Laravel, dan kecuali yang

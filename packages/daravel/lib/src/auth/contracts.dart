@@ -407,9 +407,13 @@ abstract final class AuthScope {
 /// With another provider, or none, the check runs only when a credential
 /// whose name contains `password` is a string, on the container's
 /// [HashManager]: a provider that does not hash (a one-time code, an API
-/// key) answers a found user without a password check, and so does a miss.
-/// A custom provider that does hash keeps its failed logins alike by
-/// answering `validateCredentials` through [HashManager.checkLogin].
+/// key) and is sent no such credential answers a found user without a
+/// password check, and so does a miss. A custom provider that does hash
+/// keeps its failed logins alike by answering `validateCredentials` through
+/// [HashManager.checkLogin] of the container's manager, with the password
+/// in a credential whose name contains `password`: a miss is checked on the
+/// container's manager, so a provider that hashes with a manager of its own
+/// has a miss cost what the container's configuration costs, not its own.
 Future<void> equalizeLoginTiming(
   Map<String, Object?> credentials, {
   UserProvider<Authenticatable>? provider,

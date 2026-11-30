@@ -147,6 +147,7 @@ final List<Stored> storedValues = [
     runs: HashDriver.argon2id,
   ),
   stored('argon2id, m=4294967296', argon2id('m=4294967296,t=1,p=1')),
+  stored('argon2id, m=1048576', argon2id('m=1048576,t=1,p=1')),
   stored(
     'argon2id, one KiB above the most memory',
     argon2id('m=${HashManager.maxArgonMemory + 1},t=1,p=1'),
@@ -325,6 +326,8 @@ void main() {
         .create();
     await app.boot();
     hash = await app.run(() => Hash.manager);
+    hash.recordChecks = true;
+    own.recordChecks = true;
     await app.run(() async {
       await App.make<Migrator>().run();
       final accounts = <String, String?>{
@@ -594,7 +597,7 @@ void main() {
 
   group('HashManager.checkLogin', () {
     HashManager manager(HashConfig config) {
-      final manager = HashManager(config);
+      final manager = HashManager(config)..recordChecks = true;
       addTearDown(manager.close);
       return manager;
     }
@@ -727,7 +730,11 @@ void main() {
     test('argon2id is read up to maxArgonMemory KiB, or up to the '
         'configured memory when that is more', () {
       const most = HashManager.maxArgonMemory;
-      expect(most, 1048576);
+      // 256 MiB.
+      expect(most, 262144);
+      expect(hash.isReadable(argon2id('m=262144,t=3,p=1')), isTrue);
+      expect(hash.isReadable(argon2id('m=262145,t=3,p=1')), isFalse);
+      expect(hash.isReadable(argon2id('m=1048576,t=3,p=1')), isFalse);
       expect(hash.isReadable(argon2id('m=$most,t=1,p=1')), isTrue);
       expect(hash.isReadable(argon2id('m=${most + 1},t=1,p=1')), isFalse);
       // As many lanes as the memory holds, and not one more.
@@ -802,7 +809,7 @@ void main() {
 
   group('the dummy hash', () {
     HashManager manager(HashConfig config) {
-      final manager = HashManager(config);
+      final manager = HashManager(config)..recordChecks = true;
       addTearDown(manager.close);
       return manager;
     }
@@ -916,14 +923,120 @@ void main() {
     }
   });
 
-  group('a login that meets a hash HASH_VERIFY refuses', () {
-    test('is logged as one warning for many of them, naming the drivers and '
-        'HASH_VERIFY and nothing of the account', () async {
+  group('the configured costs', () {
+    test('HashConfig.costProblem refuses what no check runs against, and '
+        'nothing else', () {
+      final hash = HashManager(const HashConfig());
+      addTearDown(hash.close);
+      for (var rounds = -1; rounds <= 40; rounds++) {
+        final config = HashConfig(bcryptRounds: rounds);
+        final text = '\$2y\$${'$rounds'.padLeft(2, '0')}\$${'a' * 53}';
+        expect(
+          config.costProblem() == null,
+          hash.isReadable(text),
+          reason: 'bcrypt rounds $rounds',
+        );
+        expect(config.costProblem() == null, rounds >= 4 && rounds <= 31);
+      }
+      for (final memory in [-5, 0, 7, 8, 9, 31, 32, 1024]) {
+        for (final time in [-1, 0, 1, 3]) {
+          for (final threads in [-1, 0, 1, 4]) {
+            final config = HashConfig(
+              driver: HashDriver.argon2id,
+              argonMemory: memory,
+              argonTime: time,
+              argonThreads: threads,
+            );
+            expect(
+              config.costProblem() == null,
+              hash.isReadable(argon2id('m=$memory,t=$time,p=$threads')),
+              reason: 'argon2id m=$memory t=$time p=$threads',
+            );
+          }
+        }
+      }
+      for (final iterations in [-1, 0, 1, 2, 600000]) {
+        final config = HashConfig(
+          driver: HashDriver.pbkdf2,
+          pbkdf2Iterations: iterations,
+        );
+        expect(
+          config.costProblem() == null,
+          hash.isReadable(pbkdf2('$iterations')),
+          reason: 'pbkdf2 i=$iterations',
+        );
+      }
+      // Of the driver asked for, or of the configured one.
+      const mixed = HashConfig(bcryptRounds: 3, pbkdf2Iterations: 0);
+      expect(mixed.costProblem(), contains('BCRYPT_ROUNDS'));
+      expect(
+        mixed.costProblem(HashDriver.pbkdf2),
+        contains('PBKDF2_ITERATIONS'),
+      );
+      expect(mixed.costProblem(HashDriver.argon2id), isNull);
+      // Nothing above ran a derivation.
+      expect((hash.checks, hash.makes, hash.isolates), (0, 0, 0));
+    });
+
+    const unusable = <String, (HashConfig, HashDriver?, String)>{
+      'bcrypt rounds 3': (HashConfig(bcryptRounds: 3), null, 'BCRYPT_ROUNDS'),
+      'bcrypt rounds 32': (HashConfig(bcryptRounds: 32), null, 'BCRYPT_ROUNDS'),
+      'argon2id asked for, with t=0': (
+        HashConfig(argonTime: 0),
+        HashDriver.argon2id,
+        'ARGON_TIME',
+      ),
+      'argon2id asked for, with m=31 and p=4': (
+        HashConfig(argonMemory: 31, argonThreads: 4),
+        HashDriver.argon2id,
+        'ARGON_MEMORY',
+      ),
+      'pbkdf2 asked for, without an iteration': (
+        HashConfig(pbkdf2Iterations: 0),
+        HashDriver.pbkdf2,
+        'PBKDF2_ITERATIONS',
+      ),
+      'pbkdf2 configured, without an iteration': (
+        HashConfig(driver: HashDriver.pbkdf2, pbkdf2Iterations: 0),
+        null,
+        'PBKDF2_ITERATIONS',
+      ),
+    };
+
+    for (final MapEntry(key: name, value: (config, driver, setting))
+        in unusable.entries) {
+      test('make refuses a driver whose cost it does not run, naming '
+          '$setting: $name', () async {
+        final hash = HashManager(config);
+        addTearDown(hash.close);
+        await expectLater(
+          hash.make(right, driver: driver),
+          throwsA(
+            isA<ConfigException>().having(
+              (e) => e.message,
+              'message',
+              contains(setting),
+            ),
+          ),
+        );
+        // No hash was made, and nothing was handed to a hashing isolate.
+        expect((hash.makes, hash.isolates), (0, 0));
+      });
+    }
+  });
+
+  group('in an application', () {
+    /// An application with a token guard and a login route for each
+    /// account, and the hasher of its container.
+    Future<(Application, HashManager)> boot([
+      Map<String, String> env = const {},
+    ]) async {
       final app = Application.configure(basePath: Directory.systemTemp.path)
           .withEnv({
             'APP_ENV': 'testing',
             'DB_DATABASE': ':memory:',
             'APP_KEY': Encrypter.generateKey(),
+            ...env,
           })
           .withLogLevel(LogLevel.warning)
           .withMigrations(const [CreateAccounts()])
@@ -933,21 +1046,82 @@ void main() {
               ModelUserProvider<Account>(Account.definition),
             ),
           )
+          .withRouting(
+            apiPrefix: '',
+            api: (router) => router.post(
+              '/login/{account}',
+              (request) async => {
+                'ok': await Auth.validate({
+                  'email': '${request.routeParams['account']}@x.io',
+                  'password': right,
+                }),
+              },
+            ),
+          )
           .create();
       await app.boot();
       addTearDown(app.shutdown);
       final hash = await app.run(() => Hash.manager);
-      final legacy = await hash.make(right, driver: HashDriver.pbkdf2);
-      final logs = await app.run(() async {
+      final hashes = {
+        'ana': await hash.make(right),
+        if (env['PBKDF2_ITERATIONS'] != '0') ...{
+          'legacy': await hash.make(right, driver: HashDriver.pbkdf2),
+          'older': await hash.make(right, driver: HashDriver.pbkdf2),
+        },
+      };
+      await app.run(() async {
         await App.make<Migrator>().run();
-        for (final email in ['legacy@x.io', 'older@x.io']) {
+        for (final MapEntry(key: name, value: hashed) in hashes.entries) {
           await Account.definition.query().create({
-            'email': email,
-            'password': legacy,
+            'email': '$name@x.io',
+            'password': hashed,
           });
         }
-        return Log.spy();
       });
+      return (app, hash);
+    }
+
+    Future<String> post(Application app, String account) async {
+      final response = await app.handle(
+        Request.fake(method: 'POST', path: '/login/$account'),
+      );
+      return '${response.status} ${await response.bodyText()}';
+    }
+
+    test('the hasher keeps nothing about the passwords it checks unless a '
+        'test asks for it', () async {
+      final (app, hash) = await boot();
+      expect(hash.recordChecks, isFalse);
+      final before = hash.checks;
+      expect(await post(app, 'ana'), '200 {"ok":true}');
+      expect(await post(app, 'ghost'), '200 {"ok":false}');
+      expect(await post(app, 'legacy'), '200 {"ok":false}');
+      expect(hash.checks, before + 3);
+      expect(hash.lastCheck, isNull);
+
+      hash.recordChecks = true;
+      expect(await post(app, 'ghost'), '200 {"ok":false}');
+      expect(hash.lastCheck, isNotNull);
+      hash.recordChecks = false;
+      expect(hash.lastCheck, isNull);
+      expect(await post(app, 'ana'), '200 {"ok":true}');
+      expect(hash.lastCheck, isNull);
+    });
+
+    test('a login that meets a hash HASH_VERIFY refuses is logged as one '
+        'warning for many of them, naming the drivers and HASH_VERIFY and '
+        'nothing of the account', () async {
+      final (app, hash) = await boot();
+      hash.recordChecks = true;
+      final legacy = await app.run(
+        () async =>
+            (await Account.definition
+                    .query()
+                    .where('email', 'legacy@x.io')
+                    .first())!
+                .authPassword!,
+      );
+      final logs = await app.run(() async => Log.spy());
 
       for (var i = 0; i < 6; i++) {
         final before = (hash.checks, hash.makes);
@@ -971,6 +1145,129 @@ void main() {
       for (final secret in [legacy, r'$pbkdf2', '@x.io', right, 'legacy']) {
         expect(line, isNot(contains(secret)));
       }
+    });
+
+    final listeners = <String, void Function(HashDriver, HashDriver)>{
+      'throws': (_, _) => throw StateError('a listener that throws'),
+      'fails later, from a future it started': (_, _) async {
+        await Future<void>.delayed(Duration.zero);
+        throw StateError('a listener that fails later');
+      },
+      'is an async function that throws': (_, _) async {
+        throw StateError('an async listener that throws');
+      },
+    };
+
+    for (final MapEntry(key: name, value: listener) in listeners.entries) {
+      test('a login is answered the same when the listener of a refused '
+          'hash $name', () async {
+        final (app, hash) = await boot();
+        hash.recordChecks = true;
+        var told = 0;
+        hash.onRefusedHash = (stored, configured) {
+          told++;
+          return listener(stored, configured);
+        };
+
+        // Through a guard, and as a request.
+        var before = hash.checks;
+        final answer = await app.run(
+          () => Auth.validate({'email': 'legacy@x.io', 'password': right}),
+        );
+        expect(answer, isFalse);
+        expect(
+          (told, hash.checks, hash.lastCheck!.dummy),
+          (1, before + 1, true),
+        );
+
+        before = hash.checks;
+        expect(await post(app, 'legacy'), '200 {"ok":false}');
+        expect(
+          (told, hash.checks, hash.lastCheck!.dummy),
+          (2, before + 1, true),
+        );
+
+        // Whatever the listener started has ended by now.
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect(await post(app, 'ana'), '200 {"ok":true}');
+      });
+    }
+
+    const refusedAtBoot = <String, (Map<String, String>, String)>{
+      'BCRYPT_ROUNDS=3': ({'BCRYPT_ROUNDS': '3'}, 'BCRYPT_ROUNDS'),
+      'BCRYPT_ROUNDS=32': ({'BCRYPT_ROUNDS': '32'}, 'BCRYPT_ROUNDS'),
+      'argon2id with ARGON_TIME=0': (
+        {'HASH_DRIVER': 'argon2id', 'ARGON_TIME': '0'},
+        'ARGON_TIME',
+      ),
+      'argon2id with ARGON_THREADS=0': (
+        {'HASH_DRIVER': 'argon2id', 'ARGON_THREADS': '0'},
+        'ARGON_THREADS',
+      ),
+      'argon2id with ARGON_MEMORY=31 for 4 threads': (
+        {'HASH_DRIVER': 'argon2id', 'ARGON_MEMORY': '31', 'ARGON_THREADS': '4'},
+        'ARGON_MEMORY',
+      ),
+      'pbkdf2 with PBKDF2_ITERATIONS=0': (
+        {'HASH_DRIVER': 'pbkdf2', 'PBKDF2_ITERATIONS': '0'},
+        'PBKDF2_ITERATIONS',
+      ),
+    };
+
+    for (final MapEntry(key: name, value: (env, setting))
+        in refusedAtBoot.entries) {
+      test('a cost the configured driver does not run stops the boot, '
+          'naming $setting: $name', () async {
+        final app = Application.configure(basePath: Directory.systemTemp.path)
+            .withEnv({
+              'APP_ENV': 'testing',
+              'DB_DATABASE': ':memory:',
+              'APP_KEY': Encrypter.generateKey(),
+              ...env,
+            })
+            .withLogLevel(LogLevel.critical)
+            .create();
+        await expectLater(
+          app.boot(),
+          throwsA(
+            isA<ConfigException>().having(
+              (e) => e.message,
+              'message',
+              contains(setting),
+            ),
+          ),
+        );
+      });
+    }
+
+    test('the costs of a driver that is not the configured one do not stop '
+        'the boot, and Hash.make refuses that driver', () async {
+      final (app, hash) = await boot({
+        'BCRYPT_ROUNDS': '4',
+        'ARGON_TIME': '0',
+        'PBKDF2_ITERATIONS': '0',
+      });
+      await app.run(() async {
+        final before = (hash.makes, hash.isolates);
+        for (final (driver, setting) in [
+          (HashDriver.argon2id, 'ARGON_TIME'),
+          (HashDriver.pbkdf2, 'PBKDF2_ITERATIONS'),
+        ]) {
+          await expectLater(
+            Hash.make(right, driver: driver),
+            throwsA(
+              isA<ConfigException>().having(
+                (e) => e.message,
+                'message',
+                contains(setting),
+              ),
+            ),
+          );
+        }
+        // Nothing was made, and nothing was handed to a hashing isolate.
+        expect((hash.makes, hash.isolates), before);
+        expect(await Hash.check(right, await Hash.make(right)), isTrue);
+      });
     });
   });
 

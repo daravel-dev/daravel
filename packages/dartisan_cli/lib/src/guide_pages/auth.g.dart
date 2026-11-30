@@ -56,9 +56,15 @@ hash it runs against costs, so an account whose stored hash has other
 parameters than the configured ones is answered in another time until a
 successful login rehashes it. A stored hash `HASH_VERIFY` refuses is answered
 `false` as well, and the application logs a warning naming the two drivers,
-at most one a minute. A provider of your own that does not hash (a one-time
-code, an API key) costs no password check; one that does can answer
-`validateCredentials` through `HashManager.checkLogin`.
+at most one a minute.
+
+With a provider of your own, a login that finds no account runs a password
+check only when it is sent a string credential whose name contains
+`password`: a provider that does not hash (a one-time code, an API key) and
+is sent none costs no password check. One that hashes can answer
+`validateCredentials` through `HashManager.checkLogin`; its failed logins
+then cost alike when it uses the container's `HashManager`, on which a login
+that finds no account is checked.
 
 `ModelUserProvider` looks the account up by every credential except those
 whose name contains `password`, which is Laravel's rule, and except the one
