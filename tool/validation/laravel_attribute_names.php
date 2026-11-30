@@ -186,6 +186,46 @@ $cases = [
     '[{"items":[{"a":"z"}],"allowed":["x"]},{"items.*.a":"in_array:allowed.*"},{"allowed.*":"allowed values"},{},"en"]',
     '[{"items":[{"a":"z"}],"allowed":["x"]},{"items.*.a":"in_array:allowed.*"},{},{"en":{"allowed.*":"allowed line"}},"en"]',
     '[{"items":[{"a":"z"}],"allowed_list":["x"]},{"items.*.a":"in_array:allowed_list.*"},{},{},"en"]',
+
+    // An empty custom name for the item beside one for the rule key: the
+    // lines of the item are read before the custom name of the rule key.
+    '[{"items":[{"id":1}]},{"items.*.name":"required"},{"items.0.name":"","items.*.name":"custom item name"},{"en":{"items.*.name":"item line"}},"en"]',
+    '[{"items":[{"id":1}]},{"items.*.name":"required"},{"items.0.name":"","items.*.name":"custom item name"},{"en":{"items.0.name":"first item line"}},"en"]',
+    // The other field of more rules, named by its line in each; `gt` names
+    // it only when it has no value.
+    '[{"start_date":"2021-01-01","end_date":"2020-01-01"},{"end_date":"date_equals:start_date"},{},{"en":{"start_date":"opening day"}},"en"]',
+    '[{"items":[{"a":"2020-01-01","b":"2021-01-01"}]},{"items.*.a":"date_equals:items.*.b"},{},{"en":{"items.*.b":"line b"}},"en"]',
+    '[{"end_date":"2022-01-01","start_date":"2021-01-01"},{"end_date":"before_or_equal:start_date"},{},{"en":{"start_date":"opening day"}},"en"]',
+    '[{"amount":5},{"amount":"numeric|gt:other_amount"},{},{"en":{"other_amount":"other line"}},"en"]',
+    '[{"amount":5,"other_amount":9},{"amount":"numeric|gt:other_amount"},{},{"en":{"other_amount":"other line"}},"en"]',
+    '[{"first_field":"x","other_field":"x"},{"first_field":"different:other_field"},{},{"en":{"other_field":"other line"}},"en"]',
+    '[{"first_field":"x","other_field":"y","third_field":"z"},{"first_field":"prohibits:other_field,third_field"},{"third_field":"custom third"},{"en":{"other_field":"other line"}},"en"]',
+    '[{},{"first_field":"required_without_all:other_field,third_field"},{},{"en":{"other_field":"other line"}},"en"]',
+    '[{"first_field":"x","other_field":"y"},{"first_field":"missing_with:other_field"},{},{"en":{"other_field":"other line"}},"en"]',
+    '[{"other_field":"y"},{"first_field":"present_with:other_field"},{},{"en":{"other_field":"other line"}},"en"]',
+    '[{"other_field":"a"},{"first_field":"required_unless:other_field,b"},{},{"en":{"other_field":"other line"}},"en"]',
+    '[{"other_field":"a","first_field":"no"},{"first_field":"accepted_if:other_field,a"},{},{"en":{"other_field":"other line"}},"en"]',
+    '[{"other_field":"a","first_field":"x"},{"first_field":"prohibited_if:other_field,a"},{},{"en":{"other_field":"other line"}},"en"]',
+    '[{"other_field":"yes"},{"first_field":"required_if_accepted:other_field"},{},{"en":{"other_field":"other line"}},"en"]',
+    '[{"other_field":"a","first_field":"x"},{"first_field":"missing_unless:other_field,b"},{},{"en":{"other_field":"other line"}},"en"]',
+    '[{"password":"a","password_confirmation":"b"},{"password":"confirmed"},{},{"en":{"password":"secret word","password_confirmation":"repeat"}},"en"]',
+    // The list of `in_array` with a rule of its own, and a custom name under
+    // a key with a wildcard for a field written without one.
+    '[{"items":[{"a":"z"}],"allowed_list":["x"]},{"items.*.a":"in_array:allowed_list.*","allowed_list.*":"string"},{},{},"en"]',
+    '[{"first_field":"x","items":[{"b":"y"}]},{"first_field":"same:items.0.b"},{"items.*.b":"item b"},{},"en"]',
+    // A line that is false, true or 0.0.
+    '[{},{"title":"required"},{},{"en":{"title":false}},"en"]',
+    '[{},{"title":"required"},{},{"en":{"title":true}},"en"]',
+    '[{},{"title":"required"},{},{"en":{"title":0.0}},"en"]',
+    // Fields named 0 and 1.5.
+    '[{},{"0":"required"},{},{},"en"]',
+    '[{},{"0":"required"},{},{"en":{"0":"zero"}},"en"]',
+    '[{},{"1.5":"required"},{},{"en":{"1.5":"one five"}},"en"]',
+    // A field and a field under it, both with lines; a nested line asked
+    // for by its parent; a key of the data that holds a dot.
+    '[{"user":{"id":1}},{"user":"string","user.name":"required"},{},{"en":{"user":"member","user.name":"member name"}},"en"]',
+    '[{},{"user":"required"},{},{"en":{"user":{"name":"nested"}}},"en"]',
+    '[{"a.b":null},{"*":"required"},{},{"en":{"a":{"b":"nested line"}}},"en"]',
 ];
 
 $flags = JSON_PRESERVE_ZERO_FRACTION | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE;

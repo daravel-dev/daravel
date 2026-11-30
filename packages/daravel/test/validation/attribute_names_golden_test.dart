@@ -18,71 +18,104 @@ typedef _Row = ({
 });
 
 /// The output of `tool/validation/laravel_attribute_names.php`, run in
-/// Laravel 13.44.1 on PHP 8.4.28. The test reads the file and needs no PHP.
+/// Laravel 13.44.1 on PHP 8.4.28 (Laravel 12.74.0 gives the same rows). The
+/// test reads the file and needs no PHP.
 const String _measured =
     'test/validation/fixtures/laravel_attribute_names.json';
 
-/// Where Daravel names a field differently from Laravel, by the reason and
-/// the rows (as [_Row.input]). The golden found them; none was changed with
-/// the translation lines, and the validation guide lists those a reader
+/// Where Daravel names a field differently from Laravel: the reason, the
+/// rows (as [_Row.input]) and what Daravel answers for each, as JSON. A row
+/// here must differ from Laravel and give exactly this answer, so neither
+/// side moves unseen. The validation guide lists the reasons a reader
 /// meets.
-const Map<String, List<String>> _knownDifferences = {
+const Map<String, Map<String, String>> _knownDifferences = {
   // Laravel: str_replace('_', ' ', Str::snake($attribute)), so an upper
   // case letter starts a word. Daravel replaces the underscores only.
-  'a name with an upper case letter is not split into words': [
-    '[{},{"firstName":"required"},{},{},"en"]',
-    '[{},{"Title":"required"},{},{},"en"]',
-    '[{},{"HTTPCode":"required"},{},{},"en"]',
-    '[{},{"user_ID":"required"},{},{},"en"]',
-    '[{},{"firstName":"required"},{},{"en":{"first_name":"given name"}},"en"]',
-    '[{"user":{"id":1}},{"user.firstName":"required"},{},{},"en"]',
-    '[{"items":[{"id":1}]},{"items.0.firstName":"required"},{},{},"en"]',
-    '[{"firstField":"x","otherField":"y"},{"firstField":"same:otherField"},{},{},"en"]',
-    '[{"firstField":"x","otherField":"y"},{"firstField":"same:otherField"},{},{"en":{"otherField":"other line"}},"en"]',
-  ],
-  // Laravel shows a field of a wildcard rule ($implicitAttributes) as it
-  // is written, underscores included. Daravel replaces them there too.
-  'a field of a wildcard rule has its underscores replaced': [
-    '[{"items":[{"id":1}]},{"items.*.first_name":"required"},{},{},"en"]',
-    '[{"items":[{"a":"x","other_b":"y"}]},{"items.*.a":"same:items.*.other_b","items.*.other_b":"string"},{},{},"en"]',
-  ],
+  'a name with an upper case letter is not split into words': {
+    '[{},{"firstName":"required"},{},{},"en"]':
+        '{"firstName":["The firstName field is required."]}',
+    '[{},{"Title":"required"},{},{},"en"]':
+        '{"Title":["The Title field is required."]}',
+    '[{},{"HTTPCode":"required"},{},{},"en"]':
+        '{"HTTPCode":["The HTTPCode field is required."]}',
+    '[{},{"user_ID":"required"},{},{},"en"]':
+        '{"user_ID":["The user ID field is required."]}',
+    '[{},{"firstName":"required"},{},{"en":{"first_name":"given name"}},"en"]':
+        '{"firstName":["The firstName field is required."]}',
+    '[{"user":{"id":1}},{"user.firstName":"required"},{},{},"en"]':
+        '{"user.firstName":["The user.firstName field is required."]}',
+    '[{"items":[{"id":1}]},{"items.0.firstName":"required"},{},{},"en"]':
+        '{"items.0.firstName":["The items.0.firstName field is required."]}',
+    '[{"firstField":"x","otherField":"y"},{"firstField":"same:otherField"},{},{},"en"]':
+        '{"firstField":["The firstField field must match otherField."]}',
+    '[{"firstField":"x","otherField":"y"},{"firstField":"same:otherField"},{},{"en":{"otherField":"other line"}},"en"]':
+        '{"firstField":["The firstField field must match other line."]}',
+  },
+  // Laravel shows a field that a wildcard rule names ($implicitAttributes)
+  // as it is written, underscores included. Daravel replaces them there
+  // too.
+  'a field of a wildcard rule has its underscores replaced': {
+    '[{"items":[{"id":1}]},{"items.*.first_name":"required"},{},{},"en"]':
+        '{"items.0.first_name":["The items.0.first name field is required."]}',
+    '[{"items":[{"a":"x","other_b":"y"}]},{"items.*.a":"same:items.*.other_b","items.*.other_b":"string"},{},{},"en"]':
+        '{"items.0.a":["The items.0.a field must match items.0.other b."]}',
+    '[{"items":[{"a":"z"}],"allowed_list":["x"]},{"items.*.a":"in_array:allowed_list.*","allowed_list.*":"string"},{},{},"en"]':
+        '{"items.0.a":["The items.0.a field must exist in allowed list.*."]}',
+  },
   // Laravel's getAttributeFromLocalArray matches every key that holds `*`
   // against the field, in the order of the array. Daravel reads the
   // field's own key and its rule key (or the parameter as written).
-  'a key with a wildcard counts only when it is the rule key': [
-    '[{"items":[{"id":1}]},{"items.*.name":"required"},{"items.*.*":"any item field"},{},"en"]',
-    '[{"items":[{"id":1}]},{"items.*.name":"required"},{"*.*.name":"any name"},{},"en"]',
-    '[{"items":[{"id":1}]},{"items.*.name":"required"},{},{"en":{"items.*.*":"any item field"}},"en"]',
-    '[{"items":[{"id":1}]},{"items.*.name":"required"},{"items.*.*":"any item field","items.*.name":"item name"},{},"en"]',
-    '[{"items":[{"id":1}]},{"items.0.name":"required"},{"items.*.name":"item name"},{},"en"]',
-    '[{"items":[{"id":1}]},{"items.0.name":"required"},{},{"en":{"items.*.name":"item name"}},"en"]',
-  ],
-  // Translator.addLines keeps a list as its text; Laravel's Arr::dot
-  // makes a key of each index.
-  'a list among the translation lines is one line': [
-    '[{},{"title":"required"},{},{"en":{"title":["a","b"]}},"en"]',
-    '[{"items":[{"id":1},{"id":2}]},{"items.*.name":"required"},{},{"en":{"items":[{"name":"first item name"}]}},"en"]',
-  ],
+  'a key with a wildcard counts only when it is the rule key': {
+    '[{"items":[{"id":1}]},{"items.*.name":"required"},{"items.*.*":"any item field"},{},"en"]':
+        '{"items.0.name":["The items.0.name field is required."]}',
+    '[{"items":[{"id":1}]},{"items.*.name":"required"},{"*.*.name":"any name"},{},"en"]':
+        '{"items.0.name":["The items.0.name field is required."]}',
+    '[{"items":[{"id":1}]},{"items.*.name":"required"},{},{"en":{"items.*.*":"any item field"}},"en"]':
+        '{"items.0.name":["The items.0.name field is required."]}',
+    '[{"items":[{"id":1}]},{"items.*.name":"required"},{"items.*.*":"any item field","items.*.name":"item name"},{},"en"]':
+        '{"items.0.name":["The item name field is required."]}',
+    '[{"items":[{"id":1}]},{"items.0.name":"required"},{"items.*.name":"item name"},{},"en"]':
+        '{"items.0.name":["The items.0.name field is required."]}',
+    '[{"items":[{"id":1}]},{"items.0.name":"required"},{},{"en":{"items.*.name":"item name"}},"en"]':
+        '{"items.0.name":["The items.0.name field is required."]}',
+    '[{"first_field":"x","items":[{"b":"y"}]},{"first_field":"same:items.0.b"},{"items.*.b":"item b"},{},"en"]':
+        '{"first_field":["The first field field must match items.0.b."]}',
+  },
+  // Translator.addLines keeps a line that is not a string as its Dart
+  // text, and the validator cannot tell it from a line that says the same.
+  // Laravel keeps the value: Arr::dot makes a key of each index of a list,
+  // and a boolean or a number is read as PHP reads it (true is `1`; false
+  // and 0.0 are no name).
+  'a line that is not a string is its text': {
+    '[{},{"title":"required"},{},{"en":{"title":["a","b"]}},"en"]':
+        '{"title":["The [a, b] field is required."]}',
+    '[{"items":[{"id":1},{"id":2}]},{"items.*.name":"required"},{},{"en":{"items":[{"name":"first item name"}]}},"en"]': '{"items.0.name":["The items.0.name field is required."],"items.1.name":["The items.1.name field is required."]}',
+    '[{},{"title":"required"},{},{"en":{"title":false}},"en"]':
+        '{"title":["The false field is required."]}',
+    '[{},{"title":"required"},{},{"en":{"title":true}},"en"]':
+        '{"title":["The true field is required."]}',
+    '[{},{"title":"required"},{},{"en":{"title":0.0}},"en"]':
+        '{"title":["The 0.0 field is required."]}',
+  },
   // Laravel takes the whole `attributes` array from the first locale that
   // has one with an entry (Translator::getLine); Daravel's translator
   // falls back line by line.
-  'a line missing in the locale is taken from the fallback locale': [
-    '[{},{"title":"required"},{},{"fr":{"name":"nom"},"en":{"title":"heading"}},"fr"]',
-    '[{},{"title":"required"},{},{"fr":{"title":{"a":"b"}},"en":{"title":"heading"}},"fr"]',
-  ],
+  'a line missing in the locale is taken from the fallback locale': {
+    '[{},{"title":"required"},{},{"fr":{"name":"nom"},"en":{"title":"heading"}},"fr"]':
+        '{"title":["The heading field is required."]}',
+    '[{},{"title":"required"},{},{"fr":{"title":{"a":"b"}},"en":{"title":"heading"}},"fr"]':
+        '{"title":["The heading field is required."]}',
+  },
 };
 
 /// The name a validation message shows for a field against Laravel itself:
 /// each row is a validator with custom attributes and `validation.attributes`
 /// translation lines, and the errors `Validator::make` gives for it, in
 /// `:attribute` and in the `:other`, `:values` and `:date` of the rules that
-/// name another field. The test reads the file and needs no PHP.
+/// name another field.
 void main() {
   final golden =
       jsonDecode(File(_measured).readAsStringSync()) as Map<String, Object?>;
-  // Until the generator has run in Laravel, the rows are what its source
-  // says, and every test here says so in its name.
-  const origin = 'Laravel';
   final rows = <_Row>[
     for (final row in (golden['rows']! as List<Object?>).cast<List<Object?>>())
       (
@@ -100,10 +133,12 @@ void main() {
         },
       ),
   ];
+  // Each known row: its reason and Daravel's answer.
   final known = {
-    for (final MapEntry(key: reason, value: inputs)
+    for (final MapEntry(key: reason, value: answers)
         in _knownDifferences.entries)
-      for (final input in inputs) input: reason,
+      for (final MapEntry(key: input, value: answer) in answers.entries)
+        input: (reason: reason, answer: answer),
   };
 
   // The row's translator: its lines under `validation.attributes` of each
@@ -128,16 +163,21 @@ void main() {
     );
   }
 
-  test('the golden holds the grid ($origin)', () {
+  test('the golden is from Laravel 13 and holds the grid', () {
     expect(golden['laravel'], startsWith('13.'));
-    expect(rows, hasLength(125));
+    expect(rows, hasLength(154));
     expect({for (final row in rows) row.input}, hasLength(rows.length));
     expect(rows.where((row) => row.errors.isEmpty), isEmpty);
     expect(rows.map((row) => row.input), containsAll(known.keys));
-    expect(known, hasLength(21));
+    expect(known, hasLength(26));
+    expect(
+      _knownDifferences.values.fold<int>(0, (n, rows) => n + rows.length),
+      known.length,
+      reason: 'a row is listed under two reasons',
+    );
   });
 
-  test('every field is named as in $origin', () async {
+  test('every field is named as in Laravel', () async {
     final different = <String>[];
     var compared = 0;
     for (final row in rows) {
@@ -154,25 +194,32 @@ void main() {
         );
       }
     }
-    expect(compared, 104);
+    expect(compared, 128);
     expect(different, isEmpty, reason: different.join('\n'));
   });
 
-  // A row leaves this list when Daravel answers as Laravel: the test says
-  // which.
-  test('the known differences from $origin are still differences', () async {
-    final same = <String>[];
+  // A row leaves the list when Daravel answers as Laravel, and its answer
+  // is corrected there when Daravel's changes: the test says which.
+  test('a known difference differs from Laravel and is what it was', () async {
+    final wrong = <String>[];
     for (final row in rows) {
-      final reason = known[row.input];
-      if (reason == null) {
+      final listed = known[row.input];
+      if (listed == null) {
         continue;
       }
-      final actual = await run(row);
-      if (jsonEncode(actual) == jsonEncode(row.errors)) {
-        same.add('${row.input} ($reason)');
+      final actual = jsonEncode(await run(row));
+      if (actual == jsonEncode(row.errors)) {
+        wrong.add('${row.input} (${listed.reason})\n  now as Laravel: $actual');
+      } else if (actual != listed.answer) {
+        wrong.add(
+          '${row.input} (${listed.reason})\n'
+          '  listed:  ${listed.answer}\n'
+          '  Daravel: $actual\n'
+          '  Laravel: ${jsonEncode(row.errors)}',
+        );
       }
     }
-    expect(same, isEmpty, reason: same.join('\n'));
+    expect(wrong, isEmpty, reason: wrong.join('\n'));
   });
 
   group('not in the golden', () {
@@ -232,6 +279,135 @@ void main() {
         'email': ['The email address field is required.'],
         'items.0.price': ['The items.0.price field is required.'],
       });
+    });
+
+    const rules = <String, Object>{
+      'first_name': 'required',
+      'items.*.unit_price': 'required',
+      'second_name': 'same:first_name',
+    };
+    const data = <String, Object?>{
+      'second_name': 'x',
+      'items': [
+        {'id': 1},
+      ],
+    };
+    const unnamed = {
+      'first_name': ['The first name field is required.'],
+      'items.0.unit_price': ['The items.0.unit price field is required.'],
+      'second_name': ['The second name field must match first name.'],
+    };
+
+    test('outside any container a field is named by itself', () async {
+      final root = Container.rootOrNull;
+      Container.setRoot(null);
+      addTearDown(() => Container.setRoot(root));
+      expect(Container.currentOrNull, isNull);
+      expect(await Validator(data, rules).run(), unnamed);
+      // A custom name needs no container either.
+      expect(
+        await Validator(
+          data,
+          rules,
+          attributes: const {'first_name': 'given name'},
+        ).run(),
+        {
+          ...unnamed,
+          'first_name': ['The given name field is required.'],
+          'second_name': ['The second name field must match given name.'],
+        },
+      );
+    });
+
+    test('in a container without a translator too', () async {
+      final container = Container();
+      expect(container.tryMake<TranslationLines>(), isNull);
+      expect(
+        await container.runScoped(
+          'request',
+          (_) => Validator(data, rules).run(),
+        ),
+        unnamed,
+      );
+    });
+
+    // From the source, not measured: getDisplayableAttribute asks for the
+    // rule key only after the custom attributes and the lines of the field
+    // itself gave nothing it takes. The golden's two rows with an empty
+    // name for the item find a line before that.
+    test(
+      'an empty name for the item leaves the names of its rule key',
+      () async {
+        Future<Map<String, List<String>>> named(
+          Map<String, String> custom,
+          Map<String, Object?> lines,
+        ) {
+          final translator = Translator()
+            ..addLines({
+              'validation': {'attributes': lines},
+            }, 'en');
+          final container = Container()..instance<TranslationLines>(translator);
+          return container.runScoped(
+            'request',
+            (_) => Validator(
+              const {
+                'items': [
+                  {'id': 1},
+                ],
+              },
+              const {'items.*.name': 'required'},
+              attributes: custom,
+            ).run(),
+          );
+        }
+
+        expect(
+          await named(const {
+            'items.0.name': '',
+            'items.*.name': 'custom item name',
+          }, const {}),
+          {
+            'items.0.name': ['The custom item name field is required.'],
+          },
+        );
+        expect(
+          await named(const {}, const {
+            'items.0.name': '',
+            'items.*.name': 'item line',
+          }),
+          {
+            'items.0.name': ['The item line field is required.'],
+          },
+        );
+        // The custom name of the rule key before the line of the rule key.
+        expect(
+          await named(
+            const {'items.0.name': '', 'items.*.name': 'custom item name'},
+            const {'items.0.name': '0', 'items.*.name': 'item line'},
+          ),
+          {
+            'items.0.name': ['The custom item name field is required.'],
+          },
+        );
+      },
+    );
+
+    // Daravel only: Laravel reads the `attributes` array of the keyed lines
+    // and never a JSON line, while `TranslationLines.line` answers with
+    // either kind and cannot say which.
+    test('a JSON line under the same key names the field', () async {
+      final translator = Translator()
+        ..addJson({'validation.attributes.title': 'json title'}, 'en');
+      final container = Container()..instance<TranslationLines>(translator);
+      expect(
+        await container.runScoped(
+          'request',
+          (_) => Validator(const {}, const {'title': 'required'}).run(),
+        ),
+        {
+          'title': ['The json title field is required.'],
+        },
+      );
     });
 
     test('a line is looked up once for each field of a run', () async {
