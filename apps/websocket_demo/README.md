@@ -15,7 +15,7 @@ It has no database, so it is the quickest example to run.
 
 ## Requirements
 
-- The Dart SDK 3.13 or newer: `dart --version`. The repository pins the
+- The Dart SDK 3.14 or newer: `dart --version`. The repository pins the
   version in `.fvmrc`; with [fvm](https://fvm.app), put `fvm` before every
   `dart` command below.
 - Git and a browser.
@@ -74,7 +74,7 @@ page itself.
 
 | Symptom | Cause and fix |
 | :-- | :-- |
-| `pub get` rejects the SDK constraint | The Dart SDK is older than 3.13: upgrade it, or use `fvm dart` |
+| `pub get` rejects the SDK constraint | The Dart SDK is older than 3.14: upgrade it, or use `fvm dart` |
 | `Address already in use` | Another program has port 8000: set `APP_PORT` in `.env` |
 | A message does not reach the other tab | The tabs are on different servers or rooms: use the same address, port and room |
 | `426` on `/ws/...` from curl | A WebSocket route answers only a WebSocket upgrade: use the page or a WebSocket client |
