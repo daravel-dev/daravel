@@ -391,7 +391,7 @@ final class AuthManager {
     }
     final user = await provider.retrieveByCredentials(credentials);
     if (user == null) {
-      await equalizeLoginTiming(credentials);
+      await equalizeLoginTiming(credentials, provider: provider);
       return null;
     }
     if (!await provider.validateCredentials(user, credentials)) {

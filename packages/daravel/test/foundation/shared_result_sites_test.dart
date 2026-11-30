@@ -68,8 +68,8 @@ void main() {
     expect(uncaught, isEmpty);
   });
 
-  test('the dummy hash of logins with no user: a saturated pool reaches '
-      'every login waiting on it, as the same error', () async {
+  test('the dummy check of logins with no user: a saturated pool answers '
+      'every login waiting on it with the same error', () async {
     final hash = HashManager(
       const HashConfig(
         concurrency: 1,
@@ -87,7 +87,7 @@ void main() {
     expect(uncaught, isEmpty);
   });
 
-  test('logins sharing a failing dummy hash: each response is the same 503 '
+  test('logins whose dummy check is refused: each response is the same 503 '
       'as before, and the next login hashes again', () async {
     final app = Application.configure(basePath: Directory.systemTemp.path)
         .withEnv(const {
@@ -127,7 +127,7 @@ void main() {
     );
     await busy;
     final next = await app.handle(Request.fake(method: 'POST', path: '/login'));
-    expect(next.status, 200, reason: 'a failed dummy hash is not kept');
+    expect(next.status, 200, reason: 'a refused dummy check is not kept');
   });
 
   test('a channel registration that fails reaches every subscriber of the '

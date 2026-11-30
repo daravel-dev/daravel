@@ -1,4 +1,4 @@
-<!-- source: auth.md sha256:d61977ea59e3 -->
+<!-- source: auth.md sha256:fd389963e8bc -->
 # Autentikasi dan otorisasi
 
 Guard didaftarkan di `bootstrap/app.dart`:
@@ -45,9 +45,30 @@ token baru mendapat UUID atau ULID dan hanya id seperti itu yang dicari:
 `auth.token<User>('token', provider, keyType: KeyType.uuid)`. Token yang
 id-nya tidak mungkin menjadi key tabel ditolak sebelum database ditanya.
 
-Bila tidak ada akun yang cocok dengan e-mail, password tetap di-hash
-terhadap hash dummy, sehingga login yang gagal memakan waktu yang sama,
-baik akunnya ada maupun tidak.
+Login yang gagal lewat `ModelUserProvider` memakan satu pemeriksaan password,
+apa pun isi nilai tersimpan maupun credential-nya: terhadap hash tersimpan
+akun bila pemeriksaan bisa berjalan terhadap hash itu, dan selain itu
+terhadap hash dummy dengan driver dan cost yang dikonfigurasi; jawabannya
+`false`. Biaya sebuah pemeriksaan mengikuti hash yang diperiksa, sehingga
+akun yang hash tersimpannya memakai parameter lain daripada yang
+dikonfigurasi dijawab dalam waktu yang berbeda sampai login yang berhasil
+meng-hash ulang password-nya. Hash tersimpan yang ditolak `HASH_VERIFY` juga
+dijawab `false`, dan aplikasi mencatat warning yang menyebut kedua driver,
+paling banyak satu per menit.
+
+Dengan provider buatan Anda, login yang tidak menemukan akun menjalankan
+pemeriksaan password hanya bila dikirimi credential berupa string yang
+namanya mengandung `password`: provider yang tidak melakukan hashing (kode
+sekali pakai, API key) dan tidak dikirimi credential seperti itu tidak
+memakan pemeriksaan password. Provider yang melakukan hashing bisa menjawab
+`validateCredentials` lewat `HashManager.checkLogin`; biaya login yang gagal
+lalu sama bila provider itu memakai `HashManager` dari container, tempat
+login yang tidak menemukan akun diperiksa.
+
+`ModelUserProvider` mencari akun dengan semua credential kecuali yang
+namanya mengandung `password`, yaitu aturan Laravel, dan kecuali yang
+dinamai `passwordKey`, yang dikeluarkan Daravel sebagai tambahan:
+`passwordKey` tidak pernah menjadi kolom pencarian.
 
 ## JWT
 
@@ -102,6 +123,13 @@ password yang ada tetap valid, sementara `Hash.needsRehash` dan
 `rehashPasswordIfRequired` meng-upgrade hash saat login. Tetap pakai bcrypt
 selama aplikasi Laravel berbagi tabel users: secara default Laravel hanya
 memverifikasi bcrypt.
+
+Satu batas berlaku untuk hash argon2id yang tersimpan: hash yang menyebut
+memory lebih dari 256 MiB, atau lebih dari `ARGON_MEMORY` bila nilai itu
+lebih besar, tidak dibaca. Login-nya gagal dan sebuah warning mencatatnya
+(paling banyak satu per menit). Menaikkan `ARGON_MEMORY` membuat hash
+seperti itu terbaca lagi, dan juga menaikkan memory setiap hash argon2id
+yang baru.
 
 Paling banyak `HASH_CONCURRENCY` hash (default: satu per prosesor) berjalan
 bersamaan, masing-masing di isolate hangat yang dipakai ulang, sehingga
