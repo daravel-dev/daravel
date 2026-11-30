@@ -1,0 +1,325 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:daravel/daravel.dart';
+
+/// At the start of every chunk the bodies of this application are made of:
+/// a log record must never hold it.
+const String bodyMarker = 'BODY-MARKER-7f3a91';
+
+/// Counts `terminate()` per path.
+final class _CountTerminate implements TerminableMiddleware {
+  const _CountTerminate(this.terminated);
+
+  final Map<String, int> terminated;
+
+  @override
+  Future<Response> handle(Request request, Next next) => next(request);
+
+  @override
+  void terminate(Request request, Response response) =>
+      terminated.update(request.path, (n) => n + 1, ifAbsent: () => 1);
+}
+
+/// Sets the request's method to `x-test-method`, as an application's own
+/// middleware may with [Request.overrideMethod].
+final class _SetMethod implements Middleware {
+  const _SetMethod();
+
+  @override
+  Future<Response> handle(Request request, Next next) {
+    final method = request.header('x-test-method');
+    if (method != null) {
+      request.overrideMethod(method);
+    }
+    return next(request);
+  }
+}
+
+/// An application on a real socket that answers with every kind of
+/// response body, whole ones and ones that cannot be written whole (a
+/// stream shorter or longer than its declared length, a source that
+/// fails, a length declared for no content), and tells what the server did
+/// with each at `GET /__stats`.
+///
+/// It serves in whatever zone [start] is called in: a test's, or the one of
+/// a process of its own (write_outcome_server.dart).
+final class WriteOutcomeApp {
+  WriteOutcomeApp._(
+    this.app,
+    this.engine,
+    this.logs,
+    this._upstream,
+    this._temp,
+  );
+
+  /// The size of `/big`: far more than the kernel holds for a client that
+  /// stopped reading (under 3 MiB with the small receive buffer `exchange`
+  /// asks for; Linux grows the buffer of a client that asks for none to
+  /// more than 8 MiB).
+  static const int large = 64 << 20;
+
+  /// The body of `/big`, made once per isolate.
+  static final Uint8List big = marked(large);
+
+  /// The application.
+  final Application app;
+
+  /// Its server, on a port of the system's choosing.
+  final ServerEngine engine;
+
+  /// What the server and the application logged.
+  final MemoryHandler logs;
+
+  final ServerSocket _upstream;
+  final Directory _temp;
+
+  /// The server's port.
+  late final int port = engine.port!;
+
+  /// [size] bytes that start with [bodyMarker].
+  static Uint8List marked(int size) {
+    final bytes = Uint8List(size)..fillRange(0, size, 0x78);
+    bytes.setRange(0, bodyMarker.length, ascii.encode(bodyMarker));
+    return bytes;
+  }
+
+  /// [count] chunks of [size] bytes; with [failWith] the stream then
+  /// fails.
+  static Stream<List<int>> chunks(
+    int count,
+    int size, {
+    Object? failWith,
+  }) async* {
+    final chunk = marked(size);
+    for (var i = 0; i < count; i++) {
+      yield chunk;
+    }
+    if (failWith != null) {
+      throw failWith;
+    }
+  }
+
+  /// Chunks of [size] bytes without end, a turn of the event loop between
+  /// two: a response that streams it is still being written when its client
+  /// goes, whatever the kernel holds; only cancelling ends it.
+  static Stream<List<int>> unending(int size) async* {
+    final chunk = marked(size);
+    while (true) {
+      yield chunk;
+      await Future<void>.delayed(Duration.zero);
+    }
+  }
+
+  static Response _stream(
+    Stream<List<int>> stream, {
+    int? length,
+    int status = 200,
+  }) => Response.stream(
+    stream,
+    contentType: 'application/octet-stream',
+    contentLength: length,
+    status: status,
+  );
+
+  /// Boots the application and starts its server in the current zone.
+  static Future<WriteOutcomeApp> start() async {
+    final temp = await Directory.systemTemp.createTemp('daravel_write_');
+    final file = File('${temp.path}${Platform.pathSeparator}report.bin');
+    await file.writeAsBytes(marked(64 << 10), flush: true);
+    final shrinking = File('${temp.path}${Platform.pathSeparator}shrinks.bin');
+    final terminated = <String, int>{};
+    final logs = MemoryHandler();
+    final upstream = await _startUpstream();
+    late final ServerEngine engine;
+    late final Application app;
+
+    final built = Application.configure(basePath: temp.path)
+        .withEnv(const {
+          'APP_ENV': 'testing',
+          'DB_DATABASE': ':memory:',
+          'LOG_CHANNEL': 'null',
+        })
+        .withMiddleware(
+          (m) => m.use(<Middleware>[
+            _CountTerminate(terminated),
+            const _SetMethod(),
+          ]),
+        )
+        .withUpstream(url: 'http://127.0.0.1:${upstream.port}')
+        .withRouting(
+          apiPrefix: '',
+          api: (router) => router
+            ..get('/ok', (_) => 'ok')
+            // Whole responses, one of each kind of body.
+            ..get(
+              '/bytes',
+              (_) => Response.bytes(
+                marked(2048),
+                contentType: 'application/octet-stream',
+              ),
+            )
+            ..get('/stream', (_) => _stream(chunks(4, 1024), length: 4096))
+            ..get('/stream-chunked', (_) => _stream(chunks(4, 1024)))
+            ..get('/file', (request) => Response.download(file))
+            ..get('/empty', (_) => Response())
+            ..get('/no-content', (_) => Response(status: 204))
+            ..get('/not-modified', (_) => Response(status: 304))
+            ..get('/big', (_) => Response.bytes(big, contentType: 'x/y'))
+            ..get('/big-stream', (_) => _stream(unending(64 << 10)))
+            ..post('/ignore', (_) => 'ignored')
+            ..ws('/ws', (socket, _) => socket.add('hello'))
+            // Responses that cannot be written whole.
+            ..get('/short', (_) => _stream(chunks(1, 1024), length: 4096))
+            ..post('/short', (_) => _stream(chunks(1, 1024), length: 4096))
+            ..get('/long', (_) => _stream(chunks(4, 1024), length: 1024))
+            ..get('/long-in-one', (_) => _stream(chunks(1, 4096), length: 1024))
+            ..get(
+              '/source-fails',
+              (_) => _stream(
+                chunks(
+                  1,
+                  1024,
+                  failWith: StateError('the source failed ${'-' * 400}'),
+                ),
+                length: 4096,
+              ),
+            )
+            ..get(
+              '/source-fails-first',
+              (_) => _stream(
+                chunks(0, 1024, failWith: const FormatException('no row')),
+                length: 4096,
+              ),
+            )
+            ..get(
+              '/source-fails-chunked',
+              (_) => _stream(chunks(2, 1024, failWith: StateError('half way'))),
+            )
+            // dart:io takes no control character in a header value.
+            ..get(
+              '/header-control-character',
+              (_) => Response.text(
+                'x',
+                headers: {'x-note': '$bodyMarker${String.fromCharCode(1)}'},
+              ),
+            )
+            ..get(
+              '/length-without-content',
+              (_) => Response(contentLengthOverride: 5),
+            )
+            ..get(
+              '/no-body-status-with-length',
+              (request) => _stream(
+                const Stream<List<int>>.empty(),
+                length: 5,
+                status: int.parse(request.query['status'] ?? '304'),
+              ),
+            )
+            ..get(
+              '/negative-length-stream',
+              (_) => _stream(chunks(2, 1024), length: -5),
+            )
+            ..get(
+              '/negative-length-empty',
+              (_) => Response(contentLengthOverride: -5),
+            )
+            // A file replaced by a smaller one between the moment its
+            // length was read and the moment its bytes are.
+            ..get('/file-shrinks', (request) async {
+              await shrinking.writeAsBytes(marked(8192), flush: true);
+              final response = await Response.download(shrinking);
+              await shrinking.writeAsBytes(marked(1024), flush: true);
+              return response;
+            })
+            // What the server did so far (this request not counted).
+            ..get(
+              '/__stats',
+              (_) => <String, Object?>{
+                'inFlight': engine.inFlight - 1,
+                'writeFailures': engine.writeFailures,
+                'terminated': terminated,
+                'metric':
+                    RegExp(r'http_response_write_failures_total\{[^}]*\} (\d+)')
+                        .firstMatch(
+                          app.container.make<AppMetrics>().registry.render(),
+                        )?[1],
+                'logs': [
+                  for (final record in logs.records)
+                    [record.level.name, record.message],
+                ],
+              },
+            )
+            ..get('/__stop', (_) {
+              Timer(const Duration(milliseconds: 50), engine.stop);
+              return 'stopping';
+            }),
+        )
+        .create();
+    app = built;
+    await app.boot();
+    app.logger.addHandler(logs);
+    engine = ServerEngine(
+      app,
+      const ServeOptions(host: '127.0.0.1', port: 0, handleSignals: false),
+      kernel: app.kernel,
+      logger: Logger(handlers: [logs]),
+      onWriteFailure: app.container.make<AppMetrics>().recordWriteFailure,
+    );
+    await engine.start();
+    return WriteOutcomeApp._(app, engine, logs, upstream, temp);
+  }
+
+  /// The upstream of the requests no route matches: `/u304` answers `304`
+  /// with a `Content-Length`, `/u-closes-early` declares 4096 bytes, sends
+  /// 1024 and closes, anything else answers `upstream`.
+  static Future<ServerSocket> _startUpstream() async {
+    final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    server.listen((socket) {
+      final head = <int>[];
+      socket.listen(
+        (data) {
+          head.addAll(data);
+          final text = latin1.decode(head);
+          if (!text.contains('\r\n\r\n')) {
+            return;
+          }
+          head.clear();
+          final line = text.split('\r\n').first;
+          if (line.contains('/u304')) {
+            socket.write(
+              'HTTP/1.1 304 Not Modified\r\nETag: "x"\r\n'
+              'Content-Length: 5\r\n\r\n',
+            );
+          } else if (line.contains('/u-closes-early')) {
+            socket
+              ..write('HTTP/1.1 200 OK\r\nContent-Length: 4096\r\n\r\n')
+              ..add(marked(1024));
+            unawaited(
+              socket.flush().then((_) => socket.destroy(), onError: (_) {}),
+            );
+          } else {
+            socket.write(
+              'HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nupstream',
+            );
+          }
+        },
+        onError: (Object _) {},
+        cancelOnError: true,
+      );
+    });
+    return server;
+  }
+
+  /// Stops the server and the application and removes the temp files.
+  Future<void> stop() async {
+    await engine.stop();
+    await app.shutdown();
+    await _upstream.close();
+    if (_temp.existsSync()) {
+      await _temp.delete(recursive: true);
+    }
+  }
+}

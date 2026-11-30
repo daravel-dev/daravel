@@ -611,6 +611,12 @@ final class AppMetrics {
       'Requests refused with 503 by load shedding '
           '(HTTP_MAX_IN_FLIGHT, HTTP_MAX_QUEUE_DELAY), by worker isolate.',
     );
+    writeFailures = registry.counter(
+      'http_response_write_failures_total',
+      'Responses that could not be written whole (a body that did not '
+          'match its declared length, a source that failed), by worker '
+          'isolate.',
+    );
     slowClients = registry.counter(
       'realtime_slow_clients_total',
       'WebSockets and server-sent event streams closed because the client '
@@ -686,6 +692,9 @@ final class AppMetrics {
   /// Requests shed under load.
   late final Counter shed;
 
+  /// Responses that could not be written whole.
+  late final Counter writeFailures;
+
   /// Realtime clients closed for reading too slowly.
   late final Counter slowClients;
 
@@ -723,6 +732,9 @@ final class AppMetrics {
 
   /// Counts one request refused by load shedding on this worker.
   void recordShed() => shed._incKey(_workerKey);
+
+  /// Counts one response this worker could not write whole.
+  void recordWriteFailure() => writeFailures._incKey(_workerKey);
 
   /// Records one finished request (what [MetricsMiddleware] does).
   void recordRequest(String method, String route, int status, double seconds) {
