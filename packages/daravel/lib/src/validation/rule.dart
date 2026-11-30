@@ -7,17 +7,18 @@ import '../foundation/locale.dart';
 
 /// The `validation.attributes` translation lines one validation run asked
 /// for: the application's lines are resolved once, and each key is looked
-/// up once in [locale], however many rules fail on its attribute.
+/// up once in the run's locale, however many rules fail on its attribute.
+/// Outside an application, or in one without a translator, there are none.
 final class _AttributeLines {
-  _AttributeLines(this.locale)
+  _AttributeLines(this._locale)
     : _lines = Container.currentOrNull?.tryMake<TranslationLines>();
 
-  final String locale;
+  final String _locale;
   final TranslationLines? _lines;
   final Map<String, String?> _found = {};
 
-  /// The line `validation.attributes.<key>` in [locale], else in the
-  /// translator's fallback locale; null without one that names something.
+  /// The line `validation.attributes.<key>` as it is written, in the
+  /// locale, else in the translator's fallback locale; null without one.
   String? operator [](String key) {
     final lines = _lines;
     if (lines == null) {
@@ -27,8 +28,9 @@ final class _AttributeLines {
     if (found != null || _found.containsKey(key)) {
       return found;
     }
-    return _found[key] = _displayable(
-      lines.line('validation.attributes.$key', locale: locale),
+    return _found[key] = lines.line(
+      'validation.attributes.$key',
+      locale: _locale,
     );
   }
 }
@@ -66,11 +68,11 @@ final class ValidationContext {
   final Map<String, String> attributeNames;
 
   /// [attribute] as a message shows it, with its `*` replaced as [resolve]
-  /// does: the custom name given for the resolved path, then the one for
-  /// the path as written, then the application's translation line
-  /// `validation.attributes.<path>` for the resolved path and for the path
-  /// as written, in [locale] and the translator's fallback locale, else
-  /// the resolved path with `_` as spaces.
+  /// does: the custom name given for the resolved path or, without an entry
+  /// for it, for the path as written; then the application's translation
+  /// line `validation.attributes.<path>` for the same two paths, in
+  /// [locale] and the translator's fallback locale; else the resolved path
+  /// with `_` as spaces. A name that is empty or `'0'` is none.
   String displayName(String attribute) =>
       _displayName(resolve(attribute), attribute);
 
@@ -85,32 +87,48 @@ final class ValidationContext {
   @internal
   String writtenDisplayName(String path) => _displayName(path, path);
 
-  // Laravel's getDisplayableAttribute (13.x FormatsMessages.php 275-309):
-  // the custom attributes before the translation lines, and in each the
-  // concrete attribute before the rule key it came from.
+  // Laravel's getDisplayableAttribute (13.x FormatsMessages.php 275-309)
+  // goes through two names, the attribute and then the rule key it came
+  // from. For each it asks the custom attributes and then the translation
+  // lines (getAttributeFromLocalArray, 333-351), and each answers with its
+  // entry under that name or, without one, with its entry under a key with
+  // `*` that matches the name: here, the rule key. An answer counts only
+  // when PHP reads it as true. So an empty entry for the attribute ends the
+  // lookup among the custom attributes, not the whole one: the lines of the
+  // attribute come next, and the custom name of the rule key after them.
   String _displayName(String concrete, String written) {
-    final custom =
-        _displayable(attributeNames[concrete]) ??
-        _displayable(attributeNames[written]);
+    final names = attributeNames;
+    final ruleKey = written == concrete ? null : written;
+    final custom = _displayable(
+      names[concrete] ?? (ruleKey == null ? null : names[ruleKey]),
+    );
     if (custom != null) {
       return custom;
     }
     final lines = _attributeLines();
-    return lines[concrete] ??
-        (written == concrete ? null : lines[written]) ??
-        concrete.replaceAll('_', ' ');
+    final line = _displayable(
+      lines[concrete] ?? (ruleKey == null ? null : lines[ruleKey]),
+    );
+    if (line != null) {
+      return line;
+    }
+    if (ruleKey != null) {
+      final ofRuleKey =
+          _displayable(names[ruleKey]) ?? _displayable(lines[ruleKey]);
+      if (ofRuleKey != null) {
+        return ofRuleKey;
+      }
+    }
+    return concrete.replaceAll('_', ' ');
   }
 
+  // One for each run: [memo] is the run's, and so is [locale].
   _AttributeLines _attributeLines() {
     final memo = this.memo;
-    if (memo == null) {
-      return _AttributeLines(locale);
-    }
-    final kept = memo[_AttributeLines];
-    if (kept is _AttributeLines && kept.locale == locale) {
-      return kept;
-    }
-    return memo[_AttributeLines] = _AttributeLines(locale);
+    return memo == null
+        ? _AttributeLines(locale)
+        : (memo[_AttributeLines] ??= _AttributeLines(locale))
+              as _AttributeLines;
   }
 
   /// [path] with each `*` replaced by the key the current [attribute] has
