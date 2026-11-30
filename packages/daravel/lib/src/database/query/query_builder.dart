@@ -1152,7 +1152,7 @@ final class QueryBuilder {
       rows = rows.reversed.toList();
     }
     Cursor? make(Map<String, Object?> row, bool next) => Cursor({
-      for (final c in columns) c: row[c.split('.').last],
+      for (final c in columns) c: _cursorValue(row, c),
     }, pointsToNext: next);
     final next = rows.isEmpty
         ? null
@@ -1172,6 +1172,31 @@ final class QueryBuilder {
       path: base,
       cursorName: cursorName,
       query: query,
+    );
+  }
+
+  /// The value a cursor holds for the ordered column [column] of [row]: the
+  /// row's entry under that name, or under its part after the last dot
+  /// (`posts.id` is read from `id`).
+  ///
+  /// A row without such an entry gives no cursor, and is a [StateError]:
+  /// the column was not selected, was selected under another name, is
+  /// written in another case than the database returns it, or is a path
+  /// into a JSON column. An entry that is there and holds `null` is a
+  /// value like any other.
+  static Object? _cursorValue(Map<String, Object?> row, String column) {
+    if (row.containsKey(column)) {
+      return row[column];
+    }
+    final name = column.split('.').last;
+    if (row.containsKey(name)) {
+      return row[name];
+    }
+    throw StateError(
+      'cursorPaginate() needs each ordered column in the rows under its own '
+      'name, and [$column] is not one of their columns '
+      '(${row.keys.join(', ')}). Select it, without an alias, and order by '
+      'the name as the database returns it.',
     );
   }
 
