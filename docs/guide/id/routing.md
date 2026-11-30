@@ -1,4 +1,4 @@
-<!-- source: routing.md sha256:1cb549c95f26 -->
+<!-- source: routing.md sha256:1c96b0950939 -->
 # Routing
 
 Route didaftarkan di `routes/api.dart` (di-mount di bawah `/api`) dan
@@ -188,8 +188,35 @@ middleware.
 Exception menjadi response di tempat ia dilempar, sehingga middleware luar tetap
 selesai dan `try` di sekitar `next` tidak menangkap apa pun. Baca
 `response.exception`, sama seperti Laravel.
-`.withoutMiddleware(['csrf'])` melepas middleware dari sebuah route, berupa
-alias, group, tipe, atau instance, juga yang berasal dari group di luarnya.
+
+`.withoutMiddleware(['csrf'])` melepas middleware dari sebuah route, juga
+yang dibawa oleh group di luarnya atau oleh middleware group. Setiap entry
+melepas apa yang disebutnya, sama seperti Laravel:
+
+- alias dengan parameter, `'throttle:60,1'`: middleware dari class itu
+  dengan parameter tersebut, sehingga `'throttle:1,1'` dan `'throttle:api'`
+  tetap berjalan;
+- alias tanpa parameter, `'throttle'` atau `'csrf'`: semua middleware dari
+  class itu, apa pun parameternya;
+- tipe, `.withoutMiddleware<ThrottleMiddleware>()` atau
+  `.withoutMiddleware([ThrottleMiddleware])`: semua middleware dari class
+  itu;
+- instance: instance itu, atau instance lain dari class yang sama yang
+  setara dengannya (`==`);
+- group, `'web'`: apa yang disebut oleh setiap entry group itu.
+
+Parameter dibandingkan sebagaimana diterima alias, dipisah pada koma lalu
+di-trim: `'throttle:60, 1'` sama dengan `'throttle:60,1'` (Laravel
+membandingkan penulisannya), sedangkan `'throttle:60,1.0'` adalah entry
+lain. Tipe menyebut class itu sendiri, bukan class turunannya (di Laravel
+nama class juga menyebut turunannya). Closure (`FunctionalMiddleware`)
+dilepas lewat aliasnya atau lewat closure itu sendiri. Entry yang sudah
+dilepas tetap lepas, juga bila `.middleware([...])` menambahkannya
+sesudahnya, dan middleware global tidak tersentuh. Alias yang tidak bisa
+dibangun tanpa parameter (`can`) disebut beserta parameternya
+(`'can:update,post'`) atau lewat tipenya
+(`.withoutMiddleware<AuthorizeMiddleware>()`). `dartisan route:list` dan
+dokumen OpenAPI menampilkan middleware yang berjalan pada sebuah route.
 
 Alias juga bisa ditulis dengan `Mw`, sehingga editor menampilkan daftar alias
 beserta parameternya dan alias yang salah ketik tidak bisa dikompilasi:

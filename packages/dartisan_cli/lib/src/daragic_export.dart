@@ -224,7 +224,7 @@ List<Map<String, Object?>> _routes(Iterable<RouteEntry> routes) {
               'method': at < 0 ? '__invoke' : action.substring(at + 1),
             },
       'middleware': [
-        for (final m in route.middlewareEntries)
+        for (final m in route.activeMiddlewareEntries)
           m is String ? m : m.runtimeType.toString(),
       ],
       if (route.constraints.isNotEmpty)
