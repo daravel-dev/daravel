@@ -34,7 +34,9 @@ Map<String, Object?> buildOpenApi(
           RegExp(r'\{([^{}:]+):[^{}]+\}'),
           (match) => '{${match[1]}}',
         );
-    final middleware = route.middlewareEntries.whereType<String>().toList();
+    final middleware = route.activeMiddlewareEntries
+        .whereType<String>()
+        .toList();
     final authenticated = middleware.any(
       (m) => m == 'auth' || m.startsWith('auth:'),
     );

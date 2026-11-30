@@ -507,7 +507,7 @@ final class McpServer {
       'name': route.routeName,
       'action': route.actionName,
       'middleware': [
-        for (final m in route.middlewareEntries)
+        for (final m in route.activeMiddlewareEntries)
           m is String ? m : m.runtimeType.toString(),
       ],
       if (route.parameterNames.isNotEmpty) 'parameters': route.parameterNames,

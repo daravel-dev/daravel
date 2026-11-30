@@ -148,8 +148,32 @@ Global middleware is configured in `bootstrap/app.dart`
 (`withMiddleware((m) => m.use([...]))`), groups with `m.group('api', [...])`,
 and routes with `.middleware(const ['auth', 'can:update,post'])`. The order
 is global → group → route, sorted by the middleware priority list.
-`.withoutMiddleware(['csrf'])` takes one off a route, as an alias, a group, a
-type or an instance, also when an outer group brought it in.
+
+`.withoutMiddleware(['csrf'])` leaves middleware out of a route, also what
+an outer group or a middleware group brought in. Each entry leaves out what
+it names, as in Laravel:
+
+- an alias with parameters, `'throttle:60,1'`: the middleware of that class
+  with those parameters, so `'throttle:1,1'` and `'throttle:api'` stay;
+- an alias without parameters, `'throttle'` or `'csrf'`: every middleware
+  of that class, whatever its parameters;
+- a type, `.withoutMiddleware<ThrottleMiddleware>()` or
+  `.withoutMiddleware([ThrottleMiddleware])`: every middleware of that
+  class;
+- an instance: that instance, or one of its class equal to it (`==`);
+- a group, `'web'`: what each entry of the group names.
+
+Parameters are compared as the alias gets them, split at the commas and
+trimmed: `'throttle:60, 1'` is `'throttle:60,1'` (Laravel compares the
+spelling), while `'throttle:60,1.0'` is another entry. A type names its own
+class, not the classes that extend it (in Laravel a class name names those
+too). A closure (`FunctionalMiddleware`) is left out by its alias or by
+itself. An entry left out stays out, also when `.middleware([...])` adds it
+afterwards, and global middleware is not touched. An alias that builds
+nothing without parameters (`can`) is named with them (`'can:update,post'`)
+or by its type (`.withoutMiddleware<AuthorizeMiddleware>()`). `dartisan
+route:list` and the OpenAPI document show the middleware that run on a
+route.
 
 An exception becomes a response where it was thrown, so outer middleware still
 finish and a `try` around `next` catches nothing. Read `response.exception`
