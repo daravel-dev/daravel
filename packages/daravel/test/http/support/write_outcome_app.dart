@@ -125,7 +125,9 @@ final class WriteOutcomeApp {
   );
 
   /// Boots the application and starts its server in the current zone.
-  static Future<WriteOutcomeApp> start() async {
+  /// Without [proxied], a request no route matches is answered by the
+  /// application itself, not by the upstream.
+  static Future<WriteOutcomeApp> start({bool proxied = true}) async {
     final temp = await Directory.systemTemp.createTemp('daravel_write_');
     final file = File('${temp.path}${Platform.pathSeparator}report.bin');
     await file.writeAsBytes(marked(64 << 10), flush: true);
@@ -136,7 +138,7 @@ final class WriteOutcomeApp {
     late final ServerEngine engine;
     late final Application app;
 
-    final built = Application.configure(basePath: temp.path)
+    final builder = Application.configure(basePath: temp.path)
         .withEnv(const {
           'APP_ENV': 'testing',
           'DB_DATABASE': ':memory:',
@@ -147,8 +149,11 @@ final class WriteOutcomeApp {
             _CountTerminate(terminated),
             const _SetMethod(),
           ]),
-        )
-        .withUpstream(url: 'http://127.0.0.1:${upstream.port}')
+        );
+    if (proxied) {
+      builder.withUpstream(url: 'http://127.0.0.1:${upstream.port}');
+    }
+    final built = builder
         .withRouting(
           apiPrefix: '',
           api: (router) => router
