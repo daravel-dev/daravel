@@ -38,6 +38,9 @@ final class Case {
     this.times = 1,
     this.owesBody = false,
     this.bare = false,
+    this.ends,
+    this.detached = false,
+    this.declares,
   });
 
   final String name;
@@ -70,6 +73,19 @@ final class Case {
   /// read: the response is handed to the connection, which the server
   /// then closes, and the request is over before the response is.
   final bool owesBody;
+
+  /// The source of the response (see `WriteOutcomeApp.source`) whose
+  /// `finally` must have run once the request is over.
+  final String? ends;
+
+  /// The response is written to the connection itself, which the server
+  /// then closes: everything it sent is read, and nothing but the
+  /// response came.
+  final bool detached;
+
+  /// The `Content-Length` of the response, which has no
+  /// `Transfer-Encoding`.
+  final int? declares;
 
   /// A status that ends with its headers (1xx, 204, 304): no body, and
   /// neither `Content-Length` nor `Transfer-Encoding`.
@@ -166,7 +182,144 @@ const List<Case> cases = <Case>[
     status: 200,
     length: 8,
   ),
+  // A status without a body goes out whatever its source does.
+  Case(
+    'a 204 whose source throws when listened to',
+    'GET /no-content-source?kind=throws-on-listen',
+    status: 204,
+    length: 0,
+    bare: true,
+  ),
+  Case(
+    'a 204 whose source throws when cancelled',
+    'GET /no-content-source?kind=throws-on-cancel',
+    status: 204,
+    length: 0,
+    bare: true,
+  ),
+  Case(
+    'a 204 whose source fails to be cancelled',
+    'GET /no-content-source?kind=fails-on-cancel',
+    status: 204,
+    length: 0,
+    bare: true,
+  ),
+  Case(
+    'a 204 whose source never ends its cancelling',
+    'GET /no-content-source?kind=cancel-never',
+    status: 204,
+    length: 0,
+    bare: true,
+  ),
+  Case(
+    'a 204 whose source was read already',
+    'GET /no-content-source?kind=listened',
+    status: 204,
+    length: 0,
+    bare: true,
+  ),
+  Case(
+    'a 204 whose source is a generator without end',
+    'GET /no-content-source?kind=endless',
+    status: 204,
+    length: 0,
+    bare: true,
+    ends: 'endless',
+  ),
+  Case(
+    'a 204 whose source is a generator with a finally',
+    'GET /no-content-source?kind=finally',
+    status: 204,
+    length: 0,
+    bare: true,
+    ends: 'finally',
+  ),
+  // To a request that owes a body, the rules are the same.
+  Case(
+    'a 204 to a request that owes a body',
+    'GET /no-content',
+    headers: ['Transfer-Encoding: chunked'],
+    status: 204,
+    length: 0,
+    bare: true,
+  ),
+  Case(
+    'a 304 to a request that owes a body',
+    'GET /not-modified',
+    headers: ['Transfer-Encoding: chunked'],
+    status: 304,
+    length: 0,
+    bare: true,
+  ),
+  // A HEAD on the wire has no body, whatever the application made of it:
+  // the source of the one it answered with is let go.
+  Case(
+    'a HEAD answered as a GET with a file to delete once sent',
+    'HEAD /file-once',
+    headers: ['x-test-method: GET'],
+    status: 200,
+    length: 0,
+  ),
+  Case(
+    'a HEAD answered as a GET with a stream without end',
+    'HEAD /endless',
+    headers: ['x-test-method: GET'],
+    status: 200,
+    length: 0,
+    ends: 'endless-200',
+  ),
+  // Written to the connection itself, a HEAD is answered with headers only.
+  Case(
+    'HEAD of bytes, to a request that owes a body',
+    'HEAD /bytes',
+    headers: ['Content-Length: 1048576'],
+    status: 200,
+    length: 0,
+    detached: true,
+  ),
+  // A negative length declared for no content declares none, on both ways
+  // of writing.
+  Case(
+    'a negative length declared for no content',
+    'GET /negative-length',
+    status: 200,
+    length: 0,
+    declares: 0,
+  ),
+  Case(
+    'HEAD of a negative length declared for no content',
+    'HEAD /negative-length',
+    status: 200,
+    length: 0,
+    declares: 0,
+  ),
+  Case(
+    'a negative length declared for no content, to a request that owes a '
+        'body',
+    'GET /negative-length',
+    headers: ['Transfer-Encoding: chunked'],
+    status: 200,
+    length: 0,
+    declares: 0,
+    detached: true,
+  ),
+  Case(
+    'HEAD of a negative length declared for no content, to a request that '
+        'owes a body',
+    'HEAD /negative-length',
+    headers: ['Transfer-Encoding: chunked'],
+    status: 200,
+    length: 0,
+    declares: 0,
+    detached: true,
+  ),
   // Not written whole.
+  Case(
+    'a length declared for no content, to a request that owes a body',
+    'GET /length-without-content',
+    headers: ['Transfer-Encoding: chunked'],
+    failed: true,
+  ),
   Case('a stream shorter than its declared length', 'GET /short', failed: true),
   Case(
     'a stream shorter than its declared length, asked for with a query',
@@ -323,7 +476,7 @@ Future<void> check(Target target, Case c) async {
       target.port,
       c.request,
       headers: c.headers,
-      untilClosed: c.failed,
+      untilClosed: c.failed || c.detached,
       bodiless: c.request.startsWith('HEAD '),
       resetAfter: c.resetAfter,
       beforeReset: () async {
@@ -350,12 +503,42 @@ Future<void> check(Target target, Case c) async {
         expect(answer.headers, isNot(contains('content-length')));
         expect(answer.headers, isNot(contains('transfer-encoding')));
       }
+      if (c.declares case final declared?) {
+        expect(answer.headers['content-length'], '$declared');
+        expect(answer.headers, isNot(contains('transfer-encoding')));
+      }
+      if (c.detached) {
+        expect(answer.closed, isTrue, reason: '$answer');
+        expect(
+          answer.wireBody.length,
+          c.request.startsWith('HEAD ') ? 0 : c.length,
+          reason: '$answer',
+        );
+      }
     }
   }
   final after = await settled(target.port, c.path, terminatedBefore + c.times);
   expect(after['inFlight'], 0);
-  // No file a response was to delete once sent is left.
-  expect(after['pendingFiles'], 0);
+  if (c.ends case final source?) {
+    // Let go of, not left to run: its `finally` ran.
+    final deadline = DateTime.now().add(ceiling);
+    while (!((await serverStats(target.port))['sourcesEnded']! as List<Object?>)
+        .contains(source)) {
+      if (DateTime.now().isAfter(deadline)) {
+        fail('the source "$source" was not let go of');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+  }
+  // No file a response was to delete once sent is left: a source that is
+  // let go of deletes it a moment after the response.
+  final deleted = DateTime.now().add(ceiling);
+  while ((await serverStats(target.port))['pendingFiles'] != 0) {
+    if (DateTime.now().isAfter(deleted)) {
+      fail('a file to delete once sent is still there');
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+  }
   expect(
     (after['terminated']! as Map<String, Object?>)[c.path],
     terminatedBefore + c.times,
