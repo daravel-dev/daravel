@@ -7,6 +7,7 @@ import 'package:meta/meta.dart';
 
 import '../foundation/application.dart';
 import '../foundation/env.dart';
+import '../foundation/shared_result.dart';
 import '../logging/logger.dart';
 import '../support/request_id.dart';
 import 'buffered_web_socket.dart';
@@ -335,6 +336,7 @@ final class ServerEngine {
     required this.logger,
     this.prepare,
     this.onShed,
+    this.onWriteFailure,
   });
 
   /// The application served.
@@ -357,6 +359,10 @@ final class ServerEngine {
   /// Called for every request refused by load shedding (the application
   /// counts them in `http_requests_shed_total`).
   final void Function()? onShed;
+
+  /// Called for every response that could not be written whole (the
+  /// application counts them in `http_response_write_failures_total`).
+  final void Function()? onWriteFailure;
 
   HttpServer? _server;
 
@@ -399,6 +405,11 @@ final class ServerEngine {
   int _inFlight = 0;
   int _shed = 0;
   int _lastShedLogMs = -1;
+  int _writeFailures = 0;
+
+  /// The zone the server listens in, where `dart:io` completes the end of
+  /// each response; requests run in error zones of their own.
+  Zone _zone = Zone.root;
   int _headerRefusals = 0;
   int _lastHeaderLogMs = -1;
   late final Set<String> _neverShed = _healthPaths();
@@ -436,6 +447,12 @@ final class ServerEngine {
   /// Requests refused with 503 because [ServeOptions.maxInFlight] or
   /// [ServeOptions.maxQueueDelay] was reached.
   int get shedRequests => _shed;
+
+  /// Responses that could not be written whole: a body that did not match
+  /// its declared length, a source that failed, a response that could not
+  /// be ended. Each is logged (`Failed to write response`), its request is
+  /// terminated as any other and its connection is closed.
+  int get writeFailures => _writeFailures;
 
   /// The event loop's current lag: how late the last lag tick ran, smoothed
   /// over the last few ticks, or how overdue the next tick already is when
@@ -745,6 +762,7 @@ final class ServerEngine {
     logger.info(
       'Daravel server listening on http://${options.host}:${server.port}',
     );
+    _zone = Zone.current;
     server.listen(
       _handle,
       onError: (Object error, StackTrace stackTrace) => logger.error(
@@ -914,7 +932,7 @@ final class ServerEngine {
   /// connection, not left to its idle timeout: without any handshake
   /// header the upgrade may have set already, so the client does not read
   /// it as half an upgrade.
-  static Future<void> _refuseHandshake(HttpRequest httpRequest) async {
+  Future<void> _refuseHandshake(HttpRequest httpRequest) async {
     try {
       final response = httpRequest.response;
       for (final name in _handshakeHeaders) {
@@ -926,7 +944,8 @@ final class ServerEngine {
         ..headers.set(HttpHeaders.connectionHeader, 'close')
         ..headers.contentType = ContentType.text
         ..write('Bad Request');
-      await response.close();
+      // Ended in the server's zone: see [Response.writeTo].
+      await _zone.run(() => SharedResult<void>(response.close)).value;
     } on Object {
       // Answered already, or gone: closed either way.
     }
@@ -1016,6 +1035,38 @@ final class ServerEngine {
       await kernel.terminate(request, response);
     }
   }
+
+  /// What a failed write is logged with: the type of [error] and the first
+  /// line of its text, [writeFailureTextLength] characters at most. Never
+  /// the whole text: `dart:io` quotes in it what it did not take, the chunk
+  /// that went past a declared length (`... expected 1024. [<the chunk>]`)
+  /// or a header value (`... field value: "<the value>"`). Both are parts
+  /// of the response, and the text ends before them.
+  @visibleForTesting
+  static String writeFailureText(Object error) {
+    var text = '$error';
+    for (final (said, quote) in const [
+      ('Content size exceeds', '['),
+      ('Invalid HTTP header field value', ': "'),
+    ]) {
+      final quoted = text.indexOf(quote, text.indexOf(said) + 1);
+      if (text.contains(said) && quoted >= 0) {
+        text = text.substring(0, quoted).trimRight();
+      }
+    }
+    final line = text.indexOf('\n');
+    if (line >= 0) {
+      text = text.substring(0, line);
+    }
+    if (text.length > writeFailureTextLength) {
+      text = '${text.substring(0, writeFailureTextLength)}…';
+    }
+    final type = '${error.runtimeType}';
+    return text.startsWith(type) ? text : '$type: $text';
+  }
+
+  /// The most characters of an error's text a failed write is logged with.
+  static const int writeFailureTextLength = 200;
 
   /// Stops accepting connections, lets in-flight requests finish (up to
   /// [ServeOptions.shutdownTimeout]) and completes [done].
@@ -1388,7 +1439,7 @@ final class ServerEngine {
                       // body still arriving.
                       raw!.response.persistentConnection = false;
                     }
-                    await response.writeTo(raw!.response);
+                    await response.writeTo(raw!.response, sinkZone: _zone);
                     if (refused) {
                       // Written and flushed: the connection may go now.
                       await request.releaseRefusedBody();
@@ -1396,9 +1447,15 @@ final class ServerEngine {
                   }
                 } catch (error) {
                   await request.releaseRefusedBody();
+                  _writeFailures++;
+                  onWriteFailure?.call();
                   logger.warning(
-                    'Failed to write response for request $id: $error',
+                    'Failed to write response for request $id: '
+                    '${writeFailureText(error)}',
                   );
+                  // A response that was not written whole ends its
+                  // connection.
+                  raw?.response.deadline = Duration.zero;
                 }
                 // Time to response, without terminate() and deferred work.
                 final elapsed = stopwatch.elapsedMicroseconds / 1000;
