@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
 import 'support/raw_exchange.dart';
@@ -22,7 +23,18 @@ const Duration ceiling = Duration(seconds: 20);
 
 /// A response of the application, as a `GET` gets it.
 final class Body {
-  const Body(this.name, this.path, this.status, this.length, {this.declared});
+  const Body(
+    this.name,
+    this.path,
+    this.status,
+    this.length, {
+    this.declared,
+    this.bare = false,
+  });
+
+  /// A status that ends with its headers: no body, and neither
+  /// `Content-Length` nor `Transfer-Encoding`, for a `GET` and a `HEAD`.
+  final bool bare;
 
   final String name;
   final String path;
@@ -42,8 +54,8 @@ const List<Body> bodies = <Body>[
   Body('a stream without a length', '/stream-chunked', 200, 4096),
   Body('a file', '/file', 200, 64 << 10, declared: '65536'),
   Body('no body', '/empty', 200, 0, declared: '0'),
-  Body('204', '/no-content', 204, 0),
-  Body('304', '/not-modified', 304, 0),
+  Body('204', '/no-content', 204, 0, bare: true),
+  Body('304', '/not-modified', 304, 0, bare: true),
 ];
 
 /// What a spelling of the method is answered as.
@@ -152,6 +164,10 @@ void cells(Target Function() target) {
           body.path,
           bodiless: method == 'HEAD',
         );
+        if (body.bare && (answeredAs == As.get || answeredAs == As.head)) {
+          expect(answer.headers, isNot(contains('content-length')));
+          expect(answer.headers, isNot(contains('transfer-encoding')));
+        }
         switch (answeredAs) {
           case As.get:
             expect(answer.status, body.status, reason: '$answer');
@@ -177,23 +193,49 @@ void cells(Target Function() target) {
     }
   }
 
-  test('a method of 1000 characters is answered 405', () async {
+  List<String> messages(Map<String, Object?> stats) => [
+    for (final record
+        in (stats['logs']! as List<Object?>).cast<List<Object?>>())
+      record[1]! as String,
+  ];
+
+  // The first 32 characters of the method, and the mark that it was cut.
+  final cut = '${'A' * 32}${String.fromCharCode(0x2026)}';
+
+  test('a method of 1000 characters is answered 405; the answer and the '
+      'access line hold its first 32 characters', () async {
     final answer = await answered(target(), '${'A' * 1000} /bytes', '/bytes');
     expect(answer.status, 405, reason: '$answer');
+    final body = jsonDecode(utf8.decode(answer.body)) as Map<String, Object?>;
+    expect(
+      body['message'],
+      startsWith('The $cut method is not supported for route '),
+    );
+    final logged = messages(await serverStats(target().port));
+    expect(logged.where((line) => line.startsWith('$cut /bytes 405 ')), [
+      anything,
+    ]);
+    expect(logged.where((line) => line.contains('A' * 33)), isEmpty);
   });
 
-  test('a method of 40000 characters is answered, by the limit on request '
-      'headers where the server has one (431) or as any method no route '
-      'takes (405)', () async {
-    final answer = await exchange(target().port, '${'A' * 40000} /bytes');
-    expect(answer.timedOut, isFalse);
-    expect(const [431, 405], contains(answer.status), reason: '$answer');
-    // The server goes on.
-    final next = await exchange(target().port, 'GET /ok');
-    expect(utf8.decode(next.body), 'ok');
-    expect(target().running(), isTrue);
-    expect(target().uncaught, isEmpty);
-  });
+  test(
+    'a method of 40000 characters is answered, by the limit on request '
+    'headers where the server has one (431) or as any method no route '
+    'takes (405), in a few hundred bytes and with no long log line',
+    () async {
+      final answer = await exchange(target().port, '${'A' * 40000} /bytes');
+      expect(answer.timedOut, isFalse);
+      expect(const [431, 405], contains(answer.status), reason: '$answer');
+      expect(answer.bytes.length, lessThan(1000));
+      final logged = messages(await serverStats(target().port));
+      expect(logged.where((line) => line.length > 300), isEmpty);
+      // The server goes on.
+      final next = await exchange(target().port, 'GET /ok');
+      expect(utf8.decode(next.body), 'ok');
+      expect(target().running(), isTrue);
+      expect(target().uncaught, isEmpty);
+    },
+  );
 
   for (final line in const [' /bytes', 'G(T /bytes']) {
     test('the request line "$line", whose method is no token, gets no answer '
@@ -292,5 +334,14 @@ void main() {
       expect(await server.ended(), 0, reason: '${server.errorOutput}');
       expect('${server.errorOutput}', isEmpty);
     });
+  });
+
+  test('a method in a text is its first 32 characters and a mark when it is '
+      'longer', () {
+    final mark = String.fromCharCode(0x2026);
+    expect(Request.methodTextOf('PROPFIND'), 'PROPFIND');
+    expect(Request.methodTextOf('A' * 32), 'A' * 32);
+    expect(Request.methodTextOf('A' * 33), '${'A' * 32}$mark');
+    expect(Request.methodTextOf('a' * 40000), '${'a' * 32}$mark');
   });
 }

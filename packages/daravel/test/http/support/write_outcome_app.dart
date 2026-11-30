@@ -106,6 +106,11 @@ final class WriteOutcomeApp {
   final ServerSocket _upstream;
   final Directory _temp;
 
+  /// Connections the upstream accepted, in this isolate.
+  static int _upstreamConnections = 0;
+  static int _files = 0;
+  static final List<Socket> _upstreamSockets = <Socket>[];
+
   /// The server's port.
   late final int port = engine.port!;
 
@@ -263,6 +268,18 @@ final class WriteOutcomeApp {
             )
             // A file replaced by a smaller one between the moment its
             // length was read and the moment its bytes are.
+            // A 204 that holds a file to delete once it was sent.
+            ..get('/no-content-file', (request) async {
+              final once = File(
+                '${temp.path}${Platform.pathSeparator}once_${_files++}.bin',
+              );
+              await once.writeAsBytes(marked(8192), flush: true);
+              final response = await Response.download(
+                once,
+                deleteFileAfterSend: true,
+              );
+              return response.withStatus(204);
+            })
             ..get('/file-shrinks', (request) async {
               await shrinking.writeAsBytes(marked(8192), flush: true);
               final response = await Response.download(shrinking);
@@ -277,6 +294,12 @@ final class WriteOutcomeApp {
                 'writeFailures': engine.writeFailures,
                 'uncaughtErrors': engine.uncaughtErrors,
                 'terminated': terminated,
+                // Files of `/no-content-file` that still exist.
+                'pendingFiles': temp
+                    .listSync()
+                    .where((entry) => entry.path.contains('once_'))
+                    .length,
+                'upstreamConnections': _upstreamConnections,
                 'metric':
                     RegExp(r'http_response_write_failures_total\{[^}]*\} (\d+)')
                         .firstMatch(
@@ -355,6 +378,8 @@ final class WriteOutcomeApp {
   static Future<ServerSocket> _startUpstream() async {
     final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
     server.listen((socket) {
+      _upstreamConnections++;
+      _upstreamSockets.add(socket);
       final head = <int>[];
       socket.listen(
         (data) {
@@ -396,6 +421,11 @@ final class WriteOutcomeApp {
     ServerEngine.webSocketUpgradeOverride = null;
     await app.shutdown();
     await _upstream.close();
+    // The upstream's ends of the connections the proxy kept.
+    for (final socket in _upstreamSockets) {
+      socket.destroy();
+    }
+    _upstreamSockets.clear();
     if (_temp.existsSync()) {
       await _temp.delete(recursive: true);
     }

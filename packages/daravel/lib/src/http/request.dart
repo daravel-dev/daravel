@@ -185,6 +185,19 @@ final class Request {
   String get method => _method;
   String _method;
 
+  /// The most characters of a method [methodText] holds.
+  static const int methodTextLength = 32;
+
+  /// [method] for a text (a log line, an error message): its first
+  /// [methodTextLength] characters, then `…` when it is longer. A method
+  /// is whatever token the request line holds, of any length.
+  String get methodText => methodTextOf(_method);
+
+  /// [method], any method as it was sent, for a text: as [methodText].
+  static String methodTextOf(String method) => method.length > methodTextLength
+      ? '${method.substring(0, methodTextLength)}…'
+      : method;
+
   /// The method on the wire (Laravel's `getRealMethod`), upper-cased as
   /// [method] is.
   final String originalMethod;
