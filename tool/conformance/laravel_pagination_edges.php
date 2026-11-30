@@ -20,10 +20,11 @@
 // - perPage, page: the arguments the code passes, null for none;
 // - query: the query string of the request. `page` is written as it is;
 //   `page_encoded` is the value of `page` as the query string holds it,
-//   already percent-encoded (a digit of another script, so that this file
-//   stays ASCII); `page[]` is `page` sent as an array; `cursor` is the text
-//   that is base64-encoded as `Cursor::encode()` does it, with a backtick
-//   for each double quote; `cursor_raw` is the value of `cursor` itself;
+//   already percent-encoded (a control character or one outside ASCII, so
+//   that this file stays ASCII); `page[]` is `page` sent as an array;
+//   `cursor` is the text that is base64-encoded as `Cursor::encode()` does
+//   it, with a backtick for each double quote; `cursor_raw` is the value
+//   of `cursor` itself;
 // - answers: the rows of each statement, in order (none left: no rows);
 // - sql: per grammar, the statements that ran, [sql, bindings] each;
 // - outcome: {"page": toArray()} of the paginator, or {"error": [class,
@@ -155,6 +156,37 @@ $cases = [
     '["builder-simplePaginate-page-5_0","builder","simplePaginate",[["id","asc"]],null,null,{"page":"5_0"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
     '["builder-simplePaginate-page-empty","builder","simplePaginate",[["id","asc"]],null,null,{"page":""},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
     '["builder-simplePaginate-page-array","builder","simplePaginate",[["id","asc"]],null,null,{"page[]":"2"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    // More of the same for simplePaginate: a tab, a line feed, a vertical
+    // tab, a carriage return, a NUL, a form feed and a no-break space on
+    // each side of a number, a full-width digit, a space inside, signs
+    // alone, doubled and before a zero, and the numbers next to 64 bits.
+    '["builder-simplePaginate-page-tab-5","builder","simplePaginate",[["id","asc"]],null,null,{"page_encoded":"%095"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-simplePaginate-page-5-tab","builder","simplePaginate",[["id","asc"]],null,null,{"page_encoded":"5%09"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-simplePaginate-page-line-feed-5","builder","simplePaginate",[["id","asc"]],null,null,{"page_encoded":"%0A5"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-simplePaginate-page-5-line-feed","builder","simplePaginate",[["id","asc"]],null,null,{"page_encoded":"5%0A"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-simplePaginate-page-vertical-tab-5","builder","simplePaginate",[["id","asc"]],null,null,{"page_encoded":"%0B5"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-simplePaginate-page-5-vertical-tab","builder","simplePaginate",[["id","asc"]],null,null,{"page_encoded":"5%0B"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-simplePaginate-page-carriage-return-5","builder","simplePaginate",[["id","asc"]],null,null,{"page_encoded":"%0D5"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-simplePaginate-page-5-carriage-return","builder","simplePaginate",[["id","asc"]],null,null,{"page_encoded":"5%0D"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-simplePaginate-page-mixed-spaces-5","builder","simplePaginate",[["id","asc"]],null,null,{"page_encoded":"%20%095%0D%0A"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-simplePaginate-page-nul-5","builder","simplePaginate",[["id","asc"]],null,null,{"page_encoded":"%005"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-simplePaginate-page-5-nul","builder","simplePaginate",[["id","asc"]],null,null,{"page_encoded":"5%00"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-simplePaginate-page-form-feed-5","builder","simplePaginate",[["id","asc"]],null,null,{"page_encoded":"%0C5"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-simplePaginate-page-5-form-feed","builder","simplePaginate",[["id","asc"]],null,null,{"page_encoded":"5%0C"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-simplePaginate-page-no-break-space-5","builder","simplePaginate",[["id","asc"]],null,null,{"page_encoded":"%C2%A05"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-simplePaginate-page-full-width-5","builder","simplePaginate",[["id","asc"]],null,null,{"page_encoded":"%EF%BC%95"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-simplePaginate-page-5-space-5","builder","simplePaginate",[["id","asc"]],null,null,{"page":"5 5"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-simplePaginate-page-only-space","builder","simplePaginate",[["id","asc"]],null,null,{"page":" "},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-simplePaginate-page-plus-0","builder","simplePaginate",[["id","asc"]],null,null,{"page":"+0"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-simplePaginate-page-minus-5","builder","simplePaginate",[["id","asc"]],null,null,{"page":"-5"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-simplePaginate-page-plus-minus-5","builder","simplePaginate",[["id","asc"]],null,null,{"page":"+-5"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-simplePaginate-page-plus-plus-5","builder","simplePaginate",[["id","asc"]],null,null,{"page":"++5"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-simplePaginate-page-plus","builder","simplePaginate",[["id","asc"]],null,null,{"page":"+"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-simplePaginate-page-minus","builder","simplePaginate",[["id","asc"]],null,null,{"page":"-"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-simplePaginate-page-plus-05","builder","simplePaginate",[["id","asc"]],null,null,{"page":"+05"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-simplePaginate-page-00","builder","simplePaginate",[["id","asc"]],null,null,{"page":"00"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-simplePaginate-page-9223372036854775808","builder","simplePaginate",[["id","asc"]],null,null,{"page":"9223372036854775808"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-simplePaginate-page-minus-9223372036854775808","builder","simplePaginate",[["id","asc"]],null,null,{"page":"-9223372036854775808"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
 
     // The page passed by the code, beside a request for page 2: 0 reads the
     // request, a negative number is page 1.
