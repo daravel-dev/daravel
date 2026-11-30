@@ -10,6 +10,7 @@ import 'package:cryptography/cryptography.dart' as cg;
 import '../foundation/exceptions.dart';
 import '../http/request.dart';
 import 'contracts.dart';
+import 'ed25519_key_pairs.dart';
 import 'hashing.dart' show constantTimeBytesEquals;
 import 'tokens.dart' show bearerTokenOf;
 
@@ -78,7 +79,9 @@ final class HmacJwtKey extends JwtKey {
 }
 
 /// Ed25519 key for EdDSA. Verification only needs [publicKey]; signing also
-/// needs the 32-byte [seed].
+/// needs the 32-byte [seed]. The key pair is derived from the seed at the
+/// key's first signature and used again by the later ones, for as long as
+/// the seed holds the same bytes.
 final class Ed25519JwtKey extends JwtKey {
   /// An EdDSA key: [publicKey] verifies; [seed] (the private key) signs.
   const Ed25519JwtKey({required this.publicKey, this.seed, super.kid});
@@ -393,8 +396,9 @@ final class JwtCodec {
             'This Ed25519 key has no private seed and cannot sign.',
           );
         }
-        final pair = await cg.Ed25519().newKeyPairFromSeed(seed);
-        return (await cg.Ed25519().sign(input, keyPair: pair)).bytes;
+        // The key pair is derived from the seed at the first signature of
+        // the key, not for every token.
+        return signEd25519(key, seed, input);
     }
   }
 
