@@ -143,6 +143,17 @@ file or row sees what it would have written. A PHP object Laravel stored
 (a `ViewErrorBag`, for example) arrives as a `PhpObject` and is written
 back unchanged.
 
+Attributes whose arrays and objects nest deeper than `phpSerializeMaxDepth`
+(1024) levels are neither read nor written. A stored session that deep
+starts empty, as one does whose `serialize()` text is not a value
+`phpUnserialize` reads, and is saved as a new one. Attributes that deep are
+not saved: the save throws `ArgumentError`
+(a 500), and the stored session keeps what it held. The attributes are one
+level themselves, so request input (511 levels of JSON by default) can sit
+inside 512 levels of your own. PHP itself reads 4096 levels by default
+(`unserialize_max_depth`): a session a Laravel application wrote with 1025
+to 4096 levels is not read here.
+
 ## Cookies
 
 `EncryptCookiesMiddleware` encrypts every cookie the response sets and
