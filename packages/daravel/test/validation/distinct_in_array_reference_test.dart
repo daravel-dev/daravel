@@ -56,8 +56,10 @@ void main() {
   ) {
     final others = leaves(data, pattern, '[^.]+')..remove(attribute);
     if (flags.contains('ignore_case') && value is String) {
+      // PCRE's `$`: the end, or the place before a last line feed.
       final regex = RegExp(
-        '^${RegExp.escape(value)}\$',
+        '^${RegExp.escape(value)}'
+        r'(?=\n?$)',
         caseSensitive: false,
         unicode: true,
       );
@@ -95,6 +97,7 @@ void main() {
     0, 1, 2, -1, 0.0, -0.0, 1.0, 1.5, 0.1 + 0.2, 1e14, 1e-5, //
     '0', '1', '1.0', ' 1', '1e0', '.5', '0.3', '1.0E+14', '-0', '', //
     'a', 'A', 'é', 'É', 'ß', 'ẞ', 'SS', 's', 'S', 'ſ', 'k', 'K', 'K',
+    'a\n', 'A\n', 'a\n\n', 's\n', '1\n', 'ı', 'İ', 'i', 'I', 'ꭰ', 'Ꭰ', //
     'null', 'abc', 'ABC', true, false, null, <Object?>[],
     <Object?>[1], <String, Object?>{'a': 1}, <String, Object?>{'a': '1'},
   ];

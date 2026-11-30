@@ -1,0 +1,9 @@
+### Fixed
+
+- Plain `distinct` no longer overflows the stack, a 500, on a value nested thousands of levels deep, wherever the rule runs on input that the JSON depth limit did not stop (a `Validator` on data built in code, or `HTTP_JSON_MAX_DEPTH` raised or off); 1.27.8 fixed this for `distinct:strict` and `distinct:ignore_case` only. With or without them, the rule now stops below the pattern's last part (`items.*` reads two levels), since nothing deeper can match, so the depth of the walk and the length of a key follow the pattern and not the input. `in_array`, whose `*` crosses dots, still walks the whole input.
+- Plain `distinct` takes an object (an `UploadedFile`) for a duplicate only of itself, the same instance listed twice (in data built in code), as `distinct:strict` and `distinct:ignore_case` do since 1.27.8 and as PHP's `==` and `===` take one instance for equal to itself; 1.27.8 compared objects by their text under plain `distinct`, so two instances with the same text were duplicates. `in_array` finds the same instance likewise. Two instances are never equal (PHP's `==` compares the properties of two objects of one class; that is not imitated).
+- `distinct` and `in_array` over many objects took time growing with the square of their number (20 000 objects under `distinct`: 6.8 s); objects are now counted by instance, in linear time. Dart records among the values (in data built in code) cost the same way; a record equals nothing, itself included, as before, and now costs constant time. The quadratic cost came with the comparison on `main` and is not in 1.27.8.
+
+### Upgrade notes
+
+- Under plain `distinct`, two different objects with the same text (`toString()`) are no longer duplicates (1.27.8 compared the text); the same instance listed twice, which data built in code can do, is reported as before, and `in_array` accepts an object that is, by instance, one of the others.
