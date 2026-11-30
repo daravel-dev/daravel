@@ -165,14 +165,27 @@ final class MiddlewareRegistry {
   }
 
   /// Resolves a single entry (instance, alias, `alias:params` or group).
-  List<Middleware> resolve(Object entry) {
+  List<Middleware> resolve(Object entry) => <Middleware>[
+    for (final member in expand(entry)) member.middleware,
+  ];
+
+  /// The middleware [entry] stands for, one by one: an instance or an alias
+  /// gives one, a group one for each of its entries (and of the groups
+  /// among them). Each comes with the `entry` that names it (the instance,
+  /// or the alias as it is written), the `middleware` it resolves to and
+  /// the `parameters` of the alias as its factory gets them, joined again
+  /// (`'60,1'` for `'throttle:60, 1'`): `null` for an instance and for an
+  /// alias written without `:`.
+  List<({Object entry, Middleware middleware, String? parameters})> expand(
+    Object entry,
+  ) {
     if (entry is Middleware) {
-      return <Middleware>[entry];
+      return [(entry: entry, middleware: entry, parameters: null)];
     }
     if (entry is String) {
       final group = _groups[entry];
       if (group != null) {
-        return <Middleware>[for (final item in group) ...resolve(item)];
+        return [for (final item in group) ...expand(item)];
       }
       final separator = entry.indexOf(':');
       final name = separator == -1 ? entry : entry.substring(0, separator);
@@ -191,7 +204,13 @@ final class MiddlewareRegistry {
           'in withMiddleware().',
         );
       }
-      return <Middleware>[factory(params)];
+      return [
+        (
+          entry: entry,
+          middleware: factory(params),
+          parameters: separator == -1 ? null : params.join(','),
+        ),
+      ];
     }
     throw ArgumentError.value(
       entry,

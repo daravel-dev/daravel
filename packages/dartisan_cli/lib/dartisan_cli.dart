@@ -576,7 +576,7 @@ final class RouteListCommand extends DaravelCommand {
               'uri': route.path,
               'name': route.routeName,
               'middleware': [
-                for (final m in route.middlewareEntries)
+                for (final m in route.activeMiddlewareEntries)
                   m is String ? m : m.runtimeType.toString(),
               ],
             },
@@ -591,7 +591,7 @@ final class RouteListCommand extends DaravelCommand {
           route.methods.join('|'),
           route.path,
           route.routeName ?? '',
-          route.middlewareEntries
+          route.activeMiddlewareEntries
               .map(
                 (entry) =>
                     entry is String ? entry : entry.runtimeType.toString(),

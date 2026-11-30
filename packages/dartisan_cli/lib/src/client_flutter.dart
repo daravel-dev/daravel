@@ -450,7 +450,7 @@ final class _Generator {
     }
     final base = '${_pascal(group)}${_pascal(methodName)}';
     final target = group.isEmpty ? '' : '_client.';
-    final middleware = route.middlewareEntries.whereType<String>();
+    final middleware = route.activeMiddlewareEntries.whereType<String>();
     final auth = middleware.any((m) => m == 'auth' || m.startsWith('auth:'));
     final doc = StringBuffer(
       '  /// `${route.isWebSocket ? 'WebSocket' : verb} '
