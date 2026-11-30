@@ -1,0 +1,3 @@
+### Changed
+
+- `JwtCodec` derives the Ed25519 key pair of an `Ed25519JwtKey` (EdDSA) from its seed at the key's first signature and uses it again for the later ones, instead of deriving it for every token (#523, step 1): one of the three scalar multiplications of a signed token is gone, about a third of the signing time. The tokens are the same byte for byte, and verification is unchanged. The pair is kept beside the key object for as long as that object lives and its `seed` holds the same bytes: a seed list changed in place is derived again, and a seed that is not 32 bytes fails with the same `ArgumentError` for every signature, as before.
