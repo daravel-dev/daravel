@@ -856,6 +856,19 @@ simple pagination, and cursors encoded like Laravel's `Cursor::encode()` so
 a cursor issued by either framework works in the other. Use
 `withQueryString()` or `appends({...})` to keep extra query parameters.
 
+Every page number, page size and cursor gives a page. A `?page=` that is
+missing, is not a whole number or is below 1 reads as page 1, and a page
+beyond the last one is an empty page with the metadata of the request. A
+`page:` of 0 passed in code reads the request's, and `perPage:` is read as
+at least 1 and at most `Pagination.maxPerPage`; the paginator's `per_page`
+is the size used. A `?cursor=` that cannot be read is no cursor, so the
+first page: one that is not base64 of a JSON object with
+`_pointsToNextItems`, one without a value for a column the query orders by,
+one with a list or a map as such a value, and one whose value the database
+does not read as its column's type. A cursor for a row whose ordered column
+holds `NULL` continues after that row, in the order the database sorts
+`NULL`.
+
 ## Laravel equivalents
 
 More of Laravel that this works with, and the API to look up on pub.dev.

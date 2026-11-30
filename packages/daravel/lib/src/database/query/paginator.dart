@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:meta/meta.dart';
+
 import '../../foundation/slashes.dart';
 import '../../foundation/config.dart';
 import '../../foundation/container.dart';
@@ -20,10 +22,50 @@ abstract final class Pagination {
     }
   }
 
+  /// The largest number of rows a page skips (`2^62`): the `OFFSET` of a
+  /// page further on than this is this number, so the statement and the sum
+  /// of its `LIMIT` and `OFFSET` stay 64-bit integers on every database.
+  /// The page number a paginator reports is the one asked for.
+  static const int maxOffset = 0x4000000000000000;
+
+  /// The largest page size (`2^31 - 1`); a larger one is read as this.
+  static const int maxPerPage = 0x7FFFFFFF;
+
   /// `?page=` of the current request (1 when missing or invalid).
   static int resolvePage([String pageName = 'page']) {
     final page = int.tryParse(_request()?.query[pageName] ?? '');
     return page != null && page >= 1 ? page : 1;
+  }
+
+  /// The page a paginator shows: [page] when it is given and not 0,
+  /// otherwise the request's `?page=` ([resolvePage]), as Laravel's
+  /// `$page ?: Paginator::resolveCurrentPage()`; a number below 1 is page 1.
+  @internal
+  static int pageNumber(int? page, [String pageName = 'page']) {
+    final asked = page == null || page == 0 ? resolvePage(pageName) : page;
+    return asked < 1 ? 1 : asked;
+  }
+
+  /// [perPage] as a page size: at least 1 and at most [maxPerPage], so a
+  /// paginator's `LIMIT` is always a positive number.
+  @internal
+  static int pageSize(int perPage) => perPage < 1
+      ? 1
+      : perPage > maxPerPage
+      ? maxPerPage
+      : perPage;
+
+  /// The rows before page [page] of [perPage] rows, `(page - 1) * perPage`:
+  /// 0 for a page or a size below 1, and never more than [maxOffset]. The
+  /// page is compared with the last one below that bound before the two
+  /// numbers are multiplied, so the product is never beyond 64 bits.
+  @internal
+  static int offset(int page, int perPage) {
+    if (page <= 1 || perPage < 1) {
+      return 0;
+    }
+    final before = page - 1;
+    return before > maxOffset ~/ perPage ? maxOffset : before * perPage;
   }
 
   /// Absolute URL of the current request without query string.
@@ -90,8 +132,12 @@ final class LengthAwarePaginator<T> extends _UrlPaginator
   /// Pages shown on each side of the current one in [links].
   final int onEachSide;
 
-  /// The number of the last page, at least 1.
-  int get lastPage => total == 0 ? 1 : (total / perPage).ceil();
+  /// The number of the last page, at least 1; a [perPage] below 1 counts
+  /// as 1, as in Laravel.
+  int get lastPage {
+    final pages = (total / (perPage < 1 ? 1 : perPage)).ceil();
+    return pages < 1 ? 1 : pages;
+  }
 
   /// The position of this page's first row, from 1, or null when empty.
   int? get from => items.isEmpty ? null : (currentPage - 1) * perPage + 1;
@@ -317,34 +363,66 @@ final class Cursor {
   /// Whether the cursor reads forward (the next page) or backward.
   final bool pointsToNext;
 
-  /// The cursor in a `?cursor=` value, or null when it is missing or
-  /// invalid.
+  /// The cursor in a `?cursor=` value, or null when there is none: the
+  /// value is missing, is not base64 of a JSON object, or the object has no
+  /// `_pointsToNextItems`, as Laravel's `Cursor::fromEncoded` reads it. The
+  /// direction is that entry's truth in PHP (`false`, `0`, `''`, `'0'`,
+  /// `null` and an empty list or object point to the previous items).
   static Cursor? decode(String? encoded) {
     if (encoded == null || encoded.isEmpty) {
       return null;
     }
+    final Object? decoded;
     try {
-      final decoded = jsonDecode(
+      decoded = jsonDecode(
         utf8.decode(base64Url.decode(base64Url.normalize(encoded))),
       );
-      if (decoded is! Map<String, Object?>) {
-        return null;
-      }
-      final direction = decoded.remove('_pointsToNextItems');
-      return Cursor(decoded, pointsToNext: direction != false);
     } on FormatException {
       return null;
     }
+    if (decoded is! Map<String, Object?> || !decoded.containsKey(_direction)) {
+      return null;
+    }
+    final direction = decoded.remove(_direction);
+    return Cursor(decoded, pointsToNext: _phpTruthy(direction));
+  }
+
+  static const String _direction = '_pointsToNextItems';
+
+  /// PHP's truth of a decoded JSON value.
+  static bool _phpTruthy(Object? value) => switch (value) {
+    null || false || '' || '0' => false,
+    final num number => number != 0,
+    final List<Object?> list => list.isNotEmpty,
+    final Map<Object?, Object?> map => map.isNotEmpty,
+    _ => true,
+  };
+
+  /// This cursor when a query ordered by [columns] can read it: it holds,
+  /// for each of them, a value a column holds (`null`, a string, a bool or
+  /// a finite number; a list or a map is none). Otherwise null, which a
+  /// paginator reads as no cursor. Other entries are ignored.
+  @internal
+  Cursor? forColumns(Iterable<String> columns) {
+    for (final column in columns) {
+      if (!values.containsKey(column)) {
+        return null;
+      }
+      final value = values[column];
+      if (value is Iterable<Object?> ||
+          value is Map<Object?, Object?> ||
+          (value is double && !value.isFinite)) {
+        return null;
+      }
+    }
+    return this;
   }
 
   /// The cursor as a URL-safe base64 string, as Laravel encodes it.
   String encode() => base64Url
       .encode(
         utf8.encode(
-          phpJsonEncode(<String, Object?>{
-            ...values,
-            '_pointsToNextItems': pointsToNext,
-          }),
+          phpJsonEncode(<String, Object?>{...values, _direction: pointsToNext}),
         ),
       )
       .replaceAll('=', '');
