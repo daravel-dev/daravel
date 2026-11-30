@@ -165,7 +165,7 @@ void main() {
 
   test('the golden is from Laravel 13 and holds the grid', () {
     expect(golden['laravel'], startsWith('13.'));
-    expect(rows, hasLength(154));
+    expect(rows, hasLength(156));
     expect({for (final row in rows) row.input}, hasLength(rows.length));
     expect(rows.where((row) => row.errors.isEmpty), isEmpty);
     expect(rows.map((row) => row.input), containsAll(known.keys));
@@ -194,7 +194,7 @@ void main() {
         );
       }
     }
-    expect(compared, 128);
+    expect(compared, 130);
     expect(different, isEmpty, reason: different.join('\n'));
   });
 
@@ -331,10 +331,10 @@ void main() {
       );
     });
 
-    // From the source, not measured: getDisplayableAttribute asks for the
-    // rule key only after the custom attributes and the lines of the field
-    // itself gave nothing it takes. The golden's two rows with an empty
-    // name for the item find a line before that.
+    // getDisplayableAttribute asks for the rule key only after the custom
+    // attributes and the lines of the field itself gave nothing it takes.
+    // The last two rows of the golden measure that round; this test holds
+    // the same order with the two kinds of entry side by side.
     test(
       'an empty name for the item leaves the names of its rule key',
       () async {

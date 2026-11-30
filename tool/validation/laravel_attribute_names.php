@@ -226,6 +226,10 @@ $cases = [
     '[{"user":{"id":1}},{"user":"string","user.name":"required"},{},{"en":{"user":"member","user.name":"member name"}},"en"]',
     '[{},{"user":"required"},{},{"en":{"user":{"name":"nested"}}},"en"]',
     '[{"a.b":null},{"*":"required"},{},{"en":{"a":{"b":"nested line"}}},"en"]',
+    // The rule key's own round: the item's name or line is empty, and only
+    // the other kind has an entry under the rule key.
+    '[{"items":[{"id":1}]},{"items.*.name":"required"},{"items.0.name":"","items.*.name":"custom item name"},{},"en"]',
+    '[{"items":[{"id":1}]},{"items.*.name":"required"},{},{"en":{"items.0.name":"","items.*.name":"item line"}},"en"]',
 ];
 
 $flags = JSON_PRESERVE_ZERO_FRACTION | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE;
