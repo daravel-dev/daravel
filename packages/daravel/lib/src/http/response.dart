@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import '../foundation/clock.dart';
 import '../foundation/php.dart';
 import '../foundation/php_serialize.dart';
+import '../foundation/shared_result.dart';
 import 'cookies.dart';
 import 'file_response.dart';
 import 'headers.dart';
@@ -667,7 +668,14 @@ final class Response {
   Future<String> bodyText() async => utf8.decode(await bodyBytes());
 
   /// Writes this response to a `dart:io` [HttpResponse] and closes it.
-  Future<void> writeTo(HttpResponse out) async {
+  ///
+  /// [sinkZone] is the zone [out] belongs to, the one its server listens
+  /// in, for a caller that runs in another error zone, as every request
+  /// does. The end of the response is awaited in that zone and its outcome
+  /// handed to the caller, which gets an end that failed (a stream that
+  /// stops short of its declared length) as a throw. In Dart the error of
+  /// a future goes to the listeners of its own error zone only.
+  Future<void> writeTo(HttpResponse out, {Zone? sinkZone}) async {
     out.statusCode = status;
     for (final entry in headers.entries) {
       if (entry.key == 'content-length') {
@@ -700,6 +708,10 @@ final class Response {
         }
         await out.addStream(stream);
     }
-    await out.close();
+    if (sinkZone == null) {
+      await out.close();
+    } else {
+      await sinkZone.run(() => SharedResult<void>(() => out.close())).value;
+    }
   }
 }
