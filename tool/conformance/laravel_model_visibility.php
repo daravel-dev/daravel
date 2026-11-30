@@ -7,7 +7,9 @@
 //   php laravel_model_visibility.php <path to vendor/autoload.php> > laravel_model_visibility.json
 //
 // The model has the attributes id, name, email and password, the appended
-// accessor `label` and the loaded relation `posts`; no database is used.
+// accessor `label` and the loaded relations `posts` and `blogPosts` (written
+// as `blog_posts`, and hidden or shown by the name it was loaded under); no
+// database is used.
 // A row is [hidden, visible, calls, keys], a call being [method, names].
 
 use Illuminate\Database\Eloquent\Collection;
@@ -34,8 +36,8 @@ class VisibilityProbe extends Model
     }
 }
 
-$hiddens = [[], ['password'], ['password', 'email'], ['label'], ['posts']];
-$visibles = [[], ['id', 'name'], ['id', 'name', 'password'], ['id', 'label', 'posts']];
+$hiddens = [[], ['password'], ['password', 'email'], ['label'], ['posts'], ['blogPosts']];
+$visibles = [[], ['id'], ['id', 'name'], ['id', 'name', 'password'], ['id', 'label', 'posts'], ['id', 'blogPosts']];
 $calls = [
     [],
     [['makeVisible', ['password']]],
@@ -56,6 +58,13 @@ $calls = [
     [['makeVisible', ['password']], ['makeVisible', ['email']]],
     [['makeHidden', ['id']], ['makeHidden', ['name']]],
     [['makeVisible', ['password']], ['makeHidden', ['name']], ['makeVisible', ['name']]],
+    [['makeHidden', ['id']], ['makeVisible', ['name']]],
+    [['makeHidden', ['name']], ['makeVisible', ['password']]],
+    [['makeHidden', ['name', 'id']], ['makeVisible', ['name']]],
+    [['makeVisible', ['blogPosts']]],
+    [['makeVisible', ['blog_posts']]],
+    [['makeHidden', ['blogPosts']]],
+    [['makeHidden', ['blog_posts']]],
 ];
 
 $rows = [];
@@ -65,6 +74,7 @@ foreach ($hiddens as $hidden) {
             $model = new VisibilityProbe();
             $model->setRawAttributes(['id' => 1, 'name' => 'Ann', 'email' => 'ann@example.com', 'password' => 'secret']);
             $model->setRelation('posts', new Collection());
+            $model->setRelation('blogPosts', new Collection());
             $model->setHidden($hidden);
             $model->setVisible($visible);
             foreach ($sequence as [$method, $names]) {
