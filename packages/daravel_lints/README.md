@@ -96,13 +96,21 @@ of its own):
 ```dart
 // daravel-lint-ignore: no_sql_string_interpolation
 await DB.statement(
-  'ALTER TABLE `${c.table}` DROP COLUMN `${c.column}`',
+  'ALTER TABLE `${c.table}` DROP COLUMN `${c.column}`, DROP INDEX `${c.index}`',
 );
 ```
 
+Above a statement the comment must be a `//` comment on a line of its own
+that begins with `daravel-lint-ignore:`. A comment at the end of the
+previous statement's last line does not count, and that is where
+`dart format` moves a trailing comment when it splits a statement, so put
+the comment above the statement.
+
 The statement is the nearest one: a comment above a method, an `if`, a
 `for` or a call that takes a closure does not silence the statements in the
-body. A finding in no statement (the initializer of a field or a top-level
+body. A closure with an expression body (`(x) => ...`) has no statement of
+its own, so what it holds is silenced with the statement it stands in. A
+finding in no statement (the initializer of a field or a top-level
 variable, an expression body) takes the comment above its declaration.
 
 ```dart

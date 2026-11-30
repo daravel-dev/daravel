@@ -8,7 +8,11 @@
 /// Silence a finding with `// daravel-lint-ignore: <rule>` on the same line,
 /// on the line above, or on the line above the statement that holds the
 /// finding (above the declaration, for a finding in no statement, such as
-/// one in a field's initializer).
+/// one in a field's initializer). Above a statement or declaration the
+/// comment must be a `//` comment on a line of its own that begins with
+/// `daravel-lint-ignore:`. A comment at the end of the previous statement's
+/// last line does not count; `dart format` moves a trailing comment there
+/// when it splits a statement, so write the comment above the statement.
 library;
 
 import 'dart:io';
@@ -1918,14 +1922,14 @@ List<LintIssue> lintSource(
     path: normalized,
     throwIfDiagnostics: false,
   );
-  final lines = source.split('\n');
+  final ignores = _IgnoreComments(source, parsed.unit);
   final issues = <LintIssue>[];
   for (final rule in rules) {
     if (!rule.appliesTo(normalized)) {
       continue;
     }
     rule.checkAt(parsed.unit, (offset, message) {
-      if (_suppressed(lines, parsed.unit, offset, rule.name)) {
+      if (ignores.silences(offset, rule.name)) {
         return;
       }
       final location = parsed.lineInfo.getLocation(offset);
@@ -1943,70 +1947,179 @@ List<LintIssue> lintSource(
   return issues;
 }
 
-/// Whether a `daravel-lint-ignore:` comment that names [rule] silences the
-/// finding at [offset] of [unit], whose source is [lines]: one on the
-/// finding's own line, on the line above it, or on the line above the
-/// statement or declaration that holds it ([_holderOf]). A declaration
-/// starts at its doc comment, at its first annotation and at its first
-/// token after them; the comment counts above each of the three.
-bool _suppressed(
-  List<String> lines,
-  CompilationUnit unit,
-  int offset,
-  String rule,
-) {
-  final ignore = RegExp(
-    'daravel-lint-ignore:[^\\n]*\\b${RegExp.escape(rule)}\\b',
-  );
-  // Lines count from 1 and [lines] from 0: `line - 1` is the line itself,
-  // `line - 2` the one above it.
-  bool mentions(int index) =>
-      index >= 0 && index < lines.length && ignore.hasMatch(lines[index]);
-  int lineOf(int offset) => unit.lineInfo.getLocation(offset).lineNumber;
-  final line = lineOf(offset);
-  if (mentions(line - 1) || mentions(line - 2)) {
-    return true;
+/// The `daravel-lint-ignore:` comments of one parsed [source], for
+/// [lintSource] and [fixSource].
+final class _IgnoreComments {
+  _IgnoreComments(this.source, this.unit);
+
+  final String source;
+  final CompilationUnit unit;
+
+  late final List<String> _lines = source.split('\n');
+
+  /// Read from the unit by the first finding that the comments on its own
+  /// line and on the line above do not silence.
+  late final _Holders _holders = _Holders(unit);
+
+  int _lineOf(int offset) => unit.lineInfo.getLocation(offset).lineNumber;
+
+  /// Whether a `daravel-lint-ignore:` comment that names [rule] silences
+  /// the finding at [offset]: one on the finding's own line or on the line
+  /// above it (anywhere on that line), or a comment of its own line
+  /// directly above the statement or declaration that holds the finding
+  /// ([_Holders.of], [_isAbove]). A declaration starts at its doc comment,
+  /// at its first annotation and at its first token after them; the
+  /// comment counts above each of the three.
+  bool silences(int offset, String rule) {
+    final ignore = RegExp(
+      'daravel-lint-ignore:[^\\n]*\\b${RegExp.escape(rule)}\\b',
+    );
+    // Lines count from 1 and [_lines] from 0: `line - 1` is the line itself,
+    // `line - 2` the one above it.
+    bool mentions(int index) =>
+        index >= 0 && index < _lines.length && ignore.hasMatch(_lines[index]);
+    final line = _lineOf(offset);
+    if (mentions(line - 1) || mentions(line - 2)) {
+      return true;
+    }
+    final holder = _holders.of(offset);
+    if (holder == null) {
+      return false;
+    }
+    final starts = <Token>[
+      holder.beginToken,
+      if (holder is AnnotatedNode) ...[
+        ?holder.metadata.beginToken,
+        holder.firstTokenAfterCommentAndMetadata,
+      ],
+    ];
+    return starts.any((start) => _isAbove(start, ignore));
   }
-  final holder = _holderOf(unit, offset);
-  if (holder == null) {
+
+  /// Whether the line directly above [start] is a comment that begins with
+  /// a match of [ignore] and silences what starts there: a `//` comment
+  /// (not a `///` doc comment, not a block comment) with nothing but white
+  /// space before it on its line. So a line that only holds the text does
+  /// not count (a string, a doc comment that names the syntax, code that
+  /// is commented out), nor does a comment at the end of the statement
+  /// before, which is where `dart format` puts a trailing comment of a
+  /// statement it splits.
+  ///
+  /// The comments between two tokens hang on the second one; [start] is
+  /// that token, or the doc comment among them.
+  bool _isAbove(Token start, RegExp ignore) {
+    final line = _lineOf(start.offset);
+    final Token? owner = start is CommentToken ? start.parent : start;
+    for (
+      Token? comment = owner?.precedingComments;
+      comment != null && comment.offset < start.offset;
+      comment = comment.next
+    ) {
+      final text = comment.lexeme;
+      final commentLine = _lineOf(comment.offset);
+      // After its two slashes and white space the comment is the marker, so
+      // a third slash or other words before it do not match.
+      if (commentLine == line - 1 &&
+          text.startsWith('//') &&
+          ignore.matchAsPrefix(text.substring(2).trimLeft()) != null &&
+          source
+              .substring(
+                unit.lineInfo.getOffsetOfLine(commentLine - 1),
+                comment.offset,
+              )
+              .trim()
+              .isEmpty) {
+        return true;
+      }
+    }
     return false;
   }
-  final starts = <Token>[
-    holder.beginToken,
-    if (holder is AnnotatedNode) ...[
-      ?holder.metadata.beginToken,
-      holder.firstTokenAfterCommentAndMetadata,
-    ],
-  ];
-  return starts.any((start) => mentions(lineOf(start.offset) - 2));
 }
 
-/// The statement that holds [offset]: the nearest one, so a statement in a
-/// closure's body before the statement the closure is passed in, and the
-/// `if` itself for its condition. An offset in no statement (a field's or a
-/// top-level variable's initializer, a default value, an annotation, an
-/// expression body) is held by its class member, enum constant, top-level
-/// declaration or directive. A block is not a statement here: a comment
-/// above a method does not reach the statements of its body, and nothing
-/// holds an offset that is in a block and in none of its statements.
-AstNode? _holderOf(CompilationUnit unit, int offset) {
-  for (
-    AstNode? node = unit.nodeCovering(offset: offset, length: 1);
-    node != null;
-    node = node.parent
-  ) {
-    if (node is Block) {
-      return null;
+/// The statements and declarations of a unit that hold its findings, read
+/// in one pass over the unit, so that [of] costs the same however deep the
+/// code at an offset is nested.
+final class _Holders extends UnifyingAstVisitor<void> {
+  _Holders(CompilationUnit unit) {
+    // Without recursion: the visitor only notes the children of the node it
+    // is given ([visitNode]), so a chain of calls, which is as deep as it
+    // is long, takes no stack here.
+    _pending.add(unit);
+    while (_pending.isNotEmpty) {
+      final node = _pending.removeLast();
+      if (node is Statement ||
+          node is ClassMember ||
+          node is EnumConstantDeclaration ||
+          node is CompilationUnitMember ||
+          node is Directive) {
+        _found.add((offset: node.offset, end: node.end, node: node));
+      }
+      node.visitChildren(this);
     }
-    if (node is Statement ||
-        node is ClassMember ||
-        node is EnumConstantDeclaration ||
-        node is CompilationUnitMember ||
-        node is Directive) {
-      return node;
+    // Outer before inner: by offset, the longer first, and of two with the
+    // same range the one read first, which is the parent.
+    final order = [for (var i = 0; i < _found.length; i++) i]
+      ..sort((a, b) {
+        final byOffset = _found[a].offset.compareTo(_found[b].offset);
+        if (byOffset != 0) {
+          return byOffset;
+        }
+        final byEnd = _found[b].end.compareTo(_found[a].end);
+        return byEnd != 0 ? byEnd : a.compareTo(b);
+      });
+    // The ranges nest, so the innermost one changes only where one starts
+    // or ends: [_from] holds those offsets in order and [_innermost] the
+    // innermost range from each of them on.
+    final open = <({int offset, int end, AstNode node})>[];
+    void close(int? upTo) {
+      while (open.isNotEmpty && (upTo == null || open.last.end <= upTo)) {
+        _from.add(open.removeLast().end);
+        _innermost.add(open.isEmpty ? null : open.last.node);
+      }
     }
+
+    for (final index in order) {
+      final range = _found[index];
+      close(range.offset);
+      open.add(range);
+      _from.add(range.offset);
+      _innermost.add(range.node);
+    }
+    close(null);
   }
-  return null;
+
+  final List<AstNode> _pending = [];
+  final List<({int offset, int end, AstNode node})> _found = [];
+  final List<int> _from = [];
+  final List<AstNode?> _innermost = [];
+
+  @override
+  void visitNode(AstNode node) => _pending.add(node);
+
+  /// The statement that holds [offset]: the nearest one, so a statement in
+  /// a closure's body before the statement the closure is passed in, and
+  /// the `if` itself for its condition. An offset in no statement (a
+  /// field's or a top-level variable's initializer, a default value, an
+  /// annotation, an expression body) is held by its class member, enum
+  /// constant, top-level declaration or directive. A block is not a
+  /// statement here: a comment above a method does not reach the
+  /// statements of its body, and nothing holds an offset that is in a
+  /// block and in none of its statements.
+  AstNode? of(int offset) {
+    // The last start or end at or before the offset.
+    var low = 0;
+    var high = _from.length;
+    while (low < high) {
+      final middle = (low + high) ~/ 2;
+      if (_from[middle] <= offset) {
+        low = middle + 1;
+      } else {
+        high = middle;
+      }
+    }
+    final innermost = low == 0 ? null : _innermost[low - 1];
+    return innermost is Block ? null : innermost;
+  }
 }
 
 /// [source] (project-relative [relativePath]) with the fix of every
@@ -2032,7 +2145,7 @@ AstNode? _holderOf(CompilationUnit unit, int offset) {
       path: normalized,
       throwIfDiagnostics: false,
     );
-    final lines = current.split('\n');
+    final ignores = _IgnoreComments(current, parsed.unit);
     final merger = LintFixMerger();
     var taken = 0;
     for (final rule in rules) {
@@ -2040,7 +2153,7 @@ AstNode? _holderOf(CompilationUnit unit, int offset) {
         continue;
       }
       rule.check(parsed.unit, (node, _) {
-        if (_suppressed(lines, parsed.unit, node.offset, rule.name)) {
+        if (ignores.silences(node.offset, rule.name)) {
           return;
         }
         final location = parsed.lineInfo.getLocation(node.offset);
