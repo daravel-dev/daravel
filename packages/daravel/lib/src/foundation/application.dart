@@ -574,9 +574,9 @@ final class Application {
         ),
       )
       ..singleton<HashManager>(
-        (c) =>
-            HashManager(c.make<ConfigRepository>().section<HashConfig>())
-              ..onRefusedHash = _refusedHashWarning(c),
+        (c) => HashManager(c.make<ConfigRepository>().section<HashConfig>())
+          ..onRefusedHash = _refusedHashWarning(c)
+          ..onHashAboveMemoryBound = _memoryBoundWarning(c),
       )
       ..singleton<Encrypter>((c) => _encrypter(c.make<Env>()))
       ..singleton<HttpClientFactory>((_) => HttpClientFactory())
@@ -2563,6 +2563,26 @@ void Function(HashDriver stored, HashDriver configured) _refusedHashWarning(
   return (stored, configured) => warning(
     'the ${stored.name} driver while HASH_DRIVER is ${configured.name}',
   );
+}
+
+/// The warning for a login that met a stored argon2id hash above the
+/// memory bound ([HashManager.onHashAboveMemoryBound]): the login is
+/// answered like any failed one, so the log is where an operator learns of
+/// it. One line a minute at most in an isolate, with the two numbers and
+/// nothing of the account, the hash or the credentials.
+void Function(int storedMemory, int bound) _memoryBoundWarning(
+  Container container,
+) {
+  final warning = ThrottledReporter(
+    (numbers, skipped) => container.make<Logger>().warning(
+      'A login failed because the stored argon2id hash asks for $numbers '
+      'KiB. Raise ARGON_MEMORY to read such hashes.'
+      '${skipped == 0 ? '' : ' ($skipped more since the last warning)'}',
+    ),
+    interval: const Duration(minutes: 1),
+  );
+  return (storedMemory, bound) =>
+      warning('$storedMemory KiB of memory, above the bound of $bound');
 }
 
 /// `current_password` from the auth module: the password of the guard's

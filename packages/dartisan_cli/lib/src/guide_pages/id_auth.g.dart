@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/auth.md`.
-const String pageIdAuth = r'''<!-- source: auth.md sha256:f65fd907de55 -->
+const String pageIdAuth = r'''<!-- source: auth.md sha256:fd389963e8bc -->
 # Autentikasi dan otorisasi
 
 Guard didaftarkan di `bootstrap/app.dart`:
@@ -127,6 +127,13 @@ password yang ada tetap valid, sementara `Hash.needsRehash` dan
 `rehashPasswordIfRequired` meng-upgrade hash saat login. Tetap pakai bcrypt
 selama aplikasi Laravel berbagi tabel users: secara default Laravel hanya
 memverifikasi bcrypt.
+
+Satu batas berlaku untuk hash argon2id yang tersimpan: hash yang menyebut
+memory lebih dari 256 MiB, atau lebih dari `ARGON_MEMORY` bila nilai itu
+lebih besar, tidak dibaca. Login-nya gagal dan sebuah warning mencatatnya
+(paling banyak satu per menit). Menaikkan `ARGON_MEMORY` membuat hash
+seperti itu terbaca lagi, dan juga menaikkan memory setiap hash argon2id
+yang baru.
 
 Paling banyak `HASH_CONCURRENCY` hash (default: satu per prosesor) berjalan
 bersamaan, masing-masing di isolate hangat yang dipakai ulang, sehingga

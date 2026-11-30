@@ -923,6 +923,126 @@ void main() {
     }
   });
 
+  group('a stored argon2id hash above the memory bound', () {
+    const bound = HashManager.maxArgonMemory;
+
+    /// A manager, and what its listener was told.
+    (HashManager, List<(int, int)>) manager([
+      HashConfig config = const HashConfig(bcryptRounds: 4, concurrency: 1),
+    ]) {
+      final hash = HashManager(config)..recordChecks = true;
+      addTearDown(hash.close);
+      final told = <(int, int)>[];
+      hash.onHashAboveMemoryBound = (stored, bound) =>
+          told.add((stored, bound));
+      return (hash, told);
+    }
+
+    test('is told to onHashAboveMemoryBound with the memory it names and '
+        'the bound, checked against the dummy hash and answered '
+        'false', () async {
+      final (hash, told) = manager();
+      final logins = <(Object?, String)>[
+        (right, argon2id('m=1048576,t=3,p=1')),
+        // Without a password, and with one that is not a string.
+        (null, argon2id('m=524288,t=1,p=4')),
+        (1234, argon2id('m=${bound + 1},t=1,p=1')),
+        (right, argon2id('m=4294967296,t=1,p=1')),
+      ];
+      for (final (plain, hashed) in logins) {
+        final before = hash.checks;
+        expect(await hash.checkLogin(plain, hashed), isFalse);
+        expect((hash.checks, hash.lastCheck!.dummy), (before + 1, true));
+      }
+      expect(told, [
+        (1048576, bound),
+        (524288, bound),
+        (bound + 1, bound),
+        (4294967296, bound),
+      ]);
+    });
+
+    test('is told the configured ARGON_MEMORY as the bound when that is '
+        'more', () async {
+      final (hash, told) = manager(
+        const HashConfig(
+          bcryptRounds: 4,
+          argonMemory: bound * 2,
+          concurrency: 1,
+        ),
+      );
+      expect(
+        await hash.checkLogin(right, argon2id('m=${bound * 2 + 1},t=1,p=1')),
+        isFalse,
+      );
+      expect(told, [(bound * 2 + 1, bound * 2)]);
+    });
+
+    test('nothing is told for a hash that is read, for one that is not read '
+        'for another reason, or through check', () async {
+      final (hash, told) = manager();
+      final unread = [
+        // Above the bound, and not read whatever the bound.
+        argon2id('m=1048576,t=0,p=1'),
+        argon2id('m=1048576,t=1,p=0'),
+        argon2id('m=1048576,t=1,p=1', salt: 'A'),
+        argon2id('m=1048576,t=1,p=${1048576 ~/ 8 + 1}'),
+        argon2id('m=99999999999999999999,t=1,p=1'),
+        // Below the bound.
+        argon2id('m=1,t=1,p=1'),
+        '\$2y\$03\$${'a' * 53}',
+        pbkdf2('0'),
+        'text',
+        '',
+      ];
+      for (final hashed in unread) {
+        expect(await hash.checkLogin(right, hashed), isFalse, reason: hashed);
+      }
+      expect(await hash.checkLogin(right, null), isFalse);
+      expect(await hash.checkLogin('nope', await hash.make(right)), isFalse);
+      expect(await hash.checkLogin(right, argon2id('m=8,t=1,p=1')), isFalse);
+      expect(told, isEmpty);
+
+      // check answers false for a hash above the bound, and tells nothing.
+      final before = hash.checks;
+      expect(await hash.check(right, argon2id('m=1048576,t=3,p=1')), isFalse);
+      expect(hash.checks, before);
+      expect(told, isEmpty);
+    });
+
+    final listeners = <String, void Function(int, int)>{
+      'throws': (_, _) => throw StateError('a listener that throws'),
+      'fails later, from a future it started': (_, _) async {
+        await Future<void>.delayed(Duration.zero);
+        throw StateError('a listener that fails later');
+      },
+      'is an async function that throws': (_, _) async {
+        throw StateError('an async listener that throws');
+      },
+    };
+
+    for (final MapEntry(key: name, value: listener) in listeners.entries) {
+      test('is answered the same when the listener $name', () async {
+        final (hash, _) = manager();
+        var told = 0;
+        hash.onHashAboveMemoryBound = (stored, bound) {
+          told++;
+          return listener(stored, bound);
+        };
+        final before = hash.checks;
+        expect(
+          await hash.checkLogin(right, argon2id('m=1048576,t=3,p=1')),
+          isFalse,
+        );
+        expect((told, hash.checks), (1, before + 1));
+        expect(hash.lastCheck!.dummy, isTrue);
+        // Whatever the listener started has ended by now.
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect(await hash.checkLogin(right, null), isFalse);
+      });
+    }
+  });
+
   group('the configured costs', () {
     test('HashConfig.costProblem refuses what no check runs against, and '
         'nothing else', () {
@@ -1067,6 +1187,8 @@ void main() {
         if (env['PBKDF2_ITERATIONS'] != '0') ...{
           'legacy': await hash.make(right, driver: HashDriver.pbkdf2),
           'older': await hash.make(right, driver: HashDriver.pbkdf2),
+          'big': argon2id('m=1048576,t=3,p=1'),
+          'bigger': argon2id('m=524288,t=3,p=1'),
         },
       };
       await app.run(() async {
@@ -1143,6 +1265,44 @@ void main() {
       expect(line, contains('pbkdf2'));
       expect(line, contains('HASH_DRIVER is bcrypt'));
       for (final secret in [legacy, r'$pbkdf2', '@x.io', right, 'legacy']) {
+        expect(line, isNot(contains(secret)));
+      }
+    });
+
+    test('a login that meets an argon2id hash above the memory bound is '
+        'logged as one warning for many of them, with the two numbers and '
+        'nothing of the account', () async {
+      final (app, hash) = await boot();
+      hash.recordChecks = true;
+      final logs = await app.run(() async => Log.spy());
+
+      for (var i = 0; i < 6; i++) {
+        final before = (hash.checks, hash.makes);
+        expect(
+          await post(app, i.isEven ? 'big' : 'bigger'),
+          '200 {"ok":false}',
+        );
+        expect((hash.checks, hash.makes), (before.$1 + 1, before.$2));
+        expect(hash.lastCheck!.dummy, isTrue);
+      }
+
+      final warnings = logs.matching(LogLevel.warning);
+      expect(warnings, hasLength(1));
+      expect(
+        warnings.single.message,
+        'A login failed because the stored argon2id hash asks for 1048576 '
+        'KiB of memory, above the bound of 262144 KiB. Raise ARGON_MEMORY '
+        'to read such hashes.',
+      );
+      final line = '${warnings.single.message} ${warnings.single.context}';
+      for (final secret in [
+        salt,
+        digest,
+        r'$argon2id',
+        '@x.io',
+        right,
+        'big',
+      ]) {
         expect(line, isNot(contains(secret)));
       }
     });
