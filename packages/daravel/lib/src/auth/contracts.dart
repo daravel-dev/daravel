@@ -220,7 +220,9 @@ abstract interface class Guard<T extends Authenticatable> {
   /// Sets the user for the current request/scope (tests, `once`).
   void setUser(T user);
 
-  /// Clears the cached user for the current request/scope.
+  /// Clears the cached user for the current request/scope, and the token
+  /// this guard authenticated with: the users and tokens of other guards
+  /// stay.
   void forgetUser();
 }
 
@@ -274,7 +276,8 @@ final class AuthorizationException extends HttpException {
 }
 
 /// Per-scope authentication state: resolved users per guard, the active
-/// guard chosen by `auth:a,b` middleware and the current access token.
+/// guard chosen by `auth:a,b` middleware and the token each guard
+/// authenticated with.
 final class AuthState {
   /// The user resolved by each guard, null for none.
   final Map<String, Authenticatable?> users = <String, Authenticatable?>{};
@@ -285,8 +288,57 @@ final class AuthState {
   /// The guard that authenticated the request.
   String? activeGuard;
 
-  /// The token the request authenticated with, when it used one.
-  Object? token;
+  /// The token of each guard, by the guard's name.
+  final Map<String, Object> _tokens = <String, Object>{};
+
+  /// What was assigned to [token]: it belongs to no guard.
+  Object? _unowned;
+
+  /// The token the guard named [guard] authenticated with (a
+  /// `PersonalAccessToken`, `JwtClaims`, or what a guard of your own
+  /// keeps), or null. Each guard has a token of its own: a guard that did
+  /// not authenticate, or did so without a token, has none, whatever
+  /// another guard holds.
+  Object? tokenOf(String guard) => _tokens[guard];
+
+  /// Keeps [token] as the one the guard named [guard] authenticated with;
+  /// null forgets it. A guard calls this with its own name, and reads the
+  /// token back with [tokenOf].
+  void setToken(String guard, Object? token) {
+    if (token == null) {
+      _tokens.remove(guard);
+    } else {
+      _tokens[guard] = token;
+    }
+  }
+
+  /// A token without a guard's name: what was assigned to it, or else the
+  /// token of [activeGuard], or, while no guard is active, the token of the
+  /// only guard that holds one (null when several do).
+  ///
+  /// Assigning keeps the value apart from every guard's token: no guard of
+  /// the framework reads it, and [RequestGuard.forgetUser] of any guard
+  /// drops it.
+  @Deprecated(
+    'One value cannot serve several guards. Ask the guard '
+    '(TokenGuard.currentAccessToken, JwtGuard.claims), or keep the token '
+    'of a guard of your own with setToken(name, token) and tokenOf(name).',
+  )
+  Object? get token {
+    final active = activeGuard;
+    return _unowned ??
+        (active != null
+            ? _tokens[active]
+            : _tokens.length == 1
+            ? _tokens.values.single
+            : null);
+  }
+
+  @Deprecated(
+    'One value cannot serve several guards. Keep the token of a guard with '
+    'setToken(name, token).',
+  )
+  set token(Object? value) => _unowned = value;
 }
 
 /// Base for guards that resolve the user from the current [Request]:
@@ -350,7 +402,8 @@ abstract base class RequestGuard<T extends Authenticatable>
     final state = AuthScope.state();
     state.users.remove(name);
     state.resolved.remove(name);
-    state.token = null;
+    state.setToken(name, null);
+    state._unowned = null;
   }
 }
 
