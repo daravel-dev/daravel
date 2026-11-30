@@ -3,12 +3,12 @@
 
 /// `docs/guide/id/getting-started.md`.
 const String pageIdGettingStarted =
-    r'''<!-- source: getting-started.md sha256:1bca27ecb908 -->
+    r'''<!-- source: getting-started.md sha256:1ebb976c5956 -->
 # Memulai
 
 ## Kebutuhan
 
-- Dart SDK `^3.13` (sudah termasuk di Flutter 3.47 atau lebih baru).
+- Dart SDK `^3.14` (sudah termasuk di Flutter 3.50 atau lebih baru).
 - Tidak ada yang lain untuk SQLite: `package:sqlite3` mengunduh build SQLite
   yang hash-nya diverifikasi saat build dan menyertakannya bersama aplikasi
   Anda. Untuk memakai library sistem operasi, tambahkan ke `pubspec.yaml`:

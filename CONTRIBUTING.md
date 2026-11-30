@@ -5,7 +5,7 @@ to propose a change of behaviour or API before sending a large pull request.
 
 ## Workspace
 
-Daravel is a Dart pub workspace (SDK `^3.13`, pinned for maintainers in
+Daravel is a Dart pub workspace (SDK `^3.14`, pinned for maintainers in
 `.fvmrc`; use `fvm dart …` when the `dart` on your `PATH` is older).
 
 | Path | Package |

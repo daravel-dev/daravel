@@ -88,8 +88,37 @@ also offers a fix (see the table); the other rules offer none
 rules: ...)` applies every fix in a file, leaving the findings
 `// daravel-lint-ignore:` silences alone, as `dartisan lint --fix` does.
 
-Suppress a finding with `// daravel-lint-ignore: <rule>` on the same line or the
-line above.
+Suppress a finding with `// daravel-lint-ignore: <rule>` on the same line, on
+the line above, or on the line above the statement that holds the finding
+(a call `dart format` writes on several lines has its argument on a line
+of its own):
+
+```dart
+// daravel-lint-ignore: no_sql_string_interpolation
+await DB.statement(
+  'ALTER TABLE `${c.table}` DROP COLUMN `${c.column}`, DROP INDEX `${c.index}`',
+);
+```
+
+Above a statement the comment must be a `//` comment on a line of its own
+that begins with `daravel-lint-ignore:`. A comment at the end of the
+previous statement's last line does not silence the statement below it,
+and that is where `dart format` moves a trailing comment when it splits a
+statement, so put the comment above the statement. One exception remains,
+as before: a finding on the very next line is still silenced, because that
+is the older placement, the line above the finding.
+
+The two older placements (the finding's own line and the line above it)
+are looser than the new one. They read the whole line and accept the marker
+anywhere on it: after other words, in a `///` comment or in a `/* */`
+comment.
+
+The statement is the nearest one: a comment above a method, an `if`, a
+`for` or a call that takes a closure does not silence the statements in the
+body. A closure with an expression body (`(x) => ...`) has no statement of
+its own, so what it holds is silenced with the statement it stands in. A
+finding in no statement (the initializer of a field or a top-level
+variable, an expression body) takes the comment above its declaration.
 
 ```dart
 import 'package:daravel_lints/daravel_lints.dart';

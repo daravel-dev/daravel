@@ -5,8 +5,17 @@
 /// (IDE squiggles need the analyzer plugin API of Dart 3.10+; until then the
 /// rules run as a command.)
 ///
-/// Silence a finding with `// daravel-lint-ignore: <rule>` on the same line
-/// or the line above.
+/// Silence a finding with `// daravel-lint-ignore: <rule>` on the same line,
+/// on the line above, or on the line above the statement that holds the
+/// finding (above the declaration, for a finding in no statement, such as
+/// one in a field's initializer). Above a statement or declaration the
+/// comment must be a `//` comment on a line of its own that begins with
+/// `daravel-lint-ignore:`. A comment at the end of the previous statement's
+/// last line, where `dart format` moves a trailing comment when it splits
+/// a statement, does not silence the statement below it, so write the
+/// comment above the statement. The two older placements are looser: they
+/// read the whole line and take the marker anywhere on it, so such a
+/// comment still silences a finding on the very next line.
 library;
 
 import 'dart:io';
@@ -15,11 +24,11 @@ import 'package:analyzer/dart/analysis/utilities.dart';
 import 'package:analyzer/dart/ast/ast.dart';
 import 'package:analyzer/dart/ast/token.dart';
 import 'package:analyzer/dart/ast/visitor.dart';
-import 'package:analyzer/source/line_info.dart';
 import 'package:path/path.dart' as p;
 import 'package:timezone/data/latest_all.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
 
+import 'src/ignore_comments.dart';
 import 'src/lint_fix.dart';
 import 'src/model_columns.dart';
 import 'src/rule_chain.dart';
@@ -1917,17 +1926,17 @@ List<LintIssue> lintSource(
     path: normalized,
     throwIfDiagnostics: false,
   );
-  final lines = source.split('\n');
+  final ignores = IgnoreComments(source, parsed.unit);
   final issues = <LintIssue>[];
   for (final rule in rules) {
     if (!rule.appliesTo(normalized)) {
       continue;
     }
     rule.checkAt(parsed.unit, (offset, message) {
-      final location = parsed.lineInfo.getLocation(offset);
-      if (_suppressed(lines, location, rule.name)) {
+      if (ignores.silences(offset, rule.name)) {
         return;
       }
+      final location = parsed.lineInfo.getLocation(offset);
       issues.add(
         LintIssue(
           rule: rule.name,
@@ -1940,15 +1949,6 @@ List<LintIssue> lintSource(
     });
   }
   return issues;
-}
-
-bool _suppressed(List<String> lines, CharacterLocation location, String rule) {
-  bool mentions(int index) =>
-      index >= 0 &&
-      index < lines.length &&
-      RegExp('daravel-lint-ignore:[^\\n]*\\b${RegExp.escape(rule)}\\b')
-          .hasMatch(lines[index]);
-  return mentions(location.lineNumber - 1) || mentions(location.lineNumber - 2);
 }
 
 /// [source] (project-relative [relativePath]) with the fix of every
@@ -1974,7 +1974,7 @@ bool _suppressed(List<String> lines, CharacterLocation location, String rule) {
       path: normalized,
       throwIfDiagnostics: false,
     );
-    final lines = current.split('\n');
+    final ignores = IgnoreComments(current, parsed.unit);
     final merger = LintFixMerger();
     var taken = 0;
     for (final rule in rules) {
@@ -1982,10 +1982,10 @@ bool _suppressed(List<String> lines, CharacterLocation location, String rule) {
         continue;
       }
       rule.check(parsed.unit, (node, _) {
-        final location = parsed.lineInfo.getLocation(node.offset);
-        if (_suppressed(lines, location, rule.name)) {
+        if (ignores.silences(node.offset, rule.name)) {
           return;
         }
+        final location = parsed.lineInfo.getLocation(node.offset);
         final fix = rule.fixFor(parsed.unit, node);
         if (fix != null && merger.add(fix) != null) {
           taken++;

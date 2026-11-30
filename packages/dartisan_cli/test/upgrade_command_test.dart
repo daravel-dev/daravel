@@ -9,7 +9,7 @@ import 'package:test/test.dart';
 const _pubspec = '''
 name: shop
 environment:
-  sdk: ^3.13.0
+  sdk: ^3.14.0
 
 dependencies:
   daravel: ^1.7.0
@@ -259,7 +259,7 @@ packages:
     test('every Daravel package is asked for, at most 8 at once', () async {
       File(p.join(project.path, 'pubspec.yaml')).writeAsStringSync(
         'name: shop\n'
-        'environment:\n  sdk: ^3.13.0\n\n'
+        'environment:\n  sdk: ^3.14.0\n\n'
         'dependencies:\n'
         '${[for (final name in daravelPackages) '  $name: ^1.7.0'].join('\n')}\n',
       );

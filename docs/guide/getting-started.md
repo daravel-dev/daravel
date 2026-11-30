@@ -2,7 +2,7 @@
 
 ## Requirements
 
-- Dart SDK `^3.13` (Flutter 3.47 or later ships it).
+- Dart SDK `^3.14` (Flutter 3.50 or later ships it).
 - Nothing else for SQLite: `package:sqlite3` downloads a hash-verified
   SQLite build at build time and ships it with your app. To use the
   operating system's library instead, add to `pubspec.yaml`:
