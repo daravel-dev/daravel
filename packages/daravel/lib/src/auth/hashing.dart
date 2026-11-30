@@ -312,6 +312,15 @@ final class HashManager {
   /// from a future it started, is dropped and does not reach the login.
   void Function(HashDriver stored, HashDriver configured)? onRefusedHash;
 
+  /// Told when [checkLogin] meets a stored argon2id hash that is not read
+  /// only because it names more memory than the bound given at [check],
+  /// with the memory it names and the bound, both in KiB. As for
+  /// [onRefusedHash]: the login is answered `false`, the application logs
+  /// a warning, at most one a minute, and the listener runs in a zone of
+  /// its own. A hash that is not read for another reason is not told, and
+  /// [check] tells nothing.
+  void Function(int storedMemory, int bound)? onHashAboveMemoryBound;
+
   /// Stops the hashing isolates (`Application.shutdown`); the next hash
   /// starts them again.
   Future<void> close() => _pool.shutdown();
@@ -376,7 +385,8 @@ final class HashManager {
   /// string, or [hashed] is not a hash [check] runs against (see there) or
   /// is one `HASH_VERIFY` refuses, the check runs against the dummy hash
   /// (see [checkAgainstDummy]) and the answer is `false`; a refused hash is
-  /// also told to [onRefusedHash].
+  /// also told to [onRefusedHash], and an argon2id hash that is not read
+  /// only because of the memory it names to [onHashAboveMemoryBound].
   ///
   /// Limits: a check against [hashed] costs what the parameters stored in
   /// it cost. An account whose hash was made with another cost than the
@@ -393,16 +403,43 @@ final class HashManager {
       final parsed = info(hashed);
       final detected = parsed.driver;
       if (detected != null && _refuses(detected)) {
-        _refused(detected);
-      } else if (plain is String) {
+        final listener = onRefusedHash;
+        if (listener != null) {
+          _tell(() => listener(detected, config.driver));
+        }
+      } else {
         final stored = _read(hashed, parsed);
-        if (stored != null) {
+        if (stored == null) {
+          final memory = _memoryAboveBound(hashed, parsed);
+          final listener = onHashAboveMemoryBound;
+          if (memory != null && listener != null) {
+            _tell(() => listener(memory, _memoryBound));
+          }
+        } else if (plain is String) {
           return _verify(plain, hashed, stored, dummy: false);
         }
       }
     }
     await checkAgainstDummy(plain is String ? plain : '');
     return false;
+  }
+
+  /// The most memory, in KiB, a stored argon2id hash may name and still be
+  /// checked by this manager: [maxArgonMemory], or the configured
+  /// `ARGON_MEMORY` when that is more.
+  int get _memoryBound => max(maxArgonMemory, config.argonMemory);
+
+  /// The memory [hashed] names when that alone keeps it from being read:
+  /// an argon2id hash above [_memoryBound] that a higher bound would read.
+  /// Null for every other hash.
+  int? _memoryAboveBound(String hashed, HashInfo parsed) {
+    final memory = parsed.options['memory'];
+    return parsed.driver == HashDriver.argon2id &&
+            memory != null &&
+            memory > _memoryBound &&
+            _read(hashed, parsed, memoryBound: memory) != null
+        ? memory
+        : null;
   }
 
   /// Whether [check] runs a derivation against [hashed]: the text of a
@@ -416,21 +453,18 @@ final class HashManager {
       detected != config.driver &&
       !strongDrivers.contains(detected);
 
-  void _refused(HashDriver stored) {
-    final listener = onRefusedHash;
-    if (listener == null) {
-      return;
-    }
-    // In a zone of its own: whatever the listener throws, at once or from
-    // a future it started, ends there, and the login is answered like any
-    // failed one.
-    runZonedGuarded<void>(() => listener(stored, config.driver), (_, _) {});
+  /// Calls a listener of [checkLogin] in a zone of its own: whatever it
+  /// throws, at once or from a future it started, ends there, and the
+  /// login is answered like any failed one.
+  void _tell(void Function() listener) {
+    runZonedGuarded<void>(listener, (_, _) {});
   }
 
   /// What a check against [hashed] runs with, or null when none can run:
   /// decided here, from the text alone, so that the hashing isolate is
-  /// handed nothing it could fail to read or to run.
-  _Stored? _read(String hashed, HashInfo parsed) {
+  /// handed nothing it could fail to read or to run. [memoryBound] stands
+  /// in for [_memoryBound].
+  _Stored? _read(String hashed, HashInfo parsed, {int? memoryBound}) {
     final options = parsed.options;
     switch (parsed.driver) {
       case null:
@@ -450,7 +484,7 @@ final class HashManager {
             threads < 1 ||
             // `memory >= 8 * threads`, without a product that could wrap.
             threads > memory ~/ 8 ||
-            memory > max(maxArgonMemory, config.argonMemory)) {
+            memory > (memoryBound ?? _memoryBound)) {
           return null;
         }
         final salt = _salt(hashed.split(r'$')[4]);

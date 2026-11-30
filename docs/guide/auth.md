@@ -117,6 +117,12 @@ existing password valid while `Hash.needsRehash` and
 `rehashPasswordIfRequired` upgrade hashes at login. Keep bcrypt while a
 Laravel app shares the users table: Laravel verifies only bcrypt by default.
 
+One bound applies to stored argon2id hashes: a hash that names more memory
+than 256 MiB, or than `ARGON_MEMORY` when that is more, is not read. The
+login fails and a warning says so (at most one a minute). Raising
+`ARGON_MEMORY` reads such hashes again, and it also raises the memory of
+every new argon2id hash.
+
 At most `HASH_CONCURRENCY` hashes (default: one per processor) run at once,
 each in a warm isolate that is reused, so a burst of logins waits its turn
 instead of starting an isolate per attempt (with argon2id at 64 MiB each,
