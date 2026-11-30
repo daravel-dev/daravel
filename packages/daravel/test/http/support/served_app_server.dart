@@ -62,6 +62,19 @@ Application createApp() {
             );
             return 'ok';
           })
+          // Hands the server's own zone an error nothing catches, of a
+          // `kind`.
+          ..get('/__inject', (request) {
+            final Object error = switch (request.query['kind']) {
+              'stack-overflow' => const StackOverflowError(),
+              'exception' => const FormatException('handed to the server'),
+              _ => StateError('handed to the server'),
+            };
+            _served!.engine!.zone.run(() {
+              Future<void>.error(error);
+            });
+            return 'handed $_isolate';
+          })
           ..get('/__stop', (_) {
             Timer(
               const Duration(milliseconds: 50),
