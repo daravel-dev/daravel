@@ -67,6 +67,29 @@ accessor such as `String get status` throws on a freshly created model until
 `refresh()` (Laravel gives `null` there). `model:sync` warns about such
 columns.
 
+### Serialization
+
+`hidden:` and `visible:` decide what `toJson` writes, as `$hidden` and
+`$visible` do, and `appends:` adds accessors to it. One instance can differ
+from its definition:
+
+```dart
+user.makeVisible(['password']); // shows a hidden attribute
+user.makeHidden(['email']); // hides one
+user.append(['label']); // adds the accessor `label`
+users.makeVisible(['password']); // a ModelCollection: each of its models
+```
+
+As in Eloquent, `makeVisible` takes the names out of what is hidden, and adds
+them to `visible:` only when the model has such a list: the other attributes
+stay in the output. `makeHidden` wins over `visible:` and over `append`. The
+last of `makeVisible` and `makeHidden` to name an attribute decides. A
+relation is hidden or shown by the name it was loaded under (`blogPosts`),
+not by its key in the output (`blog_posts`). Eloquent's `setVisible`,
+`setHidden`, `mergeVisible`, `mergeHidden`, `makeVisibleIf` and
+`makeHiddenIf` do not exist; `makeHidden` and `makeVisible` on a
+`ModelCollection` are there, `append` on it is not.
+
 `toJson` writes relation keys in snake_case, as Laravel: `tipeUjian` becomes
 `tipe_ujian`. `Model.snakeAttributes = false` at boot keeps the declared names
 for the whole application, and `snakeAttributes: false` on a
