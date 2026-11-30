@@ -49,6 +49,49 @@ The default English messages are identical to Laravel 12's
 upstream file). Indonesian ships as the second locale: set
 `request.attributes['locale'] = 'id'` (for example in a middleware).
 
+### Field names in messages
+
+A message shows the first name it finds for its field:
+
+1. the `attributes:` argument of `request.validate` (or the `attributes()`
+   of a `FormRequest`);
+2. the translation line `validation.attributes.<field>`, the `attributes`
+   array of Laravel's `lang/<locale>/validation.php`, in the locale of the
+   request and then in the fallback locale;
+3. the field itself, with `_` shown as a space.
+
+```dart
+.withTranslations({
+  'en': {
+    'validation': {
+      'attributes': {'email': 'email address', 'items.*.price': 'price'},
+    },
+  },
+  'id': {
+    'validation': {
+      'attributes': {'email': 'alamat email', 'items.*.price': 'harga'},
+    },
+  },
+})
+```
+
+For a field of a wildcard rule, both read the key of the item
+(`items.0.price`) before the rule key (`items.*.price`). A name that is
+empty or `'0'` counts as not given, as in Laravel. The other field a rule
+names (`:other` of `same`, `:values` of `required_with`) is shown the same
+way. See [Localization](localization.md) for registering lines.
+
+This differs from Laravel in three places:
+
+- A key with `*` counts only when it is the rule key itself. Laravel
+  matches every such key against the field.
+- A line missing in the request's locale is taken from the fallback locale.
+  Laravel reads the whole `attributes` array of one locale.
+- The field itself is shown as written, with every `_` as a space:
+  `firstName` stays `firstName` (Laravel: `first name`), and
+  `items.0.first_name` of a wildcard rule is `items.0.first name` (Laravel
+  shows it as written).
+
 ## Semantics locked to Laravel
 
 - `nullable` stops the remaining rules when the value is `null`.
