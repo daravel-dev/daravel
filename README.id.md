@@ -1,6 +1,4 @@
-<!-- source: README.md sha256:8b7fbdeaa2f1 -->
-| [`packages/daravel_session`](packages/daravel_session) | Session yang kompatibel dengan Laravel (file atau tabel `sessions`), cookie terenkripsi, dan proteksi CSRF |
-<!-- source: README.md sha256:5b04c2e6d073 -->
+<!-- source: README.md sha256:25c60f9c808c -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/svg/daravel-logo-horizontal-on-dark.svg">
@@ -54,7 +52,7 @@ diberikan Dart: satu executable native, tipe statis dari route sampai database, 
 di satu port.
 
 > **Status.** Daravel stabil sejak `1.0.0`; rilis saat ini adalah
-> `<!-- release -->1.27.7<!-- /release -->`, dipublikasikan di
+> `<!-- release -->1.27.8<!-- /release -->`, dipublikasikan di
 > [pub.dev](https://pub.dev/packages/daravel) oleh publisher terverifikasi
 > `framework.daravel.dev`. API Dart mengikuti SemVer di lini `1.x`; format yang berhadapan
 > dengan Laravel dikunci oleh suite konformansi.
@@ -473,6 +471,7 @@ Monorepo ini adalah pub workspace Dart:
 | [`packages/dartisan_cli`](packages/dartisan_cli) | Command-line interface `dartisan` dan generator kode |
 | [`packages/daravel_mysql`](packages/daravel_mysql) | Driver MySQL dan MariaDB |
 | [`packages/daravel_permission`](packages/daravel_permission) | Role dan permission pada tabel spatie/laravel-permission |
+| [`packages/daravel_session`](packages/daravel_session) | Session yang kompatibel dengan Laravel (file atau tabel `sessions`), cookie terenkripsi, dan proteksi CSRF |
 | [`packages/daravel_activitylog`](packages/daravel_activitylog) | Riwayat perubahan model dan activity log pada tabel spatie/laravel-activitylog |
 | [`packages/daravel_excel`](packages/daravel_excel) | Ekspor dan impor Excel dan CSV dengan concern Laravel Excel, di-stream dengan memori konstan |
 | [`packages/daravel_log_viewer`](packages/daravel_log_viewer) | Halaman log viewer: file dibaca dari ujungnya, filter, live tail, data rahasia disensor |
@@ -495,7 +494,7 @@ Monorepo ini adalah pub workspace Dart:
 | [`apps/websocket_demo`](apps/websocket_demo) | Aplikasi contoh: chat dengan room lewat WebSocket dan `Broadcast`, socket echo, serta endpoint HTTP yang mendorong pesan ke socket |
 | [`apps/cat_exam_demo`](apps/cat_exam_demo) | Aplikasi contoh: ujian berbasis komputer dengan kunci perangkat per peserta, jawaban tersimpan otomatis, timer di server, skor dan peringkat seketika, dalam bahasa Inggris dan Indonesia |
 
-Kedelapan belas paket ([`daravel`](https://pub.dev/packages/daravel),
+Paket yang diterbitkan di pub.dev ([`daravel`](https://pub.dev/packages/daravel),
 [`dartisan_cli`](https://pub.dev/packages/dartisan_cli),
 [`daravel_test`](https://pub.dev/packages/daravel_test),
 [`daravel_lints`](https://pub.dev/packages/daravel_lints),
@@ -591,10 +590,11 @@ created lib/app/http/resources/post_resource.dart
 | **0** | Kerangka berjalan: container, kernel HTTP, router, SQLite, migrasi, test client, CLI, CI | ✅ selesai |
 | **1** | S1 fondasi · S2 pengerasan HTTP · S3 routing · S4 validasi · S5 database · S6 ORM · S7 skema, seeding & generator · S8 auth · S9 multi-isolate & cache · S10 event, queue & scheduler · S11 resource, storage & observabilitas · S12 CLI (`new`, hot reload, `build --docker`, `doctor`, `openapi:generate`, `model:sync`, stub) · S13 toolkit testing, lint & test arsitektur | ✅ selesai |
 | **1** | S14 suite konformansi, suite keamanan, `parity.yaml`, harness benchmark, situs dokumentasi, template `api`/`minimal` → beta publik pertama, lalu **1.0.0** | ✅ selesai |
-| **1.x** | Dirilis setelah 1.0: lokalisasi, feature flag, SSE dan WebSocket, generator client Flutter, paket driver dan `db:transfer`, mail dan notifikasi, broadcasting untuk Laravel Echo, Redis dan Valkey (`daravel_redis`), role dan permission (`daravel_permission`), activity log (`daravel_activitylog`), query filter (`daravel_teorion`); terbaru **<!-- release -->1.27.7<!-- /release -->** | ✅ selesai |
-| **2** | Session/CSRF, S3, OpenTelemetry, view terkompilasi yang kompatibel dengan Blade; client database hanya di paket driver | direncanakan |
+| **1.x** | Dirilis setelah 1.0: lokalisasi, feature flag, SSE dan WebSocket, generator client Flutter, paket driver dan `db:transfer`, mail dan notifikasi, broadcasting untuk Laravel Echo, Redis dan Valkey (`daravel_redis`), role dan permission (`daravel_permission`), activity log (`daravel_activitylog`), query filter (`daravel_teorion`), session dan proteksi CSRF (`daravel_session`), penyimpanan yang kompatibel dengan S3 (`daravel_s3`), pencarian database (`daravel_scout`); terbaru **<!-- release -->1.27.8<!-- /release -->** | ✅ selesai |
+| **Rilis berikutnya** | Sudah ada di repositori ini, belum di pub.dev: `daravel_horizon` (supervisor dan dashboard queue), `daravel_reverb` (server WebSocket berprotokol Pusher dalam proses tersendiri, seperti Laravel Reverb), dan `daravel_reverb_client` (client Pusher untuk Dart dan Flutter, seperti Laravel Echo) | di repositori |
+| **2** | OpenTelemetry, view terkompilasi yang kompatibel dengan Blade; client database hanya di paket driver | direncanakan |
 | **daragic** | Generator dua arah Laravel ⇄ Daravel: introspeksi runtime → IR → proyek hasil generate, test yang dikonversi, differential replay | sudah didesain |
-| **Ekosistem** | Paket first-party di bawah `daravel-dev`: `daravel_horizon` (supervisor dan dashboard queue), `daravel_socialite` (OAuth dan Sign in with Apple/Google), lalu `daravel_telescope` dan `daravel_scout` | direncanakan |
+| **Ekosistem** | Paket first-party di bawah `daravel-dev`: `daravel_socialite` (OAuth dan Sign in with Apple/Google), lalu `daravel_telescope` | direncanakan |
 
 ## Dokumentasi
 

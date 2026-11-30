@@ -293,8 +293,14 @@ abstract final class Rules {
   /// `numeric`: a number, or a string of one.
   static Rule numeric() => const NumericRule();
 
-  /// `boolean`: `true`, `false`, `1`, `0`, `'1'` or `'0'`.
-  static Rule boolean() => const BooleanRule();
+  /// `boolean`: `true`, `false`, `1`, `0`, `'1'`, `'0'`, `'true'` or
+  /// `'false'` (Laravel accepts the first six and not the last two, nor
+  /// `1.0` and `0.0`, which this rule also accepts: ADR-030).
+  ///
+  /// With [strict] (`boolean:strict`), only the values `true` and `false`
+  /// pass, as in Laravel: `1`, `0`, `'1'`, `'0'`, `'true'` and `'false'`
+  /// fail.
+  static Rule boolean({bool strict = false}) => BooleanRule(strict: strict);
 
   /// `array`: a JSON array or a JSON object, as Laravel's `array` accepts
   /// any PHP array. With [keys] (`array:name,email`), every key of the
@@ -829,56 +835,130 @@ bool _dependentMatches(ValidationContext c, String other, List<String> values) {
       (value) => value == input && (value == null) == (input == null),
     );
   }
-  return converted.any((value) => _phpLooseEquals(input, value));
+  final text = input is String ? _looseString(c, input) : null;
+  return converted.any((value) => _phpLooseEquals(input, text, value));
+}
+
+/// [input] as PHP's `==` reads it, read as a number once for the run and
+/// not once for each rule value and each attribute that depends on it: it
+/// may be as long as the request allows.
+PhpLooseString _looseString(ValidationContext c, String input) {
+  final memo = c.memo;
+  if (memo == null) {
+    return PhpLooseString(input);
+  }
+  final key = ('PhpLooseString', input);
+  return memo.putIfAbsent(key, () => PhpLooseString(input))! as PhpLooseString;
 }
 
 /// PHP 8's `==` between an input value ([a]: a string, number, list or
-/// map) and a rule value ([b]: a string or a bool), for `in_array`
-/// without strict.
-bool _phpLooseEquals(Object a, Object? b) {
+/// map; [text] is [a] when it is a string) and a rule value ([b]: a string
+/// or a bool), for `in_array` without strict.
+bool _phpLooseEquals(Object a, PhpLooseString? text, Object? b) {
   if (b is bool) {
     return phpTruthy(a) == b;
   }
   if (b is! String) {
     return a == b;
   }
+  if (text != null) {
+    return text.equals(b);
+  }
+  if (a is! num) {
+    return false;
+  }
   final bNumber = phpNumeric(b);
-  return switch (a) {
-    String() => switch ((phpNumeric(a), bNumber)) {
-      (final num x, final num y) => phpNumbersEqual(x, y),
-      _ => a == b,
-    },
-    num() =>
-      bNumber != null ? phpNumbersEqual(a, bNumber) : phpNumberString(a) == b,
-    _ => false,
-  };
+  return bNumber != null
+      ? phpNumbersEqual(a, bNumber)
+      : phpNumberString(a) == b;
 }
 
-/// `parseDependentRuleParameters`: with a `boolean` rule on [other], `true`
-/// and `false` compare as booleans, so `'1'` matches `true`.
+/// Whether [other]'s input is one of [values] for the rules that Laravel
+/// 13.x decides as it decides `required_if` (`accepted_if`, `declined_if`,
+/// `prohibited_if`, `missing_if`, `present_if`, `exclude_if` and their
+/// `unless` forms): [_dependentMatches], so `1.0`, `'1.0'` and `'01'` match
+/// `1` by PHP's loose `==`.
+///
+/// One case is Daravel's own. Its `boolean` rule passes the strings
+/// `'true'` and `'false'`, which Laravel's rejects (ADR-030), so with that
+/// rule on [other] they are the booleans they name. For `'true'` that is
+/// what [_dependentMatches] answers already; `'false'` it would match to
+/// `true`, as PHP's loose `==` takes any other text than `'0'` for true.
+/// Comparing `'false'` as text matches it to `false` instead, and without
+/// a `boolean` rule text is how [_dependentMatches] compares it anyway.
 bool _otherMatches(ValidationContext c, String other, List<String> values) {
   final value = c.root(other);
-  // Laravel reads the rules of the parameter with `*` replaced; a pattern
-  // (`items.*.on`) is kept too.
-  if (c.booleans.contains(c.resolve(other)) || c.booleans.contains(other)) {
-    final flag = BooleanRule.asBool(value);
-    if (flag != null && values.contains('$flag')) {
-      return true;
-    }
+  if (value == 'false') {
+    return values.contains(value);
   }
-  return values.contains('$value');
+  return _dependentMatches(c, other, values);
 }
 
-/// `replaceAcceptedIf`: `:value` is the input, not the rule's argument.
+/// The most characters of a value taken from the request that a
+/// validation message shows; see [_displayedValue].
+const int _displayedValueLimit = 255;
+
+/// [value], text taken from the request, as a validation message shows
+/// it: whole when it has [_displayedValueLimit] characters or fewer, else
+/// its first [_displayedValueLimit] characters followed by `...`.
+///
+/// Laravel shows such a value whole (`getDisplayableValue`), so this is a
+/// deliberate difference, for a longer value only (ADR-030, section 4):
+/// one field can be shown in the message of every attribute that depends
+/// on it, and the size of the messages must not grow with the length of
+/// the field times the number of those attributes.
+///
+/// The form is that of Laravel's `Str::limit($value, 255)`, with two
+/// differences. A character here is a Unicode code point, never half of a
+/// surrogate pair, and each counts one; `Str::limit` measures
+/// `mb_strwidth`, where a wide character (CJK, for one) counts two. And
+/// the characters kept are not trimmed, where `Str::limit` removes the
+/// whitespace at their end before the dots. A code point is not a
+/// grapheme: a combining mark or a ZWJ sequence can be separated from its
+/// base at the cut.
+///
+/// The limit is on what `:value` of `required_if`, `accepted_if`,
+/// `declined_if`, `prohibited_if`, `missing_if` and `present_if` shows and
+/// on `:unexpected` of `array_keys`, whatever its origin: `:value` is the
+/// input, so a rule value of more than [_displayedValueLimit] characters
+/// that the input matches is shown cut too. Everything else the developer
+/// writes in a rule (`:values`, `:min`, the `:value` of `missing_unless`
+/// and `present_unless`, field names) is shown whole.
+String _displayedValue(String value) {
+  // A code point is one or two code units: no more code points than code
+  // units, so the usual value is answered without reading it.
+  if (value.length <= _displayedValueLimit) {
+    return value;
+  }
+  var end = 0;
+  for (var shown = 0; shown < _displayedValueLimit; shown++) {
+    final unit = value.codeUnitAt(end++);
+    // A high surrogate with its low one is one character of two units; a
+    // lone surrogate counts as one, as in [String.runes].
+    if (unit >= 0xD800 &&
+        unit <= 0xDBFF &&
+        end < value.length &&
+        (value.codeUnitAt(end) & 0xFC00) == 0xDC00) {
+      end++;
+    }
+    if (end == value.length) {
+      return value;
+    }
+  }
+  return '${value.substring(0, end)}...';
+}
+
+/// `replaceAcceptedIf`: `:value` is the input, not the rule's argument,
+/// through [_displayedValue].
 Map<String, Object?> _otherParameters(ValidationContext c, String other) => {
   'other': c.displayName(other),
-  'value': switch (c.root(other)) {
+  'value': _displayedValue(switch (c.root(other)) {
     null => 'empty',
     List<Object?>() || Map<Object?, Object?>() => 'array',
     // getDisplayableValue's (string) cast: 5.0 is "5", as PHP writes it.
     final num value => phpNumberString(value),
     final value => '$value',
-  },
+  }),
 };
 
 // `in_array($value, $acceptable, true)`: strict, so 1.0 is neither.
@@ -1055,14 +1135,17 @@ final class NumericRule extends Rule {
 /// `boolean`: see [Rules.boolean].
 final class BooleanRule extends Rule {
   /// The boolean rule; use [Rules.boolean].
-  const BooleanRule();
+  const BooleanRule({this.strict = false});
+
+  /// Whether only `true` and `false` pass (`boolean:strict`).
+  final bool strict;
   @override
   String get name => 'boolean';
   @override
   Map<String, Object?> get schemaHint => const {'type': 'boolean'};
   @override
   String? passes(ValidationContext c) =>
-      asBool(c.value) == null ? 'boolean' : null;
+      (strict ? c.value is bool : asBool(c.value) != null) ? null : 'boolean';
 
   /// [value] as a boolean, accepting `1`, `0`, `'1'`, `'0'`, `'true'` and
   /// `'false'`; null otherwise.
@@ -1710,6 +1793,20 @@ final class InRule extends Rule {
 /// [strict], and, for a string, ignoring case with [ignoreCase]
 /// (`preg_grep` with `/iu`; a list or map among the values is never equal
 /// there, where Laravel's request fails on PHP's array-to-string warning).
+/// A value that is not a string (a number, a bool, null, an object) is
+/// compared as without [ignoreCase], so [strict] decides for it when both
+/// are given.
+///
+/// A list or map that is not empty is walked for its own keys, never
+/// compared, and nothing below the pattern's last part is read: a value
+/// nested deep, or one that contains itself, costs nothing more. An object
+/// (an uploaded file) equals itself only, the same instance.
+///
+/// One input has a whole list or map compared, with itself: a key written
+/// with a dot that gives a leaf the field's own dotted key
+/// (`{"a.b": 5, "a": {"b": [1]}}` under `a.b`). [phpIdentical] and
+/// [phpLooseEquals] make that comparison on a stack of their own, so a
+/// value nested deep, or one that contains itself, is compared to an end.
 final class DistinctRule extends Rule {
   /// The distinct rule; use [Rules.distinct].
   const DistinctRule({this.strict = false, this.ignoreCase = false});
@@ -1782,6 +1879,13 @@ final class DistinctRule extends Rule {
 /// matches [pattern]: each `*` is one key (`[^.]+`, `getDistinctValues`),
 /// or with [crossDots] any text, dots and line breaks included (`Str::is`
 /// with `su`, `in_array`'s parameter).
+///
+/// The walk keeps its own stack, so its depth is not the call stack's: a
+/// value nested tens of thousands of levels deep is read like any other.
+/// With [crossDots] every level is read, and a list or map met again
+/// inside itself is not walked again and gives no value (a PHP array
+/// cannot contain itself, so Laravel has no answer there); one met twice
+/// side by side is walked twice.
 Map<String, Object?> _leavesMatching(
   Map<String, Object?> data,
   String pattern, {
@@ -1791,29 +1895,146 @@ Map<String, Object?> _leavesMatching(
   // quadratically on a long key, which the client writes ([KeyPattern]).
   final keys = KeyPattern(pattern, crossDots: crossDots);
   final leaves = <String, Object?>{};
-  // [path] is null at the root only: an empty key is joined like any other
-  // (`$prefix.$key`, `Arr.php` 12.x :188-193), so `{"": {"a": 1}}` is
-  // `.a` and never stands in for the field `a`.
-  void walk(Object? node, String? path) {
-    switch (node) {
-      case Map<Object?, Object?>() when node.isNotEmpty:
-        for (final MapEntry(:key, :value) in node.entries) {
-          walk(value, path == null ? '$key' : '$path.$key');
-        }
-      case List<Object?>() when node.isNotEmpty:
-        for (var i = 0; i < node.length; i++) {
-          walk(node[i], path == null ? '$i' : '$path.$i');
-        }
-      default:
-        final key = path ?? '';
-        if (keys.matches(key)) {
-          leaves[key] = node;
-        }
+  if (data.isEmpty) {
+    // `Arr::dot` of nothing: the one leaf is the empty input, at ``.
+    if (keys.matches('')) {
+      leaves[''] = data;
+    }
+    return leaves;
+  }
+  // Without [crossDots] a `*` never takes a dot, so a matching key has as
+  // many parts as the pattern, and a value some keys below the root has at
+  // least that many parts: nothing below the pattern's last part can
+  // match, and the walk stops there. Its depth and the length of a path
+  // then follow the pattern, which the application writes, not the input.
+  final deepest = crossDots ? null : pattern.split('.').length;
+  // The lists and maps being walked, the root first: one frame each.
+  final stack = <_WalkFrame>[_WalkFrame(data, null)..hasPath = true];
+  // The same ones by instance, to know one met again inside itself. Only
+  // where the walk has no other end: with [deepest] it ends there.
+  final walking = deepest == null ? (Set<Object>.identity()..add(data)) : null;
+
+  // The dotted key of the frame at [index], null for the root: an empty
+  // key is joined like any other (`$prefix.$key`, `Arr.php` 12.x
+  // :188-193), so `{"": {"a": 1}}` is `.a` and never stands in for the
+  // field `a`. Written when a leaf directly inside that frame asks for it,
+  // from the nearest frame above that has its own, and kept: a chain of
+  // lists with one leaf at the bottom writes one key, not one per level
+  // (which held text growing with the square of the depth).
+  String? pathOf(int index) {
+    final frame = stack[index];
+    if (frame.hasPath) {
+      return frame.path;
+    }
+    final above = stack[index - 1];
+    if (above.hasPath) {
+      final base = above.path;
+      frame
+        ..path = base == null ? '${frame.key}' : '$base.${frame.key}'
+        ..hasPath = true;
+      return frame.path;
+    }
+    var from = index - 2;
+    while (!stack[from].hasPath) {
+      from--;
+    }
+    final base = stack[from].path;
+    final out = StringBuffer();
+    var first = base == null;
+    if (base != null) {
+      out.write(base);
+    }
+    for (var i = from + 1; i <= index; i++) {
+      if (!first) {
+        out.write('.');
+      }
+      first = false;
+      out.write(stack[i].key);
+    }
+    frame
+      ..path = out.toString()
+      ..hasPath = true;
+    return frame.path;
+  }
+
+  // Whether [value] is a list or map to walk into: one that is not empty,
+  // not below the pattern's last part, and not met again inside itself.
+  // The value is [stack.length] keys below the root.
+  bool enters(Object? value) => switch (value) {
+    Map<Object?, Object?>() when value.isNotEmpty =>
+      walking != null ? walking.add(value) : stack.length < deepest!,
+    List<Object?>() when value.isNotEmpty =>
+      walking != null ? walking.add(value) : stack.length < deepest!,
+    _ => false,
+  };
+
+  bool isLeaf(Object? value) => switch (value) {
+    Map<Object?, Object?>() => value.isEmpty,
+    List<Object?>() => value.isEmpty,
+    _ => true,
+  };
+
+  void leaf(Object? key, Object? value) {
+    final path = pathOf(stack.length - 1);
+    final dotted = path == null ? '$key' : '$path.$key';
+    if (keys.matches(dotted)) {
+      leaves[dotted] = value;
     }
   }
 
-  walk(data, null);
+  walk:
+  while (stack.isNotEmpty) {
+    final frame = stack.last;
+    final list = frame.list;
+    if (list != null) {
+      while (frame.index < list.length) {
+        final index = frame.index++;
+        final value = list[index];
+        if (isLeaf(value)) {
+          leaf(index, value);
+        } else if (enters(value)) {
+          stack.add(_WalkFrame(value!, index));
+          continue walk;
+        }
+      }
+    } else {
+      final entries = frame.entries!;
+      while (entries.moveNext()) {
+        final MapEntry(:key, :value) = entries.current;
+        if (isLeaf(value)) {
+          leaf(key, value);
+        } else if (enters(value)) {
+          stack.add(_WalkFrame(value!, key));
+          continue walk;
+        }
+      }
+    }
+    walking?.remove(frame.node);
+    stack.removeLast();
+  }
   return leaves;
+}
+
+// A list or map that is not empty, being walked by [_leavesMatching].
+final class _WalkFrame {
+  _WalkFrame(this.node, this.key)
+    : list = node is List<Object?> ? node : null,
+      entries = node is Map<Object?, Object?> ? node.entries.iterator : null;
+
+  final Object node;
+
+  // Its key in the list or map that holds it (an index in a list); null
+  // for the root.
+  final Object? key;
+
+  // How far the walk is: the index in [list], or the [entries] of a map.
+  final List<Object?>? list;
+  final Iterator<MapEntry<Object?, Object?>>? entries;
+  int index = 0;
+
+  // Its dotted key, once [hasPath]; null for the root.
+  String? path;
+  bool hasPath = false;
 }
 
 /// `confirmed`: see [Rules.confirmed].
@@ -1890,22 +2111,132 @@ String _attributeList(ValidationContext context, List<String> fields) =>
 /// (Comparison Operators) defines `$a === $b` as "the same key/value pairs
 /// in the same order and of the same types", so lists and maps compare
 /// element by element and maps in the same key order.
-bool _phpIdentical(Object? a, Object? b) => switch ((a, b)) {
-  (null, null) => true,
-  (final bool x, final bool y) => x == y,
-  (final int x, final int y) => x == y,
-  (final double x, final double y) => x == y,
-  (final String x, final String y) => x == y,
-  (final List<Object?> x, final List<Object?> y) =>
-    x.length == y.length &&
-        [for (var i = 0; i < x.length; i++) _phpIdentical(x[i], y[i])]
-            .every((same) => same),
-  (final Map<Object?, Object?> x, final Map<Object?, Object?> y) =>
-    x.length == y.length &&
-        _sameKeyOrder(x.keys, y.keys) &&
-        x.keys.every((key) => _phpIdentical(x[key], y[key])),
-  _ => false,
-};
+///
+/// Two lists or two maps are compared on a stack of the function's own, so
+/// the depth of the comparison is not the call stack's: values nested tens
+/// of thousands of levels deep are compared like any other. Memory is then
+/// the only bound: each list or map being compared holds some 160 to 200
+/// bytes until it is done (measured on a chain of 1 000 000 lists).
+///
+/// A pair of lists or maps met again inside itself is not compared again
+/// and decides nothing: the two values are identical unless they differ
+/// somewhere else. Only a value that contains itself gives one; a request
+/// body cannot, and Laravel defines no answer to follow there. A pair met
+/// twice side by side is compared twice, as it always was: a value that
+/// holds one list in many places costs what its copies would, growing as
+/// fast as before, and looking for an open pair adds to each list or map
+/// opened ([OpenPairs] has the figures).
+///
+/// The comparison ends at the first difference, and what comes after it
+/// is not read. It used to read every element of two lists before it
+/// decided, so a list whose element throws when read (a class of the
+/// application's) threw then; now it is read only up to the difference.
+bool _phpIdentical(Object? a, Object? b) {
+  // The pairs of lists or maps being compared, the outermost first.
+  final stack = <_ComparedPair>[];
+  // The same pairs by instance, to know one met again inside itself.
+  final open = OpenPairs();
+
+  // Whether [x] and [y] can still be identical: false once they differ.
+  // Two lists or two maps that do not differ in length or in the order of
+  // their keys are put on the stack, their entries still to compare.
+  bool agree(Object? x, Object? y) {
+    switch ((x, y)) {
+      case (null, null):
+        return true;
+      case (final bool x, final bool y):
+        return x == y;
+      case (final int x, final int y):
+        return x == y;
+      case (final double x, final double y):
+        return x == y;
+      case (final String x, final String y):
+        return x == y;
+      case (final List<Object?> x, final List<Object?> y):
+        if (x.length != y.length) {
+          return false;
+        }
+        if (x.isNotEmpty && open.enter(x, y)) {
+          stack.add(_ComparedPair.lists(x, y));
+        }
+        return true;
+      case (final Map<Object?, Object?> x, final Map<Object?, Object?> y):
+        if (x.length != y.length || !_sameKeyOrder(x.keys, y.keys)) {
+          return false;
+        }
+        if (x.isNotEmpty && open.enter(x, y)) {
+          stack.add(_ComparedPair.maps(x, y));
+        }
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  if (!agree(a, b)) {
+    return false;
+  }
+  while (stack.isNotEmpty) {
+    final pair = stack.last;
+    final Object? x;
+    final Object? y;
+    if (pair.leftList case final left?) {
+      if (pair.index == left.length) {
+        open.leave();
+        stack.removeLast();
+        continue;
+      }
+      final index = pair.index++;
+      x = left[index];
+      y = pair.rightList![index];
+    } else {
+      final keys = pair.keys!;
+      if (!keys.moveNext()) {
+        open.leave();
+        stack.removeLast();
+        continue;
+      }
+      // The value of the left map's key in both: the keys are in the same
+      // order as text, and a key that is not the same key in the right map
+      // (`1` beside `'1'`) reads null there.
+      final key = keys.current;
+      x = pair.leftMap![key];
+      y = pair.rightMap![key];
+    }
+    if (!agree(x, y)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Two lists, or two maps, that [_phpIdentical] is comparing entry by
+// entry.
+final class _ComparedPair {
+  _ComparedPair.lists(List<Object?> left, List<Object?> right)
+    : leftList = left,
+      rightList = right,
+      leftMap = null,
+      rightMap = null,
+      keys = null;
+
+  _ComparedPair.maps(Map<Object?, Object?> left, Map<Object?, Object?> right)
+    : leftList = null,
+      rightList = null,
+      leftMap = left,
+      rightMap = right,
+      keys = left.keys.iterator;
+
+  final List<Object?>? leftList;
+  final List<Object?>? rightList;
+  final Map<Object?, Object?>? leftMap;
+  final Map<Object?, Object?>? rightMap;
+
+  // How far the comparison is: the index in the lists, or the [keys] of
+  // the left map.
+  int index = 0;
+  final Iterator<Object?>? keys;
+}
 
 bool _sameKeyOrder(Iterable<Object?> a, Iterable<Object?> b) {
   final left = a.toList();
@@ -3447,6 +3778,15 @@ final class DoesntAffixRule extends Rule {
 }
 
 /// `in_array`: see [Rules.inArray].
+///
+/// As Laravel 13's `validateInArray`: the value must be, by `===`, one of
+/// the leaves of the input whose dotted key matches [other], where a `*`
+/// is any text, dots included (`Str::is`). So `others.*` takes every leaf
+/// below `others`, however deep, and all of it is read, on a stack of the
+/// rule's own: a value nested tens of thousands of levels deep is read
+/// like any other. A list or map met again inside itself is not walked
+/// again and gives no value (a PHP array cannot contain itself, so Laravel
+/// has no answer there).
 final class InArrayRule extends Rule {
   /// One of the values at [other].
   const InArrayRule(this.other);
@@ -3499,15 +3839,18 @@ final class ArrayKeysRule extends Rule {
   };
 
   // `replaceArrayKeys` also fills `:unexpected`, the keys that are not
-  // allowed.
+  // allowed. They are the request's, so the list goes through
+  // [_displayedValue]; `:values` is the rule's and is whole.
   @override
   Map<String, Object?> parametersFor(ValidationContext context) => {
     'values': keys.join(', '),
     if (name == 'array_keys')
-      'unexpected': [
-        for (final k in _keysOf(context.value) ?? const <String>[])
-          if (!keys.contains(k)) k,
-      ].join(', '),
+      'unexpected': _displayedValue(
+        [
+          for (final k in _keysOf(context.value) ?? const <String>[])
+            if (!keys.contains(k)) k,
+        ].join(', '),
+      ),
   };
 
   @override

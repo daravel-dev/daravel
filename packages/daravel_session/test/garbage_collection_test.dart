@@ -90,12 +90,21 @@ void main() {
   group('FileSessionHandler.gc', () {
     const lifetime = Duration(minutes: 120);
 
+    // The default budget is 250 ms of wall clock. A test that counts what a
+    // call deleted must not depend on how fast the machine deletes: on a
+    // stalled runner the budget ends a call before the batch does.
+    const unbounded = Duration(hours: 1);
+
     test('deletes the files idle for longer than the lifetime, by '
         'Clock.now()', () async {
       final dir = p.join(base.path, 'sessions');
       files(dir, 'old', 5, age: const Duration(minutes: 121));
       files(dir, 'new', 5);
-      final handler = FileSessionHandler(dir, lifetime: lifetime);
+      final handler = FileSessionHandler(
+        dir,
+        lifetime: lifetime,
+        gcBudget: unbounded,
+      );
       await handler.gc(lifetime);
       expect(left(dir, 'old'), isEmpty);
       expect(left(dir, 'new'), hasLength(5));
@@ -123,7 +132,12 @@ void main() {
     test('one call examines at most gcBatch files', () async {
       final dir = p.join(base.path, 'sessions');
       files(dir, 'old', 250, age: const Duration(hours: 3));
-      final handler = FileSessionHandler(dir, lifetime: lifetime, gcBatch: 100);
+      final handler = FileSessionHandler(
+        dir,
+        lifetime: lifetime,
+        gcBatch: 100,
+        gcBudget: unbounded,
+      );
       await handler.gc(lifetime);
       expect(left(dir, 'old'), hasLength(150));
       await handler.gc(lifetime);
@@ -159,6 +173,7 @@ void main() {
           dir,
           lifetime: lifetime,
           gcBatch: 200,
+          gcBudget: unbounded,
         );
         var calls = 0;
         while (left(dir, 'z').isNotEmpty && calls < 30) {
@@ -174,7 +189,12 @@ void main() {
     test('a call that stops early releases the directory', () async {
       final dir = p.join(base.path, 'sessions');
       files(dir, 'a', 50);
-      final handler = FileSessionHandler(dir, lifetime: lifetime, gcBatch: 10);
+      final handler = FileSessionHandler(
+        dir,
+        lifetime: lifetime,
+        gcBatch: 10,
+        gcBudget: unbounded,
+      );
       await handler.gc(lifetime);
       expect(handler.gcPosition, 10, reason: 'stopped before the end');
       Directory(dir).deleteSync(recursive: true);
