@@ -29,7 +29,7 @@ jobs:
         sdk: [stable]
         include:
           - os: ubuntu-latest
-            sdk: "3.13.0"
+            sdk: "3.14.0"
     defaults:
       run:
         shell: bash
@@ -119,7 +119,7 @@ jobs:
           # `dartisan new` end-to-end (pub get + analyze + test of a generated
           # project) runs once, on Linux.
           DARAVEL_E2E: ${{ runner.os == 'Linux' && matrix.sdk == 'stable' && '1' || '0' }}
-        # The oldest SDK (3.13.0) runs every suite where the result is kept
+        # The oldest SDK (3.14.0) runs every suite where the result is kept
         # (merge queue, main, release branches); on a pull request only the
         # core's, as analyze above already checks the whole workspace on it.
         run: |
