@@ -860,8 +860,10 @@ simple pagination, and cursors encoded like Laravel's `Cursor::encode()` so
 a cursor issued by either framework works in the other. Use
 `withQueryString()` or `appends({...})` to keep extra query parameters.
 
-Every page number, page size and cursor gives a page. A `?page=` that is
-missing, is not a whole number or is below 1 reads as page 1, and a page
+Every page number, page size and cursor gives a page. A `?page=` is read as
+Laravel reads it: a whole number written in digits, without a leading zero,
+with an optional sign and spaces around it. Anything else (`010`, `0x10`,
+`1e2`), a missing value and a number below 1 read as page 1, and a page
 beyond the last one is an empty page with the metadata of the request. A
 `page:` of 0 passed in code reads the request's, and `perPage:` is read as
 at least 1 and at most `Pagination.maxPerPage`; the paginator's `per_page`

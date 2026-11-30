@@ -31,11 +31,62 @@ abstract final class Pagination {
   /// The largest page size (`2^31 - 1`); a larger one is read as this.
   static const int maxPerPage = 0x7FFFFFFF;
 
-  /// `?page=` of the current request (1 when missing or invalid).
-  static int resolvePage([String pageName = 'page']) {
-    final page = int.tryParse(_request()?.query[pageName] ?? '');
+  /// `?page=` of the current request, read as Laravel's `PaginationState`
+  /// reads it ([pageOf]): 1 when it is missing or no page number.
+  static int resolvePage([String pageName = 'page']) =>
+      pageOf(_request()?.query[pageName]);
+
+  /// The page number a query value stands for: the value when PHP's
+  /// `FILTER_VALIDATE_INT` reads it as an integer ([filterValidateInt]) of
+  /// at least 1, otherwise 1.
+  @internal
+  static int pageOf(String? value) {
+    final page = value == null ? null : filterValidateInt(value);
     return page != null && page >= 1 ? page : 1;
   }
+
+  /// [value] as PHP's `filter_var($value, FILTER_VALIDATE_INT)` reads it
+  /// (`php_filter_int` of ext/filter/logical_filters.c), or null where that
+  /// is `false`.
+  ///
+  /// Spaces, tabs, line feeds, carriage returns and vertical tabs around
+  /// the value are dropped. What is left is an optional `+` or `-` and then
+  /// `0` or digits that do not start with 0, within 64 bits: `010`, `0x10`,
+  /// `1e2`, `5.0`, `5_0`, a digit of another script and the empty value are
+  /// no integer.
+  @internal
+  static int? filterValidateInt(String value) {
+    var start = 0;
+    var end = value.length;
+    while (start < end && _trimmed(value.codeUnitAt(start))) {
+      start++;
+    }
+    while (end > start && _trimmed(value.codeUnitAt(end - 1))) {
+      end--;
+    }
+    final sign =
+        start < end && const [0x2B, 0x2D].contains(value.codeUnitAt(start));
+    final digits = start + (sign ? 1 : 0);
+    // No digit, a leading zero, or more digits than a 64-bit integer has.
+    if (digits == end ||
+        end - digits > 19 ||
+        (value.codeUnitAt(digits) == 0x30 && end - digits > 1)) {
+      return null;
+    }
+    for (var i = digits; i < end; i++) {
+      final unit = value.codeUnitAt(i);
+      if (unit < 0x30 || unit > 0x39) {
+        return null;
+      }
+    }
+    // Null beyond 64 bits.
+    return int.tryParse(value.substring(start, end));
+  }
+
+  /// PHP's `PHP_FILTER_TRIM_DEFAULT`: space, tab, line feed, vertical tab
+  /// and carriage return.
+  static bool _trimmed(int unit) =>
+      unit == 0x20 || (unit >= 0x09 && unit <= 0x0B) || unit == 0x0D;
 
   /// The page a paginator shows: [page] when it is given and not 0,
   /// otherwise the request's `?page=` ([resolvePage]), as Laravel's

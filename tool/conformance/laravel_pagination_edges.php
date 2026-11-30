@@ -19,9 +19,11 @@
 // - orders: the `orderBy` calls, [column, direction] each;
 // - perPage, page: the arguments the code passes, null for none;
 // - query: the query string of the request. `page` is written as it is;
-//   `cursor` is the text that is base64-encoded as `Cursor::encode()` does
-//   it, with a backtick for each double quote; `cursor_raw` is the value of
-//   `cursor` itself;
+//   `page_encoded` is the value of `page` as the query string holds it,
+//   already percent-encoded (a digit of another script, so that this file
+//   stays ASCII); `page[]` is `page` sent as an array; `cursor` is the text
+//   that is base64-encoded as `Cursor::encode()` does it, with a backtick
+//   for each double quote; `cursor_raw` is the value of `cursor` itself;
 // - answers: the rows of each statement, in order (none left: no rows);
 // - sql: per grammar, the statements that ran, [sql, bindings] each;
 // - outcome: {"page": toArray()} of the paginator, or {"error": [class,
@@ -121,6 +123,38 @@ $cases = [
     '["model-simplePaginate-page-1","model","simplePaginate",[["id","asc"]],null,null,{"page":"1"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
     '["model-simplePaginate-page--1","model","simplePaginate",[["id","asc"]],null,null,{"page":"-1"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
     '["model-simplePaginate-page-1000000","model","simplePaginate",[["id","asc"]],null,null,{"page":"1000000"},[[]]]',
+
+    // What a request can write where a page number belongs: other ways of
+    // writing a number, signs, spaces around it, a digit of another script,
+    // no value, and an array.
+    '["builder-paginate-page-0x10","builder","paginate",[["id","asc"]],null,null,{"page":"0x10"},[[{"aggregate":40}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-paginate-page-010","builder","paginate",[["id","asc"]],null,null,{"page":"010"},[[{"aggregate":40}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-paginate-page-plus-5","builder","paginate",[["id","asc"]],null,null,{"page":"+5"},[[{"aggregate":40}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-paginate-page-space-5","builder","paginate",[["id","asc"]],null,null,{"page":" 5"},[[{"aggregate":40}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-paginate-page-5-space","builder","paginate",[["id","asc"]],null,null,{"page":"5 "},[[{"aggregate":40}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-paginate-page-minus-0","builder","paginate",[["id","asc"]],null,null,{"page":"-0"},[[{"aggregate":40}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-paginate-page-1e2","builder","paginate",[["id","asc"]],null,null,{"page":"1e2"},[[{"aggregate":40}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-paginate-page-5.0","builder","paginate",[["id","asc"]],null,null,{"page":"5.0"},[[{"aggregate":40}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-paginate-page-arabic-indic-3","builder","paginate",[["id","asc"]],null,null,{"page_encoded":"%D9%A3"},[[{"aggregate":40}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-paginate-page-0b11","builder","paginate",[["id","asc"]],null,null,{"page":"0b11"},[[{"aggregate":40}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-paginate-page-0o7","builder","paginate",[["id","asc"]],null,null,{"page":"0o7"},[[{"aggregate":40}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-paginate-page-5_0","builder","paginate",[["id","asc"]],null,null,{"page":"5_0"},[[{"aggregate":40}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-paginate-page-empty","builder","paginate",[["id","asc"]],null,null,{"page":""},[[{"aggregate":40}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-paginate-page-array","builder","paginate",[["id","asc"]],null,null,{"page[]":"2"},[[{"aggregate":40}],[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-simplePaginate-page-0x10","builder","simplePaginate",[["id","asc"]],null,null,{"page":"0x10"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-simplePaginate-page-010","builder","simplePaginate",[["id","asc"]],null,null,{"page":"010"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-simplePaginate-page-plus-5","builder","simplePaginate",[["id","asc"]],null,null,{"page":"+5"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-simplePaginate-page-space-5","builder","simplePaginate",[["id","asc"]],null,null,{"page":" 5"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-simplePaginate-page-5-space","builder","simplePaginate",[["id","asc"]],null,null,{"page":"5 "},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-simplePaginate-page-minus-0","builder","simplePaginate",[["id","asc"]],null,null,{"page":"-0"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-simplePaginate-page-1e2","builder","simplePaginate",[["id","asc"]],null,null,{"page":"1e2"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-simplePaginate-page-5.0","builder","simplePaginate",[["id","asc"]],null,null,{"page":"5.0"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-simplePaginate-page-arabic-indic-3","builder","simplePaginate",[["id","asc"]],null,null,{"page_encoded":"%D9%A3"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-simplePaginate-page-0b11","builder","simplePaginate",[["id","asc"]],null,null,{"page":"0b11"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-simplePaginate-page-0o7","builder","simplePaginate",[["id","asc"]],null,null,{"page":"0o7"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-simplePaginate-page-5_0","builder","simplePaginate",[["id","asc"]],null,null,{"page":"5_0"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-simplePaginate-page-empty","builder","simplePaginate",[["id","asc"]],null,null,{"page":""},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
+    '["builder-simplePaginate-page-array","builder","simplePaginate",[["id","asc"]],null,null,{"page[]":"2"},[[{"id":1,"title":"a"},{"id":2,"title":"b"}]]]',
 
     // The page passed by the code, beside a request for page 2: 0 reads the
     // request, a negative number is page 1.
@@ -257,6 +291,8 @@ function edgeQueryString(array $query): string
             $parts[] = 'cursor='.str_replace(['+', '/', '='], ['-', '_', ''], $encoded);
         } elseif ($key === 'cursor_raw') {
             $parts[] = 'cursor='.rawurlencode($value);
+        } elseif ($key === 'page_encoded') {
+            $parts[] = 'page='.$value;
         } else {
             $parts[] = $key.'='.rawurlencode($value);
         }

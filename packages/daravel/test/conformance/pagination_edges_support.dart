@@ -24,9 +24,11 @@ const edgeGrammars = <String, SqlDialect>{
 /// - `orders` are the `orderBy` calls, `[column, direction]` each;
 /// - `perPage` and `page` are the arguments the code passes, `null` for
 ///   none;
-/// - `query` is the request's query string: `page` as written, `cursor`
-///   as the text that is base64-encoded (a backtick stands for a double
-///   quote), `cursor_raw` as the value itself;
+/// - `query` is the request's query string: `page` as written,
+///   `page_encoded` as the value of `page` already percent-encoded,
+///   `page[]` as `page` sent as an array, `cursor` as the text that is
+///   base64-encoded (a backtick stands for a double quote), `cursor_raw`
+///   as the value itself;
 /// - `answers` are the rows of each statement, in order;
 /// - `sql` is, per grammar, the statements Laravel ran, `[sql, bindings]`
 ///   each;
@@ -73,6 +75,7 @@ final class EdgeCase {
       switch (key) {
         'cursor' => 'cursor=${encodeCursorText(value)}',
         'cursor_raw' => 'cursor=${Uri.encodeComponent(value)}',
+        'page_encoded' => 'page=$value',
         _ => '$key=${Uri.encodeComponent(value)}',
       },
   ].join('&');

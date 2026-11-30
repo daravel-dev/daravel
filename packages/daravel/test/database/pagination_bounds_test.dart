@@ -208,6 +208,155 @@ void main() {
     });
   });
 
+  group('the page number of a request', () {
+    String chars(List<int> units) => String.fromCharCodes(units);
+    final nul = chars([0x00]);
+    final tab = chars([0x09]);
+    final lineFeed = chars([0x0A]);
+    final verticalTab = chars([0x0B]);
+    final formFeed = chars([0x0C]);
+    final carriageReturn = chars([0x0D]);
+    final noBreakSpace = chars([0xA0]);
+    final arabicIndicThree = chars([0x0663]);
+    final fullWidthFive = chars([0xFF15]);
+    const thirtyDigits = '123456789012345678901234567890';
+
+    test('is the one Laravel 13 reads (rows of the pagination golden)', () {
+      // Each of these is a row of fixtures/laravel_pagination_edges.json,
+      // recorded with Laravel 13.44.1: `?page=<value>` and the page shown.
+      final measured = <String?, int>{
+        null: 1,
+        '': 1,
+        '1': 1,
+        '2': 2,
+        '0': 1,
+        '-1': 1,
+        'abc': 1,
+        '1.5': 1,
+        '1000000': 1000000,
+        '9223372036854775807': _intMax,
+        thirtyDigits: 1,
+        '0x10': 1,
+        '010': 1,
+        '+5': 5,
+        ' 5': 5,
+        '5 ': 5,
+        '-0': 1,
+        '1e2': 1,
+        '5.0': 1,
+        arabicIndicThree: 1,
+        '0b11': 1,
+        '0o7': 1,
+        '5_0': 1,
+      };
+      measured.forEach((value, page) {
+        expect(Pagination.pageOf(value), page, reason: jsonEncode(value));
+      });
+    });
+
+    test('an integer is read as PHP\'s FILTER_VALIDATE_INT reads it', () {
+      // Read from php_filter_int and php_filter_parse_int of php-src
+      // (branch PHP-8.4, ext/filter/logical_filters.c) and from
+      // PHP_FILTER_TRIM_DEFAULT (ext/filter/filter_private.h); not measured
+      // in PHP, but for the values of the test above.
+      final integers = <String, int?>{
+        // The five characters that are dropped around a value, each on
+        // each side, and together.
+        for (final space in [
+          ' ',
+          tab,
+          lineFeed,
+          verticalTab,
+          carriageReturn,
+        ]) ...{
+          '${space}5': 5,
+          '5$space': 5,
+          '$space$space-5$space': -5,
+          space: null,
+        },
+        ' ${tab}5$carriageReturn$lineFeed': 5,
+        ' 0 ': 0,
+        '$tab$lineFeed': null,
+        '': null,
+        // Other characters around it are not dropped.
+        '${nul}5': null,
+        '5$nul': null,
+        '${formFeed}5': null,
+        '5$formFeed': null,
+        '${noBreakSpace}5': null,
+        '5$noBreakSpace': null,
+        // Nothing is dropped inside.
+        '5 5': null,
+        '5${tab}5': null,
+        '+ 5': null,
+        '- 5': null,
+        // One sign at most, and digits after it.
+        '5': 5,
+        '+5': 5,
+        '-5': -5,
+        '+-5': null,
+        '-+5': null,
+        '++5': null,
+        '--5': null,
+        '+': null,
+        '-': null,
+        '5+': null,
+        '5-': null,
+        // 0 alone, with or without a sign; no other leading zero.
+        '0': 0,
+        '+0': 0,
+        '-0': 0,
+        '00': null,
+        '+00': null,
+        '-00': null,
+        '05': null,
+        '+05': null,
+        '-05': null,
+        '010': null,
+        // Within 64 bits.
+        '9223372036854775807': _intMax,
+        '+9223372036854775807': _intMax,
+        '9223372036854775808': null,
+        '-9223372036854775808': _intMin,
+        '-9223372036854775809': null,
+        '99999999999999999999': null,
+        thirtyDigits: null,
+        '-$thirtyDigits': null,
+        '1${'0' * 100000}': null,
+        // Other ways of writing a number, and what is none.
+        '0x10': null,
+        '0X10': null,
+        '0b11': null,
+        '0o7': null,
+        '1e2': null,
+        '5.0': null,
+        '5.': null,
+        '.5': null,
+        '5_0': null,
+        '1,000': null,
+        arabicIndicThree: null,
+        fullWidthFive: null,
+        'abc': null,
+        '5a': null,
+        'a5': null,
+        'true': null,
+      };
+      integers.forEach((value, integer) {
+        expect(
+          Pagination.filterValidateInt(value),
+          integer,
+          reason: jsonEncode(value),
+        );
+        // The page: that integer from 1 on, otherwise 1.
+        expect(
+          Pagination.pageOf(value),
+          integer != null && integer >= 1 ? integer : 1,
+          reason: jsonEncode(value),
+        );
+      });
+    });
+  });
+
   group('the page size', () {
     test('is at least 1 and at most the largest size', () {
       expect(Pagination.maxPerPage, (1 << 31) - 1);
