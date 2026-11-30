@@ -255,7 +255,9 @@ void cursorValueTests(DatabaseOpener open) {
       final statements = <String>[];
       db.listen((query) => statements.add(query.sql));
       // A word, a number, a bool, a date that is none, a date out of
-      // range, the empty text, a float.
+      // range, the empty text, a float; and a date followed by a time zone
+      // name no server knows, by an abbreviation none knows, and by an
+      // offset out of range.
       final values = <String, List<Object?>>{
         'seen_at': [
           'abc',
@@ -265,8 +267,22 @@ void cursorValueTests(DatabaseOpener open) {
           '9999-99-99 99:99:99',
           '',
           2.5,
+          '2026-01-01 10:00:00 Mars/Phobos',
+          '2026-01-01 10:00:00 XYZ',
+          '2026-01-01 10:00:00+99',
         ],
-        'born_on': ['abc', 12345, false, '2026-13-01', '9999-99-99', '', 2.5],
+        'born_on': [
+          'abc',
+          12345,
+          false,
+          '2026-13-01',
+          '9999-99-99',
+          '',
+          2.5,
+          '2026-01-01 Mars/Phobos',
+          '2026-01-01 XYZ',
+          '2026-01-01 00:00:00+99',
+        ],
         'active': ['abc', 12345, '2026-01-01', '', 2.5],
         'price': ['abc', true, '2026-01-01', '', 1e30, '12abc'],
       };
@@ -405,6 +421,93 @@ void cursorValueTests(DatabaseOpener open) {
           back.addAll(ids(page));
         }
         expect(back, order.reversed.skip(1), reason: '$direction, back');
+      }
+    });
+  });
+
+  group('an unsigned 64-bit integer column', () {
+    // Two above 2^53, which a row holds as an int, and three above 2^63,
+    // which it holds as a BigInt and a cursor as their digits.
+    const numbers = [
+      '9007199254740993',
+      '9007199254740994',
+      '18446744073709551613',
+      '18446744073709551614',
+      '18446744073709551615',
+    ];
+
+    test('rows above 2^53 and above 2^63, one row a page, walked both '
+        'ways', () async {
+      final dialect = db.dialectOf();
+      if (dialect != SqlDialect.mysql && dialect != SqlDialect.mariadb) {
+        markTestSkipped(
+          '${db.config.defaultConnection}: no unsigned 64-bit integer '
+          'column (SQLite stores such a number as a float, PostgreSQL has '
+          'no unsigned type).',
+        );
+        return;
+      }
+      await freshSchema(db, ['cursor_unsigned']);
+      addTearDown(() => freshSchema(db, ['cursor_unsigned']));
+      await db.unprepared(
+        'CREATE TABLE cursor_unsigned '
+        '(id BIGINT UNSIGNED NOT NULL PRIMARY KEY)',
+      );
+      await db.unprepared(
+        'INSERT INTO cursor_unsigned (id) VALUES '
+        '${[for (final number in numbers) '($number)'].join(', ')}',
+      );
+      for (final direction in ['asc', 'desc']) {
+        QueryBuilder query() =>
+            db.table('cursor_unsigned').orderBy('id', direction);
+        final order = [for (final row in await query().get()) '${row['id']}'];
+        expect(
+          order,
+          direction == 'asc' ? numbers : numbers.reversed,
+          reason: direction,
+        );
+
+        final seen = <String>[];
+        var page = await query().cursorPaginate(perPage: 1);
+        seen.addAll(ids(page).map((id) => '$id'));
+        var pages = 1;
+        while (page.nextCursor != null && pages++ < 12) {
+          page = await query().cursorPaginate(
+            perPage: 1,
+            cursor: sent(page.nextCursor),
+          );
+          seen.addAll(ids(page).map((id) => '$id'));
+        }
+        final back = <String>[];
+        while (page.previousCursor != null && pages++ < 24) {
+          page = await query().cursorPaginate(
+            perPage: 1,
+            cursor: sent(page.previousCursor),
+          );
+          back.addAll(ids(page).map((id) => '$id'));
+        }
+        // What the server made of the digits of a number above 2^63, for
+        // the record of the run.
+        // ignore: avoid_print
+        print(
+          '${db.config.defaultConnection} unsigned BIGINT $direction: '
+          '${'$seen' == '$order' ? 'forward complete' : 'forward $seen'}; '
+          '${'$back' == '${order.reversed.skip(1).toList()}' ? 'back complete' : 'back $back'}',
+        );
+        // The walk ends, shows no row twice in a direction, and goes
+        // through the rows in their order.
+        expect(pages, lessThan(24), reason: direction);
+        expect(seen.toSet(), hasLength(seen.length), reason: direction);
+        expect(back.toSet(), hasLength(back.length), reason: direction);
+        expect(seen.first, order.first, reason: direction);
+        expect(
+          [
+            for (final number in order)
+              if (seen.contains(number)) number,
+          ],
+          seen,
+          reason: direction,
+        );
       }
     });
   });

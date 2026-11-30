@@ -911,16 +911,40 @@ void main() {
         final scalar = Cursor({'id': value});
         expect(scalar.forColumns(['id']), same(scalar), reason: '$value');
       }
-      for (final value in [
+    });
+
+    test('a cursor read from text holds, for each ordered column, a value '
+        'a column holds; one built in code is taken as it is', () {
+      // A list, a map, and a number beyond the range of a float.
+      for (final json in ['[]', '[1,2]', '{}', '{"a":1}', '1e999', '-1e999']) {
+        final read = Cursor.decode(
+          encoded('{"id":$json,"title":"a","_pointsToNextItems":true}'),
+        )!;
+        expect(read.forColumns(['id']), isNull, reason: json);
+        expect(read.forColumns(['id', 'title']), isNull, reason: json);
+        // Another entry than the ordered ones is not looked at.
+        expect(read.forColumns(['title']), same(read), reason: json);
+      }
+      for (final json in ['null', '1', '-1', '1.5', '"x"', '""', 'true']) {
+        final read = Cursor.decode(
+          encoded('{"id":$json,"_pointsToNextItems":true}'),
+        )!;
+        expect(read.forColumns(['id']), same(read), reason: json);
+      }
+      for (final value in <Object>[
         <Object?>[],
         [1, 2],
+        Uint8List.fromList([1, 2]),
         <String, Object?>{},
         {'a': 1},
         double.infinity,
         double.negativeInfinity,
         double.nan,
+        const Duration(seconds: 1),
       ]) {
-        expect(Cursor({'id': value}).forColumns(['id']), isNull);
+        final built = Cursor({'id': value});
+        expect(built.forColumns(['id']), same(built), reason: '$value');
+        expect(built.forColumns(['id', 'rank']), isNull, reason: '$value');
       }
     });
   });
@@ -1091,17 +1115,20 @@ void main() {
         const Cursor({'name': 'a', 'rank': 3}),
         const Cursor(<String, Object?>{}),
         const Cursor({'title': 'a'}, pointsToNext: false),
-        const Cursor({
-          'title': ['a'],
-          'id': 3,
-        }),
-        const Cursor({
-          'title': 'a',
-          'id': {'x': 3},
-        }),
-        const Cursor({'title': 'a', 'id': <Object?>[]}),
-        const Cursor({'title': 'a', 'id': double.infinity}),
-        const Cursor({'title': 'a', 'id': double.nan}),
+        // Read from text: a list, a map, a number beyond a float's range.
+        for (final json in [
+          '{"title":["a"],"id":3}',
+          '{"title":"a","id":{"x":3}}',
+          '{"title":"a","id":[]}',
+          '{"title":"a","id":1e999}',
+          '{"title":-1e999,"id":3}',
+        ])
+          Cursor.decode(
+            encoded(
+              '${json.substring(0, json.length - 1)},'
+              '"_pointsToNextItems":true}',
+            ),
+          )!,
       ]) {
         queries.clear();
         final page = await query().cursorPaginate(
@@ -1111,6 +1138,39 @@ void main() {
         );
         expect(page.toJson(), first.toJson(), reason: '${cursor.values}');
         expect(queries.single.sql, isNot(contains('WHERE')));
+      }
+    });
+
+    test('a cursor built in code is bound as it is', () async {
+      // A value a cursor read from text cannot hold: taken from a row and
+      // passed on in code, it is the value the statement binds.
+      final bytes = Uint8List.fromList([1, 2, 3]);
+      for (final value in <Object>[
+        bytes,
+        const <int>[1, 2],
+        const <String, Object?>{'a': 1},
+        double.infinity,
+        double.negativeInfinity,
+        const Duration(seconds: 1),
+      ]) {
+        late _TypedDriver driver;
+        final typed = _typed((name) => driver = _TypedDriver(name));
+        await typed
+            .table('items')
+            .orderBy('title')
+            .orderBy('id')
+            .cursorPaginate(
+              perPage: 2,
+              cursor: Cursor({'title': value, 'id': 3}),
+            );
+        expect(driver.statements, hasLength(1));
+        expect(driver.statements.single, contains('WHERE'));
+        expect(driver.bindings.single, [
+          same(value),
+          same(value),
+          3,
+          3,
+        ], reason: '${value.runtimeType}');
       }
     });
 
@@ -1491,7 +1551,23 @@ void main() {
     });
 
     test('so is each code a value\'s text raises', () async {
-      for (final code in PostgresDriver.refusedValueCodes) {
+      // A word for a number; a text that is no date, a date out of range,
+      // a zone offset out of range, an interval out of range; a number too
+      // large; a text outside the encoding, twice; a time zone name the
+      // server does not know.
+      const codes = [
+        '22P02',
+        '22007',
+        '22008',
+        '22009',
+        '22015',
+        '22003',
+        '22021',
+        '22P05',
+        '22023',
+      ];
+      expect(PostgresDriver.refusedValueCodes, codes.toSet());
+      for (final code in codes) {
         late _TypedDriver driver;
         final log = StringBuffer();
         final typed = _typed(
@@ -1516,7 +1592,7 @@ void main() {
         'one statement, and nothing is logged', () async {
       // Division by zero, a floating point exception, a logarithm's
       // argument, invalid JSON text, an array subscript, a string too
-      // long, a parameter value, the class without a condition, and an
+      // long, a substring error, the class without a condition, and an
       // error outside the class.
       for (final code in [
         '22012',
@@ -1525,7 +1601,7 @@ void main() {
         '22032',
         '2202E',
         '22001',
-        '22023',
+        '22011',
         '22000',
         'XX000',
       ]) {
@@ -1768,17 +1844,33 @@ void main() {
       }
     });
 
-    test('another date is held as the framework writes dates, to the '
-        'second', () async {
-      final (cursor, bound) = await nextAfter(
-        DateTime.utc(2026, 1, 2, 3, 4, 5, 678, 901),
-      );
-      expect(cursor.values, {'at': '2026-01-02 03:04:05', 'id': 1});
-      expect(bound, ['2026-01-02 03:04:05', '2026-01-02 03:04:05', 1, 2]);
+    test('another date is held as the framework writes dates, with its '
+        'fraction of a second when it has one', () async {
+      // The fraction is written as PostgreSQL writes one: the microseconds
+      // without trailing zeros, and nothing when it is zero.
+      for (final (date, text) in [
+        (DateTime.utc(2026, 1, 2, 3, 4, 5), '2026-01-02 03:04:05'),
+        (
+          DateTime.utc(2026, 1, 2, 3, 4, 5, 678, 901),
+          '2026-01-02 03:04:05.678901',
+        ),
+        (DateTime.utc(2026, 1, 2, 3, 4, 5, 500), '2026-01-02 03:04:05.5'),
+        (DateTime.utc(2026, 1, 2, 3, 4, 5, 0, 1), '2026-01-02 03:04:05.000001'),
+        (DateTime.utc(2026, 1, 2, 3, 4, 5, 120), '2026-01-02 03:04:05.12'),
+      ]) {
+        final (cursor, bound) = await nextAfter(date);
+        expect(cursor.values, {'at': text, 'id': 1});
+        expect(written(cursor), {
+          'at': text,
+          'id': 1,
+          '_pointsToNextItems': true,
+        });
+        expect(bound, [text, text, 1, 2]);
+      }
       // A local time is written in UTC, as a binding is.
-      final local = DateTime.fromMillisecondsSinceEpoch(1767323045000);
+      final local = DateTime.fromMicrosecondsSinceEpoch(1767323045250000);
       final (inUtc, _) = await nextAfter(local);
-      expect(inUtc.values['at'], formatDateTime(local));
+      expect(inUtc.values['at'], '${formatDateTime(local)}.25');
     });
 
     test('a BigInt is held as its digits', () async {
@@ -1816,8 +1908,9 @@ void main() {
       }
     });
 
-    test('a value a cursor cannot hold is a StateError naming the column, '
-        'on a page with rows', () async {
+    test('a value a cursor cannot be written with: the page is read, the '
+        'cursor holds the value and is bound in code as it is, and writing '
+        'it is a StateError naming the column', () async {
       for (final value in <Object>[
         Uint8List.fromList([1, 2, 3]),
         <String, Object?>{'a': 1},
@@ -1827,29 +1920,55 @@ void main() {
         const Duration(seconds: 1),
         Object(),
       ]) {
+        final kind = '${value.runtimeType}';
+        late _TypedDriver driver;
         final typed = _typed(
-          (name) => _TypedDriver(
+          (name) => driver = _TypedDriver(
             name,
             rows: [
               {'id': 1, 'at': value},
+              {'id': 2, 'at': value},
             ],
           ),
         );
-        // One row and a page size of 15: no cursor would be issued.
-        await expectLater(
-          typed.table('items').orderBy('id').orderBy('at').cursorPaginate(),
-          throwsA(
-            isA<StateError>().having(
-              (error) => error.message,
-              'message',
-              allOf(contains('[at]'), contains('cursorPaginate()')),
-            ),
-          ),
-          reason: '${value.runtimeType}',
+        QueryBuilder query() =>
+            typed.table('items').orderBy('at').orderBy('id');
+        // A page that issues no cursor is a page, and so is its body.
+        final whole = await query().cursorPaginate();
+        expect(whole.items, hasLength(2), reason: kind);
+        expect(whole.nextCursor, isNull, reason: kind);
+        expect(whole.toJson()['next_cursor'], isNull, reason: kind);
+
+        // A page that issues one holds the row's value in it.
+        final page = await query().cursorPaginate(perPage: 1);
+        expect(page.items, hasLength(1), reason: kind);
+        expect(page.nextCursor!.values['at'], same(value), reason: kind);
+        // Passed on in code it is what the next statement binds.
+        final next = await query().cursorPaginate(
+          perPage: 1,
+          cursor: page.nextCursor,
         );
-        // Not ordered by, the column is no concern of the cursor.
-        final page = await typed.table('items').orderBy('id').cursorPaginate();
-        expect(page.items, hasLength(1));
+        expect(driver.bindings.last, [
+          same(value),
+          same(value),
+          1,
+          2,
+        ], reason: kind);
+        expect(next.previousCursor!.values['at'], same(value), reason: kind);
+
+        // Written for a client, it is the error that names the column.
+        final refusal = throwsA(
+          isA<StateError>().having(
+            (error) => error.message,
+            'message',
+            allOf(contains('[at]'), contains('cannot be written')),
+          ),
+        );
+        expect(() => page.nextCursor!.encode(), refusal, reason: kind);
+        expect(page.toJson, refusal, reason: kind);
+        expect(() => page.nextPageUrl, refusal, reason: kind);
+        expect(() => page.toResponse(Request.fake()), refusal, reason: kind);
+        expect(() => next.previousPageUrl, refusal, reason: kind);
       }
     });
 
@@ -1916,11 +2035,12 @@ void main() {
     });
 
     test('a cursor built in code encodes a date and a BigInt the same way, '
-        'and refuses what JSON cannot hold', () {
+        'and writes numbers, text, booleans and null only', () {
       expect(
         written(
           Cursor({
             'at': DateTime.utc(2026, 1, 2, 3, 4, 5, 678),
+            'whole': DateTime.utc(2026, 1, 2, 3, 4, 5),
             'pg': DatabaseDateTime(
               DateTime.utc(2026),
               '2026-01-01 00:00:00+00',
@@ -1930,21 +2050,35 @@ void main() {
           }),
         ),
         {
-          'at': '2026-01-02 03:04:05',
+          'at': '2026-01-02 03:04:05.678',
+          'whole': '2026-01-02 03:04:05',
           'pg': '2026-01-01 00:00:00+00',
           'n': '1${'0' * 30}',
           'id': 7,
           '_pointsToNextItems': true,
         },
       );
-      for (final value in [double.nan, const Duration(seconds: 1), Object()]) {
+      // What would be read back as no value of a column, or not at all.
+      for (final value in <Object>[
+        double.nan,
+        double.negativeInfinity,
+        Uint8List.fromList([1, 2]),
+        const <int>[1, 2],
+        const <Object?>[],
+        const <String, Object?>{'a': 1},
+        const Duration(seconds: 1),
+        Object(),
+      ]) {
         expect(
-          () => Cursor({'at': value}).encode(),
+          () => Cursor({'id': 1, 'at': value}).encode(),
           throwsA(
             isA<StateError>().having(
               (error) => error.message,
               'message',
-              contains('A cursor cannot hold'),
+              allOf(
+                contains('A cursor cannot be written with the value of [at]'),
+                isNot(contains('Instance of')),
+              ),
             ),
           ),
           reason: '${value.runtimeType}',

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
@@ -490,4 +491,356 @@ void main() {
       }
     });
   });
+
+  group('an ordered column of any storage class (SQLite)', () {
+    const kinds = [
+      'integer',
+      'big',
+      'real',
+      'infinite',
+      'text',
+      'blob',
+      'null',
+    ];
+    const types = ['INTEGER', 'REAL', 'TEXT', 'BLOB', 'NUMERIC', ''];
+
+    test('generated tables: a walk with the cursor passed on in code reads '
+        'each page once and ends; over an order the key makes unique, '
+        'without NULL, it visits every row, there and back; and a cursor '
+        'is written for a client, or is the error that names its '
+        'column', () async {
+      final random = Random(20261201);
+      var walks = 0;
+      var whole = 0;
+      var written = 0;
+      var refused = 0;
+      for (var table = 0; table < 90; table++) {
+        final db = _sqlite();
+        final typeV = types[random.nextInt(types.length)];
+        final typeW = types[random.nextInt(types.length)];
+        await db.unprepared(
+          'CREATE TABLE t ("id" INTEGER PRIMARY KEY, "v" $typeV, "w" $typeW)',
+        );
+        // One class, or a mix of two or three, in each column.
+        List<String> pick() => [
+          for (var i = 1 + random.nextInt(3); i > 0; i--)
+            kinds[random.nextInt(kinds.length)],
+        ];
+        final ofV = pick();
+        final ofW = pick();
+        final count = 1 + random.nextInt(8);
+        for (var id = 1; id <= count; id++) {
+          await db.table('t').insert([
+            {
+              'id': id,
+              'v': _stored(random, ofV[random.nextInt(ofV.length)]),
+              'w': _stored(random, ofW[random.nextInt(ofW.length)]),
+            },
+          ]);
+        }
+        for (final order in const [
+          [('v', 'asc')],
+          [('v', 'desc')],
+          [('v', 'asc'), ('id', 'asc')],
+          [('v', 'desc'), ('id', 'desc')],
+          [('v', 'desc'), ('w', 'asc'), ('id', 'asc')],
+          [('w', 'asc'), ('v', 'desc'), ('id', 'desc')],
+        ]) {
+          QueryBuilder query() {
+            var builder = db.table('t');
+            for (final (column, direction) in order) {
+              builder = builder.orderBy(column, direction);
+            }
+            return builder;
+          }
+
+          final all = await query().get();
+          final unique =
+              order.last.$1 == 'id' &&
+              all.every((row) => order.every((entry) => row[entry.$1] != null));
+          for (final perPage in [1, 2, 3, count + 1]) {
+            final label =
+                'v $typeV $ofV, w $typeW $ofW, $count rows, order $order, '
+                'page size $perPage';
+            walks++;
+
+            /// The page of [cursor] passed on in code; and, read from the
+            /// text a client would send back, the same page, or the error.
+            Future<CursorPaginator<_Row>> read(Cursor? cursor) async {
+              final page = await query().cursorPaginate(
+                perPage: perPage,
+                cursor: cursor,
+              );
+              if (cursor == null) {
+                return page;
+              }
+              final plain = order.every((entry) {
+                final value = cursor.values[entry.$1];
+                return value == null ||
+                    value is String ||
+                    value is int ||
+                    (value is double && value.isFinite);
+              });
+              if (plain) {
+                written++;
+                final sent = await query().cursorPaginate(
+                  perPage: perPage,
+                  cursor: _sent(cursor),
+                );
+                expect(
+                  [for (final row in sent.items) row['id']],
+                  [for (final row in page.items) row['id']],
+                  reason: '$label: the page of the cursor as text',
+                );
+              } else {
+                refused++;
+                expect(
+                  cursor.encode,
+                  throwsA(
+                    isA<StateError>().having(
+                      (error) => error.message,
+                      'message',
+                      anyOf(contains('[v]'), contains('[w]')),
+                    ),
+                  ),
+                  reason: label,
+                );
+              }
+              return page;
+            }
+
+            final forward = <List<Object?>>[];
+            final backward = <List<Object?>>[];
+            void add(List<List<Object?>> pages, CursorPaginator<_Row> page) {
+              final ids = [for (final row in page.items) row['id']];
+              expect(
+                pages.map((seen) => '$seen'),
+                isNot(contains('$ids')),
+                reason: '$label: a page comes twice',
+              );
+              pages.add(ids);
+              expect(pages.length, lessThanOrEqualTo(count + 2), reason: label);
+            }
+
+            var page = await read(null);
+            add(forward, page);
+            while (page.nextCursor != null) {
+              page = await read(page.nextCursor);
+              add(forward, page);
+            }
+            while (page.previousCursor != null) {
+              page = await read(page.previousCursor);
+              add(backward, page);
+            }
+            if (unique) {
+              whole++;
+              expect(forward.expand((ids) => ids), [
+                for (final row in all) row['id'],
+              ], reason: '$label: forward');
+              expect(
+                backward,
+                forward.reversed.skip(1),
+                reason: '$label: back',
+              );
+            }
+          }
+        }
+        await db.closeAll();
+      }
+      // The generator reaches each of the three.
+      expect(walks, 90 * 6 * 4);
+      expect(whole, greaterThan(200));
+      expect(written, greaterThan(1000));
+      expect(refused, greaterThan(100));
+    });
+  });
+
+  group('a driver whose rows hold a plain DateTime', () {
+    test('generated rows microseconds apart: a walk through cursors as '
+        'text shows no page twice, ends, and visits every row, there and '
+        'back', () async {
+      final random = Random(20261202);
+      for (var run = 0; run < 120; run++) {
+        final count = 1 + random.nextInt(9);
+        // A few distinct times inside one second, so rows share one, and
+        // steps of one microsecond.
+        final offsets = [
+          for (var i = 0; i < 4; i++)
+            [0, 1, 2, 10, 100, 1000, 500000, 999999][random.nextInt(8)],
+        ];
+        final times = [
+          for (var i = 0; i < count; i++)
+            DateTime.utc(2026, 1, 1, 10).add(
+              Duration(microseconds: offsets[random.nextInt(offsets.length)]),
+            ),
+        ];
+        final db = DatabaseManager(
+          const DatabaseConfig(
+            defaultConnection: 'pgsql',
+            connections: {
+              'pgsql': ConnectionConfig(driver: 'pgsql', database: 'x'),
+            },
+          ),
+          drivers: {'pgsql': (name, _) => _Moments(name, times)},
+        );
+        final timeOrder = random.nextBool() ? 'asc' : 'desc';
+        final idOrder = random.nextBool() ? 'asc' : 'desc';
+        final perPage = 1 + random.nextInt(4);
+        final label =
+            'times $offsets of $count rows, seen_at $timeOrder, id $idOrder, '
+            'page size $perPage';
+        QueryBuilder query() => db
+            .table('moments')
+            .orderBy('seen_at', timeOrder)
+            .orderBy('id', idOrder);
+        final all = [for (final row in await query().get()) row['id']];
+        expect(all, hasLength(count), reason: label);
+
+        final forward = <List<Object?>>[];
+        final backward = <List<Object?>>[];
+        void add(List<List<Object?>> pages, CursorPaginator<_Row> page) {
+          final ids = [for (final row in page.items) row['id']];
+          expect(
+            pages.map((seen) => '$seen'),
+            isNot(contains('$ids')),
+            reason: '$label: a page comes twice',
+          );
+          pages.add(ids);
+          expect(pages.length, lessThanOrEqualTo(count + 2), reason: label);
+        }
+
+        var page = await query().cursorPaginate(perPage: perPage);
+        add(forward, page);
+        while (page.nextCursor != null) {
+          expect(page.nextCursor!.values['seen_at'], isA<String>());
+          page = await query().cursorPaginate(
+            perPage: perPage,
+            cursor: _sent(page.nextCursor),
+          );
+          add(forward, page);
+        }
+        while (page.previousCursor != null) {
+          page = await query().cursorPaginate(
+            perPage: perPage,
+            cursor: _sent(page.previousCursor),
+          );
+          add(backward, page);
+        }
+        expect(forward.expand((ids) => ids), all, reason: '$label: forward');
+        expect(backward, forward.reversed.skip(1), reason: '$label: back');
+      }
+    });
+  });
+}
+
+/// A value of the storage class [kind] for a generated SQLite table (a NaN
+/// is stored as NULL).
+Object? _stored(Random random, String kind) => switch (kind) {
+  'integer' => random.nextInt(7) - 3,
+  'big' => const [
+    9007199254740993,
+    -9007199254740993,
+    9223372036854775807,
+    -9223372036854775808,
+    4611686018427387904,
+  ][random.nextInt(5)],
+  'real' => (random.nextInt(9) - 4) / 4 + (random.nextBool() ? 0.1 : 0),
+  'infinite' => const [
+    double.infinity,
+    double.negativeInfinity,
+    double.nan,
+  ][random.nextInt(3)],
+  'text' => const [
+    'a',
+    'b',
+    'B',
+    'a"q',
+    r'c\d',
+    '',
+    ' lead',
+    '10',
+    '9',
+    '1e3',
+    'z/y',
+    '2026-01-01 10:00:00.5',
+  ][random.nextInt(12)],
+  'blob' => Uint8List.fromList([
+    for (var i = random.nextInt(3); i >= 0; i--) random.nextInt(4) * 80,
+  ]),
+  _ => null,
+};
+
+/// A PostgreSQL-dialect database of one table whose rows hold a plain
+/// [DateTime] in `seen_at` (ids from 1). It answers a statement ordered by
+/// `seen_at` and `id`, with or without the conditions of a cursor: a bound
+/// text is read as a timestamp, as a server reads one.
+final class _Moments implements DatabaseDriver {
+  _Moments(this.name, this.times);
+
+  @override
+  final String name;
+
+  final List<DateTime> times;
+
+  @override
+  SqlDialect get dialect => SqlDialect.postgres;
+
+  @override
+  bool get isConnected => true;
+
+  @override
+  Future<void> connect() async {}
+
+  @override
+  Future<void> close() async {}
+
+  static final RegExp _order = RegExp(
+    r'ORDER BY "seen_at" (ASC|DESC), "id" (ASC|DESC)',
+  );
+  static final RegExp _where = RegExp(
+    r'WHERE \("seen_at" ([<>]) \$1 OR \("seen_at" = \$2 AND '
+    r'\("id" ([<>]) \$3\)\)\)',
+  );
+
+  @override
+  Future<List<Map<String, Object?>>> select(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) async {
+    final order = _order.firstMatch(sql)!;
+    final timeSign = order[1] == 'ASC' ? 1 : -1;
+    final idSign = order[2] == 'ASC' ? 1 : -1;
+    var rows = [for (final (index, time) in times.indexed) (index + 1, time)]
+      ..sort((a, b) {
+        final byTime = a.$2.compareTo(b.$2) * timeSign;
+        return byTime != 0 ? byTime : a.$1.compareTo(b.$1) * idSign;
+      });
+    var limit = rows.length;
+    if (sql.contains('WHERE')) {
+      final where = _where.firstMatch(sql)!;
+      final from = DateTime.parse(
+        '${'${bindings[0]}'.replaceFirst(' ', 'T')}Z',
+      );
+      expect(bindings[1], bindings[0]);
+      final id = bindings[2]! as int;
+      bool beyond(int compared, String operator) =>
+          operator == '>' ? compared > 0 : compared < 0;
+      rows = [
+        for (final row in rows)
+          if (beyond(row.$2.compareTo(from), where[1]!) ||
+              (row.$2.isAtSameMomentAs(from) &&
+                  beyond(row.$1.compareTo(id), where[2]!)))
+            row,
+      ];
+    }
+    if (sql.contains('LIMIT')) {
+      limit = bindings.last! as int;
+    }
+    return [
+      for (final (id, time) in rows.take(limit)) {'id': id, 'seen_at': time},
+    ];
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

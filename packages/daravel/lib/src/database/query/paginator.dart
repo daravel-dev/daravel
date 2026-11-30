@@ -414,13 +414,26 @@ final class SimplePaginator<T> extends _UrlPaginator
 final class Cursor {
   /// The position after (or before, unless [pointsToNext]) the row whose
   /// ordered columns hold [values].
-  const Cursor(this.values, {this.pointsToNext = true});
+  const Cursor(this.values, {this.pointsToNext = true}) : _decoded = false;
+
+  /// A cursor read from text ([decode]).
+  const Cursor._decoded(this.values, this.pointsToNext) : _decoded = true;
 
   /// The ordered columns' values of the row the cursor points past.
+  ///
+  /// A cursor that `cursorPaginate()` makes holds each value as the row
+  /// holds it, except a date and a [BigInt], which it holds as text
+  /// ([held]). Passed on in code (`cursorPaginate(cursor: page.nextCursor)`)
+  /// the values are bound as they are; [encode] writes numbers, text,
+  /// booleans and null only.
   final Map<String, Object?> values;
 
   /// Whether the cursor reads forward (the next page) or backward.
   final bool pointsToNext;
+
+  /// Whether the values were read from text, where a list, a map or a
+  /// number that is not finite is not the value of a column ([forColumns]).
+  final bool _decoded;
 
   /// The cursor in a `?cursor=` value, or null when there is none: the
   /// value is missing, is not base64 of a JSON object, or the object has no
@@ -447,7 +460,7 @@ final class Cursor {
       return null;
     }
     final direction = decoded.remove(_direction);
-    return Cursor(decoded, pointsToNext: _phpTruthy(direction));
+    return Cursor._decoded(decoded, _phpTruthy(direction));
   }
 
   static const String _direction = '_pointsToNextItems';
@@ -461,91 +474,94 @@ final class Cursor {
     _ => true,
   };
 
-  /// This cursor when a query ordered by [columns] can read it: it holds,
-  /// for each of them, a value a column holds (`null`, a string, a bool or
-  /// a finite number; a list or a map is none). Otherwise null, which a
-  /// paginator reads as no cursor. Other entries are ignored.
+  /// This cursor when a query ordered by [columns] can read it: it has an
+  /// entry for each of them. Otherwise null, which a paginator reads as no
+  /// cursor. Other entries are ignored.
+  ///
+  /// A cursor read from text ([decode]) must also hold, for each of them, a
+  /// value a column holds: `null`, a string, a bool or a finite number. A
+  /// list, a map or a number that is not finite makes it no cursor. The
+  /// values of a cursor built in code are taken as they are.
   @internal
   Cursor? forColumns(Iterable<String> columns) {
     for (final column in columns) {
       if (!values.containsKey(column)) {
         return null;
       }
-      final value = values[column];
-      if (value is Iterable<Object?> ||
-          value is Map<Object?, Object?> ||
-          (value is double && !value.isFinite)) {
+      if (_decoded && !_written(values[column])) {
         return null;
       }
     }
     return this;
   }
 
-  /// [value], a row's entry under the ordered column [column], as a cursor
-  /// holds it: a primitive, as Laravel's `ensureParameterIsPrimitive` makes
-  /// a cursor parameter one.
-  ///
-  /// `null`, a string, a bool, an integer and a finite float are held as
-  /// they are. A date is held as text: a [DatabaseDateTime] (PostgreSQL's
-  /// date, timestamp and timestamptz columns) as the database's own text
-  /// of it, fractional seconds and offset included, and any other
-  /// [DateTime] as the framework writes dates (`yyyy-MM-dd HH:mm:ss` in
-  /// UTC, [formatDateTime], which has no fraction of a second). A [BigInt]
-  /// (an unsigned BIGINT of MySQL above the range of an `int`) is held as
-  /// its digits.
-  ///
-  /// Any other value (bytes of a binary column, a decoded JSON column, an
-  /// array, a time of day or an interval object, a float that is not
-  /// finite) is a [StateError]: such a column cannot be an ordered column
-  /// of `cursorPaginate()`.
-  @internal
-  static Object? valueOf(String column, Object? value) {
-    final held = _held(value);
-    if (held == null ||
-        held is String ||
-        held is bool ||
-        held is int ||
-        (held is double && held.isFinite)) {
-      return held;
-    }
-    throw StateError(
-      'cursorPaginate() cannot order by [$column]: a cursor cannot hold its '
-      'value, ${_kind(value)}. An ordered column holds numbers, text, '
-      'booleans or dates.',
-    );
-  }
+  /// Whether [value] is one [encode] writes and [decode] reads back as the
+  /// value of a column: `null`, a string, a bool, an integer or a finite
+  /// float.
+  static bool _written(Object? value) =>
+      value == null ||
+      value is String ||
+      value is bool ||
+      value is int ||
+      (value is double && value.isFinite);
 
-  /// A date as its text and a [BigInt] as its digits ([valueOf]); any other
-  /// value as it is.
-  static Object? _held(Object? value) => switch (value) {
+  /// [value], a row's entry under an ordered column, as a cursor that
+  /// `cursorPaginate()` makes holds it. Laravel's
+  /// `ensureParameterIsPrimitive` makes a cursor parameter a primitive the
+  /// same way.
+  ///
+  /// A date is held as text: a [DatabaseDateTime] (PostgreSQL's date,
+  /// timestamp and timestamptz columns) as the database's own text of it,
+  /// fractional seconds and offset included, and any other [DateTime] as
+  /// the framework writes dates (`yyyy-MM-dd HH:mm:ss` in UTC,
+  /// [formatDateTime]) followed, when it has a fraction of a second, by
+  /// `.` and its microseconds without trailing zeros. A [BigInt] (an
+  /// unsigned BIGINT of MySQL above the range of an `int`) is held as its
+  /// digits. Any other value is held as it is.
+  @internal
+  static Object? held(Object? value) => switch (value) {
     final DatabaseDateTime date => date.text,
-    final DateTime date => formatDateTime(date),
+    final DateTime date => '${formatDateTime(date)}${_fraction(date)}',
     final BigInt number => '$number',
     _ => value,
   };
 
-  /// What [value] is, in the message of a value a cursor cannot hold.
-  static String _kind(Object? value) => value is double
-      ? 'a number that is not finite'
-      : 'a ${value.runtimeType}';
-
-  /// The cursor as a URL-safe base64 string, as Laravel encodes it. A date
-  /// and a [BigInt] among the [values] are written as [valueOf] holds them;
-  /// a value JSON cannot hold is a [StateError].
-  String encode() {
-    final String json;
-    try {
-      json = phpJsonEncode(<String, Object?>{
-        for (final MapEntry(:key, :value) in values.entries) key: _held(value),
-        _direction: pointsToNext,
-      });
-    } on JsonUnsupportedObjectError catch (error) {
-      throw StateError(
-        'A cursor cannot hold ${_kind(error.unsupportedObject)}: its values '
-        'are numbers, text, booleans, dates or null.',
-      );
+  /// The fraction of a second of [date] as PostgreSQL writes one: nothing
+  /// when it is zero, else `.` and the microseconds without trailing zeros.
+  static String _fraction(DateTime date) {
+    final micros = date.millisecond * 1000 + date.microsecond;
+    if (micros == 0) {
+      return '';
     }
-    return base64Url.encode(utf8.encode(json)).replaceAll('=', '');
+    final digits = micros.toString().padLeft(6, '0');
+    return '.${digits.replaceFirst(RegExp(r'0+$'), '')}';
+  }
+
+  /// The cursor as a URL-safe base64 string, as Laravel encodes it.
+  ///
+  /// It writes numbers, text, booleans and null, and a date and a [BigInt]
+  /// as [held] holds them. An entry of any other value (bytes, a list, a
+  /// map, an object of a driver, a number that is not finite) is a
+  /// [StateError] that names the entry: [decode] would not read it back as
+  /// the value of a column.
+  String encode() {
+    final written = <String, Object?>{};
+    for (final MapEntry(:key, :value) in values.entries) {
+      final entry = held(value);
+      if (!_written(entry)) {
+        throw StateError(
+          'A cursor cannot be written with the value of [$key], '
+          '${value is double ? 'a number that is not finite' : 'a ${value.runtimeType}'}: '
+          'it writes numbers, text, booleans, dates and null. Order by a '
+          'column that holds those to hand the cursor to a client.',
+        );
+      }
+      written[key] = entry;
+    }
+    written[_direction] = pointsToNext;
+    return base64Url
+        .encode(utf8.encode(phpJsonEncode(written)))
+        .replaceAll('=', '');
   }
 }
 
@@ -588,6 +604,13 @@ final class CursorPaginator<T> extends _UrlPaginator
       ? null
       : _build(<String, String>{...query, cursorName: cursor.encode()});
 
+  /// The page as Laravel's `CursorPaginator` writes it, each cursor encoded
+  /// ([Cursor.encode]). A cursor whose value cannot be written (the first
+  /// or the last row of the page holds bytes, a list, a map, an object of a
+  /// driver or a number that is not finite in an ordered column) is a
+  /// [StateError] here, and so in [nextPageUrl], [previousPageUrl] and
+  /// [toResponse]; [nextCursor] and [previousCursor] hold it for a walk in
+  /// code.
   @override
   Map<String, Object?> toJson() => {
     'data': items,
