@@ -36,7 +36,8 @@ Probe _probe(List<String> hidden, List<String> visible) {
     ..setAttr('name', 'Ann')
     ..setAttr('email', 'ann@example.com')
     ..setAttr('password', 'secret')
-    ..setRelation('posts', <Object?>[]);
+    ..setRelation('posts', <Object?>[])
+    ..setRelation('blogPosts', <Object?>[]);
 }
 
 /// What a model's JSON holds under `hidden`, `visible`, `makeVisible` and
@@ -57,7 +58,7 @@ void main() {
 
   test('the golden is from Laravel 13, with every row', () {
     expect(golden['laravel'], startsWith('13.'));
-    expect(rows, hasLength(380));
+    expect(rows, hasLength(936));
   });
 
   test('the keys of toJson are those of Eloquent toArray, in order', () {
@@ -104,6 +105,7 @@ void main() {
       'password': 'secret',
       'label': 'label of Ann',
       'posts': <Object?>[],
+      'blog_posts': <Object?>[],
     });
   });
 
@@ -120,6 +122,7 @@ void main() {
         'password',
         'label',
         'posts',
+        'blog_posts',
       ]);
     }
   });
