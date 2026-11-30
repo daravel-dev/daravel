@@ -337,6 +337,8 @@ sections:
       - { php: "Model::automaticallyEagerLoadRelationships()", dart: "Model.automaticallyEagerLoad = true", symbol: Model.automaticallyEagerLoad, note: "through load and loadMissing: related never queries" }
       - { php: "->withRelationshipAutoloading()", dart: ".withRelationshipAutoloading()", symbol: ModelQuery.withRelationshipAutoloading }
       - { php: "$model->toArray() / toJson()", dart: "model.toJson()", symbol: Model.toJson }
+      - { php: "$model->makeVisible(['password']) / makeHidden(['email'])", dart: "model.makeVisible(['password']) / makeHidden(['email'])", symbol: Model.makeVisible, note: "For one instance, and on a ModelCollection for each of its models. As in Eloquent, makeVisible takes the names out of what is hidden and adds them to the visible list only when the model has one, so the other attributes stay. There is no setVisible, setHidden, mergeVisible, mergeHidden, makeVisibleIf or makeHiddenIf." }
+      - { php: "$model->append(['label'])", dart: "model.append(['label'])", symbol: Model.append, note: "Adds accessors to toJson for one instance; hidden and visible still apply to them." }
       - { php: "ModelNotFoundException", dart: "ModelNotFoundException", symbol: ModelNotFoundException }
 
   - name: Database
@@ -572,3 +574,4 @@ missing:
   - { php: "optional() helper", plan: "Not planned: Dart has ?. and ??" }
   - { php: "app() / route() / url() global helpers", plan: "Use App.make<T>(), router.url(...); a global app() would be shadowed by the idiomatic app variable" }
   - { php: "dd() / dump()", plan: "Not planned: use print or Log in development" }
+  - { php: "$table->...->virtualAs() / storedAs() (generated columns)", plan: "Not yet (issue 478). Until then write the column with DB.statement in the migration; the SQL differs per database" }
