@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -30,61 +31,169 @@ final class PhpObject {
   String toString() => 'PhpObject($className, $properties)';
 }
 
+/// The deepest nesting of arrays and objects [phpSerialize] writes and
+/// [phpUnserialize] reads: 1024 levels, twice the depth of the JSON input
+/// the framework accepts by default (`HTTP_JSON_MAX_DEPTH`, 512), so a
+/// value built from request input and wrapped by application code is
+/// written and read. A value nested deeper is refused with the error each
+/// has for a value it does not handle ([ArgumentError], [FormatException]).
+///
+/// PHP's own default is 4096 (`unserialize_max_depth`): a value a PHP
+/// application wrote with 1025 to 4096 levels is not read here. The levels
+/// are counted as PHP counts them, except in two places: an empty array is
+/// a level here and none in PHP, and an array standing where a key is
+/// expected is opened, and counted, before the key is refused, while PHP
+/// refuses it at its head.
+const int phpSerializeMaxDepth = 1024;
+
 /// PHP `serialize()` of [value]: `null`, `bool`, `int`, `double`, `String`,
 /// `List` (an array with keys 0..n-1), `Map` (an array; a key that is a
 /// canonical decimal integer becomes an integer key, as PHP does) and
 /// [PhpObject]. Strings count UTF-8 bytes. Anything else throws
-/// [ArgumentError].
+/// [ArgumentError], as does a value whose lists, maps and objects nest
+/// deeper than [phpSerializeMaxDepth] levels, and one in which a list, map
+/// or object holds itself (the error says which of the two; a list, map or
+/// object that holds itself only through more than [phpSerializeMaxDepth]
+/// others is refused as nested too deep). What holds what is told by
+/// identity, never by `==`. A value that appears several times without
+/// holding itself is written each time.
 String phpSerialize(Object? value) {
   final out = StringBuffer();
   _write(out, value);
   return out.toString();
 }
 
-void _write(StringBuffer out, Object? value) {
-  switch (value) {
-    case null:
-      out.write('N;');
-    case bool():
-      out.write(value ? 'b:1;' : 'b:0;');
-    case int():
-      out.write('i:$value;');
-    case double():
-      out
-        ..write('d:')
-        ..write(_double(value))
-        ..write(';');
-    case String():
-      _writeString(out, value);
-    case List():
-      out.write('a:${value.length}:{');
-      for (var i = 0; i < value.length; i++) {
-        out.write('i:$i;');
-        _write(out, value[i]);
+/// Writes [root]. The arrays and objects being written are kept in a list,
+/// innermost last.
+void _write(StringBuffer out, Object? root) {
+  final open = <_Writing>[];
+  // The lists, maps and objects of [open] themselves, by identity.
+  final inside = HashSet<Object>.identity();
+  var value = root;
+  while (true) {
+    switch (value) {
+      case null:
+        out.write('N;');
+      case bool():
+        out.write(value ? 'b:1;' : 'b:0;');
+      case int():
+        out.write('i:$value;');
+      case double():
+        out
+          ..write('d:')
+          ..write(_double(value))
+          ..write(';');
+      case String():
+        _writeString(out, value);
+      case List():
+        out.write('a:${value.length}:{');
+        _open(open, inside, _Writing.list(value));
+      case Map():
+        out.write('a:${value.length}:{');
+        _open(open, inside, _Writing.map(value));
+      case PhpObject(:final className, :final properties):
+        out.write('O:${utf8.encode(className).length}:"$className":');
+        out.write('${properties.length}:{');
+        _open(open, inside, _Writing.object(value));
+      default:
+        throw ArgumentError.value(
+          value,
+          'value',
+          'cannot be PHP-serialized (${value.runtimeType}); convert it to a '
+              'map, list, string, number, bool or null first',
+        );
+    }
+    // What is written next: the value of the next entry of the innermost
+    // array or object. One without an entry left is closed.
+    while (true) {
+      if (open.isEmpty) {
+        return;
+      }
+      final innermost = open.last;
+      if (innermost.moveNext(out)) {
+        value = innermost.value;
+        break;
       }
       out.write('}');
-    case Map():
-      out.write('a:${value.length}:{');
-      for (final entry in value.entries) {
-        _writeKey(out, entry.key);
-        _write(out, entry.value);
+      inside.remove(open.removeLast().source);
+    }
+  }
+}
+
+void _open(List<_Writing> open, Set<Object> inside, _Writing level) {
+  // Already one of the lists, maps or objects it is inside: it holds
+  // itself, and writing it would never end.
+  if (!inside.add(level.source)) {
+    throw ArgumentError(
+      'The value cannot be PHP-serialized: a list, map or object in it '
+      'holds itself',
+    );
+  }
+  if (open.length >= phpSerializeMaxDepth) {
+    throw ArgumentError(
+      'The value cannot be PHP-serialized: its lists, maps and objects nest '
+      'deeper than $phpSerializeMaxDepth levels',
+    );
+  }
+  open.add(level);
+}
+
+/// An array or object being written: the entries it has left.
+final class _Writing {
+  _Writing.list(List<Object?> this._list)
+    : source = _list,
+      _entries = null,
+      _object = false;
+
+  _Writing.map(Map<Object?, Object?> map)
+    : source = map,
+      _list = null,
+      _entries = map.entries.iterator,
+      _object = false;
+
+  _Writing.object(PhpObject object)
+    : source = object,
+      _list = null,
+      _entries = object.properties.entries.iterator,
+      _object = true;
+
+  /// The list, map or [PhpObject] being written.
+  final Object source;
+
+  final List<Object?>? _list;
+  final Iterator<MapEntry<Object?, Object?>>? _entries;
+
+  /// Whether the keys are property names (always strings) or array keys.
+  final bool _object;
+  int _index = 0;
+
+  /// The value of the entry whose key [moveNext] wrote.
+  Object? value;
+
+  /// Writes the key of the next entry and holds its [value]; false when no
+  /// entry is left.
+  bool moveNext(StringBuffer out) {
+    final list = _list;
+    if (list != null) {
+      if (_index >= list.length) {
+        return false;
       }
-      out.write('}');
-    case PhpObject(:final className, :final properties):
-      out.write('O:${utf8.encode(className).length}:"$className":');
-      out.write('${properties.length}:{');
-      for (final entry in properties.entries) {
-        _writeString(out, entry.key);
-        _write(out, entry.value);
-      }
-      out.write('}');
-    default:
-      throw ArgumentError.value(
-        value,
-        'value',
-        'cannot be PHP-serialized (${value.runtimeType}); convert it to a '
-            'map, list, string, number, bool or null first',
-      );
+      out.write('i:$_index;');
+      value = list[_index++];
+      return true;
+    }
+    final entries = _entries!;
+    if (!entries.moveNext()) {
+      return false;
+    }
+    final entry = entries.current;
+    if (_object) {
+      _writeString(out, entry.key as String);
+    } else {
+      _writeKey(out, entry.key);
+    }
+    value = entry.value;
+    return true;
   }
 }
 
@@ -146,7 +255,10 @@ String _double(double value) {
 /// order become a `List`, other arrays a `Map<String, Object?>` (integer
 /// keys as decimal strings), objects a [PhpObject]. References (`r:`,
 /// `R:`) and `Serializable` payloads (`C:`) throw [FormatException], as
-/// does any malformed input.
+/// does any malformed input (a length below zero or past the end of the
+/// input among them) and a value whose arrays and objects nest deeper than
+/// [phpSerializeMaxDepth] levels. It throws nothing else, whatever [data]
+/// is.
 Object? phpUnserialize(String data) {
   final reader = _Reader(utf8.encode(data));
   final value = reader.read();
@@ -184,105 +296,105 @@ final class _Reader {
   final Uint8List bytes;
   int offset = 0;
 
+  /// Reads one value. The arrays and objects being read are kept in a list,
+  /// innermost last.
   Object? read() {
-    final type = _next();
-    switch (type) {
-      case 0x4E: // N;
-        _expect(0x3B);
-        return null;
-      case 0x62: // b:1;
-        _expect(0x3A);
-        final value = _digits();
-        _expect(0x3B);
-        return value != '0';
-      case 0x69: // i:42;
-        _expect(0x3A);
-        final value = _digits();
-        _expect(0x3B);
-        return int.parse(value);
-      case 0x64: // d:1.5;
-        _expect(0x3A);
-        final start = offset;
-        while (offset < bytes.length && bytes[offset] != 0x3B) {
-          offset++;
-        }
-        final text = ascii.decode(bytes.sublist(start, offset));
-        _expect(0x3B);
-        return switch (text) {
-          'NAN' => double.nan,
-          'INF' => double.infinity,
-          '-INF' => double.negativeInfinity,
-          _ => double.parse(text),
-        };
-      case 0x73: // s:5:"hello";
-        _expect(0x3A);
-        final value = _string();
-        _expect(0x3B);
-        return value;
-      case 0x61: // a:2:{...}
-        _expect(0x3A);
-        final count = int.parse(_digits());
-        _expect(0x3A);
-        _expect(0x7B);
-        final entries = <(Object, Object?)>[];
-        for (var i = 0; i < count; i++) {
-          final key = read();
-          if (key is! int && key is! String) {
-            throw FormatException(
-              'Array key is not int or string',
-              null,
-              offset,
-            );
+    final open = <_Reading>[];
+    while (true) {
+      Object? value;
+      // False for an array or object that was just opened: its entries are
+      // read before it is a value.
+      var whole = true;
+      final type = _next();
+      switch (type) {
+        case 0x4E: // N;
+          _expect(0x3B);
+        case 0x62: // b:1;
+          _expect(0x3A);
+          final digits = _digits();
+          _expect(0x3B);
+          value = digits != '0';
+        case 0x69: // i:42;
+          _expect(0x3A);
+          final digits = _digits();
+          _expect(0x3B);
+          value = int.parse(digits);
+        case 0x64: // d:1.5;
+          _expect(0x3A);
+          final start = offset;
+          while (offset < bytes.length && bytes[offset] != 0x3B) {
+            offset++;
           }
-          entries.add((key!, read()));
+          final text = ascii.decode(bytes.sublist(start, offset));
+          _expect(0x3B);
+          value = switch (text) {
+            'NAN' => double.nan,
+            'INF' => double.infinity,
+            '-INF' => double.negativeInfinity,
+            _ => double.parse(text),
+          };
+        case 0x73: // s:5:"hello";
+          _expect(0x3A);
+          final text = _string();
+          _expect(0x3B);
+          value = text;
+        case 0x61: // a:2:{...}
+          _expect(0x3A);
+          final count = int.parse(_digits());
+          _expect(0x3A);
+          _expect(0x7B);
+          _open(open, _Reading(count, null));
+          whole = false;
+        case 0x4F: // O:8:"stdClass":1:{s:1:"a";i:1;}
+          _expect(0x3A);
+          final className = _string();
+          _expect(0x3A);
+          final count = int.parse(_digits());
+          _expect(0x3A);
+          _expect(0x7B);
+          _open(open, _Reading(count, className));
+          whole = false;
+        case 0x43 || 0x72 || 0x52:
+          throw FormatException(
+            'Unsupported serialized value "${String.fromCharCode(type)}:" '
+            '(Serializable payload or reference)',
+            null,
+            offset - 1,
+          );
+        default:
+          throw FormatException('Not a PHP serialized value', null, offset - 1);
+      }
+      // A whole value is the next key or value of the innermost array or
+      // object. One that has all its entries is closed, and is then a
+      // whole value itself.
+      while (true) {
+        if (open.isEmpty) {
+          return value;
+        }
+        final innermost = open.last;
+        if (whole) {
+          innermost.add(value, offset);
+        }
+        if (innermost.left > 0) {
+          break;
         }
         _expect(0x7D);
-        return _array(entries);
-      case 0x4F: // O:8:"stdClass":1:{s:1:"a";i:1;}
-        _expect(0x3A);
-        final className = _string();
-        _expect(0x3A);
-        final count = int.parse(_digits());
-        _expect(0x3A);
-        _expect(0x7B);
-        final properties = <String, Object?>{};
-        for (var i = 0; i < count; i++) {
-          final key = read();
-          if (key is! String) {
-            throw FormatException(
-              'Property name is not a string',
-              null,
-              offset,
-            );
-          }
-          properties[key] = read();
-        }
-        _expect(0x7D);
-        return PhpObject(className, properties);
-      case 0x43 || 0x72 || 0x52:
-        throw FormatException(
-          'Unsupported serialized value "${String.fromCharCode(type)}:" '
-          '(Serializable payload or reference)',
-          null,
-          offset - 1,
-        );
-      default:
-        throw FormatException('Not a PHP serialized value', null, offset - 1);
+        open.removeLast();
+        value = innermost.build();
+        whole = true;
+      }
     }
   }
 
-  Object? _array(List<(Object, Object?)> entries) {
-    var sequential = true;
-    for (var i = 0; i < entries.length; i++) {
-      if (entries[i].$1 != i) {
-        sequential = false;
-        break;
-      }
+  void _open(List<_Reading> open, _Reading level) {
+    if (open.length >= phpSerializeMaxDepth) {
+      throw FormatException(
+        'Arrays and objects nest deeper than $phpSerializeMaxDepth levels',
+        null,
+        offset,
+      );
     }
-    if (sequential) {
-      return [for (final (_, value) in entries) value];
-    }
-    return <String, Object?>{for (final (key, value) in entries) '$key': value};
+    open.add(level);
   }
 
   int _next() {
@@ -322,17 +434,87 @@ final class _Reader {
   }
 
   /// `<len>:"<bytes>"`: the length counts bytes, so the content may hold
-  /// any UTF-8 (or a `"`).
+  /// any UTF-8 (or a `"`). A length below zero, or above what is left of
+  /// the input, is not one.
   String _string() {
     final length = int.parse(_digits());
     _expect(0x3A);
     _expect(0x22);
-    if (offset + length > bytes.length) {
+    // Compared with what is left, so no sum of the two can wrap.
+    if (length < 0 || length > bytes.length - offset) {
       throw FormatException('String runs past the end', null, offset);
     }
     final value = utf8.decode(bytes.sublist(offset, offset + length));
     offset += length;
     _expect(0x22);
     return value;
+  }
+}
+
+/// An array or object being read: the entries it has, and how many are
+/// left.
+final class _Reading {
+  _Reading(this.left, this.className)
+    : _properties = className == null ? null : <String, Object?>{},
+      _entries = className == null ? <(Object, Object?)>[] : null;
+
+  /// The entries not read yet.
+  int left;
+
+  /// The class of an object; null for an array.
+  final String? className;
+
+  /// The properties of an object, in the map it is given: a name read
+  /// twice keeps its place and takes the later value.
+  final Map<String, Object?>? _properties;
+
+  /// The entries of an array, kept as read until [build] knows whether
+  /// they make a `List` or a `Map`.
+  final List<(Object, Object?)>? _entries;
+  Object? _key;
+
+  /// Takes the next whole value, read up to [offset]: the key of an entry
+  /// (an int or a string in an array, a string in an object), then its
+  /// value.
+  void add(Object? value, int offset) {
+    final key = _key;
+    if (key != null) {
+      final properties = _properties;
+      if (properties != null) {
+        properties[key as String] = value;
+      } else {
+        _entries!.add((key, value));
+      }
+      _key = null;
+      left--;
+    } else if (className != null && value is! String) {
+      throw FormatException('Property name is not a string', null, offset);
+    } else if (value is! int && value is! String) {
+      throw FormatException('Array key is not int or string', null, offset);
+    } else {
+      _key = value;
+    }
+  }
+
+  /// The value read: a [PhpObject], or for an array a `List` when its keys
+  /// are exactly 0..n-1 in order and a `Map` otherwise (a key read twice
+  /// keeps its place and takes the later value).
+  Object? build() {
+    final className = this.className;
+    if (className != null) {
+      return PhpObject(className, _properties!);
+    }
+    final entries = _entries!;
+    var sequential = true;
+    for (var i = 0; i < entries.length; i++) {
+      if (entries[i].$1 != i) {
+        sequential = false;
+        break;
+      }
+    }
+    if (sequential) {
+      return [for (final (_, value) in entries) value];
+    }
+    return <String, Object?>{for (final (key, value) in entries) '$key': value};
   }
 }

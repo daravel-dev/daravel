@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/sessions.md`.
 const String pageIdSessions =
-    r'''<!-- source: sessions.md sha256:cab85e0c7986 -->
+    r'''<!-- source: sessions.md sha256:021c4fa6c200 -->
 # Session, cookie, dan CSRF
 
 `daravel_session` memberi route web sebuah session seperti di Laravel: id
@@ -148,6 +148,18 @@ key Laravel untuk entri milik framework (`_token`, `_flash.old`,
 atau baris yang sama melihat apa yang akan ditulisnya sendiri. Objek PHP
 yang disimpan Laravel (misalnya `ViewErrorBag`) tiba sebagai `PhpObject`
 dan ditulis kembali tanpa perubahan.
+
+Atribut yang array dan objeknya bersarang lebih dalam dari
+`phpSerializeMaxDepth` (1024) tingkat tidak dibaca maupun ditulis. Session
+tersimpan sedalam itu dimulai kosong, sama seperti session yang teks
+`serialize()`-nya bukan nilai yang dibaca `phpUnserialize`, dan disimpan
+sebagai session baru. Atribut sedalam itu tidak
+disimpan: penyimpanan melempar `ArgumentError` (respons 500), dan session
+tersimpan tetap berisi apa yang sudah ada. Atribut itu sendiri sudah satu
+tingkat, sehingga input request (511 tingkat JSON secara default) masih
+bisa Anda bungkus dengan 512 tingkat buatan Anda. PHP sendiri membaca 4096
+tingkat secara default (`unserialize_max_depth`): session yang ditulis
+aplikasi Laravel dengan 1025 sampai 4096 tingkat tidak dibaca di sini.
 
 ## Cookie
 
