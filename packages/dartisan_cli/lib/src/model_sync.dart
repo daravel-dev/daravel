@@ -230,7 +230,7 @@ enum _Stored { boolean, integer, float, decimal, temporal, json, bytes, text }
 /// - a name that is not listed below is text: `char`, `varchar`, the `text`
 ///   types, `enum`, `set`, `uuid`.
 ///
-/// `test/model_sync_types_integration_test.dart` of `daravel_mysql` compares
+/// `test/model_sync_types_integration_test.dart` of this package compares
 /// each kind with what a real server returns.
 _Stored _mysqlStored(String name) => switch (name) {
   'bool' || 'boolean' => .boolean,

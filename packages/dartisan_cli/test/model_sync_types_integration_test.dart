@@ -1,6 +1,3 @@
-@Tags(['integration'])
-library;
-
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
@@ -64,33 +61,29 @@ bool _holds(String type, Object? value) => switch (type) {
   _ => false,
 };
 
+/// What starts every line this test prints and every line of its failure:
+/// `grep 'model_sync_types |'` takes the table out of a CI log.
+const String _mark = 'model_sync_types |';
+
 /// The accessor types of `dartisan model:sync` against a real server: for
 /// one column of each kind, the type `dartTypeFor` gives the column's
 /// `column_type`, as the schema reader of the command reports it, must hold
 /// the value a model reads from that column. The whole table is printed,
-/// so a run shows what MySQL and MariaDB report and return, and every
-/// column that does not fit fails the test at once. Runs only with
-/// `DARAVEL_TEST_MYSQL`.
+/// one line for each column with the server's version, so a run shows what
+/// MySQL and MariaDB report and return, and every column that does not fit
+/// fails the test at once. Runs only with `DARAVEL_TEST_MYSQL`, opened as
+/// `doctor_test.dart` opens it.
 void main() {
   final url = Platform.environment['DARAVEL_TEST_MYSQL'];
   group('model:sync types', () {
     late Application app;
 
     setUp(() async {
-      final uri = Uri.parse(url!);
-      final user = uri.userInfo.split(':');
       app = Application.configure(basePath: Directory.systemTemp.path)
-          .withEnv({
-            'APP_ENV': 'testing',
-            'DB_CONNECTION': 'mysql',
-            'DB_HOST': uri.host,
-            'DB_PORT': '${uri.port}',
-            'DB_DATABASE': uri.path.replaceFirst('/', ''),
-            'DB_USERNAME': user.first,
-            'DB_PASSWORD': user.length > 1 ? user[1] : '',
-          })
-          .withLogLevel(LogLevel.critical)
           .withDatabaseDriver('mysql', MySqlDriver.fromConfig)
+          .withDatabaseDriver('mariadb', MySqlDriver.fromConfig)
+          .withEnv({'APP_ENV': 'testing', 'DB_URL': url!})
+          .withLogLevel(LogLevel.critical)
           .create();
       await app.boot();
       await app.run(() async {
@@ -125,6 +118,8 @@ void main() {
           'id',
           for (final (name, _, _) in _columns) name,
         ]);
+        final server =
+            '${(await DB.select('SELECT VERSION() AS v')).single['v']}';
         // A model read without a binding and one read with a binding, which
         // the driver may send another way: an accessor must hold both.
         final plain = (await SyncedType.definition.query().first())!;
@@ -134,8 +129,8 @@ void main() {
             .first())!;
 
         final table = <String>[
-          'column | column_type as reported | value read | '
-              'value read with a binding | accessor type',
+          '$_mark server | column | column_type as reported | value read | '
+              'value read with a binding | accessor type | accessor',
         ];
         final unfit = <String>[];
         for (final column in columns) {
@@ -144,24 +139,29 @@ void main() {
             plain.getAttr<Object?>(column.name),
             bound.getAttr<Object?>(column.name),
           ];
+          final fits = values.every(
+            (value) => value != null && _holds(type, value),
+          );
           final row =
-              '${column.name} | ${column.type} | '
+              '$_mark $server | ${column.name} | ${column.type} | '
               '${values[0].runtimeType} | ${values[1].runtimeType} | '
-              '${type == 'Object' ? 'Object?' : type}';
+              '${type == 'Object' ? 'Object?' : type} | '
+              '${fits ? 'holds' : 'THROWS'}';
           table.add(row);
-          if (values.any((value) => value == null || !_holds(type, value))) {
+          if (!fits) {
             unfit.add(row);
           }
         }
         // Printed on every run: the first one against a server is how the
         // types of that server are known.
         // ignore: avoid_print
-        print('${dialect.name}\n${table.join('\n')}');
+        print(table.join('\n'));
         expect(
           unfit,
           isEmpty,
           reason:
-              'An accessor of these types throws on read (${dialect.name}):\n'
+              '$_mark ${unfit.length} accessor type(s) do not hold the value '
+              'read from $server (${dialect.name}):\n'
               '${table.first}\n${unfit.join('\n')}',
         );
       });
