@@ -1,4 +1,4 @@
-<!-- source: auth.md sha256:0136fbb6015c -->
+<!-- source: auth.md sha256:42a6bfa45a69 -->
 # Autentikasi dan otorisasi
 
 Guard didaftarkan di `bootstrap/app.dart`:
@@ -37,6 +37,22 @@ dipakai login di Daravel, begitu juga sebaliknya. `SANCTUM_TOKEN_PREFIX`
 menambahkan `token_prefix` Sanctum; `AUTH_TOKEN_EXPIRATION` (menit)
 menetapkan masa berlaku global. `tokenCan`, `revokeCurrent`, `revokeAll`,
 dan `sanctum:prune-expired` tersedia di `Auth.tokenGuard()`.
+
+Setiap guard menyimpan token yang dipakainya untuk mengautentikasi request,
+dan hanya menjawab dari token itu.
+`Auth.tokenGuard('api').currentAccessToken()`, `tokenCan`, dan
+`revokeCurrent` membaca token yang dipakai guard `api` untuk
+mengautentikasi, dan `Auth.jwtGuard('jwt').claims()` membaca claim dari JWT
+yang diverifikasi guard `jwt`. Pada request yang diautentikasi guard lain,
+`currentAccessToken()` dan `claims()` bernilai `null`, `tokenCan` bernilai
+`false`, sedangkan `revokeCurrent` dan `invalidate()` tidak mencabut apa pun.
+Sanctum menyimpan token pada user (`$user->currentAccessToken()`); di sini
+guard yang ditanya. Tanpa nama, `Auth.tokenGuard()` dan `Auth.jwtGuard()`
+adalah guard aktif request (guard yang dipakai middleware `auth` untuk
+mengautentikasi, atau guard default bila tidak ada) bila jenisnya sesuai, dan
+selain itu guard pertama yang didaftarkan. Guard buatan Anda sendiri
+menyimpan tokennya dengan `AuthScope.state().setToken(name, token)` dan
+membacanya dengan `tokenOf(name)`.
 
 `{id}` pada token adalah key tabel: integer, seperti yang dibuat migration
 Sanctum. Bila sisi Laravel memberi model `PersonalAccessToken` trait
