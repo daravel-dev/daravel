@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:de3907ecbed3 -->
+<!-- source: README.md sha256:5bc648d50c8a -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_lints
@@ -96,7 +96,22 @@ fix dalam satu berkas, tanpa menyentuh temuan yang dibungkam
 `// daravel-lint-ignore:`, seperti `dartisan lint --fix`.
 
 Abaikan sebuah temuan dengan `// daravel-lint-ignore: <rule>` di baris yang
-sama atau di baris atasnya.
+sama, di baris atasnya, atau di baris tepat di atas statement yang memuat
+temuan itu (pemanggilan yang ditulis `dart format` dalam beberapa baris
+menaruh argumennya di baris tersendiri):
+
+```dart
+// daravel-lint-ignore: no_sql_string_interpolation
+await DB.statement(
+  'ALTER TABLE `${c.table}` DROP COLUMN `${c.column}`',
+);
+```
+
+Yang dihitung adalah statement terdekat: komentar di atas sebuah method,
+`if`, `for`, atau pemanggilan yang menerima closure tidak membungkam
+statement di dalam body-nya. Temuan yang tidak berada di dalam statement
+(initializer sebuah field atau variabel top-level, expression body)
+dibungkam dengan komentar di atas deklarasinya.
 
 ```dart
 import 'package:daravel_lints/daravel_lints.dart';
