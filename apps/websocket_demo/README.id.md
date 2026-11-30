@@ -16,7 +16,7 @@ Contoh ini tidak memakai database, jadi paling cepat untuk dijalankan.
 
 ## Kebutuhan
 
-- Dart SDK 3.13 atau lebih baru: `dart --version`. Repositori mengunci
+- Dart SDK 3.14 atau lebih baru: `dart --version`. Repositori mengunci
   versinya di `.fvmrc`; dengan [fvm](https://fvm.app), tambahkan `fvm` di
   depan setiap perintah `dart` di bawah.
 - Git dan browser.
@@ -75,7 +75,7 @@ push, dan halamannya sendiri.
 
 | Gejala | Penyebab dan solusi |
 | :-- | :-- |
-| `pub get` menolak constraint SDK | Dart SDK lebih lama dari 3.13: perbarui, atau pakai `fvm dart` |
+| `pub get` menolak constraint SDK | Dart SDK lebih lama dari 3.14: perbarui, atau pakai `fvm dart` |
 | `Address already in use` | Port 8000 dipakai program lain: ubah `APP_PORT` di `.env` |
 | Pesan tidak sampai ke tab lain | Kedua tab ada di server atau room berbeda: pakai alamat, port, dan room yang sama |
 | `426` pada `/ws/...` dari curl | Route WebSocket hanya menjawab upgrade WebSocket: pakai halamannya atau client WebSocket |
