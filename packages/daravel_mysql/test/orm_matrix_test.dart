@@ -19,6 +19,8 @@ import '../../daravel/test/database/cache_store_concurrency_test.dart';
 import '../../daravel/test/database/date_queries_and_guards_test.dart';
 import '../../daravel/test/database/orm_polymorphic_test.dart';
 import '../../daravel/test/database/orm_self_relations_and_aggregates_test.dart';
+import '../../daravel/test/database/pagination_cursor_values_test.dart'
+    show cursorValueTests;
 import '../../daravel/test/database/statement_stacking_test.dart'
     show statementStackingTests;
 import '../../daravel/test/database/transaction_concurrency_test.dart';
@@ -70,6 +72,7 @@ void main() {
   group('feature flags (Pennant table)', () => featureDatabaseTests(open));
   group('database queue (RQ-2)', () => databaseQueueRq2Tests(open));
   group('statement stacking (DB-1)', () => statementStackingTests(open));
+  group('cursor values', () => cursorValueTests(open));
   group(
     'broadcast scaling',
     () => scalingTests(

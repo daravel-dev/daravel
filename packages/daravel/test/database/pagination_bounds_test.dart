@@ -1,0 +1,946 @@
+import 'dart:convert';
+import 'dart:math';
+
+import 'package:daravel/daravel.dart';
+import 'package:test/test.dart';
+
+final class Item extends Model {
+  static final ModelDefinition<Item> definition = ModelDefinition<Item>(
+    table: 'items',
+    factory: Item.new,
+    timestamps: false,
+    perPage: 3,
+  );
+
+  @override
+  ModelDefinition<Item> get modelDefinition => Item.definition;
+}
+
+/// Seven rows; `title` and `rank` hold NULL in some. By `title`, then
+/// `id`, SQLite reads them (NULL first) as 1, 3, 5, 4, 7, 2, 6.
+const _items = <Map<String, Object?>>[
+  {'id': 1, 'title': null, 'rank': null},
+  {'id': 2, 'title': 'b', 'rank': 20},
+  {'id': 3, 'title': null, 'rank': 30},
+  {'id': 4, 'title': 'a', 'rank': 40},
+  {'id': 5, 'title': null, 'rank': 50},
+  {'id': 6, 'title': 'c', 'rank': 60},
+  {'id': 7, 'title': 'a', 'rank': 70},
+];
+
+Future<DatabaseManager> _database() async {
+  final db = DatabaseManager(
+    const DatabaseConfig(
+      defaultConnection: 'sqlite',
+      connections: {
+        'sqlite': ConnectionConfig(driver: 'sqlite', database: ':memory:'),
+      },
+    ),
+  );
+  await db.statement(
+    'CREATE TABLE items ("id" INTEGER PRIMARY KEY, "title" TEXT, '
+    '"rank" INTEGER)',
+  );
+  await db.table('items').insert(_items);
+  return db;
+}
+
+/// A database that refuses a statement bound to the word `refused`, as a
+/// database with typed columns refuses a word for an integer column, and
+/// answers every other one with one row.
+final class _TypedDriver implements DatabaseDriver, DataExceptionErrors {
+  _TypedDriver(this.name, {this.dataException = true});
+
+  @override
+  final String name;
+
+  /// Whether the refusal is one the driver calls a data exception.
+  final bool dataException;
+
+  final List<String> statements = [];
+
+  @override
+  SqlDialect get dialect => SqlDialect.postgres;
+
+  @override
+  bool get isConnected => true;
+
+  @override
+  Future<void> connect() async {}
+
+  @override
+  Future<void> close() async {}
+
+  @override
+  bool isDataException(Object error) =>
+      dataException && error is FormatException;
+
+  @override
+  Future<List<Map<String, Object?>>> select(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) async {
+    statements.add(sql);
+    if (bindings.contains('refused')) {
+      throw const FormatException('invalid input syntax for type integer');
+    }
+    return [
+      {'id': 1},
+    ];
+  }
+
+  @override
+  Future<int> execute(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) async {
+    statements.add(sql);
+    return 0;
+  }
+
+  @override
+  Future<T> transaction<T>(Future<T> Function(QueryExecutor tx) body) =>
+      body(this);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+DatabaseManager _typed(_TypedDriver Function(String name) driver) =>
+    DatabaseManager(
+      const DatabaseConfig(
+        defaultConnection: 'pgsql',
+        connections: {
+          'pgsql': ConnectionConfig(driver: 'pgsql', database: 'x'),
+        },
+      ),
+      drivers: {'pgsql': (name, _) => driver(name)},
+    );
+
+/// [json] as a `cursor` value: unpadded base64url, as Laravel encodes one.
+String encoded(String json) =>
+    base64Url.encode(utf8.encode(json)).replaceAll('=', '');
+
+const _intMax = 0x7FFFFFFFFFFFFFFF;
+const _intMin = -0x8000000000000000;
+
+void main() {
+  late DatabaseManager db;
+  late List<QueryExecuted> queries;
+
+  setUp(() async {
+    db = await _database();
+    queries = [];
+    db.listen(queries.add);
+  });
+
+  tearDown(() => db.closeAll());
+
+  QueryBuilder items() => db.table('items');
+
+  /// The bound `LIMIT` and `OFFSET` of [query]; `OFFSET` is null when the
+  /// statement has none.
+  (int, int?) limitAndOffset(QueryExecuted query) {
+    final match = RegExp(r' LIMIT \?( OFFSET \?)?$').firstMatch(query.sql);
+    expect(match, isNotNull, reason: 'no LIMIT in ${query.sql}');
+    final bindings = query.bindings;
+    return match!.group(1) == null
+        ? (bindings.last! as int, null)
+        : (bindings[bindings.length - 2]! as int, bindings.last! as int);
+  }
+
+  group('the offset of a page', () {
+    test('is (page - 1) * perPage up to the bound, and the bound beyond', () {
+      const max = Pagination.maxOffset;
+      expect(max, 1 << 62);
+      expect(Pagination.offset(1, 15), 0);
+      expect(Pagination.offset(2, 15), 15);
+      expect(Pagination.offset(1000000, 15), 14999985);
+      // The last page below the bound, and the first one beyond it.
+      expect(Pagination.offset(max ~/ 15 + 1, 15), (max ~/ 15) * 15);
+      expect(Pagination.offset(max ~/ 15 + 2, 15), max);
+      expect(Pagination.offset(max + 1, 1), max);
+      expect(Pagination.offset(max + 2, 1), max);
+      expect(Pagination.offset(_intMax, 15), max);
+      expect(Pagination.offset(_intMax, 1), max);
+      expect(Pagination.offset(_intMax, Pagination.maxPerPage), max);
+    });
+
+    test('is the bound where the product is a multiple of 2^64', () {
+      // (page - 1) * perPage is 2^64 here: bounded before it is computed.
+      expect(Pagination.offset((1 << 61) + 1, 8), Pagination.maxOffset);
+      expect(Pagination.offset((1 << 62) + 1, 4), Pagination.maxOffset);
+      expect(Pagination.offset((1 << 33) + 1, 1 << 31), Pagination.maxOffset);
+    });
+
+    test('is 0 for a page or a size below 1', () {
+      for (final page in [1, 0, -1, -15, _intMin]) {
+        expect(Pagination.offset(page, 15), 0, reason: 'page $page');
+      }
+      for (final perPage in [0, -1, -15, _intMin]) {
+        expect(Pagination.offset(7, perPage), 0, reason: 'perPage $perPage');
+      }
+    });
+
+    test('equals the exact product, or the bound, for any two numbers', () {
+      final random = Random(20261130);
+      int any() => switch (random.nextInt(6)) {
+        0 => random.nextInt(100),
+        1 => -random.nextInt(100),
+        2 => 1 << random.nextInt(63),
+        3 => _intMax - random.nextInt(100),
+        4 => _intMin + random.nextInt(100),
+        _ => (random.nextInt(1 << 31) << 32) | random.nextInt(1 << 31),
+      };
+      final max = BigInt.from(Pagination.maxOffset);
+      for (var i = 0; i < 5000; i++) {
+        final page = any();
+        final perPage = any();
+        final exact = page < 1 || perPage < 1
+            ? BigInt.zero
+            : (BigInt.from(page) - BigInt.one) * BigInt.from(perPage);
+        expect(
+          BigInt.from(Pagination.offset(page, perPage)),
+          exact > max ? max : exact,
+          reason: 'page $page of $perPage',
+        );
+      }
+    });
+  });
+
+  group('the page size', () {
+    test('is at least 1 and at most the largest size', () {
+      expect(Pagination.maxPerPage, (1 << 31) - 1);
+      expect(Pagination.pageSize(15), 15);
+      expect(Pagination.pageSize(1), 1);
+      expect(Pagination.pageSize(0), 1);
+      expect(Pagination.pageSize(-5), 1);
+      expect(Pagination.pageSize(_intMin), 1);
+      expect(Pagination.pageSize(Pagination.maxPerPage), Pagination.maxPerPage);
+      expect(
+        Pagination.pageSize(Pagination.maxPerPage + 1),
+        Pagination.maxPerPage,
+      );
+      expect(Pagination.pageSize(_intMax), Pagination.maxPerPage);
+    });
+
+    test('a paginator of size 0 has as many pages as rows', () {
+      final page = LengthAwarePaginator<int>(
+        items: const [],
+        total: 3,
+        perPage: 0,
+        currentPage: 1,
+      );
+      expect(page.lastPage, 3);
+      expect(
+        jsonDecode(jsonEncode(page.toJson())),
+        isA<Map<String, Object?>>(),
+      );
+      expect(
+        LengthAwarePaginator<int>(
+          items: const [],
+          total: 3,
+          perPage: -5,
+          currentPage: 1,
+        ).lastPage,
+        3,
+      );
+    });
+  });
+
+  group('every page number and size gives a page', () {
+    const pages = [
+      null,
+      1,
+      2,
+      3,
+      0,
+      -1,
+      -15,
+      4,
+      1000000,
+      (1 << 61) + 1,
+      (1 << 62) + 1,
+      _intMax - 1,
+      _intMax,
+      _intMin,
+    ];
+    const sizes = [
+      15,
+      1,
+      2,
+      7,
+      8,
+      0,
+      -1,
+      -5,
+      1 << 31,
+      Pagination.maxPerPage,
+      1 << 62,
+      _intMax - 1,
+      _intMax,
+      _intMin,
+    ];
+
+    test('paginate(): a positive LIMIT, an OFFSET within the bound', () async {
+      for (final page in pages) {
+        for (final perPage in sizes) {
+          queries.clear();
+          final reason = 'page $page of $perPage';
+          final result = await items()
+              .orderBy('id')
+              .paginate(page: page, perPage: perPage, path: '/items');
+          final (limit, offset) = limitAndOffset(queries.last);
+          expect(
+            limit,
+            inInclusiveRange(1, Pagination.maxPerPage),
+            reason: reason,
+          );
+          expect(
+            offset,
+            anyOf(isNull, inInclusiveRange(1, Pagination.maxOffset)),
+            reason: reason,
+          );
+          expect(result.perPage, limit, reason: reason);
+          expect(result.currentPage, greaterThanOrEqualTo(1), reason: reason);
+          expect(result.total, 7, reason: reason);
+          expect(result.items.length, lessThanOrEqualTo(7), reason: reason);
+          expect(jsonEncode(result.toJson()), isNotEmpty, reason: reason);
+        }
+      }
+    });
+
+    test('simplePaginate(): a positive LIMIT, an OFFSET within the '
+        'bound', () async {
+      for (final page in pages) {
+        for (final perPage in sizes) {
+          queries.clear();
+          final reason = 'page $page of $perPage';
+          final result = await items()
+              .orderBy('id')
+              .simplePaginate(page: page, perPage: perPage, path: '/items');
+          expect(queries, hasLength(1), reason: reason);
+          final (limit, offset) = limitAndOffset(queries.last);
+          expect(
+            limit,
+            inInclusiveRange(2, Pagination.maxPerPage + 1),
+            reason: reason,
+          );
+          expect(
+            offset,
+            anyOf(isNull, inInclusiveRange(1, Pagination.maxOffset)),
+            reason: reason,
+          );
+          expect(result.perPage, limit - 1, reason: reason);
+          expect(result.currentPage, greaterThanOrEqualTo(1), reason: reason);
+          expect(jsonEncode(result.toJson()), isNotEmpty, reason: reason);
+        }
+      }
+    });
+
+    test('cursorPaginate(): a positive LIMIT', () async {
+      for (final perPage in sizes) {
+        queries.clear();
+        final result = await items()
+            .orderBy('id')
+            .cursorPaginate(perPage: perPage, path: '/items');
+        final (limit, offset) = limitAndOffset(queries.last);
+        expect(
+          limit,
+          inInclusiveRange(2, Pagination.maxPerPage + 1),
+          reason: 'size $perPage',
+        );
+        expect(offset, isNull);
+        expect(result.perPage, limit - 1);
+        expect(jsonEncode(result.toJson()), isNotEmpty);
+      }
+    });
+
+    test('a page beyond the last one is empty, with the page asked for in '
+        'its metadata', () async {
+      // Each of these, times its page size, is a multiple of 2^64 or more.
+      for (final (page, perPage) in [
+        ((1 << 61) + 1, 8),
+        ((1 << 62) + 1, 4),
+        (_intMax, 15),
+        (_intMax, 1),
+      ]) {
+        queries.clear();
+        final reason = 'page $page of $perPage';
+        final result = await items()
+            .orderBy('id')
+            .paginate(page: page, perPage: perPage, path: '/items');
+        expect(limitAndOffset(queries.last), (
+          perPage,
+          Pagination.maxOffset,
+        ), reason: reason);
+        expect(result.items, isEmpty, reason: reason);
+        expect(result.currentPage, page, reason: reason);
+        expect(result.total, 7, reason: reason);
+        expect(result.lastPage, (7 / perPage).ceil(), reason: reason);
+        final json = result.toJson();
+        expect(json['from'], isNull, reason: reason);
+        expect(json['to'], isNull, reason: reason);
+        expect(json['next_page_url'], isNull, reason: reason);
+        expect(
+          json['prev_page_url'],
+          '/items?page=${page - 1}',
+          reason: reason,
+        );
+
+        queries.clear();
+        final simple = await items()
+            .orderBy('id')
+            .simplePaginate(page: page, perPage: perPage, path: '/items');
+        expect(limitAndOffset(queries.last), (
+          perPage + 1,
+          Pagination.maxOffset,
+        ), reason: reason);
+        expect(simple.items, isEmpty, reason: reason);
+        expect(simple.hasMorePages, isFalse, reason: reason);
+        expect(simple.currentPage, page, reason: reason);
+      }
+    });
+
+    test('a page of 0 reads the request (page 1 outside one), a negative '
+        'one is page 1', () async {
+      for (final page in [0, -1, -15, _intMin]) {
+        final result = await items()
+            .orderBy('id')
+            .paginate(page: page, perPage: 2);
+        expect(result.currentPage, 1, reason: 'page $page');
+        expect(result.items.map((row) => row['id']), [1, 2]);
+        final simple = await items()
+            .orderBy('id')
+            .simplePaginate(page: page, perPage: 2);
+        expect(simple.currentPage, 1, reason: 'page $page');
+        expect(simple.items.map((row) => row['id']), [1, 2]);
+      }
+    });
+
+    test('a size below 1 is 1, a size beyond the largest is the '
+        'largest', () async {
+      for (final perPage in [0, -1, -5, _intMin]) {
+        final result = await items().orderBy('id').paginate(perPage: perPage);
+        expect(result.perPage, 1, reason: 'size $perPage');
+        expect(result.items.map((row) => row['id']), [1]);
+        expect(result.lastPage, 7);
+        final simple = await items()
+            .orderBy('id')
+            .simplePaginate(perPage: perPage);
+        expect(simple.perPage, 1);
+        expect(simple.items.map((row) => row['id']), [1]);
+        expect(simple.hasMorePages, isTrue);
+        final cursor = await items()
+            .orderBy('id')
+            .cursorPaginate(perPage: perPage);
+        expect(cursor.perPage, 1);
+        expect(cursor.items.map((row) => row['id']), [1]);
+        expect(cursor.nextCursor!.values, {'id': 1});
+      }
+      for (final perPage in [1 << 31, 1 << 62, _intMax]) {
+        final result = await items().orderBy('id').paginate(perPage: perPage);
+        expect(result.perPage, Pagination.maxPerPage, reason: 'size $perPage');
+        expect(result.items, hasLength(7));
+        expect(result.lastPage, 1);
+        final simple = await items()
+            .orderBy('id')
+            .simplePaginate(perPage: perPage);
+        expect(simple.perPage, Pagination.maxPerPage);
+        expect(simple.items, hasLength(7));
+        expect(simple.hasMorePages, isFalse);
+        final cursor = await items()
+            .orderBy('id')
+            .cursorPaginate(perPage: perPage);
+        expect(cursor.perPage, Pagination.maxPerPage);
+        expect(cursor.items, hasLength(7));
+        expect(cursor.nextCursor, isNull);
+      }
+    });
+
+    test('a model: its own page size for 0, the same bounds', () async {
+      ModelQuery<Item> models() => Item.definition.query(db: db).orderBy('id');
+      final byDefault = await models().paginate(perPage: 0);
+      expect(byDefault.perPage, 3);
+      expect(byDefault.items, hasLength(3));
+      expect((await models().simplePaginate(perPage: 0)).perPage, 3);
+      expect((await models().cursorPaginate(perPage: 0)).perPage, 3);
+
+      final one = await models().paginate(perPage: -5, page: -2);
+      expect(one.perPage, 1);
+      expect(one.currentPage, 1);
+      expect(one.items, hasLength(1));
+      expect((await models().simplePaginate(perPage: -5)).perPage, 1);
+      expect((await models().cursorPaginate(perPage: -5)).perPage, 1);
+
+      queries.clear();
+      final beyond = await models().paginate(perPage: 8, page: (1 << 61) + 1);
+      expect(limitAndOffset(queries.last), (8, Pagination.maxOffset));
+      expect(beyond.items, isEmpty);
+      expect(beyond.currentPage, (1 << 61) + 1);
+      final simple = await models().simplePaginate(
+        perPage: 8,
+        page: (1 << 61) + 1,
+      );
+      expect(simple.items, isEmpty);
+      expect(simple.currentPage, (1 << 61) + 1);
+    });
+
+    test('forPage(): the same bound', () async {
+      queries.clear();
+      expect(
+        await items().orderBy('id').forPage((1 << 61) + 1, 8).get(),
+        isEmpty,
+      );
+      expect(limitAndOffset(queries.last), (8, Pagination.maxOffset));
+      expect(
+        (await items().orderBy('id').forPage(2, 3).get()).map((r) => r['id']),
+        [4, 5, 6],
+      );
+    });
+  });
+
+  group('reading a cursor', () {
+    test('what is no cursor: no JSON object, no direction', () {
+      for (final value in [
+        null,
+        '',
+        '!!!',
+        encoded('not json'),
+        encoded('[1,2]'),
+        encoded('5'),
+        encoded('"x"'),
+        encoded('null'),
+        encoded('true'),
+        encoded('{}'),
+        encoded('{"id":2}'),
+      ]) {
+        expect(Cursor.decode(value), isNull, reason: '$value');
+      }
+    });
+
+    test('the direction is the entry\'s truth in PHP', () {
+      const next = {
+        'true': true,
+        '1': true,
+        '-1': true,
+        '0.5': true,
+        '"yes"': true,
+        '"false"': true,
+        '"0.0"': true,
+        '" "': true,
+        '[0]': true,
+        '{"a":null}': true,
+        'false': false,
+        '0': false,
+        '0.0': false,
+        '-0.0': false,
+        '""': false,
+        '"0"': false,
+        'null': false,
+        '[]': false,
+        '{}': false,
+      };
+      next.forEach((value, pointsToNext) {
+        final cursor = Cursor.decode(
+          encoded('{"id":2,"_pointsToNextItems":$value}'),
+        );
+        expect(cursor, isNotNull, reason: value);
+        expect(cursor!.pointsToNext, pointsToNext, reason: value);
+        expect(cursor.values, {'id': 2}, reason: value);
+      });
+    });
+
+    test('a cursor of a query holds a column value for each ordered '
+        'column', () {
+      const cursor = Cursor({'title': 'a', 'id': 4, 'extra': 9});
+      expect(cursor.forColumns(['title', 'id']), same(cursor));
+      expect(cursor.forColumns(['id']), same(cursor));
+      expect(cursor.forColumns(['id', 'rank']), isNull);
+      expect(cursor.forColumns(['posts.id']), isNull);
+      for (final value in [null, 1, -1, 1.5, 'x', '', true, false]) {
+        final scalar = Cursor({'id': value});
+        expect(scalar.forColumns(['id']), same(scalar), reason: '$value');
+      }
+      for (final value in [
+        <Object?>[],
+        [1, 2],
+        <String, Object?>{},
+        {'a': 1},
+        double.infinity,
+        double.negativeInfinity,
+        double.nan,
+      ]) {
+        expect(Cursor({'id': value}).forColumns(['id']), isNull);
+      }
+    });
+  });
+
+  group('cursorPaginate()', () {
+    List<Object?> ids(CursorPaginator<Map<String, Object?>> page) => [
+      for (final row in page.items) row['id'],
+    ];
+
+    /// The pages of [query] from the first one on, by its next cursors.
+    Future<List<List<Object?>>> forward(
+      QueryBuilder Function() query,
+      int perPage,
+    ) async {
+      final pages = <List<Object?>>[];
+      Cursor? cursor;
+      do {
+        // Through the encoded form, as a client sends it back.
+        final page = await query().cursorPaginate(
+          perPage: perPage,
+          cursor: Cursor.decode(cursor?.encode()),
+        );
+        pages.add(ids(page));
+        cursor = page.nextCursor;
+      } while (cursor != null && pages.length < 20);
+      return pages;
+    }
+
+    test('continues after a row whose ordered column holds NULL', () async {
+      QueryBuilder query() => items().orderBy('title').orderBy('id');
+      final first = await query().cursorPaginate(perPage: 2);
+      expect(ids(first), [1, 3]);
+      expect(first.nextCursor!.values, {'title': null, 'id': 3});
+
+      final second = await query().cursorPaginate(
+        perPage: 2,
+        cursor: Cursor.decode(first.nextCursor!.encode()),
+      );
+      expect(ids(second), [5, 4]);
+      expect(second.nextCursor!.values, {'title': 'a', 'id': 4});
+      expect(second.previousCursor!.values, {'title': null, 'id': 5});
+
+      expect(await forward(query, 2), [
+        [1, 3],
+        [5, 4],
+        [7, 2],
+        [6],
+      ]);
+      expect(await forward(query, 1), [
+        for (final id in [1, 3, 5, 4, 7, 2, 6]) [id],
+      ]);
+    });
+
+    test('returns before a row whose ordered column holds NULL', () async {
+      QueryBuilder query() => items().orderBy('title').orderBy('id');
+      // From the page [5, 4] back to [1, 3], then from [1, 3]: nothing.
+      final back = await query().cursorPaginate(
+        perPage: 2,
+        cursor: const Cursor({'title': null, 'id': 5}, pointsToNext: false),
+      );
+      expect(ids(back), [1, 3]);
+      expect(back.previousCursor, isNull);
+      expect(back.nextCursor!.values, {'title': null, 'id': 3});
+      final start = await query().cursorPaginate(
+        perPage: 2,
+        cursor: const Cursor({'title': null, 'id': 1}, pointsToNext: false),
+      );
+      expect(ids(start), isEmpty);
+    });
+
+    test('descending, NULL comes last: the rows after one that holds it '
+        'are those that hold it too', () async {
+      QueryBuilder query() => items().orderByDesc('title').orderBy('id');
+      // c 6, b 2, a 4, a 7, then NULL 1, 3, 5.
+      final first = await query().cursorPaginate(perPage: 5);
+      expect(ids(first), [6, 2, 4, 7, 1]);
+      expect(first.nextCursor!.values, {'title': null, 'id': 1});
+      final second = await query().cursorPaginate(
+        perPage: 5,
+        cursor: Cursor.decode(first.nextCursor!.encode()),
+      );
+      expect(ids(second), [3, 5]);
+      expect(second.nextCursor, isNull);
+      final back = await query().cursorPaginate(
+        perPage: 5,
+        cursor: Cursor.decode(second.previousCursor!.encode()),
+      );
+      expect(ids(back), [6, 2, 4, 7, 1]);
+    });
+
+    test('one column: every value follows NULL ascending, none '
+        'descending', () async {
+      final ascending = await items()
+          .orderBy('rank')
+          .cursorPaginate(perPage: 2, cursor: const Cursor({'rank': null}));
+      expect(ids(ascending), [2, 3]);
+      queries.clear();
+      final descending = await items()
+          .orderByDesc('rank')
+          .cursorPaginate(perPage: 2, cursor: const Cursor({'rank': null}));
+      expect(ids(descending), isEmpty);
+      expect(descending.nextCursor, isNull);
+      expect(descending.previousCursor, isNull);
+      expect(queries.single.sql, contains('WHERE (0 = 1)'));
+      // Back from NULL, descending: the rows with a value.
+      final back = await items()
+          .orderByDesc('rank')
+          .cursorPaginate(
+            perPage: 2,
+            cursor: const Cursor({'rank': null}, pointsToNext: false),
+          );
+      expect(ids(back), [3, 2]);
+    });
+
+    test('a cursor that is none of this query is read as no cursor', () async {
+      QueryBuilder query() => items().orderBy('title').orderBy('id');
+      final first = await query().cursorPaginate(perPage: 2, path: '/items');
+      for (final cursor in [
+        const Cursor({'id': 3}),
+        const Cursor({'title': 'a'}),
+        const Cursor({'name': 'a', 'rank': 3}),
+        const Cursor(<String, Object?>{}),
+        const Cursor({'title': 'a'}, pointsToNext: false),
+        const Cursor({
+          'title': ['a'],
+          'id': 3,
+        }),
+        const Cursor({
+          'title': 'a',
+          'id': {'x': 3},
+        }),
+        const Cursor({'title': 'a', 'id': <Object?>[]}),
+        const Cursor({'title': 'a', 'id': double.infinity}),
+        const Cursor({'title': 'a', 'id': double.nan}),
+      ]) {
+        queries.clear();
+        final page = await query().cursorPaginate(
+          perPage: 2,
+          cursor: cursor,
+          path: '/items',
+        );
+        expect(page.toJson(), first.toJson(), reason: '${cursor.values}');
+        expect(queries.single.sql, isNot(contains('WHERE')));
+      }
+    });
+
+    test('other entries of a cursor are ignored', () async {
+      final page = await items()
+          .orderBy('id')
+          .cursorPaginate(
+            perPage: 2,
+            cursor: const Cursor({
+              'id': 2,
+              'title': ['x'],
+              'extra': 9,
+            }),
+          );
+      expect(ids(page), [3, 4]);
+    });
+
+    test('the conditions are grouped as Laravel groups them', () async {
+      await items()
+          .where('rank', '>', 0)
+          .orderBy('title')
+          .orderByDesc('rank')
+          .orderBy('id')
+          .cursorPaginate(
+            perPage: 2,
+            cursor: const Cursor({'title': 'a', 'rank': 40, 'id': 4}),
+          );
+      expect(
+        queries.last.sql,
+        'SELECT * FROM "items" WHERE "rank" > ? AND ("title" > ? OR '
+        '("title" = ? AND ("rank" < ? OR ("rank" = ? AND ("id" > ?))))) '
+        'ORDER BY "title" ASC, "rank" DESC, "id" ASC LIMIT ?',
+      );
+      expect(queries.last.bindings, [0, 'a', 'a', 40, 40, 4, 3]);
+    });
+
+    test('without an order, or with a raw one, it is a StateError', () {
+      expect(() => items().cursorPaginate(), throwsStateError);
+      expect(
+        () => items().orderByRaw('"id" + 1').cursorPaginate(),
+        throwsStateError,
+      );
+      expect(
+        () => items().orderBy(const RawExpression('"id" + 1')).cursorPaginate(),
+        throwsStateError,
+      );
+    });
+
+    test('any cursor a client can write gives a page', () async {
+      final random = Random(20261130);
+      const keys = ['title', 'id', 'rank', '_pointsToNextItems', 'x', ''];
+      final nul = String.fromCharCode(0);
+      final words = [
+        '',
+        '0',
+        'a',
+        'b',
+        'zz',
+        '>',
+        '=',
+        'IS NULL',
+        "' OR 1=1 --",
+        '" OR ""="',
+        '%',
+        '?',
+        r'$1',
+        'null',
+        'true',
+        '9223372036854775808',
+        '-1',
+        '1e400',
+        ' a ',
+        String.fromCharCode(0xE9),
+        nul,
+        'a${nul}b',
+        // A lone surrogate, and a right-to-left override.
+        String.fromCharCode(0xD800),
+        String.fromCharCode(0x202E),
+      ];
+      Object? value(int depth) => switch (random.nextInt(depth > 2 ? 8 : 11)) {
+        0 => null,
+        1 => random.nextBool(),
+        2 => random.nextInt(9) - 1,
+        3 => (random.nextInt(1 << 31) << 32) * (random.nextBool() ? 1 : -1),
+        4 => random.nextDouble() * 10 - 5,
+        5 => [1e308, -1e308, 5e-324, -0.0, 0.0][random.nextInt(5)],
+        6 => words[random.nextInt(words.length)],
+        7 => 'a' * (1 + random.nextInt(3000)),
+        8 => [for (var i = random.nextInt(3); i > 0; i--) value(depth + 1)],
+        9 => {
+          for (var i = random.nextInt(3); i > 0; i--)
+            keys[random.nextInt(keys.length)]: value(depth + 1),
+        },
+        _ => jsonDecode('[[[[]]]]'),
+      };
+      String json() => switch (random.nextInt(12)) {
+        // A number no 64-bit integer or finite double holds.
+        0 => '{"id":1e999,"title":-1e999,"_pointsToNextItems":true}',
+        1 => '{"id":99999999999999999999999,"_pointsToNextItems":1}',
+        // Anything at the top.
+        2 => jsonEncode(value(0)),
+        _ => jsonEncode({
+          for (final key in keys)
+            if (random.nextInt(4) > 0) key: value(0),
+        }),
+      };
+      String encodedCursor() {
+        final text = encoded(json());
+        return switch (random.nextInt(10)) {
+          0 => text.substring(0, random.nextInt(text.length + 1)),
+          1 => '$text=',
+          2 => text.split('').reversed.join(),
+          _ => text,
+        };
+      }
+
+      final queryOf = <QueryBuilder Function()>[
+        () => items().orderBy('id'),
+        () => items().orderByDesc('id'),
+        () => items().orderBy('title').orderBy('id'),
+        () => items().orderByDesc('title').orderByDesc('id'),
+        () => items().orderBy('rank').orderByDesc('title').orderBy('id'),
+        () => items().orderBy('items.title').orderBy('items.id'),
+      ];
+      final known = {for (final item in _items) item['id']};
+      var withConditions = 0;
+      for (var i = 0; i < 4000; i++) {
+        final cursor = encodedCursor();
+        final query = queryOf[random.nextInt(queryOf.length)];
+        final perPage = random.nextInt(4) + 1;
+        queries.clear();
+        final CursorPaginator<Map<String, Object?>> page;
+        try {
+          page = await query().cursorPaginate(
+            perPage: perPage,
+            cursor: Cursor.decode(cursor),
+            path: '/items',
+          );
+        } on Object catch (error) {
+          fail('cursor $cursor: $error');
+        }
+        expect(page.items.length, lessThanOrEqualTo(perPage));
+        expect(known.containsAll(ids(page)), isTrue);
+        expect(
+          jsonDecode(jsonEncode(page.toJson())),
+          isA<Map<String, Object?>>(),
+        );
+        expect(queries, hasLength(1));
+        if (queries.single.sql.contains('WHERE')) {
+          withConditions++;
+        }
+      }
+      // The run reaches the conditions, not only the first page.
+      expect(withConditions, greaterThan(400));
+    });
+  });
+
+  group('a value the database refuses as its column\'s type', () {
+    test('is read as no cursor', () async {
+      late _TypedDriver driver;
+      final typed = _typed((name) => driver = _TypedDriver(name));
+      final page = await typed
+          .table('items')
+          .orderBy('id')
+          .cursorPaginate(
+            perPage: 2,
+            cursor: const Cursor({'id': 'refused'}),
+            path: '/items',
+          );
+      expect(page.items, [
+        {'id': 1},
+      ]);
+      expect(page.previousCursor, isNull);
+      expect(driver.statements, [
+        r'SELECT * FROM "items" WHERE ("id" > $1) ORDER BY "id" ASC LIMIT $2',
+        r'SELECT * FROM "items" ORDER BY "id" ASC LIMIT $1',
+      ]);
+    });
+
+    test('inside a transaction the page is read in a savepoint', () async {
+      late _TypedDriver driver;
+      final typed = _typed((name) => driver = _TypedDriver(name));
+      final page = await typed.transaction(
+        () => typed
+            .table('items')
+            .orderBy('id')
+            .cursorPaginate(
+              perPage: 2,
+              cursor: const Cursor({'id': 'refused'}, pointsToNext: false),
+            ),
+      );
+      expect(page.items, hasLength(1));
+      expect(page.nextCursor, isNull);
+      expect(driver.statements, [
+        startsWith('SAVEPOINT '),
+        r'SELECT * FROM "items" WHERE ("id" < $1) ORDER BY "id" DESC LIMIT $2',
+        startsWith('ROLLBACK TO SAVEPOINT '),
+        r'SELECT * FROM "items" ORDER BY "id" ASC LIMIT $1',
+      ]);
+    });
+
+    test('another failure of the statement is thrown as it is', () async {
+      final typed = _typed((name) => _TypedDriver(name, dataException: false));
+      await expectLater(
+        typed
+            .table('items')
+            .orderBy('id')
+            .cursorPaginate(cursor: const Cursor({'id': 'refused'})),
+        throwsA(isA<QueryException>()),
+      );
+    });
+
+    test('on PostgreSQL NULL sorts last: none follows it ascending, every '
+        'value descending', () async {
+      late _TypedDriver driver;
+      final typed = _typed((name) => driver = _TypedDriver(name));
+      await typed
+          .table('items')
+          .orderBy('title')
+          .orderByDesc('id')
+          .cursorPaginate(cursor: const Cursor({'title': null, 'id': null}));
+      expect(
+        driver.statements.single,
+        r'SELECT * FROM "items" WHERE (("title" IS NULL AND ("id" IS NOT '
+        r'NULL))) ORDER BY "title" ASC, "id" DESC LIMIT $1',
+      );
+    });
+  });
+}

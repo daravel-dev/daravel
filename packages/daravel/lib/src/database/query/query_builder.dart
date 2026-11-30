@@ -8,6 +8,7 @@ import '../../foundation/clock.dart';
 import '../../http/http_exceptions.dart';
 import '../../http/json_stream.dart';
 import '../database_manager.dart';
+import '../query_executor.dart';
 import 'paginator.dart';
 import 'query_ast.dart';
 import 'query_grammar.dart';
@@ -828,9 +829,10 @@ final class QueryBuilder {
   /// Laravel's alias of [offset].
   QueryBuilder skip(int value) => offset(value);
 
-  /// The rows of page [page] (from 1) of [perPage] rows.
+  /// The rows of page [page] (from 1) of [perPage] rows. The offset is
+  /// bounded by [Pagination.maxOffset].
   QueryBuilder forPage(int page, [int perPage = 15]) =>
-      offset((page - 1) * perPage).limit(perPage);
+      offset(Pagination.offset(page, perPage)).limit(perPage);
 
   /// `FOR UPDATE`: locks the selected rows until the transaction ends.
   /// SQLite ignores it, as its writes lock the database.
@@ -1040,6 +1042,12 @@ final class QueryBuilder {
   /// A page of [perPage] rows with the total count, in Laravel's paginator
   /// JSON. [page] defaults to the request's `?page=` ([pageName]), [path] to
   /// the request path; [query] is kept in the page links.
+  ///
+  /// Every page number and size gives a page: a [page] of 0 reads the
+  /// request's, one below 1 is page 1, and one beyond the last is an empty
+  /// page with the same metadata (its offset bounded by
+  /// [Pagination.maxOffset]); [perPage] is read as at least 1 and at most
+  /// [Pagination.maxPerPage].
   Future<LengthAwarePaginator<Map<String, Object?>>> paginate({
     int? page,
     int perPage = 15,
@@ -1047,16 +1055,17 @@ final class QueryBuilder {
     String pageName = 'page',
     Map<String, String> query = const {},
   }) async {
-    final current = page ?? Pagination.resolvePage(pageName);
+    final current = Pagination.pageNumber(page, pageName);
+    final size = Pagination.pageSize(perPage);
     final base = path ?? Pagination.resolvePath();
     final total = await count();
     final items = total == 0
         ? <Map<String, Object?>>[]
-        : await clone().forPage(current, perPage).get();
+        : await clone().forPage(current, size).get();
     return LengthAwarePaginator(
       items: items,
       total: total,
-      perPage: perPage,
+      perPage: size,
       currentPage: current,
       path: base,
       pageName: pageName,
@@ -1073,16 +1082,17 @@ final class QueryBuilder {
     String pageName = 'page',
     Map<String, String> query = const {},
   }) async {
-    final current = page ?? Pagination.resolvePage(pageName);
+    final current = Pagination.pageNumber(page, pageName);
+    final size = Pagination.pageSize(perPage);
     final base = path ?? Pagination.resolvePath();
     final rows = await clone()
-        .offset((current - 1) * perPage)
-        .limit(perPage + 1)
+        .offset(Pagination.offset(current, size))
+        .limit(size + 1)
         .get();
-    final hasMore = rows.length > perPage;
+    final hasMore = rows.length > size;
     return SimplePaginator(
-      items: hasMore ? rows.sublist(0, perPage) : rows,
-      perPage: perPage,
+      items: hasMore ? rows.sublist(0, size) : rows,
+      perPage: size,
       currentPage: current,
       hasMorePages: hasMore,
       path: base,
@@ -1092,7 +1102,15 @@ final class QueryBuilder {
   }
 
   /// Keyset pagination over the builder's `orderBy` columns (required, and
-  /// they must identify rows uniquely, e.g. `orderBy('id')`).
+  /// they must identify rows uniquely, e.g. `orderBy('id')`); without them,
+  /// or with a raw order, a [StateError].
+  ///
+  /// [perPage] is read as at least 1 and at most [Pagination.maxPerPage].
+  /// A cursor gives a page whatever it holds: one that has no value for an
+  /// ordered column, or a list or a map as one, or a value the database
+  /// does not read as its column's type, is read as no cursor (the first
+  /// page), and one whose value is `null` continues after the rows that
+  /// hold `NULL` there, in the order the database sorts `NULL`.
   Future<CursorPaginator<Map<String, Object?>>> cursorPaginate({
     int perPage = 15,
     Cursor? cursor,
@@ -1101,32 +1119,34 @@ final class QueryBuilder {
     Map<String, String> query = const {},
   }) async {
     final base = path ?? Pagination.resolvePath();
-    final from = cursor ?? Pagination.resolveCursor(cursorName);
-    if (_ast.orders.isEmpty || _ast.orders.any((o) => o.raw != null)) {
+    final size = Pagination.pageSize(perPage);
+    if (_ast.orders.isEmpty ||
+        _ast.orders.any((o) => o.raw != null || o.column is! String)) {
       throw StateError(
         'cursorPaginate() requires orderBy() on unique columns.',
       );
     }
-    final columns = [for (final o in _ast.orders) '${o.column}'];
-    final forward = from?.pointsToNext ?? true;
-    final q = clone();
-    if (from != null) {
-      q.where(
-        (QueryBuilder nested) => _applyCursor(nested, columns, from, forward),
-      );
-      if (!forward) {
-        q._ast.orders
-          ..clear()
-          ..addAll([
-            for (final o in _ast.orders)
-              OrderClause(o.column, o.direction == 'ASC' ? 'DESC' : 'ASC'),
-          ]);
+    final columns = [for (final o in _ast.orders) o.column as String];
+    var from = (cursor ?? Pagination.resolveCursor(cursorName))?.forColumns(
+      columns,
+    );
+    List<Map<String, Object?>> rows;
+    try {
+      rows = await _cursorRows(from, size);
+    } on QueryException catch (error) {
+      // A value the database refused as its column's type (a word for an
+      // integer column on PostgreSQL): not a cursor of this query.
+      if (from == null ||
+          !await _db.isDataException(error, connection: _connection)) {
+        rethrow;
       }
+      from = null;
+      rows = await _cursorRows(null, size);
     }
-    var rows = await q.limit(perPage + 1).get();
-    final hasMore = rows.length > perPage;
+    final forward = from?.pointsToNext ?? true;
+    final hasMore = rows.length > size;
     if (hasMore) {
-      rows = rows.sublist(0, perPage);
+      rows = rows.sublist(0, size);
     }
     if (!forward) {
       rows = rows.reversed.toList();
@@ -1146,7 +1166,7 @@ final class QueryBuilder {
               : (hasMore ? make(rows.first, false) : null));
     return CursorPaginator(
       items: rows,
-      perPage: perPage,
+      perPage: size,
       nextCursor: next,
       previousCursor: prev,
       path: base,
@@ -1155,23 +1175,85 @@ final class QueryBuilder {
     );
   }
 
-  void _applyCursor(
-    QueryBuilder nested,
-    List<String> columns,
-    Cursor cursor,
-    bool forward,
-  ) {
-    // Row-value comparison expanded: (a > ?) OR (a = ? AND b > ?) ...
-    for (var i = 0; i < columns.length; i++) {
-      nested.orWhere((QueryBuilder group) {
-        for (var j = 0; j < i; j++) {
-          group.where(columns[j], cursor.values[columns[j]]);
-        }
-        final desc = _ast.orders[i].direction == 'DESC';
-        final op = (desc != forward) ? '>' : '<';
-        group.where(columns[i], op, cursor.values[columns[i]]);
-      });
+  /// The [size] + 1 rows after [cursor] (before it, in reversed order, for
+  /// a cursor that points to the previous items), or the first ones
+  /// without a cursor.
+  Future<List<Map<String, Object?>>> _cursorRows(
+    Cursor? cursor,
+    int size,
+  ) async {
+    final q = clone();
+    if (cursor == null) {
+      return q.limit(size + 1).get();
     }
+    final orders = [
+      for (final o in _ast.orders)
+        cursor.pointsToNext
+            ? o
+            : OrderClause(o.column, o.direction == 'ASC' ? 'DESC' : 'ASC'),
+    ];
+    q._ast.orders
+      ..clear()
+      ..addAll(orders);
+    final dialect = (await _db.executor(_connection)).dialect;
+    _cursorConditions(
+      q,
+      orders,
+      cursor,
+      0,
+      // SQLite and MySQL sort NULL below every value, PostgreSQL above.
+      nullsLowest: dialect != SqlDialect.postgres,
+    );
+    q.limit(size + 1);
+    // On PostgreSQL a refused statement aborts the transaction it is in:
+    // inside one, the page is read in a savepoint.
+    return dialect == SqlDialect.postgres && _db.inTransactionOn(_connection)
+        ? _db.transaction(q.get, connection: _connection)
+        : q.get();
+  }
+
+  /// Laravel's cursor conditions (`paginateUsingCursor`) from the ordered
+  /// column [i] on, added to [builder] as one group: the row comes after
+  /// the cursor's in that column, or holds the same value there and
+  /// satisfies the conditions of the columns that follow,
+  /// `(a > ? OR (a = ? AND (b > ?)))`.
+  ///
+  /// A `null` in the cursor is compared as the database sorts it: with
+  /// [nullsLowest] (`NULL` sorts below every value) every value comes
+  /// after `NULL` in an ascending column and none in a descending one, and
+  /// the other way round without it; "the same value" is `IS NULL`.
+  void _cursorConditions(
+    QueryBuilder builder,
+    List<OrderClause> orders,
+    Cursor cursor,
+    int i, {
+    required bool nullsLowest,
+  }) {
+    builder.where((QueryBuilder group) {
+      final column = orders[i].column as String;
+      final value = cursor.values[column];
+      final ascending = orders[i].direction == 'ASC';
+      final last = i == orders.length - 1;
+      if (value != null) {
+        group.where(column, ascending ? '>' : '<', value);
+      } else if (ascending == nullsLowest) {
+        group.whereNotNull(column);
+      } else if (last) {
+        group.whereRaw('0 = 1');
+      }
+      if (!last) {
+        group.orWhere((QueryBuilder same) {
+          same.where(column, '=', value);
+          _cursorConditions(
+            same,
+            orders,
+            cursor,
+            i + 1,
+            nullsLowest: nullsLowest,
+          );
+        });
+      }
+    });
   }
 
   /// Processes rows in chunks of [size]; stop early by returning `false`.

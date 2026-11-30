@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/database.md`.
 const String pageIdDatabase =
-    r"""<!-- source: database.md sha256:1a4fc6c4856b -->
+    r"""<!-- source: database.md sha256:810c79d3dbb5 -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -895,6 +895,20 @@ seperti `Cursor::encode()` dari Laravel, sehingga cursor yang diterbitkan
 salah satu framework bekerja di framework lainnya. Pakai
 `withQueryString()` atau `appends({...})` untuk mempertahankan parameter
 query tambahan.
+
+Setiap nomor halaman, ukuran halaman, dan cursor menghasilkan satu halaman.
+`?page=` yang tidak ada, bukan bilangan bulat, atau di bawah 1 dibaca
+sebagai halaman 1, dan halaman setelah halaman terakhir adalah halaman
+kosong dengan metadata dari request. `page:` bernilai 0 yang Anda berikan di
+kode membaca nilai dari request, dan `perPage:` dibaca paling kecil 1 dan
+paling besar `Pagination.maxPerPage`; `per_page` pada paginator adalah
+ukuran yang dipakai. `?cursor=` yang tidak dapat dibaca dianggap tidak ada
+cursor, sehingga hasilnya halaman pertama: cursor yang bukan base64 dari
+objek JSON dengan `_pointsToNextItems`, cursor tanpa nilai untuk kolom yang
+dipakai query untuk mengurutkan, cursor dengan list atau map sebagai nilai
+tersebut, dan cursor yang nilainya tidak dibaca database sebagai tipe
+kolomnya. Cursor untuk baris yang kolom urutannya berisi `NULL` berlanjut
+setelah baris itu, mengikuti urutan `NULL` di database.
 
 ## Padanan Laravel
 
