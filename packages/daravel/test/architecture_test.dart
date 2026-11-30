@@ -327,6 +327,11 @@ const Map<String, (int, String)> _knownLongLived = {
     'per request body read; one refused while reading is left to the '
         'server, which answers and closes the connection',
   ),
+  'http/response.dart': (
+    1,
+    'the streamed body of a status without one (1xx, 204, 304), '
+        'listened to only to be cancelled at once, in the request',
+  ),
   'http/server_engine.dart': (
     6,
     'the engine at start (lag sampler, sockets), and per connection',

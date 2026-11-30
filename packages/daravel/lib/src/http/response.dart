@@ -690,15 +690,25 @@ final class Response {
     }
     final allowsBody = status >= 200 && status != 204 && status != 304;
     switch (body) {
+      case _ when !allowsBody:
+        // 1xx, 204 and 304 end with their headers, whatever body the
+        // response holds (RFC 9110 §15.2, §15.3.5, §15.4.5): none is sent
+        // and no length is declared. A 204 must not carry a length (§8.6);
+        // a 304 may carry the one of the 200, which `dart:io` does not
+        // send without a body, so it carries none. A streamed body is
+        // cancelled, so that its source (a file, an upstream) is let go.
+        if (body case StreamBody(:final stream)) {
+          await stream.listen(null).cancel();
+        }
+        out.headers.chunkedTransferEncoding = false;
+        // The headers go out as they are; a plain close would add
+        // `Content-Length: 0`.
+        await out.addStream(const Stream<List<int>>.empty());
       case EmptyBody():
-        if (allowsBody) {
-          out.contentLength = contentLengthOverride ?? 0;
-        }
+        out.contentLength = contentLengthOverride ?? 0;
       case BytesBody(:final bytes):
-        if (allowsBody) {
-          out.contentLength = bytes.length;
-          out.add(bytes);
-        }
+        out.contentLength = bytes.length;
+        out.add(bytes);
       case StreamBody(:final stream, :final contentLength):
         if (contentLength != null) {
           out.contentLength = contentLength;

@@ -722,7 +722,8 @@ final class ServerEngine {
                 '${(_currentLagUs() / 1000).toStringAsFixed(0)}ms behind';
       logger.warning(
         'Load shedding: $reason; refused '
-        '${httpRequest.method} ${httpRequest.uri.path} with 503 '
+        '${Request.methodTextOf(httpRequest.method)} '
+        '${httpRequest.uri.path} with 503 '
         '($_shed refused so far).',
       );
     }
@@ -1471,7 +1472,8 @@ final class ServerEngine {
                   _warnUntrustedForwarding(request);
                 } catch (error, stackTrace) {
                   logger.error(
-                    'Unhandled error while handling ${request.method} ${request.path}',
+                    'Unhandled error while handling '
+                    '${request.methodText} ${request.path}',
                     error: error,
                     stackTrace: stackTrace,
                     context: <String, Object?>{'request_id': id},
@@ -1557,7 +1559,8 @@ final class ServerEngine {
                 await kernel.terminate(request, response);
                 if (options.accessLog) {
                   logger.info(
-                    '${request.method} ${request.path} ${response.status} '
+                    '${request.methodText} ${request.path} '
+                    '${response.status} '
                     '${elapsed.toStringAsFixed(2)}ms',
                     <String, Object?>{'request_id': id},
                   );

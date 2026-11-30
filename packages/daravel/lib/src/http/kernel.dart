@@ -222,7 +222,7 @@ final class HttpKernel {
         }
         throw MethodNotAllowedHttpException(
           allowed,
-          'The ${request.method} method is not supported for '
+          'The ${request.methodText} method is not supported for '
           '${legacy ? 'this route' : 'route ${_label(request)}'}. '
           'Supported methods: ${allowed.join(', ')}.',
         );

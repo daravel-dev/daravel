@@ -37,6 +37,7 @@ final class Case {
     this.outgrowsBuffers = false,
     this.times = 1,
     this.owesBody = false,
+    this.bare = false,
   });
 
   final String name;
@@ -70,6 +71,10 @@ final class Case {
   /// then closes, and the request is over before the response is.
   final bool owesBody;
 
+  /// A status that ends with its headers (1xx, 204, 304): no body, and
+  /// neither `Content-Length` nor `Transfer-Encoding`.
+  final bool bare;
+
   /// How often the request is made, each on a new connection.
   final int times;
 
@@ -93,8 +98,53 @@ const List<Case> cases = <Case>[
   ),
   Case('a file', 'GET /file', status: 200, length: 64 << 10),
   Case('no body', 'GET /empty', status: 200, length: 0),
-  Case('204', 'GET /no-content', status: 204, length: 0),
-  Case('304', 'GET /not-modified', status: 304, length: 0),
+  Case('204', 'GET /no-content', status: 204, length: 0, bare: true),
+  Case('304', 'GET /not-modified', status: 304, length: 0, bare: true),
+  Case('HEAD of a 204', 'HEAD /no-content', status: 204, length: 0, bare: true),
+  Case(
+    'HEAD of a 304',
+    'HEAD /not-modified',
+    status: 304,
+    length: 0,
+    bare: true,
+  ),
+  Case(
+    'a 304 that holds a stream and a length',
+    'GET /no-body-status-with-length?status=304',
+    status: 304,
+    length: 0,
+    bare: true,
+  ),
+  Case(
+    'a 204 that holds a stream and a length',
+    'GET /no-body-status-with-length?status=204',
+    status: 204,
+    length: 0,
+    bare: true,
+  ),
+  Case(
+    'a 103 that holds a stream and a length',
+    'GET /no-body-status-with-length?status=103',
+    status: 103,
+    length: 0,
+    bare: true,
+  ),
+  Case(
+    'a 204 that holds a file to delete once sent',
+    'GET /no-content-file',
+    status: 204,
+    length: 0,
+    bare: true,
+  ),
+  Case(
+    'a 304 of the upstream that declares a length, twice',
+    'GET /u304',
+    headers: ['If-None-Match: "x"'],
+    status: 304,
+    length: 0,
+    bare: true,
+    times: 2,
+  ),
   Case('HEAD of bytes', 'HEAD /bytes', status: 200, length: 0),
   Case('HEAD of a stream', 'HEAD /stream', status: 200, length: 0),
   Case(
@@ -143,22 +193,6 @@ const List<Case> cases = <Case>[
   Case(
     'a header value dart:io does not take',
     'GET /header-control-character',
-    failed: true,
-  ),
-  Case(
-    'a length declared for a 304, which has no body',
-    'GET /no-body-status-with-length?status=304',
-    failed: true,
-  ),
-  Case(
-    'a length declared for a 204, which has no body',
-    'GET /no-body-status-with-length?status=204',
-    failed: true,
-  ),
-  Case(
-    'a 304 of the upstream that declares a length',
-    'GET /u304',
-    headers: ['If-None-Match: "x"'],
     failed: true,
   ),
   Case(
@@ -311,10 +345,17 @@ Future<void> check(Target target, Case c) async {
     } else if (c.resetAfter == null) {
       expect(answer.status, c.status, reason: '$answer');
       expect(answer.body.length, c.length, reason: '$answer');
+      if (c.bare) {
+        expect(answer.wireBody, isEmpty, reason: '$answer');
+        expect(answer.headers, isNot(contains('content-length')));
+        expect(answer.headers, isNot(contains('transfer-encoding')));
+      }
     }
   }
   final after = await settled(target.port, c.path, terminatedBefore + c.times);
   expect(after['inFlight'], 0);
+  // No file a response was to delete once sent is left.
+  expect(after['pendingFiles'], 0);
   expect(
     (after['terminated']! as Map<String, Object?>)[c.path],
     terminatedBefore + c.times,
@@ -559,6 +600,46 @@ void serverZone(Target Function() target) {
   }
 }
 
+/// What the table does not hold: requests that share a connection.
+void connections(Target Function() target) {
+  test('the upstream connection of a 304 that declares a length is given '
+      'back: the requests after it use it', () async {
+    final port = target().port;
+    expect((await exchange(port, 'GET /u-whole')).status, 200);
+    final before = (await serverStats(port))['upstreamConnections'];
+    for (var i = 0; i < 2; i++) {
+      final answer = await exchange(
+        port,
+        'GET /u304',
+        headers: ['If-None-Match: "x"'],
+      );
+      expect(answer.status, 304, reason: '$answer');
+      expect(answer.headers['etag'], '"x"');
+    }
+    expect((await exchange(port, 'GET /u-whole')).status, 200);
+    expect((await serverStats(port))['upstreamConnections'], before);
+  });
+
+  test('a connection answered 204 goes on: the request after it on the same '
+      'connection is answered', () async {
+    final both = await exchange(
+      target().port,
+      'GET /no-content',
+      // The second request, written right behind the first.
+      body: 'GET /ok HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n',
+      untilClosed: true,
+    );
+    expect(both.timedOut, isFalse);
+    expect(
+      latin1.decode(both.bytes),
+      allOf(
+        startsWith('HTTP/1.1 204 No Content\r\n\r\nHTTP/1.1 200 OK\r\n'),
+        endsWith('\r\n\r\nok'),
+      ),
+    );
+  });
+}
+
 void main() {
   group('a server in an error zone of the test', () {
     final uncaught = <Object>[];
@@ -616,6 +697,8 @@ void main() {
       uncaught.clear();
       expect((await exchange(target.port, 'GET /ok')).status, 200);
     });
+
+    connections(() => target);
   });
 
   group('a server in a process of its own', () {
@@ -635,6 +718,7 @@ void main() {
 
     handshakes(() => target);
     serverZone(() => target);
+    connections(() => target);
 
     test('the server stops when told, with code 0 and an empty error '
         'output', () async {
