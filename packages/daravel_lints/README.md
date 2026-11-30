@@ -88,8 +88,22 @@ also offers a fix (see the table); the other rules offer none
 rules: ...)` applies every fix in a file, leaving the findings
 `// daravel-lint-ignore:` silences alone, as `dartisan lint --fix` does.
 
-Suppress a finding with `// daravel-lint-ignore: <rule>` on the same line or the
-line above.
+Suppress a finding with `// daravel-lint-ignore: <rule>` on the same line, on
+the line above, or on the line above the statement that holds the finding
+(a call `dart format` writes on several lines has its argument on a line
+of its own):
+
+```dart
+// daravel-lint-ignore: no_sql_string_interpolation
+await DB.statement(
+  'ALTER TABLE `${c.table}` DROP COLUMN `${c.column}`',
+);
+```
+
+The statement is the nearest one: a comment above a method, an `if`, a
+`for` or a call that takes a closure does not silence the statements in the
+body. A finding in no statement (the initializer of a field or a top-level
+variable, an expression body) takes the comment above its declaration.
 
 ```dart
 import 'package:daravel_lints/daravel_lints.dart';

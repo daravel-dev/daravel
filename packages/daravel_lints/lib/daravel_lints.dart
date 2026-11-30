@@ -5,8 +5,10 @@
 /// (IDE squiggles need the analyzer plugin API of Dart 3.10+; until then the
 /// rules run as a command.)
 ///
-/// Silence a finding with `// daravel-lint-ignore: <rule>` on the same line
-/// or the line above.
+/// Silence a finding with `// daravel-lint-ignore: <rule>` on the same line,
+/// on the line above, or on the line above the statement that holds the
+/// finding (above the declaration, for a finding in no statement, such as
+/// one in a field's initializer).
 library;
 
 import 'dart:io';
@@ -15,7 +17,6 @@ import 'package:analyzer/dart/analysis/utilities.dart';
 import 'package:analyzer/dart/ast/ast.dart';
 import 'package:analyzer/dart/ast/token.dart';
 import 'package:analyzer/dart/ast/visitor.dart';
-import 'package:analyzer/source/line_info.dart';
 import 'package:path/path.dart' as p;
 import 'package:timezone/data/latest_all.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
@@ -1924,10 +1925,10 @@ List<LintIssue> lintSource(
       continue;
     }
     rule.checkAt(parsed.unit, (offset, message) {
-      final location = parsed.lineInfo.getLocation(offset);
-      if (_suppressed(lines, location, rule.name)) {
+      if (_suppressed(lines, parsed.unit, offset, rule.name)) {
         return;
       }
+      final location = parsed.lineInfo.getLocation(offset);
       issues.add(
         LintIssue(
           rule: rule.name,
@@ -1942,13 +1943,70 @@ List<LintIssue> lintSource(
   return issues;
 }
 
-bool _suppressed(List<String> lines, CharacterLocation location, String rule) {
+/// Whether a `daravel-lint-ignore:` comment that names [rule] silences the
+/// finding at [offset] of [unit], whose source is [lines]: one on the
+/// finding's own line, on the line above it, or on the line above the
+/// statement or declaration that holds it ([_holderOf]). A declaration
+/// starts at its doc comment, at its first annotation and at its first
+/// token after them; the comment counts above each of the three.
+bool _suppressed(
+  List<String> lines,
+  CompilationUnit unit,
+  int offset,
+  String rule,
+) {
+  final ignore = RegExp(
+    'daravel-lint-ignore:[^\\n]*\\b${RegExp.escape(rule)}\\b',
+  );
+  // Lines count from 1 and [lines] from 0: `line - 1` is the line itself,
+  // `line - 2` the one above it.
   bool mentions(int index) =>
-      index >= 0 &&
-      index < lines.length &&
-      RegExp('daravel-lint-ignore:[^\\n]*\\b${RegExp.escape(rule)}\\b')
-          .hasMatch(lines[index]);
-  return mentions(location.lineNumber - 1) || mentions(location.lineNumber - 2);
+      index >= 0 && index < lines.length && ignore.hasMatch(lines[index]);
+  int lineOf(int offset) => unit.lineInfo.getLocation(offset).lineNumber;
+  final line = lineOf(offset);
+  if (mentions(line - 1) || mentions(line - 2)) {
+    return true;
+  }
+  final holder = _holderOf(unit, offset);
+  if (holder == null) {
+    return false;
+  }
+  final starts = <Token>[
+    holder.beginToken,
+    if (holder is AnnotatedNode) ...[
+      ?holder.metadata.beginToken,
+      holder.firstTokenAfterCommentAndMetadata,
+    ],
+  ];
+  return starts.any((start) => mentions(lineOf(start.offset) - 2));
+}
+
+/// The statement that holds [offset]: the nearest one, so a statement in a
+/// closure's body before the statement the closure is passed in, and the
+/// `if` itself for its condition. An offset in no statement (a field's or a
+/// top-level variable's initializer, a default value, an annotation, an
+/// expression body) is held by its class member, enum constant, top-level
+/// declaration or directive. A block is not a statement here: a comment
+/// above a method does not reach the statements of its body, and nothing
+/// holds an offset that is in a block and in none of its statements.
+AstNode? _holderOf(CompilationUnit unit, int offset) {
+  for (
+    AstNode? node = unit.nodeCovering(offset: offset, length: 1);
+    node != null;
+    node = node.parent
+  ) {
+    if (node is Block) {
+      return null;
+    }
+    if (node is Statement ||
+        node is ClassMember ||
+        node is EnumConstantDeclaration ||
+        node is CompilationUnitMember ||
+        node is Directive) {
+      return node;
+    }
+  }
+  return null;
 }
 
 /// [source] (project-relative [relativePath]) with the fix of every
@@ -1982,10 +2040,10 @@ bool _suppressed(List<String> lines, CharacterLocation location, String rule) {
         continue;
       }
       rule.check(parsed.unit, (node, _) {
-        final location = parsed.lineInfo.getLocation(node.offset);
-        if (_suppressed(lines, location, rule.name)) {
+        if (_suppressed(lines, parsed.unit, node.offset, rule.name)) {
           return;
         }
+        final location = parsed.lineInfo.getLocation(node.offset);
         final fix = rule.fixFor(parsed.unit, node);
         if (fix != null && merger.add(fix) != null) {
           taken++;
