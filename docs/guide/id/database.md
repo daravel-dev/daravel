@@ -1,4 +1,4 @@
-<!-- source: database.md sha256:1a4fc6c4856b -->
+<!-- source: database.md sha256:3c1d99f8fb91 -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -890,6 +890,36 @@ seperti `Cursor::encode()` dari Laravel, sehingga cursor yang diterbitkan
 salah satu framework bekerja di framework lainnya. Pakai
 `withQueryString()` atau `appends({...})` untuk mempertahankan parameter
 query tambahan.
+
+`?page=` dibaca dari query string dengan aturan yang dipakai paginator
+Laravel untuk inputnya: bilangan bulat yang ditulis dengan digit, tanpa nol
+di depan, boleh dengan tanda dan spasi di sekelilingnya. Selain itu (`010`,
+`0x10`, `1e2`), nilai yang tidak ada, dan bilangan di bawah 1 dibaca
+sebagai halaman 1, dan halaman setelah halaman terakhir adalah halaman
+kosong dengan metadata dari request. `page:` bernilai 0 yang Anda berikan
+di kode membaca nilai dari request, dan `perPage:` dibaca paling kecil 1
+dan paling besar `Pagination.maxPerPage`; `per_page` pada paginator adalah
+ukuran yang dipakai. Pada aplikasi Laravel, middleware dapat mengubah nilai
+itu sebelum paginator membacanya (middleware default melakukan trim), dan
+halaman dapat berasal dari body; Daravel hanya membaca query string.
+
+`cursorPaginate()` memerlukan setiap kolom urutan ada di baris hasil dengan
+namanya sendiri; jika tidak, halaman yang berisi baris menjadi
+`StateError`. Penelusuran lewat `next_cursor` mengunjungi semua baris hanya
+jika gabungan kolom urutan unik dan tidak berisi `NULL` (`orderBy('id')`):
+baris yang berisi `NULL` pada kolom urutan terlewat ketika database
+mengurutkan `NULL` setelah nilai lain (descending pada SQLite, MySQL, dan
+MariaDB, ascending pada PostgreSQL), dan penelusuran itu tetap berakhir.
+
+`?cursor=` yang bukan cursor dari query tersebut dibaca sebagai tidak ada
+cursor, sehingga hasilnya halaman pertama: cursor yang bukan base64 dari
+objek JSON dengan `_pointsToNextItems`, cursor tanpa nilai untuk kolom yang
+dipakai query untuk mengurutkan, dan cursor dengan list atau map sebagai
+nilai tersebut. Cursor yang nilainya bertipe lain dari kolomnya
+menghasilkan halaman pertama jika database menolak nilai itu (PostgreSQL;
+ini memerlukan statement kedua dan dicatat di log sebagai warning), dan
+halaman hasil perbandingan database itu sendiri jika database
+membandingkan lintas tipe (SQLite, dan MySQL untuk sebagian besar tipe).
 
 ## Padanan Laravel
 

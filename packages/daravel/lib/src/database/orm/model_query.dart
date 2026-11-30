@@ -1060,8 +1060,9 @@ final class ModelQuery<T extends Model> {
   Future<bool> doesntExist() => prepared().doesntExist();
 
   /// A page of models with the total count, in Laravel's paginator JSON;
-  /// [perPage] defaults to the model's `perPage`, [page] to the request's
-  /// `?page=`.
+  /// [perPage] defaults to the model's `perPage` (also for 0, as in
+  /// Laravel), [page] to the request's `?page=`. A page number and a page
+  /// size out of range are read as [QueryBuilder.paginate] reads them.
   Future<LengthAwarePaginator<T>> paginate({
     int? page,
     int? perPage,
@@ -1069,12 +1070,10 @@ final class ModelQuery<T extends Model> {
     String pageName = 'page',
     Map<String, String> query = const {},
   }) async {
-    final current = page ?? Pagination.resolvePage(pageName);
     final base = path ?? Pagination.resolvePath();
-    final size = perPage ?? definition.perPage;
     final rows = await prepared().paginate(
-      page: current,
-      perPage: size,
+      page: page,
+      perPage: _perPage(perPage),
       path: base,
       pageName: pageName,
       query: query,
@@ -1083,13 +1082,18 @@ final class ModelQuery<T extends Model> {
     return LengthAwarePaginator<T>(
       items: models,
       total: rows.total,
-      perPage: size,
-      currentPage: current,
+      perPage: rows.perPage,
+      currentPage: rows.currentPage,
       path: base,
       pageName: pageName,
       query: query,
     );
   }
+
+  /// The page size asked for, or the model's without one (`null` or 0, as
+  /// Laravel's `$perPage ?: $this->model->getPerPage()`).
+  int _perPage(int? perPage) =>
+      perPage == null || perPage == 0 ? definition.perPage : perPage;
 
   /// A page of models without counting the total: links to the next and
   /// previous page only.
@@ -1100,20 +1104,18 @@ final class ModelQuery<T extends Model> {
     String pageName = 'page',
     Map<String, String> query = const {},
   }) async {
-    final current = page ?? Pagination.resolvePage(pageName);
     final base = path ?? Pagination.resolvePath();
-    final size = perPage ?? definition.perPage;
     final rows = await prepared().simplePaginate(
-      page: current,
-      perPage: size,
+      page: page,
+      perPage: _perPage(perPage),
       path: base,
       pageName: pageName,
       query: query,
     );
     return SimplePaginator<T>(
       items: await _hydrateAll(rows.items),
-      perPage: size,
-      currentPage: current,
+      perPage: rows.perPage,
+      currentPage: rows.currentPage,
       hasMorePages: rows.hasMorePages,
       path: base,
       pageName: pageName,
@@ -1122,8 +1124,12 @@ final class ModelQuery<T extends Model> {
   }
 
   /// A page of models after [cursor] (default: the request's `?cursor=`),
-  /// ordered by the query's order columns: fast on large tables, as no rows
-  /// are skipped. Laravel's `cursorPaginate` JSON.
+  /// ordered by the query's order columns: fast on large tables, as the
+  /// database reads no rows to skip them. Laravel's `cursorPaginate` JSON.
+  /// The cursor is read as [QueryBuilder.cursorPaginate] reads it, and what
+  /// is said there holds here: each ordered column must be a column of the
+  /// rows, and a walk visits every row only when the ordered columns
+  /// together are unique and hold no `NULL`.
   Future<CursorPaginator<T>> cursorPaginate({
     int? perPage,
     Cursor? cursor,
@@ -1132,18 +1138,16 @@ final class ModelQuery<T extends Model> {
     Map<String, String> query = const {},
   }) async {
     final base = path ?? Pagination.resolvePath();
-    final from = cursor ?? Pagination.resolveCursor(cursorName);
-    final size = perPage ?? definition.perPage;
     final rows = await prepared().cursorPaginate(
-      perPage: size,
-      cursor: from,
+      perPage: _perPage(perPage),
+      cursor: cursor,
       path: base,
       cursorName: cursorName,
       query: query,
     );
     return CursorPaginator<T>(
       items: await _hydrateAll(rows.items),
-      perPage: size,
+      perPage: rows.perPage,
       nextCursor: rows.nextCursor,
       previousCursor: rows.previousCursor,
       path: base,
