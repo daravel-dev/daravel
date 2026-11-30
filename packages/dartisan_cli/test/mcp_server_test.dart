@@ -361,6 +361,29 @@ void main() {
     );
   });
 
+  test('docs_search finds the per-instance serialization helpers and what '
+      'the schema builder lacks', () async {
+    Future<List<String>> pages(String query, [String? locale]) async => [
+      for (final hit
+          in (await tool(server(), 'docs_search', {
+                'query': query,
+                'locale': ?locale,
+              }))!
+              as List)
+        (hit as Map)['page']! as String,
+    ];
+    expect(await pages('makeVisible'), containsAll(['orm.md', 'parity.md']));
+    expect(
+      await pages('makeVisible hidden attributes serialization'),
+      contains('orm.md'),
+    );
+    expect(await pages('makeHidden'), contains('orm.md'));
+    expect((await pages('hidden toJson')).first, 'orm.md');
+    expect(await pages('generated column'), contains('parity.md'));
+    expect(await pages('virtualAs'), contains('parity.md'));
+    expect(await pages('makeVisible', 'id'), contains('id/orm.md'));
+  });
+
   test('run_command runs commands, refusing long-running and production '
       'destructive ones', () async {
     final s = server(allowWrite: true);

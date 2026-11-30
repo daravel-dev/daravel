@@ -1,0 +1,3 @@
+### Changed
+
+- The guide describes `makeVisible`, `makeHidden` and `append` (#512): a section "Serialization" on the ORM page, in English and Indonesian, and two rows in the parity table, with what differs from Eloquent (no `setVisible`, `setHidden`, `mergeVisible`, `mergeHidden`, `makeVisibleIf` or `makeHiddenIf`; no `append` on a `ModelCollection`). The parity table's list of what is missing names generated columns (`virtualAs`, `storedAs`). The MCP tool `docs_search` answers from the same pages, so it now finds `makeVisible`, `makeHidden` and `generated column`, where it returned nothing. `Model.append` is held by a test against Laravel 13.44.1: an appended accessor that is hidden, or left out of a `visible` list, is not written.

@@ -369,6 +369,8 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `Model::automaticallyEagerLoadRelationships()` | `Model.automaticallyEagerLoad = true` | through load and loadMissing: related never queries |
 | `->withRelationshipAutoloading()` | `.withRelationshipAutoloading()` |  |
 | `$model->toArray() / toJson()` | `model.toJson()` |  |
+| `$model->makeVisible(['password']) / makeHidden(['email'])` | `model.makeVisible(['password']) / makeHidden(['email'])` | For one instance, and on a ModelCollection for each of its models. As in Eloquent, makeVisible takes the names out of what is hidden and adds them to the visible list only when the model has one, so the other attributes stay. There is no setVisible, setHidden, mergeVisible, mergeHidden, makeVisibleIf or makeHiddenIf. |
+| `$model->append(['label'])` | `model.append(['label'])` | Adds accessors to toJson for one instance; hidden and visible still apply to them. |
 | `ModelNotFoundException` | `ModelNotFoundException` |  |
 
 ## Database
@@ -622,4 +624,5 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | optional() helper | Not planned: Dart has ?. and ?? |
 | app() / route() / url() global helpers | Use App.make<T>(), router.url(...); a global app() would be shadowed by the idiomatic app variable |
 | dd() / dump() | Not planned: use print or Log in development |
+| $table->...->virtualAs() / storedAs() (generated columns) | Not yet (issue 478). Until then write the column with DB.statement in the migration; the SQL differs per database |
 ''';
