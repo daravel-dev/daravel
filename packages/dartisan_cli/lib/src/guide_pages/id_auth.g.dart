@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/auth.md`.
-const String pageIdAuth = r'''<!-- source: auth.md sha256:2a39324c0e37 -->
+const String pageIdAuth = r'''<!-- source: auth.md sha256:f926e1caa3d6 -->
 # Autentikasi dan otorisasi
 
 Guard didaftarkan di `bootstrap/app.dart`:
@@ -49,14 +49,24 @@ token baru mendapat UUID atau ULID dan hanya id seperti itu yang dicari:
 `auth.token<User>('token', provider, keyType: KeyType.uuid)`. Token yang
 id-nya tidak mungkin menjadi key tabel ditolak sebelum database ditanya.
 
-Login yang gagal memakan satu pemeriksaan password, apa pun penyebabnya:
-tidak ada akun yang cocok, akun tidak punya password, hash tersimpan tidak
-diperiksa `Hash.check` (tidak terbaca, atau ditolak `HASH_VERIFY`), atau
-password tidak dikirim. Tanpa hash tersimpan yang bisa diperiksa,
-pemeriksaan berjalan terhadap hash dummy dengan driver dan cost yang
-dikonfigurasi, dan jawabannya `false` yang sama. `ModelUserProvider` mencari
-akun dengan semua credential kecuali yang dinamai `passwordKey` dan yang
-namanya mengandung `password`, seperti Laravel.
+Login yang gagal lewat `ModelUserProvider` memakan satu pemeriksaan password,
+apa pun isi nilai tersimpan maupun credential-nya: terhadap hash tersimpan
+akun bila pemeriksaan bisa berjalan terhadap hash itu, dan selain itu
+terhadap hash dummy dengan driver dan cost yang dikonfigurasi; jawabannya
+`false`. Biaya sebuah pemeriksaan mengikuti hash yang diperiksa, sehingga
+akun yang hash tersimpannya memakai parameter lain daripada yang
+dikonfigurasi dijawab dalam waktu yang berbeda sampai login yang berhasil
+meng-hash ulang password-nya. Hash tersimpan yang ditolak `HASH_VERIFY` juga
+dijawab `false`, dan aplikasi mencatat warning yang menyebut kedua driver,
+paling banyak satu per menit. Provider buatan Anda yang tidak melakukan
+hashing (kode sekali pakai, API key) tidak memakan pemeriksaan password;
+provider yang melakukan hashing bisa menjawab `validateCredentials` lewat
+`HashManager.checkLogin`.
+
+`ModelUserProvider` mencari akun dengan semua credential kecuali yang
+namanya mengandung `password`, yaitu aturan Laravel, dan kecuali yang
+dinamai `passwordKey`, yang dikeluarkan Daravel sebagai tambahan:
+`passwordKey` tidak pernah menjadi kolom pencarian.
 
 ## JWT
 

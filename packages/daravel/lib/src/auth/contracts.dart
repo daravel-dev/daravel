@@ -65,9 +65,7 @@ abstract interface class UserProvider<T extends Authenticatable> {
   /// Looks a user up by every credential except password-like keys.
   Future<T?> retrieveByCredentials(Map<String, Object?> credentials);
 
-  /// Verifies the password credential against the stored hash. A guard
-  /// expects every answer to cost one password check, whatever it is
-  /// ([HashManager.checkLogin] does that).
+  /// Verifies the password credential against the stored hash.
   Future<bool> validateCredentials(T user, Map<String, Object?> credentials);
 
   /// The user with [id] whose remember token is [token], or null.
@@ -399,33 +397,44 @@ abstract final class AuthScope {
 /// When no user matched [credentials], checks their password against a
 /// dummy hash, so a failed login takes the time of a password check whether
 /// or not the account exists (user enumeration mitigation, BLUEPRINT_V2
-/// §9.2 item 9). The check runs whatever the credentials hold: an absent
-/// password, or one that is not a string, is checked as the empty string.
+/// §9.2 item 9).
 ///
-/// A [ModelUserProvider] passed as [provider] names the password credential
-/// and the hasher; otherwise they are the first credential whose name
-/// contains `password` and the container's [HashManager].
+/// With a [ModelUserProvider] as [provider] the check always runs, on the
+/// provider's hasher and with the credential named by its `passwordKey` (an
+/// absent one, or one that is not a string, is checked as the empty
+/// string): that provider checks a password for every user it finds.
+///
+/// With another provider, or none, the check runs only when a credential
+/// whose name contains `password` is a string, on the container's
+/// [HashManager]: a provider that does not hash (a one-time code, an API
+/// key) answers a found user without a password check, and so does a miss.
+/// A custom provider that does hash keeps its failed logins alike by
+/// answering `validateCredentials` through [HashManager.checkLogin].
 Future<void> equalizeLoginTiming(
   Map<String, Object?> credentials, {
   UserProvider<Authenticatable>? provider,
 }) async {
-  Object? plain;
-  final HashManager hasher;
   if (provider is ModelUserProvider<Authenticatable>) {
-    plain = credentials[provider.passwordKey];
-    hasher = provider.hasher;
-  } else {
-    for (final entry in credentials.entries) {
-      if (entry.key.contains('password') && entry.value is String) {
-        plain = entry.value;
-        break;
-      }
-    }
-    try {
-      hasher = Container.current.make<HashManager>();
-    } on Object {
-      return; // No hashing configured (custom providers).
+    final plain = credentials[provider.passwordKey];
+    await provider.hasher.checkAgainstDummy(plain is String ? plain : '');
+    return;
+  }
+  String? plain;
+  for (final entry in credentials.entries) {
+    final value = entry.value;
+    if (entry.key.contains('password') && value is String) {
+      plain = value;
+      break;
     }
   }
-  await hasher.checkAgainstDummy(plain is String ? plain : '');
+  if (plain == null) {
+    return;
+  }
+  final HashManager hasher;
+  try {
+    hasher = Container.current.make<HashManager>();
+  } on Object {
+    return; // No hashing configured (custom providers).
+  }
+  await hasher.checkAgainstDummy(plain);
 }

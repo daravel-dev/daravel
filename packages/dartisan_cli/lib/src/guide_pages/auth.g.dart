@@ -48,14 +48,22 @@ get a UUID or ULID and only such ids are looked up:
 `auth.token<User>('token', provider, keyType: KeyType.uuid)`. A token whose
 id cannot be the table's key is refused before the database is asked.
 
-A failed login costs one password check, whatever the reason it failed: no
-account matches, the account has no password, the stored hash is one
-`Hash.check` does not check (unreadable, or refused by `HASH_VERIFY`), or no
-password was sent. Without a stored hash to check, the check runs against a
-dummy hash of the configured driver and cost, and the answer is the same
-`false`. `ModelUserProvider` looks the account up by every credential except
-the one named by its `passwordKey` and those whose name contains `password`,
-as Laravel does.
+A failed login through `ModelUserProvider` costs one password check, whatever
+the stored value or the credentials hold: against the account's stored hash
+when a check can run against it, and otherwise against a dummy hash of the
+configured driver and cost; the answer is `false`. A check costs what the
+hash it runs against costs, so an account whose stored hash has other
+parameters than the configured ones is answered in another time until a
+successful login rehashes it. A stored hash `HASH_VERIFY` refuses is answered
+`false` as well, and the application logs a warning naming the two drivers,
+at most one a minute. A provider of your own that does not hash (a one-time
+code, an API key) costs no password check; one that does can answer
+`validateCredentials` through `HashManager.checkLogin`.
+
+`ModelUserProvider` looks the account up by every credential except those
+whose name contains `password`, which is Laravel's rule, and except the one
+named by its `passwordKey`, which Daravel leaves out in addition: a
+`passwordKey` is never a lookup column.
 
 ## JWT
 

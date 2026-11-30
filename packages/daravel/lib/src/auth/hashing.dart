@@ -172,6 +172,14 @@ final class HashConfig implements ConfigSection {
   };
 }
 
+/// What a password check runs with: the driver, parameters and salt of a
+/// stored hash (bcrypt reads its own salt).
+typedef _Stored = ({
+  HashDriver driver,
+  Map<String, int> options,
+  Uint8List? salt,
+});
+
 /// Drivers whose hashes [HashManager.check] accepts across a driver switch
 /// even with `verify` enabled (ADR-024).
 const Set<HashDriver> strongDrivers = {HashDriver.bcrypt, HashDriver.argon2id};
@@ -207,9 +215,42 @@ final class HashManager {
     final hashed = await _run(
       _makeTask(plain, driver ?? config.driver, config),
     );
-    onMake?.call(hashed);
+    _makes++;
     return hashed;
   }
+
+  /// The most memory, in KiB, a stored argon2id hash may ask for and still
+  /// be checked: 1 GiB. See [check].
+  static const int maxArgonMemory = 1048576;
+
+  int _checks = 0;
+  int _makes = 0;
+  ({HashDriver driver, Map<String, int> options, bool dummy, int plainLength})?
+  _lastCheck;
+
+  /// How many password checks this manager ran: a test counts the checks an
+  /// operation costs.
+  @visibleForTesting
+  int get checks => _checks;
+
+  /// How many hashes [make] made.
+  @visibleForTesting
+  int get makes => _makes;
+
+  /// What the last password check ran with: the driver and parameters of
+  /// the hash it ran against, whether that was the dummy hash, and the
+  /// length of the password it was given. Neither a hash nor a password.
+  @visibleForTesting
+  ({HashDriver driver, Map<String, int> options, bool dummy, int plainLength})?
+  get lastCheck => _lastCheck;
+
+  /// Told when [checkLogin] meets a stored hash that `HASH_VERIFY` refuses,
+  /// with the driver of the stored hash and the configured one: the login
+  /// is answered `false` like any failed one, so this is where an operator
+  /// learns of it. The application logs a warning, at most one a minute;
+  /// a manager made elsewhere has no listener until one is set. Whatever
+  /// the listener throws is dropped.
+  void Function(HashDriver stored, HashDriver configured)? onRefusedHash;
 
   /// Stops the hashing isolates (`Application.shutdown`); the next hash
   /// starts them again.
@@ -231,28 +272,24 @@ final class HashManager {
   ) =>
       () => _make(plain, driver, cfg);
 
-  static FutureOr<bool?> Function() _checkTask(
+  static FutureOr<bool> Function() _checkTask(
     String plain,
     String hashed,
-    HashDriver driver,
+    _Stored stored,
   ) =>
-      () => _check(plain, hashed, driver);
-
-  /// Called with the hash of each password check that ran: a test counts
-  /// the checks an operation costs, and reads their driver and cost with
-  /// [info].
-  @visibleForTesting
-  void Function(String hashed)? onCheck;
-
-  /// Called with each hash [make] made: with [onCheck], a test counts every
-  /// derivation an operation costs.
-  @visibleForTesting
-  void Function(String hashed)? onMake;
+      () => _check(plain, hashed, stored);
 
   /// Verifies [plain] against [hashed]; the driver is detected from the
-  /// hash prefix. Unknown or malformed hashes never match.
+  /// hash prefix. Unknown or malformed hashes never match, and neither does
+  /// a hash whose parameters are not run: a bcrypt cost outside 4 to 31;
+  /// argon2id with `t` or `p` below 1, with `m` below 8 times `p`, or with
+  /// `m` above [maxArgonMemory] KiB (above the configured `ARGON_MEMORY`,
+  /// when that is more); pbkdf2 without an iteration. Such a hash is
+  /// answered `false` before anything is derived. A driver `HASH_VERIFY`
+  /// refuses throws [HashException].
   Future<bool> check(String plain, String hashed) {
-    final detected = info(hashed).driver;
+    final parsed = info(hashed);
+    final detected = parsed.driver;
     if (detected == null) {
       return Future<bool>.value(false);
     }
@@ -262,22 +299,35 @@ final class HashManager {
         'Set HASH_VERIFY=false to accept ${detected.name} hashes.',
       );
     }
-    return _verify(plain, hashed, detected).then((matched) => matched ?? false);
+    final stored = _read(hashed, parsed);
+    if (stored == null) {
+      return Future<bool>.value(false);
+    }
+    return _verify(plain, hashed, stored, dummy: false);
   }
 
   /// Checks the password of a login: [check], where every answer costs one
-  /// password check. `false` for a [plain] that is not a string and for a
-  /// [hashed] that is null, empty, read by no driver or refused by
-  /// `HASH_VERIFY`, each after a check against the dummy hash (see
-  /// [checkAgainstDummy]), so a failed login takes the time of a password
-  /// check whatever the reason it failed.
+  /// password check and none throws [HashException]. When [plain] is not a
+  /// string, or [hashed] is not a hash [check] runs against (see there) or
+  /// is one `HASH_VERIFY` refuses, the check runs against the dummy hash
+  /// (see [checkAgainstDummy]) and the answer is `false`; a refused hash is
+  /// also told to [onRefusedHash].
+  ///
+  /// Limits: a check against [hashed] costs what the parameters stored in
+  /// it cost, and those inside the range [check] accepts are run as they
+  /// are. An account whose hash was made with another cost than the
+  /// configured one is therefore answered in another time, until a
+  /// successful login rehashes it (`rehashPasswordIfRequired`).
   Future<bool> checkLogin(Object? plain, String? hashed) async {
-    if (plain is String && hashed != null) {
-      final detected = info(hashed).driver;
-      if (detected != null && !_refuses(detected)) {
-        final matched = await _verify(plain, hashed, detected);
-        if (matched != null) {
-          return matched;
+    if (hashed != null) {
+      final parsed = info(hashed);
+      final detected = parsed.driver;
+      if (detected != null && _refuses(detected)) {
+        _refused(detected);
+      } else if (plain is String) {
+        final stored = _read(hashed, parsed);
+        if (stored != null) {
+          return _verify(plain, hashed, stored, dummy: false);
         }
       }
     }
@@ -285,33 +335,130 @@ final class HashManager {
     return false;
   }
 
+  /// Whether [check] runs a derivation against [hashed]: the text of a
+  /// known driver with parameters inside the range given at [check]. It
+  /// says nothing of `HASH_VERIFY`, and derives nothing.
+  bool isReadable(String hashed) => _read(hashed, info(hashed)) != null;
+
   /// Whether `HASH_VERIFY` keeps hashes of [detected] from being checked.
   bool _refuses(HashDriver detected) =>
       config.verify &&
       detected != config.driver &&
       !strongDrivers.contains(detected);
 
-  /// One password check in a hashing isolate; null when [hashed] turned out
-  /// unreadable there, before anything was derived.
-  Future<bool?> _verify(String plain, String hashed, HashDriver driver) async {
-    final matched = await _run(_checkTask(plain, hashed, driver));
-    if (matched != null) {
-      onCheck?.call(hashed);
+  void _refused(HashDriver stored) {
+    try {
+      onRefusedHash?.call(stored, config.driver);
+    } on Object {
+      // Whatever the listener does, the login is answered like any failed
+      // one.
     }
+  }
+
+  /// What a check against [hashed] runs with, or null when none can run:
+  /// decided here, from the text alone, so that the hashing isolate is
+  /// handed nothing it could fail to read or to run.
+  _Stored? _read(String hashed, HashInfo parsed) {
+    final options = parsed.options;
+    switch (parsed.driver) {
+      case null:
+        return null;
+      case .bcrypt:
+        return Bcrypt.reads(hashed)
+            ? (driver: HashDriver.bcrypt, options: options, salt: null)
+            : null;
+      case .argon2id:
+        final memory = options['memory'];
+        final time = options['time'];
+        final threads = options['threads'];
+        if (memory == null ||
+            time == null ||
+            threads == null ||
+            time < 1 ||
+            threads < 1 ||
+            // `memory >= 8 * threads`, without a product that could wrap.
+            threads > memory ~/ 8 ||
+            memory > max(maxArgonMemory, config.argonMemory)) {
+          return null;
+        }
+        final salt = _salt(hashed.split(r'$')[4]);
+        return salt == null
+            ? null
+            : (driver: HashDriver.argon2id, options: options, salt: salt);
+      case .pbkdf2:
+        final iterations = options['iterations'];
+        if (iterations == null || iterations < 1) {
+          return null;
+        }
+        final salt = _salt(hashed.split(r'$')[3]);
+        return salt == null
+            ? null
+            : (driver: HashDriver.pbkdf2, options: options, salt: salt);
+    }
+  }
+
+  static Uint8List? _salt(String text) {
+    try {
+      return _b64decodeNoPad(text);
+    } on FormatException {
+      return null;
+    }
+  }
+
+  /// One password check in a hashing isolate.
+  Future<bool> _verify(
+    String plain,
+    String hashed,
+    _Stored stored, {
+    required bool dummy,
+  }) async {
+    final matched = await _run(_checkTask(plain, hashed, stored));
+    _checks++;
+    _lastCheck = (
+      driver: stored.driver,
+      options: Map<String, int>.unmodifiable(stored.options),
+      dummy: dummy,
+      plainLength: plain.length,
+    );
     return matched;
   }
 
   // A well-formed hash of the configured driver and cost that matches no
   // password: random characters where the salt and the digest go, so making
   // it derives nothing and a check against it costs what a real one does.
-  late final String _dummy = _dummyHash(config);
+  late final ({String hashed, _Stored stored}) _dummy = _makeDummy();
 
-  /// Spends the same time as a real [check] of [plain], for a login that
-  /// has no stored hash to check, so response timing does not reveal which
-  /// accounts exist (BLUEPRINT_V2 §9.2 item 9). Completes normally, whatever
-  /// [plain] is, unless hashing itself fails ([HashingSaturatedException]).
+  ({String hashed, _Stored stored}) _makeDummy() {
+    final hashed = _dummyHash(config);
+    final stored = _read(hashed, info(hashed));
+    if (stored == null) {
+      throw ConfigException(switch (config.driver) {
+        .bcrypt =>
+          'BCRYPT_ROUNDS must be between 4 and 31; got '
+              '${config.bcryptRounds}.',
+        .argon2id =>
+          'ARGON_TIME and ARGON_THREADS must be 1 or more, and ARGON_MEMORY '
+              '8 times ARGON_THREADS or more; got ARGON_MEMORY='
+              '${config.argonMemory}, ARGON_TIME=${config.argonTime}, '
+              'ARGON_THREADS=${config.argonThreads}.',
+        .pbkdf2 =>
+          'PBKDF2_ITERATIONS must be 1 or more; got '
+              '${config.pbkdf2Iterations}.',
+      });
+    }
+    return (hashed: hashed, stored: stored);
+  }
+
+  /// Checks [plain] against a dummy hash of the configured driver and cost,
+  /// for a login that has no stored hash to check: it then costs a password
+  /// check, as a login with a hash of that driver and cost does
+  /// (BLUEPRINT_V2 §9.2 item 9). Completes normally, whatever [plain] is,
+  /// unless hashing itself fails ([HashingSaturatedException]) or the
+  /// configured cost is one the driver does not run ([ConfigException],
+  /// naming the setting).
   Future<void> checkAgainstDummy(String plain) async {
-    await _verify(plain, _dummy, config.driver);
+    final dummy = _dummy;
+    await _verify(plain, dummy.hashed, dummy.stored, dummy: true);
   }
 
   /// Whether [hashed] was produced by a different driver or cost than the
@@ -332,12 +479,14 @@ final class HashManager {
     };
   }
 
-  /// Parses the driver and cost parameters out of [hashed].
+  /// Parses the driver and cost parameters out of [hashed]. It never
+  /// throws: a parameter whose digits do not fit an integer is left out of
+  /// [HashInfo.options].
   HashInfo info(String hashed) {
     if (RegExp(r'^\$2[aby]\$\d{2}\$.{53}$').hasMatch(hashed)) {
       return HashInfo(
         driver: .bcrypt,
-        options: {'rounds': int.parse(hashed.substring(4, 6))},
+        options: {'rounds': ?int.tryParse(hashed.substring(4, 6))},
       );
     }
     final argon = RegExp(
@@ -347,9 +496,9 @@ final class HashManager {
       return HashInfo(
         driver: .argon2id,
         options: {
-          'memory': int.parse(argon[1]!),
-          'time': int.parse(argon[2]!),
-          'threads': int.parse(argon[3]!),
+          'memory': ?int.tryParse(argon[1]!),
+          'time': ?int.tryParse(argon[2]!),
+          'threads': ?int.tryParse(argon[3]!),
         },
       );
     }
@@ -359,7 +508,7 @@ final class HashManager {
     if (pbkdf2 != null) {
       return HashInfo(
         driver: .pbkdf2,
-        options: {'iterations': int.parse(pbkdf2[1]!)},
+        options: {'iterations': ?int.tryParse(pbkdf2[1]!)},
       );
     }
     return const HashInfo(driver: null, options: {});
@@ -392,47 +541,33 @@ final class HashManager {
     ),
   };
 
-  // Null when [hashed] is not a hash of [driver] after all: nothing was
-  // derived, and the caller decides what that costs.
-  static Future<bool?> _check(
+  // [stored] is what `_read` made of [hashed] on the calling isolate: there
+  // is nothing left to parse here, and nothing to refuse.
+  static Future<bool> _check(
     String plain,
     String hashed,
-    HashDriver driver,
+    _Stored stored,
   ) async {
-    try {
-      switch (driver) {
-        case .bcrypt:
-          return Bcrypt.reads(hashed) ? Bcrypt.verify(plain, hashed) : null;
-        case .argon2id:
-          final parts = hashed.split(r'$');
-          final params = <String, int>{
-            for (final kv in parts[3].split(','))
-              kv.split('=')[0]: int.parse(kv.split('=')[1]),
-          };
-          final recomputed = await _argon2(
-            plain,
-            _b64decodeNoPad(parts[4]),
-            memory: params['m']!,
-            time: params['t']!,
-            threads: params['p']!,
-          );
-          return constantTimeEquals(recomputed, hashed);
-        case .pbkdf2:
-          final parts = hashed.split(r'$');
-          final iterations = int.parse(parts[2].substring(2));
-          final recomputed = await _pbkdf2(
-            plain,
-            _b64decodeNoPad(parts[3]),
-            iterations: iterations,
-          );
-          return constantTimeEquals(recomputed, hashed);
-      }
-    } on FormatException {
-      return null;
-    } on RangeError {
-      return null;
-    } on ArgumentError {
-      return null;
+    final options = stored.options;
+    switch (stored.driver) {
+      case .bcrypt:
+        return Bcrypt.verify(plain, hashed);
+      case .argon2id:
+        final recomputed = await _argon2(
+          plain,
+          stored.salt!,
+          memory: options['memory']!,
+          time: options['time']!,
+          threads: options['threads']!,
+        );
+        return constantTimeEquals(recomputed, hashed);
+      case .pbkdf2:
+        final recomputed = await _pbkdf2(
+          plain,
+          stored.salt!,
+          iterations: options['iterations']!,
+        );
+        return constantTimeEquals(recomputed, hashed);
     }
   }
 
