@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/routing.md`.
-const String pageIdRouting = r'''<!-- source: routing.md sha256:1c96b0950939 -->
+const String pageIdRouting = r'''<!-- source: routing.md sha256:53ef17c4fd87 -->
 # Routing
 
 Route didaftarkan di `routes/api.dart` (di-mount di bawah `/api`) dan
@@ -209,18 +209,30 @@ melepas apa yang disebutnya, sama seperti Laravel:
   setara dengannya (`==`);
 - group, `'web'`: apa yang disebut oleh setiap entry group itu.
 
-Parameter dibandingkan sebagaimana diterima alias, dipisah pada koma lalu
-di-trim: `'throttle:60, 1'` sama dengan `'throttle:60,1'` (Laravel
-membandingkan penulisannya), sedangkan `'throttle:60,1.0'` adalah entry
-lain. Tipe menyebut class itu sendiri, bukan class turunannya (di Laravel
-nama class juga menyebut turunannya). Closure (`FunctionalMiddleware`)
-dilepas lewat aliasnya atau lewat closure itu sendiri. Entry yang sudah
-dilepas tetap lepas, juga bila `.middleware([...])` menambahkannya
-sesudahnya, dan middleware global tidak tersentuh. Alias yang tidak bisa
-dibangun tanpa parameter (`can`) disebut beserta parameternya
-(`'can:update,post'`) atau lewat tipenya
-(`.withoutMiddleware<AuthorizeMiddleware>()`). `dartisan route:list` dan
-dokumen OpenAPI menampilkan middleware yang berjalan pada sebuah route.
+Alias menyebut class yang dibangunnya, sama seperti Laravel bila dua nama
+merujuk ke satu class: dua alias dari satu class saling menyebut entry
+masing-masing (`'throttle.strict:2,1'` melepas `'throttle:2,1'` bila
+keduanya membangun `ThrottleMiddleware`), dan alias tanpa parameter
+menyebut seluruh class-nya, juga bila alias itu didaftarkan sebagai satu
+instance yang sudah dikonfigurasi (alias `'auth.admin'` untuk
+`AuthenticateMiddleware(['admin'])` ikut melepas `'auth'`). Parameter
+dibandingkan sebagaimana diterima alias, dipisah pada koma lalu di-trim:
+`'throttle:60, 1'` sama dengan `'throttle:60,1'` (Laravel membandingkan
+penulisannya), sedangkan `'throttle:60,1.0'` adalah entry lain. Tipe
+menyebut class itu sendiri, bukan class turunannya (di Laravel nama class
+juga menyebut turunannya).
+
+Closure (`FunctionalMiddleware`) dilepas lewat closure itu sendiri, dan
+lewat aliasnya hanya bila alias itu memberikan objek closure yang sama:
+alias yang factory-nya membangun closure baru pada setiap panggilan tidak
+menyebut satu pun. `.withoutMiddleware<FunctionalMiddleware>()` melepas
+semua closure. Entry yang sudah dilepas tetap lepas, juga bila
+`.middleware([...])` menambahkannya sesudahnya, dan middleware global tidak
+tersentuh. Alias yang tidak bisa dibangun tanpa parameter (`can`) disebut
+beserta parameternya (`'can:update,post'`) atau lewat tipenya
+(`.withoutMiddleware<AuthorizeMiddleware>()`); bila disebut tanpa
+parameter, alias itu ditolak saat route dikompilasi. `dartisan route:list`
+dan dokumen OpenAPI menampilkan middleware yang berjalan pada sebuah route.
 
 Alias juga bisa ditulis dengan `Mw`, sehingga editor menampilkan daftar alias
 beserta parameternya dan alias yang salah ketik tidak bisa dikompilasi:

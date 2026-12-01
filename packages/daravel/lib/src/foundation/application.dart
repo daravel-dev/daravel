@@ -1296,6 +1296,7 @@ final class Application {
   Map<String, Object?> _apiDocument() => _openApi ??= buildOpenApi(
     router.routes,
     title: '${config.section<AppConfig>().name} API',
+    middleware: middleware,
   );
 
   /// Scalar options: no hosted toolbar, AI agent or MCP generator (they

@@ -1,3 +1,4 @@
+import '../http/middleware.dart';
 import 'radix_tree.dart';
 import '../validation/schema.dart';
 import 'route_entry.dart';
@@ -11,12 +12,18 @@ import 'route_entry.dart';
 /// writes, query parameters for reads) and responses from `.returns(...)`,
 /// wrapped in Laravel's resource and paginator envelopes. Middleware drives
 /// the documented error responses: `auth` adds bearer security and 401,
-/// `can:` adds 403, `throttle` adds 429, validation adds 422.
+/// `can:` adds 403, `throttle` adds 429, validation adds 422. They are read
+/// from the middleware that run on a route
+/// ([RouteEntry.activeMiddlewareEntries]); with the application's
+/// [middleware] registry the middleware groups among them are looked into,
+/// so an `auth` that a group brings in documents the route as one that
+/// needs a token, whether the route keeps the whole group or not.
 Map<String, Object?> buildOpenApi(
   Iterable<RouteEntry> routes, {
   String title = 'Daravel API',
   String version = '1.0.0',
   String? serverUrl,
+  MiddlewareRegistry? middleware,
 }) {
   final paths = <String, Map<String, Object?>>{};
   final schemas = <String, Object?>{};
@@ -34,10 +41,15 @@ Map<String, Object?> buildOpenApi(
           RegExp(r'\{([^{}:]+):[^{}]+\}'),
           (match) => '{${match[1]}}',
         );
-    final middleware = route.activeMiddlewareEntries
-        .whereType<String>()
-        .toList();
-    final authenticated = middleware.any(
+    // The aliases that run, those of a middleware group one by one.
+    final aliases = [
+      for (final entry in route.activeMiddlewareEntries)
+        if (middleware == null)
+          entry
+        else
+          for (final member in middleware.expand(entry)) member.entry,
+    ].whereType<String>().toList();
+    final authenticated = aliases.any(
       (m) => m == 'auth' || m.startsWith('auth:'),
     );
     usesAuth = usesAuth || authenticated;
@@ -126,14 +138,14 @@ Map<String, Object?> buildOpenApi(
           },
           if (authenticated)
             '401': {r'$ref': '#/components/responses/Unauthenticated'},
-          if (middleware.any((m) => m.startsWith('can:')) ||
+          if (aliases.any((m) => m.startsWith('can:')) ||
               route.formRequest != null)
             '403': {r'$ref': '#/components/responses/Forbidden'},
           if (route.parameterNames.isNotEmpty)
             '404': {r'$ref': '#/components/responses/NotFound'},
           if (validates)
             '422': {r'$ref': '#/components/responses/ValidationError'},
-          if (middleware.any((m) => m.startsWith('throttle')))
+          if (aliases.any((m) => m.startsWith('throttle')))
             '429': {r'$ref': '#/components/responses/TooManyRequests'},
         },
       };

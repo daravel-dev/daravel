@@ -117,6 +117,7 @@ final class ClientFlutterCommand extends DaravelCommand {
       locale: argResults!['locale'] as String? ?? config.locale,
       title: config.name,
       states: (argResults!['state'] as List<String>).toSet(),
+      middleware: app.middleware,
     );
     final output = argResults!['output'] as String;
     final root = p.normalize(
@@ -219,7 +220,10 @@ List<RouteEntry> routesUnder(Iterable<RouteEntry> routes, String prefix) {
   return under.isEmpty ? routes.toList() : under;
 }
 
-/// Builds the client package for [routes].
+/// Builds the client package for [routes]. An operation needs a token when
+/// an `auth` middleware runs on its route; with the application's
+/// [middleware] registry, the middleware groups of the route are looked
+/// into for it.
 GeneratedClient generateClient(
   Iterable<RouteEntry> routes, {
   required String packageName,
@@ -227,7 +231,15 @@ GeneratedClient generateClient(
   String locale = 'en',
   String title = 'Daravel',
   Set<String> states = const <String>{},
-}) => _Generator(packageName, baseUrl, locale, title, states).run(routes);
+  MiddlewareRegistry? middleware,
+}) => _Generator(
+  packageName,
+  baseUrl,
+  locale,
+  title,
+  states,
+  middleware,
+).run(routes);
 
 /// Dart's reserved words (and `await`/`yield`, reserved in async code):
 /// not usable as names. Built-in and contextual identifiers (`get`, `show`,
@@ -371,9 +383,13 @@ final class _Generator {
     this.locale,
     this.title,
     this.states,
+    this.middleware,
   );
 
   final String packageName;
+
+  /// Looks into the middleware groups of a route, when given.
+  final MiddlewareRegistry? middleware;
 
   /// State adapters to generate ([clientStates]).
   final Set<String> states;
@@ -450,8 +466,15 @@ final class _Generator {
     }
     final base = '${_pascal(group)}${_pascal(methodName)}';
     final target = group.isEmpty ? '' : '_client.';
-    final middleware = route.activeMiddlewareEntries.whereType<String>();
-    final auth = middleware.any((m) => m == 'auth' || m.startsWith('auth:'));
+    final registry = middleware;
+    final aliases = [
+      for (final entry in route.activeMiddlewareEntries)
+        if (registry == null)
+          entry
+        else
+          for (final member in registry.expand(entry)) member.entry,
+    ].whereType<String>();
+    final auth = aliases.any((m) => m == 'auth' || m.startsWith('auth:'));
     final doc = StringBuffer(
       '  /// `${route.isWebSocket ? 'WebSocket' : verb} '
       '${commentText(route.path)}`'
