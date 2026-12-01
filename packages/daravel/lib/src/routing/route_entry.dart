@@ -201,8 +201,10 @@ final class RouteEntry {
   /// resolves them, [middlewareEntries] as registered.
   List<Object> get activeMiddlewareEntries => _active ?? middlewareEntries;
 
-  /// The middleware that run on this route, one entry each, in the order
-  /// they were registered: the alias as it is written (`'auth:api'`,
+  /// The route middleware that run on this route (global middleware and the
+  /// bindings the kernel adds at request time not included), one entry
+  /// each, in the order they were registered: the alias as it is written
+  /// (`'auth:api'`,
   /// `'throttle:60,1'`) or the instance, with every middleware group, also
   /// a group inside a group, written out as its members and without what
   /// [withoutMiddleware] leaves out. `Router.compile` records it while it
@@ -539,7 +541,12 @@ final class _Excluded {
       final (every, one) = alias == 'can'
           ? ('.withoutMiddleware<AuthorizeMiddleware>()', "'can:ability'")
           : ('.withoutMiddleware<TheMiddleware>()', "'$alias:parameters'");
-      final cause = '$error';
+      // The factory's own words, without the `Invalid argument(s):` prefix
+      // the new error adds again.
+      final cause = switch (error.message) {
+        final String message => message,
+        _ => '$error',
+      };
       Error.throwWithStackTrace(
         ArgumentError(
           'Route [${route.methods.join('|')} ${route.path}] cannot leave out '

@@ -1056,6 +1056,27 @@ void whatAnExclusionNames() {
     },
   );
 
+  test('a route compiled again shows what the last compile resolved', () async {
+    final (app, base) = await _boot((router) {
+      router.group((r) {
+        r.get('/again', (_) => 'ok').middleware(['g1']);
+      }, middleware: ['a:1']);
+    });
+    addTearDown(() async {
+      await app.shutdown();
+      base.deleteSync(recursive: true);
+    });
+    final client = TestClient(app);
+    final route = _routes(app)['/again']!;
+    expect(route.runningMiddlewareEntries, ['a:1', 'a:1', 'b']);
+    expect(await _runs(client, '/again'), ['a:1', 'a:1', 'b']);
+    route.middleware(['a:9']).withoutMiddleware(['b']);
+    app.router.compile(app.middleware);
+    expect(route.runningMiddlewareEntries, ['a:1', 'a:1', 'a:9']);
+    expect(route.activeMiddlewareEntries, ['a:1', 'a:1', 'a:9']);
+    expect(await _runs(client, '/again'), ['a:1', 'a:1', 'a:9']);
+  });
+
   group('an alias names the class it builds', () {
     // Laravel's rule too (Router::resolveMiddleware compares the class an
     // alias maps to). These pin it: changing it is a decision.
@@ -1252,9 +1273,10 @@ void whatAnExclusionNames() {
             'message',
             allOf(
               contains('Route [POST /posts] cannot leave out [can]'),
-              contains('can: middleware requires an ability'),
+              contains('(can: middleware requires an ability'),
               contains('.withoutMiddleware<AuthorizeMiddleware>()'),
               contains("'can:ability'"),
+              isNot(contains('Invalid argument(s)')),
             ),
           ),
         ),
@@ -1284,6 +1306,11 @@ void whatAnExclusionNames() {
                 'number',
                 (params) => RecA('${int.parse(params.first)}'),
               )
+              ..aliasFactory(
+                'coded',
+                (params) =>
+                    params.isEmpty ? throw ArgumentError(42) : RecA('coded'),
+              )
               ..group('checks', const <Object>['a:1', 'strict']);
           },
         );
@@ -1303,8 +1330,22 @@ void whatAnExclusionNames() {
         '${(error as ArgumentError).message}',
         allOf(
           contains('Route [GET|HEAD /x] cannot leave out [strict]'),
-          contains('Invalid argument(s): strict: needs a level'),
+          contains('(strict: needs a level)'),
           contains("'strict:parameters'"),
+          isNot(contains('Invalid argument(s)')),
+        ),
+      );
+    });
+
+    test('an ArgumentError whose message is not text: the cause is the '
+        'error as it prints', () async {
+      final error = await compileError(['coded']);
+      expect(error.runtimeType, ArgumentError);
+      expect(
+        '${(error as ArgumentError).message}',
+        allOf(
+          contains('Route [GET|HEAD /x] cannot leave out [coded]'),
+          contains('(Invalid argument(s): 42)'),
         ),
       );
     });
