@@ -217,7 +217,10 @@ abstract interface class Guard<T extends Authenticatable> {
   /// Validates credentials without logging the user in.
   Future<bool> validate(Map<String, Object?> credentials);
 
-  /// Sets the user for the current request/scope (tests, `once`).
+  /// Sets the user for the current request/scope (tests, `once`). A guard
+  /// that keeps a token forgets the one it authenticated another user with,
+  /// so the token stays with the user it authenticated; the tokens of other
+  /// guards stay.
   void setUser(T user);
 
   /// Clears the cached user for the current request/scope, and the token
@@ -403,9 +406,22 @@ abstract base class RequestGuard<T extends Authenticatable>
     return provider!.validateCredentials(found, credentials);
   }
 
+  /// Sets the user of this guard for the current request/scope. When the
+  /// guard holds another user (one whose `authIdentifier` differs), it
+  /// forgets the token it authenticated that user with, so
+  /// `currentAccessToken()`, `tokenCan`, `revokeCurrent`, `claims()` and
+  /// `invalidate()` answer as without a token for [user]. The same user
+  /// again keeps the token, and so does a guard that holds no user yet. The
+  /// tokens of other guards stay.
   @override
   void setUser(T user) {
     final state = AuthScope.state();
+    final previous = state.users[name];
+    if (previous != null &&
+        state.tokenOf(name) != null &&
+        previous.authIdentifier != user.authIdentifier) {
+      state.setToken(name, null);
+    }
     state.users[name] = user;
     state.resolved.add(name);
   }
