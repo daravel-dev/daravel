@@ -526,14 +526,29 @@ void main() {
       final rows = await authors()
           .withExists({
             'notes': (ModelQuery<Model> q) {
-              q.where('title', 'made-t2').orWhere('title', 'zzz');
+              q.where('title', 'zzz').orWhere('title', 'pub-t1');
             },
           })
           .orderBy('id')
           .get();
       expect(
         [for (final a in rows) a.attributes['notes_exists']],
-        [false, false, false],
+        [false, true, false],
+      );
+    });
+
+    test('withSum groups its constraint', () async {
+      final rows = await authors()
+          .withSum({
+            'notes': (ModelQuery<Model> q) {
+              q.where('title', 'zzz').orWhere('title', 'pub-t1');
+            },
+          }, 'id')
+          .orderBy('id')
+          .get();
+      expect(
+        [for (final a in rows) a.attributes['notes_sum_id']],
+        [null, 8, null],
       );
     });
   });
