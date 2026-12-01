@@ -1,0 +1,346 @@
+/// Where an attribute is in the input, as the validator holds it: a list of
+/// segments made once, where a dotted string was split again by every
+/// reader.
+///
+/// Not exported. `ValidationContext.attribute`, the keys of the errors and
+/// the messages keep the dotted string, which [InputPath.dotted] renders.
+library;
+
+/// One step of a path: a key. Whether it is the key of a map or the index
+/// of a list is decided by the container met while resolving, so `'1'` is
+/// the key `'1'` of a map and the element 1 of a list.
+final class PathSegment {
+  /// The segment [key]; [index] is read from it.
+  PathSegment(this.key) : index = canonicalIndex(key);
+
+  /// The segment of element [index] of a list.
+  PathSegment.element(this.index) : assert(index >= 0), key = '$index';
+
+  /// The key as it is in the input, or as the rule key writes it.
+  final String key;
+
+  /// The list index [key] is the canonical form of, else -1.
+  final int index;
+
+  /// [text] as a list index when it is the canonical form of one (`'1'`,
+  /// not `'01'`, `'+1'`, `'-1'`, `' 1'` or `'1.0'`), else -1. PHP reads
+  /// `'01'` as a string key, never as the index 1 (`Arr::get` and
+  /// `Arr::exists` use `array_key_exists`, `laravel/framework` 12.x
+  /// `src/Illuminate/Collections/Arr.php` :263-279, :480-510).
+  ///
+  /// The one place of the validator that reads text as an index.
+  static int canonicalIndex(String text) {
+    // The canonical form of an index starts with a digit: anything else is
+    // answered without parsing it.
+    if (text.isEmpty) {
+      return -1;
+    }
+    final first = text.codeUnitAt(0);
+    if (first < 0x30 || first > 0x39) {
+      return -1;
+    }
+    final index = int.tryParse(text);
+    return index != null && index >= 0 && '$index' == text ? index : -1;
+  }
+
+  /// [index] when it is one of a list of [length], else null.
+  int? indexIn(int length) => index >= 0 && index < length ? index : null;
+
+  @override
+  String toString() => key;
+}
+
+/// What [InputPath.lookup] found.
+typedef PathLookup = ({bool found, Object? value});
+
+const PathLookup _missing = (found: false, value: null);
+
+/// A concrete place in the input: `items.2.id` as the segments `items`,
+/// `2` and `id`.
+final class InputPath {
+  /// The path of [segments].
+  InputPath(Iterable<PathSegment> segments)
+    : this._(List.unmodifiable(segments));
+
+  InputPath._(this.segments);
+
+  /// The input itself: no segment.
+  static final InputPath root = InputPath._(const <PathSegment>[]);
+
+  /// A path as code writes it (`ValidationContext.dig`, a sibling key):
+  /// one segment for each part between dots.
+  static InputPath parse(String written) => InputPath._([
+    for (final part in _writtenParts(written)) PathSegment(part),
+  ]);
+
+  /// [dotted], an attribute as [InputPath.dotted] rendered it, read back as
+  /// a path: split at every dot, so a key that holds a dot comes back as
+  /// several segments.
+  ///
+  /// The only place where a rendered attribute becomes a path again
+  /// ([PathPattern.legacyOfConcrete] reads its asterisks back the same
+  /// way); a path that is kept from where it was made has no use for it.
+  /// Each attribute is built twice through it, once as expanded and once
+  /// as read back, a cost this change leaves as it is: it goes, and is
+  /// measured, when the validator keeps the path it found.
+  static InputPath legacyReparse(String dotted) =>
+      InputPath._([for (final part in dotted.split('.')) PathSegment(part)])
+        .._dotted = dotted;
+
+  /// The segments, the outermost first. Not to be changed.
+  final List<PathSegment> segments;
+
+  /// The number of segments.
+  int get length => segments.length;
+
+  String? _dotted;
+
+  /// The path as an error key and a message show it: the keys joined with
+  /// dots, as they are. Nothing is escaped, so two paths can render alike
+  /// (the key `a.b` and the keys `a` then `b`).
+  String get dotted => _dotted ??= _render();
+
+  String _render() {
+    if (segments.length == 1) {
+      return segments.first.key;
+    }
+    final out = StringBuffer();
+    for (var i = 0; i < segments.length; i++) {
+      if (i > 0) {
+        out.write('.');
+      }
+      out.write(segments[i].key);
+    }
+    return out.toString();
+  }
+
+  /// This path one [segment] deeper.
+  InputPath child(PathSegment segment) => InputPath._([...segments, segment]);
+
+  /// This path continued by [below].
+  InputPath descend(InputPath below) =>
+      InputPath._([...segments, ...below.segments]);
+
+  /// The path of what holds this one. The root has none.
+  InputPath get parent => segments.isEmpty
+      ? throw StateError('The root of the input has no parent.')
+      : InputPath._(segments.sublist(0, segments.length - 1));
+
+  /// Whether this path, or one that holds it, is one of [paths].
+  bool isAtOrBelowAny(Set<InputPath> paths) {
+    if (paths.isEmpty) {
+      return false;
+    }
+    if (paths.contains(this)) {
+      return true;
+    }
+    for (var length = segments.length - 1; length > 0; length--) {
+      if (paths.contains(InputPath._(segments.sublist(0, length)))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// What is at this path in [data], and whether the path exists there (a
+  /// `null` value still counts). In a map a segment is its key; in a list,
+  /// the canonical form of an index that exists.
+  PathLookup lookup(Object? data) {
+    Object? current = data;
+    for (final segment in segments) {
+      if (current is Map<Object?, Object?>) {
+        if (!current.containsKey(segment.key)) {
+          return _missing;
+        }
+        current = current[segment.key];
+      } else if (current is List<Object?>) {
+        final index = segment.indexIn(current.length);
+        if (index == null) {
+          return _missing;
+        }
+        current = current[index];
+      } else {
+        return _missing;
+      }
+    }
+    return (found: true, value: current);
+  }
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) {
+      return true;
+    }
+    if (other is! InputPath || other.segments.length != segments.length) {
+      return false;
+    }
+    for (var i = 0; i < segments.length; i++) {
+      if (segments[i].key != other.segments[i].key) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  @override
+  late final int hashCode = _hash();
+
+  int _hash() {
+    var hash = segments.length;
+    for (final segment in segments) {
+      hash = Object.hash(hash, segment.key);
+    }
+    return hash;
+  }
+
+  @override
+  String toString() => dotted;
+}
+
+/// A rule key, or the field a rule names: a path in which a part may be
+/// `*`, any key of the list or map there (`items.*.id`).
+final class PathPattern {
+  PathPattern._(this.written, this.parts);
+
+  /// [written] as a pattern: one part for each part between dots, and a
+  /// part that is `*` alone a wildcard.
+  static PathPattern parse(String written) => PathPattern._(written, [
+    for (final part in _writtenParts(written)) part == '*' ? null : part,
+  ]);
+
+  /// [concrete] as a pattern, for what is written below it: its segments
+  /// as they are, and one whose key is `*` a wildcard, as [parse] reads
+  /// its rendering. A key of the input that is an asterisk is then read as
+  /// any key: the other half of what [InputPath.legacyReparse] keeps, a
+  /// concrete attribute written out and read back as a rule key.
+  static PathPattern legacyOfConcrete(InputPath concrete) =>
+      PathPattern._(concrete.dotted, [
+        for (final segment in concrete.segments)
+          segment.key == '*' ? null : segment.key,
+      ]);
+
+  /// The pattern as it was written: what `ValidationContext.pattern` holds
+  /// and custom messages and attribute names are keyed by.
+  final String written;
+
+  /// The parts, the outermost first; null is a wildcard.
+  final List<String?> parts;
+
+  /// Whether [written] holds an asterisk anywhere, as a part or in one.
+  late final bool hasAsterisk = written.contains('*');
+
+  /// The last part as written (the name of the field, for a column).
+  String get lastPart => parts.last ?? '*';
+
+  /// This pattern continued by the written [key] (`items.*` and `meta.id`
+  /// are `items.*.meta.id`).
+  PathPattern append(String key) =>
+      PathPattern._('$written.$key', [...parts, ...parse(key).parts]);
+
+  /// The concrete paths of [data] this pattern matches: one for each key
+  /// or element a wildcard meets, in the order [data] holds them. A part
+  /// that is not a wildcard is followed whether [data] holds it or not, so
+  /// a pattern without an asterisk is its own single path.
+  List<InputPath> expand(Object? data) {
+    if (!hasAsterisk) {
+      return [_literal()];
+    }
+    final results = <InputPath>[];
+    final literal = [
+      for (final part in parts) part == null ? null : PathSegment(part),
+    ];
+    final stack = <PathSegment>[];
+    void walk(Object? current, int at) {
+      if (at == parts.length) {
+        results.add(InputPath._(List.of(stack)));
+        return;
+      }
+      final segment = literal[at];
+      if (segment == null) {
+        if (current is List<Object?>) {
+          for (var i = 0; i < current.length; i++) {
+            stack.add(PathSegment.element(i));
+            walk(current[i], at + 1);
+            stack.removeLast();
+          }
+        } else if (current is Map<Object?, Object?>) {
+          for (final key in current.keys) {
+            stack.add(PathSegment('$key'));
+            walk(current[key], at + 1);
+            stack.removeLast();
+          }
+        }
+        return;
+      }
+      final child = switch (current) {
+        Map<Object?, Object?>() => current[segment.key],
+        List<Object?>() => switch (segment.indexIn(current.length)) {
+          final int index => current[index],
+          null => null,
+        },
+        _ => null,
+      };
+      stack.add(segment);
+      walk(child, at + 1);
+      stack.removeLast();
+    }
+
+    walk(data, 0);
+    return results;
+  }
+
+  /// This pattern as [concrete] sees it, an attribute that [matchedBy]
+  /// matched: each asterisk here is replaced by the key [concrete] has at
+  /// the matching wildcard of [matchedBy], in order, so `items.*.b` is
+  /// `items.2.b` seen from `items.2.a` of `items.*.a` (Laravel's
+  /// `getExplicitKeys` and `replaceAsterisksInParameters`). An asterisk
+  /// with no key left stays the key `*`; without an asterisk here or in
+  /// [matchedBy], every part is the key it writes.
+  InputPath resolveAgainst(
+    InputPath concrete, {
+    required PathPattern matchedBy,
+  }) {
+    if (!hasAsterisk || !matchedBy.hasAsterisk) {
+      return _literal();
+    }
+    final keys = <String>[];
+    final matched = matchedBy.parts;
+    final from = concrete.segments;
+    for (var i = 0; i < matched.length && i < from.length; i++) {
+      if (matched[i] == null) {
+        keys.add(from[i].key);
+      }
+    }
+    var next = 0;
+    String key() => next < keys.length ? keys[next++] : '*';
+    return InputPath._([
+      for (final part in parts)
+        PathSegment(
+          part == null
+              ? key()
+              : part.contains('*')
+              ? part.replaceAllMapped('*', (_) => key())
+              : part,
+        ),
+    ]);
+  }
+
+  // Every part as the key it writes, a wildcard as the key `*`.
+  InputPath _literal() =>
+      InputPath._([for (final part in parts) PathSegment(part ?? '*')])
+        .._dotted = written;
+
+  @override
+  bool operator ==(Object other) =>
+      other is PathPattern && other.written == written;
+
+  @override
+  int get hashCode => written.hashCode;
+
+  @override
+  String toString() => written;
+}
+
+// The parts of a path or pattern as code writes it: the text between its
+// dots. The one reader of a written path.
+List<String> _writtenParts(String written) => written.split('.');

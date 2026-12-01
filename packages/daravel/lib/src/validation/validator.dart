@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import '../foundation/container.dart';
+import 'input_path.dart';
 import 'messages.dart';
 import 'object_rules.dart';
 import 'rule.dart';
@@ -20,7 +21,7 @@ import 'validation_exception.dart';
 /// stops after the first failure of an attribute.
 /// One attribute and the rules it runs, once `when`, `unless` and `forEach`
 /// are expanded.
-typedef _Planned = ({String attribute, String pattern, List<Rule> rules});
+typedef _Planned = ({InputPath path, PathPattern pattern, List<Rule> rules});
 
 final class Validator {
   /// Validates [data] against [rules] (strings, [Rule]s or `RuleBuilder`s per
@@ -111,25 +112,26 @@ final class Validator {
     // any rule runs, so a dependent rule (`required_if:flag,true`) sees a
     // `boolean` rule whichever `when` or `forEach` gave it.
     final plan = <_Planned>[];
-    for (final MapEntry(key: pattern, value: list) in resolved.entries) {
-      for (final attribute in expandPattern(_input, pattern).toList()) {
-        _plan(attribute, pattern, list, plan);
+    for (final MapEntry(:key, value: list) in resolved.entries) {
+      final pattern = PathPattern.parse(key);
+      for (final path in _attributes(pattern)) {
+        _plan(path, pattern, list, plan);
       }
     }
     _booleans = {
-      for (final (:attribute, :pattern, :rules) in plan)
+      for (final (:path, :pattern, :rules) in plan)
         // Laravel's shouldConvertToBoolean compares the whole rule string
         // with `boolean`, so a `boolean:strict` field is not one.
         if (rules.any((rule) => rule is BooleanRule && !rule.strict)) ...[
-          attribute,
-          pattern,
+          path.dotted,
+          pattern.written,
         ],
     };
-    for (final (:attribute, :pattern, :rules) in plan) {
-      if (_isExcluded(attribute)) {
+    for (final (:path, :pattern, :rules) in plan) {
+      if (_isExcluded(path)) {
         continue;
       }
-      await _validateAttribute(attribute, pattern, rules);
+      await _validateAttribute(path, pattern, rules);
       if (stopOnFirstFailure && _errors!.isNotEmpty) {
         break;
       }
@@ -162,17 +164,28 @@ final class Validator {
   /// the length of a list.
   ValidatedData validated() {
     final result = <String, Object?>{};
-    for (final pattern in [...rules.keys, ..._nestedPatterns]) {
-      for (final attribute in expandPattern(_input, pattern)) {
-        if (_isExcluded(attribute) ||
-            !ValidationContext.exists(_input, attribute)) {
+    final patterns = [
+      for (final key in rules.keys) PathPattern.parse(key),
+      ..._nestedPatterns,
+    ];
+    for (final pattern in patterns) {
+      for (final path in _attributes(pattern)) {
+        if (_isExcluded(path) || !path.lookup(_input).found) {
           continue;
         }
-        _assign(result, _input, attribute.split('.'));
+        _assign(result, _input, path);
       }
     }
     return ValidatedData(result);
   }
+
+  /// The attributes of the input that [pattern] matches, each as the path
+  /// its dotted form is read as: every lookup of an attribute, its error
+  /// key and its place in [validated] follow that reading.
+  List<InputPath> _attributes(PathPattern pattern) => [
+    for (final found in pattern.expand(_input))
+      InputPath.legacyReparse(found.dotted),
+  ];
 
   /// [data] without the excluded attributes, as Laravel's `removeAttribute`:
   /// a later rule sees them as missing. [data] itself stays as given.
@@ -181,12 +194,12 @@ final class Validator {
   // ValidationContext.memo, one per run: keyed by the errors map, which
   // each run makes anew.
   final Expando<Map<Object, Object?>> _memos = Expando();
-  final Set<String> _excluded = <String>{};
+  final Set<InputPath> _excluded = <InputPath>{};
 
   /// The attributes `forEachNested` gave rules in the last [run]
   /// (`items.2.meta`); [validated] includes them, as Laravel merges
   /// compiled rules into the validator's rules.
-  final Set<String> _nestedPatterns = <String>{};
+  final Set<PathPattern> _nestedPatterns = <PathPattern>{};
 
   /// How deep `when`, `unless` and `forEach` may nest in one another. Laravel
   /// sets no limit; one here turns a `forEach` callback that returns itself
@@ -222,29 +235,26 @@ final class Validator {
     ];
   }
 
-  /// Adds [list] on [attribute] to [plan], with each `forEach` compiled for
-  /// its value first (Laravel's explodeWildcardRules): the rules it gives
-  /// the element run with the others, then the rules it gives the
-  /// element's keys, in the order Laravel merges them.
+  /// Adds [list] on the attribute at [path] to [plan], with each `forEach`
+  /// compiled for its value first (Laravel's explodeWildcardRules): the
+  /// rules it gives the element run with the others, then the rules it
+  /// gives the element's keys, in the order Laravel merges them.
   void _plan(
-    String attribute,
-    String pattern,
+    InputPath path,
+    PathPattern pattern,
     List<Rule> list,
     List<_Planned> plan, [
     int depth = 0,
   ]) {
     if (!list.any((rule) => rule is ForEachRule)) {
-      plan.add((attribute: attribute, pattern: pattern, rules: list));
+      plan.add((path: path, pattern: pattern, rules: list));
       return;
     }
-    _checkNesting(depth, pattern);
-    final dot = attribute.lastIndexOf('.');
+    _checkNesting(depth, pattern.written);
     final ForEachItem item = (
-      value: ValidationContext.dig(_input, attribute),
-      attribute: attribute,
-      parent: dot == -1
-          ? null
-          : ValidationContext.dig(_input, attribute.substring(0, dot)),
+      value: path.lookup(_input).value,
+      attribute: path.dotted,
+      parent: path.length == 1 ? null : path.parent.lookup(_input).value,
       input: data,
     );
     final own = <Rule>[];
@@ -255,60 +265,63 @@ final class Validator {
         continue;
       }
       final compiled = rule.compile(item);
-      own.addAll(_resolveConditionals(compiled.own, pattern, depth + 1));
+      own.addAll(
+        _resolveConditionals(compiled.own, pattern.written, depth + 1),
+      );
       for (final MapEntry(:key, :value) in compiled.nested.entries) {
         (nested[key] ??= []).addAll(
-          _resolveConditionals(value, '$pattern.$key', depth + 1),
+          _resolveConditionals(value, '${pattern.written}.$key', depth + 1),
         );
       }
     }
-    _plan(attribute, pattern, own, plan, depth + 1);
+    _plan(path, pattern, own, plan, depth + 1);
     for (final MapEntry(:key, value: rules) in nested.entries) {
-      final keyPattern = '$attribute.$key';
-      _nestedPatterns.add(keyPattern);
-      for (final concrete in expandPattern(_input, keyPattern).toList()) {
-        _plan(concrete, '$pattern.$key', rules, plan, depth + 1);
+      final below = PathPattern.legacyOfConcrete(path).append(key);
+      _nestedPatterns.add(below);
+      for (final concrete in _attributes(below)) {
+        _plan(concrete, pattern.append(key), rules, plan, depth + 1);
       }
     }
   }
 
-  bool _isExcluded(String attribute) =>
-      _excluded.any((e) => attribute == e || attribute.startsWith('$e.'));
+  bool _isExcluded(InputPath path) => path.isAtOrBelowAny(_excluded);
 
-  void _exclude(String attribute) {
-    _excluded.add(attribute);
-    _input = _without(_input, attribute.split('.')) as Map<String, Object?>;
+  void _exclude(InputPath path) {
+    _excluded.add(path);
+    _input = _without(_input, path, 0) as Map<String, Object?>;
   }
 
-  /// Copies the path, so nothing the caller holds changes. An element of a
-  /// list stays, or the indexes after it would shift.
-  static Object? _without(Object? source, List<String> path) {
-    final key = path.first;
-    if (source is Map<String, Object?> && source.containsKey(key)) {
+  /// Copies [source] along [path] from its segment [at] on, so nothing the
+  /// caller holds changes. An element of a list stays, or the indexes
+  /// after it would shift.
+  static Object? _without(Object? source, InputPath path, int at) {
+    final segment = path.segments[at];
+    final last = at == path.length - 1;
+    if (source is Map<String, Object?> && source.containsKey(segment.key)) {
       final copy = {...source};
-      if (path.length == 1) {
-        copy.remove(key);
+      if (last) {
+        copy.remove(segment.key);
       } else {
-        copy[key] = _without(source[key], path.sublist(1));
+        copy[segment.key] = _without(source[segment.key], path, at + 1);
       }
       return copy;
     }
-    if (source is List<Object?> && path.length > 1) {
-      final index = ValidationContext.listIndex(key, source.length);
+    if (source is List<Object?> && !last) {
+      final index = segment.indexIn(source.length);
       if (index != null) {
-        return [...source]..[index] = _without(source[index], path.sublist(1));
+        return [...source]..[index] = _without(source[index], path, at + 1);
       }
     }
     return source;
   }
 
   Future<void> _validateAttribute(
-    String attribute,
-    String pattern,
+    InputPath path,
+    PathPattern pattern,
     List<Rule> ruleList,
   ) async {
-    final present = ValidationContext.exists(_input, attribute);
-    final value = present ? ValidationContext.dig(_input, attribute) : null;
+    final attribute = path.dotted;
+    final (found: present, :value) = path.lookup(_input);
     final nullable = ruleList.any((r) => r is NullableRule);
     final sometimes = ruleList.any((r) => r is SometimesRule);
     final bail = ruleList.any((r) => r is BailRule);
@@ -339,9 +352,9 @@ final class Validator {
           (_errors?[attribute]?.isNotEmpty ?? false)) {
         continue;
       }
-      final context = ValidationContext(
-        attribute: attribute,
-        pattern: pattern,
+      final context = ValidationContext.at(
+        path: path,
+        rulePattern: pattern,
         value: value,
         present: present,
         data: _input,
@@ -354,7 +367,7 @@ final class Validator {
       );
       final failure = await rule.passes(context);
       if (failure != null && ExcludeRule.names.contains(rule.name)) {
-        _exclude(attribute);
+        _exclude(path);
         return;
       }
       if (failure != null) {
@@ -398,12 +411,12 @@ final class Validator {
   static void _assign(
     Map<String, Object?> target,
     Map<String, Object?> input,
-    List<String> path,
+    InputPath path,
   ) {
     Object current = target;
     Object? source = input;
     for (var i = 0; i < path.length; i++) {
-      final segment = path[i];
+      final segment = path.segments[i].key;
       final last = i == path.length - 1;
       final Object? child;
       final int? index;
@@ -412,7 +425,7 @@ final class Validator {
           child = map[segment];
           index = null;
         case final List<Object?> list:
-          index = ValidationContext.listIndex(segment, list.length);
+          index = path.segments[i].indexIn(list.length);
           if (index == null) {
             return;
           }
@@ -449,52 +462,13 @@ final class Validator {
 
   /// Expands a wildcard [pattern] against [data] into concrete attributes.
   /// Patterns without `*` are returned unchanged.
-  static List<String> expandPattern(Object? data, String pattern) {
-    if (!pattern.contains('*')) {
-      return [pattern];
-    }
-    final segments = pattern.split('.');
-    final results = <String>[];
-    // [prefix] is null before the first segment: an empty key is a key
-    // (`{"": {"role": …}}` against `*.role` is `.role`, as Laravel's
-    // `Arr::dot` writes it, `Arr.php` 12.x :184-206), not the absence of a
-    // prefix.
-    void walk(Object? current, int index, String? prefix) {
-      if (index == segments.length) {
-        results.add(prefix ?? '');
-        return;
-      }
-      final segment = segments[index];
-      final next = prefix == null ? '' : '$prefix.';
-      if (segment == '*') {
-        if (current is List<Object?>) {
-          for (var i = 0; i < current.length; i++) {
-            walk(current[i], index + 1, '$next$i');
-          }
-        } else if (current is Map<Object?, Object?>) {
-          for (final key in current.keys) {
-            walk(current[key], index + 1, '$next$key');
-          }
-        }
-        return;
-      }
-      final child = switch (current) {
-        Map<Object?, Object?>() => current[segment],
-        List<Object?>() => switch (ValidationContext.listIndex(
-          segment,
-          current.length,
-        )) {
-          final int at => current[at],
-          null => null,
-        },
-        _ => null,
-      };
-      walk(child, index + 1, '$next$segment');
-    }
-
-    walk(data, 0, null);
-    return results;
-  }
+  ///
+  /// An empty key is a key (`{"": {"role": …}}` against `*.role` is
+  /// `.role`, as Laravel's `Arr::dot` writes it, `Arr.php` 12.x :184-206),
+  /// not the absence of a prefix.
+  static List<String> expandPattern(Object? data, String pattern) => [
+    for (final path in PathPattern.parse(pattern).expand(data)) path.dotted,
+  ];
 }
 
 /// Laravel's `Validator::$implicitRules` (laravel/framework 8 to 13, the

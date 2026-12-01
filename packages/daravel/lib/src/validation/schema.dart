@@ -1,3 +1,4 @@
+import 'input_path.dart';
 import 'rule.dart';
 import 'rule_parser.dart';
 import 'rules.dart';
@@ -26,10 +27,10 @@ Map<String, Object?> rulesToJsonSchema(Map<String, Object> rules) {
     rules,
   ).entries) {
     var node = root;
-    for (final segment in path.split('.')) {
-      node = segment == '*'
+    for (final part in PathPattern.parse(path).parts) {
+      node = part == null
           ? (node.items ??= _Node())
-          : node.children.putIfAbsent(segment, _Node.new);
+          : node.children.putIfAbsent(part, _Node.new);
     }
     node.rules.addAll(parsed);
   }
