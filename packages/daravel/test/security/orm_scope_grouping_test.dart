@@ -1,0 +1,757 @@
+@Tags(['security'])
+library;
+
+import 'package:daravel/daravel.dart';
+import 'package:test/test.dart';
+
+/// Global scopes, named global scopes, the soft delete constraint, local
+/// scopes and the constraints of `whereHas` / `withCount` are each added as
+/// Laravel's `Builder::callScope` adds them: the conditions that were there
+/// before and the ones the scope added are each wrapped in parentheses when
+/// they hold an `OR`, so a scope constrains every branch of the query. The
+/// expected SQL follows Laravel 12/13's `applyScopes`, `callScope` and
+/// `groupWhereSliceForScope`; the expected rows are the ones that SQL
+/// returns.
+void main() {
+  late DatabaseManager db;
+  ModelQuery<Note> notes() => Note.definition.query(db: db);
+  ModelQuery<Author> authors() => Author.definition.query(db: db);
+
+  setUp(() async => db = await _database());
+  tearDown(() => db.closeAll());
+
+  group('reads', () {
+    test(
+      'where + orWhere stays inside the global scope and soft deletes',
+      () async {
+        final q = notes()
+            .where('title', 'like', 'made%')
+            .orWhere('title', 'like', 'other%');
+        expect(
+          q.toSql(),
+          'SELECT * FROM "notes" WHERE ("title" LIKE ? OR "title" LIKE ?) '
+          'AND "tenant_id" = ? AND "notes"."deleted_at" IS NULL',
+        );
+        expect(_titles(await q.get()), ['made-t1', 'other-t1']);
+      },
+    );
+
+    test('orWhereIn', () async {
+      final q = notes().where('title', 'like', 'made%');
+      q.builder.orWhereIn('id', [5, 6]);
+      expect(
+        q.toSql(),
+        'SELECT * FROM "notes" WHERE ("title" LIKE ? OR "id" IN (?, ?)) '
+        'AND "tenant_id" = ? AND "notes"."deleted_at" IS NULL',
+      );
+      expect(_titles(await q.get()), ['made-t1', 'other-t1']);
+    });
+
+    test('orWhereNull', () async {
+      final q = notes().where('title', 'like', 'made%');
+      q.builder.orWhereNull('kind');
+      expect(
+        q.toSql(),
+        'SELECT * FROM "notes" WHERE ("title" LIKE ? OR "kind" IS NULL) '
+        'AND "tenant_id" = ? AND "notes"."deleted_at" IS NULL',
+      );
+      expect(_titles(await q.get()), ['made-t1', 'other-t1']);
+    });
+
+    test('a nested group followed by orWhere', () async {
+      final q = notes()
+          .where((QueryBuilder g) {
+            g
+              ..where('title', 'like', 'made%')
+              ..orWhere('title', 'like', 'pub%');
+          })
+          .orWhere('id', 6);
+      expect(
+        q.toSql(),
+        'SELECT * FROM "notes" WHERE (("title" LIKE ? OR "title" LIKE ?) '
+        'OR "id" = ?) AND "tenant_id" = ? AND "notes"."deleted_at" IS NULL',
+      );
+      expect(_titles(await q.get()), ['made-t1', 'pub-t1']);
+    });
+
+    test('a nested group alone gets no second pair of parentheses', () async {
+      final q = notes().where((QueryBuilder g) {
+        g
+          ..where('title', 'like', 'made%')
+          ..orWhere('title', 'like', 'pub%');
+      });
+      expect(
+        q.toSql(),
+        'SELECT * FROM "notes" WHERE ("title" LIKE ? OR "title" LIKE ?) '
+        'AND "tenant_id" = ? AND "notes"."deleted_at" IS NULL',
+      );
+      expect(_titles(await q.get()), ['made-t1', 'pub-t1']);
+    });
+
+    test('a named global scope', () async {
+      final q = NamedNote.definition
+          .query(db: db)
+          .where('title', 'like', 'made%')
+          .orWhere('title', 'like', 'other%');
+      expect(
+        q.toSql(),
+        'SELECT * FROM "notes" WHERE ("title" LIKE ? OR "title" LIKE ?) '
+        'AND "tenant_id" = ? AND "notes"."deleted_at" IS NULL',
+      );
+      expect(_titles(await q.get()), ['made-t1', 'other-t1']);
+    });
+
+    test('soft deletes without a global scope', () async {
+      final q = SoftNote.definition
+          .query(db: db)
+          .where('title', 'like', 'made%')
+          .orWhere('title', 'like', 'zzz%');
+      expect(
+        q.toSql(),
+        'SELECT * FROM "notes" WHERE ("title" LIKE ? OR "title" LIKE ?) '
+        'AND "notes"."deleted_at" IS NULL',
+      );
+      expect(_titles(await q.get()), ['made-t1', 'made-t2']);
+    });
+
+    test('count', () async {
+      final n = await notes()
+          .where('title', 'like', 'made%')
+          .orWhere('title', 'like', 'other%')
+          .count();
+      expect(n, 2);
+    });
+
+    test('paginate', () async {
+      final page = await notes()
+          .where('title', 'like', 'made%')
+          .orWhere('title', 'like', 'other%')
+          .paginate(perPage: 10, page: 1);
+      expect(page.total, 2);
+      expect(_titles(page.items), ['made-t1', 'other-t1']);
+    });
+
+    test('first', () async {
+      final m = await notes()
+          .where('title', 'made-t2')
+          .orWhere('title', 'zzz')
+          .orderBy('id')
+          .first();
+      expect(m, isNull);
+    });
+
+    test('whereHas groups its constraint after the correlation', () async {
+      final q = authors().whereHas('notes', (q) {
+        q.where('title', 'made-t2').orWhere('title', 'other-t1');
+      });
+      expect(
+        q.toSql(),
+        'SELECT * FROM "authors" WHERE EXISTS (SELECT * FROM "notes" WHERE '
+        '"notes"."author_id" = "authors"."id" AND ("title" = ? OR "title" = ?) '
+        'AND "tenant_id" = ? AND "notes"."deleted_at" IS NULL)',
+      );
+      expect(_titles(await q.get()), ['author2']);
+    });
+
+    test('whereHas without an OR keeps a flat condition list', () async {
+      final q = authors().whereHas('notes', (q) {
+        q.where('title', 'made-t2');
+      });
+      expect(
+        q.toSql(),
+        'SELECT * FROM "authors" WHERE EXISTS (SELECT * FROM "notes" WHERE '
+        '"notes"."author_id" = "authors"."id" AND "title" = ? '
+        'AND "tenant_id" = ? AND "notes"."deleted_at" IS NULL)',
+      );
+      expect(_titles(await q.get()), isEmpty);
+    });
+
+    test('whereHas keeps the correlation for every OR branch', () async {
+      final q = authors().whereKey(3).whereHas('notes', (q) {
+        q.where('title', 'zzz').orWhere('title', 'pub-t1');
+      });
+      expect(_titles(await q.get()), isEmpty);
+    });
+
+    test('whereHas keeps the correlation on a model without scopes', () async {
+      final q = authors().whereKey(3).whereHas('plainNotes', (q) {
+        q.where('title', 'zzz').orWhere('title', 'pub-t1');
+      });
+      expect(
+        q.toSql(),
+        'SELECT * FROM "authors" WHERE "authors"."id" = ? AND EXISTS (SELECT * '
+        'FROM "notes" WHERE "notes"."author_id" = "authors"."id" AND '
+        '("title" = ? OR "title" = ?))',
+      );
+      expect(_titles(await q.get()), isEmpty);
+    });
+
+    test('an eager load constraint with an OR stays inside the scopes', () async {
+      final log = <String>[];
+      final stop = db.listen((e) => log.add(e.sql));
+      addTearDown(stop);
+      final loaded = await authors().whereKey(1).with_({
+        'notes': (ModelQuery<Model> q) {
+          q.where('title', 'like', 'made%').orWhere('title', 'zzz');
+        },
+      }).get();
+      expect(_titles(loaded.single.related<ModelCollection<Note>>('notes')), [
+        'made-t1',
+      ]);
+      expect(
+        log.last,
+        'SELECT * FROM "notes" WHERE ("author_id" IN (?) AND "title" LIKE ? '
+        'OR "title" = ?) AND "tenant_id" = ? AND "notes"."deleted_at" IS NULL',
+      );
+    });
+
+    test('an eager load without a constraint', () async {
+      final loaded = await authors().whereKey(1).with_('notes').get();
+      expect(_titles(loaded.single.related<ModelCollection<Note>>('notes')), [
+        'made-t1',
+      ]);
+    });
+
+    test('withCount groups its constraint', () async {
+      final q = authors()
+          .withCount({
+            'notes': (ModelQuery<Model> q) {
+              q.where('title', 'like', 'made%').orWhere('title', 'zzz');
+            },
+          })
+          .orderBy('id');
+      expect(
+        q.toSql(),
+        'SELECT "authors".*, (SELECT COUNT(*) FROM "notes" WHERE '
+        '"notes"."author_id" = "authors"."id" AND ("title" LIKE ? OR '
+        '"title" = ?) AND "tenant_id" = ? AND "notes"."deleted_at" IS NULL) '
+        'AS "notes_count" FROM "authors" ORDER BY "id" ASC',
+      );
+      final rows = await q.get();
+      expect(
+        [
+          for (final a in rows)
+            '${a.attributes['name']}=${a.attributes['notes_count']}',
+        ],
+        ['author1=1', 'author2=0', 'author3=0'],
+      );
+    });
+
+    test('relatedQuery + orWhere stays inside the scopes', () async {
+      final author = await authors().whereKey(1).first();
+      final q = author!
+          .relatedQuery<Note>('notes')
+          .where('title', 'made-t2')
+          .orWhere('title', 'zzz');
+      expect(
+        q.toSql(),
+        'SELECT * FROM "notes" WHERE ("author_id" = ? AND "title" = ? OR '
+        '"title" = ?) AND "tenant_id" = ? AND "notes"."deleted_at" IS NULL',
+      );
+      expect(_titles(await q.get()), isEmpty);
+    });
+
+    test('a global scope holding its own OR is grouped', () async {
+      final q = VisibleNote.definition.query(db: db).where('author_id', 1);
+      expect(
+        q.toSql(),
+        'SELECT * FROM "notes" WHERE "author_id" = ? AND ("tenant_id" = ? OR '
+        '"kind" = ?) AND "notes"."deleted_at" IS NULL',
+      );
+      expect(_titles(await q.get()), ['made-t1']);
+    });
+
+    test('a local scope holding an OR is grouped', () async {
+      final q = notes().where('author_id', 1).scope('search', ['made%']);
+      expect(
+        q.toSql(),
+        'SELECT * FROM "notes" WHERE "author_id" = ? AND ("title" LIKE ? OR '
+        '"kind" = ?) AND "tenant_id" = ? AND "notes"."deleted_at" IS NULL',
+      );
+      expect(_titles(await q.get()), ['made-t1']);
+    });
+
+    test(
+      'a query run once and extended gives the SQL of a fresh one',
+      () async {
+        final q = notes().where('title', 'like', 'made%');
+        expect(await q.count(), 1);
+        q.orWhere('title', 'like', 'other%');
+        final fresh = notes()
+            .where('title', 'like', 'made%')
+            .orWhere('title', 'like', 'other%');
+        expect(q.toSql(), fresh.toSql());
+        expect(_titles(await q.get()), ['made-t1', 'other-t1']);
+      },
+    );
+
+    test('withTrashed', () async {
+      final q = notes()
+          .withTrashed()
+          .where('title', 'like', 'made%')
+          .orWhere('title', 'like', 'other%');
+      expect(
+        q.toSql(),
+        'SELECT * FROM "notes" WHERE ("title" LIKE ? OR "title" LIKE ?) '
+        'AND "tenant_id" = ?',
+      );
+      expect(_titles(await q.get()), ['made-t1', 'made-t1-del', 'other-t1']);
+    });
+
+    test('onlyTrashed', () async {
+      final q = notes()
+          .onlyTrashed()
+          .where('title', 'like', 'made%')
+          .orWhere('title', 'like', 'other%');
+      expect(
+        q.toSql(),
+        'SELECT * FROM "notes" WHERE ("title" LIKE ? OR "title" LIKE ?) '
+        'AND "tenant_id" = ? AND "notes"."deleted_at" IS NOT NULL',
+      );
+      expect(_titles(await q.get()), ['made-t1-del']);
+    });
+
+    test('chunkById, lazy and cursorPaginate on a scoped model', () async {
+      ModelQuery<Note> q() =>
+          notes().where('title', 'like', 'made%').orWhere('kind', 'public');
+      final chunked = <String>[];
+      var chunks = 0;
+      await q().chunkById(1, (models) {
+        chunked.addAll(_titles(models));
+        return ++chunks < 20;
+      });
+      expect(chunked..sort(), ['made-t1', 'pub-t1']);
+      expect(_titles(await q().lazy(1).toList()), ['made-t1', 'pub-t1']);
+      final walked = <String>[];
+      Cursor? cursor;
+      for (var page = 0; page < 20; page++) {
+        final result = await q()
+            .orderBy('id')
+            .cursorPaginate(perPage: 1, cursor: cursor, path: '/');
+        walked.addAll(_titles(result.items));
+        cursor = result.nextCursor;
+        if (cursor == null) {
+          break;
+        }
+      }
+      expect(walked..sort(), ['made-t1', 'pub-t1']);
+    });
+  });
+
+  group('writes', () {
+    ModelQuery<Note> matching() =>
+        notes().where('title', 'like', 'made%').orWhere('title', 'other-t1');
+
+    test('mass update', () async {
+      final changed = await _changedIds(
+        db,
+        () => matching().update({'kind': 'UPD'}),
+      );
+      expect(changed, [1, 5]);
+    });
+
+    test('mass soft delete', () async {
+      final changed = await _changedIds(db, () => matching().delete());
+      expect(changed, [1, 5]);
+    });
+
+    test('forceDelete keeps the global scope', () async {
+      final log = <String>[];
+      final stop = db.listen((e) => log.add(e.sql));
+      final changed = await _changedIds(db, () => matching().forceDelete());
+      stop();
+      expect(changed, [1, 3, 5]);
+      expect(
+        log.where((sql) => sql.startsWith('DELETE')).single,
+        'DELETE FROM "notes" WHERE ("title" LIKE ? OR "title" = ?) '
+        'AND "tenant_id" = ?',
+      );
+    });
+
+    test('restore', () async {
+      final changed = await _changedIds(db, () => matching().restore());
+      expect(changed, [3]);
+    });
+
+    test('increment', () async {
+      final changed = await _changedIds(
+        db,
+        () => matching().increment('author_id', 10),
+      );
+      expect(changed, [1, 5]);
+    });
+
+    test('decrement', () async {
+      final changed = await _changedIds(
+        db,
+        () => matching().decrement('author_id', 10),
+      );
+      expect(changed, [1, 5]);
+    });
+
+    test('forceDelete and restore leave the query as it was', () async {
+      final q = matching();
+      final before = q.toSql();
+      await q.restore();
+      expect(q.toSql(), before);
+      await q.forceDelete();
+      expect(q.toSql(), before);
+    });
+  });
+
+  group('grouping rules', () {
+    test(
+      'the group of a slice starting with whereNot is not negated',
+      () async {
+        final q = notes()
+            .tap(
+              (q) =>
+                  q.builder.whereNot((QueryBuilder n) => n.where('kind', 'k')),
+            )
+            .orWhere('title', 'pub-t2');
+        expect(
+          q.toSql(),
+          'SELECT * FROM "notes" WHERE (NOT ("kind" = ?) OR "title" = ?) '
+          'AND "tenant_id" = ? AND "notes"."deleted_at" IS NULL',
+        );
+        expect(_titles(await q.get()), ['pub-t1']);
+      },
+    );
+
+    test('a slice without an OR is not wrapped', () {
+      final q = notes().where('author_id', 1).where('kind', 'k');
+      expect(
+        q.toSql(),
+        'SELECT * FROM "notes" WHERE "author_id" = ? AND "kind" = ? '
+        'AND "tenant_id" = ? AND "notes"."deleted_at" IS NULL',
+      );
+    });
+
+    test('running a query does not change it', () async {
+      final q = notes()
+          .where('title', 'like', 'made%')
+          .orWhere('title', 'like', 'other%');
+      final wheres = q.builder.ast.wheres.length;
+      final sql = q.toSql();
+      await q.get();
+      await q.count();
+      await q.paginate(perPage: 5, page: 1);
+      expect(q.builder.ast.wheres.length, wheres);
+      expect(q.toSql(), sql);
+    });
+
+    test('onlyTrashed gives the same SQL whatever the call order', () async {
+      final early = notes()
+          .onlyTrashed()
+          .where('title', 'like', 'made%')
+          .orWhere('title', 'like', 'other%');
+      final late = notes()
+          .where('title', 'like', 'made%')
+          .orWhere('title', 'like', 'other%')
+          .onlyTrashed();
+      expect(early.toSql(), late.toSql());
+      expect(_titles(await early.get()), ['made-t1-del']);
+      expect(_titles(await late.get()), ['made-t1-del']);
+    });
+
+    test('withoutGlobalScopes leaves the conditions as written', () {
+      final q = notes()
+          .withoutGlobalScopes()
+          .where('title', 'like', 'made%')
+          .orWhere('title', 'like', 'other%');
+      expect(
+        q.toSql(),
+        'SELECT * FROM "notes" WHERE "title" LIKE ? OR "title" LIKE ?',
+      );
+    });
+
+    test(
+      'withoutGlobalScope drops one named scope, soft deletes stay',
+      () async {
+        final q = NamedNote.definition
+            .query(db: db)
+            .withoutGlobalScope('tenant')
+            .where('title', 'like', 'made%')
+            .orWhere('title', 'like', 'other%');
+        expect(
+          q.toSql(),
+          'SELECT * FROM "notes" WHERE ("title" LIKE ? OR "title" LIKE ?) '
+          'AND "notes"."deleted_at" IS NULL',
+        );
+        expect(_titles(await q.get()), [
+          'made-t1',
+          'made-t2',
+          'other-t1',
+          'other-t2',
+        ]);
+      },
+    );
+  });
+
+  group('relations', () {
+    test('nested whereHas groups the constraint of the last level', () async {
+      final q = authors().whereHas('notes.author', (q) {
+        q.where('name', 'zzz').orWhere('name', 'author2');
+      });
+      expect(_titles(await q.get()), ['author2']);
+    });
+
+    test('orWhereHas and whereDoesntHave group their constraints', () async {
+      final has = authors().whereKey(3).orWhereHas('notes', (q) {
+        q.where('title', 'zzz').orWhere('title', 'pub-t1');
+      });
+      expect(_titles(await has.get()), ['author2', 'author3']);
+      final doesnt = authors().whereDoesntHave('notes', (q) {
+        q.where('title', 'zzz').orWhere('title', 'pub-t1');
+      });
+      expect(_titles(await doesnt.get()), ['author1', 'author3']);
+    });
+
+    test('whereHasMorph groups its constraint', () async {
+      final q = Comment.definition.query(db: db).whereHasMorph('commentable', [
+        Note.definition,
+      ], (q, _) => q.where('title', 'made-t2').orWhere('title', 'other-t1'));
+      expect(
+        q.toSql(),
+        'SELECT * FROM "comments" WHERE (("comments"."commentable_type" = ? '
+        'AND EXISTS (SELECT * FROM "notes" WHERE "notes"."id" = '
+        '"comments"."commentable_id" AND ("title" = ? OR "title" = ?) AND '
+        '"tenant_id" = ? AND "notes"."deleted_at" IS NULL)))',
+      );
+      final rows = await q.get();
+      expect([for (final c in rows) c.attributes['id']], [2]);
+    });
+
+    test('withExists groups its constraint', () async {
+      final rows = await authors()
+          .withExists({
+            'notes': (ModelQuery<Model> q) {
+              q.where('title', 'made-t2').orWhere('title', 'zzz');
+            },
+          })
+          .orderBy('id')
+          .get();
+      expect(
+        [for (final a in rows) a.attributes['notes_exists']],
+        [false, false, false],
+      );
+    });
+  });
+
+  group('other grammars', () {
+    test('MySQL and PostgreSQL get the same grouping', () {
+      final q = notes()
+          .where('author_id', 1)
+          .scope('search', ['made%'])
+          .orWhere('id', 9)
+          .prepared();
+      expect(
+        QueryGrammar.forDialect(SqlDialect.mysql).compileSelect(q.ast).sql,
+        'SELECT * FROM `notes` WHERE (`author_id` = ? AND (`title` LIKE ? OR '
+        '`kind` = ?) OR `id` = ?) AND `tenant_id` = ? AND '
+        '`notes`.`deleted_at` IS NULL',
+      );
+      expect(
+        QueryGrammar.forDialect(SqlDialect.postgres).compileSelect(q.ast).sql,
+        r'SELECT * FROM "notes" WHERE ("author_id" = $1 AND ("title" LIKE $2 '
+        r'OR "kind" = $3) OR "id" = $4) AND "tenant_id" = $5 AND '
+        '"notes"."deleted_at" IS NULL',
+      );
+    });
+  });
+}
+
+final class Author extends Model {
+  static final ModelDefinition<Author> definition = ModelDefinition<Author>(
+    table: 'authors',
+    factory: Author.new,
+    guarded: [],
+    timestamps: false,
+    relations: {
+      'notes': () =>
+          HasMany<Note>(() => Note.definition, foreignKey: 'author_id'),
+      'plainNotes': () =>
+          HasMany<RawNote>(() => RawNote.definition, foreignKey: 'author_id'),
+    },
+  );
+  @override
+  ModelDefinition<Author> get modelDefinition => Author.definition;
+}
+
+/// A global scope on `tenant_id`, soft deletes and a local scope with an OR.
+final class Note extends Model {
+  static final ModelDefinition<Note> definition = ModelDefinition<Note>(
+    table: 'notes',
+    factory: Note.new,
+    guarded: [],
+    softDeletes: true,
+    timestamps: false,
+    globalScopes: [(q) => q.where('tenant_id', 1)],
+    scopes: {
+      'search': (q, args) =>
+          q.where('title', 'like', args[0]).orWhere('kind', 'public'),
+    },
+    relations: {
+      'author': () =>
+          BelongsTo<Author>(() => Author.definition, foreignKey: 'author_id'),
+    },
+  );
+  @override
+  ModelDefinition<Note> get modelDefinition => Note.definition;
+}
+
+/// A named global scope on `tenant_id` and soft deletes.
+final class NamedNote extends Model {
+  static final ModelDefinition<NamedNote> definition =
+      ModelDefinition<NamedNote>(
+        table: 'notes',
+        factory: NamedNote.new,
+        guarded: [],
+        softDeletes: true,
+        timestamps: false,
+        namedGlobalScopes: {'tenant': (q) => q.where('tenant_id', 1)},
+      );
+  @override
+  ModelDefinition<NamedNote> get modelDefinition => NamedNote.definition;
+}
+
+/// Soft deletes only.
+final class SoftNote extends Model {
+  static final ModelDefinition<SoftNote> definition = ModelDefinition<SoftNote>(
+    table: 'notes',
+    factory: SoftNote.new,
+    guarded: [],
+    softDeletes: true,
+    timestamps: false,
+  );
+  @override
+  ModelDefinition<SoftNote> get modelDefinition => SoftNote.definition;
+}
+
+/// A global scope that holds an OR itself.
+final class VisibleNote extends Model {
+  static final ModelDefinition<VisibleNote> definition =
+      ModelDefinition<VisibleNote>(
+        table: 'notes',
+        factory: VisibleNote.new,
+        guarded: [],
+        softDeletes: true,
+        timestamps: false,
+        globalScopes: [
+          (q) => q.where('tenant_id', 1).orWhere('kind', 'public'),
+        ],
+      );
+  @override
+  ModelDefinition<VisibleNote> get modelDefinition => VisibleNote.definition;
+}
+
+/// The notes table without any scope.
+final class RawNote extends Model {
+  static final ModelDefinition<RawNote> definition = ModelDefinition<RawNote>(
+    table: 'notes',
+    factory: RawNote.new,
+    guarded: [],
+    timestamps: false,
+  );
+  @override
+  ModelDefinition<RawNote> get modelDefinition => RawNote.definition;
+}
+
+final class Comment extends Model {
+  static final ModelDefinition<Comment> definition = ModelDefinition<Comment>(
+    table: 'comments',
+    factory: Comment.new,
+    guarded: [],
+    timestamps: false,
+    relations: {
+      'commentable': () => MorphTo(types: [() => Note.definition]),
+    },
+  );
+  @override
+  ModelDefinition<Comment> get modelDefinition => Comment.definition;
+}
+
+// id, tenant, author, title, kind, deleted
+const _rows = <(int, int, int, String, String?, bool)>[
+  (1, 1, 1, 'made-t1', 'k', false),
+  (2, 2, 1, 'made-t2', 'k', false),
+  (3, 1, 1, 'made-t1-del', 'k', true),
+  (4, 2, 1, 'made-t2-del', 'k', true),
+  (5, 1, 2, 'other-t1', null, false),
+  (6, 2, 2, 'other-t2', null, false),
+  (7, 2, 2, 'other-t2-del', null, true),
+  (8, 1, 2, 'pub-t1', 'public', false),
+  (9, 2, 2, 'pub-t2', 'public', false),
+];
+
+Future<DatabaseManager> _database() async {
+  final db = DatabaseManager(
+    const DatabaseConfig(
+      defaultConnection: 'sqlite',
+      connections: {
+        'sqlite': ConnectionConfig(driver: 'sqlite', database: ':memory:'),
+      },
+    ),
+  );
+  final schema = SchemaBuilder(await db.executor());
+  await schema.create('authors', (t) {
+    t.id();
+    t.string('name');
+  });
+  await schema.create('notes', (t) {
+    t.id();
+    t.integer('tenant_id');
+    t.integer('author_id');
+    t.string('title');
+    t.string('kind').nullable();
+    t.timestamp('deleted_at').nullable();
+  });
+  await schema.create('comments', (t) {
+    t.id();
+    t.string('commentable_type');
+    t.integer('commentable_id');
+  });
+  for (final (id, name) in [(1, 'author1'), (2, 'author2'), (3, 'author3')]) {
+    await db.table('authors').insert({'id': id, 'name': name});
+  }
+  for (final (id, tenant, author, title, kind, deleted) in _rows) {
+    await db.table('notes').insert({
+      'id': id,
+      'tenant_id': tenant,
+      'author_id': author,
+      'title': title,
+      'kind': kind,
+      'deleted_at': deleted ? '2026-01-01 00:00:00' : null,
+    });
+  }
+  for (final (id, note) in [(1, 1), (2, 5), (3, 2), (4, 9)]) {
+    await db.table('comments').insert({
+      'id': id,
+      'commentable_type': Note.definition.morphClass,
+      'commentable_id': note,
+    });
+  }
+  return db;
+}
+
+List<String> _titles(Iterable<Model> models) =>
+    [for (final m in models) '${m.attributes['title'] ?? m.attributes['name']}']
+      ..sort();
+
+/// The ids of the notes rows that [write] changed (or removed).
+Future<List<int>> _changedIds(
+  DatabaseManager db,
+  Future<int> Function() write,
+) async {
+  Future<Map<int, String>> state() async => {
+    for (final row in await db.table('notes').orderBy('id').get())
+      row['id']! as int: '$row',
+  };
+  final before = await state();
+  await write();
+  final after = await state();
+  return [
+    for (final MapEntry(:key, :value) in before.entries)
+      if (after[key] != value) key,
+  ];
+}
