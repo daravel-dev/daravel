@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:daravel/daravel.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
+import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 final class Stamp implements Middleware {
@@ -128,54 +129,21 @@ void main() {
     late Application app;
 
     setUpAll(() async {
-      app = Application.configure(basePath: Directory.systemTemp.path)
-          .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
-          .withMiddleware(
-            (middleware) => middleware.group('guarded', const <Object>[
-              'auth',
-              'throttle:60,1',
-            ]),
-          )
-          .withRouting(
-            web: (router) {
-              router.group((r) {
-                r.get('/closed', (_) => 'ok').name('closed');
-                r.get('/open', (_) => 'ok').name('open').withoutMiddleware([
-                  'auth',
-                ]);
-              }, middleware: ['auth']);
-              router.group((r) {
-                r.get('/whole', (_) => 'ok').name('whole');
-                r.get('/less', (_) => 'ok').name('less').withoutMiddleware([
-                  'throttle:60,1',
-                ]);
-                r.get('/none', (_) => 'ok').name('none').withoutMiddleware([
-                  'guarded',
-                ]);
-              }, middleware: ['guarded']);
-            },
-          )
-          .create();
+      app = guardedApp(Directory.systemTemp.path);
       await app.boot();
     });
 
     tearDownAll(() => app.shutdown());
 
     /// The doc line of the operation for [path] in the generated client.
-    String operationDoc(String path) {
-      final client = generateClient(
+    String operationDoc(String path) => docLine(
+      generateClient(
         app.router.routes,
         packageName: 'demo_client',
         baseUrl: 'http://127.0.0.1:8000',
-        middleware: app.middleware,
-      );
-      final lines = [
-        for (final source in client.files.values)
-          for (final line in source.split('\n'))
-            if (line.trim().startsWith('/// `GET $path`')) line.trim(),
-      ];
-      return lines.single;
-    }
+      ).files.values,
+      path,
+    );
 
     test('an auth left out: the operation needs no token', () {
       expect(operationDoc('/closed'), endsWith(', needs a token.'));
@@ -188,8 +156,114 @@ void main() {
       expect(operationDoc('/less'), endsWith(', needs a token.'));
       expect(operationDoc('/none'), isNot(contains('needs a token')));
     });
+
+    test('an auth in a group inside a group: the operation needs a '
+        'token', () {
+      expect(operationDoc('/nested'), endsWith(', needs a token.'));
+      expect(operationDoc('/nested-no-can'), endsWith(', needs a token.'));
+    });
+  });
+
+  group('the commands', () {
+    late Directory base;
+
+    setUp(() => base = Directory.systemTemp.createTempSync('route_docs'));
+
+    tearDown(() => base.deleteSync(recursive: true));
+
+    Future<int> run(List<String> args) => IOOverrides.runZoned(
+      () => DartisanRunner(() => guardedApp(base.path)).execute(args),
+      stdout: _Capture.new,
+    );
+
+    test('openapi:generate documents an auth that a group brings in', () async {
+      final output = p.join(base.path, 'openapi.json');
+      expect(await run(['openapi:generate', '--output=$output']), 0);
+      final document =
+          jsonDecode(File(output).readAsStringSync()) as Map<String, Object?>;
+      final paths = document['paths']! as Map<String, Object?>;
+      Map<String, Object?> operation(String path) =>
+          (paths[path]! as Map<String, Object?>)['get']!
+              as Map<String, Object?>;
+      Iterable<String> errors(String path) =>
+          (operation(path)['responses']! as Map<String, Object?>).keys.where(
+            (status) => status != '200',
+          );
+      expect(operation('/whole'), contains('security'));
+      expect(errors('/whole'), ['401', '429']);
+      expect(operation('/less'), contains('security'));
+      expect(errors('/less'), ['401']);
+      expect(operation('/none'), isNot(contains('security')));
+      expect(operation('/nested'), contains('security'));
+      expect(errors('/nested'), ['401', '403']);
+    });
+
+    test('client:flutter: an auth that a group brings in needs a '
+        'token', () async {
+      final output = p.join(base.path, 'client');
+      expect(
+        await run(['client:flutter', '--output=$output', '--prefix=/']),
+        0,
+      );
+      final sources = [
+        for (final file in Directory(output).listSync(recursive: true))
+          if (file is File && file.path.endsWith('.dart'))
+            file.readAsStringSync(),
+      ];
+      expect(docLine(sources, '/whole'), endsWith(', needs a token.'));
+      expect(docLine(sources, '/less'), endsWith(', needs a token.'));
+      expect(docLine(sources, '/nested'), endsWith(', needs a token.'));
+      expect(docLine(sources, '/none'), isNot(contains('needs a token')));
+    });
   });
 }
+
+/// Routes whose `auth` comes from a middleware group, from a group inside
+/// a group (`outer` = [`inner`, `can:read`], `inner` = [`auth:api`]), or
+/// from the route's group itself.
+Application guardedApp(String basePath) =>
+    Application.configure(basePath: basePath)
+        .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+        .withMiddleware(
+          (middleware) => middleware
+            ..group('guarded', const <Object>['auth', 'throttle:60,1'])
+            ..group('inner', const <Object>['auth:api'])
+            ..group('outer', const <Object>['inner', 'can:read']),
+        )
+        .withRouting(
+          web: (router) {
+            router.group((r) {
+              r.get('/closed', (_) => 'ok').name('closed');
+              r.get('/open', (_) => 'ok').name('open').withoutMiddleware([
+                'auth',
+              ]);
+            }, middleware: ['auth']);
+            router.group((r) {
+              r.get('/whole', (_) => 'ok').name('whole');
+              r.get('/less', (_) => 'ok').name('less').withoutMiddleware([
+                'throttle:60,1',
+              ]);
+              r.get('/none', (_) => 'ok').name('none').withoutMiddleware([
+                'guarded',
+              ]);
+            }, middleware: ['guarded']);
+            router.group((r) {
+              r.get('/nested', (_) => 'ok').name('nested');
+              r
+                  .get('/nested-no-can', (_) => 'ok')
+                  .name('nested-no-can')
+                  .withoutMiddleware(['can:read']);
+            }, middleware: ['outer']);
+          },
+        )
+        .create();
+
+/// The doc line of the `GET` operation for [path] in [sources].
+String docLine(Iterable<String> sources, String path) => [
+  for (final source in sources)
+    for (final line in source.split('\n'))
+      if (line.trim().startsWith('/// `GET $path`')) line.trim(),
+].single;
 
 /// Collects what a command prints.
 final class _Capture implements Stdout {

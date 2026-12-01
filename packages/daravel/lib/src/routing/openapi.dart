@@ -1,4 +1,3 @@
-import '../http/middleware.dart';
 import 'radix_tree.dart';
 import '../validation/schema.dart';
 import 'route_entry.dart';
@@ -13,17 +12,22 @@ import 'route_entry.dart';
 /// wrapped in Laravel's resource and paginator envelopes. Middleware drives
 /// the documented error responses: `auth` adds bearer security and 401,
 /// `can:` adds 403, `throttle` adds 429, validation adds 422. They are read
-/// from the middleware that run on a route
-/// ([RouteEntry.activeMiddlewareEntries]); with the application's
-/// [middleware] registry the middleware groups among them are looked into,
-/// so an `auth` that a group brings in documents the route as one that
-/// needs a token, whether the route keeps the whole group or not.
+/// from the middleware that run on a compiled route
+/// ([RouteEntry.runningMiddlewareEntries]: middleware groups written out,
+/// also a group inside a group), so an `auth` that a group brings in
+/// documents the route as one that needs a token, whether the route keeps
+/// the whole group or not; no middleware factory is called.
+///
+/// The middleware are recognised by their alias as written: `auth` or
+/// `auth:<guard>`, `can:<ability>`, and an alias that starts with
+/// `throttle`. A middleware instance (an `AuthenticateMiddleware` passed as
+/// itself), an alias registered under another name and a closure are not
+/// recognised and add nothing to the operation.
 Map<String, Object?> buildOpenApi(
   Iterable<RouteEntry> routes, {
   String title = 'Daravel API',
   String version = '1.0.0',
   String? serverUrl,
-  MiddlewareRegistry? middleware,
 }) {
   final paths = <String, Map<String, Object?>>{};
   final schemas = <String, Object?>{};
@@ -42,13 +46,7 @@ Map<String, Object?> buildOpenApi(
           (match) => '{${match[1]}}',
         );
     // The aliases that run, those of a middleware group one by one.
-    final aliases = [
-      for (final entry in route.activeMiddlewareEntries)
-        if (middleware == null)
-          entry
-        else
-          for (final member in middleware.expand(entry)) member.entry,
-    ].whereType<String>().toList();
+    final aliases = route.runningMiddlewareEntries.whereType<String>().toList();
     final authenticated = aliases.any(
       (m) => m == 'auth' || m.startsWith('auth:'),
     );
