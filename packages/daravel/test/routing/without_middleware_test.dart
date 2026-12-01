@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
@@ -145,6 +146,15 @@ final class RecLoose extends Rec {
   bool operator ==(Object other) => other is Rec && other.label == label;
   @override
   int get hashCode => label.hashCode;
+}
+
+/// A class others extend.
+base class RecParent extends Rec {
+  RecParent(super.label);
+}
+
+final class RecChild extends RecParent {
+  RecChild(super.label);
 }
 
 FunctionalMiddleware _closure(String label) =>
@@ -548,10 +558,11 @@ Future<(Application, Directory)> _boot(
   void Function(Router router) routes, {
   void Function(MiddlewareRegistry middleware)? middleware,
   void Function(AuthorizationGate gate)? policies,
+  Map<String, String> env = const <String, String>{},
 }) async {
   final base = Directory.systemTemp.createTempSync('daravel_without');
   var builder = Application.configure(basePath: base.path)
-      .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+      .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:', ...env})
       .withLogLevel(LogLevel.critical)
       .withMiddleware(middleware ?? _recorders)
       .withRouting(web: routes);
@@ -783,6 +794,55 @@ void whatAnExclusionNames() {
       expect(operation('/others'), contains('security'));
       expect(errors('/others'), ['401', '403', '429']);
     });
+
+    test('the OpenAPI document looks into the middleware groups', () async {
+      final (app, base) = await _boot(
+        (router) {
+          router.group((r) {
+            r.get('/whole', (_) => 'ok');
+            r.get('/less', (_) => 'ok').withoutMiddleware(['throttle:60,1']);
+            r.get('/none', (_) => 'ok').withoutMiddleware(['guarded']);
+          }, middleware: ['guarded']);
+        },
+        middleware: (middleware) {
+          _recorders(middleware);
+          middleware.group('guarded', const <Object>['auth', 'throttle:60,1']);
+        },
+        env: const {'API_DOCS': 'true'},
+      );
+      addTearDown(() async {
+        await app.shutdown();
+        base.deleteSync(recursive: true);
+      });
+      final routes = _routes(app);
+      // route:list keeps the group's name while the route keeps the group.
+      expect(routes['/whole']!.activeMiddlewareEntries, ['guarded']);
+      expect(routes['/less']!.activeMiddlewareEntries, ['auth']);
+      void describesGroups(Map<String, Object?> document) {
+        final paths = document['paths']! as Map<String, Object?>;
+        Map<String, Object?> operation(String path) =>
+            (paths[path]! as Map<String, Object?>)['get']!
+                as Map<String, Object?>;
+        Iterable<String> errors(String path) =>
+            (operation(path)['responses']! as Map<String, Object?>).keys.where(
+              (status) => status != '200',
+            );
+        expect(operation('/whole')['security'], operation('/less')['security']);
+        expect(operation('/whole'), contains('security'));
+        expect(errors('/whole'), ['401', '429']);
+        expect(errors('/less'), ['401']);
+        expect(operation('/none'), isNot(contains('security')));
+        expect(errors('/none'), isEmpty);
+      }
+
+      describesGroups(
+        buildOpenApi(app.router.routes, middleware: app.middleware),
+      );
+      // The live document of the application reads them the same way.
+      final live = await TestClient(app).get('/docs/api.json');
+      expect(live.status, 200);
+      describesGroups(jsonDecode(live.body) as Map<String, Object?>);
+    });
   });
 
   group('the calls on a route', () {
@@ -811,6 +871,14 @@ void whatAnExclusionNames() {
             fn,
             fn2,
           ]).withoutMiddleware<FunctionalMiddleware>();
+          r.get('/parent', (_) => 'ok').middleware([
+            RecParent('parent'),
+            RecChild('child'),
+          ]).withoutMiddleware<RecParent>();
+          r
+              .get('/parent-list', (_) => 'ok')
+              .middleware([RecParent('parent'), RecChild('child')])
+              .withoutMiddleware([RecParent]);
         }, middleware: ['a:1', 'a:2', 'b']);
       });
       client = TestClient(app);
@@ -845,6 +913,114 @@ void whatAnExclusionNames() {
 
     test('the type of closures leaves out every closure', () async {
       expect(await _runs(client, '/closures'), ['a:1', 'a:2', 'b']);
+    });
+
+    test(
+      'a type names its own class, not the classes that extend it',
+      () async {
+        expect(await _runs(client, '/parent'), ['a:1', 'a:2', 'b', 'child']);
+        expect(await _runs(client, '/parent-list'), [
+          'a:1',
+          'a:2',
+          'b',
+          'child',
+        ]);
+      },
+    );
+  });
+
+  test(
+    'a route compiled again serves what the last compile resolved',
+    () async {
+      final (app, base) = await _boot((router) {
+        // A binder makes the kernel serve the list with the bindings in it.
+        router
+          ..bind('id', (value, _) => value)
+          ..get(
+            '/bound/{id}',
+            (_) => 'ok',
+          ).middleware(['a:1']).withoutMiddleware(['a:2']);
+      });
+      addTearDown(() async {
+        await app.shutdown();
+        base.deleteSync(recursive: true);
+      });
+      final client = TestClient(app);
+      expect(app.router.hasBindings, isTrue);
+      expect(await _runs(client, '/bound/1'), ['a:1']);
+      _routes(app)['/bound/{id}']!.middleware(['a:2', 'b:3']);
+      app.router.compile(app.middleware);
+      expect(await _runs(client, '/bound/1'), ['a:1', 'b:3']);
+    },
+  );
+
+  group('an alias names the class it builds', () {
+    // Laravel's rule too (Router::resolveMiddleware compares the class an
+    // alias maps to). These pin it: changing it is a decision.
+    late Application app;
+    late Directory base;
+    late TestClient client;
+
+    setUpAll(() async {
+      (app, base) = await _boot(
+        (router) {
+          router
+            ..group((r) {
+              r.get('/auth/plain', (_) => 'ok');
+              r.get('/auth/admin-only', (_) => 'ok').withoutMiddleware([
+                'auth.admin',
+              ]);
+            }, middleware: ['auth'])
+            ..group((r) {
+              r.get('/throttle/plain', (_) => 'ok');
+              r.get('/throttle/strict', (_) => 'ok').withoutMiddleware([
+                'throttle.strict:2,1',
+              ]);
+            }, middleware: ['throttle:2,1']);
+        },
+        middleware: (middleware) {
+          _recorders(middleware);
+          middleware
+            ..alias('auth.admin', const AuthenticateMiddleware(['admin']))
+            ..aliasFactory('throttle.strict', ThrottleMiddleware.fromParams);
+        },
+      );
+      client = TestClient(app);
+    });
+
+    tearDownAll(() async {
+      await app.shutdown();
+      base.deleteSync(recursive: true);
+    });
+
+    test('a bare alias registered as one configured instance leaves out '
+        'every middleware of its class', () async {
+      final routes = _routes(app);
+      expect(
+        routes['/auth/plain']!.resolvedMiddleware
+            .whereType<AuthenticateMiddleware>(),
+        hasLength(1),
+      );
+      final adminOnly = routes['/auth/admin-only']!;
+      expect(adminOnly.activeMiddlewareEntries, isEmpty);
+      expect(adminOnly.resolvedMiddleware, isEmpty);
+      expect(await _runs(client, '/auth/admin-only'), isEmpty);
+    });
+
+    test('two aliases of one class with the same parameters name each '
+        'other\'s entries', () async {
+      final strict = _routes(app)['/throttle/strict']!;
+      expect(strict.activeMiddlewareEntries, isEmpty);
+      for (var i = 0; i < 4; i++) {
+        final response = await client.get('/throttle/strict');
+        expect(response.status, 200);
+        expect(response.headers.first('x-ratelimit-limit'), isNull);
+      }
+      final limited = [
+        for (var i = 0; i < 3; i++)
+          (await client.get('/throttle/plain')).status,
+      ];
+      expect(limited, [200, 200, 429]);
     });
   });
 
@@ -958,17 +1134,58 @@ void whatAnExclusionNames() {
     });
   });
 
-  test('an alias that builds nothing without parameters cannot be left out '
-      'without them', () async {
+  test(
+    'an alias that builds nothing without parameters cannot be left out '
+    'without them: the error names the route and the forms that work',
+    () async {
+      await expectLater(
+        _boot((router) {
+          router.group((r) {
+            r.post('/posts', (_) => 'ok').withoutMiddleware(['can']);
+          }, middleware: ['can:read', 'can:write']);
+        }),
+        throwsA(
+          isA<ArgumentError>().having(
+            (e) => '${e.message}',
+            'message',
+            allOf(
+              contains('Route [POST /posts] cannot leave out [can]'),
+              contains('can: middleware requires an ability'),
+              contains('.withoutMiddleware<AuthorizeMiddleware>()'),
+              contains("'can:ability'"),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+
+  test('an alias of the application that builds nothing from its '
+      'parameters: the error names the route and the entry', () async {
     await expectLater(
-      _boot((router) {
-        router.get('/x', (_) => 'ok').withoutMiddleware(['can']);
-      }),
+      _boot(
+        (router) {
+          router.get('/x', (_) => 'ok').withoutMiddleware(['strict:']);
+        },
+        middleware: (middleware) {
+          _recorders(middleware);
+          middleware.aliasFactory(
+            'strict',
+            (params) => params.any((p) => p.isEmpty)
+                ? throw const FormatException('an empty parameter')
+                : RecA('strict'),
+          );
+        },
+      ),
       throwsA(
         isA<ArgumentError>().having(
           (e) => '${e.message}',
           'message',
-          contains('can: middleware requires an ability'),
+          allOf(
+            contains('Route [GET|HEAD /x] cannot leave out [strict:]'),
+            contains('an empty parameter'),
+            contains("'strict:parameters'"),
+          ),
         ),
       ),
     );
