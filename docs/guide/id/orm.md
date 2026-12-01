@@ -1,4 +1,4 @@
-<!-- source: orm.md sha256:0635cbd0c8fc -->
+<!-- source: orm.md sha256:1984ba0e6eea -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -219,7 +219,12 @@ parent-nya, di dalam tanda kurung bila memuat `OR`, seperti yang dilakukan
 `callScope` di Laravel: `whereHas('posts', (q) => q.where(a).orWhere(b))`
 menjadi `EXISTS (... WHERE posts.user_id = users.id AND (a OR b))`, lalu
 diikuti scope dari model relasinya. Batasan `whereHasMorph`, `withCount`,
-dan aggregate lainnya dikelompokkan dengan cara yang sama.
+dan aggregate lainnya dikelompokkan dengan cara yang sama. Dua kasus lebih
+ketat daripada di Laravel, sehingga ikatan ke parent selalu berlaku:
+batasan yang diawali `orWhere` tetap digabung dengan `AND` (Laravel
+menggabungkannya dengan `OR`), dan batasan yang diakhiri local scope
+(`q.where(a).orWhere(b).scope('published')`) dikelompokkan sebagai satu
+kesatuan.
 
 Relasi ke model yang sama (`Category` dengan `parent` dan `children`, user
 yang mengikuti user) juga bisa: tabel di dalamnya mendapat alias, seperti
@@ -251,7 +256,7 @@ Saat runtime, jalur adalah string-nya, sehingga `with_`, `whereHas`, `has`,
 yang sama dari token (`User.rels.posts.nested(Post.rels.comments)`), untuk
 jalur yang disusun saat runtime.
 
-- **Impor.** Getter milik `Post` ada di `post.dart`, jadi file yang memakai
+- **Impor.** Getter untuk `Post` ada di `post.dart`, jadi file yang memakai
   `User.rels.posts.comments` mengimpornya. Proyek baru punya
   `lib/app/models/models.dart`, yang meng-export semua model dan dijaga
   `make:model`; satu impor membawa semua jalur. Di proyek lama `model:sync`
@@ -319,7 +324,7 @@ baris yang tidak satu pun kolomnya cocok.
 ## Relasi polimorfik
 
 Relasi polimorfik memungkinkan satu tabel dimiliki beberapa model: komentar
-pada post dan video, gambar milik user dan produk, tag yang dipakai bersama
+pada post dan video, gambar dari user dan produk, tag yang dipakai bersama
 oleh semuanya. Baris child menyimpan tipe pemiliknya di `{name}_type` dan
 key-nya di `{name}_id`, persis seperti Laravel menyimpannya, sehingga kedua
 framework bisa membaca baris yang sama.
@@ -361,7 +366,7 @@ schema.create('comments', (table) {
   Pada `MorphTo`, `whereHas` dan `whereDoesntHave` mengecek setiap tipe yang
   dikenal relasi itu.
 
-Tipe yang disimpan adalah `morphClass` milik model (`App\Models\Post` secara
+Tipe yang disimpan adalah `morphClass` dari model (`App\Models\Post` secara
 default, seperti nama kelas di Laravel). Daftarkan alias seperti di
 Laravel; baris yang masih menyimpan nama kelas tetap bisa di-resolve:
 
@@ -381,19 +386,38 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
 - Local scope (`scopes:`) dipanggil dengan `query.scope('published')`;
   `globalScopes:` dan `namedGlobalScopes:` berlaku untuk setiap query.
   Seperti `callScope` di Laravel, kondisi yang ditulis sebelum sebuah scope
-  dan kondisi milik scope itu masing-masing diberi tanda kurung bila memuat
+  dan kondisi dari scope itu masing-masing diberi tanda kurung bila memuat
   `OR`, sehingga scope berlaku untuk setiap cabang query:
   `where(a).orWhere(b)` pada model dengan global scope `s` menjadi
   `(a OR b) AND s`, dan local scope `c OR d` setelah `where(a)` menjadi
-  `a AND (c OR d)`. Global scope diterapkan pada salinan query setiap kali
-  query dijalankan, sehingga query dapat ditambah lalu dijalankan lagi.
+  `a AND (c OR d)`. Local scope yang diawali `orWhere` digabung dengan `OR`,
+  seperti di Laravel.
+- Global scope diterapkan pada salinan query setiap kali query dijalankan,
+  sehingga query dapat ditambah lalu dijalankan lagi, dan scope yang punya
+  efek samping berjalan sekali per eksekusi. Setiap scope berjalan pada
+  daftar kondisi yang kosong dan kondisinya ditambahkan sebagai satu
+  kelompok, sehingga scope tidak dapat membaca atau menghapus kondisi yang
+  ditulis sebelumnya, dan global scope yang diakhiri local scope
+  (`q.where('team_id', id).scope('active')`) dikelompokkan sebagai satu
+  kesatuan. Global scope yang diawali `orWhere` tetap digabung dengan
+  `AND`. Kedua hal ini lebih ketat daripada di Laravel, tempat kelompok
+  scope di dalamnya dan `OR` di awal dapat menjangkau kondisi query itu
+  sendiri.
+- `OR` yang ditulis di dalam SQL mentah (`whereRaw('a = ? OR b = ?')`)
+  tidak dapat dikenali: tulis di dalam tanda kurung
+  (`whereRaw('(a = ? OR b = ?)')`), atau scope hanya berlaku untuk cabang
+  terakhirnya, seperti di Laravel.
 - Dengan `softDeletes: true`, `delete()` mengisi `deleted_at`, query
   melewati baris yang terhapus (kondisi `deleted_at IS NULL` dikelompokkan
   seperti global scope), dan `withTrashed()`, `onlyTrashed()`, `restore()`,
-  serta `forceDelete()` bekerja seperti di Laravel, dengan dua perbedaan:
-  `onlyTrashed()` berlaku untuk seluruh query apa pun urutan pemanggilannya,
-  dan `forceDelete()` pada query tetap menerapkan global scope, yang
-  dilewati oleh `forceDelete` pada builder Laravel.
+  serta `forceDelete()` bekerja seperti di Laravel, dengan perbedaan
+  berikut: `onlyTrashed()` berlaku untuk seluruh query apa pun urutan
+  pemanggilannya, juga setelah `withoutGlobalScopes()`; `forceDelete()`
+  pada query tetap menerapkan global scope, yang dilewati oleh
+  `forceDelete` pada builder Laravel, dan tetap mempertahankan
+  `onlyTrashed()`, sehingga `onlyTrashed().forceDelete()` hanya menghapus
+  baris yang sudah di-soft delete; `restore()` hanya menulis baris yang
+  sudah di-soft delete.
 - Observer (`observers:`) menerima `creating`, `created`, `updating`,
   `updated`, `saving`, `saved`, `deleting`, `deleted`, `restoring`,
   `restored`, dan event force-delete; mengembalikan `false` dari hook
