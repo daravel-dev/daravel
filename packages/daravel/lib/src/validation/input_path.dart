@@ -80,6 +80,9 @@ final class InputPath {
   /// The only place where a rendered attribute becomes a path again
   /// ([PathPattern.legacyOfConcrete] reads its asterisks back the same
   /// way); a path that is kept from where it was made has no use for it.
+  /// Each attribute is built twice through it, once as expanded and once
+  /// as read back, a cost this change leaves as it is: it goes, and is
+  /// measured, when the validator keeps the path it found.
   static InputPath legacyReparse(String dotted) =>
       InputPath._([for (final part in dotted.split('.')) PathSegment(part)])
         .._dotted = dotted;

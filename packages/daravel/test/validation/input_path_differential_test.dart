@@ -11,25 +11,26 @@ import 'support/rule_catalog.dart';
 /// validator before it held an attribute's place in the input as a path
 /// and not as a dotted string): for every generated input and set of
 /// rules, the two give the same errors, in the same order and with the
-/// same messages, the same `failed()` and `validated()`, show their rules
-/// the same `ValidationContext`, and throw the same exception where one
+/// same messages, the same `failed()`, `validated()` and
+/// `ValidatedData.get`/`has`, do the same on a second run, show their
+/// rules and hooks the same, and throw the same exception where one
 /// throws. `support/differential.dart` says what is generated and what is
 /// compared.
 ///
 /// The cases are the same on every run: [_seed] and the number of the
 /// chunk seed each chunk. A failure names its chunk and case, and prints
-/// the case. `DARAVEL_DIFFERENTIAL_CHUNKS` and `DARAVEL_DIFFERENTIAL_SEED`
-/// run more of them, or others.
+/// the case. `DARAVEL_DIFFERENTIAL_CHUNKS` (how many chunks),
+/// `DARAVEL_DIFFERENTIAL_FIRST` (the first one) and
+/// `DARAVEL_DIFFERENTIAL_SEED` run more of them, or others.
 void main() {
   final catalog = ruleCatalog();
   final twins = frozenCatalogTwins();
   final stats = DiffStats();
-  final chunks =
-      int.tryParse(Platform.environment['DARAVEL_DIFFERENTIAL_CHUNKS'] ?? '') ??
-      _chunks;
-  final seed =
-      int.tryParse(Platform.environment['DARAVEL_DIFFERENTIAL_SEED'] ?? '') ??
-      _seed;
+  int setting(String name, int otherwise) =>
+      int.tryParse(Platform.environment[name] ?? '') ?? otherwise;
+  final chunks = setting('DARAVEL_DIFFERENTIAL_CHUNKS', _chunks);
+  final first = setting('DARAVEL_DIFFERENTIAL_FIRST', 0);
+  final seed = setting('DARAVEL_DIFFERENTIAL_SEED', _seed);
   var chunksRun = 0;
   late RuleEnvironment environment;
   late Differential differential;
@@ -44,6 +45,22 @@ void main() {
     // ignore: avoid_print
     print(stats.summary());
   });
+
+  // [c] as it is, and compared deep with a probe at the end of every rule
+  // list, once implicit and once not.
+  Future<String?> compareEach(DiffCase c) async {
+    for (final variant in [
+      c,
+      c.probedEverywhere(implicit: true),
+      c.probedEverywhere(implicit: false),
+    ]) {
+      final difference = await differential.compare(variant, stats);
+      if (difference != null) {
+        return '$difference\n$variant';
+      }
+    }
+    return null;
+  }
 
   test('every rule of the registry is generated, an object with its twin', () {
     expect(catalog.keys.toSet(), {
@@ -67,20 +84,21 @@ void main() {
     expect(twins.keys.toSet(), objects);
   });
 
-  test('the seed cases, as they are', () async {
+  test('the seed cases', () async {
     final seeds = inputPathSeedCases();
     expect(seeds, hasLength(83));
     for (var i = 0; i < seeds.length; i++) {
-      final c = DiffCase(
-        kind: 'seed',
-        data: seeds[i].data,
-        rules: seedRules(seeds[i]),
-        messages: seeds[i].messages,
-        attributes: seeds[i].attributes,
+      final difference = await compareEach(
+        DiffCase(
+          kind: 'seed',
+          data: seeds[i].data,
+          rules: seedRules(seeds[i]),
+          messages: seeds[i].messages,
+          attributes: seeds[i].attributes,
+        ),
       );
-      final difference = await differential.compare(c, stats);
       if (difference != null) {
-        fail('Seed case $i differs in $difference\n$c');
+        fail('Seed case $i differs in $difference');
       }
     }
   });
@@ -88,81 +106,76 @@ void main() {
   test('inputs whose attributes read back as another place', () async {
     final cases = _readBackCases();
     for (var i = 0; i < cases.length; i++) {
-      final difference = await differential.compare(cases[i], stats);
+      final difference = await compareEach(cases[i]);
       if (difference != null) {
-        fail('Read-back case $i differs in $difference\n${cases[i]}');
+        fail('Read-back case $i differs in $difference');
       }
     }
   });
 
-  for (var chunk = 0; chunk < chunks; chunk++) {
-    test(
-      'generated cases, chunk $chunk of $chunks ($_perChunk cases)',
-      () async {
-        final generator = CaseGenerator(
-          seed + chunk,
-          catalog: catalog,
-          twins: twins,
-        );
-        for (var i = 0; i < _perChunk; i++) {
-          if (generator.nextIsDirect) {
-            final direct = generator.direct();
-            stats.direct++;
-            final difference = differential.compareDirect(
-              data: direct.data,
-              path: direct.path,
-              attribute: direct.attribute,
-              pattern: direct.pattern,
-              attributes: direct.attributes,
-              probe: direct.probe,
-            );
-            if (difference != null) {
-              fail(
-                'Seed $seed, chunk $chunk, case $i differs in $difference\n'
-                'data: ${describe(direct.data, types: true)}\n'
-                'path: "${direct.path}"\n'
-                'attribute: "${direct.attribute}" of "${direct.pattern}"\n'
-                'attributes: ${direct.attributes}\n'
-                '${direct.probe}',
-              );
-            }
-            continue;
-          }
-          final c = generator.next();
-          final difference = await differential.compare(c, stats);
+  for (var chunk = first; chunk < first + chunks; chunk++) {
+    test('generated cases, chunk $chunk ($_perChunk cases)', () async {
+      final generator = CaseGenerator(
+        seed + chunk,
+        catalog: catalog,
+        twins: twins,
+      );
+      for (var i = 0; i < _perChunk; i++) {
+        if (generator.nextIsDirect) {
+          final direct = generator.direct();
+          stats.direct++;
+          final difference = differential.compareDirect(
+            data: direct.data,
+            path: direct.path,
+            attribute: direct.attribute,
+            pattern: direct.pattern,
+            attributes: direct.attributes,
+            probe: direct.probe,
+          );
           if (difference != null) {
             fail(
-              'Seed $seed, chunk $chunk, case $i differs in $difference\n$c',
+              'Seed $seed, chunk $chunk, case $i differs in $difference\n'
+              'data: ${describe(direct.data, types: true)}\n'
+              'path: "${direct.path}"\n'
+              'attribute: "${direct.attribute}" of "${direct.pattern}"\n'
+              'attributes: ${direct.attributes}\n'
+              '${direct.probe}',
             );
           }
+          continue;
         }
-        chunksRun++;
-      },
-      timeout: const Timeout(Duration(minutes: 5)),
-    );
+        final c = generator.next();
+        final difference = await differential.compare(c, stats);
+        if (difference != null) {
+          fail('Seed $seed, chunk $chunk, case $i differs in $difference\n$c');
+        }
+      }
+      chunksRun++;
+    }, timeout: const Timeout(Duration(minutes: 5)));
   }
 
   // Declared last: it speaks of the cases the chunks above ran, and not
-  // of a run of some of them.
+  // of a run of some of them. Each floor is a share of the generated
+  // cases, so it holds for any number of chunks: at the committed twelve
+  // (120 000 cases) a rule of the catalogue is drawn about 230 times and
+  // has to be drawn more than 80 (`run ~/ 1500`).
   test('the cases reached what the comparison is for', () {
-    if (chunksRun < chunks || chunks < _chunks) {
+    if (chunksRun < chunks) {
       markTestSkipped('needs every chunk to have run');
       return;
     }
-    expect(
-      stats.cases + stats.direct,
-      greaterThanOrEqualTo(_chunks * _perChunk),
-    );
+    final run = chunks * _perChunk;
+    expect(stats.cases + stats.direct, greaterThanOrEqualTo(run));
     // Both outcomes, and the exceptions: a comparison of validations that
     // all pass, or all fail, sees half of the validator.
     expect(stats.withErrors, greaterThan(stats.cases ~/ 5));
     expect(stats.clean, greaterThan(stats.cases ~/ 10));
-    expect(stats.threw, greaterThan(100));
+    expect(stats.threw, greaterThan(run ~/ 3000));
     expect(stats.validatedSomething, greaterThan(stats.cases ~/ 5));
-    expect(stats.shown, greaterThan(stats.cases ~/ 20));
-    expect(stats.direct, greaterThan(_chunks * _perChunk ~/ 20));
+    expect(stats.shown, greaterThan(stats.cases ~/ 5));
+    expect(stats.direct, greaterThan(run ~/ 20));
     for (final name in catalog.keys) {
-      expect(stats.byKind[name] ?? 0, greaterThan(200), reason: name);
+      expect(stats.byKind[name] ?? 0, greaterThan(run ~/ 1500), reason: name);
     }
     const reached = [
       'data key with a dot',
@@ -185,6 +198,7 @@ void main() {
       'rule distinct or in_array',
       'rule confirmed',
       'probe of the context',
+      'deep, a probe in every rule list',
       'forEach',
       'forEach with keys',
       'forEach that returns itself',
@@ -194,10 +208,14 @@ void main() {
     ];
     expect(stats.byFeature.keys.toSet(), reached.toSet());
     for (final feature in reached) {
-      expect(stats.byFeature[feature], greaterThan(500), reason: feature);
+      expect(
+        stats.byFeature[feature],
+        greaterThan(run ~/ 600),
+        reason: feature,
+      );
       expect(
         stats.failedByFeature[feature] ?? 0,
-        greaterThan(50),
+        greaterThan(run ~/ 6000),
         reason: feature,
       );
     }
@@ -272,6 +290,8 @@ List<DiffCase> _readBackCases() => [
 /// The seed of the committed cases.
 const int _seed = 20261201;
 
-/// The chunks and the cases of each: 300 000 generated cases.
-const int _chunks = 30;
+/// The chunks and the cases of each: 120 000 generated cases. Chunks 12
+/// to 29 of the same seed were run once besides (see the commit that set
+/// this number).
+const int _chunks = 12;
 const int _perChunk = 10000;

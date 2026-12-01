@@ -295,11 +295,23 @@ void main() {
     // _knownDotReaders with what it reads. The numbers only go down: a new
     // one is a path read twice (build an InputPath or a PathPattern), and
     // one that is gone comes off the list.
-    final readers = {
-      'split on dots': RegExp(r'''\.split\(\s*['"]\.['"]\s*\)'''),
-      'int.tryParse': RegExp(r'\bint\.tryParse\('),
-      'indexOf a dot': RegExp(r'''[iI]ndexOf\(\s*['"]\.['"]'''),
-    };
+    //
+    // Each file is read with its comment lines left out and its
+    // whitespace collapsed, so a call is seen across lines. A dot is
+    // `'.'`, `"."`, `r'.'`, `RegExp(r'\.')` (or `'\\.'`), or a constant
+    // that holds one. What the scan cannot see: a dot made otherwise (a
+    // character code, `RegExp('[.]')`, a string built at run time), a dot
+    // passed in from another file, `contains('.')`, `replaceAll('.', ...)`,
+    // `codeUnitAt` compared with 0x2E, `double.parse`, and a call after
+    // code on the same line as a `//` comment that the line ends with.
+    String dot(Set<String> constants) => [
+      r'''r?(['"])\.\1''',
+      r'''RegExp\( ?r?(['"])\\{1,2}\.\2 ?,? ?\)''',
+      for (final name in constants) '\\b${RegExp.escape(name)}\\b',
+    ].join('|');
+    final constants = RegExp(
+      r'''\b(?:const|final) (?:String )?([A-Za-z_$][\w$]*) = r?(['"])\.\2 ?;''',
+    );
     final counts = <String, int>{};
     for (final file in _dartFiles(p.join(_src, 'validation'))) {
       final path = p
@@ -308,15 +320,25 @@ void main() {
       if (path == 'input_path.dart') {
         continue;
       }
-      for (final line in file.readAsLinesSync()) {
-        if (line.trimLeft().startsWith('//')) {
-          continue;
-        }
-        for (final MapEntry(key: what, value: call) in readers.entries) {
-          final found = call.allMatches(line).length;
-          if (found > 0) {
-            counts['$path: $what'] = (counts['$path: $what'] ?? 0) + found;
-          }
+      final source = [
+        for (final line in file.readAsLinesSync())
+          if (!line.trimLeft().startsWith('//')) line,
+      ].join(' ').replaceAll(RegExp(r'\s+'), ' ');
+      final dots = dot({
+        for (final match in constants.allMatches(source)) match[1]!,
+      });
+      final readers = {
+        'split on dots': RegExp('\\.split\\( ?(?:$dots) ?,? ?\\)'),
+        'int.tryParse': RegExp(r'\bint\.tryParse\('),
+        'int.parse': RegExp(r'\bint\.parse\('),
+        'num.tryParse': RegExp(r'\bnum\.tryParse\('),
+        'num.parse': RegExp(r'\bnum\.parse\('),
+        'indexOf a dot': RegExp('[iI]ndexOf\\( ?(?:$dots)'),
+      };
+      for (final MapEntry(key: what, value: call) in readers.entries) {
+        final found = call.allMatches(source).length;
+        if (found > 0) {
+          counts['$path: $what'] = found;
         }
       }
     }
@@ -336,9 +358,10 @@ void main() {
 }
 
 /// The calls in `lib/src/validation` outside `input_path.dart` that split
-/// a string on dots, look for a dot or parse text as an integer, per file
-/// and kind: how many, and what they read (see the test above). None of
-/// them reads an attribute or a rule key, except where it says so.
+/// a string on dots, look for a dot or parse text as an integer or a
+/// number, per file and kind: how many, and what they read (see the test
+/// above). None of them reads an attribute or a rule key, except where it
+/// says so.
 const Map<String, (int, String)> _knownDotReaders = {
   'dns.dart: split on dots': (3, 'the labels of a host name'),
   'dns_wire.dart: split on dots': (1, 'the labels of a host name'),
@@ -351,7 +374,31 @@ const Map<String, (int, String)> _knownDotReaders = {
     'values, not parts of a path: the input of `integer`, the id that '
         '`unique` ignores, the denominator of a `dimensions` ratio',
   ),
+  'rules.dart: int.parse': (
+    1,
+    'the exponent of a decimal string the decimal pattern matched',
+  ),
+  'rules.dart: num.tryParse': (
+    5,
+    'values and rule parameters: the input of `numeric` and of the size '
+        'rules, a `dimensions` constraint, a parameter compared loosely',
+  ),
+  'rule_parser.dart: int.parse': (1, 'an integer parameter of the DSL'),
+  'rule_parser.dart: num.parse': (1, 'a number parameter of the DSL'),
   'php_compare.dart: int.tryParse': (1, 'a numeric string as its number'),
+  'php_compare.dart: int.parse': (
+    1,
+    'the exponent of a double written as an exponential',
+  ),
+  'php_date_format.dart: int.parse': (
+    3,
+    'the digits of a date and the hours and minutes of a time zone offset',
+  ),
+  'php_email_filter.dart: int.parse': (
+    1,
+    'an octet of an IPv4 address literal',
+  ),
+  'php_url.dart: int.parse': (2, 'the port of a URL'),
   'key_pattern.dart: indexOf a dot': (
     1,
     'READS A PATH: KeyPattern.matches finds the parts of the dotted key '

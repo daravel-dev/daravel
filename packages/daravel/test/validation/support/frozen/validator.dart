@@ -16,7 +16,8 @@ import 'rule.dart';
 import 'rule_parser.dart';
 import 'rules.dart' show BooleanRule, ExcludeRule, IntegerRule, NumericRule;
 
-import 'package:daravel/src/validation/validated_data.dart';
+import 'validated_data.dart';
+
 import 'package:daravel/src/validation/validation_exception.dart';
 
 /// Validates a map of input against rules (BLUEPRINT_V2 §7.4).
