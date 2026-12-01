@@ -11,13 +11,25 @@ match Laravel more closely.
 
 ## Unreleased
 
+A patch: one fix, with the API it needs. Upgrade every application
+served by Daravel's HTTP server: the server now keeps serving when a
+response cannot be written whole or when an error reaches no request,
+and logs and counts both. A request line whose method is `HEAD` in
+another spelling (`head`, `Head`) is now a `GET`, answered with its body.
+
 ### Added
 
 ### Changed
 
 **Upgrading can change what an application sees:**
 
+- New public names: `ServerEngine.writeFailures` and `ServerEngine.uncaughtErrors`, the optional constructor parameters and fields `ServerEngine.onWriteFailure` and `ServerEngine.onUncaughtError`, and, for tests, `ServerEngine.zone`, `ServerEngine.writeFailureText` and `ServerEngine.writeFailureTextLength`.
+- New public name: the optional named parameter `sinkZone` of `Response.writeTo`.
+- New public names: `AppMetrics.writeFailures`, `AppMetrics.uncaughtErrors`, `AppMetrics.recordWriteFailure` and `AppMetrics.recordUncaughtError`, and the metrics `http_response_write_failures_total{worker}` and `http_server_uncaught_errors_total{worker}`.
+
 ### Fixed
+
+- Security: the HTTP server keeps serving when a response cannot be written whole or when an error reaches no request: each failed write and each such error is logged and counted (`ServerEngine.writeFailures`, `ServerEngine.uncaughtErrors`).
 
 ## 1.27.8
 
