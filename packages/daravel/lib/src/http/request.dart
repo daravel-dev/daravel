@@ -87,7 +87,7 @@ final class Request {
       throw const BadRequestHttpException('Malformed request headers.');
     }
     return Request._(
-      method: httpRequest.method.toUpperCase(),
+      method: _methodOf(httpRequest.method),
       uri: uri,
       headers: headers,
       remoteAddress: httpRequest.connectionInfo?.remoteAddress.address ?? '',
@@ -166,11 +166,25 @@ final class Request {
     );
   }
 
-  /// Upper-cased HTTP method, after a `_method` override.
+  /// The method of a request line that says [wire]: upper-cased, so `get`
+  /// and `Post` are `GET` and `POST`, except that only the exact token
+  /// `HEAD` is a `HEAD` request. A `HEAD` response has headers and no body,
+  /// and the socket (`dart:io`) leaves the body out for that token alone;
+  /// any other spelling of it (`head`, `Head`) is a `GET`: routed and
+  /// answered as one, with its body.
+  static String _methodOf(String wire) {
+    final upper = wire.toUpperCase();
+    return upper == 'HEAD' && wire != 'HEAD' ? 'GET' : upper;
+  }
+
+  /// Upper-cased HTTP method, after a `_method` override. `HEAD` only for
+  /// a request line that says exactly `HEAD`; another spelling of it is
+  /// `GET`.
   String get method => _method;
   String _method;
 
-  /// The method on the wire (Laravel's `getRealMethod`).
+  /// The method on the wire (Laravel's `getRealMethod`), upper-cased as
+  /// [method] is.
   final String originalMethod;
 
   /// The HTTP version from the request line; synthetic requests use 1.1.
