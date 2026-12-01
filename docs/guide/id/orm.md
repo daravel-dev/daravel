@@ -1,4 +1,4 @@
-<!-- source: orm.md sha256:1984ba0e6eea -->
+<!-- source: orm.md sha256:1d1e4df0e128 -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -220,11 +220,21 @@ parent-nya, di dalam tanda kurung bila memuat `OR`, seperti yang dilakukan
 menjadi `EXISTS (... WHERE posts.user_id = users.id AND (a OR b))`, lalu
 diikuti scope dari model relasinya. Batasan `whereHasMorph`, `withCount`,
 dan aggregate lainnya dikelompokkan dengan cara yang sama. Dua kasus lebih
-ketat daripada di Laravel, sehingga ikatan ke parent selalu berlaku:
-batasan yang diawali `orWhere` tetap digabung dengan `AND` (Laravel
-menggabungkannya dengan `OR`), dan batasan yang diakhiri local scope
-(`q.where(a).orWhere(b).scope('published')`) dikelompokkan sebagai satu
-kesatuan.
+ketat daripada di Laravel, sehingga ikatan ke parent juga berlaku untuk
+keduanya: batasan yang diawali `orWhere` tetap digabung dengan `AND`
+(Laravel menggabungkannya dengan `OR`), dan batasan yang diakhiri local
+scope (`q.where(a).orWhere(b).scope('published')`) dikelompokkan sebagai
+satu kesatuan. `OR` di dalam SQL mentah pada batasan
+(`q.whereRaw('a = ? OR b = ?')`) tidak dapat dikenali, dan ikatan ke parent
+hanya berlaku untuk cabang pertamanya: tulis di dalam tanda kurung.
+
+Batasan eager load (`with_({'posts': (q) => ...})`) dan kondisi yang
+ditambahkan ke `relatedQuery` tidak dikelompokkan sendiri, seperti di
+Laravel: `OR` di sana tidak dibatasi oleh key relasi itu sendiri (atau tipe
+morph-nya), hanya oleh global scope dan soft delete dari model relasinya,
+yang tetap berlaku untuk setiap cabang. Masukkan `OR` seperti itu ke dalam
+kelompok, `q.where((QueryBuilder g) => g.where(a).orWhere(b))`, agar tetap
+terbatas pada baris dari parent-nya.
 
 Relasi ke model yang sama (`Category` dengan `parent` dan `children`, user
 yang mengikuti user) juga bisa: tabel di dalamnya mendapat alias, seperti
@@ -397,9 +407,11 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   efek samping berjalan sekali per eksekusi. Setiap scope berjalan pada
   daftar kondisi yang kosong dan kondisinya ditambahkan sebagai satu
   kelompok, sehingga scope tidak dapat membaca atau menghapus kondisi yang
-  ditulis sebelumnya, dan global scope yang diakhiri local scope
-  (`q.where('team_id', id).scope('active')`) dikelompokkan sebagai satu
-  kesatuan. Global scope yang diawali `orWhere` tetap digabung dengan
+  ditulis sebelumnya (scope yang menghapus kondisi mendapati daftar kosong:
+  `wheres.removeLast()` melempar error), dan global scope yang diakhiri
+  local scope (`q.where('team_id', id).scope('active')`) dikelompokkan
+  sebagai satu kesatuan. Scope yang melempar error meninggalkan query
+  dengan kondisi yang persis sama seperti sebelumnya. Global scope yang diawali `orWhere` tetap digabung dengan
   `AND`. Kedua hal ini lebih ketat daripada di Laravel, tempat kelompok
   scope di dalamnya dan `OR` di awal dapat menjangkau kondisi query itu
   sendiri.
@@ -409,15 +421,23 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   terakhirnya, seperti di Laravel.
 - Dengan `softDeletes: true`, `delete()` mengisi `deleted_at`, query
   melewati baris yang terhapus (kondisi `deleted_at IS NULL` dikelompokkan
-  seperti global scope), dan `withTrashed()`, `onlyTrashed()`, `restore()`,
-  serta `forceDelete()` bekerja seperti di Laravel, dengan perbedaan
-  berikut: `onlyTrashed()` berlaku untuk seluruh query apa pun urutan
-  pemanggilannya, juga setelah `withoutGlobalScopes()`; `forceDelete()`
-  pada query tetap menerapkan global scope, yang dilewati oleh
-  `forceDelete` pada builder Laravel, dan tetap mempertahankan
-  `onlyTrashed()`, sehingga `onlyTrashed().forceDelete()` hanya menghapus
-  baris yang sudah di-soft delete; `restore()` hanya menulis baris yang
-  sudah di-soft delete.
+  seperti global scope), dan `withTrashed()`, `onlyTrashed()`,
+  `withoutTrashed()`, `restore()`, serta `forceDelete()` memberi efek yang
+  sama seperti di Laravel. `withTrashed()` dan `withoutGlobalScopes()` hanya
+  melepas `deleted_at IS NULL` bawaan; `onlyTrashed()` menambahkan
+  `deleted_at IS NOT NULL` dan `withoutTrashed()` menambahkan
+  `deleted_at IS NULL`, dan keduanya tidak dilepas oleh pemanggilan
+  sesudahnya: jadi `onlyTrashed().withTrashed()` dan
+  `onlyTrashed().forceDelete()` hanya menjangkau baris yang sudah di-soft
+  delete, `withoutGlobalScopes().withoutTrashed()` hanya baris yang masih
+  aktif, dan `onlyTrashed().withoutTrashed()` tidak menjangkau baris apa
+  pun. Perbedaannya dengan Laravel: kondisi `onlyTrashed()` dan
+  `withoutTrashed()` berlaku untuk seluruh query apa pun urutan
+  pemanggilannya (Laravel menambahkannya di tempat dipanggil);
+  `forceDelete()` pada query tetap menerapkan global scope, yang dilewati
+  oleh `forceDelete` pada builder Laravel; dan `restore()` hanya menulis
+  baris yang sudah di-soft delete, sedangkan `restore` di Laravel
+  (`withTrashed` lalu update) menulis setiap baris yang cocok.
 - Observer (`observers:`) menerima `creating`, `created`, `updating`,
   `updated`, `saving`, `saved`, `deleting`, `deleted`, `restoring`,
   `restored`, dan event force-delete; mengembalikan `false` dari hook
