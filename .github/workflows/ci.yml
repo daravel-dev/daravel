@@ -46,6 +46,13 @@ jobs:
       - name: Resolve workspace
         run: dart pub get
 
+      # The build hook of package:sqlite3 downloads SQLite and fails the
+      # step when that download fails: once here, with a retry, and from
+      # the Actions cache when a run before kept it. The steps after use
+      # the same file (every job that runs Dart code of the workspace).
+      - name: SQLite library of package:sqlite3 (kept between runs, one retry)
+        uses: ./.github/actions/sqlite3-prebuilt
+
       - name: Format
         run: dart format --output=none --set-exit-if-changed .
 
@@ -191,6 +198,9 @@ jobs:
       - name: Resolve workspace
         run: dart pub get
 
+      - name: SQLite library of package:sqlite3 (kept between runs, one retry)
+        uses: ./.github/actions/sqlite3-prebuilt
+
       - name: dartisan build --target-os=linux
         working-directory: apps/daravel_starter
         run: dart run bin/dartisan.dart build --target-os=linux --no-sqlite --force
@@ -250,6 +260,9 @@ jobs:
 
       - name: Resolve workspace
         run: dart pub get
+
+      - name: SQLite library of package:sqlite3 (kept between runs, one retry)
+        uses: ./.github/actions/sqlite3-prebuilt
 
       # DB_SSLROOTCERT (DB-1): a second server whose certificate a throwaway
       # CA signed for `localhost` only, so verify-full is tested both ways
@@ -325,6 +338,9 @@ jobs:
       - name: Resolve workspace
         run: dart pub get
 
+      - name: SQLite library of package:sqlite3 (kept between runs, one retry)
+        uses: ./.github/actions/sqlite3-prebuilt
+
       - name: Start a Sentinel and a Cluster of ${{ matrix.server }}
         run: sh packages/daravel_redis/tool/topologies.sh ${{ matrix.server }}
 
@@ -344,6 +360,9 @@ jobs:
 
       - name: Resolve workspace
         run: dart pub get
+
+      - name: SQLite library of package:sqlite3 (kept between runs, one retry)
+        uses: ./.github/actions/sqlite3-prebuilt
 
       - name: Start LiveKit in development mode (keys devkey / secret)
         run: |
@@ -370,6 +389,9 @@ jobs:
 
       - name: Resolve workspace
         run: dart pub get
+
+      - name: SQLite library of package:sqlite3 (kept between runs, one retry)
+        uses: ./.github/actions/sqlite3-prebuilt
 
       - name: Install Playwright and Chromium
         working-directory: apps/daravel_starter/tests/e2e
@@ -413,6 +435,9 @@ jobs:
 
       - name: Resolve workspace
         run: dart pub get
+
+      - name: SQLite library of package:sqlite3 (kept between runs, one retry)
+        uses: ./.github/actions/sqlite3-prebuilt
 
       - name: Start RustFS (keys minioadmin / minioadmin)
         run: |
@@ -464,6 +489,9 @@ jobs:
 
       - name: Resolve workspace
         run: dart pub get
+
+      - name: SQLite library of package:sqlite3 (kept between runs, one retry)
+        uses: ./.github/actions/sqlite3-prebuilt
 
       # mysql_dart 4 verifies server certificates (B4): a second server with
       # a certificate a throwaway CA signed for `localhost` only, so
