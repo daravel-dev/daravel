@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.27.9
+
+A patch; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+- Security: the HTTP server keeps serving when a response cannot be written whole or when an error reaches no request; failed writes and such errors are logged and counted (`ServerEngine.writeFailures`, `ServerEngine.uncaughtErrors`, `http_response_write_failures_total`, `http_server_uncaught_errors_total`).
+- A response that cannot be written whole is a failed write of its request: logged once without a URL, its request terminated and its connection closed (`Response.writeTo(out, sinkZone:)`).
+- An error nothing in the server caught is logged at `error` (one line a second at most) and counted, in every worker isolate; an `OutOfMemoryError` or a `StackOverflowError` still ends its isolate.
+- Only a request line that says exactly `HEAD` is a `HEAD` request; another spelling of it (`head`, `Head`) is a `GET`, answered with its body. A request that only `Request.overrideMethod` makes a `HEAD` keeps its body.
+
 ## 1.27.8
 
 A patch; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
