@@ -1734,6 +1734,8 @@ final class Application {
       kernel: kernel,
       logger: logger,
       onShed: metrics.recordShed,
+      onWriteFailure: metrics.recordWriteFailure,
+      onUncaughtError: metrics.recordUncaughtError,
     );
     _engine = engine;
     await engine.start();

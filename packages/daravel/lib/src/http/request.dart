@@ -89,7 +89,7 @@ final class Request {
       throw const BadRequestHttpException('Malformed request headers.');
     }
     return Request._(
-      method: httpRequest.method.toUpperCase(),
+      method: _methodOf(httpRequest.method),
       uri: uri,
       headers: headers,
       remoteAddress: httpRequest.connectionInfo?.remoteAddress.address ?? '',
@@ -168,11 +168,38 @@ final class Request {
     );
   }
 
-  /// Upper-cased HTTP method, after a `_method` override.
+  /// The method of a request line that says [wire]: upper-cased, so `get`
+  /// and `Post` are `GET` and `POST`, except that only the exact token
+  /// `HEAD` is a `HEAD` request. A `HEAD` response has headers and no body,
+  /// and the socket (`dart:io`) leaves the body out for that token alone;
+  /// any other spelling of it (`head`, `Head`) is a `GET`: routed and
+  /// answered as one, with its body.
+  static String _methodOf(String wire) {
+    final upper = wire.toUpperCase();
+    return upper == 'HEAD' && wire != 'HEAD' ? 'GET' : upper;
+  }
+
+  /// Upper-cased HTTP method, after a `_method` override. `HEAD` only for
+  /// a request line that says exactly `HEAD`; another spelling of it is
+  /// `GET`.
   String get method => _method;
   String _method;
 
-  /// The method on the wire (Laravel's `getRealMethod`).
+  /// The most characters of a method [methodText] holds.
+  static const int methodTextLength = 32;
+
+  /// [method] for a text (a log line, an error message): its first
+  /// [methodTextLength] characters, then `…` when it is longer. A method
+  /// is whatever token the request line holds, of any length.
+  String get methodText => methodTextOf(_method);
+
+  /// [method], any method as it was sent, for a text: as [methodText].
+  static String methodTextOf(String method) => method.length > methodTextLength
+      ? '${method.substring(0, methodTextLength)}…'
+      : method;
+
+  /// The method on the wire (Laravel's `getRealMethod`), upper-cased as
+  /// [method] is.
   final String originalMethod;
 
   /// The HTTP version from the request line; synthetic requests use 1.1.

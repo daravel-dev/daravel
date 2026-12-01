@@ -7,6 +7,7 @@ import 'package:meta/meta.dart';
 
 import '../foundation/application.dart';
 import '../foundation/env.dart';
+import '../foundation/shared_result.dart';
 import '../logging/logger.dart';
 import '../support/request_id.dart';
 import 'buffered_web_socket.dart';
@@ -335,6 +336,8 @@ final class ServerEngine {
     required this.logger,
     this.prepare,
     this.onShed,
+    this.onWriteFailure,
+    this.onUncaughtError,
   });
 
   /// The application served.
@@ -357,6 +360,14 @@ final class ServerEngine {
   /// Called for every request refused by load shedding (the application
   /// counts them in `http_requests_shed_total`).
   final void Function()? onShed;
+
+  /// Called for every response that could not be written whole (the
+  /// application counts them in `http_response_write_failures_total`).
+  final void Function()? onWriteFailure;
+
+  /// Called for every error the server's zone was handed (the application
+  /// counts them in `http_server_uncaught_errors_total`).
+  final void Function()? onUncaughtError;
 
   HttpServer? _server;
 
@@ -399,6 +410,17 @@ final class ServerEngine {
   int _inFlight = 0;
   int _shed = 0;
   int _lastShedLogMs = -1;
+  int _writeFailures = 0;
+  int _uncaughtErrors = 0;
+  int _uncaughtUnlogged = 0;
+
+  /// The time since the last line of the server's zone, by a clock that
+  /// only goes forward; it does not run before the first line.
+  final Stopwatch _uncaughtLogClock = Stopwatch();
+
+  /// The zone the server listens in, where `dart:io` completes the end of
+  /// each response; requests run in error zones of their own.
+  Zone _zone = Zone.root;
   int _headerRefusals = 0;
   int _lastHeaderLogMs = -1;
   late final Set<String> _neverShed = _healthPaths();
@@ -436,6 +458,23 @@ final class ServerEngine {
   /// Requests refused with 503 because [ServeOptions.maxInFlight] or
   /// [ServeOptions.maxQueueDelay] was reached.
   int get shedRequests => _shed;
+
+  /// Responses that could not be written whole: a body that did not match
+  /// its declared length, a source that failed, a response that could not
+  /// be ended. Each is logged (`Failed to write response`), its request is
+  /// terminated as any other and its connection is closed.
+  int get writeFailures => _writeFailures;
+
+  /// Errors nothing in the server's zone caught (see [start]). Each is
+  /// counted. They are logged at `error` (`Uncaught error in the server's
+  /// zone`, with the stack trace and the text a failed write is logged
+  /// with), one line a second at most, which says how many more came
+  /// since the last line.
+  int get uncaughtErrors => _uncaughtErrors;
+
+  /// The zone the server runs in, for a test that hands it an error.
+  @visibleForTesting
+  Zone get zone => _zone;
 
   /// The event loop's current lag: how late the last lag tick ran, smoothed
   /// over the last few ticks, or how overdue the next tick already is when
@@ -588,43 +627,31 @@ final class ServerEngine {
   /// half-closed after the response instead and keeps reading what arrives
   /// for up to [_linger]. Only for a response held in memory; a streamed
   /// one goes out through [Response.writeTo].
-  static Future<void> _writeClosing(
+  ///
+  /// The detached socket belongs to the zone the server accepts in, and
+  /// so do the futures of its end: all of this runs in that zone, and its
+  /// outcome is handed to the caller's (see [Response.writeTo]).
+  Future<void> _writeClosing(HttpRequest httpRequest, Response response) =>
+      _zone
+          .run(
+            () =>
+                SharedResult<void>(() => _writeDetached(httpRequest, response)),
+          )
+          .value;
+
+  static Future<void> _writeDetached(
     HttpRequest httpRequest,
     Response response,
   ) async {
     // Closed by detachSocket below.
     // ignore: close_sinks
     final out = httpRequest.response;
-    out.statusCode = response.status;
-    for (final entry in response.headers.entries) {
-      if (entry.key == 'content-length') {
-        continue;
-      }
-      out.headers.removeAll(entry.key);
-      for (final value in entry.value) {
-        out.headers.add(entry.key, value);
-      }
-    }
+    // The status, the headers and the length, by the rules of writeTo.
+    final payload = response.writeHeadTo(
+      out,
+      head: httpRequest.method == 'HEAD',
+    );
     out.persistentConnection = false;
-    final status = response.status;
-    final allowsBody = status >= 200 && status != 204 && status != 304;
-    var payload = const <int>[];
-    switch (response.body) {
-      case EmptyBody():
-        if (allowsBody) {
-          out.contentLength = response.contentLengthOverride ?? 0;
-        }
-      case BytesBody(:final bytes):
-        if (allowsBody) {
-          out.contentLength = bytes.length;
-          payload = bytes;
-        }
-      case StreamBody():
-        throw StateError('A streamed response is written by writeTo.');
-    }
-    if (httpRequest.method == 'HEAD') {
-      payload = const <int>[];
-    }
     final socket = await out.detachSocket();
     final closed = Completer<void>();
     void end() {
@@ -671,7 +698,8 @@ final class ServerEngine {
                 '${(_currentLagUs() / 1000).toStringAsFixed(0)}ms behind';
       logger.warning(
         'Load shedding: $reason; refused '
-        '${httpRequest.method} ${httpRequest.uri.path} with 503 '
+        '${Request.methodTextOf(httpRequest.method)} '
+        '${httpRequest.uri.path} with 503 '
         '($_shed refused so far).',
       );
     }
@@ -714,7 +742,65 @@ final class ServerEngine {
   int get acceptedConnections => _socket?.accepted ?? 0;
 
   /// Binds and starts listening.
-  Future<void> start() async {
+  ///
+  /// The server runs in an error zone of its own, the requests in error
+  /// zones inside it, which report their own errors as before. An error
+  /// nothing in the server's zone caught is logged, counted
+  /// ([uncaughtErrors]), and the server goes on serving. An
+  /// [OutOfMemoryError] or a [StackOverflowError] is counted and handed on
+  /// to the zone around the server's, where it ends the isolate: its text
+  /// is then on the error output, and its line is in the log when the
+  /// isolate lives long enough to write it. A failure to bind is thrown
+  /// here, to the caller.
+  Future<void> start() {
+    // Made outside that zone, where the caller is: a future hands its
+    // error to the listeners of its own error zone only.
+    final started = Completer<void>();
+    runZonedGuarded(() {
+      unawaited(
+        _start().then<void>(
+          (_) => started.complete(),
+          onError: started.completeError,
+        ),
+      );
+    }, _uncaught);
+    return started.future;
+  }
+
+  void _uncaught(Object error, StackTrace stackTrace) {
+    _uncaughtErrors++;
+    final fatal = error is OutOfMemoryError || error is StackOverflowError;
+    // The report runs in a zone of its own, which drops what it throws or
+    // leaves behind (a log handler that fails): nothing of it is handed
+    // to the zone around the server's, and nothing reports it.
+    runZonedGuarded(() {
+      onUncaughtError?.call();
+      if (!fatal &&
+          _uncaughtLogClock.isRunning &&
+          _uncaughtLogClock.elapsedMilliseconds < 1000) {
+        _uncaughtUnlogged++;
+        return;
+      }
+      _uncaughtLogClock
+        ..reset()
+        ..start();
+      final unlogged = _uncaughtUnlogged;
+      _uncaughtUnlogged = 0;
+      logger.error(
+        "Uncaught error in the server's zone: "
+        '${writeFailureText(error)}'
+        '${unlogged == 0 ? '' : ' ($unlogged more since the last line)'}',
+        stackTrace: stackTrace,
+      );
+    }, (Object _, StackTrace _) {});
+    if (fatal) {
+      // Not a state to go on serving in: handed on to the zone around the
+      // server's, as an error outside the server's zone is.
+      Error.throwWithStackTrace(error, stackTrace);
+    }
+  }
+
+  Future<void> _start() async {
     if (_server != null) {
       throw StateError('ServerEngine is already running.');
     }
@@ -745,6 +831,7 @@ final class ServerEngine {
     logger.info(
       'Daravel server listening on http://${options.host}:${server.port}',
     );
+    _zone = Zone.current;
     server.listen(
       _handle,
       onError: (Object error, StackTrace stackTrace) => logger.error(
@@ -914,7 +1001,7 @@ final class ServerEngine {
   /// connection, not left to its idle timeout: without any handshake
   /// header the upgrade may have set already, so the client does not read
   /// it as half an upgrade.
-  static Future<void> _refuseHandshake(HttpRequest httpRequest) async {
+  Future<void> _refuseHandshake(HttpRequest httpRequest) async {
     try {
       final response = httpRequest.response;
       for (final name in _handshakeHeaders) {
@@ -926,7 +1013,8 @@ final class ServerEngine {
         ..headers.set(HttpHeaders.connectionHeader, 'close')
         ..headers.contentType = ContentType.text
         ..write('Bad Request');
-      await response.close();
+      // Ended in the server's zone: see [Response.writeTo].
+      await _zone.run(() => SharedResult<void>(response.close)).value;
     } on Object {
       // Answered already, or gone: closed either way.
     }
@@ -1016,6 +1104,41 @@ final class ServerEngine {
       await kernel.terminate(request, response);
     }
   }
+
+  /// What a failed write is logged with: the type of [error] and the first
+  /// line of its text, [writeFailureTextLength] characters at most. Never
+  /// the whole text: `dart:io` quotes in it what it did not take, the chunk
+  /// that went past a declared length (`... expected 1024. [<the chunk>]`)
+  /// or a header value (`... field value: "<the value>"`), which are parts
+  /// of the response, and it ends an `HttpException` with the URL of the
+  /// request or of an upstream (`, uri = ...`), whose query may hold a
+  /// signature or a token. The text ends before each of them.
+  @visibleForTesting
+  static String writeFailureText(Object error) {
+    var text = '$error';
+    for (final (said, quote) in const [
+      ('Content size exceeds', '['),
+      ('Invalid HTTP header field value', ': "'),
+      ('', ', uri = '),
+    ]) {
+      final quoted = text.indexOf(quote, text.indexOf(said) + 1);
+      if (text.contains(said) && quoted >= 0) {
+        text = text.substring(0, quoted).trimRight();
+      }
+    }
+    final line = text.indexOf('\n');
+    if (line >= 0) {
+      text = text.substring(0, line);
+    }
+    if (text.length > writeFailureTextLength) {
+      text = '${text.substring(0, writeFailureTextLength)}…';
+    }
+    final type = '${error.runtimeType}';
+    return text.startsWith(type) ? text : '$type: $text';
+  }
+
+  /// The most characters of an error's text a failed write is logged with.
+  static const int writeFailureTextLength = 200;
 
   /// Stops accepting connections, lets in-flight requests finish (up to
   /// [ServeOptions.shutdownTimeout]) and completes [done].
@@ -1325,7 +1448,8 @@ final class ServerEngine {
                   _warnUntrustedForwarding(request);
                 } catch (error, stackTrace) {
                   logger.error(
-                    'Unhandled error while handling ${request.method} ${request.path}',
+                    'Unhandled error while handling '
+                    '${request.methodText} ${request.path}',
                     error: error,
                     stackTrace: stackTrace,
                     context: <String, Object?>{'request_id': id},
@@ -1388,7 +1512,11 @@ final class ServerEngine {
                       // body still arriving.
                       raw!.response.persistentConnection = false;
                     }
-                    await response.writeTo(raw!.response);
+                    await response.writeTo(
+                      raw!.response,
+                      sinkZone: _zone,
+                      head: raw!.method == 'HEAD',
+                    );
                     if (refused) {
                       // Written and flushed: the connection may go now.
                       await request.releaseRefusedBody();
@@ -1396,16 +1524,23 @@ final class ServerEngine {
                   }
                 } catch (error) {
                   await request.releaseRefusedBody();
+                  _writeFailures++;
+                  onWriteFailure?.call();
                   logger.warning(
-                    'Failed to write response for request $id: $error',
+                    'Failed to write response for request $id: '
+                    '${writeFailureText(error)}',
                   );
+                  // A response that was not written whole ends its
+                  // connection.
+                  raw?.response.deadline = Duration.zero;
                 }
                 // Time to response, without terminate() and deferred work.
                 final elapsed = stopwatch.elapsedMicroseconds / 1000;
                 await kernel.terminate(request, response);
                 if (options.accessLog) {
                   logger.info(
-                    '${request.method} ${request.path} ${response.status} '
+                    '${request.methodText} ${request.path} '
+                    '${response.status} '
                     '${elapsed.toStringAsFixed(2)}ms',
                     <String, Object?>{'request_id': id},
                   );
