@@ -226,9 +226,35 @@ final class AuthManager {
   /// Whether a guard is registered as [name].
   bool hasGuard(String name) => _guards.containsKey(name);
 
-  /// Registers a custom guard.
-  void register(String name, Guard<Authenticatable> guard) =>
-      _guards[name] = guard;
+  /// Registers a custom guard as [name], which must be the guard's own
+  /// [Guard.name]: the request keeps the user and the token of each guard
+  /// under that name, so the active guard, the user cache and the token
+  /// slot always agree.
+  ///
+  /// Throws [ConfigException] for a guard whose [Guard.name] is not [name],
+  /// and for a guard named like another registered guard, which would share
+  /// its user and its token on every request. Registering the same guard
+  /// object again changes nothing.
+  void register(String name, Guard<Authenticatable> guard) {
+    if (guard.name != name) {
+      throw ConfigException(
+        'Auth guard [${guard.name}] (a ${guard.runtimeType}) cannot be '
+        'registered as [$name]: a guard is registered under its own name. '
+        "Create it with name: '$name', or register it as "
+        '[${guard.name}].',
+      );
+    }
+    final existing = _guards[name];
+    if (existing != null && !identical(existing, guard)) {
+      throw ConfigException(
+        'Auth guard [$name] (a ${guard.runtimeType}) cannot be registered: '
+        'the guard [$name] (a ${existing.runtimeType}) is registered '
+        'already, and two guards of one name would share the user and the '
+        'token of every request. Give one of them another name.',
+      );
+    }
+    _guards[name] = guard;
+  }
 
   /// Registers a Sanctum-style [TokenGuard]; [keyType] is the tokens
   /// table's key ([TokenGuard.keyType]: `KeyType.uuid` or `KeyType.ulid`
