@@ -316,9 +316,16 @@ final class AuthState {
   /// token of [activeGuard], or, while no guard is active, the token of the
   /// only guard that holds one (null when several do).
   ///
-  /// Assigning keeps the value apart from every guard's token: no guard of
-  /// the framework reads it, and [RequestGuard.forgetUser] of any guard
-  /// drops it.
+  /// Assigning a value keeps it apart from every guard's token: no guard of
+  /// the framework reads it, and [RequestGuard.forgetUser] of a guard built
+  /// on [RequestGuard] drops it.
+  ///
+  /// Assigning null forgets the token of every guard as well: a guard that
+  /// has authenticated the request keeps its user but answers as without a
+  /// token (`tokenCan` is false, `revokeCurrent` and `invalidate()` revoke
+  /// nothing), and only a guard asked afterwards for the first time, or
+  /// again after its `forgetUser()`, authenticates with the token the
+  /// request carries for it.
   @Deprecated(
     'One value cannot serve several guards. Ask the guard '
     '(TokenGuard.currentAccessToken, JwtGuard.claims), or keep the token '
@@ -336,9 +343,15 @@ final class AuthState {
 
   @Deprecated(
     'One value cannot serve several guards. Keep the token of a guard with '
-    'setToken(name, token).',
+    'setToken(name, token), and forget it with setToken(name, null) or the '
+    "guard's forgetUser().",
   )
-  set token(Object? value) => _unowned = value;
+  set token(Object? value) {
+    _unowned = value;
+    if (value == null) {
+      _tokens.clear();
+    }
+  }
 }
 
 /// Base for guards that resolve the user from the current [Request]:
