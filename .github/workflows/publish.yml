@@ -38,6 +38,7 @@ jobs:
       daravel_s3: ${{ steps.published.outputs.daravel_s3 }}
       daravel_scout: ${{ steps.published.outputs.daravel_scout }}
       daravel_session: ${{ steps.published.outputs.daravel_session }}
+      daravel_mcp: ${{ steps.published.outputs.daravel_mcp }}
       daravel_excel: ${{ steps.published.outputs.daravel_excel }}
       daravel_log_viewer: ${{ steps.published.outputs.daravel_log_viewer }}
       daravel_pulse: ${{ steps.published.outputs.daravel_pulse }}
@@ -77,7 +78,7 @@ jobs:
         id: published
         run: |
           version="${GITHUB_REF_NAME#v}"
-          for package in daravel_lints daravel_lints_plugin daravel daravel_test daravel_mysql daravel_sqlite daravel_postgres dartisan_cli daravel_teorion daravel_permission daravel_activitylog daravel_redis daravel_livekit daravel_google daravel_teobiefy daravel_s3 daravel_scout daravel_session daravel_excel daravel_log_viewer daravel_pulse daravel_horizon daravel_reverb daravel_reverb_client daravel_payments daravel_medialibrary; do
+          for package in daravel_lints daravel_lints_plugin daravel daravel_test daravel_mysql daravel_sqlite daravel_postgres dartisan_cli daravel_teorion daravel_permission daravel_activitylog daravel_redis daravel_livekit daravel_google daravel_teobiefy daravel_s3 daravel_scout daravel_session daravel_mcp daravel_excel daravel_log_viewer daravel_pulse daravel_horizon daravel_reverb daravel_reverb_client daravel_payments daravel_medialibrary; do
             # A package not on pub.dev at all cannot be published by this
             # workflow (automated publishing is enabled per package, after
             # a first manual publish): skip it instead of failing the run.
@@ -188,6 +189,10 @@ jobs:
       - name: daravel_session
         if: needs.verify.outputs.daravel_session != 'published'
         working-directory: packages/daravel_session
+        run: bash ../../tool/ci/pub_publish.sh
+      - name: daravel_mcp
+        if: needs.verify.outputs.daravel_mcp != 'published'
+        working-directory: packages/daravel_mcp
         run: bash ../../tool/ci/pub_publish.sh
       - name: daravel_excel
         if: needs.verify.outputs.daravel_excel != 'published'

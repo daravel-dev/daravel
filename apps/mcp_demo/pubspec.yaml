@@ -1,0 +1,18 @@
+name: mcp_demo
+description: A Daravel MCP demo application (a public stateless knowledge server and an authenticated workspace server with tools, resources, templates and prompts).
+version: 1.27.9
+publish_to: none
+
+environment:
+  sdk: ^3.14.0
+resolution: workspace
+
+dependencies:
+  daravel: any
+  daravel_mcp: any
+  dartisan_cli: any
+
+dev_dependencies:
+  daravel_test: any
+  lints: ^6.0.0
+  test: ^1.33.0

@@ -233,6 +233,22 @@ sections:
       - { php: "(none)", dart: "String? get sortScope => 'sortBy';", symbol: QueryFilter.sortScope, note: "Daravel-only: every allowed sort without a customSorts entry calls the scope with [column, direction]; laravel-teorion routes sorts to sortBy<Column> methods (customSorts)." }
       - { php: "FilterMacroRegistry::register('phone', fn ...)", dart: "FilterMacroRegistry.register('phone', (q, value, param, request) {...})", symbol: FilterMacroRegistry.register }
       - { php: "php artisan make:query-filter PostQueryFilter", dart: "dartisan make:query-filter Post", symbol: QueryFilterRegistry, note: "Registered in bootstrap/query_filters.dart (no reflection)." }
+  - name: MCP servers (daravel_mcp)
+    symbols:
+      - { php: "class WeatherServer extends Server { protected array $tools = [...]; }", dart: "McpServerDefinition(name: 'weather', tools: [...])", symbol: McpServerDefinition, note: "A value, not a subclass: name, version, instructions, tools, resources, resourceTemplates and prompts." }
+      - { php: "Mcp::web('/mcp/weather', WeatherServer::class)", dart: "router.mcp('/mcp/weather', server: weather)", symbol: McpRouter.mcp, note: "Streamable HTTP; a RouteEntry, so ->middleware(['auth:sanctum']) is .middleware(['auth:token']). stateless: true keeps no session." }
+      - { php: "Mcp::local('weather', WeatherServer::class)", dart: "withMcp(servers: [weather]) + dartisan mcp:app weather", symbol: McpApplicationBuilder.withMcp, note: "stdio, with mcpAppCommands in bootstrap/commands.dart." }
+      - { php: "class CurrentWeather extends Tool { public function handle(Request $request) }", dart: "final class CurrentWeather extends McpServerTool { handle(ValidatedData input, McpContext context) }", symbol: McpServerTool.handle, async: true, note: "Explicit name (no class-name derivation without reflection)." }
+      - { php: "public function schema(JsonSchema $schema): array", dart: "Map<String, Object> get rules => {'city': 'required|string'}", symbol: McpServerTool.rules, note: "Rules are the inputSchema (rulesToJsonSchema) and are validated before handle; Laravel validates inside handle with $request->validate()." }
+      - { php: "#[IsReadOnly] #[IsDestructive] #[IsIdempotent] #[IsOpenWorld]", dart: "McpToolAnnotations(readOnlyHint: true, ...)", symbol: McpToolAnnotations }
+      - { php: "public function shouldRegister(Request $request): bool", dart: "FutureOr<bool> authorize(McpContext context)", symbol: McpServerTool.authorize, note: "Hidden from tools/list and unknown to tools/call when it says no." }
+      - { php: "Response::text('...') / Response::error('...')", dart: "McpToolResult.text('...') / McpToolResult.error('...')", symbol: McpToolResult.error }
+      - { php: "Response::structured([...])", dart: "McpToolResult.structured({...})", symbol: McpToolResult.structured, note: "structuredContent, with its JSON as text for older clients." }
+      - { php: "class WeatherGuidelines extends Resource", dart: "final class WeatherGuidelines extends McpServerResource", symbol: McpServerResource.read, async: true }
+      - { php: "class WeatherForecast extends Resource implements HasUriTemplate", dart: "final class WeatherForecast extends McpServerResourceTemplate", symbol: McpServerResourceTemplate.uriTemplate, note: "{name} and {+name} (RFC 6570 levels 1-2); the variables are validated by rules." }
+      - { php: "class DescribeWeather extends Prompt { public function arguments(): array }", dart: "final class DescribeWeather extends McpServerPrompt { rules }", symbol: McpServerPrompt.rules, note: "Arguments are the top-level rule keys." }
+      - { php: "Response::notification('...') / streaming generators", dart: "context.progress(1, total: 3) / context.log(McpLogLevel.info, data)", symbol: McpContext.progress, note: "The POST response becomes a server-sent event stream at the first notification." }
+      - { php: "WeatherServer::tool(CurrentWeather::class, [...])->assertOk()", dart: "(await McpTestClient(client).callTool('current_weather', {...})).assertToolSucceeded()", symbol: McpTestResponse.assertToolSucceeded, async: true, note: "package:daravel_mcp/testing.dart, over TestClient (socket transport too)." }
 
   - name: Validation
     symbols:

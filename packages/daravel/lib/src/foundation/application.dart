@@ -1451,12 +1451,73 @@ final class Application {
     FutureOr<void> Function()? prepare,
   }) async {
     await boot();
+    Future<void>? streaming;
     return container.runScoped<Response>('request', (scope) async {
       scope.put<Request>(request);
       scope.onDispose(request.releaseRefusedBody);
       await prepare?.call();
-      return kernel.handle(request);
-    });
+      final response = await kernel.handle(request);
+      if (response.body case StreamBody(:final stream, :final contentLength)) {
+        // The server engine writes a streamed body inside the request's
+        // scope; so does this path: the scope ends once the body is read
+        // to its end, fails, or its reader cancels (a server-sent event
+        // stream that uses Auth or Gate after the handler returned).
+        final done = Completer<void>();
+        streaming = done.future;
+        return response.withBody(
+          StreamBody(_untilRead(stream, done), contentLength: contentLength),
+        );
+      }
+      return response;
+    }, holdOpen: (_) => streaming);
+  }
+
+  /// [source], completing [done] when it ends, fails or is cancelled.
+  /// [source] is listened to in the zone of this call (the request's), as
+  /// the server engine writes it there: an `async*` body runs where it is
+  /// listened to, so `Request.current` and the scope's services resolve.
+  static Stream<List<int>> _untilRead(
+    Stream<List<int>> source,
+    Completer<void> done,
+  ) {
+    void finish() {
+      if (!done.isCompleted) {
+        done.complete();
+      }
+    }
+
+    final zone = Zone.current;
+    late final StreamController<List<int>> controller;
+    StreamSubscription<List<int>>? subscription;
+    controller = StreamController<List<int>>(
+      onListen: () {
+        subscription = zone.run(
+          () => source.listen(
+            controller.add,
+            onError: controller.addError,
+            onDone: () {
+              finish();
+              unawaited(controller.close());
+            },
+          ),
+        );
+      },
+      onPause: () => subscription?.pause(),
+      onResume: () => subscription?.resume(),
+      // The reader went away: the scope ends now, as it would after the
+      // server engine's write failed. The source's cancel may wait for its
+      // generator's next `yield`, which an idle stream never reaches, and
+      // the scope must not wait for it (its database connection and
+      // what else it holds would stay taken).
+      onCancel: () {
+        finish();
+        final cancelled = subscription?.cancel();
+        if (cancelled != null) {
+          unawaited(cancelled);
+        }
+      },
+    );
+    return controller.stream;
   }
 
   /// Runs [body] inside a scope named [scope] with this application's
