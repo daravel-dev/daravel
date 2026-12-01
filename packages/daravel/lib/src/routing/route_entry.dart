@@ -268,11 +268,24 @@ final class RouteEntry {
   /// - an instance: that instance, or one of its class equal to it (`==`);
   /// - a group name: what each entry of the group names.
   ///
-  /// A closure ([FunctionalMiddleware]) counts as a class of its own: its
-  /// alias leaves out that closure. An entry left out stays out, also when
-  /// [middleware] adds it after this call, and global middleware is not
-  /// touched. An alias or group that is not registered is refused when the
-  /// routes compile.
+  /// An alias names the class it builds: two aliases of one class name each
+  /// other's entries (`'throttle.strict:2,1'` leaves out `'throttle:2,1'`
+  /// when both build a `ThrottleMiddleware`), and a bare alias names its
+  /// whole class even when it was registered as one configured instance
+  /// (`'auth.admin'`, the alias of `AuthenticateMiddleware(['admin'])`,
+  /// leaves out `'auth'` as well).
+  ///
+  /// A closure ([FunctionalMiddleware]) counts as a class of its own. Its
+  /// alias names it only when the alias hands out that same closure object
+  /// (an alias whose factory builds a new closure per call names none), and
+  /// the closure itself names it; the type
+  /// (`.withoutMiddleware<FunctionalMiddleware>()`) leaves out every
+  /// closure.
+  ///
+  /// An entry left out stays out, also when [middleware] adds it after this
+  /// call, and global middleware is not touched. An alias or group that is
+  /// not registered, and an alias that builds nothing from what it is given
+  /// (`'can'` without an ability), are refused when the routes compile.
   RouteEntry withoutMiddleware<T extends Middleware>([
     List<Object> excluded = const <Object>[],
   ]) {
@@ -420,7 +433,7 @@ final class RouteEntry {
   /// Resolves aliases into instances, without what [withoutMiddleware]
   /// leaves out. Called by `Router.compile`.
   void resolveMiddleware(MiddlewareRegistry registry) {
-    final without = _Excluded(registry, _excluded);
+    final without = _Excluded(registry, _excluded, this);
     final running = <Middleware>[];
     final entries = <Object>[];
     for (final declared in _middleware) {
@@ -466,13 +479,17 @@ final class RouteEntry {
 /// `Router::resolveMiddleware` compares them: a class with its parameters,
 /// a class whatever its parameters, or an instance.
 final class _Excluded {
-  _Excluded(MiddlewareRegistry registry, List<Object> entries) {
+  _Excluded(
+    MiddlewareRegistry registry,
+    List<Object> entries,
+    RouteEntry route,
+  ) {
     for (final entry in entries) {
       if (entry is Type) {
         _classes.add(entry);
         continue;
       }
-      for (final named in registry.expand(entry)) {
+      for (final named in _expand(registry, entry, route)) {
         final middleware = named.middleware;
         if (named.parameters case final parameters?) {
           _parameterised.add((middleware, parameters));
@@ -483,6 +500,37 @@ final class _Excluded {
           _classes.add(middleware.runtimeType);
         }
       }
+    }
+  }
+
+  /// What [entry] stands for. An alias whose factory refuses what it is
+  /// given (`'can'` without an ability) names nothing: the error says which
+  /// route and entry, and the forms that name what it meant.
+  static List<({Object entry, Middleware middleware, String? parameters})>
+  _expand(MiddlewareRegistry registry, Object entry, RouteEntry route) {
+    try {
+      return registry.expand(entry);
+    } on Object catch (error, stack) {
+      if (entry is! String ||
+          (error is! ArgumentError && error is! Exception)) {
+        rethrow;
+      }
+      final colon = entry.indexOf(':');
+      final alias = colon == -1 ? entry : entry.substring(0, colon);
+      final (every, one) = alias == 'can'
+          ? ('.withoutMiddleware<AuthorizeMiddleware>()', "'can:ability'")
+          : ('.withoutMiddleware<TheMiddleware>()', "'$alias:parameters'");
+      final cause = error is ArgumentError ? '${error.message}' : '$error';
+      Error.throwWithStackTrace(
+        ArgumentError(
+          'Route [${route.methods.join('|')} ${route.path}] cannot leave out '
+          '[$entry]: the alias builds no middleware from it ($cause). Name '
+          'the type to leave out every middleware of its class ($every), or '
+          'the alias with the parameters of one entry ($one) to leave out '
+          'that entry.',
+        ),
+        stack,
+      );
     }
   }
 

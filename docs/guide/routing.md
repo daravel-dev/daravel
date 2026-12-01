@@ -163,17 +163,27 @@ it names, as in Laravel:
 - an instance: that instance, or one of its class equal to it (`==`);
 - a group, `'web'`: what each entry of the group names.
 
-Parameters are compared as the alias gets them, split at the commas and
-trimmed: `'throttle:60, 1'` is `'throttle:60,1'` (Laravel compares the
-spelling), while `'throttle:60,1.0'` is another entry. A type names its own
-class, not the classes that extend it (in Laravel a class name names those
-too). A closure (`FunctionalMiddleware`) is left out by its alias or by
-itself. An entry left out stays out, also when `.middleware([...])` adds it
+An alias names the class it builds, as in Laravel when two names map to
+one class: two aliases of one class name each other's entries
+(`'throttle.strict:2,1'` leaves out `'throttle:2,1'` when both build a
+`ThrottleMiddleware`), and a bare alias names its whole class even when it
+was registered as one configured instance (an `'auth.admin'` alias of
+`AuthenticateMiddleware(['admin'])` leaves out `'auth'` too). Parameters
+are compared as the alias gets them, split at the commas and trimmed:
+`'throttle:60, 1'` is `'throttle:60,1'` (Laravel compares the spelling),
+while `'throttle:60,1.0'` is another entry. A type names its own class, not
+the classes that extend it (in Laravel a class name names those too).
+
+A closure (`FunctionalMiddleware`) is left out by itself, and by its alias
+only when the alias hands out that same closure object: an alias whose
+factory builds a new closure on each call names none of them.
+`.withoutMiddleware<FunctionalMiddleware>()` leaves out every closure. An
+entry left out stays out, also when `.middleware([...])` adds it
 afterwards, and global middleware is not touched. An alias that builds
 nothing without parameters (`can`) is named with them (`'can:update,post'`)
-or by its type (`.withoutMiddleware<AuthorizeMiddleware>()`). `dartisan
-route:list` and the OpenAPI document show the middleware that run on a
-route.
+or by its type (`.withoutMiddleware<AuthorizeMiddleware>()`); named bare,
+it is refused when the routes compile. `dartisan route:list` and the
+OpenAPI document show the middleware that run on a route.
 
 An exception becomes a response where it was thrown, so outer middleware still
 finish and a `try` around `next` catches nothing. Read `response.exception`
