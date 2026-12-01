@@ -1363,7 +1363,6 @@ final class OpenApiGenerateCommand extends DaravelCommand {
       title: app.config.section<AppConfig>().name,
       version: argResults!['api-version'] as String,
       serverUrl: app.config.section<AppConfig>().url,
-      middleware: app.middleware,
     );
     final output = argResults!['output'] as String;
     final file = File(

@@ -142,6 +142,7 @@ final class RouteEntry {
   String? _name;
   List<Middleware> _resolved = const <Middleware>[];
   List<Object>? _active;
+  List<Object>? _running;
   List<Middleware>? _withBindings;
   Duration? _timeout;
   int? _bodyLimitBytes;
@@ -199,6 +200,16 @@ final class RouteEntry {
   /// entry is written out as the entries it keeps. Before `Router.compile`
   /// resolves them, [middlewareEntries] as registered.
   List<Object> get activeMiddlewareEntries => _active ?? middlewareEntries;
+
+  /// The middleware that run on this route, one entry each, in the order
+  /// they were registered: the alias as it is written (`'auth:api'`,
+  /// `'throttle:60,1'`) or the instance, with every middleware group, also
+  /// a group inside a group, written out as its members and without what
+  /// [withoutMiddleware] leaves out. `Router.compile` records it while it
+  /// resolves the middleware, so reading it calls no middleware factory.
+  /// Before the routes compile, [middlewareEntries] as registered (group
+  /// names not written out).
+  List<Object> get runningMiddlewareEntries => _running ?? middlewareEntries;
 
   /// Middleware resolved at compile time.
   List<Middleware> get resolvedMiddleware => _resolved;
@@ -436,6 +447,7 @@ final class RouteEntry {
     final without = _Excluded(registry, _excluded, this);
     final running = <Middleware>[];
     final entries = <Object>[];
+    final leaves = <Object>[];
     for (final declared in _middleware) {
       final members = registry.expand(declared);
       final kept = [
@@ -443,6 +455,7 @@ final class RouteEntry {
           if (!without.names(member.middleware, member.parameters)) member,
       ];
       running.addAll(kept.map((member) => member.middleware));
+      leaves.addAll(kept.map((member) => member.entry));
       // A group that loses an entry is written out as the ones it keeps.
       if (kept.length == members.length) {
         entries.add(declared);
@@ -452,6 +465,7 @@ final class RouteEntry {
     }
     _resolved = List.unmodifiable(registry.applyPriority(running));
     _active = List.unmodifiable(entries);
+    _running = List.unmodifiable(leaves);
     _withBindings = null;
   }
 
@@ -504,15 +518,20 @@ final class _Excluded {
   }
 
   /// What [entry] stands for. An alias whose factory refuses what it is
-  /// given (`'can'` without an ability) names nothing: the error says which
-  /// route and entry, and the forms that name what it meant.
+  /// given with an `ArgumentError` (`'can'` without an ability) names
+  /// nothing: the error says which route and alias, and the forms that name
+  /// what it meant. Any other error, and an error from a member of a group
+  /// name, passes through as it is.
   static List<({Object entry, Middleware middleware, String? parameters})>
   _expand(MiddlewareRegistry registry, Object entry, RouteEntry route) {
     try {
       return registry.expand(entry);
-    } on Object catch (error, stack) {
-      if (entry is! String ||
-          (error is! ArgumentError && error is! Exception)) {
+    } on ArgumentError catch (error, stack) {
+      // RangeError and IndexError are ArgumentErrors too: a factory bug,
+      // not a refusal.
+      if (error.runtimeType != ArgumentError ||
+          entry is! String ||
+          registry.groups.contains(entry)) {
         rethrow;
       }
       final colon = entry.indexOf(':');
@@ -520,7 +539,7 @@ final class _Excluded {
       final (every, one) = alias == 'can'
           ? ('.withoutMiddleware<AuthorizeMiddleware>()', "'can:ability'")
           : ('.withoutMiddleware<TheMiddleware>()', "'$alias:parameters'");
-      final cause = error is ArgumentError ? '${error.message}' : '$error';
+      final cause = '$error';
       Error.throwWithStackTrace(
         ArgumentError(
           'Route [${route.methods.join('|')} ${route.path}] cannot leave out '

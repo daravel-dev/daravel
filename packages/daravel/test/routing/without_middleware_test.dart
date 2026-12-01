@@ -530,6 +530,15 @@ List<String> modelRuns(List<Object> declared, List<Object> without) => [
       if (!leftOut(leaf, without)) leaf.label,
 ];
 
+/// The entries of what runs, by the model: one for each middleware, the
+/// groups written out.
+List<Object> modelRunningEntries(List<Object> declared, List<Object> without) =>
+    [
+      for (final entry in declared)
+        for (final leaf in leaves(entry))
+          if (!leftOut(leaf, without)) leaf.entry,
+    ];
+
 /// The entries a route shows, by the model: each entry as it is written,
 /// a group that loses a member as the members it keeps.
 List<Object> modelEntries(List<Object> declared, List<Object> without) {
@@ -715,6 +724,11 @@ void whatAnExclusionNames() {
           row.runs,
           reason: row.name,
         );
+        expect(
+          route.runningMiddlewareEntries,
+          modelRunningEntries(declared, row.without),
+          reason: row.name,
+        );
       }
     });
   });
@@ -750,15 +764,41 @@ void whatAnExclusionNames() {
       // What was registered stays readable.
       expect(routes['/own']!.middlewareEntries, ['g2', 'a:3', instA, 'b:1']);
       expect(routes['/none']!.middlewareEntries, ['g2', 'a:3', instA]);
+      // One entry for each middleware that runs, groups written out, also
+      // g1 inside g2.
+      expect(routes['/kept']!.runningMiddlewareEntries, [
+        'a:1',
+        'b',
+        'a:2',
+        instB,
+        'a:3',
+        instA,
+      ]);
+      expect(routes['/own']!.runningMiddlewareEntries, [
+        'a:1',
+        'b',
+        'a:2',
+        instB,
+        'b:1',
+      ]);
+      expect(routes['/group']!.runningMiddlewareEntries, [
+        'a:1',
+        'b',
+        instB,
+        'a:3',
+        instA,
+      ]);
+      expect(routes['/none']!.runningMiddlewareEntries, isEmpty);
     });
 
     test('before the routes compile, the entries as registered', () {
       final router = Router();
       final route = router
           .get('/x', (_) => 'ok')
-          .middleware(['a:1', 'b'])
+          .middleware(['g2', 'a:1', 'b'])
           .withoutMiddleware(['a:1']);
-      expect(route.activeMiddlewareEntries, ['a:1', 'b']);
+      expect(route.activeMiddlewareEntries, ['g2', 'a:1', 'b']);
+      expect(route.runningMiddlewareEntries, ['g2', 'a:1', 'b']);
     });
 
     test('the OpenAPI document describes the middleware that run', () async {
@@ -798,15 +838,25 @@ void whatAnExclusionNames() {
     test('the OpenAPI document looks into the middleware groups', () async {
       final (app, base) = await _boot(
         (router) {
-          router.group((r) {
-            r.get('/whole', (_) => 'ok');
-            r.get('/less', (_) => 'ok').withoutMiddleware(['throttle:60,1']);
-            r.get('/none', (_) => 'ok').withoutMiddleware(['guarded']);
-          }, middleware: ['guarded']);
+          router
+            ..group((r) {
+              r.get('/whole', (_) => 'ok');
+              r.get('/less', (_) => 'ok').withoutMiddleware(['throttle:60,1']);
+              r.get('/none', (_) => 'ok').withoutMiddleware(['guarded']);
+            }, middleware: ['guarded'])
+            ..group((r) {
+              r.get('/nested', (_) => 'ok');
+              r.get('/nested-no-can', (_) => 'ok').withoutMiddleware([
+                'can:read',
+              ]);
+            }, middleware: ['outer']);
         },
         middleware: (middleware) {
           _recorders(middleware);
-          middleware.group('guarded', const <Object>['auth', 'throttle:60,1']);
+          middleware
+            ..group('guarded', const <Object>['auth', 'throttle:60,1'])
+            ..group('inner', const <Object>['auth:api'])
+            ..group('outer', const <Object>['inner', 'can:read']);
         },
         env: const {'API_DOCS': 'true'},
       );
@@ -833,15 +883,67 @@ void whatAnExclusionNames() {
         expect(errors('/less'), ['401']);
         expect(operation('/none'), isNot(contains('security')));
         expect(errors('/none'), isEmpty);
+        // A group inside a group.
+        expect(operation('/nested'), contains('security'));
+        expect(errors('/nested'), ['401', '403']);
+        expect(operation('/nested-no-can'), contains('security'));
+        expect(errors('/nested-no-can'), ['401']);
       }
 
-      describesGroups(
-        buildOpenApi(app.router.routes, middleware: app.middleware),
-      );
+      describesGroups(buildOpenApi(app.router.routes));
       // The live document of the application reads them the same way.
       final live = await TestClient(app).get('/docs/api.json');
       expect(live.status, 200);
       describesGroups(jsonDecode(live.body) as Map<String, Object?>);
+    });
+
+    test('the OpenAPI document calls no middleware factory', () async {
+      var calls = 0;
+      var compiled = false;
+      final (app, base) = await _boot(
+        (router) {
+          router.group((r) {
+            r.get('/counted', (_) => 'ok');
+            r.get('/fewer', (_) => 'ok').withoutMiddleware(['counted:2']);
+          }, middleware: ['counted:1', 'counted:2', 'stack']);
+        },
+        middleware: (middleware) {
+          _recorders(middleware);
+          middleware
+            ..aliasFactory('counted', (params) {
+              calls++;
+              if (compiled) {
+                throw StateError('a factory called after the compile');
+              }
+              return RecA('counted');
+            })
+            ..group('stack', const <Object>['auth', 'counted:3']);
+        },
+        env: const {'API_DOCS': 'true'},
+      );
+      addTearDown(() async {
+        await app.shutdown();
+        base.deleteSync(recursive: true);
+      });
+      expect(calls, greaterThan(0));
+      calls = 0;
+      compiled = true;
+      final client = TestClient(app);
+      for (var i = 0; i < 2; i++) {
+        final live = await client.get('/docs/api.json');
+        expect(live.status, 200);
+        final document = buildOpenApi(app.router.routes);
+        expect(
+          ((document['paths']! as Map)['/counted']! as Map)['get'],
+          contains('security'),
+        );
+      }
+      expect(calls, 0);
+      expect(_routes(app)['/fewer']!.runningMiddlewareEntries, [
+        'counted:1',
+        'auth',
+        'counted:3',
+      ]);
     });
   });
 
@@ -1160,35 +1262,70 @@ void whatAnExclusionNames() {
     },
   );
 
-  test('an alias of the application that builds nothing from its '
-      'parameters: the error names the route and the entry', () async {
-    await expectLater(
-      _boot(
-        (router) {
-          router.get('/x', (_) => 'ok').withoutMiddleware(['strict:']);
-        },
-        middleware: (middleware) {
-          _recorders(middleware);
-          middleware.aliasFactory(
-            'strict',
-            (params) => params.any((p) => p.isEmpty)
-                ? throw const FormatException('an empty parameter')
-                : RecA('strict'),
-          );
-        },
-      ),
-      throwsA(
-        isA<ArgumentError>().having(
-          (e) => '${e.message}',
-          'message',
-          allOf(
-            contains('Route [GET|HEAD /x] cannot leave out [strict:]'),
-            contains('an empty parameter'),
-            contains("'strict:parameters'"),
-          ),
+  group('when a factory fails on what withoutMiddleware names', () {
+    /// What the compile throws when the route leaves out [without].
+    Future<Object> compileError(List<Object> without) async {
+      try {
+        final (app, base) = await _boot(
+          (router) {
+            router.get('/x', (_) => 'ok').withoutMiddleware(without);
+          },
+          middleware: (middleware) {
+            _recorders(middleware);
+            middleware
+              ..aliasFactory(
+                'strict',
+                (params) => params.isEmpty
+                    ? throw ArgumentError('strict: needs a level')
+                    : RecA('strict'),
+              )
+              ..aliasFactory('third', (params) => RecA(params[3]))
+              ..aliasFactory(
+                'number',
+                (params) => RecA('${int.parse(params.first)}'),
+              )
+              ..group('checks', const <Object>['a:1', 'strict']);
+          },
+        );
+        await app.shutdown();
+        base.deleteSync(recursive: true);
+      } on Object catch (error) {
+        return error;
+      }
+      fail('the routes compiled');
+    }
+
+    test('an alias refusing with an ArgumentError: the error names the '
+        'route, the alias and the forms that work', () async {
+      final error = await compileError(['strict']);
+      expect(error.runtimeType, ArgumentError);
+      expect(
+        '${(error as ArgumentError).message}',
+        allOf(
+          contains('Route [GET|HEAD /x] cannot leave out [strict]'),
+          contains('Invalid argument(s): strict: needs a level'),
+          contains("'strict:parameters'"),
         ),
-      ),
-    );
+      );
+    });
+
+    test('a member of a group name: its own error, as it is', () async {
+      final error = await compileError(['checks']);
+      expect(error.runtimeType, ArgumentError);
+      expect('${(error as ArgumentError).message}', 'strict: needs a level');
+    });
+
+    test('a RangeError passes through as it is', () async {
+      final error = await compileError(['third:1']);
+      expect(error, isA<RangeError>());
+      expect('$error', isNot(contains('cannot leave out')));
+    });
+
+    test('an Exception passes through with its type', () async {
+      final error = await compileError(['number:abc']);
+      expect(error, isA<FormatException>());
+      expect('$error', isNot(contains('cannot leave out')));
+    });
   });
 
   test(
@@ -1246,6 +1383,11 @@ void whatAnExclusionNames() {
           expect(
             compiled['/generated/$index']!.activeMiddlewareEntries,
             modelEntries(declared, without),
+            reason: 'route $index declares $declared and leaves out $without',
+          );
+          expect(
+            compiled['/generated/$index']!.runningMiddlewareEntries,
+            modelRunningEntries(declared, without),
             reason: 'route $index declares $declared and leaves out $without',
           );
           final all = modelRuns(declared, const <Object>[]);
