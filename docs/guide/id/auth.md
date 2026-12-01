@@ -1,4 +1,4 @@
-<!-- source: auth.md sha256:646ab9ecf7a7 -->
+<!-- source: auth.md sha256:8d46de9b20d3 -->
 # Autentikasi dan otorisasi
 
 Guard didaftarkan di `bootstrap/app.dart`:
@@ -39,20 +39,35 @@ menetapkan masa berlaku global. `tokenCan`, `revokeCurrent`, `revokeAll`,
 dan `sanctum:prune-expired` tersedia di `Auth.tokenGuard()`.
 
 Setiap guard menyimpan token yang dipakainya untuk mengautentikasi request,
-dan hanya menjawab dari token itu.
+dan hanya menjawab dari token yang diautentikasinya sendiri.
 `Auth.tokenGuard('api').currentAccessToken()`, `tokenCan`, dan
 `revokeCurrent` membaca token yang dipakai guard `api` untuk
-mengautentikasi, dan `Auth.jwtGuard('jwt').claims()` membaca claim dari JWT
-yang diverifikasi guard `jwt`. Pada request yang diautentikasi guard lain,
-`currentAccessToken()` dan `claims()` bernilai `null`, `tokenCan` bernilai
-`false`, sedangkan `revokeCurrent` dan `invalidate()` tidak mencabut apa pun.
-Sanctum menyimpan token pada user (`$user->currentAccessToken()`); di sini
-guard yang ditanya. Tanpa nama, `Auth.tokenGuard()` dan `Auth.jwtGuard()`
-adalah guard aktif request (guard yang dipakai middleware `auth` untuk
-mengautentikasi, atau guard default bila tidak ada) bila jenisnya sesuai, dan
-selain itu guard pertama yang didaftarkan. Guard buatan Anda sendiri
-menyimpan tokennya dengan `AuthScope.state().setToken(name, token)` dan
-membacanya dengan `tokenOf(name)`.
+mengautentikasi, sedangkan `Auth.jwtGuard('jwt').claims()` dan `invalidate()`
+membaca claim dari JWT yang diverifikasi guard `jwt`. Saat ditanya pada
+sebuah request, guard mengautentikasi apa yang dibawa request untuknya, guard
+mana pun yang mengautentikasi request tersebut: guard yang tidak menerima
+credential apa pun dari request menjawab seperti untuk guest
+(`currentAccessToken()` dan `claims()` bernilai `null`, `tokenCan` bernilai
+`false`, serta `revokeCurrent` dan `invalidate()` tidak mencabut apa pun),
+dan setiap guard yang menerima credential menyimpan tokennya sendiri. Sanctum
+menyimpan token pada user (`$user->currentAccessToken()`); di sini guard yang
+ditanya.
+
+Tanpa nama, `Auth.tokenGuard()` dan `Auth.jwtGuard()` adalah guard aktif
+request (guard yang dipakai middleware `auth` untuk mengautentikasi, atau
+guard default bila tidak ada) bila jenisnya sesuai, dan selain itu guard
+pertama yang didaftarkan dari jenis tersebut. Pada route yang diautentikasi
+guard dari jenis lain (misalnya di balik `auth:web`), guard pertama itu
+menjawab dari bearer token apa pun yang dibawa request untuknya, jadi
+sebutkan nama guard saat memeriksa ability:
+`Auth.tokenGuard('api').tokenCan('posts:read')`.
+
+Guard didaftarkan dengan namanya sendiri, sekali saja: `register` menolak
+dengan `ConfigException` guard yang `name`-nya berbeda dari nama
+pendaftarannya, atau sama dengan nama guard yang sudah terdaftar. Guard
+buatan Anda sendiri menyimpan tokennya dengan
+`AuthScope.state().setToken(name, token)` dan membacanya dengan
+`tokenOf(name)`.
 
 `{id}` pada token adalah key tabel: integer, seperti yang dibuat migration
 Sanctum. Bila sisi Laravel memberi model `PersonalAccessToken` trait

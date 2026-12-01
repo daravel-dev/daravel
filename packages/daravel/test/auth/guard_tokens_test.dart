@@ -128,10 +128,18 @@ const List<String> tokenTables = ['personal_access_tokens', 'vault_tokens'];
 const List<String> askedAbilities = ['*', 'read', 'reports', 'vault:open', 'x'];
 const String everyGuard = 'api,mobile,partner,vault,jwt,sso';
 
-/// The credentials of the tests, by [Credential.label].
+/// The credentials of the tests, by [Credential.label]: first those no guard
+/// accepts, then those that are somebody's.
 const List<String> labels = [
   'nothing',
   'garbage',
+  // A personal access token whose user was deleted, one that expired, one
+  // deleted before the request, and a JWT whose subject was deleted: each
+  // looks like a token to a guard, until the guard checks it.
+  'pat-orphan',
+  'pat-expired',
+  'pat-revoked',
+  'jwt-orphan',
   'pat-ana',
   'pat-bo',
   'pat-acme',
@@ -318,6 +326,12 @@ void main() {
       if (credential.guards.isNotEmpty) credential,
   ];
 
+  /// The credentials no guard accepts.
+  List<Credential> nobodys() => [
+    for (final credential in credentials)
+      if (credential.guards.isEmpty) credential,
+  ];
+
   /// Empties the token tables and issues every credential anew.
   Future<void> seed() => app.run(() async {
     for (final table in tokenTables) {
@@ -334,12 +348,14 @@ void main() {
       String guard,
       Set<String> accepting, [
       List<String> granted = const ['*'],
+      DateTime? expiresAt,
     ]) async {
       final issued = await Auth.issueToken(
         user,
         label,
         abilities: granted,
         guard: guard,
+        expiresAt: expiresAt,
       );
       final table = Auth.tokenGuard(guard).table;
       final row = '$table#${issued.accessToken.id}';
@@ -348,7 +364,7 @@ void main() {
         label,
         bearer: issued.plainTextToken,
         guards: accepting,
-        principal: principalOf(user),
+        principal: accepting.isEmpty ? null : principalOf(user),
         row: row,
         abilities: granted,
       );
@@ -357,23 +373,45 @@ void main() {
     Future<Credential> jwt(
       Authenticatable user,
       String label,
-      String guard,
-    ) async {
+      String guard, {
+      bool accepted = true,
+    }) async {
       final token = await Auth.issueJwt(user, guard: guard);
       final claims = await Auth.jwtGuard(guard).codec.verify(token);
       return Credential(
         label,
         bearer: token,
-        guards: {guard},
-        principal: principalOf(user),
+        guards: accepted ? {guard} : const {},
+        principal: accepted ? principalOf(user) : null,
         jti: claims.jti,
       );
     }
+
+    // A member who has a token and a JWT, and is then deleted.
+    final gone = await Member.definition.query().create({'name': 'Gone'});
+    final patOrphan = await pat(gone, 'pat-orphan', 'api', const {});
+    final jwtOrphan = await jwt(gone, 'jwt-orphan', 'jwt', accepted: false);
+    await DB.table('members').where('id', gone.authIdentifier).delete();
+    final patExpired = await pat(ana, 'pat-expired', 'api', const {}, const [
+      '*',
+    ], Clock.now().subtract(const Duration(minutes: 1)));
+    // Deleted before any request carries it, once the tokens after it are
+    // issued (so that its id is not given again).
+    final revoked = await pat(ana, 'pat-revoked', 'api', const {});
+    final patRevoked = Credential(
+      revoked.label,
+      bearer: revoked.bearer,
+      abilities: revoked.abilities,
+    );
 
     const members = {'api', 'mobile'};
     credentials = [
       const Credential('nothing'),
       const Credential('garbage', bearer: 'nope'),
+      patOrphan,
+      patExpired,
+      patRevoked,
+      jwtOrphan,
       await pat(ana, 'pat-ana', 'api', members),
       await pat(bo, 'pat-bo', 'api', members, ['read']),
       await pat(acme, 'pat-acme', 'partner', {'partner'}, ['reports']),
@@ -383,15 +421,31 @@ void main() {
       await jwt(bo, 'jwt-bo', 'jwt'),
       await jwt(acme, 'sso-acme', 'sso'),
     ];
-    await pat(ana, 'vault-spare', 'vault', {'vault'}, ['vault:close']);
+    for (var spare = 0; spare < 4; spare++) {
+      await pat(ana, 'vault-spare', 'vault', {'vault'}, ['vault:close']);
+    }
+    await DB
+        .table('personal_access_tokens')
+        .where('id', revoked.row!.split('#').last)
+        .delete();
+    stored.rows.remove(revoked.row);
     expect([for (final credential in credentials) credential.label], labels);
-    // Every id of one tokens table is an id of the other: a guard deleting
-    // by another guard's token would delete somebody's row.
+    // Every id a bearer token carries is an id of each tokens table but the
+    // one revoked: a guard deleting by another guard's token would delete
+    // somebody's row, and one looking up a revoked token finds a row of the
+    // other table.
+    Set<String> ids(String table) => {
+      for (final row in stored.rows)
+        if (row.startsWith('$table#')) row.split('#').last,
+    };
+    final revokedId = revoked.row!.split('#').last;
+    expect(ids('vault_tokens'), hasLength(6), reason: '${stored.rows}');
     expect(
-      {for (final row in stored.rows) row.split('#').last},
-      hasLength(3),
+      {...ids('personal_access_tokens'), revokedId},
+      ids('vault_tokens'),
       reason: '${stored.rows}',
     );
+    expect(ids('personal_access_tokens'), isNot(contains(revokedId)));
   });
 
   setUp(() async {
@@ -662,6 +716,68 @@ void main() {
     });
   });
 
+  group('a token no guard accepts', () {
+    for (final label in const [
+      'pat-orphan',
+      'pat-expired',
+      'pat-revoked',
+      'jwt-orphan',
+    ]) {
+      test('$label: a guest on every guard, with no token', () async {
+        final credential = named(label);
+        final before = await app.run(rows);
+        await request(credential, () async {
+          final state = AuthScope.state();
+          for (final name in guards) {
+            expect(await Auth.guard(name).user(), isNull, reason: name);
+            expect(state.tokenOf(name), isNull, reason: name);
+          }
+          for (final name in tokenGuards) {
+            final guard = Auth.tokenGuard(name);
+            expect(await guard.currentAccessToken(), isNull, reason: name);
+            for (final ability in askedAbilities) {
+              expect(await guard.tokenCan(ability), isFalse, reason: name);
+            }
+            expect(await guard.revokeCurrent(), 0, reason: name);
+          }
+          for (final name in jwtGuards) {
+            final guard = Auth.jwtGuard(name);
+            expect(await guard.claims(), isNull, reason: name);
+            await guard.invalidate();
+          }
+          expect(state.token, isNull);
+        });
+        expect(await app.run(rows), before);
+        final jti = credential.jti;
+        if (jti != null) {
+          expect(await denylist.contains(jti), isFalse);
+        }
+      });
+    }
+
+    test('each is refused for the reason its label names', () async {
+      // Not as a malformed token: the row or the verified claims are there.
+      await app.run(() async {
+        Future<Member?> member(Object? id) =>
+            Member.definition.query().find(int.parse('$id'));
+        final api = Auth.tokenGuard('api');
+        final orphan = (await api.findToken(named('pat-orphan').bearer!))!;
+        expect(orphan.name, 'pat-orphan');
+        expect(orphan.isExpired(Clock.now()), isFalse);
+        expect(await member(orphan.tokenableId), isNull);
+        final expired = (await api.findToken(named('pat-expired').bearer!))!;
+        expect(expired.name, 'pat-expired');
+        expect(expired.isExpired(Clock.now()), isTrue);
+        expect(await member(expired.tokenableId), isNotNull);
+        expect(await api.findToken(named('pat-revoked').bearer!), isNull);
+        final claims = await Auth.jwtGuard('jwt').codec
+            .verify(named('jwt-orphan').bearer!);
+        expect(claims.jti, named('jwt-orphan').jti);
+        expect(await member(claims.subject), isNull);
+      });
+    });
+  });
+
   group('every credential, every guard asked, every reader', () {
     // By label: the credentials are issued in setUp, after the tests are
     // named.
@@ -726,9 +842,12 @@ void main() {
 
   group('two credentials on one request', () {
     test('each guard keeps the token it authenticated with', () async {
-      for (final one in real()) {
-        for (final two in real()) {
-          if (identical(one, two)) {
+      // Somebody's credential beside every other one, in both orders: one
+      // that no guard accepts leaves every guard asked for it a guest.
+      for (final one in credentials) {
+        for (final two in credentials) {
+          if (identical(one, two) ||
+              (one.guards.isEmpty && two.guards.isEmpty)) {
             continue;
           }
           for (final revoked in [...one.guards, ...two.guards]) {
@@ -908,6 +1027,52 @@ void main() {
       }
     });
 
+    test('null assigned to token forgets every guard\'s token', () async {
+      for (final active in [null, 'api', 'mobile', 'jwt']) {
+        await seed();
+        await request(named('pat-ana'), () async {
+          final state = AuthScope.state();
+          if (active != null) {
+            Auth.manager.useForRequest(active);
+          }
+          await Auth.guard('api').user();
+          await Auth.guard('mobile').user();
+          present(named('jwt-ana'));
+          await Auth.guard('jwt').user();
+          expect(state.tokenOf('api'), isA<PersonalAccessToken>());
+          expect(state.tokenOf('jwt'), isA<JwtClaims>());
+          state.token = 'something';
+          state.token = null;
+          final at = 'active guard: $active';
+          expect(state.token, isNull, reason: at);
+          for (final name in guards) {
+            expect(state.tokenOf(name), isNull, reason: '$at: $name');
+          }
+          // The users stay; no guard answers from a token.
+          expect(await Auth.guard('api').check(), isTrue, reason: at);
+          expect(await Auth.guard('jwt').check(), isTrue, reason: at);
+          for (final name in ['api', 'mobile']) {
+            final guard = Auth.tokenGuard(name);
+            expect(await guard.tokenCan('*'), isFalse, reason: '$at: $name');
+            expect(await guard.currentAccessToken(), isNull, reason: at);
+            expect(await guard.revokeCurrent(), 0, reason: '$at: $name');
+          }
+          expect(await Auth.jwtGuard('jwt').claims(), isNull, reason: at);
+          await Auth.jwtGuard('jwt').invalidate();
+          expect(await rows(), stored.rows, reason: at);
+          expect(await denylist.contains(named('jwt-ana').jti!), isFalse);
+          // A guard asked again after its forgetUser() authenticates anew.
+          present(named('pat-ana'));
+          Auth.guard('api').forgetUser();
+          expect(
+            await Auth.tokenGuard('api').tokenCan('*'),
+            isTrue,
+            reason: at,
+          );
+        });
+      }
+    });
+
     test('a guard keeping its token in the unnamed value', () async {
       await request(named('pat-ana'), () async {
         final state = AuthScope.state();
@@ -958,6 +1123,82 @@ void main() {
           named('jwt-ana').jti,
         );
       });
+    });
+  });
+
+  group('registering a guard', () {
+    Matcher refused(List<String> named) => throwsA(
+      isA<ConfigException>().having(
+        (e) => e.message,
+        'message',
+        allOf([for (final part in named) contains(part)]),
+      ),
+    );
+
+    test('under a name other than its own is refused', () async {
+      final auth = await app.run(() async => Auth.manager);
+      final names = auth.guardNames.toList();
+      expect(
+        () => auth.register('key_c', HeaderGuard(name: 'key_a')),
+        refused(['[key_a]', '[key_c]', 'HeaderGuard']),
+      );
+      expect(
+        () => auth.register('other', HeaderGuard(name: 'fresh')),
+        refused(['[fresh]', '[other]']),
+      );
+      expect(auth.guardNames, names);
+      expect(auth.hasGuard('key_c'), isFalse);
+      expect(auth.hasGuard('fresh'), isFalse);
+    });
+
+    test('with the name of a registered guard is refused', () async {
+      final auth = await app.run(() async => Auth.manager);
+      final api = auth.guard('api');
+      final names = auth.guardNames.toList();
+      expect(
+        () => auth.register('key_a', HeaderGuard(name: 'key_a')),
+        refused(['[key_a]', 'HeaderGuard', 'registered already']),
+      );
+      expect(
+        () => auth.register('api', HeaderGuard(name: 'api')),
+        refused(['[api]', 'HeaderGuard', 'TokenGuard<Member>']),
+      );
+      expect(
+        () => auth.token<Member>(
+          'api',
+          ModelUserProvider<Member>(Member.definition),
+          table: 'vault_tokens',
+        ),
+        refused(['[api]', 'TokenGuard<Member>', 'registered already']),
+      );
+      expect(
+        () => auth.jwt<Partner>(
+          'partner',
+          ModelUserProvider<Partner>(Partner.definition),
+        ),
+        refused(['[partner]', 'JwtGuard<Partner>', 'TokenGuard<Partner>']),
+      );
+      expect(auth.guardNames, names);
+      expect(auth.guard('api'), same(api));
+      // The same guard again changes nothing.
+      auth.register('api', api);
+      expect(auth.guard('api'), same(api));
+      expect(auth.guardNames, names);
+    });
+
+    test('at boot, the application does not start', () async {
+      for (final configure in <void Function(AuthManager)>[
+        (auth) => auth.register('one', HeaderGuard(name: 'two')),
+        (auth) => auth
+          ..register('one', HeaderGuard(name: 'one'))
+          ..register('one', HeaderGuard(name: 'one')),
+      ]) {
+        final other = Application.configure(basePath: Directory.systemTemp.path)
+            .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+            .withAuth(configure)
+            .create();
+        await expectLater(other.boot(), throwsA(isA<ConfigException>()));
+      }
     });
   });
 
@@ -1029,6 +1270,10 @@ void main() {
       final expected = <String, int>{
         'nothing': 401,
         'garbage': 401,
+        'pat-orphan': 401,
+        'pat-expired': 401,
+        'pat-revoked': 401,
+        'jwt-orphan': 401,
         // Every ability, of another guard's token.
         'pat-ana': 403,
         'pat-bo': 403,
@@ -1049,6 +1294,10 @@ void main() {
       final expected = <String, int>{
         'nothing': 401,
         'garbage': 401,
+        'pat-orphan': 401,
+        'pat-expired': 401,
+        'pat-revoked': 401,
+        'jwt-orphan': 401,
         'pat-ana': 200,
         'pat-bo': 200,
         'pat-acme': 403,
@@ -1136,11 +1385,9 @@ void main() {
             final String did;
             switch (random.nextInt(12)) {
               case 0 || 1:
-                // Mostly somebody's: the first two credentials are nobody's.
-                final credential =
-                    credentials[random.nextInt(5) == 0
-                        ? random.nextInt(2)
-                        : 2 + random.nextInt(credentials.length - 2)];
+                // Mostly somebody's.
+                final pool = random.nextInt(5) == 0 ? nobodys() : real();
+                final credential = pool[random.nextInt(pool.length)];
                 present(credential);
                 model.presented = credential;
                 did = 'present $credential';
