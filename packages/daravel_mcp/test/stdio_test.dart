@@ -1,0 +1,192 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:daravel/daravel.dart';
+import 'package:daravel_mcp/daravel_mcp.dart';
+import 'package:test/test.dart';
+
+import 'support.dart';
+
+/// A stdio session: lines in, lines out.
+final class StdioHarness {
+  StdioHarness(Application app, McpServerDefinition server, {Member? user}) {
+    _sink.stream.transform(utf8.decoder).transform(const LineSplitter()).listen(
+      (line) {
+        lines.add(line);
+        _changed.add(null);
+      },
+    );
+    done = app.run(
+      () => McpStdioRunner(
+        server,
+        maxLineBytes: 4096,
+        actingAs: user == null ? null : () => user,
+      ).serve(_input.stream, IOSink(_sink)),
+    );
+  }
+
+  final StreamController<List<int>> _sink = StreamController<List<int>>();
+  final StreamController<List<int>> _input = StreamController<List<int>>();
+  final StreamController<void> _changed = StreamController<void>.broadcast();
+  final List<String> lines = <String>[];
+  late final Future<void> done;
+
+  List<Object?> get messages => [for (final l in lines) jsonDecode(l)];
+
+  void send(Object? message) =>
+      _input.add(utf8.encode('${jsonEncode(message)}\n'));
+
+  void raw(String text) => _input.add(utf8.encode(text));
+
+  Future<Map<String, Object?>> response(Object id) async {
+    final deadline = DateTime.now().add(const Duration(seconds: 10));
+    while (true) {
+      for (final message in messages) {
+        if (message is Map<String, Object?> && message['id'] == id) {
+          return message;
+        }
+      }
+      if (DateTime.now().isAfter(deadline)) {
+        fail('No response $id; got $lines');
+      }
+      await _changed.stream.first.timeout(
+        const Duration(milliseconds: 100),
+        onTimeout: () {},
+      );
+    }
+  }
+
+  Future<void> close() async {
+    await _input.close();
+    await done;
+    await _sink.close();
+  }
+}
+
+Map<String, Object?> request(
+  Object id,
+  String method, [
+  Map<String, Object?>? params,
+]) => {'jsonrpc': '2.0', 'id': id, 'method': method, 'params': ?params};
+
+void main() {
+  late Application app;
+  late McpServerDefinition server;
+
+  setUp(() async {
+    slowStarted = Completer<void>();
+    slowFinished = Completer<bool>();
+    server = testServer();
+    app = buildApp(server: server);
+    await app.boot();
+  });
+
+  tearDown(() => app.shutdown());
+
+  test('initialize, list and call over newline-delimited JSON', () async {
+    final stdio = StdioHarness(app, server);
+    stdio.send(request(1, 'tools/list'));
+    expect((await stdio.response(1))['error'], containsPair('code', -32600));
+    stdio.send(request(2, 'initialize', {'protocolVersion': '2025-06-18'}));
+    final init = await stdio.response(2);
+    expect((init['result']! as Map)['protocolVersion'], '2025-06-18');
+    stdio
+      ..send({'jsonrpc': '2.0', 'method': 'notifications/initialized'})
+      ..send(
+        request(3, 'tools/call', {
+          'name': 'add',
+          'arguments': {'a': 20, 'b': 22},
+        }),
+      );
+    final call = await stdio.response(3);
+    expect(jsonEncode(call), contains('Sum: 42'));
+    await stdio.close();
+    expect(stdio.lines, hasLength(3), reason: 'no line for the notification');
+  });
+
+  test('progress notifications are written before the response', () async {
+    final stdio = StdioHarness(app, server)
+      ..send(request(1, 'initialize', {'protocolVersion': '2025-11-25'}));
+    await stdio.response(1);
+    stdio.send(
+      request(2, 'tools/call', {
+        'name': 'import',
+        'arguments': {'steps': 2},
+        '_meta': {'progressToken': 7},
+      }),
+    );
+    await stdio.response(2);
+    final methods = [
+      for (final m in stdio.messages)
+        (m! as Map)['method'] ?? 'response ${(m as Map)['id']}',
+    ];
+    expect(methods, [
+      'response 1',
+      'notifications/message',
+      'notifications/progress',
+      'notifications/progress',
+      'response 2',
+    ]);
+    await stdio.close();
+  });
+
+  test('each message has its own scope; actingAs authenticates it', () async {
+    final stdio = StdioHarness(app, server, user: Member(5))
+      ..send(request(1, 'initialize', {'protocolVersion': '2025-11-25'}))
+      ..send(request(2, 'tools/call', {'name': 'whoami'}));
+    final who = await stdio.response(2);
+    final data = (who['result']! as Map)['structuredContent'] as Map;
+    expect(data['user'], 5);
+    expect(data['session'], isFalse);
+    expect(data['request'], isFalse, reason: 'no HTTP request on stdio');
+    await stdio.close();
+  });
+
+  test('a cancelled request gets no response; others go on', () async {
+    final stdio = StdioHarness(app, server)
+      ..send(request(1, 'initialize', {'protocolVersion': '2025-11-25'}))
+      ..send(request('slow-1', 'tools/call', {'name': 'slow'}));
+    await slowStarted.future;
+    stdio
+      ..send(request(3, 'ping'))
+      ..send({
+        'jsonrpc': '2.0',
+        'method': 'notifications/cancelled',
+        'params': {'requestId': 'slow-1'},
+      });
+    await stdio.response(3);
+    expect(await slowFinished.future, isTrue);
+    await stdio.close();
+    expect(stdio.messages.where((m) => (m! as Map)['id'] == 'slow-1'), isEmpty);
+  });
+
+  test('garbage, long lines and batches in modern revisions', () async {
+    final stdio = StdioHarness(app, server)
+      ..raw('not json\n')
+      ..raw('${'x' * 5000}\n')
+      ..raw('   \n')
+      ..send(request(1, 'initialize', {'protocolVersion': '2025-11-25'}))
+      ..send([request(2, 'ping')]);
+    await stdio.response(1);
+    await stdio.close();
+    final errors = [
+      for (final m in stdio.messages)
+        if (m is Map && m['error'] != null) (m['error']! as Map)['code'],
+    ];
+    expect(errors, [-32700, -32700, -32600]);
+    expect(stdio.lines.join(), isNot(contains('xxxx')));
+  });
+
+  test('a batch in 2025-03-26 is answered as one array line', () async {
+    final stdio = StdioHarness(app, server)
+      ..send(request(1, 'initialize', {'protocolVersion': '2025-03-26'}));
+    await stdio.response(1);
+    stdio.send([request(2, 'ping'), request(3, 'ping')]);
+    await stdio.close();
+    expect(jsonDecode(stdio.lines.last), [
+      {'jsonrpc': '2.0', 'id': 2, 'result': <String, Object?>{}},
+      {'jsonrpc': '2.0', 'id': 3, 'result': <String, Object?>{}},
+    ]);
+  });
+}

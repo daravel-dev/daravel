@@ -41,6 +41,7 @@ import 'guide_pages/id_livekit.g.dart';
 import 'guide_pages/id_localization.g.dart';
 import 'guide_pages/id_log_viewer.g.dart';
 import 'guide_pages/id_mail.g.dart';
+import 'guide_pages/id_mcp.g.dart';
 import 'guide_pages/id_medialibrary.g.dart';
 import 'guide_pages/id_migrating_from_laravel.g.dart';
 import 'guide_pages/id_operations.g.dart';
@@ -68,6 +69,7 @@ import 'guide_pages/livekit.g.dart';
 import 'guide_pages/localization.g.dart';
 import 'guide_pages/log_viewer.g.dart';
 import 'guide_pages/mail.g.dart';
+import 'guide_pages/mcp.g.dart';
 import 'guide_pages/medialibrary.g.dart';
 import 'guide_pages/migrating_from_laravel.g.dart';
 import 'guide_pages/operations.g.dart';
@@ -133,6 +135,7 @@ const Map<String, String> guidePages = {
   'id/localization.md': pageIdLocalization,
   'id/log-viewer.md': pageIdLogViewer,
   'id/mail.md': pageIdMail,
+  'id/mcp.md': pageIdMcp,
   'id/medialibrary.md': pageIdMedialibrary,
   'id/migrating-from-laravel.md': pageIdMigratingFromLaravel,
   'id/operations.md': pageIdOperations,
@@ -160,6 +163,7 @@ const Map<String, String> guidePages = {
   'localization.md': pageLocalization,
   'log-viewer.md': pageLogViewer,
   'mail.md': pageMail,
+  'mcp.md': pageMcp,
   'medialibrary.md': pageMedialibrary,
   'migrating-from-laravel.md': pageMigratingFromLaravel,
   'operations.md': pageOperations,
