@@ -52,6 +52,9 @@ jobs:
         with:
           sdk: stable
       - run: dart pub get
+      # Not in `publish`, which runs no package code.
+      - name: SQLite library of package:sqlite3 (kept between runs, one retry)
+        uses: ./.github/actions/sqlite3-prebuilt
       # Every package, before `publish` starts (it needs this job): a
       # problem stops the release before anything reaches pub.dev, as the
       # reusable workflow's validate job did per package. Here, without the
