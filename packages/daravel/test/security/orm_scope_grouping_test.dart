@@ -559,6 +559,68 @@ void main() {
       );
     });
   });
+
+  group('paging by key without scopes', () {
+    test('chunkById puts conditions holding an OR in parentheses before the '
+        'key bound', () async {
+      final log = <String>[];
+      final stop = db.listen((e) => log.add(e.sql));
+      addTearDown(stop);
+      final seen = <Object?>[];
+      var chunks = 0;
+      await RawNote.definition
+          .query(db: db)
+          .where('tenant_id', 1)
+          .orWhere('kind', 'public')
+          .chunkById(2, (models) {
+            seen.addAll([for (final m in models) m.attributes['id']]);
+            return ++chunks < 20;
+          });
+      expect(seen, [1, 3, 5, 8, 9]);
+      expect(
+        log[1],
+        'SELECT * FROM "notes" WHERE ("tenant_id" = ? OR "kind" = ?) AND '
+        '"notes"."id" > ? ORDER BY "notes"."id" ASC LIMIT ?',
+      );
+    });
+
+    test('chunkById leaves conditions without an OR as they are', () async {
+      final log = <String>[];
+      final stop = db.listen((e) => log.add(e.sql));
+      addTearDown(stop);
+      await db
+          .table('notes')
+          .where('tenant_id', 1)
+          .chunkById(2, (rows) => null);
+      expect(
+        log[1],
+        'SELECT * FROM "notes" WHERE "tenant_id" = ? AND "id" > ? '
+        'ORDER BY "id" ASC LIMIT ?',
+      );
+    });
+
+    test(
+      'cursorPaginate visits each row once when the conditions hold an OR',
+      () async {
+        final seen = <Object?>[];
+        Cursor? cursor;
+        for (var page = 0; page < 20; page++) {
+          final result = await db
+              .table('notes')
+              .where('tenant_id', 1)
+              .orWhere('kind', 'public')
+              .orderBy('id')
+              .cursorPaginate(perPage: 2, cursor: cursor, path: '/');
+          seen.addAll([for (final row in result.items) row['id']]);
+          cursor = result.nextCursor;
+          if (cursor == null) {
+            break;
+          }
+        }
+        expect(seen, [1, 3, 5, 8, 9]);
+      },
+    );
+  });
 }
 
 final class Author extends Model {
