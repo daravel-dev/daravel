@@ -42,6 +42,7 @@ final class CreatePrincipals extends Migration {
       await schema.create(table, (t) {
         t.id();
         t.string('name');
+        t.string('password').nullable();
         t.timestamps();
       });
     }
@@ -1123,6 +1124,170 @@ void main() {
           named('jwt-ana').jti,
         );
       });
+    });
+  });
+
+  group('a guard\'s token stays with the user it authenticated', () {
+    Future<Member> member(String name) async =>
+        (await Member.definition.query().where('name', name).first())!;
+
+    /// The ways to make the member called `to` the user of `guard` for the
+    /// rest of the request.
+    final switches = <String, Future<void> Function(String guard, String to)>{
+      'Auth.once': (guard, to) async {
+        await DB.table('members').whereIn('name', ['Ana', 'Bo']).update({
+          'password': await Hash.make('secret'),
+        });
+        expect(
+          await Auth.once({'name': to, 'password': 'secret'}, guard: guard),
+          isTrue,
+        );
+      },
+      'Auth.onceUsingId': (guard, to) async {
+        final id = (await member(to)).authIdentifier;
+        final found = await Auth.onceUsingId<Member>(id, guard: guard);
+        expect(found?.authIdentifier, id);
+      },
+      'Auth.setUser': (guard, to) async =>
+          Auth.setUser(await member(to), guard: guard),
+    };
+
+    for (final MapEntry(key: how, value: switchTo) in switches.entries) {
+      test('$how with another user on a token guard', () async {
+        final ana = named('pat-ana');
+        await request(ana, () async {
+          final api = Auth.tokenGuard('api');
+          final mobile = Auth.tokenGuard('mobile');
+          expect(principalOf(await api.user()), ana.principal);
+          expect(await api.tokenCan('*'), isTrue);
+          expect(await mobile.tokenCan('*'), isTrue);
+          present(named('jwt-ana'));
+          final jwt = Auth.jwtGuard('jwt');
+          expect((await jwt.claims())?.jti, named('jwt-ana').jti);
+
+          await switchTo('api', 'Bo');
+          expect(
+            await Auth.id(guard: 'api'),
+            (await member('Bo')).authIdentifier,
+          );
+          expect(held('api'), isNull);
+          expect(await api.currentAccessToken(), isNull);
+          for (final ability in askedAbilities) {
+            expect(await api.tokenCan(ability), isFalse, reason: ability);
+          }
+          expect(await api.revokeCurrent(), 0);
+          expect(await rows(), stored.rows);
+          expect(await rows(), contains(ana.row));
+          // The other guards keep their users and their tokens.
+          expect(principalOf(await mobile.user()), ana.principal);
+          expect((await mobile.currentAccessToken())?.name, 'pat-ana');
+          expect(await mobile.tokenCan('*'), isTrue);
+          expect((await jwt.claims())?.jti, named('jwt-ana').jti);
+        });
+        expect(await app.run(rows), stored.rows);
+        await request(ana, () async {
+          expect(await Auth.tokenGuard('api').tokenCan('*'), isTrue);
+        });
+      });
+
+      test('$how with another user on a JWT guard', () async {
+        final ana = named('jwt-ana');
+        await request(named('pat-ana'), () async {
+          final api = Auth.tokenGuard('api');
+          expect(await api.tokenCan('*'), isTrue);
+          present(ana);
+          final jwt = Auth.jwtGuard('jwt');
+          expect((await jwt.claims())?.jti, ana.jti);
+
+          await switchTo('jwt', 'Bo');
+          expect(
+            await Auth.id(guard: 'jwt'),
+            (await member('Bo')).authIdentifier,
+          );
+          expect(held('jwt'), isNull);
+          expect(await jwt.claims(), isNull);
+          await jwt.invalidate();
+          expect(await denylist.contains(ana.jti!), isFalse);
+          // The other guard keeps its user and its token.
+          expect((await api.currentAccessToken())?.name, 'pat-ana');
+          expect(await api.tokenCan('*'), isTrue);
+          expect(await rows(), stored.rows);
+        });
+        expect(await denylist.contains(ana.jti!), isFalse);
+        await request(ana, () async {
+          expect((await Auth.jwtGuard('jwt').claims())?.jti, ana.jti);
+        });
+      });
+
+      test('$how with the same user keeps the token', () async {
+        await request(named('pat-ana'), () async {
+          final api = Auth.tokenGuard('api');
+          await api.user();
+          present(named('jwt-ana'));
+          final jwt = Auth.jwtGuard('jwt');
+          await jwt.user();
+          // Another object of the same user.
+          await switchTo('api', 'Ana');
+          await switchTo('jwt', 'Ana');
+          expect((await api.currentAccessToken())?.name, 'pat-ana');
+          expect(await api.tokenCan('*'), isTrue);
+          expect((await jwt.claims())?.jti, named('jwt-ana').jti);
+          expect(await api.revokeCurrent(), 1);
+          expect(await rows(), stored.rows.difference({named('pat-ana').row}));
+        });
+      });
+    }
+
+    test('Auth.setUser(await Auth.user()) keeps the token', () async {
+      await request(named('pat-ana'), () async {
+        final api = Auth.tokenGuard('api');
+        Auth.setUser((await Auth.user<Member>(guard: 'api'))!, guard: 'api');
+        present(named('jwt-ana'));
+        final jwt = Auth.jwtGuard('jwt');
+        Auth.setUser((await Auth.user<Member>(guard: 'jwt'))!, guard: 'jwt');
+        expect((await api.currentAccessToken())?.name, 'pat-ana');
+        expect((await jwt.claims())?.jti, named('jwt-ana').jti);
+      });
+    });
+
+    test('a token kept before the guard holds a user stays', () async {
+      for (final askedFirst in [false, true]) {
+        await request(named('nothing'), () async {
+          final at = 'asked first: $askedFirst';
+          final api = Auth.tokenGuard('api');
+          final jwt = Auth.jwtGuard('jwt');
+          if (askedFirst) {
+            expect(await api.user(), isNull, reason: at);
+            expect(await jwt.user(), isNull, reason: at);
+          }
+          final token = (await api.findToken(named('pat-ana').bearer!))!;
+          final claims = await jwt.codec.verify(named('jwt-ana').bearer!);
+          AuthScope.state()
+            ..setToken('api', token)
+            ..setToken('jwt', claims);
+          final ana = await member('Ana');
+          Auth.setUser(ana, guard: 'api');
+          Auth.setUser(ana, guard: 'jwt');
+          expect((await api.currentAccessToken())?.name, 'pat-ana', reason: at);
+          expect((await jwt.claims())?.jti, named('jwt-ana').jti, reason: at);
+        });
+      }
+    });
+
+    test('a guard of the application forgets its own token only', () async {
+      await request(named('nothing'), () async {
+        final a = Auth.guard('key_a') as HeaderGuard;
+        final b = Auth.guard('key_b') as HeaderGuard;
+        expect(await a.key(), 'first:1');
+        expect(await b.key(), 'second:1');
+        a.setUser(Member()..setAttr('id', 1));
+        expect(await a.key(), 'first:1', reason: 'the same user');
+        a.setUser(Member()..setAttr('id', 2));
+        expect(await a.id(), 2);
+        expect(await a.key(), isNull);
+        expect(await b.key(), 'second:1');
+        expect(await b.id(), 1);
+      }, headers: {'x-key_a': 'first:1', 'x-key_b': 'second:1'});
     });
   });
 
