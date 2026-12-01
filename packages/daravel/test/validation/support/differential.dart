@@ -11,11 +11,16 @@ import 'rule_catalog.dart';
 /// (`frozen/`) on the same input and rules, and says where the two differ.
 ///
 /// What is compared ([Outcome]): the exception of building the validator
-/// and of `run()` (type and message), `errors` (keys, their order, every
-/// message), `failed()`, `validated()` (maps and lists by their type, keys
-/// in their order), and everything the rules were shown while they ran: a
-/// [Probe] among the rules writes down its `ValidationContext`, and a
-/// `forEach` callback its item.
+/// and of `run()` (type and message), `validated()` before `run()`,
+/// `errors` (keys, their order, every message), `failed()`, `validated()`
+/// (maps and lists by their type, keys in their order), and everything
+/// the rules were shown while they ran: a [Probe] among the rules writes
+/// down its `ValidationContext`, and a `forEach` callback its item. A
+/// [DiffCase.deep] case (the seed cases, and one generated case in four)
+/// adds what `ValidatedData.get` and `has` answer, a second round on the
+/// same validator through `validate()` (its `ValidationException`), what
+/// an `after` hook is shown and adds with `addError`, and a full probe at
+/// the end of every rule list.
 
 /// [value] as text that tells a list from a map, an int from a double and
 /// one key order from another; with [types], the type of each list and map
@@ -98,6 +103,8 @@ abstract interface class Seen {
   Map<String, String> get attributeNames;
   Map<Object, Object?>? get memo;
   String displayName(String attribute);
+  String get ownDisplayName;
+  String writtenDisplayName(String path);
   String resolve(String path);
   Object? root(String path);
   bool has(String path);
@@ -131,6 +138,10 @@ final class _Today implements Seen {
   Map<Object, Object?>? get memo => _c.memo;
   @override
   String displayName(String attribute) => _c.displayName(attribute);
+  @override
+  String get ownDisplayName => _c.ownDisplayName;
+  @override
+  String writtenDisplayName(String path) => _c.writtenDisplayName(path);
   @override
   String resolve(String path) => _c.resolve(path);
   @override
@@ -172,6 +183,10 @@ final class _Frozen implements Seen {
   Map<Object, Object?>? get memo => _c.memo;
   @override
   String displayName(String attribute) => _c.displayName(attribute);
+  @override
+  String get ownDisplayName => _c.ownDisplayName;
+  @override
+  String writtenDisplayName(String path) => _c.writtenDisplayName(path);
   @override
   String resolve(String path) => _c.resolve(path);
   @override
@@ -232,22 +247,27 @@ final class Twin extends RuleSpec {
 }
 
 /// A rule that writes down what its `ValidationContext` shows it: the
-/// attribute, the rule key, the value, and for each of [paths] what
-/// `resolve`, `has`, `root`, `displayName`, `dig` and `exists` answer, for
-/// each of [keys] its `sibling`, then the `boolean` attributes, the input
-/// as the rule holds it and the keys of the memo. It passes, or fails with
-/// [failure].
+/// attribute, the rule key, the value, its own display name, and for each
+/// of [paths] what `resolve`, `has`, `root`, `displayName`,
+/// `writtenDisplayName`, `dig` and `exists` answer, for each of [keys] its
+/// `sibling`, then the `boolean` attributes and the keys of the memo in
+/// the order they hold them, and the input as the rule holds it. A [full]
+/// probe also asks for the paths written from its own attribute and rule
+/// key (`<attribute>_confirmation`, `<pattern>.*`). It passes, or fails
+/// with [failure].
 final class Probe extends RuleSpec {
   const Probe({
     required this.paths,
     required this.keys,
     required this.implicit,
     this.failure,
+    this.full = false,
   });
   final List<String> paths;
   final List<String> keys;
   final bool implicit;
   final String? failure;
+  final bool full;
 
   @override
   Object today(List<String> log) => _ProbeToday(this, log);
@@ -258,12 +278,22 @@ final class Probe extends RuleSpec {
     final line = StringBuffer()
       ..write('probe ${c.attribute} of ${c.pattern}')
       ..write(' present=${c.present} numeric=${c.numeric} ${c.locale}')
-      ..write(' value=${describe(c.value)}');
-    for (final path in paths) {
+      ..write(' value=${describe(c.value)} own=${c.ownDisplayName}');
+    final asked = [
+      ...paths,
+      if (full) ...[
+        c.attribute,
+        c.pattern,
+        '${c.attribute}_confirmation',
+        '${c.pattern}.*',
+      ],
+    ];
+    for (final path in asked) {
       line
         ..write(' [$path -> ${c.resolve(path)}')
         ..write(' has=${c.has(path)} root=${describe(c.root(path))}')
         ..write(' name=${c.displayName(path)}')
+        ..write(' written=${c.writtenDisplayName(path)}')
         ..write(' dig=${describe(c.dig(c.data, path))}')
         ..write(' exists=${c.exists(c.data, path)}]');
     }
@@ -271,32 +301,50 @@ final class Probe extends RuleSpec {
       line.write(' <$key: ${describe(c.sibling(key))}>');
     }
     line
-      ..write(' booleans=${c.booleans.toList()..sort()}')
+      ..write(' booleans=${c.booleans.toList()}')
       ..write(' names=${c.attributeNames}')
-      ..write(' data=${describe(c.data)}')
-      ..write(' memo=${_memoKeys(c.memo)}');
+      ..write(' data=${_dataOf(c.data, log)}')
+      ..write(' memo=${_memoKeys(c.memo, c.data)}');
     log.add(line.toString());
     return failure;
   }
 
-  static List<String> _memoKeys(Map<Object, Object?>? memo) => [
+  // The input that the last probe writing to a log described, by the log.
+  static final Expando<Map<String, Object?>> _described = Expando();
+
+  // [data] described, or `same` when the last probe of [log] described
+  // this same map: the input changes, on both sides at once, only when an
+  // attribute is excluded.
+  static String _dataOf(Map<String, Object?> data, List<String> log) {
+    if (identical(_described[log], data)) {
+      return 'same';
+    }
+    _described[log] = data;
+    return describe(data);
+  }
+
+  // The keys of [memo] in its order, each with the type of its value; the
+  // input a key holds is `data` when it is the one the rule is shown.
+  static List<String> _memoKeys(
+    Map<Object, Object?>? memo,
+    Map<String, Object?> data,
+  ) => [
     if (memo == null)
       'none'
     else
-      for (final key in memo.keys)
-        switch (key) {
+      for (final MapEntry(:key, :value) in memo.entries)
+        '${switch (key) {
           Type() => 'type $key',
-          (final String a, final Map<Object?, Object?> b, final String c) =>
-            '($a, ${describe(b)}, $c)',
+          (final String a, final Map<Object?, Object?> b, final String c) => '($a, ${identical(b, data) ? 'data' : describe(b)}, $c)',
           (final String a, final String b) => '($a, $b)',
           _ => 'other ${key.runtimeType}',
-        },
-  ]..sort();
+        }}: ${'${value.runtimeType}'.split('<').first}',
+  ];
 
   @override
   String toString() =>
       'Probe(paths: $paths, keys: $keys, implicit: $implicit, '
-      'failure: $failure)';
+      'failure: $failure, full: $full)';
 }
 
 final class _ProbeToday extends Rule {
@@ -462,6 +510,7 @@ final class DiffCase {
     this.attributes = const <String, String>{},
     this.stopOnFirstFailure = false,
     this.features = const <String>{},
+    this.deep = false,
   });
 
   /// Where the case comes from: `fuzz`, `seed` or the name of a rule of
@@ -477,6 +526,55 @@ final class DiffCase {
   /// cases reached.
   final Set<String> features;
 
+  /// Whether the comparison goes past the first round: `ValidatedData.get`
+  /// and `has`, a second round through `validate()`, an `after` hook that
+  /// adds errors, and a probe at the end of every rule list. A deep case
+  /// costs a few plain ones, so the generator makes one in four of them.
+  final bool deep;
+
+  /// This case compared [deep], with a full [Probe] at the end of every
+  /// rule list, the lists that `forEach`, `forEachNested`, `when` and
+  /// `unless` give included: what every attribute is shown is written
+  /// down.
+  DiffCase probedEverywhere({required bool implicit}) {
+    List<RuleSpec> probed(List<RuleSpec> specs) => [
+      for (final spec in specs)
+        switch (spec) {
+          Each(:final rules) => Each(probed(rules)),
+          EachNested(:final rules) => EachNested({
+            for (final MapEntry(:key, :value) in rules.entries)
+              key: probed(value),
+          }),
+          Conditional() => Conditional(
+            unless: spec.unless,
+            constant: spec.constant,
+            inputKey: spec.inputKey,
+            rules: probed(spec.rules),
+            otherwise: probed(spec.otherwise),
+          ),
+          _ => spec,
+        },
+      Probe(
+        paths: const [],
+        keys: const ['id', 'a'],
+        implicit: implicit,
+        full: true,
+      ),
+    ];
+    return DiffCase(
+      kind: kind,
+      data: data,
+      rules: {
+        for (final MapEntry(:key, :value) in rules.entries) key: probed(value),
+      },
+      messages: messages,
+      attributes: attributes,
+      stopOnFirstFailure: stopOnFirstFailure,
+      features: {...features, 'deep, a probe in every rule list'},
+      deep: true,
+    );
+  }
+
   @override
   String toString() =>
       'kind: $kind\n'
@@ -487,22 +585,38 @@ final class DiffCase {
       'stopOnFirstFailure: $stopOnFirstFailure';
 }
 
-/// What one validator did with a [DiffCase].
+/// What one validator did with a [DiffCase]: `validated()` before any
+/// run, then a first round (`run()`) with its errors, `failed()` and
+/// `validated()`. A [DiffCase.deep] case goes on: what `ValidatedData.get`
+/// and `has` answer, and a second round on the same validator
+/// (`validate()`, which runs again and throws a `ValidationException` on
+/// failure); an `after` hook writes down the errors it is shown and adds
+/// two with `addError` when there are any.
 final class Outcome {
   /// The exception of building the validator, null when it was built.
   String? built;
+
+  /// `validated()` before `run()`.
+  String early = '';
 
   /// The exception of `run()`, null when it returned.
   String? ran;
   String errors = '';
   String failed = '';
   String validated = '';
+
+  /// `ValidatedData.get` and `has` after the first round.
+  String read = '';
+
+  /// What `validate()` returned or threw, and the round's errors,
+  /// `failed()` and `validated()`.
+  String second = '';
   String log = '';
 
-  /// Whether there was an error message.
+  /// Whether the first round ended with an error message.
   bool hasErrors = false;
 
-  /// Whether `validated()` held anything.
+  /// Whether `validated()` held anything after the first round.
   bool hasValidated = false;
 
   /// The first thing in which this outcome is not [other], with both; null
@@ -510,11 +624,14 @@ final class Outcome {
   String? differsFrom(Outcome other) {
     final fields = <(String, String?, String?)>[
       ('the exception of the constructor', built, other.built),
+      ('validated() before run()', early, other.early),
       ('the exception of run()', ran, other.ran),
       ('errors', errors, other.errors),
       ('failed()', failed, other.failed),
       ('validated()', validated, other.validated),
-      ('what the rules were shown', log, other.log),
+      ('ValidatedData.get and has', read, other.read),
+      ('the second round, validate()', second, other.second),
+      ('what the rules and hooks were shown', log, other.log),
     ];
     for (final (name, mine, theirs) in fields) {
       if (mine != theirs) {
@@ -525,14 +642,98 @@ final class Outcome {
   }
 }
 
-typedef _Running = ({
-  Future<void> Function() run,
-  Map<String, List<String>> Function() errors,
-  Map<String, List<String>> Function() failed,
-  Map<String, Object?> Function() validated,
+/// `validated()` of either library: the map, and its `get` and `has`.
+typedef _Validated = ({
+  Map<String, Object?> map,
+  Object? Function(String path) get,
+  bool Function(String path) has,
 });
 
-Future<Outcome> _observe(List<String> log, _Running Function() build) async {
+typedef _Running = ({
+  Future<void> Function() run,
+  Future<Map<String, Object?>> Function() validate,
+  Map<String, List<String>> Function() errors,
+  Map<String, List<String>> Function() failed,
+  _Validated Function() validated,
+});
+
+/// The paths `ValidatedData.get` and `has` are asked for besides the ones
+/// `validated()` holds and the rule keys: wildcards, missing keys, keys
+/// that look like an index, dotted ones.
+const List<String> _readPaths = [
+  '',
+  '*',
+  'missing',
+  '0',
+  '01',
+  '-1',
+  ' 1',
+  '1.5',
+  '.',
+  'a.b',
+  'a..b',
+  'k.1',
+  'items.0',
+  'items.01',
+  'items.*',
+  'items.0.v',
+  'items.*.id',
+];
+
+/// The dotted paths of [value], the outermost first, at most [max].
+List<String> _pathsOf(Object? value, {int max = 12}) {
+  final found = <String>[];
+  void walk(Object? value, String? at) {
+    if (found.length >= max) {
+      return;
+    }
+    if (at != null) {
+      found.add(at);
+    }
+    if (value is Map<Object?, Object?>) {
+      for (final MapEntry(:key, value: held) in value.entries) {
+        walk(held, at == null ? '$key' : '$at.$key');
+      }
+    } else if (value is List<Object?>) {
+      for (var i = 0; i < value.length; i++) {
+        walk(value[i], at == null ? '$i' : '$at.$i');
+      }
+    }
+  }
+
+  walk(value, null);
+  return found;
+}
+
+/// What the `after` hook of either validator does: writes down the
+/// errors and `failed()` it is shown and, when there are errors, adds one
+/// to the first attribute and one of its own.
+void _afterHook(
+  List<String> log,
+  Map<String, List<String>> errors,
+  Map<String, List<String>> failed,
+  void Function(String attribute, String message) addError,
+) {
+  log.add('after ${describe(errors)} ${describe(failed)}');
+  if (errors.isNotEmpty) {
+    addError(errors.keys.first, 'After :attribute.');
+    addError('after', 'Added by a hook.');
+  }
+}
+
+String _attempt(Object? Function() body) {
+  try {
+    return describe(body());
+  } on Object catch (error) {
+    return 'throws ${_thrown(error)}';
+  }
+}
+
+Future<Outcome> _observe(
+  List<String> log,
+  DiffCase c,
+  _Running Function() build,
+) async {
   final outcome = Outcome();
   final _Running running;
   try {
@@ -541,6 +742,7 @@ Future<Outcome> _observe(List<String> log, _Running Function() build) async {
     outcome.built = _thrown(error);
     return outcome;
   }
+  outcome.early = _attempt(() => running.validated().map);
   try {
     await running.run();
   } on Object catch (error) {
@@ -554,12 +756,42 @@ Future<Outcome> _observe(List<String> log, _Running Function() build) async {
   try {
     final validated = running.validated();
     outcome
-      ..hasValidated = validated.isNotEmpty
-      ..validated = describe(validated, types: true);
+      ..hasValidated = validated.map.isNotEmpty
+      ..validated = describe(validated.map, types: true);
+    if (c.deep) {
+      outcome.read = [
+        for (final path in {
+          ..._pathsOf(validated.map),
+          ...c.rules.keys,
+          ..._readPaths,
+        })
+          '$path: ${_attempt(() => validated.get(path))} '
+              '${_attempt(() => validated.has(path))}',
+      ].join('; ');
+    }
   } on Object catch (error) {
     outcome.validated = 'throws ${_thrown(error)}';
   }
-  outcome.log = log.join('\n');
+  if (!c.deep) {
+    outcome.log = log.join('\n');
+    return outcome;
+  }
+  String returned;
+  try {
+    returned = describe(await running.validate(), types: true);
+  } on ValidationException catch (error) {
+    returned =
+        'ValidationException ${error.status} ${error.message} '
+        '${describe(error.errors)}';
+  } on Object catch (error) {
+    returned = 'throws ${_thrown(error)}';
+  }
+  outcome
+    ..second =
+        '$returned | ${describe(running.errors())} | '
+        '${describe(running.failed())} | '
+        '${_attempt(() => running.validated().map)}'
+    ..log = log.join('\n');
   return outcome;
 }
 
@@ -578,7 +810,7 @@ final class Differential {
   /// What the validator of `package:daravel` does with [c].
   Future<Outcome> today(DiffCase c) {
     final log = <String>[];
-    return _observe(log, () {
+    return _observe(log, c, () {
       final validator = Validator(
         c.data,
         {
@@ -590,11 +822,20 @@ final class Differential {
         container: container,
         stopOnFirstFailure: c.stopOnFirstFailure,
       );
+      if (c.deep) {
+        validator.after(
+          (v) => _afterHook(log, v.errors, v.failed(), v.addError),
+        );
+      }
       return (
         run: validator.run,
+        validate: () async => (await validator.validate()).toMap(),
         errors: () => validator.errors,
         failed: validator.failed,
-        validated: () => validator.validated().toMap(),
+        validated: () {
+          final data = validator.validated();
+          return (map: data.toMap(), get: data.get, has: data.has);
+        },
       );
     });
   }
@@ -602,7 +843,7 @@ final class Differential {
   /// What the frozen validator does with [c].
   Future<Outcome> before(DiffCase c) {
     final log = <String>[];
-    return _observe(log, () {
+    return _observe(log, c, () {
       final validator = frozen.Validator(
         c.data,
         {
@@ -614,11 +855,20 @@ final class Differential {
         container: container,
         stopOnFirstFailure: c.stopOnFirstFailure,
       );
+      if (c.deep) {
+        validator.after(
+          (v) => _afterHook(log, v.errors, v.failed(), v.addError),
+        );
+      }
       return (
         run: validator.run,
+        validate: () async => (await validator.validate()).toMap(),
         errors: () => validator.errors,
         failed: validator.failed,
-        validated: () => validator.validated().toMap(),
+        validated: () {
+          final data = validator.validated();
+          return (map: data.toMap(), get: data.get, has: data.has);
+        },
       );
     });
   }
@@ -779,7 +1029,10 @@ final class DiffStats {
     if (outcome.hasValidated) {
       validatedSomething++;
     }
-    if (outcome.log.isNotEmpty) {
+    // A line of a rule or a forEach callback, not of the after hook.
+    if (outcome.log
+        .split('\n')
+        .any((line) => line.isNotEmpty && !line.startsWith('after '))) {
       shown++;
     }
   }
@@ -1139,11 +1392,13 @@ final class CaseGenerator {
   DiffCase next() {
     _features = {};
     final roll = _r.nextInt(100);
-    return roll < 64
+    final made = roll < 64
         ? _fuzz()
         : roll < 90
         ? _ofCatalog()
         : _ofSeed();
+    // One case in four is compared deep.
+    return _chance(25) ? made.probedEverywhere(implicit: _chance(50)) : made;
   }
 
   /// Whether the next thing to compare is the path API on its own
