@@ -43,6 +43,7 @@ final class ModelQuery<T extends Model> {
     _tableAlias = other._tableAlias;
     _withTrashed = other._withTrashed;
     _onlyTrashed = other._onlyTrashed;
+    _withoutTrashed = other._withoutTrashed;
     _withoutGlobalScopes = other._withoutGlobalScopes;
     _autoload = other._autoload;
     _withoutNamedScopes.addAll(other._withoutNamedScopes);
@@ -58,8 +59,14 @@ final class ModelQuery<T extends Model> {
   final Map<String, RelationConstraint?> _with = {};
   final List<_Aggregate> _aggregates = [];
   String? _tableAlias;
+  // The trash flags are facts that stay once asked, as the conditions
+  // Laravel's SoftDeletingScope adds stay in its query: [_withTrashed]
+  // (also set by onlyTrashed and withoutTrashed) drops the default
+  // `deleted_at IS NULL`; [_onlyTrashed] adds `deleted_at IS NOT NULL` and
+  // [_withoutTrashed] adds `deleted_at IS NULL`, whatever comes after.
   bool _withTrashed = false;
   bool _onlyTrashed = false;
+  bool _withoutTrashed = false;
   bool _withoutGlobalScopes = false;
   bool _autoload = false;
   final Set<String> _withoutNamedScopes = <String>{};
@@ -490,6 +497,9 @@ final class ModelQuery<T extends Model> {
   /// written before it. With [joinWithAnd] (everything but local scopes)
   /// the added group is joined with `AND` even when its first condition is
   /// an `orWhere`, where Laravel would join it with `OR`.
+  ///
+  /// When [apply] throws, the query keeps exactly the conditions it had
+  /// before, without any the scope added, and the error is rethrown.
   void _callScope(void Function() apply, {bool joinWithAnd = true}) {
     final wheres = builder.ast.wheres;
     final prior = [...wheres];
@@ -497,37 +507,59 @@ final class ModelQuery<T extends Model> {
     try {
       apply();
     } catch (_) {
-      wheres.insertAll(0, prior);
+      wheres
+        ..clear()
+        ..addAll(prior);
       rethrow;
     }
     if (wheres.isEmpty) {
       wheres.addAll(prior);
       return;
     }
-    final added = [...wheres];
+    final priorGrouped = _groupedForScope(prior);
+    if (!_holdsOr(wheres)) {
+      // The usual scope (`where('tenant_id', 1)`): its conditions stay as
+      // they are, after the prior ones.
+      wheres.insertAll(0, priorGrouped);
+      return;
+    }
+    final boolean = joinWithAnd
+        ? 'AND'
+        : SqlTokens.boolean(wheres.first.boolean);
+    final added = NestedWhere([...wheres], boolean: boolean);
     wheres
       ..clear()
-      ..addAll(_groupedForScope(prior))
-      ..addAll(_groupedForScope(added, joinWithAnd: joinWithAnd));
+      ..addAll(priorGrouped)
+      ..add(added);
   }
 
   /// [slice] as one nested condition when it holds an `OR`, joined with the
-  /// boolean of its first condition, or with `AND` when [joinWithAnd] (a
-  /// negated group's `NOT` stays on that condition); otherwise [slice] as
-  /// it is. Laravel's `groupWhereSliceForScope`.
-  static List<WhereClause> _groupedForScope(
-    List<WhereClause> slice, {
-    bool joinWithAnd = false,
-  }) {
-    if (!slice.any((where) => SqlTokens.boolean(where.boolean) == 'OR')) {
+  /// boolean of its first condition (a negated group's `NOT` stays on that
+  /// condition); otherwise [slice] as it is. Laravel's
+  /// `groupWhereSliceForScope`.
+  static List<WhereClause> _groupedForScope(List<WhereClause> slice) {
+    if (!_holdsOr(slice)) {
       return slice;
     }
     return [
-      NestedWhere(
-        slice,
-        boolean: joinWithAnd ? 'AND' : SqlTokens.boolean(slice.first.boolean),
-      ),
+      NestedWhere(slice, boolean: SqlTokens.boolean(slice.first.boolean)),
     ];
+  }
+
+  /// Whether a condition of [wheres] is joined with `OR`, in any letter
+  /// case. Every boolean the builder stores is `AND` or `OR` in some case
+  /// ([SqlTokens.boolean] refuses the rest), so it is compared by its code
+  /// units, without making an upper-case copy.
+  static bool _holdsOr(List<WhereClause> wheres) {
+    for (final where in wheres) {
+      final boolean = where.boolean;
+      if (boolean.length == 2 &&
+          boolean.codeUnitAt(0) | 0x20 == 0x6f &&
+          boolean.codeUnitAt(1) | 0x20 == 0x72) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /// Without every global scope, soft deletes included; with [names], only
@@ -550,24 +582,30 @@ final class ModelQuery<T extends Model> {
     return this;
   }
 
-  /// Includes soft deleted models.
+  /// Includes soft deleted models: drops the default `deleted_at IS NULL`.
+  /// What [onlyTrashed] or [withoutTrashed] asked still holds, as in
+  /// Laravel, where their conditions stay in the query.
   ModelQuery<T> withTrashed() {
     _withTrashed = true;
-    _onlyTrashed = false;
     return this;
   }
 
-  /// Only soft deleted models.
+  /// Only soft deleted models: `deleted_at IS NOT NULL` holds for the whole
+  /// query from now on, also after [withTrashed], [withoutGlobalScopes]
+  /// and in [forceDelete].
   ModelQuery<T> onlyTrashed() {
     _onlyTrashed = true;
     _withTrashed = true;
     return this;
   }
 
-  /// Leaves out soft deleted models again after [withTrashed].
+  /// Leaves out soft deleted models: `deleted_at IS NULL` holds for the
+  /// whole query from now on, also after [withTrashed] and
+  /// [withoutGlobalScopes]. After [onlyTrashed] no row matches, as in
+  /// Laravel.
   ModelQuery<T> withoutTrashed() {
-    _withTrashed = false;
-    _onlyTrashed = false;
+    _withoutTrashed = true;
+    _withTrashed = true;
     return this;
   }
 
@@ -929,9 +967,13 @@ final class ModelQuery<T extends Model> {
   /// A copy of this query with its global scopes, named global scopes and
   /// soft delete constraint applied, each through [_callScope] as Laravel's
   /// `applyScopes` applies them: whatever the query's own conditions are,
-  /// every scope holds for all of them. `onlyTrashed` is applied the same
-  /// way, so its constraint holds whatever the call order, and it holds
-  /// after `withoutGlobalScopes()` too, as Laravel's does.
+  /// every scope holds for all of them.
+  ///
+  /// The conditions of `onlyTrashed()` and `withoutTrashed()` are applied
+  /// the same way: each holds for the whole query whatever the call order
+  /// (in Laravel they are added where they are called), and, as in Laravel,
+  /// neither is dropped by `withTrashed()` or `withoutGlobalScopes()`, which
+  /// drop only the default `deleted_at IS NULL`.
   ModelQuery<T> _applyScopes() {
     final scoped = ModelQuery<T>._copyOf(this);
     if (!scoped._withoutGlobalScopes) {
@@ -949,7 +991,9 @@ final class ModelQuery<T extends Model> {
       final column = scoped._qualify(definition.deletedAt);
       if (scoped._onlyTrashed) {
         scoped._callScope(() => scoped.builder.whereNotNull(column));
-      } else if (!scoped._withTrashed && !scoped._withoutGlobalScopes) {
+      }
+      if (scoped._withoutTrashed ||
+          (!scoped._withTrashed && !scoped._withoutGlobalScopes)) {
         scoped._callScope(() => scoped.builder.whereNull(column));
       }
     }
@@ -1396,21 +1440,17 @@ final class ModelQuery<T extends Model> {
     return prepared().delete();
   }
 
-  /// Deletes the matching rows for good: soft deleted ones included, or
-  /// only those after [onlyTrashed]. The global scopes still apply
-  /// (Laravel's builder `forceDelete` leaves them out). The query itself is
-  /// left as it is.
-  Future<int> forceDelete() {
-    final query = ModelQuery<T>._copyOf(this);
-    if (!query._onlyTrashed) {
-      query.withTrashed();
-    }
-    return query.prepared().delete();
-  }
+  /// Deletes the matching rows for good, soft deleted ones included; after
+  /// [onlyTrashed] only those, after [withoutTrashed] only the others, as
+  /// in Laravel. The global scopes still apply (Laravel's builder
+  /// `forceDelete` leaves them out). The query itself is left as it is.
+  Future<int> forceDelete() =>
+      ModelQuery<T>._copyOf(this).withTrashed().prepared().delete();
 
   /// Restores the matching soft deleted models: only rows that are soft
   /// deleted are written, whatever [withTrashed] or [withoutGlobalScopes]
-  /// say. The query itself is left as it is.
+  /// say (Laravel's `restore` writes every matching row). The query itself
+  /// is left as it is.
   Future<int> restore() =>
       ModelQuery<T>._copyOf(this).onlyTrashed().prepared().update({
         definition.deletedAt: null,
@@ -1429,6 +1469,7 @@ final class ModelQuery<T extends Model> {
     final copy = ModelQuery<T>(definition, db: _db)
       .._withTrashed = _withTrashed
       .._onlyTrashed = _onlyTrashed
+      .._withoutTrashed = _withoutTrashed
       .._withoutGlobalScopes = _withoutGlobalScopes
       .._autoload = _autoload
       .._withoutNamedScopes.addAll(_withoutNamedScopes);

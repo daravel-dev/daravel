@@ -889,6 +889,7 @@ void main() {
       });
       loaded(byId);
       loaded(await q().lazy(2).toList());
+      loaded([await q().whereKey(1).sole()]);
     });
 
     test('a self relation with soft deletes keeps its alias', () async {
@@ -925,6 +926,296 @@ void main() {
       expect(models[1].relationLoaded('author'), isTrue);
     });
   });
+
+  group('trash flags are facts that stay', () {
+    test('onlyTrashed().withTrashed() keeps deleted_at IS NOT NULL', () async {
+      final q = notes().onlyTrashed().withTrashed();
+      expect(
+        q.toSql(),
+        'SELECT * FROM "notes" WHERE "tenant_id" = ? AND '
+        '"notes"."deleted_at" IS NOT NULL',
+      );
+      expect(_titles(await q.get()), ['made-t1-del']);
+      expect(
+        await _changedIds(
+          db,
+          () => SoftNote.definition
+              .query(db: db)
+              .onlyTrashed()
+              .withTrashed()
+              .forceDelete(),
+        ),
+        [3, 4, 7],
+      );
+    });
+
+    test('withoutTrashed holds after withoutGlobalScopes and withTrashed, in '
+        'either order', () async {
+      for (final q in [
+        notes().withoutGlobalScopes().withoutTrashed(),
+        notes().withoutTrashed().withoutGlobalScopes(),
+        notes().withoutTrashed().withTrashed().withoutGlobalScopes(),
+      ]) {
+        expect(
+          q.toSql(),
+          'SELECT * FROM "notes" WHERE "notes"."deleted_at" IS NULL',
+        );
+        expect(await q.count(), 6);
+      }
+      expect(
+        await _changedIds(
+          db,
+          () => notes().withoutGlobalScopes().withoutTrashed().update({
+            'kind': 'w',
+          }),
+        ),
+        [1, 2, 5, 6, 8, 9],
+      );
+      expect(
+        await _changedIds(
+          db,
+          () => notes().withoutTrashed().withoutGlobalScopes().delete(),
+        ),
+        [1, 2, 5, 6, 8, 9],
+      );
+    });
+
+    test('onlyTrashed().withoutTrashed() matches no row', () async {
+      final q = notes().onlyTrashed().withoutTrashed();
+      expect(
+        q.toSql(),
+        'SELECT * FROM "notes" WHERE "tenant_id" = ? AND '
+        '"notes"."deleted_at" IS NOT NULL AND "notes"."deleted_at" IS NULL',
+      );
+      expect(await q.get(), isEmpty);
+    });
+
+    // Every sequence of up to two of the four calls, on a model with a
+    // global scope and on one without, for reads and the six writes.
+    const calls = [
+      'withTrashed',
+      'onlyTrashed',
+      'withoutTrashed',
+      'withoutGlobalScopes',
+    ];
+    final sequences = <List<String>>[
+      [],
+      for (final a in calls) [a],
+      for (final a in calls)
+        for (final b in calls) [a, b],
+    ];
+    for (final scoped in [true, false]) {
+      for (final sequence in sequences) {
+        test('${scoped ? 'scoped' : 'unscoped'} $sequence', () async {
+          ModelQuery<Model> query() {
+            final ModelQuery<Model> q = scoped
+                ? notes()
+                : SoftNote.definition.query(db: db);
+            for (final call in sequence) {
+              switch (call) {
+                case 'withTrashed':
+                  q.withTrashed();
+                case 'onlyTrashed':
+                  q.onlyTrashed();
+                case 'withoutTrashed':
+                  q.withoutTrashed();
+                default:
+                  q.withoutGlobalScopes();
+              }
+            }
+            return q;
+          }
+
+          // The rows Laravel's query reads or writes: onlyTrashed and
+          // withoutTrashed add a condition that stays; withTrashed,
+          // onlyTrashed, withoutTrashed and withoutGlobalScopes drop the
+          // default deleted_at IS NULL.
+          List<int> expected(String write) {
+            var only = sequence.contains('onlyTrashed');
+            final without = sequence.contains('withoutTrashed');
+            var dropsDefault =
+                only || without || sequence.contains('withTrashed');
+            final noScopes = sequence.contains('withoutGlobalScopes');
+            if (write == 'forceDelete') {
+              dropsDefault = true;
+            } else if (write == 'restore') {
+              // Laravel's restore is withTrashed + update; only the soft
+              // deleted rows among them change.
+              only = true;
+              dropsDefault = true;
+            }
+            return [
+              for (final (id, tenant, _, _, _, deleted) in _rows)
+                if ((!scoped || noScopes || tenant == 1) &&
+                    (!only || deleted) &&
+                    (!without || !deleted) &&
+                    (dropsDefault || noScopes || !deleted))
+                  id,
+            ];
+          }
+
+          final read = [for (final m in await query().get()) m.key! as int]
+            ..sort();
+          expect(read, expected('read'), reason: 'get');
+          expect(await query().count(), expected('read').length);
+          final writes = <String, Future<int> Function()>{
+            'update': () => query().update({'kind': 'w'}),
+            'delete': () => query().delete(),
+            'forceDelete': () => query().forceDelete(),
+            'restore': () => query().restore(),
+            'increment': () => query().increment('author_id', 10),
+            'decrement': () => query().decrement('author_id', 10),
+          };
+          for (final MapEntry(key: write, value: run) in writes.entries) {
+            await _resetNotes(db);
+            expect(await _changedIds(db, run), expected(write), reason: write);
+          }
+        });
+      }
+    }
+
+    test('restore() leaves live rows alone, also after withTrashed', () async {
+      expect(
+        await _changedIds(
+          db,
+          () => TimedSoftNote.definition
+              .query(db: db)
+              .withTrashed()
+              .where('author_id', 1)
+              .restore(),
+        ),
+        [3, 4],
+      );
+    });
+  });
+
+  group('scopes that add nothing or throw', () {
+    test('a local scope that adds nothing keeps the conditions before it', () {
+      final q = notes().where('author_id', 1).orWhere('kind', 'public').scope(
+        'maybe',
+        [false],
+      );
+      expect(
+        q.toSql(),
+        'SELECT * FROM "notes" WHERE ("author_id" = ? OR "kind" = ?) AND '
+        '"tenant_id" = ? AND "notes"."deleted_at" IS NULL',
+      );
+    });
+
+    test('a global scope that adds no condition keeps the query\'s', () async {
+      final q = OrderedNote.definition
+          .query(db: db)
+          .where('author_id', 1)
+          .orWhere('kind', 'public');
+      expect(
+        q.toSql(),
+        'SELECT * FROM "notes" WHERE "author_id" = ? OR "kind" = ? '
+        'ORDER BY "id" ASC',
+      );
+      expect([for (final m in await q.get()) m.key], [1, 2, 3, 4, 8, 9]);
+    });
+
+    test('a local scope that throws leaves exactly the conditions before '
+        'it', () async {
+      final q = notes().where('author_id', 1);
+      final before = q.toSql();
+      expect(() => q.scope('fails'), throwsStateError);
+      expect(q.toSql(), before);
+      expect(q.builder.ast.wheres, hasLength(1));
+      expect(_titles(await q.get()), ['made-t1']);
+    });
+
+    test('a whereHas constraint that throws leaves the query as it was', () {
+      final q = authors().where('id', 1);
+      final before = q.toSql();
+      expect(
+        () => q.whereHas('notes', (n) {
+          n.where('kind', 'k');
+          throw StateError('constraint failed');
+        }),
+        throwsStateError,
+      );
+      expect(q.toSql(), before);
+    });
+
+    test('a global scope that throws leaves the query as it was', () async {
+      final q = FailingNote.definition.query(db: db).where('author_id', 1);
+      await expectLater(q.get(), throwsStateError);
+      expect(q.builder.ast.wheres, hasLength(1));
+    });
+
+    test('an OR stored in lower case is seen', () async {
+      final q = notes().where('author_id', 1);
+      q.builder.where('kind', '=', 'public', 'or');
+      expect(
+        q.toSql(),
+        'SELECT * FROM "notes" WHERE ("author_id" = ? OR "kind" = ?) AND '
+        '"tenant_id" = ? AND "notes"."deleted_at" IS NULL',
+      );
+      expect(_titles(await q.get()), ['made-t1', 'pub-t1']);
+    });
+  });
+}
+
+/// A global scope that only orders: it adds no condition.
+final class OrderedNote extends Model {
+  static final ModelDefinition<OrderedNote> definition =
+      ModelDefinition<OrderedNote>(
+        table: 'notes',
+        factory: OrderedNote.new,
+        guarded: [],
+        timestamps: false,
+        globalScopes: [(q) => q.orderBy('id')],
+      );
+  @override
+  ModelDefinition<OrderedNote> get modelDefinition => OrderedNote.definition;
+}
+
+/// A global scope that adds a condition, then throws.
+final class FailingNote extends Model {
+  static final ModelDefinition<FailingNote> definition =
+      ModelDefinition<FailingNote>(
+        table: 'notes',
+        factory: FailingNote.new,
+        guarded: [],
+        timestamps: false,
+        globalScopes: [
+          (q) {
+            q.where('tenant_id', 1);
+            throw StateError('global scope failed');
+          },
+        ],
+      );
+  @override
+  ModelDefinition<FailingNote> get modelDefinition => FailingNote.definition;
+}
+
+/// Soft deletes with timestamps: every row a write reaches changes.
+final class TimedSoftNote extends Model {
+  static final ModelDefinition<TimedSoftNote> definition =
+      ModelDefinition<TimedSoftNote>(
+        table: 'notes',
+        factory: TimedSoftNote.new,
+        guarded: [],
+        softDeletes: true,
+      );
+  @override
+  ModelDefinition<TimedSoftNote> get modelDefinition =>
+      TimedSoftNote.definition;
+}
+
+Future<void> _resetNotes(DatabaseManager db) async {
+  await db.table('notes').delete();
+  for (final (id, tenant, author, title, kind, deleted) in _rows) {
+    await db.table('notes').insert({
+      'id': id,
+      'tenant_id': tenant,
+      'author_id': author,
+      'title': title,
+      'kind': kind,
+      'deleted_at': deleted ? '2026-01-01 00:00:00' : null,
+    });
+  }
 }
 
 /// A global scope that adds its tenant condition, then a local scope.
@@ -1054,6 +1345,15 @@ final class Note extends Model {
       'search': (q, args) =>
           q.where('title', 'like', args[0]).orWhere('kind', 'public'),
       'orPublic': (q, args) => q.orWhere('kind', 'public'),
+      'maybe': (q, args) {
+        if (args[0] == true) {
+          q.where('kind', 'k');
+        }
+      },
+      'fails': (q, args) {
+        q.where('kind', 'k').orWhere('kind', 'public');
+        throw StateError('scope failed');
+      },
     },
     relations: {
       'author': () =>
@@ -1169,6 +1469,7 @@ Future<DatabaseManager> _database() async {
     t.string('title');
     t.string('kind').nullable();
     t.timestamp('deleted_at').nullable();
+    t.timestamp('updated_at').nullable();
   });
   await schema.create('comments', (t) {
     t.id();
