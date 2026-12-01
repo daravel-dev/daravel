@@ -118,7 +118,8 @@ final class ExceptionHandler {
       return;
     }
     _logger?.error(
-      'Unhandled exception while handling ${request.method} ${request.path}',
+      'Unhandled exception while handling ${request.methodText} '
+      '${request.path}',
       error: error,
       stackTrace: stackTrace,
       context: <String, Object?>{'request_id': request.id},

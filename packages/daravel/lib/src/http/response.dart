@@ -3,9 +3,12 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:meta/meta.dart';
+
 import '../foundation/clock.dart';
 import '../foundation/php.dart';
 import '../foundation/php_serialize.dart';
+import '../foundation/shared_result.dart';
 import 'cookies.dart';
 import 'file_response.dart';
 import 'headers.dart';
@@ -667,7 +670,104 @@ final class Response {
   Future<String> bodyText() async => utf8.decode(await bodyBytes());
 
   /// Writes this response to a `dart:io` [HttpResponse] and closes it.
-  Future<void> writeTo(HttpResponse out) async {
+  ///
+  /// [sinkZone] is the zone [out] belongs to, the one its server listens
+  /// in, for a caller that runs in another error zone, as every request
+  /// does. The end of the response is awaited in that zone and its outcome
+  /// handed to the caller, which gets an end that failed (a stream that
+  /// stops short of its declared length) as a throw. In Dart the error of
+  /// a future goes to the listeners of its own error zone only.
+  ///
+  /// [head] says the request line's method is `HEAD`: `dart:io` then sends
+  /// no body, and a streamed one is let go instead of being read to its
+  /// end for nothing.
+  Future<void> writeTo(
+    HttpResponse out, {
+    Zone? sinkZone,
+    bool head = false,
+  }) async {
+    _writeHead(out);
+    switch (body) {
+      case _ when !_statusHasBody:
+        if (body case StreamBody(:final stream)) {
+          _letGo(stream);
+        }
+        _noBody(out);
+        // The headers go out as they are; a plain close would add
+        // `Content-Length: 0`.
+        await out.addStream(const Stream<List<int>>.empty());
+      case EmptyBody():
+        out.contentLength = _declaredLength;
+      case BytesBody(:final bytes):
+        out.contentLength = bytes.length;
+        out.add(bytes);
+      case StreamBody(:final stream, :final contentLength):
+        if (contentLength != null) {
+          out.contentLength = contentLength;
+        } else {
+          // Chunked streams (server-sent events) go out as they come.
+          out.bufferOutput = false;
+        }
+        if (head) {
+          _letGo(stream);
+        } else {
+          await out.addStream(stream);
+        }
+    }
+    if (sinkZone == null) {
+      await out.close();
+    } else {
+      await sinkZone.run(() => SharedResult<void>(() => out.close())).value;
+    }
+  }
+
+  /// The head of this response on [out] for a body the caller writes
+  /// itself, to the socket it detaches from [out] (the engine, to a client
+  /// that may still be sending): the status, the headers and the length
+  /// are set by the rules of [writeTo], and the bytes to write returned
+  /// (none for a [head] request). Only for a response held in memory.
+  ///
+  /// Throws a [StateError] for a streamed body, and for a length declared
+  /// for no content, which [writeTo] cannot end either.
+  @internal
+  List<int> writeHeadTo(HttpResponse out, {required bool head}) {
+    final body = this.body;
+    if (body is StreamBody) {
+      throw StateError('A streamed response is written by writeTo.');
+    }
+    _writeHead(out);
+    if (!_statusHasBody) {
+      _noBody(out);
+      return const <int>[];
+    }
+    if (body is BytesBody) {
+      out.contentLength = body.bytes.length;
+      return head ? const <int>[] : body.bytes;
+    }
+    final declared = _declaredLength;
+    if (declared > 0 && !head) {
+      throw StateError('A length of $declared is declared for no content.');
+    }
+    out.contentLength = declared;
+    return const <int>[];
+  }
+
+  /// The length declared for no content ([contentLengthOverride]); a
+  /// negative one declares none.
+  int get _declaredLength {
+    final declared = contentLengthOverride ?? 0;
+    return declared < 0 ? 0 : declared;
+  }
+
+  /// Whether the status has a body. 1xx, 204 and 304 end with their
+  /// headers, whatever body the response holds (RFC 9110 §15.2, §15.3.5,
+  /// §15.4.5): none is sent and no length is declared. A 204 must not
+  /// carry a length (§8.6); a 304 may carry the one of the 200, which
+  /// `dart:io` does not send without a body, so it carries none.
+  bool get _statusHasBody => status >= 200 && status != 204 && status != 304;
+
+  /// The status and the headers, but for the length.
+  void _writeHead(HttpResponse out) {
     out.statusCode = status;
     for (final entry in headers.entries) {
       if (entry.key == 'content-length') {
@@ -680,26 +780,21 @@ final class Response {
         out.headers.add(entry.key, value);
       }
     }
-    final allowsBody = status >= 200 && status != 204 && status != 304;
-    switch (body) {
-      case EmptyBody():
-        if (allowsBody) {
-          out.contentLength = contentLengthOverride ?? 0;
-        }
-      case BytesBody(:final bytes):
-        if (allowsBody) {
-          out.contentLength = bytes.length;
-          out.add(bytes);
-        }
-      case StreamBody(:final stream, :final contentLength):
-        if (contentLength != null) {
-          out.contentLength = contentLength;
-        } else {
-          // Chunked streams (server-sent events) go out as they come.
-          out.bufferOutput = false;
-        }
-        await out.addStream(stream);
+  }
+
+  /// No length and no chunks declared, for a status without a body.
+  static void _noBody(HttpResponse out) =>
+      out.headers.chunkedTransferEncoding = false;
+
+  /// Lets go of the source of a body that is not sent (a file, an
+  /// upstream): it is listened to and cancelled at once. The response does
+  /// not wait for it, and whatever its listening or its cancelling throws
+  /// (a source read already, one that fails as it is cancelled) ends here.
+  static void _letGo(Stream<List<int>> stream) {
+    try {
+      stream.listen(null, onError: (Object _) {}).cancel().ignore();
+    } on Object {
+      // Nothing to let go of.
     }
-    await out.close();
   }
 }

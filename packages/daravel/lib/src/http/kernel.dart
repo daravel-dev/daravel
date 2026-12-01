@@ -138,8 +138,13 @@ final class HttpKernel {
       response = await exceptions.handle(error, stackTrace, request);
     }
     // Last, after every middleware (compression, cache headers) has seen the
-    // body a GET would get: HEAD answers the same headers without it.
-    if (request.method == 'HEAD') {
+    // body a GET would get: HEAD answers the same headers without it. The
+    // method on the wire decides, as it does for the socket: a request
+    // made a HEAD by overrideMethod alone keeps its body, and a HEAD on
+    // the wire that the application made another method keeps its
+    // response here: its body is left out where it is written
+    // (Response.writeTo).
+    if (request.method == 'HEAD' && request.originalMethod == 'HEAD') {
       if (response.webSocket != null) {
         response = Response.json(const <String, Object?>{
           'message': 'Upgrade Required',
@@ -220,7 +225,7 @@ final class HttpKernel {
         }
         throw MethodNotAllowedHttpException(
           allowed,
-          'The ${request.method} method is not supported for '
+          'The ${request.methodText} method is not supported for '
           '${legacy ? 'this route' : 'route ${_label(request)}'}. '
           'Supported methods: ${allowed.join(', ')}.',
         );

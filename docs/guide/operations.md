@@ -171,6 +171,8 @@ of every worker are merged.
 | :-- | :-- |
 | `http_request_duration_seconds` | p99 per route (`histogram_quantile(0.99, ...)`): the latency users feel |
 | `http_requests_shed_total{worker}` | any steady rate: the server is overloaded |
+| `http_response_write_failures_total{worker}` | any steady rate: responses that could not be written whole (a stream that does not match its declared length, a source that fails), each logged as `Failed to write response` |
+| `http_server_uncaught_errors_total{worker}` | anything above zero: an error nothing in the server caught, logged at `error` as `Uncaught error in the server's zone` with its stack trace (at most one line a second, which says how many more came since the last one); the server went on serving |
 | `http_requests_in_flight{worker}` | one worker much busier than the others: connection distribution (see above) |
 | `http_requests_total{status}` | the share of `5xx` |
 | `process_resident_memory_bytes` | steady growth over hours or days |
