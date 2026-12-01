@@ -285,7 +285,81 @@ void main() {
           'list it in _knownLongLived with why it is safe',
     );
   });
+
+  test('validation reads a path in input_path.dart, and nowhere else', () {
+    // Where an attribute is in the input is an InputPath, made once
+    // (validation/input_path.dart). Code that splits a dotted string
+    // again, looks for its dots or parses a part of it as a number reads a
+    // path a second time, and can read it another way than the first.
+    // Every such call in validation/ outside that file is counted in
+    // _knownDotReaders with what it reads. The numbers only go down: a new
+    // one is a path read twice (build an InputPath or a PathPattern), and
+    // one that is gone comes off the list.
+    final readers = {
+      'split on dots': RegExp(r'''\.split\(\s*['"]\.['"]\s*\)'''),
+      'int.tryParse': RegExp(r'\bint\.tryParse\('),
+      'indexOf a dot': RegExp(r'''[iI]ndexOf\(\s*['"]\.['"]'''),
+    };
+    final counts = <String, int>{};
+    for (final file in _dartFiles(p.join(_src, 'validation'))) {
+      final path = p
+          .relative(file.path, from: p.join(_src, 'validation'))
+          .replaceAll(r'\', '/');
+      if (path == 'input_path.dart') {
+        continue;
+      }
+      for (final line in file.readAsLinesSync()) {
+        if (line.trimLeft().startsWith('//')) {
+          continue;
+        }
+        for (final MapEntry(key: what, value: call) in readers.entries) {
+          final found = call.allMatches(line).length;
+          if (found > 0) {
+            counts['$path: $what'] = (counts['$path: $what'] ?? 0) + found;
+          }
+        }
+      }
+    }
+    expect(
+      counts,
+      {
+        for (final MapEntry(:key, :value) in _knownDotReaders.entries)
+          key: value.$1,
+      },
+      reason:
+          'a dotted string is split, searched for dots or parsed as a '
+          'number in validation/ where it was not (or no longer is): a '
+          'path belongs in input_path.dart; anything else is listed in '
+          '_knownDotReaders with what it reads',
+    );
+  });
 }
+
+/// The calls in `lib/src/validation` outside `input_path.dart` that split
+/// a string on dots, look for a dot or parse text as an integer, per file
+/// and kind: how many, and what they read (see the test above). None of
+/// them reads an attribute or a rule key, except where it says so.
+const Map<String, (int, String)> _knownDotReaders = {
+  'dns.dart: split on dots': (3, 'the labels of a host name'),
+  'dns_wire.dart: split on dots': (1, 'the labels of a host name'),
+  'rules.dart: split on dots': (
+    1,
+    '`schema.table`, the table of `unique` and `exists` (_table)',
+  ),
+  'rules.dart: int.tryParse': (
+    3,
+    'values, not parts of a path: the input of `integer`, the id that '
+        '`unique` ignores, the denominator of a `dimensions` ratio',
+  ),
+  'php_compare.dart: int.tryParse': (1, 'a numeric string as its number'),
+  'key_pattern.dart: indexOf a dot': (
+    1,
+    'READS A PATH: KeyPattern.matches finds the parts of the dotted key '
+        'that `distinct` and `in_array` join for each leaf of the input '
+        '(_leavesMatching in rules.dart). It goes when those leaves are '
+        'matched part by part, as paths',
+  ),
+};
 
 /// The periodic timers and `listen()` calls of lib/src outside runDetached,
 /// per file: how many, and why each is safe where it is (see the test

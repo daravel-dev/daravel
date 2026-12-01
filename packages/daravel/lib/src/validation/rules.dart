@@ -13,6 +13,7 @@ import 'auth_rules.dart';
 import 'dns.dart';
 import 'email_rfc.dart';
 import 'image_size.dart';
+import 'input_path.dart';
 import 'key_pattern.dart';
 import 'object_rules.dart';
 import 'php_compare.dart';
@@ -1854,7 +1855,7 @@ final class DistinctRule extends Rule {
 
   ({Set<String> keys, PhpValueIndex index}) _valuesOf(ValidationContext c) {
     ({Set<String> keys, PhpValueIndex index}) build() {
-      final leaves = _leavesMatching(c.data, c.pattern, crossDots: false);
+      final leaves = _leavesMatching(c.data, c.rulePattern, crossDots: false);
       return (keys: leaves.keys.toSet(), index: PhpValueIndex(leaves.values));
     }
 
@@ -1899,12 +1900,12 @@ final class DistinctRule extends Rule {
 /// side by side is walked twice.
 Map<String, Object?> _leavesMatching(
   Map<String, Object?> data,
-  String pattern, {
+  PathPattern pattern, {
   required bool crossDots,
 }) {
   // Not a RegExp: one with two `*` and a literal tail backtracks
   // quadratically on a long key, which the client writes ([KeyPattern]).
-  final keys = KeyPattern(pattern, crossDots: crossDots);
+  final keys = KeyPattern.of(pattern, crossDots: crossDots);
   final leaves = <String, Object?>{};
   if (data.isEmpty) {
     // `Arr::dot` of nothing: the one leaf is the empty input, at ``.
@@ -1918,7 +1919,7 @@ Map<String, Object?> _leavesMatching(
   // least that many parts: nothing below the pattern's last part can
   // match, and the walk stops there. Its depth and the length of a path
   // then follow the pattern, which the application writes, not the input.
-  final deepest = crossDots ? null : pattern.split('.').length;
+  final deepest = crossDots ? null : pattern.parts.length;
   // The lists and maps being walked, the root first: one frame each.
   final stack = <_WalkFrame>[_WalkFrame(data, null)..hasPath = true];
   // The same ones by instance, to know one met again inside itself. Only
@@ -2060,8 +2061,11 @@ final class ConfirmedRule extends Rule {
   @override
   String? passes(ValidationContext c) {
     // 13.x validateConfirmed calls validateSame: `===`.
-    final other = field ?? '${c.attribute}_confirmation';
-    return _phpIdentical(c.value, c.root(other)) ? null : 'confirmed';
+    final field = this.field;
+    final confirming = field == null
+        ? c.rootOfRendered('${c.attribute}_confirmation')
+        : c.root(field);
+    return _phpIdentical(c.value, confirming) ? null : 'confirmed';
   }
 }
 
@@ -3112,8 +3116,7 @@ String _columnFor(ValidationContext c, String? column) {
   if (column != null) {
     return column;
   }
-  final dot = c.pattern.lastIndexOf('.');
-  return dot == -1 ? c.pattern : c.pattern.substring(dot + 1);
+  return c.rulePattern.lastPart;
 }
 
 /// `unique:table,column,ignore,idColumn` — queries the active connection
@@ -3820,8 +3823,9 @@ final class InArrayRule extends Rule {
     // included), and `in_array($value, $others, true)`: strict, so `1` is
     // not `1.0` or `'1'`. Gathered once per run (in the memo): walking the
     // input for every item took time quadratic in its size.
-    PhpValueIndex build() =>
-        PhpValueIndex(_leavesMatching(c.data, other, crossDots: true).values);
+    PhpValueIndex build() => PhpValueIndex(
+      _leavesMatching(c.data, PathPattern.parse(other), crossDots: true).values,
+    );
     final memo = c.memo;
     final index = memo == null
         ? build()
