@@ -1,4 +1,4 @@
-<!-- source: orm.md sha256:db142471734a -->
+<!-- source: orm.md sha256:0635cbd0c8fc -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -214,6 +214,13 @@ final users = await User.query()
     .get();
 ```
 
+Batasannya ditempatkan setelah kondisi yang mengikat baris relasi ke
+parent-nya, di dalam tanda kurung bila memuat `OR`, seperti yang dilakukan
+`callScope` di Laravel: `whereHas('posts', (q) => q.where(a).orWhere(b))`
+menjadi `EXISTS (... WHERE posts.user_id = users.id AND (a OR b))`, lalu
+diikuti scope dari model relasinya. Batasan `whereHasMorph`, `withCount`,
+dan aggregate lainnya dikelompokkan dengan cara yang sama.
+
 Relasi ke model yang sama (`Category` dengan `parent` dan `children`, user
 yang mengikuti user) juga bisa: tabel di dalamnya mendapat alias, seperti
 `laravel_reserved_N` dari Laravel, sehingga `whereHas('children')`
@@ -372,10 +379,21 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
 ## Scope, soft delete, dan event
 
 - Local scope (`scopes:`) dipanggil dengan `query.scope('published')`;
-  `globalScopes:` berlaku untuk setiap query.
+  `globalScopes:` dan `namedGlobalScopes:` berlaku untuk setiap query.
+  Seperti `callScope` di Laravel, kondisi yang ditulis sebelum sebuah scope
+  dan kondisi milik scope itu masing-masing diberi tanda kurung bila memuat
+  `OR`, sehingga scope berlaku untuk setiap cabang query:
+  `where(a).orWhere(b)` pada model dengan global scope `s` menjadi
+  `(a OR b) AND s`, dan local scope `c OR d` setelah `where(a)` menjadi
+  `a AND (c OR d)`. Global scope diterapkan pada salinan query setiap kali
+  query dijalankan, sehingga query dapat ditambah lalu dijalankan lagi.
 - Dengan `softDeletes: true`, `delete()` mengisi `deleted_at`, query
-  melewati baris yang terhapus, dan `withTrashed()`, `onlyTrashed()`,
-  `restore()`, serta `forceDelete()` bekerja seperti di Laravel.
+  melewati baris yang terhapus (kondisi `deleted_at IS NULL` dikelompokkan
+  seperti global scope), dan `withTrashed()`, `onlyTrashed()`, `restore()`,
+  serta `forceDelete()` bekerja seperti di Laravel, dengan dua perbedaan:
+  `onlyTrashed()` berlaku untuk seluruh query apa pun urutan pemanggilannya,
+  dan `forceDelete()` pada query tetap menerapkan global scope, yang
+  dilewati oleh `forceDelete` pada builder Laravel.
 - Observer (`observers:`) menerima `creating`, `created`, `updating`,
   `updated`, `saving`, `saved`, `deleting`, `deleted`, `restoring`,
   `restored`, dan event force-delete; mengembalikan `false` dari hook
