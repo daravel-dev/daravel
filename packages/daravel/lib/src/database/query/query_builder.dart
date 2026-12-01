@@ -359,6 +359,12 @@ final class QueryBuilder {
 
   /// A raw condition with `?` [bindings]: `whereRaw('price > ?', [100])`.
   /// Never interpolate input into [sql].
+  ///
+  /// Write an `OR` inside [sql] in parentheses (`'(a > ? OR b = ?)'`): the
+  /// text is used as written. The model scopes, and [chunkById] and
+  /// [cursorPaginate] before their page bound, put conditions joined by
+  /// `orWhere` (or another `or*` method) in parentheses, and do not see an
+  /// `OR` inside raw text.
   QueryBuilder whereRaw(
     String sql, [
     List<Object?> bindings = const [],

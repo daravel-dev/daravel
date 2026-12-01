@@ -199,6 +199,7 @@ final class _Generated {
     this.scope,
     this.softDeletes,
     this.trash,
+    this.withoutScopes,
     this.description,
     this.hasOr,
   );
@@ -210,31 +211,33 @@ final class _Generated {
   final _Pred? scope;
   final bool softDeletes;
 
-  /// `default`, `with`, `only` or `none` (withoutGlobalScopes).
+  /// `default`, `with` (withTrashed) or `only` (onlyTrashed).
   final String trash;
+
+  /// Whether `withoutGlobalScopes()` was called.
+  final bool withoutScopes;
   final String description;
   final bool hasOr;
 
   bool? intended(Map<String, Object?> row, _Write write) {
     var result = _evaluate(terms)(row);
-    final none = trash == 'none';
-    if (!none && scope != null) {
+    if (!withoutScopes && scope != null) {
       result = _and(result, scope!(row));
     }
     final deleted = row['deleted_at'] != null;
+    // forceDelete keeps onlyTrashed and otherwise reads every row; restore
+    // writes soft deleted rows only.
     final mode = switch (write) {
-      _Write.forceDelete => 'with',
+      _Write.forceDelete => trash == 'only' ? 'only' : 'with',
       _Write.restore => 'only',
       _ => trash,
     };
     if (softDeletes) {
-      if (write == _Write.restore) {
-        // Rows that are not deleted are written with the value they hold.
+      if (mode == 'only') {
+        // onlyTrashed holds after withoutGlobalScopes too.
         result = _and(result, deleted);
-      } else if (!none && mode == 'default') {
+      } else if (mode == 'default' && !withoutScopes) {
         result = _and(result, !deleted);
-      } else if (!none && mode == 'only') {
-        result = _and(result, deleted);
       }
     }
     return result;
@@ -252,7 +255,7 @@ final class _Generator {
   T _pick<T>(List<T> items) => items[random.nextInt(items.length)];
 
   _Generated query(DatabaseManager db) {
-    final variant = random.nextInt(5);
+    final variant = random.nextInt(7);
     final (
       ModelDefinition<Model> definition,
       _Pred? scope,
@@ -266,31 +269,69 @@ final class _Generator {
         true,
       ),
       3 => (GenSoft.definition, null, true),
+      // A global scope ending in a local scope holding an OR.
+      4 => (
+        GenNestedScope.definition,
+        (r) => _and(
+          r['tenant_id'] == 1,
+          _or(_eq(r['kind'], 'k'), _eq(r['author_id'], 2)),
+        ),
+        true,
+      ),
+      // A global scope starting with orWhere: joined with AND all the same.
+      5 => (GenOrFirstScope.definition, (r) => r['tenant_id'] == 3, true),
       _ => (GenPlain.definition, null, false),
     };
-    _description.add(['scoped', 'named', 'orScope', 'soft', 'plain'][variant]);
+    _description.add(
+      [
+        'scoped',
+        'named',
+        'orScope',
+        'soft',
+        'nestedScope',
+        'orFirstScope',
+        'plain',
+      ][variant],
+    );
     final query = definition.query(db: db);
-    var trash = 'default';
     _Pred? scopePred = scope;
-    final flag = random.nextInt(6);
-    if (flag == 0) {
-      query.withTrashed();
-      trash = 'with';
-    } else if (flag == 1) {
-      query.onlyTrashed();
-      trash = 'only';
-    } else if (flag == 2) {
-      query.withoutGlobalScopes();
-      trash = 'none';
-    } else if (flag == 3 && variant == 1) {
-      query.withoutGlobalScope('tenant');
+    final trash = _pick(['default', 'default', 'with', 'only']);
+    final withoutScopes = random.nextInt(4) == 0;
+    final withoutNamed = variant == 1 && random.nextInt(3) == 0;
+    // The flags are called before or after the conditions: neither order
+    // changes the query.
+    final flagsFirst = random.nextBool();
+    void flags() {
+      if (trash == 'with') {
+        query.withTrashed();
+      } else if (trash == 'only') {
+        query.onlyTrashed();
+      }
+      if (withoutScopes) {
+        query.withoutGlobalScopes();
+      }
+      if (withoutNamed) {
+        query.withoutGlobalScope('tenant');
+      }
+    }
+
+    if (withoutNamed) {
       scopePred = null;
     }
-    _description.add('trash=$trash');
+    _description.add(
+      'trash=$trash withoutGlobalScopes=$withoutScopes '
+      'withoutGlobalScope(tenant)=$withoutNamed flagsFirst=$flagsFirst',
+    );
+    if (flagsFirst) {
+      flags();
+    }
     final terms = <_Term>[];
     final count = 1 + random.nextInt(4);
     for (var i = 0; i < count; i++) {
       _topLevel(query, terms, i == 0);
+    }
+    if (!flagsFirst) {
+      flags();
     }
     return _Generated(
       query,
@@ -298,6 +339,7 @@ final class _Generator {
       scopePred,
       softDeletes,
       trash,
+      withoutScopes,
       _description.join(' '),
       _hasOr,
     );
@@ -325,23 +367,55 @@ final class _Generator {
       case 1:
         final or = !first && random.nextBool();
         final not = random.nextInt(3) == 0;
-        final inner = <_Term>[];
+        var inner = <_Term>[];
         final constraint = <void Function(QueryBuilder)>[];
         final size = 1 + random.nextInt(3);
+        // A constraint may start with orWhere: it is joined to the
+        // correlation with AND all the same.
+        final orFirst = random.nextInt(4) == 0;
+        if (orFirst) {
+          _description.add('constraint starts with OR');
+        }
         for (var i = 0; i < size; i++) {
-          constraint.add(_leaf(inner, i == 0, _authorColumns));
+          constraint.add(
+            _leaf(inner, i == 0, _authorColumns, forceOr: i == 0 && orFirst),
+          );
+        }
+        // A constraint may end in a local scope holding an OR.
+        final names = random.nextInt(3) == 0
+            ? [
+                _pick(['a1', 'a2']),
+                _pick(['a3', 'a4']),
+              ]
+            : null;
+        if (names != null) {
+          final before = inner;
+          inner = [
+            _Term(
+              false,
+              (a) => _and(
+                _evaluate(before)(a),
+                _or(_eq(a['name'], names[0]), _eq(a['name'], names[1])),
+              ),
+            ),
+          ];
+          _description.add('then scope(either, $names)');
         }
         void apply(ModelQuery<Model> q) {
           for (final c in constraint) {
             c(q.builder);
           }
+          if (names != null) {
+            q.scope('either', names);
+          }
         }
 
+        final constraintTerms = inner;
         bool exists(Map<String, Object?> r) => authors.any(
           (a) =>
               a['id'] == r['author_id'] &&
               a['active'] == 1 &&
-              _evaluate(inner)(a) == true,
+              _evaluate(constraintTerms)(a) == true,
         );
         if (not) {
           or
@@ -380,10 +454,11 @@ final class _Generator {
   void Function(QueryBuilder) _leaf(
     List<_Term> terms,
     bool first,
-    Map<String, List<Object>> columns, [
+    Map<String, List<Object>> columns, {
     int depth = 0,
-  ]) {
-    final or = !first && random.nextBool();
+    bool forceOr = false,
+  }) {
+    final or = forceOr || (!first && random.nextBool());
     if (or) {
       _hasOr = true;
     }
@@ -427,7 +502,7 @@ final class _Generator {
         _description.add('$boolean ${not ? 'NOT ' : ''}(');
         final size = 1 + random.nextInt(3);
         for (var i = 0; i < size; i++) {
-          children.add(_leaf(inner, i == 0, columns, depth + 1));
+          children.add(_leaf(inner, i == 0, columns, depth: depth + 1));
         }
         _description.add(')');
         terms.add(
@@ -468,9 +543,49 @@ final class GenAuthor extends Model {
         guarded: [],
         timestamps: false,
         globalScopes: [(q) => q.where('active', 1)],
+        scopes: {
+          'either': (q, args) =>
+              q.where('name', args[0]).orWhere('name', args[1]),
+        },
       );
   @override
   ModelDefinition<GenAuthor> get modelDefinition => GenAuthor.definition;
+}
+
+final class GenNestedScope extends Model {
+  static final ModelDefinition<GenNestedScope> definition =
+      ModelDefinition<GenNestedScope>(
+        table: 'gen_notes',
+        factory: GenNestedScope.new,
+        guarded: [],
+        timestamps: false,
+        softDeletes: true,
+        globalScopes: [
+          (q) => q.where('tenant_id', 1).scope('pick', ['k', 2]),
+        ],
+        scopes: {'pick': _pickScope()},
+        relations: _relations(),
+      );
+  @override
+  ModelDefinition<GenNestedScope> get modelDefinition =>
+      GenNestedScope.definition;
+}
+
+final class GenOrFirstScope extends Model {
+  static final ModelDefinition<GenOrFirstScope> definition =
+      ModelDefinition<GenOrFirstScope>(
+        table: 'gen_notes',
+        factory: GenOrFirstScope.new,
+        guarded: [],
+        timestamps: false,
+        softDeletes: true,
+        globalScopes: [(q) => q.orWhere('tenant_id', 3)],
+        scopes: {'pick': _pickScope()},
+        relations: _relations(),
+      );
+  @override
+  ModelDefinition<GenOrFirstScope> get modelDefinition =>
+      GenOrFirstScope.definition;
 }
 
 final class GenScoped extends Model {
