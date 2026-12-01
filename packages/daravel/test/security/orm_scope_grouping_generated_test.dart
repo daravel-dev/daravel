@@ -199,7 +199,6 @@ final class _Generated {
     this.scope,
     this.softDeletes,
     this.trash,
-    this.withoutScopes,
     this.description,
     this.hasOr,
   );
@@ -211,34 +210,41 @@ final class _Generated {
   final _Pred? scope;
   final bool softDeletes;
 
-  /// `default`, `with` (withTrashed) or `only` (onlyTrashed).
-  final String trash;
+  /// The trash flag calls made, in order (`withTrashed`, `onlyTrashed`,
+  /// `withoutTrashed`, `withoutGlobalScopes`).
+  final List<String> trash;
 
   /// Whether `withoutGlobalScopes()` was called.
-  final bool withoutScopes;
+  bool get withoutScopes => trash.contains('withoutGlobalScopes');
   final String description;
   final bool hasOr;
 
+  /// Laravel's effect of the calls: onlyTrashed and withoutTrashed add a
+  /// condition that stays; withTrashed, onlyTrashed, withoutTrashed and
+  /// withoutGlobalScopes drop the default `deleted_at IS NULL`. forceDelete
+  /// drops it too; restore writes the soft deleted rows only.
   bool? intended(Map<String, Object?> row, _Write write) {
     var result = _evaluate(terms)(row);
     if (!withoutScopes && scope != null) {
       result = _and(result, scope!(row));
     }
+    if (!softDeletes) {
+      return result;
+    }
     final deleted = row['deleted_at'] != null;
-    // forceDelete keeps onlyTrashed and otherwise reads every row; restore
-    // writes soft deleted rows only.
-    final mode = switch (write) {
-      _Write.forceDelete => trash == 'only' ? 'only' : 'with',
-      _Write.restore => 'only',
-      _ => trash,
-    };
-    if (softDeletes) {
-      if (mode == 'only') {
-        // onlyTrashed holds after withoutGlobalScopes too.
-        result = _and(result, deleted);
-      } else if (mode == 'default' && !withoutScopes) {
-        result = _and(result, !deleted);
-      }
+    final only = trash.contains('onlyTrashed') || write == _Write.restore;
+    final without = trash.contains('withoutTrashed');
+    final dropsDefault =
+        only ||
+        without ||
+        withoutScopes ||
+        trash.contains('withTrashed') ||
+        write == _Write.forceDelete;
+    if (only) {
+      result = _and(result, deleted);
+    }
+    if (without || !dropsDefault) {
+      result = _and(result, !deleted);
     }
     return result;
   }
@@ -295,20 +301,32 @@ final class _Generator {
     );
     final query = definition.query(db: db);
     _Pred? scopePred = scope;
-    final trash = _pick(['default', 'default', 'with', 'only']);
-    final withoutScopes = random.nextInt(4) == 0;
+    // Up to three trash flag calls, in any order, repeats allowed.
+    final trash = [
+      for (var i = random.nextInt(4); i > 0; i--)
+        _pick([
+          'withTrashed',
+          'onlyTrashed',
+          'withoutTrashed',
+          'withoutGlobalScopes',
+        ]),
+    ];
     final withoutNamed = variant == 1 && random.nextInt(3) == 0;
     // The flags are called before or after the conditions: neither order
     // changes the query.
     final flagsFirst = random.nextBool();
     void flags() {
-      if (trash == 'with') {
-        query.withTrashed();
-      } else if (trash == 'only') {
-        query.onlyTrashed();
-      }
-      if (withoutScopes) {
-        query.withoutGlobalScopes();
+      for (final call in trash) {
+        switch (call) {
+          case 'withTrashed':
+            query.withTrashed();
+          case 'onlyTrashed':
+            query.onlyTrashed();
+          case 'withoutTrashed':
+            query.withoutTrashed();
+          default:
+            query.withoutGlobalScopes();
+        }
       }
       if (withoutNamed) {
         query.withoutGlobalScope('tenant');
@@ -319,8 +337,8 @@ final class _Generator {
       scopePred = null;
     }
     _description.add(
-      'trash=$trash withoutGlobalScopes=$withoutScopes '
-      'withoutGlobalScope(tenant)=$withoutNamed flagsFirst=$flagsFirst',
+      'trash=$trash withoutGlobalScope(tenant)=$withoutNamed '
+      'flagsFirst=$flagsFirst',
     );
     if (flagsFirst) {
       flags();
@@ -339,7 +357,6 @@ final class _Generator {
       scopePred,
       softDeletes,
       trash,
-      withoutScopes,
       _description.join(' '),
       _hasOr,
     );
