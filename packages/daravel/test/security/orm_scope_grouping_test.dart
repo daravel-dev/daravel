@@ -636,6 +636,392 @@ void main() {
       },
     );
   });
+
+  group('trash flags', () {
+    test(
+      'onlyTrashed().forceDelete() deletes only soft deleted rows',
+      () async {
+        expect(
+          await _changedIds(db, () => notes().onlyTrashed().forceDelete()),
+          [3],
+        );
+      },
+    );
+
+    test('onlyTrashed().forceDelete() without a global scope', () async {
+      expect(
+        await _changedIds(
+          db,
+          () => SoftNote.definition.query(db: db).onlyTrashed().forceDelete(),
+        ),
+        [3, 4, 7],
+      );
+    });
+
+    test('where(...).onlyTrashed().forceDelete()', () async {
+      expect(
+        await _changedIds(
+          db,
+          () => SoftNote.definition
+              .query(db: db)
+              .where('title', 'like', 'made%')
+              .orWhere('title', 'like', 'other%')
+              .onlyTrashed()
+              .forceDelete(),
+        ),
+        [3, 4, 7],
+      );
+      expect(
+        await _changedIds(
+          db,
+          () => notes()
+              .where('title', 'like', 'other%')
+              .onlyTrashed()
+              .forceDelete(),
+        ),
+        isEmpty,
+      );
+    });
+
+    test('restore writes soft deleted rows only, whatever the flags', () async {
+      expect(await _changedIds(db, () => notes().withTrashed().restore()), [3]);
+      expect(
+        await _changedIds(
+          db,
+          () =>
+              SoftNote.definition.query(db: db).withoutGlobalScopes().restore(),
+        ),
+        [4, 7],
+      );
+    });
+
+    test('withoutGlobalScopes keeps onlyTrashed', () async {
+      for (final q in [
+        notes().withoutGlobalScopes().onlyTrashed(),
+        notes().onlyTrashed().withoutGlobalScopes(),
+        SoftNote.definition.query(db: db).withoutGlobalScopes().onlyTrashed(),
+      ]) {
+        expect(
+          q.toSql(),
+          'SELECT * FROM "notes" WHERE "notes"."deleted_at" IS NOT NULL',
+        );
+        expect(_titles(await q.get()), [
+          'made-t1-del',
+          'made-t2-del',
+          'other-t2-del',
+        ]);
+      }
+      expect(await notes().withoutGlobalScopes().count(), 9);
+      expect(await notes().withoutGlobalScopes().withTrashed().count(), 9);
+    });
+
+    test('forceDelete() leaves the query as it was', () async {
+      final q = notes().where('title', 'like', 'made%');
+      final before = q.toSql();
+      await q.forceDelete();
+      expect(q.toSql(), before);
+    });
+
+    test('restore() leaves the query as it was', () async {
+      final q = notes().where('title', 'like', 'made%');
+      final before = q.toSql();
+      await q.restore();
+      expect(q.toSql(), before);
+    });
+  });
+
+  group('scopes inside scopes', () {
+    test(
+      'a global scope ending in a local scope is grouped as a whole',
+      () async {
+        final q = NestedScopeNote.definition
+            .query(db: db)
+            .where('title', 'like', 'pub%')
+            .orWhere('kind', 'zzz');
+        expect(
+          q.toSql(),
+          'SELECT * FROM "notes" WHERE ("title" LIKE ? OR "kind" = ?) AND '
+          '"tenant_id" = ? AND ("title" LIKE ? OR "kind" = ?) AND '
+          '"notes"."deleted_at" IS NULL',
+        );
+        expect(_titles(await q.get()), ['pub-t1']);
+      },
+    );
+
+    test('a whereHas constraint ending in a local scope keeps the '
+        'correlation', () async {
+      final q = authors().whereHas('notes', (q) {
+        q.where('title', 'zzz').orWhere('title', 'pub-t1').scope('search', [
+          'made%',
+        ]);
+      });
+      expect(
+        q.toSql(),
+        'SELECT * FROM "authors" WHERE EXISTS (SELECT * FROM "notes" WHERE '
+        '"notes"."author_id" = "authors"."id" AND ("title" = ? OR "title" = ?) '
+        'AND ("title" LIKE ? OR "kind" = ?) AND "tenant_id" = ? AND '
+        '"notes"."deleted_at" IS NULL)',
+      );
+      expect(_titles(await q.get()), ['author2']);
+    });
+
+    test('a scope sees no condition written before it', () async {
+      final q = ReplacingNote.definition
+          .query(db: db)
+          .where('title', 'like', 'made%')
+          .orWhere('kind', 'public');
+      expect(
+        q.toSql(),
+        'SELECT * FROM "notes" WHERE ("title" LIKE ? OR "kind" = ?) AND '
+        '"tenant_id" = ?',
+      );
+      expect(_titles(await q.get()), ['made-t1', 'made-t1-del', 'pub-t1']);
+    });
+
+    test('a global scope starting with orWhere is joined with AND', () async {
+      final q = OrFirstNote.definition.query(db: db).where('author_id', 1);
+      expect(
+        q.toSql(),
+        'SELECT * FROM "notes" WHERE "author_id" = ? AND ("tenant_id" = ?)',
+      );
+      expect(_titles(await q.get()), ['made-t1', 'made-t1-del']);
+    });
+
+    test('a local scope starting with orWhere is joined with OR, as in '
+        'Laravel', () async {
+      final q = notes().where('author_id', 1).scope('orPublic');
+      expect(
+        q.toSql(),
+        'SELECT * FROM "notes" WHERE ("author_id" = ? OR ("kind" = ?)) AND '
+        '"tenant_id" = ? AND "notes"."deleted_at" IS NULL',
+      );
+      expect(_titles(await q.get()), ['made-t1', 'pub-t1']);
+    });
+
+    test('a slice with a whereNot and no OR is not wrapped', () {
+      final q = notes().tap(
+        (q) => q.builder.whereNot((QueryBuilder n) => n.where('kind', 'k')),
+      );
+      expect(
+        q.toSql(),
+        'SELECT * FROM "notes" WHERE NOT ("kind" = ?) AND "tenant_id" = ? AND '
+        '"notes"."deleted_at" IS NULL',
+      );
+    });
+  });
+
+  group('constraints starting with orWhere keep the correlation', () {
+    test('whereHas', () async {
+      final q = authors().whereHas(
+        'notes',
+        (q) => q.orWhere('title', 'pub-t1'),
+      );
+      expect(
+        q.toSql(),
+        'SELECT * FROM "authors" WHERE EXISTS (SELECT * FROM "notes" WHERE '
+        '"notes"."author_id" = "authors"."id" AND ("title" = ?) AND '
+        '"tenant_id" = ? AND "notes"."deleted_at" IS NULL)',
+      );
+      expect(_titles(await q.get()), ['author2']);
+    });
+
+    test('withCount, withExists and withSum', () async {
+      void constraint(ModelQuery<Model> q) => q.orWhere('title', 'pub-t1');
+      final rows = await authors()
+          .withCount({'notes': constraint})
+          .withExists({'notes': constraint})
+          .withSum({'notes': constraint}, 'id')
+          .orderBy('id')
+          .get();
+      expect(
+        [
+          for (final a in rows)
+            [
+              a.attributes['notes_count'],
+              a.attributes['notes_exists'],
+              a.attributes['notes_sum_id'],
+            ],
+        ],
+        [
+          [0, false, null],
+          [1, true, 8],
+          [0, false, null],
+        ],
+      );
+    });
+
+    test('whereHasMorph', () async {
+      final q = Comment.definition.query(db: db).whereHasMorph('commentable', [
+        Note.definition,
+      ], (q, _) => q.orWhere('title', 'other-t1'));
+      final rows = await q.get();
+      expect([for (final c in rows) c.attributes['id']], [2]);
+    });
+  });
+
+  group('the copy a run works on', () {
+    test('eager loads a global scope adds reach every read', () async {
+      ModelQuery<EagerNote> q() => EagerNote.definition.query(db: db);
+      void loaded(Iterable<Model> models) {
+        expect(models, isNotEmpty);
+        for (final m in models) {
+          expect(m.relationLoaded('author'), isTrue);
+        }
+      }
+
+      loaded(await q().get());
+      loaded([(await q().first())!]);
+      loaded((await q().paginate(perPage: 5, page: 1)).items);
+      loaded((await q().simplePaginate(perPage: 5, page: 1)).items);
+      loaded(
+        (await q().orderBy('id').cursorPaginate(perPage: 5, path: '/')).items,
+      );
+      final chunked = <Model>[];
+      await q().chunk(2, (models, _) {
+        chunked.addAll(models);
+        return null;
+      });
+      loaded(chunked);
+      final byId = <Model>[];
+      await q().chunkById(2, (models) {
+        byId.addAll(models);
+        return null;
+      });
+      loaded(byId);
+      loaded(await q().lazy(2).toList());
+    });
+
+    test('a self relation with soft deletes keeps its alias', () async {
+      final q = Category.definition.query(db: db).whereHas('children');
+      expect([for (final c in await q.get()) c.attributes['id']], [3]);
+      final counted = await Category.definition
+          .query(db: db)
+          .withCount('children')
+          .orderBy('id')
+          .get();
+      expect(
+        [for (final c in counted) c.attributes['children_count']],
+        [0, 1, 0],
+      );
+    });
+
+    test('an aliased table keeps its alias', () async {
+      final q = notes().aliasTable('n').where('n.author_id', 1);
+      expect(
+        q.toSql(),
+        'SELECT * FROM "notes" AS "n" WHERE "n"."author_id" = ? AND '
+        '"tenant_id" = ? AND "n"."deleted_at" IS NULL',
+      );
+      expect(_titles(await q.get()), ['made-t1']);
+    });
+
+    test('withRelationshipAutoloading survives the run', () async {
+      final models = await notes()
+          .withRelationshipAutoloading()
+          .orderBy('id')
+          .get();
+      expect(models.length, greaterThan(1));
+      await models.first.load('author');
+      expect(models[1].relationLoaded('author'), isTrue);
+    });
+  });
+}
+
+/// A global scope that adds its tenant condition, then a local scope.
+final class NestedScopeNote extends Model {
+  static final ModelDefinition<NestedScopeNote> definition =
+      ModelDefinition<NestedScopeNote>(
+        table: 'notes',
+        factory: NestedScopeNote.new,
+        guarded: [],
+        softDeletes: true,
+        timestamps: false,
+        globalScopes: [
+          (q) => q.where('tenant_id', 1).scope('search', ['made%']),
+        ],
+        scopes: {
+          'search': (q, args) =>
+              q.where('title', 'like', args[0]).orWhere('kind', 'public'),
+        },
+      );
+  @override
+  ModelDefinition<NestedScopeNote> get modelDefinition =>
+      NestedScopeNote.definition;
+}
+
+/// A global scope that removes the last condition it sees, then adds its own.
+final class ReplacingNote extends Model {
+  static final ModelDefinition<ReplacingNote> definition =
+      ModelDefinition<ReplacingNote>(
+        table: 'notes',
+        factory: ReplacingNote.new,
+        guarded: [],
+        timestamps: false,
+        globalScopes: [
+          (q) {
+            final wheres = q.builder.ast.wheres;
+            if (wheres.isNotEmpty) {
+              wheres.removeLast();
+            }
+            q.where('tenant_id', 1);
+          },
+        ],
+      );
+  @override
+  ModelDefinition<ReplacingNote> get modelDefinition =>
+      ReplacingNote.definition;
+}
+
+/// A global scope starting with orWhere.
+final class OrFirstNote extends Model {
+  static final ModelDefinition<OrFirstNote> definition =
+      ModelDefinition<OrFirstNote>(
+        table: 'notes',
+        factory: OrFirstNote.new,
+        guarded: [],
+        timestamps: false,
+        globalScopes: [(q) => q.orWhere('tenant_id', 1)],
+      );
+  @override
+  ModelDefinition<OrFirstNote> get modelDefinition => OrFirstNote.definition;
+}
+
+/// A global scope that adds an eager load.
+final class EagerNote extends Model {
+  static final ModelDefinition<EagerNote> definition =
+      ModelDefinition<EagerNote>(
+        table: 'notes',
+        factory: EagerNote.new,
+        guarded: [],
+        softDeletes: true,
+        timestamps: false,
+        globalScopes: [(q) => q.where('tenant_id', 1).with_('author')],
+        relations: {
+          'author': () => BelongsTo<Author>(
+            () => Author.definition,
+            foreignKey: 'author_id',
+          ),
+        },
+      );
+  @override
+  ModelDefinition<EagerNote> get modelDefinition => EagerNote.definition;
+}
+
+/// Categories with children of their own table, soft deleted.
+final class Category extends Model {
+  static final ModelDefinition<Category> definition = ModelDefinition<Category>(
+    table: 'categories',
+    factory: Category.new,
+    guarded: [],
+    softDeletes: true,
+    timestamps: false,
+    relations: {
+      'children': () =>
+          HasMany<Category>(() => Category.definition, foreignKey: 'parent_id'),
+    },
+  );
+  @override
+  ModelDefinition<Category> get modelDefinition => Category.definition;
 }
 
 final class Author extends Model {
@@ -667,6 +1053,7 @@ final class Note extends Model {
     scopes: {
       'search': (q, args) =>
           q.where('title', 'like', args[0]).orWhere('kind', 'public'),
+      'orPublic': (q, args) => q.orWhere('kind', 'public'),
     },
     relations: {
       'author': () =>
@@ -788,6 +1175,24 @@ Future<DatabaseManager> _database() async {
     t.string('commentable_type');
     t.integer('commentable_id');
   });
+  await schema.create('categories', (t) {
+    t.id();
+    t.integer('parent_id').nullable();
+    t.timestamp('deleted_at').nullable();
+  });
+  // 1 has only a deleted child (2); 3 has a live child (4).
+  for (final (id, parent, deleted) in [
+    (1, null, false),
+    (2, 1, true),
+    (3, null, false),
+    (4, 3, false),
+  ]) {
+    await db.table('categories').insert({
+      'id': id,
+      'parent_id': parent,
+      'deleted_at': deleted ? '2026-01-01 00:00:00' : null,
+    });
+  }
   for (final (id, name) in [(1, 'author1'), (2, 'author2'), (3, 'author3')]) {
     await db.table('authors').insert({'id': id, 'name': name});
   }
