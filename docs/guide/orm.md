@@ -185,6 +185,13 @@ final users = await User.query()
     .get();
 ```
 
+The constraint comes after the condition that ties the related row to its
+parent, in parentheses when it holds an `OR`, as Laravel's `callScope` puts
+it: `whereHas('posts', (q) => q.where(a).orWhere(b))` reads `EXISTS (...
+WHERE posts.user_id = users.id AND (a OR b))`, and the related model's
+scopes follow. The constraints of `whereHasMorph`, `withCount` and the
+other aggregates are grouped the same way.
+
 A relation to the same model (`Category` with `parent` and `children`, users
 following users) works too: the inner table gets an alias, as Laravel's
 `laravel_reserved_N`, so `whereHas('children')` compares a child with its
@@ -294,10 +301,21 @@ listed types, where Laravel reads the distinct types from the table.
 ## Scopes, soft deletes and events
 
 - Local scopes (`scopes:`) are called with `query.scope('published')`;
-  `globalScopes:` apply to every query.
+  `globalScopes:` and `namedGlobalScopes:` apply to every query. As
+  Laravel's `callScope` does, the conditions written before a scope and the
+  scope's own conditions are each put in parentheses when they hold an
+  `OR`, so a scope holds for every branch of the query:
+  `where(a).orWhere(b)` on a model with a global scope `s` reads
+  `(a OR b) AND s`, and a local scope `c OR d` after `where(a)` reads
+  `a AND (c OR d)`. The global scopes are applied to a copy of the query
+  each time it runs, so a query can be extended and run again.
 - With `softDeletes: true`, `delete()` sets `deleted_at`, queries skip
-  deleted rows, and `withTrashed()`, `onlyTrashed()`, `restore()` and
-  `forceDelete()` work as in Laravel.
+  deleted rows (the `deleted_at IS NULL` condition is grouped like a global
+  scope), and `withTrashed()`, `onlyTrashed()`, `restore()` and
+  `forceDelete()` work as in Laravel, with two differences: `onlyTrashed()`
+  holds for the whole query whatever the call order, and `forceDelete()` on
+  a query keeps the global scopes, which Laravel's builder `forceDelete`
+  leaves out.
 - Observers (`observers:`) receive `creating`, `created`, `updating`,
   `updated`, `saving`, `saved`, `deleting`, `deleted`, `restoring`,
   `restored` and the force-delete events; returning `false` from a `*ing`
