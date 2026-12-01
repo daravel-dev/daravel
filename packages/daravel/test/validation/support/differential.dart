@@ -1200,6 +1200,9 @@ const List<String> _starKeys = [
   '*.v',
   'a.*.b',
 ];
+// Keys that hold an asterisk and are not one: `confirmed` on them reads a
+// key in which the asterisk is replaced.
+const List<String> _starredKeys = ['a*', '*a', 'x*y', '**', 'k*1', '0*'];
 const List<String> _emptyKeys = ['', ' '];
 const List<String> _slashKeys = [
   r'\',
@@ -1392,8 +1395,10 @@ final class CaseGenerator {
   DiffCase next() {
     _features = {};
     final roll = _r.nextInt(100);
-    final made = roll < 64
+    final made = roll < 60
         ? _fuzz()
+        : roll < 64
+        ? _confirming()
         : roll < 90
         ? _ofCatalog()
         : _ofSeed();
@@ -1734,7 +1739,7 @@ final class CaseGenerator {
   String _dependent(String ruleKey, List<List<String>> paths) {
     String p() => other(ruleKey, paths);
     String v() => _pick(_ruleValues);
-    final text = switch (_r.nextInt(46)) {
+    final text = switch (_r.nextInt(48)) {
       0 => 'required_if:${p()},${v()}',
       1 => 'required_if:${p()},${v()},${v()}',
       2 => 'required_unless:${p()},${v()}',
@@ -1779,6 +1784,9 @@ final class CaseGenerator {
       40 =>
         '${_pick(['after', 'before', 'after_or_equal', 'before_or_equal', 'date_equals'])}:${p()}',
       41 => 'boolean',
+      // The column is the last part of the rule key.
+      46 => 'unique:$rulesTable',
+      47 => 'exists:$rulesTable',
       _ => 'exclude_without:${p()},${p()}',
     };
     final name = text.split(':').first;
@@ -1789,6 +1797,8 @@ final class CaseGenerator {
           ? 'rule distinct or in_array'
           : name == 'confirmed'
           ? 'rule confirmed'
+          : (name == 'unique' || name == 'exists') && !text.contains(',')
+          ? 'rule unique or exists without a column'
           : 'rule that names another field',
     );
     return text;
@@ -1870,6 +1880,15 @@ final class CaseGenerator {
     if (_chance(14)) {
       specs.insert(_r.nextInt(specs.length + 1), _probe(ruleKey, paths));
     }
+    // Without a column, `unique` and `exists` read the last part of the
+    // rule key: a wildcard there is the key of the attribute.
+    if (ruleKey.split('.').last == '*' && _chance(20)) {
+      _features.add('rule unique or exists without a column');
+      specs.insert(
+        _r.nextInt(specs.length + 1),
+        Dsl('${_pick(['unique', 'exists'])}:$rulesTable'),
+      );
+    }
     return specs;
   }
 
@@ -1943,6 +1962,64 @@ final class CaseGenerator {
       names[key] = _pick(_attributeNames);
     }
     return names;
+  }
+
+  // Keys that hold an asterisk, each beside its `_confirmation`, under a
+  // rule key whose wildcard meets them: `confirmed` writes the key it
+  // reads from the attribute, and reads it back.
+  DiffCase _confirming() {
+    _features.add('confirmed on a key holding an asterisk');
+    Map<String, Object?> pairs() {
+      final map = <String, Object?>{};
+      for (var n = 1 + _r.nextInt(3); n > 0; n--) {
+        final key = _pick(_starredKeys);
+        final value = _pick<Object?>(['x', 'y', '1', 1]);
+        map[key] = value;
+        if (_chance(85)) {
+          map['${key}_confirmation'] = _chance(80) ? value : _pick(['x', 'z']);
+        }
+      }
+      if (_chance(40)) {
+        map[key()] = _leaf();
+      }
+      return map;
+    }
+
+    final Map<String, Object?> data;
+    final String ruleKey;
+    if (_chance(30)) {
+      data = pairs();
+      ruleKey = '*';
+    } else {
+      final parent = _pick(['items', 'a', '0', '*', 'k.1']);
+      final inList = _chance(30);
+      data = {
+        parent: inList ? [pairs(), pairs()] : pairs(),
+      };
+      ruleKey = inList ? '$parent.*.*' : _pick(['$parent.*', '*.*']);
+    }
+    final found = paths(data);
+    final rules = <String, List<RuleSpec>>{
+      ruleKey: [
+        if (_chance(20)) const Dsl('bail'),
+        const Dsl('confirmed'),
+        if (_chance(30)) Dsl(_pick(_plainRules)),
+        if (_chance(20)) _probe(ruleKey, found),
+      ],
+    };
+    if (_chance(25)) {
+      final extra = pattern(found);
+      rules.putIfAbsent(extra, () => ruleList(extra, found));
+    }
+    return DiffCase(
+      kind: 'fuzz',
+      data: data,
+      rules: rules,
+      messages: _chance(20) ? _messages(data, rules) : const {},
+      attributes: _chance(20) ? _attributes(data, rules, found) : const {},
+      stopOnFirstFailure: _chance(10),
+      features: _features,
+    );
   }
 
   DiffCase _fuzz() {
