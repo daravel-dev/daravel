@@ -576,6 +576,9 @@ final class Response {
   /// Copy with a different [status].
   Response withStatus(int status) => _copyWith(status: status);
 
+  /// A copy with [body] instead of this response's.
+  Response withBody(ResponseBody body) => _copyWith(body: body);
+
   /// Copy with a `Set-Cookie` header added (Laravel's `withCookie`), in
   /// the format Laravel writes. [maxAge] `null` makes a session cookie;
   /// the defaults are Laravel's (`path=/`, `httponly`, `samesite=lax`).
@@ -632,23 +635,27 @@ final class Response {
     );
   }
 
-  Response _copyWith({int? status, Headers? headers, Object? exception}) =>
-      Response(
-        status: status ?? this.status,
-        headers: headers ?? this.headers,
-        body: body,
-        contentLengthOverride: contentLengthOverride,
-        webSocket: webSocket,
-        webSocketCompression: webSocketCompression,
-        webSocketMaxPayloadBytes: webSocketMaxPayloadBytes,
-        webSocketMaxBufferedBytes: webSocketMaxBufferedBytes,
-        webSocketSlowClientCode: webSocketSlowClientCode,
-        webSocketDrainSpread: webSocketDrainSpread,
-        webSocketAssembleTimeout: webSocketAssembleTimeout,
-        webSocketControlFrameBurst: webSocketControlFrameBurst,
-        webSocketControlFramesPerSecond: webSocketControlFramesPerSecond,
-        exception: exception ?? this.exception,
-      );
+  Response _copyWith({
+    int? status,
+    Headers? headers,
+    Object? exception,
+    ResponseBody? body,
+  }) => Response(
+    status: status ?? this.status,
+    headers: headers ?? this.headers,
+    body: body ?? this.body,
+    contentLengthOverride: contentLengthOverride,
+    webSocket: webSocket,
+    webSocketCompression: webSocketCompression,
+    webSocketMaxPayloadBytes: webSocketMaxPayloadBytes,
+    webSocketMaxBufferedBytes: webSocketMaxBufferedBytes,
+    webSocketSlowClientCode: webSocketSlowClientCode,
+    webSocketDrainSpread: webSocketDrainSpread,
+    webSocketAssembleTimeout: webSocketAssembleTimeout,
+    webSocketControlFrameBurst: webSocketControlFrameBurst,
+    webSocketControlFramesPerSecond: webSocketControlFramesPerSecond,
+    exception: exception ?? this.exception,
+  );
 
   /// Collects the body as bytes (consumes stream bodies).
   Future<List<int>> bodyBytes() async {
