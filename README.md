@@ -480,6 +480,7 @@ The monorepo is a Dart pub workspace:
 | [`packages/daravel_teobiefy`](packages/daravel_teobiefy) | Encrypted API payloads compatible with teobiefy's protocol v1 on Laravel |
 | [`packages/daravel_s3`](packages/daravel_s3) | S3, Cloudflare R2 and MinIO storage disk: pure Dart SigV4, multipart streaming, presigned URLs |
 | [`packages/daravel_scout`](packages/daravel_scout) | Laravel Scout on the database: `LIKE`, full text, and semantic and hybrid search on pgvector or MariaDB |
+| [`packages/daravel_mcp`](packages/daravel_mcp) | Model Context Protocol servers (`laravel/mcp`): tools validated by rules, resources, templates and prompts over Streamable HTTP and stdio |
 | [`packages/daravel_redis`](packages/daravel_redis) | Redis and Valkey for several servers: cache, locks, rate limits, queues, broadcasting |
 | [`packages/daravel_sqlite`](packages/daravel_sqlite) | SQLite driver package (`db:install sqlite`) |
 | [`packages/daravel_postgres`](packages/daravel_postgres) | PostgreSQL driver package (`db:install pgsql`) |
@@ -487,6 +488,7 @@ The monorepo is a Dart pub workspace:
 | [`apps/virtual_classroom`](apps/virtual_classroom) | Example application: scheduled lessons in LiveKit rooms, Google Calendar invitations, roles, query filters, activity log |
 | [`apps/websocket_demo`](apps/websocket_demo) | Example application: a chat with rooms over WebSockets and `Broadcast`, an echo socket, and an HTTP endpoint that pushes to the sockets |
 | [`apps/cat_exam_demo`](apps/cat_exam_demo) | Example application: a computer-assisted test with a device lock per candidate, autosaved answers, a server-side timer, instant scoring and ranking, in English and Indonesian |
+| [`apps/mcp_demo`](apps/mcp_demo) | Example application: a public stateless MCP knowledge server and a token-protected workspace server with validated tools, policies, transactions, progress, resources and prompts |
 
 The packages published on pub.dev ([`daravel`](https://pub.dev/packages/daravel),
 [`dartisan_cli`](https://pub.dev/packages/dartisan_cli),

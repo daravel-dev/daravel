@@ -387,6 +387,28 @@ const List<PackageManifest> officialPackages = [
     ],
   ),
   PackageManifest(
+    package: 'daravel_mcp',
+    title: 'MCP servers',
+    category: 'API',
+    description:
+        "Model Context Protocol servers (laravel/mcp): tools validated by "
+        'rules, resources and prompts over Streamable HTTP and stdio',
+    aliases: ['mcp', 'laravel-mcp', 'model-context-protocol', 'ai-tools'],
+    registration: ['.withMcp()'],
+    commands: 'mcpAppCommands',
+    env: [
+      'MCP_ALLOWED_ORIGINS=',
+      'MCP_SESSION_STORE=process',
+      'MCP_SESSION_TTL=2h',
+    ],
+    next: [
+      'final shop = McpServerDefinition(name: \'shop\', tools: [...]); '
+          'list it in .withMcp(servers: [shop])',
+      "router.mcp('/mcp', server: shop).middleware(['auth:token'])",
+      'dartisan mcp:app shop   # the same server over stdio',
+    ],
+  ),
+  PackageManifest(
     package: 'daravel_livekit',
     title: 'LiveKit',
     category: 'Media',

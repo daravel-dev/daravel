@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:a5aa679506fa -->
+<!-- source: README.md sha256:20d4565df06d -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/svg/daravel-logo-horizontal-on-dark.svg">
@@ -486,6 +486,7 @@ Monorepo ini adalah pub workspace Dart:
 | [`packages/daravel_teobiefy`](packages/daravel_teobiefy) | Payload API terenkripsi yang kompatibel dengan protokol teobiefy v1 di Laravel |
 | [`packages/daravel_s3`](packages/daravel_s3) | Disk penyimpanan S3, Cloudflare R2, dan MinIO: SigV4 Dart murni, streaming multipart, presigned URL |
 | [`packages/daravel_scout`](packages/daravel_scout) | Laravel Scout di database: `LIKE`, full text, serta pencarian semantik dan hybrid di pgvector atau MariaDB |
+| [`packages/daravel_mcp`](packages/daravel_mcp) | Server Model Context Protocol (`laravel/mcp`): tool yang divalidasi dengan rule, resource, template, dan prompt lewat Streamable HTTP dan stdio |
 | [`packages/daravel_redis`](packages/daravel_redis) | Redis dan Valkey untuk beberapa server: cache, lock, rate limit, queue, broadcasting |
 | [`packages/daravel_sqlite`](packages/daravel_sqlite) | Paket driver SQLite (`db:install sqlite`) |
 | [`packages/daravel_postgres`](packages/daravel_postgres) | Paket driver PostgreSQL (`db:install pgsql`) |
@@ -493,6 +494,7 @@ Monorepo ini adalah pub workspace Dart:
 | [`apps/virtual_classroom`](apps/virtual_classroom) | Aplikasi contoh: jadwal pelajaran di room LiveKit, undangan Google Calendar, role, query filter, activity log |
 | [`apps/websocket_demo`](apps/websocket_demo) | Aplikasi contoh: chat dengan room lewat WebSocket dan `Broadcast`, socket echo, serta endpoint HTTP yang mendorong pesan ke socket |
 | [`apps/cat_exam_demo`](apps/cat_exam_demo) | Aplikasi contoh: ujian berbasis komputer dengan kunci perangkat per peserta, jawaban tersimpan otomatis, timer di server, skor dan peringkat seketika, dalam bahasa Inggris dan Indonesia |
+| [`apps/mcp_demo`](apps/mcp_demo) | Aplikasi contoh: server MCP pengetahuan publik yang stateless dan server workspace yang dilindungi token, dengan tool tervalidasi, policy, transaksi, progres, resource, dan prompt |
 
 Paket yang diterbitkan di pub.dev ([`daravel`](https://pub.dev/packages/daravel),
 [`dartisan_cli`](https://pub.dev/packages/dartisan_cli),

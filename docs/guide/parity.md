@@ -257,6 +257,25 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `FilterMacroRegistry::register('phone', fn ...)` | `FilterMacroRegistry.register('phone', (q, value, param, request) {...})` |  |
 | `php artisan make:query-filter PostQueryFilter` | `dartisan make:query-filter Post` | Registered in bootstrap/query_filters.dart (no reflection). |
 
+## MCP servers (daravel_mcp)
+
+| Laravel | Daravel | Notes |
+| :-- | :-- | :-- |
+| `class WeatherServer extends Server { protected array $tools = [...]; }` | `McpServerDefinition(name: 'weather', tools: [...])` | A value, not a subclass: name, version, instructions, tools, resources, resourceTemplates and prompts. |
+| `Mcp::web('/mcp/weather', WeatherServer::class)` | `router.mcp('/mcp/weather', server: weather)` | Streamable HTTP; a RouteEntry, so ->middleware(['auth:sanctum']) is .middleware(['auth:token']). stateless: true keeps no session. |
+| `Mcp::local('weather', WeatherServer::class)` | `withMcp(servers: [weather]) + dartisan mcp:app weather` | stdio, with mcpAppCommands in bootstrap/commands.dart. |
+| `class CurrentWeather extends Tool { public function handle(Request $request) }` | `final class CurrentWeather extends McpServerTool { handle(ValidatedData input, McpContext context) }` | **async**; Explicit name (no class-name derivation without reflection). |
+| `public function schema(JsonSchema $schema): array` | `Map<String, Object> get rules => {'city': 'required\|string'}` | Rules are the inputSchema (rulesToJsonSchema) and are validated before handle; Laravel validates inside handle with $request->validate(). |
+| `#[IsReadOnly] #[IsDestructive] #[IsIdempotent] #[IsOpenWorld]` | `McpToolAnnotations(readOnlyHint: true, ...)` |  |
+| `public function shouldRegister(Request $request): bool` | `FutureOr<bool> authorize(McpContext context)` | Hidden from tools/list and unknown to tools/call when it says no. |
+| `Response::text('...') / Response::error('...')` | `McpToolResult.text('...') / McpToolResult.error('...')` |  |
+| `Response::structured([...])` | `McpToolResult.structured({...})` | structuredContent, with its JSON as text for older clients. |
+| `class WeatherGuidelines extends Resource` | `final class WeatherGuidelines extends McpServerResource` | **async** |
+| `class WeatherForecast extends Resource implements HasUriTemplate` | `final class WeatherForecast extends McpServerResourceTemplate` | {name} and {+name} (RFC 6570 levels 1-2); the variables are validated by rules. |
+| `class DescribeWeather extends Prompt { public function arguments(): array }` | `final class DescribeWeather extends McpServerPrompt { rules }` | Arguments are the top-level rule keys. |
+| `Response::notification('...') / streaming generators` | `context.progress(1, total: 3) / context.log(McpLogLevel.info, data)` | The POST response becomes a server-sent event stream at the first notification. |
+| `WeatherServer::tool(CurrentWeather::class, [...])->assertOk()` | `(await McpTestClient(client).callTool('current_weather', {...})).assertToolSucceeded()` | **async**; package:daravel_mcp/testing.dart, over TestClient (socket transport too). |
+
 ## Validation
 
 | Laravel | Daravel | Notes |
