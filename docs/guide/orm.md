@@ -330,11 +330,10 @@ listed types, where Laravel reads the distinct types from the table.
   conditions written before it (one that removes a condition finds an
   empty list: `wheres.removeLast()` throws), and a global scope that ends
   in a local scope (`q.where('team_id', id).scope('active')`) is grouped
-  as a whole. A scope that throws leaves the query with exactly the
-  conditions it had before.
-  A global scope that starts with `orWhere` is still joined with `AND`.
-  These two are stricter than Laravel, where the inner scope's group and
-  a leading `OR` reach the query's own conditions.
+  as a whole. A global scope that starts with `orWhere` is still joined
+  with `AND`. These two are stricter than Laravel, where the inner scope's
+  group and a leading `OR` reach the query's own conditions. A scope that
+  throws leaves the query with exactly the conditions it had before.
 - An `OR` written inside raw SQL (`whereRaw('a = ? OR b = ?')`) cannot be
   seen: write it in parentheses (`whereRaw('(a = ? OR b = ?)')`), or the
   scopes hold for its last branch only, as in Laravel.
