@@ -11,25 +11,40 @@ match Laravel more closely.
 
 ## Unreleased
 
-A patch: one fix, with the API it needs. Upgrade every application
-served by Daravel's HTTP server: the server now keeps serving when a
-response cannot be written whole or when an error reaches no request,
-and logs and counts both. A request line whose method is `HEAD` in
-another spelling (`head`, `Head`) is now a `GET`, answered with its body.
-
 ### Added
 
 ### Changed
 
 **Upgrading can change what an application sees:**
 
-- New public names: `ServerEngine.writeFailures` and `ServerEngine.uncaughtErrors`, the optional constructor parameters and fields `ServerEngine.onWriteFailure` and `ServerEngine.onUncaughtError`, and, for tests, `ServerEngine.zone`, `ServerEngine.writeFailureText` and `ServerEngine.writeFailureTextLength`.
-- New public name: the optional named parameter `sinkZone` of `Response.writeTo`.
-- New public names: `AppMetrics.writeFailures`, `AppMetrics.uncaughtErrors`, `AppMetrics.recordWriteFailure` and `AppMetrics.recordUncaughtError`, and the metrics `http_response_write_failures_total{worker}` and `http_server_uncaught_errors_total{worker}`.
+### Fixed
+
+## 1.27.9
+
+A patch: one fix, with the API it needs. Upgrade every application
+served by Daravel's HTTP server: the server now keeps serving when a
+response cannot be written whole or when an error reaches no request,
+and logs and counts both. A request line whose method is `HEAD` in
+another spelling (`head`, `Head`) is now a `GET`, answered with its body.
+
+### Security
+
+- The HTTP server keeps serving when a response cannot be written whole or when an error reaches no request: each failed write and each such error is logged and counted (`ServerEngine.writeFailures`, `ServerEngine.uncaughtErrors`).
 
 ### Fixed
 
-- Security: the HTTP server keeps serving when a response cannot be written whole or when an error reaches no request: each failed write and each such error is logged and counted (`ServerEngine.writeFailures`, `ServerEngine.uncaughtErrors`).
+- A response that cannot be written whole (a stream that does not match its declared length, a source that fails, a response that cannot be ended) is a failed write of its request: logged once as `Failed to write response` with the type of the error and the first line of its text (200 characters at most, without what `dart:io` quotes of the response in it and without a URL), counted in `ServerEngine.writeFailures` and `http_response_write_failures_total{worker}`, its request terminated as any other, and its connection closed.
+
+### Changed
+
+- The method of a request decides whether its response has a body as the socket does: only a request line that says exactly `HEAD` is a `HEAD` request, answered with the headers of the `GET` and no body. Any other spelling of it (`head`, `Head`) is a `GET`: routed and answered as one, with its body, and `Request.method` and `Request.originalMethod` say `GET`; other methods are upper-cased as `get` is. A request that only `Request.overrideMethod` makes a `HEAD` keeps its body.
+- An error nothing in the server caught is logged at `error` (`Uncaught error in the server's zone`, with its stack trace; at most one line a second, which says how many more came since the last one), counted in `ServerEngine.uncaughtErrors` and `http_server_uncaught_errors_total{worker}`, and the server goes on serving, in every worker isolate. An `OutOfMemoryError` or a `StackOverflowError` is counted and handed on to the zone around the server's, where it ends the isolate: its text is then on the error output, and its line is in the log when the isolate lives long enough to write it. A request reports its own errors (`Uncaught asynchronous error in request`), and a failure to bind is thrown by `serve()`.
+
+**Upgrading can change what an application sees:**
+
+- New public names: `ServerEngine.writeFailures` and `ServerEngine.uncaughtErrors`, the optional constructor parameters and fields `ServerEngine.onWriteFailure` and `ServerEngine.onUncaughtError`, and, for tests, `ServerEngine.zone`, `ServerEngine.writeFailureText` and `ServerEngine.writeFailureTextLength`.
+- New public name: the optional named parameter `sinkZone` of `Response.writeTo`.
+- New public names: `AppMetrics.writeFailures`, `AppMetrics.uncaughtErrors`, `AppMetrics.recordWriteFailure` and `AppMetrics.recordUncaughtError`, and the metrics `http_response_write_failures_total{worker}` and `http_server_uncaught_errors_total{worker}`.
 
 ## 1.27.8
 
