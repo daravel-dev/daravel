@@ -656,6 +656,14 @@ simple pagination, and cursors encoded like Laravel's `Cursor::encode()` so
 a cursor issued by either framework works in the other. Use
 `withQueryString()` or `appends({...})` to keep extra query parameters.
 
+`cursorPaginate()` and `chunkById()` add their bound (`id > ?`, the cursor
+conditions) after the query's conditions, and put those in parentheses
+first when they are joined by `orWhere` (or another `or*` method):
+`(a OR b) AND id > ?`, so every page continues after the previous one.
+Laravel adds the bound after them as they are. An `OR` written inside raw
+SQL (`whereRaw`) cannot be seen: write it in parentheses, or the walk can
+repeat pages.
+
 ## Laravel equivalents
 
 More of Laravel that this works with, and the API to look up on pub.dev.
