@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/orm.md`.
-const String pageIdOrm = r'''<!-- source: orm.md sha256:1d1e4df0e128 -->
+const String pageIdOrm = r'''<!-- source: orm.md sha256:7bf230e93ff7 -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -414,11 +414,11 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   ditulis sebelumnya (scope yang menghapus kondisi mendapati daftar kosong:
   `wheres.removeLast()` melempar error), dan global scope yang diakhiri
   local scope (`q.where('team_id', id).scope('active')`) dikelompokkan
-  sebagai satu kesatuan. Scope yang melempar error meninggalkan query
-  dengan kondisi yang persis sama seperti sebelumnya. Global scope yang diawali `orWhere` tetap digabung dengan
-  `AND`. Kedua hal ini lebih ketat daripada di Laravel, tempat kelompok
-  scope di dalamnya dan `OR` di awal dapat menjangkau kondisi query itu
-  sendiri.
+  sebagai satu kesatuan. Global scope yang diawali `orWhere` tetap
+  digabung dengan `AND`. Kedua hal ini lebih ketat daripada di Laravel,
+  tempat kelompok scope di dalamnya dan `OR` di awal dapat menjangkau
+  kondisi query itu sendiri. Scope yang melempar error meninggalkan query
+  dengan kondisi yang persis sama seperti sebelumnya.
 - `OR` yang ditulis di dalam SQL mentah (`whereRaw('a = ? OR b = ?')`)
   tidak dapat dikenali: tulis di dalam tanda kurung
   (`whereRaw('(a = ? OR b = ?)')`), atau scope hanya berlaku untuk cabang
