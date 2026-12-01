@@ -197,6 +197,8 @@ void main() {
       'rule exclude*',
       'rule distinct or in_array',
       'rule confirmed',
+      'rule unique or exists without a column',
+      'confirmed on a key holding an asterisk',
       'probe of the context',
       'deep, a probe in every rule list',
       'forEach',
@@ -224,13 +226,44 @@ void main() {
 
 /// Inputs in which an attribute, written out as its dotted form, is read
 /// back as another place than the one it was found at: a key that is an
-/// asterisk or holds one, a key that holds a dot. Each one as it is.
+/// asterisk or holds one, a key that holds a dot. Each one as it is. The
+/// last ones name no column for `unique` and `exists`, which then read the
+/// last part of the rule key, a wildcard.
 List<DiffCase> _readBackCases() => [
   DiffCase(
     kind: 'seed',
     data: {'a*': 'x', 'a*_confirmation': 'x'},
     rules: {
       '*': [const Dsl('confirmed')],
+    },
+  ),
+  DiffCase(
+    kind: 'seed',
+    data: {
+      'items': {'a*': 'x', 'a*_confirmation': 'x', 'b': 'y'},
+    },
+    rules: {
+      'items.*': [const Dsl('confirmed')],
+    },
+  ),
+  DiffCase(
+    kind: 'seed',
+    data: {
+      '01': {'00': 'x', 'code': 'row1'},
+    },
+    rules: {
+      '01.*': [const Dsl('unique:$rulesTable')],
+    },
+  ),
+  DiffCase(
+    kind: 'seed',
+    data: {
+      'items': [
+        {'code': 'row1'},
+      ],
+    },
+    rules: {
+      'items.*.*': [const Dsl('exists:$rulesTable')],
     },
   ),
   DiffCase(
