@@ -309,10 +309,17 @@ final class Container {
   /// goes there and the call completes with what [body] gives, once it has
   /// finished. Without it, one raised while [body] still runs fails the call
   /// at once (the body keeps running); later ones are printed.
+  ///
+  /// [holdOpen], called with what [body] returned, may give a future that
+  /// keeps the scope alive after the call completes: the caller gets the
+  /// result at once and the scope is disposed when that future completes
+  /// (`Application.handle` holds a request's scope while its streamed body
+  /// is read, as the server engine does).
   Future<R> runScoped<R>(
     String scopeName,
     FutureOr<R> Function(Scope scope) body, {
     void Function(Object error, StackTrace stackTrace)? onUncaughtError,
+    Future<void>? Function(R result)? holdOpen,
   }) {
     final scope = Scope._(scopeName, this);
     final completer = Completer<R>();
@@ -338,6 +345,19 @@ final class Container {
           } catch (error, stackTrace) {
             failure = error;
             failureTrace = stackTrace;
+          }
+          final hold = failure == null ? holdOpen?.call(result) : null;
+          if (hold != null) {
+            // The caller gets the result now; the scope lives on until
+            // [hold] completes (a streamed body being read).
+            if (!completer.isCompleted) {
+              completer.complete(result);
+            }
+            try {
+              await hold;
+            } catch (error, stackTrace) {
+              reportUncaught(error, stackTrace);
+            }
           }
           // Dispose before releasing the caller so that per-scope resources are
           // gone by the time `await runScoped(...)` resumes.
