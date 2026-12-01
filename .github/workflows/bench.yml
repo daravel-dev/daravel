@@ -42,6 +42,9 @@ jobs:
       - name: Resolve workspace
         run: dart pub get
 
+      - name: SQLite library of package:sqlite3 (kept between runs, one retry)
+        uses: ./.github/actions/sqlite3-prebuilt
+
       - name: Run benchmarks
         working-directory: bench
         run: |
