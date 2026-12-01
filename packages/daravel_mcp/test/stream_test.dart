@@ -1,0 +1,226 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:daravel/daravel.dart';
+import 'package:daravel_mcp/daravel_mcp.dart';
+import 'package:daravel_mcp/testing.dart';
+import 'package:daravel_test/daravel_test.dart';
+import 'package:test/test.dart';
+
+import 'support.dart';
+
+/// Reads a server-sent event stream as it arrives.
+final class EventReader {
+  EventReader(Stream<List<int>> bytes) {
+    _subscription = bytes
+        .transform(utf8.decoder)
+        .listen(
+          (chunk) {
+            _text.write(chunk);
+            _changed.add(null);
+          },
+          onDone: () {
+            done = true;
+            _changed.add(null);
+          },
+        );
+  }
+
+  late final StreamSubscription<String> _subscription;
+  final StringBuffer _text = StringBuffer();
+  final StreamController<void> _changed = StreamController<void>.broadcast();
+  bool done = false;
+
+  String get text => _text.toString();
+
+  /// The `message` events so far: (id, JSON).
+  List<(String?, Map<String, Object?>)> get events => [
+    for (final block in text.split('\n\n'))
+      if (block.contains('data: {'))
+        (
+          RegExp(r'^id: (.*)$', multiLine: true).firstMatch(block)?[1],
+          jsonDecode(
+            RegExp(r'^data: (.*)$', multiLine: true).firstMatch(block)![1]!,
+          ) as Map<String, Object?>,
+        ),
+  ];
+
+  Future<void> waitFor(bool Function() condition) async {
+    final deadline = DateTime.now().add(const Duration(seconds: 10));
+    while (!condition()) {
+      if (DateTime.now().isAfter(deadline)) {
+        fail('Timed out; the stream so far:\n$text');
+      }
+      await _changed.stream.first.timeout(
+        const Duration(milliseconds: 200),
+        onTimeout: () {},
+      );
+    }
+  }
+
+  Future<void> cancel() => _subscription.cancel();
+}
+
+void main() {
+  late Application app;
+  late McpServerDefinition server;
+
+  setUp(() async {
+    server = testServer();
+    app = buildApp(server: server);
+    await app.boot();
+  });
+
+  tearDown(() => app.shutdown());
+
+  Future<void> push(String sessionId, String text) => app.run(
+    () => Mcp.notify(
+      server,
+      sessionId,
+      'notifications/message',
+      params: {'level': 'info', 'data': text},
+    ),
+  );
+
+  Future<Response> open(String sessionId, {String? lastEventId}) => app.handle(
+    Request.fake(
+      method: 'GET',
+      path: '/mcp',
+      headers: {
+        'accept': 'text/event-stream',
+        'mcp-session-id': sessionId,
+        'last-event-id': ?lastEventId,
+      },
+    ),
+  );
+
+  test('GET streams queued messages with ids, and replays after '
+      'Last-Event-ID', () async {
+    final mcp = McpTestClient(
+      TestClient(app, transport: TestTransport.inProcess),
+    );
+    await mcp.initialize();
+    final id = mcp.sessionId!;
+
+    final response = await open(id);
+    expect(response.status, 200);
+    expect(response.headers.first('content-type'), 'text/event-stream');
+    final reader = EventReader((response.body as StreamBody).stream);
+    await push(id, 'one');
+    await push(id, 'two');
+    await reader.waitFor(() => reader.events.length == 2);
+    expect(reader.events.map((e) => e.$1), ['1', '2']);
+    expect(reader.events.first.$2, {
+      'jsonrpc': '2.0',
+      'method': 'notifications/message',
+      'params': {'level': 'info', 'data': 'one'},
+    });
+    await reader.cancel();
+
+    // Missed while disconnected, replayed on reconnection.
+    await push(id, 'three');
+    final again = await open(id, lastEventId: '1');
+    final replay = EventReader((again.body as StreamBody).stream);
+    await replay.waitFor(() => replay.events.length == 2);
+    expect(replay.events.map((e) => e.$1), ['2', '3']);
+    await replay.cancel();
+  });
+
+  test('a newer stream of the session ends the older one', () async {
+    final mcp = McpTestClient(
+      TestClient(app, transport: TestTransport.inProcess),
+    );
+    await mcp.initialize();
+    final first = EventReader(
+      ((await open(mcp.sessionId!)).body as StreamBody).stream,
+    );
+    final second = EventReader(
+      ((await open(mcp.sessionId!)).body as StreamBody).stream,
+    );
+    await first.waitFor(() => first.done);
+    await push(mcp.sessionId!, 'only once');
+    await second.waitFor(() => second.events.length == 1);
+    expect(first.events, isEmpty);
+    await second.cancel();
+  });
+
+  test('ending the session ends its stream', () async {
+    final mcp = McpTestClient(
+      TestClient(app, transport: TestTransport.inProcess),
+    );
+    await mcp.initialize();
+    final reader = EventReader(
+      ((await open(mcp.sessionId!)).body as StreamBody).stream,
+    );
+    (await mcp.terminate()).assertNoContent();
+    await reader.waitFor(() => reader.done);
+  });
+
+  test('GET refusals: Accept 406, no session 400, unknown 404', () async {
+    final http = TestClient(app);
+    final mcp = McpTestClient(http);
+    await mcp.initialize();
+    final notAccepted = await http.get(
+      '/mcp',
+      headers: {'accept': 'application/json', 'mcp-session-id': mcp.sessionId!},
+    );
+    expect(notAccepted.status, 406);
+    expect(
+      (await http.get('/mcp', headers: {'accept': 'text/event-stream'})).status,
+      400,
+    );
+    final unknown = await http.get(
+      '/mcp',
+      headers: {'accept': 'text/event-stream', 'mcp-session-id': 'B' * 43},
+    );
+    expect(unknown.status, 404);
+  });
+
+  test('over a socket: events are flushed as they come, and the '
+      'stream ends when the server drains', () async {
+    final engine = ServerEngine(
+      app,
+      const ServeOptions(host: '127.0.0.1', port: 0, handleSignals: false),
+      kernel: app.kernel,
+      logger: Logger(minimumLevel: LogLevel.critical),
+    );
+    await engine.start();
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+    final base = Uri.parse('http://127.0.0.1:${engine.port}/mcp');
+
+    final init = await client.postUrl(base);
+    init.headers
+      ..set('accept', 'application/json, text/event-stream')
+      ..set('content-type', 'application/json');
+    init.write(
+      jsonEncode(
+        McpTestClient.jsonRpcRequest(1, 'initialize', {
+          'protocolVersion': '2025-11-25',
+        }),
+      ),
+    );
+    final initialized = await init.close();
+    expect(initialized.statusCode, 200);
+    final id = initialized.headers.value('mcp-session-id')!;
+    await initialized.drain<void>();
+
+    final get = await client.getUrl(base);
+    get.headers
+      ..set('accept', 'text/event-stream')
+      ..set('mcp-session-id', id)
+      ..set('mcp-protocol-version', '2025-11-25');
+    final stream = await get.close();
+    expect(stream.statusCode, 200);
+    expect(stream.headers.contentType?.mimeType, 'text/event-stream');
+    final reader = EventReader(stream);
+    await push(id, 'live');
+    await reader.waitFor(() => reader.events.length == 1);
+    expect(reader.done, isFalse, reason: 'still open: the event was flushed');
+
+    await engine.stop();
+    await reader.waitFor(() => reader.done);
+    expect(reader.text, contains('retry: '), reason: 'drain asks to reconnect');
+  });
+}
