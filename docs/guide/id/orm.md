@@ -1,4 +1,4 @@
-<!-- source: orm.md sha256:7bf230e93ff7 -->
+<!-- source: orm.md sha256:72f1e678fc22 -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -413,8 +413,11 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   sebagai satu kesatuan. Global scope yang diawali `orWhere` tetap
   digabung dengan `AND`. Kedua hal ini lebih ketat daripada di Laravel,
   tempat kelompok scope di dalamnya dan `OR` di awal dapat menjangkau
-  kondisi query itu sendiri. Scope yang melempar error meninggalkan query
-  dengan kondisi yang persis sama seperti sebelumnya.
+  kondisi query itu sendiri. Bila sebuah local scope melempar error,
+  kondisi where, pengaturan global scope dan soft delete, eager load, serta
+  kolom `withCount` (dan aggregate lainnya) pada query dikembalikan seperti
+  sebelumnya; perubahan lain dari scope itu (pengurutan, join, limit) tetap
+  ada.
 - `OR` yang ditulis di dalam SQL mentah (`whereRaw('a = ? OR b = ?')`)
   tidak dapat dikenali: tulis di dalam tanda kurung
   (`whereRaw('(a = ? OR b = ?)')`), atau scope hanya berlaku untuk cabang
@@ -435,9 +438,13 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   `withoutTrashed()` berlaku untuk seluruh query apa pun urutan
   pemanggilannya (Laravel menambahkannya di tempat dipanggil);
   `forceDelete()` pada query tetap menerapkan global scope, yang dilewati
-  oleh `forceDelete` pada builder Laravel; dan `restore()` hanya menulis
+  oleh `forceDelete` pada builder Laravel; `restore()` hanya menulis
   baris yang sudah di-soft delete, sedangkan `restore` di Laravel
-  (`withTrashed` lalu update) menulis setiap baris yang cocok.
+  (`withTrashed` lalu update) menulis setiap baris yang cocok; dan kondisi
+  soft delete tidak punya nama scope, sehingga
+  `withoutGlobalScope('SoftDeletingScope')` tidak mengubah apa pun,
+  sedangkan `withoutGlobalScope(SoftDeletingScope::class)` di Laravel sama
+  dengan `withTrashed()`: panggil `withTrashed()`.
 - Observer (`observers:`) menerima `creating`, `created`, `updating`,
   `updated`, `saving`, `saved`, `deleting`, `deleted`, `restoring`,
   `restored`, dan event force-delete; mengembalikan `false` dari hook

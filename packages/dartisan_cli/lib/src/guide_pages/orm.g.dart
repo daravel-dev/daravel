@@ -401,8 +401,11 @@ listed types, where Laravel reads the distinct types from the table.
   in a local scope (`q.where('team_id', id).scope('active')`) is grouped
   as a whole. A global scope that starts with `orWhere` is still joined
   with `AND`. These two are stricter than Laravel, where the inner scope's
-  group and a leading `OR` reach the query's own conditions. A scope that
-  throws leaves the query with exactly the conditions it had before.
+  group and a leading `OR` reach the query's own conditions. When a local
+  scope throws, the query gets back the where conditions, the global scope
+  and trash settings, the eager loads and the `withCount` columns (and the
+  other aggregates) it had before; anything else the scope did to it (an
+  order, a join, a limit) stays.
 - An `OR` written inside raw SQL (`whereRaw('a = ? OR b = ?')`) cannot be
   seen: write it in parentheses (`whereRaw('(a = ? OR b = ?)')`), or the
   scopes hold for its last branch only, as in Laravel.
@@ -419,9 +422,12 @@ listed types, where Laravel reads the distinct types from the table.
   from Laravel: the conditions of `onlyTrashed()` and `withoutTrashed()`
   hold for the whole query whatever the call order (Laravel adds them
   where they are called); `forceDelete()` on a query keeps the global
-  scopes, which Laravel's builder `forceDelete` leaves out; and
-  `restore()` writes only soft deleted rows, where Laravel's (`withTrashed`
-  and an update) writes every matching row.
+  scopes, which Laravel's builder `forceDelete` leaves out; `restore()`
+  writes only soft deleted rows, where Laravel's (`withTrashed` and an
+  update) writes every matching row; and the soft delete constraint has no
+  scope name, so `withoutGlobalScope('SoftDeletingScope')` changes nothing,
+  where Laravel's `withoutGlobalScope(SoftDeletingScope::class)` is
+  `withTrashed()`: call `withTrashed()` instead.
 - Observers (`observers:`) receive `creating`, `created`, `updating`,
   `updated`, `saving`, `saved`, `deleting`, `deleted`, `restoring`,
   `restored` and the force-delete events; returning `false` from a `*ing`
