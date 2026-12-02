@@ -220,7 +220,9 @@ abstract interface class Guard<T extends Authenticatable> {
   /// Sets the user for the current request/scope (tests, `once`). A guard
   /// that keeps a token forgets the one it authenticated another user with,
   /// so the token stays with the user it authenticated; the tokens of other
-  /// guards stay.
+  /// guards stay. Two users are the same only when they are one object, or
+  /// are of one runtime type with equal `authIdentifier`s (a model without
+  /// a primary key is the same user as itself only).
   void setUser(T user);
 
   /// Clears the cached user for the current request/scope, and the token
@@ -382,6 +384,15 @@ abstract base class RequestGuard<T extends Authenticatable>
     }
     final request = AuthScope.request();
     final user = request == null ? null : await resolveUser(request);
+    if (state.resolved.contains(name)) {
+      // A user set (setUser) or resolved while this one was resolved stays;
+      // the token resolved here goes unless it is that user's.
+      final current = state.users[name] as T?;
+      if (user != null && (current == null || !_sameUser(current, user))) {
+        _forgetToken(state);
+      }
+      return current;
+    }
     state.users[name] = user;
     state.resolved.add(name);
     return user;
@@ -407,20 +418,23 @@ abstract base class RequestGuard<T extends Authenticatable>
   }
 
   /// Sets the user of this guard for the current request/scope. When the
-  /// guard holds another user (one whose `authIdentifier` differs), it
-  /// forgets the token it authenticated that user with, so
-  /// `currentAccessToken()`, `tokenCan`, `revokeCurrent`, `claims()` and
-  /// `invalidate()` answer as without a token for [user]. The same user
-  /// again keeps the token, and so does a guard that holds no user yet. The
-  /// tokens of other guards stay.
+  /// guard holds another user, it forgets the token it authenticated that
+  /// user with, and the value assigned to the deprecated [AuthState.token],
+  /// as [forgetUser] does: `currentAccessToken()`, `tokenCan`,
+  /// `revokeCurrent`, `claims()` and `invalidate()` answer as without a
+  /// token for [user].
+  ///
+  /// The user held and [user] are the same user only when they are one
+  /// object, or are of one runtime type with equal `authIdentifier`s; a
+  /// model without a primary key is the same user as itself only (its id is
+  /// not read). The same user again keeps the token, and so does a guard
+  /// that holds no user yet. The tokens of other guards stay.
   @override
   void setUser(T user) {
     final state = AuthScope.state();
     final previous = state.users[name];
-    if (previous != null &&
-        state.tokenOf(name) != null &&
-        previous.authIdentifier != user.authIdentifier) {
-      state.setToken(name, null);
+    if (previous != null && !_sameUser(previous, user)) {
+      _forgetToken(state);
     }
     state.users[name] = user;
     state.resolved.add(name);
@@ -431,10 +445,37 @@ abstract base class RequestGuard<T extends Authenticatable>
     final state = AuthScope.state();
     state.users.remove(name);
     state.resolved.remove(name);
+    _forgetToken(state);
+  }
+
+  /// Forgets this guard's token and the value assigned to [AuthState.token].
+  void _forgetToken(AuthState state) {
     state.setToken(name, null);
     state._unowned = null;
   }
 }
+
+/// Whether [a] and [b] are the same user: one object, or two of one runtime
+/// type with equal `authIdentifier`s. A model without a primary key is no
+/// other object's user, and its id (which would throw) is not read.
+bool _sameUser(Authenticatable a, Authenticatable b) {
+  if (identical(a, b)) {
+    return true;
+  }
+  if (a.runtimeType != b.runtimeType) {
+    return false;
+  }
+  if (_withoutKey(a) || _withoutKey(b)) {
+    return false;
+  }
+  return a.authIdentifier == b.authIdentifier;
+}
+
+/// Whether [user] is a model without a primary key (not saved yet).
+bool _withoutKey(Authenticatable user) => switch (user) {
+  Model(key: null) => true,
+  _ => false,
+};
 
 /// A guard driven by a closure (`Auth.viaRequest`).
 final class ClosureGuard<T extends Authenticatable> extends RequestGuard<T> {
