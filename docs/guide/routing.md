@@ -173,6 +173,9 @@ are compared as the alias gets them, split at the commas and trimmed:
 `'throttle:60, 1'` is `'throttle:60,1'` (Laravel compares the spelling),
 while `'throttle:60,1.0'` is another entry. A type names its own class, not
 the classes that extend it (in Laravel a class name names those too).
+Laravel 12.x leaves out only the parameterless entry for a bare alias or a
+class name; Laravel 13.x and Daravel leave out the whole class, whatever its
+parameters.
 
 A closure (`FunctionalMiddleware`) is left out by itself, and by its alias
 only when the alias hands out that same closure object: an alias whose
