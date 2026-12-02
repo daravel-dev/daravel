@@ -1,4 +1,4 @@
-<!-- source: auth.md sha256:c56cb2d5c434 -->
+<!-- source: auth.md sha256:76a75762b037 -->
 # Autentikasi dan otorisasi
 
 Guard didaftarkan di `bootstrap/app.dart`:
@@ -62,10 +62,11 @@ menjawab dari bearer token apa pun yang dibawa request untuknya, jadi
 sebutkan nama guard saat memeriksa ability:
 `Auth.tokenGuard('api').tokenCan('posts:read')`.
 
-Guard didaftarkan dengan namanya sendiri, sekali saja: `register` menolak
-dengan `ConfigException` guard yang `name`-nya berbeda dari nama
-pendaftarannya, atau sama dengan nama guard yang sudah terdaftar. Guard
-buatan Anda sendiri menyimpan tokennya dengan
+Daftarkan guard dengan namanya sendiri, sekali saja. `register` tetap
+menerima, dengan peringatan di log, guard yang `name`-nya berbeda dari nama
+pendaftarannya, dan guard yang memakai nama guard yang sudah terdaftar
+(guard itu menggantikan yang lama); Daravel 1.28.0 menolak keduanya dengan
+`ConfigException`. Guard buatan Anda sendiri menyimpan tokennya dengan
 `AuthScope.state().setToken(name, token)` dan membacanya dengan
 `tokenOf(name)`.
 
