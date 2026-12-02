@@ -11,6 +11,12 @@ match Laravel more closely.
 
 ## Unreleased
 
+A patch: fixes only. Upgrade every application whose models use global
+scopes or soft deletes: a model's global scopes and its soft delete
+constraint now hold for every condition of its queries, also for
+conditions joined with `OR`, and the trash flags apply to the whole query.
+The SQL of such queries changes; see the upgrade notes.
+
 ### Added
 
 ### Changed
@@ -18,6 +24,8 @@ match Laravel more closely.
 **Upgrading can change what an application sees:**
 
 ### Fixed
+
+- Security: a model's global scopes and soft delete constraint now hold for queries whose conditions use `OR`, and the trash flags (`onlyTrashed()`, `withoutTrashed()`, `withTrashed()`) apply to the whole query.
 
 ## 1.27.9
 
