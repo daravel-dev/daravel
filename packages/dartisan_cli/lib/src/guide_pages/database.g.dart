@@ -879,6 +879,14 @@ ordered column are left out where the database sorts `NULL` after the
 values (descending on SQLite, MySQL and MariaDB, ascending on PostgreSQL),
 and the walk ends.
 
+`cursorPaginate()` and `chunkById()` add their bound (`id > ?`, the cursor
+conditions) after the query's conditions, and put those in parentheses
+first when they are joined by `orWhere` (or another `or*` method):
+`(a OR b) AND id > ?`, so every page continues after the previous one.
+Laravel adds the bound after them as they are. An `OR` written inside raw
+SQL (`whereRaw`) cannot be seen: write it in parentheses, or the walk can
+repeat pages.
+
 A `?cursor=` that is not one of the query is read as no cursor, so the
 first page: one that is not base64 of a JSON object with
 `_pointsToNextItems`, one without a value for a column the query orders by,

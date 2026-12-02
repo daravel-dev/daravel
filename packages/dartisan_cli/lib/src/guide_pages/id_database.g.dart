@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/database.md`.
 const String pageIdDatabase =
-    r"""<!-- source: database.md sha256:3c1d99f8fb91 -->
+    r"""<!-- source: database.md sha256:2f6d31f98f1f -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -249,7 +249,7 @@ dart run bin/dartisan.dart db:transfer --from=sqlite --to=pgsql --dry-run   # me
 bawaan sekaligus, jadi URL adalah cara agar satu `.env` menjangkau dua
 database.
 
-- **Skema.** Target lebih dulu dimigrasi dengan migrasi milik aplikasi
+- **Skema.** Target lebih dulu dimigrasi dengan migrasi dari aplikasi
   (`--no-migrate` bila sudah). Setiap database mendapat tipe kolomnya
   sendiri, bukan terjemahan DDL dari sumber. Tabel yang tidak dibuat oleh
   migrasi mana pun dicantumkan lalu dilewati, dan catatan `migrations` tidak
@@ -364,7 +364,7 @@ membangkitkan ulang accessor bertipe dari tabel. Relasi (`HasOne`,
 yang dicadangkan di Dart). Soft delete, observer, event model, global scope,
 `withCount`, dan `whereHas` (bersarang) bekerja seperti di Eloquent.
 
-`ModelDefinition.morphClass` adalah nama kelas Laravel milik model
+`ModelDefinition.morphClass` adalah nama kelas Laravel dari model
 (`App\Models\Post` secara default). Nilai ini disimpan di kolom polimorfik
 seperti `personal_access_tokens.tokenable_type`, kecuali `Relation.morphMap`
 memberi model itu alias, dan dipakai di
@@ -915,6 +915,15 @@ jika gabungan kolom urutan unik dan tidak berisi `NULL` (`orderBy('id')`):
 baris yang berisi `NULL` pada kolom urutan terlewat ketika database
 mengurutkan `NULL` setelah nilai lain (descending pada SQLite, MySQL, dan
 MariaDB, ascending pada PostgreSQL), dan penelusuran itu tetap berakhir.
+
+`cursorPaginate()` dan `chunkById()` menambahkan batasnya (`id > ?`,
+kondisi cursor) setelah kondisi query, dan lebih dulu memberi tanda kurung
+pada kondisi tersebut bila digabung dengan `orWhere` (atau method `or*`
+lain): `(a OR b) AND id > ?`, sehingga setiap halaman berlanjut setelah
+halaman sebelumnya. Laravel menambahkan batas itu setelah kondisinya apa
+adanya. `OR` yang ditulis di dalam SQL mentah (`whereRaw`) tidak dapat
+dikenali: tulis di dalam tanda kurung, atau penelusuran dapat mengulang
+halaman.
 
 `?cursor=` yang bukan cursor dari query tersebut dibaca sebagai tidak ada
 cursor, sehingga hasilnya halaman pertama: cursor yang bukan base64 dari
