@@ -1,4 +1,4 @@
-<!-- source: database.md sha256:a105f015d881 -->
+<!-- source: database.md sha256:a32ed518cf07 -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -19,8 +19,9 @@ database sekaligus.
 Di MySQL, hasil query terbaca seperti di Laravel (`TINYINT(1)` sebagai
 `0`/`1`, `DECIMAL` dan `JSON` sebagai string, tanggal sebagai
 `Y-m-d H:i:s`), dan zona waktu session mengikuti server kecuali
-`DB_TIMEZONE` di-set, sehingga kolom `TIMESTAMP` terbaca sama dari kedua
-framework. MySQL 8.4 dan MariaDB 11 dijalankan di CI pada setiap commit.
+`DB_TIMEZONE` di-set, seperti di Laravel: lihat
+[Zona waktu session](#zona-waktu-session) untuk akibatnya pada kolom
+`TIMESTAMP`. MySQL 8.4 dan MariaDB 11 dijalankan di CI pada setiap commit.
 Setiap query dibangun oleh grammar dengan nilai terikat (parameter binding);
 identifier selalu dikutip.
 
@@ -35,6 +36,49 @@ Samakan dengan aplikasi Laravel yang memakai database yang sama.
 `DB_ISOLATION_LEVEL` mengatur isolation level transaksi, dan
 `MySqlDriver(initCommands: [...], onConnectionOpen: ...)` menjalankan
 perintah lain pada setiap koneksi baru.
+
+### Zona waktu session
+
+Daravel menulis dan membaca setiap tanggal sebagai UTC. MySQL dan MariaDB
+mengonversi `TIMESTAMP` dari zona waktu session ke UTC saat menyimpannya dan
+mengembalikannya saat membacanya; `DATETIME` disimpan apa adanya. Zona waktu
+session mengikuti server kecuali `DB_TIMEZONE` di-set, sehingga pada server
+yang `time_zone`-nya bukan UTC (sering kali `SYSTEM`, zona jam host) setiap
+`TIMESTAMP` yang ditulis Daravel tersimpan bergeser sebesar offset server:
+tujuh jam sebelum waktu sebenarnya pada server UTC+07:00. Daravel membaca
+kembali baris yang ditulisnya tanpa perubahan, jadi tidak ada yang tampak
+salah sampai pihak lain membacanya: client dengan zona waktu session lain,
+sebuah laporan, atau server yang dipindah ke zona lain. `TIMESTAMP` yang
+diisi server sendiri (`CURRENT_TIMESTAMP`) menyimpan waktu sebenarnya, dan
+Daravel membacanya bergeser sebesar offset itu.
+
+Saat pool dibuka, driver menanyakan offset session terhadap UTC dan menulis
+peringatan ke standard error bila hasilnya bukan nol; `dartisan doctor`
+menampilkan hal yang sama sebagai satu pemeriksaan. Untuk database baru,
+set `DB_TIMEZONE=+00:00`. Aplikasi Laravel yang berbagi database menyimpan
+waktu yang sama bila `'timezone'` pada koneksinya sesuai dengan
+`app.timezone`: `'timezone' => '+00:00'` untuk nilai default `UTC`. Bila
+dibiarkan, kedua aplikasi menggeser `TIMESTAMP` dengan cara yang sama.
+
+Database yang sudah berisi baris yang ditulis pada session yang bukan UTC
+tetap menyimpan pergeseran itu: setelah `DB_TIMEZONE=+00:00`, baris tersebut
+terbaca bergeser sebesar offset lama. Koreksi sekali saja, saat aplikasi
+dihentikan dan setelah backup, sebelum menjalankannya dengan setting baru,
+untuk setiap kolom `TIMESTAMP` yang ditulis aplikasi (semua kolom satu tabel
+dalam satu statement):
+
+```sql
+UPDATE orders
+SET created_at = CONVERT_TZ(created_at, '+00:00', '+07:00'),
+    updated_at = CONVERT_TZ(updated_at, '+00:00', '+07:00');
+```
+
+dengan offset session lama sebagai argumen terakhir. Baris yang diisi server
+sendiri sudah benar dan tidak boleh ikut diubah, dan kolom `DATETIME` tidak
+perlu diapa-apakan. Daravel 1.28.0 men-set session ke `+00:00` bila
+`DB_TIMEZONE` tidak di-set: untuk mempertahankan perilaku sekarang saat
+upgrade itu sampai baris dikoreksi, set `DB_TIMEZONE` ke offset server
+(`+07:00`).
 
 ## Driver dan koneksi
 
