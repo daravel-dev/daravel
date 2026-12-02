@@ -498,11 +498,14 @@ final class ModelQuery<T extends Model> {
   /// the added group is joined with `AND` even when its first condition is
   /// an `orWhere`, where Laravel would join it with `OR`.
   ///
-  /// When [apply] throws, the query keeps exactly the conditions it had
-  /// before, without any the scope added, and the error is rethrown.
+  /// When [apply] throws, the query gets back the where conditions, the
+  /// global scope and trash settings, the eager loads and the aggregates
+  /// it had before, and the error is rethrown. Other changes [apply] made
+  /// to the builder (orders, joins, a limit, a table alias) stay.
   void _callScope(void Function() apply, {bool joinWithAnd = true}) {
     final wheres = builder.ast.wheres;
     final prior = [...wheres];
+    final settings = _ScopeSettings(this);
     wheres.clear();
     try {
       apply();
@@ -510,6 +513,7 @@ final class ModelQuery<T extends Model> {
       wheres
         ..clear()
         ..addAll(prior);
+      settings.restore(this);
       rethrow;
     }
     if (wheres.isEmpty) {
@@ -1494,3 +1498,53 @@ final class ModelQuery<T extends Model> {
 /// A `with{Count,Sum,Avg,Min,Max,Exists}` column: relation, function,
 /// column, alias and constraint.
 typedef _Aggregate = (String, String, String, String, RelationConstraint?);
+
+/// The settings of a [ModelQuery] that decide which rows it reaches, besides
+/// its where conditions: the trash flags, the global scopes left out, and
+/// the eager loads and aggregates with their constraints. `_callScope`
+/// takes them before a scope runs and puts them back when it throws.
+///
+/// Not kept: the table alias, which goes with the builder's `FROM` as the
+/// builder's orders, joins and limit do, and relationship autoloading,
+/// whose loads apply the related model's scopes.
+final class _ScopeSettings {
+  _ScopeSettings(ModelQuery<Model> query)
+    : _withTrashed = query._withTrashed,
+      _onlyTrashed = query._onlyTrashed,
+      _withoutTrashed = query._withoutTrashed,
+      _withoutGlobalScopes = query._withoutGlobalScopes,
+      _withoutNamedScopes = query._withoutNamedScopes.isEmpty
+          ? const <String>{}
+          : {...query._withoutNamedScopes},
+      _with = query._with.isEmpty
+          ? const <String, RelationConstraint?>{}
+          : {...query._with},
+      _aggregates = query._aggregates.isEmpty
+          ? const <_Aggregate>[]
+          : [...query._aggregates];
+
+  final bool _withTrashed;
+  final bool _onlyTrashed;
+  final bool _withoutTrashed;
+  final bool _withoutGlobalScopes;
+  final Set<String> _withoutNamedScopes;
+  final Map<String, RelationConstraint?> _with;
+  final List<_Aggregate> _aggregates;
+
+  void restore(ModelQuery<Model> query) {
+    query
+      .._withTrashed = _withTrashed
+      .._onlyTrashed = _onlyTrashed
+      .._withoutTrashed = _withoutTrashed
+      .._withoutGlobalScopes = _withoutGlobalScopes;
+    query._withoutNamedScopes
+      ..clear()
+      ..addAll(_withoutNamedScopes);
+    query._with
+      ..clear()
+      ..addAll(_with);
+    query._aggregates
+      ..clear()
+      ..addAll(_aggregates);
+  }
+}
