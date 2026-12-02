@@ -1,4 +1,4 @@
-<!-- source: routing.md sha256:bd3d4754f7c5 -->
+<!-- source: routing.md sha256:c44eaa07c690 -->
 # Routing
 
 Route didaftarkan di `routes/api.dart` (di-mount di bawah `/api`) dan
@@ -189,7 +189,9 @@ dibandingkan sebagaimana diterima alias, dipisah pada koma lalu di-trim:
 `'throttle:60, 1'` sama dengan `'throttle:60,1'` (Laravel membandingkan
 penulisannya), sedangkan `'throttle:60,1.0'` adalah entry lain. Tipe
 menyebut class itu sendiri, bukan class turunannya (di Laravel nama class
-juga menyebut turunannya).
+juga menyebut turunannya). Laravel 12.x hanya melepas entry tanpa parameter
+untuk alias tanpa parameter atau nama class; Laravel 13.x dan Daravel
+melepas seluruh class itu, apa pun parameternya.
 
 Closure (`FunctionalMiddleware`) dilepas lewat closure itu sendiri, dan
 lewat aliasnya hanya bila alias itu memberikan objek closure yang sama:
