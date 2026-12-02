@@ -1,6 +1,7 @@
 @Tags(['security'])
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -120,6 +121,54 @@ final class UnnamedTokenGuard extends RequestGuard<Member> {
     await user();
     return AuthScope.state().token;
   }
+}
+
+/// Members whose lookup by id waits, while [gate] is set, until it
+/// completes; [reached] completes when a lookup starts waiting.
+final class GatedMembers implements UserProvider<Member> {
+  final ModelUserProvider<Member> members = ModelUserProvider<Member>(
+    Member.definition,
+  );
+  Completer<void>? gate;
+  Completer<void>? reached;
+
+  @override
+  Future<Member?> retrieveById(Object id) async {
+    final waiting = gate;
+    if (waiting != null) {
+      reached?.complete();
+      await waiting.future;
+    }
+    return members.retrieveById(id);
+  }
+
+  @override
+  Future<Member?> retrieveByCredentials(Map<String, Object?> credentials) =>
+      members.retrieveByCredentials(credentials);
+
+  @override
+  Future<bool> validateCredentials(
+    Member user,
+    Map<String, Object?> credentials,
+  ) => members.validateCredentials(user, credentials);
+
+  @override
+  Future<Member?> retrieveByToken(Object id, String token) =>
+      members.retrieveByToken(id, token);
+
+  @override
+  Future<void> updateRememberToken(Member user, String token) =>
+      members.updateRememberToken(user, token);
+
+  @override
+  Future<void> rehashPasswordIfRequired(
+    Member user,
+    Map<String, Object?> credentials, {
+    bool force = false,
+  }) => members.rehashPasswordIfRequired(user, credentials, force: force);
+
+  @override
+  String get morphClass => members.morphClass;
 }
 
 const List<String> tokenGuards = ['api', 'mobile', 'partner', 'vault'];
@@ -314,6 +363,7 @@ Middleware ability(String? guard, String ability) =>
 void main() {
   late Application app;
   late MemoryJwtDenylist denylist;
+  late GatedMembers gated;
   late Stored stored;
   late List<Credential> credentials;
 
@@ -486,6 +536,12 @@ void main() {
           auth.register('key_a', HeaderGuard(name: 'key_a'));
           auth.register('key_b', HeaderGuard(name: 'key_b'));
           auth.register('unnamed', UnnamedTokenGuard(name: 'unnamed'));
+          // Guards of a type several models share (an application with
+          // several user models): setUser takes any user.
+          auth.token<Authenticatable>('poly', members);
+          auth.jwt<Authenticatable>('jwtpoly', members, denylist: denylist);
+          gated = GatedMembers();
+          auth.token<Member>('gated', gated);
         })
         .withRouting(
           apiPrefix: '',
@@ -1288,6 +1344,152 @@ void main() {
         expect(await b.key(), 'second:1');
         expect(await b.id(), 1);
       }, headers: {'x-key_a': 'first:1', 'x-key_b': 'second:1'});
+    });
+
+    group('a user of another type with an equal authIdentifier', () {
+      Future<Partner> acme() async {
+        final partner = (await Partner.definition.query().first())!;
+        expect(partner.authIdentifier, (await member('Ana')).authIdentifier);
+        return partner;
+      }
+
+      test('on a token guard', () async {
+        await request(named('pat-ana'), () async {
+          final poly = Auth.tokenGuard('poly');
+          expect(principalOf(await poly.user()), named('pat-ana').principal);
+          expect(await poly.tokenCan('*'), isTrue);
+          final partner = await acme();
+          Auth.setUser(partner, guard: 'poly');
+          expect(await poly.user(), same(partner));
+          expect(held('poly'), isNull);
+          expect(await poly.currentAccessToken(), isNull);
+          expect(await poly.tokenCan('*'), isFalse);
+          expect(await poly.revokeCurrent(), 0);
+          expect(await rows(), stored.rows);
+        });
+      });
+
+      test('on a JWT guard', () async {
+        final ana = named('jwt-ana');
+        await request(ana, () async {
+          final jwt = Auth.jwtGuard('jwtpoly');
+          expect((await jwt.claims())?.jti, ana.jti);
+          Auth.setUser(await acme(), guard: 'jwtpoly');
+          expect(await jwt.claims(), isNull);
+          await jwt.invalidate();
+          expect(await denylist.contains(ana.jti!), isFalse);
+        });
+      });
+
+      test('of the same type is the same user', () async {
+        await request(named('pat-ana'), () async {
+          final poly = Auth.tokenGuard('poly');
+          await poly.user();
+          Auth.setUser(await member('Ana'), guard: 'poly');
+          expect((await poly.currentAccessToken())?.name, 'pat-ana');
+        });
+      });
+    });
+
+    group('the value assigned to AuthState.token', () {
+      test('a guard keeping its token there, set to another user', () async {
+        await request(named('nothing'), () async {
+          final unnamed = Auth.guard('unnamed') as UnnamedTokenGuard;
+          expect(await unnamed.key(), 'k');
+          unnamed.setUser(Member()..setAttr('id', 77));
+          expect(await unnamed.key(), 'k', reason: 'the same user');
+          unnamed.setUser(Member()..setAttr('id', 78));
+          expect(await unnamed.id(), 78);
+          expect(await unnamed.key(), isNull);
+        }, headers: {'x-unnamed': 'k'});
+      });
+
+      test('assigned by the application, then Auth.setUser(other)', () async {
+        await request(named('pat-ana'), () async {
+          final state = AuthScope.state();
+          Auth.manager.useForRequest('api');
+          final api = Auth.tokenGuard('api');
+          state.token = await api.currentAccessToken();
+          expect(state.token, isA<PersonalAccessToken>());
+          Auth.setUser(await member('Bo'));
+          expect(await api.tokenCan('*'), isFalse);
+          expect(state.token, isNull);
+        });
+      });
+    });
+
+    group('a model without a primary key', () {
+      Member unsaved() => Member()..setAttr('name', 'New');
+
+      test('replaces a user without reading its id', () async {
+        await request(named('pat-ana'), () async {
+          final api = Auth.tokenGuard('api');
+          expect(await api.tokenCan('*'), isTrue);
+          final user = unsaved();
+          Auth.setUser(user, guard: 'api');
+          expect(await api.user(), same(user));
+          expect(await api.tokenCan('*'), isFalse);
+          expect(held('api'), isNull);
+        });
+      });
+
+      test('is the same user as itself only', () async {
+        await request(named('nothing'), () async {
+          final api = Auth.tokenGuard('api');
+          final token = (await api.findToken(named('pat-ana').bearer!))!;
+          AuthScope.state().setToken('api', token);
+          final user = unsaved();
+          Auth.setUser(user, guard: 'api');
+          Auth.setUser(user, guard: 'api');
+          expect(await api.tokenCan('*'), isTrue);
+          Auth.setUser(unsaved(), guard: 'api');
+          expect(await api.tokenCan('*'), isFalse);
+          AuthScope.state().setToken('api', token);
+          Auth.setUser(await member('Ana'), guard: 'api');
+          expect(await api.tokenCan('*'), isFalse);
+        });
+      });
+    });
+
+    group('a user set while the guard resolves the request', () {
+      for (final to in ['Bo', 'Ana']) {
+        test('stays: $to', () async {
+          await request(named('pat-ana'), () async {
+            final guard = Auth.tokenGuard('gated');
+            gated
+              ..gate = Completer<void>()
+              ..reached = Completer<void>();
+            final resolving = guard.user();
+            await gated.reached!.future;
+            final user = await member(to);
+            Auth.setUser(user, guard: 'gated');
+            gated.gate!.complete();
+            gated.gate = null;
+            expect(await resolving, same(user));
+            expect(await guard.user(), same(user));
+            if (to == 'Bo') {
+              expect(held('gated'), isNull);
+              expect(await guard.tokenCan('*'), isFalse);
+              expect(await guard.revokeCurrent(), 0);
+              expect(await rows(), stored.rows);
+            } else {
+              expect((await guard.currentAccessToken())?.name, 'pat-ana');
+            }
+          });
+        });
+      }
+    });
+
+    test('forgetUser after another user: the request\'s user again', () async {
+      await request(named('pat-ana'), () async {
+        final api = Auth.tokenGuard('api');
+        await api.user();
+        Auth.setUser(await member('Bo'), guard: 'api');
+        expect(await api.tokenCan('*'), isFalse);
+        api.forgetUser();
+        expect(principalOf(await api.user()), named('pat-ana').principal);
+        expect(await api.tokenCan('*'), isTrue);
+      });
     });
   });
 
