@@ -1184,6 +1184,28 @@ void main() {
       expect(model.key, 8);
     });
 
+    test('the copy keeps the conditions and the table alias', () async {
+      // A lookup without the query's own conditions would find row 1, and
+      // updateOrCreate would write it.
+      const live = {'tenant_id': 1, 'title': 'made-t1'};
+      ModelQuery<Note> public() => notes().where('kind', 'public');
+      expect((await public().firstOrNew(live)).exists, isFalse);
+      late Note model;
+      final changed = await _changedIds(db, () async {
+        model = await public().updateOrCreate(live, {'author_id': 9});
+        return 1;
+      });
+      expect(changed, isEmpty);
+      expect(model.wasRecentlyCreated, isTrue);
+      expect(model.key, 10);
+      await _resetNotes(db);
+      final aliased = await notes()
+          .aliasTable('n')
+          .where('n.author_id', 1)
+          .firstOrNew(live);
+      expect(aliased.key, 1);
+    });
+
     test('restore() leaves live rows alone, also after withTrashed', () async {
       expect(
         await _changedIds(
@@ -1245,6 +1267,8 @@ void main() {
             ('plain', (q) => q),
             ('withTrashed', (q) => q.withTrashed()),
             ('withoutTrashed', (q) => q.withoutTrashed()),
+            ('onlyTrashed', (q) => q.onlyTrashed()),
+            ('withoutGlobalScopes', (q) => q.withoutGlobalScopes()),
             ('named scope left out', (q) => q.withoutGlobalScope('notPublic')),
             (
               'eager load and count',
