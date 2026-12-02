@@ -81,6 +81,17 @@ final class CreateVaultTokens extends Migration {
       schema.dropIfExists('vault_tokens');
 }
 
+/// Hands the application's log to [handler] before the guards register.
+final class SpyLog extends ServiceProvider {
+  SpyLog(this.handler);
+
+  final MemoryHandler handler;
+
+  @override
+  void register(Container container) =>
+      container.make<Logger>().addHandler(handler);
+}
+
 /// A guard of an application that keeps a token of its own: the value of
 /// the header `x-<name>`, for the member whose id follows the `:`.
 final class HeaderGuard extends RequestGuard<Member> {
@@ -1551,79 +1562,168 @@ void main() {
   });
 
   group('registering a guard', () {
-    Matcher refused(List<String> named) => throwsA(
-      isA<ConfigException>().having(
-        (e) => e.message,
-        'message',
-        allOf([for (final part in named) contains(part)]),
-      ),
+    /// A manager of its own, and what it was warned about.
+    (AuthManager, List<String>) manager() {
+      final warnings = <String>[];
+      return (
+        AuthManager(const AuthConfig(), onWarning: warnings.add),
+        warnings,
+      );
+    }
+
+    Matcher naming(List<String> parts) =>
+        allOf([for (final part in parts) contains(part)]);
+
+    test('under a name other than its own is kept, and warned about', () {
+      final (auth, warnings) = manager();
+      final guard = HeaderGuard(name: 'key_a');
+      auth.register('key_c', guard);
+      expect(auth.guard('key_c'), same(guard));
+      expect(auth.guardNames, ['key_c']);
+      expect(warnings, [
+        naming(['[key_a]', '[key_c]', 'HeaderGuard', '1.28.0 refuses']),
+      ]);
+      // Under its own name there is nothing to say.
+      auth.register('fresh', HeaderGuard(name: 'fresh'));
+      expect(auth.guardNames, ['key_c', 'fresh']);
+      expect(warnings, hasLength(1));
+    });
+
+    test('with the name of a registered guard replaces it, and is warned '
+        'about', () {
+      final (auth, warnings) = manager();
+      final members = ModelUserProvider<Member>(Member.definition);
+      final first = auth.token<Member>('api', members);
+      expect(auth.guard('api'), same(first));
+      expect(warnings, isEmpty);
+
+      final second = HeaderGuard(name: 'api');
+      auth.register('api', second);
+      expect(auth.guard('api'), same(second));
+      expect(auth.guardNames, ['api']);
+      expect(warnings, [
+        naming([
+          '[api]',
+          'HeaderGuard',
+          'TokenGuard<Member>',
+          'replaces',
+          '1.28.0 refuses',
+        ]),
+      ]);
+
+      // The same guard again changes nothing, and says nothing.
+      auth.register('api', second);
+      expect(auth.guard('api'), same(second));
+      expect(warnings, hasLength(1));
+
+      // The helpers register as `register` does.
+      final third = auth.token<Member>('api', members, table: 'vault_tokens');
+      expect(auth.guard('api'), same(third));
+      expect(auth.guardNames, ['api']);
+      expect(warnings, hasLength(2));
+      expect(
+        warnings.last,
+        naming(['[api]', 'TokenGuard<Member>', 'HeaderGuard', 'replaces']),
+      );
+    });
+
+    test('under another name that is taken: both warnings', () {
+      final (auth, warnings) = manager();
+      auth.register('one', HeaderGuard(name: 'one'));
+      final other = HeaderGuard(name: 'two');
+      auth.register('one', other);
+      expect(auth.guard('one'), same(other));
+      expect(warnings, [
+        naming(['[two]', 'registered as [one]']),
+        naming(['[one]', 'replaces']),
+      ]);
+    });
+
+    test('a manager without onWarning keeps both, silently', () {
+      final auth = AuthManager(const AuthConfig());
+      final last = HeaderGuard(name: 'one');
+      auth
+        ..register('one', HeaderGuard(name: 'two'))
+        ..register('one', last);
+      expect(auth.guard('one'), same(last));
+      expect(auth.guardNames, ['one']);
+    });
+
+    test('a guard registered under another name answers when asked by that '
+        'name, and keeps its user and token under its own', () async {
+      final guard = HeaderGuard(name: 'real');
+      (await app.run(() async => Auth.manager)).register('alias', guard);
+      await app.run(() async {
+        Container.current.currentScope!.put<Request>(
+          Request.fake(method: 'GET', path: '/', headers: {'x-real': 'k:7'}),
+        );
+        final auth = Auth.manager;
+        expect(auth.guard('alias'), same(guard));
+        expect((await auth.guard('alias').user())?.authIdentifier, 7);
+        final state = AuthScope.state();
+        expect(state.tokenOf('real'), 'k:7');
+        expect(state.tokenOf('alias'), isNull);
+        expect(state.users.keys, contains('real'));
+        expect(state.users.keys, isNot(contains('alias')));
+        // The deprecated value reads the active guard's token by the name the
+        // guard is registered as: null here, so ask the guard.
+        auth.useForRequest('alias');
+        expect(state.token, isNull);
+        expect(await guard.key(), 'k:7');
+      }, scope: 'request');
+    });
+
+    test(
+      'at boot, the application starts and logs each as a warning',
+      () async {
+        Future<List<String>> warned(
+          void Function(AuthManager auth) configure,
+        ) async {
+          final log = MemoryHandler();
+          final other =
+              Application.configure(basePath: Directory.systemTemp.path)
+                  .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+                  .withProviders([SpyLog(log)])
+                  .withAuth(configure)
+                  .create();
+          await other.boot();
+          final guards = await other.run(
+            () async => Auth.manager.guardNames.toList(),
+          );
+          await other.shutdown();
+          expect(guards, ['one']);
+          return [
+            for (final record in log.matching(LogLevel.warning, 'Auth guard'))
+              record.message,
+          ];
+        }
+
+        expect(
+          await warned(
+            (auth) => auth.register('one', HeaderGuard(name: 'two')),
+          ),
+          [
+            naming(['[two]', 'registered as [one]', '1.28.0 refuses']),
+          ],
+        );
+        expect(
+          await warned(
+            (auth) => auth
+              ..register('one', HeaderGuard(name: 'one'))
+              ..register('one', HeaderGuard(name: 'one')),
+          ),
+          [
+            naming(['[one]', 'replaces', '1.28.0 refuses']),
+          ],
+        );
+        expect(
+          await warned(
+            (auth) => auth.register('one', HeaderGuard(name: 'one')),
+          ),
+          isEmpty,
+        );
+      },
     );
-
-    test('under a name other than its own is refused', () async {
-      final auth = await app.run(() async => Auth.manager);
-      final names = auth.guardNames.toList();
-      expect(
-        () => auth.register('key_c', HeaderGuard(name: 'key_a')),
-        refused(['[key_a]', '[key_c]', 'HeaderGuard']),
-      );
-      expect(
-        () => auth.register('other', HeaderGuard(name: 'fresh')),
-        refused(['[fresh]', '[other]']),
-      );
-      expect(auth.guardNames, names);
-      expect(auth.hasGuard('key_c'), isFalse);
-      expect(auth.hasGuard('fresh'), isFalse);
-    });
-
-    test('with the name of a registered guard is refused', () async {
-      final auth = await app.run(() async => Auth.manager);
-      final api = auth.guard('api');
-      final names = auth.guardNames.toList();
-      expect(
-        () => auth.register('key_a', HeaderGuard(name: 'key_a')),
-        refused(['[key_a]', 'HeaderGuard', 'registered already']),
-      );
-      expect(
-        () => auth.register('api', HeaderGuard(name: 'api')),
-        refused(['[api]', 'HeaderGuard', 'TokenGuard<Member>']),
-      );
-      expect(
-        () => auth.token<Member>(
-          'api',
-          ModelUserProvider<Member>(Member.definition),
-          table: 'vault_tokens',
-        ),
-        refused(['[api]', 'TokenGuard<Member>', 'registered already']),
-      );
-      expect(
-        () => auth.jwt<Partner>(
-          'partner',
-          ModelUserProvider<Partner>(Partner.definition),
-        ),
-        refused(['[partner]', 'JwtGuard<Partner>', 'TokenGuard<Partner>']),
-      );
-      expect(auth.guardNames, names);
-      expect(auth.guard('api'), same(api));
-      // The same guard again changes nothing.
-      auth.register('api', api);
-      expect(auth.guard('api'), same(api));
-      expect(auth.guardNames, names);
-    });
-
-    test('at boot, the application does not start', () async {
-      for (final configure in <void Function(AuthManager)>[
-        (auth) => auth.register('one', HeaderGuard(name: 'two')),
-        (auth) => auth
-          ..register('one', HeaderGuard(name: 'one'))
-          ..register('one', HeaderGuard(name: 'one')),
-      ]) {
-        final other = Application.configure(basePath: Directory.systemTemp.path)
-            .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
-            .withAuth(configure)
-            .create();
-        await expectLater(other.boot(), throwsA(isA<ConfigException>()));
-      }
-    });
   });
 
   group('over HTTP', () {

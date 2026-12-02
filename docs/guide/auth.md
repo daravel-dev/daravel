@@ -58,11 +58,12 @@ guard of that kind. On a route a guard of another kind authenticated (behind
 request carries for it, so name the guard in ability checks:
 `Auth.tokenGuard('api').tokenCan('posts:read')`.
 
-A guard is registered under its own name, once: `register` refuses with a
-`ConfigException` a guard whose `name` is not the name it is registered as,
-or is the name of a guard registered already. A guard of your own keeps its
-token with `AuthScope.state().setToken(name, token)` and reads it with
-`tokenOf(name)`.
+Register a guard under its own name, once. `register` keeps, and logs a
+warning for, a guard whose `name` is not the name it is registered as, and a
+guard that takes the name of a guard registered already (it replaces that
+guard); Daravel 1.28.0 refuses both with a `ConfigException`. A guard of
+your own keeps its token with `AuthScope.state().setToken(name, token)` and
+reads it with `tokenOf(name)`.
 
 The token's `{id}` is the table's key: an integer, as Sanctum's migration
 makes it. When the Laravel side gives its `PersonalAccessToken` model
