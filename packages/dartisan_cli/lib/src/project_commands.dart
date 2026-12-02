@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:args/command_runner.dart';
 import 'package:daravel/daravel.dart';
 import 'package:daravel_lints/daravel_lints.dart';
+import 'package:daravel_mysql/daravel_mysql.dart' show MySqlDriver;
 import 'package:path/path.dart' as p;
 
 import '../dartisan_cli.dart';
@@ -158,6 +159,40 @@ DoctorCheck? packageConfigCheck(String root, {required bool windows}) {
     );
   }
   return null;
+}
+
+/// The session time zone of the MySQL or MariaDB connection [name], from
+/// the answer [offset] of [MySqlDriver.sessionOffsetQuery] (null when it
+/// could not be read); [timeZone] is its `DB_TIMEZONE`, null when not set.
+/// Daravel writes and reads dates as UTC, so a session that is not at UTC
+/// warns, with the message the driver writes when its pool opens.
+DoctorCheck mysqlSessionTimeZoneCheck(
+  String name,
+  Object? offset, {
+  String? timeZone,
+}) {
+  final seconds = MySqlDriver.sessionOffsetOf(offset);
+  if (seconds == null) {
+    return const DoctorCheck(
+      CheckStatus.notice,
+      'Database session time zone not checked',
+      'The server did not answer '
+          'TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), NOW()).',
+    );
+  }
+  final warning = MySqlDriver.sessionOffsetWarning(
+    name,
+    seconds,
+    timeZone: timeZone,
+  );
+  return warning == null
+      ? const DoctorCheck(CheckStatus.ok, 'Database session time zone: UTC')
+      : DoctorCheck(
+          CheckStatus.warning,
+          'Database session time zone is '
+          'UTC${MySqlDriver.offsetText(seconds)}, not UTC',
+          warning,
+        );
 }
 
 /// `doctor [--production]` — environment and configuration pre-flight.
@@ -448,6 +483,22 @@ final class DoctorCommand extends DaravelCommand {
       );
     }
     final driver = connection?.driver;
+    if (reachable && (driver == 'mysql' || driver == 'mariadb')) {
+      Object? offset;
+      try {
+        final rows = await DB.manager.select(MySqlDriver.sessionOffsetQuery);
+        offset = rows.firstOrNull?['session_offset'];
+      } catch (_) {
+        // Reported as not checked below.
+      }
+      checks.add(
+        mysqlSessionTimeZoneCheck(
+          db.defaultConnection,
+          offset,
+          timeZone: connection?.options['timezone'] as String?,
+        ),
+      );
+    }
     if (driver == 'pgsql' || driver == 'mysql' || driver == 'mariadb') {
       // Every isolate opens a pool of its own: the HTTP workers, the
       // embedded queue worker and scheduler, in each of APP_PROCESSES

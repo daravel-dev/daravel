@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
@@ -21,7 +22,8 @@ import 'package:mysql_dart/mysql_dart.dart' as my;
 /// Laravel reads them: dates and times as `Y-m-d H:i:s` strings, which the
 /// ORM parses as UTC. The session time zone is left to the server unless
 /// `DB_TIMEZONE` is set, as in Laravel, so `TIMESTAMP` columns read the same
-/// from both applications.
+/// from both applications; a session that is not at UTC is warned about
+/// when the pool opens ([sessionOffsetWarning]).
 final class MySqlDriver
     implements DatabaseDriver, RetryableErrors, QueryErrors {
   /// A pooled MySQL or MariaDB connection; usually made by
@@ -44,6 +46,7 @@ final class MySqlDriver
     this.isolationLevel,
     this.initCommands = const [],
     this.onConnectionOpen,
+    this.onWarning,
     this.dialect = SqlDialect.mysql,
   });
 
@@ -155,6 +158,71 @@ final class MySqlDriver
   /// Runs on every new connection of the pool, last.
   final FutureOr<void> Function(my.MySQLConnection connection)?
   onConnectionOpen;
+
+  /// Told what the driver warns about (a session that is not at UTC,
+  /// [sessionOffsetWarning]); standard error when null.
+  final void Function(String message)? onWarning;
+
+  /// Reads how far the session's clock is from UTC, in seconds, as
+  /// `session_offset`: `NOW()` follows the session `time_zone`,
+  /// `UTC_TIMESTAMP()` does not, and both are taken at the start of the
+  /// statement, so the difference is the session's offset.
+  static const String sessionOffsetQuery =
+      'SELECT TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), NOW()) AS session_offset';
+
+  /// The seconds in the answer of [sessionOffsetQuery] (an integer or its
+  /// text, as the server's protocol gives it); null for anything else.
+  static int? sessionOffsetOf(Object? value) => switch (value) {
+    final int seconds => seconds,
+    final BigInt seconds when seconds.isValidInt => seconds.toInt(),
+    final String text => int.tryParse(text.trim()),
+    _ => null,
+  };
+
+  /// [seconds] east of UTC as `+07:00`, `-05:00` or `+05:30` (with `:ss`
+  /// when it is not whole minutes).
+  static String offsetText(int seconds) {
+    final sign = seconds < 0 ? '-' : '+';
+    final abs = seconds.abs();
+    String two(int n) => n.toString().padLeft(2, '0');
+    final text = '$sign${two(abs ~/ 3600)}:${two(abs % 3600 ~/ 60)}';
+    return abs % 60 == 0 ? text : '$text:${two(abs % 60)}';
+  }
+
+  /// The warning for a session of connection [name] that is [offset]
+  /// seconds east of UTC, or null when it is at UTC. [timeZone] is
+  /// `DB_TIMEZONE` as configured, null when it is not set.
+  ///
+  /// Daravel writes and reads every date as UTC. MySQL and MariaDB convert
+  /// a `TIMESTAMP` from the session zone to UTC when storing it and back
+  /// when reading it (a `DATETIME` is kept as written). In a session east
+  /// of UTC each `TIMESTAMP` Daravel writes is therefore stored that much
+  /// before the real instant, west of UTC that much after it, and a
+  /// `TIMESTAMP` a client in another session zone wrote reads back shifted.
+  static String? sessionOffsetWarning(
+    String name,
+    int offset, {
+    String? timeZone,
+  }) {
+    if (offset == 0) {
+      return null;
+    }
+    final zone = offsetText(offset);
+    final source = timeZone == null
+        ? "DB_TIMEZONE is not set: the session follows the server's "
+              'time_zone, or an init command'
+        : 'DB_TIMEZONE=$timeZone';
+    final side = offset > 0 ? 'before' : 'after';
+    return 'MySQL connection [$name]: the session time zone is UTC$zone, '
+        'not UTC ($source). Daravel writes and reads dates as UTC, so a '
+        'TIMESTAMP column stores each date it writes ${zone.substring(1)} '
+        '(hh:mm) $side the real instant, and reads what a client in '
+        'another session time zone wrote shifted by as much; DATETIME '
+        'columns are kept as written. A new database: set '
+        'DB_TIMEZONE=+00:00. A database that holds rows already: read '
+        '"Session time zone" in the database guide first, because the '
+        'TIMESTAMP values written so far keep their shift.';
+  }
 
   /// The `sql_mode` Laravel 12's `MySqlConnector::getSqlMode` sets for
   /// [strict] and [modes] on a server of [version] (`null`: none).
@@ -274,6 +342,32 @@ final class MySqlDriver
       rethrow;
     }
     _pool = pool;
+    await _reportSessionOffset(pool);
+  }
+
+  /// Warns when the session of the pool just opened is not at UTC
+  /// ([sessionOffsetWarning]), once per pool. Advice only: [connect] has
+  /// succeeded whatever happens here, so a server or proxy that does not
+  /// answer [sessionOffsetQuery] is simply not warned about.
+  Future<void> _reportSessionOffset(my.MySQLConnectionPool pool) async {
+    try {
+      final result = await pool
+          .execute(sessionOffsetQuery)
+          .timeout(connectTimeout + probeGrace);
+      final offset = sessionOffsetOf(
+        result.rows.firstOrNull?.colByName('session_offset'),
+      );
+      if (offset == null) {
+        return;
+      }
+      final message = sessionOffsetWarning(name, offset, timeZone: timeZone);
+      if (message != null) {
+        final void Function(String) warn = onWarning ?? stderr.writeln;
+        warn(message);
+      }
+    } catch (_) {
+      // Not answered: nothing to say.
+    }
   }
 
   /// Added to [connectTimeout] for the `SELECT 1` probe of [connect].

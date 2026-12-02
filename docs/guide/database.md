@@ -16,8 +16,9 @@ using several databases at once.
 
 On MySQL, results read as in Laravel (`TINYINT(1)` as `0`/`1`, `DECIMAL` and
 `JSON` as strings, dates as `Y-m-d H:i:s`), and the session time zone is the
-server's unless `DB_TIMEZONE` is set, so `TIMESTAMP` columns read the same
-from both frameworks. MySQL 8.4 and MariaDB 11 run in CI on every commit.
+server's unless `DB_TIMEZONE` is set, as in Laravel: see
+[Session time zone](#session-time-zone) for what that means for `TIMESTAMP`
+columns. MySQL 8.4 and MariaDB 11 run in CI on every commit.
 Every query is built by a grammar with bound values; identifiers are quoted.
 
 Laravel sets `sql_mode` on each MySQL connection from the connection's
@@ -30,6 +31,46 @@ a `NOT NULL` column then stores `''` or `0` instead of failing), and
 shares the database. `DB_ISOLATION_LEVEL` sets the transaction isolation
 level, and `MySqlDriver(initCommands: [...], onConnectionOpen: ...)` runs
 anything else on each new connection.
+
+### Session time zone
+
+Daravel writes and reads every date as UTC. MySQL and MariaDB convert a
+`TIMESTAMP` from the session time zone to UTC when they store it and back
+when they read it; a `DATETIME` is kept as written. The session time zone is
+the server's unless `DB_TIMEZONE` is set, so on a server whose `time_zone`
+is not UTC (often `SYSTEM`, the host's clock zone) each `TIMESTAMP` Daravel
+writes is stored off by the server's offset: seven hours before the real
+instant on a server at UTC+07:00. Daravel reads its own rows back unchanged,
+so nothing looks wrong until something else reads them: a client in another
+session time zone, a report, a server moved to another zone. A `TIMESTAMP`
+the server fills itself (`CURRENT_TIMESTAMP`) holds the real instant, and
+Daravel reads it shifted by the offset.
+
+When the pool opens, the driver asks the session for its offset from UTC
+and writes a warning to standard error when it is not zero; `dartisan
+doctor` shows the same as a check. For a new database, set
+`DB_TIMEZONE=+00:00`. A Laravel application that shares the database stores
+the same instants when its connection's `'timezone'` matches its
+`app.timezone`: `'timezone' => '+00:00'` for the default `UTC`. Left as they
+are, both applications shift a `TIMESTAMP` alike.
+
+A database that already holds rows written in a session that was not at UTC
+keeps their shift: after `DB_TIMEZONE=+00:00` those rows read off by the old
+offset. Correct them once, with the application stopped and after a backup,
+before starting it with the new setting, for each `TIMESTAMP` column the
+application wrote (all of a table's columns in one statement):
+
+```sql
+UPDATE orders
+SET created_at = CONVERT_TZ(created_at, '+00:00', '+07:00'),
+    updated_at = CONVERT_TZ(updated_at, '+00:00', '+07:00');
+```
+
+with the old session offset as the last argument. Rows the server filled
+itself were right already and must be left out, and `DATETIME` columns need
+nothing. Daravel 1.28.0 sets the session to `+00:00` when `DB_TIMEZONE` is
+not set: to keep today's behaviour across that upgrade until the rows are
+corrected, set `DB_TIMEZONE` to the server's offset (`+07:00`).
 
 ## Drivers and connections
 
