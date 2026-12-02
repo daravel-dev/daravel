@@ -104,6 +104,19 @@ void main() {
               await web().logout();
               return {'before': before, 'after': await report()};
             });
+            // A token kept under the session guard's name (as a guard of the
+            // application might), then a login of [id].
+            r.post('/login/{id}', (request) async {
+              final before = await web().id();
+              AuthScope.state().setToken('web', 'web-key');
+              final id = int.parse(request.param<String>('id'));
+              await web().login((await User.definition.query().find(id))!);
+              return {
+                'before': before,
+                'web token': AuthScope.state().tokenOf('web'),
+                'report': await report(),
+              };
+            });
             r.post('/token-revoke', (_) async {
               final before = await report();
               final deleted = await Auth.tokenGuard('api').revokeCurrent();
@@ -255,6 +268,35 @@ void main() {
       (await client.get('/report', headers: headers(token: true))).jsonMap,
       token,
     );
+  });
+
+  test(
+    'a login of another user forgets the session guard\'s token only',
+    () async {
+      await login();
+      final response = await client.post(
+        '/login/2',
+        headers: headers(token: true),
+      );
+      expect(response.jsonMap, {
+        'before': 1,
+        'web token': null,
+        'report': {...both, 'web': 2},
+      });
+    },
+  );
+
+  test('a login of the same user keeps the session guard\'s token', () async {
+    await login();
+    final response = await client.post(
+      '/login/1',
+      headers: headers(token: true),
+    );
+    expect(response.jsonMap, {
+      'before': 1,
+      'web token': 'web-key',
+      'report': both,
+    });
   });
 
   test('revoking the token keeps the session', () async {
