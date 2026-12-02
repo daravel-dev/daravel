@@ -185,6 +185,27 @@ final users = await User.query()
     .get();
 ```
 
+The constraint comes after the condition that ties the related row to its
+parent, in parentheses when it holds an `OR`, as Laravel's `callScope` puts
+it: `whereHas('posts', (q) => q.where(a).orWhere(b))` reads `EXISTS (...
+WHERE posts.user_id = users.id AND (a OR b))`, and the related model's
+scopes follow. The constraints of `whereHasMorph`, `withCount` and the
+other aggregates are grouped the same way. Two cases are stricter than in
+Laravel, so the tie to the parent holds for them too: a constraint that
+starts with `orWhere` is still joined with `AND` (Laravel joins it with
+`OR`), and a constraint that ends in a local scope (`q.where(a).orWhere(b)
+.scope('published')`) is grouped as a whole. An `OR` inside raw SQL in a
+constraint (`q.whereRaw('a = ? OR b = ?')`) cannot be seen, and the tie to
+the parent then holds for its first branch only: write it in parentheses.
+
+An eager load constraint (`with_({'posts': (q) => ...})`) and the
+conditions added to `relatedQuery` are not grouped by themselves, as in
+Laravel: an `OR` there is not held by the relation's own key (or morph
+type), only by the related model's global scopes and soft deletes, which
+still hold for every branch. Put such an `OR` in a group,
+`q.where((QueryBuilder g) => g.where(a).orWhere(b))`, to keep it to the
+parent's rows.
+
 A relation to the same model (`Category` with `parent` and `children`, users
 following users) works too: the inner table gets an alias, as Laravel's
 `laravel_reserved_N`, so `whereHas('children')` compares a child with its
@@ -294,10 +315,50 @@ listed types, where Laravel reads the distinct types from the table.
 ## Scopes, soft deletes and events
 
 - Local scopes (`scopes:`) are called with `query.scope('published')`;
-  `globalScopes:` apply to every query.
+  `globalScopes:` and `namedGlobalScopes:` apply to every query. As
+  Laravel's `callScope` does, the conditions written before a scope and the
+  scope's own conditions are each put in parentheses when they hold an
+  `OR`, so a scope holds for every branch of the query:
+  `where(a).orWhere(b)` on a model with a global scope `s` reads
+  `(a OR b) AND s`, and a local scope `c OR d` after `where(a)` reads
+  `a AND (c OR d)`. A local scope that starts with `orWhere` is joined with
+  `OR`, as in Laravel.
+- The global scopes are applied to a copy of the query each time it runs,
+  so a query can be extended and run again, and a scope with side effects
+  runs once per run. Each scope runs on an empty condition list and its
+  conditions are added as one group, so a scope cannot read or remove the
+  conditions written before it (one that removes a condition finds an
+  empty list: `wheres.removeLast()` throws), and a global scope that ends
+  in a local scope (`q.where('team_id', id).scope('active')`) is grouped
+  as a whole. A global scope that starts with `orWhere` is still joined
+  with `AND`. These two are stricter than Laravel, where the inner scope's
+  group and a leading `OR` reach the query's own conditions. When a local
+  scope throws, the query gets back the where conditions, the global scope
+  and trash settings, the eager loads and the `withCount` columns (and the
+  other aggregates) it had before; anything else the scope did to it (an
+  order, a join, a limit) stays.
+- An `OR` written inside raw SQL (`whereRaw('a = ? OR b = ?')`) cannot be
+  seen: write it in parentheses (`whereRaw('(a = ? OR b = ?)')`), or the
+  scopes hold for its last branch only, as in Laravel.
 - With `softDeletes: true`, `delete()` sets `deleted_at`, queries skip
-  deleted rows, and `withTrashed()`, `onlyTrashed()`, `restore()` and
-  `forceDelete()` work as in Laravel.
+  deleted rows (the `deleted_at IS NULL` condition is grouped like a global
+  scope), and `withTrashed()`, `onlyTrashed()`, `withoutTrashed()`,
+  `restore()` and `forceDelete()` have Laravel's effect. `withTrashed()`
+  and `withoutGlobalScopes()` drop only the default `deleted_at IS NULL`;
+  `onlyTrashed()` adds `deleted_at IS NOT NULL` and `withoutTrashed()`
+  adds `deleted_at IS NULL`, and neither is dropped by a later call: so
+  `onlyTrashed().withTrashed()` and `onlyTrashed().forceDelete()` reach
+  soft deleted rows only, `withoutGlobalScopes().withoutTrashed()` live
+  rows only, and `onlyTrashed().withoutTrashed()` no row. The differences
+  from Laravel: the conditions of `onlyTrashed()` and `withoutTrashed()`
+  hold for the whole query whatever the call order (Laravel adds them
+  where they are called); `forceDelete()` on a query keeps the global
+  scopes, which Laravel's builder `forceDelete` leaves out; `restore()`
+  writes only soft deleted rows, where Laravel's (`withTrashed` and an
+  update) writes every matching row; and the soft delete constraint has no
+  scope name, so `withoutGlobalScope('SoftDeletingScope')` changes nothing,
+  where Laravel's `withoutGlobalScope(SoftDeletingScope::class)` is
+  `withTrashed()`: call `withTrashed()` instead.
 - Observers (`observers:`) receive `creating`, `created`, `updating`,
   `updated`, `saving`, `saved`, `deleting`, `deleted`, `restoring`,
   `restored` and the force-delete events; returning `false` from a `*ing`
