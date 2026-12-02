@@ -1446,6 +1446,14 @@ final class Application {
   /// engine and the test client).
   /// [prepare] runs inside the request scope before the kernel (the test
   /// client uses it for `actingAs`).
+  ///
+  /// A response with a streamed body keeps the request's scope, and what
+  /// the scope holds (its uploaded files, whatever its `onDispose`
+  /// callbacks release), until the body has ended or the caller cancelled
+  /// its subscription: read it (`bodyBytes()`, which cancels when the body
+  /// fails) or listen to it and cancel. An error of the body alone does
+  /// not end the scope for a reader that goes on listening. The scope of a
+  /// response whose body is never listened to is not disposed.
   Future<Response> handle(
     Request request, {
     FutureOr<void> Function()? prepare,
@@ -1491,16 +1499,25 @@ final class Application {
     StreamSubscription<List<int>>? subscription;
     controller = StreamController<List<int>>(
       onListen: () {
-        subscription = zone.run(
-          () => source.listen(
-            controller.add,
-            onError: controller.addError,
-            onDone: () {
-              finish();
-              unawaited(controller.close());
-            },
-          ),
-        );
+        try {
+          subscription = zone.run(
+            () => source.listen(
+              controller.add,
+              onError: controller.addError,
+              onDone: () {
+                finish();
+                unawaited(controller.close());
+              },
+            ),
+          );
+        } on Object catch (error, stackTrace) {
+          // A source that refuses its listener (one read already): the
+          // reader gets that as the body's error, where the server engine's
+          // write would fail, and the scope ends.
+          controller.addError(error, stackTrace);
+          finish();
+          unawaited(controller.close());
+        }
       },
       onPause: () => subscription?.pause(),
       onResume: () => subscription?.resume(),
@@ -1509,12 +1526,22 @@ final class Application {
       // generator's next `yield`, which an idle stream never reaches, and
       // the scope must not wait for it (its database connection and
       // what else it holds would stay taken).
+      //
+      // The source is cancelled in the request's zone: what it throws
+      // while it is cancelled (the `finally` of an `async*` body, which
+      // then runs after the scope ended) is reported as an uncaught error
+      // of the request's scope and does not reach the zone of the reader.
+      // (Over a socket, when the client disconnects, the cancel comes from
+      // the socket's error handling and such an error is one of the
+      // server's zone.)
       onCancel: () {
         finish();
-        final cancelled = subscription?.cancel();
-        if (cancelled != null) {
-          unawaited(cancelled);
-        }
+        zone.run(() {
+          final cancelled = subscription?.cancel();
+          if (cancelled != null) {
+            unawaited(cancelled);
+          }
+        });
       },
     );
     return controller.stream;

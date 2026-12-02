@@ -314,7 +314,11 @@ final class Container {
   /// keeps the scope alive after the call completes: the caller gets the
   /// result at once and the scope is disposed when that future completes
   /// (`Application.handle` holds a request's scope while its streamed body
-  /// is read, as the server engine does).
+  /// is read, as the server engine does). It is not called when [body]
+  /// failed, nor when a stray error has already failed the call, whose
+  /// result then reaches nobody: the scope is disposed at once. If
+  /// [holdOpen] itself throws, the scope is disposed and the call fails
+  /// with what it threw.
   Future<R> runScoped<R>(
     String scopeName,
     FutureOr<R> Function(Scope scope) body, {
@@ -346,7 +350,23 @@ final class Container {
             failure = error;
             failureTrace = stackTrace;
           }
-          final hold = failure == null ? holdOpen?.call(result) : null;
+          // No hold for a result nobody receives: once a stray error has
+          // failed the call, what the hold waits for (a streamed body being
+          // read) never happens and the scope would stay open for good.
+          Future<void>? hold;
+          if (failure == null && holdOpen != null && !completer.isCompleted) {
+            try {
+              hold = holdOpen(result);
+            } catch (error, stackTrace) {
+              failure = error;
+              failureTrace = stackTrace;
+            }
+            if (hold != null && completer.isCompleted) {
+              // A stray error raised inside [holdOpen] failed the call.
+              hold.ignore();
+              hold = null;
+            }
+          }
           if (hold != null) {
             // The caller gets the result now; the scope lives on until
             // [hold] completes (a streamed body being read).
