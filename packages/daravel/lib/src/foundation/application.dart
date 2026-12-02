@@ -1449,10 +1449,11 @@ final class Application {
   ///
   /// A response with a streamed body keeps the request's scope, and what
   /// the scope holds (its uploaded files, whatever its `onDispose`
-  /// callbacks release), until the caller has read the body to its end,
-  /// the body failed, or the caller cancelled its subscription: read it
-  /// (`bodyBytes()`) or listen to it and cancel. The scope of a response
-  /// whose body is never listened to is not disposed.
+  /// callbacks release), until the body has ended or the caller cancelled
+  /// its subscription: read it (`bodyBytes()`, which cancels when the body
+  /// fails) or listen to it and cancel. An error of the body alone does
+  /// not end the scope for a reader that goes on listening. The scope of a
+  /// response whose body is never listened to is not disposed.
   Future<Response> handle(
     Request request, {
     FutureOr<void> Function()? prepare,
@@ -1526,11 +1527,13 @@ final class Application {
       // the scope must not wait for it (its database connection and
       // what else it holds would stay taken).
       //
-      // The source is cancelled in the request's zone, as the engine's
-      // write cancels it: what it throws while it is cancelled (the
-      // `finally` of an `async*` body, which then runs after the scope
-      // ended) is reported as an uncaught error of the request's scope and
-      // does not reach the zone of the reader.
+      // The source is cancelled in the request's zone: what it throws
+      // while it is cancelled (the `finally` of an `async*` body, which
+      // then runs after the scope ended) is reported as an uncaught error
+      // of the request's scope and does not reach the zone of the reader.
+      // (Over a socket, when the client disconnects, the cancel comes from
+      // the socket's error handling and such an error is one of the
+      // server's zone.)
       onCancel: () {
         finish();
         zone.run(() {

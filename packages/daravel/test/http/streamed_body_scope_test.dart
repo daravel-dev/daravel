@@ -219,6 +219,42 @@ void main() {
       expect(ended, ['fails']);
     });
 
+    test('a refused listener ends the body of a reader that goes on', () async {
+      final response = await streams.handle(
+        Request.fake(method: 'GET', path: '/refuses'),
+      );
+      final events = <String>[];
+      final done = Completer<void>();
+      // Unlike bodyBytes(), this reader does not cancel on an error.
+      (response.body as StreamBody).stream.listen(
+        (_) => events.add('data'),
+        onError: (Object _) => events.add('error'),
+        onDone: () {
+          events.add('done');
+          done.complete();
+        },
+      );
+      await done.future.timeout(const Duration(seconds: 2));
+      await _settle();
+      expect(events, ['error', 'done']);
+      expect(ended, ['refuses']);
+    });
+
+    test('a refused listener ends the scope of a paused reader', () async {
+      final response = await streams.handle(
+        Request.fake(method: 'GET', path: '/refuses'),
+      );
+      // Paused at once: neither the error nor the end reaches this reader,
+      // so it cancels nothing.
+      final subscription = (response.body as StreamBody).stream.listen(
+        (_) {},
+        onError: (Object _) {},
+      )..pause();
+      await _settle();
+      expect(ended, ['refuses']);
+      await subscription.cancel();
+    });
+
     test('what a source throws after a cancel stays out of the reader\'s '
         'zone', () async {
       final uncaught = <Object>[];
@@ -356,6 +392,33 @@ void main() {
       expect(scope.disposed, isTrue);
       expect(reported, [isStateError]);
     });
+
+    test(
+      'a stray error raised inside holdOpen: no hold, the scope ends',
+      () async {
+        final container = Container();
+        late Scope scope;
+        await expectLater(
+          container.runScoped<int>(
+            'x',
+            (s) {
+              scope = s;
+              return 1;
+            },
+            holdOpen: (_) {
+              Zone.current.handleUncaughtError(
+                StateError('stray'),
+                StackTrace.current,
+              );
+              return Completer<void>().future;
+            },
+          ),
+          throwsStateError,
+        );
+        await _settle();
+        expect(scope.disposed, isTrue);
+      },
+    );
 
     test('the scope lives while the hold is open', () async {
       final container = Container();
