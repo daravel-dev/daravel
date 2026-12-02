@@ -123,6 +123,26 @@ final class UnnamedTokenGuard extends RequestGuard<Member> {
   }
 }
 
+/// A guard that keeps its token in the value without a guard's name, the
+/// value of the header `x-<name>`, for the member whose id follows the `:`;
+/// its resolve waits for [gate] while it is set.
+final class GatedUnnamedGuard extends RequestGuard<Member> {
+  GatedUnnamedGuard({required super.name});
+
+  Completer<void>? gate;
+
+  @override
+  Future<Member?> resolveUser(Request request) async {
+    await gate?.future;
+    final key = request.header('x-$name');
+    if (key == null) {
+      return null;
+    }
+    AuthScope.state().token = key;
+    return Member()..setAttr('id', int.parse(key.split(':').last));
+  }
+}
+
 /// Members whose lookup by id waits, while [gate] is set, until it
 /// completes; [reached] completes when a lookup starts waiting.
 final class GatedMembers implements UserProvider<Member> {
@@ -536,6 +556,7 @@ void main() {
           auth.register('key_a', HeaderGuard(name: 'key_a'));
           auth.register('key_b', HeaderGuard(name: 'key_b'));
           auth.register('unnamed', UnnamedTokenGuard(name: 'unnamed'));
+          auth.register('gunnamed', GatedUnnamedGuard(name: 'gunnamed'));
           // Guards of a type several models share (an application with
           // several user models): setUser takes any user.
           auth.token<Authenticatable>('poly', members);
@@ -1478,6 +1499,42 @@ void main() {
           });
         });
       }
+
+      test('a guest answered first, the request\'s user after', () async {
+        await request(named('pat-ana'), () async {
+          final guard = Auth.tokenGuard('gated');
+          gated
+            ..gate = Completer<void>()
+            ..reached = Completer<void>();
+          final resolving = guard.user();
+          await gated.reached!.future;
+          // The scope's request changes: the next ask answers a guest.
+          present(named('nothing'));
+          expect(await guard.user(), isNull);
+          gated.gate!.complete();
+          gated.gate = null;
+          expect(await resolving, isNull);
+          expect(held('gated'), isNull);
+          expect(await guard.tokenCan('*'), isFalse);
+          expect(await guard.revokeCurrent(), 0);
+          expect(await rows(), stored.rows);
+        });
+        expect(await app.run(rows), stored.rows);
+      });
+
+      test('a guard keeping its token in the unnamed value', () async {
+        await request(named('nothing'), () async {
+          final guard = Auth.guard('gunnamed') as GatedUnnamedGuard;
+          final gate = guard.gate = Completer<void>();
+          final resolving = guard.user();
+          final user = Member()..setAttr('id', 2);
+          guard.setUser(user);
+          gate.complete();
+          expect(await resolving, same(user));
+          expect(await guard.id(), 2);
+          expect(AuthScope.state().token, isNull);
+        }, headers: {'x-gunnamed': 'k:1'});
+      });
     });
 
     test('forgetUser after another user: the request\'s user again', () async {
