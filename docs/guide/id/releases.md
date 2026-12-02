@@ -1,4 +1,4 @@
-<!-- source: releases.md sha256:2f5ad04fe431 -->
+<!-- source: releases.md sha256:8d89effd8dbd -->
 # Rilis dan versioning
 
 Daravel `1.x` adalah lini rilis stabil. Paket-paketnya (didaftar
@@ -10,6 +10,7 @@ terverifikasi `framework.daravel.dev`.
 
 | Versi | Sorotan |
 | :-- | :-- |
+| `1.27.10` | Perbaikan: global scope model dan batasan soft delete berlaku untuk query yang kondisinya memakai OR, dikelompokkan seperti callScope Laravel; trash flag berlaku untuk seluruh query; chunkById dan cursorPaginate mengelompokkan kondisi OR sebelum batasnya |
 | `1.27.9` | Perbaikan: server HTTP tetap melayani saat respons tidak dapat ditulis utuh atau galat tidak sampai ke request mana pun, dan mencatat serta menghitung keduanya; hanya baris request yang persis berbunyi HEAD yang menjadi request HEAD |
 | `1.27.8` | Perbaikan: BodyLimitsMiddleware hanya menurunkan HTTP_MAX_BODY dan bodyLimit rute yang memutuskan; distinct:strict dan distinct:ignore_case dibaca dan membandingkan seperti Laravel; tiap tugas terjadwal berjalan di scope sendiri; job gagal dicari lewat uuid tanpa mencocokkan kolom id; timer queue delay berhenti saat server menganggur |
 | `1.27.7` | Perbaikan: validated() mempertahankan bentuk masukan, indeks list kanonik dan key kosong di validator; distinct membandingkan semua yang cocok dengan polanya; ability token gagal tertutup dan JWT diverifikasi sebelum dicabut; kegagalan membuka koneksi database sampai ke setiap request yang menunggu; log menyamarkan setiap map dan iterable, galat readiness tidak masuk body; jumlah variabel query dan form dibatasi |
