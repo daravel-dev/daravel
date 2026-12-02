@@ -1074,6 +1074,116 @@ void main() {
       }
     }
 
+    // firstOrNew, firstOrCreate, createOrFirst and updateOrCreate look the
+    // row up on a copy of the query, which keeps what withoutTrashed asked.
+    for (final (label, query, tenant, trashedId)
+        in <(String, ModelQuery<Note> Function(), int, int)>[
+          ('withoutTrashed()', () => notes().withoutTrashed(), 1, 3),
+          (
+            'withoutGlobalScopes().withoutTrashed()',
+            () => notes().withoutGlobalScopes().withoutTrashed(),
+            2,
+            4,
+          ),
+        ]) {
+      final attributes = {'tenant_id': tenant, 'title': 'made-t$tenant-del'};
+      const values = {'author_id': 9, 'kind': 'new'};
+
+      test('$label.firstOrNew does not find a trashed row', () async {
+        // The same query without the flag's condition does find it.
+        final trashed = await notes().withoutGlobalScopes().firstOrNew(
+          attributes,
+        );
+        expect(trashed.key, trashedId);
+        final model = await query().firstOrNew(attributes, values);
+        expect(model.exists, isFalse);
+        expect(model.key, isNull);
+      });
+
+      for (final (name, run) in [
+        ('firstOrCreate', () => query().firstOrCreate(attributes, values)),
+        ('updateOrCreate', () => query().updateOrCreate(attributes, values)),
+      ]) {
+        test('$label.$name creates a row, the trashed one stays', () async {
+          late Note model;
+          final changed = await _changedIds(db, () async {
+            model = await run();
+            return 1;
+          });
+          expect(changed, isEmpty);
+          expect(model.wasRecentlyCreated, isTrue);
+          expect(model.key, 10);
+          expect(await db.table('notes').count(), 10);
+        });
+      }
+
+      test('$label.createOrFirst does not return a trashed row', () async {
+        await db.statement(
+          'CREATE UNIQUE INDEX notes_title ON notes (tenant_id, title)',
+        );
+        await expectLater(
+          query().createOrFirst(attributes, values),
+          throwsA(isA<UniqueConstraintViolationException>()),
+        );
+      });
+    }
+
+    // The copy keeps withTrashed and onlyTrashed as well: the trashed row is
+    // found, so nothing is created, and onlyTrashed never reaches a live row.
+    for (final (label, query) in <(String, ModelQuery<Note> Function())>[
+      ('withTrashed()', () => notes().withTrashed()),
+      ('onlyTrashed()', () => notes().onlyTrashed()),
+    ]) {
+      const attributes = {'tenant_id': 1, 'title': 'made-t1-del'};
+
+      test('$label.firstOrNew finds the trashed row', () async {
+        final model = await query().firstOrNew(attributes);
+        expect(model.exists, isTrue);
+        expect(model.key, 3);
+      });
+
+      for (final (name, run) in [
+        ('firstOrCreate', () => query().firstOrCreate(attributes)),
+        (
+          'updateOrCreate',
+          () => query().updateOrCreate(attributes, {'kind': 'w'}),
+        ),
+      ]) {
+        test('$label.$name takes the trashed row, creates none', () async {
+          final model = await run();
+          expect(model.key, 3);
+          expect(model.wasRecentlyCreated, isFalse);
+          expect(await db.table('notes').count(), 9);
+        });
+      }
+    }
+
+    test('onlyTrashed().updateOrCreate leaves a live row alone', () async {
+      const live = {'tenant_id': 1, 'title': 'made-t1'};
+      expect((await notes().onlyTrashed().firstOrNew(live)).exists, isFalse);
+      late Note model;
+      final changed = await _changedIds(db, () async {
+        model = await notes().onlyTrashed().updateOrCreate(live, {
+          'author_id': 9,
+          'kind': 'w',
+        });
+        return 1;
+      });
+      expect(changed, isEmpty);
+      expect(model.wasRecentlyCreated, isTrue);
+      expect(model.key, 10);
+    });
+
+    test('the copy keeps the named scopes left out', () async {
+      const public = {'title': 'pub-t1'};
+      ModelQuery<GuardedNote> guarded() => GuardedNote.definition.query(db: db);
+      expect((await guarded().firstOrNew(public)).exists, isFalse);
+      final model = await guarded()
+          .withoutGlobalScope('notPublic')
+          .firstOrNew(public);
+      expect(model.key, 8);
+    });
+
     test('restore() leaves live rows alone, also after withTrashed', () async {
       expect(
         await _changedIds(
@@ -1123,6 +1233,73 @@ void main() {
       expect(q.toSql(), before);
       expect(q.builder.ast.wheres, hasLength(1));
       expect(_titles(await q.get()), ['made-t1']);
+    });
+
+    // The scope changes a setting, then throws; the caller catches the error
+    // and runs the query.
+    for (final name in GuardedNote.changes.keys) {
+      for (final (label, prepare)
+          in <
+            (String, ModelQuery<GuardedNote> Function(ModelQuery<GuardedNote>))
+          >[
+            ('plain', (q) => q),
+            ('withTrashed', (q) => q.withTrashed()),
+            ('withoutTrashed', (q) => q.withoutTrashed()),
+            ('named scope left out', (q) => q.withoutGlobalScope('notPublic')),
+            (
+              'eager load and count',
+              (q) => q.with_(['author']).withCount(['author']),
+            ),
+          ]) {
+        test('$name then throw, $label: SQL and rows as before', () async {
+          ModelQuery<GuardedNote> fresh() =>
+              prepare(GuardedNote.definition.query(db: db))
+                  .where('author_id', '>', 0);
+          Future<List<String>> rows(ModelQuery<GuardedNote> q) async => [
+            for (final m in await q.get())
+              '${m.attributes} ${m.relationLoaded('author')} '
+                  '${m.relationLoaded('owner')}',
+          ];
+          final q = fresh();
+          final before = fresh().toSql();
+          expect(() => q.scope('${name}Fails'), throwsStateError);
+          expect(q.toSql(), before);
+          expect(await rows(q), await rows(fresh()));
+          expect(await q.count(), await fresh().count());
+          for (final title in ['made-t1-del', 'made-t2', 'pub-t1']) {
+            expect(
+              (await q.firstOrNew({'title': title})).exists,
+              (await fresh().firstOrNew({'title': title})).exists,
+              reason: title,
+            );
+          }
+        });
+      }
+    }
+
+    test('a scope that throws inside a scope is undone alone', () async {
+      final q = GuardedNote.definition.query(db: db).scope('triesAll');
+      expect([for (final m in await q.get()) m.key], [1, 3]);
+    });
+
+    test('settings a scope changed without throwing stay', () async {
+      ModelQuery<GuardedNote> guarded() => GuardedNote.definition.query(db: db);
+      Future<List<int>> ids(ModelQuery<GuardedNote> q) async => [
+        for (final m in await q.get()) m.key! as int,
+      ];
+      expect(await ids(guarded()), [1]);
+      expect(await ids(guarded().scope('all')), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+      expect(await ids(guarded().scope('named')), [1, 5, 8]);
+      expect(await ids(guarded().scope('trashed')), [1, 3]);
+      expect(await ids(guarded().scope('onlyTrashed')), [3]);
+      expect(
+        await ids(guarded().withoutGlobalScopes().scope('withoutTrashed')),
+        [1, 2, 5, 6, 8, 9],
+      );
+      final eager = await guarded().scope('eager').get();
+      expect(eager.single.relationLoaded('owner'), isTrue);
+      final counted = await guarded().scope('count').get();
+      expect(counted.single.attributes['owner_count'], 1);
     });
 
     test('a whereHas constraint that throws leaves the query as it was', () {
@@ -1188,6 +1365,55 @@ final class FailingNote extends Model {
       );
   @override
   ModelDefinition<FailingNote> get modelDefinition => FailingNote.definition;
+}
+
+/// A tenant scope, a named scope and soft deletes, with local scopes that
+/// change the query's settings and, named `...Fails`, then throw.
+final class GuardedNote extends Model {
+  static final ModelDefinition<GuardedNote>
+  definition = ModelDefinition<GuardedNote>(
+    table: 'notes',
+    factory: GuardedNote.new,
+    guarded: [],
+    softDeletes: true,
+    timestamps: false,
+    globalScopes: [(q) => q.where('tenant_id', 1)],
+    namedGlobalScopes: {'notPublic': (q) => q.where('kind', '<>', 'public')},
+    scopes: {
+      for (final MapEntry(:key, value: change) in changes.entries) ...{
+        key: (q, args) => change(q),
+        '${key}Fails': (q, args) {
+          change(q.where('kind', 'k'));
+          throw StateError('not allowed');
+        },
+      },
+      'triesAll': (q, args) {
+        q.withTrashed();
+        try {
+          q.scope('allFails');
+        } on StateError {
+          // Goes on with the query as it was before allFails.
+        }
+      },
+    },
+    relations: {
+      for (final name in ['author', 'owner'])
+        name: () =>
+            BelongsTo<Author>(() => Author.definition, foreignKey: 'author_id'),
+    },
+  );
+
+  static final Map<String, void Function(ModelQuery<GuardedNote>)> changes = {
+    'all': (q) => q.withoutGlobalScopes(),
+    'named': (q) => q.withoutGlobalScope('notPublic'),
+    'trashed': (q) => q.withTrashed(),
+    'onlyTrashed': (q) => q.onlyTrashed(),
+    'withoutTrashed': (q) => q.withoutTrashed(),
+    'eager': (q) => q.with_(['author', 'owner']),
+    'count': (q) => q.withCount(['author', 'owner']),
+  };
+  @override
+  ModelDefinition<GuardedNote> get modelDefinition => GuardedNote.definition;
 }
 
 /// Soft deletes with timestamps: every row a write reaches changes.
