@@ -361,6 +361,11 @@ final class Container {
               failure = error;
               failureTrace = stackTrace;
             }
+            if (hold != null && completer.isCompleted) {
+              // A stray error raised inside [holdOpen] failed the call.
+              hold.ignore();
+              hold = null;
+            }
           }
           if (hold != null) {
             // The caller gets the result now; the scope lives on until
