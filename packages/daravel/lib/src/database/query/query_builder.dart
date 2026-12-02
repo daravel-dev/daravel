@@ -254,6 +254,12 @@ final class QueryBuilder {
 
   /// A raw condition with `?` [bindings]: `whereRaw('price > ?', [100])`.
   /// Never interpolate input into [sql].
+  ///
+  /// Write an `OR` inside [sql] in parentheses (`'(a > ? OR b = ?)'`): the
+  /// text is used as written. The model scopes, and [chunkById] and
+  /// [cursorPaginate] before their page bound, put conditions joined by
+  /// `orWhere` (or another `or*` method) in parentheses, and do not see an
+  /// `OR` inside raw text.
   QueryBuilder whereRaw(
     String sql, [
     List<Object?> bindings = const [],
@@ -998,9 +1004,11 @@ final class QueryBuilder {
     final forward = from?.pointsToNext ?? true;
     final q = clone();
     if (from != null) {
-      q.where(
-        (QueryBuilder nested) => _applyCursor(nested, columns, from, forward),
-      );
+      q
+        .._nestWheresHoldingOr()
+        ..where(
+          (QueryBuilder nested) => _applyCursor(nested, columns, from, forward),
+        );
       if (!forward) {
         q._ast.orders
           ..clear()
@@ -1090,7 +1098,9 @@ final class QueryBuilder {
     while (true) {
       final q = clone().reorder(column).limit(size);
       if (last != null) {
-        q.where(column, '>', last);
+        q
+          .._nestWheresHoldingOr()
+          ..where(column, '>', last);
       }
       final rows = await q.get();
       if (rows.isEmpty) {
@@ -1262,6 +1272,19 @@ final class QueryBuilder {
     SqlTokens.boolean(clause.boolean);
     _ast.wheres.add(clause);
     return this;
+  }
+
+  /// Puts the conditions in parentheses when they hold an `OR`, so a page
+  /// bound added after them ([chunkById], [cursorPaginate]) holds for every
+  /// branch: `(a OR b) AND id > ?`, not `a OR b AND id > ?`.
+  void _nestWheresHoldingOr() {
+    final wheres = _ast.wheres;
+    if (wheres.any((where) => SqlTokens.boolean(where.boolean) == 'OR')) {
+      final all = [...wheres];
+      wheres
+        ..clear()
+        ..add(NestedWhere(all));
+    }
   }
 
   static (String, Object?) _operatorAndValue(

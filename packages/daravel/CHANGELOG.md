@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.27.10
+
+A patch; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+- Security: a model's global scopes and soft delete constraint now hold for queries whose conditions use `OR`, and the trash flags (`onlyTrashed()`, `withoutTrashed()`, `withTrashed()`) apply to the whole query.
+- Global scopes, named global scopes, the soft delete constraint, local scopes and the constraints of `whereHas`, `whereHasMorph` and `withCount` / `withSum` / `withExists` and the other aggregates are applied as Laravel's `callScope` applies them: the query's conditions are put in parentheses when they hold an `OR`, and the scope is `AND`-ed to all of them. An `OR` inside raw SQL (`whereRaw`) is not seen: write it in parentheses.
+- `onlyTrashed()` and `withoutTrashed()` keep their condition after `withTrashed()`, `withoutGlobalScopes()` and `forceDelete()`; `restore()` writes only soft deleted rows.
+- Running a model query applies its scopes to a copy and leaves the query as it was; a scope runs on an empty condition list, and when a local scope throws, the query gets back its where conditions, its global scope and trash settings, its eager loads and its aggregates.
+- `chunkById()` and `cursorPaginate()` put conditions holding an `OR` in parentheses before the key or cursor bound.
+
 ## 1.27.9
 
 A patch; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
