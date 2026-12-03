@@ -299,6 +299,20 @@ final class AuthState {
   /// What was assigned to [token]: it belongs to no guard.
   Object? _unowned;
 
+  /// How often the user of the guard of each name was set or resolved by
+  /// code that did not run inside a resolve of that guard ([_wrote]).
+  final Map<String, int> _sets = <String, int>{};
+
+  int _setsOf(String guard) => _sets[guard] ?? 0;
+
+  /// Counts a user set or resolved for [guard], unless the code doing so
+  /// runs inside a resolve of that guard: that is part of the resolve.
+  void _wrote(String guard) {
+    if (!_Resolving.runs(this, guard)) {
+      _sets[guard] = _setsOf(guard) + 1;
+    }
+  }
+
   /// The token the guard named [guard] authenticated with (a
   /// `PersonalAccessToken`, `JwtClaims`, or what a guard of your own
   /// keeps), or null. Each guard has a token of its own: a guard that did
@@ -374,6 +388,12 @@ abstract base class RequestGuard<T extends Authenticatable>
   final UserProvider<T>? provider;
 
   /// Resolves the user for [request] (`null` when unauthenticated).
+  ///
+  /// What it returns is the guard's user for the request, also when it
+  /// asked a guard of the same [name] meanwhile (a guard it wraps) and that
+  /// guard authenticated the request: the token that guard kept stays only
+  /// when the user returned is the same one. A user set on the guard by
+  /// code running beside the resolve ([setUser]) stays instead.
   Future<T?> resolveUser(Request request);
 
   @override
@@ -383,18 +403,40 @@ abstract base class RequestGuard<T extends Authenticatable>
       return state.users[name] as T?;
     }
     final request = AuthScope.request();
-    final user = request == null ? null : await resolveUser(request);
-    if (state.resolved.contains(name)) {
-      // A user set (setUser) or resolved while this one was resolved stays;
-      // the token resolved here goes unless it is that user's.
-      final current = state.users[name] as T?;
-      if (user != null && (current == null || !_sameUser(current, user))) {
+    final sets = state._setsOf(name);
+    // The zone marks what this guard does while it resolves: asking a guard
+    // of its own name (one it wraps), or setUser, is part of its answer.
+    final user = request == null
+        ? null
+        : await runZoned(
+            () => resolveUser(request),
+            zoneValues: {
+              _Resolving.key: _Resolving(
+                state,
+                name,
+                Zone.current[_Resolving.key] as _Resolving?,
+              ),
+            },
+          );
+    final answered = state.resolved.contains(name);
+    final held = answered ? state.users[name] : null;
+    if (answered && state._setsOf(name) != sets) {
+      // A user set (setUser) or resolved beside this resolve stays; the
+      // token resolved here goes unless it is that user's.
+      if (user != null && (held == null || !_sameUser(held, user))) {
         _forgetToken(state);
       }
-      return current;
+      return held as T?;
+    }
+    // This guard's answer stands, also over what a guard of its own name
+    // answered inside this resolve; the token kept for that answer goes
+    // unless this user is the same one.
+    if (held != null && (user == null || !_sameUser(held, user))) {
+      _forgetToken(state);
     }
     state.users[name] = user;
     state.resolved.add(name);
+    state._wrote(name);
     return user;
   }
 
@@ -438,6 +480,7 @@ abstract base class RequestGuard<T extends Authenticatable>
     }
     state.users[name] = user;
     state.resolved.add(name);
+    state._wrote(name);
   }
 
   @override
@@ -452,6 +495,35 @@ abstract base class RequestGuard<T extends Authenticatable>
   void _forgetToken(AuthState state) {
     state.setToken(name, null);
     state._unowned = null;
+  }
+}
+
+/// Marks, in the zone, that the guard named [name] is resolving its user in
+/// [state]: what the code it calls does to the guard's user meanwhile is
+/// part of the guard's own answer, and code running beside it is not.
+final class _Resolving {
+  const _Resolving(this.state, this.name, this.outer);
+
+  final AuthState state;
+  final String name;
+
+  /// The resolve this one runs inside, if any.
+  final _Resolving? outer;
+
+  static final Object key = Object();
+
+  /// Whether the current zone is inside a resolve of [name] in [state].
+  static bool runs(AuthState state, String name) {
+    for (
+      var resolving = Zone.current[key] as _Resolving?;
+      resolving != null;
+      resolving = resolving.outer
+    ) {
+      if (identical(resolving.state, state) && resolving.name == name) {
+        return true;
+      }
+    }
+    return false;
   }
 }
 

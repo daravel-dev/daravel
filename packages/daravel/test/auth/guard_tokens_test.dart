@@ -92,6 +92,70 @@ final class SpyLog extends ServiceProvider {
       container.make<Logger>().addHandler(handler);
 }
 
+/// A guard that asks a guard of its own name and decides itself: nobody
+/// with the header `x-refuse`, the member whose id is in `x-as`, otherwise
+/// the user of the guard it wraps.
+final class WrappingGuard extends RequestGuard<Member> {
+  WrappingGuard({
+    required super.name,
+    required this.inner,
+    this.setsFirst = false,
+  });
+
+  final TokenGuard<Member> inner;
+
+  /// Whether it sets the inner guard's user on itself before it decides.
+  final bool setsFirst;
+
+  @override
+  Future<Member?> resolveUser(Request request) async {
+    final real = await inner.user();
+    if (real == null) {
+      return null;
+    }
+    if (setsFirst) {
+      setUser(real);
+    }
+    if (request.header('x-refuse') != null) {
+      return null;
+    }
+    final other = request.header('x-as');
+    return other == null
+        ? real
+        : await inner.provider!.retrieveById(int.parse(other));
+  }
+}
+
+/// A guard whose name cannot be read (a test double without one).
+final class NamelessGuard implements Guard<Member> {
+  @override
+  String get name => throw UnimplementedError('name');
+
+  @override
+  UserProvider<Member>? get provider => null;
+
+  @override
+  Future<Member?> user() async => null;
+
+  @override
+  Future<Object?> id() async => null;
+
+  @override
+  Future<bool> check() async => false;
+
+  @override
+  Future<bool> guest() async => true;
+
+  @override
+  Future<bool> validate(Map<String, Object?> credentials) async => false;
+
+  @override
+  void setUser(Member user) {}
+
+  @override
+  void forgetUser() {}
+}
+
 /// A guard of an application that keeps a token of its own: the value of
 /// the header `x-<name>`, for the member whose id follows the `:`.
 final class HeaderGuard extends RequestGuard<Member> {
@@ -1561,6 +1625,71 @@ void main() {
     });
   });
 
+  group('a guard that asks a guard of its own name decides', () {
+    late TokenGuard<Member> inner;
+
+    WrappingGuard wrapping({required bool setsFirst}) {
+      inner = TokenGuard<Member>(
+        name: 'wrapped',
+        provider: ModelUserProvider<Member>(Member.definition),
+      );
+      return WrappingGuard(name: 'wrapped', inner: inner, setsFirst: setsFirst);
+    }
+
+    for (final setsFirst in [false, true]) {
+      final how = setsFirst ? ', having set that user on itself' : '';
+
+      test('the user of the guard it wraps$how: with its token', () async {
+        final guard = wrapping(setsFirst: setsFirst);
+        await request(named('pat-ana'), () async {
+          expect(principalOf(await guard.user()), named('pat-ana').principal);
+          expect(await guard.check(), isTrue);
+          expect(held('wrapped'), 'pat-ana');
+          expect((await inner.currentAccessToken())?.name, 'pat-ana');
+        });
+      });
+
+      test('nobody$how: a guest, without the token', () async {
+        final guard = wrapping(setsFirst: setsFirst);
+        await request(named('pat-ana'), () async {
+          expect(await guard.user(), isNull);
+          expect(await guard.check(), isFalse);
+          expect(await guard.user(), isNull, reason: 'asked again');
+          expect(held('wrapped'), isNull);
+          expect(await inner.user(), isNull);
+          expect(await inner.currentAccessToken(), isNull);
+          expect(await inner.tokenCan('*'), isFalse);
+          expect(await inner.revokeCurrent(), 0);
+        }, headers: {'x-refuse': '1'});
+      });
+
+      test('another user$how: that user, without the token', () async {
+        final guard = wrapping(setsFirst: setsFirst);
+        final bo = await app.run(
+          () async =>
+              (await Member.definition.query().where('name', 'Bo').first())!,
+        );
+        await request(named('pat-ana'), () async {
+          expect(principalOf(await guard.user()), principalOf(bo));
+          expect(principalOf(await guard.user()), principalOf(bo));
+          expect(held('wrapped'), isNull);
+          expect(principalOf(await inner.user()), principalOf(bo));
+          expect(await inner.currentAccessToken(), isNull);
+          expect(await inner.tokenCan('*'), isFalse);
+          expect(await inner.revokeCurrent(), 0);
+        }, headers: {'x-as': '${bo.authIdentifier}'});
+      });
+    }
+
+    test('a request without a token: a guest', () async {
+      final guard = wrapping(setsFirst: false);
+      await request(named('nothing'), () async {
+        expect(await guard.user(), isNull);
+        expect(held('wrapped'), isNull);
+      });
+    });
+  });
+
   group('registering a guard', () {
     /// A manager of its own, and what it was warned about.
     (AuthManager, List<String>) manager() {
@@ -1637,6 +1766,63 @@ void main() {
         naming(['[two]', 'registered as [one]']),
         naming(['[one]', 'replaces']),
       ]);
+    });
+
+    test('the same guard under the same name again: nothing more', () {
+      final (auth, warnings) = manager();
+      final guard = HeaderGuard(name: 'two');
+      auth.register('one', guard);
+      expect(warnings, hasLength(1));
+      auth
+        ..register('one', guard)
+        ..register('one', guard);
+      expect(auth.guard('one'), same(guard));
+      expect(warnings, hasLength(1));
+    });
+
+    test('jwt and viaRequest register as register does', () {
+      final warnings = <String>[];
+      final auth = AuthManager(
+        const AuthConfig(),
+        appKey: Encrypter.generateKey(),
+        onWarning: warnings.add,
+      );
+      final members = ModelUserProvider<Member>(Member.definition);
+      auth
+        ..jwt<Member>('sso', members)
+        ..viaRequest<Member>('key', (request) => null);
+      expect(warnings, isEmpty);
+
+      final jwt = auth.jwt<Member>('key', members);
+      expect(auth.guard('key'), same(jwt));
+      expect(warnings, [
+        naming(['[key]', 'JwtGuard<Member>', 'ClosureGuard<Member>']),
+      ]);
+      final closure = auth.viaRequest<Member>('sso', (request) => null);
+      expect(auth.guard('sso'), same(closure));
+      expect(warnings, hasLength(2));
+      expect(
+        warnings.last,
+        naming(['[sso]', 'ClosureGuard<Member>', 'JwtGuard<Member>']),
+      );
+      expect(auth.guardNames, ['sso', 'key']);
+    });
+
+    test('a guard whose name cannot be read is registered all the same', () {
+      final (auth, warnings) = manager();
+      final guard = NamelessGuard();
+      auth.register('odd', guard);
+      expect(auth.guard('odd'), same(guard));
+      expect(warnings, isEmpty);
+      final other = NamelessGuard();
+      auth.register('odd', other);
+      expect(auth.guard('odd'), same(other));
+      expect(warnings, [
+        naming(['[odd]', 'NamelessGuard', 'replaces']),
+      ]);
+      // Without onWarning the name is not looked at.
+      final silent = AuthManager(const AuthConfig())..register('odd', guard);
+      expect(silent.guard('odd'), same(guard));
     });
 
     test('a manager without onWarning keeps both, silently', () {

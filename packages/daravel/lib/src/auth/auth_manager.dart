@@ -182,28 +182,44 @@ final class AuthManager {
   /// another registered guard. The second replaces the first; an
   /// application that goes on using both has two guards of one name, which
   /// share the user and the token of every request. Registering the same
-  /// guard object again changes nothing.
+  /// guard object under the same [name] again changes nothing, and warns
+  /// about nothing.
   void register(String name, Guard<Authenticatable> guard) {
-    if (guard.name != name) {
-      _onWarning?.call(
-        'Auth guard [${guard.name}] (a ${guard.runtimeType}) is registered '
-        'as [$name]: the request keeps its user and its token under '
-        '[${guard.name}]. Daravel 1.28.0 refuses this registration. '
-        "Create the guard with name: '$name', or register it as "
-        '[${guard.name}].',
-      );
-    }
     final existing = _guards[name];
-    if (existing != null && !identical(existing, guard)) {
-      _onWarning?.call(
-        'Auth guard [$name] (a ${guard.runtimeType}) replaces the guard '
-        '[$name] (a ${existing.runtimeType}) registered already: two '
-        'guards of one name share the user and the token of every request '
-        'when both are used. Daravel 1.28.0 refuses the second '
-        'registration. Give one of them another name.',
-      );
+    if (identical(existing, guard)) {
+      return;
     }
     _guards[name] = guard;
+    final warn = _onWarning;
+    if (warn == null) {
+      return;
+    }
+    // Advice only: a guard whose name cannot be read is registered all the
+    // same, as it was before the name was looked at.
+    String? own;
+    try {
+      own = guard.name;
+    } on Object {
+      own = null;
+    }
+    if (own != null && own != name) {
+      warn(
+        'Auth guard [$own] (a ${guard.runtimeType}) is registered as '
+        '[$name]: the request keeps its user and its token under [$own]. '
+        'Daravel 1.28.0 refuses this registration. Create the guard with '
+        "name: '$name', or register it as [$own].",
+      );
+    }
+    if (existing != null) {
+      warn(
+        'Auth guard [$name] (a ${guard.runtimeType}) replaces the guard '
+        'registered as [$name] already (a ${existing.runtimeType}). '
+        'Daravel 1.28.0 refuses a second guard under a name that is taken; '
+        'until then, guards whose name is the same share the user and the '
+        'token of every request when both are used. Give each guard a name '
+        'of its own.',
+      );
+    }
   }
 
   /// Registers a Sanctum-style [TokenGuard]; [keyType] is the tokens
