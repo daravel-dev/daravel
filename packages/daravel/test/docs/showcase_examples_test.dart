@@ -1,7 +1,7 @@
 // The code of the "Laravel ↔ Daravel at a glance" table of README.md and
 // README.id.md. The regions marked `#region showcase-*` compile and run
-// here, and the last test fails when a README shows other code than its
-// region, so the first code a reader sees is code that works.
+// here, and the last test fails when a code block of the table differs
+// from its region, so the first code a reader sees is code that works.
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
@@ -9,7 +9,8 @@ import 'package:daravel_test/daravel_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
-// -- Models, with the members `dartisan model:sync` writes -----------------
+// -- Models, with some of the members `dartisan model:sync` writes: typed
+// -- columns, relation tokens and `createWith` ------------------------------
 
 final class User extends Model with AuthenticatableModel {
   static final ModelDefinition<User> definition = ModelDefinition<User>(
@@ -221,7 +222,8 @@ final class CreateShowcaseTables extends Migration {
   }
 }
 
-// -- The typed form request, as `dartisan request:sync` writes its input ---
+// -- The typed form request; the getters of its input are the ones
+// -- `dartisan request:sync` writes ----------------------------------------
 
 final class StorePostRequest extends FormRequest<StorePostInput> {
   const StorePostRequest();
@@ -328,9 +330,29 @@ abstract final class Stats {
 abstract final class Report {
   static int built = 0;
 
+  /// Whether another caller could take the `report` lock during a build.
+  static bool? lockWasFree;
+
   static Future<void> build() async {
     built++;
+    final other = Cache.lock('report');
+    final free = await other.acquire();
+    if (free) {
+      await other.release();
+    }
+    lockWasFree = free;
   }
+}
+
+Future<void> placeOrder(User user, ({int total}) data) async {
+  // #region showcase-transactions
+  await DB.transaction(() async {
+    final order = await Order.createWith(total: data.total, userId: user.id);
+
+    // Dispatched after the outer commit.
+    await Queue.dispatch(SendReceipt(order.id)).onQueue('emails');
+  });
+  // #endregion showcase-transactions
 }
 
 void apiRoutes(Router router) {
@@ -382,6 +404,21 @@ Application createApp() =>
         .withRouting(api: apiRoutes, apiPrefix: '/api')
         .create();
 
+/// The `dart` code blocks of the comparison table of [readme], in order.
+List<String> tableCells(String readme, String name) {
+  final open = readme.indexOf('<th width="50%">Laravel (PHP)</th>');
+  final close = readme.indexOf('</table>', open);
+  if (open < 0 || close < 0) {
+    fail('No comparison table in $name.');
+  }
+  return [
+    for (final block in RegExp(
+      r'```dart\n([\s\S]*?)\n```',
+    ).allMatches(readme.substring(open, close)))
+      block.group(1)!,
+  ];
+}
+
 /// The lines of [region] in [source], without their common indentation and
 /// without blank lines at either end (as `tool/docs/generate.dart` cuts
 /// them).
@@ -416,6 +453,7 @@ void main() {
   setUp(() async {
     Stats.computed = 0;
     Report.built = 0;
+    Report.lockWasFree = null;
     SendReceipt.sent.clear();
     app = createApp();
     await app.boot();
@@ -441,15 +479,52 @@ void main() {
 
     (await client
             .actingAs(user)
+            .post('/api/posts', json: {'title': 'x' * 121, 'body': 'World'}))
+        .assertStatus(422)
+        .assertJsonPath(
+          'errors.title.0',
+          'The title field must not be greater than 120 characters.',
+        );
+
+    (await client
+            .actingAs(user)
             .post('/api/posts', json: {'title': 'Hello', 'body': 'World'}))
         .assertCreated()
         .assertJsonPath('data.title', 'Hello')
         .assertJsonPath('data.body', 'World');
   });
 
+  test('routes: the limiter `posts` and the documented response', () async {
+    final user = await app.run(
+      () => User.createWith(name: 'Ana', email: 'ana@example.com'),
+    );
+    await app.run(() async => Queue.fake());
+    Future<TestResponse> store() => client
+        .actingAs(user)
+        .post('/api/posts', json: {'title': 'Hello', 'body': 'World'});
+
+    // `Mw.throttle('posts')`: the limiter of that name, 30 a minute.
+    for (var i = 0; i < 30; i++) {
+      (await store()).assertCreated();
+    }
+    (await store()).assertStatus(429);
+
+    final route = await app.run(
+      () async => App.make<Router>().routes.singleWhere(
+        (route) => route.path.endsWith('/posts'),
+      ),
+    );
+    expect(route.declaredResponse?.schema, PostResource.schema);
+    expect(route.declaredResponse?.name, 'Post');
+  });
+
   test('models and relations: typed columns, relation paths, sync', () async {
     await app.run(() async {
       final user = await User.createWith(name: 'Ana', email: 'ana@example.com');
+      final other = await User.createWith(
+        name: 'Cici',
+        email: 'cici@example.com',
+      );
       await User.createWith(
         name: 'Budi',
         email: 'budi@example.com',
@@ -465,6 +540,21 @@ void main() {
         userId: user.id,
       );
       await Comment.createWith(postId: post.id, body: 'First');
+      await Comment.createWith(postId: post.id, body: 'Second');
+      for (final title in const ['One', 'Two']) {
+        await Post.createWith(title: title, body: 'Text', userId: other.id);
+      }
+      // The roles held before the sync: it detaches 1, from this user only.
+      for (final (userId, roleId) in [
+        (user.id, 1),
+        (user.id, 2),
+        (other.id, 1),
+      ]) {
+        await DB.table('role_user').insert({
+          'user_id': userId,
+          'role_id': roleId,
+        });
+      }
 
       // #region showcase-models
       final users = await User.query()
@@ -476,65 +566,71 @@ void main() {
       await user.sync('roles', [2, 3]);
       // #endregion showcase-models
 
-      expect(users.total, 1);
-      final loaded = users.items.single;
-      expect(loaded.id, user.id);
-      expect(loaded.getAttr<int>('posts_count'), 1);
-      expect(loaded.relationLoaded('posts'), isTrue);
+      // The active users only, each with the count of its own posts.
+      expect(users.total, 2);
+      final byId = {for (final loaded in users.items) loaded.id: loaded};
+      expect(byId.keys, unorderedEquals([user.id, other.id]));
+      expect(byId[user.id]!.getAttr<int>('posts_count'), 1);
+      expect(byId[other.id]!.getAttr<int>('posts_count'), 2);
+
+      // `posts.comments`: both levels are loaded.
       expect(User.rels.posts.comments, 'posts.comments');
-      expect(await DB.table('role_user').orderBy('role_id').pluck('role_id'), [
-        2,
-        3,
-      ]);
+      final posts = byId[user.id]!.related<List<Post>>('posts');
+      expect(posts.single.relationLoaded('comments'), isTrue);
+      expect(posts.single.related<List<Comment>>('comments'), hasLength(2));
+
+      // `sync`: 3 attached, 1 detached, 2 kept, the other user untouched.
+      final pivots = await DB
+          .table('role_user')
+          .orderBy('user_id')
+          .orderBy('role_id')
+          .get();
+      expect(
+        [for (final row in pivots) (row['user_id'], row['role_id'])],
+        [(user.id, 2), (user.id, 3), (other.id, 1)],
+      );
     });
   });
 
-  test('transactions and queues: the job waits for the commit', () async {
+  test('transactions and queues: the job waits for the outer commit', () async {
     await app.run(() async {
       final user = await User.createWith(name: 'Ana', email: 'ana@example.com');
       const data = (total: 125000);
 
-      // #region showcase-transactions
-      await DB.transaction(() async {
-        final order = await Order.createWith(
-          total: data.total,
-          userId: user.id,
-        );
-
-        // Dispatched after the outer commit.
-        await Queue.dispatch(SendReceipt(order.id)).onQueue('emails');
-      });
-      // #endregion showcase-transactions
-
       // The queue of the test is `sync`, the real one: the job ran, once.
-      final orderId = await DB.table('orders').value<int>('id');
-      expect(SendReceipt.sent, [orderId]);
+      await placeOrder(user, data);
+      final first = await DB.table('orders').value<int>('id');
+      expect(SendReceipt.sent, [first]);
 
-      // What the comment in the region says: nothing is pushed before the
-      // commit, and nothing at all when the transaction rolls back.
+      // Inside another transaction the one of the region is a savepoint:
+      // its release pushes nothing, the outer commit does.
       await DB.transaction(() async {
-        await Queue.dispatch(const SendReceipt(7)).onQueue('emails');
-        expect(SendReceipt.sent, [orderId], reason: 'not before the commit');
+        await placeOrder(user, data);
+        expect(await DB.table('orders').count(), 2);
+        expect(SendReceipt.sent, [first], reason: 'not before the commit');
       });
-      expect(SendReceipt.sent, [orderId, 7]);
+      expect(SendReceipt.sent, hasLength(2));
 
+      // Rolled back by the outer one: no order and no job.
       await expectLater(
         DB.transaction(() async {
-          await Queue.dispatch(const SendReceipt(8)).onQueue('emails');
+          await placeOrder(user, data);
           throw StateError('rolled back');
         }),
         throwsStateError,
       );
-      expect(SendReceipt.sent, [orderId, 7], reason: 'dropped on rollback');
+      expect(await DB.table('orders').count(), 2);
+      expect(SendReceipt.sent, hasLength(2), reason: 'dropped on rollback');
 
       // The queue the job goes to (a fake records at the dispatch).
       final queue = Queue.fake();
-      await Queue.dispatch(const SendReceipt(9)).onQueue('emails');
+      await placeOrder(user, data);
       queue.assertPushedOn<SendReceipt>('emails');
     });
   });
 
-  test('cache, locks and limits: 60 a minute, then 429', () async {
+  test('cache, locks and limits: a minute, a held lock, 60 then 429', () async {
+    freezeTime();
     await app.run(() async {
       // #region showcase-cache
       final stats = await Cache.remember(
@@ -548,15 +644,27 @@ void main() {
       // #endregion showcase-cache
 
       expect(stats, {'posts': 0});
+      expect(Report.built, 1);
+      expect(Report.lockWasFree, isFalse, reason: 'built under the lock');
+      expect(await Cache.lock('report').get(), isTrue, reason: 'released');
+
+      // Remembered for the minute, and not longer.
+      travel(const Duration(seconds: 59));
       await Cache.remember('stats', const Duration(minutes: 1), Stats.compute);
       expect(Stats.computed, 1);
-      expect(Report.built, 1);
+      travel(const Duration(seconds: 2));
+      await Cache.remember('stats', const Duration(minutes: 1), Stats.compute);
+      expect(Stats.computed, 2);
     });
 
     for (var i = 0; i < 60; i++) {
       (await client.get('/api/search?q=tea')).assertOk();
     }
     (await client.get('/api/search?q=tea')).assertStatus(429);
+
+    // The window is one minute.
+    travel(const Duration(seconds: 61));
+    (await client.get('/api/search?q=tea')).assertOk();
   });
 
   test('testing: the kernel in memory, a queue fake', () async {
@@ -584,27 +692,32 @@ void main() {
         File(p.join(root, path)).readAsStringSync().replaceAll('\r\n', '\n');
     const own = 'packages/daravel/test/docs/showcase_examples_test.dart';
     const mcp = 'packages/daravel_mcp/test/guide_examples_test.dart';
-    const regions = [
-      (own, 'showcase-routes'),
-      (own, 'showcase-routes-handler'),
-      (own, 'showcase-models'),
-      (own, 'showcase-transactions'),
-      (own, 'showcase-cache'),
-      (own, 'showcase-throttle'),
-      (own, 'showcase-testing'),
-      (mcp, 'mcp-tool'),
-    ];
+    String region(String path, String name) => regionOf(read(path), name, path);
+    // The cells the suite runs, by their place among the `dart` blocks of
+    // the table (0 is the bootstrap and 4 the job class, which it does not).
+    final cells = <int, String>{
+      1:
+          '${region(own, 'showcase-routes')}\n\n'
+          '${region(own, 'showcase-routes-handler')}',
+      2: region(own, 'showcase-models'),
+      3: region(own, 'showcase-transactions'),
+      5:
+          '${region(own, 'showcase-cache')}\n\n'
+          '${region(own, 'showcase-throttle')}',
+      6: region(own, 'showcase-testing'),
+      7: region(mcp, 'mcp-tool'),
+    };
     for (final readme in const ['README.md', 'README.id.md']) {
-      final text = read(readme);
-      for (final (path, region) in regions) {
-        final code = regionOf(read(path), region, path);
-        // Not `contains(code)`: its failure prints the whole README.
+      final shown = tableCells(read(readme), readme);
+      expect(shown, hasLength(8), reason: 'The Dart cells of $readme.');
+      for (final MapEntry(key: at, value: code) in cells.entries) {
+        // Not `equals(code)` on the whole list: one failure, one cell.
         expect(
-          text.contains(code),
+          shown[at] == code,
           isTrue,
           reason:
-              '$readme must show the region [$region] of $path as it is:\n'
-              '$code',
+              'Dart cell ${at + 1} of the table of $readme is:\n'
+              '${shown[at]}\n\nand the code the suite runs is:\n$code',
         );
       }
     }
