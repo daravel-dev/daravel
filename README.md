@@ -66,17 +66,18 @@ executable in production.
 | :-- | :-- | :-- | :-- |
 | **Syntax and ergonomics** | Expressive, concise, batteries included | **Expressive Laravel-fluent API, no ceremony** | Lifetimes and trait bounds (Rust) or repetitive boilerplate (Go) |
 | **Type safety** | Dynamic; static analysis is opt-in | **Sound compile-time types from the route to the column** | Strict compile-time types |
-| **Feedback loop** | Refresh on save, no compile check | **Stateful VM hot reload and live IDE lints** | Rebuilds of seconds to minutes |
+| **Feedback loop** | Refresh on save, no compile check | **Stateful VM hot reload and live IDE lints** | Recompile and restart after each change |
 | **Deployment artifact** | Source tree, PHP runtime, PHP-FPM or Octane | **One AOT native bundle (about 14 ms to the first response, about 11 MB idle)** | One native binary |
-| **Cores and shared state** | Shared-nothing processes; locks and limits need Redis | **Worker isolates on one port with a built-in leased coordinator on one server, `daravel_redis` across nodes; no data races, no borrow checker** | Shared memory on one node too (`DashMap`, `Moka`), behind `Arc`/`RwLock` and `Send + Sync + 'static` |
-| **SSE and AI streaming** | A long stream holds an FPM worker | **Non-blocking `async*` streams and built-in MCP servers** | Native async streams; higher-level protocols by hand |
-| **Next to Laravel** | Native | **Locked wire and database parity (Sanctum, `$2y$`, `Crypt`, queues)** | Re-implemented by hand |
+| **Cores and shared state** | Shared-nothing processes; locks and limits live in an outside store (the database by default, or Redis) | **Worker isolates on one port with a built-in leased coordinator on one server, `daravel_redis` across nodes; no data races, no borrow checker** | Shared memory on one node too (`DashMap`, `Moka`), behind `Arc`/`RwLock` and `Send + Sync + 'static` |
+| **SSE and AI streaming** | A long stream holds an FPM worker | **Non-blocking `async*` streams; MCP servers with `daravel_mcp`** | Native async streams; MCP through a separate SDK |
+| **Next to Laravel** | Native | **Locked wire and database parity (Sanctum, `$2y$`, `Crypt`, queue tables)** | Re-implemented by hand |
 
 > **Status.** Daravel is stable since `1.0.0`; the current release is
 > `<!-- release -->1.27.13<!-- /release -->`, published on
 > [pub.dev](https://pub.dev/packages/daravel) by the verified publisher
 > `framework.daravel.dev`. The Dart API follows SemVer on the `1.x` line; the Laravel-facing
-> formats are locked by the conformance suite.
+> formats are locked by the conformance suite. This README describes `main`: what is there
+> and not on pub.dev yet is listed in the [roadmap](#roadmap).
 
 ## Why Daravel?
 
@@ -146,9 +147,12 @@ shares the machine).
 ## Laravel ↔ Daravel at a glance
 
 Daravel keeps Laravel's names and semantics and adapts only the syntax to Dart. Every Dart cell below
-except the first and the job is compiled and run by the test suite, and a README that shows other code
-fails it. Column, relation, middleware and request names are checked by the compiler: a misspelt one
-does not compile.
+except the first and the job is compiled and run by the test suite, which fails when one of those
+cells differs from the code it ran. The cells show `main`: the typed names (`User.cols`, `User.rels`,
+`Mw.*`, `postValidated`) and `daravel_mcp` come with 1.28. Column names, relation paths, the `Mw.*`
+middleware and the fields of a request are checked by the compiler: a misspelt one does not compile.
+The names that stay strings (`'roles'` in `sync`, the limiter `'posts'`) are checked when they are
+used.
 
 <table>
 <tr>
@@ -263,10 +267,7 @@ DB::transaction(function () use ($data, $user) {
 
 ```dart
 await DB.transaction(() async {
-  final order = await Order.createWith(
-    total: data.total,
-    userId: user.id,
-  );
+  final order = await Order.createWith(total: data.total, userId: user.id);
 
   // Dispatched after the outer commit.
   await Queue.dispatch(SendReceipt(order.id)).onQueue('emails');
@@ -313,7 +314,7 @@ await Queue.dispatch(SendWelcomeEmail(user.id)).onQueue('emails');
 ```php
 $stats = Cache::remember('stats', 60, fn () => Stats::compute());
 
-Cache::lock('report')->block(5, fn () => Report::build());
+Cache::lock('report', 10)->block(5, fn () => Report::build());
 
 Route::get('/search', [SearchController::class, 'index'])
     ->middleware('throttle:60,1');
@@ -375,10 +376,12 @@ queue.assertPushed<PublishPost>();
 
 ```php
 // laravel/mcp
+#[Name('search_products')]
+#[Description('Finds products by name.')]
+#[IsReadOnly]
+#[IsIdempotent]
 class SearchProducts extends Tool
 {
-    protected string $description = 'Finds products by name.';
-
     public function schema(JsonSchema $schema): array
     {
         return [
@@ -387,11 +390,24 @@ class SearchProducts extends Tool
         ];
     }
 
-    public function handle(Request $request): Response
+    public function handle(Request $request): ResponseFactory
     {
-        return Response::json(
-            Product::search($request->get('query'))->get(),
-        );
+        $input = $request->validate([
+            'query' => 'required|string|max:100',
+            'in_stock' => 'boolean',
+        ]);
+
+        $products = Product::query()
+            ->whereLike('name', "%{$input['query']}%")
+            ->when(
+                $input['in_stock'] ?? false,
+                fn ($query) => $query->where('stock', '>', 0),
+            )
+            ->get(['sku', 'name']);
+
+        return Response::structured([
+            'products' => $products->toArray(),
+        ]);
     }
 }
 ```
@@ -671,10 +687,10 @@ created lib/app/http/resources/post_resource.dart
 
 | Stage | Scope | State |
 | :-- | :-- | :-- |
-| **0 & 1** | Core foundation, HTTP hardening, radix router, validation (~50 rules), SQLite/PostgreSQL/MySQL query builder & ORM, migrations/factories, Sanctum/JWT/Gate auth, multi-isolate supervisor & coordinator, events/queues/scheduler, OpenAPI 3.1, CLI generators, conformance & security suites → **1.0.0** | ✅ done |
-| **1.x** | Localization, feature flags, SSE & WebSockets, typed columns/relations/requests (`Model.cols`, `Model.rels`, `FormRequest<T>`, `Mw.*`, `Routes.*`), `client:flutter`, `dartisan mcp:serve`, `adopt` & `route:diff`, SQLite WAL replication, Redis/Valkey, S3, sessions/CSRF, Scout (FTS & SIMD vector rerank), Pulse, Log Viewer, Permissions, Activity Log, Media Library, Excel, Payments, LiveKit, Google, Teorion, Teobiefy; latest **<!-- release -->1.27.13<!-- /release -->** | ✅ done |
-| **Next (`1.28`)** | Already in `main`, not on pub.dev yet: `daravel_mcp` (`laravel/mcp` servers over Streamable HTTP & stdio), `daravel_horizon` (isolate queue supervisor & dashboard), `daravel_reverb` & `daravel_reverb_client` (standalone Pusher server & Dart/Flutter Echo client), `daravel_lints_plugin` (live IDE analyzer plugin). In progress for the same release: the canonical `InputPath` validator and timeouts for exposed sockets | in `main` / in progress |
-| **DX & Tooling** | Zero-boilerplate `part` codegen (`*.daravel.dart`) for ultra-clean model/request files, Dart 3.14 primary constructors in stubs, `fix_data.yaml` auto-migrations, and sub-second cached `dartisan` & MCP launcher | planned |
+| **0 & 1** | Core foundation, HTTP hardening, radix router, validation, SQLite/PostgreSQL/MySQL query builder & ORM, migrations/factories, Sanctum/JWT/Gate auth, multi-isolate supervisor & coordinator, events/queues/scheduler, OpenAPI 3.1, CLI generators, conformance & security suites → **1.0.0** | ✅ done |
+| **1.x** | Localization, feature flags, SSE & WebSockets, `client:flutter`, `dartisan mcp:serve`, `adopt` & `route:diff`, SQLite WAL replication, Redis/Valkey, S3, sessions/CSRF, Scout (full-text search), Pulse, Log Viewer, Permissions, Activity Log, Media Library, Excel, Payments, LiveKit, Google, Teorion, Teobiefy; latest **<!-- release -->1.27.13<!-- /release -->** | ✅ done |
+| **Next (`1.28`)** | Already in `main`, not on pub.dev yet: typed columns, relations and requests (`Model.cols`, `Model.rels`, `FormRequest<T>`, `Mw.*`, `Routes.*`), SIMD vector rerank in Scout, `daravel_mcp` (`laravel/mcp` servers over Streamable HTTP & stdio), `daravel_horizon` (isolate queue supervisor & dashboard), `daravel_reverb` & `daravel_reverb_client` (standalone Pusher server & Dart/Flutter Echo client), `daravel_lints_plugin` (live IDE analyzer plugin). In progress for the same release: a limit on clients that stop reading, and more hardening of request handling | in `main` / in progress |
+| **DX & Tooling** | Zero-boilerplate `part` codegen (`*.daravel.dart`) for ultra-clean model/request files, primary constructors in stubs, `fix_data.yaml` auto-migrations, and sub-second cached `dartisan` & MCP launcher | planned |
 | **Runtime & Ecosystem** | Streaming outbound `Http` client v2 (streams, multipart & end-to-end `CancellationToken` for AI/LLM proxies), `daravel_otel` (OpenTelemetry `traceparent`), `daravel_socialite`, `daravel_telescope`, and pure micro-kernel driver split (`2.0`) | planned |
 
 ## Documentation

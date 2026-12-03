@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/architecture.md`.
 const String pageIdArchitecture =
-    r'''<!-- source: architecture.md sha256:08a7aeda58d0 -->
+    r'''<!-- source: architecture.md sha256:202d55c9928b -->
 # Arsitektur
 
 Daravel mempertahankan konsep Laravel dan mengubah mekanisme yang tidak bisa
@@ -131,12 +131,15 @@ limiting gagal terbuka, lock gagal tertutup.
 
 State itu milik satu proses. `StateScope.process` cocok untuk satu server
 atau container yang diskalakan dengan `APP_ISOLATES=N`: setiap worker
-melihat lock, limit, dan cache `process` yang sama, tanpa Redis. Beberapa
-container atau server (Kubernetes, Cloud Run, atau `APP_PROCESSES` di atas
-1) masing-masing punya coordinator sendiri, sehingga limit 60 menjadi 60 per
-replika dan sebuah lock hanya berlaku di salah satunya. Di sana store harus
-ber-scope `cluster`: `CACHE_STORE=database`, atau `redis` dengan
-`daravel_redis` (lihat [Deployment](deployment.md#beberapa-proses)).
+berbagi rate limit serta lock dan nilai di cache store `process`, tanpa
+Redis (store `memory`, `CACHE_STORE` bawaan, dimiliki tiap worker sendiri).
+Beberapa container atau server (Kubernetes, Cloud Run, atau `APP_PROCESSES`
+di atas 1) masing-masing punya coordinator sendiri, sehingga limit 60
+menjadi 60 per replika dan sebuah lock hanya berlaku di salah satunya. Di
+sana state harus ber-scope `cluster`: arahkan `CACHE_STORE`,
+`CACHE_LIMITER`, dan `QUEUE_UNIQUE_LOCK_STORE` ke `database`, atau ke
+`redis` dengan `daravel_redis` (lihat
+[Deployment](deployment.md#beberapa-proses)).
 
 ## Waktu
 

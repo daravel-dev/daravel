@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:f76657eb177a -->
+<!-- source: README.md sha256:40af11d3458c -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/svg/daravel-logo-horizontal-on-dark.svg">
@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <strong>Pengalaman developer Laravel. Kecepatan biner native. Tanpa kompromi.</strong><br>
+  <strong>Pengalaman developer Laravel. Kecepatan sistem native. Tanpa kompromi.</strong><br>
   Framework backend untuk Dart yang terinspirasi Laravel dan berjalan native secara AOT.
 </p>
 
@@ -52,7 +52,7 @@ database Laravel yang sudah ada, dan diskalakan ke semua core CPU di satu server
 butuh Redis, lalu beralih ke `daravel_redis` saat skala horizontal lintas server.
 
 Selama ini tim backend harus memilih di antara dua kutub: **framework dinamis** seperti Laravel
-di PHP (ergonomi yang sangat produktif dan fitur lengkap sejak awal, dibayar dengan galat tipe
+di PHP (ergonomi developer yang tak tertandingi dan fitur lengkap sejak awal, dibayar dengan error tipe
 yang baru muncul saat runtime, beban per-request PHP-FPM, dan worker yang tertahan oleh stream
 panjang) atau **stack web sistem** di Rust dan Go (satu biner yang cepat dan hemat memori,
 dibayar dengan kerumitan borrow checker, siklus kompilasi yang lambat, atau ekosistem penuh
@@ -67,17 +67,18 @@ state saat pengembangan, dan satu executable kode mesin AOT yang berdiri sendiri
 | :-- | :-- | :-- | :-- |
 | **Sintaks dan ergonomi** | Ekspresif, ringkas, fitur lengkap | **API ekspresif bergaya Laravel, tanpa seremoni** | Lifetime dan trait bound (Rust) atau boilerplate berulang (Go) |
 | **Keamanan tipe** | Dinamis; analisis statis bersifat opsional | **Tipe sound saat kompilasi dari route sampai kolom** | Tipe ketat saat kompilasi |
-| **Siklus umpan balik** | Segar tiap simpan, tanpa cek kompilator | **Hot reload VM yang mempertahankan state dan lint IDE langsung** | Build ulang beberapa detik sampai menit |
+| **Siklus umpan balik** | Segar tiap simpan, tanpa cek kompilator | **Hot reload VM yang mempertahankan state dan lint IDE langsung** | Kompilasi ulang dan restart setiap ada perubahan |
 | **Artefak deployment** | Source tree, runtime PHP, PHP-FPM atau Octane | **Satu bundle native AOT (sekitar 14 ms sampai respons pertama, sekitar 11 MB idle)** | Satu biner native |
-| **Core dan state bersama** | Proses shared-nothing; lock dan limit butuh Redis | **Worker isolate di satu port dengan coordinator bawaan ber-lease di satu server, `daravel_redis` lintas server; tanpa data race, tanpa borrow checker** | Memori bersama di satu node juga (`DashMap`, `Moka`), di balik `Arc`/`RwLock` dan `Send + Sync + 'static` |
-| **SSE dan streaming AI** | Stream panjang menahan satu worker FPM | **Stream `async*` non-blocking dan server MCP bawaan** | Stream async native; protokol tingkat tinggi dirakit sendiri |
-| **Berdampingan dengan Laravel** | Asli | **Paritas wire dan database yang terkunci (Sanctum, `$2y$`, `Crypt`, queue)** | Ditulis ulang sendiri |
+| **Core dan state bersama** | Proses shared-nothing; lock dan limit disimpan di store luar (database secara bawaan, atau Redis) | **Worker isolate di satu port dengan coordinator bawaan ber-lease di satu server, `daravel_redis` lintas server; tanpa data race, tanpa borrow checker** | Memori bersama di satu node juga (`DashMap`, `Moka`), di balik `Arc`/`RwLock` dan `Send + Sync + 'static` |
+| **SSE dan streaming AI** | Stream panjang menahan satu worker FPM | **Stream `async*` non-blocking; server MCP dengan `daravel_mcp`** | Stream async native; MCP lewat SDK terpisah |
+| **Berdampingan dengan Laravel** | Asli | **Paritas wire dan database yang terkunci (Sanctum, `$2y$`, `Crypt`, tabel queue)** | Ditulis ulang sendiri |
 
 > **Status.** Daravel stabil sejak `1.0.0`; rilis saat ini adalah
 > `<!-- release -->1.27.13<!-- /release -->`, dipublikasikan di
 > [pub.dev](https://pub.dev/packages/daravel) oleh publisher terverifikasi
 > `framework.daravel.dev`. API Dart mengikuti SemVer di lini `1.x`; format yang berhadapan
-> dengan Laravel dikunci oleh suite konformansi.
+> dengan Laravel dikunci oleh suite konformansi. README ini menjelaskan `main`: yang sudah ada
+> di sana tetapi belum di pub.dev tercantum di [roadmap](#roadmap).
 
 ## Mengapa Daravel?
 
@@ -150,9 +151,12 @@ berbagi mesin yang sama).
 ## Laravel ↔ Daravel sekilas
 
 Daravel mempertahankan nama dan semantik Laravel dan hanya menyesuaikan sintaksnya dengan Dart. Setiap
-sel Dart di bawah ini, kecuali yang pertama dan sel job, dikompilasi dan dijalankan oleh test suite, dan
-README yang menampilkan kode lain menggagalkannya. Nama kolom, relasi, middleware, dan request diperiksa
-oleh compiler: salah ketik tidak lolos kompilasi.
+sel Dart di bawah ini, kecuali yang pertama dan sel job, dikompilasi dan dijalankan oleh test suite, yang
+gagal bila salah satu sel itu berbeda dari kode yang dijalankannya. Sel-sel ini menampilkan `main`: nama
+bertipe (`User.cols`, `User.rels`, `Mw.*`, `postValidated`) dan `daravel_mcp` hadir bersama 1.28. Nama
+kolom, path relasi, middleware `Mw.*`, dan field request diperiksa oleh compiler: salah ketik tidak lolos
+kompilasi. Nama yang tetap berupa string (`'roles'` pada `sync`, limiter `'posts'`) diperiksa saat
+dipakai.
 
 <table>
 <tr>
@@ -267,10 +271,7 @@ DB::transaction(function () use ($data, $user) {
 
 ```dart
 await DB.transaction(() async {
-  final order = await Order.createWith(
-    total: data.total,
-    userId: user.id,
-  );
+  final order = await Order.createWith(total: data.total, userId: user.id);
 
   // Dispatched after the outer commit.
   await Queue.dispatch(SendReceipt(order.id)).onQueue('emails');
@@ -317,7 +318,7 @@ await Queue.dispatch(SendWelcomeEmail(user.id)).onQueue('emails');
 ```php
 $stats = Cache::remember('stats', 60, fn () => Stats::compute());
 
-Cache::lock('report')->block(5, fn () => Report::build());
+Cache::lock('report', 10)->block(5, fn () => Report::build());
 
 Route::get('/search', [SearchController::class, 'index'])
     ->middleware('throttle:60,1');
@@ -379,10 +380,12 @@ queue.assertPushed<PublishPost>();
 
 ```php
 // laravel/mcp
+#[Name('search_products')]
+#[Description('Finds products by name.')]
+#[IsReadOnly]
+#[IsIdempotent]
 class SearchProducts extends Tool
 {
-    protected string $description = 'Finds products by name.';
-
     public function schema(JsonSchema $schema): array
     {
         return [
@@ -391,11 +394,24 @@ class SearchProducts extends Tool
         ];
     }
 
-    public function handle(Request $request): Response
+    public function handle(Request $request): ResponseFactory
     {
-        return Response::json(
-            Product::search($request->get('query'))->get(),
-        );
+        $input = $request->validate([
+            'query' => 'required|string|max:100',
+            'in_stock' => 'boolean',
+        ]);
+
+        $products = Product::query()
+            ->whereLike('name', "%{$input['query']}%")
+            ->when(
+                $input['in_stock'] ?? false,
+                fn ($query) => $query->where('stock', '>', 0),
+            )
+            ->get(['sku', 'name']);
+
+        return Response::structured([
+            'products' => $products->toArray(),
+        ]);
     }
 }
 ```
@@ -677,11 +693,11 @@ created lib/app/http/resources/post_resource.dart
 
 | Tahap | Cakupan | Status |
 | :-- | :-- | :-- |
-| **0 & 1** | Fondasi inti, pengerasan HTTP, router radix, validasi (~50 rule), query builder & ORM SQLite/PostgreSQL/MySQL, migrasi/factory, auth Sanctum/JWT/Gate, supervisor multi-isolate & coordinator, event/queue/scheduler, OpenAPI 3.1, generator CLI, suite konformansi & keamanan → **1.0.0** | ✅ selesai |
-| **1.x** | Lokalisasi, feature flag, SSE & WebSocket, kolom/relasi/request bertipe (`Model.cols`, `Model.rels`, `FormRequest<T>`, `Mw.*`, `Routes.*`), `client:flutter`, `dartisan mcp:serve`, `adopt` & `route:diff`, replikasi WAL SQLite, Redis/Valkey, S3, session/CSRF, Scout (FTS & vector rerank SIMD), Pulse, Log Viewer, Permission, Activity Log, Media Library, Excel, Payments, LiveKit, Google, Teorion, Teobiefy; terbaru **<!-- release -->1.27.13<!-- /release -->** | ✅ selesai |
-| **Berikutnya (`1.28`)** | Sudah di `main`, belum di pub.dev: `daravel_mcp` (server `laravel/mcp` lewat Streamable HTTP & stdio), `daravel_horizon` (supervisor & dashboard queue multi-isolate), `daravel_reverb` & `daravel_reverb_client` (server Pusher mandiri & klien Echo Dart/Flutter), `daravel_lints_plugin` (plugin analyzer IDE langsung). Sedang dikerjakan untuk rilis yang sama: validator `InputPath` kanonis dan batas waktu untuk soket terpapar | di `main` / dikerjakan |
-| **DX & Tooling** | Codegen `part` bebas boilerplate (`*.daravel.dart`) agar berkas model/request tetap bersih, *primary constructors* Dart 3.14 di stub generator, migrasi otomatis `fix_data.yaml`, serta cache kernel/biner agar `dartisan` & launcher MCP menyala sub-detik | direncanakan |
-| **Runtime & Ekosistem** | Klien `Http` keluar v2 berbasis stream (stream, multipart & rantai `CancellationToken` ujung-ke-ujung untuk proxy AI/LLM), `daravel_otel` (OpenTelemetry `traceparent`), `daravel_socialite`, `daravel_telescope`, dan pemisahan penuh driver database dari core (`2.0`) | direncanakan |
+| **0 & 1** | Fondasi inti, pengerasan HTTP, router radix, validasi, query builder & ORM SQLite/PostgreSQL/MySQL, migrasi/factory, auth Sanctum/JWT/Gate, supervisor multi-isolate & coordinator, event/queue/scheduler, OpenAPI 3.1, generator CLI, suite konformansi & keamanan → **1.0.0** | ✅ selesai |
+| **1.x** | Lokalisasi, feature flag, SSE & WebSocket, `client:flutter`, `dartisan mcp:serve`, `adopt` & `route:diff`, replikasi WAL SQLite, Redis/Valkey, S3, session/CSRF, Scout (full-text search), Pulse, Log Viewer, Permission, Activity Log, Media Library, Excel, Payments, LiveKit, Google, Teorion, Teobiefy; terbaru **<!-- release -->1.27.13<!-- /release -->** | ✅ selesai |
+| **Berikutnya (`1.28`)** | Sudah di `main`, belum di pub.dev: kolom, relasi, dan request bertipe (`Model.cols`, `Model.rels`, `FormRequest<T>`, `Mw.*`, `Routes.*`), vector rerank SIMD di Scout, `daravel_mcp` (server `laravel/mcp` lewat Streamable HTTP & stdio), `daravel_horizon` (supervisor queue berbasis isolate & dashboard), `daravel_reverb` & `daravel_reverb_client` (server Pusher mandiri & client Echo Dart/Flutter), `daravel_lints_plugin` (plugin analyzer IDE langsung). Sedang dikerjakan untuk rilis yang sama: batas untuk client yang berhenti membaca, dan penguatan lanjutan pada penanganan request | di `main` / dikerjakan |
+| **DX & Tooling** | Codegen `part` bebas boilerplate (`*.daravel.dart`) agar file model/request tetap bersih, *primary constructors* di stub, migrasi otomatis `fix_data.yaml`, serta `dartisan` & launcher MCP ber-cache yang menyala di bawah satu detik | direncanakan |
+| **Runtime & Ekosistem** | Client `Http` keluar v2 berbasis stream (stream, multipart & rantai `CancellationToken` ujung-ke-ujung untuk proxy AI/LLM), `daravel_otel` (OpenTelemetry `traceparent`), `daravel_socialite`, `daravel_telescope`, dan pemisahan driver micro-kernel murni (`2.0`) | direncanakan |
 
 ## Dokumentasi
 
