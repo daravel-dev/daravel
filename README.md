@@ -145,7 +145,10 @@ shares the machine).
 
 ## Laravel ↔ Daravel at a glance
 
-Daravel keeps Laravel's names and semantics and adapts only the syntax to Dart.
+Daravel keeps Laravel's names and semantics and adapts only the syntax to Dart. Every Dart cell below
+except the first and the job is compiled and run by the test suite, and a README that shows other code
+fails it. Column, relation, middleware and request names are checked by the compiler: a misspelt one
+does not compile.
 
 <table>
 <tr>
@@ -182,90 +185,14 @@ Application createApp() => Application.configure(basePath: '.')
 <td>
 
 ```php
-// routes/api.php
-Route::post('/auth/login', [AuthController::class, 'login'])
-    ->middleware('throttle:login');
-Route::middleware('auth:sanctum')->group(function () {
-    Route::get('/auth/me', [AuthController::class, 'me']);
-    Route::patch('/users/{user}', [UserController::class, 'update'])
-        ->can('update', 'user');
-});
-```
-
-</td>
-<td>
-
-```dart
-// routes/api.dart
-router.post('/auth/login', auth.login)
-    .middleware(const ['throttle:login']);
-router.group(middleware: const ['auth'], (r) {
-  r.get('/auth/me', auth.me);
-  r.patch('/users/{user}', users.update)
-      .middleware(const ['can:update,user']);
-});
-```
-
-</td>
-</tr>
-<tr>
-<td>
-
-```php
-public function store(Request $request)
-{
-    $data = $request->validate([
-        'email'    => 'required|email|unique:users',
-        'password' => 'required|min:8|confirmed',
-    ]);
-
-    $user = DB::transaction(fn () => User::create([
-        ...$data, 'password' => Hash::make($data['password']),
-    ]));
-    UserRegistered::dispatch($user);
-
-    return new UserResource($user);       // 201: recently created
-}
-```
-
-</td>
-<td>
-
-```dart
-Future<Object?> store(Request request) async {
-  final data = await request.validate({
-    'email':    'required|email|unique:users',
-    'password': [Rules.required(), Rules.min(8), Rules.confirmed()],
-  });
-
-  final user = await DB.transaction(() async => User.create({
-    'email': data.string('email'),
-    'password': await Hash.make(data.string('password')),
-  }));
-  await Event.dispatch(UserRegistered(user.id, user.email));
-
-  return UserResource(user);             // 201: recently created
-}
-```
-
-</td>
-</tr>
-<tr>
-<td>
-
-```php
-// A FormRequest is injected and runs first.
-Route::post('/posts', [PostController::class, 'store']);
+Route::post('/posts', [PostController::class, 'store'])
+    ->middleware(['auth:sanctum', 'throttle:posts']);
 
 public function store(StorePostRequest $request)
 {
-    return Post::create($request->validated());
-}
+    $post = Post::create($request->validated());
 
-public function index(Request $request)
-{
-    $page = $request->integer('page', 1);
-    $tags = $request->query('tags', []);  // ?tags[]=a&tags[]=b
+    return new PostResource($post); // 201 Created
 }
 ```
 
@@ -273,18 +200,77 @@ public function index(Request $request)
 <td>
 
 ```dart
-// Declared on the route: 403/422 first, and in OpenAPI.
-router.post('/posts', posts.store)
-    .validates(const StorePostRequest())
+router
+    .postValidated('/posts', const StorePostRequest(), posts.store)
+    .middleware([Mw.auth(), Mw.throttle('posts')])
     .returns(PostResource.schema, name: 'Post');
 
-Future<Object?> store(Request request) async =>
-    PostResource(await Post.create(request.validated().toMap()));
+Future<Object?> store(Request request, StorePostInput data) async {
+  final post = await Post.createWith(title: data.title, body: data.body);
 
-Future<Object?> index(Request request) async {
-  final page = await request.integer('page', 1);
-  final tags = request.queryInput['tags'];  // ['a', 'b']
+  return PostResource(post); // 201 Created
 }
+```
+
+</td>
+</tr>
+<tr>
+<td>
+
+```php
+$users = User::with('posts.comments')
+    ->withCount('posts')
+    ->where('active', true)
+    ->paginate();
+
+$user->roles()->sync([2, 3]);
+```
+
+</td>
+<td>
+
+```dart
+final users = await User.query()
+    .with_([User.rels.posts.comments])
+    .withCount(User.rels.posts)
+    .where(User.cols.active.eq(true))
+    .paginate();
+
+await user.sync('roles', [2, 3]);
+```
+
+</td>
+</tr>
+<tr>
+<td>
+
+```php
+DB::transaction(function () use ($data, $user) {
+    $order = Order::create([
+        'total' => $data['total'],
+        'user_id' => $user->id,
+    ]);
+
+    // Dispatched after the outer commit.
+    SendReceipt::dispatch($order->id)
+        ->onQueue('emails')
+        ->afterCommit();
+});
+```
+
+</td>
+<td>
+
+```dart
+await DB.transaction(() async {
+  final order = await Order.createWith(
+    total: data.total,
+    userId: user.id,
+  );
+
+  // Dispatched after the outer commit.
+  await Queue.dispatch(SendReceipt(order.id)).onQueue('emails');
+});
 ```
 
 </td>
@@ -325,23 +311,30 @@ await Queue.dispatch(SendWelcomeEmail(user.id)).onQueue('emails');
 <td>
 
 ```php
-$value = Cache::remember('stats', 600, fn () => Stats::compute());
+$stats = Cache::remember('stats', 60, fn () => Stats::compute());
 
-Cache::lock('report')->block(5, function () {
-    // exclusive across workers
-});
+Cache::lock('report')->block(5, fn () => Report::build());
+
+Route::get('/search', [SearchController::class, 'index'])
+    ->middleware('throttle:60,1');
 ```
 
 </td>
 <td>
 
 ```dart
-final value = await Cache.remember('stats',
-    const Duration(minutes: 10), Stats.compute);
+final stats = await Cache.remember(
+  'stats',
+  const Duration(minutes: 1),
+  Stats.compute,
+);
 
-await Cache.lock('report').block(const Duration(seconds: 5), () async {
-  // exclusive across workers
-});
+await Cache.lock('report')
+    .block(const Duration(seconds: 5), Report.build);
+
+router.get('/search', search.index).middleware([
+  Mw.throttleLimit(maxAttempts: 60),
+]);
 ```
 
 </td>
@@ -350,22 +343,93 @@ await Cache.lock('report').block(const Duration(seconds: 5), () async {
 <td>
 
 ```php
-$this->postJson('/api/auth/register', $payload)
-     ->assertCreated()
-     ->assertJsonPath('user.email', 'ana@example.com');
+Queue::fake();
 
-Queue::assertPushed(SendWelcomeEmail::class);
+$this->actingAs($user)
+    ->postJson('/api/posts', ['title' => 'Hello', 'body' => 'World'])
+    ->assertCreated()
+    ->assertJsonPath('data.title', 'Hello');
+
+Queue::assertPushed(PublishPost::class);
 ```
 
 </td>
 <td>
 
 ```dart
-(await client.post('/api/auth/register', json: payload))
-    .assertCreated()
-    .assertJsonPath('user.email', 'ana@example.com');
+final queue = Queue.fake();
 
-fake.assertPushed<SendWelcomeEmail>();
+(await client
+        .actingAs(user)
+        .post('/api/posts', json: {'title': 'Hello', 'body': 'World'}))
+    .assertCreated()
+    .assertJsonPath('data.title', 'Hello');
+
+queue.assertPushed<PublishPost>();
+```
+
+</td>
+</tr>
+<tr>
+<td>
+
+```php
+// laravel/mcp
+class SearchProducts extends Tool
+{
+    protected string $description = 'Finds products by name.';
+
+    public function schema(JsonSchema $schema): array
+    {
+        return [
+            'query' => $schema->string()->required(),
+            'in_stock' => $schema->boolean(),
+        ];
+    }
+
+    public function handle(Request $request): Response
+    {
+        return Response::json(
+            Product::search($request->get('query'))->get(),
+        );
+    }
+}
+```
+
+</td>
+<td>
+
+```dart
+final class SearchProducts extends McpServerTool {
+  @override
+  String get name => 'search_products';
+
+  @override
+  String get description => 'Finds products by name.';
+
+  @override
+  Map<String, Object> get rules => {
+    'query': Rules.required().string().max(100),
+    'in_stock': Rules.boolean(),
+  };
+
+  @override
+  McpToolAnnotations get annotations =>
+      const McpToolAnnotations(readOnlyHint: true, idempotentHint: true);
+
+  @override
+  Object? handle(ValidatedData input, McpContext context) {
+    final query = input.string('query').toLowerCase();
+    final inStock = input.maybeBoolean('in_stock') ?? false;
+    return {
+      'products': [
+        for (final p in _products)
+          if (p.name.toLowerCase().contains(query) && (!inStock || p.stock > 0))
+            {'sku': p.sku, 'name': p.name},
+      ],
+    };
+  }
+}
 ```
 
 </td>
