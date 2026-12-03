@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/dartisan.md`.
 const String pageIdDartisan =
-    r'''<!-- source: dartisan.md sha256:e30d1c333764 -->
+    r'''<!-- source: dartisan.md sha256:26de688e73e0 -->
 # dartisan
 
 `dartisan` adalah `artisan`-nya Daravel. Pasang sekali, lalu pakai di proyek
@@ -118,7 +118,6 @@ sebelum pindah ke versi minor baru.
 | `request:sync [Request] [--check]` | Menulis ulang input bertipe (region `<dartisan:input>`) form request dari konstanta `Field`-nya; `--check` keluar dengan kode 1 bila ada yang usang ([Validasi](validation.md#input-bertipe)) |
 | `names:sync [--check] [--boot]` | Menulis `lib/app/names.dart` (pembangun URL `Routes.*`, `RouteNames`, `Abilities`, `RateLimiters`, `Guards`, `Disks`, `Connections`) dari aplikasi yang di-boot untuk inspeksi, tanpa koneksi (`--boot`: boot penuh) ([Routing](routing.md#fitur-route)) |
 | `model:show <Model> [--json]` | Tabel, atribut (tipe, cast, fillable, hidden), dan relasi sebuah model, dari `bootstrap/models.dart` |
-| `daragic:export [--out] [--only]` | Model aplikasi (DAM) untuk `daragic`: route, model, migrasi, skema, jadwal, ... (lihat [Migrasi dari Laravel](migrating-from-laravel.md#model-aplikasi-daragic)) |
 
 ## Queue dan penjadwalan
 
