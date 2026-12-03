@@ -11,6 +11,13 @@ match Laravel more closely.
 
 ## Unreleased
 
+A patch: one fix and one warning. Upgrade every application that registers
+more than one guard: each token and JWT guard now answers only from the
+token it authenticated itself, and a guard given another user no longer
+keeps the token of the user before. A guard registered under another name,
+or under a name already taken, is warned about here and refused in Daravel
+1.28.0. See the upgrade notes.
+
 ### Added
 
 ### Changed
@@ -18,6 +25,8 @@ match Laravel more closely.
 **Upgrading can change what an application sees:**
 
 ### Fixed
+
+- Security: in an application with several guards, a token guard or a JWT guard asked on a request another guard authenticated answered `currentAccessToken()`, `tokenCan`, `revokeCurrent`, `claims()` and `invalidate()` from that other guard's token; each guard now keeps the token it authenticated with under its own name and answers from that token only, and a guard given another user (`setUser`, `Auth.once`, `Auth.onceUsingId`) no longer keeps the token of the user before.
 
 ## 1.27.11
 
