@@ -11,6 +11,7 @@ publisher `framework.daravel.dev`.
 
 | Version | Highlights |
 | :-- | :-- |
+| `1.27.13` | Date casts write a date string in the column's format; a QueryException keeps a stack trace when the driver gives none |
 | `1.27.12` | Fixes: each guard keeps the token it authenticated a request with and answers only from it, also on requests another guard authenticated; a guard given another user forgets the token of the user before; a warning for a guard registered under another name or under a name already taken |
 | `1.27.11` | Fixes: withoutMiddleware leaves out the entries it names, an alias with parameters no longer takes every middleware of its class along; a warning, when the pool opens and in dartisan doctor, for a MySQL or MariaDB session that follows the server and is not at UTC |
 | `1.27.10` | Fixes: a model's global scopes and soft delete constraint hold for queries whose conditions use OR, as Laravel's callScope groups them; trash flags apply to the whole query; chunkById and cursorPaginate group OR conditions before their bound |
