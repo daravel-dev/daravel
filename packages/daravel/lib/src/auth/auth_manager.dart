@@ -201,7 +201,20 @@ final class AuthConfig implements ConfigSection {
 final class AuthManager {
   /// A manager of [config]'s guards; the app key signs HS256 tokens when
   /// no JWT secret is set.
-  AuthManager(this.config, {this._appKey, this.jwtDenylist});
+  ///
+  /// [onWarning] is taken for code written against 1.27.12, where
+  /// [register] warned about the two registrations it refuses now; it is
+  /// never called.
+  AuthManager(
+    this.config, {
+    this._appKey,
+    this.jwtDenylist,
+    @Deprecated(
+      'Never called since 1.28.0: register refuses what 1.27.12 warned '
+      'about. Remove the argument.',
+    )
+    void Function(String message)? onWarning,
+  });
 
   /// The auth settings.
   final AuthConfig config;

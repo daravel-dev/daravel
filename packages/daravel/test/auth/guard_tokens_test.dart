@@ -2492,6 +2492,22 @@ void main() {
       expect(auth.guardNames, names);
     });
 
+    test('the onWarning parameter of 1.27.12 is still taken, and never '
+        'called', () {
+      final warnings = <String>[];
+      final auth = AuthManager(const AuthConfig(), onWarning: warnings.add);
+      expect(
+        () => auth.register('one', HeaderGuard(name: 'two')),
+        throwsA(isA<ConfigException>()),
+      );
+      auth.register('one', HeaderGuard(name: 'one'));
+      expect(
+        () => auth.register('one', HeaderGuard(name: 'one')),
+        throwsA(isA<ConfigException>()),
+      );
+      expect(warnings, isEmpty);
+    });
+
     test('at boot, the application does not start', () async {
       for (final configure in <void Function(AuthManager)>[
         (auth) => auth.register('one', HeaderGuard(name: 'two')),

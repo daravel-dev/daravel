@@ -1,6 +1,6 @@
 ### Changed
 
-- `AuthManager.register`, and so `auth.token`, `auth.jwt`, `auth.viaRequest` and `auth.session` in `withAuth`, throws a `ConfigException` naming both guards for a guard whose `name` is not the name it is registered as, and for a guard whose `name` is that of a guard registered already: the request keeps the user and the token of each guard under the guard's name, so two guards of one name would share them, and one guard's `revokeCurrent` could delete a row of the other guard's table. Registering the same guard object again changes nothing.
+- `AuthManager.register`, and so `auth.token`, `auth.jwt`, `auth.viaRequest` and `auth.session` in `withAuth`, throws a `ConfigException` naming both guards for a guard whose `name` is not the name it is registered as, and for a guard whose `name` is that of a guard registered already: the request keeps the user and the token of each guard under the guard's name, so two guards of one name would share them, and one guard's `revokeCurrent` could delete a row of the other guard's table. Daravel 1.27.12 logged a warning for both and kept them. Registering the same guard object again changes nothing. The `onWarning` parameter of the `AuthManager` constructor, which carried those warnings, is deprecated and never called.
 
 ### Fixed
 
