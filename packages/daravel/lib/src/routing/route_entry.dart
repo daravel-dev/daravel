@@ -171,7 +171,8 @@ final class RouteEntry {
   RouteResponse? get declaredResponse => _response;
 
   /// The controller action this route stands for ([action]), such as
-  /// `PostController@store` (Laravel's route action; used by `daragic`).
+  /// `PostController@store` (Laravel's route action; read by `route:list`,
+  /// `route:diff` and `mcp:serve`).
   String? get actionName => _action;
 
   /// The rules describing this route's input: the inline [rules], or those
