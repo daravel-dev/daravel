@@ -19,6 +19,25 @@ match Laravel more closely.
 
 ### Fixed
 
+## 1.27.13
+
+A patch: two fixes, no new API. Upgrade an application that sets model
+attributes from JSON or request input on MySQL or MariaDB: a date cast now
+stores an ISO-8601 date string in the column's format instead of handing
+it to the database as it was given. See the note under Changed for what an
+upgrade can change in stored values.
+
+### Fixed
+
+- `Cast.dateTime` and `Cast.date` write a date string in the column's format, as Laravel's `setAttribute` does for a date attribute, where they wrote the string as it was given: the ISO-8601 string `Model.toJson` gives (`2024-01-03T17:15:24.000000Z`), which MySQL and MariaDB in strict mode refuse (error 1292) and SQLite stored as text, is stored as `2024-01-03 17:15:24`, and `Cast.date` stores `2024-01-03` (Laravel stores the time of the string with it, and `00:00:00` for a string that is a date alone). `Cast.dateTimeFormat` stores as `Cast.dateTime` does (Laravel's `datetime:<format>` cast writes a string as given). A string with an offset is converted to UTC and a fraction of a second is dropped, as for a `DateTime`. Read are a date, or a date and a time, in ISO-8601 or SQL form, with a fraction of up to nine digits and, after a time, `Z` or an offset of up to fourteen hours (`+07:00`, `+0700`), in the years 1 to 9999.
+- A `QueryException`, or `UniqueConstraintViolationException`, for a statement the driver failed without a stack trace is thrown with the stack trace of the call that ran the query and the callers awaiting it, where it was thrown with an empty one. The MySQL and MariaDB driver fails a statement the server refuses that way, so an error report said which SQL failed but not which code ran it. A stack trace the driver does give is kept as before. As in any asynchronous trace, a caller that hands the future on without awaiting it is not listed, and in a zone that wraps callbacks the trace ends at the framework's call.
+
+### Changed
+
+**Upgrading can change what an application sees:**
+
+- A model attribute with a date cast that is given a date string now stores `Y-m-d H:i:s` (or `Y-m-d`) in UTC, without a fraction of a second: a row that holds one loses it when the same string is set again. A string that is not such a date, or names no real date (`tomorrow`, `2024-02-30`, `20240103`, a Unix timestamp as text, an offset such as `+99:99`), is written as before, as it is: the database refuses or stores it. Laravel keeps the time of a string with an offset as written; Daravel converts it to UTC. `ModelQuery.update(values)` does not apply casts, as in Laravel: validate the request, or update the model instance.
+
 ## 1.27.12
 
 A patch: one fix and one warning. Upgrade every application that registers

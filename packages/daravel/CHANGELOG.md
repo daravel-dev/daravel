@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.27.13
+
+A patch; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+- `Cast.dateTime`, `Cast.dateTimeFormat` and `Cast.date` write a date string (ISO-8601 or the SQL form) in the column's format, in UTC, where they wrote it as it was given; a string that is not such a date is written as before.
+- A `QueryException` for a statement the driver failed without a stack trace is thrown with the stack trace of the call that ran the query, where it was thrown with an empty one.
+
 ## 1.27.12
 
 A patch; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
