@@ -267,6 +267,7 @@ void main() {
     );
     expect(code, 0);
     expect(err.text, contains('daragic:export is deprecated'));
+    expect('Warning:'.allMatches(err.text), hasLength(1));
     expect(err.text, contains('removed in 2.0'));
     expect(err.text, contains('dartisan mcp:serve'));
     expect(File(p.join(root.path, 'late', 'dam.json')).existsSync(), isTrue);
