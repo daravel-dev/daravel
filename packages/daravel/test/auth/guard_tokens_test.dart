@@ -1611,28 +1611,6 @@ void main() {
         });
       });
 
-      test('the request\'s user answered first, a guest in flight after: a '
-          'guest, without the token', () async {
-        await request(named('nothing'), () async {
-          final guard = Auth.tokenGuard('gated');
-          // In flight: a guest (no token to look up, so it is not gated).
-          final guest = guard.user();
-          present(named('pat-ana'));
-          // Asked again before the first answer is in: the request's user.
-          final user = guard.user();
-          expect(await guest, isNull);
-          await user;
-          expect(await guard.user(), anyOf(isNull, isA<Member>()));
-          final last = await guard.user();
-          expect(held('gated'), last == null ? isNull : 'pat-ana');
-          if (last == null) {
-            expect(await guard.tokenCan('*'), isFalse);
-            expect(await guard.revokeCurrent(), 0);
-          }
-          expect(await rows(), stored.rows);
-        });
-      });
-
       test('a guard keeping its token in the unnamed value', () async {
         await request(named('nothing'), () async {
           final guard = Auth.guard('gunnamed') as GatedUnnamedGuard;
@@ -1966,6 +1944,327 @@ void main() {
         expect(await guard.user(), isNull);
       });
       expect(inside, same(bo));
+    });
+
+    test('asked again from code a returned resolve left behind: a resolve '
+        'of its own, and the refusal stands', () async {
+      final asked = inner();
+      late Future<Member?> Function() again;
+      late ScriptGuard guard;
+      guard = ScriptGuard(
+        name: 'wrapped',
+        script: (self, request) async {
+          again = Zone.current.bindCallback(() => guard.user());
+          await asked.user();
+          return null;
+        },
+      );
+      await request(named('pat-ana'), () async {
+        expect(await guard.user(), isNull);
+        guard.forgetUser();
+        expect(await again(), isNull);
+        expect(await guard.user(), isNull);
+        expect(token(), isNull);
+        expect(await asked.currentAccessToken(), isNull);
+      });
+    });
+
+    test('a guard asked and not waited for, after its asker\'s answer was '
+        'forgotten: its answer is nobody\'s, and is not kept', () async {
+      final asked = inner();
+      late Future<Member?> late_;
+      final guard = ScriptGuard(
+        name: 'wrapped',
+        script: (self, request) async {
+          late_ = asked.user();
+          return null;
+        },
+      );
+      await request(named('pat-ana'), () async {
+        expect(await guard.user(), isNull);
+        guard.forgetUser();
+        expect(await late_, isNull);
+        expect(AuthScope.state().resolved, isNot(contains('wrapped')));
+        expect(token(), isNull);
+      });
+    });
+
+    test('a guard of another name, asked and not waited for, keeps its own '
+        'answer', () async {
+      late Future<Member?> late_;
+      final other = ScriptGuard(
+        name: 'other',
+        script: (self, request) async {
+          await Future<void>.delayed(Duration.zero);
+          return member('Bo');
+        },
+      );
+      final guard = ScriptGuard(
+        name: 'wrapped',
+        script: (self, request) async {
+          late_ = other.user();
+          return null;
+        },
+      );
+      await request(named('nothing'), () async {
+        expect(await guard.user(), isNull);
+        expect(principalOf(await late_), 'Member#2');
+        expect(principalOf(await other.user()), 'Member#2');
+      });
+    });
+
+    test('three guards of one name, each waiting for the next: every one '
+        'decides', () async {
+      for (final refuses in ['nobody', 'middle', 'outer']) {
+        final asked = inner();
+        final middle = ScriptGuard(
+          name: 'wrapped',
+          script: (self, request) async {
+            final user = await asked.user();
+            return refuses == 'middle' ? null : user;
+          },
+        );
+        final outer = ScriptGuard(
+          name: 'wrapped',
+          script: (self, request) async {
+            final user = await middle.user();
+            return refuses == 'outer' ? null : user;
+          },
+        );
+        await request(named('pat-ana'), () async {
+          final user = await outer.user();
+          if (refuses == 'nobody') {
+            expect(principalOf(user), 'Member#1');
+            expect(held('wrapped'), 'pat-ana');
+          } else {
+            expect(user, isNull, reason: refuses);
+            expect(await outer.user(), isNull, reason: refuses);
+            expect(token(), isNull, reason: refuses);
+          }
+        });
+      }
+    });
+
+    test('a guard in a scope opened inside a resolve that has returned '
+        'decides for its own scope', () async {
+      final gate = Completer<void>();
+      late Future<Member?> inScope;
+      final guard = ScriptGuard(
+        name: 'wrapped',
+        script: (self, request) async {
+          inScope = app.run(() async {
+            Container.current.currentScope!.put<Request>(request);
+            final asked = inner();
+            final wrapper = ScriptGuard(
+              name: 'wrapped',
+              script: (self, request) async {
+                await gate.future;
+                await asked.user();
+                return null;
+              },
+            );
+            return wrapper.user();
+          }, scope: 'request');
+          return null;
+        },
+      );
+      await request(named('pat-ana'), () async {
+        expect(await guard.user(), isNull);
+        gate.complete();
+        expect(await inScope, isNull);
+      });
+    });
+
+    test('a user set from inside the resolve of a guard of another name is '
+        'set beside this guard\'s resolve, and stays', () async {
+      final gate = Completer<void>();
+      final reached = Completer<void>();
+      await request(named('nothing'), () async {
+        final bo = await member('Bo');
+        final slow = ScriptGuard(
+          name: 'other',
+          script: (self, request) async {
+            reached.complete();
+            await gate.future;
+            return member('Ana');
+          },
+        );
+        final setter = ScriptGuard(
+          name: 'wrapped',
+          script: (self, request) async {
+            slow.setUser(bo);
+            return null;
+          },
+        );
+        final resolving = slow.user();
+        await reached.future;
+        expect(await setter.user(), isNull);
+        gate.complete();
+        expect(await resolving, same(bo));
+      });
+    });
+
+    test('the token of a guard asked two resolves deep goes with another '
+        'user, also when the user in between was dropped', () async {
+      final asked = inner();
+      final middle = ScriptGuard(
+        name: 'wrapped',
+        script: (self, request) => asked.user(),
+      );
+      final outer = ScriptGuard(
+        name: 'wrapped',
+        script: (self, request) async {
+          await middle.user();
+          // As a guard that implements Guard itself may: drop the user.
+          AuthScope.state()
+            ..users.remove('wrapped')
+            ..resolved.remove('wrapped');
+          return member('Bo');
+        },
+      );
+      await request(named('pat-ana'), () async {
+        expect(principalOf(await outer.user()), 'Member#2');
+        expect(token(), isNull);
+      });
+    });
+
+    test('two resolves side by side answering one user: the token the first '
+        'answer kept stays with the second', () async {
+      final gate = Completer<void>();
+      final reached = Completer<void>();
+      var asked = 0;
+      final guard = ScriptGuard(
+        name: 'wrapped',
+        script: (self, request) async {
+          if (asked++ == 0) {
+            reached.complete();
+            await gate.future;
+            return member('Ana');
+          }
+          AuthScope.state().setToken(self.name, 'second');
+          return member('Ana');
+        },
+      );
+      await request(named('nothing'), () async {
+        final first = guard.user();
+        await reached.future;
+        expect(principalOf(await guard.user()), 'Member#1');
+        gate.complete();
+        expect(principalOf(await first), 'Member#1');
+        expect(token(), 'second');
+      });
+    });
+
+    test('a user and a token set beside the resolve both stay', () async {
+      final gate = Completer<void>();
+      final reached = Completer<void>();
+      final guard = ScriptGuard(
+        name: 'wrapped',
+        script: (self, request) async {
+          reached.complete();
+          await gate.future;
+          return member('Ana');
+        },
+      );
+      await request(named('nothing'), () async {
+        final bo = await member('Bo');
+        final resolving = guard.user();
+        await reached.future;
+        guard.setUser(bo);
+        AuthScope.state().setToken('wrapped', 'beside');
+        gate.complete();
+        expect(await resolving, same(bo));
+        expect(token(), 'beside');
+      });
+    });
+
+    test('a user set beside two resolves: each leaves the token the other '
+        'kept, and drops its own', () async {
+      final gates = [Completer<void>(), Completer<void>()];
+      final reached = [Completer<void>(), Completer<void>()];
+      var asked = 0;
+      final guard = ScriptGuard(
+        name: 'wrapped',
+        script: (self, request) async {
+          final turn = asked++;
+          if (turn == 1) {
+            AuthScope.state().setToken(self.name, 'second');
+          }
+          reached[turn].complete();
+          await gates[turn].future;
+          return member('Ana');
+        },
+      );
+      await request(named('nothing'), () async {
+        final bo = await member('Bo');
+        final first = guard.user();
+        await reached[0].future;
+        final second = guard.user();
+        await reached[1].future;
+        guard.setUser(bo);
+        expect(token(), 'second');
+        gates[0].complete();
+        expect(await first, same(bo));
+        expect(token(), 'second', reason: 'kept by the other resolve');
+        gates[1].complete();
+        expect(await second, same(bo));
+        expect(token(), isNull, reason: 'kept by this resolve, for Ana');
+      });
+    });
+
+    test('a user set beside the resolve and then dropped by other code: the '
+        'guard\'s refusal stands', () async {
+      final asked = inner();
+      final gate = Completer<void>();
+      final reached = Completer<void>();
+      final guard = ScriptGuard(
+        name: 'wrapped',
+        script: (self, request) async {
+          reached.complete();
+          await gate.future;
+          await asked.user();
+          return null;
+        },
+      );
+      await request(named('pat-ana'), () async {
+        final bo = await member('Bo');
+        final resolving = guard.user();
+        await reached.future;
+        guard.setUser(bo);
+        // As a guard that implements Guard itself may: drop the user.
+        AuthScope.state()
+          ..users.remove('wrapped')
+          ..resolved.remove('wrapped');
+        gate.complete();
+        expect(await resolving, isNull);
+        expect(await guard.user(), isNull);
+        expect(token(), isNull);
+      });
+    });
+
+    test('a user set beside the resolve and then replaced by other code: '
+        'the guard\'s refusal stands', () async {
+      final gate = Completer<void>();
+      final reached = Completer<void>();
+      final guard = ScriptGuard(
+        name: 'wrapped',
+        script: (self, request) async {
+          reached.complete();
+          await gate.future;
+          return null;
+        },
+      );
+      await request(named('nothing'), () async {
+        final bo = await member('Bo');
+        final resolving = guard.user();
+        await reached.future;
+        guard.setUser(bo);
+        // As a guard that implements Guard itself may: write the user.
+        AuthScope.state().users['wrapped'] = await member('Ana');
+        gate.complete();
+        expect(await resolving, isNull);
+        expect(await guard.user(), isNull);
+      });
     });
 
     test('a user answered first, a guest in flight after: a guest, without '
