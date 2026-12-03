@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.27.11
+
+A patch; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+- Security: `withoutMiddleware` with an alias that has parameters (`'can:read'`, `'auth:web'`, `'throttle:60,1'`) left out every middleware of that class, also those registered with other parameters (`'can:write'`, `'auth:api'`); it now leaves out the entries it names.
+- The OpenAPI document reads `auth`, `can:` and `throttle` from the middleware that run on a route, also those a middleware group brings in.
+- New public names: `RouteEntry.activeMiddlewareEntries`, `RouteEntry.runningMiddlewareEntries` and `MiddlewareRegistry.expand`.
+
 ## 1.27.10
 
 A patch; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
