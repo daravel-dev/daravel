@@ -277,7 +277,9 @@ final class RouteEntry {
   ///   and trimmed;
   /// - an alias without parameters (`'throttle'`), the type [T] or a `Type`
   ///   in the list: every middleware of that class, whatever its
-  ///   parameters (the class itself, not the classes that extend it);
+  ///   parameters (the class itself, not the classes that extend it), as
+  ///   in Laravel 13.x; Laravel 12.x leaves out only the entry without
+  ///   parameters;
   /// - an instance: that instance, or one of its class equal to it (`==`);
   /// - a group name: what each entry of the group names.
   ///
