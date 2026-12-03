@@ -37,6 +37,33 @@ adds Sanctum's `token_prefix`; `AUTH_TOKEN_EXPIRATION` (minutes) sets a
 global lifetime. `tokenCan`, `revokeCurrent`, `revokeAll` and
 `sanctum:prune-expired` are available on `Auth.tokenGuard()`.
 
+Each guard keeps the token it authenticated the request with, and answers
+only from a token it authenticated itself.
+`Auth.tokenGuard('api').currentAccessToken()`, `tokenCan` and `revokeCurrent`
+read the token the guard `api` authenticated with, and
+`Auth.jwtGuard('jwt').claims()` and `invalidate()` the claims of the JWT the
+guard `jwt` verified. Asked on a request, a guard authenticates what the
+request carries for it, whichever guard authenticated the request: a guard
+that accepts no credential of the request answers as for a guest
+(`currentAccessToken()` and `claims()` are `null`, `tokenCan` is `false`, and
+`revokeCurrent` and `invalidate()` revoke nothing), and guards that accept
+one each keep their own token. Sanctum keeps the token on the user
+(`$user->currentAccessToken()`); here the guard is asked.
+
+Without a name, `Auth.tokenGuard()` and `Auth.jwtGuard()` are the request's
+active guard (the one the `auth` middleware authenticated with, or else the
+default guard) when it is of that kind, and otherwise the first registered
+guard of that kind. On a route a guard of another kind authenticated (behind
+`auth:web`, say), that first guard answers from whatever bearer token the
+request carries for it, so name the guard in ability checks:
+`Auth.tokenGuard('api').tokenCan('posts:read')`.
+
+A guard is registered under its own name, once: `register` refuses with a
+`ConfigException` a guard whose `name` is not the name it is registered as,
+or is the name of a guard registered already. A guard of your own keeps its
+token with `AuthScope.state().setToken(name, token)` and reads it with
+`tokenOf(name)`.
+
 The token's `{id}` is the table's key: an integer, as Sanctum's migration
 makes it. When the Laravel side gives its `PersonalAccessToken` model
 `HasUuids` or `HasUlids`, register the guard with the same key, so new tokens
