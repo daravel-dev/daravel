@@ -299,17 +299,27 @@ final class AuthState {
   /// What was assigned to [token]: it belongs to no guard.
   Object? _unowned;
 
-  /// How often the user of the guard of each name was set or resolved by
-  /// code that did not run inside a resolve of that guard ([_wrote]).
-  final Map<String, int> _sets = <String, int>{};
+  /// The resolve, innermost, that was running where each guard's token was
+  /// kept; no entry for a token kept outside every resolve.
+  final Map<String, _Resolving> _tokenBy = <String, _Resolving>{};
 
-  int _setsOf(String guard) => _sets[guard] ?? 0;
+  /// The resolve that was running where [_unowned] was assigned, if any.
+  _Resolving? _unownedBy;
 
-  /// Counts a user set or resolved for [guard], unless the code doing so
-  /// runs inside a resolve of that guard: that is part of the resolve.
-  void _wrote(String guard) {
-    if (!_Resolving.runs(this, guard)) {
-      _sets[guard] = _setsOf(guard) + 1;
+  /// The guards whose user was set ([RequestGuard.setUser]) by code running
+  /// inside no resolve of that guard: a resolve in flight leaves that user.
+  final Set<String> _set = <String>{};
+
+  /// Forgets the token of [guard], and the value assigned to [token], when
+  /// [forget] says so for the resolve that was running where it was kept.
+  void _forgetWhere(String guard, bool Function(_Resolving? by) forget) {
+    if (_tokens.containsKey(guard) && forget(_tokenBy[guard])) {
+      _tokens.remove(guard);
+      _tokenBy.remove(guard);
+    }
+    if (_unowned != null && forget(_unownedBy)) {
+      _unowned = null;
+      _unownedBy = null;
     }
   }
 
@@ -324,10 +334,16 @@ final class AuthState {
   /// null forgets it. A guard calls this with its own name, and reads the
   /// token back with [tokenOf].
   void setToken(String guard, Object? token) {
+    final by = token == null ? null : _Resolving.current(this);
     if (token == null) {
       _tokens.remove(guard);
     } else {
       _tokens[guard] = token;
+    }
+    if (by == null) {
+      _tokenBy.remove(guard);
+    } else {
+      _tokenBy[guard] = by;
     }
   }
 
@@ -367,8 +383,10 @@ final class AuthState {
   )
   set token(Object? value) {
     _unowned = value;
+    _unownedBy = value == null ? null : _Resolving.current(this);
     if (value == null) {
       _tokens.clear();
+      _tokenBy.clear();
     }
   }
 }
@@ -390,10 +408,19 @@ abstract base class RequestGuard<T extends Authenticatable>
   /// Resolves the user for [request] (`null` when unauthenticated).
   ///
   /// What it returns is the guard's user for the request, also when it
-  /// asked a guard of the same [name] meanwhile (a guard it wraps) and that
-  /// guard authenticated the request: the token that guard kept stays only
-  /// when the user returned is the same one. A user set on the guard by
-  /// code running beside the resolve ([setUser]) stays instead.
+  /// asked a guard of the same [name] inside (a guard it wraps) and that
+  /// guard authenticated the request, or set a user on itself ([setUser])
+  /// inside. A token it keeps itself ([AuthState.setToken]) stays with a
+  /// user it returns; the token a guard it asked kept stays only when the
+  /// user returned is that guard's.
+  ///
+  /// Two things outlive the answer: a user set on the guard by code running
+  /// beside the resolve ([setUser]), and, for a guard that was asked inside
+  /// another resolve of its name and not waited for, the answer that
+  /// resolve gave meanwhile. Of two resolves running side by side, the
+  /// answer given last is the guard's. Code that asks a wrapped guard
+  /// directly, beside the guard that wraps it, is not held by the wrapper:
+  /// the two share the user of their name.
   Future<T?> resolveUser(Request request);
 
   @override
@@ -403,40 +430,51 @@ abstract base class RequestGuard<T extends Authenticatable>
       return state.users[name] as T?;
     }
     final request = AuthScope.request();
-    final sets = state._setsOf(name);
-    // The zone marks what this guard does while it resolves: asking a guard
-    // of its own name (one it wraps), or setUser, is part of its answer.
-    final user = request == null
-        ? null
-        : await runZoned(
-            () => resolveUser(request),
-            zoneValues: {
-              _Resolving.key: _Resolving(
-                state,
-                name,
-                Zone.current[_Resolving.key] as _Resolving?,
-              ),
-            },
-          );
+    // The zone marks what runs inside this resolve: a guard of the same
+    // name it asks (one it wraps) and a setUser there are part of its
+    // answer; what runs beside it is not.
+    final resolve = _Resolving(
+      state,
+      name,
+      Zone.current[_Resolving.key] as _Resolving?,
+    );
+    final T? user;
+    try {
+      user = request == null
+          ? null
+          : await runZoned(
+              () => resolveUser(request),
+              zoneValues: {_Resolving.key: resolve},
+            );
+    } finally {
+      resolve.done = true;
+    }
     final answered = state.resolved.contains(name);
     final held = answered ? state.users[name] : null;
-    if (answered && state._setsOf(name) != sets) {
-      // A user set (setUser) or resolved beside this resolve stays; the
-      // token resolved here goes unless it is that user's.
-      if (user != null && (held == null || !_sameUser(held, user))) {
-        _forgetToken(state);
+    final same = user != null && held != null && _sameUser(held, user);
+    if (answered && (state._set.contains(name) || resolve.orphan)) {
+      // The user stays that was set (setUser) beside this resolve, and the
+      // answer of the guard that asked this one without waiting for it; a
+      // token kept inside this resolve goes unless it is that user's.
+      if (!same) {
+        state._forgetWhere(name, (by) => by != null && by.within(resolve));
       }
       return held as T?;
     }
-    // This guard's answer stands, also over what a guard of its own name
-    // answered inside this resolve; the token kept for that answer goes
-    // unless this user is the same one.
-    if (held != null && (user == null || !_sameUser(held, user))) {
-      _forgetToken(state);
-    }
+    // This guard's answer stands, as the last one given. A token stays with
+    // the user it was kept for: this resolve's own with its answer, one a
+    // guard asked inside it kept, or one kept before, with the same user.
+    state._forgetWhere(
+      name,
+      (by) => identical(by, resolve)
+          ? user == null
+          : by != null && by.within(resolve)
+          ? !same
+          : held != null && !same,
+    );
     state.users[name] = user;
     state.resolved.add(name);
-    state._wrote(name);
+    state._set.remove(name);
     return user;
   }
 
@@ -480,7 +518,11 @@ abstract base class RequestGuard<T extends Authenticatable>
     }
     state.users[name] = user;
     state.resolved.add(name);
-    state._wrote(name);
+    if (_Resolving.runs(state, name)) {
+      state._set.remove(name);
+    } else {
+      state._set.add(name);
+    }
   }
 
   @override
@@ -488,6 +530,7 @@ abstract base class RequestGuard<T extends Authenticatable>
     final state = AuthScope.state();
     state.users.remove(name);
     state.resolved.remove(name);
+    state._set.remove(name);
     _forgetToken(state);
   }
 
@@ -498,28 +541,62 @@ abstract base class RequestGuard<T extends Authenticatable>
   }
 }
 
-/// Marks, in the zone, that the guard named [name] is resolving its user in
-/// [state]: what the code it calls does to the guard's user meanwhile is
-/// part of the guard's own answer, and code running beside it is not.
+/// One resolve of the guard named [name] in [state], kept in the zone its
+/// resolver runs in: what that code does to the guard's user and token is
+/// part of the guard's own answer, and what runs beside it is not.
 final class _Resolving {
-  const _Resolving(this.state, this.name, this.outer);
+  _Resolving(this.state, this.name, this.outer);
 
   final AuthState state;
   final String name;
 
-  /// The resolve this one runs inside, if any.
+  /// The resolve this one runs inside, if any (of any guard and scope).
   final _Resolving? outer;
+
+  /// Whether the resolver has returned: code still running in its zone
+  /// afterwards (a timer, a future nobody awaited) is beside the guard.
+  bool done = false;
 
   static final Object key = Object();
 
-  /// Whether the current zone is inside a resolve of [name] in [state].
-  static bool runs(AuthState state, String name) {
+  /// The resolves the current zone runs inside, innermost first, that have
+  /// not returned and belong to [state].
+  static Iterable<_Resolving> _running(AuthState state) sync* {
     for (
-      var resolving = Zone.current[key] as _Resolving?;
-      resolving != null;
-      resolving = resolving.outer
+      var resolve = Zone.current[key] as _Resolving?;
+      resolve != null;
+      resolve = resolve.outer
     ) {
-      if (identical(resolving.state, state) && resolving.name == name) {
+      if (!resolve.done && identical(resolve.state, state)) {
+        yield resolve;
+      }
+    }
+  }
+
+  /// The innermost running resolve of [state] around the current code.
+  static _Resolving? current(AuthState state) => _running(state).firstOrNull;
+
+  /// Whether the current code runs inside a resolve of [name] in [state].
+  static bool runs(AuthState state, String name) =>
+      _running(state).any((resolve) => resolve.name == name);
+
+  /// Whether this resolve is [other] or runs inside it.
+  bool within(_Resolving other) {
+    for (_Resolving? resolve = this; resolve != null; resolve = resolve.outer) {
+      if (identical(resolve, other)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Whether a resolve of the same guard that this one runs inside has
+  /// returned already: that guard asked this one and did not wait for it.
+  bool get orphan {
+    for (var resolve = outer; resolve != null; resolve = resolve.outer) {
+      if (resolve.done &&
+          identical(resolve.state, state) &&
+          resolve.name == name) {
         return true;
       }
     }
