@@ -1,4 +1,4 @@
-<!-- source: releases.md sha256:1bd8b9ddd732 -->
+<!-- source: releases.md sha256:617e20bde186 -->
 # Rilis dan versioning
 
 Daravel `1.x` adalah lini rilis stabil. Kedua belas paket (`daravel`,
@@ -12,6 +12,7 @@ terverifikasi `framework.daravel.dev`.
 
 | Versi | Sorotan |
 | :-- | :-- |
+| `1.27.12` | Perbaikan: setiap guard menyimpan token yang dipakainya mengautentikasi request dan hanya menjawab dari token itu, juga pada request yang diautentikasi guard lain; guard yang diberi user lain melupakan token user sebelumnya; peringatan untuk guard yang didaftarkan dengan nama lain atau dengan nama yang sudah dipakai |
 | `1.27.11` | Perbaikan: withoutMiddleware hanya melepas entri yang disebutnya, alias berparameter tidak lagi membawa serta semua middleware sekelasnya; peringatan, saat pool dibuka dan di dartisan doctor, untuk session MySQL atau MariaDB yang mengikuti server dan bukan UTC |
 | `1.27.10` | Perbaikan: global scope model dan batasan soft delete berlaku untuk query yang kondisinya memakai OR, dikelompokkan seperti callScope Laravel; trash flag berlaku untuk seluruh query; chunkById dan cursorPaginate mengelompokkan kondisi OR sebelum batasnya |
 | `1.27.9` | Perbaikan: server HTTP tetap melayani saat respons tidak dapat ditulis utuh atau galat tidak sampai ke request mana pun, dan mencatat serta menghitung keduanya; hanya baris request yang persis berbunyi HEAD yang menjadi request HEAD |
