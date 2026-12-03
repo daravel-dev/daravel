@@ -413,17 +413,19 @@ abstract base class RequestGuard<T extends Authenticatable>
   /// guard authenticated the request, or set a user on itself ([setUser])
   /// inside. A token it keeps itself ([AuthState.setToken]) is the token of
   /// the user it returns, unless a [setUser] after it replaced a user and
-  /// forgot the token, as [setUser] always does; the token a guard it asked
-  /// kept stays only when the user returned is that guard's.
+  /// forgot the token, as [setUser] always does, or a guard it asked and
+  /// did not wait for kept one of its own afterwards; the token a guard it
+  /// asked kept stays only when the user returned is that guard's.
   ///
   /// One thing takes the place of the answer: a user set on the guard
   /// ([setUser]) by code running beside the resolve, for as long as the
   /// guard holds that very object. Of two resolves running side by side,
   /// the answer given last is the guard's. A guard asked inside a resolve
-  /// of its name that returned without waiting for it answers nobody: what
-  /// it resolves is not kept. Code that asks a wrapped guard directly,
-  /// beside the guard that wraps it, is not held by the wrapper: the two
-  /// share the user of their name.
+  /// of its name that returned without waiting for it is left behind, and
+  /// so is a guard that one asks: what they resolve is not kept, and they
+  /// answer with what the request holds by then. Code that asks a wrapped
+  /// guard directly, beside the guard that wraps it, is not held by the
+  /// wrapper: the two share the user of their name.
   Future<T?> resolveUser(Request request);
 
   @override
@@ -612,8 +614,15 @@ final class _Resolving {
   }
 
   /// Whether the resolve that asked this one ([asker]) has returned
-  /// already: it did not wait for this answer.
-  bool get orphan => asker?.done ?? false;
+  /// already, or was itself left behind: nobody waits for this answer.
+  bool get orphan {
+    for (var resolve = asker; resolve != null; resolve = resolve.asker) {
+      if (resolve.done) {
+        return true;
+      }
+    }
+    return false;
+  }
 }
 
 /// Whether [a] and [b] are the same user: one object, or two of one runtime
