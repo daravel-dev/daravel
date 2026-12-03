@@ -254,4 +254,38 @@ void main() {
       expect(await runner.execute(['daragic:export', '--only=nope']), 64);
     },
   );
+
+  test('daragic:export is deprecated: not listed, and it warns on standard '
+      'error while it still runs', () async {
+    expect(DaragicExportCommand(() => app).hidden, isTrue);
+    // ignore: close_sinks (stderr of the zone, never opened)
+    final err = _Capture();
+    final runner = DartisanRunner(() => app);
+    final code = await IOOverrides.runZoned(
+      () => runner.execute(['daragic:export', '--out=late', '--only=routes']),
+      stderr: () => err,
+    );
+    expect(code, 0);
+    expect(err.text, contains('daragic:export is deprecated'));
+    expect('Warning:'.allMatches(err.text), hasLength(1));
+    expect(err.text, contains('removed in 2.0'));
+    expect(err.text, contains('dartisan mcp:serve'));
+    expect(File(p.join(root.path, 'late', 'dam.json')).existsSync(), isTrue);
+  });
+}
+
+/// Standard error, kept as text.
+final class _Capture implements Stdout {
+  final StringBuffer _buffer = StringBuffer();
+
+  String get text => _buffer.toString();
+
+  @override
+  void write(Object? object) => _buffer.write(object);
+
+  @override
+  void writeln([Object? object = '']) => _buffer.writeln(object);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
 }

@@ -1,3 +1,6 @@
+// The whole library is deprecated; it still uses its own names.
+// ignore_for_file: deprecated_member_use_from_same_package
+
 import 'dart:convert';
 import 'dart:io';
 
@@ -10,9 +13,17 @@ import '../dartisan_cli.dart';
 
 /// The DAM (Daravel Application Model) version written by [buildDam]
 /// (BLUEPRINT_DARAGIC §5).
+@Deprecated(
+  'daragic is retired: migrate with the MCP workflow (dartisan mcp:serve, '
+  'dartisan adopt, dartisan route:diff). Will be removed in 2.0.0.',
+)
 const String damVersion = '1.0';
 
 /// Every DAM section [buildDam] can write, in output order.
+@Deprecated(
+  'daragic is retired: migrate with the MCP workflow (dartisan mcp:serve, '
+  'dartisan adopt, dartisan route:diff). Will be removed in 2.0.0.',
+)
 const List<String> damSections = [
   'app',
   'env',
@@ -29,6 +40,10 @@ const List<String> damSections = [
 
 /// What this exporter does not describe yet; listed in `report.unsupported`
 /// so nothing is dropped silently (BLUEPRINT_DARAGIC §5.1).
+@Deprecated(
+  'daragic is retired: migrate with the MCP workflow (dartisan mcp:serve, '
+  'dartisan adopt, dartisan route:diff). Will be removed in 2.0.0.',
+)
 const List<String> damUnsupported = [
   'sources: method bodies (controllers, closures, jobs, scopes, accessors) '
       'need the Dialect IR extractor',
@@ -41,6 +56,10 @@ const List<String> damUnsupported = [
 /// The application as a DAM: structure only, deterministic (entities sorted,
 /// no timestamps), no secrets (`.env.example` keys and safe defaults only).
 /// [only] limits the sections (`meta` and `report` are always there).
+@Deprecated(
+  'daragic is retired: migrate with the MCP workflow (dartisan mcp:serve, '
+  'dartisan adopt, dartisan route:diff). Will be removed in 2.0.0.',
+)
 Future<Map<String, Object?>> buildDam(
   Application app, {
   Set<String>? only,
@@ -456,6 +475,10 @@ Map<String, Object?> _task(ScheduledTask task) => {
 
 /// `daragic.lock`: the DAM version and a SHA-256 per section and per entity,
 /// for incremental merges (BLUEPRINT_DARAGIC §5.5).
+@Deprecated(
+  'daragic is retired: migrate with the MCP workflow (dartisan mcp:serve, '
+  'dartisan adopt, dartisan route:diff). Will be removed in 2.0.0.',
+)
 Map<String, Object?> damLock(Map<String, Object?> dam) {
   String hash(Object? value) =>
       sha256.convert(utf8.encode(jsonEncode(canonical(value)))).toString();
@@ -482,6 +505,10 @@ Map<String, Object?> damLock(Map<String, Object?> dam) {
 
 /// `daragic:export [--out=dam] [--only=routes,models,...]`: writes the
 /// application's DAM (`dam.json`) and `daragic.lock`.
+@Deprecated(
+  'daragic is retired: migrate with the MCP workflow (dartisan mcp:serve, '
+  'dartisan adopt, dartisan route:diff). Will be removed in 2.0.0.',
+)
 final class DaragicExportCommand extends DaravelCommand {
   /// The `dartisan daragic:export` command.
   DaragicExportCommand(super.createApp) {
@@ -498,35 +525,49 @@ final class DaragicExportCommand extends DaravelCommand {
 
   @override
   String get description =>
-      'Export the application model (DAM) for daragic (routes, models, ...).';
+      'Deprecated, removed in 2.0: export the application model (DAM).';
+
+  /// Not listed by `dartisan list` or the help: the command is deprecated.
+  @override
+  bool get hidden => true;
 
   @override
-  Future<int> run() => withApp((app) async {
-    final args = argResults!;
-    final onlyOption = args['only'] as String?;
-    final only = onlyOption?.split(',').map((s) => s.trim()).toSet();
-    final unknown = only?.difference(damSections.toSet()) ?? const {};
-    if (unknown.isNotEmpty) {
-      throw UsageException('Unknown section(s): ${unknown.join(', ')}.', usage);
-    }
-    final root = ProjectPaths.locate(app.basePath).root;
-    final dam = await buildDam(app, only: only, projectRoot: root);
-    final out = Directory(p.join(root, args['out'] as String))
-      ..createSync(recursive: true);
-    const encoder = JsonEncoder.withIndent('  ');
-    File(p.join(out.path, 'dam.json'))
-        .writeAsStringSync('${encoder.convert(dam)}\n');
-    File(p.join(out.path, 'daragic.lock'))
-        .writeAsStringSync('${encoder.convert(damLock(dam))}\n');
-    final counts = (dam['report']! as Map)['counts']! as Map;
-    stdout.writeln(
-      'Wrote ${p.relative(out.path, from: root)}/dam.json '
-      '(${counts.entries.map((e) => '${e.value} ${e.key}').join(', ')}).',
+  Future<int> run() {
+    stderr.writeln(
+      'Warning: daragic:export is deprecated and will be removed in 2.0. '
+      'Use `dartisan mcp:serve`, `dartisan adopt` and `dartisan route:diff` '
+      'instead.',
     );
-    stdout.writeln(
-      'Not exported yet: method bodies and the other items in '
-      'report.unsupported.',
-    );
-    return 0;
-  });
+    return withApp((app) async {
+      final args = argResults!;
+      final onlyOption = args['only'] as String?;
+      final only = onlyOption?.split(',').map((s) => s.trim()).toSet();
+      final unknown = only?.difference(damSections.toSet()) ?? const {};
+      if (unknown.isNotEmpty) {
+        throw UsageException(
+          'Unknown section(s): ${unknown.join(', ')}.',
+          usage,
+        );
+      }
+      final root = ProjectPaths.locate(app.basePath).root;
+      final dam = await buildDam(app, only: only, projectRoot: root);
+      final out = Directory(p.join(root, args['out'] as String))
+        ..createSync(recursive: true);
+      const encoder = JsonEncoder.withIndent('  ');
+      File(p.join(out.path, 'dam.json'))
+          .writeAsStringSync('${encoder.convert(dam)}\n');
+      File(p.join(out.path, 'daragic.lock'))
+          .writeAsStringSync('${encoder.convert(damLock(dam))}\n');
+      final counts = (dam['report']! as Map)['counts']! as Map;
+      stdout.writeln(
+        'Wrote ${p.relative(out.path, from: root)}/dam.json '
+        '(${counts.entries.map((e) => '${e.value} ${e.key}').join(', ')}).',
+      );
+      stdout.writeln(
+        'Not exported yet: method bodies and the other items in '
+        'report.unsupported.',
+      );
+      return 0;
+    });
+  }
 }

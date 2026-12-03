@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/migrating-from-laravel.md`.
 const String pageIdMigratingFromLaravel =
-    r'''<!-- source: migrating-from-laravel.md sha256:b735d58d480f -->
+    r'''<!-- source: migrating-from-laravel.md sha256:751708ddec32 -->
 # Migrasi dari Laravel, route demi route
 
 Anda tidak harus menulis ulang aplikasi Laravel sekaligus. Karena Daravel
@@ -359,32 +359,38 @@ sebuah aplikasi Laravel 8.83 di MariaDB:
   dengan mode AES-CBC dari `daravel_teobiefy` ([teobiefy](teobiefy.md));
   endpoint baru sebaiknya memakai protokol X25519-nya.
 
-## Model aplikasi (daragic)
+## Migrasi berbantuan AI (MCP)
 
-`dartisan daragic:export` menulis struktur aplikasi sebagai DAM (Daravel
-Application Model), format netral bahasa yang dibaca generator `daragic` ke
-dua arah:
+Daravel tidak punya transpiler Laravel-ke-Dart, dan tidak ada rencana
+membuatnya: agen coding yang membaca kedua aplikasi apa adanya mem-port
+sebuah endpoint lebih setia daripada generator kode, dan langkah-langkah di
+atas menjaga setiap port cukup kecil untuk di-review. Agen mendapat
+faktanya dari proyek itu sendiri:
 
-```bash
-dart run bin/dartisan.dart daragic:export                         # dam/dam.json + dam/daragic.lock
-dart run bin/dartisan.dart daragic:export --only=routes,models --out=build/dam
-```
+1. `dartisan adopt ../shop` ([langkah 1](#1-bagikan-secret-dan-database))
+   menghubungkan proyek Daravel ke database dan key aplikasi Laravel.
+2. `dartisan mcp:install` mendaftarkan `dartisan mcp:serve` di `.mcp.json`
+   dan menulis konvensi proyek untuk agen
+   ([Agen AI coding](dartisan.md#agen-ai-coding-mcp)). Agen lalu bertanya
+   ke aplikasi, bukan menebak: `routes`, `schema`, `models`, `db_query`
+   (satu statement read-only), `conventions`, dan `docs_search`; bila
+   dijalankan dengan `--allow-write`, `run_command` menjalankan `make:*`,
+   `model:sync`, `request:sync`, `names:sync`, `route:diff --laravel-json`,
+   dan `test`.
+3. `withUpstream` ([Atau Daravel di depan](#atau-daravel-di-depan)) tetap
+   meneruskan setiap route yang belum pindah ke Laravel, dan
+   [`dartisan route:diff`](#progres) menampilkan apa yang tersisa.
+4. Route yang sudah pindah diperiksa dua kali: terhadap format wire Laravel
+   di test ([Test konformansi](testing.md#test-konformansi)), dan terhadap Laravel sendiri di bawah
+   trafik nyata ([Bandingkan route yang sudah pindah dengan Laravel](#bandingkan-route-yang-sudah-pindah-dengan-laravel)).
 
-Command ini mem-boot aplikasi (tanpa melayani request) dan mencatat route
-(method, URI dalam bentuk Laravel, nama, action controller dari
-`.action()`, middleware, pola `where`, rule validasi baik sebagai DSL maupun
-terstruktur, respons yang didokumentasikan), model dari
-`bootstrap/models.dart` (tabel, key, fillable, cast, hidden, relasi beserta
-key-nya, sebagai kelas `App\Models\...`), migrasi beserta batch-nya, skema
-database, jadwal, job, feature flag, terjemahan, middleware, dan key dari
-`.env.example`. File-nya deterministik (terurut, tanpa timestamp), jadi dua
-hasil export bisa di-diff dengan rapi, dan tidak memuat secret: key yang
-tampak rahasia (`*_KEY`, `*_PASSWORD`, `*_TOKEN`, ...) tidak menyimpan nilai
-default. `daragic.lock` meng-hash setiap section dan entitas untuk
-penggabungan inkremental.
+Satu putaran yang lazim: agen membaca controller Laravel beserta test-nya,
+bertanya ke `routes` dan `schema` apa yang sudah ada di sisi Daravel,
+membangkitkan model dan form request dengan `run_command`, menulis handler,
+lalu menjalankan `test`. Anda me-review diff satu endpoint.
 
-Isi method (controller, closure, job, scope) belum diekspor: itu butuh
-extractor Dialect IR. Route yang didaftarkan tanpa `.action()` tampil
-sebagai closure. `report.unsupported` di dalam file mencantumkan apa yang
-tidak disertakan, jadi tidak ada yang dibuang diam-diam.
+`dartisan daragic:export`, yang menulis struktur aplikasi sebagai berkas
+untuk sebuah generator, sudah deprecated dan akan dihapus di 2.0; tool
+`routes`, `schema`, dan `models` menjawab pertanyaan yang sama secara
+langsung.
 ''';

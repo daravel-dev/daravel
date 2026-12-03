@@ -352,31 +352,36 @@ Laravel 8.83 application on MariaDB:
   `daravel_teobiefy`'s AES-CBC mode ([teobiefy](teobiefy.md)); new
   endpoints should use its X25519 protocol instead.
 
-## The application model (daragic)
+## AI-assisted migration (MCP)
 
-`dartisan daragic:export` writes the application's structure as a DAM
-(Daravel Application Model), the language-neutral format the `daragic`
-generator reads in either direction:
+Daravel has no Laravel-to-Dart transpiler, and none is planned: a coding
+agent that reads both applications as they are ports an endpoint more
+faithfully than a generator of code can, and the steps above keep each port
+small enough to review. The agent gets its facts from the project itself:
 
-```bash
-dart run bin/dartisan.dart daragic:export                         # dam/dam.json + dam/daragic.lock
-dart run bin/dartisan.dart daragic:export --only=routes,models --out=build/dam
-```
+1. `dartisan adopt ../shop` ([step 1](#1-share-the-secrets-and-the-database))
+   puts the Daravel project on the Laravel application's database and keys.
+2. `dartisan mcp:install` registers `dartisan mcp:serve` in `.mcp.json` and
+   writes the project's conventions for the agent
+   ([AI coding agents](dartisan.md#ai-coding-agents-mcp)). The agent then
+   asks the application instead of guessing: `routes`, `schema`, `models`,
+   `db_query` (one read-only statement), `conventions` and `docs_search`;
+   started with `--allow-write`, `run_command` runs `make:*`, `model:sync`,
+   `request:sync`, `names:sync`, `route:diff --laravel-json` and `test`.
+3. `withUpstream` ([Or Daravel in front](#or-daravel-in-front)) keeps
+   sending every route that has not moved to Laravel, and
+   [`dartisan route:diff`](#progress) lists what is left.
+4. A moved route is checked twice: against Laravel's wire formats in tests
+   ([Conformance tests](testing.md#conformance-tests)), and against Laravel
+   itself under real traffic
+   ([Compare a moved route with Laravel](#compare-a-moved-route-with-laravel)).
 
-It boots the application (without serving) and records the routes (methods,
-URI in Laravel's form, name, controller action from `.action()`,
-middleware, `where` patterns, validation rules both as the DSL and
-structured, the documented response), the models from `bootstrap/models.dart`
-(table, key, fillable, casts, hidden, relations with their keys, as
-`App\Models\...` classes), migrations with their batch, the database schema,
-the schedule, jobs, feature flags, translations, middleware and the keys of
-`.env.example`. The file is deterministic (sorted, no timestamps), so two
-exports diff cleanly, and holds no secrets: keys that look secret
-(`*_KEY`, `*_PASSWORD`, `*_TOKEN`, ...) keep no default. `daragic.lock`
-hashes each section and entity for incremental merges.
+A typical turn: the agent reads the Laravel controller and its tests, asks
+`routes` and `schema` what the Daravel side has, generates the model and
+the form request with `run_command`, writes the handler, and runs `test`.
+You review a diff of one endpoint.
 
-Method bodies (controllers, closures, jobs, scopes) are not exported yet:
-they need the Dialect IR extractor. Routes registered without `.action()`
-appear as closures. `report.unsupported` in the file lists what is left out,
-so nothing is dropped silently.
+`dartisan daragic:export`, which wrote the application's structure as a
+file for a generator, is deprecated and will be removed in 2.0; the `routes`,
+`schema` and `models` tools answer the same questions live.
 ''';

@@ -30,8 +30,6 @@ Available commands:
   client:flutter        Generate a typed Dart/Flutter API client from the routes.
  coordinator
   coordinator:stats     Show the coordinator queue, round trips and advice.
- daragic
-  daragic:export        Export the application model (DAM) for daragic (routes, models, ...).
  db
   db:backup             Back up the SQLite database while it is in use.
   db:install            Add a database driver package (sqlite, pgsql, postgres, postgresql, mysql, mariadb).
