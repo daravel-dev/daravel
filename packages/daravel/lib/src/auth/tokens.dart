@@ -238,8 +238,8 @@ final class TokenGuard<T extends Authenticatable> extends RequestGuard<T> {
     if (user == null) {
       return null;
     }
-    AuthScope.state().token = token;
     await _touchLastUsed(token);
+    AuthScope.state().setToken(name, token);
     return user;
   }
 
@@ -284,13 +284,17 @@ final class TokenGuard<T extends Authenticatable> extends RequestGuard<T> {
     r'^[0-7][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{25}$',
   );
 
-  /// The token used by the current request, if any.
+  /// The token this guard authenticated the current request with, or null:
+  /// a request this guard did not authenticate has none here, whatever
+  /// token another guard authenticated it with.
   Future<PersonalAccessToken?> currentAccessToken() async {
     await user();
-    return AuthScope.state().token as PersonalAccessToken?;
+    final token = AuthScope.state().tokenOf(name);
+    return token is PersonalAccessToken ? token : null;
   }
 
-  /// Whether the current request's token grants [ability].
+  /// Whether the token this guard authenticated the current request with
+  /// grants [ability]; `false` without one ([currentAccessToken]).
   Future<bool> tokenCan(String ability) async =>
       (await currentAccessToken())?.can(ability) ?? false;
 
@@ -342,7 +346,9 @@ final class TokenGuard<T extends Authenticatable> extends RequestGuard<T> {
     return NewAccessToken(token, '$id|$secret');
   }
 
-  /// Deletes the token used by the current request. Returns rows deleted.
+  /// Deletes the token this guard authenticated the current request with
+  /// ([currentAccessToken]); without one it deletes nothing. Returns rows
+  /// deleted.
   Future<int> revokeCurrent() async {
     final token = await currentAccessToken();
     if (token == null) {
