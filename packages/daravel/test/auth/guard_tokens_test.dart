@@ -2226,6 +2226,127 @@ void main() {
       });
     });
 
+    test('three guards of one name, the outermost not waiting: the guard '
+        'the middle one asks is left behind with it', () async {
+      final asked = inner();
+      late Future<Member?> late_;
+      final middle = ScriptGuard(
+        name: 'wrapped',
+        script: (self, request) async {
+          await asked.user();
+          return null;
+        },
+      );
+      final outer = ScriptGuard(
+        name: 'wrapped',
+        script: (self, request) async {
+          late_ = middle.user();
+          return null;
+        },
+      );
+      await request(named('pat-ana'), () async {
+        expect(await outer.user(), isNull);
+        expect(await late_, isNull);
+        expect(await outer.user(), isNull);
+        expect(await asked.user(), isNull);
+        expect(token(), isNull);
+      });
+    });
+
+    test('three guards of one name, the middle one not waiting: the '
+        'outermost still reads the middle one\'s refusal', () async {
+      final asked = inner();
+      late Future<Member?> late_;
+      final middle = ScriptGuard(
+        name: 'wrapped',
+        script: (self, request) async {
+          late_ = asked.user();
+          return null;
+        },
+      );
+      final outer = ScriptGuard(
+        name: 'wrapped',
+        script: (self, request) async {
+          await middle.user();
+          await late_;
+          return middle.user();
+        },
+      );
+      await request(named('pat-ana'), () async {
+        expect(await outer.user(), isNull);
+        expect(token(), isNull);
+      });
+    });
+
+    test('a guard left behind that resolves the user its asker answered: '
+        'that user, and the token it kept stays', () async {
+      final asked = inner();
+      late Future<Member?> late_;
+      final guard = ScriptGuard(
+        name: 'wrapped',
+        script: (self, request) async {
+          late_ = asked.user();
+          return member('Ana');
+        },
+      );
+      await request(named('pat-ana'), () async {
+        expect(principalOf(await guard.user()), 'Member#1');
+        expect(principalOf(await late_), 'Member#1');
+        expect(held('wrapped'), 'pat-ana');
+      });
+    });
+
+    test('a guard left behind that resolves another user: it answers the '
+        'request\'s user, and leaves the token its asker kept', () async {
+      late Future<Member?> late_;
+      final slow = ScriptGuard(
+        name: 'wrapped',
+        script: (self, request) async {
+          await Future<void>.delayed(Duration.zero);
+          return member('Ana');
+        },
+      );
+      final guard = ScriptGuard(
+        name: 'wrapped',
+        script: (self, request) async {
+          late_ = slow.user();
+          AuthScope.state().setToken(self.name, 'own');
+          return member('Bo');
+        },
+      );
+      await request(named('nothing'), () async {
+        expect(principalOf(await guard.user()), 'Member#2');
+        expect(principalOf(await late_), 'Member#2');
+        expect(principalOf(await guard.user()), 'Member#2');
+        expect(token(), 'own');
+      });
+    });
+
+    test('the very user set beside the resolve, set again by the guard on '
+        'itself before it refuses: the refusal stands', () async {
+      final gate = Completer<void>();
+      final reached = Completer<void>();
+      late Member bo;
+      final guard = ScriptGuard(
+        name: 'wrapped',
+        script: (self, request) async {
+          reached.complete();
+          await gate.future;
+          self.setUser(bo);
+          return null;
+        },
+      );
+      await request(named('nothing'), () async {
+        bo = await member('Bo');
+        final resolving = guard.user();
+        await reached.future;
+        guard.setUser(bo);
+        gate.complete();
+        expect(await resolving, isNull);
+        expect(await guard.user(), isNull);
+      });
+    });
+
     test('a user answered first, a guest in flight after: a guest, without '
         'the token of the first answer', () async {
       final gate = Completer<void>();
