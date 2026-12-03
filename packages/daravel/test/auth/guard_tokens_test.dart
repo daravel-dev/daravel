@@ -2347,6 +2347,59 @@ void main() {
       });
     });
 
+    test('a guard asked inside a returned resolve of another name is not '
+        'left behind, nor is the guard it asks', () async {
+      final asked = inner();
+      late Future<Member?> late_;
+      final wrapper = ScriptGuard(
+        name: 'wrapped',
+        script: (self, request) async {
+          await Future<void>.delayed(Duration.zero);
+          return asked.user();
+        },
+      );
+      final other = ScriptGuard(
+        name: 'other',
+        script: (self, request) async {
+          late_ = wrapper.user();
+          return null;
+        },
+      );
+      await request(named('pat-ana'), () async {
+        expect(await other.user(), isNull);
+        expect(principalOf(await late_), 'Member#1');
+        expect(principalOf(await wrapper.user()), 'Member#1');
+        expect(held('wrapped'), 'pat-ana');
+      });
+    });
+
+    test('four guards of one name, the outermost not waiting: all three '
+        'below it are left behind', () async {
+      final asked = inner();
+      late Future<Member?> late_;
+      final third = ScriptGuard(
+        name: 'wrapped',
+        script: (self, request) => asked.user(),
+      );
+      final second = ScriptGuard(
+        name: 'wrapped',
+        script: (self, request) => third.user(),
+      );
+      final outer = ScriptGuard(
+        name: 'wrapped',
+        script: (self, request) async {
+          late_ = second.user();
+          return null;
+        },
+      );
+      await request(named('pat-ana'), () async {
+        expect(await outer.user(), isNull);
+        expect(await late_, isNull);
+        expect(await outer.user(), isNull);
+        expect(token(), isNull);
+      });
+    });
+
     test('a user answered first, a guest in flight after: a guest, without '
         'the token of the first answer', () async {
       final gate = Completer<void>();
