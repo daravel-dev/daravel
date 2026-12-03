@@ -141,6 +141,8 @@ final class RouteEntry {
   final Map<String, Object?> _defaults = <String, Object?>{};
   String? _name;
   List<Middleware> _resolved = const <Middleware>[];
+  List<Object>? _active;
+  List<Object>? _running;
   List<Middleware>? _withBindings;
   Duration? _timeout;
   int? _bodyLimitBytes;
@@ -191,6 +193,25 @@ final class RouteEntry {
 
   /// Middleware entries as registered (instances or aliases).
   List<Object> get middlewareEntries => List.unmodifiable(_middleware);
+
+  /// The entries of the middleware that run on this route:
+  /// [middlewareEntries] without what [withoutMiddleware] leaves out, in
+  /// the order they were registered. A middleware group that loses an
+  /// entry is written out as the entries it keeps. Before `Router.compile`
+  /// resolves them, [middlewareEntries] as registered.
+  List<Object> get activeMiddlewareEntries => _active ?? middlewareEntries;
+
+  /// The route middleware that run on this route (global middleware and the
+  /// bindings the kernel adds at request time not included), one entry
+  /// each, in the order they were registered: the alias as it is written
+  /// (`'auth:api'`,
+  /// `'throttle:60,1'`) or the instance, with every middleware group, also
+  /// a group inside a group, written out as its members and without what
+  /// [withoutMiddleware] leaves out. `Router.compile` records it while it
+  /// resolves the middleware, so reading it calls no middleware factory.
+  /// Before the routes compile, [middlewareEntries] as registered (group
+  /// names not written out).
+  List<Object> get runningMiddlewareEntries => _running ?? middlewareEntries;
 
   /// Middleware resolved at compile time.
   List<Middleware> get resolvedMiddleware => _resolved;
@@ -245,10 +266,41 @@ final class RouteEntry {
     return this;
   }
 
-  /// Removes middleware from this route: of type [T], or the [excluded]
-  /// aliases, groups, types and instances, also those a group of an outer
-  /// `router.group` brought in: `.withoutMiddleware(['csrf'])` on a webhook
-  /// inside `web`. Applied after the groups are expanded.
+  /// Leaves middleware out of this route, also what a group of an outer
+  /// `router.group` or a middleware group brought in
+  /// (`.withoutMiddleware(['csrf'])` on a webhook inside `web`). Each of
+  /// [excluded] leaves out what it names, as in Laravel:
+  ///
+  /// - an alias with parameters (`'throttle:60,1'`): the middleware of its
+  ///   class with those parameters, so `'throttle:1,1'` stays. The
+  ///   parameters are compared as the alias gets them, split at the commas
+  ///   and trimmed;
+  /// - an alias without parameters (`'throttle'`), the type [T] or a `Type`
+  ///   in the list: every middleware of that class, whatever its
+  ///   parameters, as in Laravel 13.x (Laravel 12.x leaves out only the
+  ///   entry without parameters). It is the class itself, not the classes
+  ///   that extend it, which Laravel names too;
+  /// - an instance: that instance, or one of its class equal to it (`==`);
+  /// - a group name: what each entry of the group names.
+  ///
+  /// An alias names the class it builds: two aliases of one class name each
+  /// other's entries (`'throttle.strict:2,1'` leaves out `'throttle:2,1'`
+  /// when both build a `ThrottleMiddleware`), and a bare alias names its
+  /// whole class even when it was registered as one configured instance
+  /// (`'auth.admin'`, the alias of `AuthenticateMiddleware(['admin'])`,
+  /// leaves out `'auth'` as well).
+  ///
+  /// A closure ([FunctionalMiddleware]) counts as a class of its own. Its
+  /// alias names it only when the alias hands out that same closure object
+  /// (an alias whose factory builds a new closure per call names none), and
+  /// the closure itself names it; the type
+  /// (`.withoutMiddleware<FunctionalMiddleware>()`) leaves out every
+  /// closure.
+  ///
+  /// An entry left out stays out, also when [middleware] adds it after this
+  /// call, and global middleware is not touched. An alias or group that is
+  /// not registered, and an alias that builds nothing from what it is given
+  /// (`'can'` without an ability), are refused when the routes compile.
   RouteEntry withoutMiddleware<T extends Middleware>([
     List<Object> excluded = const <Object>[],
   ]) {
@@ -393,31 +445,31 @@ final class RouteEntry {
     return true;
   }
 
-  /// Resolves aliases into instances. Called by `Router.compile`.
+  /// Resolves aliases into instances, without what [withoutMiddleware]
+  /// leaves out. Called by `Router.compile`.
   void resolveMiddleware(MiddlewareRegistry registry) {
-    final types = <Type>{};
-    final instances = <Middleware>{};
-    for (final entry in _excluded) {
-      if (entry is Type) {
-        types.add(entry);
-        continue;
-      }
-      for (final middleware in registry.resolve(entry)) {
-        // Closures all share one type, so they go by identity.
-        if (middleware is FunctionalMiddleware) {
-          instances.add(middleware);
-        } else {
-          types.add(middleware.runtimeType);
-        }
+    final without = _Excluded(registry, _excluded, this);
+    final running = <Middleware>[];
+    final entries = <Object>[];
+    final leaves = <Object>[];
+    for (final declared in _middleware) {
+      final members = registry.expand(declared);
+      final kept = [
+        for (final member in members)
+          if (!without.names(member.middleware, member.parameters)) member,
+      ];
+      running.addAll(kept.map((member) => member.middleware));
+      leaves.addAll(kept.map((member) => member.entry));
+      // A group that loses an entry is written out as the ones it keeps.
+      if (kept.length == members.length) {
+        entries.add(declared);
+      } else {
+        entries.addAll(kept.map((member) => member.entry));
       }
     }
-    _resolved = List.unmodifiable(
-      registry
-          .resolveAll(_middleware)
-          .where(
-            (m) => !types.contains(m.runtimeType) && !instances.contains(m),
-          ),
-    );
+    _resolved = List.unmodifiable(registry.applyPriority(running));
+    _active = List.unmodifiable(entries);
+    _running = List.unmodifiable(leaves);
     _withBindings = null;
   }
 
@@ -439,6 +491,102 @@ final class RouteEntry {
   String toString() =>
       'RouteEntry(${methods.join('|')} $path'
       '${_name == null ? '' : ' name=$_name'})';
+}
+
+/// What the entries of [RouteEntry.withoutMiddleware] name, as Laravel's
+/// `Router::resolveMiddleware` compares them: a class with its parameters,
+/// a class whatever its parameters, or an instance.
+final class _Excluded {
+  _Excluded(
+    MiddlewareRegistry registry,
+    List<Object> entries,
+    RouteEntry route,
+  ) {
+    for (final entry in entries) {
+      if (entry is Type) {
+        _classes.add(entry);
+        continue;
+      }
+      for (final named in _expand(registry, entry, route)) {
+        final middleware = named.middleware;
+        if (named.parameters case final parameters?) {
+          _parameterised.add((middleware, parameters));
+        } else if (named.entry is Middleware ||
+            middleware is FunctionalMiddleware) {
+          _instances.add(middleware);
+        } else {
+          _classes.add(middleware.runtimeType);
+        }
+      }
+    }
+  }
+
+  /// What [entry] stands for. An alias whose factory refuses what it is
+  /// given with an `ArgumentError` (`'can'` without an ability) names
+  /// nothing: the error says which route and alias, and the forms that name
+  /// what it meant. Any other error, and an error from a member of a group
+  /// name, passes through as it is.
+  static List<({Object entry, Middleware middleware, String? parameters})>
+  _expand(MiddlewareRegistry registry, Object entry, RouteEntry route) {
+    try {
+      return registry.expand(entry);
+    } on ArgumentError catch (error, stack) {
+      // RangeError and IndexError are ArgumentErrors too: a factory bug,
+      // not a refusal.
+      if (error.runtimeType != ArgumentError ||
+          entry is! String ||
+          registry.groups.contains(entry)) {
+        rethrow;
+      }
+      final colon = entry.indexOf(':');
+      final alias = colon == -1 ? entry : entry.substring(0, colon);
+      final (every, one) = alias == 'can'
+          ? ('.withoutMiddleware<AuthorizeMiddleware>()', "'can:ability'")
+          : ('.withoutMiddleware<TheMiddleware>()', "'$alias:parameters'");
+      // The factory's own words, without the `Invalid argument(s):` prefix
+      // the new error adds again.
+      final cause = switch (error.message) {
+        final String message => message,
+        _ => '$error',
+      };
+      Error.throwWithStackTrace(
+        ArgumentError(
+          'Route [${route.methods.join('|')} ${route.path}] cannot leave out '
+          '[$entry]: the alias builds no middleware from it ($cause). Name '
+          'the type to leave out every middleware of its class ($every), or '
+          'the alias with the parameters of one entry ($one) to leave out '
+          'that entry.',
+        ),
+        stack,
+      );
+    }
+  }
+
+  final Set<Type> _classes = <Type>{};
+  final List<Middleware> _instances = <Middleware>[];
+  final List<(Middleware, String)> _parameterised = <(Middleware, String)>[];
+
+  /// Whether [middleware], built from an alias with [parameters] (`null`
+  /// without), is left out.
+  bool names(Middleware middleware, String? parameters) =>
+      _classes.contains(middleware.runtimeType) ||
+      _instances.any(
+        (named) =>
+            identical(named, middleware) ||
+            (named.runtimeType == middleware.runtimeType &&
+                named == middleware),
+      ) ||
+      (parameters != null &&
+          _parameterised.any(
+            (named) =>
+                named.$2 == parameters && _sameClass(named.$1, middleware),
+          ));
+
+  /// Closures all share one type, so each is a class of its own.
+  static bool _sameClass(Middleware named, Middleware middleware) =>
+      named is FunctionalMiddleware
+      ? identical(named, middleware)
+      : named.runtimeType == middleware.runtimeType;
 }
 
 /// How a route returns its item schema (see [RouteEntry.returns]).

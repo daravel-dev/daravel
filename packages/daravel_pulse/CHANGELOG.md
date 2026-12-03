@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.27.11
+
+- Version aligned with Daravel 1.27.11; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
 ## 1.27.10
 
 - Version aligned with Daravel 1.27.10; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
