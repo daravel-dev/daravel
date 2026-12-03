@@ -1,4 +1,4 @@
-<!-- source: database.md sha256:a7bfa626e238 -->
+<!-- source: database.md sha256:4bd4068ff676 -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -60,19 +60,21 @@ daylight saving time, session bisa berada di UTC pada musim dingin dan
 bergeser satu jam pada musim panas.
 
 Untuk database baru, set `DB_TIMEZONE=+00:00`. Aplikasi Laravel yang berbagi
-database menyimpan waktu yang sama bila `'timezone'` pada koneksinya sesuai
-dengan `app.timezone`: `'timezone' => '+00:00'` untuk nilai default `UTC`.
-Tanpa key itu session Laravel juga mengikuti server: dengan `app.timezone`
-`UTC`, Laravel menggeser `TIMESTAMP` seperti Daravel, dan dengan
-`app.timezone` sama dengan zona server, Laravel menyimpan waktu sebenarnya
-sedangkan Daravel tidak.
+database menyimpan waktu `TIMESTAMP` yang sama bila `'timezone'` pada
+koneksinya sesuai dengan `app.timezone`: `'timezone' => '+00:00'` untuk
+nilai default `UTC`. Tanpa key itu session Laravel juga mengikuti server:
+dengan `app.timezone` `UTC`, Laravel menggeser `TIMESTAMP` seperti Daravel,
+dan dengan `app.timezone` sama dengan zona server, Laravel menyimpan waktu
+sebenarnya sedangkan Daravel tidak. `DATETIME` menyimpan apa yang ditulis
+masing-masing aplikasi, jadi keduanya hanya sepakat bila `app.timezone`
+adalah `UTC`.
 
 Database yang sudah berisi baris yang ditulis pada session yang bukan UTC
 tetap menyimpan pergeseran itu: setelah `DB_TIMEZONE=+00:00`, baris tersebut
-terbaca bergeser sebesar offset lama. Koreksi sekali saja, saat aplikasi
-dihentikan dan setelah backup, sebelum menjalankannya dengan setting baru,
-untuk setiap kolom `TIMESTAMP` yang ditulis aplikasi (semua kolom satu tabel
-dalam satu statement):
+terbaca bergeser sebesar offset lama. Baris itu bisa dikoreksi sekali saja,
+saat aplikasi dihentikan, setelah backup dan uji coba pada salinan, sebelum
+aplikasi dijalankan dengan setting baru: untuk setiap kolom `TIMESTAMP` yang
+ditulis aplikasi, semua kolom satu tabel dalam satu statement.
 
 ```sql
 SET time_zone = '+00:00';
@@ -82,19 +84,31 @@ SET created_at = CONVERT_TZ(created_at, '+00:00', '+07:00'),
 ```
 
 Argumen terakhir adalah zona waktu session sebelumnya: offset-nya, atau,
-untuk zona dengan daylight saving time, namanya (`'Europe/Berlin'`, yang
-membutuhkan tabel time zone di server), karena pergeserannya berbeda per
-musim. Kolom `TIMESTAMP` yang dideklarasikan `ON UPDATE CURRENT_TIMESTAMP`
-dan tidak dikoreksi statement itu di-set ke dirinya sendiri di dalamnya
-(`synced_at = synced_at`); bila tidak, server menimpanya dengan waktu
-koreksi. Kolom yang hanya diisi server sudah menyimpan waktu sebenarnya dan
-tidak dikoreksi, dan kolom `DATETIME` tidak perlu diapa-apakan.
+untuk zona dengan daylight saving time, namanya (`'Europe/Berlin'`), karena
+pergeserannya berbeda per musim. Periksa tiga hal sebelum `UPDATE`:
+
+- Dengan nama zona, `SELECT CONVERT_TZ('2026-01-01 00:00:00', '+00:00',
+  'Europe/Berlin')` tidak boleh menjawab `NULL`. Jawabannya `NULL` selama
+  tabel time zone di server belum dimuat, dan `UPDATE` akan menyimpan `NULL`
+  di setiap kolom nullable. Tanggal pada jam yang dilompati zona seperti itu
+  di musim semi tidak bisa dipulihkan dengan tepat.
+- Statement itu menggeser setiap baris yang disentuhnya. Baris yang sudah
+  menyimpan waktu sebenarnya dikecualikan dengan `WHERE`: baris yang diisi
+  server (`CURRENT_TIMESTAMP`, default kolom), dan baris yang ditulis
+  aplikasi yang session-nya sesuai dengan tanggalnya (aplikasi Laravel
+  dengan `app.timezone` sama dengan zona server).
+- Kolom yang dideklarasikan `ON UPDATE CURRENT_TIMESTAMP`, baik `TIMESTAMP`
+  maupun `DATETIME`, yang tidak di-set oleh statement itu ditimpa dengan
+  waktu koreksi: set kolom itu ke dirinya sendiri
+  (`synced_at = synced_at`).
+
+Nilai kolom `DATETIME` tidak pernah bergeser dan tidak dikoreksi.
 
 Daravel 1.28.0 men-set session ke `+00:00` bila `DB_TIMEZONE` tidak di-set.
 Untuk mempertahankan perilaku sekarang saat upgrade itu sampai baris
-dikoreksi, set `DB_TIMEZONE` ke zona waktu server, yaitu hasil
-`SELECT @@global.time_zone` (`SYSTEM`, sebuah offset, atau nama zona); itu
-juga menghentikan peringatan driver.
+dikoreksi, set `DB_TIMEZONE` ke zona waktu session saat ini: jawaban
+`SELECT @@session.time_zone` untuk user database aplikasi (`SYSTEM`, sebuah
+offset, atau nama zona). Itu juga menghentikan peringatan driver.
 
 ## Driver dan koneksi
 

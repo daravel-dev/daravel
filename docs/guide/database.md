@@ -54,18 +54,20 @@ daylight saving time a session can be at UTC in winter and an hour off in
 summer.
 
 For a new database, set `DB_TIMEZONE=+00:00`. A Laravel application that
-shares the database stores the same instants when its connection's
-`'timezone'` matches its `app.timezone`: `'timezone' => '+00:00'` for the
-default `UTC`. Without that key Laravel's session follows the server too:
-with `app.timezone` at `UTC` it shifts a `TIMESTAMP` as Daravel does, and
-with `app.timezone` at the server's zone it stores the real instant where
-Daravel does not.
+shares the database stores the same `TIMESTAMP` instants when its
+connection's `'timezone'` matches its `app.timezone`: `'timezone' =>
+'+00:00'` for the default `UTC`. Without that key Laravel's session follows
+the server too: with `app.timezone` at `UTC` it shifts a `TIMESTAMP` as
+Daravel does, and with `app.timezone` at the server's zone it stores the
+real instant where Daravel does not. A `DATETIME` holds what each
+application wrote, so the two agree on it only when `app.timezone` is `UTC`.
 
 A database that already holds rows written in a session that was not at UTC
 keeps their shift: after `DB_TIMEZONE=+00:00` those rows read off by the old
-offset. Correct them once, with the application stopped and after a backup,
-before starting it with the new setting, for each `TIMESTAMP` column the
-application wrote (all of a table's columns in one statement):
+offset. They can be corrected once, with the application stopped, after a
+backup and a trial on a copy, before starting it with the new setting: for
+each `TIMESTAMP` column the application wrote, all of a table's columns in
+one statement.
 
 ```sql
 SET time_zone = '+00:00';
@@ -75,19 +77,30 @@ SET created_at = CONVERT_TZ(created_at, '+00:00', '+07:00'),
 ```
 
 The last argument is the time zone the session had: its offset, or, for a
-zone with daylight saving time, its name (`'Europe/Berlin'`, which needs the
-server's time zone tables), because the shift then differs by season. A
-`TIMESTAMP` column declared `ON UPDATE CURRENT_TIMESTAMP` that the statement
-does not correct is set to itself in it (`synced_at = synced_at`), or the
-server overwrites it with the time of the correction. Columns only the
-server fills hold the real instant already and are not corrected, and
-`DATETIME` columns need nothing.
+zone with daylight saving time, its name (`'Europe/Berlin'`), because the
+shift then differs by season. Check three things before the `UPDATE`:
+
+- With a zone name, `SELECT CONVERT_TZ('2026-01-01 00:00:00', '+00:00',
+  'Europe/Berlin')` must not answer `NULL`. It does until the server's time
+  zone tables are loaded, and the `UPDATE` would then store `NULL` in every
+  nullable column. Dates in the hour such a zone skips in spring cannot be
+  restored exactly.
+- The statement shifts every row it touches. Rows that hold the real instant
+  already are left out with a `WHERE`: those the server filled
+  (`CURRENT_TIMESTAMP`, a column default), and those written by an
+  application whose session matched its dates (a Laravel application with
+  `app.timezone` at the server's zone).
+- A column declared `ON UPDATE CURRENT_TIMESTAMP`, a `TIMESTAMP` or a
+  `DATETIME`, that the statement does not set is overwritten with the time
+  of the correction: set it to itself (`synced_at = synced_at`).
+
+The values of `DATETIME` columns were never shifted and are not corrected.
 
 Daravel 1.28.0 sets the session to `+00:00` when `DB_TIMEZONE` is not set.
 To keep today's behaviour across that upgrade until the rows are corrected,
-set `DB_TIMEZONE` to the server's time zone, the answer of
-`SELECT @@global.time_zone` (`SYSTEM`, an offset or a zone name); that also
-ends the driver's warning.
+set `DB_TIMEZONE` to the time zone the session has now: what
+`SELECT @@session.time_zone` answers to the application's database user
+(`SYSTEM`, an offset or a zone name). That also ends the driver's warning.
 
 ## Drivers and connections
 
