@@ -11,12 +11,6 @@ match Laravel more closely.
 
 ## Unreleased
 
-A patch: one fix and one warning. Upgrade every application that leaves
-middleware out with `withoutMiddleware`: given an alias with parameters, it
-now leaves out that entry, not every middleware of its class. A MySQL or
-MariaDB session that follows the server and is not at UTC is warned about
-here, and changes in Daravel 1.28.0. See the upgrade notes.
-
 ### Added
 
 ### Changed
@@ -25,7 +19,35 @@ here, and changes in Daravel 1.28.0. See the upgrade notes.
 
 ### Fixed
 
-- Security: `withoutMiddleware` with an alias that has parameters (`'can:read'`, `'auth:web'`, `'throttle:60,1'`) left out every middleware of that class, also those registered with other parameters (`'can:write'`, `'auth:api'`); it now leaves out the entries it names.
+## 1.27.11
+
+A patch: one fix and one warning. Upgrade every application that leaves
+middleware out with `withoutMiddleware`: given an alias with parameters, it
+now leaves out that entry, not every middleware of its class. A MySQL or
+MariaDB session that follows the server and is not at UTC is warned about
+here, and changes in Daravel 1.28.0. See the upgrade notes.
+
+### Security
+
+- `withoutMiddleware` with an alias that has parameters (`'can:read'`, `'auth:web'`, `'throttle:60,1'`) left out every middleware of that class, also those registered with other parameters (`'can:write'`, `'auth:api'`); it now leaves out the entries it names.
+
+### Added
+
+- `daravel_mysql` warns about a MySQL or MariaDB session that follows the server and is not at UTC. Daravel writes and reads every date as UTC, and the server converts a `TIMESTAMP` from the session time zone to UTC when storing it, so in a session at UTC+07:00 (a server whose `time_zone` is not UTC, with `DB_TIMEZONE` not set) each `TIMESTAMP` Daravel writes is stored seven hours before the real instant; Daravel reads its own rows back unchanged, and a client in another session time zone does not. When the pool opens and `DB_TIMEZONE` is not set, the driver reads the session's offset (`TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), NOW())`, one statement per pool, which never fails the connection) and writes one warning to standard error when it is not zero, or to `MySqlDriver(onWarning: ...)`; with `DB_TIMEZONE` set, nothing is asked and nothing is written. `dartisan doctor` shows the offset as the notice "Database session time zone", which does not fail `doctor --production`. Nothing else changes: the session time zone is still the server's unless `DB_TIMEZONE` is set.
+
+### Changed
+
+- `RouteEntry.withoutMiddleware` leaves out the entries it names, as Laravel's `Router::resolveMiddleware` compares them. An alias with parameters (`'throttle:60,1'`, `'can:read'`) names the middleware of that class with those parameters, so every other parameterisation on the route or its groups (`'throttle:1,1'`, `'throttle:api'`, `'can:write'`) runs. An alias without parameters (`'throttle'`), the type argument (`.withoutMiddleware<ThrottleMiddleware>()`) or a `Type` in the list names every middleware of that class, whatever its parameters, as in Laravel 13.x (Laravel 12.x leaves out only the parameterless entry for a bare alias or a class name; Laravel 13.x and Daravel leave out the whole class). An instance names that instance, or one of its class equal to it (`==`). A group name names what each of its entries names. An alias names the class it builds, as in Laravel when two names map to one class: two aliases of one class name each other's entries (`'throttle.strict:2,1'` leaves out `'throttle:2,1'` when both build a `ThrottleMiddleware`), and a bare alias names its whole class even when it was registered as one configured instance (an `'auth.admin'` alias of `AuthenticateMiddleware(['admin'])` leaves out `'auth'` too). Parameters are compared as the alias gets them, split at the commas and trimmed (`'throttle:60, 1'` is `'throttle:60,1'`, where Laravel compares the spelling); a type names its own class, not the classes that extend it (Laravel's class name names those too); a closure (`FunctionalMiddleware`) is named by itself, by its alias only when the alias hands out that same closure object, and every closure by `.withoutMiddleware<FunctionalMiddleware>()`; an entry left out stays out whenever `.middleware([...])` adds it. An alias or group that is not registered, and an alias whose factory builds nothing from what it is given (`'can'` without an ability), are refused when the routes compile. When the factory of an alias refuses with an `ArgumentError`, the error names the route, the alias and the forms that work (`.withoutMiddleware<AuthorizeMiddleware>()` for every `can`, `'can:ability'` for one); any other error, and an error from a member of a group name, passes through as the factory threw it.
+- `dartisan route:list` (the table and `--json`), the routes of `dartisan mcp:serve` and `dartisan daragic:export` list the middleware that run on a route (`RouteEntry.activeMiddlewareEntries`): what `withoutMiddleware` leaves out is not listed, and a middleware group that loses an entry is written out as the entries it keeps. A route that leaves nothing out is listed as it is registered, and `RouteEntry.middlewareEntries` stays the list as registered.
+- The OpenAPI document (`dartisan openapi:generate`, `/docs/api`) and `dartisan client:flutter` read `auth`, `can:` and `throttle` from `RouteEntry.runningMiddlewareEntries`: one entry for each middleware that runs, with every middleware group written out, also a group inside a group, recorded when the routes compile. A route whose group brings in `auth` is documented with bearer security and a 401, and its client operation as needing a token, whether it keeps the whole group or leaves part of it out; building the documents calls no middleware factory. The middleware are recognised by their alias as written (`auth`, `auth:<guard>`, `can:<ability>`, an alias that starts with `throttle`): a middleware instance, an alias registered under another name and a closure add nothing.
+
+**Upgrading can change what an application sees:**
+
+- New public names in `package:daravel_mysql`, all members of `MySqlDriver`: the constructor parameter `onWarning`, and the static `sessionOffsetQuery`, `sessionOffsetOf`, `offsetText`, `sessionOffsetWarning` and `warnOfSessionOffset`; in `package:dartisan_cli`, the function `mysqlSessionTimeZoneCheck`.
+- An application on MySQL or MariaDB that sees the warning (on standard error, each time a pool opens: every isolate and every `dartisan` command): read "Session time zone" in the database guide. A new database takes `DB_TIMEZONE=+00:00`; a database that already holds rows needs its `TIMESTAMP` columns corrected once before that setting, because the rows written so far keep their shift; and a Laravel application sharing the database needs the matching `'timezone'` on its connection. Daravel 1.28.0 sets the session to `+00:00` when `DB_TIMEZONE` is not set, so decide before that upgrade: correct the rows, or set `DB_TIMEZONE` to the time zone the session has now (what `SELECT @@session.time_zone` answers the application's database user) to keep today's behaviour, which also ends the warning.
+- An alias with parameters names only the entries with those parameters, and a group name's entries with parameters each name themselves only. Before, naming one of them (`'auth:web'`, `'throttle:60,1'`, `'can:read'`), an instance or a group took every middleware of the same class off the route; those now run, so a route that relied on that can start answering 401, 403 or 429. To leave out every parameterisation, name the alias without parameters (`'throttle'`) or the type (`.withoutMiddleware<AuthorizeMiddleware>()`, the form for `can`, whose alias needs an ability). An instance names itself and its equals (`==`), not every middleware of its class. `dartisan route:list` shows what runs on each route.
+- The OpenAPI document (`/docs/api`, `dartisan openapi:generate`) and the client of `dartisan client:flutter` describe an `auth`, `can:` or `throttle` that a middleware group brings in: such routes get bearer security and their error responses, and their client operations say they need a token.
+- New public names, all members of existing classes (no top-level name is added and no import can clash): `RouteEntry.activeMiddlewareEntries`, `RouteEntry.runningMiddlewareEntries` and `MiddlewareRegistry.expand`.
 
 ## 1.27.10
 
