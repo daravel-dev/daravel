@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.27.12
+
+A patch; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+- Security: in an application with several guards, a token guard or a JWT guard asked on a request another guard authenticated answered `currentAccessToken()`, `tokenCan`, `revokeCurrent`, `claims()` and `invalidate()` from that other guard's token; each guard now keeps the token it authenticated with under its own name and answers from that token only, and a guard given another user (`setUser`, `Auth.once`, `Auth.onceUsingId`) no longer keeps the token of the user before.
+- `AuthManager.register` logs a warning for a guard whose `name` is not the name it is registered as, and for a guard that takes the name of a guard registered already; both are kept as before, and Daravel 1.28.0 refuses them.
+- `AuthState.token` is deprecated for `AuthState.tokenOf(guard)` and `AuthState.setToken(guard, token)`.
+- New public names: `AuthState.tokenOf`, `AuthState.setToken` and the `onWarning` parameter of `AuthManager`.
+
 ## 1.27.11
 
 A patch; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).

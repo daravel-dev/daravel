@@ -217,10 +217,17 @@ abstract interface class Guard<T extends Authenticatable> {
   /// Validates credentials without logging the user in.
   Future<bool> validate(Map<String, Object?> credentials);
 
-  /// Sets the user for the current request/scope (tests, `once`).
+  /// Sets the user for the current request/scope (tests, `once`). A guard
+  /// that keeps a token forgets the one it authenticated another user with,
+  /// so the token stays with the user it authenticated; the tokens of other
+  /// guards stay. Two users are the same only when they are one object, or
+  /// are of one runtime type with equal `authIdentifier`s (a model without
+  /// a primary key is the same user as itself only).
   void setUser(T user);
 
-  /// Clears the cached user for the current request/scope.
+  /// Clears the cached user for the current request/scope, and the token
+  /// this guard authenticated with: the users and tokens of other guards
+  /// stay.
   void forgetUser();
 }
 
@@ -274,7 +281,8 @@ final class AuthorizationException extends HttpException {
 }
 
 /// Per-scope authentication state: resolved users per guard, the active
-/// guard chosen by `auth:a,b` middleware and the current access token.
+/// guard chosen by `auth:a,b` middleware and the token each guard
+/// authenticated with.
 final class AuthState {
   /// The user resolved by each guard, null for none.
   final Map<String, Authenticatable?> users = <String, Authenticatable?>{};
@@ -285,8 +293,103 @@ final class AuthState {
   /// The guard that authenticated the request.
   String? activeGuard;
 
-  /// The token the request authenticated with, when it used one.
-  Object? token;
+  /// The token of each guard, by the guard's name.
+  final Map<String, Object> _tokens = <String, Object>{};
+
+  /// What was assigned to [token]: it belongs to no guard.
+  Object? _unowned;
+
+  /// The resolve, innermost, that was running where each guard's token was
+  /// kept; no entry for a token kept outside every resolve.
+  final Map<String, _Resolving> _tokenBy = <String, _Resolving>{};
+
+  /// The resolve that was running where [_unowned] was assigned, if any.
+  _Resolving? _unownedBy;
+
+  /// The user set on each guard ([RequestGuard.setUser]) by code running
+  /// inside no resolve of that guard: a resolve in flight leaves that user,
+  /// for as long as it is the very object the guard holds.
+  final Map<String, Authenticatable> _set = <String, Authenticatable>{};
+
+  /// Forgets the token of [guard], and the value assigned to [token], when
+  /// [forget] says so for the resolve that was running where it was kept.
+  void _forgetWhere(String guard, bool Function(_Resolving? by) forget) {
+    if (_tokens.containsKey(guard) && forget(_tokenBy[guard])) {
+      _tokens.remove(guard);
+      _tokenBy.remove(guard);
+    }
+    if (_unowned != null && forget(_unownedBy)) {
+      _unowned = null;
+      _unownedBy = null;
+    }
+  }
+
+  /// The token the guard named [guard] authenticated with (a
+  /// `PersonalAccessToken`, `JwtClaims`, or what a guard of your own
+  /// keeps), or null. Each guard has a token of its own: a guard that did
+  /// not authenticate, or did so without a token, has none, whatever
+  /// another guard holds.
+  Object? tokenOf(String guard) => _tokens[guard];
+
+  /// Keeps [token] as the one the guard named [guard] authenticated with;
+  /// null forgets it. A guard calls this with its own name, and reads the
+  /// token back with [tokenOf].
+  void setToken(String guard, Object? token) {
+    final by = token == null ? null : _Resolving.current(this);
+    if (token == null) {
+      _tokens.remove(guard);
+    } else {
+      _tokens[guard] = token;
+    }
+    if (by == null) {
+      _tokenBy.remove(guard);
+    } else {
+      _tokenBy[guard] = by;
+    }
+  }
+
+  /// A token without a guard's name: what was assigned to it, or else the
+  /// token of [activeGuard], or, while no guard is active, the token of the
+  /// only guard that holds one (null when several do).
+  ///
+  /// Assigning a value keeps it apart from every guard's token: no guard of
+  /// the framework reads it, and [RequestGuard.forgetUser] of a guard built
+  /// on [RequestGuard] drops it.
+  ///
+  /// Assigning null forgets the token of every guard as well: a guard that
+  /// has authenticated the request keeps its user but answers as without a
+  /// token (`tokenCan` is false, `revokeCurrent` and `invalidate()` revoke
+  /// nothing), and only a guard asked afterwards for the first time, or
+  /// again after its `forgetUser()`, authenticates with the token the
+  /// request carries for it.
+  @Deprecated(
+    'One value cannot serve several guards. Ask the guard '
+    '(TokenGuard.currentAccessToken, JwtGuard.claims), or keep the token '
+    'of a guard of your own with setToken(name, token) and tokenOf(name).',
+  )
+  Object? get token {
+    final active = activeGuard;
+    return _unowned ??
+        (active != null
+            ? _tokens[active]
+            : _tokens.length == 1
+            ? _tokens.values.single
+            : null);
+  }
+
+  @Deprecated(
+    'One value cannot serve several guards. Keep the token of a guard with '
+    'setToken(name, token), and forget it with setToken(name, null) or the '
+    "guard's forgetUser().",
+  )
+  set token(Object? value) {
+    _unowned = value;
+    _unownedBy = value == null ? null : _Resolving.current(this);
+    if (value == null) {
+      _tokens.clear();
+      _tokenBy.clear();
+    }
+  }
 }
 
 /// Base for guards that resolve the user from the current [Request]:
@@ -304,6 +407,25 @@ abstract base class RequestGuard<T extends Authenticatable>
   final UserProvider<T>? provider;
 
   /// Resolves the user for [request] (`null` when unauthenticated).
+  ///
+  /// What it returns is the guard's user for the request, also when it
+  /// asked a guard of the same [name] inside (a guard it wraps) and that
+  /// guard authenticated the request, or set a user on itself ([setUser])
+  /// inside. A token it keeps itself ([AuthState.setToken]) is the token of
+  /// the user it returns, unless a [setUser] after it replaced a user and
+  /// forgot the token, as [setUser] always does, or a guard it asked and
+  /// did not wait for kept one of its own afterwards; the token a guard it
+  /// asked kept stays only when the user returned is that guard's.
+  ///
+  /// One thing takes the place of the answer: a user set on the guard
+  /// ([setUser]) by code running beside the resolve, for as long as the
+  /// guard holds that very object. Of two resolves running side by side,
+  /// the answer given last is the guard's. A guard asked inside a resolve
+  /// of its name that returned without waiting for it is left behind, and
+  /// so is a guard that one asks: what they resolve is not kept, and they
+  /// answer with what the request holds by then. Code that asks a wrapped
+  /// guard directly, beside the guard that wraps it, is not held by the
+  /// wrapper: the two share the user of their name.
   Future<T?> resolveUser(Request request);
 
   @override
@@ -313,9 +435,56 @@ abstract base class RequestGuard<T extends Authenticatable>
       return state.users[name] as T?;
     }
     final request = AuthScope.request();
-    final user = request == null ? null : await resolveUser(request);
+    // The zone marks what runs inside this resolve: a guard of the same
+    // name it asks (one it wraps) and a setUser there are part of its
+    // answer; what runs beside it is not.
+    final resolve = _Resolving.start(state, name);
+    final T? user;
+    try {
+      user = request == null
+          ? null
+          : await runZoned(
+              () => resolveUser(request),
+              zoneValues: {_Resolving.key: resolve},
+            );
+    } finally {
+      resolve.done = true;
+    }
+    final answered = state.resolved.contains(name);
+    final held = answered ? state.users[name] : null;
+    final same = user != null && held != null && _sameUser(held, user);
+    bool inside(_Resolving? by) => by != null && by.within(resolve);
+    if (resolve.orphan) {
+      // The guard that asked this one inside its resolve has answered
+      // without waiting: this answer is nobody's. It is not kept, and a
+      // token kept for it goes unless the request's user is the same one.
+      if (!same) {
+        state._forgetWhere(name, inside);
+      }
+      return held is T ? held : null;
+    }
+    if (held is T && identical(state._set[name], held)) {
+      // A user set (setUser) beside this resolve stays; a token kept inside
+      // the resolve goes unless it is that user's.
+      if (!same) {
+        state._forgetWhere(name, inside);
+      }
+      return held;
+    }
+    // This guard's answer stands, as the last one given. A token stays with
+    // the user it was kept for: this resolve's own with its answer, one a
+    // guard asked inside it kept, or one kept before, with the same user.
+    state._forgetWhere(
+      name,
+      (by) => identical(by, resolve)
+          ? user == null
+          : inside(by)
+          ? !same
+          : held != null && !same,
+    );
     state.users[name] = user;
     state.resolved.add(name);
+    state._set.remove(name);
     return user;
   }
 
@@ -338,11 +507,32 @@ abstract base class RequestGuard<T extends Authenticatable>
     return provider!.validateCredentials(found, credentials);
   }
 
+  /// Sets the user of this guard for the current request/scope. When the
+  /// guard holds another user, it forgets the token it authenticated that
+  /// user with, and the value assigned to the deprecated [AuthState.token],
+  /// as [forgetUser] does: `currentAccessToken()`, `tokenCan`,
+  /// `revokeCurrent`, `claims()` and `invalidate()` answer as without a
+  /// token for [user].
+  ///
+  /// The user held and [user] are the same user only when they are one
+  /// object, or are of one runtime type with equal `authIdentifier`s; a
+  /// model without a primary key is the same user as itself only (its id is
+  /// not read). The same user again keeps the token, and so does a guard
+  /// that holds no user yet. The tokens of other guards stay.
   @override
   void setUser(T user) {
     final state = AuthScope.state();
+    final previous = state.users[name];
+    if (previous != null && !_sameUser(previous, user)) {
+      _forgetToken(state);
+    }
     state.users[name] = user;
     state.resolved.add(name);
+    if (_Resolving.runs(state, name)) {
+      state._set.remove(name);
+    } else {
+      state._set[name] = user;
+    }
   }
 
   @override
@@ -350,9 +540,112 @@ abstract base class RequestGuard<T extends Authenticatable>
     final state = AuthScope.state();
     state.users.remove(name);
     state.resolved.remove(name);
-    state.token = null;
+    state._set.remove(name);
+    _forgetToken(state);
+  }
+
+  /// Forgets this guard's token and the value assigned to [AuthState.token].
+  void _forgetToken(AuthState state) {
+    state.setToken(name, null);
+    state._unowned = null;
   }
 }
+
+/// One resolve of the guard named [name] in [state], kept in the zone its
+/// resolver runs in: what that code does to the guard's user and token is
+/// part of the guard's own answer, and what runs beside it is not.
+final class _Resolving {
+  _Resolving._(this.state, this.name, this.outer, this.asker);
+
+  /// A resolve of [name] in [state] that starts in the current zone.
+  factory _Resolving.start(AuthState state, String name) => _Resolving._(
+    state,
+    name,
+    Zone.current[key] as _Resolving?,
+    _running(state).where((resolve) => resolve.name == name).firstOrNull,
+  );
+
+  final AuthState state;
+  final String name;
+
+  /// The resolve this one runs inside, if any (of any guard and scope).
+  final _Resolving? outer;
+
+  /// The resolve of the same guard and scope that was still running
+  /// around this one when it started: the guard that asked this one
+  /// inside its own resolve.
+  final _Resolving? asker;
+
+  /// Whether the resolver has returned: code still running in its zone
+  /// afterwards (a timer, a future nobody awaited) is beside the guard.
+  bool done = false;
+
+  static final Object key = Object();
+
+  /// The resolves the current zone runs inside, innermost first, that have
+  /// not returned and belong to [state].
+  static Iterable<_Resolving> _running(AuthState state) sync* {
+    for (
+      var resolve = Zone.current[key] as _Resolving?;
+      resolve != null;
+      resolve = resolve.outer
+    ) {
+      if (!resolve.done && identical(resolve.state, state)) {
+        yield resolve;
+      }
+    }
+  }
+
+  /// The innermost running resolve of [state] around the current code.
+  static _Resolving? current(AuthState state) => _running(state).firstOrNull;
+
+  /// Whether the current code runs inside a resolve of [name] in [state].
+  static bool runs(AuthState state, String name) =>
+      _running(state).any((resolve) => resolve.name == name);
+
+  /// Whether this resolve is [other] or runs inside it.
+  bool within(_Resolving other) {
+    for (_Resolving? resolve = this; resolve != null; resolve = resolve.outer) {
+      if (identical(resolve, other)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Whether the resolve that asked this one ([asker]) has returned
+  /// already, or was itself left behind: nobody waits for this answer.
+  bool get orphan {
+    for (var resolve = asker; resolve != null; resolve = resolve.asker) {
+      if (resolve.done) {
+        return true;
+      }
+    }
+    return false;
+  }
+}
+
+/// Whether [a] and [b] are the same user: one object, or two of one runtime
+/// type with equal `authIdentifier`s. A model without a primary key is no
+/// other object's user, and its id (which would throw) is not read.
+bool _sameUser(Authenticatable a, Authenticatable b) {
+  if (identical(a, b)) {
+    return true;
+  }
+  if (a.runtimeType != b.runtimeType) {
+    return false;
+  }
+  if (_withoutKey(a) || _withoutKey(b)) {
+    return false;
+  }
+  return a.authIdentifier == b.authIdentifier;
+}
+
+/// Whether [user] is a model without a primary key (not saved yet).
+bool _withoutKey(Authenticatable user) => switch (user) {
+  Model(key: null) => true,
+  _ => false,
+};
 
 /// A guard driven by a closure (`Auth.viaRequest`).
 final class ClosureGuard<T extends Authenticatable> extends RequestGuard<T> {
