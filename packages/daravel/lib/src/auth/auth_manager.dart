@@ -141,12 +141,15 @@ final class AuthConfig implements ConfigSection {
 /// this request, or the configured default.
 final class AuthManager {
   /// A manager of [config]'s guards; the app key signs HS256 tokens when
-  /// no JWT secret is set.
-  AuthManager(this.config, {this._appKey, this.jwtDenylist});
+  /// no JWT secret is set. [onWarning] is told about a registration that is
+  /// kept as it is but warned about ([register]); the application passes
+  /// its logger.
+  AuthManager(this.config, {this._appKey, this.jwtDenylist, this._onWarning});
 
   /// The auth settings.
   final AuthConfig config;
   final String? _appKey;
+  final void Function(String message)? _onWarning;
 
   /// `APP_KEY` as written, which session guards sign with.
   String? get appKey => _appKey;
@@ -167,9 +170,57 @@ final class AuthManager {
   /// Whether a guard is registered as [name].
   bool hasGuard(String name) => _guards.containsKey(name);
 
-  /// Registers a custom guard.
-  void register(String name, Guard<Authenticatable> guard) =>
-      _guards[name] = guard;
+  /// Registers a custom guard as [name], which should be the guard's own
+  /// [Guard.name]: the request keeps the user and the token of each guard
+  /// under the guard's name, so the active guard, the user cache and the
+  /// token slot agree only when the two names are one.
+  ///
+  /// Two registrations are kept as before and warned about (the manager's
+  /// `onWarning`, which the application writes to its log as a warning),
+  /// and Daravel 1.28.0 refuses both with a [ConfigException]: a guard
+  /// whose [Guard.name] is not [name], and a guard that takes the [name] of
+  /// another registered guard. The second replaces the first; an
+  /// application that goes on using both has two guards of one name, which
+  /// share the user and the token of every request. Registering the same
+  /// guard object under the same [name] again changes nothing, and warns
+  /// about nothing.
+  void register(String name, Guard<Authenticatable> guard) {
+    final existing = _guards[name];
+    if (identical(existing, guard)) {
+      return;
+    }
+    _guards[name] = guard;
+    final warn = _onWarning;
+    if (warn == null) {
+      return;
+    }
+    // Advice only: a guard whose name cannot be read is registered all the
+    // same, as it was before the name was looked at.
+    String? own;
+    try {
+      own = guard.name;
+    } on Object {
+      own = null;
+    }
+    if (own != null && own != name) {
+      warn(
+        'Auth guard [$own] (a ${guard.runtimeType}) is registered as '
+        '[$name]: the request keeps its user and its token under [$own]. '
+        'Daravel 1.28.0 refuses this registration. Create the guard with '
+        "name: '$name', or register it as [$own].",
+      );
+    }
+    if (existing != null) {
+      warn(
+        'Auth guard [$name] (a ${guard.runtimeType}) replaces the guard '
+        'registered as [$name] already (a ${existing.runtimeType}). '
+        'Daravel 1.28.0 refuses a second guard under a name that is taken; '
+        'until then, guards whose name is the same share the user and the '
+        'token of every request when both are used. Give each guard a name '
+        'of its own.',
+      );
+    }
+  }
 
   /// Registers a Sanctum-style [TokenGuard]; [keyType] is the tokens
   /// table's key ([TokenGuard.keyType]: `KeyType.uuid` or `KeyType.ulid`
