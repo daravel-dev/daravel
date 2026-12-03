@@ -435,7 +435,9 @@ final class PoolExhaustedException extends QueryException {
 
 /// Wraps an executor so a failing query throws [QueryException], or
 /// [UniqueConstraintViolationException] when [errors] recognises one, as
-/// Laravel's `runQueryCallback` does.
+/// Laravel's `runQueryCallback` does. The exception is thrown with the
+/// driver's stack trace, or, when the driver failed without one, with the
+/// trace of the call that ran the query.
 final class QueryExceptionExecutor
     implements QueryExecutor, UnpreparedExecutor {
   /// Wraps [inner], recognising unique violations through [errors].
@@ -466,6 +468,13 @@ final class QueryExceptionExecutor
       // Not the query's failure: the transaction it was part of timed out.
       rethrow;
     } on Exception catch (error, stack) {
+      // A driver that completes a query from a socket callback may fail it
+      // without a stack trace, and the exception would then say which SQL
+      // failed but not which code ran it: the trace of this call, with the
+      // callers awaiting it, stands in.
+      final trace = identical(stack, StackTrace.empty)
+          ? StackTrace.current
+          : stack;
       Error.throwWithStackTrace(
         errors?.isUniqueConstraintError(error) ?? false
             ? UniqueConstraintViolationException(
@@ -475,7 +484,7 @@ final class QueryExceptionExecutor
                 error,
               )
             : QueryException(connectionName, sql, bindings, error),
-        stack,
+        trace,
       );
     }
   }
