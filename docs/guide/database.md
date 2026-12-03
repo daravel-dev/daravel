@@ -64,10 +64,10 @@ application wrote, so the two agree on it only when `app.timezone` is `UTC`.
 
 A database that already holds rows written in a session that was not at UTC
 keeps their shift: after `DB_TIMEZONE=+00:00` those rows read off by the old
-offset. They can be corrected once, with the application stopped, after a
-backup and a trial on a copy, before starting it with the new setting: for
-each `TIMESTAMP` column the application wrote, all of a table's columns in
-one statement.
+offset. Correcting them is a data migration to plan table by table, with the
+application stopped, after a backup and a trial on a copy, before the
+application starts with the new setting. The conversion itself, for the
+`TIMESTAMP` columns the application wrote:
 
 ```sql
 SET time_zone = '+00:00';
@@ -78,29 +78,42 @@ SET created_at = CONVERT_TZ(created_at, '+00:00', '+07:00'),
 
 The last argument is the time zone the session had: its offset, or, for a
 zone with daylight saving time, its name (`'Europe/Berlin'`), because the
-shift then differs by season. Check three things before the `UPDATE`:
+shift then differs by season; dates in the hour such a zone skips in spring
+cannot be restored exactly. Before running it on a table:
 
-- With a zone name, `SELECT CONVERT_TZ('2026-01-01 00:00:00', '+00:00',
-  'Europe/Berlin')` must not answer `NULL`. It does until the server's time
-  zone tables are loaded, and the `UPDATE` would then store `NULL` in every
-  nullable column. Dates in the hour such a zone skips in spring cannot be
-  restored exactly.
-- The statement shifts every row it touches. Rows that hold the real instant
-  already are left out with a `WHERE`: those the server filled
+- `CONVERT_TZ` answers `NULL` for a zone name until the server's time zone
+  tables are loaded, and for a zero date (`0000-00-00 00:00:00`). The
+  `UPDATE` would store that `NULL`, or, in a `NOT NULL` `TIMESTAMP` on a
+  server with `explicit_defaults_for_timestamp` off, the time of the
+  correction. `SELECT COUNT(*) FROM orders WHERE created_at IS NOT NULL AND
+  CONVERT_TZ(created_at, '+00:00', '+07:00') IS NULL` must answer `0`, for
+  every column to correct.
+- The statement shifts every value it sets. Values that hold the real
+  instant already must not be set: those the server filled
   (`CURRENT_TIMESTAMP`, a column default), and those written by an
   application whose session matched its dates (a Laravel application with
-  `app.timezone` at the server's zone).
+  `app.timezone` at the server's zone). Where one row holds both kinds,
+  correct each column in a statement of its own, with its own `WHERE`.
 - A column declared `ON UPDATE CURRENT_TIMESTAMP`, a `TIMESTAMP` or a
-  `DATETIME`, that the statement does not set is overwritten with the time
-  of the correction: set it to itself (`synced_at = synced_at`).
+  `DATETIME`, that a statement does not set is overwritten with the time of
+  the correction: set it to itself in every statement
+  (`synced_at = synced_at`). On a server with
+  `explicit_defaults_for_timestamp` off, the first `TIMESTAMP` column of a
+  table is such a column without being declared so; `SHOW CREATE TABLE`
+  shows it.
 
-The values of `DATETIME` columns were never shifted and are not corrected.
+A `DATETIME` the application wrote was never shifted and is not corrected.
+A `DATETIME` the server fills (`DEFAULT CURRENT_TIMESTAMP`, `NOW()`) holds
+the session's local time: after the change its new values are UTC and the
+old ones are not, so the old ones are converted the other way,
+`CONVERT_TZ(col, '+07:00', '+00:00')`.
 
 Daravel 1.28.0 sets the session to `+00:00` when `DB_TIMEZONE` is not set.
 To keep today's behaviour across that upgrade until the rows are corrected,
 set `DB_TIMEZONE` to the time zone the session has now: what
-`SELECT @@session.time_zone` answers to the application's database user
-(`SYSTEM`, an offset or a zone name). That also ends the driver's warning.
+`SELECT @@session.time_zone` answers the application's database user on a
+connection that sets no time zone itself (`SYSTEM`, an offset or a zone
+name). That also ends the driver's warning.
 
 ## Drivers and connections
 

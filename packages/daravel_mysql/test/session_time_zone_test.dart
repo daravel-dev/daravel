@@ -144,6 +144,43 @@ void main() {
       await Future<void>.delayed(Duration.zero);
     });
 
+    test('an ordinary exception, of the question or of onWarning, is not an '
+        'error either', () async {
+      expect(
+        await told(() async => throw Exception('server has gone away')),
+        isEmpty,
+      );
+      expect(
+        await told(() => throw const FormatException('bad packet')),
+        isEmpty,
+      );
+      await MySqlDriver.warnOfSessionOffset(
+        'main',
+        () async => '25200',
+        onWarning: (message) => throw Exception('log is full'),
+      );
+    });
+
+    test('without a timeout of its own it gives up after probeGrace', () async {
+      final never = Completer<Object?>();
+      final warnings = <String>[];
+      final watch = Stopwatch()..start();
+      await MySqlDriver.warnOfSessionOffset(
+        'main',
+        () => never.future,
+        onWarning: warnings.add,
+      );
+      expect(warnings, isEmpty);
+      expect(
+        watch.elapsed,
+        greaterThan(MySqlDriver.probeGrace - const Duration(seconds: 1)),
+      );
+      expect(
+        watch.elapsed,
+        lessThan(MySqlDriver.probeGrace + const Duration(seconds: 10)),
+      );
+    }, timeout: const Timeout(Duration(seconds: 40)));
+
     test('waits five seconds for the answer unless told otherwise', () {
       expect(MySqlDriver.probeGrace, const Duration(seconds: 5));
     });
