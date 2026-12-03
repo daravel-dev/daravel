@@ -22,8 +22,8 @@ import 'package:mysql_dart/mysql_dart.dart' as my;
 /// Laravel reads them: dates and times as `Y-m-d H:i:s` strings, which the
 /// ORM parses as UTC. The session time zone is left to the server unless
 /// `DB_TIMEZONE` is set, as in Laravel, so `TIMESTAMP` columns read the same
-/// from both applications; a session that is not at UTC is warned about
-/// when the pool opens ([sessionOffsetWarning]).
+/// from both applications; a session that follows the server and is not
+/// at UTC is warned about when the pool opens ([sessionOffsetWarning]).
 final class MySqlDriver
     implements DatabaseDriver, RetryableErrors, QueryErrors {
   /// A pooled MySQL or MariaDB connection; usually made by
@@ -159,8 +159,8 @@ final class MySqlDriver
   final FutureOr<void> Function(my.MySQLConnection connection)?
   onConnectionOpen;
 
-  /// Told what the driver warns about (a session that is not at UTC,
-  /// [sessionOffsetWarning]); standard error when null.
+  /// Told what the driver warns about (a session that follows the server
+  /// and is not at UTC, [sessionOffsetWarning]); standard error when null.
   final void Function(String message)? onWarning;
 
   /// Reads how far the session's clock is from UTC, in seconds, as
@@ -213,15 +213,22 @@ final class MySqlDriver
               'time_zone, or an init command'
         : 'DB_TIMEZONE=$timeZone';
     final side = offset > 0 ? 'before' : 'after';
+    final advice = timeZone == null
+        ? 'A new database: set DB_TIMEZONE=+00:00. A database that holds '
+              'rows already: read "Session time zone" in the database guide '
+              'first, because the TIMESTAMP values written so far keep '
+              'their shift; to keep the session as it is, set DB_TIMEZONE '
+              "to the server's time zone (SELECT @@global.time_zone), "
+              'which also ends this warning.'
+        : 'Read "Session time zone" in the database guide before changing '
+              'DB_TIMEZONE: the TIMESTAMP values written so far keep their '
+              'shift.';
     return 'MySQL connection [$name]: the session time zone is UTC$zone, '
         'not UTC ($source). Daravel writes and reads dates as UTC, so a '
         'TIMESTAMP column stores each date it writes ${zone.substring(1)} '
         '(hh:mm) $side the real instant, and reads what a client in '
         'another session time zone wrote shifted by as much; DATETIME '
-        'columns are kept as written. A new database: set '
-        'DB_TIMEZONE=+00:00. A database that holds rows already: read '
-        '"Session time zone" in the database guide first, because the '
-        'TIMESTAMP values written so far keep their shift.';
+        'columns are kept as written. $advice';
   }
 
   /// The `sql_mode` Laravel 12's `MySqlConnector::getSqlMode` sets for
@@ -345,22 +352,27 @@ final class MySqlDriver
     await _reportSessionOffset(pool);
   }
 
-  /// Warns when the session of the pool just opened is not at UTC
-  /// ([sessionOffsetWarning]), once per pool. Advice only: [connect] has
-  /// succeeded whatever happens here, so a server or proxy that does not
-  /// answer [sessionOffsetQuery] is simply not warned about.
+  /// Warns when the session of the pool just opened follows the server
+  /// (`DB_TIMEZONE` is not set) and is not at UTC ([sessionOffsetWarning]),
+  /// once per pool. With `DB_TIMEZONE` set, the session time zone is the
+  /// application's choice: nothing is asked and nothing is said.
+  ///
+  /// Advice only: [connect] has succeeded whatever happens here, so a
+  /// server or proxy that does not answer [sessionOffsetQuery] within
+  /// [probeGrace] is simply not warned about.
   Future<void> _reportSessionOffset(my.MySQLConnectionPool pool) async {
+    if (timeZone != null) {
+      return;
+    }
     try {
-      final result = await pool
-          .execute(sessionOffsetQuery)
-          .timeout(connectTimeout + probeGrace);
+      final result = await pool.execute(sessionOffsetQuery).timeout(probeGrace);
       final offset = sessionOffsetOf(
         result.rows.firstOrNull?.colByName('session_offset'),
       );
       if (offset == null) {
         return;
       }
-      final message = sessionOffsetWarning(name, offset, timeZone: timeZone);
+      final message = sessionOffsetWarning(name, offset);
       if (message != null) {
         final void Function(String) warn = onWarning ?? stderr.writeln;
         warn(message);

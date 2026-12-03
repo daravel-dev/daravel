@@ -61,27 +61,27 @@ void main() {
     expect(MySqlDriver.sessionOffsetOf(rows.single['session_offset']), 0);
   });
 
-  test('DB_TIMEZONE=+07:00 is warned about once, when the pool '
-      'opens', () async {
+  test('DB_TIMEZONE=+07:00 is the choice of the application: the session is '
+      'there, and nothing is said', () async {
     final east = driver(timeZone: '+07:00');
     await east.connect();
-    expect(warnings, hasLength(1));
-    expect(warnings.single, contains('UTC+07:00, not UTC'));
-    expect(warnings.single, contains('(DB_TIMEZONE=+07:00)'));
-    expect(warnings.single, contains('before the real instant'));
-    // An open pool is not asked again, and its queries do not warn.
-    await east.connect();
-    await east.select('SELECT 1 AS one');
-    expect(warnings, hasLength(1));
+    final rows = await east.select(MySqlDriver.sessionOffsetQuery);
+    expect(MySqlDriver.sessionOffsetOf(rows.single['session_offset']), 25200);
+    expect(warnings, isEmpty);
   });
 
-  test('an init command that moves the session is warned about', () async {
+  test('an init command that moves the session is warned about, once, '
+      'when the pool opens', () async {
     final west = driver(init: ["SET time_zone = '-05:30'"]);
     await west.connect();
     expect(warnings, hasLength(1));
     expect(warnings.single, contains('UTC-05:30, not UTC'));
     expect(warnings.single, contains('DB_TIMEZONE is not set'));
     expect(warnings.single, contains('after the real instant'));
+    // An open pool is not asked again, and its queries do not warn.
+    await west.connect();
+    await west.select('SELECT 1 AS one');
+    expect(warnings, hasLength(1));
   });
 
   test('without DB_TIMEZONE the warning follows the server', () async {

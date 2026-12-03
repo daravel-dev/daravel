@@ -165,7 +165,10 @@ DoctorCheck? packageConfigCheck(String root, {required bool windows}) {
 /// the answer [offset] of [MySqlDriver.sessionOffsetQuery] (null when it
 /// could not be read); [timeZone] is its `DB_TIMEZONE`, null when not set.
 /// Daravel writes and reads dates as UTC, so a session that is not at UTC
-/// warns, with the message the driver writes when its pool opens.
+/// is shown, with the driver's message ([MySqlDriver.sessionOffsetWarning]):
+/// as a notice, which never fails `doctor --production`, because the
+/// session time zone is not something a patch release may stop a
+/// deployment for.
 DoctorCheck mysqlSessionTimeZoneCheck(
   String name,
   Object? offset, {
@@ -188,7 +191,7 @@ DoctorCheck mysqlSessionTimeZoneCheck(
   return warning == null
       ? const DoctorCheck(CheckStatus.ok, 'Database session time zone: UTC')
       : DoctorCheck(
-          CheckStatus.warning,
+          CheckStatus.notice,
           'Database session time zone is '
           'UTC${MySqlDriver.offsetText(seconds)}, not UTC',
           warning,
