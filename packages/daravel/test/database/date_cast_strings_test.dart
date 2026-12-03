@@ -90,6 +90,9 @@ void main() {
       '2024-01-03T17:15:24,5Z',
       '2024-01-03T17:15:24 Z',
       '2024-01-03T17:15:24Z trailing',
+      // The separator is `T` or a space, the zone `Z`: not their small letters.
+      '2024-01-03t17:15:24Z',
+      '2024-01-03T17:15:24z',
       // Outside the years 1 to 9999, before or after the offset.
       '0000-01-01 00:00:00',
       '0000-12-31T23:00:00-02:00',
