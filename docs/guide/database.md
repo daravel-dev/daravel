@@ -46,13 +46,20 @@ session time zone, a report, a server moved to another zone. A `TIMESTAMP`
 the server fills itself (`CURRENT_TIMESTAMP`) holds the real instant, and
 Daravel reads it shifted by the offset.
 
-When the pool opens, the driver asks the session for its offset from UTC
-and writes a warning to standard error when it is not zero; `dartisan
-doctor` shows the same as a check. For a new database, set
-`DB_TIMEZONE=+00:00`. A Laravel application that shares the database stores
-the same instants when its connection's `'timezone'` matches its
-`app.timezone`: `'timezone' => '+00:00'` for the default `UTC`. Left as they
-are, both applications shift a `TIMESTAMP` alike.
+When the pool opens and `DB_TIMEZONE` is not set, the driver asks the
+session for its offset from UTC and writes a warning to standard error when
+it is not zero. `dartisan doctor` shows the offset as a notice, whatever
+`DB_TIMEZONE` is. Both read the offset of that moment: in a zone with
+daylight saving time a session can be at UTC in winter and an hour off in
+summer.
+
+For a new database, set `DB_TIMEZONE=+00:00`. A Laravel application that
+shares the database stores the same instants when its connection's
+`'timezone'` matches its `app.timezone`: `'timezone' => '+00:00'` for the
+default `UTC`. Without that key Laravel's session follows the server too:
+with `app.timezone` at `UTC` it shifts a `TIMESTAMP` as Daravel does, and
+with `app.timezone` at the server's zone it stores the real instant where
+Daravel does not.
 
 A database that already holds rows written in a session that was not at UTC
 keeps their shift: after `DB_TIMEZONE=+00:00` those rows read off by the old
@@ -61,16 +68,26 @@ before starting it with the new setting, for each `TIMESTAMP` column the
 application wrote (all of a table's columns in one statement):
 
 ```sql
+SET time_zone = '+00:00';
 UPDATE orders
 SET created_at = CONVERT_TZ(created_at, '+00:00', '+07:00'),
     updated_at = CONVERT_TZ(updated_at, '+00:00', '+07:00');
 ```
 
-with the old session offset as the last argument. Rows the server filled
-itself were right already and must be left out, and `DATETIME` columns need
-nothing. Daravel 1.28.0 sets the session to `+00:00` when `DB_TIMEZONE` is
-not set: to keep today's behaviour across that upgrade until the rows are
-corrected, set `DB_TIMEZONE` to the server's offset (`+07:00`).
+The last argument is the time zone the session had: its offset, or, for a
+zone with daylight saving time, its name (`'Europe/Berlin'`, which needs the
+server's time zone tables), because the shift then differs by season. A
+`TIMESTAMP` column declared `ON UPDATE CURRENT_TIMESTAMP` that the statement
+does not correct is set to itself in it (`synced_at = synced_at`), or the
+server overwrites it with the time of the correction. Columns only the
+server fills hold the real instant already and are not corrected, and
+`DATETIME` columns need nothing.
+
+Daravel 1.28.0 sets the session to `+00:00` when `DB_TIMEZONE` is not set.
+To keep today's behaviour across that upgrade until the rows are corrected,
+set `DB_TIMEZONE` to the server's time zone, the answer of
+`SELECT @@global.time_zone` (`SYSTEM`, an offset or a zone name); that also
+ends the driver's warning.
 
 ## Drivers and connections
 

@@ -178,24 +178,26 @@ void main() {
         : false,
   );
 
-  test('the MySQL session time zone: UTC passes, any other offset warns '
-      'with the driver\'s message', () {
+  test('the MySQL session time zone: UTC passes, any other offset is a '
+      'notice with the message of the driver, which never fails the gate', () {
     final utc = mysqlSessionTimeZoneCheck('mysql', 0);
     expect(utc.status, CheckStatus.ok);
     expect(utc.title, 'Database session time zone: UTC');
     expect(mysqlSessionTimeZoneCheck('mysql', '0').status, CheckStatus.ok);
 
     final set = mysqlSessionTimeZoneCheck('mysql', '25200', timeZone: '+07:00');
-    expect(set.status, CheckStatus.warning);
+    expect(set.status, CheckStatus.notice);
     expect(set.title, 'Database session time zone is UTC+07:00, not UTC');
     expect(
       set.detail,
       MySqlDriver.sessionOffsetWarning('mysql', 25200, timeZone: '+07:00'),
     );
-    final behind = mysqlSessionTimeZoneCheck('mysql', -3600);
-    expect(behind.status, CheckStatus.warning);
+    final behind = mysqlSessionTimeZoneCheck('reports', -3600);
+    expect(behind.status, CheckStatus.notice);
     expect(behind.title, contains('UTC-01:00'));
     expect(behind.detail, contains('DB_TIMEZONE is not set'));
+    expect(behind.detail, startsWith('MySQL connection [reports]: '));
+    expect(behind.detail, MySqlDriver.sessionOffsetWarning('reports', -3600));
 
     final unknown = mysqlSessionTimeZoneCheck('mysql', null);
     expect(unknown.status, CheckStatus.notice);
@@ -203,7 +205,7 @@ void main() {
   });
 
   test(
-    'reads the session time zone of a MySQL/MariaDB server: a warning with '
+    'reads the session time zone of a MySQL/MariaDB server: a notice with '
     'DB_TIMEZONE=+07:00, none with +00:00',
     () async {
       final url = Platform.environment['DARAVEL_TEST_MYSQL']!;
@@ -227,7 +229,7 @@ void main() {
       final utc = await zone('+00:00');
       expect(utc.status, CheckStatus.ok, reason: '${utc.detail}');
       final east = await zone('+07:00');
-      expect(east.status, CheckStatus.warning);
+      expect(east.status, CheckStatus.notice);
       expect(east.title, 'Database session time zone is UTC+07:00, not UTC');
       expect(east.detail, contains('DB_TIMEZONE=+07:00'));
     },
