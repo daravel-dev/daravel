@@ -121,6 +121,15 @@ the whole server, not per worker), the `process` cache store, atomic locks
 and merged metrics. Every store declares its scope (`isolate`, `process` or
 `cluster`); rate limiting fails open, locks fail closed.
 
+That state is one process's. `StateScope.process` fits one server or
+container scaled up with `APP_ISOLATES=N`: every worker sees the same locks,
+limits and `process` cache, without Redis. Several containers or servers
+(Kubernetes, Cloud Run, or `APP_PROCESSES` above 1) each have a coordinator
+of their own, so a limit of 60 becomes 60 per replica and a lock holds in
+one of them only. There the stores must be of the `cluster` scope:
+`CACHE_STORE=database`, or `redis` with `daravel_redis`
+(see [Deployment](deployment.md#several-processes)).
+
 ## Time
 
 Domain time (timestamps, token and cache expiry, schedules, signed URLs)

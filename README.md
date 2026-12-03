@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <strong>The Laravel developer experience, compiled to a single native binary.</strong><br>
+  <strong>Laravel's developer experience. Native systems speed. Zero compromises.</strong><br>
   A Laravel-inspired, AOT-native backend framework for Dart.
 </p>
 
@@ -44,10 +44,33 @@
 
 ## About Daravel
 
-Daravel is a backend framework for Dart that follows the **Laravel 11/12 philosophy**: expressive
-and elegant syntax, batteries included, and conventions that make common tasks disappear. It keeps
-what makes Laravel loved and adds what only Dart can offer: one native executable, static types
-from the route to the database, and every CPU core on one port.
+Expressive routes, typed form requests, an Eloquent-style ORM, Sanctum tokens, queues, WebSockets
+and MCP servers, written in plain Dart and compiled ahead of time to a single native binary.
+It starts in about 14 ms, hot-reloads while you develop, runs side by side with your existing
+Laravel database, and scales across every CPU core on a single server before you add Redis,
+switching to `daravel_redis` when you scale horizontally across nodes.
+
+Backend teams have traditionally had to choose between two extremes: **dynamic frameworks** like
+Laravel on PHP (unmatched developer ergonomics and batteries included, at the cost of
+runtime-only type errors, PHP-FPM per-request overhead, and workers held by long-lived streams) or
+**systems web stacks** in Rust and Go (single-binary speed and small memory footprints, at the
+cost of borrow-checker ceremony, slow compile cycles, or boilerplate-heavy ecosystems assembled
+by hand).
+
+**Daravel sits at the peak between them.** Built on Dart 3.14, it keeps Laravel's vocabulary,
+directory structure and wire and database contracts, and adds sound static types from the route
+to the database, stateful hot reload in development, and a self-contained AOT machine-code
+executable in production.
+
+| Dimension | Dynamic web (PHP / Laravel) | **Daravel (Dart AOT)** | Systems web (Rust / Go) |
+| :-- | :-- | :-- | :-- |
+| **Syntax and ergonomics** | Expressive, concise, batteries included | **Expressive Laravel-fluent API, no ceremony** | Lifetimes and trait bounds (Rust) or repetitive boilerplate (Go) |
+| **Type safety** | Dynamic; static analysis is opt-in | **Sound compile-time types from the route to the column** | Strict compile-time types |
+| **Feedback loop** | Refresh on save, no compile check | **Stateful VM hot reload and live IDE lints** | Rebuilds of seconds to minutes |
+| **Deployment artifact** | Source tree, PHP runtime, PHP-FPM or Octane | **One AOT native bundle (about 14 ms to the first response, about 11 MB idle)** | One native binary |
+| **Cores and shared state** | Shared-nothing processes; locks and limits need Redis | **Worker isolates on one port with a built-in leased coordinator on one server, `daravel_redis` across nodes; no data races, no borrow checker** | Shared memory on one node too (`DashMap`, `Moka`), behind `Arc`/`RwLock` and `Send + Sync + 'static` |
+| **SSE and AI streaming** | A long stream holds an FPM worker | **Non-blocking `async*` streams and built-in MCP servers** | Native async streams; higher-level protocols by hand |
+| **Next to Laravel** | Native | **Locked wire and database parity (Sanctum, `$2y$`, `Crypt`, queues)** | Re-implemented by hand |
 
 > **Status.** Daravel is stable since `1.0.0`; the current release is
 > `<!-- release -->1.27.13<!-- /release -->`, published on
@@ -69,6 +92,8 @@ from the route to the database, and every CPU core on one port.
    respawns crashed workers, stops on a crash loop and drains in-flight requests on `SIGTERM`. A
    coordinator isolate keeps atomic locks, the `process` cache and Laravel-style fixed-window rate
    limits correct across workers; local leases keep throttled routes off the coordinator's hot path.
+   That state is one server's: across several servers or containers, the same stores move to
+   `daravel_redis` or the database.
 4. **Request state stays in its request.** Every request, job and command runs in its own `Zone`
    scope, and facades (`Auth`, `DB`, `Cache`, `Log`) resolve from it. `DB.transaction` is
    zone-aware too: nested calls become savepoints, queued jobs and `dispatchAfterCommit` events
@@ -580,16 +605,13 @@ created lib/app/http/resources/post_resource.dart
 
 ## Roadmap
 
-| Tier | Scope | State |
+| Stage | Scope | State |
 | :-- | :-- | :-- |
-| **0** | Walking skeleton: container, HTTP kernel, router, SQLite, migrations, test client, CLI, CI | ✅ done |
-| **1** | S1 foundation · S2 HTTP hardening · S3 routing · S4 validation · S5 database · S6 ORM · S7 schema, seeding & generators · S8 auth · S9 multi-isolate & cache · S10 events, queue & scheduler · S11 resources, storage & observability · S12 CLI (`new`, hot reload, `build --docker`, `doctor`, `openapi:generate`, `model:sync`, stubs) · S13 testing toolkit, lints & architecture tests | ✅ done |
-| **1** | S14 conformance suite, security suite, `parity.yaml`, benchmark harness, documentation site, `api`/`minimal` templates → first public beta, then **1.0.0** | ✅ done |
-| **1.x** | Released after 1.0: localization, feature flags, SSE and WebSockets, the Flutter client generator, driver packages and `db:transfer`, mail and notifications, Laravel Echo broadcasting, Redis and Valkey (`daravel_redis`), roles and permissions (`daravel_permission`), an activity log (`daravel_activitylog`), query filters (`daravel_teorion`), sessions and CSRF protection (`daravel_session`), S3-compatible storage (`daravel_s3`), database search (`daravel_scout`); latest **<!-- release -->1.27.13<!-- /release -->** | ✅ done |
-| **Next release** | Already in this repository, not on pub.dev yet: `daravel_horizon` (queue supervisor and dashboard), `daravel_reverb` (a Pusher-protocol WebSocket server in a process of its own, like Laravel Reverb) and `daravel_reverb_client` (a Pusher client for Dart and Flutter, like Laravel Echo) | in the repository |
-| **2** | OpenTelemetry, Blade-compatible compiled views; database clients only in the driver packages | planned |
-| **daragic** | Bidirectional Laravel ⇄ Daravel generator: runtime introspection → IR → generated project, converted tests, differential replay | designed |
-| **Ecosystem** | First-party packages under `daravel-dev`: `daravel_socialite` (OAuth and Sign in with Apple/Google), then `daravel_telescope` | planned |
+| **0 & 1** | Core foundation, HTTP hardening, radix router, validation (~50 rules), SQLite/PostgreSQL/MySQL query builder & ORM, migrations/factories, Sanctum/JWT/Gate auth, multi-isolate supervisor & coordinator, events/queues/scheduler, OpenAPI 3.1, CLI generators, conformance & security suites → **1.0.0** | ✅ done |
+| **1.x** | Localization, feature flags, SSE & WebSockets, typed columns/relations/requests (`Model.cols`, `Model.rels`, `FormRequest<T>`, `Mw.*`, `Routes.*`), `client:flutter`, `dartisan mcp:serve`, `adopt` & `route:diff`, SQLite WAL replication, Redis/Valkey, S3, sessions/CSRF, Scout (FTS & SIMD vector rerank), Pulse, Log Viewer, Permissions, Activity Log, Media Library, Excel, Payments, LiveKit, Google, Teorion, Teobiefy; latest **<!-- release -->1.27.13<!-- /release -->** | ✅ done |
+| **Next (`1.28`)** | Already in `main`, not on pub.dev yet: `daravel_mcp` (`laravel/mcp` servers over Streamable HTTP & stdio), `daravel_horizon` (isolate queue supervisor & dashboard), `daravel_reverb` & `daravel_reverb_client` (standalone Pusher server & Dart/Flutter Echo client), `daravel_lints_plugin` (live IDE analyzer plugin). In progress for the same release: the canonical `InputPath` validator and timeouts for exposed sockets | in `main` / in progress |
+| **DX & Tooling** | Zero-boilerplate `part` codegen (`*.daravel.dart`) for ultra-clean model/request files, Dart 3.14 primary constructors in stubs, `fix_data.yaml` auto-migrations, and sub-second cached `dartisan` & MCP launcher | planned |
+| **Runtime & Ecosystem** | Streaming outbound `Http` client v2 (streams, multipart & end-to-end `CancellationToken` for AI/LLM proxies), `daravel_otel` (OpenTelemetry `traceparent`), `daravel_socialite`, `daravel_telescope`, and pure micro-kernel driver split (`2.0`) | planned |
 
 ## Documentation
 
@@ -603,9 +625,8 @@ and the generated [Laravel ⇄ Daravel parity table](docs/guide/parity.md).
 
 ## Design process
 
-The design is documented before it is built. Architecture, module specifications, the
-Laravel ⇄ Daravel generator (`daragic`) and the slice-by-slice plan live in maintainer blueprints,
-with decisions recorded as binding ADRs. Code comments refer to them as `BLUEPRINT_V2 §…` and
+The design is documented before it is built. Architecture, module specifications and the
+slice-by-slice plan live in maintainer blueprints, with decisions recorded as binding ADRs. Code comments refer to them as `BLUEPRINT_V2 §…` and
 `ADR-…`. The decisions the runtime depends on most (state scopes, the supervisor and its workers,
 the Laravel coexistence defaults) are written up in [`docs/adr`](docs/adr/README.md).
 
@@ -662,7 +683,8 @@ If you discover a security vulnerability, please report it privately as describe
 ## License & trademarks
 
 Daravel is open-source software licensed under the [MIT license](LICENSE).
-Code generated by `dartisan` (`new`, `make:*`, `model:sync`) or `daragic` in your project
+Code generated by `dartisan` (`new`, `make:*`, `model:sync`, `request:sync`, `names:sync`,
+`client:flutter`) in your project
 belongs entirely to you, with no additional license restrictions.
 Text and closely followed logic from Laravel and Spatie, and their MIT
 licenses, are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

@@ -1,4 +1,4 @@
-<!-- source: performance.md sha256:3d0b47bdc9d5 -->
+<!-- source: performance.md sha256:3230a9a849f7 -->
 # Performa
 
 Daravel tidak membuat klaim performa tanpa angka yang bisa direproduksi
@@ -80,6 +80,12 @@ dari daftar field yang diizinkan, sehingga URL, host dan port, token, user
 sintetis, dan route `--path` tidak mungkin masuk. Sebelum mempublikasikan
 sebuah angka, sebutkan apa yang menghasilkannya: mesinnya, apakah load
 generator berbagi mesin yang sama, dan berapa round.
+
+Angka-angka ini milik satu server: coordinator di balik throttle, lock, dan
+cache `process` berjalan di proses yang sama. Di balik beberapa replika,
+store itu ber-scope `cluster` (`daravel_redis` atau database, lihat
+[Arsitektur](architecture.md)), dan setiap panggilan ke sana memakan satu
+round trip jaringan yang tidak diukur benchmark ini.
 
 ## Dibandingkan dengan Laravel
 

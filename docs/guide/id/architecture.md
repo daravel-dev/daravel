@@ -1,4 +1,4 @@
-<!-- source: architecture.md sha256:8dec452119d7 -->
+<!-- source: architecture.md sha256:08a7aeda58d0 -->
 # Arsitektur
 
 Daravel mempertahankan konsep Laravel dan mengubah mekanisme yang tidak bisa
@@ -123,6 +123,15 @@ per menit untuk seluruh server, bukan per worker), penyimpanan cache
 `process`, atomic lock, dan metrik yang digabung. Setiap store
 mendeklarasikan scope-nya (`isolate`, `process`, atau `cluster`); rate
 limiting gagal terbuka, lock gagal tertutup.
+
+State itu milik satu proses. `StateScope.process` cocok untuk satu server
+atau container yang diskalakan dengan `APP_ISOLATES=N`: setiap worker
+melihat lock, limit, dan cache `process` yang sama, tanpa Redis. Beberapa
+container atau server (Kubernetes, Cloud Run, atau `APP_PROCESSES` di atas
+1) masing-masing punya coordinator sendiri, sehingga limit 60 menjadi 60 per
+replika dan sebuah lock hanya berlaku di salah satunya. Di sana store harus
+ber-scope `cluster`: `CACHE_STORE=database`, atau `redis` dengan
+`daravel_redis` (lihat [Deployment](deployment.md#beberapa-proses)).
 
 ## Waktu
 
