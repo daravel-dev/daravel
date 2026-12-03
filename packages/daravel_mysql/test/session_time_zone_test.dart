@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:daravel_mysql/daravel_mysql.dart';
 import 'package:test/test.dart';
 
@@ -58,7 +60,7 @@ void main() {
       expect(warning, contains('DATETIME columns are kept as written.'));
       expect(warning, contains('A new database: set DB_TIMEZONE=+00:00.'));
       expect(warning, contains('keep their shift'));
-      expect(warning, contains('SELECT @@global.time_zone'));
+      expect(warning, contains('SELECT @@session.time_zone'));
       expect(warning, contains('which also ends this warning'));
     });
 
@@ -81,6 +83,77 @@ void main() {
       expect(warning, isNot(contains('ends this warning')));
       expect(warning, isNot(contains('DB_TIMEZONE=+00:00')));
       expect(warning, contains('keep their shift'));
+    });
+  });
+
+  group('warnOfSessionOffset', () {
+    Future<List<String>> told(
+      Future<Object?> Function() ask, {
+      Duration timeout = MySqlDriver.probeGrace,
+    }) async {
+      final warnings = <String>[];
+      await MySqlDriver.warnOfSessionOffset(
+        'main',
+        ask,
+        onWarning: warnings.add,
+        timeout: timeout,
+      );
+      return warnings;
+    }
+
+    test('tells the warning of the answer, once', () async {
+      expect(await told(() async => '25200'), [
+        MySqlDriver.sessionOffsetWarning('main', 25200),
+      ]);
+      expect(await told(() async => -3600), [
+        MySqlDriver.sessionOffsetWarning('main', -3600),
+      ]);
+    });
+
+    test(
+      'says nothing at UTC, or for an answer that is not a number',
+      () async {
+        expect(await told(() async => '0'), isEmpty);
+        expect(await told(() async => 0), isEmpty);
+        expect(await told(() async => null), isEmpty);
+        expect(await told(() async => 'SYSTEM'), isEmpty);
+      },
+    );
+
+    test('a question that fails is not an error, and says nothing', () async {
+      expect(
+        await told(() async => throw StateError('no such function')),
+        isEmpty,
+      );
+      expect(await told(() => throw StateError('thrown at once')), isEmpty);
+    });
+
+    test('a question that is not answered in time says nothing', () async {
+      final never = Completer<Object?>();
+      final watch = Stopwatch()..start();
+      expect(
+        await told(
+          () => never.future,
+          timeout: const Duration(milliseconds: 50),
+        ),
+        isEmpty,
+      );
+      expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+      // Answered late: still nothing, and no error anywhere.
+      never.complete('25200');
+      await Future<void>.delayed(Duration.zero);
+    });
+
+    test('waits five seconds for the answer unless told otherwise', () {
+      expect(MySqlDriver.probeGrace, const Duration(seconds: 5));
+    });
+
+    test('an onWarning that throws does not fail the caller', () async {
+      await MySqlDriver.warnOfSessionOffset(
+        'main',
+        () async => '25200',
+        onWarning: (message) => throw StateError('log is closed'),
+      );
     });
   });
 }

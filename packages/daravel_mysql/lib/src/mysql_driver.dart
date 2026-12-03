@@ -218,7 +218,7 @@ final class MySqlDriver
               'rows already: read "Session time zone" in the database guide '
               'first, because the TIMESTAMP values written so far keep '
               'their shift; to keep the session as it is, set DB_TIMEZONE '
-              "to the server's time zone (SELECT @@global.time_zone), "
+              'to what SELECT @@session.time_zone answers the application, '
               'which also ends this warning.'
         : 'Read "Session time zone" in the database guide before changing '
               'DB_TIMEZONE: the TIMESTAMP values written so far keep their '
@@ -353,22 +353,39 @@ final class MySqlDriver
   }
 
   /// Warns when the session of the pool just opened follows the server
-  /// (`DB_TIMEZONE` is not set) and is not at UTC ([sessionOffsetWarning]),
-  /// once per pool. With `DB_TIMEZONE` set, the session time zone is the
-  /// application's choice: nothing is asked and nothing is said.
-  ///
-  /// Advice only: [connect] has succeeded whatever happens here, so a
-  /// server or proxy that does not answer [sessionOffsetQuery] within
-  /// [probeGrace] is simply not warned about.
-  Future<void> _reportSessionOffset(my.MySQLConnectionPool pool) async {
+  /// (`DB_TIMEZONE` is not set) and is not at UTC, once per pool
+  /// ([warnOfSessionOffset]). With `DB_TIMEZONE` set, the session time zone
+  /// is the application's choice: nothing is asked and nothing is said.
+  Future<void> _reportSessionOffset(my.MySQLConnectionPool pool) {
     if (timeZone != null) {
-      return;
+      return Future<void>.value();
     }
+    return warnOfSessionOffset(
+      name,
+      () async =>
+          (await pool.execute(sessionOffsetQuery)).rows.firstOrNull
+              ?.colByName('session_offset'),
+      onWarning: onWarning,
+    );
+  }
+
+  /// Tells [onWarning] (standard error when null) the
+  /// [sessionOffsetWarning] of connection [name] for the answer [ask]
+  /// reads with [sessionOffsetQuery]; nothing at UTC, or for an answer that
+  /// is not a number.
+  ///
+  /// Advice only, so it completes normally whatever happens: when [ask]
+  /// throws or does not answer within [timeout], and when [onWarning]
+  /// throws, nothing is said. A statement that has not answered by then is
+  /// left to finish or fail on its own.
+  static Future<void> warnOfSessionOffset(
+    String name,
+    Future<Object?> Function() ask, {
+    void Function(String message)? onWarning,
+    Duration timeout = probeGrace,
+  }) async {
     try {
-      final result = await pool.execute(sessionOffsetQuery).timeout(probeGrace);
-      final offset = sessionOffsetOf(
-        result.rows.firstOrNull?.colByName('session_offset'),
-      );
+      final offset = sessionOffsetOf(await ask().timeout(timeout));
       if (offset == null) {
         return;
       }
@@ -378,11 +395,13 @@ final class MySqlDriver
         warn(message);
       }
     } catch (_) {
-      // Not answered: nothing to say.
+      // Not answered, or nobody to tell: nothing to say.
     }
   }
 
-  /// Added to [connectTimeout] for the `SELECT 1` probe of [connect].
+  /// Added to [connectTimeout] for the `SELECT 1` probe of [connect], and
+  /// the whole time the session offset is waited for
+  /// ([warnOfSessionOffset]).
   static const Duration probeGrace = Duration(seconds: 5);
 
   /// Statements running on the pool right now ([close] waits for them).
