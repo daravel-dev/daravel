@@ -11,6 +11,12 @@ match Laravel more closely.
 
 ## Unreleased
 
+A patch: one fix and one warning. Upgrade every application that leaves
+middleware out with `withoutMiddleware`: given an alias with parameters, it
+now leaves out that entry, not every middleware of its class. A MySQL or
+MariaDB session that follows the server and is not at UTC is warned about
+here, and changes in Daravel 1.28.0. See the upgrade notes.
+
 ### Added
 
 ### Changed
@@ -18,6 +24,8 @@ match Laravel more closely.
 **Upgrading can change what an application sees:**
 
 ### Fixed
+
+- Security: `withoutMiddleware` with an alias that has parameters (`'can:read'`, `'auth:web'`, `'throttle:60,1'`) left out every middleware of that class, also those registered with other parameters (`'can:write'`, `'auth:api'`); it now leaves out the entries it names.
 
 ## 1.27.10
 
