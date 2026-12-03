@@ -177,7 +177,7 @@ void main() {
       );
       expect(
         watch.elapsed,
-        lessThan(MySqlDriver.probeGrace + const Duration(seconds: 10)),
+        lessThan(MySqlDriver.probeGrace + const Duration(seconds: 3)),
       );
     }, timeout: const Timeout(Duration(seconds: 40)));
 
