@@ -1,7 +1,7 @@
 # Laravel ⇄ Daravel parity table (BLUEPRINT_V2 §16.5, ADR-016).
 #
 # Machine-readable map of Laravel 12 APIs to their Daravel equivalents,
-# shared by the framework, the generated side-by-side docs and `daragic`.
+# shared by the framework and the generated side-by-side docs (which `mcp:serve` searches).
 # `symbol` is verified by packages/daravel/test/architecture/parity_test.dart:
 #   Class            a public class, mixin, enum or extension type
 #   Class.member     a member declared on it or inherited (extends/with/implements)

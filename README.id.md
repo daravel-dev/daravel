@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:20d4565df06d -->
+<!-- source: README.md sha256:1ff377b773bc -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/svg/daravel-logo-horizontal-on-dark.svg">
@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <strong>Pengalaman developer Laravel, dikompilasi menjadi satu biner native.</strong><br>
+  <strong>Pengalaman developer Laravel. Kecepatan biner native. Tanpa kompromi.</strong><br>
   Framework backend untuk Dart yang terinspirasi Laravel dan berjalan native secara AOT.
 </p>
 
@@ -45,11 +45,33 @@
 
 ## Tentang Daravel
 
-Daravel adalah framework backend untuk Dart yang mengikuti **filosofi Laravel 11/12**: sintaks yang
-ekspresif dan elegan, fitur lengkap sejak awal, dan konvensi yang membuat pekerjaan umum terasa
-ringan. Daravel mempertahankan apa yang membuat Laravel disukai dan menambahkan apa yang hanya bisa
-diberikan Dart: satu executable native, tipe statis dari route sampai database, dan semua core CPU
-di satu port.
+Route ekspresif, form request bertipe, ORM bergaya Eloquent, token Sanctum, queue, WebSocket, dan
+server MCP, ditulis dalam Dart biasa dan dikompilasi AOT menjadi satu biner native. Daravel
+menyala dalam sekitar 14 ms, mendukung hot reload saat pengembangan, berjalan berdampingan di
+database Laravel yang sudah ada, dan diskalakan ke semua core CPU di satu server sebelum Anda
+butuh Redis, lalu beralih ke `daravel_redis` saat skala horizontal lintas server.
+
+Selama ini tim backend harus memilih di antara dua kutub: **framework dinamis** seperti Laravel
+di PHP (ergonomi yang sangat produktif dan fitur lengkap sejak awal, dibayar dengan galat tipe
+yang baru muncul saat runtime, beban per-request PHP-FPM, dan worker yang tertahan oleh stream
+panjang) atau **stack web sistem** di Rust dan Go (satu biner yang cepat dan hemat memori,
+dibayar dengan kerumitan borrow checker, siklus kompilasi yang lambat, atau ekosistem penuh
+boilerplate yang dirakit sendiri).
+
+**Daravel berdiri di titik puncak di antara keduanya.** Dibangun di atas Dart 3.14, Daravel
+mempertahankan kosakata, struktur direktori, serta kontrak wire dan database Laravel, dan
+menambahkan tipe statis yang sound dari route sampai database, hot reload yang mempertahankan
+state saat pengembangan, dan satu executable kode mesin AOT yang berdiri sendiri saat produksi.
+
+| Dimensi | Web dinamis (PHP / Laravel) | **Daravel (Dart AOT)** | Web sistem (Rust / Go) |
+| :-- | :-- | :-- | :-- |
+| **Sintaks dan ergonomi** | Ekspresif, ringkas, fitur lengkap | **API ekspresif bergaya Laravel, tanpa seremoni** | Lifetime dan trait bound (Rust) atau boilerplate berulang (Go) |
+| **Keamanan tipe** | Dinamis; analisis statis bersifat opsional | **Tipe sound saat kompilasi dari route sampai kolom** | Tipe ketat saat kompilasi |
+| **Siklus umpan balik** | Segar tiap simpan, tanpa cek kompilator | **Hot reload VM yang mempertahankan state dan lint IDE langsung** | Build ulang beberapa detik sampai menit |
+| **Artefak deployment** | Source tree, runtime PHP, PHP-FPM atau Octane | **Satu bundle native AOT (sekitar 14 ms sampai respons pertama, sekitar 11 MB idle)** | Satu biner native |
+| **Core dan state bersama** | Proses shared-nothing; lock dan limit butuh Redis | **Worker isolate di satu port dengan coordinator bawaan ber-lease di satu server, `daravel_redis` lintas server; tanpa data race, tanpa borrow checker** | Memori bersama di satu node juga (`DashMap`, `Moka`), di balik `Arc`/`RwLock` dan `Send + Sync + 'static` |
+| **SSE dan streaming AI** | Stream panjang menahan satu worker FPM | **Stream `async*` non-blocking dan server MCP bawaan** | Stream async native; protokol tingkat tinggi dirakit sendiri |
+| **Berdampingan dengan Laravel** | Asli | **Paritas wire dan database yang terkunci (Sanctum, `$2y$`, `Crypt`, queue)** | Ditulis ulang sendiri |
 
 > **Status.** Daravel stabil sejak `1.0.0`; rilis saat ini adalah
 > `<!-- release -->1.27.13<!-- /release -->`, dipublikasikan di
@@ -72,7 +94,9 @@ di satu port.
    supervisor yang menjalankan ulang worker yang crash, berhenti bila crash terus berulang, dan
    menuntaskan request yang sedang berjalan saat `SIGTERM`. Isolate coordinator menjaga atomic
    lock, cache `process`, dan rate limit fixed-window ala Laravel tetap benar di semua worker;
-   lease lokal menjauhkan route yang di-throttle dari jalur panas coordinator.
+   lease lokal menjauhkan route yang di-throttle dari jalur panas coordinator. State itu milik
+   satu server: lintas beberapa server atau container, store yang sama berpindah ke
+   `daravel_redis` atau database.
 4. **State request tetap di request-nya.** Setiap request, job, dan command berjalan di scope
    `Zone`-nya sendiri, dan facade (`Auth`, `DB`, `Cache`, `Log`) me-resolve dari scope itu.
    `DB.transaction` juga sadar zone: pemanggilan bersarang menjadi savepoint, job di queue dan
@@ -587,16 +611,13 @@ created lib/app/http/resources/post_resource.dart
 
 ## Roadmap
 
-| Tier | Cakupan | Status |
+| Tahap | Cakupan | Status |
 | :-- | :-- | :-- |
-| **0** | Kerangka berjalan: container, kernel HTTP, router, SQLite, migrasi, test client, CLI, CI | ✅ selesai |
-| **1** | S1 fondasi · S2 pengerasan HTTP · S3 routing · S4 validasi · S5 database · S6 ORM · S7 skema, seeding & generator · S8 auth · S9 multi-isolate & cache · S10 event, queue & scheduler · S11 resource, storage & observabilitas · S12 CLI (`new`, hot reload, `build --docker`, `doctor`, `openapi:generate`, `model:sync`, stub) · S13 toolkit testing, lint & test arsitektur | ✅ selesai |
-| **1** | S14 suite konformansi, suite keamanan, `parity.yaml`, harness benchmark, situs dokumentasi, template `api`/`minimal` → beta publik pertama, lalu **1.0.0** | ✅ selesai |
-| **1.x** | Dirilis setelah 1.0: lokalisasi, feature flag, SSE dan WebSocket, generator client Flutter, paket driver dan `db:transfer`, mail dan notifikasi, broadcasting untuk Laravel Echo, Redis dan Valkey (`daravel_redis`), role dan permission (`daravel_permission`), activity log (`daravel_activitylog`), query filter (`daravel_teorion`), session dan proteksi CSRF (`daravel_session`), penyimpanan yang kompatibel dengan S3 (`daravel_s3`), pencarian database (`daravel_scout`); terbaru **<!-- release -->1.27.13<!-- /release -->** | ✅ selesai |
-| **Rilis berikutnya** | Sudah ada di repositori ini, belum di pub.dev: `daravel_horizon` (supervisor dan dashboard queue), `daravel_reverb` (server WebSocket berprotokol Pusher dalam proses tersendiri, seperti Laravel Reverb), dan `daravel_reverb_client` (client Pusher untuk Dart dan Flutter, seperti Laravel Echo) | di repositori |
-| **2** | OpenTelemetry, view terkompilasi yang kompatibel dengan Blade; client database hanya di paket driver | direncanakan |
-| **daragic** | Generator dua arah Laravel ⇄ Daravel: introspeksi runtime → IR → proyek hasil generate, test yang dikonversi, differential replay | sudah didesain |
-| **Ekosistem** | Paket first-party di bawah `daravel-dev`: `daravel_socialite` (OAuth dan Sign in with Apple/Google), lalu `daravel_telescope` | direncanakan |
+| **0 & 1** | Fondasi inti, pengerasan HTTP, router radix, validasi (~50 rule), query builder & ORM SQLite/PostgreSQL/MySQL, migrasi/factory, auth Sanctum/JWT/Gate, supervisor multi-isolate & coordinator, event/queue/scheduler, OpenAPI 3.1, generator CLI, suite konformansi & keamanan → **1.0.0** | ✅ selesai |
+| **1.x** | Lokalisasi, feature flag, SSE & WebSocket, kolom/relasi/request bertipe (`Model.cols`, `Model.rels`, `FormRequest<T>`, `Mw.*`, `Routes.*`), `client:flutter`, `dartisan mcp:serve`, `adopt` & `route:diff`, replikasi WAL SQLite, Redis/Valkey, S3, session/CSRF, Scout (FTS & vector rerank SIMD), Pulse, Log Viewer, Permission, Activity Log, Media Library, Excel, Payments, LiveKit, Google, Teorion, Teobiefy; terbaru **<!-- release -->1.27.13<!-- /release -->** | ✅ selesai |
+| **Berikutnya (`1.28`)** | Sudah di `main`, belum di pub.dev: `daravel_mcp` (server `laravel/mcp` lewat Streamable HTTP & stdio), `daravel_horizon` (supervisor & dashboard queue multi-isolate), `daravel_reverb` & `daravel_reverb_client` (server Pusher mandiri & klien Echo Dart/Flutter), `daravel_lints_plugin` (plugin analyzer IDE langsung). Sedang dikerjakan untuk rilis yang sama: validator `InputPath` kanonis dan batas waktu untuk soket terpapar | di `main` / dikerjakan |
+| **DX & Tooling** | Codegen `part` bebas boilerplate (`*.daravel.dart`) agar berkas model/request tetap bersih, *primary constructors* Dart 3.14 di stub generator, migrasi otomatis `fix_data.yaml`, serta cache kernel/biner agar `dartisan` & launcher MCP menyala sub-detik | direncanakan |
+| **Runtime & Ekosistem** | Klien `Http` keluar v2 berbasis stream (stream, multipart & rantai `CancellationToken` ujung-ke-ujung untuk proxy AI/LLM), `daravel_otel` (OpenTelemetry `traceparent`), `daravel_socialite`, `daravel_telescope`, dan pemisahan penuh driver database dari core (`2.0`) | direncanakan |
 
 ## Dokumentasi
 
@@ -610,8 +631,8 @@ ada di [CHANGELOG.md](CHANGELOG.md).
 
 ## Proses desain
 
-Desain didokumentasikan sebelum dibangun. Arsitektur, spesifikasi modul, generator
-Laravel ⇄ Daravel (`daragic`), dan rencana per slice ada di blueprint maintainer, dengan keputusan
+Desain didokumentasikan sebelum dibangun. Arsitektur, spesifikasi modul, dan rencana per
+slice ada di blueprint maintainer, dengan keputusan
 dicatat sebagai ADR yang mengikat. Komentar kode merujuknya sebagai `BLUEPRINT_V2 §…` dan
 `ADR-…`. Keputusan yang paling diandalkan runtime (state scope, supervisor beserta worker-nya, dan
 default untuk koeksistensi dengan Laravel) dituliskan di [`docs/adr`](docs/adr/README.md).
@@ -669,7 +690,8 @@ Bila Anda menemukan kerentanan keamanan, laporkan secara privat seperti dijelask
 ## Lisensi & merek dagang
 
 Daravel adalah perangkat lunak open-source berlisensi [MIT](LICENSE). Kode yang dihasilkan
-`dartisan` (`new`, `make:*`, `model:sync`) atau `daragic` di proyek Anda sepenuhnya milik Anda,
+`dartisan` (`new`, `make:*`, `model:sync`, `request:sync`, `names:sync`, `client:flutter`) di
+proyek Anda sepenuhnya milik Anda,
 tanpa batasan lisensi tambahan.
 Teks dan logika yang mengikuti Laravel dan Spatie, beserta lisensi MIT
 keduanya, dicantumkan di [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

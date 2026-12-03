@@ -81,6 +81,12 @@ user and the `--path` routes cannot reach it. Before you publish a number,
 say what produced it: the machine, whether the load generator shared it,
 and how many rounds.
 
+These numbers are one server's: the coordinator behind throttles, locks and
+the `process` cache runs in the same process. Behind several replicas those
+stores are of the `cluster` scope (`daravel_redis` or the database, see
+[Architecture](architecture.md)), and each call to them costs a network
+round trip that this benchmark does not measure.
+
 ## Against Laravel
 
 Daravel against Laravel 12 (Octane and classic) on the same scenarios,
