@@ -1,4 +1,4 @@
-<!-- source: orm.md sha256:bb0dfc502e76 -->
+<!-- source: orm.md sha256:347443c603ec -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -59,6 +59,21 @@ di PostgreSQL kolom `timestamp` adalah `DateTime`, sedangkan di SQLite dan
 MySQL kolom itu butuh `Cast.dateTime`. Kolom `decimal` tanpa cast bertipe
 `Object?`, karena MySQL mengembalikannya sebagai string dan SQLite sebagai
 angka; `Cast.decimalString(2)` menjadikannya `String` di semua database.
+
+`Cast.dateTime` dan `Cast.date` menulis `DateTime` dalam format kolom, dalam
+UTC, dan juga string tanggal, seperti `setAttribute` di Laravel untuk
+atribut tanggal: string ISO-8601 yang diberikan `Model.toJson`
+(`2024-01-03T17:15:24.000000Z`) dan bentuk SQL disimpan sebagai
+`2024-01-03 17:15:24` (`Cast.date` menyimpan `2024-01-03`), sehingga client
+bisa mengirim kembali apa yang diambilnya. Pecahan detik dibuang, dan offset
+dikonversi ke UTC (`…T17:15:24+07:00` disimpan sebagai `10:15:24`),
+sedangkan Laravel menyimpan waktunya seperti tertulis. String yang bukan
+tanggal seperti itu, atau bukan tanggal yang nyata (`tomorrow`,
+`2024-02-30`, offset seperti `+99:99`), ditulis apa adanya dan diserahkan ke
+database; Laravel mengurai lebih banyak bentuk dan melempar exception untuk
+sisanya. Ini berlaku untuk atribut model (`create`, `fill`, `update` pada
+instance): `ModelQuery.update(values)` menulis nilai yang diberikan
+kepadanya.
 
 `attributes:` adalah `$attributes` dari Laravel: nilai bawaan yang dimiliki
 setiap model baru (`attributes: {'status': 'draft'}`, nilai tersimpan sebelum
