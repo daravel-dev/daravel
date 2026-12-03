@@ -232,6 +232,61 @@ DateTime? _parseStringDate(String raw) {
         );
 }
 
+/// A date, or a date and a time, as the framework writes and reads them:
+/// ISO-8601 (`2024-01-03T17:15:24.000000Z`, what `Model.toJson` gives) or
+/// the SQL form (`2024-01-03 17:15:24`), with a fraction of up to nine
+/// digits and, after a time, `Z` or an offset (`+07:00`, `+0700`).
+final RegExp _dateString = RegExp(
+  r'^(\d{4})-(\d{2})-(\d{2})'
+  r'(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?'
+  r'(Z|[+-]\d{2}:?\d{2})?)?$',
+);
+
+/// The instant a date string names, for a date cast that writes it: null
+/// for a string that is not of the form above, names no real date
+/// (`2024-02-30`, `24:00:00`, an offset past fourteen hours) or lies
+/// outside the years 1 to 9999; the cast leaves those to the database.
+///
+/// A string without a zone is read as UTC, one with an offset is the
+/// instant it names. Nothing here reads the machine's time zone.
+DateTime? _dateOfString(String raw) {
+  final match = _dateString.firstMatch(raw.trim());
+  if (match == null) {
+    return null;
+  }
+  int part(int group) => int.parse(match.group(group) ?? '0');
+  final wall = DateTime.utc(
+    part(1),
+    part(2),
+    part(3),
+    part(4),
+    part(5),
+    part(6),
+  );
+  if (wall.year != part(1) ||
+      wall.month != part(2) ||
+      wall.day != part(3) ||
+      wall.hour != part(4) ||
+      wall.minute != part(5) ||
+      wall.second != part(6)) {
+    return null;
+  }
+  var instant = wall;
+  final zone = match.group(7);
+  if (zone != null && zone != 'Z') {
+    final hours = int.parse(zone.substring(1, 3));
+    final minutes = int.parse(zone.substring(zone.length - 2));
+    if (hours > 14 || minutes > 59 || (hours == 14 && minutes > 0)) {
+      return null;
+    }
+    final offset = Duration(hours: hours, minutes: minutes);
+    instant = zone.startsWith('-') ? wall.add(offset) : wall.subtract(offset);
+  }
+  return wall.year < 1 || instant.year < 1 || instant.year > 9999
+      ? null
+      : instant;
+}
+
 /// Reads and writes [DateTime] values in UTC.
 final class DateTimeCast extends Cast {
   /// The datetime cast; use [Cast.dateTime].
@@ -242,7 +297,10 @@ final class DateTimeCast extends Cast {
   Object? set(Object? value) => switch (value) {
     null => null,
     DateTime() => formatDateTime(value),
-    String() => value,
+    String() => switch (_dateOfString(value)) {
+      null => value,
+      final date => formatDateTime(date),
+    },
     _ => value,
   };
 }
@@ -263,6 +321,10 @@ final class DateCast extends Cast {
   Object? set(Object? value) => switch (value) {
     null => null,
     DateTime() => formatDate(value),
+    String() => switch (_dateOfString(value)) {
+      null => value,
+      final date => formatDate(date),
+    },
     _ => value,
   };
 }
