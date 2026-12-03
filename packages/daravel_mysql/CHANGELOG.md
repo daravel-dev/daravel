@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.27.13
+
+- Version aligned with Daravel 1.27.13; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+## 1.27.12
+
+- Version aligned with Daravel 1.27.12; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+## 1.27.11
+
+A patch; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+- The driver warns, once when its pool opens, about a session that follows the server (`DB_TIMEZONE` is not set) and is not at UTC: Daravel writes and reads dates as UTC, and the server converts a `TIMESTAMP` from the session time zone when storing it. The session time zone itself is unchanged (the server's unless `DB_TIMEZONE` is set); Daravel 1.28.0 sets it to `+00:00` by default.
+- New public names, all members of `MySqlDriver`: the constructor parameter `onWarning`, and the static `sessionOffsetQuery`, `sessionOffsetOf`, `offsetText`, `sessionOffsetWarning` and `warnOfSessionOffset`.
+
 ## 1.27.10
 
 - Version aligned with Daravel 1.27.10; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).

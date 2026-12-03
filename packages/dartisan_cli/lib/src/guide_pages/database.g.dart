@@ -20,8 +20,9 @@ using several databases at once.
 
 On MySQL, results read as in Laravel (`TINYINT(1)` as `0`/`1`, `DECIMAL` and
 `JSON` as strings, dates as `Y-m-d H:i:s`), and the session time zone is the
-server's unless `DB_TIMEZONE` is set, so `TIMESTAMP` columns read the same
-from both frameworks. MySQL 8.4 and MariaDB 11 run in CI on every commit.
+server's unless `DB_TIMEZONE` is set, as in Laravel: see
+[Session time zone](#session-time-zone) for what that means for `TIMESTAMP`
+columns. MySQL 8.4 and MariaDB 11 run in CI on every commit.
 Every query is built by a grammar with bound values; identifiers are quoted.
 
 Laravel sets `sql_mode` on each MySQL connection from the connection's
@@ -43,6 +44,90 @@ not reset a connection when it comes back: the next request that borrows
 it gets the value. Scope it to a transaction instead (`SET LOCAL` on
 PostgreSQL inside `DB.transaction`), or, on MySQL, set it on every
 connection with `initCommands` or `onConnectionOpen`.
+
+### Session time zone
+
+Daravel writes and reads every date as UTC. MySQL and MariaDB convert a
+`TIMESTAMP` from the session time zone to UTC when they store it and back
+when they read it; a `DATETIME` is kept as written. The session time zone is
+the server's unless `DB_TIMEZONE` is set, so on a server whose `time_zone`
+is not UTC (often `SYSTEM`, the host's clock zone) each `TIMESTAMP` Daravel
+writes is stored off by the server's offset: seven hours before the real
+instant on a server at UTC+07:00. Daravel reads its own rows back unchanged,
+so nothing looks wrong until something else reads them: a client in another
+session time zone, a report, a server moved to another zone. A `TIMESTAMP`
+the server fills itself (`CURRENT_TIMESTAMP`) holds the real instant, and
+Daravel reads it shifted by the offset.
+
+When the pool opens and `DB_TIMEZONE` is not set, the driver asks the
+session for its offset from UTC and writes a warning to standard error when
+it is not zero. `dartisan doctor` shows the offset as a notice, whatever
+`DB_TIMEZONE` is. Both read the offset of that moment: in a zone with
+daylight saving time a session can be at UTC in winter and an hour off in
+summer.
+
+For a new database, set `DB_TIMEZONE=+00:00`. A Laravel application that
+shares the database stores the same `TIMESTAMP` instants when its
+connection's `'timezone'` matches its `app.timezone`: `'timezone' =>
+'+00:00'` for the default `UTC`. Without that key Laravel's session follows
+the server too: with `app.timezone` at `UTC` it shifts a `TIMESTAMP` as
+Daravel does, and with `app.timezone` at the server's zone it stores the
+real instant where Daravel does not. A `DATETIME` holds what each
+application wrote, so the two agree on it only when `app.timezone` is `UTC`.
+
+A database that already holds rows written in a session that was not at UTC
+keeps their shift: after `DB_TIMEZONE=+00:00` those rows read off by the old
+offset. Correcting them is a data migration to plan table by table, with the
+application stopped, after a backup and a trial on a copy, before the
+application starts with the new setting. The conversion itself, for the
+`TIMESTAMP` columns the application wrote:
+
+```sql
+SET time_zone = '+00:00';
+UPDATE orders
+SET created_at = CONVERT_TZ(created_at, '+00:00', '+07:00'),
+    updated_at = CONVERT_TZ(updated_at, '+00:00', '+07:00');
+```
+
+The last argument is the time zone the session had: its offset, or, for a
+zone with daylight saving time, its name (`'Europe/Berlin'`), because the
+shift then differs by season; dates in the hour such a zone skips in spring
+cannot be restored exactly. Before running it on a table:
+
+- `CONVERT_TZ` answers `NULL` for a zone name until the server's time zone
+  tables are loaded, and for a zero date (`0000-00-00 00:00:00`). The
+  `UPDATE` would store that `NULL` in a nullable column; in a `NOT NULL`
+  column it fails, stores a zero date or stores the time of the correction,
+  as the server is set up. `SELECT COUNT(*) FROM orders WHERE created_at IS
+  NOT NULL AND CONVERT_TZ(created_at, '+00:00', '+07:00') IS NULL` must
+  answer `0`, for every column to correct.
+- The statement shifts every value it converts. Values that hold the real
+  instant already must not be converted: those the server filled
+  (`CURRENT_TIMESTAMP`, a column default), and those written by an
+  application whose session matched its dates (a Laravel application with
+  `app.timezone` at the server's zone). Where one row holds both kinds,
+  convert each column in a statement of its own, with its own `WHERE`.
+- A column declared `ON UPDATE CURRENT_TIMESTAMP`, a `TIMESTAMP` or a
+  `DATETIME`, that a statement does not set is overwritten with the time of
+  the correction: set it to itself in every statement
+  (`synced_at = synced_at`). Read `SHOW CREATE TABLE` for every table: the
+  first `TIMESTAMP` column of a table created while
+  `explicit_defaults_for_timestamp` was off is such a column without having
+  been declared so, and stays one after the server is upgraded.
+
+A `DATETIME` the application wrote was never shifted and is not corrected.
+A `DATETIME` the server fills (`DEFAULT CURRENT_TIMESTAMP`, `NOW()`) holds
+the session's local time: after the change its new values are UTC and the
+old ones are not, so the old ones are converted the other way,
+`CONVERT_TZ(col, '+07:00', '+00:00')`; in a zone with daylight saving time,
+the hour repeated in autumn cannot be told apart.
+
+Daravel 1.28.0 sets the session to `+00:00` when `DB_TIMEZONE` is not set.
+To keep today's behaviour across that upgrade until the rows are corrected,
+set `DB_TIMEZONE` to the time zone the session has now: what
+`SELECT @@session.time_zone` answers the application's database user on a
+connection that sets no time zone itself (`SYSTEM`, an offset or a zone
+name). That also ends the driver's warning.
 
 ## Drivers and connections
 

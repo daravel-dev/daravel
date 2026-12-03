@@ -1,3 +1,0 @@
-### Fixed
-
-- A `QueryException`, or `UniqueConstraintViolationException`, for a statement the driver failed without a stack trace is thrown with the stack trace of the call that ran the query and the callers awaiting it, where it was thrown with an empty one. The MySQL and MariaDB driver fails a statement the server refuses that way, so an error report said which SQL failed but not which code ran it. A stack trace the driver does give is kept as before. As in any asynchronous trace, a caller that hands the future on without awaiting it is not listed, and in a zone that wraps callbacks the trace ends at the framework's call.
