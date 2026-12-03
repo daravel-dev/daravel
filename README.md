@@ -50,7 +50,7 @@ what makes Laravel loved and adds what only Dart can offer: one native executabl
 from the route to the database, and every CPU core on one port.
 
 > **Status.** Daravel is stable since `1.0.0`; the current release is
-> `<!-- release -->1.27.10<!-- /release -->`, published on
+> `<!-- release -->1.27.13<!-- /release -->`, published on
 > [pub.dev](https://pub.dev/packages/daravel) by the verified publisher
 > `framework.daravel.dev`. The Dart API follows SemVer on the `1.x` line; the Laravel-facing
 > formats are locked by the conformance suite.
@@ -585,7 +585,7 @@ created lib/app/http/resources/post_resource.dart
 | **0** | Walking skeleton: container, HTTP kernel, router, SQLite, migrations, test client, CLI, CI | ✅ done |
 | **1** | S1 foundation · S2 HTTP hardening · S3 routing · S4 validation · S5 database · S6 ORM · S7 schema, seeding & generators · S8 auth · S9 multi-isolate & cache · S10 events, queue & scheduler · S11 resources, storage & observability · S12 CLI (`new`, hot reload, `build --docker`, `doctor`, `openapi:generate`, `model:sync`, stubs) · S13 testing toolkit, lints & architecture tests | ✅ done |
 | **1** | S14 conformance suite, security suite, `parity.yaml`, benchmark harness, documentation site, `api`/`minimal` templates → first public beta, then **1.0.0** | ✅ done |
-| **1.x** | Released after 1.0: localization, feature flags, SSE and WebSockets, the Flutter client generator, driver packages and `db:transfer`, mail and notifications, Laravel Echo broadcasting, Redis and Valkey (`daravel_redis`), roles and permissions (`daravel_permission`), an activity log (`daravel_activitylog`), query filters (`daravel_teorion`), sessions and CSRF protection (`daravel_session`), S3-compatible storage (`daravel_s3`), database search (`daravel_scout`); latest **<!-- release -->1.27.10<!-- /release -->** | ✅ done |
+| **1.x** | Released after 1.0: localization, feature flags, SSE and WebSockets, the Flutter client generator, driver packages and `db:transfer`, mail and notifications, Laravel Echo broadcasting, Redis and Valkey (`daravel_redis`), roles and permissions (`daravel_permission`), an activity log (`daravel_activitylog`), query filters (`daravel_teorion`), sessions and CSRF protection (`daravel_session`), S3-compatible storage (`daravel_s3`), database search (`daravel_scout`); latest **<!-- release -->1.27.13<!-- /release -->** | ✅ done |
 | **Next release** | Already in this repository, not on pub.dev yet: `daravel_horizon` (queue supervisor and dashboard), `daravel_reverb` (a Pusher-protocol WebSocket server in a process of its own, like Laravel Reverb) and `daravel_reverb_client` (a Pusher client for Dart and Flutter, like Laravel Echo) | in the repository |
 | **2** | OpenTelemetry, Blade-compatible compiled views; database clients only in the driver packages | planned |
 | **daragic** | Bidirectional Laravel ⇄ Daravel generator: runtime introspection → IR → generated project, converted tests, differential replay | designed |
