@@ -1,4 +1,4 @@
-<!-- source: database.md sha256:ece739490fe0 -->
+<!-- source: database.md sha256:7ddbcd7f83f8 -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -91,31 +91,32 @@ menjalankannya pada sebuah tabel:
 
 - `CONVERT_TZ` menjawab `NULL` untuk nama zona selama tabel time zone di
   server belum dimuat, dan untuk tanggal nol (`0000-00-00 00:00:00`).
-  `UPDATE` akan menyimpan `NULL` itu, atau, pada `TIMESTAMP` `NOT NULL` di
-  server dengan `explicit_defaults_for_timestamp` mati, waktu koreksi.
-  `SELECT COUNT(*) FROM orders WHERE created_at IS NOT NULL AND
-  CONVERT_TZ(created_at, '+00:00', '+07:00') IS NULL` harus menjawab `0`,
-  untuk setiap kolom yang dikoreksi.
-- Statement itu menggeser setiap nilai yang di-set-nya. Nilai yang sudah
-  menyimpan waktu sebenarnya tidak boleh di-set: nilai yang diisi server
+  `UPDATE` akan menyimpan `NULL` itu di kolom nullable; di kolom `NOT NULL`
+  statement itu gagal, menyimpan tanggal nol, atau menyimpan waktu koreksi,
+  tergantung setting server. `SELECT COUNT(*) FROM orders WHERE created_at
+  IS NOT NULL AND CONVERT_TZ(created_at, '+00:00', '+07:00') IS NULL` harus
+  menjawab `0`, untuk setiap kolom yang dikoreksi.
+- Statement itu menggeser setiap nilai yang dikonversinya. Nilai yang sudah
+  menyimpan waktu sebenarnya tidak boleh dikonversi: nilai yang diisi server
   (`CURRENT_TIMESTAMP`, default kolom), dan nilai yang ditulis aplikasi yang
   session-nya sesuai dengan tanggalnya (aplikasi Laravel dengan
   `app.timezone` sama dengan zona server). Bila satu baris memuat kedua
-  jenis, koreksi tiap kolom dalam statement tersendiri, dengan `WHERE`-nya
+  jenis, konversi tiap kolom dalam statement tersendiri, dengan `WHERE`-nya
   sendiri.
 - Kolom yang dideklarasikan `ON UPDATE CURRENT_TIMESTAMP`, baik `TIMESTAMP`
   maupun `DATETIME`, yang tidak di-set oleh sebuah statement ditimpa dengan
   waktu koreksi: set kolom itu ke dirinya sendiri di setiap statement
-  (`synced_at = synced_at`). Di server dengan
-  `explicit_defaults_for_timestamp` mati, kolom `TIMESTAMP` pertama sebuah
-  tabel adalah kolom seperti itu tanpa dideklarasikan; `SHOW CREATE TABLE`
-  menampilkannya.
+  (`synced_at = synced_at`). Baca `SHOW CREATE TABLE` untuk setiap tabel:
+  kolom `TIMESTAMP` pertama pada tabel yang dibuat saat
+  `explicit_defaults_for_timestamp` mati adalah kolom seperti itu tanpa
+  pernah dideklarasikan, dan tetap begitu setelah server di-upgrade.
 
 `DATETIME` yang ditulis aplikasi tidak pernah bergeser dan tidak dikoreksi.
 `DATETIME` yang diisi server (`DEFAULT CURRENT_TIMESTAMP`, `NOW()`)
 menyimpan waktu lokal session: setelah perubahan, nilai barunya UTC
 sedangkan nilai lama tidak, jadi nilai lama dikonversi ke arah sebaliknya,
-`CONVERT_TZ(col, '+07:00', '+00:00')`.
+`CONVERT_TZ(col, '+07:00', '+00:00')`; di zona dengan daylight saving time,
+jam yang berulang di musim gugur tidak bisa dibedakan.
 
 Daravel 1.28.0 men-set session ke `+00:00` bila `DB_TIMEZONE` tidak di-set.
 Untuk mempertahankan perilaku sekarang saat upgrade itu sampai baris

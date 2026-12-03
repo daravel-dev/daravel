@@ -83,30 +83,31 @@ cannot be restored exactly. Before running it on a table:
 
 - `CONVERT_TZ` answers `NULL` for a zone name until the server's time zone
   tables are loaded, and for a zero date (`0000-00-00 00:00:00`). The
-  `UPDATE` would store that `NULL`, or, in a `NOT NULL` `TIMESTAMP` on a
-  server with `explicit_defaults_for_timestamp` off, the time of the
-  correction. `SELECT COUNT(*) FROM orders WHERE created_at IS NOT NULL AND
-  CONVERT_TZ(created_at, '+00:00', '+07:00') IS NULL` must answer `0`, for
-  every column to correct.
-- The statement shifts every value it sets. Values that hold the real
-  instant already must not be set: those the server filled
+  `UPDATE` would store that `NULL` in a nullable column; in a `NOT NULL`
+  column it fails, stores a zero date or stores the time of the correction,
+  as the server is set up. `SELECT COUNT(*) FROM orders WHERE created_at IS
+  NOT NULL AND CONVERT_TZ(created_at, '+00:00', '+07:00') IS NULL` must
+  answer `0`, for every column to correct.
+- The statement shifts every value it converts. Values that hold the real
+  instant already must not be converted: those the server filled
   (`CURRENT_TIMESTAMP`, a column default), and those written by an
   application whose session matched its dates (a Laravel application with
   `app.timezone` at the server's zone). Where one row holds both kinds,
-  correct each column in a statement of its own, with its own `WHERE`.
+  convert each column in a statement of its own, with its own `WHERE`.
 - A column declared `ON UPDATE CURRENT_TIMESTAMP`, a `TIMESTAMP` or a
   `DATETIME`, that a statement does not set is overwritten with the time of
   the correction: set it to itself in every statement
-  (`synced_at = synced_at`). On a server with
-  `explicit_defaults_for_timestamp` off, the first `TIMESTAMP` column of a
-  table is such a column without being declared so; `SHOW CREATE TABLE`
-  shows it.
+  (`synced_at = synced_at`). Read `SHOW CREATE TABLE` for every table: the
+  first `TIMESTAMP` column of a table created while
+  `explicit_defaults_for_timestamp` was off is such a column without having
+  been declared so, and stays one after the server is upgraded.
 
 A `DATETIME` the application wrote was never shifted and is not corrected.
 A `DATETIME` the server fills (`DEFAULT CURRENT_TIMESTAMP`, `NOW()`) holds
 the session's local time: after the change its new values are UTC and the
 old ones are not, so the old ones are converted the other way,
-`CONVERT_TZ(col, '+07:00', '+00:00')`.
+`CONVERT_TZ(col, '+07:00', '+00:00')`; in a zone with daylight saving time,
+the hour repeated in autumn cannot be told apart.
 
 Daravel 1.28.0 sets the session to `+00:00` when `DB_TIMEZONE` is not set.
 To keep today's behaviour across that upgrade until the rows are corrected,
