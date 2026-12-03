@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.27.11
+
+A patch; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+- `dartisan doctor` shows the session time zone of a MySQL or MariaDB connection as a notice when it is not UTC; the notice does not fail `doctor --production`.
+- `dartisan route:list`, the routes of `dartisan mcp:serve` and `dartisan daragic:export` list the middleware that run on a route: what `withoutMiddleware` leaves out is not listed.
+- `dartisan client:flutter` marks an operation as needing a token when a middleware group brings in `auth`.
+- New public name: the function `mysqlSessionTimeZoneCheck`.
+
 ## 1.27.10
 
 - Version aligned with Daravel 1.27.10; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
