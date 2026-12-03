@@ -525,7 +525,7 @@ final class DaragicExportCommand extends DaravelCommand {
 
   @override
   String get description =>
-      'Export the application model (DAM) for daragic (routes, models, ...).';
+      'Deprecated, removed in 2.0: export the application model (DAM).';
 
   /// Not listed by `dartisan list` or the help: the command is deprecated.
   @override
