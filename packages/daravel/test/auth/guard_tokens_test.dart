@@ -81,6 +81,40 @@ final class CreateVaultTokens extends Migration {
       schema.dropIfExists('vault_tokens');
 }
 
+/// A guard that asks a guard of its own name and decides itself: nobody
+/// with the header `x-refuse`, the member whose id is in `x-as`, otherwise
+/// the user of the guard it wraps.
+final class WrappingGuard extends RequestGuard<Member> {
+  WrappingGuard({
+    required super.name,
+    required this.inner,
+    this.setsFirst = false,
+  });
+
+  final TokenGuard<Member> inner;
+
+  /// Whether it sets the inner guard's user on itself before it decides.
+  final bool setsFirst;
+
+  @override
+  Future<Member?> resolveUser(Request request) async {
+    final real = await inner.user();
+    if (real == null) {
+      return null;
+    }
+    if (setsFirst) {
+      setUser(real);
+    }
+    if (request.header('x-refuse') != null) {
+      return null;
+    }
+    final other = request.header('x-as');
+    return other == null
+        ? real
+        : await inner.provider!.retrieveById(int.parse(other));
+  }
+}
+
 /// A guard of an application that keeps a token of its own: the value of
 /// the header `x-<name>`, for the member whose id follows the `:`.
 final class HeaderGuard extends RequestGuard<Member> {
@@ -1546,6 +1580,71 @@ void main() {
         api.forgetUser();
         expect(principalOf(await api.user()), named('pat-ana').principal);
         expect(await api.tokenCan('*'), isTrue);
+      });
+    });
+  });
+
+  group('a guard that asks a guard of its own name decides', () {
+    late TokenGuard<Member> inner;
+
+    WrappingGuard wrapping({required bool setsFirst}) {
+      inner = TokenGuard<Member>(
+        name: 'wrapped',
+        provider: ModelUserProvider<Member>(Member.definition),
+      );
+      return WrappingGuard(name: 'wrapped', inner: inner, setsFirst: setsFirst);
+    }
+
+    for (final setsFirst in [false, true]) {
+      final how = setsFirst ? ', having set that user on itself' : '';
+
+      test('the user of the guard it wraps$how: with its token', () async {
+        final guard = wrapping(setsFirst: setsFirst);
+        await request(named('pat-ana'), () async {
+          expect(principalOf(await guard.user()), named('pat-ana').principal);
+          expect(await guard.check(), isTrue);
+          expect(held('wrapped'), 'pat-ana');
+          expect((await inner.currentAccessToken())?.name, 'pat-ana');
+        });
+      });
+
+      test('nobody$how: a guest, without the token', () async {
+        final guard = wrapping(setsFirst: setsFirst);
+        await request(named('pat-ana'), () async {
+          expect(await guard.user(), isNull);
+          expect(await guard.check(), isFalse);
+          expect(await guard.user(), isNull, reason: 'asked again');
+          expect(held('wrapped'), isNull);
+          expect(await inner.user(), isNull);
+          expect(await inner.currentAccessToken(), isNull);
+          expect(await inner.tokenCan('*'), isFalse);
+          expect(await inner.revokeCurrent(), 0);
+        }, headers: {'x-refuse': '1'});
+      });
+
+      test('another user$how: that user, without the token', () async {
+        final guard = wrapping(setsFirst: setsFirst);
+        final bo = await app.run(
+          () async =>
+              (await Member.definition.query().where('name', 'Bo').first())!,
+        );
+        await request(named('pat-ana'), () async {
+          expect(principalOf(await guard.user()), principalOf(bo));
+          expect(principalOf(await guard.user()), principalOf(bo));
+          expect(held('wrapped'), isNull);
+          expect(principalOf(await inner.user()), principalOf(bo));
+          expect(await inner.currentAccessToken(), isNull);
+          expect(await inner.tokenCan('*'), isFalse);
+          expect(await inner.revokeCurrent(), 0);
+        }, headers: {'x-as': '${bo.authIdentifier}'});
+      });
+    }
+
+    test('a request without a token: a guest', () async {
+      final guard = wrapping(setsFirst: false);
+      await request(named('nothing'), () async {
+        expect(await guard.user(), isNull);
+        expect(held('wrapped'), isNull);
       });
     });
   });
