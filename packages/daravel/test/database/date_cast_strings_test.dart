@@ -38,6 +38,12 @@ void main() {
       '2024-01-03T17:15:24+0700': '2024-01-03 10:15:24',
       '2024-01-03T23:30:00-05:00': '2024-01-04 04:30:00',
       '2024-02-29T12:00:00Z': '2024-02-29 12:00:00',
+      // The widest real offsets, and the first and last years.
+      '2024-01-03T17:15:24+14:00': '2024-01-03 03:15:24',
+      '2024-01-03T00:30:00-12:00': '2024-01-03 12:30:00',
+      '2024-01-03T17:15:24.123456789Z': '2024-01-03 17:15:24',
+      '0001-01-01 00:00:00': '0001-01-01 00:00:00',
+      '9999-12-31T23:59:59Z': '9999-12-31 23:59:59',
     };
     for (final MapEntry(key: given, value: stored) in written.entries) {
       test('"$given"', () {
@@ -73,6 +79,22 @@ void main() {
       '2024-01-03Z',
       '12024-01-03',
       '2024-01-03 17:15:24; DROP TABLE events',
+      // An offset that is none, or not written in full.
+      '2024-01-03T17:15:24+07',
+      '2024-01-03T17:15:24+99:99',
+      '2024-01-03T23:59:59+00:60',
+      '2024-01-03T17:15:24+14:01',
+      '2024-01-03T17:15:24-15:00',
+      // A fraction too long, or not after a dot; a space before the zone.
+      '2024-01-03T17:15:24.1234567890Z',
+      '2024-01-03T17:15:24,5Z',
+      '2024-01-03T17:15:24 Z',
+      '2024-01-03T17:15:24Z trailing',
+      // Outside the years 1 to 9999, before or after the offset.
+      '0000-01-01 00:00:00',
+      '0000-12-31T23:00:00-02:00',
+      '0001-01-01T00:00:00+07:00',
+      '9999-12-31T23:59:59-00:01',
     ]) {
       test('"$given"', () {
         expect(Cast.dateTime.set(given), given);
@@ -92,6 +114,25 @@ void main() {
     test('leaves a string it does not read as it is', () {
       for (final given in ['', 'tomorrow', '2024-02-30', '20240103']) {
         expect(Cast.date.set(given), given);
+      }
+    });
+  });
+
+  group('a string without a zone', () {
+    test('keeps its wall time on every hour of every day, whatever the '
+        'time zone of the machine', () {
+      // The days daylight saving time starts and ends in Europe and the
+      // United States: no hour is skipped or moved.
+      for (final day in [
+        '2024-03-10',
+        '2024-03-31',
+        '2024-10-27',
+        '2024-11-03',
+      ]) {
+        for (var hour = 0; hour < 24; hour++) {
+          final time = '${hour.toString().padLeft(2, '0')}:30:00';
+          expect(Cast.dateTime.set('${day}T$time'), '$day $time');
+        }
       }
     });
   });

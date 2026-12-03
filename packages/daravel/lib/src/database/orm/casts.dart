@@ -234,21 +234,23 @@ DateTime? _parseStringDate(String raw) {
 
 /// A date, or a date and a time, as the framework writes and reads them:
 /// ISO-8601 (`2024-01-03T17:15:24.000000Z`, what `Model.toJson` gives) or
-/// the SQL form (`2024-01-03 17:15:24`), with an optional `Z` or `+hh:mm`.
+/// the SQL form (`2024-01-03 17:15:24`), with a fraction of up to nine
+/// digits and, after a time, `Z` or an offset (`+07:00`, `+0700`).
 final RegExp _dateString = RegExp(
   r'^(\d{4})-(\d{2})-(\d{2})'
   r'(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?'
-  r'(?:Z|[+-]\d{2}:?\d{2})?)?$',
+  r'(Z|[+-]\d{2}:?\d{2})?)?$',
 );
 
 /// The instant a date string names, for a date cast that writes it: null
-/// for a string that is not of the form above or names no real date
-/// (`2024-02-30`, `24:00:00`), which the cast then leaves to the database.
+/// for a string that is not of the form above, names no real date
+/// (`2024-02-30`, `24:00:00`, an offset past fourteen hours) or lies
+/// outside the years 1 to 9999; the cast leaves those to the database.
+///
 /// A string without a zone is read as UTC, one with an offset is the
-/// instant it names.
+/// instant it names. Nothing here reads the machine's time zone.
 DateTime? _dateOfString(String raw) {
-  final text = raw.trim();
-  final match = _dateString.firstMatch(text);
+  final match = _dateString.firstMatch(raw.trim());
   if (match == null) {
     return null;
   }
@@ -269,7 +271,20 @@ DateTime? _dateOfString(String raw) {
       wall.second != part(6)) {
     return null;
   }
-  return _parseStringDate(text);
+  var instant = wall;
+  final zone = match.group(7);
+  if (zone != null && zone != 'Z') {
+    final hours = int.parse(zone.substring(1, 3));
+    final minutes = int.parse(zone.substring(zone.length - 2));
+    if (hours > 14 || minutes > 59 || (hours == 14 && minutes > 0)) {
+      return null;
+    }
+    final offset = Duration(hours: hours, minutes: minutes);
+    instant = zone.startsWith('-') ? wall.add(offset) : wall.subtract(offset);
+  }
+  return wall.year < 1 || instant.year < 1 || instant.year > 9999
+      ? null
+      : instant;
 }
 
 /// Reads and writes [DateTime] values in UTC.
