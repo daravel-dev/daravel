@@ -59,6 +59,20 @@ MySQL it needs `Cast.dateTime`. A `decimal` column without a cast is
 `Object?`, because MySQL returns it as a string and SQLite as a number;
 `Cast.decimalString(2)` makes it a `String` on every database.
 
+`Cast.dateTime` and `Cast.date` write a `DateTime` in the column's format,
+in UTC, and a date string as well, as Laravel's `setAttribute` does for a
+date attribute: the ISO-8601 string `Model.toJson` gives
+(`2024-01-03T17:15:24.000000Z`) and the SQL form are stored as
+`2024-01-03 17:15:24` (`Cast.date` stores `2024-01-03`), so a client can
+send back what it fetched. A fraction of a second is dropped, and an offset
+is converted to UTC (`…T17:15:24+07:00` is stored as `10:15:24`), where
+Laravel keeps the time as written. A string that is not such a date, or
+names no real one (`tomorrow`, `2024-02-30`, an offset such as `+99:99`), is
+written as it is and left to the database; Laravel parses more forms and
+throws for the rest. This is the model's attributes (`create`, `fill`,
+`update` on an instance): `ModelQuery.update(values)` writes the values it
+is given.
+
 `attributes:` is Laravel's `$attributes`: default values every new model
 starts with (`attributes: {'status': 'draft'}`, stored values before casts).
 `create()` inserts them and the model reads them at once. A database
