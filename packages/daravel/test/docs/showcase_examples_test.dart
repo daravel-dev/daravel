@@ -434,22 +434,28 @@ Application createApp() =>
 /// - then the next heading, in plain ASCII words.
 ///
 /// Anything else in the section fails: a list, a quote, a note, an image, a
-/// subsection, other HTML, a code block outside a row. So does a character
-/// that a renderer and this parser may read differently (a line or word
-/// separator that is not a space or a line feed), anywhere in the README.
+/// subsection, other HTML, a code block outside a row. Two things fail
+/// anywhere in the README, because this parser and GitHub's renderer read
+/// the lines around them differently: white space that is no space, tab or
+/// line feed (and the characters nobody sees), and a footnote definition.
 ///
-/// What this does not see: code in other sections, which the README does
-/// not say is run, and a README whose author hides this section (in a
-/// collapsed element before it, say) and shows a copy under another
-/// heading.
+/// This is a guard against drift: an edit of the README or of the tested
+/// code that leaves the other behind. It is not a proof against an author
+/// who means to deceive, who could also edit this test. What it does not
+/// see: code in other sections, which the README does not say is run; a
+/// README whose author hides this section (in a collapsed element before
+/// it, say) and shows a copy under another heading; and text written so
+/// that this parser and GitHub's take it for different things in a way
+/// the two rules above do not catch.
 List<String> tableCells(String readme, String name, String heading) {
-  // Built from code points: none of them belongs in a README.
-  final odd = RegExp(
-    '[${String.fromCharCodes(const [
-      0x0b, 0x0c, 0x85, 0xa0, 0x2028, 0x2029, 0xfeff, 0x3164, //
-      0x200b, 0x200c, 0x200d, 0x200e, 0x200f,
-    ])}]',
-  );
+  // All that Dart takes for white space other than a space, a tab and a
+  // line feed (the caller reads CRLF as a line feed), and the characters
+  // nobody sees, built from code points: a parser may end a line, a fence
+  // or a heading at one where GitHub's does not.
+  final unseen = String.fromCharCodes(const [
+    0x85, 0x3164, 0x200b, 0x200c, 0x200d, 0x200e, 0x200f, //
+  ]);
+  final odd = RegExp('${r'[^\S \t\n]'}|[$unseen]');
   if (odd.firstMatch(readme) case final found?) {
     final line = '\n'.allMatches(readme.substring(0, found.start)).length + 1;
     fail(
@@ -457,6 +463,16 @@ List<String> tableCells(String readme, String name, String heading) {
       '${found.group(0)!.codeUnitAt(0).toRadixString(16).toUpperCase()}, '
       'which is no space and no line feed: a renderer may read the lines '
       'around it differently from this check.',
+    );
+  }
+  // The parser drops a footnote definition nothing refers to, with every
+  // line it took into it, before this check sees the document.
+  final footnote = RegExp(r'^ {0,3}\[\^', multiLine: true);
+  if (footnote.firstMatch(readme) case final found?) {
+    final line = '\n'.allMatches(readme.substring(0, found.start)).length + 1;
+    fail(
+      '$name, line $line, starts a footnote definition: this check cannot '
+      'see what a renderer shows of it. Write the note as a sentence.',
     );
   }
   final nodes = md.Document(
