@@ -130,9 +130,12 @@ String? multipartBoundary(String? contentType) {
 /// caller). Files are written to [tempDirectory]; on any error the files
 /// written so far, and the one being written, are deleted.
 ///
-/// A body that ends or fails before its closing boundary, even inside a
-/// part, completes with [BadRequestHttpException] (the body limit's
-/// [PayloadTooLargeHttpException] stays one).
+/// A body that ends before its closing boundary, even inside a part,
+/// completes with [BadRequestHttpException]. An [HttpException] its source
+/// throws is handed on as it is: the body limit's
+/// [PayloadTooLargeHttpException], and what the body of a [Request] throws
+/// when its client went away ([ClientDisconnectedException]) or its
+/// framing cannot be parsed.
 Future<MultipartBody> parseMultipart(
   Stream<List<int>> body,
   String boundary, {
@@ -341,7 +344,9 @@ Object _bodyError(Object error) => switch (error) {
   MimeMultipartException(:final message) => BadRequestHttpException(
     'Malformed multipart body: $message',
   ),
-  // The connection dropped or failed while the body arrived.
+  // The source dropped or failed while the body arrived. The body of a
+  // [Request] reports that as an [HttpException] of its own, handed on
+  // below; this is for a stream that comes from elsewhere.
   IOException() => const BadRequestHttpException(
     'Unexpected end of multipart body.',
   ),

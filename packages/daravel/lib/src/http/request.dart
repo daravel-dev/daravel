@@ -390,8 +390,8 @@ final class Request {
 
   /// Single-valued query parameters: of a name given more than once, the
   /// last value. Decoded as [queryInput] decodes them: bytes that are not
-  /// UTF-8 read as U+FFFD, and a pair with a malformed percent-encoding is
-  /// left out.
+  /// UTF-8 read as U+FFFD. (A `%` that starts no escape arrives escaped in
+  /// [uri] and is kept as it was sent.)
   Map<String, String> get query {
     _checkQueryCount();
     return _querySingle ??= Map<String, String>.unmodifiable({
