@@ -160,8 +160,15 @@ void main() {
       ),
     );
     await socket.flush();
-    await until(() => reported.isNotEmpty && engine.inFlight == 0);
+    // `dart:io` closes the connection once the read of such a body is
+    // given up: the client gets no response, or a 400, never a 500.
+    final reply = await latin1.decoder
+        .bind(socket)
+        .join()
+        .timeout(const Duration(seconds: 5));
     socket.destroy();
+    await until(() => reported.isNotEmpty && engine.inFlight == 0);
+    expect(reply, anyOf(isEmpty, startsWith('HTTP/1.1 400')));
 
     expect(reported, hasLength(1));
     expect(reported.single, isA<BadRequestHttpException>());
@@ -190,6 +197,26 @@ void main() {
     );
     expect(response.status, 499);
     expect(quiet.records, isEmpty);
+  });
+
+  test('the line of a client that went away holds the first line of its '
+      'cause, without the URI', () async {
+    final told = MemoryHandler();
+    final handler = ExceptionHandler()..logger = Logger(handlers: [told]);
+    await handler.handle(
+      const ClientDisconnectedException(
+        'Client Closed Request',
+        'HttpException: Connection closed while receiving data, '
+            'uri = /login?token=SECRET\nsecond line',
+      ),
+      StackTrace.current,
+      Request.fake(method: 'POST', path: '/login'),
+    );
+    expect(told.records.single.level, LogLevel.info);
+    expect(
+      told.records.single.context['cause'],
+      'HttpException: Connection closed while receiving data',
+    );
   });
 
   test('a multipart file name that is not UTF-8 is left out, not answered '
