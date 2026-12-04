@@ -46,7 +46,15 @@ void main() {
               ..post(
                 '/text',
                 (Request request) async => {'body': await request.body()},
-              );
+              )
+              ..post('/kind', (Request request) async {
+                final doc = (await request.all())['doc'];
+                return {
+                  'doc': doc is String
+                      ? 'field'
+                      : (doc is UploadedFile ? doc.clientName : '$doc'),
+                };
+              });
           },
         )
         .create();
@@ -238,6 +246,37 @@ void main() {
       ...body,
     ]);
     expect(reply, startsWith('HTTP/1.1 200'));
+    expect(reported, isEmpty);
+
+    // The part is a field when that was its only file name, and a file
+    // under its `filename` when it has one, on either side of the other.
+    Future<String> kind(String disposition) async {
+      final part = latin1.encode(
+        '--b\r\n'
+        'Content-Disposition: form-data; name="doc"; $disposition\r\n'
+        'Content-Type: text/plain\r\n\r\n'
+        'hi\r\n'
+        '--b--\r\n',
+      );
+      return raw([
+        ...latin1.encode(
+          'POST /kind HTTP/1.1\r\nHost: localhost\r\n'
+          'Content-Type: multipart/form-data; boundary=b\r\n'
+          'Content-Length: ${part.length}\r\nConnection: close\r\n\r\n',
+        ),
+        ...part,
+      ]);
+    }
+
+    expect(await kind("filename*=UTF-8''%FF.txt"), endsWith('{"doc":"field"}'));
+    expect(
+      await kind("filename=\"a.txt\"; filename*=UTF-8''%FF.txt"),
+      endsWith('{"doc":"a.txt"}'),
+    );
+    expect(
+      await kind("filename*=UTF-8''%FF.txt; filename=\"a.txt\""),
+      endsWith('{"doc":"a.txt"}'),
+    );
     expect(reported, isEmpty);
   });
 
