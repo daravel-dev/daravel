@@ -163,6 +163,8 @@ final class RadixTree<T extends Object> {
       return Uri.decodeComponent(segment);
     } on ArgumentError {
       return segment;
+    } on FormatException {
+      return segment; // Bytes that are not UTF-8: the segment as sent.
     }
   }
 
