@@ -321,12 +321,14 @@ abstract final class RegistryPatcher {
         .toSet();
     if (imports.add(importLine)) {
       final sorted = imports.toList()..sort();
-      result = _replaceRegion(
-        result,
-        importsStart,
-        importsEnd,
-        sorted,
-        blankLineBeforeClose: true,
+      result = _blankLineBeforeImports(
+        _replaceRegion(
+          result,
+          importsStart,
+          importsEnd,
+          _sectioned(sorted),
+          blankLineBeforeClose: true,
+        ),
       );
       changed = true;
     }
@@ -340,6 +342,49 @@ abstract final class RegistryPatcher {
       changed = true;
     }
     return changed ? result : null;
+  }
+
+  /// [imports], sorted, with a blank line where the kind of import changes
+  /// (`dart:`, `package:`, a relative path): from language version 3.13 on
+  /// `dart format` puts one there. A line that is no import (a comment)
+  /// is passed on as it is.
+  static List<String> _sectioned(List<String> imports) {
+    final lines = <String>[];
+    String? previous;
+    for (final line in imports) {
+      final kind = _importKind(line);
+      if (kind != null && previous != null && kind != previous) {
+        lines.add('');
+      }
+      lines.add(line);
+      previous = kind ?? previous;
+    }
+    return lines;
+  }
+
+  static final RegExp _importUri = RegExp(
+    r'''^\s*(?:import|export)\s+['"]([^'"]*)''',
+  );
+
+  static String? _importKind(String line) =>
+      switch (_importUri.firstMatch(line)?.group(1)) {
+        null => null,
+        final uri when uri.startsWith('dart:') => 'dart',
+        final uri when uri.startsWith('package:') => 'package',
+        _ => 'relative',
+      };
+
+  /// [content] with a blank line between the import above the imports
+  /// region and the comment that opens it, when there is none: the
+  /// formatter wants one when the region is empty or starts with another
+  /// kind of import, and accepts one otherwise. A registry of an older
+  /// `dartisan new` has none.
+  static String _blankLineBeforeImports(String content) {
+    final start = content.indexOf(importsStart);
+    final before = content.substring(0, start);
+    return before.endsWith(';\n')
+        ? '$before\n${content.substring(start)}'
+        : content;
   }
 
   static ({int start, int end, List<String> lines}) _region(
