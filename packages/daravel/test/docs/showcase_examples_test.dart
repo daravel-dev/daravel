@@ -431,13 +431,15 @@ Application createApp() =>
 /// - then paragraphs of plain words, with emphasis, links and code spans;
 /// - then the comparison table: its HTML frame and, a row, one `php` and
 ///   one `dart` code block;
-/// - then the next heading, in plain ASCII words.
+/// - then the next heading, in ASCII words (emphasis, a link and a code
+///   span are fine in it).
 ///
 /// Anything else in the section fails: a list, a quote, a note, an image, a
 /// subsection, other HTML, a code block outside a row. Two things fail
 /// anywhere in the README, because this parser and GitHub's renderer read
 /// the lines around them differently: white space that is no space, tab or
-/// line feed (and the characters nobody sees), and a footnote definition.
+/// line feed, the seven characters nobody sees that are listed below, and
+/// a line that starts as a footnote definition does.
 ///
 /// This is a guard against drift: an edit of the README or of the tested
 /// code that leaves the other behind. It is not a proof against an author
@@ -457,12 +459,17 @@ List<String> tableCells(String readme, String name, String heading) {
   ]);
   final odd = RegExp('${r'[^\S \t\n]'}|[$unseen]');
   if (odd.firstMatch(readme) case final found?) {
-    final line = '\n'.allMatches(readme.substring(0, found.start)).length + 1;
+    final before = readme.substring(0, found.start);
+    final line = '\n'.allMatches(before).length + 1;
+    final column = found.start - before.lastIndexOf('\n');
+    final code = found.group(0)!.codeUnitAt(0).toRadixString(16).toUpperCase();
     fail(
-      '$name, line $line, holds the character U+'
-      '${found.group(0)!.codeUnitAt(0).toRadixString(16).toUpperCase()}, '
-      'which is no space and no line feed: a renderer may read the lines '
-      'around it differently from this check.',
+      '$name, line $line, column $column, holds the character '
+      'U+${code.padLeft(4, '0')}, which is no space, tab or line feed (a '
+      'no-break space, a zero-width character, a carriage return on its '
+      'own, a byte order mark): a renderer may read the lines around it '
+      'differently from this check. Replace it by a plain space or remove '
+      'it.',
     );
   }
   // The parser drops a footnote definition nothing refers to, with every
@@ -471,8 +478,9 @@ List<String> tableCells(String readme, String name, String heading) {
   if (footnote.firstMatch(readme) case final found?) {
     final line = '\n'.allMatches(readme.substring(0, found.start)).length + 1;
     fail(
-      '$name, line $line, starts a footnote definition: this check cannot '
-      'see what a renderer shows of it. Write the note as a sentence.',
+      '$name, line $line, starts with `[^`, as a footnote definition does: '
+      'this check cannot see what a renderer shows of one. Write the note '
+      'as a sentence, or indent the line if it is code.',
     );
   }
   final nodes = md.Document(
@@ -502,13 +510,26 @@ List<String> tableCells(String readme, String name, String heading) {
   if (end < nodes.length) {
     // A heading nobody can see would let more code follow the table.
     final closing = nodes[end] as md.Element;
-    final plain = (closing.children ?? const []).every((c) => c is md.Text);
-    if (!plain ||
-        !RegExp(r'^[A-Za-z0-9][\x20-\x3B\x3D\x3F-\x7E]*$')
-            .hasMatch(closing.textContent)) {
+    final text = closing.textContent;
+    bool wordsOnly(md.Node node) => switch (node) {
+      md.Text() => !RegExp('<[A-Za-z/!?]').hasMatch(node.text),
+      md.Element()
+          when const {'code', 'em', 'strong', 'a'}.contains(node.tag) =>
+        (node.children ?? const <md.Node>[]).every(wordsOnly),
+      _ => false,
+    };
+    if (!(closing.children ?? const <md.Node>[]).every(wordsOnly)) {
       fail(
-        'The heading after the section "$heading" of $name must be plain '
-        'ASCII words: it is "${closing.textContent}".',
+        'The heading after the section "$heading" of $name ("$text") holds '
+        'HTML or an image. It must be words (emphasis, a link and a code '
+        'span are fine), so that a reader sees where this section ends.',
+      );
+    }
+    if (!RegExp(r'^[A-Za-z0-9][\x20-\x7E]*$').hasMatch(text)) {
+      fail(
+        'The heading after the section "$heading" of $name is "$text". It '
+        'must start with a letter or a digit and be written in ASCII, so '
+        'that a reader sees where this section ends.',
       );
     }
   }
@@ -581,12 +602,28 @@ List<String> tableCells(String readme, String name, String heading) {
     }
   }
   // Paragraphs, then the table: frame, php, frame, dart for each row, and
-  // the frame that closes it. Nothing after it.
-  if (!RegExp(r'^p*(?:hPhD)+h$').hasMatch('$kinds')) {
+  // the frame that closes it. Nothing after it. A blank line inside the
+  // frame splits it into two pieces of HTML and changes nothing a reader
+  // sees, so each frame is one piece or more.
+  if (!RegExp(r'^p*(?:h+Ph+D)+h+$').hasMatch('$kinds')) {
+    final order = '$kinds'
+        .replaceAll(RegExp('h+'), 'h')
+        .split('')
+        .map(
+          (kind) => switch (kind) {
+            'p' => 'paragraph',
+            'h' => 'table HTML',
+            'P' => 'php block',
+            'D' => 'dart block',
+            _ => 'code block in another language',
+          },
+        );
     refuse(
-      'its parts in an order that is not paragraphs, then rows of one `php` '
-      'and one `dart` code block ("$kinds": p a paragraph, h the frame of '
-      'the table, P and D the code blocks, ? another code block)',
+      'its parts in an order that is not: paragraphs, then the table with '
+      'one `php` and one `dart` code block a row, and nothing after the '
+      'table. A paragraph or a code block after `</table>`, a code block '
+      'before the table, or a block that is not `php` or `dart` gives '
+      'this. The order found: ${order.join(', ')}',
     );
   }
   final frames = frame.allMatches('$html').map((m) => m.group(0)!).join();
@@ -604,9 +641,30 @@ List<String> tableCells(String readme, String name, String heading) {
   ];
 }
 
+/// Where the cell [shown] in a README and the [code] the suite runs first
+/// differ, with white space made visible: a trailing space and a tab look
+/// like nothing in a plain print of the two.
+String firstDifference(String shown, String code) {
+  String visible(String? line) => line == null
+      ? '(no such line)'
+      : '"${line.replaceAll(' ', '·').replaceAll('\t', '→')}"';
+  final left = shown.split('\n');
+  final right = code.split('\n');
+  for (var at = 0; at < left.length || at < right.length; at++) {
+    final readme = at < left.length ? left[at] : null;
+    final tested = at < right.length ? right[at] : null;
+    if (readme != tested) {
+      return 'They first differ at line ${at + 1} of the cell (· is a '
+          'space, → a tab):\n'
+          '  README: ${visible(readme)}\n'
+          '  tested: ${visible(tested)}';
+    }
+  }
+  return 'They do not differ.';
+}
+
 /// The lines of [region] in [source], without their common indentation and
-/// without blank lines at either end (as `tool/docs/generate.dart` cuts
-/// them).
+/// without blank lines at either end.
 String regionOf(String source, String region, String path) {
   final lines = source.split('\n').map((l) => l.trimRight()).toList();
   final start = lines.indexOf(
@@ -623,6 +681,9 @@ String regionOf(String source, String region, String path) {
   }
   while (body.isNotEmpty && body.last.isEmpty) {
     body = body.sublist(0, body.length - 1);
+  }
+  if (body.isEmpty) {
+    fail('Region [$region] in $path is empty.');
   }
   final indent = body
       .where((l) => l.isNotEmpty)
@@ -909,15 +970,26 @@ void main() {
     };
     for (final MapEntry(key: readme, value: heading) in headings.entries) {
       final shown = tableCells(read(readme), readme, heading);
-      expect(shown, hasLength(8), reason: 'The Dart cells of $readme.');
+      if (shown.length != 8) {
+        fail(
+          'The table of $readme has ${shown.length} rows, and this test '
+          'knows 8. For a new row, mark its Dart code as a region in a '
+          'test that runs it and add it to `cells` here, at its place in '
+          'the table (or leave it out of `cells` and say in the README '
+          'that it is not run); for a removed row, take it out of `cells` '
+          'and move the places after it.',
+        );
+      }
       for (final MapEntry(key: at, value: code) in cells.entries) {
         // Not `equals(code)` on the whole list: one failure, one cell.
         expect(
           shown[at] == code,
           isTrue,
           reason:
-              'Dart cell ${at + 1} of the table of $readme is:\n'
-              '${shown[at]}\n\nand the code the suite runs is:\n$code',
+              'Dart cell ${at + 1} of the table of $readme is not the code '
+              'the suite runs. ${firstDifference(shown[at], code)}\n\n'
+              'The cell in $readme:\n${shown[at]}\n\n'
+              'The code the suite runs:\n$code',
         );
       }
     }
