@@ -423,18 +423,42 @@ Application createApp() =>
 /// The Dart code blocks of the section [heading] of [readme], in order, as
 /// a Markdown renderer shows them.
 ///
-/// The README is parsed (CommonMark with GitHub's extensions), not matched
-/// as text, so a heading, a code block and a comment are what a renderer
-/// takes them for, however they are written: fenced with backticks or
-/// tildes, indented, in a quote or in a list. The section must be there
-/// once, and besides paragraphs it holds the comparison table alone: its
-/// code blocks are one `php` and one `dart` block a row, its HTML is the
-/// frame of that table, and it has no Markdown table.
+/// The README is parsed (CommonMark with GitHub's extensions), and the
+/// section is held to one shape, so that nothing in it can show code the
+/// comparison does not see:
+///
+/// - the heading is there once, at the top level of the document;
+/// - then paragraphs of plain words, with emphasis, links and code spans;
+/// - then the comparison table: its HTML frame and, a row, one `php` and
+///   one `dart` code block;
+/// - then the next heading, in plain ASCII words.
+///
+/// Anything else in the section fails: a list, a quote, a note, an image, a
+/// subsection, other HTML, a code block outside a row. So does a character
+/// that a renderer and this parser may read differently (a line or word
+/// separator that is not a space or a line feed), anywhere in the README.
 ///
 /// What this does not see: code in other sections, which the README does
 /// not say is run, and a README whose author hides this section (in a
-/// collapsed element, say) and shows a copy under another heading.
+/// collapsed element before it, say) and shows a copy under another
+/// heading.
 List<String> tableCells(String readme, String name, String heading) {
+  // Built from code points: none of them belongs in a README.
+  final odd = RegExp(
+    '[${String.fromCharCodes(const [
+      0x0b, 0x0c, 0x85, 0xa0, 0x2028, 0x2029, 0xfeff, 0x3164, //
+      0x200b, 0x200c, 0x200d, 0x200e, 0x200f,
+    ])}]',
+  );
+  if (odd.firstMatch(readme) case final found?) {
+    final line = '\n'.allMatches(readme.substring(0, found.start)).length + 1;
+    fail(
+      '$name, line $line, holds the character U+'
+      '${found.group(0)!.codeUnitAt(0).toRadixString(16).toUpperCase()}, '
+      'which is no space and no line feed: a renderer may read the lines '
+      'around it differently from this check.',
+    );
+  }
   final nodes = md.Document(
     extensionSet: md.ExtensionSet.gitHubWeb,
     encodeHtml: false,
@@ -461,9 +485,15 @@ List<String> tableCells(String readme, String name, String heading) {
   }
   if (end < nodes.length) {
     // A heading nobody can see would let more code follow the table.
-    final closing = nodes[end].textContent.replaceAll(RegExp(r'&#?\w+;'), '');
-    if (!RegExp(r'[\p{L}\p{N}]', unicode: true).hasMatch(closing)) {
-      fail('A heading without text ends the section "$heading" of $name.');
+    final closing = nodes[end] as md.Element;
+    final plain = (closing.children ?? const []).every((c) => c is md.Text);
+    if (!plain ||
+        !RegExp(r'^[A-Za-z0-9][\x20-\x3B\x3D\x3F-\x7E]*$')
+            .hasMatch(closing.textContent)) {
+      fail(
+        'The heading after the section "$heading" of $name must be plain '
+        'ASCII words: it is "${closing.textContent}".',
+      );
     }
   }
 
@@ -471,10 +501,40 @@ List<String> tableCells(String readme, String name, String heading) {
   final frame = RegExp(
     r'</?(?:table|tr|td)>|<th width="50%">(?:Laravel \(PHP\)|Daravel \(Dart\))</th>',
   );
+  final tag = RegExp('<[A-Za-z/!?]');
+  const inline = {'code', 'em', 'strong', 'a'};
+  Never refuse(String what) => fail(
+    'The section "$heading" of $name holds $what. Besides paragraphs of '
+    'plain words it holds the comparison table alone, so that every code '
+    'block in it is compared with what runs.',
+  );
+  void words(md.Node node) {
+    switch (node) {
+      case md.Element(tag: 'code'):
+        break; // A code span: its text is not read as Markdown or HTML.
+      case md.Element() when inline.contains(node.tag):
+        node.children?.forEach(words);
+      case md.Element():
+        refuse('<${node.tag}> in a paragraph');
+      case md.Text() when tag.hasMatch(node.text):
+        refuse(
+          'a "<" a renderer may take for HTML ("${node.text.trim()}"); '
+          'write such text in a code span',
+        );
+      default:
+        break;
+    }
+  }
+
+  // The section as a line of kinds: p, html (the frame) and pre.
+  final kinds = StringBuffer();
   final html = StringBuffer();
   final blocks = <(String, String)>[];
-  void read(md.Node node) {
+  for (final node in nodes.sublist(starts.single + 1, end)) {
     switch (node) {
+      case md.Element(tag: 'p'):
+        node.children?.forEach(words);
+        kinds.write('p');
       case md.Element(tag: 'pre'):
         final code = node.children?.whereType<md.Element>().firstOrNull;
         final language = (code?.attributes['class'] ?? '').replaceFirst(
@@ -486,52 +546,41 @@ List<String> tableCells(String readme, String name, String heading) {
           language,
           text.endsWith('\n') ? text.substring(0, text.length - 1) : text,
         ));
-      case md.Element(tag: 'table'):
-        fail(
-          'The section "$heading" of $name holds a Markdown table: only the '
-          'code blocks of the comparison table are compared with what runs.',
-        );
-      case md.Element(tag: 'code'):
-        // A code span in a sentence: prose, not a cell.
+        kinds.write(language == 'php' ? 'P' : (language == 'dart' ? 'D' : '?'));
+      case md.Text() when node.text.trim().isEmpty:
         break;
-      case md.Element():
-        node.children?.forEach(read);
-      case md.Text() when RegExp('<[A-Za-z/!?]').hasMatch(node.text):
+      case md.Text() when node.text.replaceAll(frame, '').trim().isEmpty:
         html.write(node.text);
+        kinds.write('h');
+      case md.Text():
         final other = node.text.replaceAll(frame, '').trim();
-        if (other.isNotEmpty) {
-          fail(
-            'The section "$heading" of $name holds HTML that is not the '
-            'frame of the comparison table: '
-            '"${other.length > 120 ? other.substring(0, 120) : other}".',
-          );
-        }
+        refuse(
+          'HTML that is not the frame of the comparison table '
+          '("${other.length > 120 ? other.substring(0, 120) : other}")',
+        );
+      case md.Element():
+        refuse('<${node.tag}>');
       default:
-        break;
+        refuse('${node.runtimeType}');
     }
   }
-
-  nodes.sublist(starts.single + 1, end).forEach(read);
-  for (final once in const ['<table>', '</table>', 'Laravel (PHP)</th>']) {
-    if (once.allMatches('$html').length != 1) {
-      fail('The section "$heading" of $name must hold one comparison table.');
-    }
-  }
-  if (blocks.isEmpty || blocks.length.isOdd) {
-    fail(
-      'The section "$heading" of $name shows ${blocks.length} code blocks: '
-      'expected one `php` and one `dart` block a row, and no other code.',
+  // Paragraphs, then the table: frame, php, frame, dart for each row, and
+  // the frame that closes it. Nothing after it.
+  if (!RegExp(r'^p*(?:hPhD)+h$').hasMatch('$kinds')) {
+    refuse(
+      'its parts in an order that is not paragraphs, then rows of one `php` '
+      'and one `dart` code block ("$kinds": p a paragraph, h the frame of '
+      'the table, P and D the code blocks, ? another code block)',
     );
   }
-  for (final (at, (language, _)) in blocks.indexed) {
-    final expected = at.isEven ? 'php' : 'dart';
-    if (language != expected) {
-      fail(
-        'Code block ${at + 1} of the section "$heading" of $name is '
-        '"$language", expected "$expected": each row is one `php` and one '
-        '`dart` block, and the section shows no other code.',
-      );
-    }
+  final frames = frame.allMatches('$html').map((m) => m.group(0)!).join();
+  const row = '<tr><td></td><td></td></tr>';
+  final expected =
+      '<table><tr><th width="50%">Laravel (PHP)</th>'
+      '<th width="50%">Daravel (Dart)</th></tr>'
+      '${row * (blocks.length ~/ 2)}</table>';
+  if (frames != expected) {
+    refuse('a table whose frame is not a header and one row a pair of cells');
   }
   return [
     for (final (at, (_, code)) in blocks.indexed)
