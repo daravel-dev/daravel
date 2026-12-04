@@ -785,9 +785,7 @@ final class PubAddCommand extends Command<int> {
         root,
         'migrations.dart',
         manifest.import,
-        // Indented as an entry of the list is, so that the registry is
-        // formatted also when no `dart format` follows (`--no-get`).
-        '  const $migration(),',
+        'const $migration(),',
         changes,
       );
     }
@@ -796,7 +794,7 @@ final class PubAddCommand extends Command<int> {
         root,
         'commands.dart',
         "import 'package:${manifest.package}/commands.dart';",
-        '  ...$commands,',
+        '...$commands,',
         changes,
       );
     }
@@ -832,7 +830,9 @@ final class PubAddCommand extends Command<int> {
       final patched = RegistryPatcher.patch(
         registry.readAsStringSync(),
         importLine: importLine,
-        entryLine: entryLine,
+        // Indented as an entry of the list is, so that the registry is
+        // formatted also when no `dart format` follows (`--no-get`).
+        entryLine: '  $entryLine',
       );
       if (patched != null) {
         registry.writeAsStringSync(patched);

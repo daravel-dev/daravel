@@ -297,6 +297,11 @@ dependency_overrides:
       expect(env, contains('# REVERB_SERVER_PORT=8080'));
       expect(env, contains('# REVERB_APPS_PROVIDER=config'));
       expect(output, contains('reverb:start'));
+      // The entry is named as it reads, without its indentation.
+      expect(
+        output,
+        contains('updated bootstrap/commands.dart (...reverbCommands,)'),
+      );
       expect(output, contains('withBroadcasting'));
       expect(output, contains("gate.define('viewReverb'"));
       expect(output, contains('ReverbDashboard.auth((request) =>'));
