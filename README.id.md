@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:8e2799acda36 -->
+<!-- source: README.md sha256:f85a0b5b7983 -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/svg/daravel-logo-horizontal-on-dark.svg">
@@ -96,8 +96,9 @@ state saat pengembangan, dan satu executable kode mesin AOT yang berdiri sendiri
    baca.
 3. **Semua core di satu port, sebelum Anda butuh Redis.** `serve --isolates=N` menjalankan
    supervisor yang menjalankan ulang worker yang crash, berhenti bila crash terus berulang, dan
-   menuntaskan request yang sedang berjalan saat `SIGTERM`. Isolate coordinator menjaga atomic
-   lock, cache `process`, dan rate limit fixed-window ala Laravel tetap benar di semua worker;
+   menuntaskan request yang sedang berjalan saat `SIGTERM`. Isolate coordinator menjaga rate
+   limit fixed-window ala Laravel, serta lock dan nilai di cache store `process`, tetap benar di
+   semua worker;
    lease lokal menjauhkan route yang di-throttle dari jalur panas coordinator. State itu milik
    satu server: lintas beberapa server atau container, store yang sama berpindah ke
    `daravel_redis` atau database.

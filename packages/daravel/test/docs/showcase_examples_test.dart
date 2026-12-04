@@ -421,21 +421,33 @@ Application createApp() =>
 
 /// The `dart` code blocks of the comparison table of [readme], in order.
 ///
-/// What a reader sees must be what is compared, so the shape is fixed: the
-/// table is there once, its section holds no other table, code block or
-/// HTML comment, and each row is one `php` block and one `dart` block.
-List<String> tableCells(String readme, String name) {
+/// What a reader sees must be what is compared, so the shape is fixed. The
+/// section [heading] is there once and is shown (no HTML comment or code
+/// block is left open before it). It holds the table once and, around it,
+/// plain paragraphs only: no HTML, no fenced or indented code. Each row of
+/// the table is one `php` block and one `dart` block.
+List<String> tableCells(String readme, String name, String heading) {
+  final title = '\n$heading\n';
   const marker = '<th width="50%">Laravel (PHP)</th>';
-  if (marker.allMatches(readme).length != 1) {
-    fail('$name must hold the comparison table once.');
+  if (title.allMatches(readme).length != 1 ||
+      marker.allMatches(readme).length != 1) {
+    fail('$name must hold the section "$heading" and its table once.');
   }
-  final at = readme.indexOf(marker);
-  final heading = readme.lastIndexOf('\n## ', at);
-  final next = readme.indexOf('\n## ', at);
-  final section = readme.substring(
-    heading < 0 ? 0 : heading,
-    next < 0 ? readme.length : next,
-  );
+  final start = readme.indexOf(title) + 1;
+  final before = readme.substring(0, start);
+  final fence = RegExp(r'^ {0,3}(```|~~~)', multiLine: true);
+  if (before.lastIndexOf('<!--') > before.lastIndexOf('-->') ||
+      fence.allMatches(before).length.isOdd) {
+    fail(
+      'An HTML comment or a code block is left open before "$heading" in '
+      '$name: the section would not be shown as it is compared.',
+    );
+  }
+  final next = readme.indexOf('\n## ', start);
+  if (next >= 0 && RegExp(r'\n## \S').matchAsPrefix(readme, next) == null) {
+    fail('A heading without text ends the section "$heading" of $name.');
+  }
+  final section = readme.substring(start, next < 0 ? readme.length : next);
   const head =
       '<table>\n<tr>\n$marker\n<th width="50%">Daravel (Dart)</th>\n</tr>\n';
   const end = '</table>';
@@ -445,14 +457,15 @@ List<String> tableCells(String readme, String name) {
     fail('No comparison table of the known shape in $name.');
   }
   final around =
-      section.substring(0, open) + section.substring(close + end.length);
-  for (final other in const ['```', '~~~', '<!--', '<table', '<pre', '<code']) {
-    if (around.contains(other)) {
-      fail(
-        'The section of the comparison table of $name holds "$other" '
-        'outside the table: code there is not compared with what runs.',
-      );
-    }
+      section.substring(title.length - 1, open) +
+      section.substring(close + end.length);
+  final code = RegExp(r'<|```|~~~|^(?: {4}|\t)', multiLine: true);
+  if (code.firstMatch(around) case final found?) {
+    fail(
+      'The section "$heading" of $name holds HTML or code outside the '
+      'table ("${found.group(0)}"): only the table is compared with what '
+      'runs, so its section is the table and plain paragraphs.',
+    );
   }
   final body = section.substring(open + head.length, close);
   final row = RegExp(
@@ -654,12 +667,15 @@ void main() {
 
   test('transactions and queues: the job waits for the outer commit', () async {
     await app.run(() async {
+      // A user before this one, so that no order has the id of its user.
+      await User.createWith(name: 'Zed', email: 'zed@example.com');
       final user = await User.createWith(name: 'Ana', email: 'ana@example.com');
       const data = (total: 125000);
 
       // The queue of the test is `sync`, the real one: the job ran, once.
       await placeOrder(user, data);
       final first = await DB.table('orders').value<int>('id');
+      expect(first, isNot(user.id));
       expect(SendReceipt.sent, [first]);
       expect(await DB.table('orders').value<int>('total'), 125000);
       expect(await DB.table('orders').value<int>('user_id'), user.id);
@@ -775,8 +791,12 @@ void main() {
       6: region(own, 'showcase-testing'),
       7: region(mcp, 'mcp-tool'),
     };
-    for (final readme in const ['README.md', 'README.id.md']) {
-      final shown = tableCells(read(readme), readme);
+    const headings = {
+      'README.md': '## Laravel ↔ Daravel at a glance',
+      'README.id.md': '## Laravel ↔ Daravel sekilas',
+    };
+    for (final MapEntry(key: readme, value: heading) in headings.entries) {
+      final shown = tableCells(read(readme), readme, heading);
       expect(shown, hasLength(8), reason: 'The Dart cells of $readme.');
       for (final MapEntry(key: at, value: code) in cells.entries) {
         // Not `equals(code)` on the whole list: one failure, one cell.
