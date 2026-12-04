@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:3b49bbcd379b -->
+<!-- source: README.md sha256:e7790cfaddb6 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_mysql
@@ -34,7 +34,7 @@ DB_DATABASE=shop
 DB_USERNAME=shop
 DB_PASSWORD=secret
 DB_SSLMODE=disable         # require / verify-full menyalakan TLS
-DB_TIMEZONE=               # zona waktu session: kosong berarti UTC (+00:00), SYSTEM mengikuti server
+DB_TIMEZONE=               # zona waktu session: kosong berarti UTC (+00:00), SYSTEM mengikuti host server
 ```
 
 - Diuji di MySQL 8.4 (`caching_sha2_password`) serta MariaDB 11 dan 12.

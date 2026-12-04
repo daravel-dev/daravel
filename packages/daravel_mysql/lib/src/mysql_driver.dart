@@ -243,14 +243,15 @@ final class MySqlDriver
 
   /// The session time zone the application asks for (`DB_TIMEZONE`, or
   /// `timezone=` in `DB_URL`): an offset (`+07:00`), a zone the server
-  /// knows by name (`Asia/Jakarta`), or `SYSTEM` for the server's own.
+  /// knows by name (`Asia/Jakarta`), or `SYSTEM` for the zone of the server's host.
   /// [defaultSessionTimeZone] when null ([sessionTimeZone]).
   final String? timeZone;
 
   /// The session time zone without `DB_TIMEZONE`: UTC, the zone Daravel
   /// writes and reads dates in. Until 1.28.0 the session followed the
-  /// server when `DB_TIMEZONE` was not set; `DB_TIMEZONE=SYSTEM` asks for
-  /// that again.
+  /// server when `DB_TIMEZONE` was not set; `DB_TIMEZONE` set to the zone
+  /// the session had then (`SELECT @@session.time_zone` on a connection
+  /// that sets none) keeps that session.
   static const String defaultSessionTimeZone = '+00:00';
 
   /// The session time zone every connection of the pool sets: [timeZone],

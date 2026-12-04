@@ -1,4 +1,4 @@
-<!-- source: configuration.md sha256:e5f96038365e -->
+<!-- source: configuration.md sha256:feac603791f9 -->
 # Konfigurasi
 
 ## File environment
@@ -92,7 +92,7 @@ setelah boot.
 | `REVERB_SCALING_DRIVER` | `database` | Sarana berbagi antarserver: `database`, atau `redis` dengan [daravel_redis](redis.md) |
 | `REVERB_SCALING_POLL`, `REVERB_SERVER_ID` | `100ms`, nama host dan id proses | Seberapa sering server membaca event server lain tanpa `NOTIFY` (PostgreSQL memilikinya), dan nama server ini |
 | `REVERB_ENCRYPTION_MASTER_KEY_BASE64` | tidak ada | 32 byte dalam base64 untuk mengenkripsi channel `private-encrypted-` (`PUSHER_ENCRYPTION_MASTER_KEY_BASE64` dengan `pusher`) |
-| `DB_CHARSET`, `DB_COLLATION`, `DB_TIMEZONE` | `utf8mb4`, `utf8mb4_unicode_ci`, `+00:00` | MySQL dan MariaDB, sebagaimana dibaca Laravel. Zona waktu session adalah UTC sejak 1.28.0; `DB_TIMEZONE=SYSTEM` meminta zona server (lihat [Database](database.md#zona-waktu-session)) |
+| `DB_CHARSET`, `DB_COLLATION`, `DB_TIMEZONE` | `utf8mb4`, `utf8mb4_unicode_ci`, `+00:00` | MySQL dan MariaDB, sebagaimana dibaca Laravel. Zona waktu session adalah UTC sejak 1.28.0; set untuk memakai zona lain, misalnya `SYSTEM` untuk zona host server (lihat [Database](database.md#zona-waktu-session)) |
 | `DB_STRICT`, `DB_SQL_MODES`, `DB_ISOLATION_LEVEL` | dari server | Pengaturan session MySQL dan MariaDB, seperti `'strict'`, `'modes'`, dan `'isolation_level'` di Laravel ([Database](database.md)) |
 | `DB_POOL_SIZE`, `DB_SSLMODE` | `10`, tidak diisi | Pool koneksi per isolate; TLS: `disable`, `require` (terenkripsi, tidak diperiksa), `verify-full` ([Database](database.md#tls-ke-server-database)) |
 | `DB_SSLROOTCERT` (MySQL juga `MYSQL_ATTR_SSL_CA`) | | Berkas CA yang menandatangani sertifikat server database; di MySQL dan MariaDB, bila diisi tanpa `DB_SSLMODE`, berarti `verify-full` |

@@ -142,25 +142,38 @@ void _sessionTimeZone(Uri uri, {required bool awayFromUtc}) {
     expect(warnings, isEmpty);
   });
 
-  test('DB_TIMEZONE=SYSTEM follows the server, as every session did before '
-      '1.28.0, and nothing is said', () async {
+  test('DB_TIMEZONE=SYSTEM is the zone of the host of the server, and '
+      'nothing is said', () async {
     final system = driver(timeZone: 'SYSTEM');
     await system.connect();
-    final rows = await system.select(
-      'SELECT @@session.time_zone AS zone, '
-      'TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), NOW()) AS server_offset',
-    );
+    final rows = await system.select('SELECT @@session.time_zone AS zone');
     expect(rows.single['zone'], 'SYSTEM');
-    final server = int.parse('${rows.single['server_offset']}');
-    expect(await offsetOf(system), server);
+    expect(await offsetOf(system), isNotNull);
+    expect(warnings, isEmpty);
+  });
+
+  test('DB_TIMEZONE set to the zone the server gives a session keeps that '
+      'session, as every session was before 1.28.0', () async {
+    // What a session that sets no zone starts with: any session can read it.
+    final asked = driver(timeZone: '+00:00');
+    await asked.connect();
+    final global = await asked.select('SELECT @@global.time_zone AS zone');
+    final zone = '${global.single['zone']}';
     if (awayFromUtc) {
       expect(
-        server,
-        isNot(0),
+        zone,
+        '+07:00',
         reason:
-            'This server is meant to have a zone of its own that is not '
-            'UTC: without one the tests of the default prove nothing here.',
+            'This server is started with a zone of its own that is not UTC: '
+            'without one the tests of the default prove nothing here.',
       );
+    }
+    final kept = driver(timeZone: zone);
+    await kept.connect();
+    final session = await kept.select('SELECT @@session.time_zone AS zone');
+    expect('${session.single['zone']}', zone);
+    if (awayFromUtc) {
+      expect(await offsetOf(kept), 25200);
     }
     expect(warnings, isEmpty);
   });

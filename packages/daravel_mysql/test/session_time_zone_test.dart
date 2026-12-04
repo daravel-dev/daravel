@@ -40,7 +40,7 @@ void main() {
         configured(const {'timezone': ' Asia/Jakarta '}).sessionTimeZone,
         'Asia/Jakarta',
       );
-      // The way back to the session of 1.27: the server's own zone.
+      // The zone of the server's host, by its name on the server.
       final system = configured(const {'timezone': 'SYSTEM'});
       expect(system.timeZone, 'SYSTEM');
       expect(system.sessionTimeZone, 'SYSTEM');

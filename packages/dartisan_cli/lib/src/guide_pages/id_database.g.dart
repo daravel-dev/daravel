@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/database.md`.
 const String pageIdDatabase =
-    r"""<!-- source: database.md sha256:d51e7a5c164c -->
+    r"""<!-- source: database.md sha256:b886f74238ff -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -60,7 +60,8 @@ mengembalikannya saat membacanya; `DATETIME` disimpan apa adanya. Agar
 `TIMESTAMP` menyimpan waktu yang ditulis Daravel, setiap koneksi men-set
 zona waktu session-nya ke `+00:00`, apa pun zona server itu sendiri.
 `DB_TIMEZONE` meminta zona lain: sebuah offset (`+07:00`), zona yang dikenal
-server lewat namanya (`Asia/Jakarta`), atau `SYSTEM` untuk zona server.
+server lewat namanya (`Asia/Jakarta`), atau `SYSTEM` untuk zona host server
+(yang bukan `default-time-zone` server bila itu di-set).
 
 Pada session yang bukan UTC, setiap `TIMESTAMP` yang ditulis Daravel
 tersimpan bergeser sebesar offset session: tujuh jam sebelum waktu
@@ -88,7 +89,8 @@ menyimpan setiap `TIMESTAMP` bergeser sebesar offset server, sedangkan
 Daravel menyimpan waktu sebenarnya: keduanya lalu saling membaca
 `created_at`, dan `expires_at` access token yang dipakai bersama, bergeser
 sebesar offset itu. Beri koneksi Laravel key `'timezone'`, atau set
-`DB_TIMEZONE=SYSTEM` di sini sampai key itu ada. Dengan `app.timezone` sama
+`DB_TIMEZONE` di sini ke zona session Laravel itu (jawaban `SELECT
+@@session.time_zone` baginya) sampai key itu ada. Dengan `app.timezone` sama
 dengan zona server, Laravel juga menyimpan waktu sebenarnya. `DATETIME`
 menyimpan apa yang ditulis masing-masing aplikasi, jadi keduanya hanya
 sepakat bila `app.timezone` adalah `UTC`.

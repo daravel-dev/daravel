@@ -33,7 +33,7 @@ DB_DATABASE=shop
 DB_USERNAME=shop
 DB_PASSWORD=secret
 DB_SSLMODE=disable         # require / verify-full turn TLS on
-DB_TIMEZONE=               # session time zone: empty is UTC (+00:00), SYSTEM the server's
+DB_TIMEZONE=               # session time zone: empty is UTC (+00:00), SYSTEM the server host's
 ```
 
 - Tested on MySQL 8.4 (`caching_sha2_password`) and MariaDB 11 and 12.
