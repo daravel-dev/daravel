@@ -523,6 +523,24 @@ jobs:
           echo "DARAVEL_TEST_MYSQL_TLS=mysql://daravel:secret@localhost:3307/daravel_test" >> "$GITHUB_ENV"
           echo "DARAVEL_TEST_MYSQL_TLS_CA=$tls/ca.pem" >> "$GITHUB_ENV"
 
+      # A third server whose own time zone is UTC+07:00, as on a host whose
+      # clock is not UTC: the session must be at UTC there too unless
+      # DB_TIMEZONE says otherwise (mysql_session_time_zone_test.dart).
+      - name: Start ${{ matrix.server }} at UTC+07:00
+        run: |
+          docker run -d --name tzdb -p 3308:3306 \
+            -e MYSQL_ROOT_PASSWORD=secret -e MYSQL_DATABASE=daravel_test \
+            -e MYSQL_USER=daravel -e MYSQL_PASSWORD=secret \
+            -e MARIADB_ROOT_PASSWORD=secret -e MARIADB_DATABASE=daravel_test \
+            -e MARIADB_USER=daravel -e MARIADB_PASSWORD=secret \
+            ${{ matrix.server }} --default-time-zone=+07:00
+          for _ in $(seq 1 90); do
+            docker exec tzdb sh -c 'mysqladmin ping -h 127.0.0.1 -psecret || mariadb-admin ping -h 127.0.0.1 -psecret' >/dev/null 2>&1 && break
+            sleep 1
+          done
+          docker exec tzdb sh -c 'mysqladmin ping -h 127.0.0.1 -psecret || mariadb-admin ping -h 127.0.0.1 -psecret' || { docker logs tzdb; exit 1; }
+          echo "DARAVEL_TEST_MYSQL_TZ=mysql://daravel:secret@127.0.0.1:3308/daravel_test" >> "$GITHUB_ENV"
+
       - name: Test against ${{ matrix.server }}
         run: |
           (cd packages/daravel_mysql && dart test --tags integration --exclude-tags single-statement --reporter=expanded)
