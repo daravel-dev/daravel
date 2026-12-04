@@ -434,7 +434,11 @@ Application createApp() =>
 /// - then the next heading (or the end of the file): ASCII with a letter
 ///   or a digit in it; emphasis, a link and a code span are fine in it.
 ///
-/// An HTML comment may stand anywhere in the section: nobody sees it.
+/// An HTML comment (`<!-- … -->` whose text neither starts nor ends with a
+/// hyphen) is left out before anything is looked at, where a renderer
+/// hides it: on lines of its own, inside the frame of the table, inside a
+/// line of a sentence (not at the start of the line, where it opens an
+/// HTML block), and on the two heading lines.
 /// Anything else in the section fails: a list, a quote, a note, an image, a
 /// subsection, other HTML, a code block outside a row. Three things fail
 /// anywhere in the README, because this parser and GitHub's renderer read
@@ -488,18 +492,24 @@ List<String> tableCells(String readme, String name, String heading) {
     extensionSet: md.ExtensionSet.gitHubWeb,
     encodeHtml: false,
   ).parse(readme);
+  final tag = RegExp('<[A-Za-z/!?]');
+  // An HTML comment a renderer hides: its text does not start with a
+  // hyphen or `>` and does not end with a hyphen (`<!--- x --->` is shown
+  // as it is written).
+  final comment = RegExp(r'<!--(?![->])[\s\S]*?(?<!-)-->');
   final title = heading.replaceFirst(RegExp('^#+ '), '');
   final starts = [
     for (final (at, node) in nodes.indexed)
       if (node is md.Element &&
           node.tag == 'h2' &&
-          node.textContent.trim() == title)
+          node.textContent.replaceAll(comment, '').trim() == title)
         at,
   ];
   if (starts.length != 1) {
     fail(
-      '$name must show the section "$heading" once; a renderer finds it '
-      '${starts.length} times.',
+      '$name must show the section "$heading" once, as a heading with '
+      'these words alone (an HTML comment beside them is fine); a renderer '
+      'finds such a heading ${starts.length} times.',
     );
   }
   var end = starts.single + 1;
@@ -511,11 +521,11 @@ List<String> tableCells(String readme, String name, String heading) {
   if (end < nodes.length) {
     // A heading nobody can see would let more code follow the table.
     final closing = nodes[end] as md.Element;
-    final text = closing.textContent;
+    final text = closing.textContent.replaceAll(comment, '').trim();
     bool wordsOnly(md.Node node) => switch (node) {
       // A code span: its text is not read as Markdown or HTML.
       md.Element(tag: 'code') => true,
-      md.Text() => !RegExp('<[A-Za-z/!?]').hasMatch(node.text),
+      md.Text() => !tag.hasMatch(node.text.replaceAll(comment, '')),
       md.Element() when const {'em', 'strong', 'del', 'a'}.contains(node.tag) =>
         (node.children ?? const <md.Node>[]).every(wordsOnly),
       _ => false,
@@ -523,8 +533,9 @@ List<String> tableCells(String readme, String name, String heading) {
     if (!(closing.children ?? const <md.Node>[]).every(wordsOnly)) {
       fail(
         'The heading after the section "$heading" of $name ("$text") holds '
-        'HTML or an image. It must be words (emphasis, a link and a code '
-        'span are fine), so that a reader sees where this section ends.',
+        'HTML, an image, or a "<" a renderer may take for HTML. It must be '
+        'words (emphasis, a link and a code span are fine), so that a '
+        'reader sees where this section ends.',
       );
     }
     if (!RegExp(r'^[\x20-\x7E]*[A-Za-z0-9][\x20-\x7E]*$').hasMatch(text)) {
@@ -540,9 +551,6 @@ List<String> tableCells(String readme, String name, String heading) {
   final frame = RegExp(
     r'</?(?:table|tr|td)>|<th width="50%">(?:Laravel \(PHP\)|Daravel \(Dart\))</th>',
   );
-  final tag = RegExp('<[A-Za-z/!?]');
-  // An HTML comment, whole: nobody sees it, so it may stand anywhere.
-  final comment = RegExp(r'<!--[\s\S]*?-->');
   const inline = {'code', 'em', 'strong', 'del', 'a'};
   Never refuse(String what) => fail(
     'The section "$heading" of $name holds $what. Besides paragraphs of '
@@ -619,11 +627,11 @@ List<String> tableCells(String readme, String name, String heading) {
             .trim()
             .replaceAll(RegExp(r'\s*\n\s*'), ' ');
         refuse(
-          'something between or beside the tags of the comparison table '
-          'that is not one of them '
-          '("${other.length > 120 ? other.substring(0, 120) : other}"). '
-          'Text or a code block on the line right after a table tag is '
-          'read as part of the HTML: put a blank line between them',
+          'HTML that is not the frame of the comparison table, or text a '
+          'renderer reads as part of an HTML block '
+          '("${other.length > 120 ? other.substring(0, 120) : other}"). If '
+          'this is text or a code block on the line right after a table '
+          'tag or after a comment, put a blank line between them',
         );
       case md.Element():
         refuse(typed(node.tag));
