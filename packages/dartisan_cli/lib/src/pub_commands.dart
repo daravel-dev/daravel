@@ -830,7 +830,9 @@ final class PubAddCommand extends Command<int> {
       final patched = RegistryPatcher.patch(
         registry.readAsStringSync(),
         importLine: importLine,
-        entryLine: entryLine,
+        // Indented as an entry of the list is, so that the registry is
+        // formatted also when no `dart format` follows (`--no-get`).
+        entryLine: '  $entryLine',
       );
       if (patched != null) {
         registry.writeAsStringSync(patched);
