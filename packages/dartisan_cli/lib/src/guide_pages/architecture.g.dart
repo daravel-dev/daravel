@@ -125,11 +125,13 @@ That state is one process's. `StateScope.process` fits one server or
 container scaled up with `APP_ISOLATES=N`: every worker shares the rate
 limits and the locks and values of the `process` cache store, without Redis
 (the `memory` store, the default `CACHE_STORE`, is each worker's own).
-Several containers or servers (Kubernetes, Cloud Run, or `APP_PROCESSES`
-above 1) each have a coordinator of their own, so a limit of 60 becomes 60
-per replica and a lock holds in one of them only. There the state must be
-of the `cluster` scope: point `CACHE_STORE`, `CACHE_LIMITER` and
-`QUEUE_UNIQUE_LOCK_STORE` at `database`, or at `redis` with `daravel_redis`
+Several containers or servers (Kubernetes, Cloud Run) each have a
+coordinator of their own, so a limit of 60 becomes 60 per replica and a
+lock holds in one of them only. There the state must be of the `cluster`
+scope: point `CACHE_STORE`, `CACHE_LIMITER` and `QUEUE_UNIQUE_LOCK_STORE`
+at `database`, or at `redis` with `daravel_redis`. Several processes on one
+server (`APP_PROCESSES` above 1) are replicas too, and the server refuses
+to start them until those three are shared
 (see [Deployment](deployment.md#several-processes)).
 
 ## Time

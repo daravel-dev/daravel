@@ -217,6 +217,20 @@ void main() {
     )).assertToolValidationErrors(['query']);
     // #endregion mcp-test
 
+    // The tool besides: without `in_stock` every match, a query in any
+    // case, and one of 100 characters at most.
+    (await mcp.callTool('search_products', {'query': 'TEA'}))
+      ..assertToolSucceeded()
+      ..assertStructured({
+        'products': [
+          {'sku': 'TEA-01', 'name': 'Green tea'},
+          {'sku': 'TEA-02', 'name': 'Black tea'},
+        ],
+      });
+    (await mcp.callTool('search_products', {
+      'query': 'x' * 101,
+    })).assertToolValidationErrors(['query']);
+
     final product = await mcp.readResource('catalog://products/TEA-02');
     expect(product.result.toString(), contains('Black tea'));
     final prompt = await mcp.getPrompt('describe_product', {'sku': 'TEA-01'});
