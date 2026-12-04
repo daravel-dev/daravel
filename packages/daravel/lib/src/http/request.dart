@@ -3,6 +3,7 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:io';
+import 'dart:io' as io show HttpException;
 import 'dart:typed_data';
 
 import '../foundation/slashes.dart';
@@ -387,17 +388,27 @@ final class Request {
   /// Path component of the URI.
   String get path => uri.path;
 
-  /// Single-valued query parameters.
+  /// Single-valued query parameters: of a name given more than once, the
+  /// last value. Decoded as [queryInput] decodes them: bytes that are not
+  /// UTF-8 read as U+FFFD. (A `%` that starts no escape arrives escaped in
+  /// [uri] and is kept as it was sent.)
   Map<String, String> get query {
     _checkQueryCount();
-    return uri.queryParameters;
+    return _querySingle ??= Map<String, String>.unmodifiable({
+      for (final MapEntry(:key, :value) in queryMulti.entries)
+        // A pair without a name (`=v`) is in [queryMulti] only, as in `Uri`.
+        if (key.isNotEmpty) key: value.last,
+    });
   }
 
-  /// Multi-valued query parameters.
+  /// Multi-valued query parameters, decoded as [query] decodes them.
   Map<String, List<String>> get queryMulti {
     _checkQueryCount();
-    return uri.queryParametersAll;
+    return _queryAll ??= _queryPairs(uri.query);
   }
+
+  Map<String, String>? _querySingle;
+  Map<String, List<String>>? _queryAll;
 
   /// Query parameters as Laravel reads them (PHP's `parse_str`):
   /// `ids[]=1&ids[]=2` is a list, `filter[status]=x` a map, and a repeated
@@ -649,7 +660,9 @@ final class Request {
             }
             controller.add(chunk);
           },
-          onError: controller.addError,
+          // The connection, not the application ([_bodyReadError]).
+          onError: (Object error, StackTrace stackTrace) =>
+              controller.addError(_bodyReadError(error), stackTrace),
           onDone: () {
             _abortRead = null;
             unawaited(controller.close());
@@ -910,9 +923,9 @@ final class Request {
           throw error;
         }
       }
-      return _parsedBody = parseQueryString(utf8.decode(raw));
+      return _parsedBody = parseQueryString(_lenientUtf8.decode(raw));
     }
-    return _parsedBody = utf8.decode(raw);
+    return _parsedBody = _lenientUtf8.decode(raw);
   }
 
   /// Registers a transformer applied to every input value returned by
@@ -1116,7 +1129,7 @@ final class Request {
 
   static int _asInt(Object? value, int fallback) => switch (value) {
     final int value => value,
-    final num value => value.toInt(),
+    final num value => _finiteInt(value) ?? fallback,
     final String value => _convert<int>(value) ?? fallback,
     _ => fallback,
   };
@@ -1142,6 +1155,12 @@ final class Request {
     _ => fallback,
   };
 
+  /// [value] as an integer, or null when it is not a finite number: `NaN`,
+  /// an infinity and what overflows to one (`1e999`) have no integer, and
+  /// `toInt` throws on them.
+  static int? _finiteInt(num? value) =>
+      value == null || !value.isFinite ? null : value.toInt();
+
   static const Set<String> _truthy = {'1', 'true', 'on', 'yes'};
   static const Set<String> _falsy = {'0', 'false', 'off', 'no', ''};
 
@@ -1152,7 +1171,7 @@ final class Request {
     bool wants<X>() => T == X || T == _type<X?>();
     final lower = value.toLowerCase();
     final Object? converted = wants<int>()
-        ? int.tryParse(value) ?? double.tryParse(value)?.toInt()
+        ? int.tryParse(value) ?? _finiteInt(double.tryParse(value))
         : wants<double>()
         ? double.tryParse(value)
         : wants<num>()
@@ -1372,18 +1391,133 @@ Map<String, Object?> parseQueryString(
     final String key;
     final String value;
     try {
-      key = Uri.decodeQueryComponent(
+      key = _decodeFormComponent(
         equals == -1 ? pair : pair.substring(0, equals),
       );
       value = equals == -1
           ? ''
-          : Uri.decodeQueryComponent(pair.substring(equals + 1));
+          : _decodeFormComponent(pair.substring(equals + 1));
     } on ArgumentError {
-      continue; // Malformed percent-encoding: PHP drops it too.
+      continue; // Malformed percent-encoding: the pair is left out.
     }
     pairs.add((key, value));
   }
   return buildInput(pairs, maxDepth: maxDepth);
+}
+
+/// UTF-8 that reads bytes that are not UTF-8 as U+FFFD instead of throwing.
+const Utf8Codec _lenientUtf8 = Utf8Codec(allowMalformed: true);
+
+/// What reading a request body throws for [error] of its source.
+///
+/// `dart:io` reports two different things on the body stream as its own
+/// `HttpException`: the connection closing before the body has arrived
+/// ("Connection closed while receiving data"), and a body whose framing it
+/// cannot parse (a chunk size that is not hexadecimal, a chunk longer than
+/// its size). The first, like a `SocketException`, is the client going
+/// away: a [ClientDisconnectedException]. The second is a malformed
+/// request: a 400 for the exception handler and the access log (`dart:io`
+/// closes the connection once the read of such a body is given up, so no
+/// response reaches the client). Neither is a server error. Anything else
+/// is handed on.
+Object _bodyReadError(Object error) => switch (error) {
+  io.HttpException(:final message)
+      when !message.startsWith('Connection closed') =>
+    const BadRequestHttpException('Malformed request body.'),
+  IOException() => ClientDisconnectedException('Client Closed Request', error),
+  _ => error,
+};
+
+/// The pairs of [query] by name, each with its values in order, as
+/// `Uri.queryParametersAll` gives them but decoded with
+/// [_decodeFormComponent]: nothing a client sends makes it throw.
+Map<String, List<String>> _queryPairs(String query) {
+  final pairs = <String, List<String>>{};
+  for (final pair in query.split('&')) {
+    if (pair.isEmpty) {
+      continue;
+    }
+    final equals = pair.indexOf('=');
+    try {
+      final key = _decodeFormComponent(
+        equals == -1 ? pair : pair.substring(0, equals),
+      );
+      final value = equals == -1
+          ? ''
+          : _decodeFormComponent(pair.substring(equals + 1));
+      (pairs[key] ??= <String>[]).add(value);
+    } on ArgumentError {
+      continue; // Malformed percent-encoding: the pair is left out.
+    }
+  }
+  return Map<String, List<String>>.unmodifiable({
+    for (final MapEntry(:key, :value) in pairs.entries)
+      key: List<String>.unmodifiable(value),
+  });
+}
+
+/// [text] of a query string or a form body without its percent-encoding,
+/// `+` read as a space.
+///
+/// Not `Uri.decodeQueryComponent`, which throws for two things any client
+/// can send: bytes that are not UTF-8 (`%FF`, a 500 until 1.27.14), read
+/// here as U+FFFD as in a multipart field, and a character that is not
+/// percent-encoded (`name=café`, whose pair was dropped), kept here as PHP
+/// keeps it. A `%` without two hex digits after it is an [ArgumentError].
+String _decodeFormComponent(String text) {
+  var plain = true;
+  for (var i = 0; i < text.length; i++) {
+    final unit = text.codeUnitAt(i);
+    if (unit == 0x25 || unit == 0x2B) {
+      plain = false;
+      break;
+    }
+  }
+  if (plain) {
+    return text;
+  }
+  int hex(int at) {
+    if (at >= text.length) {
+      return -1;
+    }
+    final unit = text.codeUnitAt(at);
+    return switch (unit) {
+      >= 0x30 && <= 0x39 => unit - 0x30,
+      >= 0x41 && <= 0x46 => unit - 0x37,
+      >= 0x61 && <= 0x66 => unit - 0x57,
+      _ => -1,
+    };
+  }
+
+  final bytes = <int>[];
+  for (var i = 0; i < text.length; i++) {
+    final unit = text.codeUnitAt(i);
+    if (unit == 0x2B) {
+      bytes.add(0x20);
+    } else if (unit == 0x25) {
+      final high = hex(i + 1);
+      final low = hex(i + 2);
+      if (high < 0 || low < 0) {
+        throw ArgumentError.value(text, 'text', 'Malformed percent-encoding');
+      }
+      bytes.add(high * 16 + low);
+      i += 2;
+    } else if (unit < 0x80) {
+      bytes.add(unit);
+    } else {
+      // Characters sent as they are: their UTF-8 bytes, the whole run at
+      // once (the encoder takes a surrogate pair as the one character it
+      // is, and a lone surrogate as U+FFFD; a text without `%` or `+` was
+      // returned above as it is).
+      var end = i + 1;
+      while (end < text.length && text.codeUnitAt(end) >= 0x80) {
+        end++;
+      }
+      bytes.addAll(utf8.encode(text.substring(i, end)));
+      i = end - 1;
+    }
+  }
+  return _lenientUtf8.decode(bytes);
 }
 
 /// The nonempty `&`-separated pairs in [units] (the code units of a query
