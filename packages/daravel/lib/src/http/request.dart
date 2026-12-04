@@ -649,7 +649,16 @@ final class Request {
             }
             controller.add(chunk);
           },
-          onError: controller.addError,
+          // The connection, not the application: a client that goes away
+          // in the middle of its body is no server error (`dart:io` reports
+          // it as its own `HttpException`, a `SocketException` or a
+          // `TlsException`, all of them an `IOException`).
+          onError: (Object error, StackTrace stackTrace) => controller.addError(
+            error is IOException
+                ? ClientDisconnectedException('Client Closed Request', error)
+                : error,
+            stackTrace,
+          ),
           onDone: () {
             _abortRead = null;
             unawaited(controller.close());
@@ -910,9 +919,9 @@ final class Request {
           throw error;
         }
       }
-      return _parsedBody = parseQueryString(utf8.decode(raw));
+      return _parsedBody = parseQueryString(_lenientUtf8.decode(raw));
     }
-    return _parsedBody = utf8.decode(raw);
+    return _parsedBody = _lenientUtf8.decode(raw);
   }
 
   /// Registers a transformer applied to every input value returned by
@@ -1116,7 +1125,7 @@ final class Request {
 
   static int _asInt(Object? value, int fallback) => switch (value) {
     final int value => value,
-    final num value => value.toInt(),
+    final num value => _finiteInt(value) ?? fallback,
     final String value => _convert<int>(value) ?? fallback,
     _ => fallback,
   };
@@ -1142,6 +1151,12 @@ final class Request {
     _ => fallback,
   };
 
+  /// [value] as an integer, or null when it is not a finite number: `NaN`,
+  /// an infinity and what overflows to one (`1e999`) have no integer, and
+  /// `toInt` throws on them.
+  static int? _finiteInt(num? value) =>
+      value == null || !value.isFinite ? null : value.toInt();
+
   static const Set<String> _truthy = {'1', 'true', 'on', 'yes'};
   static const Set<String> _falsy = {'0', 'false', 'off', 'no', ''};
 
@@ -1152,7 +1167,7 @@ final class Request {
     bool wants<X>() => T == X || T == _type<X?>();
     final lower = value.toLowerCase();
     final Object? converted = wants<int>()
-        ? int.tryParse(value) ?? double.tryParse(value)?.toInt()
+        ? int.tryParse(value) ?? _finiteInt(double.tryParse(value))
         : wants<double>()
         ? double.tryParse(value)
         : wants<num>()
@@ -1372,18 +1387,87 @@ Map<String, Object?> parseQueryString(
     final String key;
     final String value;
     try {
-      key = Uri.decodeQueryComponent(
+      key = _decodeFormComponent(
         equals == -1 ? pair : pair.substring(0, equals),
       );
       value = equals == -1
           ? ''
-          : Uri.decodeQueryComponent(pair.substring(equals + 1));
+          : _decodeFormComponent(pair.substring(equals + 1));
     } on ArgumentError {
       continue; // Malformed percent-encoding: PHP drops it too.
     }
     pairs.add((key, value));
   }
   return buildInput(pairs, maxDepth: maxDepth);
+}
+
+/// UTF-8 that reads bytes that are not UTF-8 as U+FFFD instead of throwing.
+const Utf8Codec _lenientUtf8 = Utf8Codec(allowMalformed: true);
+
+/// [text] of a query string or a form body without its percent-encoding,
+/// `+` read as a space.
+///
+/// Not `Uri.decodeQueryComponent`, which throws for two things any client
+/// can send: bytes that are not UTF-8 (`%FF`, a 500 until 1.27.14), read
+/// here as U+FFFD as in a multipart field, and a character that is not
+/// percent-encoded (`name=café`, whose pair was dropped), kept here as PHP
+/// keeps it. A `%` without two hex digits after it is an [ArgumentError].
+String _decodeFormComponent(String text) {
+  var plain = true;
+  for (var i = 0; i < text.length; i++) {
+    final unit = text.codeUnitAt(i);
+    if (unit == 0x25 || unit == 0x2B) {
+      plain = false;
+      break;
+    }
+  }
+  if (plain) {
+    return text;
+  }
+  int hex(int at) {
+    if (at >= text.length) {
+      return -1;
+    }
+    final unit = text.codeUnitAt(at);
+    return switch (unit) {
+      >= 0x30 && <= 0x39 => unit - 0x30,
+      >= 0x41 && <= 0x46 => unit - 0x37,
+      >= 0x61 && <= 0x66 => unit - 0x57,
+      _ => -1,
+    };
+  }
+
+  final bytes = <int>[];
+  for (var i = 0; i < text.length; i++) {
+    final unit = text.codeUnitAt(i);
+    if (unit == 0x2B) {
+      bytes.add(0x20);
+    } else if (unit == 0x25) {
+      final high = hex(i + 1);
+      final low = hex(i + 2);
+      if (high < 0 || low < 0) {
+        throw ArgumentError.value(text, 'text', 'Malformed percent-encoding');
+      }
+      bytes.add(high * 16 + low);
+      i += 2;
+    } else if (unit < 0x80) {
+      bytes.add(unit);
+    } else {
+      // A character sent as it is: its UTF-8 bytes, a surrogate pair as
+      // the one character it is.
+      final pair =
+          unit >= 0xD800 &&
+          unit <= 0xDBFF &&
+          i + 1 < text.length &&
+          text.codeUnitAt(i + 1) >= 0xDC00 &&
+          text.codeUnitAt(i + 1) <= 0xDFFF;
+      bytes.addAll(utf8.encode(text.substring(i, pair ? i + 2 : i + 1)));
+      if (pair) {
+        i++;
+      }
+    }
+  }
+  return _lenientUtf8.decode(bytes);
 }
 
 /// The nonempty `&`-separated pairs in [units] (the code units of a query
