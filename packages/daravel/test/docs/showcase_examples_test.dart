@@ -138,6 +138,7 @@ final class Order extends Model {
     table: 'orders',
     factory: Order.new,
     fillable: ['user_id', 'total'],
+    observers: [const OrderObserver()],
   );
 
   @override
@@ -150,6 +151,20 @@ final class Order extends Model {
         'total': total,
         'user_id': userId,
       });
+}
+
+/// An order without a total fails, after its row is written: what is left
+/// of it then is the business of the transaction around it.
+final class OrderObserver extends ModelObserver<Order> {
+  const OrderObserver();
+
+  @override
+  Future<bool?> created(Order model) async {
+    if (model.getAttr<int>('total') <= 0) {
+      throw StateError('An order needs a total.');
+    }
+    return null;
+  }
 }
 
 /// A new post is published by a queued job.
@@ -405,18 +420,63 @@ Application createApp() =>
         .create();
 
 /// The `dart` code blocks of the comparison table of [readme], in order.
+///
+/// What a reader sees must be what is compared, so the shape is fixed: the
+/// table is there once, its section holds no other table, code block or
+/// HTML comment, and each row is one `php` block and one `dart` block.
 List<String> tableCells(String readme, String name) {
-  final open = readme.indexOf('<th width="50%">Laravel (PHP)</th>');
-  final close = readme.indexOf('</table>', open);
-  if (open < 0 || close < 0) {
-    fail('No comparison table in $name.');
+  const marker = '<th width="50%">Laravel (PHP)</th>';
+  if (marker.allMatches(readme).length != 1) {
+    fail('$name must hold the comparison table once.');
   }
-  return [
-    for (final block in RegExp(
-      r'```dart\n([\s\S]*?)\n```',
-    ).allMatches(readme.substring(open, close)))
-      block.group(1)!,
-  ];
+  final at = readme.indexOf(marker);
+  final heading = readme.lastIndexOf('\n## ', at);
+  final next = readme.indexOf('\n## ', at);
+  final section = readme.substring(
+    heading < 0 ? 0 : heading,
+    next < 0 ? readme.length : next,
+  );
+  const head =
+      '<table>\n<tr>\n$marker\n<th width="50%">Daravel (Dart)</th>\n</tr>\n';
+  const end = '</table>';
+  final open = section.indexOf(head);
+  final close = section.indexOf(end);
+  if (open < 0 || close < open) {
+    fail('No comparison table of the known shape in $name.');
+  }
+  final around =
+      section.substring(0, open) + section.substring(close + end.length);
+  for (final other in const ['```', '~~~', '<!--', '<table', '<pre', '<code']) {
+    if (around.contains(other)) {
+      fail(
+        'The section of the comparison table of $name holds "$other" '
+        'outside the table: code there is not compared with what runs.',
+      );
+    }
+  }
+  final body = section.substring(open + head.length, close);
+  final row = RegExp(
+    r'<tr>\n<td>\n\n```php\n(?:(?!```|~~~)[\s\S])*?\n```\n\n</td>\n'
+    r'<td>\n\n```dart\n((?:(?!```|~~~)[\s\S])*?)\n```\n\n</td>\n</tr>\n',
+  );
+  final cells = <String>[];
+  var read = 0;
+  for (final match in row.allMatches(body)) {
+    if (match.start != read) {
+      break;
+    }
+    cells.add(match.group(1)!);
+    read = match.end;
+  }
+  if (read != body.length) {
+    final rest = body.substring(read);
+    fail(
+      'Row ${cells.length + 1} of the comparison table of $name is not one '
+      '`php` block and one `dart` block:\n'
+      '${rest.length > 400 ? rest.substring(0, 400) : rest}',
+    );
+  }
+  return cells;
 }
 
 /// The lines of [region] in [source], without their common indentation and
@@ -600,6 +660,14 @@ void main() {
       // The queue of the test is `sync`, the real one: the job ran, once.
       await placeOrder(user, data);
       final first = await DB.table('orders').value<int>('id');
+      expect(SendReceipt.sent, [first]);
+      expect(await DB.table('orders').value<int>('total'), 125000);
+      expect(await DB.table('orders').value<int>('user_id'), user.id);
+
+      // The transaction of the region itself: what fails after the insert
+      // takes the order with it, and no job is pushed.
+      await expectLater(placeOrder(user, (total: 0)), throwsStateError);
+      expect(await DB.table('orders').count(), 1);
       expect(SendReceipt.sent, [first]);
 
       // Inside another transaction the one of the region is a savepoint:
