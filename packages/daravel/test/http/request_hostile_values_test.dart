@@ -98,7 +98,7 @@ void main() {
 
     test('ASCII components decode as Uri.decodeQueryComponent decodes '
         'them, and what it refuses is dropped or read with U+FFFD', () {
-      const alphabet = 'ab%+0189cfCFzZ %%%';
+      const alphabet = 'ab%+0189cfCFgGzZ %%%';
       final random = Random(20261204);
       var same = 0;
       var dropped = 0;
@@ -128,9 +128,84 @@ void main() {
       expect(replaced, greaterThan(100));
     });
 
+    test('request.query and queryMulti read them the same way, and a '
+        'well-formed query as Uri does', () {
+      final request = Request.fake(path: '/q?q=%FF&x=1&x=2&bad=%zz&e');
+      // A percent sign that starts no escape is kept as it is: a parsed
+      // URI holds it escaped.
+      expect(request.query, {
+        'q': replacement,
+        'x': '2',
+        'bad': '%zz',
+        'e': '',
+      });
+      expect(request.queryMulti, {
+        'q': [replacement],
+        'x': ['1', '2'],
+        'bad': ['%zz'],
+        'e': [''],
+      });
+      for (final query in const [
+        'a=1&b=two+words&c=caf%C3%A9',
+        'a=1&a=2&a=3',
+        'k=&=v&plain',
+        'a%5B%5D=1&a%5B%5D=2',
+        '',
+      ]) {
+        final wellFormed = Request.fake(path: '/q?$query');
+        expect(wellFormed.query, wellFormed.uri.queryParameters, reason: query);
+        expect(
+          wellFormed.queryMulti,
+          wellFormed.uri.queryParametersAll,
+          reason: query,
+        );
+      }
+    });
+
+    test('request.query and queryMulti equal those of Uri for generated '
+        'queries, and never throw where Uri does', () {
+      const tokens = ['a', 'b', '=', '&', '+', '%20', '%C3%A9', '%FF', 'x'];
+      final random = Random(561);
+      var same = 0;
+      var lenient = 0;
+      for (var i = 0; i < 5000; i++) {
+        final query = [
+          for (var n = random.nextInt(10); n > 0; n--)
+            tokens[random.nextInt(tokens.length)],
+        ].join();
+        final request = Request.fake(path: '/q?$query');
+        final Map<String, String> single;
+        final Map<String, List<String>> all;
+        try {
+          single = request.uri.queryParameters;
+          all = request.uri.queryParametersAll;
+        } on FormatException {
+          // Bytes that are not UTF-8: Uri throws, the request does not.
+          expect(request.query, isA<Map<String, String>>(), reason: query);
+          expect(request.queryMulti, isNotNull, reason: query);
+          lenient++;
+          continue;
+        }
+        expect(request.query, single, reason: query);
+        expect(request.queryMulti, all, reason: query);
+        same++;
+      }
+      expect(same, greaterThan(1000));
+      expect(lenient, greaterThan(500));
+    });
+
+    test('a signed URL with such a query is not valid, and is not an '
+        'error', () {
+      final signer = UrlSigner(List<int>.filled(32, 7));
+      expect(signer.verify(Uri.parse('/x?x=%FF&signature=abc')), isFalse);
+      expect(signer.verify(Uri.parse('/x?signature=%FF')), isFalse);
+      final signed = signer.sign('/x?a=1');
+      expect(signer.verify(Uri.parse(signed)), isTrue);
+    });
+
     test('valid input reads as before', () {
       expect(parseQueryString('q=caf%C3%A9&n=a+b'), {'q': 'café', 'n': 'a b'});
-      // A malformed percent-encoding is still dropped, as PHP drops it.
+      // A pair with a malformed percent-encoding is still left out.
       expect(parseQueryString('a=%zz&b=1'), {'b': '1'});
       expect(parseQueryString('a=%&b=1'), {'b': '1'});
     });
@@ -140,10 +215,15 @@ void main() {
           .withEnv(const {'APP_ENV': 'testing'})
           .withRouting(
             api: (router) {
-              router.get(
-                '/q',
-                (Request request) => {'q': request.queryString('q')},
-              );
+              router
+                ..get(
+                  '/q',
+                  (Request request) => {'q': request.queryString('q')},
+                )
+                ..get(
+                  '/users/{id}',
+                  (Request request) => {'id': request.routeParams['id']},
+                );
             },
             apiPrefix: '',
           )
@@ -157,6 +237,10 @@ void main() {
       (await client.get('/q?q=%C3%28'))
         ..assertOk()
         ..assertJsonPath('q', '$replacement(');
+      // A route parameter that is not UTF-8: the segment as it was sent.
+      (await client.get('/users/%FF'))
+        ..assertOk()
+        ..assertJsonPath('id', '%FF');
     });
   });
 }
