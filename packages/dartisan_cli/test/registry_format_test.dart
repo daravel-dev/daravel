@@ -1,5 +1,6 @@
 import 'package:dart_style/dart_style.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
+import 'package:pub_semver/pub_semver.dart';
 import 'package:test/test.dart';
 
 /// A registry stays as `dart format` lays it out after `dartisan make:*` has
@@ -86,6 +87,119 @@ final List<Object> models = <Object>[
       final again = add(patched, 'zebra');
       expect(format(again), again);
       expect(again, isNot(contains('\n\n\n// </dartisan:imports>')));
+    });
+
+    // The language versions a project may declare: `dart format` asks for
+    // the blank line between kinds of import from 3.13 on, and keeps one
+    // before that.
+    final versions = [
+      DartFormatter.latestLanguageVersion,
+      Version(3, 13, 0),
+      Version(3, 12, 0),
+      Version(3, 7, 0),
+    ];
+    void expectFormatted(String registry, String reason) {
+      for (final version in versions) {
+        expect(
+          DartFormatter(languageVersion: version).format(registry),
+          registry,
+          reason: '$reason, language version $version',
+        );
+      }
+    }
+
+    String patch(String registry, String importLine, String entry) =>
+        RegistryPatcher.patch(
+          registry,
+          importLine: importLine,
+          entryLine: '  $entry,',
+        )!;
+
+    test('imports of several kinds keep a blank line between the kinds', () {
+      // A migrations registry: relative imports of the application, then
+      // the migrations of a package, as `dartisan pub:add` registers them.
+      var registry = patch(
+        RegistryPatcher.template(
+          header: '// Migration registry.',
+          listType: 'Object',
+          listName: 'migrations',
+        ),
+        "import '../database/migrations/m_0001_create_users_table.dart';",
+        'const CreateUsersTable()',
+      );
+      expectFormatted(registry, 'one relative import');
+      registry = patch(
+        registry,
+        "import 'package:daravel_session/daravel_session.dart';",
+        'const CreateSessionsTable()',
+      );
+      expectFormatted(registry, 'a package import beside it');
+      expect(
+        registry,
+        contains(
+          "import '../database/migrations/m_0001_create_users_table.dart';\n"
+          '\n'
+          "import 'package:daravel_session/daravel_session.dart';\n"
+          '\n'
+          '// </dartisan:imports>',
+        ),
+      );
+      registry = patch(
+        registry,
+        "import '../database/migrations/m_0002_create_posts_table.dart';",
+        'const CreatePostsTable()',
+      );
+      expectFormatted(registry, 'another relative import');
+      registry = patch(registry, "import 'dart:io';", 'stdout');
+      expectFormatted(registry, 'a dart: import');
+      registry = patch(
+        registry,
+        "import 'package:daravel_permission/daravel_permission.dart';",
+        'const CreatePermissionTables()',
+      );
+      expectFormatted(registry, 'a second package import');
+      // One blank line between kinds, however often it is patched.
+      expect(registry, isNot(contains('\n\n\n')));
+    });
+
+    test('a registry of an older dartisan new is formatted after its first '
+        'addition', () {
+      // As 1.27 wrote it: no blank line around the markers.
+      const older = '''
+// Migration registry (explicit, AOT-friendly).
+import 'package:daravel/daravel.dart';
+// <dartisan:imports>
+import '../database/migrations/m_0001_create_users_table.dart';
+// </dartisan:imports>
+
+/// Maintained by `dartisan make:*`; entries may also be added by hand.
+final List<Object> migrations = <Object>[
+  // <dartisan:entries>
+  const CreateUsersTable(),
+  // </dartisan:entries>
+];
+''';
+      final patched = patch(
+        older,
+        "import '../database/migrations/m_0002_create_posts_table.dart';",
+        'const CreatePostsTable()',
+      );
+      expectFormatted(patched, 'an older migrations registry');
+      const olderEmpty = '''
+// Model registry.
+import 'package:daravel/daravel.dart';
+// <dartisan:imports>
+// </dartisan:imports>
+
+final List<Object> models = <Object>[
+  // <dartisan:entries>
+  // </dartisan:entries>
+];
+''';
+      expectFormatted(
+        patch(olderEmpty, "import 'package:app/app/models/user.dart';", 'User'),
+        'an older empty registry',
+      );
     });
 
     test('the entries keep no blank line before their closing comment', () {
