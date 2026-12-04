@@ -121,8 +121,13 @@ final class ExceptionHandler {
         '${request.path} had arrived',
         <String, Object?>{
           'request_id': request.id,
+          // `dart:io` ends its text with the URI, query string included:
+          // the path is in the message already.
           if (error.cause case final cause?)
-            'cause': '$cause'.split('\n').first,
+            'cause': '$cause'
+                .split('\n')
+                .first
+                .replaceFirst(RegExp(r', uri = .*$'), ''),
         },
       );
       return;
