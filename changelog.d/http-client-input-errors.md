@@ -10,9 +10,9 @@
 ### Fixed
 
 - A client that disconnects in the middle of its request body is no longer reported as an unhandled exception and logged as an error: `request.all()`, `validate()`, `bytes()` and the body stream throw `ClientDisconnectedException`, which the exception handler logs once at info level (without the query string) and which a reporter that skips an `HttpException` below 500 skips too (#561).
-- A chunked request body that cannot be parsed (a chunk size that is not hexadecimal, a chunk longer than its size) answers 400 instead of 500.
+- A chunked request body that cannot be parsed (a chunk size that is not hexadecimal, a chunk longer than its size) is a bad request (400) for the exception handler, the reporters and the access log, not an unhandled exception logged as an error with a 500. As before, `dart:io` has closed the connection by then, so the client receives no response.
 - `request.queryInt()`, `integer()` and `input<int>()` give the fallback for `NaN`, `Infinity` and a number that overflows to one (`1e999`), as for any other text that is not a number, instead of answering 500 (#562).
-- Bytes that are not UTF-8 in a query string (`?q=%FF`), a form body or a text body are read with U+FFFD in their place, as a multipart field already was, instead of answering 500 (#563); `request.query` and `queryMulti` read them the same way. In a route parameter the segment is kept as it was sent, a multipart `filename*` that is not UTF-8 is left out, and a signed URL with such a query is not valid: none of them answers 500 any more.
+- Bytes that are not UTF-8 in a query string (`?q=%FF`), a form body or a text body are read with U+FFFD in their place, as a multipart field already was, instead of answering 500 (#563); `request.query` and `queryMulti` read them the same way. In a route parameter the segment is kept as it was sent, a multipart `filename*` that is not UTF-8 is left out (the part is then a file under its `filename`, or a field when it has none), and a signed URL with such a query is not valid: none of them answers 500 any more.
 - A form body whose value holds a character that is not percent-encoded (`name=café`, as `curl -d` sends it) keeps the pair; it was dropped.
 
 ### Upgrade notes
