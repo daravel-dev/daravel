@@ -1,0 +1,203 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io' as io;
+import 'dart:io' show Directory, Socket;
+
+import 'package:daravel/daravel.dart';
+import 'package:test/test.dart';
+
+/// What a real connection can do to a request body, over a socket: stop in
+/// the middle of it (#561), or carry bytes that are not UTF-8 (#563).
+/// Neither is a server error.
+void main() {
+  late Application app;
+  late ServerEngine engine;
+  late MemoryHandler log;
+  late List<Object> reported;
+
+  setUp(() async {
+    reported = <Object>[];
+    log = MemoryHandler();
+    final logger = Logger(handlers: [log]);
+    app = Application.configure(basePath: Directory.systemTemp.path)
+        .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+        .withExceptions((exceptions) {
+          exceptions.report<Object>((error, stackTrace, request) {
+            reported.add(error);
+          });
+        })
+        .withRouting(
+          apiPrefix: '',
+          api: (router) {
+            router
+              ..get('/ping', (request) => 'pong')
+              ..post(
+                '/login',
+                (Request request) async => {
+                  'fields': (await request.all()).length,
+                },
+              )
+              ..post(
+                '/form',
+                (Request request) async => {
+                  'name': await request.string('name'),
+                },
+              )
+              ..post(
+                '/text',
+                (Request request) async => {'body': await request.body()},
+              );
+          },
+        )
+        .create();
+    await app.boot();
+    addTearDown(app.shutdown);
+    app.exceptions.logger = logger;
+    engine = ServerEngine(
+      app,
+      const ServeOptions(host: '127.0.0.1', port: 0, handleSignals: false),
+      kernel: app.kernel,
+      logger: logger,
+    );
+    await engine.start();
+    addTearDown(engine.stop);
+  });
+
+  Future<String> raw(List<int> bytes) async {
+    final socket = await Socket.connect('127.0.0.1', engine.port!);
+    socket.add(bytes);
+    await socket.flush();
+    final reply = await utf8.decoder
+        .bind(socket)
+        .join()
+        .timeout(const Duration(seconds: 5));
+    socket.destroy();
+    return reply;
+  }
+
+  /// Waits until [done] holds, five seconds at most.
+  Future<void> until(bool Function() done) async {
+    final waited = Stopwatch()..start();
+    while (!done() && waited.elapsed < const Duration(seconds: 5)) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+  }
+
+  test('a client that goes away in the middle of its body is a '
+      'ClientDisconnectedException (499), logged at info, not an unhandled '
+      'error', () async {
+    final socket = await Socket.connect('127.0.0.1', engine.port!);
+    socket.add(
+      latin1.encode(
+        'POST /login HTTP/1.1\r\nHost: localhost\r\n'
+        'Content-Type: application/json\r\nContent-Length: 500\r\n\r\n'
+        '{"email": "ana@exam',
+      ),
+    );
+    await socket.flush();
+    // Let the handler start reading, then lose the connection.
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    socket.destroy();
+
+    await until(() => reported.isNotEmpty && engine.inFlight == 0);
+    expect(reported, hasLength(1));
+    final error = reported.single;
+    expect(error, isA<ClientDisconnectedException>());
+    error as ClientDisconnectedException;
+    expect(error.status, 499);
+    expect(error.cause, isA<io.IOException>());
+    // The guard applications use for "not my alert" matches it:
+    // `error is HttpException && error.status < 500`.
+    expect(error, isA<HttpException>());
+    expect(error.status, lessThan(500));
+
+    expect(
+      log.records.where((record) => record.level == LogLevel.error),
+      isEmpty,
+      reason: 'a client that goes away is not a server error',
+    );
+    final told = log.records.where(
+      (record) => record.message.startsWith('Client disconnected'),
+    );
+    expect(told, hasLength(1));
+    expect(told.single.level, LogLevel.info);
+    expect(
+      told.single.message,
+      'Client disconnected before the body of POST /login had arrived',
+    );
+    expect(told.single.context['cause'], contains('Connection closed'));
+    expect(engine.inFlight, 0);
+
+    // The server goes on serving.
+    final reply = await raw(
+      latin1.encode(
+        'GET /ping HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n',
+      ),
+    );
+    expect(reply, startsWith('HTTP/1.1 200'));
+  });
+
+  test('a whole body is read as before', () async {
+    const body = '{"email": "ana@example.com", "password": "secret"}';
+    final reply = await raw(
+      latin1.encode(
+        'POST /login HTTP/1.1\r\nHost: localhost\r\n'
+        'Content-Type: application/json\r\n'
+        'Content-Length: ${body.length}\r\nConnection: close\r\n\r\n$body',
+      ),
+    );
+    expect(reply, startsWith('HTTP/1.1 200'));
+    expect(reply, endsWith('{"fields":2}'));
+    expect(reported, isEmpty);
+  });
+
+  test('a form or text body that is not UTF-8 is read with U+FFFD, not '
+      'answered with 500', () async {
+    final replacement = String.fromCharCode(0xFFFD);
+
+    final form = [...'name=a'.codeUnits, 0xFF, ...'b'.codeUnits];
+    final formReply = await raw([
+      ...latin1.encode(
+        'POST /form HTTP/1.1\r\nHost: localhost\r\n'
+        'Content-Type: application/x-www-form-urlencoded\r\n'
+        'Content-Length: ${form.length}\r\nConnection: close\r\n\r\n',
+      ),
+      ...form,
+    ]);
+    expect(formReply, startsWith('HTTP/1.1 200'));
+    expect(formReply, endsWith('{"name":"a${replacement}b"}'));
+
+    const text = [0x61, 0xC3, 0x28];
+    final textReply = await raw([
+      ...latin1.encode(
+        'POST /text HTTP/1.1\r\nHost: localhost\r\n'
+        'Content-Type: text/plain\r\n'
+        'Content-Length: ${text.length}\r\nConnection: close\r\n\r\n',
+      ),
+      ...text,
+    ]);
+    expect(textReply, startsWith('HTTP/1.1 200'));
+    expect(textReply, endsWith('{"body":"a$replacement("}'));
+
+    expect(reported, isEmpty);
+    expect(
+      log.records.where((record) => record.level == LogLevel.error),
+      isEmpty,
+    );
+  });
+
+  test('a form value sent without percent-encoding is kept', () async {
+    // What `curl -d` sends for a value that is not ASCII: its UTF-8 bytes.
+    final form = utf8.encode('name=café&city=K%C3%B6ln+1');
+    final reply = await raw([
+      ...latin1.encode(
+        'POST /form HTTP/1.1\r\nHost: localhost\r\n'
+        'Content-Type: application/x-www-form-urlencoded\r\n'
+        'Content-Length: ${form.length}\r\nConnection: close\r\n\r\n',
+      ),
+      ...form,
+    ]);
+    expect(reply, startsWith('HTTP/1.1 200'));
+    expect(reply, endsWith('{"name":"café"}'));
+  });
+}
