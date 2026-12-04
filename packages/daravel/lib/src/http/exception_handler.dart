@@ -114,6 +114,24 @@ final class ExceptionHandler {
     if (_dontReport.any((predicate) => predicate(error))) {
       return;
     }
+    if (error is ClientDisconnectedException) {
+      // Worth a line, not an alert: the client went away mid-body.
+      _logger?.info(
+        'Client disconnected before the body of ${request.method} '
+        '${request.path} had arrived',
+        <String, Object?>{
+          'request_id': request.id,
+          // `dart:io` ends its text with the URI, query string included:
+          // the path is in the message already.
+          if (error.cause case final cause?)
+            'cause': '$cause'
+                .split('\n')
+                .first
+                .replaceFirst(RegExp(r', uri = .*$'), ''),
+        },
+      );
+      return;
+    }
     if (error is HttpException && error.status < 500) {
       return;
     }

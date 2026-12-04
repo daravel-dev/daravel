@@ -48,11 +48,19 @@ final class UrlSigner {
 
   /// Whether [uri] carries a valid, unexpired signature.
   bool verify(Uri uri, {DateTime? now, String? host}) {
-    final signature = uri.queryParameters[signatureParam];
+    final Map<String, String> query;
+    try {
+      query = uri.queryParameters;
+    } on FormatException {
+      return false; // Bytes that are not UTF-8: nothing to compare.
+    } on ArgumentError {
+      return false; // A malformed percent-encoding.
+    }
+    final signature = query[signatureParam];
     if (signature == null || signature.isEmpty) {
       return false;
     }
-    final expires = uri.queryParameters[expiresParam];
+    final expires = query[expiresParam];
     if (expires != null) {
       final seconds = int.tryParse(expires);
       if (seconds == null) {
