@@ -431,11 +431,12 @@ Application createApp() =>
 /// - then paragraphs of plain words, with emphasis, links and code spans;
 /// - then the comparison table: its HTML frame and, a row, one `php` and
 ///   one `dart` code block;
-/// - then the next heading, in ASCII words (emphasis, a link and a code
-///   span are fine in it).
+/// - then the next heading (or the end of the file): ASCII with a letter
+///   or a digit in it; emphasis, a link and a code span are fine in it.
 ///
+/// An HTML comment may stand anywhere in the section: nobody sees it.
 /// Anything else in the section fails: a list, a quote, a note, an image, a
-/// subsection, other HTML, a code block outside a row. Two things fail
+/// subsection, other HTML, a code block outside a row. Three things fail
 /// anywhere in the README, because this parser and GitHub's renderer read
 /// the lines around them differently: white space that is no space, tab or
 /// line feed, the seven characters nobody sees that are listed below, and
@@ -448,10 +449,10 @@ Application createApp() =>
 /// README whose author hides this section (in a collapsed element before
 /// it, say) and shows a copy under another heading; and text written so
 /// that this parser and GitHub's take it for different things in a way
-/// the two rules above do not catch.
+/// the three rules above do not catch.
 List<String> tableCells(String readme, String name, String heading) {
   // All that Dart takes for white space other than a space, a tab and a
-  // line feed (the caller reads CRLF as a line feed), and the characters
+  // line feed (the caller reads CRLF as a line feed), and seven characters
   // nobody sees, built from code points: a parser may end a line, a fence
   // or a heading at one where GitHub's does not.
   final unseen = String.fromCharCodes(const [
@@ -512,9 +513,10 @@ List<String> tableCells(String readme, String name, String heading) {
     final closing = nodes[end] as md.Element;
     final text = closing.textContent;
     bool wordsOnly(md.Node node) => switch (node) {
+      // A code span: its text is not read as Markdown or HTML.
+      md.Element(tag: 'code') => true,
       md.Text() => !RegExp('<[A-Za-z/!?]').hasMatch(node.text),
-      md.Element()
-          when const {'code', 'em', 'strong', 'a'}.contains(node.tag) =>
+      md.Element() when const {'em', 'strong', 'del', 'a'}.contains(node.tag) =>
         (node.children ?? const <md.Node>[]).every(wordsOnly),
       _ => false,
     };
@@ -525,11 +527,11 @@ List<String> tableCells(String readme, String name, String heading) {
         'span are fine), so that a reader sees where this section ends.',
       );
     }
-    if (!RegExp(r'^[A-Za-z0-9][\x20-\x7E]*$').hasMatch(text)) {
+    if (!RegExp(r'^[\x20-\x7E]*[A-Za-z0-9][\x20-\x7E]*$').hasMatch(text)) {
       fail(
         'The heading after the section "$heading" of $name is "$text". It '
-        'must start with a letter or a digit and be written in ASCII, so '
-        'that a reader sees where this section ends.',
+        'must be one line of ASCII with a letter or a digit in it, so that '
+        'a reader sees where this section ends.',
       );
     }
   }
@@ -539,12 +541,28 @@ List<String> tableCells(String readme, String name, String heading) {
     r'</?(?:table|tr|td)>|<th width="50%">(?:Laravel \(PHP\)|Daravel \(Dart\))</th>',
   );
   final tag = RegExp('<[A-Za-z/!?]');
-  const inline = {'code', 'em', 'strong', 'a'};
+  // An HTML comment, whole: nobody sees it, so it may stand anywhere.
+  final comment = RegExp(r'<!--[\s\S]*?-->');
+  const inline = {'code', 'em', 'strong', 'del', 'a'};
   Never refuse(String what) => fail(
     'The section "$heading" of $name holds $what. Besides paragraphs of '
     'plain words it holds the comparison table alone, so that every code '
     'block in it is compared with what runs.',
   );
+  // What a person typed, for the element the parser made of it.
+  String typed(String element) => switch (element) {
+    'br' =>
+      'a hard line break (two spaces or a backslash at the end of a line)',
+    'img' => 'an image',
+    'ul' || 'ol' => 'a list',
+    'blockquote' => 'a quote (a line that starts with ">")',
+    'div' => 'a note (`> [!NOTE]` and the like)',
+    'hr' => 'a horizontal rule',
+    'table' => 'a Markdown table',
+    'h1' || 'h2' || 'h3' || 'h4' || 'h5' || 'h6' => 'a subsection heading',
+    'sup' => 'a footnote reference',
+    _ => '<$element>',
+  };
   void words(md.Node node) {
     switch (node) {
       case md.Element(tag: 'code'):
@@ -552,8 +570,8 @@ List<String> tableCells(String readme, String name, String heading) {
       case md.Element() when inline.contains(node.tag):
         node.children?.forEach(words);
       case md.Element():
-        refuse('<${node.tag}> in a paragraph');
-      case md.Text() when tag.hasMatch(node.text):
+        refuse('${typed(node.tag)} in a paragraph');
+      case md.Text() when tag.hasMatch(node.text.replaceAll(comment, '')):
         refuse(
           'a "<" a renderer may take for HTML ("${node.text.trim()}"); '
           'write such text in a code span',
@@ -584,19 +602,31 @@ List<String> tableCells(String readme, String name, String heading) {
           text.endsWith('\n') ? text.substring(0, text.length - 1) : text,
         ));
         kinds.write(language == 'php' ? 'P' : (language == 'dart' ? 'D' : '?'));
-      case md.Text() when node.text.trim().isEmpty:
-        break;
-      case md.Text() when node.text.replaceAll(frame, '').trim().isEmpty:
-        html.write(node.text);
+      case md.Text() when node.text.replaceAll(comment, '').trim().isEmpty:
+        break; // Blank, or HTML comments only.
+      case md.Text()
+          when node.text
+              .replaceAll(comment, '')
+              .replaceAll(frame, '')
+              .trim()
+              .isEmpty:
+        html.write(node.text.replaceAll(comment, ''));
         kinds.write('h');
       case md.Text():
-        final other = node.text.replaceAll(frame, '').trim();
+        final other = node.text
+            .replaceAll(comment, '')
+            .replaceAll(frame, '')
+            .trim()
+            .replaceAll(RegExp(r'\s*\n\s*'), ' ');
         refuse(
-          'HTML that is not the frame of the comparison table '
-          '("${other.length > 120 ? other.substring(0, 120) : other}")',
+          'something between or beside the tags of the comparison table '
+          'that is not one of them '
+          '("${other.length > 120 ? other.substring(0, 120) : other}"). '
+          'Text or a code block on the line right after a table tag is '
+          'read as part of the HTML: put a blank line between them',
         );
       case md.Element():
-        refuse('<${node.tag}>');
+        refuse(typed(node.tag));
       default:
         refuse('${node.runtimeType}');
     }
@@ -674,7 +704,12 @@ String regionOf(String source, String region, String path) {
     ),
   );
   final end = lines.indexWhere((l) => l.trim() == '// #endregion $region');
-  expect(end, greaterThan(start), reason: 'Region [$region] in $path.');
+  if (end <= start) {
+    fail(
+      'Region [$region] in $path has no `// #endregion $region` after its '
+      '`// #region $region`.',
+    );
+  }
   var body = lines.sublist(start + 1, end);
   while (body.isNotEmpty && body.first.isEmpty) {
     body = body.sublist(1);
