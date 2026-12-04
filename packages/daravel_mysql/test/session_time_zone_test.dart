@@ -1,11 +1,68 @@
 import 'dart:async';
 
+import 'package:daravel/daravel.dart';
 import 'package:daravel_mysql/daravel_mysql.dart';
 import 'package:test/test.dart';
 
 /// What the driver says about a session that is not at UTC, without a
 /// server: the answer of the probe, the offset as text, the warning.
 void main() {
+  group('the session time zone the driver asks for', () {
+    MySqlDriver configured(Map<String, Object?> options) =>
+        MySqlDriver.fromConfig(
+          'mysql',
+          ConnectionConfig(driver: 'mysql', database: 'shop', options: options),
+        );
+
+    test('is UTC when DB_TIMEZONE is not set', () {
+      expect(MySqlDriver.defaultSessionTimeZone, '+00:00');
+      final driver = configured(const {});
+      expect(driver.timeZone, isNull);
+      expect(driver.sessionTimeZone, '+00:00');
+    });
+
+    test('is UTC when DB_TIMEZONE is empty or blank, not a zone named by an '
+        'empty string', () {
+      for (final blank in const ['', ' ', '\t ']) {
+        final driver = configured({'timezone': blank});
+        expect(driver.timeZone, isNull, reason: '"$blank"');
+        expect(driver.sessionTimeZone, '+00:00', reason: '"$blank"');
+      }
+      expect(MySqlDriver.timeZoneOption(null), isNull);
+    });
+
+    test('is DB_TIMEZONE as written, without the blanks around it', () {
+      expect(
+        configured(const {'timezone': '+07:00'}).sessionTimeZone,
+        '+07:00',
+      );
+      expect(
+        configured(const {'timezone': ' Asia/Jakarta '}).sessionTimeZone,
+        'Asia/Jakarta',
+      );
+      // The way back to the session of 1.27: the server's own zone.
+      final system = configured(const {'timezone': 'SYSTEM'});
+      expect(system.timeZone, 'SYSTEM');
+      expect(system.sessionTimeZone, 'SYSTEM');
+      expect(MySqlDriver.timeZoneOption(7), '7');
+    });
+
+    test('is the same for a driver built without a configuration', () {
+      expect(
+        MySqlDriver(host: 'h', database: 'd').sessionTimeZone,
+        MySqlDriver.defaultSessionTimeZone,
+      );
+      expect(
+        MySqlDriver(
+          host: 'h',
+          database: 'd',
+          timeZone: '-05:00',
+        ).sessionTimeZone,
+        '-05:00',
+      );
+    });
+  });
+
   group('the session offset', () {
     test('is read from the probe answer, as a number or its text', () {
       expect(MySqlDriver.sessionOffsetOf(25200), 25200);
@@ -47,21 +104,36 @@ void main() {
       }
     });
 
-    test('east of UTC, DB_TIMEZONE not set: stored before the real instant, '
-        'and how to keep or change the session', () {
+    test('east of UTC, DB_TIMEZONE not set: an init command moved the session, '
+        'stored before the real instant, and how to undo or keep that', () {
       final warning = MySqlDriver.sessionOffsetWarning('main', 25200)!;
       expect(warning, startsWith('MySQL connection [main]: '));
       expect(warning, contains('the session time zone is UTC+07:00, not UTC'));
-      expect(warning, contains('(DB_TIMEZONE is not set: '));
+      expect(
+        warning,
+        contains(
+          '(DB_TIMEZONE is not set and the driver asked for +00:00: an init '
+          'command moved the session)',
+        ),
+      );
       expect(
         warning,
         contains('each date it writes 07:00 (hh:mm) before the real instant'),
       );
       expect(warning, contains('DATETIME columns are kept as written.'));
-      expect(warning, contains('A new database: set DB_TIMEZONE=+00:00.'));
+      expect(
+        warning,
+        contains(
+          'Take the statement that sets time_zone out of the init commands',
+        ),
+      );
+      expect(
+        warning,
+        contains('set DB_TIMEZONE to that zone, which also ends this warning'),
+      );
       expect(warning, contains('keep their shift'));
-      expect(warning, contains('SELECT @@session.time_zone'));
-      expect(warning, contains('which also ends this warning'));
+      // The session is asked for UTC already: that is not the advice.
+      expect(warning, isNot(contains('DB_TIMEZONE=+00:00')));
     });
 
     test('west of UTC, DB_TIMEZONE set: after it, the setting as written, '

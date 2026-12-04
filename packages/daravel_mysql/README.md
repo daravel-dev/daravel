@@ -33,15 +33,17 @@ DB_DATABASE=shop
 DB_USERNAME=shop
 DB_PASSWORD=secret
 DB_SSLMODE=disable         # require / verify-full turn TLS on
-DB_TIMEZONE=               # optional session time zone, as Laravel's `timezone`
+DB_TIMEZONE=               # session time zone: empty is UTC (+00:00), SYSTEM the server's
 ```
 
 - Tested on MySQL 8.4 (`caching_sha2_password`) and MariaDB 11 and 12.
 - Values with bindings run as server-side prepared statements.
 - Results read like Laravel's: `TINYINT(1)` as `0`/`1`, `DECIMAL` and
   `JSON` as strings, dates as `Y-m-d H:i:s` text.
-- The session time zone is the server's unless `DB_TIMEZONE` is set, so
-  `TIMESTAMP` columns read the same from Laravel and Daravel.
+- The session time zone is UTC unless `DB_TIMEZONE` is set, so a `TIMESTAMP`
+  column holds the instant that was written whatever the zone of the server.
+  A Laravel application on the same database stores the same instants when
+  its connection has `'timezone' => '+00:00'`.
 - Deadlocks and lock wait timeouts are retried by
   `DB.transaction(attempts: n)`.
 

@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:75a35e280ac5 -->
+<!-- source: README.md sha256:3b49bbcd379b -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_mysql
@@ -34,15 +34,17 @@ DB_DATABASE=shop
 DB_USERNAME=shop
 DB_PASSWORD=secret
 DB_SSLMODE=disable         # require / verify-full menyalakan TLS
-DB_TIMEZONE=               # zona waktu session opsional, seperti `timezone` di Laravel
+DB_TIMEZONE=               # zona waktu session: kosong berarti UTC (+00:00), SYSTEM mengikuti server
 ```
 
 - Diuji di MySQL 8.4 (`caching_sha2_password`) serta MariaDB 11 dan 12.
 - Nilai dengan binding dijalankan sebagai prepared statement di sisi server.
 - Hasil query terbaca seperti di Laravel: `TINYINT(1)` sebagai `0`/`1`,
   `DECIMAL` dan `JSON` sebagai string, tanggal sebagai teks `Y-m-d H:i:s`.
-- Zona waktu session mengikuti server kecuali `DB_TIMEZONE` di-set, sehingga
-  kolom `TIMESTAMP` terbaca sama dari Laravel dan Daravel.
+- Zona waktu session adalah UTC kecuali `DB_TIMEZONE` di-set, sehingga kolom
+  `TIMESTAMP` menyimpan waktu yang ditulis, apa pun zona server. Aplikasi
+  Laravel di database yang sama menyimpan waktu yang sama bila koneksinya
+  memakai `'timezone' => '+00:00'`.
 - Deadlock dan lock wait timeout dicoba ulang oleh
   `DB.transaction(attempts: n)`.
 

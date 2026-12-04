@@ -21,10 +21,13 @@ import 'package:mysql_dart/mysql_dart.dart' as my;
 /// Queries with bindings run as server-side prepared statements (cached per
 /// connection), so values never reach the SQL text. Values are read as
 /// Laravel reads them: dates and times as `Y-m-d H:i:s` strings, which the
-/// ORM parses as UTC. The session time zone is left to the server unless
-/// `DB_TIMEZONE` is set, as in Laravel, so `TIMESTAMP` columns read the same
-/// from both applications; a session that follows the server and is not
-/// at UTC is warned about when the pool opens ([sessionOffsetWarning]).
+/// ORM parses as UTC. Daravel writes them as UTC too, so every connection
+/// sets the session time zone to `+00:00` ([defaultSessionTimeZone]), or to
+/// `DB_TIMEZONE` when that is set ([sessionTimeZone]): a `TIMESTAMP` then
+/// holds the instant that was written, whatever the server's own zone is.
+/// A session that is not at UTC although `DB_TIMEZONE` is not set (an init
+/// command moved it) is warned about when the pool opens
+/// ([sessionOffsetWarning]).
 ///
 /// Pool connections opened on demand: the first connection is opened
 /// detached (`DatabaseManager`, Review #149), but a further connection the
@@ -109,7 +112,7 @@ final class MySqlDriver
       onWarning: onWarning,
       collation:
           (connection.options['collation'] as String?) ?? 'utf8mb4_unicode_ci',
-      timeZone: connection.options['timezone'] as String?,
+      timeZone: timeZoneOption(connection.options['timezone']),
       connectTimeout:
           PostgresDriver.timeoutOption(
             connection.options['connect_timeout'],
@@ -238,8 +241,31 @@ final class MySqlDriver
   /// The connection collation (`utf8mb4_unicode_ci`).
   final String collation;
 
-  /// The session time zone; the server's when null.
+  /// The session time zone the application asks for (`DB_TIMEZONE`, or
+  /// `timezone=` in `DB_URL`): an offset (`+07:00`), a zone the server
+  /// knows by name (`Asia/Jakarta`), or `SYSTEM` for the server's own.
+  /// [defaultSessionTimeZone] when null ([sessionTimeZone]).
   final String? timeZone;
+
+  /// The session time zone without `DB_TIMEZONE`: UTC, the zone Daravel
+  /// writes and reads dates in. Until 1.28.0 the session followed the
+  /// server when `DB_TIMEZONE` was not set; `DB_TIMEZONE=SYSTEM` asks for
+  /// that again.
+  static const String defaultSessionTimeZone = '+00:00';
+
+  /// The session time zone every connection of the pool sets: [timeZone],
+  /// or [defaultSessionTimeZone] when that is not set.
+  String get sessionTimeZone => timeZone ?? defaultSessionTimeZone;
+
+  /// `DB_TIMEZONE` as a connection option: null when it is missing, empty
+  /// or blank (`DB_TIMEZONE=` in `.env` is the default, not a zone named
+  /// by an empty string, which the server refuses), otherwise the value
+  /// without the blanks around it.
+  static String? timeZoneOption(Object? value) => switch (value) {
+    null => null,
+    final Object text when '$text'.trim().isEmpty => null,
+    final Object text => '$text'.trim(),
+  };
 
   /// How long to wait for a connection.
   final Duration connectTimeout;
@@ -267,9 +293,9 @@ final class MySqlDriver
   final StatementTimeoutMode statementTimeoutMode;
 
   /// Told what the driver warns about: once when server-side timeouts fall
-  /// back to the client, and when the pool opens with a session that
-  /// follows the server and is not at UTC ([sessionOffsetWarning]); stderr
-  /// when null.
+  /// back to the client, and when the pool opens with a session that is
+  /// not at UTC although `DB_TIMEZONE` is not set ([sessionOffsetWarning]);
+  /// stderr when null.
   final void Function(String message)? onWarning;
 
   /// Added to [queryTimeout] for the client backstop of server mode.
@@ -416,17 +442,17 @@ final class MySqlDriver
     }
     final zone = offsetText(offset);
     final source = timeZone == null
-        ? "DB_TIMEZONE is not set: the session follows the server's "
-              'time_zone, or an init command'
+        ? 'DB_TIMEZONE is not set and the driver asked for '
+              '$defaultSessionTimeZone: an init command moved the session'
         : 'DB_TIMEZONE=$timeZone';
     final side = offset > 0 ? 'before' : 'after';
     final advice = timeZone == null
-        ? 'A new database: set DB_TIMEZONE=+00:00. A database that holds '
-              'rows already: read "Session time zone" in the database guide '
-              'first, because the TIMESTAMP values written so far keep '
-              'their shift; to keep the session as it is, set DB_TIMEZONE '
-              'to what SELECT @@session.time_zone answers the application, '
-              'which also ends this warning.'
+        ? 'Take the statement that sets time_zone out of the init '
+              'commands, or, to keep the session as it is, set DB_TIMEZONE '
+              'to that zone, which also ends this warning. A database that '
+              'holds rows already: read "Session time zone" in the database '
+              'guide first, because the TIMESTAMP values written so far '
+              'keep their shift.'
         : 'Read "Session time zone" in the database guide before changing '
               'DB_TIMEZONE: the TIMESTAMP values written so far keep their '
               'shift.';
@@ -677,7 +703,7 @@ final class MySqlDriver
       collation: collation,
       timeoutMs: connectTimeout.inMilliseconds,
       allowPublicKeyRetrieval: !secure,
-      timeZone: timeZone,
+      timeZone: sessionTimeZone,
       onConnectionOpen: _configure,
     );
     try {
@@ -694,10 +720,12 @@ final class MySqlDriver
     await _reportSessionOffset(pool);
   }
 
-  /// Warns when the session of the pool just opened follows the server
-  /// (`DB_TIMEZONE` is not set) and is not at UTC, once per pool
-  /// ([warnOfSessionOffset]). With `DB_TIMEZONE` set, the session time zone
-  /// is the application's choice: nothing is asked and nothing is said.
+  /// Warns when the session of the pool just opened is not at UTC although
+  /// `DB_TIMEZONE` is not set, once per pool ([warnOfSessionOffset]): the
+  /// driver asked for [defaultSessionTimeZone], and an init command, which
+  /// runs after it, moved the session. With `DB_TIMEZONE` set, the session
+  /// time zone is the application's choice: nothing is asked and nothing
+  /// is said.
   Future<void> _reportSessionOffset(my.MySQLConnectionPool pool) {
     if (timeZone != null) {
       return Future<void>.value();
