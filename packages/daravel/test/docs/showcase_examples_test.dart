@@ -6,6 +6,7 @@ import 'dart:io';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel_test/daravel_test.dart';
+import 'package:markdown/markdown.dart' as md;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -419,77 +420,123 @@ Application createApp() =>
         .withRouting(api: apiRoutes, apiPrefix: '/api')
         .create();
 
-/// The `dart` code blocks of the comparison table of [readme], in order.
+/// The Dart code blocks of the section [heading] of [readme], in order, as
+/// a Markdown renderer shows them.
 ///
-/// What a reader sees must be what is compared, so the shape is fixed. The
-/// section [heading] is there once and is shown (no HTML comment or code
-/// block is left open before it). It holds the table once and, around it,
-/// plain paragraphs only: no HTML, no fenced or indented code. Each row of
-/// the table is one `php` block and one `dart` block.
+/// The README is parsed (CommonMark with GitHub's extensions), not matched
+/// as text, so a heading, a code block and a comment are what a renderer
+/// takes them for, however they are written: fenced with backticks or
+/// tildes, indented, in a quote or in a list. The section must be there
+/// once, and besides paragraphs it holds the comparison table alone: its
+/// code blocks are one `php` and one `dart` block a row, its HTML is the
+/// frame of that table, and it has no Markdown table.
+///
+/// What this does not see: code in other sections, which the README does
+/// not say is run, and a README whose author hides this section (in a
+/// collapsed element, say) and shows a copy under another heading.
 List<String> tableCells(String readme, String name, String heading) {
-  final title = '\n$heading\n';
-  const marker = '<th width="50%">Laravel (PHP)</th>';
-  if (title.allMatches(readme).length != 1 ||
-      marker.allMatches(readme).length != 1) {
-    fail('$name must hold the section "$heading" and its table once.');
-  }
-  final start = readme.indexOf(title) + 1;
-  final before = readme.substring(0, start);
-  final fence = RegExp(r'^ {0,3}(```|~~~)', multiLine: true);
-  if (before.lastIndexOf('<!--') > before.lastIndexOf('-->') ||
-      fence.allMatches(before).length.isOdd) {
+  final nodes = md.Document(
+    extensionSet: md.ExtensionSet.gitHubWeb,
+    encodeHtml: false,
+  ).parse(readme);
+  final title = heading.replaceFirst(RegExp('^#+ '), '');
+  final starts = [
+    for (final (at, node) in nodes.indexed)
+      if (node is md.Element &&
+          node.tag == 'h2' &&
+          node.textContent.trim() == title)
+        at,
+  ];
+  if (starts.length != 1) {
     fail(
-      'An HTML comment or a code block is left open before "$heading" in '
-      '$name: the section would not be shown as it is compared.',
+      '$name must show the section "$heading" once; a renderer finds it '
+      '${starts.length} times.',
     );
   }
-  final next = readme.indexOf('\n## ', start);
-  if (next >= 0 && RegExp(r'\n## \S').matchAsPrefix(readme, next) == null) {
-    fail('A heading without text ends the section "$heading" of $name.');
+  var end = starts.single + 1;
+  while (end < nodes.length &&
+      !(nodes[end] is md.Element &&
+          const {'h1', 'h2'}.contains((nodes[end] as md.Element).tag))) {
+    end++;
   }
-  final section = readme.substring(start, next < 0 ? readme.length : next);
-  const head =
-      '<table>\n<tr>\n$marker\n<th width="50%">Daravel (Dart)</th>\n</tr>\n';
-  const end = '</table>';
-  final open = section.indexOf(head);
-  final close = section.indexOf(end);
-  if (open < 0 || close < open) {
-    fail('No comparison table of the known shape in $name.');
-  }
-  final around =
-      section.substring(title.length - 1, open) +
-      section.substring(close + end.length);
-  final code = RegExp(r'<|```|~~~|^(?: {4}|\t)', multiLine: true);
-  if (code.firstMatch(around) case final found?) {
-    fail(
-      'The section "$heading" of $name holds HTML or code outside the '
-      'table ("${found.group(0)}"): only the table is compared with what '
-      'runs, so its section is the table and plain paragraphs.',
-    );
-  }
-  final body = section.substring(open + head.length, close);
-  final row = RegExp(
-    r'<tr>\n<td>\n\n```php\n(?:(?!```|~~~)[\s\S])*?\n```\n\n</td>\n'
-    r'<td>\n\n```dart\n((?:(?!```|~~~)[\s\S])*?)\n```\n\n</td>\n</tr>\n',
-  );
-  final cells = <String>[];
-  var read = 0;
-  for (final match in row.allMatches(body)) {
-    if (match.start != read) {
-      break;
+  if (end < nodes.length) {
+    // A heading nobody can see would let more code follow the table.
+    final closing = nodes[end].textContent.replaceAll(RegExp(r'&#?\w+;'), '');
+    if (!RegExp(r'[\p{L}\p{N}]', unicode: true).hasMatch(closing)) {
+      fail('A heading without text ends the section "$heading" of $name.');
     }
-    cells.add(match.group(1)!);
-    read = match.end;
   }
-  if (read != body.length) {
-    final rest = body.substring(read);
+
+  // The frame of the table: what the HTML of the section is made of.
+  final frame = RegExp(
+    r'</?(?:table|tr|td)>|<th width="50%">(?:Laravel \(PHP\)|Daravel \(Dart\))</th>',
+  );
+  final html = StringBuffer();
+  final blocks = <(String, String)>[];
+  void read(md.Node node) {
+    switch (node) {
+      case md.Element(tag: 'pre'):
+        final code = node.children?.whereType<md.Element>().firstOrNull;
+        final language = (code?.attributes['class'] ?? '').replaceFirst(
+          'language-',
+          '',
+        );
+        final text = node.textContent;
+        blocks.add((
+          language,
+          text.endsWith('\n') ? text.substring(0, text.length - 1) : text,
+        ));
+      case md.Element(tag: 'table'):
+        fail(
+          'The section "$heading" of $name holds a Markdown table: only the '
+          'code blocks of the comparison table are compared with what runs.',
+        );
+      case md.Element(tag: 'code'):
+        // A code span in a sentence: prose, not a cell.
+        break;
+      case md.Element():
+        node.children?.forEach(read);
+      case md.Text() when RegExp('<[A-Za-z/!?]').hasMatch(node.text):
+        html.write(node.text);
+        final other = node.text.replaceAll(frame, '').trim();
+        if (other.isNotEmpty) {
+          fail(
+            'The section "$heading" of $name holds HTML that is not the '
+            'frame of the comparison table: '
+            '"${other.length > 120 ? other.substring(0, 120) : other}".',
+          );
+        }
+      default:
+        break;
+    }
+  }
+
+  nodes.sublist(starts.single + 1, end).forEach(read);
+  for (final once in const ['<table>', '</table>', 'Laravel (PHP)</th>']) {
+    if (once.allMatches('$html').length != 1) {
+      fail('The section "$heading" of $name must hold one comparison table.');
+    }
+  }
+  if (blocks.isEmpty || blocks.length.isOdd) {
     fail(
-      'Row ${cells.length + 1} of the comparison table of $name is not one '
-      '`php` block and one `dart` block:\n'
-      '${rest.length > 400 ? rest.substring(0, 400) : rest}',
+      'The section "$heading" of $name shows ${blocks.length} code blocks: '
+      'expected one `php` and one `dart` block a row, and no other code.',
     );
   }
-  return cells;
+  for (final (at, (language, _)) in blocks.indexed) {
+    final expected = at.isEven ? 'php' : 'dart';
+    if (language != expected) {
+      fail(
+        'Code block ${at + 1} of the section "$heading" of $name is '
+        '"$language", expected "$expected": each row is one `php` and one '
+        '`dart` block, and the section shows no other code.',
+      );
+    }
+  }
+  return [
+    for (final (at, (_, code)) in blocks.indexed)
+      if (at.isOdd) code,
+  ];
 }
 
 /// The lines of [region] in [source], without their common indentation and
