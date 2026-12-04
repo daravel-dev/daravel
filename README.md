@@ -94,8 +94,8 @@ executable in production.
    into explicit registries and accessor regions, so the compiler sees exactly the code you read.
 3. **Every core on one port, before you need Redis.** `serve --isolates=N` runs a supervisor that
    respawns crashed workers, stops on a crash loop and drains in-flight requests on `SIGTERM`. A
-   coordinator isolate keeps atomic locks, the `process` cache and Laravel-style fixed-window rate
-   limits correct across workers; local leases keep throttled routes off the coordinator's hot path.
+   coordinator isolate keeps Laravel-style fixed-window rate limits, and the locks and values of
+   the `process` cache store, correct across workers; local leases keep throttled routes off the coordinator's hot path.
    That state is one server's: across several servers or containers, the same stores move to
    `daravel_redis` or the database.
 4. **Request state stays in its request.** Every request, job and command runs in its own `Zone`
