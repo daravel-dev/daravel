@@ -434,11 +434,13 @@ Application createApp() =>
 /// - then the next heading (or the end of the file): ASCII with a letter
 ///   or a digit in it; emphasis, a link and a code span are fine in it.
 ///
-/// An HTML comment (`<!-- … -->` whose text neither starts nor ends with a
-/// hyphen) is left out before anything is looked at, where a renderer
-/// hides it: on lines of its own, inside the frame of the table, inside a
-/// line of a sentence (not at the start of the line, where it opens an
-/// HTML block), and on the two heading lines.
+/// An HTML comment (`<!--` up to the first `-->`) is left out before
+/// anything is looked at: on lines of its own, inside the frame of the
+/// table, inside a line of a sentence (not at the start of the line, where
+/// it opens an HTML block), and on the two heading lines. GitHub hides it
+/// in these places, with one exception this check does not look for:
+/// inside a line of text or of a heading, a comment whose text ends with a
+/// hyphen (`<!-- x --->`) is shown as it is written.
 /// Anything else in the section fails: a list, a quote, a note, an image, a
 /// subsection, other HTML, a code block outside a row. Three things fail
 /// anywhere in the README, because this parser and GitHub's renderer read
@@ -493,16 +495,22 @@ List<String> tableCells(String readme, String name, String heading) {
     encodeHtml: false,
   ).parse(readme);
   final tag = RegExp('<[A-Za-z/!?]');
-  // An HTML comment a renderer hides: its text does not start with a
-  // hyphen or `>` and does not end with a hyphen (`<!--- x --->` is shown
-  // as it is written).
-  final comment = RegExp(r'<!--(?![->])[\s\S]*?(?<!-)-->');
+  // An HTML comment: from `<!--` to the first `-->`.
+  final comment = RegExp(r'<!--[\s\S]*?-->');
+  // What a heading shows: its text without the comments; the text of a
+  // code span is kept as it is.
+  String shownText(md.Node node) => switch (node) {
+    md.Element(tag: 'code') => node.textContent,
+    md.Element() => (node.children ?? const <md.Node>[]).map(shownText).join(),
+    md.Text() => node.text.replaceAll(comment, ''),
+    _ => node.textContent,
+  };
   final title = heading.replaceFirst(RegExp('^#+ '), '');
   final starts = [
     for (final (at, node) in nodes.indexed)
       if (node is md.Element &&
           node.tag == 'h2' &&
-          node.textContent.replaceAll(comment, '').trim() == title)
+          shownText(node).trim() == title)
         at,
   ];
   if (starts.length != 1) {
@@ -521,7 +529,7 @@ List<String> tableCells(String readme, String name, String heading) {
   if (end < nodes.length) {
     // A heading nobody can see would let more code follow the table.
     final closing = nodes[end] as md.Element;
-    final text = closing.textContent.replaceAll(comment, '').trim();
+    final text = shownText(closing).trim();
     bool wordsOnly(md.Node node) => switch (node) {
       // A code span: its text is not read as Markdown or HTML.
       md.Element(tag: 'code') => true,
