@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.27.14
+
+A patch; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+- Reading a request body no longer throws the `HttpException` of `dart:io`: for a client that went away it throws `ClientDisconnectedException` (499, logged once at info level), for a chunked body that cannot be parsed `BadRequestHttpException` (400). The client receives no response in either case, as before.
+- `request.queryInt()`, `integer()` and `input<int>()` give the fallback for `NaN`, `Infinity` and `1e999` instead of answering 500.
+- Bytes that are not UTF-8 in a query string, a form body or a text body are read with U+FFFD in their place instead of answering 500; `request.query` and `queryMulti` decode the same way, and a form value that is not percent-encoded (`name=café`) keeps its pair.
+- New public name: `ClientDisconnectedException`.
+
 ## 1.27.13
 
 A patch; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).

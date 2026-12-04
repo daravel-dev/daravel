@@ -11,6 +11,13 @@ match Laravel more closely.
 
 ## Unreleased
 
+A patch: fixes for three things any client can send, and one new exception
+class. Upgrade an application that is reachable from the internet: a
+client that disconnects in the middle of its request body, a number such
+as `NaN` in a query string and bytes that are not UTF-8 no longer end as
+unhandled exceptions answered with a 500. See the notes under Changed for
+what code that caught the `dart:io` error of a body read receives instead.
+
 ### Added
 
 ### Changed
