@@ -283,7 +283,8 @@ dependency_overrides:
         contains("import 'package:daravel_reverb/daravel_reverb.dart';"),
       );
       final commands = read('bootstrap/commands.dart');
-      expect(commands, contains('...reverbCommands,'));
+      // Indented as the formatter wants it: `--no-get` runs no formatter.
+      expect(commands, contains('\n  ...reverbCommands,\n'));
       expect(
         commands,
         contains("import 'package:daravel_reverb/commands.dart';"),
@@ -338,7 +339,7 @@ dependency_overrides:
       expect(env, isNot(contains('LIVEKIT_API_SECRET=secret')));
       expect(
         read('bootstrap/migrations.dart'),
-        contains('const CreateActivityLogTable(),'),
+        contains('\n  const CreateActivityLogTable(),\n'),
       );
       expect(dartCalls, isEmpty, reason: '--no-get');
     });
