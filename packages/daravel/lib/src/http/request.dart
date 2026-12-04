@@ -1251,7 +1251,10 @@ const Utf8Codec _lenientUtf8 = Utf8Codec(allowMalformed: true);
 /// cannot parse (a chunk size that is not hexadecimal, a chunk longer than
 /// its size). The first, like a `SocketException`, is the client going
 /// away: a [ClientDisconnectedException]. The second is a malformed
-/// request: a 400. Neither is a server error. Anything else is handed on.
+/// request: a 400 for the exception handler and the access log (`dart:io`
+/// closes the connection once the read of such a body is given up, so no
+/// response reaches the client). Neither is a server error. Anything else
+/// is handed on.
 Object _bodyReadError(Object error) => switch (error) {
   io.HttpException(:final message)
       when !message.startsWith('Connection closed') =>
@@ -1339,7 +1342,8 @@ String _decodeFormComponent(String text) {
     } else {
       // Characters sent as they are: their UTF-8 bytes, the whole run at
       // once (the encoder takes a surrogate pair as the one character it
-      // is, and a lone surrogate as U+FFFD).
+      // is, and a lone surrogate as U+FFFD; a text without `%` or `+` was
+      // returned above as it is).
       var end = i + 1;
       while (end < text.length && text.codeUnitAt(end) >= 0x80) {
         end++;
