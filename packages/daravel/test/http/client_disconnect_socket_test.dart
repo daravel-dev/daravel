@@ -89,7 +89,7 @@ void main() {
     final socket = await Socket.connect('127.0.0.1', engine.port!);
     socket.add(
       latin1.encode(
-        'POST /login HTTP/1.1\r\nHost: localhost\r\n'
+        'POST /login?token=SECRET HTTP/1.1\r\nHost: localhost\r\n'
         'Content-Type: application/json\r\nContent-Length: 500\r\n\r\n'
         '{"email": "ana@exam',
       ),
@@ -126,6 +126,17 @@ void main() {
       'Client disconnected before the body of POST /login had arrived',
     );
     expect(told.single.context['cause'], contains('Connection closed'));
+    // The query string stays out of the log: `dart:io` ends its text with
+    // the whole URI.
+    for (final record in log.records) {
+      expect('${record.message} ${record.context}', isNot(contains('SECRET')));
+    }
+    expect(
+      log.records.where((record) => record.level == LogLevel.warning),
+      isEmpty,
+      reason: 'nothing is written to a client that is gone',
+    );
+    expect(engine.writeFailures, 0);
     expect(engine.inFlight, 0);
 
     // The server goes on serving.
@@ -135,6 +146,72 @@ void main() {
       ),
     );
     expect(reply, startsWith('HTTP/1.1 200'));
+  });
+
+  test('a chunked body that cannot be parsed is a bad request (400), not a '
+      'client that went away', () async {
+    final socket = await Socket.connect('127.0.0.1', engine.port!);
+    socket.add(
+      latin1.encode(
+        'POST /login HTTP/1.1\r\nHost: localhost\r\n'
+        'Content-Type: application/json\r\n'
+        'Transfer-Encoding: chunked\r\n\r\n'
+        'zz\r\n{"email": "ana@example.com"}\r\n',
+      ),
+    );
+    await socket.flush();
+    await until(() => reported.isNotEmpty && engine.inFlight == 0);
+    socket.destroy();
+
+    expect(reported, hasLength(1));
+    expect(reported.single, isA<BadRequestHttpException>());
+    expect(reported.single, isNot(isA<ClientDisconnectedException>()));
+    expect(
+      log.records.where((record) => record.level == LogLevel.error),
+      isEmpty,
+    );
+    expect(
+      log.records.where(
+        (record) => record.message.startsWith('Client disconnected'),
+      ),
+      isEmpty,
+    );
+  });
+
+  test('dontReport silences the line of a client that went away', () async {
+    final quiet = MemoryHandler();
+    final handler = ExceptionHandler()
+      ..logger = Logger(handlers: [quiet])
+      ..dontReport<ClientDisconnectedException>();
+    final response = await handler.handle(
+      const ClientDisconnectedException(),
+      StackTrace.current,
+      Request.fake(method: 'POST', path: '/login'),
+    );
+    expect(response.status, 499);
+    expect(quiet.records, isEmpty);
+  });
+
+  test('a multipart file name that is not UTF-8 is left out, not answered '
+      'with 500', () async {
+    final body = latin1.encode(
+      '--b\r\n'
+      'Content-Disposition: form-data; name="doc"; '
+      "filename*=UTF-8''%FF.txt\r\n"
+      'Content-Type: text/plain\r\n\r\n'
+      'hi\r\n'
+      '--b--\r\n',
+    );
+    final reply = await raw([
+      ...latin1.encode(
+        'POST /login HTTP/1.1\r\nHost: localhost\r\n'
+        'Content-Type: multipart/form-data; boundary=b\r\n'
+        'Content-Length: ${body.length}\r\nConnection: close\r\n\r\n',
+      ),
+      ...body,
+    ]);
+    expect(reply, startsWith('HTTP/1.1 200'));
+    expect(reported, isEmpty);
   });
 
   test('a whole body is read as before', () async {

@@ -74,7 +74,8 @@ final class PayloadTooLargeHttpException extends HttpException {
 }
 
 /// The client closed its connection, or the connection failed, before the
-/// body of its request had arrived.
+/// body of its request had arrived. A body that arrived but cannot be
+/// parsed is not this: that is a [BadRequestHttpException].
 ///
 /// No response reaches that client, so the status (499, "client closed
 /// request", as nginx logs it) is for the access log and the metrics only.

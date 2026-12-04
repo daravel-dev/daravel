@@ -3,6 +3,7 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:io';
+import 'dart:io' as io show HttpException;
 import 'dart:typed_data';
 
 import '../foundation/slashes.dart';
@@ -387,17 +388,27 @@ final class Request {
   /// Path component of the URI.
   String get path => uri.path;
 
-  /// Single-valued query parameters.
+  /// Single-valued query parameters: of a name given more than once, the
+  /// last value. Decoded as [queryInput] decodes them: bytes that are not
+  /// UTF-8 read as U+FFFD, and a pair with a malformed percent-encoding is
+  /// left out.
   Map<String, String> get query {
     _checkQueryCount();
-    return uri.queryParameters;
+    return _querySingle ??= Map<String, String>.unmodifiable({
+      for (final MapEntry(:key, :value) in queryMulti.entries)
+        // A pair without a name (`=v`) is in [queryMulti] only, as in `Uri`.
+        if (key.isNotEmpty) key: value.last,
+    });
   }
 
-  /// Multi-valued query parameters.
+  /// Multi-valued query parameters, decoded as [query] decodes them.
   Map<String, List<String>> get queryMulti {
     _checkQueryCount();
-    return uri.queryParametersAll;
+    return _queryAll ??= _queryPairs(uri.query);
   }
+
+  Map<String, String>? _querySingle;
+  Map<String, List<String>>? _queryAll;
 
   /// Query parameters as Laravel reads them (PHP's `parse_str`):
   /// `ids[]=1&ids[]=2` is a list, `filter[status]=x` a map, and a repeated
@@ -649,16 +660,9 @@ final class Request {
             }
             controller.add(chunk);
           },
-          // The connection, not the application: a client that goes away
-          // in the middle of its body is no server error (`dart:io` reports
-          // it as its own `HttpException`, a `SocketException` or a
-          // `TlsException`, all of them an `IOException`).
-          onError: (Object error, StackTrace stackTrace) => controller.addError(
-            error is IOException
-                ? ClientDisconnectedException('Client Closed Request', error)
-                : error,
-            stackTrace,
-          ),
+          // The connection, not the application ([_bodyReadError]).
+          onError: (Object error, StackTrace stackTrace) =>
+              controller.addError(_bodyReadError(error), stackTrace),
           onDone: () {
             _abortRead = null;
             unawaited(controller.close());
@@ -1394,7 +1398,7 @@ Map<String, Object?> parseQueryString(
           ? ''
           : _decodeFormComponent(pair.substring(equals + 1));
     } on ArgumentError {
-      continue; // Malformed percent-encoding: PHP drops it too.
+      continue; // Malformed percent-encoding: the pair is left out.
     }
     pairs.add((key, value));
   }
@@ -1403,6 +1407,51 @@ Map<String, Object?> parseQueryString(
 
 /// UTF-8 that reads bytes that are not UTF-8 as U+FFFD instead of throwing.
 const Utf8Codec _lenientUtf8 = Utf8Codec(allowMalformed: true);
+
+/// What reading a request body throws for [error] of its source.
+///
+/// `dart:io` reports two different things on the body stream as its own
+/// `HttpException`: the connection closing before the body has arrived
+/// ("Connection closed while receiving data"), and a body whose framing it
+/// cannot parse (a chunk size that is not hexadecimal, a chunk longer than
+/// its size). The first, like a `SocketException`, is the client going
+/// away: a [ClientDisconnectedException]. The second is a malformed
+/// request: a 400. Neither is a server error. Anything else is handed on.
+Object _bodyReadError(Object error) => switch (error) {
+  io.HttpException(:final message)
+      when !message.startsWith('Connection closed') =>
+    const BadRequestHttpException('Malformed request body.'),
+  IOException() => ClientDisconnectedException('Client Closed Request', error),
+  _ => error,
+};
+
+/// The pairs of [query] by name, each with its values in order, as
+/// `Uri.queryParametersAll` gives them but decoded with
+/// [_decodeFormComponent]: nothing a client sends makes it throw.
+Map<String, List<String>> _queryPairs(String query) {
+  final pairs = <String, List<String>>{};
+  for (final pair in query.split('&')) {
+    if (pair.isEmpty) {
+      continue;
+    }
+    final equals = pair.indexOf('=');
+    try {
+      final key = _decodeFormComponent(
+        equals == -1 ? pair : pair.substring(0, equals),
+      );
+      final value = equals == -1
+          ? ''
+          : _decodeFormComponent(pair.substring(equals + 1));
+      (pairs[key] ??= <String>[]).add(value);
+    } on ArgumentError {
+      continue; // Malformed percent-encoding: the pair is left out.
+    }
+  }
+  return Map<String, List<String>>.unmodifiable({
+    for (final MapEntry(:key, :value) in pairs.entries)
+      key: List<String>.unmodifiable(value),
+  });
+}
 
 /// [text] of a query string or a form body without its percent-encoding,
 /// `+` read as a space.
@@ -1453,18 +1502,15 @@ String _decodeFormComponent(String text) {
     } else if (unit < 0x80) {
       bytes.add(unit);
     } else {
-      // A character sent as it is: its UTF-8 bytes, a surrogate pair as
-      // the one character it is.
-      final pair =
-          unit >= 0xD800 &&
-          unit <= 0xDBFF &&
-          i + 1 < text.length &&
-          text.codeUnitAt(i + 1) >= 0xDC00 &&
-          text.codeUnitAt(i + 1) <= 0xDFFF;
-      bytes.addAll(utf8.encode(text.substring(i, pair ? i + 2 : i + 1)));
-      if (pair) {
-        i++;
+      // Characters sent as they are: their UTF-8 bytes, the whole run at
+      // once (the encoder takes a surrogate pair as the one character it
+      // is, and a lone surrogate as U+FFFD).
+      var end = i + 1;
+      while (end < text.length && text.codeUnitAt(end) >= 0x80) {
+        end++;
       }
+      bytes.addAll(utf8.encode(text.substring(i, end)));
+      i = end - 1;
     }
   }
   return _lenientUtf8.decode(bytes);

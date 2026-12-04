@@ -627,6 +627,8 @@ Map<String, String> _parseDisposition(String? header) {
           value = Uri.decodeComponent(value.substring(quote + 2));
         } on ArgumentError {
           continue;
+        } on FormatException {
+          continue; // Bytes that are not UTF-8: the parameter is left out.
         }
       }
     }
