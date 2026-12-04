@@ -162,6 +162,45 @@ final List<Object> models = <Object>[
       expect(registry, isNot(contains('\n\n\n')));
     });
 
+    test('a comment, an ignore line, an export and a raw string in the '
+        'imports are kept and counted with their kind', () {
+      const registry = '''
+// Model registry.
+import 'package:daravel/daravel.dart';
+
+// <dartisan:imports>
+// Models of the shop.
+// ignore: unused_import
+import 'package:app/app/models/user.dart';
+
+// </dartisan:imports>
+
+final List<Object> models = <Object>[
+  // <dartisan:entries>
+  User,
+  // </dartisan:entries>
+];
+''';
+      expectFormatted(registry, 'the start');
+      var patched = patch(registry, "export 'dart:io';", 'stdout');
+      expect(patched, contains('// Models of the shop.\n'));
+      expect(patched, contains('// ignore: unused_import\n'));
+      expectFormatted(patched, 'an export of another kind');
+      patched = patch(patched, "import r'../models/local.dart';", 'Local');
+      expectFormatted(patched, 'a raw string of a third kind');
+      expect(
+        patched,
+        contains(
+          // In the order the lines sort in, a blank line at each change.
+          "export 'dart:io';\n"
+          '\n'
+          "import 'package:app/app/models/user.dart';\n"
+          '\n'
+          "import r'../models/local.dart';\n",
+        ),
+      );
+    });
+
     test('a registry of an older dartisan new is formatted after its first '
         'addition', () {
       // As 1.27 wrote it: no blank line around the markers.

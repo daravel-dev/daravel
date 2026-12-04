@@ -363,7 +363,7 @@ abstract final class RegistryPatcher {
   }
 
   static final RegExp _importUri = RegExp(
-    r'''^\s*(?:import|export)\s+['"]([^'"]*)''',
+    r'''^\s*(?:import|export)\s+r?['"]([^'"]*)''',
   );
 
   static String? _importKind(String line) =>
@@ -374,11 +374,12 @@ abstract final class RegistryPatcher {
         _ => 'relative',
       };
 
-  /// [content] with a blank line between the import above the imports
-  /// region and the comment that opens it, when there is none: the
-  /// formatter wants one when the region is empty or starts with another
-  /// kind of import, and accepts one otherwise. A registry of an older
-  /// `dartisan new` has none.
+  /// [content] with a blank line between the directive above the imports
+  /// region (a line that ends in `;`) and the comment that opens it, when
+  /// there is none: the formatter wants one when the region is empty or
+  /// starts with another kind of import, and accepts one otherwise. A
+  /// registry of an older `dartisan new` has none. A comment a person put
+  /// between the two is left where it is.
   static String _blankLineBeforeImports(String content) {
     final start = content.indexOf(importsStart);
     final before = content.substring(0, start);

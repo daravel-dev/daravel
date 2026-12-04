@@ -785,7 +785,9 @@ final class PubAddCommand extends Command<int> {
         root,
         'migrations.dart',
         manifest.import,
-        'const $migration(),',
+        // Indented as an entry of the list is, so that the registry is
+        // formatted also when no `dart format` follows (`--no-get`).
+        '  const $migration(),',
         changes,
       );
     }
@@ -794,7 +796,7 @@ final class PubAddCommand extends Command<int> {
         root,
         'commands.dart',
         "import 'package:${manifest.package}/commands.dart';",
-        '...$commands,',
+        '  ...$commands,',
         changes,
       );
     }
