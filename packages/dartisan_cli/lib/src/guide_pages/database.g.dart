@@ -54,7 +54,8 @@ when they read it; a `DATETIME` is kept as written. So that a `TIMESTAMP`
 holds the instant Daravel wrote, every connection sets its session time zone
 to `+00:00`, whatever the server's own zone is. `DB_TIMEZONE` asks for
 another one: an offset (`+07:00`), a zone the server knows by name
-(`Asia/Jakarta`), or `SYSTEM` for the server's own.
+(`Asia/Jakarta`), or `SYSTEM` for the zone of the server's host (which is
+not the server's `default-time-zone` when that is set).
 
 In a session that is not at UTC, each `TIMESTAMP` Daravel writes is stored
 off by the session's offset: seven hours before the real instant at
@@ -81,7 +82,8 @@ same thing. On a server in another zone, a Laravel application with
 where Daravel stores the real instant: the two then read each other's
 `created_at`, and the `expires_at` of a shared access token, shifted by that
 offset. Give the Laravel connection the `'timezone'` key, or set
-`DB_TIMEZONE=SYSTEM` here until it has one. With `app.timezone` at the
+`DB_TIMEZONE` here to the zone its session has (what `SELECT
+@@session.time_zone` answers it) until it has one. With `app.timezone` at the
 server's zone Laravel stores the real instant as well. A `DATETIME` holds
 what each application wrote, so the two agree on it only when `app.timezone`
 is `UTC`.

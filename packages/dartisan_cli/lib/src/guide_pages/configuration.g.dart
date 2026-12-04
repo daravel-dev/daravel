@@ -93,7 +93,7 @@ frozen after boot.
 | `REVERB_SCALING_DRIVER` | `database` | What the servers share through: `database`, or `redis` with [daravel_redis](redis.md) |
 | `REVERB_SCALING_POLL`, `REVERB_SERVER_ID` | `100ms`, host and process id | How often servers read each other's events without `NOTIFY` (PostgreSQL has it), and this server's name |
 | `REVERB_ENCRYPTION_MASTER_KEY_BASE64` | none | 32 bytes in base64 that `private-encrypted-` channels are encrypted with (`PUSHER_ENCRYPTION_MASTER_KEY_BASE64` with `pusher`) |
-| `DB_CHARSET`, `DB_COLLATION`, `DB_TIMEZONE` | `utf8mb4`, `utf8mb4_unicode_ci`, `+00:00` | MySQL and MariaDB, as Laravel reads them. The session time zone is UTC since 1.28.0; `DB_TIMEZONE=SYSTEM` asks for the server's (see [Database](database.md#session-time-zone)) |
+| `DB_CHARSET`, `DB_COLLATION`, `DB_TIMEZONE` | `utf8mb4`, `utf8mb4_unicode_ci`, `+00:00` | MySQL and MariaDB, as Laravel reads them. The session time zone is UTC since 1.28.0; set it for another zone, such as `SYSTEM` for the zone of the server's host (see [Database](database.md#session-time-zone)) |
 | `DB_STRICT`, `DB_SQL_MODES`, `DB_ISOLATION_LEVEL` | server's | MySQL and MariaDB session settings, as Laravel's `'strict'`, `'modes'` and `'isolation_level'` ([Database](database.md)) |
 | `DB_POOL_SIZE`, `DB_SSLMODE` | `10`, unset | Connection pool per isolate; TLS: `disable`, `require` (encrypted, not checked), `verify-full` ([Database](database.md#tls-to-the-database-server)) |
 | `DB_SSLROOTCERT` (MySQL also `MYSQL_ATTR_SSL_CA`) | | CA file that signed the database server certificate; on MySQL and MariaDB, given without `DB_SSLMODE` it means `verify-full` |

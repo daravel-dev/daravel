@@ -4,7 +4,7 @@
 
 ### Changed
 
-- `daravel_mysql`: every connection sets its session time zone to `+00:00` when `DB_TIMEZONE` is not set (until now it followed the server), so a `TIMESTAMP` column holds the instant Daravel wrote whatever the time zone of the server. `DB_TIMEZONE=SYSTEM` asks for the server's zone again, and an empty or blank `DB_TIMEZONE` is the default, not a zone named by an empty string. The warning when the pool opens is now for a session that an init command moved away from UTC.
+- `daravel_mysql`: every connection sets its session time zone to `+00:00` when `DB_TIMEZONE` is not set (until now it followed the server), so a `TIMESTAMP` column holds the instant Daravel wrote whatever the time zone of the server. `DB_TIMEZONE` set to the zone the session had keeps that session (`SYSTEM` is the zone of the server's host), and an empty or blank `DB_TIMEZONE` is the default, not a zone named by an empty string. The warning when the pool opens is now for a session that an init command moved away from UTC.
 
 ### Upgrade notes
 
