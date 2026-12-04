@@ -321,7 +321,15 @@ abstract final class RegistryPatcher {
         .toSet();
     if (imports.add(importLine)) {
       final sorted = imports.toList()..sort();
-      result = _replaceRegion(result, importsStart, importsEnd, sorted);
+      result = _blankLineBeforeImports(
+        _replaceRegion(
+          result,
+          importsStart,
+          importsEnd,
+          _sectioned(sorted),
+          blankLineBeforeClose: true,
+        ),
+      );
       changed = true;
     }
     final entriesRegion = _region(result, entriesStart, entriesEnd);
@@ -334,6 +342,50 @@ abstract final class RegistryPatcher {
       changed = true;
     }
     return changed ? result : null;
+  }
+
+  /// [imports], sorted, with a blank line where the kind of import changes
+  /// (`dart:`, `package:`, a relative path): from language version 3.13 on
+  /// `dart format` puts one there. A line that is no import (a comment)
+  /// is passed on as it is.
+  static List<String> _sectioned(List<String> imports) {
+    final lines = <String>[];
+    String? previous;
+    for (final line in imports) {
+      final kind = _importKind(line);
+      if (kind != null && previous != null && kind != previous) {
+        lines.add('');
+      }
+      lines.add(line);
+      previous = kind ?? previous;
+    }
+    return lines;
+  }
+
+  static final RegExp _importUri = RegExp(
+    r'''^\s*(?:import|export)\s+r?['"]([^'"]*)''',
+  );
+
+  static String? _importKind(String line) =>
+      switch (_importUri.firstMatch(line)?.group(1)) {
+        null => null,
+        final uri when uri.startsWith('dart:') => 'dart',
+        final uri when uri.startsWith('package:') => 'package',
+        _ => 'relative',
+      };
+
+  /// [content] with a blank line between the directive above the imports
+  /// region (a line that ends in `;`) and the comment that opens it, when
+  /// there is none: the formatter wants one when the region is empty or
+  /// starts with another kind of import, and accepts one otherwise. A
+  /// registry of an older `dartisan new` has none. A comment a person put
+  /// between the two is left where it is.
+  static String _blankLineBeforeImports(String content) {
+    final start = content.indexOf(importsStart);
+    final before = content.substring(0, start);
+    return before.endsWith(';\n')
+        ? '$before\n${content.substring(start)}'
+        : content;
   }
 
   static ({int start, int end, List<String> lines}) _region(
@@ -358,13 +410,19 @@ abstract final class RegistryPatcher {
     String content,
     String open,
     String close,
-    List<String> lines,
-  ) {
+    List<String> lines, {
+    bool blankLineBeforeClose = false,
+  }) {
     final region = _region(content, open, close);
     // Keep the closing marker's indentation.
     final lineStart = content.lastIndexOf('\n', region.end - 1) + 1;
     final indent = content.substring(lineStart, region.end);
-    final body = lines.isEmpty ? '\n' : '\n${lines.join('\n')}\n';
+    // `dart format` puts a blank line between the last import and a comment
+    // after it, so the closing marker of the imports gets one: a registry
+    // that was formatted stays formatted.
+    final body = lines.isEmpty
+        ? '\n'
+        : '\n${lines.join('\n')}\n${blankLineBeforeClose ? '\n' : ''}';
     return content.substring(0, region.start + open.length) +
         body +
         (indent.trim().isEmpty ? indent : '') +
@@ -381,6 +439,7 @@ abstract final class RegistryPatcher {
       '''
 $header
 $import
+
 $importsStart
 $importsEnd
 
@@ -401,6 +460,7 @@ final List<$listType> $listName = <$listType>[
       '''
 $header
 $import
+
 $importsStart
 $importsEnd
 
@@ -419,6 +479,7 @@ final $mapType $mapName = {
       '''
 $header
 import 'package:daravel/daravel.dart';
+
 $importsStart
 $importsEnd
 
