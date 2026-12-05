@@ -1649,6 +1649,19 @@ final class Application {
     if (sizing != null) {
       probe.logger.notice(sizing);
     }
+    // The isolates of this process are one group, and the VM runs a fixed
+    // number of them at a time.
+    final budget = probe.config.section<AppConfig>().isProduction
+        ? isolateBudgetAdvice(
+            isolates: options.isolates,
+            hashing: probe.config.section<HashConfig>().effectiveConcurrency,
+            concurrency: Concurrency.maxWorkers,
+            embedded: options.embeddedIsolates,
+          )
+        : null;
+    if (budget != null) {
+      probe.logger.warning(budget);
+    }
     final roles = [
       if (options.embedQueue) EmbeddedRole.queue,
       if (options.embedScheduler) EmbeddedRole.scheduler,

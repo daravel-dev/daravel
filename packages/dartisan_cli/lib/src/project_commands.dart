@@ -267,8 +267,12 @@ final class DoctorCommand extends DaravelCommand {
   /// The `dartisan doctor` command. [executable] is the path of the running
   /// executable (tests), by default [Platform.resolvedExecutable]: a build
   /// bundle is also found as the directory above its `bin/`.
-  DoctorCommand(super.createApp, {String? executable})
-    : executable = executable ?? Platform.resolvedExecutable {
+  /// [dartVmOptions] is the `DART_VM_OPTIONS` the server is started with
+  /// (tests), by default that of the environment `doctor` runs in.
+  DoctorCommand(super.createApp, {String? executable, String? dartVmOptions})
+    : executable = executable ?? Platform.resolvedExecutable,
+      dartVmOptions =
+          dartVmOptions ?? Platform.environment['DART_VM_OPTIONS'] ?? '' {
     argParser
       ..addFlag(
         'production',
@@ -287,6 +291,10 @@ final class DoctorCommand extends DaravelCommand {
 
   /// The path of the running executable.
   final String executable;
+
+  /// The `DART_VM_OPTIONS` the server is taken to start with. The VM reads
+  /// it from the environment of the process, never from `.env`.
+  final String dartVmOptions;
 
   @override
   String get name => 'doctor';
@@ -759,6 +767,24 @@ final class DoctorCommand extends DaravelCommand {
                 processors: cores,
               ) ??
               '',
+        ),
+      );
+    }
+    final budget = isolateBudgetAdvice(
+      isolates: serve.isolates,
+      hashing: app.config.section<HashConfig>().effectiveConcurrency,
+      concurrency: Concurrency.maxWorkers,
+      embedded: serve.embeddedIsolates,
+      vmArguments: vmOptions(dartVmOptions),
+    );
+    if (budget != null) {
+      checks.add(
+        DoctorCheck(
+          CheckStatus.notice,
+          'More isolates can be busy at once than the Dart VM runs at a time',
+          '$budget DART_VM_OPTIONS in the environment doctor runs in: '
+              '${dartVmOptions.isEmpty ? 'not set' : dartVmOptions}. The VM '
+              'does not read it from .env.',
         ),
       );
     }

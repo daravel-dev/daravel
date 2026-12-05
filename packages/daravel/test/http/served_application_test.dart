@@ -153,12 +153,89 @@ void main() {
       );
     });
 
+    test('nothing is said about isolates waiting for each other: the '
+        'HTTP isolate, its 8 hashing isolates and its Concurrency workers '
+        'are within what the VM runs at a time', () {
+      expect(
+        records(server)
+            .where((record) => '${record['message']}'.startsWith('Up to ')),
+        isEmpty,
+      );
+    });
+
     test('the server stops when told, with code 0 and an empty error '
         'output', () async {
       expect(server.running, isTrue, reason: '${server.errorOutput}');
       expect((await exchange(server.port, 'GET /__stop')).status, 200);
       expect(await server.ended(), 0, reason: '${server.errorOutput}');
       expect('${server.errorOutput}', isEmpty);
+    });
+  });
+
+  group('two isolates outside production:', () {
+    ServerProcess? process;
+    late ServerProcess server;
+
+    setUpAll(() async {
+      server = process = await ServerProcess.start(
+        script: script,
+        givenPort: true,
+        arguments: ['2'],
+        environment: {'SERVED_ENV': 'local'},
+      );
+    });
+
+    tearDownAll(() async => process?.dispose());
+
+    test('nothing is said about isolates waiting for each other', () async {
+      expect(await answering(server), hasLength(2));
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(
+        records(server)
+            .where((record) => '${record['message']}'.startsWith('Up to ')),
+        isEmpty,
+      );
+    });
+  });
+
+  group('two isolates, a VM started with --new_gen_semi_max_size and an '
+      'embedded scheduler:', () {
+    ServerProcess? process;
+    late ServerProcess server;
+
+    setUpAll(() async {
+      server = process = await ServerProcess.start(
+        script: script,
+        givenPort: true,
+        arguments: ['2'],
+        vmArguments: ['--new_gen_semi_max_size=16'],
+        environment: {'SERVED_EMBED_SCHEDULER': 'true'},
+      );
+    });
+
+    tearDownAll(() async => process?.dispose());
+
+    test('the warning counts the embedded isolate, and holds the count '
+        'against what this VM runs at a time', () async {
+      expect(await answering(server), hasLength(2));
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      final said = [
+        for (final record in records(server))
+          if ('${record['message']}'.startsWith('Up to ')) record,
+      ];
+      expect(said, hasLength(1), reason: '$said');
+      expect(
+        said.single['message'],
+        allOf([
+          matches(
+            RegExp(r'^Up to (22|24|26|28) isolates of one server process '),
+          ),
+          contains('; the main isolate; 1 embedded isolate)'),
+          contains(
+            'the Dart VM runs 8 at a time with this --new_gen_semi_max_size',
+          ),
+        ]),
+      );
     });
   });
 
@@ -175,6 +252,29 @@ void main() {
     });
 
     tearDownAll(() async => process?.dispose());
+
+    test('a warning at the start, once, says that more isolates can be '
+        'busy at once than the VM runs at a time', () async {
+      // Both workers serve: whatever the start logs has been written.
+      expect(await answering(server), hasLength(2));
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      final said = [
+        for (final record in records(server))
+          if ('${record['message']}'.startsWith('Up to ')) record,
+      ];
+      expect(said, hasLength(1), reason: '$said');
+      expect(said.single['level'], 'warning');
+      expect(
+        said.single['message'],
+        allOf([
+          matches(
+            RegExp(r'^Up to (21|23|25|27) isolates of one server process '),
+          ),
+          contains('2 HTTP isolates (APP_ISOLATES), each with up to 8 hashing'),
+          contains('the Dart VM runs 16 at a time with its default flags'),
+        ]),
+      );
+    });
 
     test("errors a worker's server zone is handed are counted by that "
         'worker and logged, and both workers answer afterwards', () async {
