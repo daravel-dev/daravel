@@ -11,6 +11,7 @@ publisher `framework.daravel.dev`.
 
 | Version | Highlights |
 | :-- | :-- |
+| `1.27.15` | A Redis lock whose SET was not answered before the command timeout is released; dartisan keeps a registry formatted and its imports in the order of directives_ordering |
 | `1.27.14` | A client that disconnects mid-body, a number without an integer and bytes that are not UTF-8 are no longer server errors |
 | `1.27.13` | Date casts write a date string in the column's format; a QueryException keeps a stack trace when the driver gives none |
 | `1.27.12` | Fixes: each guard keeps the token it authenticated a request with and answers only from it, also on requests another guard authenticated; a guard given another user forgets the token of the user before; a warning for a guard registered under another name or under a name already taken |
