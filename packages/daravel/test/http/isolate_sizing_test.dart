@@ -76,8 +76,8 @@ void main() {
     });
 
     test('a value the VM ignores, or another flag, changes nothing', () {
-      // Each measured: the VM says "Ignoring flag" or does not know the
-      // flag, and runs 16 at a time.
+      // Each measured: the VM says "Ignoring flag", or the piece is no
+      // flag to it, and it runs 16 at a time.
       for (final argument in [
         '--new_gen_semi_max_size=abc',
         '--new_gen_semi_max_size',
@@ -88,13 +88,16 @@ void main() {
         '--new_gen_semi_max_size=+',
         '--new_gen_semi_max_size=0x',
         '--new_gen_semi_max_size=0X40',
-        '--xnew_gen_semi_max_size=64',
         'new_gen_semi_max_size=64',
         '--new_gen_semi_max_size=64 --verbose_gc',
       ]) {
         expect(isolateRunBudget([argument]), 16, reason: '"$argument"');
       }
-      // A flag the VM ignored does not undo the one before it.
+      // A flag of another name is not this one. (Measured: with a name
+      // the VM does not know, a compiled program does not start at all:
+      // "Unrecognized flags", exit code 255.)
+      expect(isolateRunBudget(const ['--xnew_gen_semi_max_size=64']), 16);
+      // A flag the VM ignored does not undo the one before it (measured).
       expect(
         isolateRunBudget(const [
           '--new_gen_semi_max_size=64',
