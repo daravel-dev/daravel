@@ -371,7 +371,9 @@ int isolateRunBudget([List<String>? vmArguments]) {
 /// nothing is trimmed. A piece that begins with `--` and a name is a flag;
 /// an option of the runtime itself (`-D<name>=<value>`, `-v`, `-r`) is
 /// passed over; at any other piece the list ends: after an empty piece,
-/// or one that begins with a space, nothing is read as a flag.
+/// or one that begins with a space, nothing is read as a flag. (`-h` is
+/// left out here: with it a compiled program prints the usage of the
+/// runtime and does not start.)
 List<String> vmOptions(String? dartVmOptions) {
   final flags = <String>[];
   for (final piece in (dartVmOptions ?? '').split(',')) {
