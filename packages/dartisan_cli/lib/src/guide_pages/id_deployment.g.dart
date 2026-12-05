@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/deployment.md`.
 const String pageIdDeployment =
-    r'''<!-- source: deployment.md sha256:0fe8270f96ef -->
+    r'''<!-- source: deployment.md sha256:5d2a32dad652 -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Single Binary
@@ -184,12 +184,76 @@ dihasilkan men-set `PORT=8080` sebagai default yang bisa ditimpa platform.
 `APP_ISOLATES=N` (atau `serve --isolates=N`) menjalankan supervisor dan N
 worker isolate yang berbagi satu port. State per proses (rate limit,
 penyimpanan cache `process`, lock, metrik) melewati coordinator. Mulailah
-dengan satu isolate per vCPU lalu ukur (lihat [Performa](performance.md)).
+dengan satu isolate per vCPU, dalam batas
+[yang dijalankan VM pada saat yang sama](#isolate-yang-berjalan-pada-saat-yang-sama),
+lalu ukur (lihat [Performa](performance.md)).
 SQLite `:memory:` tidak bisa dibagi antar-isolate. SQLite untuk
 development, test, dan deployment dengan satu isolate; pakai PostgreSQL
 untuk production dengan `APP_ISOLATES` lebih dari 1
 ([alasannya](database.md#sqlite-atau-postgresql)). Cara menentukan jumlah
 isolate, koneksi, dan batas ada di [Operasional](operations.md).
+
+### Isolate yang berjalan pada saat yang sama
+
+Semua isolate dalam satu proses adalah satu grup bagi Dart VM: isolate
+utama, isolate HTTP, isolate hashing, worker `Concurrency.run`, queue
+worker, scheduler, dan worker yang di-embed, serta isolate yang di-spawn
+aplikasi sendiri. VM menjalankan sejumlah tetap isolate pada saat yang
+sama: **16 dengan flag bawaan**, termasuk isolate utama. Satu isolate lagi
+yang punya pekerjaan menunggu salah satu isolate lain, juga saat ada core
+yang menganggur. Isolate yang berada di dalam pemanggilan native yang
+memblokir (FFI) dihitung sedang berjalan selama pemanggilan itu
+berlangsung.
+
+Diukur pada Dart 3.14 (Linux dan Windows 64-bit, hasil kompilasi maupun
+lewat `dart run`) dengan program di
+[issue #574](https://github.com/daravel-dev/daravel/issues/574): di
+samping 15 isolate yang masing-masing berada di dalam pemanggilan native
+selama 450 ms, timer 20 ms di isolate utama menyala tepat waktu (terlambat
+0,1 ms di Linux); di samping 16 isolate seperti itu, timer tersebut
+terlambat 120 ms setiap kali.
+
+Yang bisa sibuk bersamaan dalam satu proses server:
+
+| Isolate | Jumlah |
+| :-- | :-- |
+| HTTP | `APP_ISOLATES`; bila lebih dari satu, ditambah isolate utama di sampingnya |
+| Hashing | sampai `HASH_CONCURRENCY` (bawaan: satu per prosesor) untuk **setiap** isolate HTTP: setiap isolate punya pool sendiri |
+| `Concurrency.run` | sampai `Concurrency.maxWorkers` (yang lebih kecil di antara jumlah prosesor dan 4) untuk setiap isolate yang memanggilnya |
+| Yang di-embed | satu untuk `--embed-queue`, satu untuk `--embed-scheduler`, satu untuk setiap `--embed-worker` |
+| Isolate aplikasi sendiri | setiap isolate yang di-spawn aplikasi |
+
+Dengan `APP_ISOLATES=8` di delapan core tanpa pengaturan lain, jumlahnya
+1 + 8 × (1 + 8 + 4) = 105. `dartisan doctor` menampilkan catatan, dan
+`serve` mencatat warning saat mulai di production, bila jumlah itu
+melebihi yang dijalankan VM pada saat yang sama. Keduanya menghitung
+isolate HTTP beserta isolate hashing dan worker `Concurrency`
+masing-masing, isolate utama, dan isolate yang di-embed; keduanya tidak
+bisa menghitung isolate yang dijalankan sendiri oleh isolate yang di-embed
+atau oleh aplikasi.
+
+Agar tetap dalam batas itu:
+
+- Turunkan `HASH_CONCURRENCY`. N isolate HTTP melakukan hashing sampai
+  N × `HASH_CONCURRENCY` password sekaligus: dengan `APP_ISOLATES=8` di
+  delapan core, `HASH_CONCURRENCY=1` sudah menaruh satu hash di setiap
+  core.
+- Jalankan proses, bukan isolate tambahan
+  ([`APP_PROCESSES`](#beberapa-proses), atau replika): setiap proses punya
+  batasnya sendiri.
+- Naikkan batasnya. Dengan `--new_gen_semi_max_size=<megabyte>`, VM
+  menjalankan isolate sebanyak setengah angka itu pada saat yang sama
+  (terukur: 16 → 8, 32 → 16, 64 → 32, 128 → 64; tanpa flag, perilakunya
+  sama dengan 32). Server hasil kompilasi mengambil flag itu dari
+  `DART_VM_OPTIONS` di environment prosesnya, berupa daftar yang dipisah
+  koma (`DART_VM_OPTIONS=--new_gen_semi_max_size=64`); VM tidak membaca
+  `.env`, dan lewat `dart run` flag itu diberikan ke `dart` sendiri
+  (`dart --new_gen_semi_max_size=64 run bin/server.dart`). Flag tersebut
+  adalah ukuran terbesar tiap paruh new generation, sehingga proses juga
+  bisa memakai lebih banyak memori.
+- Taruh pemanggilan native yang memblokir (library C yang sinkron) di
+  beberapa isolate saja, bukan satu isolate per pemanggilan yang sedang
+  berjalan.
 
 ### Beberapa proses
 
