@@ -367,15 +367,22 @@ int isolateRunBudget([List<String>? vmArguments]) {
 
 /// The flags the VM of a compiled server takes from a `DART_VM_OPTIONS`
 /// value, for [isolateRunBudget] and [isolateBudgetAdvice] when the server
-/// is another process than this one. The VM cuts the value at its commas
-/// and trims nothing, and what it takes ends at the first piece that does
-/// not begin with `--` and a name: after an empty piece, or one that
-/// begins with a space, nothing is read as a flag.
-List<String> vmOptions(String? dartVmOptions) => [
-  ...(dartVmOptions ?? '')
-      .split(',')
-      .takeWhile((piece) => piece.length > 2 && piece.startsWith('--')),
-];
+/// is another process than this one. The value is cut at its commas and
+/// nothing is trimmed. A piece that begins with `--` and a name is a flag;
+/// an option of the runtime itself (`-D<name>=<value>`, `-v`, `-r`) is
+/// passed over; at any other piece the list ends: after an empty piece,
+/// or one that begins with a space, nothing is read as a flag.
+List<String> vmOptions(String? dartVmOptions) {
+  final flags = <String>[];
+  for (final piece in (dartVmOptions ?? '').split(',')) {
+    if (piece.length > 2 && piece.startsWith('--')) {
+      flags.add(piece);
+    } else if (!(piece.startsWith('-D') || piece == '-v' || piece == '-r')) {
+      break;
+    }
+  }
+  return flags;
+}
 
 /// The megabytes the VM takes from the `--new_gen_semi_max_size` flags in
 /// [vmArguments] (those of this process when null), or null when it takes
