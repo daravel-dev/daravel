@@ -355,29 +355,39 @@ abstract final class RegistryPatcher {
   ///
   /// A line that is no directive (a comment, `// ignore:`) stays above the
   /// directive it stood above, and a directive wrapped over several lines
-  /// stays whole ([_endsDirective] says where it ends). Lines after the
-  /// last directive stay last, after a blank line. A directive that is
-  /// there twice, with the same lines above it, is kept once. A block
-  /// comment over several lines is read line by line: a directive inside
-  /// one is taken for a directive.
+  /// stays whole ([_scan] says where it ends). A block comment is followed
+  /// over its lines: an `import` line inside one is no directive, and a
+  /// comment that begins behind the `;` of a directive stays with that
+  /// directive to its end. Lines after the last directive stay last, after
+  /// a blank line. A directive that is there twice, with the same lines
+  /// above it, is kept once.
   static List<String> _ordered(List<String> lines, String added) {
     final directives =
         <({int section, String uri, int at, List<String> lines})>[];
     final seen = <String>{};
     var above = <String>[];
+    // How many block comments are open where the line begins.
+    var depth = 0;
     for (var i = 0; i < lines.length; i++) {
-      final match = _directive.firstMatch(lines[i]);
+      final match = depth > 0 ? null : _directive.firstMatch(lines[i]);
+      var scan = _scan(lines[i], depth);
+      depth = scan.depth;
       if (match == null) {
         above.add(lines[i]);
         continue;
       }
       final own = [...above, lines[i]];
       above = [];
-      // Up to the line that ends the directive.
-      while (!_endsDirective(own.last) &&
+      // Up to the line that ends the directive, and to the end of a block
+      // comment that is open there.
+      var ended = scan.ends;
+      while ((!ended || depth > 0) &&
           i + 1 < lines.length &&
-          !_directive.hasMatch(lines[i + 1])) {
+          (depth > 0 || !_directive.hasMatch(lines[i + 1]))) {
         own.add(lines[++i]);
+        scan = _scan(lines[i], depth);
+        depth = scan.depth;
+        ended = ended || scan.ends;
       }
       if (seen.add(own.join('\n'))) {
         directives.add((
@@ -436,9 +446,10 @@ abstract final class RegistryPatcher {
 
   /// The order of two URIs of one section, as the lint's
   /// `compareDirectives` gives it (`pkg/linter`,
-  /// `lib/src/rules/directives_ordering.dart`): two packages by their
-  /// names (what stands before the first `/`), then by the rest, and so
-  /// does a pair with a URI that starts with `/`; anything else as text.
+  /// `lib/src/rules/directives_ordering.dart`): two URIs that both hold a
+  /// `/` by what stands before the first `/` (for a package, its name),
+  /// then by the rest, when both are of a package or one of them starts
+  /// with `/`; any other pair as text.
   static int _compareUris(String a, String b) {
     if ((!a.startsWith('package:') || !b.startsWith('package:')) &&
         !a.startsWith('/') &&
@@ -461,46 +472,65 @@ abstract final class RegistryPatcher {
     r'''^\s*(import|export)\s+r?['"]([^'"]*)''',
   );
 
-  /// Whether a directive ends on [line]: the last character of the line
-  /// that is neither white space nor part of a comment is a `;` outside a
-  /// string. A comment after the `;` (`// …` or `/* … */`) does not hide
-  /// it, and a `;` inside a comment or a URI ends nothing.
-  static bool _endsDirective(String line) {
+  /// What [line] holds outside its strings and comments, read from
+  /// [depth] open block comments: whether its last character that is no
+  /// white space is a `;` (a directive ends there), and how many block
+  /// comments are open at its end. A `// …` comment runs to the end of the
+  /// line, `/* … */` comments nest and may go on over lines; a string
+  /// ends at its quote (three quotes when it began with three), which a
+  /// backslash hides unless the string is a raw one. A string that does
+  /// not end on the line takes the rest of it.
+  static ({bool ends, int depth}) _scan(String line, int depth) {
     String? quote;
     var raw = false;
     var last = '';
-    for (var i = 0; i < line.length; i++) {
-      final char = line[i];
-      if (quote != null) {
-        if (char == r'\' && !raw) {
+    var i = 0;
+    while (i < line.length) {
+      if (depth > 0) {
+        if (line.startsWith('*/', i)) {
+          depth--;
+          i += 2;
+        } else if (line.startsWith('/*', i)) {
+          depth++;
+          i += 2;
+        } else {
           i++;
-        } else if (char == quote) {
-          quote = null;
         }
         continue;
       }
-      if (char == '/' && i + 1 < line.length) {
-        if (line[i + 1] == '/') {
-          break;
+      final char = line[i];
+      if (quote != null) {
+        if (char == r'\' && !raw) {
+          i += 2;
+        } else if (line.startsWith(quote, i)) {
+          i += quote.length;
+          quote = null;
+        } else {
+          i++;
         }
-        if (line[i + 1] == '*') {
-          final close = line.indexOf('*/', i + 2);
-          if (close == -1) {
-            break;
-          }
-          i = close + 1;
-          continue;
-        }
+        continue;
+      }
+      if (line.startsWith('//', i)) {
+        break;
+      }
+      if (line.startsWith('/*', i)) {
+        depth++;
+        i += 2;
+        continue;
       }
       if (char == "'" || char == '"') {
-        quote = char;
+        quote = line.startsWith(char * 3, i) ? char * 3 : char;
         raw = i > 0 && line[i - 1] == 'r';
         last = char;
-      } else if (char.trim().isNotEmpty) {
+        i += quote.length;
+        continue;
+      }
+      if (char.trim().isNotEmpty) {
         last = char;
       }
+      i++;
     }
-    return quote == null && last == ';';
+    return (ends: last == ';', depth: depth);
   }
 
   /// [content] with a blank line between the directive above the imports
