@@ -12,8 +12,10 @@ import 'package:test/test.dart';
 /// The command was sent before the server stopped answering, so the server
 /// runs it when it goes on, for a caller that was told it failed: nobody
 /// holds the lock, and nobody else gets it until its TTL. The store sends
-/// an owner-checked release behind the `SET` on the same connection before
-/// it gives the connection up, so the server runs one after the other.
+/// a release behind the `SET` on the same connection before it gives the
+/// connection up, so the server runs one after the other; the release
+/// removes the lock only when it is held for the owner with the time left
+/// that this `SET` would have left it.
 void main() {
   late HungRedis server;
   late RedisClient client;
@@ -110,7 +112,7 @@ void main() {
 
   test('a lock its owner has held since before stays', () async {
     expect(await store.acquireLock('job', 'owner-1', minute), isTrue);
-    await Future<void>.delayed(const Duration(milliseconds: 300));
+    await Future<void>.delayed(const Duration(milliseconds: 120));
     server.freeze();
     // The same owner asks again and gets no reply.
     await expectLater(
@@ -131,8 +133,8 @@ void main() {
     expect(await store.acquireLock('job', 'owner-2', minute), isFalse);
   });
 
-  test('nor is a lock its owner took with another time to live '
-      'released', () async {
+  test('nor is a lock of its owner with more time left than this SET '
+      'would have left it released', () async {
     expect(
       await store.acquireLock('job', 'owner-1', const Duration(seconds: 30)),
       isTrue,
@@ -228,6 +230,57 @@ void main() {
     expect(server.data.keys, ['b']);
   });
 
+  test('an undo that throws sends nothing, and the connection is closed '
+      'all the same with the other undo sent', () async {
+    final connection = await client.dedicated();
+    server.freeze();
+    final replies = [
+      connection.send([
+        'SET',
+        'a',
+        '1',
+      ], undo: (_) => throw StateError('No undo.')),
+      connection.send(['SET', 'b', '1'], undo: (_) => ['DEL', 'b']),
+    ];
+    for (final reply in replies) {
+      unawaited(reply.then<void>((_) {}, onError: (Object _) {}));
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    await connection.close();
+    expect(connection.isClosed, isTrue);
+    await expectLater(replies[0], throwsA(isA<RedisConnectionException>()));
+    await expectLater(replies[1], throwsA(isA<RedisConnectionException>()));
+    server.resume();
+    await server.settled();
+    expect(server.ran.map((entry) => entry.$2.take(2).join(' ')), [
+      'SET a',
+      'SET b',
+      'DEL b',
+    ]);
+    expect(server.data.keys, ['a']);
+  });
+
+  test('a time to live under a millisecond is one millisecond, in the SET '
+      'and in the release behind it', () async {
+    expect(await client.command(['PING']), 'PONG');
+    server.freeze();
+    await expectLater(
+      store.acquireLock('job', 'owner-1', const Duration(microseconds: 500)),
+      throwsA(isA<RedisConnectionException>()),
+    );
+    server.resume();
+    await server.settled();
+    final sent = [
+      for (final entry in server.ran)
+        if (entry.$2.contains('owner-1')) entry.$2,
+    ];
+    expect(sent.map((args) => args.first), ['SET', 'EVAL']);
+    expect(sent[0].sublist(3), ['PX', '1', 'NX']);
+    // EVAL, the script, 1, the key, the owner, the time to live, the span.
+    expect(sent[1][5], '1');
+    expect(int.parse(sent[1][6]), inInclusiveRange(251, 1000));
+  });
+
   test('close waits for the server to take the undo, no longer than '
       'undoCloseTimeout', () async {
     final connection = await client.dedicated();
@@ -316,6 +369,11 @@ void main() {
     /// sees that the client has gone and drops the SET it held back, so
     /// the lock is free there without the release too.)
     Future<void> acquireWhileBusy(Duration ttl) async {
+      // The connection the SET goes out on stands before the server is
+      // busy (an acquire that timed out before has closed the one there
+      // was): a new connection would wait for the reply of its `SELECT`,
+      // and the SET would never be written.
+      await real.lockOwner('job');
       // A loop of a counted length (the clock stands still inside a
       // script), sized on this server to about a second: five times the
       // command timeout, and well under the five seconds after which the
@@ -351,8 +409,8 @@ void main() {
       expect(await after.lockOwner('job'), 'owner-1');
     });
 
-    test('nor is one its owner took with another time to live, or without '
-        'one, released', () async {
+    test('nor is one with more time left than this SET would have left '
+        'it, or without a time to live, released', () async {
       expect(
         await after.acquireLock('job', 'owner-1', const Duration(hours: 1)),
         isTrue,
