@@ -11,6 +11,16 @@ match Laravel more closely.
 
 ## Unreleased
 
+A patch: three fixes, and one new public name in `daravel_redis`. Upgrade
+an application whose cache store is Redis or Valkey and that takes locks
+in it (`Cache.lock`): a lock whose `SET` a server that hangs had not run
+yet when the command timeout came is no longer left taken, with no owner,
+until its TTL. The other two fixes are for `dartisan make:*`, `pub:add`
+and `redis:install`: a registry the formatter had laid out is still so
+after one of them adds to it, and the imports they write are in the order
+the `directives_ordering` lint asks for. See Changed for what closing a
+Redis connection now waits for.
+
 ### Added
 
 ### Changed
