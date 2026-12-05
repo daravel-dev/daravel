@@ -1,6 +1,7 @@
-import 'package:dart_style/dart_style.dart';
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:dartisan_cli/dartisan_cli.dart';
-import 'package:pub_semver/pub_semver.dart';
 import 'package:test/test.dart';
 
 /// A registry stays as `dart format` lays it out after `dartisan make:*` has
@@ -8,9 +9,50 @@ import 'package:test/test.dart';
 /// the formatter wants a blank line between the last import and the comment
 /// that closes the imports.
 void main() {
-  String format(String source) =>
-      DartFormatter(languageVersion: DartFormatter.latestLanguageVersion)
-          .format(source);
+  late Directory scratch;
+  setUpAll(() {
+    scratch = Directory.systemTemp.createTempSync('registry_format');
+  });
+  tearDownAll(() => scratch.deleteSync(recursive: true));
+
+  /// The language version of the SDK the tests run with (`3.13`).
+  final sdkVersion = Platform.version.split('.').take(2).join('.');
+
+  /// [source] as `dart format` of the SDK the tests run with lays it out,
+  /// at [languageVersion] (that of the SDK when none is given): the file is
+  /// formatted in a package that declares the version. (`dartisan_cli` has
+  /// no dependency on `dart_style` on this branch.)
+  String format(String source, {String? languageVersion}) {
+    final version = languageVersion ?? sdkVersion;
+    final package = '${scratch.path}/v$version';
+    final config = File('$package/.dart_tool/package_config.json');
+    if (!config.existsSync()) {
+      config
+        ..createSync(recursive: true)
+        ..writeAsStringSync(
+          jsonEncode({
+            'configVersion': 2,
+            'packages': [
+              {
+                'name': 'registry',
+                'rootUri': '../',
+                'packageUri': 'lib/',
+                'languageVersion': version,
+              },
+            ],
+          }),
+        );
+    }
+    final file = File('$package/lib/registry.dart')
+      ..createSync(recursive: true)
+      ..writeAsStringSync(source);
+    final result = Process.runSync(Platform.resolvedExecutable, [
+      'format',
+      file.path,
+    ]);
+    expect(result.exitCode, 0, reason: '${result.stdout}${result.stderr}');
+    return file.readAsStringSync();
+  }
 
   /// [registry] after `make:*` has added the model [name] to it; in a
   /// function registry ([statement]) the entry is a statement.
@@ -92,16 +134,11 @@ final List<Object> models = <Object>[
     // The language versions a project may declare: `dart format` asks for
     // the blank line between kinds of import from 3.13 on, and keeps one
     // before that.
-    final versions = [
-      DartFormatter.latestLanguageVersion,
-      Version(3, 13, 0),
-      Version(3, 12, 0),
-      Version(3, 7, 0),
-    ];
+    final versions = {sdkVersion, '3.13', '3.12', '3.7'};
     void expectFormatted(String registry, String reason) {
       for (final version in versions) {
         expect(
-          DartFormatter(languageVersion: version).format(registry),
+          format(registry, languageVersion: version),
           registry,
           reason: '$reason, language version $version',
         );
