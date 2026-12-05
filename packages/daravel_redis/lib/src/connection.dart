@@ -12,7 +12,9 @@ import 'resp.dart';
 /// commands sent without awaiting each other share round trips
 /// (pipelining); writes made in the same microtask leave in one packet. A
 /// command that times out closes the connection, since the replies after
-/// it could no longer be matched.
+/// it could no longer be matched. The server may still run a command that
+/// was written and got no reply: one sent with an `undo` ([send]) is
+/// followed by that command when the connection is closed this way.
 ///
 /// A connection in subscriber mode ([subscriber]) hands every message to
 /// [onMessage] instead.
@@ -92,8 +94,11 @@ final class RedisConnection {
   final RedisConnectionConfig config;
   late final RespDecoder _decoder;
   late final StreamSubscription<Uint8List> _subscription;
-  final Queue<Completer<Object?>> _pending = Queue<Completer<Object?>>();
+  final Queue<_Pending> _pending = Queue<_Pending>();
   final BytesBuilder _out = BytesBuilder(copy: false);
+
+  /// How many commands at the end of [_pending] are not written yet.
+  int _unwritten = 0;
   bool _flushScheduled = false;
   bool _closed = false;
 
@@ -119,7 +124,19 @@ final class RedisConnection {
   /// [RedisCommandException]. [timeout] defaults to the connection's
   /// command timeout; `Duration.zero` waits without limit (blocking
   /// commands).
-  Future<Object?> send(List<Object?> args, {Duration? timeout}) {
+  ///
+  /// [undo] is a command to send behind [args] when this connection is
+  /// closed while the reply of [args] has not come (a timeout of this
+  /// command or of another one on the connection, or [close]): the server
+  /// may run [args] all the same, and it then runs [undo] right after it,
+  /// since it runs the commands of one connection in their order. Its
+  /// reply is not read. It is not sent when [args] was not written yet,
+  /// nor when the server closed the connection.
+  Future<Object?> send(
+    List<Object?> args, {
+    Duration? timeout,
+    List<Object?>? undo,
+  }) {
     if (_closed) {
       return Future<Object?>.error(
         const RedisConnectionException('Connection closed.'),
@@ -133,7 +150,8 @@ final class RedisConnection {
       );
     }
     final reply = Completer<Object?>();
-    _pending.add(reply);
+    _pending.add(_Pending(reply, undo));
+    _unwritten++;
     _write(encodeCommand(args));
     final limit = timeout ?? config.commandTimeout;
     if (limit == Duration.zero) {
@@ -167,6 +185,7 @@ final class RedisConnection {
         _flushScheduled = false;
         if (!_closed && _out.isNotEmpty) {
           _socket.add(_out.takeBytes());
+          _unwritten = 0;
         }
       });
     }
@@ -185,7 +204,7 @@ final class RedisConnection {
     if (_pending.isEmpty) {
       return;
     }
-    final reply = _pending.removeFirst();
+    final reply = _pending.removeFirst().reply;
     if (value is RespError) {
       reply.completeError(RedisCommandException(value.message));
     } else {
@@ -196,7 +215,7 @@ final class RedisConnection {
   void _fail(RedisConnectionException error) {
     _closed = true;
     while (_pending.isNotEmpty) {
-      final reply = _pending.removeFirst();
+      final reply = _pending.removeFirst().reply;
       if (!reply.isCompleted) {
         reply.completeError(error);
       }
@@ -206,16 +225,74 @@ final class RedisConnection {
     }
   }
 
-  /// Closes the connection.
+  /// Closes the connection. A command that was written and has no reply
+  /// yet fails, and the `undo` it was sent with ([send]) is written behind
+  /// it first.
   Future<void> close() async {
     if (_destroyed) {
       return;
     }
     _destroyed = true;
+    // The written commands still waiting: the server may run them after
+    // this side has given up. (None when the server closed the connection:
+    // they have failed already.)
+    final undo = BytesBuilder(copy: false);
+    var written = _pending.length - _unwritten;
+    for (final command in _pending) {
+      if (written-- <= 0) {
+        break;
+      }
+      if (command.undo case final args?) {
+        undo.add(encodeCommand(args));
+      }
+    }
     _fail(const RedisConnectionException('Connection closed.'));
+    if (undo.isEmpty) {
+      await _subscription.cancel();
+      _socket.destroy();
+      return;
+    }
+    // The undo commands go out, then this side says it has finished
+    // writing. What the server still sends is read and dropped until it
+    // closes its side: a socket destroyed with replies it has not read
+    // resets the connection, and a reset can take the bytes on their way
+    // to the server with it.
+    final ended = Completer<void>();
+    void end() {
+      if (!ended.isCompleted) {
+        ended.complete();
+      }
+    }
+
+    _subscription
+      ..onData((_) {})
+      ..onError((Object _) => end())
+      ..onDone(end);
+    try {
+      _socket.add(undo.takeBytes());
+      unawaited(_socket.close().then<void>((_) {}, onError: (Object _) {}));
+    } on Object {
+      // The socket takes no more bytes: nothing to undo with.
+      end();
+    }
+    await ended.future.timeout(undoCloseTimeout, onTimeout: () {});
     await _subscription.cancel();
     _socket.destroy();
   }
 
+  /// How long [close] waits for the server to close its side after the
+  /// undo commands of the commands that were waiting ([send]) went out.
+  static const Duration undoCloseTimeout = Duration(seconds: 1);
+
   bool _destroyed = false;
+}
+
+/// A command waiting for its reply.
+final class _Pending {
+  _Pending(this.reply, this.undo);
+
+  final Completer<Object?> reply;
+
+  /// Sent behind the command when the connection is given up first.
+  final List<Object?>? undo;
 }
