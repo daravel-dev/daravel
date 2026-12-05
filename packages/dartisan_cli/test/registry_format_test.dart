@@ -382,6 +382,7 @@ import 'package:zebra/zebra.dart';
 import 'dart:io';
 export 'package:app/a.dart';
 import 'job_sources.dart';
+export 'dart:math';
 import 'dart:async';
 ''');
       expect(region(patched(registry, "import 'package:app/app.dart';")), [
@@ -394,6 +395,8 @@ import 'dart:async';
         "import '../shared/alpha.dart';",
         "import 'job_sources.dart';",
         "import 'zeta.dart';",
+        '',
+        "export 'dart:math';",
         '',
         "export 'package:app/a.dart';",
         '',
@@ -423,10 +426,9 @@ import 'job_sources.dart';
       ]);
     });
 
-    test('a directive wrapped over lines stays whole, and one with a '
-        'comment after it ends there', () {
+    test('a directive wrapped over lines stays whole', () {
       final registry = registryWith('''
-import 'job_sources.dart'; // the sources
+import 'job_sources.dart';
 import 'package:zebra/zebra.dart'
     show Zebra, Stripe, Savannah, Herd, Foal, Mane, Hoof, Tail;
 ''');
@@ -435,7 +437,96 @@ import 'package:zebra/zebra.dart'
         "import 'package:zebra/zebra.dart'",
         '    show Zebra, Stripe, Savannah, Herd, Foal, Mane, Hoof, Tail;',
         '',
-        "import 'job_sources.dart'; // the sources",
+        "import 'job_sources.dart';",
+        '',
+      ]);
+    });
+
+    test('a directive with a comment after its `;` ends there: the lines '
+        'below it belong to the next import', () {
+      final registry = registryWith('''
+import 'zeta.dart'; // the last one
+// ignore: unused_import
+import 'job_sources.dart'; /* the sources */
+// The zebras.
+import 'package:zebra/zebra.dart';
+''');
+      expect(region(patched(registry, "import 'package:app/app.dart';")), [
+        "import 'package:app/app.dart';",
+        '// The zebras.',
+        "import 'package:zebra/zebra.dart';",
+        '',
+        '// ignore: unused_import',
+        "import 'job_sources.dart'; /* the sources */",
+        "import 'zeta.dart'; // the last one",
+        '',
+      ]);
+    });
+
+    test('a `;` in a comment ends no directive', () {
+      final registry = registryWith('''
+import 'package:zebra/zebra.dart' // not all of it; the herd stays out
+    show Zebra;
+import 'job_sources.dart';
+''');
+      expect(region(patched(registry, "import 'package:app/app.dart';")), [
+        "import 'package:app/app.dart';",
+        "import 'package:zebra/zebra.dart' // not all of it; the herd stays out",
+        '    show Zebra;',
+        '',
+        "import 'job_sources.dart';",
+        '',
+      ]);
+    });
+
+    test('a directive without its `;` does not take the next one with '
+        'it', () {
+      // Not Dart yet (someone is still typing): nothing is formatted here.
+      final registry = registryWith('''
+import 'zeta.dart'
+import 'job_sources.dart';
+''');
+      expect(
+        region(
+          RegistryPatcher.patch(
+            registry,
+            importLine: "import 'package:app/app.dart';",
+            entryLine: '  Added.new,',
+          )!,
+        ),
+        [
+          "import 'package:app/app.dart';",
+          '',
+          "import 'job_sources.dart';",
+          "import 'zeta.dart'",
+          '',
+        ],
+      );
+    });
+
+    test('two packages by their names, then by their paths, as the lint '
+        'compares them', () {
+      // As text `package:a.b/` sorts before `package:a/`; the lint compares
+      // the names first, and `package:a` is the shorter one.
+      final registry = registryWith("import 'package:a.b/c.dart';\n");
+      expect(region(patched(registry, "import 'package:a/z.dart';")), [
+        "import 'package:a/z.dart';",
+        "import 'package:a.b/c.dart';",
+        '',
+      ]);
+    });
+
+    test('imports of one URI stay in the order they stood in', () {
+      // More than a sort keeps in order by itself, and not in the order of
+      // their text.
+      final lines = [
+        for (var i = 40; i > 0; i--)
+          "import 'package:zebra/zebra.dart' show Zebra$i;",
+      ];
+      final registry = registryWith(lines.join('\n'));
+      expect(region(patched(registry, "import 'package:app/app.dart';")), [
+        "import 'package:app/app.dart';",
+        ...lines,
         '',
       ]);
     });
@@ -476,6 +567,25 @@ import 'package:zebra/zebra.dart';
         ),
         isNull,
       );
+    });
+
+    test('an import that is there twice under different comments stays '
+        'twice', () {
+      final registry = registryWith('''
+// For the worker.
+import 'package:zebra/zebra.dart';
+// For the scheduler.
+import 'package:zebra/zebra.dart';
+''');
+      expect(region(patched(registry, "import 'zeta.dart';")), [
+        '// For the worker.',
+        "import 'package:zebra/zebra.dart';",
+        '// For the scheduler.',
+        "import 'package:zebra/zebra.dart';",
+        '',
+        "import 'zeta.dart';",
+        '',
+      ]);
     });
 
     test('a registry the plain sort of 1.27 wrote is put in order by its '
