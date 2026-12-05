@@ -1,4 +1,4 @@
-<!-- source: deployment.md sha256:5d2a32dad652 -->
+<!-- source: deployment.md sha256:a1df7e2d0311 -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Single Binary
@@ -200,13 +200,15 @@ yang menganggur. Isolate yang berada di dalam pemanggilan native yang
 memblokir (FFI) dihitung sedang berjalan selama pemanggilan itu
 berlangsung.
 
-Diukur pada Dart 3.14 (Linux dan Windows 64-bit, hasil kompilasi maupun
-lewat `dart run`) dengan program di
+Diukur pada Dart 3.14 di Linux 64-bit, hasil kompilasi maupun lewat
+`dart run`, dengan program di
 [issue #574](https://github.com/daravel-dev/daravel/issues/574): di
 samping 15 isolate yang masing-masing berada di dalam pemanggilan native
 selama 450 ms, timer 20 ms di isolate utama menyala tepat waktu (terlambat
-0,1 ms di Linux); di samping 16 isolate seperti itu, timer tersebut
-terlambat 120 ms setiap kali.
+0,1 ms); di samping 16 isolate seperti itu, timer tersebut terlambat
+120 ms setiap kali. Issue itu memuat batas yang sama untuk program hasil
+kompilasi di Windows: terlambat 12 ms di samping 15, 136 ms di samping
+16.
 
 Yang bisa sibuk bersamaan dalam satu proses server:
 
@@ -236,13 +238,15 @@ Agar tetap dalam batas itu:
 - Jalankan proses, bukan isolate tambahan
   ([`APP_PROCESSES`](#beberapa-proses), atau replika): setiap proses punya
   batasnya sendiri.
-- Naikkan batasnya. Dengan `--new_gen_semi_max_size=<megabyte>`, VM
+- Naikkan batasnya. Dengan `--new_gen_semi_max_size=<megabytes>`, VM
   menjalankan isolate sebanyak setengah angka itu pada saat yang sama
   (terukur: 16 → 8, 32 → 16, 64 → 32, 128 → 64; tanpa flag, perilakunya
   sama dengan 32). Server hasil kompilasi mengambil flag itu dari
   `DART_VM_OPTIONS` di environment prosesnya, berupa daftar yang dipisah
-  koma (`DART_VM_OPTIONS=--new_gen_semi_max_size=64`); VM tidak membaca
-  `.env`, dan lewat `dart run` flag itu diberikan ke `dart` sendiri
+  koma dan tidak dengan yang lain
+  (`DART_VM_OPTIONS=--new_gen_semi_max_size=64`): sesudah potongan yang
+  diawali spasi, VM tidak membaca flag apa pun, dan nilai yang diikuti
+  spasi diabaikan. VM tidak membaca `.env`, dan lewat `dart run` flag itu diberikan ke `dart` sendiri
   (`dart --new_gen_semi_max_size=64 run bin/server.dart`). Flag tersebut
   adalah ukuran terbesar tiap paruh new generation, sehingga proses juga
   bisa memakai lebih banyak memori.

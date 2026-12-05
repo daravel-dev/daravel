@@ -198,12 +198,13 @@ among them. One more isolate that has work to do waits for one of the
 others, also when cores are idle. An isolate inside a blocking native call
 (FFI) counts as running for as long as the call lasts.
 
-Measured on Dart 3.14 (64-bit Linux and Windows, compiled and under
-`dart run`) with the program of
+Measured on Dart 3.14 on 64-bit Linux, compiled and under `dart run`,
+with the program of
 [issue #574](https://github.com/daravel-dev/daravel/issues/574): beside 15
 isolates that each sit in a native call of 450 ms, a 20 ms timer of the
-main isolate fires on time (0.1 ms late on Linux); beside 16 of them it
-fires 120 ms late, every time.
+main isolate fires on time (0.1 ms late); beside 16 of them it fires
+120 ms late, every time. The issue has the same edge for a compiled
+program on Windows: 12 ms late beside 15, 136 ms beside 16.
 
 What can be busy at once in one server process:
 
@@ -235,8 +236,10 @@ To stay within the number:
   half that many isolates at a time (measured: 16 → 8, 32 → 16, 64 → 32,
   128 → 64; without the flag it behaves as with 32). A compiled server
   takes the flag from `DART_VM_OPTIONS` in the environment of its process,
-  a list separated by commas
-  (`DART_VM_OPTIONS=--new_gen_semi_max_size=64`); the VM does not read
+  a list separated by commas and nothing else
+  (`DART_VM_OPTIONS=--new_gen_semi_max_size=64`): after a piece that
+  begins with a space the VM reads no flag, and a value with a space
+  behind it is ignored. The VM does not read
   `.env`, and under `dart run` the flag is given to `dart` itself
   (`dart --new_gen_semi_max_size=64 run bin/server.dart`). The flag is the
   largest size of each half of the new generation, so the process may

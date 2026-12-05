@@ -31,7 +31,7 @@ Application createApp() {
   final directory = Platform.environment['SERVED_DIRECTORY']!;
   final app = Application.configure(basePath: directory)
       .withEnv({
-        'APP_ENV': 'production',
+        'APP_ENV': Platform.environment['SERVED_ENV'] ?? 'production',
         'APP_DEBUG': 'false',
         'APP_KEY': 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
         'DB_CONNECTION': 'sqlite',
@@ -42,6 +42,8 @@ Application createApp() {
         // that can be busy for one HTTP isolate, 21 to 27 for two. The VM
         // runs 16 at a time.
         'HASH_CONCURRENCY': '8',
+        if (Platform.environment['SERVED_EMBED_SCHEDULER'] == 'true')
+          'SERVER_EMBED_SCHEDULER': 'true',
       })
       .withRouting(
         apiPrefix: '',
