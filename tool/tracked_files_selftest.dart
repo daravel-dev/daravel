@@ -286,29 +286,19 @@ void main() {
         if (!key.toUpperCase().startsWith('GIT_')) key: value,
       'GIT_CONFIG_GLOBAL': noSettings.path,
       'GIT_CONFIG_NOSYSTEM': '1',
-      // Above this directory git looks for no repository.
+      // From a directory below this one git looks no further up than it.
       'GIT_CEILING_DIRECTORIES': temporary.path,
     };
-    ProcessResult run(List<String> args, {String? directory}) =>
+    ProcessResult run(List<String> args, {required String directory}) =>
         Process.runSync(
           Platform.resolvedExecutable,
           [program, ...args],
-          workingDirectory: directory ?? temporary.path,
+          workingDirectory: directory,
           environment: environment,
           includeParentEnvironment: false,
           stdoutEncoding: utf8,
           stderrEncoding: utf8,
         );
-    check(
-      'an argument it does not know: 2',
-      run(const ['--stdin']).exitCode,
-      2,
-    );
-    check(
-      '--commits without revisions: 2',
-      run(const ['--commits']).exitCode,
-      2,
-    );
     final outside = Directory('${temporary.path}/none')..createSync();
     check(
       'outside a repository: 2',
@@ -358,6 +348,18 @@ void main() {
       'a made repository passes',
       run(const [], directory: root).exitCode,
       0,
+    );
+    // In a repository that passes: neither is taken for a run without an
+    // argument, nor for one over every commit.
+    check(
+      'an argument it does not know: 2',
+      run(const ['--stdin'], directory: root).exitCode,
+      2,
+    );
+    check(
+      '--commits without revisions: 2',
+      run(const ['--commits'], directory: root).exitCode,
+      2,
     );
 
     write('apps/x/.env', 'APP_KEY=k');
