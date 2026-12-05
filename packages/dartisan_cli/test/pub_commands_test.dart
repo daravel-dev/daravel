@@ -268,7 +268,7 @@ dependency_overrides:
     });
 
     test('several packages, no secrets filled in, delegated drivers', () async {
-      final (code, _) = await dartisan([
+      final (code, output) = await dartisan([
         'pub:add',
         's3',
         'livekit',
@@ -302,7 +302,14 @@ dependency_overrides:
       expect(env, isNot(contains('LIVEKIT_API_SECRET=secret')));
       expect(
         read('bootstrap/migrations.dart'),
-        contains('const CreateActivityLogTable(),'),
+        contains('\n  const CreateActivityLogTable(),\n'),
+      );
+      // The entry is named as it reads, without its indentation.
+      expect(
+        output,
+        contains(
+          'updated bootstrap/migrations.dart (const CreateActivityLogTable(),)',
+        ),
       );
       expect(dartCalls, isEmpty, reason: '--no-get');
     });
