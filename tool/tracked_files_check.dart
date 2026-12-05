@@ -21,8 +21,11 @@ import 'tracked_files.dart';
 /// It ends with 0 when no file is refused, with 1 when one is, and with 2
 /// when it could not look (git failed, or an argument it does not know).
 /// The check goes by the path alone; what a file holds is for GitHub's
-/// secret scanning.
+/// secret scanning. What it writes is UTF-8, as the names git gives it
+/// are, whatever the code page of the system.
 void main(List<String> args) {
+  stdout.encoding = utf8;
+  stderr.encoding = utf8;
   final List<String> git;
   final String subject;
   if (args.isEmpty) {

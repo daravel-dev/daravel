@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'tracked_files.dart';
@@ -252,6 +253,8 @@ void main() {
     Platform.resolvedExecutable,
     [program, ...args],
     workingDirectory: directory,
+    stdoutEncoding: utf8,
+    stderrEncoding: utf8,
   );
   final own = run(const []);
   check('the repository passes', '${own.exitCode} ${own.stderr}', '0 ');
