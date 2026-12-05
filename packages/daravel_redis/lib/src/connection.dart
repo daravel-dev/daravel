@@ -134,7 +134,8 @@ final class RedisConnection {
   /// [args] has waited by then, and its reply is not read. It
   /// is not sent when [args] was not written yet, nor when the connection
   /// ended another way: the server closed it, the socket failed, or a
-  /// reply could not be read.
+  /// reply could not be read. An [undo] that throws sends nothing, and
+  /// the connection is closed all the same.
   Future<Object?> send(
     List<Object?> args, {
     Duration? timeout,
@@ -246,7 +247,12 @@ final class RedisConnection {
         break;
       }
       if (command.undo case final build?) {
-        undo.add(encodeCommand(build(_clock.elapsed - command.sent)));
+        try {
+          undo.add(encodeCommand(build(_clock.elapsed - command.sent)));
+        } on Object {
+          // No command to undo with: the connection is closed all the
+          // same.
+        }
       }
     }
     _fail(const RedisConnectionException('Connection closed.'));

@@ -245,11 +245,12 @@ return 0''');
   /// lock would be held by nobody until its TTL. A release therefore
   /// follows the `SET` on the same connection, so the server runs it
   /// after the `SET`. The release cannot see what the `SET` answered, and
-  /// goes by what the `SET` would have left: it removes the lock when it
-  /// is held for [owner] and its time to live lies between [ttl] and
-  /// [ttl] less the time the `SET` has waited (and [_releaseLostSlack]).
-  /// A lock of someone else stays, and so does one [owner] has held for
-  /// longer than that or took with another [ttl].
+  /// goes by what the `SET` would have left: it removes the lock only when
+  /// it is held for [owner] and the time it has left lies between [ttl]
+  /// and [ttl] less the time the `SET` has waited (and one millisecond and
+  /// [_releaseLostSlack]). In every other state it does nothing: a lock
+  /// of someone else stays, and so does one without a time to live, one
+  /// with more time left than [ttl] and one with less than that span.
   @override
   Future<bool> acquireLock(String name, String owner, Duration ttl) async {
     final key = _lock(name);
