@@ -52,12 +52,19 @@ void main(List<String> args) {
     exitCode = 2;
     return;
   }
-  final listed = Process.runSync(
-    'git',
-    git,
-    stdoutEncoding: null,
-    stderrEncoding: utf8,
-  );
+  final ProcessResult listed;
+  try {
+    listed = Process.runSync(
+      'git',
+      git,
+      stdoutEncoding: null,
+      stderrEncoding: utf8,
+    );
+  } on ProcessException catch (error) {
+    stderr.writeln('git did not start, so no file was checked: $error');
+    exitCode = 2;
+    return;
+  }
   if (listed.exitCode != 0) {
     stderr.writeln(
       'git ${git.join(' ')} failed, so no file was checked:\n'

@@ -61,8 +61,8 @@ const List<Untracked> untracked = [
     'a database file or a dump',
     r'\.(sqlite3?|db)(-(journal|wal|shm))?$|\.(dump|rdb)$',
   ),
-  // As `.gitignore` spells them: `Blueprint` is a class of the framework,
-  // and `blueprint_test.dart` is tracked.
+  // As `.gitignore` spells them: `Blueprint` is a class of the framework
+  // (`blueprint.dart`), and a file named after it is not kept local.
   Untracked(
     'kept local by the maintainers (.gitignore)',
     r'(^|/)(CLAUDE(\.local)?|AGENTS|GEMINI)\.md$|(^|/)BLUEPRINT_'
