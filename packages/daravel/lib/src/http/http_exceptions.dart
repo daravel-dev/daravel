@@ -73,6 +73,25 @@ final class PayloadTooLargeHttpException extends HttpException {
   ]) : super(413, message);
 }
 
+/// The client closed its connection, or the connection failed, before the
+/// body of its request had arrived. A body that arrived but cannot be
+/// parsed is not this: that is a [BadRequestHttpException].
+///
+/// No response reaches that client, so the status (499, "client closed
+/// request", as nginx logs it) is for the access log and the metrics only.
+/// It is not a server error: the exception handler logs it at info level,
+/// and a reporter that skips an [HttpException] below 500 skips it too.
+final class ClientDisconnectedException extends HttpException {
+  /// A 499 with [message]; [cause] is what the connection reported.
+  const ClientDisconnectedException([
+    String message = 'Client Closed Request',
+    this.cause,
+  ]) : super(499, message);
+
+  /// What the connection reported (an `IOException` of `dart:io`), if known.
+  final Object? cause;
+}
+
 /// A 503: the application cannot serve the request now.
 final class ServiceUnavailableHttpException extends HttpException {
   /// A 503 with a message.

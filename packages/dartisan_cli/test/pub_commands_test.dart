@@ -283,7 +283,8 @@ dependency_overrides:
         contains("import 'package:daravel_reverb/daravel_reverb.dart';"),
       );
       final commands = read('bootstrap/commands.dart');
-      expect(commands, contains('...reverbCommands,'));
+      // Indented as the formatter wants it: `--no-get` runs no formatter.
+      expect(commands, contains('\n  ...reverbCommands,\n'));
       expect(
         commands,
         contains("import 'package:daravel_reverb/commands.dart';"),
@@ -296,6 +297,11 @@ dependency_overrides:
       expect(env, contains('# REVERB_SERVER_PORT=8080'));
       expect(env, contains('# REVERB_APPS_PROVIDER=config'));
       expect(output, contains('reverb:start'));
+      // The entry is named as it reads, without its indentation.
+      expect(
+        output,
+        contains('updated bootstrap/commands.dart (...reverbCommands,)'),
+      );
       expect(output, contains('withBroadcasting'));
       expect(output, contains("gate.define('viewReverb'"));
       expect(output, contains('ReverbDashboard.auth((request) =>'));
@@ -338,7 +344,7 @@ dependency_overrides:
       expect(env, isNot(contains('LIVEKIT_API_SECRET=secret')));
       expect(
         read('bootstrap/migrations.dart'),
-        contains('const CreateActivityLogTable(),'),
+        contains('\n  const CreateActivityLogTable(),\n'),
       );
       expect(dartCalls, isEmpty, reason: '--no-get');
     });
