@@ -4,57 +4,88 @@ import 'dart:io';
 import 'tracked_files.dart';
 
 /// Checks that no file that holds secrets or local data, and none the
-/// maintainers keep local, is tracked ([untracked]):
+/// maintainers keep local, is in the repository ([untracked]):
 ///
 /// ```bash
-/// dart run tool/tracked_files_check.dart          # CI: every tracked file
-/// dart run tool/tracked_files_check.dart --stdin  # the paths on stdin
+/// dart tool/tracked_files_check.dart                    # CI: every tracked file
+/// dart tool/tracked_files_check.dart --commits <revs>   # the files commits add
 /// ```
 ///
-/// `--stdin` is for `tool/hooks/pre-push`, which gives it the files of the
-/// commits about to be pushed. The check goes by the path alone; what a
-/// file holds is for GitHub's secret scanning, which refuses a push with a
-/// secret it knows.
-Future<void> main(List<String> args) async {
-  final List<String> paths;
-  if (args.contains('--stdin')) {
-    paths = await stdin
-        .transform(utf8.decoder)
-        .transform(const LineSplitter())
-        .where((line) => line.isNotEmpty)
-        .toList();
-  } else {
-    final listed = Process.runSync('git', [
+/// Without an argument it reads every tracked file of the repository the
+/// current directory is in. With `--commits`, what follows goes to
+/// `git log` as it is (`HEAD --not origin/main`), and the files those
+/// commits add, copy or rename to are read, also the ones a later commit
+/// removes and the ones a merge commit adds beside each parent:
+/// `tool/hooks/pre-push` runs it so on the commits about to be pushed.
+///
+/// It ends with 0 when no file is refused, with 1 when one is, and with 2
+/// when it could not look (git failed, or an argument it does not know).
+/// The check goes by the path alone; what a file holds is for GitHub's
+/// secret scanning.
+void main(List<String> args) {
+  final List<String> git;
+  final String subject;
+  if (args.isEmpty) {
+    git = ['ls-files', '-z', '--full-name', ':/'];
+    subject = 'tracked file(s)';
+  } else if (args.first == '--commits' && args.length > 1) {
+    git = [
       '-c',
-      'core.quotePath=false',
-      'ls-files',
+      'log.showRoot=true',
+      'log',
       '-z',
-    ], stdoutEncoding: utf8);
-    if (listed.exitCode != 0) {
-      stderr.writeln('git ls-files failed: ${listed.stderr}');
-      exitCode = 2;
-      return;
-    }
-    paths = '${listed.stdout}'
-        .split('\x00')
-        .where((path) => path.isNotEmpty)
-        .toList();
+      '-m',
+      '--format=',
+      '--name-only',
+      '--diff-filter=ACR',
+      ...args.skip(1),
+    ];
+    subject = 'file(s) these commits add';
+  } else {
+    stderr.writeln(
+      'Usage: dart tool/tracked_files_check.dart '
+      '[--commits <arguments of git log>]',
+    );
+    exitCode = 2;
+    return;
   }
+  final listed = Process.runSync(
+    'git',
+    git,
+    stdoutEncoding: null,
+    stderrEncoding: utf8,
+  );
+  if (listed.exitCode != 0) {
+    stderr.writeln(
+      'git ${git.join(' ')} failed, so no file was checked:\n'
+      '${'${listed.stderr}'.trim()}',
+    );
+    exitCode = 2;
+    return;
+  }
+  // A name that is no UTF-8 is still a name: its other bytes are read.
+  final paths = utf8
+      .decode(listed.stdout as List<int>, allowMalformed: true)
+      .split('\x00')
+      .where((path) => path.isNotEmpty)
+      .toSet();
   final problems = untrackedProblems(paths);
   if (problems.isEmpty) {
     stdout.writeln(
-      'None of ${paths.length} file(s) holds secrets or local data by its '
+      'None of ${paths.length} $subject holds secrets or local data by its '
       'path.',
     );
     return;
   }
-  stderr.writeln('Not to be tracked in this repository:');
+  stderr.writeln('Not to be in this repository:');
   for (final problem in problems) {
     stderr.writeln('- $problem');
   }
   stderr.writeln(
-    'Take the file out of the commit (git rm --cached <file>); a secret '
-    'that was pushed is to be revoked, since the commit stays readable.',
+    'Take the file out of the commit that adds it (the last one: '
+    'git rm --cached <file>, then git commit --amend; '
+    'git log --diff-filter=A -- <file> names an earlier one). A secret '
+    'that was pushed is to be revoked: its commit stays readable.',
   );
   exitCode = 1;
 }
