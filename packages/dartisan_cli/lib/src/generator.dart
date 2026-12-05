@@ -242,7 +242,13 @@ abstract final class RegistryPatcher {
         .toSet();
     if (imports.add(importLine)) {
       final sorted = imports.toList()..sort();
-      result = _replaceRegion(result, importsStart, importsEnd, sorted);
+      result = _replaceRegion(
+        result,
+        importsStart,
+        importsEnd,
+        sorted,
+        blankLineBeforeClose: true,
+      );
       changed = true;
     }
     final entriesRegion = _region(result, entriesStart, entriesEnd);
@@ -279,13 +285,19 @@ abstract final class RegistryPatcher {
     String content,
     String open,
     String close,
-    List<String> lines,
-  ) {
+    List<String> lines, {
+    bool blankLineBeforeClose = false,
+  }) {
     final region = _region(content, open, close);
     // Keep the closing marker's indentation.
     final lineStart = content.lastIndexOf('\n', region.end - 1) + 1;
     final indent = content.substring(lineStart, region.end);
-    final body = lines.isEmpty ? '\n' : '\n${lines.join('\n')}\n';
+    // `dart format` puts a blank line between the last import and a comment
+    // after it, so the closing marker of the imports gets one: a registry
+    // that was formatted stays formatted.
+    final body = lines.isEmpty
+        ? '\n'
+        : '\n${lines.join('\n')}\n${blankLineBeforeClose ? '\n' : ''}';
     return content.substring(0, region.start + open.length) +
         body +
         (indent.trim().isEmpty ? indent : '') +
@@ -302,6 +314,7 @@ abstract final class RegistryPatcher {
       '''
 $header
 $import
+
 $importsStart
 $importsEnd
 
@@ -322,6 +335,7 @@ final List<$listType> $listName = <$listType>[
       '''
 $header
 $import
+
 $importsStart
 $importsEnd
 
@@ -340,6 +354,7 @@ final $mapType $mapName = {
       '''
 $header
 import 'package:daravel/daravel.dart';
+
 $importsStart
 $importsEnd
 
