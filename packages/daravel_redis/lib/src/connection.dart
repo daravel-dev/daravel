@@ -125,17 +125,20 @@ final class RedisConnection {
   /// command timeout; `Duration.zero` waits without limit (blocking
   /// commands).
   ///
-  /// [undo] is a command to send behind [args] when this connection is
+  /// [undo] gives a command to send behind [args] when this connection is
   /// closed while the reply of [args] has not come (a timeout of this
   /// command or of another one on the connection, or [close]): the server
-  /// may run [args] all the same, and it then runs [undo] right after it,
-  /// since it runs the commands of one connection in their order. Its
-  /// reply is not read. It is not sent when [args] was not written yet,
-  /// nor when the server closed the connection.
+  /// may run [args] all the same, and it then runs [undo] after it, behind
+  /// the commands that were written before the close, since it runs the
+  /// commands of one connection in their order. It is given how long
+  /// [args] has waited by then, and its reply is not read. It
+  /// is not sent when [args] was not written yet, nor when the connection
+  /// ended another way: the server closed it, the socket failed, or a
+  /// reply could not be read.
   Future<Object?> send(
     List<Object?> args, {
     Duration? timeout,
-    List<Object?>? undo,
+    RedisUndo? undo,
   }) {
     if (_closed) {
       return Future<Object?>.error(
@@ -150,7 +153,7 @@ final class RedisConnection {
       );
     }
     final reply = Completer<Object?>();
-    _pending.add(_Pending(reply, undo));
+    _pending.add(_Pending(reply, undo, _clock.elapsed));
     _unwritten++;
     _write(encodeCommand(args));
     final limit = timeout ?? config.commandTimeout;
@@ -242,8 +245,8 @@ final class RedisConnection {
       if (written-- <= 0) {
         break;
       }
-      if (command.undo case final args?) {
-        undo.add(encodeCommand(args));
+      if (command.undo case final build?) {
+        undo.add(encodeCommand(build(_clock.elapsed - command.sent)));
       }
     }
     _fail(const RedisConnectionException('Connection closed.'));
@@ -285,14 +288,26 @@ final class RedisConnection {
   static const Duration undoCloseTimeout = Duration(seconds: 1);
 
   bool _destroyed = false;
+
+  /// Measures how long a command has waited ([_Pending.sent]).
+  static final Stopwatch _clock = Stopwatch()..start();
 }
+
+/// The command to send behind one that got no reply before its connection
+/// was given up ([RedisConnection.send]), from how long that command has
+/// [waited] since it was sent.
+typedef RedisUndo = List<Object?> Function(Duration waited);
 
 /// A command waiting for its reply.
 final class _Pending {
-  _Pending(this.reply, this.undo);
+  _Pending(this.reply, this.undo, this.sent);
 
   final Completer<Object?> reply;
 
-  /// Sent behind the command when the connection is given up first.
-  final List<Object?>? undo;
+  /// Gives what is sent behind the command when the connection is given
+  /// up first.
+  final RedisUndo? undo;
+
+  /// When the command was sent, on [RedisConnection._clock].
+  final Duration sent;
 }
