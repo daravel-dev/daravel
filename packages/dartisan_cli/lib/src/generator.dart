@@ -293,7 +293,9 @@ abstract final class ModelsBarrel {
 
 /// Inserts import and entry lines into registry files that carry
 /// `// <dartisan:imports>` and `// <dartisan:entries>` regions (ADR-002).
-/// Idempotent: existing lines are not duplicated; imports stay sorted.
+/// Idempotent: existing lines are not duplicated; the imports of the region
+/// are kept in the order of the `directives_ordering` lint. A directive
+/// above the region is not part of that order and is not moved.
 abstract final class RegistryPatcher {
   /// The line opening a registry's import region.
   static const String importsStart = '// <dartisan:imports>';
@@ -318,15 +320,14 @@ abstract final class RegistryPatcher {
     final importsRegion = _region(result, importsStart, importsEnd);
     final imports = importsRegion.lines
         .where((l) => l.trim().isNotEmpty)
-        .toSet();
-    if (imports.add(importLine)) {
-      final sorted = imports.toList()..sort();
+        .toList();
+    if (!imports.contains(importLine)) {
       result = _blankLineBeforeImports(
         _replaceRegion(
           result,
           importsStart,
           importsEnd,
-          _sectioned(sorted),
+          _ordered(imports, importLine),
           blankLineBeforeClose: true,
         ),
       );
@@ -344,35 +345,195 @@ abstract final class RegistryPatcher {
     return changed ? result : null;
   }
 
-  /// [imports], sorted, with a blank line where the kind of import changes
-  /// (`dart:`, `package:`, a relative path): from language version 3.13 on
-  /// `dart format` puts one there. A line that is no import (a comment)
-  /// is passed on as it is.
-  static List<String> _sectioned(List<String> imports) {
-    final lines = <String>[];
-    String? previous;
-    for (final line in imports) {
-      final kind = _importKind(line);
-      if (kind != null && previous != null && kind != previous) {
-        lines.add('');
+  /// The [lines] of an imports region and the import [added] to them, in
+  /// the order the
+  /// `directives_ordering` lint asks for: the imports of `dart:`, then of
+  /// `package:`, then the relative ones, then the exports in the same
+  /// three sections; by URI within a section, and a blank line between
+  /// two sections (from language version 3.13 on `dart format` puts one
+  /// where the kind of import changes).
+  ///
+  /// A line that is no directive (a comment, `// ignore:`) stays above the
+  /// directive it stood above, and a directive wrapped over several lines
+  /// stays whole ([_scan] says where it ends). A block comment is followed
+  /// over its lines: an `import` line inside one is no directive, and a
+  /// comment that begins behind the `;` of a directive stays with that
+  /// directive to its end. Lines after the last directive stay last, after
+  /// a blank line. A directive that is there twice, with the same lines
+  /// above it, is kept once.
+  static List<String> _ordered(List<String> lines, String added) {
+    final directives =
+        <({int section, String uri, int at, List<String> lines})>[];
+    final seen = <String>{};
+    var above = <String>[];
+    // How many block comments are open where the line begins.
+    var depth = 0;
+    for (var i = 0; i < lines.length; i++) {
+      final match = depth > 0 ? null : _directive.firstMatch(lines[i]);
+      var scan = _scan(lines[i], depth);
+      depth = scan.depth;
+      if (match == null) {
+        above.add(lines[i]);
+        continue;
       }
-      lines.add(line);
-      previous = kind ?? previous;
+      final own = [...above, lines[i]];
+      above = [];
+      // Up to the line that ends the directive, and to the end of a block
+      // comment that is open there.
+      var ended = scan.ends;
+      while ((!ended || depth > 0) &&
+          i + 1 < lines.length &&
+          (depth > 0 || !_directive.hasMatch(lines[i + 1]))) {
+        own.add(lines[++i]);
+        scan = _scan(lines[i], depth);
+        depth = scan.depth;
+        ended = ended || scan.ends;
+      }
+      if (seen.add(own.join('\n'))) {
+        directives.add((
+          section: _section(match),
+          uri: match.group(2)!,
+          at: directives.length,
+          lines: own,
+        ));
+      }
     }
-    return lines;
+    // The new line: a directive of its own, or a line after them all.
+    if (_directive.firstMatch(added) case final match?) {
+      directives.add((
+        section: _section(match),
+        uri: match.group(2)!,
+        at: directives.length,
+        lines: [added],
+      ));
+    } else {
+      above.add(added);
+    }
+    directives.sort((a, b) {
+      final bySection = a.section.compareTo(b.section);
+      if (bySection != 0) {
+        return bySection;
+      }
+      final byUri = _compareUris(a.uri, b.uri);
+      return byUri != 0 ? byUri : a.at.compareTo(b.at);
+    });
+    final ordered = <String>[];
+    int? previous;
+    for (final directive in directives) {
+      if (previous != null && directive.section != previous) {
+        ordered.add('');
+      }
+      ordered.addAll(directive.lines);
+      previous = directive.section;
+    }
+    // The formatter wants a blank line before a comment that follows the
+    // last directive.
+    return [
+      ...ordered,
+      if (ordered.isNotEmpty && above.isNotEmpty) '',
+      ...above,
+    ];
   }
 
-  static final RegExp _importUri = RegExp(
-    r'''^\s*(?:import|export)\s+r?['"]([^'"]*)''',
+  /// Where a directive stands: 0 to 2 for an import of `dart:`, of
+  /// `package:` and any other (a relative one, or one of another scheme
+  /// such as `file:`), 3 to 5 for the exports.
+  static int _section(RegExpMatch directive) {
+    final uri = directive.group(2)!;
+    return (directive.group(1) == 'export' ? 3 : 0) +
+        (uri.startsWith('dart:') ? 0 : (uri.startsWith('package:') ? 1 : 2));
+  }
+
+  /// The order of two URIs of one section, as the lint's
+  /// `compareDirectives` gives it (`pkg/linter`,
+  /// `lib/src/rules/directives_ordering.dart`): two URIs that both hold a
+  /// `/` by what stands before the first `/` (for a package, its name),
+  /// then by the rest, when both are of a package or one of them starts
+  /// with `/`; any other pair as text.
+  static int _compareUris(String a, String b) {
+    if ((!a.startsWith('package:') || !b.startsWith('package:')) &&
+        !a.startsWith('/') &&
+        !b.startsWith('/')) {
+      return a.compareTo(b);
+    }
+    final slashA = a.indexOf('/');
+    final slashB = b.indexOf('/');
+    if (slashA == -1 || slashB == -1) {
+      return a.compareTo(b);
+    }
+    final byName = a.substring(0, slashA).compareTo(b.substring(0, slashB));
+    return byName != 0
+        ? byName
+        : a.substring(slashA + 1).compareTo(b.substring(slashB + 1));
+  }
+
+  /// An `import` or `export` line: its keyword and its URI, in one quote
+  /// or in three.
+  static final RegExp _directive = RegExp(
+    r'''^\s*(import|export)\s+r?(?:\'{3}|"{3}|['"])([^'"]*)''',
   );
 
-  static String? _importKind(String line) =>
-      switch (_importUri.firstMatch(line)?.group(1)) {
-        null => null,
-        final uri when uri.startsWith('dart:') => 'dart',
-        final uri when uri.startsWith('package:') => 'package',
-        _ => 'relative',
-      };
+  /// What [line] holds outside its strings and comments, read from
+  /// [depth] open block comments: whether the last thing on it that is no
+  /// white space is a `;` (a directive ends there; a string counts as a
+  /// thing, so nothing ends before one), and how many block comments are
+  /// open at its end. A `// …` comment runs to the end of the
+  /// line, `/* … */` comments nest and may go on over lines; a string
+  /// ends at its quote (three quotes when it began with three), which a
+  /// backslash hides unless the string is a raw one. A string that does
+  /// not end on the line takes the rest of it.
+  static ({bool ends, int depth}) _scan(String line, int depth) {
+    String? quote;
+    var raw = false;
+    var last = '';
+    var i = 0;
+    while (i < line.length) {
+      if (depth > 0) {
+        if (line.startsWith('*/', i)) {
+          depth--;
+          i += 2;
+        } else if (line.startsWith('/*', i)) {
+          depth++;
+          i += 2;
+        } else {
+          i++;
+        }
+        continue;
+      }
+      final char = line[i];
+      if (quote != null) {
+        if (char == r'\' && !raw) {
+          i += 2;
+        } else if (line.startsWith(quote, i)) {
+          i += quote.length;
+          quote = null;
+        } else {
+          i++;
+        }
+        continue;
+      }
+      if (line.startsWith('//', i)) {
+        break;
+      }
+      if (line.startsWith('/*', i)) {
+        depth++;
+        i += 2;
+        continue;
+      }
+      if (char == "'" || char == '"') {
+        quote = line.startsWith(char * 3, i) ? char * 3 : char;
+        raw = i > 0 && line[i - 1] == 'r';
+        last = char;
+        i += quote.length;
+        continue;
+      }
+      if (char.trim().isNotEmpty) {
+        last = char;
+      }
+      i++;
+    }
+    return (ends: last == ';', depth: depth);
+  }
 
   /// [content] with a blank line between the directive above the imports
   /// region (a line that ends in `;`) and the comment that opens it, when
