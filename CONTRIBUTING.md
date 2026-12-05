@@ -50,13 +50,23 @@ after the file is deleted. Three things keep secrets and local files out:
 - CI runs `dart run tool/tracked_files_check.dart`: no environment file
   (`.env`, `.env.*` other than `.env.example`), key, credentials file,
   database, nor a file the maintainers keep local is tracked, also when it
-  was added with `git add -f`. `tool/tracked_files.dart` has the list.
-- A hook runs the same check on the commits about to be pushed, before
-  they leave the machine. It is opt-in, once in each clone:
+  was added with `git add -f`. It goes by the name of the file, and
+  `tool/tracked_files.dart` has the list. It reads the files of the tree:
+  a file that one commit of a pull request adds and a later one removes
+  is not seen there.
+- A hook runs the same check on the files the commits about to be pushed
+  add, before they leave the machine, also when a later commit of the
+  push removes the file. It is opt-in, once in each clone:
 
   ```bash
   git config core.hooksPath tool/hooks
   ```
+
+  With this setting git runs the hooks of `tool/hooks` of the tree that
+  is checked out and no longer the ones in `.git/hooks`; on a branch
+  without `tool/hooks` (`1.x`) no hook runs. The hook needs `dart` on
+  `PATH` and refuses the push without it; `git push --no-verify` pushes
+  without the hook.
 
 A secret that was pushed all the same is to be revoked first; taking it
 out of the history comes second.
