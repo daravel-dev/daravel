@@ -1,0 +1,31 @@
+#!/bin/sh
+# Refuses a push whose commits add a file that is not to be tracked here
+# (an environment file, a key, a credentials file, a database, a file the
+# maintainers keep local): tool/tracked_files.dart has the list.
+#
+# Opt in, once in each clone:   git config core.hooksPath tool/hooks
+# Push all the same, one time:  git push --no-verify
+#
+# It goes by the files the pushed commits add, also when a later commit of
+# the same push removes them: the commit stays readable. A first push of
+# the whole history to a remote none of whose refs is known here names the
+# files of old commits; that push is one for --no-verify.
+zero=0000000000000000000000000000000000000000
+root=$(git rev-parse --show-toplevel) || exit 1
+files=$(mktemp) || exit 1
+trap 'rm -f "$files"' EXIT
+while read -r local_ref local_sha remote_ref remote_sha; do
+  # A deleted ref pushes no commit.
+  [ "$local_sha" = "$zero" ] && continue
+  if [ "$remote_sha" = "$zero" ]; then
+    # A new ref: the commits no remote-tracking ref has yet.
+    git -c core.quotePath=false log --format= --name-only \
+      --diff-filter=ACR "$local_sha" --not --remotes >> "$files"
+  else
+    git -c core.quotePath=false log --format= --name-only \
+      --diff-filter=ACR "$remote_sha..$local_sha" >> "$files"
+  fi
+done
+[ -s "$files" ] || exit 0
+cd "$root" || exit 1
+sort -u "$files" | dart run tool/tracked_files_check.dart --stdin >/dev/null
