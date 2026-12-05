@@ -41,6 +41,26 @@ dart run tool/docs/generate.dart --check
 Run tests from inside each package directory. `DARAVEL_E2E=1` enables the
 `dartisan new` end-to-end test in `packages/dartisan_cli`.
 
+### Secrets and local files
+
+The repository is public, and a commit that was pushed stays readable
+after the file is deleted. Three things keep secrets and local files out:
+
+- GitHub refuses a push that holds a secret it knows (push protection).
+- CI runs `dart run tool/tracked_files_check.dart`: no environment file
+  (`.env`, `.env.*` other than `.env.example`), key, credentials file,
+  database, nor a file the maintainers keep local is tracked, also when it
+  was added with `git add -f`. `tool/tracked_files.dart` has the list.
+- A hook runs the same check on the commits about to be pushed, before
+  they leave the machine. It is opt-in, once in each clone:
+
+  ```bash
+  git config core.hooksPath tool/hooks
+  ```
+
+A secret that was pushed all the same is to be revoked first; taking it
+out of the history comes second.
+
 ## Rules of the codebase
 
 - **Strict analysis** (`strict-casts`, `strict-inference`, `strict-raw-types`
