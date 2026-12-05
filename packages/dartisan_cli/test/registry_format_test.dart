@@ -493,16 +493,17 @@ import 'package:old/old.dart';
     test('an import inside a block comment is no directive', () {
       final registry = registryWith('''
 /*
-import 'package:old/one.dart';
-import 'package:alpha/two.dart';
+import 'package:alpha/one.dart';
+import 'package:beta/two.dart';
 */
 import 'package:zebra/zebra.dart';
 ''');
+      // Read as directives, both would sort above the import that is added.
       expect(region(patched(registry, "import 'package:mmm/mmm.dart';")), [
         "import 'package:mmm/mmm.dart';",
         '/*',
-        "import 'package:old/one.dart';",
-        "import 'package:alpha/two.dart';",
+        "import 'package:alpha/one.dart';",
+        "import 'package:beta/two.dart';",
         '*/',
         "import 'package:zebra/zebra.dart';",
         '',
@@ -541,7 +542,7 @@ import 'alpha.dart';
 
       test('a `;` in a URI', () {
         // Before two slashes, where a comment would begin, and as the last
-        // character of the string and of its line.
+        // character of the string.
         final registry = registryWith('''
 import 'package:zebra/a;//b.dart;'
     show Zebra, Stripe, Savannah, Herd, Foal, Mane, Hoof, Tail, Ear;
@@ -574,9 +575,11 @@ import 'job_sources.dart';
         // Its URI is read as that of any other: `dart:` comes first.
         final dartIo = registryWith(
           "import 'package:alpha/alpha.dart';\n"
-          "import '''dart:io''';\n",
+          "import '''dart:io''';\n"
+          'import """dart:async""";\n',
         );
         expect(region(patched(dartIo, "import 'package:mmm/mmm.dart';")), [
+          'import """dart:async""";',
           "import '''dart:io''';",
           '',
           "import 'package:alpha/alpha.dart';",
