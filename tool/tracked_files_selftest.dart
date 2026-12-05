@@ -8,6 +8,13 @@ import 'tracked_files.dart';
 /// the workspace root has no `package:test`). The hook `tool/hooks/pre-push`
 /// itself is not run here: what it does with the commits is the
 /// `--commits` mode, which is.
+///
+/// The repository it makes is in a temporary directory, and git runs there
+/// without the `GIT_*` variables of the caller and without the
+/// configuration of the user and the system: inside a hook or
+/// `git rebase -x` of a linked worktree `GIT_DIR` names the real
+/// repository, and an ignore file or a hook of the user would change what
+/// is committed.
 void main() {
   var failures = 0;
   void check(String name, Object? actual, Object? expected) {
@@ -36,6 +43,7 @@ void main() {
       'apps/x/.ENV.EXAMPLE',
       'apps/x/.env~example',
       'apps/x/.env.local.env.example',
+      'apps/x/.env/aenv.example',
       '.envrc',
       'apps/x/.env~',
       'apps/x/.env.example.docker',
@@ -109,6 +117,7 @@ void main() {
       'BLUEPRINT_parts/one.md',
       'docs/reviews/2026-10-24.md',
       './docs/reviews/2026-10-24.md',
+      '././docs/reviews/2026-10-24.md',
       'docs/reviews/.env.example',
       '.claude/.env.example',
       'docs/external-reviews/a.md',
@@ -155,6 +164,7 @@ void main() {
     'home/.ssh/id_ed25519.pub',
     'home/.ssh/id_ecdsa_sk.pub',
     'home/.ssh/id_rsa_helper.dart',
+    'home/.ssh/id_rsa.d/known',
     'home/.ssh/id_rsax',
     'home/.ssh/xid_rsa',
     'home/.ssh/id_xyz',
@@ -189,7 +199,10 @@ void main() {
     'apps/x/key.properties.md',
     'apps/x/service/account.json',
     'apps/x/service_account/readme.md',
+    'apps/x/service_account/config.json',
     'apps/x/firebase-adminsdk/readme.md',
+    'apps/x/firebase-adminsdk/config.json',
+    'apps/x/client_secret/config.json',
     'apps/x/npmrc',
     'apps/x/x.npmrc',
     'apps/x/.npmrc.md',
@@ -224,6 +237,7 @@ void main() {
     'docs/CLAUDE_local.md',
     'docs/AGENTS_md',
     'apps/x/_claude/settings.json',
+    'apps/x/.claudeignore',
     'apps/x/claude.dart',
     'apps/x/claude/settings.json',
     'apps/x/x.claude/settings.json',
@@ -249,10 +263,20 @@ void main() {
 
   // The check program, on this repository and on one made here.
   final program = File('tool/tracked_files_check.dart').absolute.path;
+  final settings = Directory.systemTemp.createTempSync('tracked_files_git_');
+  final noSettings = File('${settings.path}/gitconfig')..writeAsStringSync('');
+  final environment = {
+    for (final MapEntry(:key, :value) in Platform.environment.entries)
+      if (!key.toUpperCase().startsWith('GIT_')) key: value,
+    'GIT_CONFIG_GLOBAL': noSettings.path,
+    'GIT_CONFIG_NOSYSTEM': '1',
+  };
   ProcessResult run(List<String> args, {String? directory}) => Process.runSync(
     Platform.resolvedExecutable,
     [program, ...args],
     workingDirectory: directory,
+    environment: environment,
+    includeParentEnvironment: false,
     stdoutEncoding: utf8,
     stderrEncoding: utf8,
   );
@@ -265,17 +289,23 @@ void main() {
   try {
     final root = repository.path;
     void git(List<String> args) {
-      final result = Process.runSync('git', [
-        '-c',
-        'user.name=Self Test',
-        '-c',
-        'user.email=selftest@example.test',
-        '-c',
-        'commit.gpgsign=false',
-        '-c',
-        'tag.gpgsign=false',
-        ...args,
-      ], workingDirectory: root);
+      final result = Process.runSync(
+        'git',
+        [
+          '-c',
+          'user.name=Self Test',
+          '-c',
+          'user.email=selftest@example.test',
+          '-c',
+          'commit.gpgsign=false',
+          '-c',
+          'tag.gpgsign=false',
+          ...args,
+        ],
+        workingDirectory: root,
+        environment: environment,
+        includeParentEnvironment: false,
+      );
       if (result.exitCode != 0) {
         failures++;
         stderr.writeln('FAIL git ${args.join(' ')}: ${result.stderr}');
@@ -359,6 +389,31 @@ void main() {
       ),
       true,
     );
+    git(const ['config', 'log.showRoot', 'false']);
+    check(
+      '--commits: the first commit is read with log.showRoot=false too',
+      '${run(const ['--commits', 'first'], directory: root).stdout}'.startsWith(
+        'None of 2 file(s) these commits add ',
+      ),
+      true,
+    );
+    git(const ['mv', 'lib/a.dart', 'lib/a.env']);
+    commit('renames a file to a name that is not to be tracked');
+    git(const ['tag', 'renamed']);
+    final renamed = run(const [
+      '--commits',
+      'renamed',
+      '--not',
+      'removed',
+    ], directory: root);
+    check(
+      '--commits: a rename to a refused name is refused',
+      [renamed.exitCode, '${renamed.stderr}'.contains('- lib/a.env: $env.')],
+      [1, true],
+    );
+    git(const ['mv', 'lib/a.env', 'lib/a.dart']);
+    commit('renames it back');
+    git(const ['tag', 'back']);
 
     // A file that only the merge commit adds.
     git(const ['checkout', '-q', '-b', 'side', 'first']);
@@ -372,7 +427,7 @@ void main() {
       '--commits',
       'HEAD',
       '--not',
-      'removed',
+      'back',
       'side',
     ], directory: root);
     check(
@@ -408,6 +463,7 @@ void main() {
     );
   } finally {
     outside.deleteSync(recursive: true);
+    settings.deleteSync(recursive: true);
   }
 
   if (failures > 0) {

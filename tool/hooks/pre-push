@@ -11,8 +11,9 @@
 # commit stays readable. New are the commits that neither the ref pushed
 # to nor a remote-tracking ref of the remote has (of any remote, when this
 # clone has none of that one: a URL, a remote never fetched): what another
-# clone pushed since the last fetch is not known here. It needs `dart` on
-# PATH and refuses the push without it.
+# clone pushed since the last fetch is not known here, and with no
+# remote-tracking ref at all every commit of the history counts as new.
+# It needs `dart` on PATH and refuses the push without it.
 remote="$1"
 root=$(git rev-parse --show-toplevel) || exit 1
 if ! command -v dart >/dev/null 2>&1; then
