@@ -426,20 +426,148 @@ import 'package:zebra/zebra.dart';
       ]);
     });
 
-    test('a `;` in a comment ends no directive', () {
+    test('a `;` at the end of a comment ends no directive', () {
+      // Laid out as the formatter lays out a comment between the lines.
       final registry = registryWith('''
-import 'package:zebra/zebra.dart' // not all of it; the herd stays out
-    show Zebra;
+import 'package:zebra/zebra.dart' // not all of it;
+        // the herd stays out;
+        show
+        Zebra;
 import 'job_sources.dart';
 ''');
       expect(region(patched(registry, "import 'package:app/app.dart';")), [
         "import 'package:app/app.dart';",
-        "import 'package:zebra/zebra.dart' // not all of it; the herd stays out",
-        '    show Zebra;',
+        "import 'package:zebra/zebra.dart' // not all of it;",
+        '        // the herd stays out;',
+        '        show',
+        '        Zebra;',
         '',
         "import 'job_sources.dart';",
         '',
       ]);
+    });
+
+    test('a block comment that begins behind the `;` stays with its '
+        'import to its end', () {
+      // On the last import: the new one does not land inside the comment.
+      final last = registryWith('''
+import 'package:alpha/alpha.dart'; /* the alpha,
+   for the jobs */
+''');
+      expect(region(patched(last, "import 'package:mmm/mmm.dart';")), [
+        "import 'package:alpha/alpha.dart'; /* the alpha,",
+        '   for the jobs */',
+        "import 'package:mmm/mmm.dart';",
+        '',
+      ]);
+      // Above another import: the end of the comment does not move there.
+      final above = registryWith('''
+import 'package:zebra/zebra.dart'; /* the zebra,
+   for the stripes; */
+// The alpha.
+import 'package:alpha/alpha.dart';
+''');
+      expect(region(patched(above, "import 'package:mmm/mmm.dart';")), [
+        '// The alpha.',
+        "import 'package:alpha/alpha.dart';",
+        "import 'package:mmm/mmm.dart';",
+        "import 'package:zebra/zebra.dart'; /* the zebra,",
+        '   for the stripes; */',
+        '',
+      ]);
+      // A line of the comment that reads as an import stays in it.
+      final once = registryWith('''
+import 'package:zebra/zebra.dart'; /* once:
+import 'package:old/old.dart';
+*/
+''');
+      expect(region(patched(once, "import 'package:mmm/mmm.dart';")), [
+        "import 'package:mmm/mmm.dart';",
+        "import 'package:zebra/zebra.dart'; /* once:",
+        "import 'package:old/old.dart';",
+        '*/',
+        '',
+      ]);
+    });
+
+    test('an import inside a block comment is no directive', () {
+      final registry = registryWith('''
+/*
+import 'package:alpha/alpha.dart';
+*/
+import 'package:zebra/zebra.dart';
+''');
+      expect(region(patched(registry, "import 'package:mmm/mmm.dart';")), [
+        "import 'package:mmm/mmm.dart';",
+        '/*',
+        "import 'package:alpha/alpha.dart';",
+        '*/',
+        "import 'package:zebra/zebra.dart';",
+        '',
+      ]);
+    });
+
+    group('what stands in a string is no comment and no end, and a '
+        'comment may hold a comment:', () {
+      // Each import ends on its line, so the comment below it belongs to
+      // the import of alpha, which is sorted below the packages.
+      const firsts = {
+        'an escaped quote': r"import 'package:zebra/it\'s.dart';",
+        'a raw string that ends in a backslash': r"import r'package:zebra\';",
+        'a comment opener': "import 'package:zebra/*.dart';",
+        'two slashes': "import 'package:zebra//zebra.dart';",
+        'a nested comment after it':
+            "import 'package:zebra/zebra.dart'; /* a /* nested */ one */",
+      };
+      for (final MapEntry(key: what, value: first) in firsts.entries) {
+        test(what, () {
+          final registry = registryWith('''
+$first
+// The alpha.
+import 'alpha.dart';
+''');
+          expect(region(patched(registry, "import 'package:app/app.dart';")), [
+            "import 'package:app/app.dart';",
+            first,
+            '',
+            '// The alpha.',
+            "import 'alpha.dart';",
+            '',
+          ]);
+        });
+      }
+
+      test('a `;` in a URI', () {
+        final registry = registryWith('''
+import 'package:zebra/a;b.dart'
+    show Zebra, Stripe, Savannah, Herd, Foal, Mane, Hoof, Tail, Ear;
+import 'job_sources.dart';
+''');
+        expect(region(patched(registry, "import 'package:app/app.dart';")), [
+          "import 'package:app/app.dart';",
+          "import 'package:zebra/a;b.dart'",
+          '    show Zebra, Stripe, Savannah, Herd, Foal, Mane, Hoof, Tail, Ear;',
+          '',
+          "import 'job_sources.dart';",
+          '',
+        ]);
+      });
+
+      test('three quotes', () {
+        final registry = registryWith(
+          "import '''local/it's.dart''';\n"
+          '// The zebra.\n'
+          "import 'package:zebra/zebra.dart';\n",
+        );
+        expect(region(patched(registry, "import 'package:app/app.dart';")), [
+          "import 'package:app/app.dart';",
+          '// The zebra.',
+          "import 'package:zebra/zebra.dart';",
+          '',
+          "import '''local/it's.dart''';",
+          '',
+        ]);
+      });
     });
 
     test('a directive without its `;` does not take the next one with '
