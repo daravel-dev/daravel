@@ -146,8 +146,8 @@ void main() {
     });
 
     test('vmOptions cuts DART_VM_OPTIONS at its commas, as the VM does: '
-        'nothing is trimmed, and nothing is read after a piece that is no '
-        'flag', () {
+        'nothing is trimmed, an option of the runtime itself is passed '
+        'over, and nothing is read after another piece that is no flag', () {
       const flag = '--new_gen_semi_max_size=64';
       const other = '--old_gen_heap_size=2048';
       expect(vmOptions(null), isEmpty);
@@ -165,6 +165,16 @@ void main() {
         '$other,,$flag': 16,
         '--,$flag': 16,
         '-x,$flag': 16,
+        // The runtime's own options do not end the list; what only looks
+        // like one does.
+        '-Dfoo=bar,$flag': 32,
+        '-D,$flag': 32,
+        '-v,-r,$flag': 32,
+        '$other,-Dapp.env=prod,$flag': 32,
+        '$flag,-Dfoo=bar': 32,
+        '-vv,$flag': 16,
+        '-rx,$flag': 16,
+        '-d,$flag': 16,
         // A space behind the number: the VM ignores the value.
         '$flag ': 16,
         // Spaces do not separate flags: one flag with a value the VM
@@ -176,6 +186,7 @@ void main() {
         expect(isolateRunBudget(vmOptions(value)), budget, reason: '"$value"');
       }
       expect(vmOptions('$other, $flag'), [other]);
+      expect(vmOptions('$other,-Dapp.env=prod,-v,$flag'), [other, flag]);
       expect(vmOptions('$flag '), ['$flag ']);
     });
   });
