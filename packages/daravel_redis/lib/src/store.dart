@@ -248,7 +248,8 @@ return 0''');
   /// goes by what the `SET` would have left: it removes the lock only when
   /// it is held for [owner] and the time it has left lies between [ttl]
   /// and [ttl] less the time the `SET` has waited (and one millisecond and
-  /// [_releaseLostSlack]). In every other state it does nothing: a lock
+  /// [_releaseLostSlack]); [ttl] counts in whole milliseconds here, one at
+  /// least, as in the `SET`. In every other state it does nothing: a lock
   /// of someone else stays, and so does one without a time to live, one
   /// with more time left than [ttl] and one with less than that span.
   @override
