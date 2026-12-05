@@ -76,17 +76,23 @@ void main() {
     });
 
     test('a value the VM ignores, or another flag, changes nothing', () {
+      // Each measured: the VM says "Ignoring flag" or does not know the
+      // flag, and runs 16 at a time.
       for (final argument in [
         '--new_gen_semi_max_size=abc',
-        '--new_gen_semi_max_size=',
         '--new_gen_semi_max_size',
         '--new_gen_semi_max_size=64m',
-        '--new_gen_semi_max_size=-64',
+        '--new_gen_semi_max_size=64.0',
+        '--new_gen_semi_max_size=64 ',
+        '--new_gen_semi_max_size= ',
+        '--new_gen_semi_max_size=+',
+        '--new_gen_semi_max_size=0x',
+        '--new_gen_semi_max_size=0X40',
         '--xnew_gen_semi_max_size=64',
         'new_gen_semi_max_size=64',
         '--new_gen_semi_max_size=64 --verbose_gc',
       ]) {
-        expect(isolateRunBudget([argument]), 16, reason: argument);
+        expect(isolateRunBudget([argument]), 16, reason: '"$argument"');
       }
       // A flag the VM ignored does not undo the one before it.
       expect(
@@ -98,28 +104,76 @@ void main() {
       );
     });
 
-    test('vmOptions splits DART_VM_OPTIONS at its commas', () {
+    test('the value as the VM reads it', () {
+      // Each measured with the program of the issue: the number of
+      // isolates beside which the timer of the main isolate is late.
+      const measured = {
+        // No value is 0, which runs one isolate at a time.
+        '': 1,
+        '0': 1,
+        '-0': 1,
+        // A negative one: "using 16 instead".
+        '-1': 8,
+        '-8': 8,
+        '-64': 8,
+        '+64': 32,
+        ' 64': 32,
+        '064': 32,
+        '0000000064': 32,
+        '0x40': 32,
+        '0x10': 8,
+        '0x2a': 21,
+        '0x2A': 21,
+      };
+      for (final MapEntry(key: value, value: budget) in measured.entries) {
+        expect(
+          isolateRunBudget(['--new_gen_semi_max_size=$value']),
+          budget,
+          reason: '"$value"',
+        );
+      }
+      // An empty value after a number: the last one counts.
+      expect(
+        isolateRunBudget(const [
+          '--new_gen_semi_max_size=64',
+          '--new_gen_semi_max_size=',
+        ]),
+        1,
+      );
+    });
+
+    test('vmOptions cuts DART_VM_OPTIONS at its commas, as the VM does: '
+        'nothing is trimmed, and nothing is read after a piece that is no '
+        'flag', () {
+      const flag = '--new_gen_semi_max_size=64';
+      const other = '--old_gen_heap_size=2048';
       expect(vmOptions(null), isEmpty);
       expect(vmOptions(''), isEmpty);
-      expect(vmOptions('--old_gen_heap_size=2048,--new_gen_semi_max_size=64'), [
-        '--old_gen_heap_size=2048',
-        '--new_gen_semi_max_size=64',
-      ]);
-      expect(vmOptions(' --a , ,--b,'), ['--a', '--b']);
-      expect(
-        isolateRunBudget(
-          vmOptions('--old_gen_heap_size=2048,--new_gen_semi_max_size=64'),
-        ),
-        32,
-      );
-      // Spaces do not separate flags: the VM reads one flag with a value
-      // it ignores.
-      expect(
-        isolateRunBudget(
-          vmOptions('--old_gen_heap_size=2048 --new_gen_semi_max_size=64'),
-        ),
-        16,
-      );
+      expect(vmOptions('$other,$flag'), [other, flag]);
+      // Each measured: what the VM runs at a time with this value.
+      const measured = {
+        '$other,$flag': 32,
+        '$flag,-x': 32,
+        '$flag, ': 32,
+        // A space after the comma: the flag behind it is not read.
+        '$other, $flag': 16,
+        ' $flag': 16,
+        ',$flag': 16,
+        '$other,,$flag': 16,
+        '--,$flag': 16,
+        '-x,$flag': 16,
+        // A space behind the number: the VM ignores the value.
+        '$flag ': 16,
+        // Spaces do not separate flags: one flag with a value the VM
+        // ignores.
+        '$other $flag': 16,
+        '$flag $other': 16,
+      };
+      for (final MapEntry(key: value, value: budget) in measured.entries) {
+        expect(isolateRunBudget(vmOptions(value)), budget, reason: '"$value"');
+      }
+      expect(vmOptions('$other, $flag'), [other]);
+      expect(vmOptions('$flag '), ['$flag ']);
     });
   });
 
@@ -141,10 +195,12 @@ void main() {
     test('one HTTP isolate: itself, its hashing isolates and its workers', () {
       // 1 + 11 + 4 = 16: what the VM runs at a time.
       expect(advice(isolates: 1, hashing: 11), isNull);
+      // Fewer than one is one: the main isolate serves.
       expect(advice(isolates: 0, hashing: 11), isNull);
+      expect(advice(isolates: 0, hashing: 12), startsWith('Up to 17 '));
       // 1 + 12 + 4 = 17.
       final over = advice(isolates: 1, hashing: 12)!;
-      expect(over, startsWith('Up to 17 isolates of this process'));
+      expect(over, startsWith('Up to 17 isolates of one server process'));
       expect(
         over,
         contains(
@@ -232,7 +288,10 @@ void main() {
           contains('Lower HASH_CONCURRENCY'),
           contains('APP_ISOLATES'),
           contains('APP_PROCESSES'),
-          contains('DART_VM_OPTIONS=--new_gen_semi_max_size=<megabytes>'),
+          contains(
+            'DART_VM_OPTIONS=--new_gen_semi_max_size=<megabytes> in the '
+            'environment of a compiled server',
+          ),
           contains('half that number'),
           endsWith('(Deployment guide, "Concurrency").'),
         ]),

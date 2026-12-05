@@ -385,7 +385,9 @@ void main() {
       expect(
         check.detail,
         allOf([
-          startsWith('Up to 27 isolates of this process can be busy at once'),
+          startsWith(
+            'Up to 27 isolates of one server process can be busy at once',
+          ),
           contains(
             '2 HTTP isolates (APP_ISOLATES), each with up to 8 hashing '
             'isolates (HASH_CONCURRENCY) and 4 Concurrency workers; the '
