@@ -221,9 +221,22 @@ else
   return 0
 end''');
 
+  /// `SET name owner NX PX`. When the connection is given up before the
+  /// reply has come (a timeout on a server that hangs), the server may
+  /// still run the `SET` later, for a caller that was told it failed: the
+  /// lock would be held by nobody until its TTL. A release for [owner]
+  /// therefore follows the `SET` on the same connection, so the server
+  /// runs one after the other; it does nothing when the `SET` took nothing
+  /// or the lock is someone else's.
   @override
-  Future<bool> acquireLock(String name, String owner, Duration ttl) =>
-      lockClient.set(_lock(name), owner, ttl: ttl, onlyIfAbsent: true);
+  Future<bool> acquireLock(String name, String owner, Duration ttl) async {
+    final key = _lock(name);
+    return await lockClient.command(
+          ['SET', key, owner, 'PX', max(1, ttl.inMilliseconds), 'NX'],
+          undo: ['EVAL', _release.source, 1, key, owner],
+        ) ==
+        'OK';
+  }
 
   @override
   Future<bool> releaseLock(String name, String owner) async =>
