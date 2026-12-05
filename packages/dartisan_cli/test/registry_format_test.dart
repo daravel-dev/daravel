@@ -299,11 +299,7 @@ final List<Object> models = <Object>[
 
   group('RegistryPatcher.patch orders the imports as the '
       'directives_ordering lint asks (#575)', () {
-    final versions = [
-      DartFormatter.latestLanguageVersion,
-      Version(3, 13, 0),
-      Version(3, 7, 0),
-    ];
+    final versions = {sdkVersion, '3.13', '3.7'};
 
     /// The lines between the markers of the imports region.
     List<String> region(String registry) {
@@ -337,7 +333,7 @@ final List<Object> commands = <Object>[
       )!;
       for (final version in versions) {
         expect(
-          DartFormatter(languageVersion: version).format(result),
+          format(result, languageVersion: version),
           result,
           reason: 'formatted, language version $version',
         );
