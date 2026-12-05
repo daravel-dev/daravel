@@ -174,9 +174,10 @@ final List<Object> models = <Object>[
       expect(
         registry,
         contains(
-          "import '../database/migrations/m_0001_create_users_table.dart';\n"
-          '\n'
+          // The package's import first, as `directives_ordering` asks.
           "import 'package:daravel_session/daravel_session.dart';\n"
+          '\n'
+          "import '../database/migrations/m_0001_create_users_table.dart';\n"
           '\n'
           '// </dartisan:imports>',
         ),
@@ -200,7 +201,7 @@ final List<Object> models = <Object>[
     });
 
     test('a comment, an ignore line, an export and a raw string in the '
-        'imports are kept and counted with their kind', () {
+        'imports are kept, each in its section', () {
       const registry = '''
 // Model registry.
 import 'package:daravel/daravel.dart';
@@ -228,12 +229,14 @@ final List<Object> models = <Object>[
       expect(
         patched,
         contains(
-          // In the order the lines sort in, a blank line at each change.
-          "export 'dart:io';\n"
-          '\n'
+          // The comments above their import, the export after the imports.
+          '// Models of the shop.\n'
+          '// ignore: unused_import\n'
           "import 'package:app/app/models/user.dart';\n"
           '\n'
-          "import r'../models/local.dart';\n",
+          "import r'../models/local.dart';\n"
+          '\n'
+          "export 'dart:io';\n",
         ),
       );
     });
@@ -290,6 +293,218 @@ final List<Object> models = <Object>[
       expect(
         registry,
         contains('  User.definition,\n  // </dartisan:entries>'),
+      );
+    });
+  });
+
+  group('RegistryPatcher.patch orders the imports as the '
+      'directives_ordering lint asks (#575)', () {
+    final versions = [
+      DartFormatter.latestLanguageVersion,
+      Version(3, 13, 0),
+      Version(3, 7, 0),
+    ];
+
+    /// The lines between the markers of the imports region.
+    List<String> region(String registry) {
+      final lines = registry.split('\n');
+      return lines.sublist(
+        lines.indexOf('// <dartisan:imports>') + 1,
+        lines.indexOf('// </dartisan:imports>'),
+      );
+    }
+
+    String registryWith(String imports) =>
+        '''
+// Command registry.
+import 'package:daravel/daravel.dart';
+
+// <dartisan:imports>
+$imports
+// </dartisan:imports>
+
+final List<Object> commands = <Object>[
+  // <dartisan:entries>
+  // </dartisan:entries>
+];
+''';
+
+    String patched(String registry, String importLine) {
+      final result = RegistryPatcher.patch(
+        registry,
+        importLine: importLine,
+        entryLine: '  Added.new,',
+      )!;
+      for (final version in versions) {
+        expect(
+          DartFormatter(languageVersion: version).format(result),
+          result,
+          reason: 'formatted, language version $version',
+        );
+      }
+      return result;
+    }
+
+    test('a relative import stays below the package imports, with its '
+        'blank line', () {
+      // The registry of the report, as its application keeps it.
+      final registry = registryWith('''
+import 'package:daravel_redis/commands.dart';
+import 'package:app/app/console/bots_command.dart';
+
+import 'job_sources.dart';
+''');
+      expect(
+        region(
+          patched(
+            registry,
+            "import 'package:app/app/console/commands/bench_report_command.dart';",
+          ),
+        ),
+        [
+          "import 'package:app/app/console/bots_command.dart';",
+          "import 'package:app/app/console/commands/bench_report_command.dart';",
+          "import 'package:daravel_redis/commands.dart';",
+          '',
+          "import 'job_sources.dart';",
+          '',
+        ],
+      );
+    });
+
+    test('dart:, then package:, then relative, then the exports; by URI in '
+        'each section', () {
+      final registry = registryWith('''
+import 'zeta.dart';
+export 'src/b.dart';
+import '../shared/alpha.dart';
+import 'package:zebra/zebra.dart';
+import 'dart:io';
+export 'package:app/a.dart';
+import 'job_sources.dart';
+import 'dart:async';
+''');
+      expect(region(patched(registry, "import 'package:app/app.dart';")), [
+        "import 'dart:async';",
+        "import 'dart:io';",
+        '',
+        "import 'package:app/app.dart';",
+        "import 'package:zebra/zebra.dart';",
+        '',
+        "import '../shared/alpha.dart';",
+        "import 'job_sources.dart';",
+        "import 'zeta.dart';",
+        '',
+        "export 'package:app/a.dart';",
+        '',
+        "export 'src/b.dart';",
+        '',
+      ]);
+    });
+
+    test('a comment and an ignore line stay above their import, and a '
+        'line that is there twice stays twice', () {
+      final registry = registryWith('''
+// ignore: unused_import
+import 'package:zebra/zebra.dart';
+// The jobs of this application.
+// ignore: unused_import
+import 'job_sources.dart';
+''');
+      expect(region(patched(registry, "import 'package:app/app.dart';")), [
+        "import 'package:app/app.dart';",
+        '// ignore: unused_import',
+        "import 'package:zebra/zebra.dart';",
+        '',
+        '// The jobs of this application.',
+        '// ignore: unused_import',
+        "import 'job_sources.dart';",
+        '',
+      ]);
+    });
+
+    test('a directive wrapped over lines stays whole, and one with a '
+        'comment after it ends there', () {
+      final registry = registryWith('''
+import 'job_sources.dart'; // the sources
+import 'package:zebra/zebra.dart'
+    show Zebra, Stripe, Savannah, Herd, Foal, Mane, Hoof, Tail;
+''');
+      expect(region(patched(registry, "import 'package:app/app.dart';")), [
+        "import 'package:app/app.dart';",
+        "import 'package:zebra/zebra.dart'",
+        '    show Zebra, Stripe, Savannah, Herd, Foal, Mane, Hoof, Tail;',
+        '',
+        "import 'job_sources.dart'; // the sources",
+        '',
+      ]);
+    });
+
+    test('a comment after the last import stays last', () {
+      final registry = registryWith('''
+import 'package:zebra/zebra.dart';
+// More imports go above this line.
+''');
+      expect(region(patched(registry, "import 'zeta.dart';")), [
+        "import 'package:zebra/zebra.dart';",
+        '',
+        "import 'zeta.dart';",
+        '',
+        '// More imports go above this line.',
+        '',
+      ]);
+    });
+
+    test('an import that is there is not added again, and one that is '
+        'there twice is kept once', () {
+      final registry = registryWith('''
+import 'package:zebra/zebra.dart';
+import 'package:zebra/zebra.dart';
+''');
+      final once = patched(registry, "import 'zeta.dart';");
+      expect(region(once), [
+        "import 'package:zebra/zebra.dart';",
+        '',
+        "import 'zeta.dart';",
+        '',
+      ]);
+      expect(
+        RegistryPatcher.patch(
+          once,
+          importLine: "import 'zeta.dart';",
+          entryLine: '  Added.new,',
+        ),
+        isNull,
+      );
+    });
+
+    test('a registry the plain sort of 1.27 wrote is put in order by its '
+        'next addition', () {
+      // Relative above package, no blank lines: as `make:*` left it.
+      const older = '''
+// Command registry.
+import 'package:daravel/daravel.dart';
+// <dartisan:imports>
+import 'job_sources.dart';
+import 'package:app/app/console/bots_command.dart';
+import 'package:daravel_redis/commands.dart';
+// </dartisan:imports>
+
+final List<Object> commands = <Object>[
+  // <dartisan:entries>
+  // </dartisan:entries>
+];
+''';
+      expect(
+        region(patched(older, "import 'package:app/app/console/a.dart';")),
+        [
+          "import 'package:app/app/console/a.dart';",
+          "import 'package:app/app/console/bots_command.dart';",
+          "import 'package:daravel_redis/commands.dart';",
+          '',
+          "import 'job_sources.dart';",
+          '',
+        ],
       );
     });
   });
