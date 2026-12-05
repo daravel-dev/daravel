@@ -11,10 +11,14 @@ import 'tracked_files.dart';
 ///
 /// The repository it makes is in a temporary directory, and git runs there
 /// without the `GIT_*` variables of the caller and without the
-/// configuration of the user and the system: inside a hook or
+/// configuration files of the user and the system: inside a hook or
 /// `git rebase -x` of a linked worktree `GIT_DIR` names the real
-/// repository, and an ignore file or a hook of the user would change what
-/// is committed.
+/// repository, and a hook of the user would refuse a commit. Its files are
+/// added with `-f`, as an ignore file of the user (git reads
+/// `~/.config/git/ignore` without being told) may name them. The one run
+/// on the repository it is started in has the caller's environment as it
+/// is: it only reads, and that repository may be trusted by a
+/// `safe.directory` of the user.
 void main() {
   var failures = 0;
   void check(String name, Object? actual, Object? expected) {
@@ -262,32 +266,57 @@ void main() {
   );
 
   // The check program, on this repository and on one made here.
-  final program = File('tool/tracked_files_check.dart').absolute.path;
-  final settings = Directory.systemTemp.createTempSync('tracked_files_git_');
-  final noSettings = File('${settings.path}/gitconfig')..writeAsStringSync('');
-  final environment = {
-    for (final MapEntry(:key, :value) in Platform.environment.entries)
-      if (!key.toUpperCase().startsWith('GIT_')) key: value,
-    'GIT_CONFIG_GLOBAL': noSettings.path,
-    'GIT_CONFIG_NOSYSTEM': '1',
-  };
-  ProcessResult run(List<String> args, {String? directory}) => Process.runSync(
+  final program = Platform.script
+      .resolve('tracked_files_check.dart')
+      .toFilePath();
+  final own = Process.runSync(
     Platform.resolvedExecutable,
-    [program, ...args],
-    workingDirectory: directory,
-    environment: environment,
-    includeParentEnvironment: false,
+    [program],
     stdoutEncoding: utf8,
     stderrEncoding: utf8,
   );
-  final own = run(const []);
   check('the repository passes', '${own.exitCode} ${own.stderr}', '0 ');
-  check('an argument it does not know: 2', run(const ['--stdin']).exitCode, 2);
-  check('--commits without revisions: 2', run(const ['--commits']).exitCode, 2);
 
-  final repository = Directory.systemTemp.createTempSync('tracked_files_');
+  final temporary = Directory.systemTemp.createTempSync('tracked_files_');
   try {
-    final root = repository.path;
+    final noSettings = File('${temporary.path}/gitconfig')
+      ..writeAsStringSync('');
+    final environment = {
+      for (final MapEntry(:key, :value) in Platform.environment.entries)
+        if (!key.toUpperCase().startsWith('GIT_')) key: value,
+      'GIT_CONFIG_GLOBAL': noSettings.path,
+      'GIT_CONFIG_NOSYSTEM': '1',
+      // Above this directory git looks for no repository.
+      'GIT_CEILING_DIRECTORIES': temporary.path,
+    };
+    ProcessResult run(List<String> args, {String? directory}) =>
+        Process.runSync(
+          Platform.resolvedExecutable,
+          [program, ...args],
+          workingDirectory: directory ?? temporary.path,
+          environment: environment,
+          includeParentEnvironment: false,
+          stdoutEncoding: utf8,
+          stderrEncoding: utf8,
+        );
+    check(
+      'an argument it does not know: 2',
+      run(const ['--stdin']).exitCode,
+      2,
+    );
+    check(
+      '--commits without revisions: 2',
+      run(const ['--commits']).exitCode,
+      2,
+    );
+    final outside = Directory('${temporary.path}/none')..createSync();
+    check(
+      'outside a repository: 2',
+      run(const [], directory: outside.path).exitCode,
+      2,
+    );
+
+    final root = (Directory('${temporary.path}/repository')..createSync()).path;
     void git(List<String> args) {
       final result = Process.runSync(
         'git',
@@ -316,7 +345,7 @@ void main() {
       ..createSync(recursive: true)
       ..writeAsStringSync(text);
     void commit(String message) {
-      git(const ['add', '-A']);
+      git(const ['add', '-f', '-A']);
       git(['commit', '-q', '-m', message]);
     }
 
@@ -452,18 +481,7 @@ void main() {
       [2, true],
     );
   } finally {
-    repository.deleteSync(recursive: true);
-  }
-  final outside = Directory.systemTemp.createTempSync('tracked_files_none_');
-  try {
-    check(
-      'outside a repository: 2',
-      run(const [], directory: outside.path).exitCode,
-      2,
-    );
-  } finally {
-    outside.deleteSync(recursive: true);
-    settings.deleteSync(recursive: true);
+    temporary.deleteSync(recursive: true);
   }
 
   if (failures > 0) {
