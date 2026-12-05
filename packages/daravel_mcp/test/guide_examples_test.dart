@@ -1,6 +1,7 @@
 // The regions between `// #region name` and `// #endregion name` are copied
 // into docs/guide/mcp.md by `dart run tool/docs/generate.dart`: they compile
 // and run here, so the guide never shows code that does not work.
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
@@ -216,6 +217,36 @@ void main() {
       {},
     )).assertToolValidationErrors(['query']);
     // #endregion mcp-test
+
+    // The tool besides: without `in_stock` every match, a query in any
+    // case, and one of 100 characters at most.
+    (await mcp.callTool('search_products', {'query': 'TEA'}))
+      ..assertToolSucceeded()
+      ..assertStructured({
+        'products': [
+          {'sku': 'TEA-01', 'name': 'Green tea'},
+          {'sku': 'TEA-02', 'name': 'Black tea'},
+        ],
+      });
+    (await mcp.callTool('search_products', {
+      'query': 'x' * 101,
+    })).assertToolValidationErrors(['query']);
+    (await mcp.callTool('search_products', {'query': 'x' * 100}))
+      ..assertToolSucceeded()
+      ..assertStructured({'products': <Object?>[]});
+    // The name of a product in any case too.
+    (await mcp.callTool('search_products', {'query': 'green'}))
+      ..assertToolSucceeded()
+      ..assertStructured({
+        'products': [
+          {'sku': 'TEA-01', 'name': 'Green tea'},
+        ],
+      });
+    // What the tool says of itself.
+    final listed = jsonEncode((await mcp.listTools()).result);
+    expect(listed, contains('"description":"Finds products by name."'));
+    expect(listed, contains('"readOnlyHint":true'));
+    expect(listed, contains('"idempotentHint":true'));
 
     final product = await mcp.readResource('catalog://products/TEA-02');
     expect(product.result.toString(), contains('Black tea'));
