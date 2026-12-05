@@ -153,6 +153,16 @@ void main() {
       );
     });
 
+    test('nothing is said about isolates waiting for each other: the '
+        'HTTP isolate, its 8 hashing isolates and its Concurrency workers '
+        'are within what the VM runs at a time', () {
+      expect(
+        records(server)
+            .where((record) => '${record['message']}'.startsWith('Up to ')),
+        isEmpty,
+      );
+    });
+
     test('the server stops when told, with code 0 and an empty error '
         'output', () async {
       expect(server.running, isTrue, reason: '${server.errorOutput}');
@@ -175,6 +185,24 @@ void main() {
     });
 
     tearDownAll(() async => process?.dispose());
+
+    test('a warning at the start, once, says that more isolates can be '
+        'busy at once than the VM runs at a time', () {
+      final said = [
+        for (final record in records(server))
+          if ('${record['message']}'.startsWith('Up to ')) record,
+      ];
+      expect(said, hasLength(1), reason: '$said');
+      expect(said.single['level'], 'warning');
+      expect(
+        said.single['message'],
+        allOf([
+          matches(RegExp(r'^Up to (21|23|25|27) isolates of this process ')),
+          contains('2 HTTP isolates (APP_ISOLATES), each with up to 8 hashing'),
+          contains('the Dart VM runs 16 at a time with its default flags'),
+        ]),
+      );
+    });
 
     test("errors a worker's server zone is handed are counted by that "
         'worker and logged, and both workers answer afterwards', () async {

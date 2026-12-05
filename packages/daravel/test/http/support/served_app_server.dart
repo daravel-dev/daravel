@@ -38,6 +38,10 @@ Application createApp() {
         'DB_DATABASE': '$directory${Platform.pathSeparator}db.sqlite',
         'LOG_CHANNEL': 'json',
         'METRICS_ENABLED': 'true',
+        // With the workers of `Concurrency` (1 to 4): 10 to 13 isolates
+        // that can be busy for one HTTP isolate, 21 to 27 for two. The VM
+        // runs 16 at a time.
+        'HASH_CONCURRENCY': '8',
       })
       .withRouting(
         apiPrefix: '',

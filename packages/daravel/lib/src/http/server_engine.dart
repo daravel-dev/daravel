@@ -238,6 +238,12 @@ final class ServeOptions {
   /// `SERVER_EMBED_WORKERS=a,b`).
   final List<String> embedWorkers;
 
+  /// How many isolates run beside the HTTP server: one for the queue
+  /// worker ([embedQueue]), one for the scheduler ([embedScheduler]) and
+  /// one for each of [embedWorkers].
+  int get embeddedIsolates =>
+      (embedQueue ? 1 : 0) + (embedScheduler ? 1 : 0) + embedWorkers.length;
+
   /// Load shedding (`HTTP_MAX_IN_FLIGHT`, `serve --max-in-flight`): the
   /// most requests one worker isolate handles at once. Beyond it a request
   /// is refused at once with `503 Service Unavailable` and `Retry-After: 1`,
@@ -316,13 +322,120 @@ String? isolateSizingAdvice({
     return null;
   }
   return 'APP_ISOLATES=1 on $cores cores: one isolate serves one CPU-bound '
-      'request at a time. Set APP_ISOLATES to about the number of cores '
-      '(Deployment guide, "Concurrency"), after moving state kept in '
+      'request at a time. Set APP_ISOLATES to about the number of cores, '
+      'as long as the isolates of the process that can be busy at once '
+      '(the HTTP isolates, the hashing isolates and Concurrency workers of '
+      'each, the embedded workers) stay within the $defaultIsolateRunBudget '
+      'the Dart VM runs at a time with its default flags; past that, use '
+      'APP_PROCESSES or raise DART_VM_OPTIONS=--new_gen_semi_max_size '
+      '(Deployment guide, "Concurrency"). First move state kept in '
       'statics to a shared store, since each isolate has its own memory: '
       "RateLimiter for limits, Cache.store('process') for short-lived "
       'values on one machine, the database or Redis cache for what must '
       'survive a restart (revoked tokens). Keep 1 when instances are '
       'scaled out instead.';
+}
+
+/// How many isolates of one process the Dart VM runs at the same time with
+/// its default flags, the main isolate among them (measured on Dart 3.14,
+/// 64-bit Linux and Windows; see [isolateRunBudget]).
+const int defaultIsolateRunBudget = 16;
+
+/// How many isolates of this process the Dart VM runs at the same time,
+/// the main isolate among them: the isolates that `Isolate.spawn` starts
+/// (the HTTP isolates, the hashing isolates, `Concurrency` workers, the
+/// embedded workers) are one group, and the VM lets a fixed number of
+/// them run at once. One more that has work to do waits for one of the
+/// others, also when cores are idle.
+///
+/// The number is half of `--new_gen_semi_max_size` (megabytes, rounded
+/// down, at least 1), and [defaultIsolateRunBudget] without the flag.
+/// [vmArguments] are the flags the VM was started with, by default those
+/// of this process ([Platform.executableArguments], which in a compiled
+/// executable holds the flags of `DART_VM_OPTIONS`); the last
+/// `--new_gen_semi_max_size` among them counts, as it does for the VM.
+int isolateRunBudget([List<String>? vmArguments]) {
+  final megabytes = _newGenSemiMaxSize(vmArguments);
+  return megabytes == null ? defaultIsolateRunBudget : max(1, megabytes ~/ 2);
+}
+
+/// The flags in a `DART_VM_OPTIONS` value (a list separated by commas), for
+/// [isolateRunBudget] and [isolateBudgetAdvice] when the server is another
+/// process than this one.
+List<String> vmOptions(String? dartVmOptions) => [
+  for (final option in (dartVmOptions ?? '').split(','))
+    if (option.trim().isNotEmpty) option.trim(),
+];
+
+/// The megabytes of the last `--new_gen_semi_max_size` in [vmArguments]
+/// (those of this process when null), or null without one.
+int? _newGenSemiMaxSize(List<String>? vmArguments) {
+  int? megabytes;
+  for (final argument in vmArguments ?? Platform.executableArguments) {
+    megabytes =
+        int.tryParse(_newGenSemiMaxSizeFlag.firstMatch(argument)?[1] ?? '') ??
+        megabytes;
+  }
+  return megabytes;
+}
+
+final RegExp _newGenSemiMaxSizeFlag = RegExp(
+  r'^--new[_-]gen[_-]semi[_-]max[_-]size=(\d{1,9})$',
+);
+
+/// Why isolates of this process may wait for each other, or `null` when
+/// they cannot: more of them can be busy at once than the Dart VM runs at
+/// a time ([isolateRunBudget] of [vmArguments]). `serve` logs it in
+/// production and `dartisan doctor` reports it.
+///
+/// Counted are the [isolates] that serve HTTP (`APP_ISOLATES`; with more
+/// than one, the main isolate next to them), for each of them the [hashing]
+/// isolates of its `HashManager` (`HASH_CONCURRENCY`, by default one per
+/// processor) and the [concurrency] workers of its `Concurrency` pool
+/// (`Concurrency.maxWorkers`), and the [embedded] isolates (queue worker,
+/// scheduler, embedded workers). Every HTTP isolate has pools of its own,
+/// so both are counted once per HTTP isolate. Not counted: the pools an
+/// embedded isolate uses itself, and isolates the application spawns.
+String? isolateBudgetAdvice({
+  required int isolates,
+  required int hashing,
+  required int concurrency,
+  int embedded = 0,
+  List<String>? vmArguments,
+}) {
+  final serving = isolates < 1 ? 1 : isolates;
+  final busy =
+      (serving > 1 ? 1 : 0) + serving * (1 + hashing + concurrency) + embedded;
+  final budget = isolateRunBudget(vmArguments);
+  if (busy <= budget) {
+    return null;
+  }
+  final pools =
+      'up to $hashing hashing ${hashing == 1 ? 'isolate' : 'isolates'} '
+      '(HASH_CONCURRENCY) and $concurrency Concurrency '
+      '${concurrency == 1 ? 'worker' : 'workers'}';
+  final parts = [
+    if (serving == 1)
+      'the HTTP isolate with $pools'
+    else ...[
+      '$serving HTTP isolates (APP_ISOLATES), each with $pools',
+      'the main isolate',
+    ],
+    if (embedded > 0)
+      '$embedded embedded ${embedded == 1 ? 'isolate' : 'isolates'}',
+  ];
+  final flags = _newGenSemiMaxSize(vmArguments) == null
+      ? 'with its default flags'
+      : 'with this --new_gen_semi_max_size';
+  return 'Up to $busy isolates of this process can be busy at once '
+      '(${parts.join('; ')}), and the Dart VM runs $budget at a time '
+      '$flags: past that, an isolate with work to do waits for another '
+      'one, also when cores are idle. Lower HASH_CONCURRENCY (every HTTP '
+      'isolate has a pool of its own) or APP_ISOLATES, spread the isolates '
+      'over processes (APP_PROCESSES), or raise what the VM runs at a '
+      'time: DART_VM_OPTIONS=--new_gen_semi_max_size=<megabytes> in the '
+      'environment of the server makes it half that number (Deployment '
+      'guide, "Concurrency").';
 }
 
 /// Binds the `dart:io` server, wraps every request in a request scope and
