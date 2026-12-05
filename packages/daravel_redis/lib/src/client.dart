@@ -79,15 +79,16 @@ abstract base class RedisClient {
   /// to the time it blocks plus the command timeout (none when it blocks
   /// without limit), not to the command timeout alone.
   ///
-  /// [undo] is a command the server is to run right after [args] when the
+  /// [undo] gives a command the server is to run after [args] when the
   /// connection is given up before the reply of [args] has come (see
   /// [RedisConnection.send]): the caller is told that [args] failed, and
   /// the server may run it all the same. A blocking command has none, nor
-  /// has a command a cluster node answers with `ASK`.
+  /// has a command a cluster splits over several nodes, nor one a cluster
+  /// node answers with `ASK`.
   Future<Object?> command(
     List<Object?> args, {
     Duration? timeout,
-    List<Object?>? undo,
+    RedisUndo? undo,
   });
 
   /// How long the command [args] may block on the server: `null` when it
@@ -369,7 +370,7 @@ final class RedisNodeClient extends RedisClient {
   Future<Object?> command(
     List<Object?> args, {
     Duration? timeout,
-    List<Object?>? undo,
+    RedisUndo? undo,
   }) async {
     final blocks = RedisClient.blockingTimeout(args);
     if (blocks != null) {
@@ -733,7 +734,7 @@ final class RedisClusterClient extends RedisClient {
   Future<Object?> command(
     List<Object?> args, {
     Duration? timeout,
-    List<Object?>? undo,
+    RedisUndo? undo,
   }) async {
     final keys = keysOf(args);
     final name = '${args.first}'.toUpperCase();
@@ -779,7 +780,7 @@ final class RedisClusterClient extends RedisClient {
     Duration? timeout, {
     int redirects = 0,
     String? asking,
-    List<Object?>? undo,
+    RedisUndo? undo,
   }) async {
     final address = asking ?? await _address(slot);
     final node = _node(address);

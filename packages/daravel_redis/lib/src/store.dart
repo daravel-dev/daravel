@@ -221,19 +221,50 @@ else
   return 0
 end''');
 
+  /// Removes the lock when it is held for the owner and its time to live
+  /// is what a `SET` of ARGV[2] milliseconds sent at most ARGV[3]
+  /// milliseconds ago has left it. A lock without a time to live stays.
+  static final RedisScript _releaseLost = RedisScript('''
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  local ttl = tonumber(ARGV[2])
+  local left = redis.call('PTTL', KEYS[1])
+  if left >= 0 and left <= ttl and left >= ttl - tonumber(ARGV[3]) then
+    return redis.call('DEL', KEYS[1])
+  end
+end
+return 0''');
+
+  /// What [_releaseLost] allows on top of the time the `SET` has waited:
+  /// the release may reach the server and run that much later than the
+  /// `SET` did, counted from when each was sent.
+  static const Duration _releaseLostSlack = Duration(milliseconds: 50);
+
   /// `SET name owner NX PX`. When the connection is given up before the
   /// reply has come (a timeout on a server that hangs), the server may
   /// still run the `SET` later, for a caller that was told it failed: the
-  /// lock would be held by nobody until its TTL. A release for [owner]
-  /// therefore follows the `SET` on the same connection, so the server
-  /// runs one after the other; it does nothing when the `SET` took nothing
-  /// or the lock is someone else's.
+  /// lock would be held by nobody until its TTL. A release therefore
+  /// follows the `SET` on the same connection, so the server runs it
+  /// after the `SET`. The release cannot see what the `SET` answered, and
+  /// goes by what the `SET` would have left: it removes the lock when it
+  /// is held for [owner] and its time to live lies between [ttl] and
+  /// [ttl] less the time the `SET` has waited (and [_releaseLostSlack]).
+  /// A lock of someone else stays, and so does one [owner] has held for
+  /// longer than that or took with another [ttl].
   @override
   Future<bool> acquireLock(String name, String owner, Duration ttl) async {
     final key = _lock(name);
+    final milliseconds = max(1, ttl.inMilliseconds);
     return await lockClient.command(
-          ['SET', key, owner, 'PX', max(1, ttl.inMilliseconds), 'NX'],
-          undo: ['EVAL', _release.source, 1, key, owner],
+          ['SET', key, owner, 'PX', milliseconds, 'NX'],
+          undo: (waited) => [
+            'EVAL',
+            _releaseLost.source,
+            1,
+            key,
+            owner,
+            milliseconds,
+            waited.inMilliseconds + 1 + _releaseLostSlack.inMilliseconds,
+          ],
         ) ==
         'OK';
   }
