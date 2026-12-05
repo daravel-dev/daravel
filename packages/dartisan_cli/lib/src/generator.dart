@@ -388,15 +388,17 @@ abstract final class RegistryPatcher {
         : a.substring(slashA + 1).compareTo(b.substring(slashB + 1));
   }
 
-  /// An `import` or `export` line: its keyword and its URI.
+  /// An `import` or `export` line: its keyword and its URI, in one quote
+  /// or in three.
   static final RegExp _directive = RegExp(
-    r'''^\s*(import|export)\s+r?['"]([^'"]*)''',
+    r'''^\s*(import|export)\s+r?(?:\'{3}|"{3}|['"])([^'"]*)''',
   );
 
   /// What [line] holds outside its strings and comments, read from
-  /// [depth] open block comments: whether its last character that is no
-  /// white space is a `;` (a directive ends there), and how many block
-  /// comments are open at its end. A `// …` comment runs to the end of the
+  /// [depth] open block comments: whether the last thing on it that is no
+  /// white space is a `;` (a directive ends there; a string counts as a
+  /// thing, so nothing ends before one), and how many block comments are
+  /// open at its end. A `// …` comment runs to the end of the
   /// line, `/* … */` comments nest and may go on over lines; a string
   /// ends at its quote (three quotes when it began with three), which a
   /// backslash hides unless the string is a raw one. A string that does

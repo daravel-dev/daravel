@@ -530,14 +530,16 @@ import 'package:old/old.dart';
     test('an import inside a block comment is no directive', () {
       final registry = registryWith('''
 /*
-import 'package:alpha/alpha.dart';
+import 'package:old/one.dart';
+import 'package:alpha/two.dart';
 */
 import 'package:zebra/zebra.dart';
 ''');
       expect(region(patched(registry, "import 'package:mmm/mmm.dart';")), [
         "import 'package:mmm/mmm.dart';",
         '/*',
-        "import 'package:alpha/alpha.dart';",
+        "import 'package:old/one.dart';",
+        "import 'package:alpha/two.dart';",
         '*/',
         "import 'package:zebra/zebra.dart';",
         '',
@@ -575,14 +577,16 @@ import 'alpha.dart';
       }
 
       test('a `;` in a URI', () {
+        // Before two slashes, where a comment would begin, and as the last
+        // character of the string and of its line.
         final registry = registryWith('''
-import 'package:zebra/a;b.dart'
+import 'package:zebra/a;//b.dart;'
     show Zebra, Stripe, Savannah, Herd, Foal, Mane, Hoof, Tail, Ear;
 import 'job_sources.dart';
 ''');
         expect(region(patched(registry, "import 'package:app/app.dart';")), [
           "import 'package:app/app.dart';",
-          "import 'package:zebra/a;b.dart'",
+          "import 'package:zebra/a;//b.dart;'",
           '    show Zebra, Stripe, Savannah, Herd, Foal, Mane, Hoof, Tail, Ear;',
           '',
           "import 'job_sources.dart';",
@@ -602,6 +606,18 @@ import 'job_sources.dart';
           "import 'package:zebra/zebra.dart';",
           '',
           "import '''local/it's.dart''';",
+          '',
+        ]);
+        // Its URI is read as that of any other: `dart:` comes first.
+        final dartIo = registryWith(
+          "import 'package:alpha/alpha.dart';\n"
+          "import '''dart:io''';\n",
+        );
+        expect(region(patched(dartIo, "import 'package:mmm/mmm.dart';")), [
+          "import '''dart:io''';",
+          '',
+          "import 'package:alpha/alpha.dart';",
+          "import 'package:mmm/mmm.dart';",
           '',
         ]);
       });
