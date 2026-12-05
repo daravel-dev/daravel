@@ -351,6 +351,123 @@ void main() {
     );
   });
 
+  group('isolates the Dart VM runs at a time:', () {
+    const title =
+        'More isolates can be busy at once than the Dart VM runs at a time';
+    late int workers;
+
+    // `Concurrency.maxWorkers` is the smaller of the processors and 4.
+    setUp(() {
+      workers = Concurrency.maxWorkers;
+      Concurrency.maxWorkers = 4;
+    });
+    tearDown(() => Concurrency.maxWorkers = workers);
+
+    Future<List<DoctorCheck>> diagnoseWith(
+      Map<String, String> env, {
+      String vm = '',
+      bool production = false,
+    }) => inProject(
+      () => DoctorCommand(
+        appWith({if (production) 'APP_ENV': 'production', ...env}),
+        dartVmOptions: vm,
+      ).diagnose(production: production),
+    );
+
+    test('a note when the HTTP isolates and their pools are more', () async {
+      // 1 + 2 * (1 + 8 + 4) = 27.
+      final checks = await diagnoseWith({
+        'APP_ISOLATES': '2',
+        'HASH_CONCURRENCY': '8',
+      });
+      final check = checks.singleWhere((c) => c.title == title);
+      expect(check.status, CheckStatus.notice);
+      expect(
+        check.detail,
+        allOf([
+          startsWith(
+            'Up to 27 isolates of one server process can be busy at once',
+          ),
+          contains(
+            '2 HTTP isolates (APP_ISOLATES), each with up to 8 hashing '
+            'isolates (HASH_CONCURRENCY) and 4 Concurrency workers; the '
+            'main isolate',
+          ),
+          contains('the Dart VM runs 16 at a time with its default flags'),
+          endsWith(
+            'DART_VM_OPTIONS in the environment doctor runs in: not set. '
+            'The VM does not read it from .env.',
+          ),
+        ]),
+      );
+    });
+
+    test('no note within it, and one more isolate brings it', () async {
+      // 1 + 11 + 4 = 16.
+      const env = {'APP_ISOLATES': '1', 'HASH_CONCURRENCY': '11'};
+      expect(notices(await diagnoseWith(env)), isNot(contains(title)));
+      // And the scheduler beside it: 17.
+      final checks = await diagnoseWith({
+        ...env,
+        'SERVER_EMBED_SCHEDULER': 'true',
+      });
+      expect(
+        checks.singleWhere((c) => c.title == title).detail,
+        allOf([
+          startsWith('Up to 17 isolates'),
+          contains('; 1 embedded isolate)'),
+        ]),
+      );
+    });
+
+    test('DART_VM_OPTIONS of the environment moves the number', () async {
+      const env = {'APP_ISOLATES': '2', 'HASH_CONCURRENCY': '8'};
+      // 27 isolates: 64 MB run 32 at a time, 32 MB run 16.
+      expect(
+        notices(
+          await diagnoseWith(
+            env,
+            vm: '--old_gen_heap_size=2048,--new_gen_semi_max_size=64',
+          ),
+        ),
+        isNot(contains(title)),
+      );
+      final checks = await diagnoseWith(env, vm: '--new_gen_semi_max_size=32');
+      expect(
+        checks.singleWhere((c) => c.title == title).detail,
+        allOf([
+          contains(
+            'the Dart VM runs 16 at a time with this --new_gen_semi_max_size',
+          ),
+          contains('doctor runs in: --new_gen_semi_max_size=32. The VM'),
+        ]),
+      );
+    });
+
+    test('DART_VM_OPTIONS in .env does not count: the VM does not read it '
+        'there', () async {
+      final checks = await diagnoseWith({
+        'APP_ISOLATES': '2',
+        'HASH_CONCURRENCY': '8',
+        'DART_VM_OPTIONS': '--new_gen_semi_max_size=128',
+      });
+      expect(notices(checks), contains(title));
+    });
+
+    test('it is a note under --production too: the gate passes', () async {
+      const env = {
+        'APP_ENV': 'production',
+        'QUEUE_CONNECTION': 'database',
+        'APP_ISOLATES': '2',
+        'HASH_CONCURRENCY': '8',
+        'LOG_LEVEL': 'warning',
+      };
+      final checks = await diagnoseWith(env, production: true);
+      expect(titled(checks, CheckStatus.notice), contains(title));
+      expect(await gate(env), 0);
+    });
+  });
+
   test('doctor --production needs APP_ENV=production', () async {
     // The production-only checks are skipped under any other environment,
     // so the gate used to pass on a configuration never deployed as such.

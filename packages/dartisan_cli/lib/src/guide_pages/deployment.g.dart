@@ -178,12 +178,74 @@ in-flight requests within `SHUTDOWN_TIMEOUT`.
 `APP_ISOLATES=N` (or `serve --isolates=N`) starts a supervisor and N worker
 isolates sharing one port. Per-process state (rate limits, the `process`
 cache store, locks, metrics) goes through the coordinator. Start with one
-isolate per vCPU and measure (see [Performance](performance.md)).
+isolate per vCPU, within
+[what the VM runs at the same time](#isolates-that-run-at-the-same-time),
+and measure (see [Performance](performance.md)).
 SQLite `:memory:` cannot be shared between isolates. SQLite is for
 development, tests and single-isolate deployments; use PostgreSQL for
 production with `APP_ISOLATES` greater than 1
 ([why](database.md#sqlite-or-postgresql)). Sizing isolates, connections and
 limits is in [Operations](operations.md).
+
+### Isolates that run at the same time
+
+The isolates of one process are one group for the Dart VM: the main
+isolate, the HTTP isolates, the hashing isolates, the workers of
+`Concurrency.run`, the embedded queue worker, scheduler and workers, and
+the isolates the application spawns itself. The VM runs a fixed number of
+them at the same time: **16 with its default flags**, the main isolate
+among them. One more isolate that has work to do waits for one of the
+others, also when cores are idle. An isolate inside a blocking native call
+(FFI) counts as running for as long as the call lasts.
+
+Measured on Dart 3.14 on 64-bit Linux, compiled and under `dart run`,
+with the program of
+[issue #574](https://github.com/daravel-dev/daravel/issues/574): beside 15
+isolates that each sit in a native call of 450 ms, a 20 ms timer of the
+main isolate fires on time (0.1 ms late); beside 16 of them it fires
+120 ms late, every time. The issue has the same edge for a compiled
+program on Windows: 12 ms late beside 15, 136 ms beside 16.
+
+What can be busy at once in one server process:
+
+| Isolates | How many |
+| :-- | :-- |
+| HTTP | `APP_ISOLATES`; with more than one, the main isolate next to them |
+| Hashing | up to `HASH_CONCURRENCY` (one per processor by default) for **each** HTTP isolate: every isolate has a pool of its own |
+| `Concurrency.run` | up to `Concurrency.maxWorkers` (the smaller of the processors and 4) for each isolate that calls it |
+| Embedded | one for `--embed-queue`, one for `--embed-scheduler`, one for each `--embed-worker` |
+| The application's own | every isolate it spawns |
+
+With `APP_ISOLATES=8` on eight cores and nothing else set, that is
+1 + 8 × (1 + 8 + 4) = 105. `dartisan doctor` shows a note, and `serve` logs
+a warning at its start in production, when the count is more than the VM
+runs at a time. Both count the HTTP isolates with the hashing isolates and
+`Concurrency` workers of each, the main isolate and the embedded isolates;
+they cannot count what an embedded isolate or the application starts
+itself.
+
+To stay within the number:
+
+- Lower `HASH_CONCURRENCY`. N HTTP isolates hash up to
+  N × `HASH_CONCURRENCY` passwords at once: with `APP_ISOLATES=8` on eight
+  cores, `HASH_CONCURRENCY=1` already puts a hash on every core.
+- Run processes instead of more isolates
+  ([`APP_PROCESSES`](#several-processes), or replicas): every process has
+  the number to itself.
+- Raise the number. With `--new_gen_semi_max_size=<megabytes>` the VM runs
+  half that many isolates at a time (measured: 16 → 8, 32 → 16, 64 → 32,
+  128 → 64; without the flag it behaves as with 32). A compiled server
+  takes the flag from `DART_VM_OPTIONS` in the environment of its process,
+  a list separated by commas and nothing else
+  (`DART_VM_OPTIONS=--new_gen_semi_max_size=64`): after a piece that
+  begins with a space the VM reads no flag, and a value with a space
+  behind it is ignored. The VM does not read
+  `.env`, and under `dart run` the flag is given to `dart` itself
+  (`dart --new_gen_semi_max_size=64 run bin/server.dart`). The flag is the
+  largest size of each half of the new generation, so the process may
+  also use more memory.
+- Keep blocking native calls (a synchronous C library) in a few isolates
+  rather than in one isolate per call in flight.
 
 ### Several processes
 

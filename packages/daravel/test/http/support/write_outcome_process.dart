@@ -42,6 +42,8 @@ final class ServerProcess {
   static Future<ServerProcess> start({
     String script = 'test/http/support/write_outcome_server.dart',
     List<String> arguments = const <String>[],
+    List<String> vmArguments = const <String>[],
+    Map<String, String> environment = const <String, String>{},
     bool givenPort = false,
     int? onPort,
   }) async {
@@ -66,8 +68,8 @@ final class ServerProcess {
       }
       final process = await Process.start(
         Platform.resolvedExecutable,
-        [dill, if (given != null) '$given', ...arguments],
-        environment: {'SERVED_DIRECTORY': scratch.path},
+        [...vmArguments, dill, if (given != null) '$given', ...arguments],
+        environment: {'SERVED_DIRECTORY': scratch.path, ...environment},
       );
       final lines = StreamIterator(
         process.stdout.transform(utf8.decoder).transform(const LineSplitter()),

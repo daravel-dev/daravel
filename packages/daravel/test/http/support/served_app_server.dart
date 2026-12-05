@@ -31,13 +31,19 @@ Application createApp() {
   final directory = Platform.environment['SERVED_DIRECTORY']!;
   final app = Application.configure(basePath: directory)
       .withEnv({
-        'APP_ENV': 'production',
+        'APP_ENV': Platform.environment['SERVED_ENV'] ?? 'production',
         'APP_DEBUG': 'false',
         'APP_KEY': 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
         'DB_CONNECTION': 'sqlite',
         'DB_DATABASE': '$directory${Platform.pathSeparator}db.sqlite',
         'LOG_CHANNEL': 'json',
         'METRICS_ENABLED': 'true',
+        // With the workers of `Concurrency` (1 to 4): 10 to 13 isolates
+        // that can be busy for one HTTP isolate, 21 to 27 for two. The VM
+        // runs 16 at a time.
+        'HASH_CONCURRENCY': '8',
+        if (Platform.environment['SERVED_EMBED_SCHEDULER'] == 'true')
+          'SERVER_EMBED_SCHEDULER': 'true',
       })
       .withRouting(
         apiPrefix: '',
