@@ -302,7 +302,7 @@ dependency_overrides:
       expect(env, isNot(contains('LIVEKIT_API_SECRET=secret')));
       expect(
         read('bootstrap/migrations.dart'),
-        contains('const CreateActivityLogTable(),'),
+        contains('\n  const CreateActivityLogTable(),\n'),
       );
       expect(dartCalls, isEmpty, reason: '--no-get');
     });
