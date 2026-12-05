@@ -434,13 +434,16 @@ Application createApp() =>
 /// - then the next heading (or the end of the file): ASCII with a letter
 ///   or a digit in it; emphasis, a link and a code span are fine in it.
 ///
-/// An HTML comment (`<!--` up to the first `-->`) is left out before
-/// anything is looked at: on lines of its own, inside the frame of the
-/// table, inside a line of a sentence (not at the start of the line, where
-/// it opens an HTML block), and on the two heading lines. GitHub hides it
-/// in these places, with one exception this check does not look for:
-/// inside a line of text or of a heading, a comment whose text ends with a
-/// hyphen (`<!-- x --->`) is shown as it is written.
+/// HTML comments are left out before anything is looked at. On lines of
+/// their own and inside the frame of the table that is everything from
+/// `<!--` to the first `-->`. Inside a line of a sentence (not at its
+/// start, where a comment opens an HTML block) and on the two heading
+/// lines it is a comment as GitHub reads one there: a lone `<!-- x --->`,
+/// whose text ends with a hyphen, is not one; GitHub shows it as text, and
+/// here it fails as a `<`. This follows GitHub for the comments people
+/// write. It is not GitHub's parser: a form made to differ (`<!-->x-->` on
+/// a line of its own is left out whole here, GitHub shows `x-->`) is not
+/// looked for.
 /// Anything else in the section fails: a list, a quote, a note, an image, a
 /// subsection, other HTML, a code block outside a row. Three things fail
 /// anywhere in the README, because this parser and GitHub's renderer read
@@ -495,29 +498,88 @@ List<String> tableCells(String readme, String name, String heading) {
     encodeHtml: false,
   ).parse(readme);
   final tag = RegExp('<[A-Za-z/!?]');
-  // An HTML comment: from `<!--` to the first `-->`.
+  // An HTML comment in an HTML block: from `<!--` to the first `-->`.
   final comment = RegExp(r'<!--[\s\S]*?-->');
-  // What a heading shows: its text without the comments; the text of a
-  // code span is kept as it is.
-  String shownText(md.Node node) => switch (node) {
-    md.Element(tag: 'code') => node.textContent,
-    md.Element() => (node.children ?? const <md.Node>[]).map(shownText).join(),
-    md.Text() => node.text.replaceAll(comment, ''),
-    _ => node.textContent,
-  };
+  // What GitHub takes for a comment inside a line of text: `<!-->`,
+  // `<!--->`, or `<!--` up to a `-->` that no hyphen before it joins (in
+  // `<!-- x --->` three hyphens stand together and none of them closes).
+  final inlineComment = RegExp(r'<!--(?:>|->|(?:[^-]|-[^-]|--[^>])*-->)');
+  // Inside such a stretch a browser ends the comment at the first `-->` or
+  // `--!>` and shows the rest.
+  final browserComment = RegExp(r'<!--[\s\S]*?--!?>');
+  const inline = {'code', 'em', 'strong', 'del', 'a'};
+  // A code span is kept out of the way while comments are looked for: its
+  // text is not read as Markdown or HTML. Each stands as one character
+  // of the private use area.
+  String codeMark(int index) => String.fromCharCode(0xE000 + index);
+  // The text of a paragraph or a heading, emphasis and links taken apart
+  // (a comment that holds Markdown is parsed into several nodes); [odd]
+  // gets the tag of anything else in it.
+  String flat(
+    Iterable<md.Node> nodes,
+    List<String> codes,
+    void Function(String tag) odd,
+  ) {
+    final text = StringBuffer();
+    for (final node in nodes) {
+      switch (node) {
+        case md.Element(tag: 'code'):
+          text.write(codeMark(codes.length));
+          codes.add(node.textContent);
+        case md.Element() when inline.contains(node.tag):
+          text.write(flat(node.children ?? const [], codes, odd));
+        case md.Element():
+          odd(node.tag);
+        default:
+          text.write(node.textContent);
+      }
+    }
+    return text.toString();
+  }
+
+  // [text] without the comments GitHub hides inside a line.
+  String shown(String text) => text.replaceAllMapped(inlineComment, (match) {
+    final found = match[0]!;
+    return found == '<!-->' || found == '<!--->'
+        ? ''
+        : found.replaceAll(browserComment, '');
+  });
+  // [text] with its code spans back in place.
+  String withCode(String text, List<String> codes) {
+    var whole = text;
+    for (final (index, code) in codes.indexed) {
+      whole = whole.replaceAll(codeMark(index), code);
+    }
+    return whole;
+  }
+
+  // What a heading shows, and whether it is words alone (emphasis, a link
+  // and a code span are words).
+  ({String text, bool plain}) headingText(md.Element heading) {
+    final codes = <String>[];
+    var plain = true;
+    final text = shown(
+      flat(heading.children ?? const [], codes, (_) => plain = false),
+    );
+    return (
+      text: withCode(text, codes).replaceAll(RegExp(' +'), ' ').trim(),
+      plain: plain && !tag.hasMatch(text),
+    );
+  }
+
   final title = heading.replaceFirst(RegExp('^#+ '), '');
   final starts = [
     for (final (at, node) in nodes.indexed)
       if (node is md.Element &&
           node.tag == 'h2' &&
-          shownText(node).trim() == title)
+          headingText(node).text == title)
         at,
   ];
   if (starts.length != 1) {
     fail(
       '$name must show the section "$heading" once, as a heading with '
-      'these words alone (an HTML comment beside them is fine); a renderer '
-      'finds such a heading ${starts.length} times.',
+      'these words alone (a comment GitHub hides may stand on its line); '
+      'this check finds such a heading ${starts.length} times.',
     );
   }
   var end = starts.single + 1;
@@ -528,22 +590,14 @@ List<String> tableCells(String readme, String name, String heading) {
   }
   if (end < nodes.length) {
     // A heading nobody can see would let more code follow the table.
-    final closing = nodes[end] as md.Element;
-    final text = shownText(closing).trim();
-    bool wordsOnly(md.Node node) => switch (node) {
-      // A code span: its text is not read as Markdown or HTML.
-      md.Element(tag: 'code') => true,
-      md.Text() => !tag.hasMatch(node.text.replaceAll(comment, '')),
-      md.Element() when const {'em', 'strong', 'del', 'a'}.contains(node.tag) =>
-        (node.children ?? const <md.Node>[]).every(wordsOnly),
-      _ => false,
-    };
-    if (!(closing.children ?? const <md.Node>[]).every(wordsOnly)) {
+    final (:text, :plain) = headingText(nodes[end] as md.Element);
+    if (!plain) {
       fail(
         'The heading after the section "$heading" of $name ("$text") holds '
-        'HTML, an image, or a "<" a renderer may take for HTML. It must be '
-        'words (emphasis, a link and a code span are fine), so that a '
-        'reader sees where this section ends.',
+        'something else than words: HTML, an image, a line break, or a "<" '
+        'a renderer may take for HTML. It must be words (emphasis, a link '
+        'and a code span are fine), so that a reader sees where this '
+        'section ends.',
       );
     }
     if (!RegExp(r'^[\x20-\x7E]*[A-Za-z0-9][\x20-\x7E]*$').hasMatch(text)) {
@@ -559,7 +613,6 @@ List<String> tableCells(String readme, String name, String heading) {
   final frame = RegExp(
     r'</?(?:table|tr|td)>|<th width="50%">(?:Laravel \(PHP\)|Daravel \(Dart\))</th>',
   );
-  const inline = {'code', 'em', 'strong', 'del', 'a'};
   Never refuse(String what) => fail(
     'The section "$heading" of $name holds $what. Besides paragraphs of '
     'plain words it holds the comparison table alone, so that every code '
@@ -579,21 +632,24 @@ List<String> tableCells(String readme, String name, String heading) {
     'sup' => 'a footnote reference',
     _ => '<$element>',
   };
-  void words(md.Node node) {
-    switch (node) {
-      case md.Element(tag: 'code'):
-        break; // A code span: its text is not read as Markdown or HTML.
-      case md.Element() when inline.contains(node.tag):
-        node.children?.forEach(words);
-      case md.Element():
-        refuse('${typed(node.tag)} in a paragraph');
-      case md.Text() when tag.hasMatch(node.text.replaceAll(comment, '')):
-        refuse(
-          'a "<" a renderer may take for HTML ("${node.text.trim()}"); '
-          'write such text in a code span',
-        );
-      default:
-        break;
+  void words(md.Element paragraph) {
+    final codes = <String>[];
+    final text = shown(
+      flat(
+        paragraph.children ?? const [],
+        codes,
+        (tag) => refuse('${typed(tag)} in a paragraph'),
+      ),
+    );
+    final at = tag.firstMatch(text)?.start;
+    if (at != null) {
+      final from = at < 60 ? 0 : at - 60;
+      final to = at + 60 > text.length ? text.length : at + 60;
+      final near = withCode(text.substring(from, to), codes).trim();
+      refuse(
+        'a "<" a renderer may take for HTML (near "$near"); write such '
+        'text in a code span',
+      );
     }
   }
 
@@ -604,7 +660,7 @@ List<String> tableCells(String readme, String name, String heading) {
   for (final node in nodes.sublist(starts.single + 1, end)) {
     switch (node) {
       case md.Element(tag: 'p'):
-        node.children?.forEach(words);
+        words(node);
         kinds.write('p');
       case md.Element(tag: 'pre'):
         final code = node.children?.whereType<md.Element>().firstOrNull;
