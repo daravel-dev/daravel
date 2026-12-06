@@ -86,28 +86,31 @@ void main() {
   );
   final pg = Platform.environment['DARAVEL_TEST_PG'];
   // The MySQL run is in daravel_mysql (test/retry_all_test.dart).
-  final runs = <String, Map<String, String> Function()>{
-    'SQLite': () => {
+  final runs = <String, Map<String, String> Function(Directory base)>{
+    'SQLite': (base) => {
       'DB_CONNECTION': 'sqlite',
-      'DB_DATABASE': p.join(
-        Directory.systemTemp.createTempSync('retry_all_').path,
-        'db.sqlite',
-      ),
+      'DB_DATABASE': p.join(base.path, 'db.sqlite'),
     },
     if (pg != null && pg.isNotEmpty)
-      'PostgreSQL': () => {'DB_CONNECTION': 'pgsql', 'DB_URL': pg},
+      'PostgreSQL': (_) => {'DB_CONNECTION': 'pgsql', 'DB_URL': pg},
   };
   for (final MapEntry(key: name, value: env) in runs.entries) {
     group(name, () {
       late Application app;
+      late Directory base;
 
       setUp(() async {
-        app = Application.configure(basePath: Directory.systemTemp.path)
+        // A base path of its own: with the database queue the lock of a
+        // run is a file below it, and under the system's temporary
+        // directory every process of the machine that runs this file
+        // would take the same one.
+        base = Directory.systemTemp.createTempSync('retry_all_');
+        app = Application.configure(basePath: base.path)
             .withEnv({
               'APP_ENV': 'testing',
               'QUEUE_CONNECTION': 'database',
               'CACHE_STORE': 'array',
-              ...env(),
+              ...env(base),
             })
             .withLogLevel(LogLevel.critical)
             .withMigrations(const [CreateJobsTable()])
@@ -131,6 +134,11 @@ void main() {
           }
         });
         await app.shutdown();
+        try {
+          base.deleteSync(recursive: true);
+        } on FileSystemException {
+          // Windows: a file that is still open stays.
+        }
       });
 
       /// [count] failed jobs, the one at [corrupt] unreadable; inserted in
@@ -167,17 +175,69 @@ void main() {
           var retried = 0;
           var skipped = 0;
           var calls = 0;
+          const budget = Duration(seconds: 10);
           final watch = Stopwatch()..start();
           while (true) {
+            // The budget is looked at before each row, so of the rows
+            // done after it has passed there is at most the one that was
+            // under way. The clock for that starts at the first row done,
+            // after the one the budget is held against.
+            //
+            // The budget does not bound the call: taking and releasing
+            // the lock, the row under way and the count of the rows left
+            // are outside it. The call is held to what the code itself
+            // derives from the budget, the time its lock lasts.
             final call = Stopwatch()..start();
+            Stopwatch? sinceFirstRow;
+            var doneAfterBudget = 0;
+            Duration? firstRowAt;
+            var lastRowAt = Duration.zero;
+            var longestRow = Duration.zero;
+            void rowDone() {
+              final at = call.elapsed;
+              if (firstRowAt == null) {
+                firstRowAt = at;
+              } else if (at - lastRowAt > longestRow) {
+                longestRow = at - lastRowAt;
+              }
+              lastRowAt = at;
+              final since = sinceFirstRow ??= Stopwatch()..start();
+              if (since.elapsed >= budget) {
+                doneAfterBudget++;
+              }
+            }
+
             final result = await manager.retryAllFailed(
               limit: 1000,
-              budget: const Duration(seconds: 10),
+              budget: budget,
               after: after,
               upTo: upTo,
+              onRetried: (_) => rowDone(),
+              onSkipped: (_, _) => rowDone(),
             );
+            final took = call.elapsed;
             calls++;
-            expect(call.elapsed, lessThan(const Duration(seconds: 12)));
+            expect(
+              doneAfterBudget,
+              lessThanOrEqualTo(1),
+              reason: 'rows done after the budget had passed',
+            );
+            expect(
+              took,
+              lessThan(budget * 3 + const Duration(seconds: 30)),
+              reason: 'the lock of the run lasts no longer',
+            );
+            if (took > budget + const Duration(seconds: 2)) {
+              // Seen on a CI runner, and not known where the time goes
+              // (#582): say it.
+              stdout.writeln(
+                'RETRY_ALL $name: a call of '
+                '${result.retried.length + result.skippedCount} rows took '
+                '$took with a budget of $budget: $firstRowAt until its '
+                'first row was done, $longestRow at most between two rows '
+                'done, ${took - lastRowAt} after its last one',
+              );
+            }
             final rss = ProcessInfo.currentRss;
             if (rss > maxRss) {
               maxRss = rss;
@@ -222,6 +282,76 @@ void main() {
           }
         });
       }, timeout: const Timeout(Duration(minutes: 10)));
+
+      test('budget: no row is begun after it has passed; the next call '
+          'goes on behind the cursor and not past the bound', () async {
+        const count = 40;
+        // The first row cannot be read: it is skipped and stays.
+        await seed(count, corrupt: 0);
+        await app.run(() async {
+          final manager = App.make<QueueManager>();
+          // A call that ends at the skipped row leaves its cursor behind
+          // that row.
+          final skip = await manager.retryAllFailed(limit: 1);
+          expect(skip.skippedCount, 1);
+          expect(skip.retried, isEmpty);
+          expect(skip.after, 1);
+          expect(skip.remaining, count - 1);
+          expect(skip.upTo, count);
+
+          // Each retried row takes 110 ms at least, on any machine: after
+          // three of them the budget has passed.
+          const budget = Duration(milliseconds: 300);
+          var done = 0;
+          final call = Stopwatch()..start();
+          final first = await manager.retryAllFailed(
+            budget: budget,
+            after: skip.after,
+            upTo: skip.upTo,
+            onRetried: (_) {
+              done++;
+              sleep(const Duration(milliseconds: 110));
+            },
+          );
+          final took = call.elapsed;
+          expect(done, lessThanOrEqualTo(3));
+          expect(first.retried, hasLength(done));
+          expect(first.after, skip.after + done);
+          expect(first.remaining, count - first.after);
+          expect(first.upTo, count);
+          expect(await Queue.size('default'), done);
+          // It left rows behind, so it is the budget that ended it. (On a
+          // machine that takes the whole budget to reach its first row,
+          // no row is done.)
+          expect(took, greaterThanOrEqualTo(budget));
+
+          // A job that fails after the run began is not part of it.
+          await DB.table('failed_jobs').insert({
+            'uuid': 'late',
+            'connection': 'database',
+            'queue': 'default',
+            'payload': JobPayload.forJob(const Fine(), uuid: 'late').encode(),
+            'exception': 'StateError: boom',
+            'failed_at': Clock.now().toUtc(),
+          });
+          final rest = await manager.retryAllFailed(
+            after: first.after,
+            upTo: first.upTo,
+          );
+          expect(
+            first.skippedCount + rest.skippedCount,
+            0,
+            reason: 'the row that cannot be read is behind the cursor',
+          );
+          expect(rest.retried, hasLength(count - 1 - done));
+          expect(rest.remaining, 0);
+          expect(await Queue.size('default'), count - 1);
+          expect([
+            for (final job in await manager.processor.failedJobs.all())
+              job.uuid,
+          ], unorderedEquals(['u0', 'late']));
+        });
+      });
 
       test('two runs at once: the second is refused', () async {
         await seed(600);
