@@ -910,6 +910,57 @@ void main() {
   );
 
   test(
+    'the status a terminate leaves lists no worker once they have exited, so '
+    'horizon:terminate --wait ends for a Horizon whose process lives on',
+    timeout: const Timeout(Duration(minutes: 2)),
+    () async {
+      final signals = app.container.make<QueueManager>().signalStore;
+      final m = HorizonMaster(
+        masterApp,
+        HorizonConfig(
+          plans: const [
+            SupervisorPlan(
+              name: SupervisorName('s'),
+              queues: [QueueName('a')],
+              balance: BalanceStrategy.off,
+              maxProcesses: 2,
+              sleep: Duration(milliseconds: 50),
+            ),
+          ],
+          heartbeat: const Duration(milliseconds: 100),
+        ),
+        driver: (c) => app.container.make<QueueManager>().connection(c),
+        logger: Logger(minimumLevel: LogLevel.critical),
+        signals: signals,
+      );
+      addTearDown(() => m.stop(timeout: const Duration(seconds: 20)));
+      await m.start();
+      await until(
+        () => m.workers('s').where((w) => w.ready).length == 2,
+        'two ready workers',
+      );
+
+      // As the embedded supervisor is stopped: by the command alone, with
+      // nothing stopping the master a second time.
+      await HorizonSignals.send(signals, 'horizon', 'terminate');
+      await until(() => m.workers('s').isEmpty, 'every worker gone');
+      // The status is written after the last worker has gone: read it
+      // until then, for a few seconds.
+      var status = const <String, Object?>{};
+      var listed = -1;
+      final deadline = DateTime.now().add(const Duration(seconds: 5));
+      while (listed != 0 && DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        status = await HorizonSignals.status(signals, 'horizon');
+        listed = (status['supervisors']! as Map<String, Object?>).values
+            .fold<int>(0, (sum, w) => sum + (w! as List<Object?>).length);
+      }
+      expect(listed, 0, reason: 'workers still listed: $status');
+      expect(status['state'], 'inactive');
+    },
+  );
+
+  test(
     'past HORIZON_MEMORY_LIMIT workers are replaced one at a time',
     timeout: const Timeout(Duration(minutes: 2)),
     () async {
