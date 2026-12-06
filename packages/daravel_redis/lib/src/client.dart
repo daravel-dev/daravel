@@ -78,7 +78,18 @@ abstract base class RedisClient {
   /// the commands pipelined on the shared one, and its [timeout] defaults
   /// to the time it blocks plus the command timeout (none when it blocks
   /// without limit), not to the command timeout alone.
-  Future<Object?> command(List<Object?> args, {Duration? timeout});
+  ///
+  /// [undo] gives a command the server is to run after [args] when the
+  /// connection is given up before the reply of [args] has come (see
+  /// [RedisConnection.send]): the caller is told that [args] failed, and
+  /// the server may run it all the same. A blocking command has none, nor
+  /// has a command a cluster splits over several nodes, nor one a cluster
+  /// node answers with `ASK`.
+  Future<Object?> command(
+    List<Object?> args, {
+    Duration? timeout,
+    RedisUndo? undo,
+  });
 
   /// How long the command [args] may block on the server: `null` when it
   /// does not block, [Duration.zero] when it blocks without limit (a
@@ -356,19 +367,23 @@ final class RedisNodeClient extends RedisClient {
   static const int _maxIdleBlocking = 4;
 
   @override
-  Future<Object?> command(List<Object?> args, {Duration? timeout}) async {
+  Future<Object?> command(
+    List<Object?> args, {
+    Duration? timeout,
+    RedisUndo? undo,
+  }) async {
     final blocks = RedisClient.blockingTimeout(args);
     if (blocks != null) {
       return _blocking(args, blocks, timeout);
     }
     try {
-      return await (await _open()).send(args, timeout: timeout);
+      return await (await _open()).send(args, timeout: timeout, undo: undo);
     } on RedisCommandException catch (error) {
       if (!_demoted(error)) {
         rethrow;
       }
       await _reconnect();
-      return (await _open()).send(args, timeout: timeout);
+      return (await _open()).send(args, timeout: timeout, undo: undo);
     }
   }
 
@@ -716,7 +731,11 @@ final class RedisClusterClient extends RedisClient {
   }
 
   @override
-  Future<Object?> command(List<Object?> args, {Duration? timeout}) async {
+  Future<Object?> command(
+    List<Object?> args, {
+    Duration? timeout,
+    RedisUndo? undo,
+  }) async {
     final keys = keysOf(args);
     final name = '${args.first}'.toUpperCase();
     if (keys.length > 1 && _splittable.contains(name)) {
@@ -747,7 +766,12 @@ final class RedisClusterClient extends RedisClient {
         return parts.fold<int>(0, (sum, part) => sum + (part! as int));
       }
     }
-    return _send(keys.isEmpty ? null : slot(keys.first), args, timeout);
+    return _send(
+      keys.isEmpty ? null : slot(keys.first),
+      args,
+      timeout,
+      undo: undo,
+    );
   }
 
   Future<Object?> _send(
@@ -756,6 +780,7 @@ final class RedisClusterClient extends RedisClient {
     Duration? timeout, {
     int redirects = 0,
     String? asking,
+    RedisUndo? undo,
   }) async {
     final address = asking ?? await _address(slot);
     final node = _node(address);
@@ -771,7 +796,7 @@ final class RedisClusterClient extends RedisClient {
         }
         return reply;
       }
-      return await node.command(args, timeout: timeout);
+      return await node.command(args, timeout: timeout, undo: undo);
     } on RedisCommandException catch (error) {
       if (redirects >= _maxRedirects) {
         rethrow;
@@ -792,7 +817,13 @@ final class RedisClusterClient extends RedisClient {
               _slots![moved] = to;
             }
             unawaited(refresh().catchError((Object _) {}));
-            return _send(slot, args, timeout, redirects: redirects + 1);
+            return _send(
+              slot,
+              args,
+              timeout,
+              redirects: redirects + 1,
+              undo: undo,
+            );
           }
           return _send(
             slot,
@@ -804,7 +835,13 @@ final class RedisClusterClient extends RedisClient {
         case 'TRYAGAIN':
           // A slot being migrated: its keys are briefly split.
           await Future<void>.delayed(const Duration(milliseconds: 50));
-          return _send(slot, args, timeout, redirects: redirects + 1);
+          return _send(
+            slot,
+            args,
+            timeout,
+            redirects: redirects + 1,
+            undo: undo,
+          );
       }
       rethrow;
     } on RedisConnectionException {

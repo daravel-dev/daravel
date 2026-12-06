@@ -524,8 +524,10 @@ Application createApp({String? basePath, Map<String, String>? env}) =>
 const String _migrationsRegistry = r'''
 // Migration registry (explicit, AOT-friendly). See BLUEPRINT_V2 ADR-002.
 import 'package:daravel/daravel.dart';
+
 // <dartisan:imports>
 import '../database/migrations/m_0001_01_01_000000_create_users_table.dart';
+
 // </dartisan:imports>
 
 /// Maintained by `dartisan make:*`; entries may also be added by hand.
@@ -544,6 +546,7 @@ final List<Migration> migrations = <Migration>[
 const String _emptyMigrations = r'''
 // Migration registry (explicit, AOT-friendly). See BLUEPRINT_V2 ADR-002.
 import 'package:daravel/daravel.dart';
+
 // <dartisan:imports>
 // </dartisan:imports>
 
@@ -557,8 +560,10 @@ final List<Migration> migrations = <Migration>[
 const String _seedersRegistry = r'''
 // Seeder registry (explicit, AOT-friendly). The first entry is the root seeder.
 import 'package:daravel/daravel.dart';
+
 // <dartisan:imports>
 import '../database/seeders/database_seeder.dart';
+
 // </dartisan:imports>
 
 /// Maintained by `dartisan make:*`; entries may also be added by hand.
@@ -572,6 +577,7 @@ final List<Seeder> seeders = <Seeder>[
 const String _emptySeeders = r'''
 // Seeder registry (explicit, AOT-friendly). The first entry is the root seeder.
 import 'package:daravel/daravel.dart';
+
 // <dartisan:imports>
 // </dartisan:imports>
 
@@ -586,8 +592,10 @@ const String _modelsRegistry = r'''
 // Model registry (explicit, AOT-friendly): read by `dartisan model:show`
 // and `dartisan mcp:serve`.
 import 'package:daravel/daravel.dart';
+
 // <dartisan:imports>
 import 'package:{{ package }}/app/models/user.dart';
+
 // </dartisan:imports>
 
 /// Maintained by `dartisan make:model`; entries may also be added by hand.
@@ -602,6 +610,7 @@ const String _emptyModels = r'''
 // Model registry (explicit, AOT-friendly): read by `dartisan model:show`
 // and `dartisan mcp:serve`.
 import 'package:daravel/daravel.dart';
+
 // <dartisan:imports>
 // </dartisan:imports>
 
@@ -615,6 +624,7 @@ final List<ModelDefinition<Model>> models = <ModelDefinition<Model>>[
 const String _jobsRegistry = r'''
 // Job registry (explicit, AOT-friendly): name → factory from JSON.
 import 'package:daravel/daravel.dart';
+
 // <dartisan:imports>
 // </dartisan:imports>
 
@@ -628,9 +638,11 @@ final List<JobDefinition> jobs = <JobDefinition>[
 const String _policiesRegistry = r'''
 // Policy registry: model type → policy (Gate::policy).
 import 'package:daravel/daravel.dart';
+
 // <dartisan:imports>
 import 'package:{{ package }}/app/models/user.dart';
 import 'package:{{ package }}/app/policies/user_policy.dart';
+
 // </dartisan:imports>
 
 /// Maintained by `dartisan make:*`; entries may also be added by hand.
@@ -644,6 +656,7 @@ void registerPolicies(AuthorizationGate gate) {
 const String _policiesRegistryEmpty = r'''
 // Policy registry: model type → policy (Gate::policy).
 import 'package:daravel/daravel.dart';
+
 // <dartisan:imports>
 // </dartisan:imports>
 
@@ -657,6 +670,7 @@ void registerPolicies(AuthorizationGate gate) {
 const String _listenersRegistry = r'''
 // Listener registry: event → listeners (EventServiceProvider::$listen).
 import 'package:daravel/daravel.dart';
+
 // <dartisan:imports>
 // </dartisan:imports>
 
@@ -670,6 +684,7 @@ void registerListeners(EventDispatcher events) {
 const String _commandsRegistry = r'''
 // Console command registry (custom dartisan commands).
 import 'package:dartisan_cli/dartisan_cli.dart';
+
 // <dartisan:imports>
 // </dartisan:imports>
 
