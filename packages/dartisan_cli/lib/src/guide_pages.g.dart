@@ -17,6 +17,7 @@ import 'guide_pages/flutter_client.g.dart';
 import 'guide_pages/getting_started.g.dart';
 import 'guide_pages/google.g.dart';
 import 'guide_pages/helpers.g.dart';
+import 'guide_pages/horizon.g.dart';
 import 'guide_pages/http_client.g.dart';
 import 'guide_pages/id_activitylog.g.dart';
 import 'guide_pages/id_architecture.g.dart';
@@ -34,6 +35,7 @@ import 'guide_pages/id_flutter_client.g.dart';
 import 'guide_pages/id_getting_started.g.dart';
 import 'guide_pages/id_google.g.dart';
 import 'guide_pages/id_helpers.g.dart';
+import 'guide_pages/id_horizon.g.dart';
 import 'guide_pages/id_http_client.g.dart';
 import 'guide_pages/id_index.g.dart';
 import 'guide_pages/id_laravel_coexistence.g.dart';
@@ -111,6 +113,7 @@ const Map<String, String> guidePages = {
   'getting-started.md': pageGettingStarted,
   'google.md': pageGoogle,
   'helpers.md': pageHelpers,
+  'horizon.md': pageHorizon,
   'http-client.md': pageHttpClient,
   'id/activitylog.md': pageIdActivitylog,
   'id/architecture.md': pageIdArchitecture,
@@ -128,6 +131,7 @@ const Map<String, String> guidePages = {
   'id/getting-started.md': pageIdGettingStarted,
   'id/google.md': pageIdGoogle,
   'id/helpers.md': pageIdHelpers,
+  'id/horizon.md': pageIdHorizon,
   'id/http-client.md': pageIdHttpClient,
   'id/index.md': pageIdIndex,
   'id/laravel-coexistence.md': pageIdLaravelCoexistence,
