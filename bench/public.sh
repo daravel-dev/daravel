@@ -183,8 +183,12 @@ stop daravel-bench-serve
 
 echo "== oha $OHA_VERSION: Laravel Octane"
 stop daravel-bench-laravel-run
+# The settings compare.sh starts Laravel with: without them (the key
+# among them) Octane's workers fail at boot and nothing answers.
+# shellcheck source=bench/laravel/env.sh
+. "$REPO/bench/laravel/env.sh"
 docker run -d --name daravel-bench-laravel-run --network host \
-  --cpuset-cpus="$SERVER_CPUS" -v "$WORK/data:/data" \
+  --cpuset-cpus="$SERVER_CPUS" -v "$WORK/data:/data" "${LARAVEL_BASE_ENV[@]}" \
   -e MODE=octane -e WORKERS="$WORKERS" -e PORT=$PORT daravel-bench-laravel >/dev/null
 wait_up
 oha_all laravel-octane
