@@ -29,11 +29,15 @@ void main() {
 
   group('MySQL', () {
     late Application app;
+    late Directory base;
 
     setUp(() async {
       final uri = Uri.parse(url!);
       final user = uri.userInfo.split(':');
-      app = Application.configure(basePath: Directory.systemTemp.path)
+      // A base path of its own, as in the test of the core: the lock of
+      // a run is a file below it.
+      base = Directory.systemTemp.createTempSync('retry_all_mysql_');
+      app = Application.configure(basePath: base.path)
           .withEnv({
             'APP_ENV': 'testing',
             'DB_CONNECTION': 'mysql',
@@ -67,6 +71,11 @@ void main() {
         }
       });
       await app.shutdown();
+      try {
+        base.deleteSync(recursive: true);
+      } on FileSystemException {
+        // Windows: a file that is still open stays.
+      }
     });
 
     test('pages, the bound, an unreadable row skipped', () async {
@@ -95,17 +104,42 @@ void main() {
         int? upTo;
         var retried = 0;
         var calls = 0;
+        const budget = Duration(seconds: 10);
         final watch = Stopwatch()..start();
         while (true) {
+          // As in the test of the core: of the rows done after the
+          // budget has passed there is at most the one that was under
+          // way (the clock for that starts at the first row done), and
+          // the call takes no longer than its lock lasts.
           final call = Stopwatch()..start();
+          Stopwatch? sinceFirstRow;
+          var doneAfterBudget = 0;
+          void rowDone() {
+            final since = sinceFirstRow ??= Stopwatch()..start();
+            if (since.elapsed >= budget) {
+              doneAfterBudget++;
+            }
+          }
+
           final result = await manager.retryAllFailed(
             limit: 1000,
-            budget: const Duration(seconds: 10),
+            budget: budget,
             after: after,
             upTo: upTo,
+            onRetried: (_) => rowDone(),
+            onSkipped: (_, _) => rowDone(),
           );
           calls++;
-          expect(call.elapsed, lessThan(const Duration(seconds: 12)));
+          expect(
+            doneAfterBudget,
+            lessThanOrEqualTo(1),
+            reason: 'rows done after the budget had passed',
+          );
+          expect(
+            call.elapsed,
+            lessThan(budget * 3 + const Duration(seconds: 30)),
+            reason: 'the lock of the run lasts no longer',
+          );
           if (ProcessInfo.currentRss > maxRss) {
             maxRss = ProcessInfo.currentRss;
           }
