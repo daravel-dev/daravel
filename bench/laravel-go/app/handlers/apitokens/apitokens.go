@@ -52,7 +52,8 @@ func User(r *web.Request) (*models.User, error) {
 
 	// Sanctum saves last_used_at on every request, and Eloquent sends no
 	// UPDATE when the new value is the row's, which it compares to the
-	// second: one write a second for each token, as here.
+	// second. The same rule here; requests that read the row at the same
+	// moment each see the old second and each write.
 	if services.From(r).TrackLastUsedAt && (token.LastUsedAt == nil || token.LastUsedAt.Unix() != now.Unix()) {
 		if err := model.Update(r, token, db.Values{"last_used_at": now}); err != nil {
 			return nil, err

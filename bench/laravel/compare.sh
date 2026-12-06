@@ -77,7 +77,8 @@ if [ "$DB" = pgsql ]; then
   docker rm -f daravel-bench-postgres >/dev/null 2>&1 || true
   docker run -d --name daravel-bench-postgres --network host \
     --cpuset-cpus="$SERVER_CPUS" -e POSTGRES_USER=bench -e POSTGRES_PASSWORD=bench \
-    -e POSTGRES_DB=bench "$PG_IMAGE" -p "$PG_PORT" -c max_connections=300 >/dev/null
+    -e POSTGRES_DB=bench "$PG_IMAGE" -p "$PG_PORT" -c max_connections=300 \
+    -c listen_addresses=127.0.0.1 >/dev/null
   trap 'docker rm -f daravel-bench-postgres >/dev/null 2>&1 || true' EXIT
   for _ in $(seq 1 120); do
     if docker exec daravel-bench-postgres pg_isready -q -h 127.0.0.1 -p "$PG_PORT" -U bench; then
@@ -100,8 +101,9 @@ fi
 #     servers' cores), cache and limiter alike.
 # SANCTUM_LAST_USED_AT (true, Sanctum's default): Sanctum saves last_used_at
 # on every request, and Eloquent sends the UPDATE only when the time differs
-# from the row's to the second, so the benchmark's one token is written
-# about once a second. Daravel writes it at most once a minute per token.
+# to the second from the row it read; Daravel writes it when the row's time
+# is more than a minute old. Requests that read the row at the same moment
+# each write it (bench/README.md has the counts).
 # The contenders get the same variable and the same Redis; their cache store
 # in the process variant is their own default, in memory.
 CACHE_VARIANT=${CACHE_VARIANT:-process}
@@ -113,7 +115,8 @@ CONTENDER_ENV=(-e SANCTUM_LAST_USED_AT="${SANCTUM_LAST_USED_AT:-true}")
 if [ "$CACHE_VARIANT" = redis ]; then
   docker rm -f daravel-bench-redis >/dev/null 2>&1 || true
   docker run -d --name daravel-bench-redis --network host --cpuset-cpus="$SERVER_CPUS" \
-    "$REDIS_IMAGE" redis-server --port "$REDIS_PORT" --save '' --appendonly no >/dev/null
+    "$REDIS_IMAGE" redis-server --bind 127.0.0.1 --port "$REDIS_PORT" --save '' \
+    --appendonly no >/dev/null
   trap 'docker rm -f daravel-bench-redis daravel-bench-postgres >/dev/null 2>&1 || true' EXIT
   DARAVEL_ENV=(-e REDIS_HOST=127.0.0.1 -e REDIS_PORT=$REDIS_PORT -e BENCH_CACHE_STORE=redis -e CACHE_LIMITER=redis)
   LARAVEL_ENV=(-e REDIS_HOST=127.0.0.1 -e REDIS_PORT=$REDIS_PORT -e REDIS_CLIENT=phpredis
@@ -142,6 +145,8 @@ measure() { # container target workers description
   for _ in $(seq 1 120); do
     up=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/up" || true)
     [ "$up" = 200 ] && break
+    # Exited already: its log says why.
+    [ "$(docker inspect --format '{{.State.Running}}' "$1" 2>/dev/null)" = true ] || break
     sleep 0.5
   done
   if [ "$up" != 200 ]; then

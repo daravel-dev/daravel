@@ -23,5 +23,10 @@ RUN sed -i "s/'busy_timeout' => null/'busy_timeout' => 5000/; s/'journal_mode' =
 COPY entrypoint.sh /usr/local/bin/bench-entrypoint
 RUN chmod +x /usr/local/bin/bench-entrypoint \
  && php artisan octane:install --server=frankenphp --no-interaction
+# Octane's Caddyfile listens on every address for HTTP, whatever --host
+# says: the benchmark's server is for the loopback address only.
+RUN sed -i 's/^\t{\$CADDY_GLOBAL_OPTIONS}$/\t{$CADDY_GLOBAL_OPTIONS}\n\tdefault_bind 127.0.0.1/' \
+      vendor/laravel/octane/src/Commands/stubs/Caddyfile \
+ && grep -q 'default_bind 127.0.0.1' vendor/laravel/octane/src/Commands/stubs/Caddyfile
 
 ENTRYPOINT ["bench-entrypoint"]

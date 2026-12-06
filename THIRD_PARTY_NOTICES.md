@@ -79,6 +79,42 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
+## laravel/go and laravel/rust
+
+The two benchmark applications `bench/laravel-go/app` and
+`bench/laravel-rust` start from the application skeletons of Laravel Go and
+Laravel Rust: the entry point (`main.go`, `src/main.rs`), the bootstrap and
+service wiring (`bootstrap/app.go`, `services/services.go`, `src/lib.rs`,
+`src/app.rs`) and the build files (`go.mod`, `Cargo.toml`, `rustfmt.toml`)
+are the skeletons', cut down. They are used by the benchmark only and are
+in no published package.
+
+Sources: <https://github.com/laravel/go>, <https://github.com/laravel/rust>
+
+```text
+The MIT License (MIT)
+
+Copyright (c) Laravel Holdings Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
+
 ## Formats only
 
 Other packages implement data formats and protocols, not code, of their

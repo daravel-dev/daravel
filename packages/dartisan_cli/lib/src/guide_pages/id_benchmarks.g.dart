@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/benchmarks.md`.
 const String pageIdBenchmarks =
-    r'''<!-- source: benchmarks.md sha256:204b95da19db -->
+    r'''<!-- source: benchmarks.md sha256:6c817eed6cc2 -->
 # Benchmark
 
 Daravel hanya memublikasikan angka bersama skrip yang menghasilkannya,
@@ -110,13 +110,20 @@ worker-nya.
   runtime-nya.
 - Dengan satu worker, sebuah server tetap bisa memakai lebih dari satu core.
   Daravel meng-hash password di isolate di luar isolate request-nya, Laravel
-  Rust di blocking pool Tokio, dan driver SQLite Laravel Rust menjalankan
-  setiap koneksi pool di thread tersendiri. Tabel core menunjukkan berapa
-  yang dipakai setiap server.
+  Rust di blocking pool Tokio, driver SQLite Laravel Rust menjalankan
+  setiap koneksi pool di thread tersendiri, dan FrankenPHP punya thread di
+  samping worker-nya. Tabel core menunjukkan berapa yang dipakai setiap
+  server.
 - Sanctum menyimpan `last_used_at` token di setiap request, yang sampai ke
-  database sekitar sekali per detik untuk satu token milik benchmark ini;
-  aplikasi Go dan aplikasi Rust melakukan hal yang sama. Daravel menulisnya
-  paling banyak sekali per menit.
+  database bila detiknya berbeda dari detik di baris yang dibacanya;
+  aplikasi Go dan aplikasi Rust mengikuti aturan yang sama, dan Daravel
+  menulisnya bila waktu di baris itu sudah lebih dari satu menit. Request
+  yang membaca baris itu pada saat yang sama masing-masing menulisnya, jadi
+  dengan 64 koneksi pada satu token milik benchmark ini Laravel menulisnya
+  beberapa kali per detik, sedangkan aplikasi Go dan aplikasi Rust beberapa
+  puluh kali per detik.
+- Skenario 5 dan 14 menghitung setiap request pada satu key rate limit
+  (satu alamat, satu user).
 - SQLite adalah file di disk yang sama untuk setiap server: driver Daravel
   dan Laravel sama-sama memakai WAL, `busy_timeout` 5000, dan
   `synchronous=NORMAL`, dan aplikasi Go dan aplikasi Rust diatur sama.
@@ -179,7 +186,7 @@ Untuk koneksi WebSocket (10 000 client Laravel Echo di satu server), lihat
 
 ```bash
 git clone https://github.com/daravel-dev/daravel && cd daravel
-bash bench/public.sh                                  # sekitar satu jam di 8 core
+bash bench/public.sh                                  # jauh di atas satu jam
 RUNS=1 DURATION=3 CURVE=16,64 bash bench/public.sh    # dry run singkat
 cat bench/results/*/report.md
 ```
