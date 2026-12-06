@@ -99,13 +99,18 @@ four cores whatever a server runs outside its workers.
   connections for the process. Each is the runtime's normal setup.
 - With one worker a server may still use more than one core. Daravel
   hashes passwords on isolates outside its request isolates, Laravel Rust
-  on Tokio's blocking pool, and Laravel Rust's SQLite driver runs every
-  pooled connection on a thread of its own. The table of cores says how
-  many each server used.
+  on Tokio's blocking pool, Laravel Rust's SQLite driver runs every
+  pooled connection on a thread of its own, and FrankenPHP has threads
+  besides its worker. The table of cores says how many each server used.
 - Sanctum saves the token's `last_used_at` on every request, which reaches
-  the database about once a second for the benchmark's one token; the Go
-  and the Rust application do the same. Daravel writes it at most once a
-  minute.
+  the database when the second differs from the one in the row it read; the
+  Go and the Rust application follow the same rule, and Daravel writes it
+  when the row's time is more than a minute old. Requests that read the row
+  at the same moment each write it, so with 64 connections on the
+  benchmark's one token Laravel writes it a few times a second and the Go
+  and the Rust application some tens of times a second.
+- Scenarios 5 and 14 count every request against one rate limit key (one
+  address, one user).
 - SQLite is a file on the same disk for every server: Daravel's and
   Laravel's drivers both use WAL, `busy_timeout` 5000 and
   `synchronous=NORMAL`, and the Go and the Rust application are set the
@@ -167,7 +172,7 @@ For WebSocket connections (10 000 Laravel Echo clients on one server), see
 
 ```bash
 git clone https://github.com/daravel-dev/daravel && cd daravel
-bash bench/public.sh                                  # about an hour on 8 cores
+bash bench/public.sh                                  # well over an hour
 RUNS=1 DURATION=3 CURVE=16,64 bash bench/public.sh    # a quick dry run
 cat bench/results/*/report.md
 ```

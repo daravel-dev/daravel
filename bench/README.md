@@ -318,7 +318,11 @@ loopback, three scenarios: these are not general claims.
 Scenario 14 (`token + rate limit + cache`): a Sanctum-style bearer token,
 a rate limit, and a cached read. `CACHE_VARIANT=redis` puts the cache and
 the limiter of both sides on one Redis; `DB=pgsql` puts both on one
-PostgreSQL. Median of three runs, each started with a 1-minute load under
+PostgreSQL. Every request of scenarios 5 and 14 counts against one
+limiter key (one address, one user). On Redis the limiters of Laravel Go
+and Laravel Rust read the bucket, swap it, and wait after a lost swap, so
+that one key holds them near 6 to 7 thousand req/s whatever the workers (a
+two-second run); Laravel PHP and Daravel increment a counter. Median of three runs, each started with a 1-minute load under
 2 (1.89 to 1.95), errors 0 throughout, with the lowest and highest run:
 
 | 4 workers, `pgsql` + `redis` | Daravel | Octane | classic | Daravel ÷ Octane |
@@ -332,10 +336,15 @@ With one worker: 5 596 vs 738 req/s (7.6×), 4 578 vs 251 (18.2×) and
 
 - **`last_used_at`.** Sanctum saves `personal_access_tokens.last_used_at` on
   every authenticated request (`config('sanctum.last_used_at', true)`), and
-  Eloquent sends the `UPDATE` only when the time differs from the row's to
-  the second: the benchmark's one token is written about once a second
-  (300 requests in 2.3 s wrote it 4 times, Sanctum 4.5.0). Daravel writes
-  it at most once a minute per token. That is a difference in behaviour.
+  Eloquent sends the `UPDATE` only when the time differs to the second
+  from the row it read: 300 requests one after another in 2.3 s wrote the
+  benchmark's one token 4 times (Sanctum 4.5.0). Daravel writes it when
+  the row's time is more than a minute old. That is a difference in
+  behaviour. Requests that read the row at the same moment each write it:
+  in a run of scenario 14 of about four seconds, 64 connections, PostgreSQL,
+  the row was written 5 times by Octane with one worker and 19 times with
+  four, 126 to 145 times by Laravel Go, 235 to 240 times by Laravel Rust,
+  and 48 times by Daravel at the start, then not again.
   With `SANCTUM_LAST_USED_AT=false` Laravel barely changes (Octane
   372 req/s, classic 168), so the write is not what limits it here.
   In that variant two cells spread more than 10 % over the three runs:
@@ -413,7 +422,7 @@ publication. Run it on a machine that does nothing else, preferably with
 dedicated vCPUs:
 
 ```bash
-bash bench/public.sh                                   # about an hour on 8 cores
+bash bench/public.sh                                   # well over an hour
 RUNS=1 DURATION=3 CURVE=16,64 bash bench/public.sh     # a quick dry run
 ```
 

@@ -3,7 +3,7 @@
 # nothing else, repeated, with a saturation curve and a second load
 # generator, and every raw number kept.
 #
-#   bash bench/public.sh                       # Linux + Docker, ~1 hour on 8 cores
+#   bash bench/public.sh                       # Linux + Docker, well over an hour
 #   RUNS=1 DURATION=3 CURVE=16,64 bash bench/public.sh   # a quick dry run
 #
 # Writes bench/results/<date>-<host>/ (or OUT):
@@ -62,6 +62,13 @@ CORE_SPLIT=$(lscpu -p=CPU,CORE,SOCKET | awk -F, -v workers="$WORKERS" '
     }
     print s " " c
   }')
+# One list without the other would be completed from the split above, which
+# knows nothing of the list given: the two could then share CPUs.
+if { [ -n "${SERVER_CPUS:-}" ] && [ -z "${CLIENT_CPUS:-}" ]; } ||
+  { [ -z "${SERVER_CPUS:-}" ] && [ -n "${CLIENT_CPUS:-}" ]; }; then
+  echo "public.sh: set SERVER_CPUS and CLIENT_CPUS together, or neither." >&2
+  exit 1
+fi
 SERVER_CPUS=${SERVER_CPUS:-${CORE_SPLIT% *}}
 CLIENT_CPUS=${CLIENT_CPUS:-${CORE_SPLIT#* }}
 # LARAVEL_BASE_ENV, for the Octane container of the oha step.
@@ -73,7 +80,8 @@ PORT=18600
 
 if [ -z "$SERVER_CPUS" ] || [ -z "$CLIENT_CPUS" ]; then
   echo "public.sh needs more physical cores than WORKERS ($WORKERS), so that the load generators" \
-    "have cores of their own; this machine has $CPUS CPUs. Set WORKERS lower, or SERVER_CPUS and CLIENT_CPUS." >&2
+    "have cores of their own; this machine has $CPUS CPUs (count its physical cores with lscpu)." \
+    "Set WORKERS lower, or SERVER_CPUS and CLIENT_CPUS." >&2
   exit 1
 fi
 if [ -e "$OUT" ]; then
@@ -141,7 +149,7 @@ done
       laravel-go)
         echo "laravel go:  $(sed -n 's/^\(require\)\{0,1\}[[:space:]]*go\.laravel\.com \(v[^ ]*\).*/\2/p' \
           "$REPO/bench/laravel-go/app/go.mod" | head -1)" \
-          "($(sed -n 's/^FROM \(golang:[^ ]*\).*/\1/p' "$REPO/bench/laravel-go/Dockerfile"))" ;;
+          "($(sed -n 's/^FROM \(golang:[^ @]*\).*/\1/p' "$REPO/bench/laravel-go/Dockerfile"))" ;;
       laravel-rust)
         echo "laravel rust: $(awk -F'"' '$1 == "name = " && $2 == "laravel-rust" {getline; print $2; exit}' \
           "$REPO/bench/laravel-rust/Cargo.lock")" \

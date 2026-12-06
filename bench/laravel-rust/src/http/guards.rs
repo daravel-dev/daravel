@@ -48,9 +48,9 @@ impl RequestGuard for ApiTokens {
         };
 
         // Sanctum saves `last_used_at` through Eloquent, which compares dates
-        // to the second and sends no UPDATE while the row already holds the
-        // current second: one write a second for a token, however many
-        // requests use it.
+        // to the second and sends no UPDATE while the row it read already
+        // holds the current second. The same rule here; requests that read
+        // the row at the same moment each see the old second and each write.
         let now = laravel::now().timestamp();
         if laravel::config().section::<Bench>().last_used_at
             && token
