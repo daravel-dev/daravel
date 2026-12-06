@@ -30,6 +30,25 @@ jobs:
           if [ ! -s release_notes.md ]; then
             echo "Release $GITHUB_REF_NAME." > release_notes.md
           fi
+          # GitHub refuses a release whose body is over 125,000 characters.
+          # Of notes over 100,000 bytes the release has the beginning, as
+          # many whole lines as fit in that, behind a first line that says
+          # so and links to the changelog at the tag. (`LC_ALL=C`: an awk
+          # that knows the locale would count characters.)
+          limit=100000
+          if [ "$(wc -c < release_notes.md)" -gt "$limit" ]; then
+            {
+              printf 'These notes are longer than a GitHub release holds. Their beginning follows; all of them are in [CHANGELOG.md](%s/%s/blob/%s/CHANGELOG.md).\n' \
+                "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME"
+              LC_ALL=C awk -v limit="$limit" '
+                { size += length($0) + 1 }
+                size > limit { exit }
+                { print }
+              ' release_notes.md
+              printf '\n…\n'
+            } > release_notes_cut.md
+            mv release_notes_cut.md release_notes.md
+          fi
 
       - name: Create the release
         env:
@@ -46,8 +65,15 @@ jobs:
 
       # Keep the release line branch on the latest release of its major
       # version while it has not diverged from main (see CONTRIBUTING.md).
+      # A pre-release does not move it: the branch is what the documentation
+      # shows as the released version, and where patches of it are made.
       - name: Fast-forward the release line branch
         run: |
+          case "$GITHUB_REF_NAME" in *-*)
+            echo "$GITHUB_REF_NAME is a pre-release; the release line branch stays."
+            exit 0
+            ;;
+          esac
           major="${GITHUB_REF_NAME#v}"; major="${major%%.*}"
           branch="${major}.x"
           if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
