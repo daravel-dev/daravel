@@ -9,6 +9,7 @@ publisher `framework.daravel.dev`.
 
 | Version | Highlights |
 | :-- | :-- |
+| `1.28.0-rc.1` | Release candidate of 1.28.0. First publication of daravel_horizon, daravel_reverb, daravel_reverb_client, daravel_mcp and daravel_lints_plugin; typed columns, relations and form requests; security fixes in the database drivers (TLS modes, passwords in URLs, more than one statement in a call) and in JWT expiry |
 | `1.27.15` | A Redis lock whose SET a hanging server had not run yet when the command timeout came is no longer left taken; dartisan writes the imports of a registry as dart format lays them out and, in the imports region, in the order of directives_ordering |
 | `1.27.14` | A client that disconnects mid-body, a number without an integer and bytes that are not UTF-8 are no longer server errors |
 | `1.27.13` | Date casts write a date string in the column's format; a QueryException keeps a stack trace when the driver gives none |
