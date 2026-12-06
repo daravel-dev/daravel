@@ -125,12 +125,15 @@ Daravel follows Laravel's branch model, one branch per major version:
 
 - `main` is where development happens.
 - `1.x` is the 1.x release line. Until work on 2.0 starts, it is fast-forwarded
-  to every `v1.*` release tag (the release workflow does this), so `1.x` and
-  `main` hold the same code. Once breaking changes for 2.0 land on `main`,
-  fixes for 1.x are made on `1.x` and merged up into `main`.
+  to every `v1.*` release tag (the release workflow does this; not to a
+  pre-release such as `v1.28.0-rc.1`), so `1.x` and `main` hold the same
+  code. Once breaking changes for 2.0 land on `main`, fixes for 1.x are made
+  on `1.x` and merged up into `main`.
 - Releases are tags `vMAJOR.MINOR.PATCH[-pre]`. Pushing one publishes the
   packages to pub.dev (`publish.yml`) and creates the GitHub release with
-  the notes of that version from CHANGELOG.md (`release.yml`).
+  the notes of that version from CHANGELOG.md (`release.yml`; of notes
+  longer than a GitHub release holds, their beginning and a link to
+  CHANGELOG.md at the tag).
 - Never publish a package by hand before the versions it depends on are on
   pub.dev: pub.dev analyses a package as soon as it is published, and one
   whose dependencies cannot be resolved keeps a 50/160 score until its next
@@ -160,7 +163,9 @@ Daravel follows Laravel's branch model, one branch per major version:
 - If a release's `publish.yml` run fails partway:
   1. Read the failed step's log; do not delete or move the tag.
   2. Fix the cause outside the run: enable automated publishing for the
-     package on pub.dev, or wait out a pub.dev outage. A problem in the
+     package on pub.dev, publish by hand a new package that the failed one
+     depends on (pub.dev refuses a package with a dependency it does not
+     have), or wait out a pub.dev outage. A problem in the
      package itself is not fixed under the same tag: report it and release
      a patch.
   3. Re-run the whole workflow (`gh run rerun <id>`, not single jobs).
