@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:a0857a9b21f6 -->
+<!-- source: README.md sha256:ac770fb48127 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_lints_plugin
@@ -10,8 +10,8 @@ plugin analysis server Dart (`analysis_server_plugin`), sehingga temuan
 `dartisan lint` muncul saat Anda mengetik, di VS Code, Android Studio dan
 IntelliJ, juga di `dart analyze`.
 
-Aktifkan di `analysis_options.yaml` proyek (bagian `plugins:` tingkat atas,
-Dart 3.10 ke atas), lalu restart analysis server:
+Aktifkan di `analysis_options.yaml` proyek (bagian `plugins:` tingkat atas;
+paket ini memerlukan Dart 3.14 ke atas), lalu restart analysis server:
 
 ```yaml
 plugins:
