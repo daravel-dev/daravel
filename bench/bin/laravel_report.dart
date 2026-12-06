@@ -31,7 +31,21 @@ void main(List<String> args) {
           result;
     }
   }
-  final targets = ['daravel', 'laravel-octane', 'laravel-classic'];
+  // A run that did not measure a server (`CONTENDERS=`, or files from
+  // before Laravel Go and Laravel Rust were added) has no column for it.
+  const names = {
+    'daravel': 'Daravel',
+    'laravel-octane': 'Laravel Octane',
+    'laravel-classic': 'Laravel classic',
+    'laravel-go': 'Laravel Go',
+    'laravel-rust': 'Laravel Rust',
+  };
+  final targets = [
+    for (final t in names.keys)
+      if (results.keys.any((key) => key.$1 == t)) t,
+  ];
+  final daravelAt = targets.indexOf('daravel');
+  final octaneAt = targets.indexOf('laravel-octane');
   final scenarios = {
     '1-ping': 'GET /ping',
     '2-show-json-query': 'JSON + one query',
@@ -47,7 +61,12 @@ void main(List<String> args) {
   String cell(Map<String, Object?>? r) => r == null
       ? '–'
       : '${r['rps']} req/s, p99 ${_ms(r['p99_us']! as int)}'
-            '${(r['errors']! as int) > 0 ? ', ${r['errors']} errors' : ''}';
+            '${(r['errors']! as int) > 0 ? ', ${r['errors']} errors' : ''}'
+            // Cores the server kept busy, where the run measured them.
+            '${switch (r['server_cores']) {
+              final num cores => ', ${cores.toStringAsFixed(1)} cores',
+              _ => '',
+            }}';
 
   for (final w in workers) {
     for (final c in connections) {
@@ -60,8 +79,8 @@ void main(List<String> args) {
         if (row.every((r) => r == null)) {
           continue;
         }
-        final daravel = row[0];
-        final octane = row[1];
+        final daravel = daravelAt < 0 ? null : row[daravelAt];
+        final octane = octaneAt < 0 ? null : row[octaneAt];
         final ratio = daravel == null || octane == null
             ? '–'
             : '${((daravel['rps']! as int) / (octane['rps']! as int)).toStringAsFixed(1)}×';
@@ -73,10 +92,12 @@ void main(List<String> args) {
       stdout
         ..writeln('\n### $heading\n')
         ..writeln(
-          '| Scenario | Daravel | Laravel Octane | Laravel classic | '
+          '| Scenario | ${[for (final t in targets) names[t]].join(' | ')} | '
           'Daravel ÷ Octane |',
         )
-        ..writeln('| :-- | --: | --: | --: | --: |');
+        ..writeln(
+          '| :-- | ${[for (final _ in targets) '--:'].join(' | ')} | --: |',
+        );
       rows.forEach(stdout.writeln);
     }
   }

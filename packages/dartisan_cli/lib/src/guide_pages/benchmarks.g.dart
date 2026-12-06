@@ -6,12 +6,13 @@ const String pageBenchmarks = r'''# Benchmarks
 
 Daravel publishes a number only with the script that produced it, the
 machine it ran on and the raw measurements (BLUEPRINT_V2 P10). This page
-compares Daravel with Laravel 12 doing the same work. The harness and the
-internal targets are in [Performance](performance.md).
+compares Daravel with Laravel 12, and with Laravel's frameworks for Go and
+for Rust, doing the same work. The harness and the internal targets are in
+[Performance](performance.md).
 
 ## What is compared
 
-Three servers answer the same six endpoints, on the same database and the
+Five servers answer the same seven endpoints, on the same database and the
 same cores:
 
 - **Daravel**: the AOT build, with 1 and 4 worker isolates.
@@ -19,7 +20,14 @@ same cores:
   worker mode (the application stays in memory between requests), with 1
   and 4 workers.
 - **Laravel classic**: the same Laravel on FrankenPHP without worker mode,
-  which boots the application for every request, as php-fpm does.
+  which boots the application for every request, as php-fpm does. It has
+  no worker setting and uses every core the servers have.
+- **Laravel Go** and **Laravel Rust**: Laravel's own frameworks for those
+  languages, both betas when this was written, at the versions pinned in
+  `bench/laravel-go/` and `bench/laravel-rust/`, with 1 and 4 workers. A
+  worker is a thread that runs Go code (`GOMAXPROCS`) or a Tokio worker
+  thread (`TOKIO_WORKER_THREADS`): neither framework has a setting of its
+  own for it.
 
 | Scenario | Endpoint | Work |
 | :-- | :-- | :-- |
@@ -28,6 +36,7 @@ same cores:
 | validation + insert | `POST /api/users` | two rules, an insert in a transaction |
 | eager loading | `GET /api/posts` | 20 posts with their author and 10 comments each |
 | rate limited route | `GET /api/throttled` | `throttle` with a limit never reached |
+| token + rate limit + cache | `GET /api/session` | a bearer token of Sanctum's table, `throttle`, a cached read |
 | login | `POST /api/login` | find a user, verify a bcrypt hash (cost 10) |
 
 The Laravel endpoints in `bench/laravel/overlay/` mirror
@@ -36,6 +45,12 @@ responses. Laravel's configuration, routes and events are cached, as in
 production. Daravel seeds the database (1 000 users, 200 posts, 2 000
 comments) and Laravel verifies its `$2y$` hashes as they are.
 
+The Go and the Rust application hold the same endpoints, written with each
+framework's own router, models, validation, rate limiter, hashing and
+cache, and read the same database. Neither framework has a package like
+Sanctum, so their token check is application code on the framework's guard
+interface, doing Sanctum's steps.
+
 ## How a published run is made
 
 `bench/public.sh` runs everything on one Linux machine with Docker, and
@@ -43,12 +58,14 @@ writes the results into `bench/results/<date>-<host>/`:
 
 1. **The environment**: CPU model, cores and threads per core, memory,
    virtualisation, CPU governor, kernel, Docker, the digest of the Dart
-   image, PHP, FrankenPHP, Laravel, Octane, PostgreSQL, oha, the commit,
-   and the load and containers on the machine before the run.
+   image, PHP, FrankenPHP, Laravel, Octane, Laravel Go, Laravel Rust,
+   PostgreSQL, oha, the commit, and the load and containers on the machine
+   before the run.
 2. **Five runs** of every scenario, 10 seconds each after a 2-second
    warm-up, at 64 keep-alive connections. A table gives the median, with the
    lowest and highest run beside it, so one noisy run shows as spread
-   instead of moving the number.
+   instead of moving the number. A second table gives the cores each
+   server kept busy: its CPU time over the time of the load.
 3. **PostgreSQL**: the scenarios that query (2 to 4, and the overload of
    scenario 11), five runs again, against a fresh PostgreSQL 17 server.
 4. **Overload**: Daravel alone (Laravel has no equivalent) flooded with
@@ -62,14 +79,16 @@ writes the results into `bench/results/<date>-<host>/`:
 5. **A saturation curve**: `/ping` and the JSON scenario at 16, 64, 256 and
    1 024 connections, with plain `dart:io` as the ceiling for `/ping`.
 6. **A second load generator**: [oha](https://github.com/hatoo/oha),
-   written in Rust (pinned version, checksum verified), measures Daravel
-   and Octane on the GET scenarios. If its numbers and the harness's agree,
+   written in Rust (pinned version, checksum verified), measures Daravel,
+   Octane, Laravel Go and Laravel Rust on the GET scenarios. If its numbers and the harness's agree,
    the results do not come from the Dart load generator.
 7. **The raw data**: the JSON of every run stays next to `report.md` and
    `summary.json`.
 
-The servers (and PostgreSQL) run on the first half of the cores and the
-load generators on the second half, so they never compete for a core.
+The servers (and PostgreSQL) get as many physical cores as the larger
+worker count, one thread of each, and the load generators every thread of
+the other cores, so they never compete for a core, and four workers have
+four cores whatever a server runs outside its workers.
 
 ### Differences that remain
 
@@ -80,10 +99,27 @@ load generators on the second half, so they never compete for a core.
   session, no CSRF), as Daravel's `/ping` has none.
 - On PostgreSQL, Daravel keeps a pool of 4 connections per isolate, while
   PHP holds one connection per Octane worker, and classic connects for
-  every request. Each is the runtime's normal setup.
+  every request. Laravel Go and Laravel Rust keep their default pool, 10
+  connections for the process. Each is the runtime's normal setup.
+- With one worker a server may still use more than one core. Daravel
+  hashes passwords on isolates outside its request isolates, Laravel Rust
+  on Tokio's blocking pool, Laravel Rust's SQLite driver runs every
+  pooled connection on a thread of its own, and FrankenPHP has threads
+  besides its worker. The table of cores says how many each server used.
+- Sanctum saves the token's `last_used_at` on every request, which reaches
+  the database when the second differs from the one in the row it read; the
+  Go and the Rust application follow the same rule, and Daravel writes it
+  when the row has no time yet or its time is a minute or more old.
+  Requests that read the row at the same moment each write it: with 64
+  connections on the benchmark's one token, on PostgreSQL, Laravel wrote it
+  one to five times a second and the Go and the Rust application 30 to 60
+  times a second.
+- Scenarios 5 and 14 count every request against one rate limit key (one
+  address, one user).
 - SQLite is a file on the same disk for every server: Daravel's and
   Laravel's drivers both use WAL, `busy_timeout` 5000 and
-  `synchronous=NORMAL`.
+  `synchronous=NORMAL`, and the Go and the Rust application are set the
+  same.
 
 The first two favour Laravel.
 
@@ -133,21 +169,22 @@ For WebSocket connections (10 000 Laravel Echo clients on one server), see
   more and failed connections.
 - **Per core.** Every server gets the same cores. Four workers on four
   cores is the fair comparison; one worker shows the cost of a single
-  request path.
-- **Your own hardware.** The script needs Linux, Docker and four cores or
-  more. Run it before relying on any number here.
+  request path, where the cores table says no more than one was used.
+- **Your own hardware.** The script needs Linux, Docker and more physical
+  cores than workers (five or more by default). Run it before relying on any number here.
 
 ## Run it yourself
 
 ```bash
 git clone https://github.com/daravel-dev/daravel && cd daravel
-bash bench/public.sh                                  # about an hour on 8 cores
+bash bench/public.sh                                  # well over an hour
 RUNS=1 DURATION=3 CURVE=16,64 bash bench/public.sh    # a quick dry run
 cat bench/results/*/report.md
 ```
 
 `bench/laravel/compare.sh` runs a single comparison (`DB=pgsql` for
-PostgreSQL, `CONNECTIONS=16,64,256` for several connection counts). The
+PostgreSQL, `CONNECTIONS=16,64,256` for several connection counts,
+`CONTENDERS=` without Laravel Go and Laravel Rust). The
 settings of both are in
 [bench/README.md](https://github.com/daravel-dev/daravel/blob/main/bench/README.md).
 ''';
