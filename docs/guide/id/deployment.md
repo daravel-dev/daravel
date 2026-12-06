@@ -1,4 +1,4 @@
-<!-- source: deployment.md sha256:d32d74b43f85 -->
+<!-- source: deployment.md sha256:76f562f9b69d -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Single Binary
@@ -365,7 +365,10 @@ Tanpa itu, header `X-Forwarded-*` diabaikan.
 Biarkan proxy itu menyangga respons (nginx `proxy_buffering on`, nilai
 bawaannya): proxy membaca respons besar sekaligus, sehingga klien yang
 berhenti membaca menahan buffer proxy, bukan salah satu slot in-flight
-aplikasi. Daravel sendiri belum membatasi klien seperti itu.
+aplikasi. Daravel sendiri belum membatasi klien yang berhenti membaca
+respons seperti itu;
+[server-sent events dan WebSocket](responses.md#server-sent-events-dan-websocket)
+punya batasnya sendiri.
 
 ## Secret: file environment terenkripsi
 
