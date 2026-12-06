@@ -11,9 +11,9 @@ load of its queues, on the same `jobs` table a Laravel application uses.
 `withHorizon(createApp: createApp)` registers the supervisors as the
 embedded worker `horizon`: `dartisan serve --embed-worker=horizon` runs them
 beside the HTTP server, and `dartisan horizon` runs them in a process of
-their own, as `php artisan horizon` does. The `horizon:*` commands are
-`horizonCommands` in `package:daravel_horizon/commands.dart`; the dashboard
-is described below.
+their own, as `php artisan horizon` does. That command and the `horizon:*`
+ones are `horizonCommands` in `package:daravel_horizon/commands.dart`; the
+dashboard is described below.
 
 ```dart
 import 'package:daravel_horizon/daravel_horizon.dart';

@@ -1,6 +1,6 @@
 ### Added
 
-- `daravel_horizon`: `HorizonStore`, the contract of where Horizon keeps what it shows (recorded jobs, monitored tags, metric snapshots), so the coming `database` and `redis` stores (`HORIZON_STORE`) can serve a dashboard in another process. `ProcessHorizonStore` is today's store in the process's coordinator and stays the default; `horizonStoreOf(container)` gives the bound store, else that one. The workers, the master (`HorizonMaster.horizonStore`), the dashboard and `horizon:list`/`horizon:failed` go through it; what they read and write is unchanged.
+- `daravel_horizon`: `HorizonStore`, the contract of where Horizon keeps what it shows (recorded jobs, monitored tags, metric snapshots), so the `database` and `redis` stores (`HORIZON_STORE`) can serve a dashboard in another process. `ProcessHorizonStore` is the store in the process's coordinator and stays the default; `horizonStoreOf(container)` gives the bound store, else that one. The workers, the master (`HorizonMaster.horizonStore`) and the dashboard go through it; what they read and write is unchanged.
 
 ### Changed
 
