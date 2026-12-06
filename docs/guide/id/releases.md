@@ -1,4 +1,4 @@
-<!-- source: releases.md sha256:9451cb3bcf8a -->
+<!-- source: releases.md sha256:80e1c1cb7920 -->
 # Rilis dan versioning
 
 Daravel `1.x` adalah lini rilis stabil. Kedua belas paket (`daravel`,
@@ -12,7 +12,7 @@ terverifikasi `framework.daravel.dev`.
 
 | Versi | Sorotan |
 | :-- | :-- |
-| `1.27.15` | Lock Redis yang SET-nya belum dijawab saat timeout perintah dilepas; dartisan menjaga registry tetap terformat dan import-nya dalam urutan directives_ordering |
+| `1.27.15` | Lock Redis yang SET-nya belum dijalankan server yang macet saat timeout perintah tiba tidak lagi dibiarkan terpegang; dartisan menulis import sebuah registry seperti tata letak dart format dan, di dalam region import, dalam urutan directives_ordering |
 | `1.27.14` | Client yang putus di tengah body, angka tanpa nilai integer, dan byte bukan UTF-8 tidak lagi menjadi error server |
 | `1.27.13` | Cast tanggal menulis string tanggal dalam format kolom; QueryException tetap membawa stack trace saat driver tidak memberinya |
 | `1.27.12` | Perbaikan: setiap guard menyimpan token yang dipakainya mengautentikasi request dan hanya menjawab dari token itu, juga pada request yang diautentikasi guard lain; guard yang diberi user lain melupakan token user sebelumnya; peringatan untuk guard yang didaftarkan dengan nama lain atau dengan nama yang sudah dipakai |

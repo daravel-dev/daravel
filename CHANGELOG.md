@@ -22,14 +22,17 @@ match Laravel more closely.
 ## 1.27.15
 
 A patch: three fixes, and one new public name in `daravel_redis`. Upgrade
-an application whose cache store is Redis or Valkey and that takes locks
-in it (`Cache.lock`): a lock whose `SET` a server that hangs had not run
-yet when the command timeout came is no longer left taken, with no owner,
-until its TTL. The other two fixes are for `dartisan make:*`, `pub:add`
-and `redis:install`: a registry the formatter had laid out is still so
-after one of them adds to it, and the imports they write are in the order
-the `directives_ordering` lint asks for. See Changed for what closing a
-Redis connection now waits for.
+an application that keeps locks in Redis or Valkey, whether it takes them
+itself (`Cache.lock`) or through `Cache.remember`, `Cache.flexible`, the
+scheduler's `withoutOverlapping()` and `onOneServer()`, unique jobs or
+the `WithoutOverlapping` job middleware: a lock whose `SET` a server that
+hangs had not run yet when the command timeout came is no longer left
+taken, with no owner, until its TTL. The other two fixes are for the
+imports `dartisan make:*`, `pub:add` and `redis:install` write to a
+registry: they are laid out as `dart format` lays them out and, in the
+imports region, kept in the order the `directives_ordering` lint asks
+for. Each of the three entries under Fixed says what it does not cover.
+See Changed for what closing a Redis connection now waits for.
 
 ### Fixed
 
