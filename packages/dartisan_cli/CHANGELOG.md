@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.27.15
+
+A patch; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+- `make:*`, `pub:add` and `redis:install` write the imports of a registry as `dart format` lays them out: a blank line before `// </dartisan:imports>`, a blank line between imports of different kinds (`dart:`, `package:`, relative) and a blank line before `// <dartisan:imports>`, which the registries of `dartisan new` now start with. `pub:add` writes its entries indented.
+- The same commands keep the imports in the imports region of a registry in the order the `directives_ordering` lint asks for: the imports of `dart:`, then of `package:`, then the relative ones, then the exports in the same three sections, each section by URI. A comment or `// ignore:` line stays above the import it stood above.
+
 ## 1.27.14
 
 - Version aligned with Daravel 1.27.14; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
