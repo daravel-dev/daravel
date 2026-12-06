@@ -1,9 +1,10 @@
 /// Daravel Horizon (Blueprint #134, ADR-033): queue supervisors in worker
 /// isolates, auto-scaling and a dashboard, after Laravel Horizon.
 ///
-/// This first slice holds the configuration ([HorizonConfig],
-/// [SupervisorPlan]) and the auto-scaler ([decide]); the supervisor, the
-/// store, the commands and the dashboard follow.
+/// The configuration ([HorizonConfig], [SupervisorPlan]), the auto-scaler
+/// ([decide]), the supervisors ([HorizonMaster]), the stores
+/// ([HorizonStore]) and the dashboard ([HorizonDashboard]). The `dartisan`
+/// commands are a library of their own, `commands.dart`.
 library;
 
 export 'src/auto_scaler.dart';
