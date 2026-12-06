@@ -111,6 +111,8 @@ jobs:
   # it are not published (stop and report; re-run once it is enabled).
   # So the packages not yet released come last (their dependencies
   # allowing): one not yet enabled holds back only the others like it.
+  # The exception is `daravel_redis`, which needs `daravel_horizon`: the
+  # two come first among them, so only that one can hold it back.
   # A new package's step goes after them. Recovery: CONTRIBUTING.md.
   publish:
     needs: verify
@@ -190,10 +192,6 @@ jobs:
         if: needs.verify.outputs.daravel_session != 'published'
         working-directory: packages/daravel_session
         run: bash ../../tool/ci/pub_publish.sh
-      - name: daravel_mcp
-        if: needs.verify.outputs.daravel_mcp != 'published'
-        working-directory: packages/daravel_mcp
-        run: bash ../../tool/ci/pub_publish.sh
       - name: daravel_excel
         if: needs.verify.outputs.daravel_excel != 'published'
         working-directory: packages/daravel_excel
@@ -214,10 +212,6 @@ jobs:
         if: needs.verify.outputs.daravel_medialibrary != 'published'
         working-directory: packages/daravel_medialibrary
         run: bash ../../tool/ci/pub_publish.sh
-      - name: daravel_lints_plugin
-        if: needs.verify.outputs.daravel_lints_plugin != 'published'
-        working-directory: packages/daravel_lints_plugin
-        run: bash ../../tool/ci/pub_publish.sh
       - name: daravel_horizon
         if: needs.verify.outputs.daravel_horizon != 'published'
         working-directory: packages/daravel_horizon
@@ -225,6 +219,14 @@ jobs:
       - name: daravel_redis
         if: needs.verify.outputs.daravel_redis != 'published'
         working-directory: packages/daravel_redis
+        run: bash ../../tool/ci/pub_publish.sh
+      - name: daravel_mcp
+        if: needs.verify.outputs.daravel_mcp != 'published'
+        working-directory: packages/daravel_mcp
+        run: bash ../../tool/ci/pub_publish.sh
+      - name: daravel_lints_plugin
+        if: needs.verify.outputs.daravel_lints_plugin != 'published'
+        working-directory: packages/daravel_lints_plugin
         run: bash ../../tool/ci/pub_publish.sh
       - name: daravel_reverb_client
         if: needs.verify.outputs.daravel_reverb_client != 'published'
