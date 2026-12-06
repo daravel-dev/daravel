@@ -3,18 +3,18 @@
 
 /// `docs/guide/id/benchmarks.md`.
 const String pageIdBenchmarks =
-    r'''<!-- source: benchmarks.md sha256:55e13f80c56e -->
+    r'''<!-- source: benchmarks.md sha256:204b95da19db -->
 # Benchmark
 
 Daravel hanya memublikasikan angka bersama skrip yang menghasilkannya,
 mesin tempat skrip itu dijalankan, dan data pengukuran mentahnya
-(BLUEPRINT_V2 P10). Halaman ini membandingkan Daravel dengan Laravel 12 yang
-mengerjakan hal yang sama. Harness dan target internalnya ada di
-[Performa](performance.md).
+(BLUEPRINT_V2 P10). Halaman ini membandingkan Daravel dengan Laravel 12, dan
+dengan framework Laravel untuk Go dan untuk Rust, yang mengerjakan hal yang
+sama. Harness dan target internalnya ada di [Performa](performance.md).
 
 ## Yang dibandingkan
 
-Tiga server menjawab enam endpoint yang sama, di database yang sama dan di
+Lima server menjawab tujuh endpoint yang sama, di database yang sama dan di
 core yang sama:
 
 - **Daravel**: build AOT, dengan 1 dan 4 worker isolate.
@@ -22,7 +22,14 @@ core yang sama:
   FrankenPHP (aplikasi tetap di memori di antara request), dengan 1 dan 4
   worker.
 - **Laravel klasik**: Laravel yang sama di FrankenPHP tanpa worker mode,
-  yang mem-boot aplikasi di setiap request, seperti php-fpm.
+  yang mem-boot aplikasi di setiap request, seperti php-fpm. Ia tidak punya
+  pengaturan worker dan memakai semua core yang dimiliki server.
+- **Laravel Go** dan **Laravel Rust**: framework Laravel sendiri untuk kedua
+  bahasa itu, keduanya masih beta saat halaman ini ditulis, pada versi yang
+  di-pin di `bench/laravel-go/` dan `bench/laravel-rust/`, dengan 1 dan 4
+  worker. Satu worker adalah satu thread yang menjalankan kode Go
+  (`GOMAXPROCS`) atau satu worker thread Tokio (`TOKIO_WORKER_THREADS`):
+  kedua framework tidak punya pengaturan sendiri untuk itu.
 
 | Skenario | Endpoint | Pekerjaan |
 | :-- | :-- | :-- |
@@ -31,6 +38,7 @@ core yang sama:
 | validasi + insert | `POST /api/users` | dua rule, satu insert di dalam transaksi |
 | eager loading | `GET /api/posts` | 20 post beserta author dan masing-masing 10 komentar |
 | route dengan rate limit | `GET /api/throttled` | `throttle` dengan batas yang tidak pernah tercapai |
+| token + rate limit + cache | `GET /api/session` | bearer token dari tabel Sanctum, `throttle`, satu pembacaan dari cache |
 | login | `POST /api/login` | mencari user, memverifikasi hash bcrypt (cost 10) |
 
 Endpoint Laravel di `bench/laravel/overlay/` mengikuti
@@ -39,6 +47,13 @@ sama. Konfigurasi, route, dan event Laravel di-cache, seperti di production.
 Daravel mengisi database (1 000 user, 200 post, 2 000 komentar), dan Laravel
 memverifikasi hash `$2y$`-nya apa adanya.
 
+Aplikasi Go dan aplikasi Rust memuat endpoint yang sama, ditulis dengan
+router, model, validasi, rate limiter, hashing, dan cache milik
+masing-masing framework, dan membaca database yang sama. Kedua framework
+tidak punya paket seperti Sanctum, sehingga pemeriksaan tokennya adalah
+kode aplikasi di atas antarmuka guard framework, yang menjalankan
+langkah-langkah Sanctum.
+
 ## Cara run publik dibuat
 
 `bench/public.sh` menjalankan semuanya di satu mesin Linux dengan Docker,
@@ -46,12 +61,14 @@ lalu menulis hasilnya ke `bench/results/<tanggal>-<host>/`:
 
 1. **Lingkungan**: model CPU, jumlah core dan thread per core, memori,
    virtualisasi, CPU governor, kernel, Docker, digest image Dart, PHP,
-   FrankenPHP, Laravel, Octane, PostgreSQL, oha, commit, serta beban dan
-   container yang berjalan di mesin sebelum run.
+   FrankenPHP, Laravel, Octane, Laravel Go, Laravel Rust, PostgreSQL, oha,
+   commit, serta beban dan container yang berjalan di mesin sebelum run.
 2. **Lima run** untuk setiap skenario, masing-masing 10 detik setelah
    pemanasan 2 detik, dengan 64 koneksi keep-alive. Tabelnya memuat median,
    dengan run terendah dan tertinggi di sampingnya, sehingga satu run yang
-   bising terlihat sebagai rentang alih-alih menggeser angkanya.
+   bising terlihat sebagai rentang alih-alih menggeser angkanya. Tabel kedua
+   memuat jumlah core yang disibukkan setiap server: waktu CPU-nya dibagi
+   lamanya beban.
 3. **PostgreSQL**: skenario yang menjalankan query (2 sampai 4, serta
    overload dari skenario 11), juga lima run, terhadap server PostgreSQL 17
    yang baru.
@@ -67,14 +84,17 @@ lalu menulis hasilnya ke `bench/results/<tanggal>-<host>/`:
 5. **Kurva saturasi**: `/ping` dan skenario JSON pada 16, 64, 256, dan
    1 024 koneksi, dengan `dart:io` polos sebagai batas atas untuk `/ping`.
 6. **Load generator kedua**: [oha](https://github.com/hatoo/oha), ditulis
-   dalam Rust (versinya di-pin, checksum diverifikasi), mengukur Daravel
-   dan Octane pada skenario GET. Jika angkanya sejalan dengan harness,
+   dalam Rust (versinya di-pin, checksum diverifikasi), mengukur Daravel,
+   Octane, Laravel Go, dan Laravel Rust pada skenario GET. Jika angkanya sejalan dengan harness,
    hasilnya bukan berasal dari load generator Dart.
 7. **Data mentah**: JSON setiap run disimpan di samping `report.md` dan
    `summary.json`.
 
-Server (dan PostgreSQL) berjalan di separuh pertama core, dan load generator
-di separuh kedua, sehingga keduanya tidak pernah berebut core.
+Server (dan PostgreSQL) mendapat core fisik sebanyak jumlah worker yang
+lebih besar, satu thread dari tiap core, dan load generator mendapat semua
+thread dari core lainnya, sehingga keduanya tidak pernah berebut core, dan
+empat worker punya empat core apa pun yang dijalankan server di luar
+worker-nya.
 
 ### Perbedaan yang tersisa
 
@@ -85,10 +105,21 @@ di separuh kedua, sehingga keduanya tidak pernah berebut core.
   dan CSRF), karena `/ping` di Daravel juga tidak memakainya.
 - Di PostgreSQL, Daravel menyimpan pool 4 koneksi per isolate, sedangkan PHP
   memegang satu koneksi per worker Octane, dan versi klasik membuka koneksi
-  di setiap request. Masing-masing adalah pengaturan normal runtime-nya.
+  di setiap request. Laravel Go dan Laravel Rust memakai pool bawaannya, 10
+  koneksi untuk satu proses. Masing-masing adalah pengaturan normal
+  runtime-nya.
+- Dengan satu worker, sebuah server tetap bisa memakai lebih dari satu core.
+  Daravel meng-hash password di isolate di luar isolate request-nya, Laravel
+  Rust di blocking pool Tokio, dan driver SQLite Laravel Rust menjalankan
+  setiap koneksi pool di thread tersendiri. Tabel core menunjukkan berapa
+  yang dipakai setiap server.
+- Sanctum menyimpan `last_used_at` token di setiap request, yang sampai ke
+  database sekitar sekali per detik untuk satu token milik benchmark ini;
+  aplikasi Go dan aplikasi Rust melakukan hal yang sama. Daravel menulisnya
+  paling banyak sekali per menit.
 - SQLite adalah file di disk yang sama untuk setiap server: driver Daravel
   dan Laravel sama-sama memakai WAL, `busy_timeout` 5000, dan
-  `synchronous=NORMAL`.
+  `synchronous=NORMAL`, dan aplikasi Go dan aplikasi Rust diatur sama.
 
 Dua perbedaan pertama menguntungkan Laravel.
 
@@ -139,9 +170,10 @@ Untuk koneksi WebSocket (10 000 client Laravel Echo di satu server), lihat
   koneksi yang gagal.
 - **Per core.** Setiap server mendapat core yang sama. Empat worker di empat
   core adalah perbandingan yang adil; satu worker menunjukkan biaya satu
-  jalur request.
-- **Perangkat Anda sendiri.** Skripnya butuh Linux, Docker, dan minimal
-  empat core. Jalankan sendiri sebelum mengandalkan angka apa pun di sini.
+  jalur request, selama tabel core menunjukkan tidak lebih dari satu core
+  yang terpakai.
+- **Perangkat Anda sendiri.** Skripnya butuh Linux, Docker, dan core fisik
+  yang lebih banyak daripada jumlah worker (lima atau lebih secara bawaan). Jalankan sendiri sebelum mengandalkan angka apa pun di sini.
 
 ## Menjalankannya sendiri
 
@@ -153,7 +185,7 @@ cat bench/results/*/report.md
 ```
 
 `bench/laravel/compare.sh` menjalankan satu perbandingan (`DB=pgsql` untuk
-PostgreSQL, `CONNECTIONS=16,64,256` untuk beberapa jumlah koneksi).
-Pengaturan keduanya ada di
+PostgreSQL, `CONNECTIONS=16,64,256` untuk beberapa jumlah koneksi,
+`CONTENDERS=` tanpa Laravel Go dan Laravel Rust). Pengaturan keduanya ada di
 [bench/README.md](https://github.com/daravel-dev/daravel/blob/main/bench/README.md).
 ''';

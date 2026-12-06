@@ -64,6 +64,7 @@ final class LoadResult {
     this.elapsed,
     List<int> latencies, {
     this.shed = 0,
+    this.serverCpuUs,
   }) : _sorted = (List<int>.of(latencies)..sort());
 
   final int requests;
@@ -71,6 +72,16 @@ final class LoadResult {
   final int shed;
   final Duration elapsed;
   final List<int> _sorted;
+
+  /// CPU time the server used while the load ran, in microseconds, when
+  /// the caller could read it (`serverCpu` of [runLoad]).
+  final int? serverCpuUs;
+
+  /// Cores the server kept busy on average: its CPU time over the time
+  /// the load ran. More than its worker count when work runs on threads
+  /// outside its workers.
+  double? get serverCores =>
+      serverCpuUs == null ? null : serverCpuUs! / elapsed.inMicroseconds;
 
   double get rps => requests / (elapsed.inMicroseconds / 1e6);
 
@@ -90,6 +101,8 @@ final class LoadResult {
     'p95_us': percentile(95),
     'p99_us': percentile(99),
     if (shed > 0) 'shed': shed,
+    if (serverCores case final cores?)
+      'server_cores': double.parse(cores.toStringAsFixed(2)),
   };
 }
 
@@ -97,6 +110,10 @@ final class LoadResult {
 /// keep-alive connections spread over [clientIsolates] isolates, so the
 /// client is not the bottleneck (the generator runs in this process; use
 /// `--oha` for an external generator).
+///
+/// [serverCpu] returns the CPU time the server has used so far, in
+/// microseconds, or null where it cannot be read. It is read when the
+/// warm-up ends and when the load ends, for [LoadResult.serverCores].
 Future<LoadResult> runLoad(
   int port,
   LoadSpec spec, {
@@ -105,6 +122,7 @@ Future<LoadResult> runLoad(
   Duration duration = const Duration(seconds: 10),
   Duration warmup = const Duration(seconds: 2),
   int ports = 1,
+  int? Function()? serverCpu,
 }) async {
   final perIsolate = max(1, connections ~/ clientIsolates);
   // With [ports] > 1 (servers on consecutive ports, `APP_PROCESSES`), client
@@ -114,17 +132,22 @@ Future<LoadResult> runLoad(
   await Future.wait([
     for (var i = 0; i < clientIsolates; i++) spawn(i, warmup),
   ]);
+  final cpuBefore = serverCpu?.call();
   final watch = Stopwatch()..start();
   final parts = await Future.wait([
     for (var i = 0; i < clientIsolates; i++) spawn(i, duration),
   ]);
   final elapsed = watch.elapsed;
+  final cpuAfter = serverCpu?.call();
   return LoadResult(
     parts.fold(0, (sum, p) => sum + p.ok),
     parts.fold(0, (sum, p) => sum + p.errors),
     elapsed,
     [for (final p in parts) ...p.latencies],
     shed: parts.fold(0, (sum, p) => sum + p.shed),
+    serverCpuUs: cpuBefore == null || cpuAfter == null
+        ? null
+        : cpuAfter - cpuBefore,
   );
 }
 

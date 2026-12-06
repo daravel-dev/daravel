@@ -246,7 +246,21 @@ DURATION=20 WORKERS=8 SERVER_CPUS=0-7 CLIENT_CPUS=8-15 bash bench/laravel/compar
 - **Laravel Octane** on FrankenPHP's worker mode (the application stays in
   memory between requests), with 1 and `WORKERS` workers.
 - **Laravel classic**: FrankenPHP without worker mode, which boots the
-  application for every request, as php-fpm does.
+  application for every request, as php-fpm does. It has no worker
+  setting: it uses every core the servers have.
+- **Laravel Go** and **Laravel Rust** (`CONTENDERS`, default
+  `laravel-go,laravel-rust`; empty measures neither): Laravel's frameworks
+  for those languages, both betas, from `bench/laravel-go/` and
+  `bench/laravel-rust/`, with 1 and `WORKERS` workers. A worker is a
+  thread that runs Go code (`GOMAXPROCS`) or a Tokio worker thread
+  (`TOKIO_WORKER_THREADS`); neither framework has a setting of its own
+  for it. Their versions are pinned in `app/go.mod` and `Cargo.lock`.
+
+The endpoints of the two are written with each framework's own router,
+models, validation, rate limiter, hashing and cache. Neither has a package
+like Sanctum, so the token check of scenario 14 is application code on the
+framework's guard interface, doing Sanctum's steps. Both keep their default
+database pool, 10 connections for the process at any worker count.
 
 The endpoints in `bench/laravel/overlay/` do what `lib/bench_app.dart`
 does: the same routes, validation rules, queries and responses. Both use
@@ -263,6 +277,13 @@ every isolate through the coordinator; and `/ping` is registered outside the
 
 `bench.dart --external=name:port` measures any server that is already
 running, and `bin/laravel_report.dart <dir>` prints the table.
+Each result also says how many cores the server kept busy
+(`server_cores`: its CPU time over the time of the load, read from the
+server's process for Daravel and from the container's cgroup for the
+others, on Linux with cgroup v2). A server can use more cores than it has
+workers: Daravel hashes passwords on isolates outside its request
+isolates, Laravel Rust does on Tokio's blocking pool, and its SQLite
+driver runs every pooled connection on a thread of its own.
 `CONNECTIONS=16,64,256` measures every scenario at each connection count,
 and `WORKER_COUNTS=4` skips the one-worker runs. `DB=pgsql` starts a fresh
 PostgreSQL container (`PG_IMAGE`, default `postgres:17`, port 18632, on the
@@ -271,11 +292,15 @@ pool of 4 connections per isolate, Laravel with one connection per Octane
 worker, or one per request in classic mode.
 
 Laravel's settings (`APP_KEY`, the cache and session stores, the log
-channel) are passed by `compare.sh` as environment variables, not read
+channel) are in `bench/laravel/env.sh`, which `compare.sh` and `public.sh`
+pass to every Laravel PHP container as environment variables, not read
 from an `.env` in the overlay: that file is git-ignored, so a fresh clone
 or worktree had none and Octane stopped on boot (`MissingAppKeyException`).
 The key is the benchmark's throwaway one, the same 32 bytes as Daravel's.
-`compare.sh` stops with the server's log when Laravel never answers `/up`.
+`compare.sh` stops with the server's log when a server never answers
+`/up`. Besides port 18600, FrankenPHP takes its admin port, 2019 on the
+loopback address: a second FrankenPHP on the same machine makes Octane
+fail to start.
 
 
 ## The coordinator: ceiling, census and saturation (Blueprint #141, K0)
@@ -305,11 +330,14 @@ PostgreSQL. Median of three runs, each started with a 1-minute load under
 With one worker: 5 596 vs 738 req/s (7.6×), 4 578 vs 251 (18.2×) and
 1 091 vs 127 (8.6×).
 
-- **`last_used_at`.** Sanctum writes `personal_access_tokens.last_used_at` on
-  every authenticated request (`config('sanctum.last_used_at', true)`);
-  Daravel writes it at most once a minute per token. That is a difference
-  in behaviour. With `SANCTUM_LAST_USED_AT=false` Laravel barely changes
-  (Octane 372 req/s, classic 168), so the write is not what limits it here.
+- **`last_used_at`.** Sanctum saves `personal_access_tokens.last_used_at` on
+  every authenticated request (`config('sanctum.last_used_at', true)`), and
+  Eloquent sends the `UPDATE` only when the time differs from the row's to
+  the second: the benchmark's one token is written about once a second
+  (300 requests in 2.3 s wrote it 4 times, Sanctum 4.5.0). Daravel writes
+  it at most once a minute per token. That is a difference in behaviour.
+  With `SANCTUM_LAST_USED_AT=false` Laravel barely changes (Octane
+  372 req/s, classic 168), so the write is not what limits it here.
   In that variant two cells spread more than 10 % over the three runs:
   Octane's token scenario with one worker (17.7 %) and Daravel's rate
   limited route with one worker (17.7 %).
@@ -392,7 +420,8 @@ RUNS=1 DURATION=3 CURVE=16,64 bash bench/public.sh     # a quick dry run
 1. It records the machine and the versions (`environment.txt`: CPU model,
    cores and threads per core, memory, virtualisation, CPU governor,
    kernel, Docker, the Dart image digest, PHP, FrankenPHP, Laravel, Octane,
-   PostgreSQL, oha, the commit, the load before the run).
+   Laravel Go, Laravel Rust, PostgreSQL, oha, the commit, the load before
+   the run).
 2. It runs `compare.sh` `RUNS` times (5) at 64 connections. The report
    gives the median and the lowest and highest value of each scenario, so a
    noisy run shows as spread.
@@ -402,17 +431,22 @@ RUNS=1 DURATION=3 CURVE=16,64 bash bench/public.sh     # a quick dry run
    times: `OVERLOAD_CONNECTIONS` (512) against no limit, `MAX_IN_FLIGHT`
    (32) and `MAX_QUEUE_DELAY` (50 ms) added.
 5. It measures a saturation curve: `CURVE_SCENARIOS` (1 and 2) at `CURVE`
-   connections (16, 64, 256, 1024) for Daravel, Octane and classic with
-   `WORKERS` workers, and dart:io as the reference for `/ping`.
+   connections (16, 64, 256, 1024) for Daravel, Octane, classic and the
+   contenders with `WORKERS` workers, and dart:io as the reference for
+   `/ping`.
 6. It cross-checks the harness with [oha](https://github.com/hatoo/oha)
    (pinned, checksum verified), a load generator written in Rust, against
-   Daravel (`bench.dart --serve`) and Octane on the GET scenarios 1, 2 and 4.
+   Daravel (`bench.dart --serve`), Octane and the contenders on the GET
+   scenarios 1, 2 and 4.
 7. `bin/public_report.dart` writes `report.md` and `summary.json`.
 
 Everything lands in `bench/results/<date>-<host>/` with the raw JSON of
 every run, so a published number can be traced to its measurements.
-Servers use the first half of the cores and load generators the second
-(`SERVER_CPUS`, `CLIENT_CPUS`).
+By default the servers get `WORKERS` physical cores, one thread of each,
+and the load generators every thread of the other cores (`SERVER_CPUS`,
+`CLIENT_CPUS`), so `WORKERS` workers have as many cores as workers
+whatever a server runs outside them. The machine needs more physical cores
+than `WORKERS`.
 
 Startup is measured by polling `/up`. On Windows a refused connection takes
 about 0.5 s to report, so startup numbers there are dominated by the poll and
