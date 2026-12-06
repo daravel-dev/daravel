@@ -5,11 +5,19 @@ All notable changes to the published Daravel packages (`daravel`, `daravel_test`
 `daravel_excel`, `daravel_log_viewer`, `daravel_pulse`, `daravel_payments`,
 `daravel_medialibrary`, `daravel_redis`, `daravel_sqlite`, `daravel_postgres`,
 `daravel_teorion`, `daravel_livekit`, `daravel_google`, `daravel_teobiefy`,
-`daravel_s3`, `daravel_scout`, `daravel_session`, `dartisan_cli`). Versions follow SemVer: breaking changes to the Dart API
+`daravel_s3`, `daravel_scout`, `daravel_session`, `daravel_mcp`,
+`daravel_horizon`, `daravel_reverb`, `daravel_reverb_client`,
+`daravel_lints_plugin`, `dartisan_cli`). Versions follow SemVer: breaking changes to the Dart API
 wait for a new major version, and Laravel-facing formats change only to
 match Laravel more closely.
 
 ## Unreleased
+
+A release candidate of 1.28.0, for trying it before the release. To try it, name the version in `pubspec.yaml`: `^1.28.0-rc.1` for `daravel` and for every other Daravel package the application uses. These are the notes of 1.28.0 as they stand.
+
+Five packages are published for the first time: `daravel_horizon` (queue supervisors after Laravel Horizon: worker isolates, auto-scaling, a dashboard), `daravel_reverb` (a Pusher-protocol WebSocket server of its own, after Laravel Reverb), `daravel_reverb_client` (a Pusher protocol client for Dart and Flutter, after Laravel Echo), `daravel_mcp` (Model Context Protocol servers, after `laravel/mcp`) and `daravel_lints_plugin` (the Daravel lint rules in the editor, as an analysis server plugin).
+
+The security fixes come first. Before upgrading an application, read "Upgrading can change what an application sees" under Changed.
 
 ### Added
 
