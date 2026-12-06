@@ -22,4 +22,7 @@ void main() {
   for (final rule in plugin.lints) {
     print('  ${rule.name}: ${rule.description}');
   }
+  // Registered beside them: it reads the models of each file's package.
+  final columns = DaravelAnalysisRule.stringColumnName();
+  print('  ${columns.name}: ${columns.description}');
 }

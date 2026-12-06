@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:70b9e79bb20a -->
+<!-- source: README.md sha256:94ce9ac39276 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_horizon
@@ -12,9 +12,9 @@ beban queue-nya, di tabel `jobs` yang sama dengan aplikasi Laravel.
 `withHorizon(createApp: createApp)` mendaftarkan supervisor sebagai embedded
 worker `horizon`: `dartisan serve --embed-worker=horizon` menjalankannya di
 samping server HTTP, dan `dartisan horizon` menjalankannya di proses
-tersendiri, seperti `php artisan horizon`. Perintah `horizon:*` adalah
-`horizonCommands` di `package:daravel_horizon/commands.dart`; dashboard
-dijelaskan di bawah.
+tersendiri, seperti `php artisan horizon`. Perintah itu dan perintah
+`horizon:*` adalah `horizonCommands` di
+`package:daravel_horizon/commands.dart`; dashboard dijelaskan di bawah.
 
 ```dart
 import 'package:daravel_horizon/daravel_horizon.dart';
