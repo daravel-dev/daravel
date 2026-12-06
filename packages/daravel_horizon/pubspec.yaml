@@ -6,7 +6,6 @@ repository: https://github.com/daravel-dev/daravel/tree/main/packages/daravel_ho
 issue_tracker: https://github.com/daravel-dev/daravel/issues
 funding:
   - https://github.com/sponsors/daravel-dev
-documentation: https://daravel.dev/horizon.html
 topics: [queue, jobs, monitoring, dashboard, server]
 
 platforms:
