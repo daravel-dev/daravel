@@ -190,10 +190,6 @@ jobs:
         if: needs.verify.outputs.daravel_session != 'published'
         working-directory: packages/daravel_session
         run: bash ../../tool/ci/pub_publish.sh
-      - name: daravel_mcp
-        if: needs.verify.outputs.daravel_mcp != 'published'
-        working-directory: packages/daravel_mcp
-        run: bash ../../tool/ci/pub_publish.sh
       - name: daravel_excel
         if: needs.verify.outputs.daravel_excel != 'published'
         working-directory: packages/daravel_excel
@@ -213,6 +209,10 @@ jobs:
       - name: daravel_medialibrary
         if: needs.verify.outputs.daravel_medialibrary != 'published'
         working-directory: packages/daravel_medialibrary
+        run: bash ../../tool/ci/pub_publish.sh
+      - name: daravel_mcp
+        if: needs.verify.outputs.daravel_mcp != 'published'
+        working-directory: packages/daravel_mcp
         run: bash ../../tool/ci/pub_publish.sh
       - name: daravel_lints_plugin
         if: needs.verify.outputs.daravel_lints_plugin != 'published'
