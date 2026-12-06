@@ -54,7 +54,9 @@ switching to `daravel_redis` when you scale horizontally across nodes.
 > have yet (the typed columns, relations and requests, `daravel_mcp`, the analyzer plugin and
 > more) is listed in the [roadmap](#roadmap). It is on pub.dev as the release candidate
 > `1.28.0-rc.1`: to try it, name `^1.28.0-rc.1` for `daravel` and for every other Daravel
-> package the application uses.
+> package the application uses. `daravel_mcp`, `daravel_horizon` and `daravel_reverb` are on
+> pub.dev in the candidate only, so adding one of them to an application on 1.27 moves
+> `daravel` to the candidate as well, without `pubspec.yaml` naming it.
 
 Backend teams have traditionally had to choose between two extremes: **dynamic frameworks** like
 Laravel on PHP (unmatched developer ergonomics and batteries included, at the cost of
@@ -155,8 +157,9 @@ Daravel keeps Laravel's names and semantics and adapts only the syntax to Dart. 
 except the first and the job is compiled and run by the test suite, which fails when one of those
 cells differs from the code it ran. The cells show `main`: the typed names (`User.cols`, `User.rels`,
 `createWith`, `Mw.*`, `postValidated` with its typed input) and `daravel_mcp` come with 1.28, and
-on pub.dev they are in its release candidate only (`1.28.0-rc.1`). Column names, relation paths, the `Mw.*`
-middleware and the fields of a request are checked by the compiler: a misspelt one does not compile.
+on pub.dev they are in its release candidate only (`1.28.0-rc.1`). Column names, relation paths,
+the `Mw.*` middleware and the fields of a request are checked by the compiler: a misspelt one does
+not compile.
 The names that stay strings (`'roles'` in `sync`, the limiter `'posts'`) are checked when they are
 used.
 
