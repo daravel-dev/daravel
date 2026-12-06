@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:5c0add3cc2d6 -->
+<!-- source: README.md sha256:70b9e79bb20a -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_horizon
@@ -9,8 +9,12 @@ Supervisor queue untuk [Daravel](https://pub.dev/packages/daravel) seperti
 Laravel Horizon: pool worker isolate per supervisor, ukurannya mengikuti
 beban queue-nya, di tabel `jobs` yang sama dengan aplikasi Laravel.
 
-> Masih dikerjakan. Rilis ini memuat konfigurasi dan auto-scaler;
-> supervisor, perintahnya, dan dashboard menyusul.
+`withHorizon(createApp: createApp)` mendaftarkan supervisor sebagai embedded
+worker `horizon`: `dartisan serve --embed-worker=horizon` menjalankannya di
+samping server HTTP, dan `dartisan horizon` menjalankannya di proses
+tersendiri, seperti `php artisan horizon`. Perintah `horizon:*` adalah
+`horizonCommands` di `package:daravel_horizon/commands.dart`; dashboard
+dijelaskan di bawah.
 
 ```dart
 import 'package:daravel_horizon/daravel_horizon.dart';
