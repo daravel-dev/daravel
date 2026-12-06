@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:7ae160d542c6 -->
+<!-- source: README.md sha256:e21692637f0e -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/svg/daravel-logo-horizontal-on-dark.svg">
@@ -55,7 +55,9 @@ butuh Redis, lalu beralih ke `daravel_redis` saat skala horizontal lintas server
 > pub.dev (kolom, relasi, dan request bertipe, `daravel_mcp`, plugin analyzer, dan lainnya)
 > tercantum di [roadmap](#roadmap). Semuanya ada di pub.dev sebagai kandidat rilis
 > `1.28.0-rc.1`: untuk mencobanya, tulis `^1.28.0-rc.1` untuk `daravel` dan untuk setiap paket
-> Daravel lain yang dipakai aplikasi.
+> Daravel lain yang dipakai aplikasi. `daravel_mcp`, `daravel_horizon`, dan `daravel_reverb` baru
+> ada di pub.dev pada kandidat itu, sehingga menambahkan salah satunya ke aplikasi 1.27 ikut
+> memindahkan `daravel` ke kandidat, tanpa `pubspec.yaml` menyebutnya.
 
 Selama ini tim backend harus memilih di antara dua kutub: **framework dinamis** seperti Laravel
 di PHP (ergonomi developer yang tak tertandingi dan fitur lengkap sejak awal, dibayar dengan error tipe
@@ -160,8 +162,8 @@ Daravel mempertahankan nama dan semantik Laravel dan hanya menyesuaikan sintaksn
 sel Dart di bawah ini, kecuali yang pertama dan sel job, dikompilasi dan dijalankan oleh test suite, yang
 gagal bila salah satu sel itu berbeda dari kode yang dijalankannya. Sel-sel ini menampilkan `main`: nama
 bertipe (`User.cols`, `User.rels`, `createWith`, `Mw.*`, `postValidated` beserta input bertipenya) dan
-`daravel_mcp` hadir bersama 1.28, dan di pub.dev baru ada di kandidat rilisnya (`1.28.0-rc.1`). Nama
-kolom, path relasi, middleware `Mw.*`, dan field request diperiksa oleh compiler: salah ketik tidak lolos
+`daravel_mcp` hadir bersama 1.28, dan di pub.dev baru ada di kandidat rilisnya (`1.28.0-rc.1`).
+Nama kolom, path relasi, middleware `Mw.*`, dan field request diperiksa oleh compiler: salah ketik tidak lolos
 kompilasi. Nama yang tetap berupa string (`'roles'` pada `sync`, limiter `'posts'`) diperiksa saat
 dipakai.
 
