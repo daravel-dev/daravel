@@ -95,17 +95,35 @@ void main() {
         int? upTo;
         var retried = 0;
         var calls = 0;
+        const budget = Duration(seconds: 10);
         final watch = Stopwatch()..start();
         while (true) {
-          final call = Stopwatch()..start();
+          // As in the test of the core: of the rows done after the
+          // budget has passed there is at most the one that was under
+          // way; the clock starts at the first row done.
+          Stopwatch? sinceFirstRow;
+          var doneAfterBudget = 0;
+          void rowDone() {
+            final since = sinceFirstRow ??= Stopwatch()..start();
+            if (since.elapsed >= budget) {
+              doneAfterBudget++;
+            }
+          }
+
           final result = await manager.retryAllFailed(
             limit: 1000,
-            budget: const Duration(seconds: 10),
+            budget: budget,
             after: after,
             upTo: upTo,
+            onRetried: (_) => rowDone(),
+            onSkipped: (_, _) => rowDone(),
           );
           calls++;
-          expect(call.elapsed, lessThan(const Duration(seconds: 12)));
+          expect(
+            doneAfterBudget,
+            lessThanOrEqualTo(1),
+            reason: 'rows done after the budget had passed',
+          );
           if (ProcessInfo.currentRss > maxRss) {
             maxRss = ProcessInfo.currentRss;
           }

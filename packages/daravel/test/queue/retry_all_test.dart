@@ -167,17 +167,38 @@ void main() {
           var retried = 0;
           var skipped = 0;
           var calls = 0;
+          const budget = Duration(seconds: 10);
           final watch = Stopwatch()..start();
           while (true) {
-            final call = Stopwatch()..start();
+            // The budget is looked at before each row, so of the rows
+            // done after it has passed there is at most the one that was
+            // under way. (A bound on the time of the whole call would
+            // also hold the disk to it: how long that one row takes, and
+            // the queries around the rows.) The clock here starts at the
+            // first row done, after the one the budget is held against.
+            Stopwatch? sinceFirstRow;
+            var doneAfterBudget = 0;
+            void rowDone() {
+              final since = sinceFirstRow ??= Stopwatch()..start();
+              if (since.elapsed >= budget) {
+                doneAfterBudget++;
+              }
+            }
+
             final result = await manager.retryAllFailed(
               limit: 1000,
-              budget: const Duration(seconds: 10),
+              budget: budget,
               after: after,
               upTo: upTo,
+              onRetried: (_) => rowDone(),
+              onSkipped: (_, _) => rowDone(),
             );
             calls++;
-            expect(call.elapsed, lessThan(const Duration(seconds: 12)));
+            expect(
+              doneAfterBudget,
+              lessThanOrEqualTo(1),
+              reason: 'rows done after the budget had passed',
+            );
             final rss = ProcessInfo.currentRss;
             if (rss > maxRss) {
               maxRss = rss;
@@ -222,6 +243,38 @@ void main() {
           }
         });
       }, timeout: const Timeout(Duration(minutes: 10)));
+
+      test('budget: no row is begun after it has passed, and the next '
+          'call goes on behind the last one done', () async {
+        const count = 40;
+        await seed(count);
+        await app.run(() async {
+          final manager = App.make<QueueManager>();
+          // Each row takes 100 ms at least, on any machine: after three
+          // of them the budget has passed.
+          var done = 0;
+          final first = await manager.retryAllFailed(
+            budget: const Duration(milliseconds: 300),
+            onRetried: (_) {
+              done++;
+              sleep(const Duration(milliseconds: 100));
+            },
+          );
+          expect(done, lessThanOrEqualTo(3));
+          expect(first.retried, hasLength(done));
+          expect(first.remaining, count - done);
+          expect(await Queue.size('default'), done);
+
+          final rest = await manager.retryAllFailed(
+            after: first.after,
+            upTo: first.upTo,
+          );
+          expect(rest.retried, hasLength(count - done));
+          expect(rest.remaining, 0);
+          expect(await Queue.size('default'), count);
+          expect(await manager.processor.failedJobs.all(), isEmpty);
+        });
+      });
 
       test('two runs at once: the second is refused', () async {
         await seed(600);
