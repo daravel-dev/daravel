@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.28.0-rc.1
+
+- Version aligned with Daravel 1.28.0-rc.1; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
 ## 1.27.15
 
 - Version number aligned with Daravel 1.27.15 (a patch of the core); this package was not published at this version. See the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
