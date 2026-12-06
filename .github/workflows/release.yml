@@ -46,8 +46,15 @@ jobs:
 
       # Keep the release line branch on the latest release of its major
       # version while it has not diverged from main (see CONTRIBUTING.md).
+      # A pre-release does not move it: the branch is what the documentation
+      # shows as the released version, and where patches of it are made.
       - name: Fast-forward the release line branch
         run: |
+          case "$GITHUB_REF_NAME" in *-*)
+            echo "$GITHUB_REF_NAME is a pre-release; the release line branch stays."
+            exit 0
+            ;;
+          esac
           major="${GITHUB_REF_NAME#v}"; major="${major%%.*}"
           branch="${major}.x"
           if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then

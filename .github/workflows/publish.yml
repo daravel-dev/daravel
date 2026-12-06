@@ -109,6 +109,9 @@ jobs:
   # publish is manual. After it, enable automated publishing for it on
   # pub.dev before the next tag, or its step fails and the packages after
   # it are not published (stop and report; re-run once it is enabled).
+  # A released package that depends on one not on pub.dev yet is not
+  # published either: its step fails (tool/ci/workspace_dependencies_on_pub.sh)
+  # until that one has been published by hand, then a re-run publishes it.
   # So the packages not yet released come last (their dependencies
   # allowing): one not yet enabled holds back only the others like it.
   # A new package's step goes after them. Recovery: CONTRIBUTING.md.

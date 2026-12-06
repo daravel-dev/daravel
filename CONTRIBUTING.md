@@ -125,9 +125,10 @@ Daravel follows Laravel's branch model, one branch per major version:
 
 - `main` is where development happens.
 - `1.x` is the 1.x release line. Until work on 2.0 starts, it is fast-forwarded
-  to every `v1.*` release tag (the release workflow does this), so `1.x` and
-  `main` hold the same code. Once breaking changes for 2.0 land on `main`,
-  fixes for 1.x are made on `1.x` and merged up into `main`.
+  to every `v1.*` release tag (the release workflow does this; not to a
+  pre-release such as `v1.28.0-rc.1`), so `1.x` and `main` hold the same
+  code. Once breaking changes for 2.0 land on `main`, fixes for 1.x are made
+  on `1.x` and merged up into `main`.
 - Releases are tags `vMAJOR.MINOR.PATCH[-pre]`. Pushing one publishes the
   packages to pub.dev (`publish.yml`) and creates the GitHub release with
   the notes of that version from CHANGELOG.md (`release.yml`).
@@ -137,7 +138,11 @@ Daravel follows Laravel's branch model, one branch per major version:
   release. A new package is published by hand only after the workflow has
   published its dependencies, then gets automated publishing enabled.
   `dart run tool/publish_checks.dart --ready packages/<package>` asks
-  pub.dev whether they are there.
+  pub.dev whether they are there. The workflow asks too, before each
+  package: the step of a package whose workspace dependencies are not on
+  pub.dev at that version fails (`tool/ci/workspace_dependencies_on_pub.sh`),
+  as it does for a released package that depends on a new one. Publish the
+  new one by hand, then re-run the workflow.
 - Every published package needs an `example/` and a step in the one
   publish job of `publish.yml`, after the steps of the workspace packages
   it depends on. CI and `tool/release.dart` check both

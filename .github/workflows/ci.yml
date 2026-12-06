@@ -67,11 +67,13 @@ jobs:
           dart run tool/docs/generate.dart --check
 
       # Also: every `uses:` of publish.yml, release.yml and ci.yml pinned to
-      # a commit SHA, and no cycle in the publish jobs' needs.
+      # a commit SHA, and no cycle in the publish jobs' needs; and what the
+      # release workflows' own shell does (on Linux, where they run).
       - name: Every package has an example and a publish job after its dependencies
         run: |
           dart run tool/publish_checks_selftest.dart
           dart run tool/publish_checks.dart
+          dart run tool/release_workflows_selftest.dart
 
       # Blueprint #136: every package has a sample app (or a planned one) and
       # apps/README.md is the generated matrix.

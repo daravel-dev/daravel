@@ -8,6 +8,8 @@
 # and the job publishes every package one after the other. A fresh token
 # per package does not depend on that lifetime.
 set -euo pipefail
+# Not before the workspace packages it depends on are there.
+bash "$(dirname "${BASH_SOURCE[0]}")/workspace_dependencies_on_pub.sh"
 token=$(curl -sSf \
   -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
   "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=https://pub.dev" | jq -r .value)
