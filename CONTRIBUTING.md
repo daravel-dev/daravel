@@ -159,7 +159,9 @@ Daravel follows Laravel's branch model, one branch per major version:
 - The packages not yet released have their publish steps last, after
   every released package (as their dependencies allow); a new package's
   step goes there too, so a package whose automated publishing is not yet
-  enabled cannot hold back the released ones.
+  enabled cannot hold back the released ones. One released package is
+  among them: `daravel_redis` depends on `daravel_horizon`, so those two
+  come first of the group and only `daravel_horizon` can hold it back.
 - If a release's `publish.yml` run fails partway:
   1. Read the failed step's log; do not delete or move the tag.
   2. Fix the cause outside the run: enable automated publishing for the
