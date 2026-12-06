@@ -1,11 +1,12 @@
 # Laravel 12 + Octane (FrankenPHP) with the benchmark endpoints of
-# bench/lib/bench_app.dart. Built and run by bench/laravel/compare.sh.
+# bench/lib/bench_app.dart. Built and run by bench/laravel/compare.sh and
+# bench/public.sh.
 FROM dunglas/frankenphp:1-php8.4
 
 RUN install-php-extensions pcntl pdo_sqlite pdo_pgsql zip opcache redis @composer
 
-# --no-scripts: the skeleton's post-create scripts wait for input; compare.sh
-# gives the settings and the key as environment variables.
+# --no-scripts: the skeleton's post-create scripts wait for input; the
+# settings and the key come as environment variables (bench/laravel/env.sh).
 RUN composer create-project laravel/laravel:^12.0 /srv/app --no-interaction --prefer-dist --no-scripts
 WORKDIR /srv/app
 RUN composer require laravel/octane:^2.0 laravel/sanctum:^4.0 --no-interaction \
