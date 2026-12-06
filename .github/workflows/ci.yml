@@ -80,6 +80,14 @@ jobs:
           dart run tool/sample_apps_selftest.dart
           dart run tool/sample_apps_check.dart
 
+      # No environment file, key, credentials file, database or file the
+      # maintainers keep local is tracked (tool/tracked_files.dart). By the
+      # path alone: a secret inside a file is for GitHub's push protection.
+      - name: No file that holds secrets or local data is tracked
+        run: |
+          dart run tool/tracked_files_selftest.dart
+          dart run tool/tracked_files_check.dart
+
       # `## Unreleased` stays on main; a new export needs an upgrade note.
       # On a pull request, HEAD is GitHub's merge commit and HEAD^1 the base;
       # in a merge queue, HEAD is the group's commit and HEAD^1 its base.
