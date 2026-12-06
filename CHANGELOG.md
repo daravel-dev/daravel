@@ -19,6 +19,39 @@ match Laravel more closely.
 
 ### Fixed
 
+## 1.27.15
+
+A patch: three fixes, and one new public name in `daravel_redis`. Upgrade
+an application that keeps locks in Redis or Valkey, whether it takes them
+itself (`Cache.lock`) or through `Cache.remember`, `Cache.flexible`, the
+scheduler's `withoutOverlapping()` and `onOneServer()`, unique jobs or
+the `WithoutOverlapping` job middleware: a lock whose `SET` a server that
+hangs had not run yet when the command timeout came is no longer left
+taken, with no owner, until its TTL. The other two fixes are for the
+imports `dartisan make:*`, `pub:add` and `redis:install` write to a
+registry: they are laid out as `dart format` lays them out and, in the
+imports region, kept in the order the `directives_ordering` lint asks
+for. Each of the three entries under Fixed says what it does not cover.
+See Changed for what closing a Redis connection now waits for.
+
+### Fixed
+
+- `daravel_redis`: a lock whose `SET NX` a Redis or Valkey server that hangs (as a stopped process does) had not run yet when the command timeout came is no longer left taken (#564). The command had been sent, so the server ran it when it went on, for a caller that had been told `RedisConnectionException`: nobody held the lock, and nobody else got it until its TTL. `RedisStore.acquireLock` now sends a release for its owner behind the `SET` on the same connection before the connection is given up, so the server runs the release after the `SET`. The release cannot see what the `SET` answered and goes by what it would have left: it removes the lock only when it is held for that owner and the time it has left lies between the TTL asked for (in whole milliseconds, one at least, as the `SET` has it) and that TTL less the time the `SET` waited (and 51 ms). In every other state it does nothing: a lock of someone else stays, and so does one without a time to live, one with more time left than the TTL asked for and one with less than that span. This also covers an acquire that was waiting when the timeout of another command closed the shared connection (it fails with `Connection closed.`). The caller gets the same exception as before.
+- `dartisan make:*`, `pub:add` and `redis:install` write the imports of a registry (`bootstrap/models.dart`, `bootstrap/migrations.dart` and the others) as `dart format` lays them out, so a registry the formatter had laid out is still so after a command that adds an import to it (#569): a blank line before `// </dartisan:imports>`, which they removed; a blank line between imports of different kinds (`dart:`, `package:`, relative), which a migrations registry with the migrations of a package needs from Dart 3.13 on; and a blank line between the directive above and `// <dartisan:imports>`, which the registries of `dartisan new` and a registry file `make:*` creates now start with, and which a registry of an older `dartisan new` gets the next time an import is added to it. `pub:add` writes its entries indented, so its registries are formatted with `--no-get` too. Not covered: a registry with Windows line endings; an entry longer than a line, which the formatter wraps; a comment a person put between the import above and `// <dartisan:imports>`, or behind that import on its line; an import a person wrote over several lines inside the markers.
+- `dartisan make:*`, `pub:add` and `redis:install` keep the imports in the imports region of a registry (`bootstrap/commands.dart`, `bootstrap/migrations.dart` and the others) in the order the `directives_ordering` lint asks for, where they sorted the lines as text (#575): the imports of `dart:`, then of `package:`, then the relative ones, then the exports in the same three sections, each section by URI and a blank line between two sections. A relative import an application keeps in the region was put above the `package:` imports when its name sorts before `package:` as text (`import 'job_sources.dart';`), so an application with the lint on failed `dart analyze --fatal-infos` after each command. A comment or `// ignore:` line stays above the import it stood above (it was sorted to the top, away from its import, and one that stood there twice was kept once), a directive wrapped over several lines stays whole (its second line was sorted as a line of its own), and lines after the last directive stay last. A registry an earlier command sorted as text is put in order by the next command that adds an import to it. The import a registry has above the region (`import 'package:dartisan_cli/dartisan_cli.dart';` in `bootstrap/commands.dart`) is not part of the region and is not moved: the lint, which reads the whole file, still reports an import of the region that sorts before it.
+
+### Added
+
+- `daravel_redis`: `RedisClient.command` and `RedisConnection.send` take `undo:`, a function (`RedisUndo`) that is given how long the command has waited and returns a command the server is to run after the one sent, behind the commands written before the close, when a timeout or `close()` closes the connection before its reply has come. It is not sent for a command that was not written yet, nor when the connection ended another way (the server closed it, the socket failed, a reply could not be read) or the function throws, and a blocking command, a command a cluster splits over several nodes and one a cluster node answers with `ASK` take none. `RedisConnection.undoCloseTimeout` (1 s) is how long such a close waits for the server to close its side.
+
+### Changed
+
+- `daravel_redis`: closing a connection on which a command sent with `undo:` still waits for its reply (only `RedisStore.acquireLock` sends one) ends the writing side first and reads what the server still sends until the server closes its side, for at most one second, where it destroyed the socket at once; a connection without such a command is closed as before.
+
+**Upgrading can change what an application sees:**
+
+- New public name in `package:daravel_redis`: `RedisUndo`. A library that gets a `RedisUndo` from another package too, with both imported without a prefix, must hide one of the two to use the name.
+
 ## 1.27.14
 
 A patch: fixes for three things any client can send, and one new exception
