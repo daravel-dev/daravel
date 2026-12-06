@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:f85a0b5b7983 -->
+<!-- source: README.md sha256:4434dfd38a7b -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/svg/daravel-logo-horizontal-on-dark.svg">
@@ -702,7 +702,7 @@ created lib/app/http/resources/post_resource.dart
 | :-- | :-- | :-- |
 | **0 & 1** | Fondasi inti, pengerasan HTTP, router radix, validasi, query builder & ORM SQLite/PostgreSQL/MySQL, migrasi/factory, auth Sanctum/JWT/Gate, supervisor multi-isolate & coordinator, event/queue/scheduler, OpenAPI 3.1, generator CLI, suite konformansi & keamanan → **1.0.0** | ✅ selesai |
 | **1.x** | Lokalisasi, feature flag, SSE & WebSocket, `client:flutter`, `dartisan mcp:serve`, `adopt` & `route:diff`, replikasi WAL SQLite, Redis/Valkey, S3, session/CSRF, Scout (full-text search), Pulse, Log Viewer, Permission, Activity Log, Media Library, Excel, Payments, LiveKit, Google, Teorion, Teobiefy; terbaru **<!-- release -->1.27.15<!-- /release -->** | ✅ selesai |
-| **Berikutnya (`1.28`)** | Sudah di `main`, belum di pub.dev: kolom, relasi, dan request bertipe (`Model.cols`, `Model.rels`, `createWith`, `FormRequest<T>` dan `request:sync`, `Mw.*`, `Routes.*` dan `names:sync`), vector rerank SIMD di Scout, `daravel_mcp` (server `laravel/mcp` lewat Streamable HTTP & stdio), `daravel_horizon` (supervisor queue berbasis isolate & dashboard), `daravel_reverb` & `daravel_reverb_client` (server Pusher mandiri & client Echo Dart/Flutter), `daravel_lints_plugin` (plugin analyzer IDE langsung). Sedang dikerjakan untuk rilis yang sama: batas untuk client yang berhenti membaca, dan penguatan lanjutan pada penanganan request | di `main` / dikerjakan |
+| **Berikutnya (`1.28`)** | Sudah di `main`, belum di pub.dev: kolom, relasi, dan request bertipe (`Model.cols`, `Model.rels`, `createWith`, `FormRequest<T>` dan `request:sync`, `Mw.*`, `Routes.*` dan `names:sync`), vector rerank SIMD di Scout, `daravel_mcp` (server `laravel/mcp` lewat Streamable HTTP & stdio), `daravel_horizon` (supervisor queue berbasis isolate & dashboard), `daravel_reverb` & `daravel_reverb_client` (server Pusher mandiri & client Echo Dart/Flutter), `daravel_lints_plugin` (plugin analyzer IDE langsung) | di `main` |
 | **DX & Tooling** | Codegen `part` bebas boilerplate (`*.daravel.dart`) agar file model/request tetap bersih, *primary constructors* di stub, migrasi otomatis `fix_data.yaml`, serta `dartisan` & launcher MCP ber-cache yang menyala di bawah satu detik | direncanakan |
 | **Runtime & Ekosistem** | Client `Http` keluar v2 berbasis stream (stream, multipart & rantai `CancellationToken` ujung-ke-ujung untuk proxy AI/LLM), `daravel_otel` (OpenTelemetry `traceparent`), `daravel_socialite`, `daravel_telescope`, dan pemisahan driver micro-kernel murni (`2.0`) | direncanakan |
 

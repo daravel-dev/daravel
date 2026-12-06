@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/deployment.md`.
 const String pageIdDeployment =
-    r'''<!-- source: deployment.md sha256:a1df7e2d0311 -->
+    r'''<!-- source: deployment.md sha256:76f562f9b69d -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Single Binary
@@ -370,7 +370,10 @@ Tanpa itu, header `X-Forwarded-*` diabaikan.
 Biarkan proxy itu menyangga respons (nginx `proxy_buffering on`, nilai
 bawaannya): proxy membaca respons besar sekaligus, sehingga klien yang
 berhenti membaca menahan buffer proxy, bukan salah satu slot in-flight
-aplikasi. Batas untuk klien seperti itu di Daravel sendiri hadir di 1.28.0.
+aplikasi. Daravel sendiri belum membatasi klien yang berhenti membaca
+respons seperti itu;
+[server-sent events dan WebSocket](responses.md#server-sent-events-dan-websocket)
+punya batasnya sendiri.
 
 ## Secret: file environment terenkripsi
 
