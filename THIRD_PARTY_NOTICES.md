@@ -86,8 +86,8 @@ The two benchmark applications `bench/laravel-go/app` and
 Laravel Rust: the entry point (`main.go`, `src/main.rs`), the bootstrap and
 service wiring (`bootstrap/app.go`, `services/services.go`, `src/lib.rs`,
 `src/app.rs`) and the build files (`go.mod`, `Cargo.toml`, `rustfmt.toml`)
-are the skeletons', cut down. They are used by the benchmark only and are
-in no published package.
+are the skeletons', cut down and with what the benchmark adds. They are
+used by the benchmark only and are in no published package.
 
 Sources: <https://github.com/laravel/go>, <https://github.com/laravel/rust>
 
