@@ -61,10 +61,15 @@ for contender in ${CONTENDERS//,/ }; do
   docker build --network=host -q -t "daravel-bench-$contender" "$REPO/bench/$contender" >/dev/null
 done
 
+# Every container of a server, a database or the load generator gets the
+# same open-file limit: Docker's default soft limit of 1024 is below what a
+# server needs at 1024 connections (its sockets, its database files).
+NOFILE=${NOFILE:-65536:524288}
+
 # DART_MOUNTS: more `docker run` arguments of the next dart_run.
 DART_MOUNTS=()
 dart_run() {
-  docker run --rm --network host "${DARAVEL_ENV[@]}" ${DART_MOUNTS[@]+"${DART_MOUNTS[@]}"} \
+  docker run --rm --network host --ulimit nofile="$NOFILE" "${DARAVEL_ENV[@]}" ${DART_MOUNTS[@]+"${DART_MOUNTS[@]}"} \
     -v "$WORK/src:/src" -v "$WORK/data:/data" -v "$WORK/pub-cache:/root/.pub-cache" \
     -w /src/bench "$DART_IMAGE" sh -c "$1"
 }
@@ -75,7 +80,7 @@ LARAVEL_DB=""
 if [ "$DB" = pgsql ]; then
   # A throwaway server, its own port and container, recreated for each run.
   docker rm -f daravel-bench-postgres >/dev/null 2>&1 || true
-  docker run -d --name daravel-bench-postgres --network host \
+  docker run -d --name daravel-bench-postgres --network host --ulimit nofile="$NOFILE" \
     --cpuset-cpus="$SERVER_CPUS" -e POSTGRES_USER=bench -e POSTGRES_PASSWORD=bench \
     -e POSTGRES_DB=bench "$PG_IMAGE" -p "$PG_PORT" -c max_connections=300 \
     -c listen_addresses=127.0.0.1 >/dev/null
@@ -114,7 +119,7 @@ LARAVEL_ENV=(-e BENCH_CACHE_STORE=array -e SANCTUM_LAST_USED_AT="${SANCTUM_LAST_
 CONTENDER_ENV=(-e SANCTUM_LAST_USED_AT="${SANCTUM_LAST_USED_AT:-true}")
 if [ "$CACHE_VARIANT" = redis ]; then
   docker rm -f daravel-bench-redis >/dev/null 2>&1 || true
-  docker run -d --name daravel-bench-redis --network host --cpuset-cpus="$SERVER_CPUS" \
+  docker run -d --name daravel-bench-redis --network host --ulimit nofile="$NOFILE" --cpuset-cpus="$SERVER_CPUS" \
     "$REDIS_IMAGE" redis-server --bind 127.0.0.1 --port "$REDIS_PORT" --save '' \
     --appendonly no >/dev/null
   trap 'docker rm -f daravel-bench-redis daravel-bench-postgres >/dev/null 2>&1 || true' EXIT
@@ -175,7 +180,7 @@ measure() { # container target workers description
 
 laravel() { # name mode workers
   docker rm -f daravel-bench-laravel-run >/dev/null 2>&1 || true
-  docker run -d --name daravel-bench-laravel-run --network host \
+  docker run -d --name daravel-bench-laravel-run --network host --ulimit nofile="$NOFILE" \
     --cpuset-cpus="$SERVER_CPUS" -v "$WORK/data:/data" "${LARAVEL_BASE_ENV[@]}" \
     $LARAVEL_DB "${LARAVEL_ENV[@]}" \
     -e MODE="$2" -e WORKERS="$3" -e PORT=$PORT daravel-bench-laravel >/dev/null
@@ -187,7 +192,7 @@ laravel() { # name mode workers
 # settings: its entrypoint sets its own.
 contender() { # name workers
   docker rm -f "daravel-bench-$1-run" >/dev/null 2>&1 || true
-  docker run -d --name "daravel-bench-$1-run" --network host \
+  docker run -d --name "daravel-bench-$1-run" --network host --ulimit nofile="$NOFILE" \
     --cpuset-cpus="$SERVER_CPUS" -v "$WORK/data:/data" \
     $LARAVEL_DB "${CONTENDER_ENV[@]}" \
     -e WORKERS="$2" -e PORT=$PORT "daravel-bench-$1" >/dev/null

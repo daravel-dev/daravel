@@ -26,7 +26,8 @@
 # CURVE (16,64,256,1024), CURVE_SCENARIOS (1,2), DART_IMAGE (dart:stable),
 # OHA_VERSION (1.16.0), PG_SCENARIOS (2,3,4,11,12; empty skips PostgreSQL),
 # PG_IMAGE (postgres:17), OVERLOAD_CONNECTIONS (512), MAX_IN_FLIGHT (32),
-# MAX_QUEUE_DELAY (50, ms), WORK (~/daravel-bench).
+# MAX_QUEUE_DELAY (50, ms), NOFILE (65536:524288, the open-file limit of
+# every container), WORK (~/daravel-bench).
 set -euo pipefail
 
 RUNS=${RUNS:-5}
@@ -38,6 +39,8 @@ DART_IMAGE=${DART_IMAGE:-dart:stable}
 OHA_VERSION=${OHA_VERSION:-1.16.0}
 PG_SCENARIOS=${PG_SCENARIOS-2,3,4,11,12}
 PG_IMAGE=${PG_IMAGE:-postgres:17}
+NOFILE=${NOFILE:-65536:524288}
+export NOFILE
 OVERLOAD_CONNECTIONS=${OVERLOAD_CONNECTIONS:-512}
 MAX_IN_FLIGHT=${MAX_IN_FLIGHT:-32}
 MAX_QUEUE_DELAY=${MAX_QUEUE_DELAY:-50}
@@ -164,7 +167,7 @@ done
   echo "settings:    RUNS=$RUNS DURATION=${DURATION}s WORKERS=$WORKERS CURVE=$CURVE" \
     "CURVE_SCENARIOS=$CURVE_SCENARIOS PG_SCENARIOS=$PG_SCENARIOS" \
     "OVERLOAD_CONNECTIONS=$OVERLOAD_CONNECTIONS MAX_IN_FLIGHT=$MAX_IN_FLIGHT" \
-    "MAX_QUEUE_DELAY=${MAX_QUEUE_DELAY}ms"
+    "MAX_QUEUE_DELAY=${MAX_QUEUE_DELAY}ms NOFILE=$NOFILE"
   echo "cpus:        servers $SERVER_CPUS, load generators $CLIENT_CPUS"
   echo "load before: $(cut -d' ' -f1-3 /proc/loadavg)"
   echo "containers:  $(docker ps -q | wc -l) running before the run"
@@ -223,7 +226,7 @@ trap 'stop daravel-bench-serve; stop daravel-bench-laravel-run
 
 echo "== oha $OHA_VERSION: Daravel"
 stop daravel-bench-serve
-docker run -d --name daravel-bench-serve --network host \
+docker run -d --name daravel-bench-serve --network host --ulimit nofile="$NOFILE" \
   -v "$WORK/src:/src" -v "$WORK/data:/data" -v "$WORK/pub-cache:/root/.pub-cache" \
   -w /src/bench "$DART_IMAGE" sh -c "exec dart run bin/bench.dart --serve --skip-build \
     --database=/data/bench.sqlite --server-cpus=$SERVER_CPUS --isolates=$WORKERS --port=$PORT" \
@@ -236,7 +239,7 @@ echo "== oha $OHA_VERSION: Laravel Octane"
 stop daravel-bench-laravel-run
 # The settings compare.sh starts Laravel with: without them (the key
 # among them) Octane's workers fail at boot and nothing answers.
-docker run -d --name daravel-bench-laravel-run --network host \
+docker run -d --name daravel-bench-laravel-run --network host --ulimit nofile="$NOFILE" \
   --cpuset-cpus="$SERVER_CPUS" -v "$WORK/data:/data" "${LARAVEL_BASE_ENV[@]}" \
   -e MODE=octane -e WORKERS="$WORKERS" -e PORT=$PORT daravel-bench-laravel >/dev/null
 wait_up daravel-bench-laravel-run
@@ -246,7 +249,7 @@ stop daravel-bench-laravel-run
 for contender in ${CONTENDERS//,/ }; do
   echo "== oha $OHA_VERSION: $contender"
   stop "daravel-bench-$contender-run"
-  docker run -d --name "daravel-bench-$contender-run" --network host \
+  docker run -d --name "daravel-bench-$contender-run" --network host --ulimit nofile="$NOFILE" \
     --cpuset-cpus="$SERVER_CPUS" -v "$WORK/data:/data" \
     -e WORKERS="$WORKERS" -e PORT=$PORT "daravel-bench-$contender" >/dev/null
   wait_up "daravel-bench-$contender-run"
@@ -262,7 +265,7 @@ done
 # database the last compare.sh left in $WORK.
 for run in $(seq 1 "$RUNS"); do
   echo "== Overload run $run of $RUNS"
-  docker run --rm --network host \
+  docker run --rm --network host --ulimit nofile="$NOFILE" \
     -v "$WORK/src:/src" -v "$WORK/data:/data" -v "$WORK/pub-cache:/root/.pub-cache" \
     -w /src/bench "$DART_IMAGE" sh -c "taskset -c $CLIENT_CPUS dart run bin/bench.dart \
       --skip-build --database=/data/bench.sqlite --server-cpus=$SERVER_CPUS \
