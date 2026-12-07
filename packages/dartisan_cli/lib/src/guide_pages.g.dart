@@ -64,6 +64,7 @@ import 'guide_pages/id_sessions.g.dart';
 import 'guide_pages/id_sqlite_replication.g.dart';
 import 'guide_pages/id_teobiefy.g.dart';
 import 'guide_pages/id_testing.g.dart';
+import 'guide_pages/id_upgrading.g.dart';
 import 'guide_pages/id_validation.g.dart';
 import 'guide_pages/index.g.dart';
 import 'guide_pages/laravel_coexistence.g.dart';
@@ -93,6 +94,7 @@ import 'guide_pages/sessions.g.dart';
 import 'guide_pages/sqlite_replication.g.dart';
 import 'guide_pages/teobiefy.g.dart';
 import 'guide_pages/testing.g.dart';
+import 'guide_pages/upgrading.g.dart';
 import 'guide_pages/validation.g.dart';
 
 /// The guide pages (Indonesian ones under `id/`), searched by `mcp:serve`.
@@ -160,6 +162,7 @@ const Map<String, String> guidePages = {
   'id/sqlite-replication.md': pageIdSqliteReplication,
   'id/teobiefy.md': pageIdTeobiefy,
   'id/testing.md': pageIdTesting,
+  'id/upgrading.md': pageIdUpgrading,
   'id/validation.md': pageIdValidation,
   'index.md': pageIndex,
   'laravel-coexistence.md': pageLaravelCoexistence,
@@ -189,5 +192,6 @@ const Map<String, String> guidePages = {
   'sqlite-replication.md': pageSqliteReplication,
   'teobiefy.md': pageTeobiefy,
   'testing.md': pageTesting,
+  'upgrading.md': pageUpgrading,
   'validation.md': pageValidation,
 };
