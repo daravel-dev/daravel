@@ -9,6 +9,7 @@ publisher `framework.daravel.dev`.
 
 | Version | Highlights |
 | :-- | :-- |
+| `1.28.0-rc.2` | Second release candidate of 1.28.0. As 1.28.0-rc.1, and: `dartisan horizon` ends once Horizon has stopped, `horizon:terminate --wait` returns for an embedded supervisor, a replaced Horizon worker stays within `maxProcesses`; guide pages on Horizon and on upgrading to 1.28 |
 | `1.27.15` | A Redis lock whose SET a hanging server had not run yet when the command timeout came is no longer left taken; dartisan writes the imports of a registry as dart format lays them out and, in the imports region, in the order of directives_ordering |
 | `1.27.14` | A client that disconnects mid-body, a number without an integer and bytes that are not UTF-8 are no longer server errors |
 | `1.27.13` | Date casts write a date string in the column's format; a QueryException keeps a stack trace when the driver gives none |
