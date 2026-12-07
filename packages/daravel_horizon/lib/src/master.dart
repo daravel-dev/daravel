@@ -1419,7 +1419,8 @@ final class HorizonMaster {
     // writes another one: without this, `horizon:terminate --wait` would
     // wait for workers that are gone whenever the process lives on (the
     // supervisor embedded in a server). A worker killed just above leaves
-    // its pool only when its exit is heard, which may be after this.
+    // its pool only if its exit is heard before `_reports` is closed (it can
+    // be, while sessions are being ended above); after that it never is.
     for (final pool in _pools.values) {
       pool.clear();
     }
