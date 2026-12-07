@@ -101,9 +101,9 @@ fi
 #     servers' cores), cache and limiter alike.
 # SANCTUM_LAST_USED_AT (true, Sanctum's default): Sanctum saves last_used_at
 # on every request, and Eloquent sends the UPDATE only when the time differs
-# to the second from the row it read; Daravel writes it when the row's time
-# is more than a minute old. Requests that read the row at the same moment
-# each write it (bench/README.md has the counts).
+# to the second from the row it read; Daravel writes it when the row has no
+# time yet or its time is a minute or more old. Requests that read the row
+# at the same moment each write it (bench/README.md has the counts).
 # The contenders get the same variable and the same Redis; their cache store
 # in the process variant is their own default, in memory.
 CACHE_VARIANT=${CACHE_VARIANT:-process}

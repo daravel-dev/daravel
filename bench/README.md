@@ -321,8 +321,9 @@ the limiter of both sides on one Redis; `DB=pgsql` puts both on one
 PostgreSQL. Every request of scenarios 5 and 14 counts against one
 limiter key (one address, one user). On Redis the limiters of Laravel Go
 and Laravel Rust read the bucket, swap it, and wait after a lost swap, so
-that one key holds them near 6 to 7 thousand req/s whatever the workers (a
-two-second run); Laravel PHP and Daravel increment a counter. Median of three runs, each started with a 1-minute load under
+that one key holds them back whatever the workers: near 6 to 7 thousand
+req/s on the rate limited route (scenario 5) and 3 to 5 thousand in
+scenario 14 (two-second runs); Laravel PHP and Daravel increment a counter. Median of three runs, each started with a 1-minute load under
 2 (1.89 to 1.95), errors 0 throughout, with the lowest and highest run:
 
 | 4 workers, `pgsql` + `redis` | Daravel | Octane | classic | Daravel ÷ Octane |
@@ -339,7 +340,7 @@ With one worker: 5 596 vs 738 req/s (7.6×), 4 578 vs 251 (18.2×) and
   Eloquent sends the `UPDATE` only when the time differs to the second
   from the row it read: 300 requests one after another in 2.3 s wrote the
   benchmark's one token 4 times (Sanctum 4.5.0). Daravel writes it when
-  the row's time is more than a minute old. That is a difference in
+  the row has no time yet or its time is a minute or more old. That is a difference in
   behaviour. Requests that read the row at the same moment each write it:
   in a run of scenario 14 of about four seconds, 64 connections, PostgreSQL,
   the row was written 5 times by Octane with one worker and 19 times with

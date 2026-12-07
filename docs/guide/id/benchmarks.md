@@ -1,4 +1,4 @@
-<!-- source: benchmarks.md sha256:6c817eed6cc2 -->
+<!-- source: benchmarks.md sha256:d0b3e0d91d31 -->
 # Benchmark
 
 Daravel hanya memublikasikan angka bersama skrip yang menghasilkannya,
@@ -112,11 +112,12 @@ worker-nya.
 - Sanctum menyimpan `last_used_at` token di setiap request, yang sampai ke
   database bila detiknya berbeda dari detik di baris yang dibacanya;
   aplikasi Go dan aplikasi Rust mengikuti aturan yang sama, dan Daravel
-  menulisnya bila waktu di baris itu sudah lebih dari satu menit. Request
-  yang membaca baris itu pada saat yang sama masing-masing menulisnya, jadi
-  dengan 64 koneksi pada satu token milik benchmark ini Laravel menulisnya
-  beberapa kali per detik, sedangkan aplikasi Go dan aplikasi Rust beberapa
-  puluh kali per detik.
+  menulisnya bila baris itu belum punya waktu atau waktunya sudah satu menit
+  atau lebih. Request yang membaca baris itu pada saat yang sama
+  masing-masing menulisnya: dengan 64 koneksi pada satu token milik
+  benchmark ini, di PostgreSQL, Laravel menulisnya satu sampai lima kali per
+  detik, sedangkan aplikasi Go dan aplikasi Rust 30 sampai 60 kali per
+  detik.
 - Skenario 5 dan 14 menghitung setiap request pada satu key rate limit
   (satu alamat, satu user).
 - SQLite adalah file di disk yang sama untuk setiap server: driver Daravel
