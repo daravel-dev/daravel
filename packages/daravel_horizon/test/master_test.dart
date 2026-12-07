@@ -224,6 +224,7 @@ void main() {
     Duration killGrace = const Duration(seconds: 10),
     ApplicationFactory factory = masterApp,
     Application? driverApp,
+    Duration crashDelay = const Duration(milliseconds: 50),
   }) => HorizonMaster(
     factory,
     HorizonConfig(
@@ -245,7 +246,7 @@ void main() {
     store: LocalCoordinatorChannel(coordinator),
     failedJobs: app.container.make<QueueManager>().processor.failedJobs,
     onEvent: (event, data) => events.add((event, data)),
-    crashDelay: (_) => const Duration(milliseconds: 50),
+    crashDelay: (_) => crashDelay,
   );
 
   /// What a timed-out wait shows: [extra], the queue's rows (waiting and
@@ -862,6 +863,45 @@ void main() {
       expect(await app.run(() => Queue.size('a')), 0);
       final quarantined = events.firstWhere((e) => e.$1 == 'JobQuarantined');
       expect(quarantined.$2['crashes'], 2);
+      await m.stop(timeout: const Duration(seconds: 20));
+    },
+  );
+
+  test(
+    'a crashed worker of an auto pool is not replaced past maxProcesses once '
+    'an evaluation has filled the pool',
+    timeout: const Timeout(Duration(minutes: 2)),
+    () async {
+      await app.run(() => Queue.push(const Hang('boom'), queue: 'a'));
+      final m = master(
+        const SupervisorPlan(
+          name: SupervisorName('s'),
+          queues: [QueueName('a')],
+          maxProcesses: 1,
+          balanceCooldown: Duration(milliseconds: 300),
+          sleep: Duration(milliseconds: 50),
+        ),
+        // Far longer than an evaluation: the pool is full again when the
+        // delayed replacement is due.
+        crashDelay: const Duration(seconds: 1),
+      );
+      addTearDown(() => m.stop(timeout: const Duration(seconds: 20)));
+      await m.start();
+      await until(
+        () => events.any((e) => e.$1 == 'JobQuarantined'),
+        'the quarantine',
+      );
+      // Past both delayed replacements (one per crash) and an evaluation.
+      var most = 0;
+      final watch = Stopwatch()..start();
+      while (watch.elapsed < const Duration(milliseconds: 2500)) {
+        final live = m.workers('s').where((w) => !w.stopping).length;
+        if (live > most) {
+          most = live;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(most, 1, reason: await diagnosis(m, 's', {'most': most}));
       await m.stop(timeout: const Duration(seconds: 20));
     },
   );

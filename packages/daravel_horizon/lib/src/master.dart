@@ -1302,7 +1302,7 @@ final class HorizonMaster {
       unawaited(w._timedOut ? _afterTimeout(w) : _afterCrash(w));
     }
     if (w.recycling && !_stopping) {
-      unawaited(_spawn(w.plan, w.queues));
+      _replace(w.plan, w.queues);
       return;
     }
     if (_stopping || w.stopping) {
@@ -1311,7 +1311,7 @@ final class HorizonMaster {
     final plan = w.plan;
     if (!crashed) {
       // It ended on its own (max jobs, max time, a restart): replace it.
-      unawaited(_spawn(plan, w.queues));
+      _replace(plan, w.queues);
       return;
     }
     final now = DateTime.now();
@@ -1326,10 +1326,23 @@ final class HorizonMaster {
     _timers.add(
       Timer(delay, () {
         if (!_stopping) {
-          unawaited(_spawn(plan, w.queues));
+          _replace(plan, w.queues);
         }
       }),
     );
+  }
+
+  /// Starts a worker on [queues] in place of one that is gone, unless the
+  /// pool of [plan] already has `maxProcesses` workers: an `auto` pool's
+  /// evaluation may have filled it in the meantime (it counts neither a
+  /// worker that is stopping nor one that is gone). Below that the worker
+  /// is replaced, and an evaluation shrinks the pool by its own rules.
+  void _replace(SupervisorPlan plan, String queues) {
+    final running =
+        _pools[plan.name.value]?.where((w) => !w.stopping).length ?? 0;
+    if (running < plan.maxProcesses) {
+      unawaited(_spawn(plan, queues));
+    }
   }
 
   /// Every worker stops taking jobs (`horizon:pause`).
