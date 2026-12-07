@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/horizon.md`.
-const String pageIdHorizon = r'''<!-- source: horizon.md sha256:a92cadd23657 -->
+const String pageIdHorizon = r'''<!-- source: horizon.md sha256:d7fc4e942f6f -->
 # Horizon (daravel_horizon)
 
 `daravel_horizon` menjalankan queue worker di bawah supervisor, seperti
@@ -257,7 +257,11 @@ database-nya sendiri: hitung `maxProcesses` setiap supervisor ke dalam
   menyelesaikan job yang sedang dijalankannya lalu keluar. Worker yang
   masih berjalan setelah 30 detik dibunuh, dan job yang terpotong dengan
   cara itu tetap ter-reserve paling lama sampai `retry_after`. Perintah itu
-  lalu mencetak `Horizon stopped.`
+  lalu mencetak `Horizon stopped.` dan prosesnya berakhir dengan exit code
+  0. Setelah pembunuhan pada antrean file SQLite
+  ([di bawah](#worker-yang-dibunuh-dan-yang-crash)) perintah itu mencetak
+  alasannya dan berakhir dengan exit code 75, agar manajer proses
+  menjalankannya ulang.
 - **Supervisor yang di-embed** berhenti bersama server. Worker-nya mendapat
   tiga perempat shutdown timeout server
   ([Graceful shutdown](operations.md#graceful-shutdown)) untuk selesai.

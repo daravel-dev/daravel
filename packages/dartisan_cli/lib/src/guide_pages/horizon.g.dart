@@ -247,7 +247,9 @@ database connections: count the `maxProcesses` of every supervisor into the
   worker is told to stop: it finishes the job it runs and exits. Workers
   still running after 30 seconds are killed, and a job cut off that way
   stays reserved until `retry_after` at the latest. The command then prints
-  `Horizon stopped.`
+  `Horizon stopped.` and its process ends with exit code 0. After a kill on
+  a SQLite file queue ([below](#killed-and-crashed-workers)) it prints why
+  instead and ends with exit code 75, for a process manager to restart it.
 - **The embedded supervisor** stops with the server. Its workers get three
   quarters of the server's shutdown timeout
   ([Graceful shutdown](operations.md#graceful-shutdown)) to finish.
