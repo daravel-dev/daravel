@@ -196,7 +196,8 @@ It then decides:
    rest poll every queue in priority order.
 
 `balanceCooldown` is the time between evaluations; there is no other
-cooldown. An evaluation still running when the next is due is skipped.
+cooldown. When an evaluation is still running as the next one falls due,
+the next one is skipped.
 
 When the oldest job of a queue has waited longer than its target, the
 application's events get a `LongWaitDetected` (`connection`, `queue`,
@@ -248,8 +249,11 @@ database connections: count the `maxProcesses` of every supervisor into the
   still running after 30 seconds are killed, and a job cut off that way
   stays reserved until `retry_after` at the latest. The command then prints
   `Horizon stopped.` and its process ends with exit code 0. After a kill on
-  a SQLite file queue ([below](#killed-and-crashed-workers)) it prints why
-  instead and ends with exit code 75, for a process manager to restart it.
+  a SQLite file queue ([below](#killed-and-crashed-workers)) it waits
+  `HORIZON_KILL_GRACE` instead of 30 seconds, prints why it stopped instead
+  and ends with exit code 75, for a process manager to restart it. In
+  1.28.0-rc.1 the process does not end after it has printed that: the
+  process manager has to kill it.
 - **The embedded supervisor** stops with the server. Its workers get three
   quarters of the server's shutdown timeout
   ([Graceful shutdown](operations.md#graceful-shutdown)) to finish.
@@ -267,7 +271,8 @@ master kills the worker once the job has run past its timeout (the plan's
 latest one heartbeat (at least a second) before the queue may hand the job
 to another worker, which is what `QUEUE_RETRY_AFTER` sets. The attempt
 counts. The job is then available again at once, or fails at its next
-reservation when it has no tries left or has `failOnTimeout`.
+reservation when it has no tries left, its `retryUntil` has passed, it has
+reached `maxExceptions` or it has `failOnTimeout`.
 [Attempts, timeouts and `retry_after`](background.md#attempts-timeouts-and-retry_after)
 has the rules, the reservation a running job keeps extending, and the known
 limits.
@@ -288,9 +293,11 @@ limits.
 | The worker went down on its own while it ran a job | Replaced | Available again at once. A job that did this `HORIZON_QUARANTINE_AFTER` times is moved to `failed_jobs` with a `JobQuarantinedException` and leaves its queue; `queue:retry` runs it again |
 | The process passed `HORIZON_MEMORY_LIMIT` | Told to stop, and replaced once it is gone | It finishes |
 
-The replacement of a worker that was killed or went down starts after a
-delay: as many seconds as its supervisor lost workers that way in the last
-minute, and one minute after more than five.
+In a supervisor with `balance` `off` or `simple`, the replacement of a
+worker that was killed or went down starts after a delay: as many seconds
+as the supervisor lost workers that way in the last minute, and one minute
+after more than five. An `auto` supervisor fills its pool again at its next
+evaluation.
 
 A killed isolate leaves its database connections open while the process
 lives. On PostgreSQL, MySQL and MariaDB the master ends those sessions
@@ -396,7 +403,8 @@ replaced, as in the logs.
 ### JSON API
 
 The routes carry Laravel Horizon's names (`horizon.stats.index`, ...);
-`stream` and `retry-all` are additions. Paths are under `HORIZON_PATH/api`.
+`stream` and `retry-all` are additions, and so is `horizon.view`, the route
+of a dashboard tab. Paths are under `HORIZON_PATH/api`.
 
 | Method and path | Answers |
 | :-- | :-- |
@@ -444,10 +452,12 @@ commands every second and writes its status every five; a master silent for
   `HORIZON_STORE` says `database` or `redis`. With the `process` store, a
   dashboard served by another process than the one running Horizon shows
   nothing.
-- **`plans:` run in every environment**, and a plan in `environments:` takes
-  the place of the whole plan of that name. Laravel Horizon starts only the
-  supervisors of the current environment and merges their options over
-  `defaults`.
+- **`plans:` run in every environment**, also in one that `environments:`
+  does not list, and a plan in `environments:` takes the place of the whole
+  plan of that name. Laravel Horizon merges each supervisor of an
+  environment over `defaults` option by option (a supervisor named only in
+  `defaults` runs in every environment it lists) and starts nothing in an
+  environment it does not list.
 - **There is no `config/horizon.php`.** Plans are Dart, the rest is
   `HORIZON_*`. `HorizonConfig` has `trim`, `silenced` and `silencedTags`,
   but no setting and no parameter of `withHorizon` fills them: no job is
@@ -463,6 +473,6 @@ commands every second and writes its status every five; a master silent for
   `HorizonTags.model(user)` writes `User:42` for a model or a `ModelRef`.
 - **The dashboard** has no batches, adds `retry-all` and `stream`, and
   never returns the hidden Context of a payload.
-- **Commands.** `horizon:install`, `horizon:purge` and
+- **Commands.** `horizon:install`, `horizon:purge`, `horizon:listen` and
   `horizon:clear-metrics` do not exist; `horizon:prune` is an addition.
 ''';

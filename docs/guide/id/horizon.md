@@ -1,4 +1,4 @@
-<!-- source: horizon.md sha256:d7fc4e942f6f -->
+<!-- source: horizon.md sha256:75f4f25569f4 -->
 # Horizon (daravel_horizon)
 
 `daravel_horizon` menjalankan queue worker di bawah supervisor, seperti
@@ -254,10 +254,12 @@ database-nya sendiri: hitung `maxProcesses` setiap supervisor ke dalam
   masih berjalan setelah 30 detik dibunuh, dan job yang terpotong dengan
   cara itu tetap ter-reserve paling lama sampai `retry_after`. Perintah itu
   lalu mencetak `Horizon stopped.` dan prosesnya berakhir dengan exit code
-  0. Setelah pembunuhan pada antrean file SQLite
-  ([di bawah](#worker-yang-dibunuh-dan-yang-crash)) perintah itu mencetak
-  alasannya dan berakhir dengan exit code 75, agar manajer proses
-  menjalankannya ulang.
+  0. Setelah pembunuhan pada queue file SQLite
+  ([di bawah](#worker-yang-dibunuh-dan-yang-crash)) perintah itu menunggu
+  `HORIZON_KILL_GRACE`, bukan 30 detik, mencetak alasannya berhenti sebagai
+  gantinya, dan berakhir dengan exit code 75, agar manajer proses
+  menjalankannya ulang. Di 1.28.0-rc.1 prosesnya tidak berakhir setelah
+  mencetak itu: manajer proses harus membunuhnya.
 - **Supervisor yang di-embed** berhenti bersama server. Worker-nya mendapat
   tiga perempat shutdown timeout server
   ([Graceful shutdown](operations.md#graceful-shutdown)) untuk selesai.
@@ -277,7 +279,8 @@ sendiri) ditambah `HORIZON_KILL_GRACE`, dan paling lambat satu heartbeat
 (sedikitnya satu detik) sebelum queue boleh menyerahkan job itu ke worker
 lain, yaitu waktu yang ditentukan `QUEUE_RETRY_AFTER`. Percobaannya tetap
 dihitung. Job itu lalu langsung tersedia lagi, atau gagal pada reservasi
-berikutnya bila percobaannya sudah habis atau punya `failOnTimeout`.
+berikutnya bila percobaannya sudah habis, `retryUntil`-nya sudah lewat,
+sudah mencapai `maxExceptions`, atau punya `failOnTimeout`.
 [Percobaan, timeout, dan `retry_after`](background.md#percobaan-timeout-dan-retry_after)
 memuat aturannya, reservasi yang terus diperpanjang job yang berjalan, dan
 batasan yang diketahui.
@@ -298,9 +301,11 @@ batasan yang diketahui.
 | Worker jatuh sendiri saat menjalankan job | Diganti | Langsung tersedia lagi. Job yang melakukannya `HORIZON_QUARANTINE_AFTER` kali dipindahkan ke `failed_jobs` dengan `JobQuarantinedException` dan keluar dari queue-nya; `queue:retry` menjalankannya lagi |
 | Proses melewati `HORIZON_MEMORY_LIMIT` | Diminta berhenti, dan diganti setelah ia keluar | Diselesaikan |
 
-Pengganti worker yang dibunuh atau jatuh berjalan setelah jeda: sebanyak
-detik jumlah worker yang hilang dengan cara itu dari supervisor-nya dalam
-satu menit terakhir, dan satu menit bila lebih dari lima.
+Pada supervisor dengan `balance` `off` atau `simple`, pengganti worker
+yang dibunuh atau jatuh berjalan setelah jeda: sebanyak detik jumlah worker
+yang hilang dengan cara itu dari supervisor itu dalam satu menit terakhir,
+dan satu menit bila lebih dari lima. Supervisor `auto` mengisi pool-nya
+lagi pada evaluasi berikutnya.
 
 Isolate yang dibunuh meninggalkan koneksi database-nya terbuka selama
 proses hidup. Pada PostgreSQL, MySQL, dan MariaDB master mengakhiri session
@@ -410,7 +415,8 @@ diganti, seperti di log.
 ### JSON API
 
 Route-nya memakai nama Laravel Horizon (`horizon.stats.index`, ...);
-`stream` dan `retry-all` adalah tambahan. Path berada di bawah
+`stream` dan `retry-all` adalah tambahan, begitu pula `horizon.view`,
+route sebuah tab dashboard. Path berada di bawah
 `HORIZON_PATH/api`.
 
 | Method dan path | Jawaban |
@@ -459,10 +465,13 @@ master yang diam selama 15 detik terbaca `inactive`.
   berisi `database` atau `redis`. Dengan store `process`, dashboard yang
   disajikan proses lain dari proses yang menjalankan Horizon tidak
   menampilkan apa pun.
-- **`plans:` berjalan di setiap environment**, dan plan di `environments:`
-  menggantikan seluruh plan dengan nama itu. Laravel Horizon hanya
-  menjalankan supervisor milik environment saat ini dan menggabungkan
-  opsinya di atas `defaults`.
+- **`plans:` berjalan di setiap environment**, juga di environment yang
+  tidak tercantum di `environments:`, dan plan di `environments:`
+  menggantikan seluruh plan dengan nama itu. Laravel Horizon menggabungkan
+  setiap supervisor sebuah environment di atas `defaults` opsi demi opsi
+  (supervisor yang hanya disebut di `defaults` berjalan di setiap
+  environment yang dicantumkannya) dan tidak menjalankan apa pun di
+  environment yang tidak dicantumkannya.
 - **Tidak ada `config/horizon.php`.** Plan ditulis dalam Dart, sisanya
   `HORIZON_*`. `HorizonConfig` punya `trim`, `silenced`, dan
   `silencedTags`, tetapi tidak ada pengaturan maupun parameter
@@ -479,5 +488,5 @@ master yang diam selama 15 detik terbaca `inactive`.
   `HorizonTags.model(user)` menulis `User:42` untuk model atau `ModelRef`.
 - **Dashboard** tidak punya batch, menambahkan `retry-all` dan `stream`,
   dan tidak pernah mengembalikan hidden Context dari payload.
-- **Perintah.** `horizon:install`, `horizon:purge`, dan
+- **Perintah.** `horizon:install`, `horizon:purge`, `horizon:listen`, dan
   `horizon:clear-metrics` tidak ada; `horizon:prune` adalah tambahan.
