@@ -294,6 +294,7 @@ void _throughputTables(
   stdout.writeln(
     '\n## $title\n\n$description Median of $runs run${runs == 1 ? '' : 's'}, '
     'lowest–highest in brackets; p99 is the median of the runs\' p99. '
+    'Errors, where there are any, are of all the runs together. '
     'Laravel classic boots the application for every request, as php-fpm '
     'does, and runs with the larger worker count only.',
   );
@@ -373,7 +374,10 @@ void _overloadTables(
       '[load shedding](https://github.com/daravel-dev/daravel/blob/main/'
       'docs/guide/deployment.md#load-shedding)';
   final openLoop = scenario.startsWith('12-');
-  final median = 'Median of $runs run${runs == 1 ? '' : 's'}.';
+  final median = runs == 1
+      ? 'One run.'
+      : 'Goodput and p99 are the median of $runs runs; refused and errors '
+            'are of all $runs runs together.';
   stdout.writeln(
     openLoop
         ? '\n## Overload, open loop (Daravel, $database)\n\nScenario 2\'s '
@@ -431,7 +435,7 @@ void _curveTables(Map<_Key, _Summary> curve) {
     '\n## Saturation curve\n\nThe same scenario at a growing number of '
     'keep-alive connections. Throughput that stops growing while p99 '
     'climbs is the saturation point; errors are responses ≥ 400 and '
-    'failed connections.',
+    'failed connections. One run at each number of connections.',
   );
   final workers = {for (final k in curve.keys) k.$3}.toList()..sort();
   for (final w in workers) {
