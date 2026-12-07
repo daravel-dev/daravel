@@ -248,8 +248,8 @@ database connections: count the `maxProcesses` of every supervisor into the
   a SQLite file queue ([below](#killed-and-crashed-workers)) it waits
   `HORIZON_KILL_GRACE` instead of 30 seconds, prints why it stopped instead
   and ends with exit code 75, for a process manager to restart it. In
-  1.28.0-rc.1 the process does not end after it has printed that: the
-  process manager has to kill it.
+  1.28.0-rc.1 the process does not end after either message: the process
+  manager has to kill it.
 - **The embedded supervisor** stops with the server. Its workers get three
   quarters of the server's shutdown timeout
   ([Graceful shutdown](operations.md#graceful-shutdown)) to finish.
@@ -292,8 +292,9 @@ limits.
 In a supervisor with `balance` `off` or `simple`, the replacement of a
 worker that was killed or went down starts after a delay: as many seconds
 as the supervisor lost workers that way in the last minute, and one minute
-after more than five. An `auto` supervisor fills its pool again at its next
-evaluation.
+after more than five. An `auto` supervisor does not wait for that delay:
+its next evaluation sizes the pool again from the workers it has left,
+growing it by at most `balanceMaxShift`.
 
 A killed isolate leaves its database connections open while the process
 lives. On PostgreSQL, MySQL and MariaDB the master ends those sessions

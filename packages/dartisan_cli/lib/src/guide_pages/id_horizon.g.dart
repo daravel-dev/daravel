@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/horizon.md`.
-const String pageIdHorizon = r'''<!-- source: horizon.md sha256:75f4f25569f4 -->
+const String pageIdHorizon = r'''<!-- source: horizon.md sha256:c8b80a4eba44 -->
 # Horizon (daravel_horizon)
 
 `daravel_horizon` menjalankan queue worker di bawah supervisor, seperti
@@ -263,7 +263,7 @@ database-nya sendiri: hitung `maxProcesses` setiap supervisor ke dalam
   `HORIZON_KILL_GRACE`, bukan 30 detik, mencetak alasannya berhenti sebagai
   gantinya, dan berakhir dengan exit code 75, agar manajer proses
   menjalankannya ulang. Di 1.28.0-rc.1 prosesnya tidak berakhir setelah
-  mencetak itu: manajer proses harus membunuhnya.
+  pesan mana pun dari keduanya: manajer proses harus membunuhnya.
 - **Supervisor yang di-embed** berhenti bersama server. Worker-nya mendapat
   tiga perempat shutdown timeout server
   ([Graceful shutdown](operations.md#graceful-shutdown)) untuk selesai.
@@ -308,8 +308,9 @@ batasan yang diketahui.
 Pada supervisor dengan `balance` `off` atau `simple`, pengganti worker
 yang dibunuh atau jatuh berjalan setelah jeda: sebanyak detik jumlah worker
 yang hilang dengan cara itu dari supervisor itu dalam satu menit terakhir,
-dan satu menit bila lebih dari lima. Supervisor `auto` mengisi pool-nya
-lagi pada evaluasi berikutnya.
+dan satu menit bila lebih dari lima. Supervisor `auto` tidak menunggu jeda
+itu: evaluasi berikutnya menentukan ukuran pool lagi dari worker yang
+tersisa, dan menambahnya paling banyak `balanceMaxShift`.
 
 Isolate yang dibunuh meninggalkan koneksi database-nya terbuka selama
 proses hidup. Pada PostgreSQL, MySQL, dan MariaDB master mengakhiri session
