@@ -10,6 +10,7 @@ void main() {
   test('the process of the horizon command ends after horizon:terminate, '
       'with the code the command returned', () async {
     final dir = Directory.systemTemp.createTempSync('horizon_exit_');
+    addTearDown(() => dir.deleteSync(recursive: true));
     final run = await runDartScript(
       'test/horizon_command_exit_main.dart',
       environment: {'HORIZON_TEST_DIR': dir.path},
