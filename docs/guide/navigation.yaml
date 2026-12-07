@@ -1,7 +1,7 @@
 # Sidebar of the documentation site, in order. Every guide page must appear
 # here; tool/docs/generate.dart fails on a missing or unknown page.
 - title: Prologue
-  pages: [index, releases, parity, migrating-from-laravel, laravel-coexistence]
+  pages: [index, releases, upgrading, parity, migrating-from-laravel, laravel-coexistence]
 - title: Getting started
   pages: [getting-started, configuration, deployment]
 - title: Architecture
