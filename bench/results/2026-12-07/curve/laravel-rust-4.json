@@ -1,0 +1,120 @@
+{
+  "meta": {
+    "date": "2026-12-07T09:27:21.634443Z",
+    "os": "linux",
+    "cpus": 48,
+    "duration_s": 10,
+    "connections": [
+      16,
+      64,
+      256,
+      1024
+    ]
+  },
+  "results": [
+    {
+      "target": "laravel-rust",
+      "scenario": "1-ping",
+      "isolates": 4,
+      "connections": 16,
+      "requests": 1496452,
+      "errors": 0,
+      "rps": 149588,
+      "p50_us": 96,
+      "p95_us": 130,
+      "p99_us": 518,
+      "server_cores": 3.19
+    },
+    {
+      "target": "laravel-rust",
+      "scenario": "1-ping",
+      "isolates": 4,
+      "connections": 64,
+      "requests": 1764275,
+      "errors": 0,
+      "rps": 176379,
+      "p50_us": 248,
+      "p95_us": 584,
+      "p99_us": 820,
+      "server_cores": 3.48
+    },
+    {
+      "target": "laravel-rust",
+      "scenario": "1-ping",
+      "isolates": 4,
+      "connections": 256,
+      "requests": 1972563,
+      "errors": 0,
+      "rps": 197174,
+      "p50_us": 1046,
+      "p95_us": 2578,
+      "p99_us": 3291,
+      "server_cores": 3.85
+    },
+    {
+      "target": "laravel-rust",
+      "scenario": "1-ping",
+      "isolates": 4,
+      "connections": 1024,
+      "requests": 1492966,
+      "errors": 0,
+      "rps": 148429,
+      "p50_us": 4182,
+      "p95_us": 9636,
+      "p99_us": 19834,
+      "server_cores": 3.03
+    },
+    {
+      "target": "laravel-rust",
+      "scenario": "2-show-json-query",
+      "isolates": 4,
+      "connections": 16,
+      "requests": 569769,
+      "errors": 0,
+      "rps": 56963,
+      "p50_us": 249,
+      "p95_us": 500,
+      "p99_us": 923,
+      "server_cores": 3.56
+    },
+    {
+      "target": "laravel-rust",
+      "scenario": "2-show-json-query",
+      "isolates": 4,
+      "connections": 64,
+      "requests": 605105,
+      "errors": 0,
+      "rps": 60494,
+      "p50_us": 752,
+      "p95_us": 1323,
+      "p99_us": 1824,
+      "server_cores": 3.69
+    },
+    {
+      "target": "laravel-rust",
+      "scenario": "2-show-json-query",
+      "isolates": 4,
+      "connections": 256,
+      "requests": 619857,
+      "errors": 0,
+      "rps": 61942,
+      "p50_us": 3720,
+      "p95_us": 6188,
+      "p99_us": 8090,
+      "server_cores": 3.79
+    },
+    {
+      "target": "laravel-rust",
+      "scenario": "2-show-json-query",
+      "isolates": 4,
+      "connections": 1024,
+      "requests": 583519,
+      "errors": 0,
+      "rps": 57996,
+      "p50_us": 16459,
+      "p95_us": 26351,
+      "p99_us": 43182,
+      "server_cores": 3.66
+    }
+  ]
+}

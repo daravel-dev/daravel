@@ -1,0 +1,104 @@
+{
+  "meta": {
+    "date": "2026-12-07T07:51:24.806625Z",
+    "os": "linux",
+    "cpus": 48,
+    "duration_s": 10,
+    "connections": [
+      64
+    ]
+  },
+  "results": [
+    {
+      "target": "laravel-go",
+      "scenario": "1-ping",
+      "isolates": 4,
+      "connections": 64,
+      "requests": 720288,
+      "errors": 0,
+      "rps": 71696,
+      "p50_us": 375,
+      "p95_us": 2105,
+      "p99_us": 3451,
+      "server_cores": 3.28
+    },
+    {
+      "target": "laravel-go",
+      "scenario": "2-show-json-query",
+      "isolates": 4,
+      "connections": 64,
+      "requests": 273858,
+      "errors": 0,
+      "rps": 27375,
+      "p50_us": 910,
+      "p95_us": 5106,
+      "p99_us": 16441,
+      "server_cores": 3.61
+    },
+    {
+      "target": "laravel-go",
+      "scenario": "3-store-validate-insert",
+      "isolates": 4,
+      "connections": 64,
+      "requests": 66336,
+      "errors": 0,
+      "rps": 6556,
+      "p50_us": 4475,
+      "p95_us": 18927,
+      "p99_us": 39231,
+      "server_cores": 2.12
+    },
+    {
+      "target": "laravel-go",
+      "scenario": "4-eager-loading",
+      "isolates": 4,
+      "connections": 64,
+      "requests": 41130,
+      "errors": 0,
+      "rps": 4108,
+      "p50_us": 11021,
+      "p95_us": 20565,
+      "p99_us": 25998,
+      "server_cores": 3.7
+    },
+    {
+      "target": "laravel-go",
+      "scenario": "5-throttled",
+      "isolates": 4,
+      "connections": 64,
+      "requests": 596823,
+      "errors": 0,
+      "rps": 59662,
+      "p50_us": 471,
+      "p95_us": 2461,
+      "p99_us": 4140,
+      "server_cores": 3.44
+    },
+    {
+      "target": "laravel-go",
+      "scenario": "14-token-throttle-cache",
+      "isolates": 4,
+      "connections": 64,
+      "requests": 176428,
+      "errors": 0,
+      "rps": 17635,
+      "p50_us": 1860,
+      "p95_us": 7287,
+      "p99_us": 17172,
+      "server_cores": 3.71
+    },
+    {
+      "target": "laravel-go",
+      "scenario": "6-login-hash",
+      "isolates": 4,
+      "connections": 64,
+      "requests": 733,
+      "errors": 0,
+      "rps": 70,
+      "p50_us": 685739,
+      "p95_us": 995210,
+      "p99_us": 1335152,
+      "server_cores": 3.99
+    }
+  ]
+}

@@ -1,0 +1,52 @@
+{
+  "meta": {
+    "date": "2026-12-07T09:15:58.924114Z",
+    "os": "linux",
+    "cpus": 48,
+    "duration_s": 10,
+    "connections": [
+      64
+    ]
+  },
+  "results": [
+    {
+      "target": "laravel-go",
+      "scenario": "2-show-json-query",
+      "isolates": 4,
+      "connections": 64,
+      "requests": 258219,
+      "errors": 0,
+      "rps": 25628,
+      "p50_us": 1492,
+      "p95_us": 4301,
+      "p99_us": 6087,
+      "server_cores": 2.87
+    },
+    {
+      "target": "laravel-go",
+      "scenario": "3-store-validate-insert",
+      "isolates": 4,
+      "connections": 64,
+      "requests": 83557,
+      "errors": 0,
+      "rps": 8349,
+      "p50_us": 4579,
+      "p95_us": 13732,
+      "p99_us": 20208,
+      "server_cores": 2.38
+    },
+    {
+      "target": "laravel-go",
+      "scenario": "4-eager-loading",
+      "isolates": 4,
+      "connections": 64,
+      "requests": 38463,
+      "errors": 0,
+      "rps": 3842,
+      "p50_us": 11679,
+      "p95_us": 22361,
+      "p99_us": 28293,
+      "server_cores": 2.99
+    }
+  ]
+}

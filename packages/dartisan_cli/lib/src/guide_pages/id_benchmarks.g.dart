@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/benchmarks.md`.
 const String pageIdBenchmarks =
-    r'''<!-- source: benchmarks.md sha256:d0b3e0d91d31 -->
+    r'''<!-- source: benchmarks.md sha256:383b1ecb7ea9 -->
 # Benchmark
 
 Daravel hanya memublikasikan angka bersama skrip yang menghasilkannya,
@@ -63,6 +63,11 @@ lalu menulis hasilnya ke `bench/results/<tanggal>-<host>/`:
    virtualisasi, CPU governor, kernel, Docker, digest image Dart, PHP,
    FrankenPHP, Laravel, Octane, Laravel Go, Laravel Rust, PostgreSQL, oha,
    commit, serta beban dan container yang berjalan di mesin sebelum run.
+   Salinan yang dipublikasikan di repositori ini hanya diberi nama
+   tanggalnya dan memuat perangkat lunak, pengaturan, dan CPU tiap sisi;
+   CPU disebut dengan keluarga, jumlah core, dan jumlah thread-nya, beserta
+   apakah mesinnya tervirtualisasi, tanpa memori, governor, kernel, versi
+   Docker, serta beban dan container sebelum run.
 2. **Lima run** untuk setiap skenario, masing-masing 10 detik setelah
    pemanasan 2 detik, dengan 64 koneksi keep-alive. Tabelnya memuat median,
    dengan run terendah dan tertinggi di sampingnya, sehingga satu run yang
@@ -70,7 +75,7 @@ lalu menulis hasilnya ke `bench/results/<tanggal>-<host>/`:
    memuat jumlah core yang disibukkan setiap server: waktu CPU-nya dibagi
    lamanya beban.
 3. **PostgreSQL**: skenario yang menjalankan query (2 sampai 4, serta
-   overload dari skenario 11), juga lima run, terhadap server PostgreSQL 17
+   overload dari skenario 11 dan 12), juga lima run, terhadap server PostgreSQL 17
    yang baru.
 4. **Overload**: Daravel saja (Laravel tidak punya padanannya) dibanjiri
    512 koneksi pada endpoint skenario 2, tanpa batas, dengan
@@ -135,8 +140,51 @@ Dua perbedaan pertama menguntungkan Laravel.
 
 ### Run yang dipublikasikan
 
-Belum ada. Run di mesin khusus akan dicantumkan di sini beserta
-lingkungannya, tabelnya, dan tautan ke data mentahnya di `bench/results/`.
+**2026-12-07**: [laporan](https://github.com/daravel-dev/daravel/blob/main/bench/results/2026-12-07/report.md)
+dan data mentah di
+[`bench/results/2026-12-07/`](https://github.com/daravel-dev/daravel/tree/main/bench/results/2026-12-07).
+AMD EPYC, 24 core / 48 thread, bare metal; server di CPU 4–7, pembangkit
+beban di CPU 8–23 dan 32–47. Mesinnya tidak dipakai khusus untuk run ini:
+proses lain bisa berjalan di core yang sama. Daravel 1.27.15, lima run
+10 detik per skenario.
+
+Empat worker, 64 koneksi, median dari lima run:
+
+| Skenario | Daravel | Laravel Octane | Laravel classic | Laravel Go | Laravel Rust |
+| :-- | --: | --: | --: | --: | --: |
+| `GET /ping` | 47 914 req/s | 5 244 req/s | 2 153 req/s | 72 078 req/s | 174 270 req/s |
+| JSON + satu query | 27 425 req/s | 3 894 req/s | 1 368 req/s | 27 417 req/s | 62 004 req/s |
+| validasi + insert | 3 374 req/s | 2 412 req/s | 1 090 req/s | 6 565 req/s | 8 246 req/s |
+| eager loading (20 post) | 3 887 req/s | 908 req/s | 594 req/s | 4 122 req/s | 1 605 req/s |
+| route dengan rate limit | 39 985 req/s | 4 140 req/s | 1 896 req/s | 59 909 req/s | 123 083 req/s |
+| token + rate limit + cache | 13 825 req/s | 2 499 req/s | 1 065 req/s | 17 626 req/s | 31 904 req/s |
+| login (bcrypt) | 80 req/s | 78 req/s | 75 req/s | 70 req/s | 68 req/s |
+| PostgreSQL: JSON + satu query | 13 605 req/s | 3 193 req/s | 491 req/s | 25 695 req/s | 37 659 req/s |
+| PostgreSQL: validasi + insert | 5 978 req/s | 2 055 req/s | 444 req/s | 8 349 req/s | 10 242 req/s |
+| PostgreSQL: eager loading | 1 006 req/s | 804 req/s | 311 req/s | 3 843 req/s | 7 043 req/s |
+
+Yang ditunjukkan run ini:
+
+- Dengan empat worker di SQLite, throughput Daravel 4,3 sampai 9,7 kali Octane, kecuali
+  validasi + insert (1,4 kali) dan login, yang dibatasi hashing.
+- Dengan empat worker, Laravel Go dan Laravel Rust, keduanya beta, lebih
+  cepat daripada Daravel di sebagian besar skenario. Di SQLite, Laravel Go setara pada JSON + satu
+  query, Laravel Rust lebih lambat pada eager loading, dan keduanya lebih
+  lambat pada login; di PostgreSQL keduanya 1,4 sampai 7 kali Daravel, dan
+  eager loading Daravel 1,3 kali Octane.
+- Load shedding pada laju kedatangan tetap di atas kapasitas (skenario
+  12), di PostgreSQL dengan satu worker: di setiap run 60% sampai 65% dari
+  request yang dijawab ditolak dengan `503` dan tidak ada yang gagal, dan
+  p99 request yang berhasil 19 sampai 42 ms di empat dari lima run serta
+  1,2 sampai 1,3 detik di run kelima; tanpa batas, median p99-nya 6,5
+  detik. Dengan empat worker, 53% sampai 54% dari request yang dijawab
+  ditolak, median p99 masih sekitar 3,5 detik, dan setiap run mencatat
+  17 000 sampai 20 000 error. Di SQLite tidak ada run yang menolak lebih
+  dari 1,8%, dan setiap run mencatat lebih dari 20 000 error: belum ada
+  penjelasannya.
+- Setiap titik kurva saturasi adalah satu run. `GET /ping` Daravel pada
+  1 024 koneksi memberi 17 792 req/s; tiga ulangan titik itu saja
+  sesudahnya, dari pohon yang sama, memberi 29 530 sampai 29 939 req/s.
 
 ### Run indikatif
 
