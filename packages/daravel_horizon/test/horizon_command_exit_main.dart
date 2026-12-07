@@ -51,9 +51,11 @@ Future<int?> dartisan(List<String> args) {
   return runner.run(args);
 }
 
-/// Ends a process that is still there [seconds] after `main` returned, with
-/// a code of its own. An isolate, not a timer: a pending timer would itself
-/// keep the main isolate alive.
+/// Ends a process whose main isolate is still there [seconds] after `main`
+/// returned, with a code of its own. An isolate, not a timer: a pending
+/// timer would itself keep the main isolate alive. The VM waits for this
+/// isolate's sleep once it has begun, so a run whose main isolate has ended
+/// can take up to [seconds] longer; its exit code is then `main`'s.
 void watchdog(int seconds) {
   sleep(Duration(seconds: seconds));
   stderr.writeln('still running $seconds s after main returned');
@@ -75,8 +77,16 @@ Future<void> main() async {
     }
     await Future<void>.delayed(const Duration(milliseconds: 100));
   }
-  await dartisan(['horizon:terminate', '--wait']);
-  final code = await running;
+  // Bounded: this process is not one the test can stop.
+  const limit = Duration(seconds: 60);
+  final int? code;
+  try {
+    await dartisan(['horizon:terminate', '--wait']).timeout(limit);
+    code = await running.timeout(limit);
+  } on TimeoutException {
+    stderr.writeln('horizon did not stop within ${limit.inSeconds} s');
+    exit(5);
+  }
   stdout.writeln('horizon returned $code');
   await stdout.flush();
   await Isolate.spawn(watchdog, 10);
