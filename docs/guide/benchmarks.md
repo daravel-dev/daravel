@@ -105,10 +105,11 @@ four cores whatever a server runs outside its workers.
 - Sanctum saves the token's `last_used_at` on every request, which reaches
   the database when the second differs from the one in the row it read; the
   Go and the Rust application follow the same rule, and Daravel writes it
-  when the row's time is more than a minute old. Requests that read the row
-  at the same moment each write it, so with 64 connections on the
-  benchmark's one token Laravel writes it a few times a second and the Go
-  and the Rust application some tens of times a second.
+  when the row has no time yet or its time is a minute or more old.
+  Requests that read the row at the same moment each write it: with 64
+  connections on the benchmark's one token, on PostgreSQL, Laravel wrote it
+  one to five times a second and the Go and the Rust application 30 to 60
+  times a second.
 - Scenarios 5 and 14 count every request against one rate limit key (one
   address, one user).
 - SQLite is a file on the same disk for every server: Daravel's and
