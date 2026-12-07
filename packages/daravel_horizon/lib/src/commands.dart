@@ -165,40 +165,40 @@ final class HorizonCommand extends DaravelCommand {
         ].join(' '),
       );
     }
-    final master = HorizonMaster(
-      createApp,
-      config,
-      driver: queues.connection,
-      logger: app.logger,
-      coordinator: coordinator?.listen(),
-      store: channel,
-      horizonStore: horizonStoreOf(app.container),
-      failedJobs: queues.processor.failedJobs,
-      signals: queues.signalStore,
-      name: _name(app),
-      onEvent: horizonEvents(app),
-      failsAfterTimeout: queues.processor.failsAfterTimeout,
-      onTerminate: () {
-        if (!done.isCompleted) {
-          done.complete();
-        }
-      },
-      restartAfterKill: policy.restartAfterKill,
-      terminateSession: policy.terminate,
-      workerIdleTransactionTimeout: policy.idleTransactionTimeout,
-      idleLease: HorizonConfig.idleLease(
-        config.heartbeat,
-        sqliteBusyTimeout: HorizonConfig.sqliteBusyTimeout(app.config),
-      ),
-      onRestartNeeded: () {
-        // EX_TEMPFAIL: restart this process, which frees the locks.
-        code = 75;
-        if (!done.isCompleted) {
-          done.complete();
-        }
-      },
-    );
     try {
+      final master = HorizonMaster(
+        createApp,
+        config,
+        driver: queues.connection,
+        logger: app.logger,
+        coordinator: coordinator?.listen(),
+        store: channel,
+        horizonStore: horizonStoreOf(app.container),
+        failedJobs: queues.processor.failedJobs,
+        signals: queues.signalStore,
+        name: _name(app),
+        onEvent: horizonEvents(app),
+        failsAfterTimeout: queues.processor.failsAfterTimeout,
+        onTerminate: () {
+          if (!done.isCompleted) {
+            done.complete();
+          }
+        },
+        restartAfterKill: policy.restartAfterKill,
+        terminateSession: policy.terminate,
+        workerIdleTransactionTimeout: policy.idleTransactionTimeout,
+        idleLease: HorizonConfig.idleLease(
+          config.heartbeat,
+          sqliteBusyTimeout: HorizonConfig.sqliteBusyTimeout(app.config),
+        ),
+        onRestartNeeded: () {
+          // EX_TEMPFAIL: restart this process, which frees the locks.
+          code = 75;
+          if (!done.isCompleted) {
+            done.complete();
+          }
+        },
+      );
       await master.start();
       stdout.writeln(
         'Horizon started: ${[for (final p in config.plans) p.name.value].join(', ')}.',

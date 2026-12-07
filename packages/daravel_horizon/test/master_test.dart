@@ -927,7 +927,8 @@ void main() {
               sleep: Duration(milliseconds: 50),
             ),
           ],
-          heartbeat: const Duration(milliseconds: 100),
+          // As the `master` helper above: an idle lease a loaded runner keeps.
+          heartbeat: const Duration(milliseconds: 500),
         ),
         driver: (c) => app.container.make<QueueManager>().connection(c),
         logger: Logger(minimumLevel: LogLevel.critical),
