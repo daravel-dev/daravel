@@ -53,7 +53,7 @@ switching to `daravel_redis` when you scale horizontally across nodes.
 > This README describes `main`. What `main` has and the stable release on pub.dev does not
 > have yet (the typed columns, relations and requests, `daravel_mcp`, the analyzer plugin and
 > more) is listed in the [roadmap](#roadmap). It is on pub.dev as the release candidate
-> `1.28.0-rc.1`: to try it, name `^1.28.0-rc.1` for `daravel` and for every other Daravel
+> `1.28.0-rc.2`: to try it, name `^1.28.0-rc.2` for `daravel` and for every other Daravel
 > package the application uses. `daravel_mcp`, `daravel_horizon` and `daravel_reverb` are on
 > pub.dev in the candidate only, so adding one of them to an application on 1.27 moves
 > `daravel` to the candidate as well, without `pubspec.yaml` naming it.
@@ -157,7 +157,7 @@ Daravel keeps Laravel's names and semantics and adapts only the syntax to Dart. 
 except the first and the job is compiled and run by the test suite, which fails when one of those
 cells differs from the code it ran. The cells show `main`: the typed names (`User.cols`, `User.rels`,
 `createWith`, `Mw.*`, `postValidated` with its typed input) and `daravel_mcp` come with 1.28, and
-on pub.dev they are in its release candidate only (`1.28.0-rc.1`). Column names, relation paths,
+on pub.dev they are in its release candidate only (`1.28.0-rc.2`). Column names, relation paths,
 the `Mw.*` middleware and the fields of a request are checked by the compiler: a misspelt one does
 not compile.
 The names that stay strings (`'roles'` in `sync`, the limiter `'posts'`) are checked when they are
@@ -700,7 +700,7 @@ created lib/app/http/resources/post_resource.dart
 | :-- | :-- | :-- |
 | **0 & 1** | Core foundation, HTTP hardening, radix router, validation, SQLite/PostgreSQL/MySQL query builder & ORM, migrations/factories, Sanctum/JWT/Gate auth, multi-isolate supervisor & coordinator, events/queues/scheduler, OpenAPI 3.1, CLI generators, conformance & security suites → **1.0.0** | ✅ done |
 | **1.x** | Localization, feature flags, SSE & WebSockets, `client:flutter`, `dartisan mcp:serve`, `adopt` & `route:diff`, SQLite WAL replication, Redis/Valkey, S3, sessions/CSRF, Scout (full-text search), Pulse, Log Viewer, Permissions, Activity Log, Media Library, Excel, Payments, LiveKit, Google, Teorion, Teobiefy; latest **<!-- release -->1.27.15<!-- /release -->** | ✅ done |
-| **Next (`1.28`)** | Already in `main`, on pub.dev as the release candidate `1.28.0-rc.1`: typed columns, relations and requests (`Model.cols`, `Model.rels`, `createWith`, `FormRequest<T>` and `request:sync`, `Mw.*`, `Routes.*` and `names:sync`), SIMD vector rerank in Scout, `daravel_mcp` (`laravel/mcp` servers over Streamable HTTP & stdio), `daravel_horizon` (isolate queue supervisor & dashboard), `daravel_reverb` & `daravel_reverb_client` (standalone Pusher server & Dart/Flutter Echo client), `daravel_lints_plugin` (live IDE analyzer plugin) | release candidate |
+| **Next (`1.28`)** | Already in `main`, on pub.dev as the release candidate `1.28.0-rc.2`: typed columns, relations and requests (`Model.cols`, `Model.rels`, `createWith`, `FormRequest<T>` and `request:sync`, `Mw.*`, `Routes.*` and `names:sync`), SIMD vector rerank in Scout, `daravel_mcp` (`laravel/mcp` servers over Streamable HTTP & stdio), `daravel_horizon` (isolate queue supervisor & dashboard), `daravel_reverb` & `daravel_reverb_client` (standalone Pusher server & Dart/Flutter Echo client), `daravel_lints_plugin` (live IDE analyzer plugin) | release candidate |
 | **DX & Tooling** | Zero-boilerplate `part` codegen (`*.daravel.dart`) for ultra-clean model/request files, primary constructors in stubs, `fix_data.yaml` auto-migrations, and sub-second cached `dartisan` & MCP launcher | planned |
 | **Runtime & Ecosystem** | Streaming outbound `Http` client v2 (streams, multipart & end-to-end `CancellationToken` for AI/LLM proxies), `daravel_otel` (OpenTelemetry `traceparent`), `daravel_socialite`, `daravel_telescope`, and pure micro-kernel driver split (`2.0`) | planned |
 
