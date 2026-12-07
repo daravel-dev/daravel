@@ -56,14 +56,18 @@ writes the results into `bench/results/<date>-<host>/`:
    virtualisation, CPU governor, kernel, Docker, the digest of the Dart
    image, PHP, FrankenPHP, Laravel, Octane, Laravel Go, Laravel Rust,
    PostgreSQL, oha, the commit, and the load and containers on the machine
-   before the run.
+   before the run. A copy published in this repository is named by its
+   date only and keeps the software, the settings and the CPUs of each
+   side; it names the CPU by family, cores and threads, says whether the
+   machine is virtualised, and leaves out the memory, the governor, the
+   kernel, the Docker version and the load and containers before the run.
 2. **Five runs** of every scenario, 10 seconds each after a 2-second
    warm-up, at 64 keep-alive connections. A table gives the median, with the
    lowest and highest run beside it, so one noisy run shows as spread
    instead of moving the number. A second table gives the cores each
    server kept busy: its CPU time over the time of the load.
-3. **PostgreSQL**: the scenarios that query (2 to 4, and the overload of
-   scenario 11), five runs again, against a fresh PostgreSQL 17 server.
+3. **PostgreSQL**: the scenarios that query (2 to 4, and the overloads of
+   scenarios 11 and 12), five runs again, against a fresh PostgreSQL 17 server.
 4. **Overload**: Daravel alone (Laravel has no equivalent) flooded with
    512 connections on scenario 2's endpoint, without a limit, with
    `HTTP_MAX_IN_FLIGHT` and with `HTTP_MAX_QUEUE_DELAY` added
@@ -123,8 +127,50 @@ The first two favour Laravel.
 
 ### Published runs
 
-None yet. A run on a dedicated machine is listed here with its
-environment, its tables and a link to its raw data in `bench/results/`.
+**2026-12-07**: [report](https://github.com/daravel-dev/daravel/blob/main/bench/results/2026-12-07/report.md)
+and raw data in
+[`bench/results/2026-12-07/`](https://github.com/daravel-dev/daravel/tree/main/bench/results/2026-12-07).
+An AMD EPYC, 24 cores / 48 threads, bare metal; the servers on CPUs 4–7,
+the load generators on CPUs 8–23 and 32–47. The machine was not given to the
+run alone: other processes could run on the same cores. Daravel 1.27.15,
+five runs of 10 seconds per scenario.
+
+Four workers, 64 connections, median of the five runs:
+
+| Scenario | Daravel | Laravel Octane | Laravel classic | Laravel Go | Laravel Rust |
+| :-- | --: | --: | --: | --: | --: |
+| `GET /ping` | 47 914 req/s | 5 244 req/s | 2 153 req/s | 72 078 req/s | 174 270 req/s |
+| JSON + one query | 27 425 req/s | 3 894 req/s | 1 368 req/s | 27 417 req/s | 62 004 req/s |
+| validation + insert | 3 374 req/s | 2 412 req/s | 1 090 req/s | 6 565 req/s | 8 246 req/s |
+| eager loading (20 posts) | 3 887 req/s | 908 req/s | 594 req/s | 4 122 req/s | 1 605 req/s |
+| rate limited route | 39 985 req/s | 4 140 req/s | 1 896 req/s | 59 909 req/s | 123 083 req/s |
+| token + rate limit + cache | 13 825 req/s | 2 499 req/s | 1 065 req/s | 17 626 req/s | 31 904 req/s |
+| login (bcrypt) | 80 req/s | 78 req/s | 75 req/s | 70 req/s | 68 req/s |
+| PostgreSQL: JSON + one query | 13 605 req/s | 3 193 req/s | 491 req/s | 25 695 req/s | 37 659 req/s |
+| PostgreSQL: validation + insert | 5 978 req/s | 2 055 req/s | 444 req/s | 8 349 req/s | 10 242 req/s |
+| PostgreSQL: eager loading | 1 006 req/s | 804 req/s | 311 req/s | 3 843 req/s | 7 043 req/s |
+
+What the run shows:
+
+- With four workers on SQLite, Daravel served 4.3 to 9.7 times Octane's throughput, except
+  validation + insert (1.4 times) and login, which hashing bounds.
+- With four workers, Laravel Go and Laravel Rust, both betas, were faster
+  than Daravel in most scenarios. On SQLite, Laravel Go was level on JSON + one query,
+  Laravel Rust was slower on eager loading, and both were slower on login;
+  on PostgreSQL both were 1.4 to 7 times Daravel, and Daravel's eager
+  loading was 1.3 times Octane's.
+- Load shedding at a fixed arrival rate above capacity (scenario 12), on
+  PostgreSQL with one worker: in every run 60% to 65% of the answered
+  requests were refused with `503` and none failed, and the p99 of the
+  successful ones was 19 to 42 ms in four runs of five and 1.2 to 1.3 s in
+  the fifth; without a limit the median p99 was 6.5 s. With four workers
+  it refused 53% to 54% of the answered requests, the median p99 was still
+  about 3.5 s, and every run had 17 000 to 20 000 errors. On SQLite no run
+  refused more than 1.8%, and every run had more than 20 000 errors: not
+  explained yet.
+- Each point of the saturation curve is one run. Daravel's `GET /ping` at
+  1 024 connections gave 17 792 req/s; three repeats of that point alone
+  afterwards, from the same tree, gave 29 530 to 29 939 req/s.
 
 ### Indicative run
 
