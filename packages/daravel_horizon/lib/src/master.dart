@@ -243,9 +243,6 @@ final class HorizonMaster {
   final Map<String, List<HorizonWorker>> _pools = {};
   final Map<String, ScalingState> _states = {};
   final Map<String, int> _next = {};
-
-  /// The number of workers [_resize] last gave each plan.
-  final Map<String, int> _targets = {};
   final Map<String, List<DateTime>> _crashes = {};
   final List<Timer> _timers = [];
   final ReceivePort _reports = ReceivePort();
@@ -580,7 +577,6 @@ final class HorizonMaster {
     List<String> assignments,
   ) async {
     final pool = _pools[plan.name.value]!;
-    _targets[plan.name.value] = total;
     final live = [
       for (final w in pool)
         if (!w.stopping) w,
@@ -1337,13 +1333,14 @@ final class HorizonMaster {
   }
 
   /// Starts a worker on [queues] in place of one that is gone, unless the
-  /// pool of [plan] already has the workers [_resize] last gave it: an
-  /// `auto` pool's evaluation may have filled it in the meantime (it counts
-  /// neither a worker that is stopping nor one that is gone).
+  /// pool of [plan] already has `maxProcesses` workers: an `auto` pool's
+  /// evaluation may have filled it in the meantime (it counts neither a
+  /// worker that is stopping nor one that is gone). Below that the worker
+  /// is replaced, and an evaluation shrinks the pool by its own rules.
   void _replace(SupervisorPlan plan, String queues) {
-    final name = plan.name.value;
-    final running = _pools[name]?.where((w) => !w.stopping).length ?? 0;
-    if (running < (_targets[name] ?? 0)) {
+    final running =
+        _pools[plan.name.value]?.where((w) => !w.stopping).length ?? 0;
+    if (running < plan.maxProcesses) {
       unawaited(_spawn(plan, queues));
     }
   }
