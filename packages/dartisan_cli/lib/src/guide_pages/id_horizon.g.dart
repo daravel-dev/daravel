@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/horizon.md`.
-const String pageIdHorizon = r'''<!-- source: horizon.md sha256:6d72683deff9 -->
+const String pageIdHorizon = r'''<!-- source: horizon.md sha256:ef8317ab97f4 -->
 # Horizon (daravel_horizon)
 
 `daravel_horizon` menjalankan queue worker di bawah supervisor, seperti
@@ -42,15 +42,15 @@ dart pub add daravel_horizon      # atau: dartisan pub:add horizon
 ```
 
 `daravel_horizon` hadir bersama 1.28. Sampai 1.28.0 terbit, di pub.dev
-paket ini baru ada sebagai kandidat rilis: tulis `^1.28.0-rc.1` untuk paket
+paket ini baru ada sebagai kandidat rilis: tulis `^1.28.0-rc.2` untuk paket
 ini, untuk `daravel`, dan untuk setiap paket Daravel lain yang dipakai
 aplikasi.
 
 ```yaml
 dependencies:
-  daravel: ^1.28.0-rc.1
-  daravel_horizon: ^1.28.0-rc.1
-  dartisan_cli: ^1.28.0-rc.1
+  daravel: ^1.28.0-rc.2
+  daravel_horizon: ^1.28.0-rc.2
+  dartisan_cli: ^1.28.0-rc.2
 ```
 
 `withHorizon` mendaftarkan supervisor, store, dan dashboard, dan
