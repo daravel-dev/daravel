@@ -1,0 +1,104 @@
+{
+  "meta": {
+    "date": "2026-12-07T07:23:59.913428Z",
+    "os": "linux",
+    "cpus": 48,
+    "duration_s": 10,
+    "connections": [
+      64
+    ]
+  },
+  "results": [
+    {
+      "target": "laravel-rust",
+      "scenario": "1-ping",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 586261,
+      "errors": 0,
+      "rps": 58255,
+      "p50_us": 819,
+      "p95_us": 942,
+      "p99_us": 1564,
+      "server_cores": 0.98
+    },
+    {
+      "target": "laravel-rust",
+      "scenario": "2-show-json-query",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 321393,
+      "errors": 0,
+      "rps": 32128,
+      "p50_us": 1574,
+      "p95_us": 1761,
+      "p99_us": 2227,
+      "server_cores": 1.58
+    },
+    {
+      "target": "laravel-rust",
+      "scenario": "3-store-validate-insert",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 72195,
+      "errors": 0,
+      "rps": 7195,
+      "p50_us": 5662,
+      "p95_us": 9422,
+      "p99_us": 37485,
+      "server_cores": 1.38
+    },
+    {
+      "target": "laravel-rust",
+      "scenario": "4-eager-loading",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 19839,
+      "errors": 0,
+      "rps": 1979,
+      "p50_us": 24326,
+      "p95_us": 26424,
+      "p99_us": 27400,
+      "server_cores": 2.75
+    },
+    {
+      "target": "laravel-rust",
+      "scenario": "5-throttled",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 437910,
+      "errors": 0,
+      "rps": 43775,
+      "p50_us": 1123,
+      "p95_us": 1203,
+      "p99_us": 1809,
+      "server_cores": 1.0
+    },
+    {
+      "target": "laravel-rust",
+      "scenario": "14-token-throttle-cache",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 172558,
+      "errors": 0,
+      "rps": 17248,
+      "p50_us": 2715,
+      "p95_us": 3273,
+      "p99_us": 3436,
+      "server_cores": 1.72
+    },
+    {
+      "target": "laravel-rust",
+      "scenario": "6-login-hash",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 713,
+      "errors": 0,
+      "rps": 68,
+      "p50_us": 694711,
+      "p95_us": 864697,
+      "p99_us": 1074380,
+      "server_cores": 3.99
+    }
+  ]
+}

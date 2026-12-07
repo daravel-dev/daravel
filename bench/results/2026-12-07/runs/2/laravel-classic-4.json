@@ -1,0 +1,104 @@
+{
+  "meta": {
+    "date": "2026-12-07T07:33:53.568575Z",
+    "os": "linux",
+    "cpus": 48,
+    "duration_s": 10,
+    "connections": [
+      64
+    ]
+  },
+  "results": [
+    {
+      "target": "laravel-classic",
+      "scenario": "1-ping",
+      "isolates": 4,
+      "connections": 64,
+      "requests": 21631,
+      "errors": 0,
+      "rps": 2158,
+      "p50_us": 21941,
+      "p95_us": 28510,
+      "p99_us": 32300,
+      "server_cores": 3.96
+    },
+    {
+      "target": "laravel-classic",
+      "scenario": "2-show-json-query",
+      "isolates": 4,
+      "connections": 64,
+      "requests": 13733,
+      "errors": 0,
+      "rps": 1368,
+      "p50_us": 34802,
+      "p95_us": 41058,
+      "p99_us": 44540,
+      "server_cores": 3.97
+    },
+    {
+      "target": "laravel-classic",
+      "scenario": "3-store-validate-insert",
+      "isolates": 4,
+      "connections": 64,
+      "requests": 10957,
+      "errors": 0,
+      "rps": 1091,
+      "p50_us": 43328,
+      "p95_us": 51942,
+      "p99_us": 58121,
+      "server_cores": 3.88
+    },
+    {
+      "target": "laravel-classic",
+      "scenario": "4-eager-loading",
+      "isolates": 4,
+      "connections": 64,
+      "requests": 5991,
+      "errors": 0,
+      "rps": 594,
+      "p50_us": 80560,
+      "p95_us": 87677,
+      "p99_us": 92115,
+      "server_cores": 3.99
+    },
+    {
+      "target": "laravel-classic",
+      "scenario": "5-throttled",
+      "isolates": 4,
+      "connections": 64,
+      "requests": 19087,
+      "errors": 0,
+      "rps": 1904,
+      "p50_us": 24999,
+      "p95_us": 31162,
+      "p99_us": 35090,
+      "server_cores": 3.97
+    },
+    {
+      "target": "laravel-classic",
+      "scenario": "14-token-throttle-cache",
+      "isolates": 4,
+      "connections": 64,
+      "requests": 10771,
+      "errors": 0,
+      "rps": 1072,
+      "p50_us": 44564,
+      "p95_us": 50473,
+      "p99_us": 54284,
+      "server_cores": 3.98
+    },
+    {
+      "target": "laravel-classic",
+      "scenario": "6-login-hash",
+      "isolates": 4,
+      "connections": 64,
+      "requests": 793,
+      "errors": 0,
+      "rps": 75,
+      "p50_us": 641791,
+      "p95_us": 668168,
+      "p99_us": 679651,
+      "server_cores": 3.99
+    }
+  ]
+}

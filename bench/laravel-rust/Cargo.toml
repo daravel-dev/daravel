@@ -1,0 +1,31 @@
+# The benchmark endpoints of bench/lib/bench_app.dart on Laravel Rust
+# (https://github.com/laravel/rust-framework), built by ./Dockerfile.
+#
+# It follows the application `laravel new --rust` creates
+# (https://github.com/laravel/rust), without its front end: no Node.js, Vite
+# or Inertia pages, no session guard, migrations, queue or mail settings, and
+# without the `sqs` feature.
+[package]
+name = "bench-laravel-rust"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+# The framework imports the application under this name.
+[lib]
+name = "app"
+
+[dependencies]
+# One exact version: releases before 1.0 may change the API. `redis` is for
+# the cache and the rate limiter on Redis (CACHE_STORE=redis), as a new
+# application has it; `database-sqlite` is added for the SQLite runs.
+laravel-rust = { version = "=0.2.0", features = ["database-postgres", "database-sqlite", "redis"] }
+hex = "0.4"
+mimalloc = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+
+# No [profile.release]: the new application has none either, so this is
+# Cargo's release profile (opt-level 3, no LTO, 16 codegen units).
