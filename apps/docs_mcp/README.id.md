@@ -1,19 +1,19 @@
-<!-- source: README.md sha256:e89e6f1597f4 -->
+<!-- source: README.md sha256:b79cf69cab5a -->
 # MCP dokumentasi Daravel
 
 [English](README.md) · Bahasa Indonesia
 
 Server Model Context Protocol publik untuk panduan Daravel, yang dilayani
 di `https://mcp.daravel.dev/mcp`. Client MCP apa pun dapat mencari dan
-membaca panduan rilis saat ini, dalam bahasa Inggris dan Indonesia, tanpa
-akun. Server ini dibangun dengan
+membaca panduan terbaru, dari branch main, dalam bahasa Inggris dan
+Indonesia, tanpa akun. Server ini dibangun dengan
 [`daravel_mcp`](../../packages/daravel_mcp) dan memakai ulang panduan serta
 pencarian `dartisan mcp:serve` dari
 [`dartisan_cli`](../../packages/dartisan_cli) (`guidePages`, `searchGuide`,
 `daravelConventions`).
 
 ```bash
-claude mcp add --transport http daravel-docs https://mcp.daravel.dev/mcp
+claude mcp add --scope user --transport http daravel-docs https://mcp.daravel.dev/mcp
 ```
 
 Client lain menerima endpoint dalam JSON:
@@ -55,7 +55,7 @@ Markdown) dan template `daravel://guide/{locale}/{page}`.
 atas, dalam JSON. Browser, yang `Accept`-nya lebih memilih `text/html`,
 mendapat sebuah halaman dengan tampilan Aurora: endpoint dengan tombol
 salin, cara menghubungkan Claude Code, Claude (custom connector), dan
-client lain, tool dan resource beserta judulnya, versi panduan,
+client lain, tool dan resource beserta judulnya, asal panduan (main),
 batas-batasnya, dan kotak "Try a search" yang memanggil `docs_search` di
 `/mcp` milik server itu sendiri (origin halaman adalah origin `APP_URL`,
 yang diterima endpoint; pencarian ini ikut dihitung dalam rate limit).

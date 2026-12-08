@@ -356,11 +356,14 @@ String escapeHtml(String text) => text
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;');
 
+/// A page that sends the browser to [target], keeping the `#section` of
+/// the old URL when script runs (a meta refresh drops it).
 String _redirect(String target) =>
     '''
 <!doctype html>
 <meta charset="utf-8">
 <title>Daravel</title>
+<script>location.replace("$target" + location.hash);</script>
 <meta http-equiv="refresh" content="0; url=$target">
 <link rel="canonical" href="$target">
 <a href="$target">$target</a>
@@ -373,7 +376,8 @@ String pageHead({
   required String prefix,
   required String lang,
   String description =
-      'The Laravel developer experience, compiled to a single native binary.',
+      'A batteries-included web framework for Dart: your app compiles to a '
+      'single native binary.',
 }) =>
     '''
 <!doctype html>

@@ -10,6 +10,15 @@ English · [Bahasa Indonesia](https://github.com/daravel-dev/daravel/blob/main/p
 resources, resource templates and prompts, served over Streamable HTTP
 behind your middleware and over stdio, in the same AOT binary.
 
+> **The Daravel guide is served by this package.** Give your coding agent
+> the docs: `https://mcp.daravel.dev/mcp` is free, needs no account, and is
+> read-only, in English and Indonesian, the latest guide, from the main branch.
+> In Claude Code:
+> `claude mcp add --scope user --transport http daravel-docs https://mcp.daravel.dev/mcp`.
+> Other clients take the URL as a remote (Streamable HTTP) server;
+> [mcp.daravel.dev](https://mcp.daravel.dev) shows the rest. Its source is
+> [`apps/docs_mcp`](https://github.com/daravel-dev/daravel/tree/main/apps/docs_mcp).
+
 ```bash
 dart pub add daravel_mcp
 ```

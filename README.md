@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <strong>Laravel's developer experience. Native systems speed. Zero compromises.</strong><br>
+  <strong>A batteries-included web framework for Dart: your app compiles to a single native binary.</strong><br>
   A Laravel-inspired, AOT-native backend framework for Dart.
 </p>
 
@@ -57,6 +57,14 @@ switching to `daravel_redis` when you scale horizontally across nodes.
 > package the application uses. `daravel_mcp`, `daravel_horizon` and `daravel_reverb` are on
 > pub.dev in the candidate only, so adding one of them to an application on 1.27 moves
 > `daravel` to the candidate as well, without `pubspec.yaml` naming it.
+
+> [!TIP]
+> **Give your coding agent the Daravel docs.** The guide is an MCP server at
+> `https://mcp.daravel.dev/mcp`: free, no account, read-only, in English and Indonesian, the latest guide, from the main branch. In Claude Code:
+> `claude mcp add --scope user --transport http daravel-docs https://mcp.daravel.dev/mcp`. Other clients
+> take the URL as a remote (Streamable HTTP) server; [mcp.daravel.dev](https://mcp.daravel.dev)
+> shows the rest. Inside a project, `dartisan mcp:serve` is the local counterpart that also
+> knows the project itself.
 
 Backend teams have traditionally had to choose between two extremes: **dynamic frameworks** like
 Laravel on PHP (unmatched developer ergonomics and batteries included, at the cost of
