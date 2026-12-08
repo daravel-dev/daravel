@@ -341,11 +341,18 @@ analyzer:
     strict-inference: true
     strict-raw-types: true
 
+linter:
+  rules:
+    - prefer_final_locals
+    - unawaited_futures
+
 # Opt-in Daravel lints, read by `dartisan lint` and `expectLintClean()`:
-# rules as a `Rules` chain, and computed column names as `SqlIdentifier`s.
+# rules as a `Rules` chain, model columns as their typed tokens
+# (`User.cols.email`), and computed column names as `SqlIdentifier`s.
 daravel_lints:
   diagnostics:
     string_validation_rule: true
+    string_column_name: true
     prefer_sql_identifier: true
 ''';
 
@@ -871,7 +878,7 @@ final class PingController {
   /// `GET /api/ping`
   Object? ping(Request request) => <String, Object?>{
     'message': 'pong',
-    'time': DateTime.now().toUtc().toIso8601String(),
+    'time': now().toUtc().toIso8601String(),
   };
 }
 ''';
@@ -1044,7 +1051,7 @@ final class AuthController {
   }
 
   Future<Object?> me(Request request) async =>
-      UserResource((await request.user<User>())!);
+      UserResource(await request.user<User>() ?? abort(401));
 
   Future<Object?> logout(Request request) async {
     await Auth.tokenGuard().revokeCurrent();
@@ -1074,7 +1081,7 @@ final class RegisterRequest extends FormRequest<RegisterInput> {
       Rules.required().email().max(255),
       Rules.of(User.definition).unique(User.cols.email),
     ],
-    password: [Rules.required(), Rules.password(min: 8), Rules.confirmed()],
+    password: Rules.required().password(min: 8).confirmed(),
   };
 }
 
@@ -1185,13 +1192,9 @@ import 'package:{{ package }}/app/models/user.dart';
 
 /// Users with a shared, pre-computed password hash (hashing is slow).
 ModelFactory<User> userFactory({required String passwordHash, Faker? faker}) =>
-    ModelFactory<User>(
+    ModelFactory(
       User.definition,
-      (Faker f) => <String, Object?>{
-        'name': f.name(),
-        'email': f.email(),
-        'password': passwordHash,
-      },
+      (f) => {'name': f.name(), 'email': f.email(), 'password': passwordHash},
       faker: faker,
     );
 ''';
@@ -1237,14 +1240,14 @@ void main() {
   test('register, me and logout', () async {
     final registered = (await client.post(
       '/api/auth/register',
-      json: <String, Object?>{
+      json: {
         'name': 'Ana',
         'email': 'ana@example.com',
         'password': 'secret-123',
         'password_confirmation': 'secret-123',
       },
     )).assertCreated().assertJsonPath('user.email', 'ana@example.com');
-    final token = (registered.json as Map<String, Object?>)['token'] as String;
+    final token = registered.jsonMap['token'] as String;
 
     (await client.get('/api/auth/me')).assertUnauthorized();
     (await client.withToken(token).get('/api/auth/me'))
