@@ -152,11 +152,10 @@ void main() {
       controller,
       contains("BlogPost.findOrFail(request.param<int>('blog_post'))"),
     );
-    expect(
-      File(p.join(paths.requests, 'store_blog_post_request.dart'))
-          .readAsStringSync(),
-      contains('extends FormRequest'),
-    );
+    final request = File(p.join(paths.requests, 'store_blog_post_request.dart'))
+        .readAsStringSync();
+    expect(request, contains('extends FormRequest'));
+    expect(request, contains('    name: Rules.required().string(),\n'));
     expect(
       File(p.join(paths.middleware, 'ensure_admin_middleware.dart'))
           .readAsStringSync(),
@@ -368,7 +367,7 @@ final class SendReminder extends Job {
   List<String> get tags => ['User:${candidate.id}'];
 
   @override
-  Map<String, Object?> toJson() => <String, Object?>{
+  Map<String, Object?> toJson() => {
     'candidate': candidate.toJson(),
   };
 

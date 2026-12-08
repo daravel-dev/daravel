@@ -190,9 +190,9 @@ import 'package:daravel/daravel.dart';
 import 'package:{{ package }}/app/models/{{ modelFile }}.dart';
 
 /// Factory for [{{ model }}].
-ModelFactory<{{ model }}> {{ function }}({Faker? faker}) => ModelFactory<{{ model }}>(
+ModelFactory<{{ model }}> {{ function }}({Faker? faker}) => ModelFactory(
   {{ model }}.definition,
-  (Faker f) => <String, Object?>{
+  (f) => {
     // 'name': f.name(),
   },
   faker: faker,
@@ -287,7 +287,7 @@ final class {{ class }} extends FormRequest<{{ class }}Input> {
 
   @override
   Map<String, Object> rules(Request request) => {
-    name: [Rules.required(), Rules.string()],
+    name: Rules.required().string(),
   };
 }
 
@@ -358,7 +358,7 @@ final class {{ class }} extends Job {
   List<Duration> get backoff => [10.seconds, 60.seconds];
 
   @override
-  Map<String, Object?> toJson() => const <String, Object?>{};
+  Map<String, Object?> toJson() => const {};
 
   @override
   Future<void> handle(JobContext ctx) async {
@@ -397,7 +397,7 @@ final class {{ class }} extends Job {
   List<String> get tags => [{{ tags }}];
 
   @override
-  Map<String, Object?> toJson() => <String, Object?>{
+  Map<String, Object?> toJson() => {
 {{ toJson }}
   };
 
@@ -624,6 +624,8 @@ final class {{ class }} extends ServiceProvider {
 ''';
 
 const String _command = r'''
+import 'dart:io';
+
 import 'package:dartisan_cli/dartisan_cli.dart';
 
 /// `dartisan {{ signature }}` (registered in bootstrap/commands.dart).

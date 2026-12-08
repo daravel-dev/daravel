@@ -7,15 +7,11 @@ import 'package:daravel_starter/app/models/user.dart';
 /// once (`await Hash.make('password')`) and reuse it, since hashing is
 /// deliberately slow and runs in a compute isolate.
 ModelFactory<User> userFactory({required String passwordHash, Faker? faker}) =>
-    ModelFactory<User>(
+    ModelFactory(
       User.definition,
-      (Faker f) => <String, Object?>{
-        'name': f.name(),
-        'email': f.email(),
-        'password': passwordHash,
-      },
+      (f) => {'name': f.name(), 'email': f.email(), 'password': passwordHash},
       states: {
-        'unverified': (_) => <String, Object?>{'email_verified_at': null},
+        'unverified': (_) => {'email_verified_at': null},
       },
       faker: faker,
     );

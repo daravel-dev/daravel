@@ -47,6 +47,17 @@ void main() {
     );
   });
 
+  test("a missing user is Laravel's model-not-found 404", () async {
+    final res = await client.get('/api/users/99');
+    res.assertNotFound();
+    expect(
+      res.json,
+      isLaravelErrorBody(
+        LaravelContract.modelNotFound(LaravelContract.morphClass('User'), [99]),
+      ),
+    );
+  });
+
   test('tokens are Sanctum 4 tokens', () async {
     final res = await client.post('/api/auth/register', json: ana);
     expect(
