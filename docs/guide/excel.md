@@ -18,26 +18,33 @@ validation.
 
 ## Exports
 
-```dart
-import 'package:daravel_excel/daravel_excel.dart';
+Import `package:daravel_excel/daravel_excel.dart`, then:
 
+<!-- include: packages/daravel_excel/test/guide_examples_test.dart#excel-export -->
+```dart
 final class StudentsExport
     implements FromQuery, WithHeadings, WithMapping, WithColumnFormatting {
   StudentsExport(this.schoolId);
   final int schoolId;
 
   @override
-  Object query() => Student.query()
-      .where('school_id', schoolId)
-      .with_(['classroom'])
-      .orderBy('name');
+  Object query() =>
+      Student.where(Student.cols.schoolId.eq(schoolId))
+          .with_([Student.rels.classroom])
+          .orderBy(Student.cols.name);
 
   @override
-  List<Object?> headings() => ['NISN', 'Name', 'Class', 'Average', 'Registered'];
+  List<Object?> headings() => [
+    'NISN',
+    'Name',
+    'Class',
+    'Average',
+    'Registered',
+  ];
 
   @override
   List<Object?> map(Object? row) {
-    final student = row! as Student;
+    final student = row as Student;
     return [
       student.nisn,
       student.name.toUpperCase(),
@@ -51,18 +58,30 @@ final class StudentsExport
   Map<String, String> columnFormats() => {'D': NumberFormat.number00};
 }
 ```
+<!-- /include -->
 
+<!-- include: packages/daravel_excel/test/guide_examples_test.dart#excel-download -->
 ```dart
-// A streamed download (the type follows the extension)
-router.get('/reports/students.xlsx', (Request request) =>
-    Excel.download(StudentsExport(1), 'students-2026.xlsx'));
+// routes/web.dart
+void reportRoutes(Router router) {
+  // A streamed download (the type follows the extension)
+  router.get(
+    '/reports/students.xlsx',
+    (_) => Excel.download(StudentsExport(1), 'students-2026.xlsx'),
+  );
+}
+```
+<!-- /include -->
 
+<!-- include: packages/daravel_excel/test/guide_examples_test.dart#excel-store -->
+```dart
 // A file on a disk, local or S3 (daravel_s3), streamed too
 await Excel.store(StudentsExport(1), 'reports/students.xlsx', disk: 's3');
 
 // Bytes or a stream
 final bytes = await Excel.raw(StudentsExport(1), ExcelType.csv);
 ```
+<!-- /include -->
 
 | Concern | |
 | :-- | :-- |
@@ -99,6 +118,7 @@ Use `WithColumnWidths`.
 
 ## Imports
 
+<!-- include: packages/daravel_excel/test/guide_examples_test.dart#excel-import -->
 ```dart
 final class StudentsImport
     with WithHeadingRow, SkipsEmptyRows
@@ -116,22 +136,35 @@ final class StudentsImport
 
   @override
   Map<String, Object> rules() => {
-    'nisn': 'required|unique:students,nisn',
-    'full_name': 'required|string|max:150',
-    'average': 'nullable|numeric|between:0,100',
+    'nisn': Rules.required().unique('students', 'nisn'),
+    'full_name': Rules.required().string().max(150),
+    'average': Rules.nullable().numeric().between(0, 100),
   };
 
   @override
   int get batchSize => 500;
 }
 ```
+<!-- /include -->
 
+<!-- include: packages/daravel_excel/test/guide_examples_test.dart#excel-import-route -->
 ```dart
-router.post('/students/import', (Request request) async {
-  await Excel.import(StudentsImport(1), (await request.file('spreadsheet'))!);
-  return {'message': 'Imported.'};
-});
+// routes/web.dart
+void importRoutes(Router router) {
+  router.post('/students/import', (request) async {
+    final data = await request.validate({
+      'spreadsheet': Rules.required().file().mimes(['xlsx', 'csv']),
+    });
+    await Excel.import(StudentsImport(1), data.file('spreadsheet'));
+    return {'message': 'Imported.'};
+  });
+}
 ```
+<!-- /include -->
+
+The route validates the upload before reading it, as a Laravel
+controller would with `mimes:xlsx,csv`: without a file, or with a file
+of another type, the answer is a 422 on `spreadsheet`.
 
 `WithHeadingRow` keys each row by the first row's cells, slugged with `_`
 (`Full Name` → `full_name`); an empty heading is keyed by its column index.
@@ -146,9 +179,9 @@ exception handler answers a Laravel-style 422 and nothing is saved:
 
 ```json
 {
-  "message": "The email field must be a valid email address. (and 1 more error)",
+  "message": "The full name field is required. (and 1 more error)",
   "errors": {
-    "3.email": ["The email field must be a valid email address."],
+    "3.full_name": ["The full name field is required."],
     "3.average": ["The average field must be between 0 and 100."]
   }
 }
@@ -175,8 +208,8 @@ saved.
 | `WithSheetSelection` / `WithMultipleSheetImports` | a sheet by index or name, or an import per sheet |
 
 Cells come as `int`, `double`, `bool` or `String`. A date cell is its
-Excel serial number, as Laravel Excel returns it: convert it with
-`ExcelDate.toDateTime(row['date']! as num)`. A formula cell gives the
+Excel serial number, as Laravel Excel returns it: `ExcelDate.toDateTime`
+turns that number into a `DateTime`. A formula cell gives the
 value Excel computed when the file was saved. In a CSV, `true` and
 `false` (in any case) become booleans and numeric text becomes a number
 unless it has a leading zero (`0123` stays text), as PhpSpreadsheet reads
@@ -208,13 +241,14 @@ Exports are classes of your application, so a queued export is a job of
 yours that calls `Excel.store` (registered in `bootstrap/jobs.dart` like
 any job):
 
+<!-- include: packages/daravel_excel/test/guide_examples_test.dart#excel-job -->
 ```dart
 final class ExportStudents extends Job {
   const ExportStudents(this.schoolId);
   final int schoolId;
 
   factory ExportStudents.fromJson(Map<String, Object?> json) =>
-      ExportStudents(json['school_id']! as int);
+      ExportStudents(json['school_id'] as int);
 
   @override
   String get jobName => 'export-students';
@@ -226,10 +260,14 @@ final class ExportStudents extends Job {
   Duration get timeout => 30.minutes;
 
   @override
-  Future<void> handle(JobContext ctx) =>
-      Excel.store(StudentsExport(schoolId), 'reports/$schoolId.xlsx', disk: 's3');
+  Future<void> handle(JobContext ctx) => Excel.store(
+    StudentsExport(schoolId),
+    'reports/$schoolId.xlsx',
+    disk: 's3',
+  );
 }
 ```
+<!-- /include -->
 
 ## Memory
 

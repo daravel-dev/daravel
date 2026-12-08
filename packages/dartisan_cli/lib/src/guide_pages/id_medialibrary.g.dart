@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/medialibrary.md`.
 const String pageIdMedialibrary =
-    r'''<!-- source: medialibrary.md sha256:a2e83e3e2cf3 -->
+    r'''<!-- source: medialibrary.md sha256:d91bc7ad5b8a -->
 # Media library
 
 `daravel_medialibrary` melekatkan file ke model, seperti
@@ -34,6 +34,7 @@ Model yang memiliki media memakai mixin `InteractsWithMedia` dan mendaftarkan
 tersebut. Tambahkan model ke `withModels(...)` agar konversi di queue bisa
 memuatnya.
 
+<!-- include: packages/daravel_medialibrary/test/guide_examples_test.dart#media-model -->
 ```dart
 final class Post extends Model with InteractsWithMedia {
   static final ModelDefinition<Post> definition = ModelDefinition<Post>(
@@ -44,6 +45,9 @@ final class Post extends Model with InteractsWithMedia {
 
   @override
   ModelDefinition<Post> get modelDefinition => Post.definition;
+
+  static ModelQuery<Post> query() => definition.query();
+  static Future<Post> findOrFail(Object id) => query().findOrFail(id);
 
   @override
   void registerMediaCollections() {
@@ -59,23 +63,36 @@ final class Post extends Model with InteractsWithMedia {
   }
 }
 ```
+<!-- /include -->
+
+`query()` dan `findOrFail` adalah dua dari static yang ditulis `make:model`.
 
 Model yang memakai soft delete menyimpan media-nya sampai di-force delete.
 `post.deletePreservingMedia()` menghapus model dan mempertahankan media-nya.
 
 ## Menambahkan file
 
+<!-- include: packages/daravel_medialibrary/test/guide_examples_test.dart#media-add -->
 ```dart
-router.post('/posts/{post}/cover', (Request request) async {
-  final post = (await Post.definition.query().find(request.param<int>('post')))!;
-  final media = await post
-      .addMedia((await request.file('cover'))!)
-      .usingName('Cover')
-      .withCustomProperties({'alt': 'Pelabuhan saat fajar'})
-      .toMediaCollection('cover');
-  return {'url': media.url(), 'thumb': media.url('thumb')};
-});
+// routes/api.dart
+void apiRoutes(Router router) {
+  router.post('/posts/{post}/cover', (request) async {
+    final post = await Post.findOrFail(request.param<int>('post'));
+    final data = await request.validate({'cover': Rules.required().image()});
+    final media = await post
+        .addMedia(data.file('cover'))
+        .usingName('Cover')
+        .withCustomProperties({'alt': 'The harbour at dawn'})
+        .toMediaCollection('cover');
+    return {'url': media.url(), 'thumb': media.url('thumb')};
+  });
+}
 ```
+<!-- /include -->
+
+Seperti route model binding dan `$request->validate()` di Laravel, post
+yang tidak ada menjadi 404, dan `cover` yang tidak dikirim atau bukan
+gambar menjadi 422.
 
 `addMediaFromBytes(bytes, fileName: ...)`, `addMediaFromPath(path)`, dan
 `addMediaFromDisk(path, disk: ...)` menambahkan file dari sumber lain.
@@ -91,14 +108,16 @@ Nama file dibersihkan seperti Spatie: karakter kontrol dibuang, spasi serta
 
 ## Membaca dan menghapus
 
+<!-- include: packages/daravel_medialibrary/test/guide_examples_test.dart#media-read -->
 ```dart
 final cover = await post.getFirstMediaUrl('cover', 'thumb');
 for (final file in await post.getMedia('attachments')) {
-  print('${file.fileName} (${file.humanReadableSize}) ${file.url()}');
+  Log.info('${file.fileName} (${file.humanReadableSize}) ${file.url()}');
 }
 await post.clearMediaCollection('attachments');
 await post.deleteMedia(mediaId);
 ```
+<!-- /include -->
 
 `Media` memiliki `name`, `fileName`, `mimeType`, `size`, `disk`,
 `customProperties` (`getCustomProperty('alt')`), `url([conversion])`,

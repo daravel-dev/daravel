@@ -1,4 +1,4 @@
-<!-- source: horizon.md sha256:39d43fed2c5a -->
+<!-- source: horizon.md sha256:9af021dd7dcb -->
 # Horizon (daravel_horizon)
 
 `daravel_horizon` menjalankan queue worker di bawah supervisor, seperti
@@ -78,7 +78,7 @@ Application createApp() => Application.configure(basePath: '.')
 import 'package:daravel_horizon/commands.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
 
-final List<CommandFactory> commands = <CommandFactory>[...horizonCommands];
+final List<CommandFactory> commands = [...horizonCommands];
 ```
 
 `createApp:` menerima factory aplikasi itu sendiri, sebuah fungsi
