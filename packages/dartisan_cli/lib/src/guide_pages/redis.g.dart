@@ -198,8 +198,10 @@ limiter.define('search', (request) => Limit.perMinute(60).slidingWindow());
 ## Events that resume
 
 ```dart
-router.get('/orders/events', (request) =>
-    Response.sse(Redis.events('orders').since(request)));
+router.get(
+  '/orders/events',
+  (request) => Response.sse(Redis.events('orders').since(request)),
+);
 
 await Redis.events('orders').publish({'id': 7}, event: 'created');
 ```
@@ -225,7 +227,9 @@ final script = RedisScript("return redis.call('INCRBY', KEYS[1], ARGV[1])");
 await Redis.eval(script, keys: ['visits'], args: [1]);
 
 await Redis.publish('orders', '{"id":7}');
-Redis.subscribe(['orders']).messages.listen((message) { /* ... */ });
+Redis.subscribe(['orders']).messages.listen((message) {
+  // ...
+});
 ```
 
 `publish(..., sharded: true)` and `subscribe([...], sharded: true)` use
@@ -235,12 +239,13 @@ channels must share a hash slot (`{orders}:created`, `{orders}:paid`).
 
 ```dart
 // At most 10 per minute, counted with Laravel's Redis::throttle('reports')
-await Redis.throttle('reports').allow(10).every(60.seconds)
-    .then(() => sendReport(), (error) => releaseLater());
+await Redis.throttle('reports')
+    .allow(10)
+    .every(60.seconds)
+    .then(sendReport, (_) => releaseLater());
 
 // At most 3 at a time (Laravel's Redis::funnel)
-await Redis.funnel('imports').limit(3).block(5.seconds)
-    .then(() => runImport());
+await Redis.funnel('imports').limit(3).block(5.seconds).then(runImport);
 ```
 
 `throttle` and `funnel` use Laravel's scripts and keys (with
@@ -260,8 +265,17 @@ without limit when it blocks without limit (`0`):
 ```dart
 // Waits up to 2 s for new entries, although the command timeout is 1 s.
 final entries = await Redis.command([
-  'XREADGROUP', 'GROUP', 'workers', 'w1', 'COUNT', 100,
-  'BLOCK', 2000, 'STREAMS', 'answers', '>',
+  'XREADGROUP',
+  'GROUP',
+  'workers',
+  'w1',
+  'COUNT',
+  100,
+  'BLOCK',
+  2000,
+  'STREAMS',
+  'answers',
+  '>',
 ]);
 ```
 
@@ -270,6 +284,7 @@ final entries = await Redis.command([
 ```dart
 // bootstrap/commands.dart
 import 'package:daravel_redis/commands.dart';
+import 'package:dartisan_cli/dartisan_cli.dart';
 
 final List<CommandFactory> commands = [...redisCommands];
 ```

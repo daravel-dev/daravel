@@ -25,7 +25,7 @@ Daravel is built with a **secure-by-default, defense-in-depth architecture**. Ra
 ```mermaid
 flowchart TD
     ClientReq["Incoming HTTP Request"] --> TLS["TLS Termination / HSTS Check"]
-    TLS --> ProxyGuard["TrustProxiesMiddleware\n(Rejects untrusted X-Forwarded-*)"]
+    TLS --> ProxyGuard["TrustProxiesMiddleware\n(Ignores untrusted X-Forwarded-*)"]
     ProxyGuard --> SecHeaders["SecurityHeadersMiddleware\n(nosniff, frame guard, CSP)"]
     SecHeaders --> BodyGuard["BodyLimitsMiddleware\n(JSON and forms 1 MiB, other 50 MiB, JSON depth 64)"]
     BodyGuard --> RateLimit["RateLimiter Middleware\n(Leased O(1) sliding window)"]
@@ -45,17 +45,17 @@ String get ip => _forwardedIp ?? remoteAddress;
 ```
 To enable proxy forwarding, register `TrustProxiesMiddleware` with your trusted CIDR ranges:
 
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#security-trust-proxies -->
 ```dart
 // bootstrap/app.dart
 middleware.use([
-  TrustProxiesMiddleware(proxies: [
-    '10.0.0.0/8',
-    '172.16.0.0/12',
-    '192.168.0.0/16',
-  ]),
+  TrustProxiesMiddleware(
+    proxies: ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'],
+  ),
 ]);
 ```
-Any request from an IP not in the `proxies` whitelist will have its `X-Forwarded-*` headers stripped, keeping rate limits and audit logs reliable.
+<!-- /include -->
+A request from an address outside `proxies` keeps its `X-Forwarded-*` headers, but they are ignored: `request.ip`, the scheme and the host stay those of the connection, keeping rate limits and audit logs reliable.
 
 ---
 
@@ -77,11 +77,12 @@ In Daravel `1.4.1` (Blueprint #22):
 it one. With `contentSecurityPolicy:` it adds the header to HTML responses
 (JSON answers do not need one), and keeps a policy a handler set itself:
 
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#security-csp -->
 ```dart
 // bootstrap/app.dart
 final csp = Csp()
   ..defaultSrc(['self'])
-  ..scriptSrc(['self', Csp.nonce])          // the request's 'nonce-...'
+  ..scriptSrc(['self', Csp.nonce]) // the request's 'nonce-...'
   ..styleSrc(['self', 'unsafe-inline'])
   ..imgSrc(['self', 'data:'])
   ..connectSrc(['self'])
@@ -91,6 +92,7 @@ final csp = Csp()
 
 middleware.use([SecurityHeadersMiddleware(contentSecurityPolicy: csp)]);
 ```
+<!-- /include -->
 
 The builder quotes the keywords (`self` is sent as `'self'`, likewise `none`,
 `unsafe-inline`, `strict-dynamic`, `sha256-...` and `nonce-...`) and writes
@@ -109,11 +111,15 @@ CSPRNG in base64, made on first read and the same for the rest of the
 request, so each page gets a new one. Put it on the inline scripts and
 styles you write, and they run without `'unsafe-inline'`:
 
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#security-nonce -->
 ```dart
-router.get('/', (request) => Response.html(
-  '<script nonce="${request.cspNonce}">start()</script>',
-));
+router.get(
+  '/',
+  (request) =>
+      Response.html('<script nonce="${request.cspNonce}">start()</script>'),
+);
 ```
+<!-- /include -->
 
 **`form-action` and redirects.** Chrome applies `form-action` to the
 redirects that follow a form `POST` too. A form whose answer redirects to a

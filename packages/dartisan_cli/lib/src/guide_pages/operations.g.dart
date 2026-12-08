@@ -71,17 +71,18 @@ HTTP server, as `serve --embed-queue` adds the queue worker, and a service
 to the coordinator every worker reaches:
 
 ```dart
-Application createApp() => Application.configure(basePath: '.')
-    .withEmbeddedWorker('indexer', (app, control) async {
-      // Its own booted application; its CoordinatorChannel reaches the
-      // server's coordinator.
-      await for (final message in control.messages) {
-        if (message == 'stop') break; // the server is shutting down
-      }
-      return 0;
-    })
-    .withCoordinatorService(SearchStatsService.new)
-    .create();
+Application createApp() =>
+    Application.configure(basePath: '.')
+        .withEmbeddedWorker('indexer', (app, control) async {
+          // Its own booted application; its CoordinatorChannel reaches the
+          // server's coordinator.
+          await for (final message in control.messages) {
+            if (message == 'stop') break; // the server is shutting down
+          }
+          return 0;
+        })
+        .withCoordinatorService(SearchStatsService.new)
+        .create();
 ```
 
 `dartisan serve --embed-worker=indexer` (repeatable, or

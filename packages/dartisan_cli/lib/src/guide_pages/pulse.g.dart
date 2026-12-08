@@ -42,7 +42,7 @@ the session signed in:
 
 ```dart
 // bootstrap/policies.dart
-gate.define('viewPulse', (user, args) => user is User && user.isAdmin);
+gate.define('viewPulse', (user, _) => user is User && user.isAdmin);
 ```
 
 Without sessions, `Pulse.auth` decides per request: a Daravel addition,

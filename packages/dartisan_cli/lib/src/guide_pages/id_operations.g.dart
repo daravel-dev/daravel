@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/operations.md`.
 const String pageIdOperations =
-    r'''<!-- source: operations.md sha256:0e8bc6f777e1 -->
+    r'''<!-- source: operations.md sha256:1c84d8f3d0b2 -->
 # Operasional
 
 Menjalankan Daravel di bawah trafik nyata: berapa isolate, berapa koneksi
@@ -78,17 +78,18 @@ HTTP, seperti `serve --embed-queue` menambahkan queue worker, serta sebuah
 service di coordinator yang bisa dijangkau setiap worker:
 
 ```dart
-Application createApp() => Application.configure(basePath: '.')
-    .withEmbeddedWorker('indexer', (app, control) async {
-      // Its own booted application; its CoordinatorChannel reaches the
-      // server's coordinator.
-      await for (final message in control.messages) {
-        if (message == 'stop') break; // the server is shutting down
-      }
-      return 0;
-    })
-    .withCoordinatorService(SearchStatsService.new)
-    .create();
+Application createApp() =>
+    Application.configure(basePath: '.')
+        .withEmbeddedWorker('indexer', (app, control) async {
+          // Its own booted application; its CoordinatorChannel reaches the
+          // server's coordinator.
+          await for (final message in control.messages) {
+            if (message == 'stop') break; // the server is shutting down
+          }
+          return 0;
+        })
+        .withCoordinatorService(SearchStatsService.new)
+        .create();
 ```
 
 `dartisan serve --embed-worker=indexer` (bisa diulang, atau

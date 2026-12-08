@@ -1,4 +1,4 @@
-<!-- source: architecture.md sha256:84a97989cdda -->
+<!-- source: architecture.md sha256:718672fef2b2 -->
 # Arsitektur
 
 Daravel mempertahankan konsep Laravel dan mengubah mekanisme yang tidak bisa
@@ -26,6 +26,7 @@ Laravel, dan exception dirender sebagai body error JSON dari Laravel.
 job, atau command), atau factory transient. Service provider punya dua fase
 seperti di Laravel:
 
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#architecture-provider -->
 ```dart
 final class BillingServiceProvider extends ServiceProvider {
   const BillingServiceProvider();
@@ -37,10 +38,11 @@ final class BillingServiceProvider extends ServiceProvider {
 
   @override
   Future<void> boot(Container container) async {
-    // Semua provider sudah register; resolve aman dilakukan di sini.
+    // Every provider has registered; resolving is safe here.
   }
 }
 ```
+<!-- /include -->
 
 `DeferredServiceProvider` mendaftarkan binding-nya saat salah satu tipenya
 pertama kali di-resolve.
@@ -50,19 +52,27 @@ container (`c()`) me-resolve tipe apa pun yang dibutuhkan argumennya,
 sehingga factory tidak perlu menyebut tipe, dan `inject()` (`resolve()`
 dari Laravel) melakukan hal yang sama di kode aplikasi:
 
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#architecture-bindings -->
 ```dart
-Application.configure(basePath: '.')
-    .withBindings((c) {
-      c.singleton((c) => StripeGateway(c()));          // c() → Env
-      c.singleton((c) => OrderService(c(), c()));      // → StripeGateway, Logger
-      c.scoped((c) => RequestAudit(c()));              // → request ini
-    });
+// bootstrap/app.dart
+.withBindings((c) {
+  c.singleton((c) => StripeGateway(c())); // c() → Env
+  c.singleton((c) => OrderService(c(), c())); // → StripeGateway, Logger
+  c.scoped((c) => RequestAudit(c())); // → this request
+})
+```
+<!-- /include -->
 
+Dan di kode aplikasi:
+
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#architecture-inject -->
+```dart
 final class OrderController {
   OrderController({OrderService? orders}) : orders = orders ?? inject();
-  final OrderService orders;                           // sebuah fake di unit test
+  final OrderService orders; // a fake in unit tests
 }
 ```
+<!-- /include -->
 
 `withBindings` berjalan setelah binding milik framework, sehingga bisa
 menggantinya, dan sebelum provider register, sehingga provider bisa memakai
