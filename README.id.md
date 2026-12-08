@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:5e2a1a0e6613 -->
+<!-- source: README.md sha256:dbfaf6c7b4f9 -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/svg/daravel-logo-horizontal-on-dark.svg">
@@ -167,14 +167,13 @@ berbagi mesin yang sama).
 
 ## Laravel ↔ Daravel sekilas
 
-Daravel mempertahankan nama dan semantik Laravel dan hanya menyesuaikan sintaksnya dengan Dart. Setiap
-sel Dart di bawah ini, kecuali yang pertama dan sel job, dikompilasi dan dijalankan oleh test suite, yang
-gagal bila salah satu sel itu berbeda dari kode yang dijalankannya. Sel-sel ini menampilkan `main`: nama
-bertipe (`User.cols`, `User.rels`, `createWith`, `Mw.*`, `postValidated` beserta input bertipenya) dan
-`daravel_mcp` hadir bersama 1.28, dan di pub.dev baru ada di kandidat rilisnya (`1.28.0-rc.2`).
-Nama kolom, path relasi, middleware `Mw.*`, dan field request diperiksa oleh compiler: salah ketik tidak lolos
-kompilasi. Nama yang tetap berupa string (`'roles'` pada `sync`, limiter `'posts'`) diperiksa saat
-dipakai.
+Daravel mempertahankan nama dan semantik Laravel dan hanya menyesuaikan sintaksnya dengan Dart.
+Setiap sel Dart di bawah ini dikompilasi dan dijalankan oleh test suite, yang gagal bila sebuah sel
+berbeda dari kode yang dijalankannya. Sel-sel ini menampilkan `main`: nama bertipe (`User.cols`,
+`User.rels`, `createWith`, `Mw.*`, `postValidated` beserta input bertipenya) dan `daravel_mcp` hadir
+bersama 1.28, dan di pub.dev baru ada di kandidat rilisnya (`1.28.0-rc.2`). Nama kolom, path relasi,
+middleware `Mw.*`, dan field request diperiksa oleh compiler: salah ketik tidak lolos kompilasi.
+Nama yang tetap berupa string (`'roles'` pada `sync`, limiter `'posts'`) diperiksa saat dipakai.
 
 <table>
 <tr>
@@ -198,11 +197,12 @@ return Application::configure(basePath: dirname(__DIR__))
 
 ```dart
 // bootstrap/app.dart
-Application createApp() => Application.configure(basePath: '.')
-    .withRouting(api: apiRoutes, health: '/up')
-    .withMiddleware((m) => m.use(const [RequestIdMiddleware()]))
-    .withSchedule((s) => s.job(const PruneTokens()).daily())
-    .create();
+Application createApp() =>
+    Application.configure(basePath: '.')
+        .withRouting(api: apiRoutes, health: '/up')
+        .withMiddleware((m) => m.use(const [RequestIdMiddleware()]))
+        .withSchedule((s) => s.job(const PruneTokens()).daily())
+        .create();
 ```
 
 </td>
@@ -212,7 +212,7 @@ Application createApp() => Application.configure(basePath: '.')
 
 ```php
 Route::post('/posts', [PostController::class, 'store'])
-    ->middleware(['auth:sanctum', 'throttle:posts']);
+    ->middleware(['auth', 'throttle:posts']);
 
 public function store(StorePostRequest $request)
 {
@@ -304,10 +304,17 @@ await DB.transaction(() async {
 ```php
 class SendWelcomeEmail implements ShouldQueue
 {
+    use Queueable;
+
     public $tries = 3;
     public $backoff = [10, 60];
 
-    public function handle(): void { /* … */ }
+    public function __construct(public User $user) {}
+
+    public function handle(): void
+    {
+        // ...
+    }
 }
 
 SendWelcomeEmail::dispatch($user)->onQueue('emails');
@@ -318,10 +325,26 @@ SendWelcomeEmail::dispatch($user)->onQueue('emails');
 
 ```dart
 final class SendWelcomeEmail extends Job {
-  @override int get tries => 3;
-  @override List<Duration> get backoff => [10.seconds, 60.seconds];
+  const SendWelcomeEmail(this.userId);
 
-  @override Future<void> handle(JobContext ctx) async { /* … */ }
+  final int userId;
+
+  @override
+  String get jobName => 'send-welcome-email';
+
+  @override
+  int get tries => 3;
+
+  @override
+  List<Duration> get backoff => [10.seconds, 60.seconds];
+
+  @override
+  Map<String, Object?> toJson() => {'user_id': userId};
+
+  @override
+  Future<void> handle(JobContext ctx) async {
+    // ...
+  }
 }
 
 await Queue.dispatch(SendWelcomeEmail(user.id)).onQueue('emails');

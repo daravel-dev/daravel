@@ -1,41 +1,93 @@
+import 'dart:io';
+
+import 'includes.dart';
 import 'site.dart';
 
-/// A Laravel ⇄ Daravel pair shown on the landing page.
+/// The test whose regions are the Dart side of the landing's tabs: the
+/// `showcase-*` regions it runs. The table of README.md shows them too, and
+/// that test compares it with them.
+const String showcaseTest =
+    'packages/daravel/test/docs/showcase_examples_test.dart';
+
+/// The README whose table gives the PHP side of the tabs, and the heading of
+/// that table.
+const String showcaseReadme = 'README.md';
+const String showcaseHeading = '## Laravel ↔ Daravel at a glance';
+
+/// A Laravel ⇄ Daravel pair shown on the landing page: the PHP of [row] of
+/// the README table (counted from 0), and as Dart the [regions] of
+/// [showcaseTest] joined by an empty line, as the README cell of that row
+/// joins them. The landing shows the code of the README, which the suite
+/// runs.
 final class _Pair {
-  const _Pair(this.id, this.tab, this.php, this.dart, this.note);
+  const _Pair(this.id, this.tab, this.row, this.regions, this.note);
 
   final String id;
   final Map<String, String> tab;
-  final String php;
-  final String dart;
+  final int row;
+  final List<String> regions;
   final Map<String, String> note;
 }
+
+/// The code of every tab, in order. Throws a [StateError] for a region that
+/// [showcaseTest] does not have or a row that the table of [showcaseReadme]
+/// does not have (`generate.dart --check` calls it).
+List<({String php, String dart})> landingCode() {
+  final source = File(showcaseTest).readAsStringSync();
+  final readme = File(showcaseReadme).readAsStringSync();
+  final start = readme.indexOf('$showcaseHeading\n');
+  if (start == -1) {
+    throw StateError('No "$showcaseHeading" in $showcaseReadme.');
+  }
+  final end = readme.indexOf('\n## ', start + showcaseHeading.length);
+  final table = readme.substring(start, end == -1 ? null : end);
+  List<String> cells(String language) => [
+    for (final block in RegExp(
+      '^```$language\\n(.*?)\\n```\$',
+      multiLine: true,
+      dotAll: true,
+    ).allMatches(table))
+      block[1]!,
+  ];
+  final php = cells('php');
+  final dart = cells('dart');
+  return [
+    for (final pair in _pairs)
+      if (pair.row >= php.length || pair.row >= dart.length)
+        throw StateError(
+          'The table of $showcaseReadme has no row ${pair.row + 1}.',
+        )
+      else
+        (
+          php: php[pair.row],
+          dart: _checked(
+            [
+              for (final region in pair.regions)
+                extractRegion(source, region, showcaseTest),
+            ].join('\n\n'),
+            dart[pair.row],
+            pair,
+          ),
+        ),
+  ];
+}
+
+/// [code], when it is [shown], the Dart cell of [pair]'s row of the README
+/// table; otherwise the tab would pair the PHP of one row with the Dart of
+/// another.
+String _checked(String code, String shown, _Pair pair) => code == shown
+    ? code
+    : throw StateError(
+        'The Dart of row ${pair.row + 1} of the table of $showcaseReadme is '
+        'not ${pair.regions.join(' + ')} of $showcaseTest (tab "${pair.id}").',
+      );
 
 const List<_Pair> _pairs = [
   _Pair(
     'routes',
     {'en': 'Routes and validation', 'id': 'Route dan validasi'},
-    r'''
-Route::post('/posts', [PostController::class, 'store'])
-    ->middleware('auth:sanctum');
-
-public function store(StorePostRequest $request)
-{
-    $post = Post::create($request->validated());
-
-    return new PostResource($post);
-}''',
-    r'''
-router.post('/posts', posts.store)
-    .middleware(const ['auth'])
-    .validates(const StorePostRequest())
-    .returns(PostResource.schema, name: 'Post');
-
-Future<Object?> store(Request request) async {
-  final post = await Post.create(request.validated().toMap());
-
-  return PostResource(post);
-}''',
+    1,
+    ['showcase-routes', 'showcase-routes-handler'],
     {
       'en':
           'The form request runs before the handler, answers 403 or 422 in '
@@ -50,47 +102,24 @@ Future<Object?> store(Request request) async {
   _Pair(
     'orm',
     {'en': 'Models and relations', 'id': 'Model dan relasi'},
-    r'''
-$users = User::with('posts')
-    ->withCount('posts')
-    ->where('active', true)
-    ->paginate();
-
-$user->roles()->sync([2, 3]);''',
-    r'''
-final users = await User.query()
-    .with_(['posts'])
-    .withCount('posts')
-    .where('active', true)
-    .paginate();
-
-await user.sync('roles', [2, 3]);''',
+    2,
+    ['showcase-models'],
     {
       'en':
-          'The same query builder, eager loading and pagination JSON. `with` '
-          'is a reserved word in Dart, hence `with_`.',
+          'The same query builder, eager loading and pagination JSON, with '
+          'columns and relations the compiler checks. `with` is a reserved '
+          'word in Dart, hence `with_`.',
       'id':
-          'Query builder, eager loading, dan JSON paginasi yang sama. `with` '
-          'adalah kata kunci di Dart, jadi namanya `with_`.',
+          'Query builder, eager loading, dan JSON paginasi yang sama, dengan '
+          'kolom dan relasi yang diperiksa compiler. `with` adalah kata kunci '
+          'di Dart, jadi namanya `with_`.',
     },
   ),
   _Pair(
     'transactions',
     {'en': 'Transactions and queues', 'id': 'Transaksi dan queue'},
-    r'''
-DB::transaction(function () use ($data) {
-    $order = Order::create($data);
-
-    // Dispatched after the commit.
-    SendReceipt::dispatch($order);
-});''',
-    r'''
-await DB.transaction(() async {
-  final order = await Order.create(data);
-
-  // Dispatched after the commit.
-  await Queue.dispatch(SendReceipt(order.id));
-});''',
+    3,
+    ['showcase-transactions'],
     {
       'en':
           'Transactions follow the request’s zone: nested calls become '
@@ -105,21 +134,8 @@ await DB.transaction(() async {
   _Pair(
     'cache',
     {'en': 'Cache, locks and limits', 'id': 'Cache, lock, dan limit'},
-    r'''
-$stats = Cache::remember('stats', 60, fn () => Stats::compute());
-
-Cache::lock('report')->block(5, fn () => Report::build());
-
-Route::get('/search', SearchController::class)
-    ->middleware('throttle:60,1');''',
-    r'''
-final stats =
-    await Cache.remember('stats', 60.seconds, () => Stats.compute());
-
-await Cache.lock('report').block(5.seconds, () => Report.build());
-
-router.get('/search', search.index)
-    .middleware(const ['throttle:60,1']);''',
+    5,
+    ['showcase-cache', 'showcase-throttle'],
     {
       'en':
           'With several worker isolates, locks, the process cache and rate '
@@ -134,24 +150,8 @@ router.get('/search', search.index)
   _Pair(
     'testing',
     {'en': 'Testing', 'id': 'Pengujian'},
-    r'''
-Queue::fake();
-
-$this->actingAs($user)
-    ->postJson('/api/posts', ['title' => 'Hello'])
-    ->assertCreated()
-    ->assertJsonPath('data.title', 'Hello');
-
-Queue::assertPushed(PublishPost::class);''',
-    r'''
-final queue = Queue.fake();
-
-(await client.actingAs(user)
-        .post('/api/posts', json: {'title': 'Hello'}))
-    .assertCreated()
-    .assertJsonPath('data.title', 'Hello');
-
-queue.assertPushed<PublishPost>();''',
+    6,
+    ['showcase-testing'],
     {
       'en':
           'Feature tests run the real kernel in memory, roll the database back '
@@ -403,6 +403,7 @@ String landingPage({
   final t = _text[lang]!;
   final tabs = StringBuffer();
   final panels = StringBuffer();
+  final code = landingCode();
   for (final (index, pair) in _pairs.indexed) {
     final selected = index == 0;
     tabs.write(
@@ -414,10 +415,10 @@ String landingPage({
       '<div class="pair" role="tabpanel" id="pair-${pair.id}" '
       'aria-labelledby="tab-${pair.id}"${selected ? '' : ' hidden'}>'
       '<div class="side"><h3>Laravel</h3><pre><code class="language-php">'
-      '${escapeHtml(pair.php)}</code></pre></div>'
+      '${escapeHtml(code[index].php)}</code></pre></div>'
       '<div class="seam" aria-hidden="true"></div>'
       '<div class="side"><h3>Daravel</h3><pre><code class="language-dart">'
-      '${escapeHtml(pair.dart)}</code></pre></div>'
+      '${escapeHtml(code[index].dart)}</code></pre></div>'
       '<p class="note">${escapeHtml(pair.note[lang]!).replaceAllMapped(RegExp('`([^`]+)`'), (m) => '<code>${m[1]}</code>')}</p>'
       '</div>',
     );
