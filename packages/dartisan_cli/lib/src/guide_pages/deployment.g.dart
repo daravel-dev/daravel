@@ -164,6 +164,18 @@ shell, no package manager, the `nonroot` user. A new project's image is
 about 84 MB. With no shell, commands run as
 `docker exec <container> /app/bin/dartisan migrate --force`.
 
+Every connection holds an open file, and Docker's default limit of open
+files can be as low as 1024 (it is the daemon's). Raise it when a server
+takes more than a few hundred connections at once:
+`docker run --ulimit nofile=65536:65536`, or in Compose:
+
+```yaml
+services:
+  api:
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
+```
+
 ## Ports and container platforms
 
 The server listens on `APP_HOST:APP_PORT` (`127.0.0.1:8000` by default). On
@@ -513,6 +525,7 @@ User=daravel
 WorkingDirectory=/srv/api/current
 ExecStart=/srv/api/current/bin/server
 Environment=APP_ISOLATES=4 SHUTDOWN_TIMEOUT=25s
+LimitNOFILE=65536
 Restart=always
 RestartSec=2
 KillSignal=SIGTERM
@@ -525,6 +538,12 @@ PrivateTmp=true
 [Install]
 WantedBy=multi-user.target
 ```
+
+`LimitNOFILE` raises the number of files the server may hold open. Every
+connection is one, and so is every database connection and open file;
+systemd's default for a service is 1024 (`DefaultLimitNOFILE=1024:524288`),
+and the Dart VM does not raise it. Past it the server cannot accept more
+connections (`Too many open files`) and those clients get errors.
 
 The workers are the same unit with another command; both stop cleanly on
 `SIGTERM` after the current job:
@@ -622,6 +641,9 @@ on each.
   out what a failing check said (a host, a connection string): it goes to
   the log.
 - Run `queue:work` and `schedule:work` as separate processes.
+- Open files: a limit well above the connections the server takes at once
+  (`LimitNOFILE` under systemd, `--ulimit nofile` or `ulimits` in Docker);
+  the default of both can be 1024.
 - Logs: `LOG_STACK=json` for structured logs; secrets are redacted: values
   under `LOG_REDACT` keys (whatever their case and `-`/`_`, as `X-Api-Key`)
   in every map, list and set of the context, and in `Headers`; a value
