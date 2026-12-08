@@ -28,7 +28,7 @@ void main() {
     () async {
       (await client.post(
             '/api/users',
-            json: <String, Object?>{'email': 'nope', 'password': 'short'},
+            json: {'email': 'nope', 'password': 'short'},
           ))
           .assertUnprocessable()
           .assertJsonPath('errors.name.0', 'The name field is required.')

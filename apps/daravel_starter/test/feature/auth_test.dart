@@ -28,7 +28,7 @@ void main() {
         .assertCreated()
         .assertJsonPath('user.email', payload['email'])
         .assertJsonPath('token_type', 'Bearer');
-    return (response.json as Map<String, Object?>)['token'] as String;
+    return response.jsonMap['token'] as String;
   }
 
   test('register → me → logout → 401', () async {
@@ -63,7 +63,7 @@ void main() {
         'device_name': 'phone',
       },
     )).assertOk().assertJsonPath('user.name', 'Ana');
-    final token = (login.json as Map<String, Object?>)['token'] as String;
+    final token = login.jsonMap['token'] as String;
     (await client.withToken(token).get('/api/auth/me')).assertOk();
     await app.run(() async {
       final stored = await DB

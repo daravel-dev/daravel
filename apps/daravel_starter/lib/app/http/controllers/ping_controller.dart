@@ -7,6 +7,6 @@ final class PingController {
     'message': 'pong',
     'app': Config.section<AppConfig>().name,
     'request_id': request.id,
-    'timestamp': DateTime.now().toUtc(),
+    'timestamp': now().toUtc(),
   };
 }
