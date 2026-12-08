@@ -15,6 +15,7 @@ here does not fit an example, reconsider the example first.
 | The table of `README.md` / `README.id.md` | regions `showcase-*` of `packages/daravel/test/docs/showcase_examples_test.dart` | the last test of that file compares every Dart cell |
 | The code tabs of daravel.dev | `tool/docs/landing.dart` reads the same `showcase-*` regions, and the PHP of the README table's rows | `generate.dart --check`, when a region or a row is gone, or a tab's row shows other Dart |
 | `packages/daravel/README.md` / `README.id.md` (pub.dev) | include blocks: regions `readme-*` of `packages/daravel/test/docs/package_readme_examples_test.dart` and `package_readme_server.dart`; the code spans of its inline table and of its point 6 are code of the `readme-table-*` regions of that test | `generate.dart --check` for the blocks; the last test of that file for the code spans |
+| The guide pages of `daravel_excel`, `daravel_medialibrary`, `daravel_activitylog`, `daravel_livekit`, `daravel_google`, `daravel_payments` and `daravel_teobiefy`, and the READMEs of `daravel_excel`, `daravel_medialibrary`, `daravel_google` and `daravel_teobiefy` | include blocks: regions of that package's `test/guide_examples_test.dart` | `generate.dart --check` |
 | Other inline blocks (most guide pages, other package READMEs) | nothing | nothing: keep them short, or move them into a region |
 
 To change an included example, edit the test, run it, then run

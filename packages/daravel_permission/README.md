@@ -29,7 +29,7 @@ final class User extends Model with AuthenticatableModel, HasRoles { /* ... */ }
 ```dart
 await user.assignRole('writer');
 await user.hasPermissionTo('posts.edit');
-router.get('/admin', admin.index).middleware(['auth', 'role:admin|editor']);
+router.get('/admin', admin.index).middleware([Mw.auth(), 'role:admin|editor']);
 ```
 
 - `HasRoles`, `Role` and `Permission` with Spatie's methods, exceptions and

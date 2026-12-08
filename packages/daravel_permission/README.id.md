@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:569487f81c44 -->
+<!-- source: README.md sha256:3e91a5d7d43d -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_permission
@@ -30,7 +30,7 @@ final class User extends Model with AuthenticatableModel, HasRoles { /* ... */ }
 ```dart
 await user.assignRole('writer');
 await user.hasPermissionTo('posts.edit');
-router.get('/admin', admin.index).middleware(['auth', 'role:admin|editor']);
+router.get('/admin', admin.index).middleware([Mw.auth(), 'role:admin|editor']);
 ```
 
 - `HasRoles`, `Role`, dan `Permission` dengan method, exception, dan pesan

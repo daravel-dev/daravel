@@ -1,4 +1,4 @@
-<!-- source: payments.md sha256:c5d64e24bd56 -->
+<!-- source: payments.md sha256:661b4311ee17 -->
 # Pembayaran
 
 `daravel_payments` menerima pembayaran lewat Midtrans, Xendit, atau Stripe
@@ -40,27 +40,38 @@ menampilkan apakah setiap gateway sudah dikonfigurasi.
 
 ## Menerima pembayaran
 
+<!-- include: packages/daravel_payments/test/guide_examples_test.dart#payments-checkout -->
 ```dart
-router.post('/checkout', (Request request) async {
-  final order = await Order.find(request.input('order_id'));
-  final checkout = await Payment.checkout(
-    PaymentRequest(
-      orderId: order.number,              // unik: gateway memakainya sebagai kunci
-      amount: order.total,                // 150000 rupiah, 19.99 dolar
-      items: [PaymentItem(name: order.title, price: order.total)],
-      customer: PaymentCustomer(name: user.name, email: user.email),
-      methods: ['qris', 'gopay'],         // nama dari gateway itu sendiri
-      successUrl: 'https://shop.example/thanks',
-    ),
-    gateway: 'midtrans',                  // PAYMENT_GATEWAY bila tidak diisi
-  );
-  return checkout.toJson();               // redirect_url, token (Snap.js)
-});
+// routes/api.dart
+void checkoutRoutes(Router router) {
+  router.post('/checkout', (request) async {
+    final user = await request.user<User>() ?? abort(401);
+    final data = await request.validate({
+      'order_id': Rules.required().integer(),
+    });
+    final order = await Order.findOrFail(data.integer('order_id'));
+    final checkout = await Payment.checkout(
+      PaymentRequest(
+        orderId: order.number, // unique: gateways key on it
+        amount: order.total, // 150000 rupiah, 19.99 dollars
+        items: [PaymentItem(name: order.title, price: order.total)],
+        customer: PaymentCustomer(name: user.name, email: user.email),
+        methods: ['qris', 'gopay'], // the gateway's own names
+        successUrl: 'https://shop.example/thanks',
+      ),
+      gateway: 'midtrans', // PAYMENT_GATEWAY when left out
+    );
+    return checkout.toJson(); // redirect_url, token (Snap.js)
+  });
+}
 ```
+<!-- /include -->
 
 `amount` ditulis dalam satuan utama mata uangnya; setiap gateway
 mengonversinya sesuai API-nya (unit terkecil untuk Stripe, rupiah bulat
-untuk Midtrans). Pembayaran dicatat sebagai `pending`.
+untuk Midtrans). Pembayaran dicatat sebagai `pending`. Tamu mendapat
+401, dan `order_id` yang tidak dikirim atau tidak menunjuk order apa pun
+mendapat 422 atau 404, sebelum gateway mana pun dipanggil.
 
 | Gateway | Yang dibuat | Pelanggan membayar di |
 |---|---|---|
@@ -160,13 +171,22 @@ payload mentahnya. Tidak diperlukan migrasi skema.
 Event dikirim setelah commit, sehingga listener melihat pembayaran yang
 sudah tersimpan:
 
+<!-- include: packages/daravel_payments/test/guide_examples_test.dart#payments-listeners -->
 ```dart
-events
-  ..listen<PaymentPaid>((PaymentPaid paid) async {
-    await Order.query().where('number', paid.payment.orderId).update({'status': 'paid'});
-  })
-  ..listen<PaymentAmountMismatch>((e) => Log.critical('Amount mismatch', {'order': e.payment.orderId}));
+// bootstrap/app.dart: .withEvents(paymentListeners)
+void paymentListeners(EventDispatcher events) {
+  events
+    ..listen<PaymentPaid>((paid) async {
+      await Order.where(Order.cols.number.eq(paid.payment.orderId))
+          .update({'status': 'paid'});
+    })
+    ..listen<PaymentAmountMismatch>(
+      (e) =>
+          Log.error('Amount mismatch', context: {'order': e.payment.orderId}),
+    );
+}
 ```
+<!-- /include -->
 
 Notifikasi untuk order yang belum tersimpan (`unknownOrder`) dijawab 409:
 Stripe, Midtrans, dan Xendit hanya mengirim ulang notifikasi sesudah
@@ -196,14 +216,21 @@ ke `bootstrap/commands.dart`.
 
 ## Testing
 
+<!-- include: packages/daravel_payments/test/guide_examples_test.dart#payments-testing -->
 ```dart
 final fake = Payment.fake();
 (await client.post('/checkout', json: {'order_id': 42})).assertOk();
 fake.assertCreated((request) => request.amount == 150000);
 
-// Apa yang dilakukan aplikasi setelah lunas:
-await Payment.manager.apply(fake.named('midtrans').event('ORDER-42', PaymentStatus.paid));
+// What the application does once paid:
+await Payment.manager.apply(
+  fake.named('midtrans').event('ORDER-42', PaymentStatus.paid),
+);
 ```
+<!-- /include -->
+
+Di sini `client` adalah `TestClient` untuk user yang sudah login:
+`/checkout` menjawab 401 kepada tamu.
 
 Tes paket ini sendiri memeriksa signature terhadap nilai yang dihitung
 dengan `sha512sum` dan `openssl`, dan berjalan terhadap sandbox Midtrans

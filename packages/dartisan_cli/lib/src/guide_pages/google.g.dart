@@ -44,29 +44,40 @@ when `GOOGLE_APPLICATION_CREDENTIALS` names a file that does not exist.
 
 A user gives the application access once, on Google's consent page:
 
+<!-- include: packages/daravel_google/test/guide_examples_test.dart#google-oauth -->
 ```dart
-router.get('/google/connect', (request) {
-  final state = Str.random(40);
-  // Keep `state` (in the user's record or a signed cookie) to check it on return.
-  return Response.redirect(
-    Google.oauth
-        .authorizationUrl(
-          scopes: [GoogleScopes.openid, GoogleScopes.email, GoogleScopes.calendar],
-          state: state,
-        )
-        .toString(),
-  );
-});
+// routes/web.dart
+void googleRoutes(Router router) {
+  router.get('/google/connect', (request) {
+    final state = Str.random(40);
+    // Keep `state` (in the user's record or a signed cookie) to check it
+    // on return.
+    return Response.redirect(
+      Google.oauth
+          .authorizationUrl(
+            scopes: [
+              GoogleScopes.openid,
+              GoogleScopes.email,
+              GoogleScopes.calendar,
+            ],
+            state: state,
+          )
+          .toString(),
+    );
+  });
 
-router.get('/google/callback', (request) async {
-  // Check request.query['state'] against the one you kept first.
-  final token = await Google.oauth.exchangeCode(request.query['code']!);
-  final user = (await Auth.user<User>())!;
-  user.googleCred = token.encode(); // google/apiclient's JSON
-  await user.save();
-  return Response.redirect('/meetings');
-});
+  router.get('/google/callback', (request) async {
+    final user = await request.user<User>() ?? abort(401);
+    // Check the `state` query parameter against the one you kept first.
+    final data = await request.validate({'code': Rules.required().string()});
+    final token = await Google.oauth.exchangeCode(data.string('code'));
+    user.googleCred = token.encode(); // google/apiclient's JSON
+    await user.save();
+    return Response.redirect('/meetings');
+  });
+}
 ```
+<!-- /include -->
 
 `authorizationUrl` asks for offline access with `prompt=consent`, so the
 first exchange returns a refresh token. `GoogleToken` reads and writes the
@@ -74,17 +85,30 @@ token as google/apiclient does (`access_token`, `expires_in`, `created`,
 `refresh_token`, `scope`). `Google.calendarFor` refreshes it a minute
 before it expires and hands each new token to `onRefresh` to store:
 
+<!-- include: packages/daravel_google/test/guide_examples_test.dart#google-calendar-for -->
 ```dart
-final user = (await Auth.user<User>())!;
-final token = GoogleToken.parse(user.googleCred!);
-if (!token.hasScope(GoogleScopes.calendar)) {
-  return Response.json({'message': 'Connect Google Calendar first.'}, status: 409);
+/// The calendar of the signed-in user, refreshing their token when needed.
+Future<GoogleCalendar> userCalendar(Request request) async {
+  final user = await request.user<User>() ?? abort(401);
+  final cred = user.googleCred;
+  final token = cred == null ? null : GoogleToken.parse(cred);
+  if (token == null || !token.hasScope(GoogleScopes.calendar)) {
+    abort(409, 'Connect Google Calendar first.');
+  }
+  return Google.calendarFor(
+    token,
+    onRefresh: (fresh) async {
+      user.googleCred = fresh.encode();
+      await user.save();
+    },
+  );
 }
-final calendar = Google.calendarFor(token, onRefresh: (fresh) async {
-  user.googleCred = fresh.encode();
-  await user.save();
-});
 ```
+<!-- /include -->
+
+A guest gets a 401 (`?? abort(401)`), and a user who has not connected
+the calendar, or whose token lacks its scope, a 409 with
+`{"message": "Connect Google Calendar first."}`.
 
 Requests that need a refresh at the same time share one. A refresh token
 the user revoked fails with a `GoogleException` whose `reason` is
@@ -112,23 +136,25 @@ APCu cache. `GoogleServiceAccount.fromFile(path)` works without the facade.
 
 ## Events
 
+<!-- include: packages/daravel_google/test/guide_examples_test.dart#google-event -->
 ```dart
 final event = await calendar.create(
   CalendarEvent(
     summary: meeting.name,
     description: meeting.description,
-    start: EventTime(DateTime(2026, 10, 28, 7, 30)),   // 07:30 in APP_TIMEZONE
+    start: EventTime(DateTime(2026, 10, 28, 7, 30)), // 07:30 in APP_TIMEZONE
     end: EventTime(DateTime(2026, 10, 28, 9)),
     attendees: [
       for (final student in students)
         EventAttendee(student.email, displayName: student.name),
     ],
-    meet: true,                                        // a new Google Meet link
+    meet: true, // a new Google Meet link
   ),
 );
 meeting.calendarEventId = event.id;
 meeting.meetUrl = event.meetUrl;
 ```
+<!-- /include -->
 
 Google emails the guests (`sendUpdates: SendUpdates.all`, the default; also
 `externalOnly` and `none`). A `DateTime` in UTC is an instant; any other is

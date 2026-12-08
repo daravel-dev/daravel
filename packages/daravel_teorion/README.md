@@ -28,7 +28,7 @@ final class PostQueryFilter extends QueryFilter<Post> {
   List<String> get allowedSorts => ['created_at', 'title'];
 }
 
-router.get('/posts', (request) => Post.definition.query().filterAndPaginate(request));
+router.get('/posts', (request) => Post.query().filterAndPaginate(request));
 ```
 
 ```text
