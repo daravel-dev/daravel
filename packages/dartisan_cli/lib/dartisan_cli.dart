@@ -75,6 +75,7 @@ export 'src/route_diff.dart';
 export 'src/stress.dart';
 export 'src/e2e.dart';
 export 'src/mcp_server.dart';
+export 'src/guide_pages.g.dart' show guidePages;
 export 'src/redis_install.dart';
 export 'src/upgrade_command.dart';
 export 'src/console/brand.dart' show sponsorUrl;
