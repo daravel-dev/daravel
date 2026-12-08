@@ -37,17 +37,25 @@ Application createApp() => Application.configure(basePath: basePath)
     .create();
 ```
 
+<!-- include: packages/daravel_teobiefy/test/guide_examples_test.dart#teobiefy-routes -->
 ```dart
 // routes/api.dart
-router.post('/v1/session-key', Teobiefy.handshake)
-    .middleware(const ['throttle:30,1'])
-    .name('session-key.store');
+void apiRoutes(Router router) {
+  router
+      .post('/v1/session-key', Teobiefy.handshake)
+      .middleware([Mw.throttleLimit(maxAttempts: 30)])
+      .name('session-key.store');
 
-router.group(middleware: const ['jwt', 'teobiefy'], (r) {
-  r.get('/profile', ProfileController.show);
-  r.post('/evaluation-class-students/{id}', EvaluationController.update);
-});
+  router.group(middleware: const ['jwt', 'teobiefy'], (r) {
+    r.get('/profile', ProfileController.show);
+    r.post('/evaluation-class-students/{id}', EvaluationController.update);
+  });
+}
 ```
+<!-- /include -->
+
+`Mw.throttleLimit(maxAttempts: 30)` is Laravel's `throttle:30,1`; `jwt` is
+the application's own authentication middleware.
 
 ```dotenv
 LIBSODIUM_SESSION_TTL=1800            # seconds a session lives after its last use

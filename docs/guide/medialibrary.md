@@ -27,6 +27,7 @@ A model with media mixes in `InteractsWithMedia` and lists a
 `MediaObserver`, which deletes its media and their files with it. Add the
 model to `withModels(...)` so queued conversions can load it.
 
+<!-- include: packages/daravel_medialibrary/test/guide_examples_test.dart#media-model -->
 ```dart
 final class Post extends Model with InteractsWithMedia {
   static final ModelDefinition<Post> definition = ModelDefinition<Post>(
@@ -37,6 +38,9 @@ final class Post extends Model with InteractsWithMedia {
 
   @override
   ModelDefinition<Post> get modelDefinition => Post.definition;
+
+  static ModelQuery<Post> query() => definition.query();
+  static Future<Post> findOrFail(Object id) => query().findOrFail(id);
 
   @override
   void registerMediaCollections() {
@@ -52,23 +56,36 @@ final class Post extends Model with InteractsWithMedia {
   }
 }
 ```
+<!-- /include -->
+
+`query()` and `findOrFail` are two of the statics `make:model` writes.
 
 A model that soft deletes keeps its media until it is force deleted.
 `post.deletePreservingMedia()` deletes the model and keeps them.
 
 ## Adding files
 
+<!-- include: packages/daravel_medialibrary/test/guide_examples_test.dart#media-add -->
 ```dart
-router.post('/posts/{post}/cover', (Request request) async {
-  final post = (await Post.definition.query().find(request.param<int>('post')))!;
-  final media = await post
-      .addMedia((await request.file('cover'))!)
-      .usingName('Cover')
-      .withCustomProperties({'alt': 'The harbour at dawn'})
-      .toMediaCollection('cover');
-  return {'url': media.url(), 'thumb': media.url('thumb')};
-});
+// routes/api.dart
+void apiRoutes(Router router) {
+  router.post('/posts/{post}/cover', (request) async {
+    final post = await Post.findOrFail(request.param<int>('post'));
+    final data = await request.validate({'cover': Rules.required().image()});
+    final media = await post
+        .addMedia(data.file('cover'))
+        .usingName('Cover')
+        .withCustomProperties({'alt': 'The harbour at dawn'})
+        .toMediaCollection('cover');
+    return {'url': media.url(), 'thumb': media.url('thumb')};
+  });
+}
 ```
+<!-- /include -->
+
+As with Laravel's route model binding and `$request->validate()`, an
+unknown post is a 404 and a `cover` that is missing or not an image a
+422.
 
 `addMediaFromBytes(bytes, fileName: ...)`, `addMediaFromPath(path)` and
 `addMediaFromDisk(path, disk: ...)` add files from elsewhere.
@@ -84,14 +101,16 @@ are cleaned as Spatie cleans them: control characters removed, spaces and
 
 ## Reading and deleting
 
+<!-- include: packages/daravel_medialibrary/test/guide_examples_test.dart#media-read -->
 ```dart
 final cover = await post.getFirstMediaUrl('cover', 'thumb');
 for (final file in await post.getMedia('attachments')) {
-  print('${file.fileName} (${file.humanReadableSize}) ${file.url()}');
+  Log.info('${file.fileName} (${file.humanReadableSize}) ${file.url()}');
 }
 await post.clearMediaCollection('attachments');
 await post.deleteMedia(mediaId);
 ```
+<!-- /include -->
 
 `Media` has the file's `name`, `fileName`, `mimeType`, `size`, `disk`,
 `customProperties` (`getCustomProperty('alt')`), `url([conversion])`,

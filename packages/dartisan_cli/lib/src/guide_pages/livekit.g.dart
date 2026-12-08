@@ -42,18 +42,30 @@ throw `StateError` on an empty secret for the same reason.
 
 A client joins a room with a token the server signs:
 
+<!-- include: packages/daravel_livekit/test/guide_examples_test.dart#livekit-token -->
 ```dart
-router.post('/classes/{id}/join', (request) async {
-  final user = (await Auth.user<User>())!;
-  final token = await Livekit.token(
-    identity: user.uuid,
-    name: user.name,
-    ttl: 2.hours,
-    video: VideoGrant(roomJoin: true, room: 'class-7a', roomAdmin: user.isTeacher),
-  ).toJwt();
-  return {'token': token, 'url': Livekit.config.url};
-});
+// routes/api.dart
+void classRoutes(Router router) {
+  router.post('/classes/{id}/join', (request) async {
+    final user = await request.user<User>() ?? abort(401);
+    final token = await Livekit.token(
+      identity: user.uuid,
+      name: user.name,
+      ttl: 2.hours,
+      video: VideoGrant(
+        roomJoin: true,
+        room: 'class-7a',
+        roomAdmin: user.isTeacher,
+      ),
+    ).toJwt();
+    return {'token': token, 'url': Livekit.config.url};
+  });
+}
 ```
+<!-- /include -->
+
+`request.user<User>()` is the signed-in user, or null for a guest, who
+gets a 401 from `?? abort(401)`.
 
 `VideoGrant` has LiveKit's fields (`roomJoin`, `room`, `roomAdmin`,
 `canPublish`, `canSubscribe`, `canPublishData`, `canPublishSources`,
@@ -64,18 +76,32 @@ one back.
 
 ## Rooms and participants
 
+<!-- include: packages/daravel_livekit/test/guide_examples_test.dart#livekit-rooms -->
 ```dart
 final rooms = Livekit.rooms;
 
 if ((await rooms.listRooms(['class-7a'])).isEmpty) {
-  await rooms.createRoom('class-7a', maxParticipants: 40, metadata: '{"subject":"math"}');
+  await rooms.createRoom(
+    'class-7a',
+    maxParticipants: 40,
+    metadata: '{"subject":"math"}',
+  );
 }
 final present = await rooms.listParticipants('class-7a');
-await rooms.updateParticipant('class-7a', 'student-9', metadata: '{"hand":true}');
+await rooms.updateParticipant(
+  'class-7a',
+  'student-9',
+  metadata: '{"hand":true}',
+);
 await rooms.removeParticipant('class-7a', 'student-9');
-await rooms.sendData('class-7a', utf8.encode('{"type":"quiz"}'), topic: 'lk-chat');
+await rooms.sendData(
+  'class-7a',
+  utf8.encode('{"type":"quiz"}'),
+  topic: 'lk-chat',
+);
 await rooms.deleteRoom('class-7a');
 ```
+<!-- /include -->
 
 Each call is signed with a 10-minute token carrying only the grant it needs
 (`roomCreate`, `roomList`, or `roomAdmin` on that room), as LiveKit's SDKs
@@ -94,15 +120,22 @@ LiveKit posts events (`room_started`, `room_finished`,
 `participant_joined`, `participant_left`, `track_published`,
 `egress_ended`, ...) signed with the API secret:
 
+<!-- include: packages/daravel_livekit/test/guide_examples_test.dart#livekit-webhook -->
 ```dart
-router.post('/livekit/webhook', (request) async {
-  final event = await Livekit.webhook(request);
-  if (event.event == 'room_finished') {
-    await Meeting.query().where('livekit_room_name', event.room!.name).update({'status': 'FINISHED'});
-  }
-  return Response.noContent();
-});
+// routes/api.dart
+void webhookRoutes(Router router) {
+  router.post('/livekit/webhook', (request) async {
+    final event = await Livekit.webhook(request);
+    final room = event.room;
+    if (event.event == 'room_finished' && room != null) {
+      await Meeting.where(Meeting.cols.livekitRoomName.eq(room.name))
+          .update({'status': 'FINISHED'});
+    }
+    return Response.noContent();
+  });
+}
 ```
+<!-- /include -->
 
 `Livekit.webhook` checks the `Authorization` token (signature, an `exp`
 that has not passed, issued under the API key) and that its `sha256`

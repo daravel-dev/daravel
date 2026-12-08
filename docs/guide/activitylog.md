@@ -36,6 +36,7 @@ A model mixes in `LogsActivity`, says what to record, and lists
 `ActivityLogObserver` among its observers (Daravel has no boot hooks to
 attach it for you):
 
+<!-- include: packages/daravel_activitylog/test/guide_examples_test.dart#activitylog-model -->
 ```dart
 final class Assessment extends Model with LogsActivity {
   static final ModelDefinition<Assessment> definition =
@@ -50,6 +51,7 @@ final class Assessment extends Model with LogsActivity {
   ModelDefinition<Assessment> get modelDefinition => Assessment.definition;
 
   static ModelQuery<Assessment> query() => definition.query();
+  static Future<Assessment> findOrFail(Object id) => query().findOrFail(id);
 
   @override
   LogOptions get activitylogOptions => LogOptions.defaults()
@@ -59,13 +61,18 @@ final class Assessment extends Model with LogsActivity {
       .useLogName('assessments');
 }
 ```
+<!-- /include -->
+
+`query()` and `findOrFail` are two of the statics `make:model` writes.
 
 Saving a change writes one row, as Spatie writes it:
 
+<!-- include: packages/daravel_activitylog/test/guide_examples_test.dart#activitylog-update -->
 ```dart
-final exam = (await Assessment.query().find(42))!;
+final exam = await Assessment.findOrFail(42);
 await exam.update({'score': 95, 'status': 'graded'});
 ```
+<!-- /include -->
 
 ```json
 {
@@ -119,6 +126,7 @@ not happen.
 
 ## Logging by hand
 
+<!-- include: packages/daravel_activitylog/test/guide_examples_test.dart#activitylog-manual -->
 ```dart
 await activity('security')
     .performedOn(examSession)
@@ -127,6 +135,7 @@ await activity('security')
     .event('locked')
     .log(':causer.name locked :subject.title from :properties.ip');
 ```
+<!-- /include -->
 
 `:subject.*`, `:causer.*` and `:properties.*` in the description are
 replaced by those values, as Spatie does. `causedByAnonymous()`,
@@ -140,9 +149,8 @@ The causer is the authenticated user of the request (the guard named by
 is a model. In a command or a job there is none, unless you choose one:
 
 ```dart
-await ActivityLog.causedBy(admin, () async {
-  await importStudents(file); // every activity inside is caused by admin
-});
+// Every activity inside is caused by admin.
+await ActivityLog.causedBy(admin, () => importStudents(file));
 ```
 
 `causedBy` replaces Spatie's `CauserResolver::setCauser()`, and
@@ -153,12 +161,14 @@ it.
 
 ## Batches
 
+<!-- include: packages/daravel_activitylog/test/guide_examples_test.dart#activitylog-batch -->
 ```dart
 await LogBatch.within((uuid) async {
   await session.update({'status': 'finished'});
   await score.update({'total': 90});
 });
 ```
+<!-- /include -->
 
 Every activity inside shares one `batch_uuid`, and a batch opened inside
 another keeps the outer UUID. `LogBatch.using(uuid, ...)` continues a
@@ -166,20 +176,23 @@ batch elsewhere, for example in a job the request dispatched.
 
 ## Reading the log
 
+<!-- include: packages/daravel_activitylog/test/guide_examples_test.dart#activitylog-read -->
 ```dart
 final history = await exam.activities().latest().take(10).get();
 for (final entry in history) {
   final who = await entry.causer();
-  print('${who?['name']} ${entry.description} at ${entry.createdAt}');
-  print(entry.changes); // {attributes: {...}, old: {...}}
+  Log.info('${who?['name']} ${entry.description} at ${entry.createdAt}', {
+    'changes': entry.changes, // {attributes: {...}, old: {...}}
+  });
 }
 
-await user.actions().get();                 // with CausesActivity on User
+await user.actions().get(); // with CausesActivity on User
 await Activity.query().inLog('security').get();
 await Activity.query().causedBy(user).forEvent('updated').get();
 await Activity.query().forBatch(uuid).get();
 await Activity.query().with_('causer').get(); // eager loading
 ```
+<!-- /include -->
 
 `subject()` and `causer()` load the model a `*_type` column names. Without
 reflection, Daravel finds it among the models of `withModels(...)` or the
@@ -199,9 +212,13 @@ dartisan activitylog:clean security --days=30
 import 'package:daravel_activitylog/commands.dart';
 
 final List<CommandFactory> commands = [...activitylogCommands];
+```
 
-// the scheduler
-schedule.command('activitylog:clean').daily();
+```dart
+// routes/console.dart
+void consoleRoutes(Schedule schedule) {
+  schedule.command('activitylog:clean').daily();
+}
 ```
 
 In production the command needs `--force`, as Spatie's asks for

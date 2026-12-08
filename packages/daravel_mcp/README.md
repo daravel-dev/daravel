@@ -34,23 +34,28 @@ final class SearchProducts extends McpServerTool {
   String get description => 'Finds products by name.';
 
   @override
-  Map<String, Object> get rules => {'query': 'required|string|max:100'};
+  Map<String, Object> get rules => {
+    'query': Rules.required().string().max(100),
+  };
 
   @override
-  Future<Object?> handle(ValidatedData input, McpContext context) async =>
-      {'products': await Product.search(input.string('query'))};
+  Future<Object?> handle(ValidatedData input, McpContext context) async => {
+    'products': await Product.search(input.string('query')),
+  };
 }
 
 final catalog = McpServerDefinition(name: 'catalog', tools: [SearchProducts()]);
 
-Application createApp() => Application.configure(basePath: '.')
-    .withMcp(servers: [catalog])
-    .withRouting(
-      api: (Router r) => r
-          .mcp('/mcp', server: catalog)
-          .middleware(['auth:token', 'throttle:mcp']),
-    )
-    .create();
+Application createApp() =>
+    Application.configure(basePath: '.')
+        .withMcp(servers: [catalog])
+        .withRouting(
+          api: (router) => router.mcp('/mcp', server: catalog).middleware([
+            Mw.auth(['token']),
+            Mw.throttle('mcp'),
+          ]),
+        )
+        .create();
 ```
 
 - **Rules are the schema.** `rules` become the tool's `inputSchema`

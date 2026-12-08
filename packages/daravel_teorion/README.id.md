@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:9017f275cd90 -->
+<!-- source: README.md sha256:2346011e9e97 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_teorion
@@ -29,7 +29,7 @@ final class PostQueryFilter extends QueryFilter<Post> {
   List<String> get allowedSorts => ['created_at', 'title'];
 }
 
-router.get('/posts', (request) => Post.definition.query().filterAndPaginate(request));
+router.get('/posts', (request) => Post.query().filterAndPaginate(request));
 ```
 
 ```text
