@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/responses.md`.
 const String pageIdResponses =
-    r'''<!-- source: responses.md sha256:2a3f79dbd268 -->
+    r'''<!-- source: responses.md sha256:066e973b9f98 -->
 # Respons dan resource
 
 Handler bisa mengembalikan `Response.json(data, status: 201)`,
@@ -93,16 +93,19 @@ final class PostResource extends JsonApiResource<Post> {
   };
 }
 
-router.get('/posts/{post}', (Request request) async {
-  return PostResource((await Post.find(request.param('post')))!);
-});
+router.get(
+  '/posts/{post}',
+  (request) async =>
+      PostResource(await Post.findOrFail(request.param<int>('post'))),
+);
 
-router.get('/posts', (Request request) async {
-  return JsonApiResource.collection<Post>(
+router.get(
+  '/posts',
+  (request) async => JsonApiResource.collection(
     await Post.query().paginate(perPage: 20),
     PostResource.new,
-  );
-});
+  ),
+);
 ```
 
 `?fields[posts]=title` mempersempit attribute, dan `?include=author,comments.user`
@@ -144,14 +147,17 @@ dikembalikan handler dikirim sebagai `text/html`:
 import 'package:daravel/html.dart';
 
 HtmlNode userCard(User user) => div(classes: 'card', [
-  h2([user.name]),                                   // di-escape
+  h2([user.name]), // di-escape
   p(classes: 'muted', [user.email]),
   if (user.isAdmin) span(classes: 'badge', ['Admin']),
 ]);
 
-router.get('/users/{id}', (request) async => document(title: 'Profile', [
-  mainEl([userCard(await User.query().findOrFail(request.param<int>('id')))]),
-]));
+router.get(
+  '/users/{id}',
+  (request) async => document(title: 'Profile', [
+    mainEl([userCard(await User.findOrFail(request.param<int>('id')))]),
+  ]),
+);
 ```
 
 Child berupa node, string (teks yang di-escape), angka, `null` (dilewati),
@@ -266,7 +272,7 @@ Element postRow(Post post) => tr(id: 'post-${post.id}', [
 void webRoutes(Router router) {
   router.get('/posts', (request) async {
     final rows = tbody(id: 'posts', [
-      for (final post in await Post.query().get()) postRow(post),
+      for (final post in await Post.all()) postRow(post),
     ]);
     // htmx asks for the rows only; a browser gets the whole page.
     if (request.isHtmx) {
@@ -287,7 +293,7 @@ void webRoutes(Router router) {
 
   // The answer is the fragment htmx swaps in: the updated row.
   router.post('/posts/{id}/publish', (request) async {
-    final post = await Post.query().findOrFail(request.param<int>('id'));
+    final post = await Post.findOrFail(request.param<int>('id'));
     await post.update({'published': true});
     return postRow(post);
   });
@@ -321,10 +327,13 @@ dan `Last-Modified` pada respons `GET`/`HEAD` yang sukses, dan menjawab
 `304 Not Modified` bila salinan di client masih terbaru:
 
 ```dart
-router.get('/catalog', catalog).middleware(const [
-  'cache.headers:public;max_age=3600;etag',
+router.get('/catalog', catalog).middleware([
+  Mw.cacheHeaders(public: true, maxAge: 3600, etag: true),
 ]);
 ```
+
+`Mw.cacheHeaders(...)` menuliskan alias
+`'cache.headers:public;max_age=3600;etag'`.
 
 Opsinya sama dengan Laravel (`public`, `private`, `max_age`, `s_maxage`,
 `must_revalidate`, `no_cache`, `no_store`, `immutable`, `etag`,
@@ -362,16 +371,22 @@ langsung dari query, tanpa membangun model: baris dibaca per halaman
 `chunk` (500) seperti `lazy()`, jadi beri `orderBy` pada query.
 
 ```dart
-r.get('/users/export', (req) => Response.streamJson(
-  DB.table('users').select(['id', 'name', 'email']).orderBy('id').lazy(),
-  wrap: 'data',
-));
+router.get(
+  '/users/export',
+  (request) => Response.streamJson(
+    DB.table('users').select(['id', 'name', 'email']).orderBy('id').lazy(),
+    wrap: 'data',
+  ),
+);
 
 // Byte yang sama, dari query builder.
-r.get('/users/export', (req) => Response.stream(
-  DB.table('users').orderBy('id').streamJson(),
-  contentType: 'application/json',
-));
+router.get(
+  '/users/export',
+  (request) => Response.stream(
+    DB.table('users').orderBy('id').streamJson(),
+    contentType: 'application/json',
+  ),
+);
 ```
 
 Streaming membatasi memori, bukan CPU: baris tetap di-decode dan di-encode
@@ -389,11 +404,11 @@ kecuali berupa string atau angka), dan `SseEvent` menetapkan nama event,
 Laravel, atau berikan `endStreamWith: null` agar tidak mengirim apa pun.
 
 ```dart
-r.get('/api/orders/{id}/status', (request) async {
+router.get('/api/orders/{id}/status', (request) {
   final id = request.param<int>('id');
   return Response.sse(
-    Stream.periodic(2.seconds, (_) => id)
-        .asyncMap((id) async => (await Order.find(id))?.toJson())
+    Stream<void>.periodic(2.seconds)
+        .asyncMap((_) async => (await Order.find(id))?.toJson())
         .take(30),
   );
 });
@@ -427,18 +442,22 @@ pun, dan handler berjalan di scope request, jadi `Auth.user()` bisa dipakai
 di sana:
 
 ```dart
-r.ws('/ws/rooms/{room}', (socket, request) async {
-  final room = request.param<String>('room');
-  socket.add(jsonEncode({'joined': room, 'user': await Auth.id()}));
-  socket.listen((message) => socket.add('echo: $message'));
-}).middleware(['auth:sanctum']);
+router
+    .ws('/ws/rooms/{room}', (socket, request) async {
+      final room = request.param<String>('room');
+      socket.add(jsonEncode({'joined': room, 'user': await Auth.id()}));
+      socket.listen((message) => socket.add('echo: $message'));
+    })
+    .middleware([
+      Mw.auth(['sanctum']),
+    ]);
 ```
 
 Request HTTP biasa ke path itu mendapat `426 Upgrade Required`. Saat
 shutdown, socket yang terbuka ditutup dengan `1001` (going away). Ini
 WebSocket mentah; Laravel Echo terhubung melalui
 [Broadcasting](broadcasting.md). permessage-deflate mati kecuali rute
-memintanya dengan `r.ws(path, handler, compress: true)`; client yang
+memintanya dengan `router.ws(path, handler, compress: true)`; client yang
 menawarkannya tetap terhubung tanpa kompresi. Kompresi menyimpan state
 zlib per koneksi, dan pesan terkompresi yang kecil bisa mengembang sampai
 `maxPayloadBytes` rutenya: nyalakan untuk client yang dikenal dan
@@ -515,8 +534,11 @@ mengantarkannya ke listener miliknya sendiri, melalui coordinator, tanpa
 Redis:
 
 ```dart
-r.ws('/ws/orders/{id}', (socket, request) =>
-    Broadcast.pipe(socket, ['orders.${request.param<int>('id')}']));
+router.ws(
+  '/ws/orders/{id}',
+  (socket, request) =>
+      Broadcast.pipe(socket, ['orders.${request.param<int>('id')}']),
+);
 
 // Di mana saja: controller, job, listener.
 await Broadcast.publish('orders.7', {'status': 'shipped'});
@@ -527,8 +549,9 @@ await Broadcast.publish('orders.7', {'status': 'shipped'});
 lain:
 
 ```dart
-r.get('/orders/{id}/events', (request) async {
-  final updates = await Broadcast.subscribe('orders.${request.param<int>('id')}');
+router.get('/orders/{id}/events', (request) async {
+  final id = request.param<int>('id');
+  final updates = await Broadcast.subscribe('orders.$id');
   return Response.sse(updates.messages);
 });
 ```
