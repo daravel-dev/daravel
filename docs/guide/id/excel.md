@@ -1,4 +1,4 @@
-<!-- source: excel.md sha256:1e901020af9c -->
+<!-- source: excel.md sha256:68668e64392c -->
 # Excel dan CSV
 
 `daravel_excel` mengekspor dan mengimpor spreadsheet dengan concern dari
@@ -228,7 +228,7 @@ final class ExportStudents extends Job {
   Map<String, Object?> toJson() => {'school_id': schoolId};
 
   @override
-  Duration get timeout => const Duration(minutes: 30);
+  Duration get timeout => 30.minutes;
 
   @override
   Future<void> handle(JobContext ctx) =>

@@ -1,4 +1,4 @@
-<!-- source: database.md sha256:b886f74238ff -->
+<!-- source: database.md sha256:0d95c229df2c -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -639,7 +639,7 @@ yang tidak bisa dilakukan PHP, jadi dua aturan menjaganya tetap aman:
 
 Transaksi menahan koneksinya sampai selesai, sehingga body yang menunggu
 panggilan eksternal yang lambat bisa menghabiskan pool.
-`DB.transaction(fn, timeout: Duration(seconds: 10))` menghentikan body yang
+`DB.transaction(fn, timeout: 10.seconds)` menghentikan body yang
 masih berjalan setelah waktu itu: pekerjaannya di-rollback, koneksinya
 kembali ke pool, dan pemanggilannya melempar `TransactionTimeoutException`
 (tidak pernah di-retry), begitu juga query berikutnya dari body tersebut,
@@ -897,7 +897,7 @@ koneksinya, misalnya untuk mencatat query yang lambat:
 
 ```dart
 DB.listen((query) {
-  if (query.time > const Duration(milliseconds: 100)) {
+  if (query.time > 100.milliseconds) {
     Log.warning('Slow query', {'sql': query.sql, 'ms': query.time.inMilliseconds});
   }
 });
@@ -920,7 +920,7 @@ job, atau command dan memanggil handler sekali saat totalnya melewati
 ambang:
 
 ```dart
-DB.whenQueryingForLongerThan(const Duration(milliseconds: 500), (query) {
+DB.whenQueryingForLongerThan(500.milliseconds, (query) {
   Log.warning('Request spent over 500 ms in queries',
       {'total_ms': DB.totalQueryDuration.inMilliseconds});
 });

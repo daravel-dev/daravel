@@ -355,7 +355,7 @@ final class {{ class }} extends Job {
   int get tries => 3;
 
   @override
-  List<Duration> get backoff => const [Duration(seconds: 10), Duration(seconds: 60)];
+  List<Duration> get backoff => [10.seconds, 60.seconds];
 
   @override
   Map<String, Object?> toJson() => const <String, Object?>{};
@@ -391,7 +391,7 @@ final class {{ class }} extends Job {
   int get tries => 3;
 
   @override
-  List<Duration> get backoff => const [Duration(seconds: 10), Duration(seconds: 60)];
+  List<Duration> get backoff => [10.seconds, 60.seconds];
 
   @override
   List<String> get tags => [{{ tags }}];

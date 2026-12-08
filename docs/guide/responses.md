@@ -18,14 +18,15 @@ the body a Laravel endpoint used to send.
 ```dart
 final theme = request.cookie('theme', 'light');
 return Response.json({'theme': theme})
-    .withCookie('theme', 'dark', maxAge: const Duration(days: 30))
+    .withCookie('theme', 'dark', maxAge: 30.days)
     .withoutCookie('legacy');
 ```
 
 `request.cookies` holds every cookie, decoded like PHP's `$_COOKIE`.
 `withCookie` adds a `Set-Cookie` header in the format Laravel sends, with
 Laravel's defaults (`path=/`, `httponly`, `samesite=lax`); without
-`maxAge` the cookie lasts for the browser session. Values are sent as
+`maxAge` the cookie lasts for the browser session (`30.days` is Daravel's
+duration shorthand, see [Helpers](helpers.md#time)). Values are sent as
 given: Laravel's `EncryptCookies` middleware has no counterpart yet, so a
 cookie Laravel encrypted reads as its encrypted payload.
 
@@ -373,7 +374,7 @@ does, or pass `endStreamWith: null` to send nothing.
 r.get('/api/orders/{id}/status', (request) async {
   final id = request.param<int>('id');
   return Response.sse(
-    Stream.periodic(const Duration(seconds: 2), (_) => id)
+    Stream.periodic(2.seconds, (_) => id)
         .asyncMap((id) async => (await Order.find(id))?.toJson())
         .take(30),
   );

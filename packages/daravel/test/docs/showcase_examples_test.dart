@@ -1038,14 +1038,9 @@ void main() {
     freezeTime();
     await app.run(() async {
       // #region showcase-cache
-      final stats = await Cache.remember(
-        'stats',
-        const Duration(minutes: 1),
-        Stats.compute,
-      );
+      final stats = await Cache.remember('stats', 60.seconds, Stats.compute);
 
-      await Cache.lock('report')
-          .block(const Duration(seconds: 5), Report.build);
+      await Cache.lock('report').block(5.seconds, Report.build);
       // #endregion showcase-cache
 
       expect(stats, {'posts': 0});
@@ -1054,11 +1049,11 @@ void main() {
       expect(await Cache.lock('report').get(), isTrue, reason: 'released');
 
       // Remembered for the minute, and not longer.
-      travel(const Duration(seconds: 59));
-      await Cache.remember('stats', const Duration(minutes: 1), Stats.compute);
+      travel(59.seconds);
+      await Cache.remember('stats', 60.seconds, Stats.compute);
       expect(Stats.computed, 1);
-      travel(const Duration(seconds: 2));
-      await Cache.remember('stats', const Duration(minutes: 1), Stats.compute);
+      travel(2.seconds);
+      await Cache.remember('stats', 60.seconds, Stats.compute);
       expect(Stats.computed, 2);
     });
 
@@ -1068,7 +1063,7 @@ void main() {
     (await client.get('/api/search?q=tea')).assertStatus(429);
 
     // The window is one minute.
-    travel(const Duration(seconds: 61));
+    travel(61.seconds);
     (await client.get('/api/search?q=tea')).assertOk();
   });
 

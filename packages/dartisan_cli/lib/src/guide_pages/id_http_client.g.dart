@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/http-client.md`.
 const String pageIdHttpClient =
-    r'''<!-- source: http-client.md sha256:9aef1c1d737c -->
+    r'''<!-- source: http-client.md sha256:1c3c5b16a413 -->
 # HTTP client
 
 `Http` mengirim request keluar ke payment gateway, API pesan, dan layanan
@@ -13,8 +13,8 @@ per aplikasi dengan pool koneksi, sehingga koneksi dipakai ulang.
 ```dart
 final response = await Http.withToken(apiKey)
     .baseUrl('https://api.example.com')
-    .timeout(const Duration(seconds: 10))
-    .retry(3, delay: const Duration(milliseconds: 200))
+    .timeout(10.seconds)
+    .retry(3, delay: 200.milliseconds)
     .acceptJson()
     .post('/v1/charges', json: {'amount': 5000, 'currency': 'idr'});
 

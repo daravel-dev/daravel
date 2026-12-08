@@ -113,11 +113,10 @@ Cache::lock('report')->block(5, fn () => Report::build());
 Route::get('/search', SearchController::class)
     ->middleware('throttle:60,1');''',
     r'''
-final stats = await Cache.remember(
-    'stats', const Duration(minutes: 1), () => Stats.compute());
+final stats =
+    await Cache.remember('stats', 60.seconds, () => Stats.compute());
 
-await Cache.lock('report')
-    .block(const Duration(seconds: 5), () => Report.build());
+await Cache.lock('report').block(5.seconds, () => Report.build());
 
 router.get('/search', search.index)
     .middleware(const ['throttle:60,1']);''',
