@@ -321,7 +321,9 @@ _Page _render(File file, String slug, String lang, {required bool translated}) {
   ) {
     final text = _stripTags(m[3]!);
     headings.add((int.parse(m[1]!), m[2]!, text));
-    return '<h${m[1]} id="${m[2]}">${m[3]}'
+    // The text has its own span so that the heading's gradient (site.css)
+    // does not paint through the hidden anchor.
+    return '<h${m[1]} id="${m[2]}"><span class="heading-text">${m[3]}</span>'
         '<a class="anchor" href="#${m[2]}" aria-label="Link to this section">#</a>'
         '</h${m[1]}>';
   });
@@ -386,15 +388,21 @@ String pageHead({
 <meta property="og:image" content="https://daravel.dev/assets/brand/daravel-social-1280x640.png">
 <link rel="icon" href="${prefix}favicon.ico">
 <link rel="apple-touch-icon" href="${prefix}assets/brand/daravel-icon-180.png">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Schibsted+Grotesk:wght@400;500;600;700;800&display=swap">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0b0712">
 <link rel="stylesheet" href="${prefix}assets/site.css">
 <script src="${prefix}assets/site.js"></script>
 </head>
 ''';
 
-/// The top bar. [docs] leads to the docs of the current language.
+/// The Aurora canvas: a fixed, decorative layer behind every page (three
+/// blobs that `site.css` blurs and drifts). It goes first in `<body>`.
+const String auroraCanvas =
+    '<div class="aurora" aria-hidden="true"><span></span><span></span>'
+    '<span></span></div>';
+
+/// The floating pill navbar. [docs] leads to the docs of the current
+/// language.
 String topBar({
   required String prefix,
   required String docs,
@@ -408,8 +416,8 @@ String topBar({
   return '''
 <a class="skip" href="#content">${t['skip']}</a>
 <header class="topbar">
-${menu ? '<button class="tool-button menu-toggle" type="button" data-menu-toggle aria-expanded="false">${t['menu']}</button>' : ''}
-<a class="brand" href="$prefix${lang == 'en' ? '' : 'id/'}index.html"><img src="${prefix}assets/brand/daravel-icon.svg" alt="" width="30" height="30">Daravel<span class="ver">v$releaseVersion</span></a>
+${menu ? '<button class="tool-button menu-toggle" type="button" data-menu-toggle aria-controls="sidebar" aria-expanded="false">${t['menu']}</button>' : ''}
+<a class="brand" href="$prefix${lang == 'en' ? '' : 'id/'}index.html"><span class="logo-tile"><img src="${prefix}assets/brand/daravel-icon.svg" alt="" width="28" height="28"></span>Daravel<span class="ver">v$releaseVersion</span></a>
 <nav class="topnav" aria-label="Main">
 <a href="${docs}getting-started.html">${t['docs']}</a>
 <a href="${docs}parity.html">${t['parity']}</a>
@@ -419,7 +427,6 @@ ${menu ? '<button class="tool-button menu-toggle" type="button" data-menu-toggle
 <div class="tools">
 <button class="tool-button search-trigger" type="button" data-search-open aria-label="${t['search']}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><span class="label">${t['search']}</span><kbd>Ctrl K</kbd></button>
 <span class="lang"><a href="$enHref"${lang == 'en' ? ' aria-current="true"' : ''} hreflang="en">EN</a><a href="$idHref"${lang == 'id' ? ' aria-current="true"' : ''} hreflang="id">ID</a></span>
-<button class="tool-button" type="button" data-theme-toggle>System</button>
 <a class="tool-button github" href="https://github.com/daravel-dev/daravel">GitHub</a>
 </div>
 </header>
@@ -512,13 +519,13 @@ String _docPage({
   final pager = StringBuffer('<nav class="pager" aria-label="Pages">');
   if (previous != null) {
     pager.write(
-      '<a class="prev" href="${previous.slug}.html"><span>${t['previous']}</span>'
+      '<a class="prev card" href="${previous.slug}.html"><span>${t['previous']}</span>'
       '${escapeHtml(previous.title)}</a>',
     );
   }
   if (next != null) {
     pager.write(
-      '<a class="next" href="${next.slug}.html"><span>${t['next']}</span>'
+      '<a class="next card" href="${next.slug}.html"><span>${t['next']}</span>'
       '${escapeHtml(next.title)}</a>',
     );
   }
@@ -527,9 +534,10 @@ String _docPage({
   return '''
 ${pageHead(title: '${page.title} | Daravel ${version.label}', prefix: prefix, lang: lang)}
 <body>
+$auroraCanvas
 ${topBar(prefix: prefix, docs: '', lang: lang, releaseVersion: releaseVersion, enHref: '$versionBase${page.slug}.html', idHref: '${inId ? '' : 'id/'}${page.slug}.html', menu: true)}
 <div class="docs">
-<nav class="sidebar" aria-label="${t['docs']}">
+<nav class="sidebar" id="sidebar" aria-label="${t['docs']}">
 $sidebar
 </nav>
 <main class="article" id="content">
