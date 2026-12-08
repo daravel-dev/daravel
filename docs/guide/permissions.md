@@ -36,31 +36,44 @@ final class User extends Model with AuthenticatableModel, HasRoles {
 Assignments are stored under the model's morph class (`App\Models\User` by
 default), as Laravel stores them.
 
+<!-- include: packages/daravel_permission/test/guide_examples_test.dart#permission-api -->
 ```dart
 final writer = await Role.create('writer');
+await Role.create('editor');
 await Permission.create('posts.edit');
+await Permission.create('posts.publish');
 await writer.givePermissionTo('posts.edit');
 
-await user.assignRole('writer');            // a name, a Role, an id or a list
+await user.assignRole('writer'); // a name, a Role, an id or a list
 await user.givePermissionTo('posts.publish'); // directly, without a role
 
-await user.hasRole('writer');               // also 'admin|writer'
+await user.hasRole('writer'); // also 'admin|writer'
 await user.hasAnyRole(['admin', 'writer']);
 await user.hasAllRoles(['admin', 'writer']);
-await user.hasPermissionTo('posts.edit');   // through a role or directly
-await user.getRoleNames();                  // ['writer']
-await user.getAllPermissions();             // ['posts.edit', 'posts.publish']
+await user.hasPermissionTo('posts.edit'); // through a role or directly
+await user.getRoleNames(); // ['writer']
+await user.getAllPermissions(); // ['posts.edit', 'posts.publish']
+```
+<!-- /include -->
 
-await user.syncRoles(['editor']);           // replaces the roles
+`syncRoles` replaces the roles; `removeRole` and `revokePermissionTo` take
+them away:
+
+<!-- include: packages/daravel_permission/test/guide_examples_test.dart#permission-api-change -->
+```dart
+await user.syncRoles(['editor']); // replaces the roles
 await user.removeRole('editor');
 await user.revokePermissionTo('posts.publish');
 ```
+<!-- /include -->
 
-As in Spatie, `hasPermissionTo` throws `PermissionDoesNotExist` for a
-permission nobody could have (a typo), and `checkPermissionTo` answers
-`false` instead. `Role.create` refuses a duplicate (`RoleAlreadyExists`),
-and a role of another guard cannot be given (`GuardDoesNotMatch`); the
-messages are Spatie's.
+As in Spatie, a role or a permission exists before it is given:
+`assignRole` throws `RoleDoesNotExist` and `givePermissionTo`
+`PermissionDoesNotExist` for a name no row has. `hasPermissionTo` throws
+`PermissionDoesNotExist` too, for a permission nobody could have (a typo),
+and `checkPermissionTo` answers `false` instead. `Role.create` refuses a
+duplicate (`RoleAlreadyExists`), and a role of another guard cannot be
+given (`GuardDoesNotMatch`); the messages are Spatie's.
 
 ## Guards
 
@@ -82,17 +95,31 @@ await Role.create('admin', guard: 'admin');
 
 `withPermissions()` adds a gate hook, as Spatie's `Gate::before`: a
 permission the user has makes `Gate.allows('posts.edit')`, the
-`can:posts.edit` middleware and `authorize()` pass, and any other ability
-goes on to your gate definitions and policies.
+`Mw.can('posts.edit')` middleware and `authorize()` pass, and any other
+ability goes on to your gate definitions and policies.
 
+<!-- include: packages/daravel_permission/test/guide_examples_test.dart#permission-routes -->
 ```dart
-router.get('/admin', admin.index).middleware(['auth', 'role:admin|editor']);
-router.post('/posts', posts.store).middleware(['auth', 'permission:posts.create']);
-router.put('/posts/{id}', posts.update).middleware([
-  'auth',
-  'role_or_permission:admin|posts.edit',
-]);
+// routes/api.dart
+void apiRoutes(Router router) {
+  final admin = AdminController();
+  final posts = PostController();
+
+  router.get('/admin', admin.index).middleware([
+    Mw.auth(),
+    'role:admin|editor',
+  ]);
+  router.post('/posts', posts.store).middleware([
+    Mw.auth(),
+    'permission:posts.create',
+  ]);
+  router.put('/posts/{id}', posts.update).middleware([
+    Mw.auth(),
+    'role_or_permission:admin|posts.edit',
+  ]);
+}
 ```
+<!-- /include -->
 
 The names are separated by `|` (any of them); after a comma comes an auth
 guard (`role:admin,token`). A refusal is a 403 with Spatie's messages:

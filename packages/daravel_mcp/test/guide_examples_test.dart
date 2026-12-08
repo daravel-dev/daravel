@@ -61,8 +61,9 @@ final class RestockAll extends McpServerTool {
   @override
   String get description => 'Orders stock for every empty product.';
 
+  // Hidden from the users who may not restock.
   @override
-  Future<bool> authorize(McpContext context) => Gate.allows('restock'); // hidden from users who may not
+  Future<bool> authorize(McpContext context) => Gate.allows('restock');
 
   @override
   Future<Object?> handle(ValidatedData input, McpContext context) async {
@@ -163,7 +164,9 @@ Application createShopApp() => Application.configure(basePath: '.')
     .withRouting(
       api: (router) {
         router.mcp('/mcp/catalog', server: shop, stateless: true);
-        router.mcp('/mcp', server: shop).middleware(['auth:token']);
+        router.mcp('/mcp', server: shop).middleware([
+          Mw.auth(['token']),
+        ]);
       },
     )
     .create();

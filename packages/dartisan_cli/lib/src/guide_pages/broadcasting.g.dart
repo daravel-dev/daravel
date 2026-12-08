@@ -18,25 +18,34 @@ REVERB_APP_KEY=my-key            # public: Echo connects with it
 REVERB_APP_SECRET=my-secret      # signs channel authorizations and API requests
 ```
 
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#broadcast-channels -->
 ```dart
-Application.configure(basePath: '.')
-    .withBroadcasting(
-      channels: (channels) {
-        channels.channel('App.Models.User.{id}',
-            (user, p) => '${user.authIdentifier}' == p['id']);
-        channels.channel('orders.{orderId}', (user, p) async =>
-            (await Order.find(int.parse(p['orderId']!)))?['user_id'] ==
-            user.authIdentifier);
-        channels.channel('chat.{room}',
-            (user, p) => {'id': user.authIdentifier, 'name': (user as User).name});
-      },
-    )
+// routes/channels.dart
+void channelRoutes(ChannelRegistry channels) {
+  channels.channel(
+    'App.Models.User.{id}',
+    (user, params) => '${user.authIdentifier}' == params['id'],
+  );
+  channels.channel('orders.{orderId}', (user, params) async {
+    final {'orderId': orderId} = params;
+    final order = await Order.find(int.parse(orderId));
+    return order?.userId == user.authIdentifier;
+  });
+  channels.channel(
+    'chat.{room}',
+    (user, _) => user is User ? {'id': user.id, 'name': user.name} : false,
+  );
+}
 ```
+<!-- /include -->
 
-`channels` is Laravel's `routes/channels.php`: a pattern without the
-`private-` or `presence-` prefix, `{placeholders}` that match up to the next
-dot, and a callback that returns `false` to refuse, `true` for a private
-channel, or the user's public details for a presence channel. The routes:
+`channelRoutes`, served by `.withBroadcasting(channels: channelRoutes)` in
+`bootstrap/app.dart`, is Laravel's `routes/channels.php`: a pattern without
+the `private-` or `presence-` prefix, `{placeholders}` that match up to the
+next dot and arrive as strings (`final {'orderId': orderId} = params;` is
+PHP's `['orderId' => $orderId] = $params;`), and a callback that returns
+`false` to refuse, `true` for a private channel, or the user's public
+details for a presence channel. The routes:
 
 | Route | Purpose |
 | :-- | :-- |
@@ -76,25 +85,38 @@ share them through the database, as Reverb shares them through Redis; see
 
 ## Broadcasting events
 
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#broadcast-event -->
 ```dart
 final class OrderShipped with ShouldBroadcast {
   OrderShipped(this.order);
   final Order order;
 
   @override
-  List<String> broadcastOn() => ['private-orders.${order.id}'];
+  List<String> broadcastOn() => [Channels.private('orders.${order.id}')];
 
   @override
   Map<String, Object?> broadcastWith() => {'id': order.id, 'status': 'shipped'};
 }
+```
+<!-- /include -->
 
-await Event.dispatch(OrderShipped(order));            // listeners, then broadcast
-await Broadcast.event(OrderShipped(order).toOthers()); // Laravel's broadcast()->toOthers()
+Dispatch it as an event, or broadcast without one:
+
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#broadcast-dispatch -->
+```dart
+// The listeners, then the broadcast:
+await Event.dispatch(OrderShipped(order));
+// Laravel's broadcast($event)->toOthers():
+await Broadcast.event(OrderShipped(order).toOthers());
+// An event without a class:
 await Broadcast.send('price.updated', ['prices'], {'sku': 'A1', 'price': 12});
 ```
+<!-- /include -->
 
 - Channel names carry Pusher's prefixes, as Laravel's `PrivateChannel` and
-  `PresenceChannel` write them: `private-orders.7`, `presence-chat.1`.
+  `PresenceChannel` write them: `Channels.private('orders.7')` is
+  `private-orders.7`, `Channels.presence('chat.1')` is `presence-chat.1`,
+  and `Channels.encrypted` writes `private-encrypted-`.
 - The event name is `App\Events\<Class>` unless `broadcastAs` says
   otherwise, which is what Echo's `.listen('OrderShipped')` expects; a
   custom name is listened for with a leading dot (`.listen('.shipped')`).
@@ -153,7 +175,11 @@ does: a client that subscribes later gets it right after
 `subscription_succeeded`, or `pusher:cache_miss` when there is none.
 
 ```dart
-await Broadcast.send('price.updated', ['cache-prices'], {'sku': 'A1', 'price': 13});
+await Broadcast.send(
+  'price.updated',
+  ['cache-prices'],
+  {'sku': 'A1', 'price': 13},
+);
 ```
 
 ```js
@@ -169,7 +195,11 @@ libsodium's `secretbox` before they leave the application, so the
 WebSocket server only relays ciphertext. Clients cannot whisper on them.
 
 ```dart
-await Broadcast.send('secret', ['private-encrypted-orders.7'], {'code': '4821'});
+await Broadcast.send(
+  'secret',
+  ['private-encrypted-orders.7'],
+  {'code': '4821'},
+);
 ```
 
 ```js
@@ -348,7 +378,7 @@ the server's `/metrics` (`METRICS_ENABLED=true`; `--url`, `--token`,
 
 ```dart
 // bootstrap/policies.dart
-gate.define('viewReverb', (user, _) => (user as User?)?.isAdmin ?? false);
+gate.define('viewReverb', (user, _) => user is User && user.isAdmin);
 ```
 
 Its tabs: **Overview** (connections per application and per isolate,
@@ -382,10 +412,15 @@ origin, and writes every value as text. Pulse's *Reverb* card links to it.
 `encrypted`) and the `events` it carries, each with an optional JSON Schema
 of its data. They change nothing at run time; tools read them:
 
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#broadcast-describe -->
 ```dart
 channels.channel(
   'orders.{orderId}',
-  (user, p) => user.authIdentifier == p['orderId'],
+  (user, params) async {
+    final {'orderId': orderId} = params;
+    final order = await Order.find(int.parse(orderId));
+    return order?.userId == user.authIdentifier;
+  },
   type: 'private',
   events: [
     BroadcastEventSchema(
@@ -395,6 +430,7 @@ channels.channel(
   ],
 );
 ```
+<!-- /include -->
 
 `dartisan route:list --channels` lists them (`--json` for the same as
 `ChannelRegistry.describe()`), and `Application.broadcastChannels` gives
@@ -407,6 +443,7 @@ transaction rules kept: a broadcast made in a transaction that rolls back
 is not recorded, as it would not be sent. Laravel tests the same with
 `Event::fake()`.
 
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#broadcast-fake -->
 ```dart
 final broadcasts = Broadcast.fake();
 await client.post('/orders/7/ship');
@@ -418,6 +455,7 @@ broadcasts
   ..assertNothingBroadcastedTo('private-admin');
 Broadcast.restore();
 ```
+<!-- /include -->
 
 `assertNotBroadcasted<E>()` and `assertNothingBroadcasted()` check the
 opposite; `broadcasts.broadcasts` holds every `BroadcastRecord` (event,
