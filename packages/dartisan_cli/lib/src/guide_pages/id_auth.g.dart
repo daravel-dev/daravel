@@ -2,17 +2,19 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/auth.md`.
-const String pageIdAuth = r'''<!-- source: auth.md sha256:8d46de9b20d3 -->
+const String pageIdAuth = r'''<!-- source: auth.md sha256:0de6c21493a2 -->
 # Autentikasi dan otorisasi
 
 Guard didaftarkan di `bootstrap/app.dart`:
 
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-guards -->
 ```dart
 .withAuth((auth) {
-  auth.token<User>('token', ModelUserProvider<User>(User.definition));
-  auth.jwt<User>('jwt', ModelUserProvider<User>(User.definition));
+  auth.token<User>('token', ModelUserProvider(User.definition));
+  auth.jwt<User>('jwt', ModelUserProvider(User.definition));
 })
 ```
+<!-- /include -->
 
 Model memakai mixin `AuthenticatableModel`. `Auth.user()`, `Auth.id()`,
 `Auth.check()`, dan `Auth.guard('jwt')` bekerja di mana saja di dalam
@@ -21,17 +23,34 @@ dengan `{"message": "Unauthenticated."}`.
 
 ## Personal access token (Sanctum)
 
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-token -->
 ```dart
-final user = await Auth.retrieveByCredentials<User>({
-  'email': email,
-  'password': password,
-});
-if (user == null) {
-  throw ValidationException.withMessages({'email': ['Invalid credentials.']});
+// lib/app/http/controllers/token_controller.dart
+final class TokenController {
+  Future<Object?> store(Request request) async {
+    final data = await request.validate({
+      'email': Rules.required().email(),
+      'password': Rules.required().string(),
+    });
+    final user = await Auth.retrieveByCredentials<User>({
+      'email': data.string('email'),
+      'password': data.string('password'),
+    });
+    if (user == null) {
+      throw ValidationException.withMessages({
+        'email': ['Invalid credentials.'],
+      });
+    }
+    final token = await Auth.issueToken(user, 'cli', abilities: ['posts:read']);
+    return {'token': token.plainTextToken, 'token_type': 'Bearer'};
+  }
 }
-final token = await Auth.issueToken(user, 'cli', abilities: ['posts:read']);
-return {'token': token.plainTextToken, 'token_type': 'Bearer'};
 ```
+<!-- /include -->
+
+`Auth.retrieveByCredentials` mencari user lalu memeriksa password
+terhadap hash yang tersimpan, dan menjawab `null` bila salah satunya gagal;
+method provider Laravel dengan nama itu hanya mencari user.
 
 Token memakai format dan tabel Sanctum 4: client menerima
 `{id}|{40 karakter acak}{checksum crc32b}`, baris di `personal_access_tokens`
@@ -197,16 +216,36 @@ yang berisi JSON, tetap bisa didekripsi.
 
 ## Otorisasi
 
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-policy -->
 ```dart
-.withPolicies((gate) {
-  gate.define('publish', (user, args) => user is User && user.isEditor);
-  gate.policy<Post>(const PostPolicy());
-})
+// lib/app/policies/post_policy.dart
+final class PostPolicy extends Policy<Post> {
+  const PostPolicy();
+
+  @override
+  bool update(Authenticatable? user, Post post) =>
+      user is User && user.id == post.userId;
+}
 ```
+<!-- /include -->
+
+Gate dan policy didaftarkan di `bootstrap/policies.dart`, yang diteruskan
+`bootstrap/app.dart` ke `.withPolicies(registerPolicies)`:
+
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-gates -->
+```dart
+// bootstrap/policies.dart
+void registerPolicies(AuthorizationGate gate) {
+  gate.define('publish', (user, _) => user is User && user.isEditor);
+  gate.policy<Post>(const PostPolicy());
+}
+```
+<!-- /include -->
 
 `Gate.allows`, `Gate.denies`, `Gate.authorize` (403 dengan `This action is
-unauthorized.`), dan middleware `can:update,post` bekerja seperti di
-Laravel. Method policy default-nya `false`.
+unauthorized.`), dan middleware `Mw.can('update', ['post'])`
+(`can:update,post`) bekerja seperti di Laravel. Method policy default-nya
+`false`.
 
 ## Padanan Laravel
 

@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/permissions.md`.
 const String pageIdPermissions =
-    r'''<!-- source: permissions.md sha256:6c7c562656de -->
+    r'''<!-- source: permissions.md sha256:241cc0bf4d9f -->
 # Role dan permission
 
 `daravel_permission` menyimpan role dan permission di database, di lima
@@ -43,28 +43,42 @@ final class User extends Model with AuthenticatableModel, HasRoles {
 Assignment disimpan dengan morph class model (`App\Models\User` secara
 default), sama seperti cara Laravel menyimpannya.
 
+<!-- include: packages/daravel_permission/test/guide_examples_test.dart#permission-api -->
 ```dart
 final writer = await Role.create('writer');
+await Role.create('editor');
 await Permission.create('posts.edit');
+await Permission.create('posts.publish');
 await writer.givePermissionTo('posts.edit');
 
-await user.assignRole('writer');            // nama, Role, id, atau list
-await user.givePermissionTo('posts.publish'); // langsung, tanpa role
+await user.assignRole('writer'); // a name, a Role, an id or a list
+await user.givePermissionTo('posts.publish'); // directly, without a role
 
-await user.hasRole('writer');               // juga 'admin|writer'
+await user.hasRole('writer'); // also 'admin|writer'
 await user.hasAnyRole(['admin', 'writer']);
 await user.hasAllRoles(['admin', 'writer']);
-await user.hasPermissionTo('posts.edit');   // lewat role atau langsung
-await user.getRoleNames();                  // ['writer']
-await user.getAllPermissions();             // ['posts.edit', 'posts.publish']
+await user.hasPermissionTo('posts.edit'); // through a role or directly
+await user.getRoleNames(); // ['writer']
+await user.getAllPermissions(); // ['posts.edit', 'posts.publish']
+```
+<!-- /include -->
 
-await user.syncRoles(['editor']);           // mengganti role-nya
+`syncRoles` mengganti role-nya; `removeRole` dan `revokePermissionTo`
+mencabutnya:
+
+<!-- include: packages/daravel_permission/test/guide_examples_test.dart#permission-api-change -->
+```dart
+await user.syncRoles(['editor']); // replaces the roles
 await user.removeRole('editor');
 await user.revokePermissionTo('posts.publish');
 ```
+<!-- /include -->
 
-Seperti di Spatie, `hasPermissionTo` melempar `PermissionDoesNotExist` untuk
-permission yang tidak mungkin dimiliki siapa pun (salah ketik), sedangkan
+Seperti di Spatie, role atau permission harus ada sebelum diberikan:
+`assignRole` melempar `RoleDoesNotExist` dan `givePermissionTo` melempar
+`PermissionDoesNotExist` untuk nama yang tidak ada barisnya.
+`hasPermissionTo` juga melempar `PermissionDoesNotExist` untuk permission
+yang tidak mungkin dimiliki siapa pun (salah ketik), sedangkan
 `checkPermissionTo` menjawab `false`. `Role.create` menolak duplikat
 (`RoleAlreadyExists`), dan role dari guard lain tidak bisa diberikan
 (`GuardDoesNotMatch`); pesannya sama dengan pesan Spatie.
@@ -89,17 +103,31 @@ await Role.create('admin', guard: 'admin');
 
 `withPermissions()` menambahkan hook gate, seperti `Gate::before` milik
 Spatie: permission yang dimiliki user membuat `Gate.allows('posts.edit')`,
-middleware `can:posts.edit`, dan `authorize()` lolos, sedangkan ability lain
-diteruskan ke definisi gate dan policy Anda.
+middleware `Mw.can('posts.edit')`, dan `authorize()` lolos, sedangkan
+ability lain diteruskan ke definisi gate dan policy Anda.
 
+<!-- include: packages/daravel_permission/test/guide_examples_test.dart#permission-routes -->
 ```dart
-router.get('/admin', admin.index).middleware(['auth', 'role:admin|editor']);
-router.post('/posts', posts.store).middleware(['auth', 'permission:posts.create']);
-router.put('/posts/{id}', posts.update).middleware([
-  'auth',
-  'role_or_permission:admin|posts.edit',
-]);
+// routes/api.dart
+void apiRoutes(Router router) {
+  final admin = AdminController();
+  final posts = PostController();
+
+  router.get('/admin', admin.index).middleware([
+    Mw.auth(),
+    'role:admin|editor',
+  ]);
+  router.post('/posts', posts.store).middleware([
+    Mw.auth(),
+    'permission:posts.create',
+  ]);
+  router.put('/posts/{id}', posts.update).middleware([
+    Mw.auth(),
+    'role_or_permission:admin|posts.edit',
+  ]);
+}
 ```
+<!-- /include -->
 
 Nama-namanya dipisah dengan `|` (salah satunya cukup); setelah koma
 menyusul guard auth (`role:admin,token`). Penolakan berupa 403 dengan pesan

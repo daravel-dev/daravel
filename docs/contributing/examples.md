@@ -11,7 +11,7 @@ here does not fit an example, reconsider the example first.
 
 | Where | Its code comes from | What fails when it drifts |
 | :-- | :-- | :-- |
-| `docs/guide/*.md` | `<!-- include: path#region -->` blocks: regions of `packages/daravel/test/docs/guide_examples_test.dart`, `database_examples_test.dart` next to it (the models with relations of the database and ORM pages), and `packages/daravel_mcp/test/guide_examples_test.dart` | `dart run tool/docs/generate.dart --check` |
+| `docs/guide/*.md` | `<!-- include: path#region -->` blocks: regions of `packages/daravel/test/docs/guide_examples_test.dart`, `database_examples_test.dart` next to it (the models with relations of the database and ORM pages), `security_examples_test.dart` next to it (auth, feature flags, HTTP client, broadcasting), and the `test/guide_examples_test.dart` of `packages/daravel_mcp`, `packages/daravel_session` and `packages/daravel_permission` | `dart run tool/docs/generate.dart --check` |
 | The table of `README.md` / `README.id.md` | regions `showcase-*` of `packages/daravel/test/docs/showcase_examples_test.dart` | the last test of that file compares every Dart cell |
 | The code tabs of daravel.dev | `tool/docs/landing.dart` reads the same `showcase-*` regions, and the PHP of the README table's rows | `generate.dart --check`, when a region or a row is gone, or a tab's row shows other Dart |
 | `packages/daravel/README.md` / `README.id.md` (pub.dev) | include blocks: regions `readme-*` of `packages/daravel/test/docs/package_readme_examples_test.dart` and `package_readme_server.dart`; the code spans of its inline table and of its point 6 are code of the `readme-table-*` regions of that test | `generate.dart --check` for the blocks; the last test of that file for the code spans |
