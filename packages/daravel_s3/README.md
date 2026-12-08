@@ -13,16 +13,23 @@ so a Laravel and a Daravel application share one `.env` and one bucket.
 dart pub add daravel_s3
 ```
 
+<!-- include: packages/daravel_s3/test/guide_examples_test.dart#readme-s3 -->
 ```dart
-Application.configure(basePath: '.').withS3() // AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_BUCKET, ...
-
+// .withS3() in bootstrap/app.dart reads AWS_ACCESS_KEY_ID, AWS_BUCKET...
 await Storage.disk('s3').put('avatars/1.png', bytes);
-await video.store('recordings', disk: 's3'); // multipart, one part in memory
+// Streamed: at most one 8 MiB part is in memory.
+await video.store('recordings', disk: 's3');
 
-final url = Storage.disk('s3').temporaryUrl('invoices/1029.pdf', expiration: 30.minutes.fromNow);
-final upload = Storage.disk('s3').temporaryUploadUrl('materials/a.mp4',
-    expiration: 15.minutes.fromNow, contentType: 'video/mp4'); // url + headers for the client
+final url = Storage.disk('s3')
+    .temporaryUrl('invoices/1029.pdf', expiration: 30.minutes.fromNow);
+// A URL, and the headers the client must send with it.
+final upload = Storage.disk('s3').temporaryUploadUrl(
+  'materials/a.mp4',
+  expiration: 15.minutes.fromNow,
+  contentType: 'video/mp4',
+);
 ```
+<!-- /include -->
 
 - AWS Signature Version 4 in pure Dart, checked against AWS's published S3
   examples; no AWS SDK, one AOT binary.

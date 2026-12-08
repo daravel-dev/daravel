@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/log-viewer.md`.
 const String pageIdLogViewer =
-    r'''<!-- source: log-viewer.md sha256:27a332bd0477 -->
+    r'''<!-- source: log-viewer.md sha256:1242a5bc749f -->
 # Log viewer
 
 `daravel_log_viewer` menyajikan sebuah halaman, dari aplikasi Anda, yang
@@ -26,10 +26,11 @@ dan pengaturan `LOG_VIEWER_*` ke `.env.example`. Dengan
 // bootstrap/app.dart
 import 'package:daravel_log_viewer/daravel_log_viewer.dart';
 
-Application createApp() => Application.configure(basePath: basePath)
-    .withLogViewer()
-    // ...
-    .create();
+Application createApp() =>
+    Application.configure(basePath: basePath)
+        .withLogViewer()
+        // ...
+        .create();
 ```
 
 Halamannya ada di `/log-viewer` (`LOG_VIEWER_PATH`, atau
@@ -49,7 +50,7 @@ route, termasuk unduh, hapus, dan tail langsung, menjawab 403 kecuali gate
 
 ```dart
 // bootstrap/policies.dart
-gate.define('viewLogViewer', (user, args) => user is User && user.isAdmin);
+gate.define('viewLogViewer', (user, _) => user is User && user.isAdmin);
 ```
 
 Tanpa session, `LogViewer.auth` memutuskan per request (opcodesio/log-viewer

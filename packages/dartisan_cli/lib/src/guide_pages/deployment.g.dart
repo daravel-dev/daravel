@@ -618,7 +618,7 @@ Schedule it in `routes/console.dart`, and copy `storage/backups` off the
 server (object storage, another machine):
 
 ```dart
-schedule.command('db:backup', const ['--keep=14']).dailyAt('02:00');
+schedule.command('db:backup', ['--keep=14']).dailyAt('02:00');
 ```
 
 On PostgreSQL and MySQL the command explains the native tool instead

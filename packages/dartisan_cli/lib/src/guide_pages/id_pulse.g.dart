@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/pulse.md`.
-const String pageIdPulse = r'''<!-- source: pulse.md sha256:d8dfed23457a -->
+const String pageIdPulse = r'''<!-- source: pulse.md sha256:bfd95ba14da6 -->
 # Pulse
 
 `daravel_pulse` menyajikan sebuah dashboard, dari aplikasi Anda, tentang apa
@@ -43,7 +43,7 @@ user yang login lewat session:
 
 ```dart
 // bootstrap/policies.dart
-gate.define('viewPulse', (user, args) => user is User && user.isAdmin);
+gate.define('viewPulse', (user, _) => user is User && user.isAdmin);
 ```
 
 Tanpa session, `Pulse.auth` memutuskan per request. Ini tambahan Daravel,
