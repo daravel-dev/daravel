@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:dbfaf6c7b4f9 -->
+<!-- source: README.md sha256:be50af81bfe9 -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/svg/daravel-logo-horizontal-on-dark.svg">
@@ -54,7 +54,7 @@ butuh Redis, lalu beralih ke `daravel_redis` saat skala horizontal lintas server
 > README ini menjelaskan `main`. Yang sudah ada di `main` tetapi belum ada di rilis stabil di
 > pub.dev (kolom, relasi, dan request bertipe, `daravel_mcp`, plugin analyzer, dan lainnya)
 > tercantum di [roadmap](#roadmap). Semuanya ada di pub.dev sebagai kandidat rilis
-> `1.28.0-rc.2`: untuk mencobanya, tulis `^1.28.0-rc.2` untuk `daravel` dan untuk setiap paket
+> `1.28.0-rc.3`: untuk mencobanya, tulis `^1.28.0-rc.3` untuk `daravel` dan untuk setiap paket
 > Daravel lain yang dipakai aplikasi. `daravel_mcp`, `daravel_horizon`, dan `daravel_reverb` baru
 > ada di pub.dev pada kandidat itu, sehingga menambahkan salah satunya ke aplikasi 1.27 ikut
 > memindahkan `daravel` ke kandidat, tanpa `pubspec.yaml` menyebutnya.
@@ -171,7 +171,7 @@ Daravel mempertahankan nama dan semantik Laravel dan hanya menyesuaikan sintaksn
 Setiap sel Dart di bawah ini dikompilasi dan dijalankan oleh test suite, yang gagal bila sebuah sel
 berbeda dari kode yang dijalankannya. Sel-sel ini menampilkan `main`: nama bertipe (`User.cols`,
 `User.rels`, `createWith`, `Mw.*`, `postValidated` beserta input bertipenya) dan `daravel_mcp` hadir
-bersama 1.28, dan di pub.dev baru ada di kandidat rilisnya (`1.28.0-rc.2`). Nama kolom, path relasi,
+bersama 1.28, dan di pub.dev baru ada di kandidat rilisnya (`1.28.0-rc.3`). Nama kolom, path relasi,
 middleware `Mw.*`, dan field request diperiksa oleh compiler: salah ketik tidak lolos kompilasi.
 Nama yang tetap berupa string (`'roles'` pada `sync`, limiter `'posts'`) diperiksa saat dipakai.
 
@@ -732,7 +732,7 @@ created lib/app/http/resources/post_resource.dart
 | :-- | :-- | :-- |
 | **0 & 1** | Fondasi inti, pengerasan HTTP, router radix, validasi, query builder & ORM SQLite/PostgreSQL/MySQL, migrasi/factory, auth Sanctum/JWT/Gate, supervisor multi-isolate & coordinator, event/queue/scheduler, OpenAPI 3.1, generator CLI, suite konformansi & keamanan → **1.0.0** | ✅ selesai |
 | **1.x** | Lokalisasi, feature flag, SSE & WebSocket, `client:flutter`, `dartisan mcp:serve`, `adopt` & `route:diff`, replikasi WAL SQLite, Redis/Valkey, S3, session/CSRF, Scout (full-text search), Pulse, Log Viewer, Permission, Activity Log, Media Library, Excel, Payments, LiveKit, Google, Teorion, Teobiefy; terbaru **<!-- release -->1.27.15<!-- /release -->** | ✅ selesai |
-| **Berikutnya (`1.28`)** | Sudah di `main`, di pub.dev sebagai kandidat rilis `1.28.0-rc.2`: kolom, relasi, dan request bertipe (`Model.cols`, `Model.rels`, `createWith`, `FormRequest<T>` dan `request:sync`, `Mw.*`, `Routes.*` dan `names:sync`), vector rerank SIMD di Scout, `daravel_mcp` (server `laravel/mcp` lewat Streamable HTTP & stdio), `daravel_horizon` (supervisor queue berbasis isolate & dashboard), `daravel_reverb` & `daravel_reverb_client` (server Pusher mandiri & client Echo Dart/Flutter), `daravel_lints_plugin` (plugin analyzer IDE langsung) | kandidat rilis |
+| **Berikutnya (`1.28`)** | Sudah di `main`, di pub.dev sebagai kandidat rilis `1.28.0-rc.3`: kolom, relasi, dan request bertipe (`Model.cols`, `Model.rels`, `createWith`, `FormRequest<T>` dan `request:sync`, `Mw.*`, `Routes.*` dan `names:sync`), vector rerank SIMD di Scout, `daravel_mcp` (server `laravel/mcp` lewat Streamable HTTP & stdio), `daravel_horizon` (supervisor queue berbasis isolate & dashboard), `daravel_reverb` & `daravel_reverb_client` (server Pusher mandiri & client Echo Dart/Flutter), `daravel_lints_plugin` (plugin analyzer IDE langsung) | kandidat rilis |
 | **DX & Tooling** | Codegen `part` bebas boilerplate (`*.daravel.dart`) agar file model/request tetap bersih, *primary constructors* di stub, migrasi otomatis `fix_data.yaml`, serta `dartisan` & launcher MCP ber-cache yang menyala di bawah satu detik | direncanakan |
 | **Runtime & Ekosistem** | Client `Http` keluar v2 berbasis stream (stream, multipart & rantai `CancellationToken` ujung-ke-ujung untuk proxy AI/LLM), `daravel_otel` (OpenTelemetry `traceparent`), `daravel_socialite`, `daravel_telescope`, dan pemisahan driver micro-kernel murni (`2.0`) | direncanakan |
 
