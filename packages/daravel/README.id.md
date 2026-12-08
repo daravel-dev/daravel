@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:91134cb7c4c5 -->
+<!-- source: README.md sha256:ed99c61a1d94 -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/svg/daravel-logo-horizontal-on-dark.svg">
@@ -30,10 +30,9 @@
   <a href="https://daravel.dev/id/index.html">Dokumentasi</a> ·
   <a href="#mengapa-daravel">Mengapa Daravel</a> ·
   <a href="#laravel--daravel-sekilas">Laravel ↔ Daravel</a> ·
-  <a href="#arsitektur">Arsitektur</a> ·
   <a href="#fitur-lengkap-bawaan">Fitur</a> ·
   <a href="#mulai-cepat">Mulai Cepat</a> ·
-  <a href="#ekosistem">Ekosistem</a>
+  <a href="#ekosistem-daravel">Ekosistem</a>
 </p>
 
 ---
@@ -94,7 +93,7 @@ Daravel dirancang untuk **berjalan berdampingan dengan Laravel di database yang 
 5. **🤝 100% Koeksistensi dengan Laravel:**  
    Bermigrasi dari Laravel [endpoint demi endpoint](https://daravel.dev/id/migrating-from-laravel.html) di balik reverse proxy. Kedua framework dapat membaca dan menulis ke database SQLite, PostgreSQL, atau MySQL yang sama.
 6. **📖 Route yang Mendokumentasikan Dirinya Sendiri:**  
-   `.validates(StorePostRequest())` dan `.returns(PostResource.schema)` memvalidasi data sebelum handler berjalan, mengisi `request.validated()`, dan menghasilkan dokumentasi OpenAPI 3.1 otomatis.
+   `router.postValidated('/posts', const StorePostRequest(), posts.store)` memvalidasi request sebelum handler berjalan dan memberi handler input bertipenya; bersama `.returns(PostResource.schema)`, deklarasi yang sama menghasilkan dokumentasi OpenAPI 3.1 interaktif.
 7. **📱 Integrasi Klien Flutter Full-Stack:**  
    `dartisan client:flutter` menghasilkan client API Dart/Flutter bertipe dengan aturan validasi server yang langsung aktif di perangkat mobile.
 
@@ -106,95 +105,118 @@ Daravel mempertahankan konvensi, semantik, dan pola desain Laravel, hanya menyes
 
 | Laravel 12 (PHP) | Daravel (Dart) |
 | :--- | :--- |
-| `Route::post('/posts', [PostController::class, 'store'])` | `router.post('/posts', posts.store)` |
-| `->middleware(['auth:sanctum', 'throttle:api'])` | `.middleware(const ['auth:sanctum', 'throttle:api'])` |
-| `public function rules(): array { return ['email' => 'required\|email']; }` | `Map<String, Object> rules() => {'email': 'required\|email'};` |
-| `$request->validate([...])` | `await request.validate({...})` |
-| `$request->validated()` | `request.validated()` |
-| `User::where('active', true)->paginate(15)` | `await User.query().where('active', true).paginate(15)` |
-| `DB::transaction(fn () => ...)` | `await DB.transaction(() async => ...)` |
-| `UserRegistered::dispatch($user)` | `UserRegistered(user).dispatch()` |
-| `return new UserResource($user)` | `return UserResource(user)` |
-| `Auth::user()` / `Auth::id()` | `Auth.user()` / `Auth.id()` |
-| `Cache::remember('key', 3600, fn () => ...)` | `await Cache.remember('key', 1.hours, () async => ...)` |
+| `Route::post('/posts', [PostController::class, 'store'])` | `router.postValidated('/posts', const StorePostRequest(), posts.store)` |
+| `->middleware(['auth:sanctum', 'throttle:api'])` | `.middleware([Mw.auth(['sanctum']), Mw.throttle('api')])` |
+| `public function rules(): array { return ['title' => 'required\|max:120']; }` | `Map<String, Object> rules(Request request) => {'title': Rules.required().max(120)};` |
+| `$request->validate(['title' => 'required\|max:120'])` | `await request.validate({'title': Rules.required().max(120)})` |
+| `$request->validated()['title']` | `data.title` (input bertipe dari `postValidated`) |
+| `User::where('active', true)->paginate(15)` | `await User.where(User.cols.active.eq(true)).paginate(perPage: 15)` |
+| `DB::transaction(fn () => $post->save())` | `await DB.transaction(() => post.save())` |
+| `UserRegistered::dispatch($user)` | `await Event.dispatch(UserRegistered(user))` |
+| `return new PostResource($post)` | `return PostResource(post)` |
+| `Auth::user()` / `Auth::id()` | `await Auth.user<User>()` / `await Auth.id()` |
+| `Cache::remember('stats', 3600, fn () => Stats::compute())` | `await Cache.remember('stats', 60.minutes, Stats.compute)` |
 
 ---
 
 ## Fitur Lengkap Bawaan
 
+Test suite Daravel mengompilasi dan menjalankan kode di bawah ini (`test/docs/package_readme_examples_test.dart`).
+
 ### 1. Routing Deklaratif, Validasi Otomatis & OpenAPI
 
+<!-- include: packages/daravel/test/docs/package_readme_examples_test.dart#readme-routes -->
 ```dart
 // routes/api.dart
-router.post('/assessments', assessmentController.store)
-  .validates(const StoreAssessmentRequest())
-  .returns(AssessmentResource.schema, status: 201)
-  .middleware(const ['auth:sanctum', 'throttle:60,1']);
+router
+    .postValidated(
+      '/assessments',
+      const StoreAssessmentRequest(),
+      assessments.store,
+    )
+    .middleware([
+      Mw.auth(['sanctum']),
+      Mw.throttleLimit(maxAttempts: 60),
+    ])
+    .returns(AssessmentResource.schema, status: 201);
 ```
+<!-- /include -->
 
-### 2. ORM Ala Eloquent dengan Eager Loading & Savepoints
+### 2. ORM Ala Eloquent, Savepoint & Job Setelah Commit
 
+`StoreAssessmentInput` adalah input bertipe dari `StoreAssessmentRequest`. `dartisan request:sync` menulisnya dari konstanta `Field` request tersebut, satu getter untuk masing-masing (`data.title`, `data.score`, `data.email`).
+
+<!-- include: packages/daravel/test/docs/package_readme_examples_test.dart#readme-store -->
 ```dart
-// app/controllers/assessment_controller.dart
-Future<Response> store(Request request) async {
-  final data = request.validated();
-
+// lib/app/http/controllers/assessment_controller.dart
+Future<Object?> store(Request request, StoreAssessmentInput data) async {
   final assessment = await DB.transaction(() async {
-    final record = await Assessment.create({
-      'title': data['title'],
-      'score': data['score'],
-      'user_id': Auth.id(),
-    });
+    final assessment = await Assessment.createWith(
+      title: data.title,
+      score: data.score,
+      email: data.email,
+    );
 
-    // Transaksi bersarang otomatis menjadi SQL savepoint:
-    await DB.transaction(() async {
-      await record.auditLogs().create({'action': 'created'});
-    });
+    // A nested transaction is a savepoint.
+    await DB.transaction(
+      () => Audit.createWith(assessmentId: assessment.id, event: 'created'),
+    );
 
-    return record;
+    // Pushed after the outer commit, and not at all on a rollback.
+    await Queue.dispatch(SendAssessmentReport(assessment.id));
+
+    return assessment;
   });
 
-  // Hanya di-dispatch setelah transaksi luar berhasil di-commit:
-  AssessmentCreated(assessment).dispatch();
-
-  return Response.created(AssessmentResource(assessment));
+  return AssessmentResource(assessment); // 201 Created
 }
 ```
+<!-- /include -->
 
 ### 3. Background Queue & Worker Asinkron
 
+<!-- include: packages/daravel/test/docs/package_readme_examples_test.dart#readme-job -->
 ```dart
-// app/jobs/send_assessment_report_job.dart
-final class SendAssessmentReportJob extends Job {
+// lib/app/jobs/send_assessment_report.dart
+final class SendAssessmentReport extends Job {
+  const SendAssessmentReport(this.assessmentId);
+
   final int assessmentId;
-  const SendAssessmentReportJob(this.assessmentId);
+
+  @override
+  String get jobName => 'send-assessment-report';
 
   @override
   int get tries => 3;
 
   @override
-  List<Duration> get backoff => [5.seconds];
+  List<Duration> get backoff => [5.seconds, 30.seconds];
+
+  @override
+  Map<String, Object?> toJson() => {'assessment_id': assessmentId};
 
   @override
   Future<void> handle(JobContext ctx) async {
     final assessment = await Assessment.findOrFail(assessmentId);
-    await Mail.to(assessment.user.email).send(AssessmentReportMail(assessment));
+
+    await Mail.to(assessment.email).send(AssessmentReportMail(assessment));
   }
 }
 ```
+<!-- /include -->
 
-### 4. Real-Time WebSockets & Server-Sent Events (SSE)
+### 4. Broadcasting Real-Time lewat Server-Sent Events (SSE)
 
+<!-- include: packages/daravel/test/docs/package_readme_examples_test.dart#readme-sse -->
 ```dart
 // routes/web.dart
-router.get('/live-feed', (request) {
-  return Response.sse((stream) async {
-    await for (final event in Event.listen<LiveScoreUpdated>()) {
-      stream.send(event: 'score', data: event.toJson());
-    }
-  });
+router.get('/live-scores', (request) async {
+  final scores = await Broadcast.subscribe('scores');
+
+  return Response.sse(scores.messages);
 });
 ```
+<!-- /include -->
 
 ---
 
@@ -225,7 +247,10 @@ dart pub add daravel
 
 Buat file `bin/server.dart`:
 
+<!-- include: packages/daravel/test/docs/package_readme_server.dart#readme-server -->
 ```dart
+import 'dart:io';
+
 import 'package:daravel/daravel.dart';
 
 Application createApp() => Application.configure(basePath: '.')
@@ -233,17 +258,23 @@ Application createApp() => Application.configure(basePath: '.')
       api: (router) {
         router.get('/ping', (_) => {'status': 'ok', 'framework': 'Daravel'});
         router.post('/echo', (request) async {
-          final data = await request.validate({'message': 'required|string'});
-          return Response.ok(data.toMap());
+          final data = await request.validate({
+            'message': Rules.required().string(),
+          });
+          return data.toMap();
         });
       },
     )
     .create();
 
-Future<void> main() async => Application.serveWith(createApp);
+Future<void> main() async {
+  exitCode = await Application.serveWith(createApp);
+}
 ```
+<!-- /include -->
 
-Jalankan dengan performa native AOT:
+Jalankan:
+
 ```bash
 dart run bin/server.dart
 ```

@@ -161,15 +161,13 @@ shares the machine).
 
 ## Laravel ↔ Daravel at a glance
 
-Daravel keeps Laravel's names and semantics and adapts only the syntax to Dart. Every Dart cell below
-except the first and the job is compiled and run by the test suite, which fails when one of those
-cells differs from the code it ran. The cells show `main`: the typed names (`User.cols`, `User.rels`,
-`createWith`, `Mw.*`, `postValidated` with its typed input) and `daravel_mcp` come with 1.28, and
-on pub.dev they are in its release candidate only (`1.28.0-rc.2`). Column names, relation paths,
-the `Mw.*` middleware and the fields of a request are checked by the compiler: a misspelt one does
-not compile.
-The names that stay strings (`'roles'` in `sync`, the limiter `'posts'`) are checked when they are
-used.
+Daravel keeps Laravel's names and semantics and adapts only the syntax to Dart. Every Dart cell
+below is compiled and run by the test suite, which fails when a cell differs from the code it ran.
+The cells show `main`: the typed names (`User.cols`, `User.rels`, `createWith`, `Mw.*`,
+`postValidated` with its typed input) and `daravel_mcp` come with 1.28, and on pub.dev they are in
+its release candidate only (`1.28.0-rc.2`). Column names, relation paths, the `Mw.*` middleware and
+the fields of a request are checked by the compiler: a misspelt one does not compile. The names that
+stay strings (`'roles'` in `sync`, the limiter `'posts'`) are checked when they are used.
 
 <table>
 <tr>
@@ -193,11 +191,12 @@ return Application::configure(basePath: dirname(__DIR__))
 
 ```dart
 // bootstrap/app.dart
-Application createApp() => Application.configure(basePath: '.')
-    .withRouting(api: apiRoutes, health: '/up')
-    .withMiddleware((m) => m.use(const [RequestIdMiddleware()]))
-    .withSchedule((s) => s.job(const PruneTokens()).daily())
-    .create();
+Application createApp() =>
+    Application.configure(basePath: '.')
+        .withRouting(api: apiRoutes, health: '/up')
+        .withMiddleware((m) => m.use(const [RequestIdMiddleware()]))
+        .withSchedule((s) => s.job(const PruneTokens()).daily())
+        .create();
 ```
 
 </td>
@@ -207,7 +206,7 @@ Application createApp() => Application.configure(basePath: '.')
 
 ```php
 Route::post('/posts', [PostController::class, 'store'])
-    ->middleware(['auth:sanctum', 'throttle:posts']);
+    ->middleware(['auth', 'throttle:posts']);
 
 public function store(StorePostRequest $request)
 {
@@ -299,10 +298,17 @@ await DB.transaction(() async {
 ```php
 class SendWelcomeEmail implements ShouldQueue
 {
+    use Queueable;
+
     public $tries = 3;
     public $backoff = [10, 60];
 
-    public function handle(): void { /* … */ }
+    public function __construct(public User $user) {}
+
+    public function handle(): void
+    {
+        // ...
+    }
 }
 
 SendWelcomeEmail::dispatch($user)->onQueue('emails');
@@ -313,10 +319,26 @@ SendWelcomeEmail::dispatch($user)->onQueue('emails');
 
 ```dart
 final class SendWelcomeEmail extends Job {
-  @override int get tries => 3;
-  @override List<Duration> get backoff => [10.seconds, 60.seconds];
+  const SendWelcomeEmail(this.userId);
 
-  @override Future<void> handle(JobContext ctx) async { /* … */ }
+  final int userId;
+
+  @override
+  String get jobName => 'send-welcome-email';
+
+  @override
+  int get tries => 3;
+
+  @override
+  List<Duration> get backoff => [10.seconds, 60.seconds];
+
+  @override
+  Map<String, Object?> toJson() => {'user_id': userId};
+
+  @override
+  Future<void> handle(JobContext ctx) async {
+    // ...
+  }
 }
 
 await Queue.dispatch(SendWelcomeEmail(user.id)).onQueue('emails');
