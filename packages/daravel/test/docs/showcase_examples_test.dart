@@ -2,6 +2,8 @@
 // README.id.md. The regions marked `#region showcase-*` compile and run
 // here, and the last test fails when a code block of the table differs
 // from its region, so the first code a reader sees is code that works.
+// The code tabs of daravel.dev show the same regions (tool/docs/landing.dart
+// reads them when it builds the site).
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
@@ -334,6 +336,44 @@ final class SendReceipt extends Job {
   Future<void> handle(JobContext ctx) async => sent.add(orderId);
 }
 
+// #region showcase-job
+final class SendWelcomeEmail extends Job {
+  const SendWelcomeEmail(this.userId);
+
+  final int userId;
+
+  @override
+  String get jobName => 'send-welcome-email';
+
+  @override
+  int get tries => 3;
+
+  @override
+  List<Duration> get backoff => [10.seconds, 60.seconds];
+
+  @override
+  Map<String, Object?> toJson() => {'user_id': userId};
+
+  @override
+  Future<void> handle(JobContext ctx) async {
+    // ...
+  }
+}
+// #endregion showcase-job
+
+final class PruneTokens extends Job {
+  const PruneTokens();
+
+  @override
+  String get jobName => 'prune-tokens';
+
+  @override
+  Map<String, Object?> toJson() => {};
+
+  @override
+  Future<void> handle(JobContext ctx) async {}
+}
+
 abstract final class Stats {
   static int computed = 0;
 
@@ -388,7 +428,18 @@ void apiRoutes(Router router) {
   // #endregion showcase-throttle
 }
 
+// #region showcase-bootstrap
+// bootstrap/app.dart
 Application createApp() =>
+    Application.configure(basePath: '.')
+        .withRouting(api: apiRoutes, health: '/up')
+        .withMiddleware((m) => m.use(const [RequestIdMiddleware()]))
+        .withSchedule((s) => s.job(const PruneTokens()).daily())
+        .create();
+// #endregion showcase-bootstrap
+
+/// The application of the tests: the routes of the table, in memory.
+Application createTestApp() =>
     Application.configure(basePath: Directory.systemTemp.path)
         .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
         .withMigrations(const [
@@ -849,7 +900,7 @@ void main() {
     Report.built = 0;
     Report.lockWasFree = null;
     SendReceipt.sent.clear();
-    app = createApp();
+    app = createTestApp();
     await app.boot();
     await app.run(() => App.make<Migrator>().run());
     client = TestClient(app);
@@ -1067,6 +1118,42 @@ void main() {
     (await client.get('/api/search?q=tea')).assertOk();
   });
 
+  test(
+    'bootstrap: the routes, a health route, middleware, a schedule',
+    () async {
+      final bootstrapped = createApp();
+      addTearDown(bootstrapped.shutdown);
+      await bootstrapped.boot();
+
+      (await TestClient(bootstrapped).get('/up'))
+          .assertOk()
+          .assertHeader('x-request-id');
+      final tasks = await bootstrapped.run(
+        () async => App.make<Schedule>().tasks,
+      );
+      expect(tasks.single.action, isA<JobAction>());
+      expect((tasks.single.action as JobAction).job, isA<PruneTokens>());
+      expect('${tasks.single.cron}', '0 0 * * *');
+    },
+  );
+
+  test('a job: three tries, a backoff, the queue it is pushed on', () async {
+    await app.run(() async {
+      final user = await User.createWith(name: 'Ana', email: 'ana@example.com');
+      final queue = Queue.fake();
+
+      // #region showcase-job-dispatch
+      await Queue.dispatch(SendWelcomeEmail(user.id)).onQueue('emails');
+      // #endregion showcase-job-dispatch
+
+      queue.assertPushedOn<SendWelcomeEmail>('emails');
+      final job = queue.pushedJobs<SendWelcomeEmail>().single;
+      expect(job.toJson(), {'user_id': user.id});
+      expect(job.tries, 3);
+      expect(job.backoff, [10.seconds, 60.seconds]);
+    });
+  });
+
   test('testing: the kernel in memory, a queue fake', () async {
     final user = await app.run(
       () => User.createWith(name: 'Ana', email: 'ana@example.com'),
@@ -1093,14 +1180,17 @@ void main() {
     const own = 'packages/daravel/test/docs/showcase_examples_test.dart';
     const mcp = 'packages/daravel_mcp/test/guide_examples_test.dart';
     String region(String path, String name) => regionOf(read(path), name, path);
-    // The cells the suite runs, by their place among the `dart` blocks of
-    // the table (0 is the bootstrap and 4 the job class, which it does not).
+    // The cells, by their place among the `dart` blocks of the table.
     final cells = <int, String>{
+      0: region(own, 'showcase-bootstrap'),
       1:
           '${region(own, 'showcase-routes')}\n\n'
           '${region(own, 'showcase-routes-handler')}',
       2: region(own, 'showcase-models'),
       3: region(own, 'showcase-transactions'),
+      4:
+          '${region(own, 'showcase-job')}\n\n'
+          '${region(own, 'showcase-job-dispatch')}',
       5:
           '${region(own, 'showcase-cache')}\n\n'
           '${region(own, 'showcase-throttle')}',

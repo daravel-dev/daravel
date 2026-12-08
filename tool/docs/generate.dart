@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:yaml/yaml.dart';
 
 import 'guide_pages.dart';
+import 'includes.dart';
+import 'landing.dart';
 import 'i18n.dart';
 import 'site.dart';
 
@@ -17,8 +19,9 @@ import 'site.dart';
 /// 1. Renders `docs/guide/parity.md` from `parity.yaml` (side-by-side
 ///    Laravel ⇄ Daravel tables).
 /// 2. Replaces every `<!-- include: path#region -->` … `<!-- /include -->`
-///    block with that region of a compiled test file, so guide snippets are
-///    the code the test suite runs.
+///    block of the guide and of the READMEs ([includeReadmes]) with that
+///    region of a compiled test file, so their snippets are the code the
+///    test suite runs.
 /// 3. Builds the site into `build/site`: the landing pages, and the guide
 ///    of this checkout as `docs/<version>/` (sidebar from
 ///    `docs/guide/navigation.yaml`, versions from `docs/versions.yaml`).
@@ -67,13 +70,26 @@ void main(List<String> args) {
     }
   }
 
+  // The include blocks of [file] expanded; a region or a file that is not
+  // there is reported once every file was read, without a stack trace.
+  final broken = <String>[];
+  String expanded(File file) {
+    final text = file.readAsStringSync();
+    try {
+      return expandIncludes(text);
+    } on StateError catch (error) {
+      broken.add('${file.path}: ${error.message}');
+    } on FileSystemException catch (error) {
+      broken.add('${file.path}: ${error.message} (${error.path})');
+    }
+    return text;
+  }
+
   final parity = renderParity(File('parity.yaml'));
   write(File('docs/guide/parity.md'), parity);
   final guidePages = <String, String>{};
   for (final file in _markdownFiles(guide)) {
-    final content = file.path.endsWith('parity.md')
-        ? parity
-        : expandIncludes(file.readAsStringSync());
+    final content = file.path.endsWith('parity.md') ? parity : expanded(file);
     write(file, content);
     final relative = file.path
         .substring(guide.path.length + 1)
@@ -83,17 +99,26 @@ void main(List<String> args) {
       guidePages[relative] = content;
     }
   }
-  // The release number in the READMEs (`<!-- release -->`), so the status
-  // line cannot fall behind the packages again.
+  // The READMEs: their include blocks (the code of `packages/daravel`'s
+  // README is tested, as the guide's is), and the release number of the
+  // repository's (`<!-- release -->`), so the status line cannot fall
+  // behind the packages again.
   final release = _releaseVersion();
-  for (final readme in [File('README.md'), File('README.id.md')]) {
+  for (final path in includeReadmes()) {
+    final readme = File(path);
     write(
       readme,
-      readme.readAsStringSync().replaceAll(
-        releaseMarker,
-        '<!-- release -->$release<!-- /release -->',
-      ),
+      expanded(
+        readme,
+      ).replaceAll(releaseMarker, '<!-- release -->$release<!-- /release -->'),
     );
+  }
+  if (broken.isNotEmpty) {
+    stderr.writeln(
+      'Include blocks that cannot be filled:\n  ${broken.join('\n  ')}',
+    );
+    exitCode = 1;
+    return;
   }
   // The guide, searched by `dartisan mcp:serve` (docs_search): one file per
   // page and an index (Blueprint #142, F2). A page file left from a page
@@ -140,6 +165,14 @@ void main(List<String> args) {
       exitCode = 1;
       return;
     }
+  }
+  // The landing page shows regions of a test (landing.dart): each is there.
+  try {
+    landingCode();
+  } on StateError catch (error) {
+    stderr.writeln('The landing page: ${error.message}');
+    exitCode = 1;
+    return;
   }
   final localNav = readNavigation(File('docs/guide/navigation.yaml'));
   final problems = checkNavigation(guide, localNav);
@@ -264,41 +297,4 @@ String renderParity(File source) {
     out.writeln('| ${entry['php']} | ${entry['plan']} |');
   }
   return out.toString();
-}
-
-final RegExp _include = RegExp(
-  r'<!-- include: ([^#\s]+)#([\w-]+) -->\n.*?<!-- /include -->',
-  dotAll: true,
-);
-
-/// Replaces include blocks with the referenced regions.
-String expandIncludes(String markdown) => markdown.replaceAllMapped(_include, (
-  match,
-) {
-  final path = match.group(1)!;
-  final region = match.group(2)!;
-  final code = extractRegion(File(path).readAsStringSync(), region, path);
-  return '<!-- include: $path#$region -->\n```dart\n$code\n```\n<!-- /include -->';
-});
-
-/// Lines between `// #region name` and `// #endregion name`, dedented.
-String extractRegion(String source, String region, String path) {
-  final lines = source.split('\n');
-  final start = lines.indexWhere((l) => l.trim() == '// #region $region');
-  final end = lines.indexWhere((l) => l.trim() == '// #endregion $region');
-  if (start == -1 || end <= start) {
-    throw StateError('Region [$region] not found in $path.');
-  }
-  final body = lines
-      .sublist(start + 1, end)
-      .where((l) => !l.trim().startsWith('// #'))
-      .toList();
-  final indent = body
-      .where((l) => l.trim().isNotEmpty)
-      .map((l) => l.length - l.trimLeft().length)
-      .fold<int>(1 << 30, (a, b) => a < b ? a : b);
-  return body
-      .map((l) => l.length >= indent ? l.substring(indent) : l.trimLeft())
-      .join('\n')
-      .trimRight();
 }

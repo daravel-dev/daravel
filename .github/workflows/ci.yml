@@ -60,10 +60,12 @@ jobs:
         run: dart analyze --fatal-infos
 
       # Blueprint #142 F2: the guide pages, one generated file each, say
-      # every text exactly.
+      # every text exactly. The include blocks are refreshed where
+      # generate.dart looks (the guide and the READMEs), and only there.
       - name: Docs up to date (parity table, compiled examples, guide pages)
         run: |
           dart run tool/docs/guide_pages_selftest.dart
+          dart run tool/docs/includes_selftest.dart
           dart run tool/docs/generate.dart --check
 
       # Also: every `uses:` of publish.yml, release.yml and ci.yml pinned to
