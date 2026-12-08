@@ -167,7 +167,7 @@ takes more than a few hundred connections at once:
 
 ```yaml
 services:
-  api:
+  app:
     ulimits:
       nofile: { soft: 65536, hard: 65536 }
 ```
@@ -521,7 +521,7 @@ User=daravel
 WorkingDirectory=/srv/api/current
 ExecStart=/srv/api/current/bin/server
 Environment=APP_ISOLATES=4 SHUTDOWN_TIMEOUT=25s
-LimitNOFILE=65536
+LimitNOFILE=65536:524288
 Restart=always
 RestartSec=2
 KillSignal=SIGTERM
@@ -535,11 +535,16 @@ PrivateTmp=true
 WantedBy=multi-user.target
 ```
 
-`LimitNOFILE` raises the number of files the server may hold open. Every
-connection is one, and so is every database connection and open file;
-systemd's default for a service is 1024 (`DefaultLimitNOFILE=1024:524288`),
-and the Dart VM does not raise it. Past it the server cannot accept more
-connections (`Too many open files`) and those clients get errors.
+`LimitNOFILE` raises the number of files the server may hold open (the
+soft limit, keeping systemd's hard limit). Every connection is one, and so
+is every database connection and open file; systemd's default for a
+service is 1024 (`DefaultLimitNOFILE=1024:524288`), and the Dart VM does
+not raise it. Past it the server stops accepting: new connections wait in
+the kernel's queue without an answer until a file is closed, so clients
+and the proxy time out, and nothing is logged for them; anything else that
+opens a file or a connection fails with `Too many open files`. The queue
+and scheduler units below hold few files and keep the default; an embedded
+queue or scheduler runs in the server's process and shares its limit.
 
 The workers are the same unit with another command; both stop cleanly on
 `SIGTERM` after the current job:
