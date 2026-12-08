@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/teobiefy.md`.
 const String pageIdTeobiefy =
-    r'''<!-- source: teobiefy.md sha256:2207c694a303 -->
+    r'''<!-- source: teobiefy.md sha256:9037d69f9bd2 -->
 # Teobiefy
 
 `daravel_teobiefy` berbicara dengan protokol payload terenkripsi teobiefy
@@ -40,17 +40,25 @@ Application createApp() => Application.configure(basePath: basePath)
     .create();
 ```
 
+<!-- include: packages/daravel_teobiefy/test/guide_examples_test.dart#teobiefy-routes -->
 ```dart
 // routes/api.dart
-router.post('/v1/session-key', Teobiefy.handshake)
-    .middleware(const ['throttle:30,1'])
-    .name('session-key.store');
+void apiRoutes(Router router) {
+  router
+      .post('/v1/session-key', Teobiefy.handshake)
+      .middleware([Mw.throttleLimit(maxAttempts: 30)])
+      .name('session-key.store');
 
-router.group(middleware: const ['jwt', 'teobiefy'], (r) {
-  r.get('/profile', ProfileController.show);
-  r.post('/evaluation-class-students/{id}', EvaluationController.update);
-});
+  router.group(middleware: const ['jwt', 'teobiefy'], (r) {
+    r.get('/profile', ProfileController.show);
+    r.post('/evaluation-class-students/{id}', EvaluationController.update);
+  });
+}
 ```
+<!-- /include -->
+
+`Mw.throttleLimit(maxAttempts: 30)` adalah `throttle:30,1` di Laravel;
+`jwt` adalah middleware autentikasi milik aplikasi sendiri.
 
 ```dotenv
 LIBSODIUM_SESSION_TTL=1800            # seconds a session lives after its last use

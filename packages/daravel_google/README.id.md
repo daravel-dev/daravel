@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:d3d90243bb04 -->
+<!-- source: README.md sha256:64e91775224a -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_google
@@ -15,27 +15,52 @@ bisa memakainya bersama.
 dart pub add daravel_google
 ```
 
+`Application.configure(...).withGoogle()` membaca `GOOGLE_CLIENT_ID`,
+`GOOGLE_CLIENT_SECRET`, dan lainnya. Kalender user, dengan token yang
+disimpan saat login dan di-refresh bila perlu:
+
+<!-- include: packages/daravel_google/test/guide_examples_test.dart#google-calendar-for -->
 ```dart
-Application.configure(basePath: '.').withGoogle() // GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, ...
-
-// A user's calendar, with the token stored at sign-in (refreshed when needed).
-final calendar = Google.calendarFor(
-  GoogleToken.parse(user.googleCred!),
-  onRefresh: (fresh) async {
-    user.googleCred = fresh.encode();
-    await user.save();
-  },
-);
-
-final event = await calendar.create(CalendarEvent(
-  summary: 'Matematika XI',
-  start: EventTime(DateTime(2026, 10, 28, 7, 30)), // in APP_TIMEZONE
-  end: EventTime(DateTime(2026, 10, 28, 9)),
-  attendees: [EventAttendee('siswa@sekolah.sch.id', displayName: 'Siswa')],
-  meet: true,
-));
-print(event.meetUrl);
+/// The calendar of the signed-in user, refreshing their token when needed.
+Future<GoogleCalendar> userCalendar(Request request) async {
+  final user = await request.user<User>() ?? abort(401);
+  final cred = user.googleCred;
+  final token = cred == null ? null : GoogleToken.parse(cred);
+  if (token == null || !token.hasScope(GoogleScopes.calendar)) {
+    abort(409, 'Connect Google Calendar first.');
+  }
+  return Google.calendarFor(
+    token,
+    onRefresh: (fresh) async {
+      user.googleCred = fresh.encode();
+      await user.save();
+    },
+  );
+}
 ```
+<!-- /include -->
+
+Event dengan tamu dan link Google Meet baru:
+
+<!-- include: packages/daravel_google/test/guide_examples_test.dart#google-event -->
+```dart
+final event = await calendar.create(
+  CalendarEvent(
+    summary: meeting.name,
+    description: meeting.description,
+    start: EventTime(DateTime(2026, 10, 28, 7, 30)), // 07:30 in APP_TIMEZONE
+    end: EventTime(DateTime(2026, 10, 28, 9)),
+    attendees: [
+      for (final student in students)
+        EventAttendee(student.email, displayName: student.name),
+    ],
+    meet: true, // a new Google Meet link
+  ),
+);
+meeting.calendarEventId = event.id;
+meeting.meetUrl = event.meetUrl;
+```
+<!-- /include -->
 
 - `GoogleOAuth`: URL persetujuan (akses offline), pertukaran code, refresh,
   dan revoke; refresh yang bersamaan berbagi satu.

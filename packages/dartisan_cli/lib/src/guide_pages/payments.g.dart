@@ -41,27 +41,37 @@ whether each gateway is configured.
 
 ## Taking a payment
 
+<!-- include: packages/daravel_payments/test/guide_examples_test.dart#payments-checkout -->
 ```dart
-router.post('/checkout', (Request request) async {
-  final order = await Order.find(request.input('order_id'));
-  final checkout = await Payment.checkout(
-    PaymentRequest(
-      orderId: order.number,              // unique: gateways key on it
-      amount: order.total,                // 150000 rupiah, 19.99 dollars
-      items: [PaymentItem(name: order.title, price: order.total)],
-      customer: PaymentCustomer(name: user.name, email: user.email),
-      methods: ['qris', 'gopay'],         // the gateway's own names
-      successUrl: 'https://shop.example/thanks',
-    ),
-    gateway: 'midtrans',                  // PAYMENT_GATEWAY when left out
-  );
-  return checkout.toJson();               // redirect_url, token (Snap.js)
-});
+// routes/api.dart
+void checkoutRoutes(Router router) {
+  router.post('/checkout', (request) async {
+    final user = await request.user<User>() ?? abort(401);
+    final data = await request.validate({
+      'order_id': Rules.required().integer(),
+    });
+    final order = await Order.findOrFail(data.integer('order_id'));
+    final checkout = await Payment.checkout(
+      PaymentRequest(
+        orderId: order.number, // unique: gateways key on it
+        amount: order.total, // 150000 rupiah, 19.99 dollars
+        items: [PaymentItem(name: order.title, price: order.total)],
+        customer: PaymentCustomer(name: user.name, email: user.email),
+        methods: ['qris', 'gopay'], // the gateway's own names
+        successUrl: 'https://shop.example/thanks',
+      ),
+      gateway: 'midtrans', // PAYMENT_GATEWAY when left out
+    );
+    return checkout.toJson(); // redirect_url, token (Snap.js)
+  });
+}
 ```
+<!-- /include -->
 
 `amount` is in the currency's main unit; each gateway converts it as its
 API expects (Stripe's minor units, Midtrans' whole rupiah). The payment is
-recorded as `pending`.
+recorded as `pending`. A guest gets a 401, and an `order_id` that is
+missing or names no order a 422 or a 404, before any gateway is called.
 
 | Gateway | Starts | The customer pays on |
 |---|---|---|
@@ -157,13 +167,22 @@ application listeners retains its raw payload. No schema migration is needed.
 Events are dispatched after the commit, so a listener sees the stored
 payment:
 
+<!-- include: packages/daravel_payments/test/guide_examples_test.dart#payments-listeners -->
 ```dart
-events
-  ..listen<PaymentPaid>((PaymentPaid paid) async {
-    await Order.query().where('number', paid.payment.orderId).update({'status': 'paid'});
-  })
-  ..listen<PaymentAmountMismatch>((e) => Log.critical('Amount mismatch', {'order': e.payment.orderId}));
+// bootstrap/app.dart: .withEvents(paymentListeners)
+void paymentListeners(EventDispatcher events) {
+  events
+    ..listen<PaymentPaid>((paid) async {
+      await Order.where(Order.cols.number.eq(paid.payment.orderId))
+          .update({'status': 'paid'});
+    })
+    ..listen<PaymentAmountMismatch>(
+      (e) =>
+          Log.error('Amount mismatch', context: {'order': e.payment.orderId}),
+    );
+}
 ```
+<!-- /include -->
 
 A notification for an order not stored yet (`unknownOrder`) is answered
 409: Stripe, Midtrans and Xendit send a notification again only after a
@@ -193,14 +212,21 @@ and 193 when a fraud status follows. Add
 
 ## Testing
 
+<!-- include: packages/daravel_payments/test/guide_examples_test.dart#payments-testing -->
 ```dart
 final fake = Payment.fake();
 (await client.post('/checkout', json: {'order_id': 42})).assertOk();
 fake.assertCreated((request) => request.amount == 150000);
 
 // What the application does once paid:
-await Payment.manager.apply(fake.named('midtrans').event('ORDER-42', PaymentStatus.paid));
+await Payment.manager.apply(
+  fake.named('midtrans').event('ORDER-42', PaymentStatus.paid),
+);
 ```
+<!-- /include -->
+
+Here `client` is a `TestClient` for a signed-in user: `/checkout` answers
+401 to a guest.
 
 The package's own tests check the signatures against values computed with
 `sha512sum` and `openssl`, and run against the Midtrans sandbox when
