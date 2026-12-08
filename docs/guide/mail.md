@@ -38,9 +38,10 @@ connection per message. For a provider's HTTP API, register a transport:
 .withMailTransport('postmark', (config) => PostmarkTransport(apiKey))
 ```
 
-A transport implements `MailTransport.send(MailMessage message, String mime)`.
-The message has the recipients and parts, and `mime` is the rendered RFC
-5322 text.
+A transport implements the two methods of `MailTransport`:
+`send(MailMessage message, String mime)`, and `close()`, which runs when
+the application shuts down. The message has the recipients and parts, and
+`mime` is the rendered RFC 5322 text.
 
 ## Mailables
 
@@ -64,7 +65,10 @@ final class OrderShipped extends Mailable {
 
   @override
   List<MailAttachment> attachments() => [
-    MailAttachment.file('storage/app/invoices/${order.id}.pdf', as: 'invoice.pdf'),
+    MailAttachment.file(
+      'storage/app/invoices/${order.id}.pdf',
+      as: 'invoice.pdf',
+    ),
   ];
 }
 ```
@@ -76,7 +80,10 @@ have both.
 
 ```dart
 await Mail.to(user).send(OrderShipped(order));
-await Mail.to('Ops <ops@example.com>').cc(['a@example.com']).bcc(auditor).send(report);
+await Mail.to('Ops <ops@example.com>')
+    .cc(['a@example.com'])
+    .bcc(auditor)
+    .send(report);
 ```
 
 Recipients are addresses, `Name <address>` strings, models with an `email`
@@ -101,7 +108,8 @@ Laravel's components are written as in Blade, or with `mailButton` and
 ```dart
 @override
 MailContent content() => MailContent(
-  markdown: '''
+  markdown:
+      '''
 # Order ${escapeHtml(order.number)} shipped
 
 It is on its way.
@@ -125,10 +133,12 @@ Change the colors, the logo or the footer once for every mail:
 
 ```dart
 Application.configure(basePath: '.')
-    .withMailTheme((theme) => theme.copyWith(
-      primary: '#4f46e5',
-      logoUrl: 'https://example.com/logo.png',
-    ))
+    .withMailTheme(
+      (theme) => theme.copyWith(
+        primary: '#4f46e5',
+        logoUrl: 'https://example.com/logo.png',
+      ),
+    )
 ```
 
 Escape values you put into markdown with `escapeHtml`, as Blade's `{{ }}`
@@ -153,13 +163,16 @@ final class InvoicePaid extends Notification {
       .line('Thank you!');
 
   @override
-  Map<String, Object?> toDatabase(Object notifiable) =>
-      {'invoice_id': invoice.id, 'total': invoice.total};
+  Map<String, Object?> toDatabase(Object notifiable) => {
+    'invoice_id': invoice.id,
+    'total': invoice.total,
+  };
 }
 
-await user.notify(InvoicePaid(invoice));                 // any model
-await Notifications.send(admins, InvoicePaid(invoice));  // a list
-await Notifications.route('mail', 'billing@example.com').notify(InvoicePaid(invoice));
+final paid = InvoicePaid(invoice);
+await user.notify(paid); // any model
+await Notifications.send(admins, paid); // a list
+await Notifications.route('mail', 'billing@example.com').notify(paid);
 ```
 
 `NotificationMail` is Laravel's notification `MailMessage`. It has a
@@ -205,7 +218,8 @@ as it is. Rows are written as Laravel writes them:
 
 ```dart
 final unread = await user.notifications(unreadOnly: true); // newest first
-await Notifications.markAsRead(user, [unread.first.id]);   // or all: markAsRead(user)
+// or all of them: markAsRead(user)
+await Notifications.markAsRead(user, [unread.first.id]);
 final count = await Notifications.unreadCount(user);
 ```
 
@@ -283,15 +297,18 @@ you want, and the worker needs nothing but the mail settings.
 
 ```dart
 final mail = Mail.fake();
-await registerUser(...);
+await client.post('/register', json: {'email': 'teo@example.com'});
 mail.assertSent<WelcomeMail>((m) => m.hasTo('teo@example.com'));
 mail.assertNotSent<OrderShipped>();
 mail.assertQueued<OrderShipped>((m) => m.hasTo('teo@example.com'));
-mail.assertNothingSent();      // sent only; assertNothingOutgoing() checks both
+mail.assertNothingSent(); // sent only; assertNothingOutgoing() checks both
 
 final notifications = Notifications.fake();
 await order.ship();
-notifications.assertSentTo<InvoicePaid>(user, (n, channels) => channels.contains('mail'));
+notifications.assertSentTo<InvoicePaid>(
+  user,
+  (_, channels) => channels.contains('mail'),
+);
 notifications.assertSentOnDemand<InvoicePaid>();
 notifications.assertSentTimes<InvoicePaid>(1);
 ```

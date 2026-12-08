@@ -33,10 +33,10 @@ final class Post extends Model with Searchable {
   List<String> get searchUsingPrefix => const ['title'];
 }
 
-final posts = await Scout.search(Post.definition, 'laravel')
-    .where('published', true)
-    .take(10)
-    .get();
+final posts = await Scout.search(
+  Post.definition,
+  'laravel',
+).where('published', true).take(10).get();
 ```
 
 Each column matches with `LIKE` (`ILIKE` on PostgreSQL), `query%` for a prefix
@@ -59,18 +59,20 @@ texts into vectors. Scout uses `laravel/ai` for that; here it is yours to plug i
 String? get searchableEmbeddingColumn => 'embedding';
 
 @override
-Object? toSearchableEmbedding() => body;   // or a List<num> you already have
+Object? toSearchableEmbedding() => body; // or a List<num> you already have
 
-Scout.embedder = (texts) => myEmbeddingService.embed(texts);
-await Scout.makeSearchable(posts);         // writes the vectors
+Scout.embedder = myEmbeddingService.embed;
+await Scout.makeSearchable(posts); // writes the vectors
 
-final similar = await Scout.search(Post.definition, 'deploying apps')
-    .semantic(0.7)
-    .get();
+final similar = await Scout.search(
+  Post.definition,
+  'deploying apps',
+).semantic(0.7).get();
 
-final both = await Scout.search(Post.definition, 'deploying apps')
-    .hybrid(textWeight: 1, semanticWeight: 2)
-    .get();
+final both = await Scout.search(
+  Post.definition,
+  'deploying apps',
+).hybrid(textWeight: 1, semanticWeight: 2).get();
 ```
 
 `semantic` keeps rows at least that alike (0.6 by default), nearest first.

@@ -25,6 +25,7 @@ exceptions render Laravel's JSON error bodies.
 command) or transient factories. Service providers have Laravel's two
 phases:
 
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#architecture-provider -->
 ```dart
 final class BillingServiceProvider extends ServiceProvider {
   const BillingServiceProvider();
@@ -40,6 +41,7 @@ final class BillingServiceProvider extends ServiceProvider {
   }
 }
 ```
+<!-- /include -->
 
 `DeferredServiceProvider` registers its bindings the first time one of its
 types is resolved.
@@ -49,19 +51,27 @@ container (`c()`) resolves whatever type the argument needs, so factories
 name no types, and `inject()` (Laravel's `resolve()`) does the same in
 application code:
 
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#architecture-bindings -->
 ```dart
-Application.configure(basePath: '.')
-    .withBindings((c) {
-      c.singleton((c) => StripeGateway(c()));          // c() → Env
-      c.singleton((c) => OrderService(c(), c()));      // → StripeGateway, Logger
-      c.scoped((c) => RequestAudit(c()));              // → this request
-    });
+// bootstrap/app.dart
+.withBindings((c) {
+  c.singleton((c) => StripeGateway(c())); // c() → Env
+  c.singleton((c) => OrderService(c(), c())); // → StripeGateway, Logger
+  c.scoped((c) => RequestAudit(c())); // → this request
+})
+```
+<!-- /include -->
 
+And in application code:
+
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#architecture-inject -->
+```dart
 final class OrderController {
   OrderController({OrderService? orders}) : orders = orders ?? inject();
-  final OrderService orders;                           // a fake in unit tests
+  final OrderService orders; // a fake in unit tests
 }
 ```
+<!-- /include -->
 
 `withBindings` runs after the framework's own bindings, so it can replace
 one, and before the providers register, so they can use its services.

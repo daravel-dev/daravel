@@ -189,15 +189,18 @@ request:
 ProviderScope(
   overrides: [
     appClientProvider.overrideWithValue(
-      AppClient(baseUrl: 'https://api.example.com', tokens: SecureTokens(storage)),
+      AppClient(
+        baseUrl: 'https://api.example.com',
+        tokens: SecureTokens(storage),
+      ),
     ),
   ],
   child: const App(),
 );
 
-final user = ref.watch(usersShowProvider(7));          // AsyncValue<User>
-final page = ref.watch(usersIndexProvider(2));         // AsyncValue<ApiPage<User>>
-ref.invalidate(usersShowProvider);                     // refetch
+final user = ref.watch(usersShowProvider(7)); // AsyncValue<User>
+final page = ref.watch(usersIndexProvider(2)); // AsyncValue<ApiPage<User>>
+ref.invalidate(usersShowProvider); // refetch
 ```
 
 Writes have no provider. Call the client from a handler:
@@ -221,10 +224,15 @@ BlocProvider(
   child: BlocBuilder<AuthLoginCubit, RemoteState<AuthToken>>(
     builder: (context, state) => switch (state) {
       RemoteLoading() => const CircularProgressIndicator(),
-      RemoteError(:final validation) => Text(validation?.first('email') ?? 'Failed'),
-      _ => LoginForm(onSubmit: (email, password) => context
-          .read<AuthLoginCubit>()
-          .submit(email: email, password: password)),
+      RemoteError(:final validation) => Text(
+        validation?.first('email') ?? 'Failed',
+      ),
+      _ => LoginForm(
+        onSubmit: (email, password) => context.read<AuthLoginCubit>().submit(
+          email: email,
+          password: password,
+        ),
+      ),
     },
   ),
 );

@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/security.md`.
 const String pageIdSecurity =
-    r'''<!-- source: security.md sha256:280e20dfc2ef -->
+    r'''<!-- source: security.md sha256:f2345a55c0c9 -->
 # Keamanan Sistem (Security Guide)
 
 Pelaporan kerentanan keamanan secara privat dijelaskan pada berkas
@@ -51,17 +51,17 @@ String get ip => _forwardedIp ?? remoteAddress;
 ```
 Agar aplikasi mengenali IP klien asli melalui proxy yang sah, pasang `TrustProxiesMiddleware` dengan daftar blok IP subnet yang terpercaya:
 
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#security-trust-proxies -->
 ```dart
 // bootstrap/app.dart
 middleware.use([
-  TrustProxiesMiddleware(proxies: [
-    '10.0.0.0/8',
-    '172.16.0.0/12',
-    '192.168.0.0/16',
-  ]),
+  TrustProxiesMiddleware(
+    proxies: ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'],
+  ),
 ]);
 ```
-Setiap request yang datang di luar daftar `proxies` terpercaya akan diabaikan header `X-Forwarded-*`-nya, menjaga akurasi kuota *rate limiter* dan catatan audit.
+<!-- /include -->
+Request dari alamat di luar `proxies` tetap membawa header `X-Forwarded-*`-nya, tetapi header itu diabaikan: `request.ip`, skema, dan host tetap milik koneksinya, sehingga kuota *rate limiter* dan catatan audit tetap akurat.
 
 ---
 
@@ -84,11 +84,12 @@ Anda memberikannya. Dengan `contentSecurityPolicy:`, middleware ini
 menambahkan header tersebut pada respons HTML (jawaban JSON tidak
 memerlukannya), dan mempertahankan policy yang sudah di-set oleh handler:
 
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#security-csp -->
 ```dart
 // bootstrap/app.dart
 final csp = Csp()
   ..defaultSrc(['self'])
-  ..scriptSrc(['self', Csp.nonce])          // 'nonce-...' dari request
+  ..scriptSrc(['self', Csp.nonce]) // the request's 'nonce-...'
   ..styleSrc(['self', 'unsafe-inline'])
   ..imgSrc(['self', 'data:'])
   ..connectSrc(['self'])
@@ -98,6 +99,7 @@ final csp = Csp()
 
 middleware.use([SecurityHeadersMiddleware(contentSecurityPolicy: csp)]);
 ```
+<!-- /include -->
 
 Builder ini memberi tanda kutip pada keyword (`self` dikirim sebagai
 `'self'`, begitu pula `none`, `unsafe-inline`, `strict-dynamic`,
@@ -119,11 +121,15 @@ tersebut, sehingga setiap halaman mendapat nonce baru. Pasang nonce ini pada
 script dan style inline yang Anda tulis, dan keduanya akan berjalan tanpa
 `'unsafe-inline'`:
 
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#security-nonce -->
 ```dart
-router.get('/', (request) => Response.html(
-  '<script nonce="${request.cspNonce}">start()</script>',
-));
+router.get(
+  '/',
+  (request) =>
+      Response.html('<script nonce="${request.cspNonce}">start()</script>'),
+);
 ```
+<!-- /include -->
 
 **`form-action` dan redirect.** Chrome juga menerapkan `form-action` pada
 redirect yang mengikuti `POST` sebuah form. Form yang jawabannya me-redirect
