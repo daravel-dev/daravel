@@ -7,6 +7,12 @@ import 'package:dartisan_cli/dartisan_cli.dart' show guidePages;
 /// is counted in every section of the guide.
 const int maxQueryWords = 8;
 
+/// The fewest characters of a `docs_search` query.
+const int minQueryLength = 2;
+
+/// The most characters of a `docs_search` query.
+const int maxQueryLength = 100;
+
 /// The words [query] is searched for, as `searchGuide` (dartisan_cli)
 /// splits it: lower case, letters, digits, `_`, `:` and `.`, two
 /// characters or more, each once.
