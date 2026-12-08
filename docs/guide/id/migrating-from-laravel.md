@@ -1,4 +1,4 @@
-<!-- source: migrating-from-laravel.md sha256:bc261387fde6 -->
+<!-- source: migrating-from-laravel.md sha256:84f567f21ee0 -->
 # Migrasi dari Laravel, route demi route
 
 Anda tidak harus menulis ulang aplikasi Laravel sekaligus. Karena Daravel
@@ -99,7 +99,7 @@ Route::get('/orders/{order}', [OrderController::class, 'show'])
 router
     .get('/orders/{order}', orders.show)
     .name('orders.show')
-    .middleware(const ['auth'])
+    .middleware([Mw.auth()])
     .returns(OrderResource.schema, name: 'Order');
 ```
 
@@ -337,7 +337,7 @@ sebuah aplikasi Laravel 8.83 di MariaDB:
   final showMaintenanceBanner = await Cache.remember<bool>(
     'config.maintenance_banner',
     10.minutes,
-    () => Setting.query().where('key', 'maintenance_banner').exists(),
+    () => Setting.where('key', 'maintenance_banner').exists(),
   );
   // Laravel: RateLimiter::tooManyAttempts('places:'.$ip, 5)
   final limiter = App.make<RateLimiter>();

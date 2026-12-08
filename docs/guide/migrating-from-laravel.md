@@ -96,7 +96,7 @@ Route::get('/orders/{order}', [OrderController::class, 'show'])
 router
     .get('/orders/{order}', orders.show)
     .name('orders.show')
-    .middleware(const ['auth'])
+    .middleware([Mw.auth()])
     .returns(OrderResource.schema, name: 'Order');
 ```
 
@@ -330,7 +330,7 @@ Laravel 8.83 application on MariaDB:
   final showMaintenanceBanner = await Cache.remember<bool>(
     'config.maintenance_banner',
     10.minutes,
-    () => Setting.query().where('key', 'maintenance_banner').exists(),
+    () => Setting.where('key', 'maintenance_banner').exists(),
   );
   // Laravel: RateLimiter::tooManyAttempts('places:'.$ip, 5)
   final limiter = App.make<RateLimiter>();
