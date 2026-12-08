@@ -1,8 +1,6 @@
 # Changelog
 
-## Unreleased
-
-Not on pub.dev yet: first published with the Daravel release after 1.27.9.
+## 1.28.0-rc.3
 
 - First release: MCP servers for Daravel applications, after `laravel/mcp`: tools validated by rules, resources, resource templates and prompts (`McpServerDefinition`), served over Streamable HTTP (`router.mcp`, stateful sessions shared by every isolate, or stateless) and stdio (`dartisan mcp:app`, `mcpAppCommands` in `package:daravel_mcp/commands.dart`), with `McpTestClient` in `package:daravel_mcp/testing.dart`. See the [guide](https://daravel.dev/mcp.html).
 

@@ -9,6 +9,7 @@ publisher `framework.daravel.dev`.
 
 | Version | Highlights |
 | :-- | :-- |
+| `1.28.0-rc.3` | Third release candidate of 1.28.0. As 1.28.0-rc.2, and: a request refused by load shedding without a body keeps its keep-alive connection; daravel_redis closes a connection the server ended, so the process exits after shutdown; a new welcome page for new projects; the daravel README on pub.dev compiles and is tested |
 | `1.27.15` | A Redis lock whose SET a hanging server had not run yet when the command timeout came is no longer left taken; dartisan writes the imports of a registry as dart format lays them out and, in the imports region, in the order of directives_ordering |
 | `1.27.14` | A client that disconnects mid-body, a number without an integer and bytes that are not UTF-8 are no longer server errors |
 | `1.27.13` | Date casts write a date string in the column's format; a QueryException keeps a stack trace when the driver gives none |

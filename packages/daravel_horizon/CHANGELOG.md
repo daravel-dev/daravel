@@ -1,8 +1,6 @@
 # Changelog
 
-## Unreleased
-
-Not on pub.dev yet: first published with the Daravel release after 1.27.0.
+## 1.28.0-rc.3
 
 - First slice (Blueprint #134, H3a): `HorizonConfig` (`HORIZON_*`, supervisors as `SupervisorPlan`, `defaults` and `environments` resolved for `APP_ENV`, checks for `ConfigValidator`) and the auto-scaler `decide` (EWMA, Little's law, `time` and `size` strategies, `balanceMaxShift`, scaling down only after two calm evaluations).
 - Since that slice: the supervisors (`withHorizon`, the embedded worker `horizon`, `HorizonMaster`), the `horizon:*` commands and the dashboard with its JSON API. Each is described in the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md) of Daravel.
