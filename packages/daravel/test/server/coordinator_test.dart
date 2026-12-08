@@ -630,7 +630,15 @@ void coordinatorRobustnessTests() {
     addTearDown(channel.close);
     for (final op in ['now', 'later']) {
       await expectLater(
-        channel.call('unsendable', op, const {}),
+        // The error answer is quick, but this is the file's first test,
+        // on a cold VM: the default second has not always been enough on
+        // a loaded macOS runner. Ten seconds stays under the test's own 30.
+        channel.call(
+          'unsendable',
+          op,
+          const {},
+          timeout: const Duration(seconds: 10),
+        ),
         throwsA(
           isA<CoordinatorException>().having(
             (e) => e.message,
@@ -646,7 +654,7 @@ void coordinatorRobustnessTests() {
       await channel.call('rateLimiter', 'attempts', const {
         'key': 'k',
         'decayMs': 60000,
-      }),
+      }, timeout: const Duration(seconds: 10)),
       0,
     );
     expect(coordinator.stats()['in_flight'], 0);

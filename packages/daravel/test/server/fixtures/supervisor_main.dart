@@ -13,7 +13,7 @@ Future<void> main(List<String> args) async {
     options: ServeOptions(
       host: '127.0.0.1',
       port: int.parse(args.first),
-      readyTimeout: const Duration(seconds: 60),
+      readyTimeout: const Duration(seconds: 180),
     ),
     processes: 2,
     logger: Logger(minimumLevel: .warning),
