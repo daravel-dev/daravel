@@ -122,8 +122,9 @@ final class RestockAll extends McpServerTool {
   @override
   String get description => 'Orders stock for every empty product.';
 
+  // Hidden from the users who may not restock.
   @override
-  Future<bool> authorize(McpContext context) => Gate.allows('restock'); // hidden from users who may not
+  Future<bool> authorize(McpContext context) => Gate.allows('restock');
 
   @override
   Future<Object?> handle(ValidatedData input, McpContext context) async {
@@ -260,7 +261,9 @@ Application createShopApp() => Application.configure(basePath: '.')
     .withRouting(
       api: (router) {
         router.mcp('/mcp/catalog', server: shop, stateless: true);
-        router.mcp('/mcp', server: shop).middleware(['auth:token']);
+        router.mcp('/mcp', server: shop).middleware([
+          Mw.auth(['token']),
+        ]);
       },
     )
     .create();
@@ -268,8 +271,9 @@ Application createShopApp() => Application.configure(basePath: '.')
 <!-- /include -->
 
 `router.mcp` registers one route for `POST`, `GET` and `DELETE`, so its
-middleware (`auth:token`, `auth:jwt`, `throttle:...`, your own) guards the
-whole endpoint, and the user it authenticates is the one handlers see.
+middleware (`Mw.auth(['token'])`, `Mw.auth(['jwt'])`, `Mw.throttle(...)`,
+your own) guards the whole endpoint, and the user it authenticates is the
+one handlers see.
 
 - **Stateful** (the default): `initialize` answers with an
   `Mcp-Session-Id` (256 random bits). The session is kept in the cache
@@ -333,7 +337,7 @@ carries only protocol messages; logs and `print` go to stderr.
   client's request.
 - **Errors** carry no stack trace or exception text unless `APP_DEBUG=true`.
 
-Put a rate limit on authenticated endpoints (`throttle:mcp` with a
+Put a rate limit on authenticated endpoints (`Mw.throttle('mcp')` with a
 `Limit` per user); sessions also count against the cache store's entries
 (`CACHE_PROCESS_MAX_ENTRIES`).
 

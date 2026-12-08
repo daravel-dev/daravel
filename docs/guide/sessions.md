@@ -15,15 +15,16 @@ dart pub add daravel_session
 // bootstrap/app.dart
 import 'package:daravel_session/daravel_session.dart';
 
-Application createApp() => Application.configure(basePath: basePath)
-    .withSession()
-    .withMigrations([...migrations, const CreateSessionsTable()])
-    .withRouting(
-      web: (Router router) => router.group((Router r) {
-        r.get('/cart', (request) => request.session.get<List<Object?>>('cart'));
-      }, middleware: const ['web']),
-    )
-    .create();
+Application createApp() =>
+    Application.configure(basePath: basePath)
+        .withSession()
+        .withMigrations([...migrations, const CreateSessionsTable()])
+        .withRouting(
+          web: (router) => router.group((router) {
+            router.get('/cart', (request) => request.session.get('cart'));
+          }, middleware: const ['web']),
+        )
+        .create();
 ```
 
 `withSession()` registers three middleware aliases and the `web` group that
@@ -184,17 +185,48 @@ same `login_web_<sha1>` key, so a user logged in on either application is
 logged in on both.
 
 ```dart
-.withAuth((auth) => auth.session<User>('web', ModelUserProvider<User>(User.definition)))
+.withAuth(
+  (auth) => auth.session<User>('web', ModelUserProvider(User.definition)),
+)
 ```
 
+<!-- include: packages/daravel_session/test/guide_examples_test.dart#session-login -->
 ```dart
-final guard = App.make<AuthManager>().guard('web') as SessionGuard<User>;
+// lib/app/http/controllers/login_controller.dart
+final class LoginController {
+  SessionGuard<User> get guard => Auth.guard('web') as SessionGuard<User>;
 
-await guard.attempt({'email': email, 'password': password}); // false on a mismatch
-await guard.login(user);                                     // new session id and token
-await guard.logout();
-await request.session.invalidate();
+  Future<Object?> store(Request request) async {
+    final data = await request.validate({
+      'email': Rules.required().email(),
+      'password': Rules.required().string(),
+    });
+    // A login gives the session a new id and CSRF token (Laravel's
+    // regenerate()), so an id fixed before it is worthless after it.
+    final loggedIn = await guard.attempt({
+      'email': data.string('email'),
+      'password': data.string('password'),
+    });
+    if (!loggedIn) {
+      throw ValidationException.withMessages({
+        'email': ['These credentials do not match our records.'],
+      });
+    }
+    return Response.redirect('/dashboard');
+  }
+
+  Future<Object?> destroy(Request request) async {
+    await guard.logout();
+    await request.session.invalidate();
+    request.session.regenerateToken();
+    return Response.redirect('/');
+  }
+}
 ```
+<!-- /include -->
+
+`guard.login(user)` logs in a user you already hold (after a registration,
+say), with the same new session id and token.
 
 `attempt(..., remember: true)` also writes Laravel's `remember_web_<sha1>`
 cookie, which needs a nullable `remember_token` column and logs the user in
@@ -212,9 +244,9 @@ this off. A form body is read for its `_method` only where the path has a
 the routes it may reach; the route it reaches then checks its own `bodyLimit`
 against what was read.
 
-Put `auth:web` after the `web` group on protected routes. From
-`COMPAT_LARAVEL_VERSION=12` the login also stores `password_hash_web`, which
-Laravel's `AuthenticateSession` compares.
+Put `Mw.auth(['web'])` (`auth:web`) after the `web` group on protected
+routes. From `COMPAT_LARAVEL_VERSION=12` the login also stores
+`password_hash_web`, which Laravel's `AuthenticateSession` compares.
 
 ## Not covered
 

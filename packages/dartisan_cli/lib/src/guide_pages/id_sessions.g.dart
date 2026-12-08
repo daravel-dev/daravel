@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/sessions.md`.
 const String pageIdSessions =
-    r'''<!-- source: sessions.md sha256:021c4fa6c200 -->
+    r'''<!-- source: sessions.md sha256:edead761fd66 -->
 # Session, cookie, dan CSRF
 
 `daravel_session` memberi route web sebuah session seperti di Laravel: id
@@ -21,15 +21,16 @@ dart pub add daravel_session
 // bootstrap/app.dart
 import 'package:daravel_session/daravel_session.dart';
 
-Application createApp() => Application.configure(basePath: basePath)
-    .withSession()
-    .withMigrations([...migrations, const CreateSessionsTable()])
-    .withRouting(
-      web: (Router router) => router.group((Router r) {
-        r.get('/cart', (request) => request.session.get<List<Object?>>('cart'));
-      }, middleware: const ['web']),
-    )
-    .create();
+Application createApp() =>
+    Application.configure(basePath: basePath)
+        .withSession()
+        .withMigrations([...migrations, const CreateSessionsTable()])
+        .withRouting(
+          web: (router) => router.group((router) {
+            router.get('/cart', (request) => request.session.get('cart'));
+          }, middleware: const ['web']),
+        )
+        .create();
 ```
 
 `withSession()` mendaftarkan tiga alias middleware dan grup `web` yang
@@ -195,17 +196,48 @@ key `login_web_<sha1>` yang sama, sehingga user yang login di salah satu
 aplikasi juga login di aplikasi lainnya.
 
 ```dart
-.withAuth((auth) => auth.session<User>('web', ModelUserProvider<User>(User.definition)))
+.withAuth(
+  (auth) => auth.session<User>('web', ModelUserProvider(User.definition)),
+)
 ```
 
+<!-- include: packages/daravel_session/test/guide_examples_test.dart#session-login -->
 ```dart
-final guard = App.make<AuthManager>().guard('web') as SessionGuard<User>;
+// lib/app/http/controllers/login_controller.dart
+final class LoginController {
+  SessionGuard<User> get guard => Auth.guard('web') as SessionGuard<User>;
 
-await guard.attempt({'email': email, 'password': password}); // false bila tidak cocok
-await guard.login(user);                                     // id session dan token baru
-await guard.logout();
-await request.session.invalidate();
+  Future<Object?> store(Request request) async {
+    final data = await request.validate({
+      'email': Rules.required().email(),
+      'password': Rules.required().string(),
+    });
+    // A login gives the session a new id and CSRF token (Laravel's
+    // regenerate()), so an id fixed before it is worthless after it.
+    final loggedIn = await guard.attempt({
+      'email': data.string('email'),
+      'password': data.string('password'),
+    });
+    if (!loggedIn) {
+      throw ValidationException.withMessages({
+        'email': ['These credentials do not match our records.'],
+      });
+    }
+    return Response.redirect('/dashboard');
+  }
+
+  Future<Object?> destroy(Request request) async {
+    await guard.logout();
+    await request.session.invalidate();
+    request.session.regenerateToken();
+    return Response.redirect('/');
+  }
+}
 ```
+<!-- /include -->
+
+`guard.login(user)` me-login-kan user yang sudah Anda pegang (misalnya
+setelah registrasi), dengan id session dan token baru yang sama.
 
 `attempt(..., remember: true)` juga menulis cookie `remember_web_<sha1>` dari
 Laravel. Cookie ini butuh kolom `remember_token` yang nullable, dan me-login-kan
@@ -224,9 +256,10 @@ Body form dibaca untuk `_method`-nya hanya bila path itu punya route `PUT`,
 mungkin dituju; route yang akhirnya dituju lalu memeriksa `bodyLimit`-nya
 sendiri terhadap apa yang sudah dibaca.
 
-Pasang `auth:web` setelah grup `web` pada route yang dilindungi. Mulai
-`COMPAT_LARAVEL_VERSION=12`, login juga menyimpan `password_hash_web` yang
-dibandingkan oleh `AuthenticateSession` dari Laravel.
+Pasang `Mw.auth(['web'])` (`auth:web`) setelah grup `web` pada route yang
+dilindungi. Mulai `COMPAT_LARAVEL_VERSION=12`, login juga menyimpan
+`password_hash_web` yang dibandingkan oleh `AuthenticateSession` dari
+Laravel.
 
 ## Belum tercakup
 
