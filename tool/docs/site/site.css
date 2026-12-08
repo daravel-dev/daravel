@@ -587,14 +587,25 @@ html:not(.js) .install button { display: none; }
   background: var(--indigo); color: var(--fg);
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.18);
 }
-.pair { display: grid; grid-template-columns: minmax(0, 1fr) 2px minmax(0, 1fr); overflow: hidden; }
+/* Laravel above Daravel, each the full width, unless both fit side by side
+   (below). */
+.pair { display: grid; grid-template-columns: minmax(0, 1fr); overflow: hidden; }
 .pair[hidden] { display: none; }
 .pair .side { min-width: 0; padding: 18px 0 6px; background: color-mix(in srgb, var(--obsidian) 72%, transparent); }
 .pair .side h3 { margin: 0; padding: 0 22px; font: 500 13px var(--mono); color: var(--fg-muted); }
 .pair pre { margin: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
-.pair .seam { background: linear-gradient(180deg, var(--lavender), var(--violet) 40%, var(--terracotta-light)); }
+.pair .seam { height: 2px; background: linear-gradient(90deg, var(--lavender), var(--violet) 40%, var(--terracotta-light)); }
 .pair .note { grid-column: 1 / -1; margin: 0; padding: 14px 22px; border-top: 1px solid var(--line); color: var(--fg-muted); font-size: 15px; }
 .pair .note code { font: 500 0.9em var(--mono); color: #e6dcff; }
+/* Side by side only where a pane has room for an 80-column line of 14px
+   code: 1552px less the padding, the seam and the borders leave 710px of
+   code a side, 80 characters up to 8.8px wide. Narrower, a long line
+   would be cut off, so the panes stay stacked. */
+@media (min-width: 1600px) {
+  .compare { max-width: 1552px; }
+  .pair { grid-template-columns: minmax(0, 1fr) 2px minmax(0, 1fr); }
+  .pair .seam { height: auto; background: linear-gradient(180deg, var(--lavender), var(--violet) 40%, var(--terracotta-light)); }
+}
 
 .section { max-width: 1120px; margin: 0 auto; padding: 112px 24px 0; }
 .section > h2 {
@@ -702,8 +713,6 @@ html:not(.js) .install button { display: none; }
   .tool-button { padding: 0 12px; }
   .topbar { gap: 8px; padding: 0 6px; }
   .measures { grid-template-columns: 1fr; }
-  .pair { grid-template-columns: 1fr; }
-  .pair .seam { height: 2px; }
   .hero { padding-top: 56px; }
   .section { padding-top: 80px; }
   .agent { grid-template-columns: 1fr; align-items: start; }

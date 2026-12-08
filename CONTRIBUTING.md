@@ -90,6 +90,10 @@ out of the history comes second.
   `docs/guide`. Code samples in the guide come from
   `packages/daravel/test/docs/guide_examples_test.dart` regions: edit the
   test, then run `dart run tool/docs/generate.dart`.
+- **Code examples** (the guide, the READMEs, the landing page of
+  daravel.dev) follow [docs/contributing/examples.md](docs/contributing/examples.md):
+  Laravel's names, Daravel's typed APIs, code that compiles. That page also
+  says which test each kind of example comes from.
 - **Translations** (`docs/guide/id/`) start with the hash of the English
   page they follow (`<!-- source: routing.md sha256:... -->`). When you change
   an English page that has a translation, `generate.dart --check` fails until
