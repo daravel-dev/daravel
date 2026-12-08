@@ -1,4 +1,4 @@
-<!-- source: deployment.md sha256:76f562f9b69d -->
+<!-- source: deployment.md sha256:d317d672abc7 -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Single Binary
@@ -164,6 +164,18 @@ runtime [distroless](https://github.com/GoogleContainerTools/distroless)
 shell, tanpa package manager, dengan user `nonroot`. Image proyek baru
 berukuran sekitar 84 MB. Karena tidak ada shell, command dijalankan dengan
 `docker exec <container> /app/bin/dartisan migrate --force`.
+
+Setiap koneksi memegang satu file yang terbuka, dan batas bawaan Docker
+untuk file yang terbuka bisa serendah 1024 (itu milik daemon-nya). Naikkan
+bila server menerima lebih dari beberapa ratus koneksi sekaligus:
+`docker run --ulimit nofile=65536:65536`, atau di Compose:
+
+```yaml
+services:
+  api:
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
+```
 
 ## Port dan platform container
 
@@ -537,6 +549,7 @@ User=daravel
 WorkingDirectory=/srv/api/current
 ExecStart=/srv/api/current/bin/server
 Environment=APP_ISOLATES=4 SHUTDOWN_TIMEOUT=25s
+LimitNOFILE=65536
 Restart=always
 RestartSec=2
 KillSignal=SIGTERM
@@ -549,6 +562,13 @@ PrivateTmp=true
 [Install]
 WantedBy=multi-user.target
 ```
+
+`LimitNOFILE` menaikkan jumlah file yang boleh dibuka server. Setiap
+koneksi adalah satu file, begitu juga setiap koneksi database dan setiap
+file yang terbuka; bawaan systemd untuk sebuah service adalah 1024
+(`DefaultLimitNOFILE=1024:524288`), dan VM Dart tidak menaikkannya. Lewat
+dari itu server tidak bisa menerima koneksi lagi (`Too many open files`)
+dan klien-klien itu mendapat error.
 
 Worker-nya adalah unit yang sama dengan command lain; keduanya berhenti
 dengan rapi saat `SIGTERM` setelah job yang sedang berjalan selesai:
@@ -647,6 +667,9 @@ berada di storage yang dipakai bersama, atau jalankan `down` di setiap server.
   `APP_DEBUG`, body `/up/ready` tidak memuat apa yang dikatakan pengecekan
   yang gagal (host, connection string): itu masuk ke log.
 - Jalankan `queue:work` dan `schedule:work` sebagai proses terpisah.
+- File yang terbuka: batas yang jauh di atas jumlah koneksi yang diterima
+  server sekaligus (`LimitNOFILE` di systemd, `--ulimit nofile` atau
+  `ulimits` di Docker); bawaan keduanya bisa 1024.
 - Log: `LOG_STACK=json` untuk log terstruktur; secret di-redaksi: nilai di
   bawah key `LOG_REDACT` (apa pun huruf besar/kecil dan `-`/`_`-nya, seperti
   `X-Api-Key`) di setiap map, list, dan set pada context, serta di `Headers`;
