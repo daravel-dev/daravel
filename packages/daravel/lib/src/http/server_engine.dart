@@ -736,7 +736,13 @@ final class ServerEngine {
   static const Duration _linger = Duration(seconds: 1);
 
   /// Takes the body of [httpRequest] off `dart:io` and throws it away, or
-  /// returns `null` for a request without a body.
+  /// returns `null` for a request without a body: one without
+  /// `Transfer-Encoding` that declares a length of 0 or no length at all, as
+  /// a `GET` is sent (RFC 9112 §6.3, item 7: its body has length zero;
+  /// `dart:io` gives it a [HttpRequest.contentLength] of -1). Any
+  /// `Transfer-Encoding` that `dart:io` lets through is a chunked body, even
+  /// when [HttpHeaders.chunkedTransferEncoding] is false (`Chunked`,
+  /// `gzip, chunked`) and even next to `Content-Length: 0`.
   ///
   /// Without a listener, `dart:io` reads the whole declared body before it
   /// writes the response headers, with no timeout: a client that sends its
@@ -745,7 +751,10 @@ final class ServerEngine {
   /// gigabyte was sent only after the gigabyte (#144). With one, the
   /// response goes out at once.
   static _DiscardedBody? _discardBody(HttpRequest httpRequest) {
-    if (httpRequest.contentLength == 0) {
+    final headers = httpRequest.headers;
+    if (httpRequest.contentLength <= 0 &&
+        !headers.chunkedTransferEncoding &&
+        headers[HttpHeaders.transferEncodingHeader] == null) {
       return null;
     }
     final body = _DiscardedBody();
