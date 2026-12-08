@@ -166,9 +166,11 @@ void main(List<String> args) {
       return;
     }
   }
-  // The landing page shows regions of a test (landing.dart): each is there.
+  // The landing page shows regions of tests (landing.dart): the code tabs
+  // and the panel "Strings or typed". Each region is there.
   try {
     landingCode();
+    waysCode();
   } on StateError catch (error) {
     stderr.writeln('The landing page: ${error.message}');
     exitCode = 1;

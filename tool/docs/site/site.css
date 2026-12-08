@@ -143,6 +143,7 @@ img { max-width: 100%; }
 .measure,
 .packages-card,
 .pair,
+.way,
 .search-dialog {
   background:
     linear-gradient(to bottom, rgb(255 255 255 / 0.04), transparent 7rem),
@@ -474,7 +475,7 @@ pre:hover .copy, .copy:focus { opacity: 1; }
    first line rather than over it. */
 @media (hover: none) {
   .copy { opacity: 1; top: 8px; right: 8px; }
-  .prose pre, .pair pre { padding-top: 44px; }
+  .prose pre, .pair pre, .way pre { padding-top: 44px; }
 }
 .tok-k { color: var(--tok-keyword); }
 .tok-s { color: var(--tok-string); }
@@ -607,6 +608,28 @@ html:not(.js) .install button { display: none; }
   .pair .seam { height: auto; background: linear-gradient(180deg, var(--lavender), var(--violet) 40%, var(--terracotta-light)); }
 }
 
+/* Strings or typed: one card a pair, the strings above the typed form,
+   side by side where a pane shows a whole region line. The regions are
+   formatted at 66 columns (64 once dedented): 64 characters of 13px Geist
+   Mono are 501px, 541px with the padding, so two panes, the seam, the
+   borders and the section's padding need 1134px; from 1180px wide there is
+   room to spare. Neither side is marked as the better one. */
+.section.ways { max-width: 1200px; }
+.way-list { display: grid; gap: 16px; }
+.way { overflow: hidden; }
+.way h3 { margin: 0; padding: 18px 22px 14px; font: 700 18px/1.3 var(--display); color: var(--fg); }
+.way-sides { display: grid; grid-template-columns: minmax(0, 1fr); }
+.way-side { min-width: 0; padding: 14px 0 4px; background: color-mix(in srgb, var(--obsidian) 72%, transparent); }
+.way-label { margin: 0; padding: 0 22px; font: 500 13px var(--mono); color: var(--fg-muted); }
+.way pre { margin: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; font-size: 13px; }
+.way-seam { height: 2px; background: linear-gradient(90deg, var(--lavender), var(--violet) 40%, var(--terracotta-light)); }
+.way-note { margin: 0; padding: 14px 22px; border-top: 1px solid var(--line); color: var(--fg-muted); font-size: 15px; }
+.way-note code { font: 500 0.9em var(--mono); color: #e6dcff; overflow-wrap: anywhere; }
+@media (min-width: 1180px) {
+  .way-sides { grid-template-columns: minmax(0, 1fr) 2px minmax(0, 1fr); }
+  .way-seam { height: auto; background: linear-gradient(180deg, var(--lavender), var(--violet) 40%, var(--terracotta-light)); }
+}
+
 .section { max-width: 1120px; margin: 0 auto; padding: 112px 24px 0; }
 .section > h2 {
   max-width: 24ch; margin: 0 0 12px;
@@ -715,14 +738,16 @@ html:not(.js) .install button { display: none; }
   .measures { grid-template-columns: 1fr; }
   .hero { padding-top: 56px; }
   .section { padding-top: 80px; }
-  .agent { grid-template-columns: 1fr; align-items: start; }
+  /* minmax(0, 1fr): a column of 1fr would grow to the longest
+     unbreakable piece of the command and push the banner off a phone. */
+  .agent { grid-template-columns: minmax(0, 1fr); align-items: start; }
   .agent-connect { margin-top: 8px; }
 }
 @media (max-width: 640px) {
   body { font-size: 16px; }
   /* Phones: no backdrop blur on cards (it costs every frame while
      scrolling); the pill and the search dialog keep theirs. */
-  .sidebar, .pager a, .reasons > div, .measure, .packages-card, .pair, .button.secondary, .agent {
+  .sidebar, .pager a, .reasons > div, .measure, .packages-card, .pair, .way, .button.secondary, .agent {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
@@ -743,6 +768,9 @@ html:not(.js) .install button { display: none; }
   .agent .install { height: auto; padding: 10px 6px 10px 14px; }
   .agent .install code { white-space: normal; }
   .agent .install code span { white-space: nowrap; }
+  /* The URL is wider than the box on the narrowest phones: it breaks
+     there rather than widening the page (Copy copies it whole). */
+  .agent .install code span:last-child { white-space: normal; overflow-wrap: anywhere; }
   .tabs { display: flex; border-radius: 1rem; }
   .pager { flex-direction: column; }
   .pager a { max-width: none; }
@@ -765,7 +793,7 @@ html:not(.js) .install button { display: none; }
 /* 13. Without backdrop-filter ------------------------------------------- */
 /* The aurora would show through the glass: surfaces become solid. */
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .sidebar, .pager a, .reasons > div, .measure, .packages-card, .pair,
+  .sidebar, .pager a, .reasons > div, .measure, .packages-card, .pair, .way,
   .button.secondary, .tabs, .agent { background: var(--ink); }
   .search-dialog { background: var(--ink-2); }
   .topbar { background: var(--mist); }
@@ -796,16 +824,17 @@ html:not(.js) .install button { display: none; }
   .agent-text, .agent-connect p, .agent-label, .agent-tag { color: #333; }
   .agent-text code, .agent-connect p code { color: #111; }
   .hero .lede, .section > p, .reasons dd, .measure span, .source,
-  .packages td:last-child, .pair .note, .pair .side h3 { color: #333; }
-  .sidebar, .pager a, .reasons > div, .measure, .packages-card, .pair, .agent,
+  .packages td:last-child, .pair .note, .pair .side h3, .way-note, .way-label { color: #333; }
+  .way h3 { color: #111; }
+  .sidebar, .pager a, .reasons > div, .measure, .packages-card, .pair, .way, .agent,
   .prose table, .prose th, .prose blockquote, .markdown-alert, .banner {
     background: #fff !important; border-color: #bbb !important;
   }
   .prose th, .prose td { border-color: #ccc; }
   .prose th, .prose blockquote, .section > .source, .packages .planned td { color: #222 !important; }
   .prose tbody tr:nth-child(even) td { background: none; }
-  .prose :not(pre) > code, .pair .note code { background: #f2f0f5; border-color: #ccc; color: #111; }
-  pre, .pair .side, .install {
+  .prose :not(pre) > code, .pair .note code, .way-note code { background: #f2f0f5; border-color: #ccc; color: #111; }
+  pre, .pair .side, .way-side, .install {
     background: #f6f5f8 !important; color: #111; border: 1px solid #ccc;
     white-space: pre-wrap; overflow-wrap: anywhere; break-inside: avoid;
   }
@@ -818,4 +847,7 @@ html:not(.js) .install button { display: none; }
   .pair { display: block; }
   .pair[hidden] { display: none; }
   .pair .seam { display: none; }
+  .way-sides { display: block; }
+  .way-seam { display: none; }
+  .way { break-inside: avoid; }
 }

@@ -136,7 +136,7 @@
     if (navigator.clipboard) navigator.clipboard.writeText(text).then(done, function () {});
   }
   function addCopyButtons() {
-    document.querySelectorAll(".prose pre, .pair pre").forEach(function (pre) {
+    document.querySelectorAll(".prose pre, .pair pre, .way pre").forEach(function (pre) {
       var button = document.createElement("button");
       button.className = "copy";
       button.type = "button";
