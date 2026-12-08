@@ -164,6 +164,97 @@ void main() {
     },
   );
 
+  /// Writes [requests] one after another on one raw connection, each after
+  /// the answer to the one before, and returns the text received and a
+  /// function that says whether the server has closed the connection.
+  Future<(String, bool Function())> onOneConnection(
+    List<String> requests,
+  ) async {
+    final socket = await Socket.connect('127.0.0.1', engine.port!);
+    addTearDown(socket.destroy);
+    final received = StringBuffer();
+    var closed = false;
+    socket.listen(
+      (data) => received.write(latin1.decode(data)),
+      onDone: () => closed = true,
+    );
+    final answer = RegExp(r'HTTP/1\.1 \d{3}[\s\S]*?\{"message":[^}]*\}');
+    for (final (i, request) in requests.indexed) {
+      socket.write(request);
+      await waitFor(
+        () => answer.allMatches(received.toString()).length > i || closed,
+      );
+    }
+    return (received.toString(), () => closed);
+  }
+
+  test('a refused request without a body keeps its keep-alive connection, '
+      'with or without Content-Length', () async {
+    final held = [get('/block'), get('/block')];
+    await waitFor(() => engine.inFlight == 2);
+
+    // As every client sends a GET: no Content-Length, no body.
+    const bare = 'GET /fast HTTP/1.1\r\nHost: x\r\n\r\n';
+    const zero = 'GET /fast HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n';
+    final (text, closed) = await onOneConnection([bare, bare, zero]);
+    expect(RegExp('HTTP/1.1 503').allMatches(text).length, 3, reason: text);
+    expect(text, isNot(contains('connection: close')), reason: text);
+    // Long enough for a close after the last answer to arrive.
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(closed(), isFalse, reason: 'the connection is kept');
+    expect(engine.shedRequests, 3);
+
+    gate.complete();
+    for (final response in await Future.wait(held)) {
+      await response.drain<void>();
+    }
+  });
+
+  for (final (encoding, length) in [
+    ('chunked', ''),
+    ('Chunked', ''),
+    ('gzip, chunked', ''),
+    // dart:io keeps the Content-Length and still reads a chunked body.
+    ('Chunked', 'Content-Length: 0\r\n'),
+  ]) {
+    test('a refused request with an unfinished body sent with '
+        '${length.isEmpty ? '' : 'Content-Length: 0 and '}'
+        'Transfer-Encoding: $encoding is answered at once, then its '
+        'connection is closed', () async {
+      final held = [get('/block'), get('/block')];
+      await waitFor(() => engine.inFlight == 2);
+
+      final unfinished =
+          'POST /fast HTTP/1.1\r\nHost: x\r\n$length'
+          'Transfer-Encoding: $encoding\r\n\r\n5\r\nhello\r\n';
+      final (text, closed) = await onOneConnection([unfinished]);
+      expect(text, startsWith('HTTP/1.1 503'), reason: text);
+      expect(text, contains('connection: close'), reason: text);
+      await waitFor(closed); // A body still arriving is not kept.
+
+      gate.complete();
+      for (final response in await Future.wait(held)) {
+        await response.drain<void>();
+      }
+    });
+  }
+
+  for (final length in ['', 'Content-Length: 0\r\n']) {
+    test('a request with an unfinished body sent with '
+        '${length.isEmpty ? '' : 'Content-Length: 0 and '}'
+        'Transfer-Encoding: Chunked is answered without waiting for all of '
+        'it', () async {
+      // `GET /fast` reads no body: the normal path answers without it.
+      final unfinished =
+          'GET /fast HTTP/1.1\r\nHost: x\r\n$length'
+          'Transfer-Encoding: Chunked\r\n\r\n5\r\nhello\r\n';
+      final (text, closed) = await onOneConnection([unfinished]);
+      expect(text, startsWith('HTTP/1.1 200'), reason: text);
+      await waitFor(closed); // A body still arriving is not kept.
+      await waitFor(() => engine.inFlight == 0); // The slot is given back.
+    });
+  }
+
   test('an open WebSocket holds a socket, not a slot', () async {
     final socket = await WebSocket.connect(
       'ws://127.0.0.1:${engine.port}/socket',
