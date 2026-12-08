@@ -47,7 +47,24 @@ Resources: `daravel://guide/index` (the English pages, in Markdown) and the
 template `daravel://guide/{locale}/{page}`.
 
 `GET /` answers with the server's name, version, endpoint and the lines
-above; `/up` and `/up/ready` are the framework's health checks.
+above, as JSON. A browser, whose `Accept` prefers `text/html`, gets a
+page instead, in the Aurora look: the endpoint with a copy button, how to
+connect Claude Code, Claude (a custom connector) and other clients, the
+tools and resources with their titles, the version of the guide, the
+limits, and a "Try a search" box that calls `docs_search` on the
+server's own `/mcp` (the page's origin is `APP_URL`'s, which the endpoint
+accepts; the search counts towards the rate limit). What the page says
+of the server (titles, limits, query length, locales) is read from the
+same definitions and constants the server uses. Both answers are sent
+with `Vary: Accept` and `Cache-Control: no-cache`. The page is made once
+per isolate, at the first request for it. Its stylesheet, script and logo
+are served from `/assets/`, so the page's `Content-Security-Policy`
+allows nothing inline and nothing from another
+site (`default-src 'none'`, `script-src 'self'`, `style-src 'self'`,
+`connect-src 'self'`). They are linked with a hash of their bytes
+(`?v=`) and cached for a year as immutable. Search results are written as
+text, never as HTML. Without JavaScript everything but the search box and the copy
+buttons works. `/up` and `/up/ready` are the framework's health checks.
 
 ## Running it
 
@@ -105,6 +122,9 @@ shares one rate limit.
 `dart test` checks every tool and resource through `McpTestClient`
 (`initialize`, `tools/list`, `tools/call`, `resources/read`), invalid
 arguments, too many words, unknown pages and headings, the rate limit
-behind the proxy (IPv6 by /64), batches, the body limit and `GET /`, and
-that the prepared search answers as `searchGuide`; also with
+behind the proxy (IPv6 by /64), batches, the body limit, `GET /` as
+JSON and as the page (its endpoint, tools, limits, policy and hashed
+assets, and `HEAD`), the page's
+search through `/mcp` from its own origin (in production too), and that
+the prepared search answers as `searchGuide`; also with
 `DARAVEL_TEST_TRANSPORT=socket`.

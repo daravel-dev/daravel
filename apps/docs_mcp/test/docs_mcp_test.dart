@@ -1,13 +1,17 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:daravel/daravel.dart';
 import 'package:daravel_mcp/daravel_mcp.dart';
 import 'package:daravel_mcp/testing.dart';
 import 'package:daravel_test/daravel_test.dart';
 import 'package:dartisan_cli/dartisan_cli.dart'
     show daravelConventions, guidePages, searchGuide;
+import 'package:docs_mcp/mcp/docs_server.dart';
+import 'package:docs_mcp/mcp/guide.dart' show guideLocales;
 import 'package:docs_mcp/mcp/search.dart';
+import 'package:docs_mcp/web/home_page.dart';
 import 'package:test/test.dart';
 
 import '../bootstrap/app.dart';
@@ -314,7 +318,227 @@ void main() {
           },
         },
       });
+      expect(response.headers.first('vary'), 'Accept');
+      expect(response.headers.first('cache-control'), 'no-cache');
       expect((await http.get('/up')).status, 200);
+    });
+
+    test('JSON unless the Accept prefers HTML', () async {
+      for (final accept in [
+        '*/*',
+        'application/json',
+        'application/json, text/html',
+        'text/html;q=0.5, application/json',
+        'text/html;q=0, */*',
+      ]) {
+        final response = await http.get('/', headers: {'accept': accept});
+        expect(response.status, 200, reason: accept);
+        expect(
+          response.headers.contentType,
+          startsWith('application/json'),
+          reason: accept,
+        );
+        expect(response.jsonMap['mcp'], 'https://mcp.daravel.dev/mcp');
+      }
+    });
+  });
+
+  group('home page', () {
+    const browser =
+        'text/html,application/xhtml+xml,application/xml;q=0.9,'
+        'image/avif,image/webp,*/*;q=0.8';
+
+    setUp(boot);
+    tearDown(() => app.shutdown());
+
+    Future<TestResponse> page() => http.get('/', headers: {'accept': browser});
+
+    test('a browser gets the page: endpoint, tools, version, limits', () async {
+      final response = await page();
+      expect(response.status, 200);
+      expect(response.headers.contentType, 'text/html; charset=utf-8');
+      expect(response.headers.first('vary'), 'Accept');
+      expect(response.headers.first('cache-control'), 'no-cache');
+      final html = response.body;
+      expect(html, contains('Daravel documentation over MCP'));
+      expect(html, contains('<code id="endpoint">https://mcp.daravel.dev/mcp'));
+      expect(
+        html,
+        contains(
+          'claude mcp add --transport http daravel-docs '
+          'https://mcp.daravel.dev/mcp',
+        ),
+      );
+      final docs = docsServer();
+      for (final tool in docs.tools) {
+        expect(html, contains('<code>${tool.name}</code>'));
+        expect(html, contains(tool.title!));
+      }
+      expect(html, contains('daravel://guide/index'));
+      expect(html, contains('daravel://guide/{locale}/{page}'));
+      expect(html, contains('Daravel <strong>$daravelVersion</strong>'));
+      expect(html, contains('120 requests a minute'));
+      expect(html, contains('One JSON-RPC message per request'));
+      expect(docsMaxBatchSize, 1);
+      expect(
+        html,
+        contains('minlength="$minQueryLength" maxlength="$maxQueryLength"'),
+      );
+      expect(html, contains('$maxQueryWords distinct words'));
+      for (final locale in guideLocales) {
+        expect(html, contains('<option value="$locale"'));
+      }
+      expect(
+        html,
+        contains('English and Indonesian (<code>locale: "id"</code>)'),
+      );
+      // Nothing from another site, and no inline script or style.
+      expect(html, isNot(contains('<script>')));
+      expect(html, isNot(contains('<style')));
+      expect(html, isNot(contains(' style=')));
+      expect(html, isNot(matches(RegExp(r'''src="(https?:)?//'''))));
+      expect(html, isNot(matches(RegExp(r'''<link[^>]+href="(https?:)?//'''))));
+    });
+
+    test('the limits shown are the configured ones', () async {
+      await app.shutdown();
+      await boot({'DOCS_MCP_RATE_LIMIT': '7'});
+      expect((await page()).body, contains('7 requests a minute'));
+    });
+
+    test('a strict Content-Security-Policy and nosniff', () async {
+      final response = await page();
+      final csp = response.headers.first('content-security-policy')!;
+      expect(csp, contains("default-src 'none'"));
+      expect(csp, contains("script-src 'self'"));
+      expect(csp, contains("style-src 'self'"));
+      expect(csp, contains("connect-src 'self'"));
+      expect(csp, contains("frame-ancestors 'none'"));
+      expect(csp, isNot(contains('unsafe')));
+      expect(response.headers.first('x-content-type-options'), 'nosniff');
+      // The JSON answer has no policy of its own.
+      expect(
+        (await http.get('/')).headers.first('content-security-policy'),
+        isNull,
+      );
+    });
+
+    test(
+      'its stylesheet, script and logo, by the hash of their bytes',
+      () async {
+        final html = (await page()).body;
+        Future<TestResponse> linked(String path) async {
+          final match = RegExp(
+            '(?:href|src)="(${RegExp.escape(path)})\\?v=([0-9a-f]{12})"',
+          ).firstMatch(html);
+          expect(match, isNotNull, reason: path);
+          final response = await http.get('${match![1]}?v=${match[2]}');
+          expect(response.status, 200, reason: path);
+          expect(
+            sha256.convert(response.bodyBytes).toString(),
+            startsWith(match[2]!),
+            reason: path,
+          );
+          expect(
+            response.headers.first('cache-control'),
+            'public, max-age=31536000, immutable',
+          );
+          expect(response.headers.first('x-content-type-options'), 'nosniff');
+          return response;
+        }
+
+        final css = await linked(homeCssPath);
+        expect(css.headers.contentType, 'text/css; charset=utf-8');
+        expect(css.body, contains('@keyframes aurora-drift'));
+        expect(css.body, contains('prefers-reduced-motion: no-preference'));
+        final js = await linked(homeJsPath);
+        expect(js.headers.contentType, 'text/javascript; charset=utf-8');
+        expect(js.body, isNot(contains('innerHTML')));
+        final logo = await linked(homeLogoPath);
+        expect(logo.headers.contentType, 'image/png');
+        expect(logo.bodyBytes.take(4), [0x89, 0x50, 0x4e, 0x47]);
+        // Another `v` (an older page) gets the current bytes.
+        expect((await http.get('$homeCssPath?v=000000000000')).body, css.body);
+      },
+    );
+
+    test('HEAD of / answers as GET without a body', () async {
+      final html = await http.send('HEAD', '/', headers: {'accept': browser});
+      expect(html.status, 200);
+      expect(html.headers.contentType, 'text/html; charset=utf-8');
+      expect(html.headers.first('content-security-policy'), isNotNull);
+      expect(html.headers.first('cache-control'), 'no-cache');
+      expect(html.bodyBytes, isEmpty);
+      final json = await http.send('HEAD', '/');
+      expect(json.status, 200);
+      expect(json.headers.contentType, startsWith('application/json'));
+      expect(json.headers.first('vary'), 'Accept');
+      expect(json.bodyBytes, isEmpty);
+    });
+
+    // The page's search, sent as its fetch sends it (no initialize, the
+    // page's own origin), and from [others], which are refused.
+    Future<void> searchFromThePage({List<String> others = const []}) async {
+      final html = (await page()).body;
+      String attribute(String name) =>
+          RegExp('$name="([^"]*)"').firstMatch(html)![1]!;
+      final endpoint = attribute('data-endpoint');
+      final protocol = attribute('data-protocol');
+      final tool = attribute('data-tool');
+      expect(endpoint, '/mcp');
+      expect(tool, 'docs_search');
+      expect(mcpServerProtocolVersions, contains(protocol));
+
+      Future<TestResponse> search(String origin) => http.send(
+        'POST',
+        endpoint,
+        body: jsonEncode(
+          McpTestClient.jsonRpcRequest(1, 'tools/call', {
+            'name': tool,
+            'arguments': {'query': 'rate limit', 'limit': 5, 'locale': 'en'},
+          }),
+        ),
+        headers: {
+          'origin': origin,
+          'content-type': 'application/json',
+          'accept': 'application/json, text/event-stream',
+          'mcp-protocol-version': protocol,
+        },
+      );
+      final response = await search('https://mcp.daravel.dev');
+      expect(response.status, 200);
+      expect(response.headers.contentType, startsWith('application/json'));
+      final result = response.jsonMap['result']! as Map<String, Object?>;
+      expect(result['isError'], isNot(true));
+      expect(
+        (result['structuredContent']! as Map)['results'],
+        searchGuide('rate limit', limit: 5),
+      );
+      for (final origin in others) {
+        expect((await search(origin)).status, 403, reason: origin);
+      }
+    }
+
+    test('its search goes through /mcp from the page origin', () async {
+      await searchFromThePage(others: ['https://evil.example']);
+    });
+
+    test('and so it does in production', () async {
+      await app.shutdown();
+      await boot({
+        'APP_ENV': 'production',
+        'APP_DEBUG': 'false',
+        'APP_KEY': 'base64:${base64Encode(List.filled(32, 7))}',
+        'MCP_ALLOWED_ORIGINS': '',
+      });
+      expect(Config.section<AppConfig>().env, 'production');
+      await searchFromThePage(
+        others: [
+          'https://evil.example',
+          'http://mcp.daravel.dev',
+          'http://localhost:8080',
+        ],
+      );
     });
   });
 
