@@ -1,6 +1,6 @@
 name: mcp_demo
 description: A Daravel MCP demo application (a public stateless knowledge server and an authenticated workspace server with tools, resources, templates and prompts).
-version: 1.27.15
+version: 1.28.0-rc.3
 publish_to: none
 
 environment:

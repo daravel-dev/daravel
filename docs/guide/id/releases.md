@@ -1,4 +1,4 @@
-<!-- source: releases.md sha256:c51e8c7bd529 -->
+<!-- source: releases.md sha256:cb815edc4b98 -->
 # Rilis dan versioning
 
 Daravel `1.x` adalah lini rilis stabil. Paket-paketnya (didaftar
@@ -10,6 +10,7 @@ terverifikasi `framework.daravel.dev`.
 
 | Versi | Sorotan |
 | :-- | :-- |
+| `1.28.0-rc.3` | Kandidat rilis ketiga 1.28.0. Seperti 1.28.0-rc.2, ditambah: request tanpa body yang ditolak load shedding mempertahankan koneksi keep-alive-nya; daravel_redis menutup koneksi yang diakhiri server, sehingga proses berakhir setelah shutdown; halaman sambutan baru untuk proyek baru; README daravel di pub.dev terkompilasi dan diuji |
 | `1.27.15` | Lock Redis yang SET-nya belum dijalankan server yang macet saat timeout perintah tiba tidak lagi dibiarkan terpegang; dartisan menulis import sebuah registry seperti tata letak dart format dan, di dalam region import, dalam urutan directives_ordering |
 | `1.27.14` | Client yang putus di tengah body, angka tanpa nilai integer, dan byte bukan UTF-8 tidak lagi menjadi error server |
 | `1.27.13` | Cast tanggal menulis string tanggal dalam format kolom; QueryException tetap membawa stack trace saat driver tidak memberinya |
