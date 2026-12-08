@@ -625,6 +625,7 @@ void main() {
 
   test('the quick start: /api/ping and a validated /api/echo', () async {
     final app = server.createApp();
+    await app.boot();
     addTearDown(app.shutdown);
     final client = TestClient(app);
 
