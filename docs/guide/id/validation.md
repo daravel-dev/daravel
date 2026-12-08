@@ -1,28 +1,27 @@
-<!-- source: validation.md sha256:ed87439dc69b -->
+<!-- source: validation.md sha256:2c77ea11772b -->
 # Validasi
 
-Validasi request secara inline dengan string rule Laravel, atau dengan objek
-rule bertipe dari `Rules`:
+Validasi request secara inline dengan string rule Laravel, atau dengan rule
+bertipe dari `Rules`, yang bisa dirangkai:
 
 ```dart
 final data = await request.validate({
   'email': 'required|email|unique:users',
   'password': 'required|min:8|confirmed',
-  'role': [Rules.required(), Rules.inList(['admin', 'editor'])],
+  'role': Rules.required().inList(['admin', 'editor']),
   'tags.*': 'string|max:20',
 });
 data.string('email'); // akses bertipe, hanya ke input yang sudah divalidasi
 ```
 
-Objek rule juga bisa dirangkai, sehingga compiler mengecek nama dan
-argumennya:
+Dengan rangkaian, compiler mengecek nama rule dan argumennya:
 
 ```dart
-.rules({
+router.post('/users', users.store).rules({
   'email': Rules.required().string().email().max(255).unique('users'),
   'age': Rules.nullable().integer().min(18),
   'avatar': Rules.nullable().image().max(2048),
-})
+});
 ```
 
 Setiap `Rules.x()` memulai rangkaian, setiap langkah menambahkan rule dengan
@@ -161,9 +160,14 @@ Rules.enum_(Status.values, only: [Status.draft], toValue: (s) => s.index);
 
 Rules.unique('users', 'email').ignore(user.id);
 Rules.unique('users', 'email').ignore(id, idColumn: 'staff_id');
-Rules.unique('users', 'email').where((QueryBuilder q) => q.whereNull('deleted_at'));
-Rules.exists('billing.invoices', 'id').where((QueryBuilder q) => q.where('open', true));
+Rules.unique('users', 'email').where((q) => q.whereNull('deleted_at'));
+Rules.exists('billing.invoices', 'id').where((q) => q.where('open', true));
+
+Rules.of(User.definition).unique(User.cols.email, ignore: user.id);
 ```
+
+`Rules.of(Model.definition)` mengambil tabel dari model dan kolom dari
+`cols`-nya, sehingga kolom milik model lain tidak bisa dikompilasi.
 
 Pada list (`items.*` dengan `unique` atau `exists`), setiap item adalah
 satu query, seperti di Laravel. Batasi panjang list dengan `max`
@@ -216,8 +220,8 @@ punya MX gagal, dan null MX tidak terlihat).
 ### User yang sedang login: `current_password` dan `can`
 
 ```dart
-'current_password': 'required|current_password',      // atau current_password:api
-'tag': [Rules.required(), Rules.can('attach-tag', [post])],
+'current_password': Rules.required().currentPassword(), // atau guard: 'api'
+'tag': Rules.required().can('attach-tag', [post]),
 ```
 
 `current_password` lolos bila nilainya adalah password user yang sedang
@@ -234,13 +238,28 @@ Aturan yang bergantung pada input atau pada setiap elemen, seperti
 `Rule::when`, `Rule::unless`, `Rule::forEach`, dan `Rule::anyOf` di Laravel:
 
 ```dart
-'company': Rules.whenInput((input) => input['type'] == 'business',
-    [Rules.required(), Rules.string()]),
-'notes': Rules.when(isAdmin, [Rules.nullable()], otherwise: [Rules.prohibited()]),
-'items.*.qty': Rules.forEach((item) =>
-    item.value == 0 ? [Rules.integer(), Rules.min(1)] : [Rules.integer()]),
-'items.*': Rules.forEachNested((item) => {'sku': [Rules.required()]}),
-'login': Rules.anyOf([[Rules.email()], [Rules.integer(), Rules.min(1)]]),
+'company': Rules.whenInput((input) => input['type'] == 'business', [
+  Rules.required(),
+  Rules.string(),
+]),
+'notes': Rules.when(
+  isAdmin,
+  [Rules.nullable()],
+  otherwise: [Rules.prohibited()],
+),
+'items.*.qty': Rules.forEach(
+  (item) =>
+      item.value == 0 ? [Rules.integer(), Rules.min(1)] : [Rules.integer()],
+),
+'items.*': Rules.forEachNested(
+  (item) => {
+    'sku': [Rules.required()],
+  },
+),
+'login': Rules.anyOf([
+  [Rules.email()],
+  [Rules.integer(), Rules.min(1)],
+]),
 ```
 
 Kondisi diputuskan sekali per validasi, atas seluruh input (sesudah
@@ -260,9 +279,9 @@ final class StorePostRequest extends FormRequest {
 
   @override
   Map<String, Object> rules(Request request) => {
-    'title': 'required|string|max:120',
-    'body': 'nullable|string',
-    'published': [Rules.sometimes(), Rules.boolean()],
+    'title': Rules.required().string().max(120),
+    'body': Rules.nullable().string(),
+    'published': Rules.sometimes().boolean(),
   };
 }
 ```
@@ -273,9 +292,12 @@ final class StorePostRequest extends FormRequest {
 mengembalikan data yang sudah divalidasi.
 `dart run bin/dartisan.dart make:request StorePostRequest` membuatnya.
 
-Sebagai gantinya, deklarasikan di route dengan
-`.validates(const StorePostRequest())` lalu baca `request.validated()` di
-handler; lihat [Routing](routing.md#validasi-dan-respons-yang-dideklarasikan).
+Sebagai gantinya, deklarasikan di route:
+`router.postValidated('/posts', const StorePostRequest(), posts.store)`
+memberikan input yang sudah divalidasi kepada handler, dan
+`.validates(const StorePostRequest())` membuat handler membacanya dengan
+`request.validated()`; lihat
+[Routing](routing.md#validasi-dan-respons-yang-dideklarasikan).
 
 ### Input bertipe
 
@@ -283,6 +305,7 @@ handler; lihat [Routing](routing.md#validasi-dan-respons-yang-dideklarasikan).
 `Field<T>`, rule-nya memakai field tersebut sebagai kunci, dan input type-nya
 punya satu getter bertipe per field.
 
+<!-- include: packages/daravel/test/docs/guide_examples_test.dart#typed-request -->
 ```dart
 final class StoreNoteRequest extends FormRequest<StoreNoteRequestInput> {
   const StoreNoteRequest();
@@ -292,8 +315,8 @@ final class StoreNoteRequest extends FormRequest<StoreNoteRequestInput> {
 
   @override
   Map<String, Object> rules(Request request) => {
-    title: [Rules.required(), Rules.string()],
-    stars: [Rules.nullable(), Rules.integer()],
+    title: Rules.required().string(),
+    stars: Rules.nullable().integer(),
   };
 }
 
@@ -307,6 +330,7 @@ extension type const StoreNoteRequestInput(ValidatedData _data)
 }
 // </dartisan:input>
 ```
+<!-- /include -->
 
 `await const StoreNoteRequest().validateRequest(request)` mengembalikan input
 bertipe (`input.stars` adalah `int?`, dikonversi dari `'4'`).
@@ -339,6 +363,7 @@ cocok (`Field<int>` yang hanya `required`): validasi lolos lalu getter-nya
 melempar, menjadi 500. Dengan `daravel_test`, `make:request` juga menulis
 test yang menangkap hal ini:
 
+<!-- include: packages/daravel/test/docs/guide_examples_test.dart#typed-request-test -->
 ```dart
 test('StoreNoteRequest reads every field as its declared type', () async {
   await expectFormRequestTyped(const StoreNoteRequest(), {
@@ -347,6 +372,7 @@ test('StoreNoteRequest reads every field as its declared type', () async {
   }, read: (input) => input.typed);
 });
 ```
+<!-- /include -->
 
 Test ini sekuat contoh input-nya: tambahkan satu pemanggilan per cabang
 rule yang opsional (field `nullable` yang dikirim dan yang tidak). Kegagalan
@@ -360,13 +386,17 @@ form, dan setiap file dialirkan ke file sementara (dihapus setelah respons)
 dan muncul sebagai `UploadedFile`. Nama seperti `photos[]` dan
 `user[avatar]` bersarang seperti di Laravel.
 
+<!-- include: packages/daravel/test/docs/guide_examples_test.dart#upload -->
 ```dart
 router.post('/avatar', (request) async {
-  final data = request.validated();
+  final data = await request.validate({
+    'avatar': Rules.required().image().max(2048),
+  });
   final path = await data.file('avatar').store('avatars', disk: 'public');
   return {'url': Storage.disk('public').url(path)};
-}).rules(const {'avatar': 'required|image|max:2048'});
+});
 ```
+<!-- /include -->
 
 - `request.file('avatar')`, `request.hasFile('photos')`, dan
   `request.uploadedFiles()` membaca upload; `all()` ikut menyertakannya.
@@ -394,12 +424,21 @@ router.post('/avatar', (request) async {
 Di test, kirim file dengan `client.post(uri, files: {...})` (atau
 `Request.fake(files: ...)`) dan buat file-nya dengan `UploadedFile.fake`:
 
+<!-- include: packages/daravel/test/docs/guide_examples_test.dart#upload-test -->
 ```dart
-await client.post('/api/avatar', files: {
-  'avatar': UploadedFile.fake.image('me.png', kilobytes: 120),
-  'photos': [UploadedFile.fake.image('1.png'), UploadedFile.fake.image('2.gif')],
-});
+final response = await client.post(
+  '/api/avatar',
+  files: {
+    'avatar': UploadedFile.fake.image('me.png', kilobytes: 120),
+    'photos': [
+      UploadedFile.fake.image('1.png'),
+      UploadedFile.fake.image('2.gif'),
+    ],
+  },
+);
+response.assertOk();
 ```
+<!-- /include -->
 
 ## Padanan Laravel
 

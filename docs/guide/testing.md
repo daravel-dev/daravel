@@ -59,7 +59,7 @@ package root. Before:
 setUp(() async {
   app = createApp(
     basePath: Directory.current.path,
-    env: <String, String>{
+    env: {
       'APP_ENV': 'testing',
       'APP_NAME': 'Starter',
       'DB_CONNECTION': 'sqlite',
@@ -84,9 +84,11 @@ tearDown(() => app.shutdown());
 
 `env` values are applied after the test environment, so they can replace
 it. Shutting the application down stays in the test, next to where it
-starts. With `refreshDatabase`, pass `testEnv()` yourself:
-`refreshDatabase(() => createApp(basePath: Directory.current.path, env:
-testEnv()))`.
+starts. `tearDown(() => app.shutdown())` stays a closure: `app` is set in
+`setUp`, and the tear-off `app.shutdown` would read it when `tearDown` is
+called, before `setUp` ran. With `refreshDatabase`, pass `testEnv()`
+yourself: `refreshDatabase(() => createApp(basePath:
+Directory.current.path, env: testEnv()))`.
 
 ## Web routes: cookies, session and CSRF
 
@@ -160,7 +162,7 @@ DARAVEL_TEST_TRANSPORT=socket dart test      # every TestClient in the suite
 ```
 
 ```dart
-final client = TestClient(app, transport: TestTransport.socket);  // one client
+final client = TestClient(app, transport: .socket); // one client
 ```
 
 The application sees the same request either way (host `localhost`, the
@@ -211,7 +213,12 @@ as matchers, so an application can prove it still speaks Laravel:
 ```dart
 import 'package:daravel_test/conformance.dart';
 
-expect(response.json, isLaravelValidationError({'email': ['The email field is required.']}));
+expect(
+  response.json,
+  isLaravelValidationError({
+    'email': ['The email field is required.'],
+  }),
+);
 expect(response.json, isLaravelErrorBody(LaravelContract.unauthenticated));
 expect(token, matches(LaravelContract.sanctumPlainTextToken));
 expect(body, isLaravelLengthAwarePaginator());

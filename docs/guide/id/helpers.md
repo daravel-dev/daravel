@@ -1,4 +1,4 @@
-<!-- source: helpers.md sha256:e6858b0c0bc8 -->
+<!-- source: helpers.md sha256:565d1a64d037 -->
 # String, helper, dan koleksi
 
 Utilitas sehari-hari Laravel, dengan nama dan semantik yang sama sejauh
@@ -19,11 +19,11 @@ final rows = [
 ];
 rows.pluck('id'); // [1, 2, 3]
 rows.groupBy((row) => row['role']); // {admin: [...], editor: [...]}
-rows.sumBy((row) => row['total']! as int); // 22
-rows.sortByDesc((row) => row['total']! as int).pluck('id'); // [1, 3, 2]
+rows.sumBy((row) => row['total'] as int); // 22
+rows.sortByDesc((row) => row['total'] as int).pluck('id'); // [1, 3, 2]
 
-final rate = await retry(3, (attempt) async => fetchRate(attempt));
-final cached = await rescue(() async => fetchRate(0), fallback: 1.0);
+final rate = await retry(3, fetchRate);
+final cached = await rescue(() => fetchRate(0), fallback: 1.0);
 blank('  '); // true
 dataGet({
   'user': {'name': 'Ana'},
@@ -47,9 +47,9 @@ dari Laravel:
 
 ```dart
 final slug = rawTitle.after(':').squish().slug();
-final model = 'blog_posts'.singular().studly();     // BlogPost
+final model = 'blog_posts'.singular().studly(); // BlogPost
 final masked = email.mask('*', 3);
-if (request.header('x-tenant').isBlank) { ... }    // juga untuk null
+abortIf(request.header('x-tenant').isBlank, 400); // juga untuk null
 ```
 
 Method yang sudah dimiliki `String` (`contains`, `startsWith`, `padLeft`, …)
@@ -61,9 +61,9 @@ Laravel. `isBlank`, `isFilled`, `orEmpty`, dan `nullIfBlank` bekerja pada
 
 ```dart
 await Cache.remember('leaderboard', 10.minutes, Leaderboard.compute);
-final expires = 7.days.fromNow;                     // Clock.now() + 7 hari
-post.createdAt.diffForHumans();                     // 5 minutes ago
-post.createdAt.diffForHumans(locale: 'id');         // 5 menit yang lalu
+final expires = 7.days.fromNow; // Clock.now() + 7 hari
+post.createdAt.diffForHumans(); // 5 minutes ago
+post.createdAt.diffForHumans(locale: 'id'); // 5 menit yang lalu
 ```
 
 - `500.milliseconds`, `5.seconds`, `10.minutes`, `2.hours`, `7.days`,
@@ -133,7 +133,7 @@ yang memakai keduanya.
 import 'package:daravel/process.dart';
 
 final result = await Process.run(['git', 'status']);
-if (result.successful) print(result.output);
+if (result.successful) Log.info(result.output);
 
 final count = await Process.pipe([
   ['git', 'log', '--oneline'],
@@ -160,8 +160,11 @@ apa pun.
 
 `app()` dari Laravel adalah `App.make<T>()`: `app` global akan tertutup oleh
 variabel `app` yang dipakai di mana-mana dalam kode dan test Daravel.
-`route()` dan `url()` adalah `router.url(name, params)`. `dd()` dan `dump()`
-tidak disediakan.
+`route()` dan `url()` adalah `router.url(name, params: {...})`. `config()`
+adalah `Config.get<T>(key)` dan `__()` adalah `trans(key)`. Tidak ada
+`collect()`: [method koleksi](#koleksi) bekerja langsung pada setiap
+`Iterable`. Tidak ada `Arr` juga: `dataGet` mencakup `Arr::get` dan
+`data_get`. `dd()` dan `dump()` tidak disediakan.
 
 ## Koleksi
 

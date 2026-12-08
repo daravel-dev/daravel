@@ -425,13 +425,26 @@ final class Post extends Model {
     factory: Post.new,
     fillable: ['title', 'body', 'published'],
     casts: {'published': Cast.boolean},
+    attributes: {'published': false},
     scopes: {'published': (query, args) => query.where('published', true)},
   );
 
   @override
   ModelDefinition<Post> get modelDefinition => Post.definition;
 
+  // <dartisan:statics>
   static ModelQuery<Post> query() => definition.query();
+  static Future<Post?> find(Object id) => query().find(id);
+  static Future<Post> findOrFail(Object id) => query().findOrFail(id);
+  static Future<Post> create(Map<String, Object?> attributes) =>
+      query().create(attributes);
+  static Future<ModelCollection<Post>> all() => query().get();
+  static ModelQuery<Post> where(
+    Object column, [
+    Object? operatorOrValue = QueryBuilder.absent,
+    Object? value = QueryBuilder.absent,
+  ]) => query().where(column, operatorOrValue, value);
+  // </dartisan:statics>
 
   int get id => getAttr('id');
   String get title => getAttr('title');
@@ -440,8 +453,12 @@ final class Post extends Model {
 ```
 <!-- /include -->
 
-`dartisan make:model` writes this for you and `dartisan model:sync`
-regenerates the typed accessors from the table. Relations (`HasOne`,
+`attributes:` is Laravel's `$attributes`: a new post starts unpublished,
+because the database's default is not read back after an insert (see
+[Attributes](orm.md#attributes)). `dartisan make:model` writes the class
+with its `<dartisan:statics>` block (`Post.findOrFail`, `Post.create`,
+...), and `dartisan model:sync` regenerates the typed accessors from the
+table. Relations (`HasOne`,
 `HasMany`, `BelongsTo`, `BelongsToMany`, `HasManyThrough` and the
 [polymorphic ones](orm.md#polymorphic-relations)) are declared in
 `relations:` and eager loaded with `with_([...])` (`with` is a reserved
