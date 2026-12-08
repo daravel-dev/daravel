@@ -164,6 +164,119 @@ const List<_Pair> _pairs = [
   ),
 ];
 
+/// The test whose regions are the panel "Strings or typed": for each pair,
+/// the region `strings-<id>` and the region `typed-<id>`. The test runs
+/// both and checks that they do the same thing; the guide's "Getting
+/// started" page includes the same regions.
+const String waysTest =
+    'packages/daravel/test/docs/strings_and_typed_test.dart';
+
+/// A pair of the panel "Strings or typed": a [title], the labels of its two
+/// sides ([strings], [typed]) and a [note], per language.
+final class _Way {
+  const _Way(this.id, this.title, this.strings, this.typed, this.note);
+
+  final String id;
+  final Map<String, String> title;
+  final Map<String, String> strings;
+  final Map<String, String> typed;
+  final Map<String, String> note;
+}
+
+/// The code of every pair of the panel, in order. Throws a [StateError]
+/// for a region that [waysTest] does not have (`generate.dart --check`
+/// calls it).
+List<({String strings, String typed})> waysCode() {
+  final source = File(waysTest).readAsStringSync();
+  return [
+    for (final way in _ways)
+      (
+        strings: extractRegion(source, 'strings-${way.id}', waysTest),
+        typed: extractRegion(source, 'typed-${way.id}', waysTest),
+      ),
+  ];
+}
+
+const List<_Way> _ways = [
+  _Way(
+    'middleware',
+    {'en': 'Middleware', 'id': 'Middleware'},
+    {'en': 'Alias strings', 'id': 'String alias'},
+    {'en': 'Mw tokens', 'id': 'Token Mw'},
+    {
+      'en':
+          'Typing `Mw.` lists the aliases and their parameters. A token is '
+          'the alias string itself, so both forms mix in one list.',
+      'id':
+          'Mengetik `Mw.` menampilkan alias dan parameternya. Token adalah '
+          'string alias itu sendiri, jadi kedua bentuk bisa dicampur dalam '
+          'satu list.',
+    },
+  ),
+  _Way(
+    'query',
+    {'en': 'Queries', 'id': 'Query'},
+    {'en': 'Column names', 'id': 'Nama kolom'},
+    {'en': 'Post.cols', 'id': 'Post.cols'},
+    {
+      'en':
+          'The same SQL and bindings. `eq` on a `bool` column takes a `bool`, '
+          'and a column renamed in the schema stops compiling after '
+          '`dartisan model:sync`.',
+      'id':
+          'SQL dan binding yang sama. `eq` pada kolom `bool` menerima `bool`, '
+          'dan kolom yang diganti namanya di schema berhenti dikompilasi '
+          'setelah `dartisan model:sync`.',
+    },
+  ),
+  _Way(
+    'eager',
+    {'en': 'Eager loading', 'id': 'Eager loading'},
+    {'en': 'Relation names', 'id': 'Nama relasi'},
+    {'en': 'User.rels', 'id': 'User.rels'},
+    {
+      'en':
+          'The same queries. Each step of `User.rels.posts.comments` is '
+          'checked against the models, and typing `User.rels.posts.` lists '
+          'the relations of `Post`.',
+      'id':
+          'Query yang sama. Setiap langkah `User.rels.posts.comments` '
+          'diperiksa terhadap model, dan mengetik `User.rels.posts.` '
+          'menampilkan relasi `Post`.',
+    },
+  ),
+  _Way(
+    'validation',
+    {'en': 'Validation', 'id': 'Validasi'},
+    {'en': 'Rule strings', 'id': 'String aturan'},
+    {'en': 'Rules chain', 'id': 'Rantai Rules'},
+    {
+      'en':
+          'The same 422 and messages. Each rule is a method, so the editor '
+          'lists the rules and their parameters, and a misspelt rule does '
+          'not compile.',
+      'id':
+          '422 dan pesan yang sama. Setiap aturan adalah method, jadi editor '
+          'menampilkan aturan dan parameternya, dan aturan yang salah eja '
+          'tidak dikompilasi.',
+    },
+  ),
+  _Way(
+    'duration',
+    {'en': 'Durations', 'id': 'Durasi'},
+    {'en': 'Duration', 'id': 'Duration'},
+    {'en': 'Shorthand', 'id': 'Singkatan'},
+    {
+      'en':
+          '`10.minutes` is the same `Duration`. It is not a constant: where '
+          'Dart needs one, write `const Duration(minutes: 10)`.',
+      'id':
+          '`10.minutes` adalah `Duration` yang sama. Ia bukan konstanta: di '
+          'tempat Dart membutuhkannya, tulis `const Duration(minutes: 10)`.',
+    },
+  ),
+];
+
 const Map<String, Map<String, String>> _text = {
   'en': {
     'title': 'Daravel: a batteries-included web framework for Dart',
@@ -192,6 +305,14 @@ const Map<String, Map<String, String>> _text = {
     'agentLocal':
         'is the local counterpart that also knows your project: its routes, '
         'schema, models and logs.',
+    'waysTitle': 'Strings or typed: both are Daravel',
+    'waysLede':
+        'The strings you know from Laravel work as they are. Most also have a '
+        'typed form, which the compiler checks and your editor completes, and '
+        'in which a renamed column or relation is a compile error rather '
+        'than a failing request. Use either, or mix them: each pair below '
+        'runs in the test suite, which checks that both do the same thing.',
+    'waysMore': 'The table of equivalents, and what takes only strings so far:',
     'whyTitle': 'What you get from Dart without losing Laravel',
     'whyLede':
         'Every point links to the chapter that explains it, and each is '
@@ -242,6 +363,17 @@ const Map<String, Map<String, String>> _text = {
     'agentLocal':
         'adalah padanan lokalnya yang juga mengenal proyek Anda: route, '
         'schema, model, dan log-nya.',
+    'waysTitle': 'String atau bertipe: keduanya Daravel',
+    'waysLede':
+        'String yang Anda kenal dari Laravel berfungsi apa adanya. Sebagian '
+        'besar juga punya bentuk bertipe, yang diperiksa compiler dan '
+        'dilengkapi editor Anda, dan di dalamnya kolom atau relasi yang '
+        'diganti namanya menjadi error kompilasi, bukan request yang gagal. '
+        'Pakai salah satunya, atau campur keduanya: setiap pasangan di bawah '
+        'ini dijalankan oleh test suite, yang memeriksa bahwa keduanya '
+        'melakukan hal yang sama.',
+    'waysMore':
+        'Tabel padanannya, dan apa yang untuk sekarang hanya menerima string:',
     'whyTitle': 'Yang Anda dapat dari Dart tanpa kehilangan Laravel',
     'whyLede':
         'Setiap poin menaut ke bab yang menjelaskannya, dan masing-masing '
@@ -423,6 +555,28 @@ String landingPage({
       '</div>',
     );
   }
+  String inline(String text) =>
+      escapeHtml(text)
+          .replaceAllMapped(RegExp('`([^`]+)`'), (m) => '<code>${m[1]}</code>');
+  final wayCode = waysCode();
+  final ways = [
+    for (final (index, way) in _ways.indexed)
+      '<article class="way" aria-labelledby="way-${way.id}">'
+          '<h3 id="way-${way.id}">${escapeHtml(way.title[lang]!)}</h3>'
+          '<div class="way-sides">'
+          '<div class="way-side"><p class="way-label">'
+          '${escapeHtml(way.strings[lang]!)}</p>'
+          '<pre><code class="language-dart">'
+          '${escapeHtml(wayCode[index].strings)}</code></pre></div>'
+          '<div class="way-seam" aria-hidden="true"></div>'
+          '<div class="way-side"><p class="way-label">'
+          '${escapeHtml(way.typed[lang]!)}</p>'
+          '<pre><code class="language-dart">'
+          '${escapeHtml(wayCode[index].typed)}</code></pre></div>'
+          '</div>'
+          '<p class="way-note">${inline(way.note[lang]!)}</p>'
+          '</article>',
+  ].join();
   final reasons = [
     for (final (title, text, page) in _reasons[lang]!)
       '<div class="card"><dt><a href="${link(page)}">${escapeHtml(title)}</a></dt>'
@@ -446,9 +600,6 @@ String landingPage({
   ];
   final addMcp = addMcpParts.join(' ');
   final addMcpHtml = addMcpParts.map((part) => '<span>$part</span>').join(' ');
-  String inline(String text) =>
-      escapeHtml(text)
-          .replaceAllMapped(RegExp('`([^`]+)`'), (m) => '<code>${m[1]}</code>');
   final local =
       '${link('dartisan.html')}#${lang == 'en' ? 'ai-coding-agents-mcp' : 'agen-ai-coding-mcp'}';
   return '''
@@ -482,6 +633,12 @@ ${topBar(prefix: prefix, docs: docs, lang: lang, releaseVersion: releaseVersion,
 <section class="compare" aria-label="Laravel and Daravel">
 <div class="tabs" role="tablist">$tabs</div>
 $panels
+</section>
+<section class="section ways" aria-labelledby="ways-title">
+<h2 id="ways-title">${escapeHtml(t['waysTitle']!)}</h2>
+<p>${escapeHtml(t['waysLede']!)}</p>
+<div class="way-list">$ways</div>
+<p class="source">${escapeHtml(t['waysMore']!)} <a href="${link('getting-started.html')}#${lang == 'en' ? 'strings-or-typed' : 'string-atau-bertipe'}">${lang == 'en' ? 'Getting started' : 'Memulai'}</a>.</p>
 </section>
 <section class="section">
 <h2>${escapeHtml(t['whyTitle']!)}</h2>
