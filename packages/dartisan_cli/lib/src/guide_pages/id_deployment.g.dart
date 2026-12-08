@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/deployment.md`.
 const String pageIdDeployment =
-    r'''<!-- source: deployment.md sha256:d317d672abc7 -->
+    r'''<!-- source: deployment.md sha256:98fcd70b7f4e -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Single Binary
@@ -177,7 +177,7 @@ bila server menerima lebih dari beberapa ratus koneksi sekaligus:
 
 ```yaml
 services:
-  api:
+  app:
     ulimits:
       nofile: { soft: 65536, hard: 65536 }
 ```
@@ -554,7 +554,7 @@ User=daravel
 WorkingDirectory=/srv/api/current
 ExecStart=/srv/api/current/bin/server
 Environment=APP_ISOLATES=4 SHUTDOWN_TIMEOUT=25s
-LimitNOFILE=65536
+LimitNOFILE=65536:524288
 Restart=always
 RestartSec=2
 KillSignal=SIGTERM
@@ -568,12 +568,18 @@ PrivateTmp=true
 WantedBy=multi-user.target
 ```
 
-`LimitNOFILE` menaikkan jumlah file yang boleh dibuka server. Setiap
-koneksi adalah satu file, begitu juga setiap koneksi database dan setiap
-file yang terbuka; bawaan systemd untuk sebuah service adalah 1024
+`LimitNOFILE` menaikkan jumlah file yang boleh dibuka server (batas
+lunaknya, dengan batas keras systemd tetap). Setiap koneksi adalah satu
+file, begitu juga setiap koneksi database dan setiap file yang terbuka;
+bawaan systemd untuk sebuah service adalah 1024
 (`DefaultLimitNOFILE=1024:524288`), dan VM Dart tidak menaikkannya. Lewat
-dari itu server tidak bisa menerima koneksi lagi (`Too many open files`)
-dan klien-klien itu mendapat error.
+dari itu server berhenti menerima koneksi: koneksi baru menunggu di antrean
+kernel tanpa jawaban sampai ada file yang ditutup, sehingga klien dan proxy
+kehabisan waktu, dan tidak ada yang dicatat di log untuk koneksi itu;
+apa pun lainnya yang membuka file atau koneksi gagal dengan
+`Too many open files`. Unit queue dan scheduler di bawah memegang sedikit
+file dan memakai bawaannya; queue atau scheduler yang di-embed berjalan di
+proses server dan berbagi batasnya.
 
 Worker-nya adalah unit yang sama dengan command lain; keduanya berhenti
 dengan rapi saat `SIGTERM` setelah job yang sedang berjalan selesai:
