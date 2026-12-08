@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:f897152bbb7a -->
+<!-- source: README.md sha256:e89e6f1597f4 -->
 # MCP dokumentasi Daravel
 
 [English](README.md) · Bahasa Indonesia
@@ -52,7 +52,26 @@ Resource: `daravel://guide/index` (halaman berbahasa Inggris, dalam
 Markdown) dan template `daravel://guide/{locale}/{page}`.
 
 `GET /` menjawab dengan nama server, versi, endpoint, dan baris-baris di
-atas; `/up` dan `/up/ready` adalah health check dari framework.
+atas, dalam JSON. Browser, yang `Accept`-nya lebih memilih `text/html`,
+mendapat sebuah halaman dengan tampilan Aurora: endpoint dengan tombol
+salin, cara menghubungkan Claude Code, Claude (custom connector), dan
+client lain, tool dan resource beserta judulnya, versi panduan,
+batas-batasnya, dan kotak "Try a search" yang memanggil `docs_search` di
+`/mcp` milik server itu sendiri (origin halaman adalah origin `APP_URL`,
+yang diterima endpoint; pencarian ini ikut dihitung dalam rate limit).
+Apa yang dikatakan halaman tentang server (judul, batas, panjang query,
+locale) dibaca dari definisi dan konstanta yang sama yang dipakai server.
+Kedua jawaban dikirim dengan `Vary: Accept` dan `Cache-Control: no-cache`.
+Halaman dibuat sekali per isolate, pada request pertama yang memintanya.
+Stylesheet, script, dan logonya dilayani dari `/assets/`, sehingga
+`Content-Security-Policy` halaman tidak mengizinkan
+apa pun yang inline maupun dari situs lain (`default-src 'none'`,
+`script-src 'self'`, `style-src 'self'`, `connect-src 'self'`). Berkas
+itu ditautkan dengan hash dari byte-nya (`?v=`) dan di-cache selama
+setahun sebagai immutable. Hasil pencarian ditulis sebagai teks, tidak
+pernah sebagai HTML. Tanpa
+JavaScript semuanya berfungsi kecuali kotak pencarian dan tombol salin.
+`/up` dan `/up/ready` adalah health check dari framework.
 
 ## Menjalankan
 
@@ -114,5 +133,7 @@ bridge, atau semua client berbagi satu rate limit.
 (`initialize`, `tools/list`, `tools/call`, `resources/read`), argumen yang
 tidak valid, kata yang terlalu banyak, halaman dan heading yang tidak
 dikenal, rate limit di belakang proxy (IPv6 per /64), batch, batas body,
-dan `GET /`, serta bahwa pencarian yang disiapkan menjawab sama seperti
-`searchGuide`; juga dengan `DARAVEL_TEST_TRANSPORT=socket`.
+`GET /` sebagai JSON dan sebagai halaman (endpoint, tool, batas,
+policy, aset ber-hash, dan `HEAD`-nya), pencarian halaman lewat `/mcp` dari origin-nya sendiri
+(juga di production), serta bahwa pencarian yang disiapkan menjawab sama
+seperti `searchGuide`; juga dengan `DARAVEL_TEST_TRANSPORT=socket`.

@@ -9,6 +9,11 @@ import 'search.dart';
 /// under.
 const String docsServerName = 'daravel-docs';
 
+/// The most JSON-RPC messages a request to `/mcp` may hold: one, so the
+/// rate limit counts every call (a batch, MCP 2025-03-26 and older, of
+/// several searches would be one request to it).
+const int docsMaxBatchSize = 1;
+
 const McpToolAnnotations _readOnly = McpToolAnnotations(
   readOnlyHint: true,
   idempotentHint: true,
@@ -42,7 +47,7 @@ final class DocsSearch extends McpServerTool {
 
   @override
   Map<String, Object> get rules => {
-    'query': Rules.required().string().min(2).max(100),
+    'query': Rules.required().string().min(minQueryLength).max(maxQueryLength),
     'limit': Rules.integer().between(1, 10),
     'locale': _locale,
   };
