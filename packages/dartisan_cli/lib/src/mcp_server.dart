@@ -8,7 +8,6 @@ import 'package:daravel/daravel.dart';
 import 'package:path/path.dart' as p;
 
 import '../dartisan_cli.dart';
-import 'guide_pages.g.dart';
 
 /// MCP protocol versions this server speaks, newest first.
 const List<String> mcpProtocolVersions = [

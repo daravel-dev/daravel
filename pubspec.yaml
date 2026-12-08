@@ -40,6 +40,7 @@ workspace:
   - apps/horizon_demo
   - apps/reverb_demo
   - apps/mcp_demo
+  - apps/docs_mcp
   - bench
 
 dev_dependencies:
