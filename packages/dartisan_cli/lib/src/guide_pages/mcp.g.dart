@@ -20,6 +20,23 @@ This page is about the first; the second is described in
 [dartisan](dartisan.md#ai-coding-agents-mcp). They never share a class
 name, so a file may import both.
 
+> [!TIP]
+> **The Daravel guide is an MCP server too.** `https://mcp.daravel.dev/mcp` serves
+> the latest guide, from the main branch, in English and Indonesian: free, no
+> account, read-only, with the tools `docs_search`, `docs_read`,
+> `docs_pages` and `conventions`. To add it to Claude Code:
+>
+> ```bash
+> claude mcp add --scope user --transport http daravel-docs https://mcp.daravel.dev/mcp
+> ```
+>
+> Other clients take the URL as a remote (Streamable HTTP) server;
+> [mcp.daravel.dev](https://mcp.daravel.dev) shows the rest. It is built
+> with this package
+> ([`apps/docs_mcp`](https://github.com/daravel-dev/daravel/tree/main/apps/docs_mcp)),
+> and `dartisan mcp:serve` is its local counterpart that also knows your
+> project.
+
 ```bash
 dart pub add daravel_mcp          # or: dartisan pub:add mcp
 ```

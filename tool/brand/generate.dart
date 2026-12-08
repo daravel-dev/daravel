@@ -348,8 +348,8 @@ String socialSvg(Uint8List jpeg) =>
     '${tileImage(jpeg, x: 110, y: 170, size: 300)}'
     '${wordmarkPaths('#f8fafc', x: 470, y: 214, scale: 1.0)}'
     '<g fill="#94a3b8" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="32">'
-    '<text x="474" y="392">The Laravel experience,</text>'
-    '<text x="474" y="436">compiled to a single native binary.</text></g></svg>';
+    '<text x="474" y="392">A batteries-included web framework for Dart:</text>'
+    '<text x="474" y="436">your app compiles to a single native binary.</text></g></svg>';
 
 Future<void> main(List<String> args) async {
   final root = Directory.current.path;

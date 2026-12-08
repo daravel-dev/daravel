@@ -4,6 +4,20 @@
 /// `docs/guide/getting-started.md`.
 const String pageGettingStarted = r'''# Getting started
 
+> [!TIP]
+> **Give your coding agent the Daravel guide.** It is an MCP server at
+> `https://mcp.daravel.dev/mcp`: free, no account, read-only, in English and
+> Indonesian, the latest guide, from the main branch. To add it to Claude Code:
+>
+> ```bash
+> claude mcp add --scope user --transport http daravel-docs https://mcp.daravel.dev/mcp
+> ```
+>
+> Other clients take the URL as a remote (Streamable HTTP) server;
+> [mcp.daravel.dev](https://mcp.daravel.dev) shows the rest. Inside a
+> project, [`dartisan mcp:serve`](dartisan.md#ai-coding-agents-mcp) is the
+> local counterpart that also knows the project itself.
+
 ## Requirements
 
 - Dart SDK `^3.14` (Flutter 3.50 or later ships it).

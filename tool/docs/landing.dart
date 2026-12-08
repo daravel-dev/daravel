@@ -167,9 +167,10 @@ queue.assertPushed<PublishPost>();''',
 
 const Map<String, Map<String, String>> _text = {
   'en': {
-    'title': 'Daravel: the Laravel developer experience, compiled',
+    'title': 'Daravel: a batteries-included web framework for Dart',
     'h1':
-        'The Laravel developer experience, compiled to a single native binary.',
+        'A batteries-included web framework for Dart: your app compiles to a '
+        'single native binary.',
     'lede':
         'Routes, form requests, an Eloquent-style ORM, Sanctum tokens, queues '
         'and a scheduler, in Dart. The server is one ahead-of-time compiled '
@@ -178,6 +179,20 @@ const Map<String, Map<String, String>> _text = {
     'start': 'Get started',
     'migrate': 'Migrating from Laravel',
     'copy': 'Copy',
+    'agentTag': 'MCP · free, no account',
+    'agentTitle': 'Give your coding agent the Daravel docs',
+    'agentText':
+        'The latest guide, from the main branch, in English and Indonesian, '
+        'as a read-only MCP server at `https://mcp.daravel.dev/mcp`. Your agent '
+        'searches and reads it with `docs_search`, `docs_read`, `docs_pages` '
+        'and `conventions`.',
+    'agentLabel': 'Add it to Claude Code',
+    'agentOther':
+        'Other clients take the URL as a remote (Streamable HTTP) server.',
+    'agentPage': 'shows the rest.',
+    'agentLocal':
+        'is the local counterpart that also knows your project: its routes, '
+        'schema, models and logs.',
     'whyTitle': 'What you get from Dart without losing Laravel',
     'whyLede':
         'Every point links to the chapter that explains it, and each is '
@@ -202,9 +217,10 @@ const Map<String, Map<String, String>> _text = {
         'trademarks of Google LLC. Daravel is independent of both.',
   },
   'id': {
-    'title': 'Daravel: pengalaman developer Laravel, dikompilasi',
+    'title': 'Daravel: framework web Dart yang serba lengkap',
     'h1':
-        'Pengalaman developer Laravel, dikompilasi menjadi satu binary native.',
+        'Framework web Dart yang serba lengkap: aplikasi Anda dikompilasi '
+        'menjadi satu binary native.',
     'lede':
         'Route, form request, ORM gaya Eloquent, token Sanctum, queue, dan '
         'scheduler, dalam Dart. Server-nya satu executable hasil kompilasi '
@@ -213,6 +229,20 @@ const Map<String, Map<String, String>> _text = {
     'start': 'Mulai',
     'migrate': 'Migrasi dari Laravel',
     'copy': 'Salin',
+    'agentTag': 'MCP · gratis, tanpa akun',
+    'agentTitle': 'Berikan dokumentasi Daravel ke coding agent Anda',
+    'agentText':
+        'Panduan terbaru, dari branch main, dalam bahasa Inggris dan '
+        'Indonesia, sebagai server MCP read-only di `https://mcp.daravel.dev/mcp`. Agent Anda '
+        'mencari dan membacanya dengan `docs_search`, `docs_read`, '
+        '`docs_pages`, dan `conventions`.',
+    'agentLabel': 'Tambahkan ke Claude Code',
+    'agentOther':
+        'Client lain menerima URL-nya sebagai server remote (Streamable HTTP).',
+    'agentPage': 'menjelaskan sisanya.',
+    'agentLocal':
+        'adalah padanan lokalnya yang juga mengenal proyek Anda: route, '
+        'schema, model, dan log-nya.',
     'whyTitle': 'Yang Anda dapat dari Dart tanpa kehilangan Laravel',
     'whyLede':
         'Setiap poin menaut ke bab yang menjelaskannya, dan masing-masing '
@@ -406,6 +436,21 @@ String landingPage({
           '${planned ? ' (${t['planned']})' : ''}</td></tr>',
   ].join();
   const install = 'dart pub global activate dartisan_cli && dartisan new blog';
+  // The command, in pieces that a narrow screen never breaks inside.
+  const addMcpParts = [
+    'claude mcp add',
+    '--scope user',
+    '--transport http',
+    'daravel-docs',
+    'https://mcp.daravel.dev/mcp',
+  ];
+  final addMcp = addMcpParts.join(' ');
+  final addMcpHtml = addMcpParts.map((part) => '<span>$part</span>').join(' ');
+  String inline(String text) =>
+      escapeHtml(text)
+          .replaceAllMapped(RegExp('`([^`]+)`'), (m) => '<code>${m[1]}</code>');
+  final local =
+      '${link('dartisan.html')}#${lang == 'en' ? 'ai-coding-agents-mcp' : 'agen-ai-coding-mcp'}';
   return '''
 ${pageHead(title: t['title']!, prefix: prefix, lang: lang)}
 <body>
@@ -419,6 +464,19 @@ ${topBar(prefix: prefix, docs: docs, lang: lang, releaseVersion: releaseVersion,
 <a class="button primary" href="${docs}getting-started.html">${t['start']}</a>
 <a class="button secondary" href="${docs}migrating-from-laravel.html">${t['migrate']}</a>
 <span class="install"><code>$install</code><button type="button" data-copy="$install">${t['copy']}</button></span>
+</div>
+</section>
+<section class="agent" aria-labelledby="agent-title">
+<div class="agent-head">
+<p class="agent-tag">${escapeHtml(t['agentTag']!)}</p>
+<h2 id="agent-title">${escapeHtml(t['agentTitle']!)}</h2>
+</div>
+<p class="agent-text">${inline(t['agentText']!)}</p>
+<div class="agent-connect">
+<span class="agent-label">${escapeHtml(t['agentLabel']!)}</span>
+<span class="install"><code>$addMcpHtml</code><button type="button" data-copy="$addMcp">${t['copy']}</button></span>
+<p>${escapeHtml(t['agentOther']!)} <a href="https://mcp.daravel.dev">mcp.daravel.dev</a> ${escapeHtml(t['agentPage']!)}
+<a href="$local"><code>dartisan mcp:serve</code></a> ${escapeHtml(t['agentLocal']!)}</p>
 </div>
 </section>
 <section class="compare" aria-label="Laravel and Daravel">

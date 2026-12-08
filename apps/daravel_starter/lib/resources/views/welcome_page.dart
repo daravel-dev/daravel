@@ -79,7 +79,7 @@ String welcomePage({
     -webkit-backdrop-filter: blur(24px); backdrop-filter: blur(24px);
     box-shadow: 0 32px 64px -24px var(--obsidian), 0 0 80px -24px rgb(153 101 232 / .45); }
   @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-    .glass { background: var(--ink); }
+    .glass, .agent.glass { background: var(--ink); }
   }
 
   .nav { position: sticky; top: .75rem; z-index: 10; width: min(1088px, calc(100% - 1.5rem));
@@ -127,6 +127,28 @@ String welcomePage({
     box-shadow: inset 0 1px 0 rgb(255 255 255 / .18), 0 12px 32px -12px rgb(70 50 201 / .9); }
   .btn.glass { border-radius: .75rem; }
 
+  .agent { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: .5rem 3rem;
+           align-items: end; margin-top: clamp(2.5rem, 6vw, 4rem); padding: 1.75rem 2rem;
+           border-color: rgb(175 152 228 / .38);
+           background: linear-gradient(110deg, rgb(70 50 201 / .2), rgb(153 101 232 / .08) 45%, rgb(201 107 75 / .1)),
+             rgb(255 255 255 / .04);
+           box-shadow: 0 32px 64px -24px var(--obsidian), 0 0 96px -20px rgb(153 101 232 / .6); }
+  .agent::before { content: ""; position: absolute; top: -1px; left: 2rem; right: 2rem; height: 1px;
+    background: linear-gradient(90deg, transparent, var(--lavender), var(--terracotta-light), transparent); }
+  .agent .tag { display: inline-flex; align-items: center; gap: .5rem; margin: 0 0 .625rem; padding: .25rem .75rem;
+         border-radius: 9999px; font-size: .8125rem; font-weight: 600; color: var(--lavender);
+         background: rgb(175 152 228 / .12); border: 1px solid rgb(175 152 228 / .25); }
+  .agent h2 { font: 800 clamp(1.5rem, 2.6vw, 1.875rem)/1.15 var(--display); letter-spacing: -.02em;
+              margin: 0 0 .625rem; color: var(--fg); }
+  .agent p { margin: 0; color: var(--fg-muted); font-size: .9375rem; }
+  .agent .connect { grid-column: 1 / -1; margin-top: 1rem; }
+  .agent .label { display: block; margin-bottom: .375rem; font-size: .8125rem; font-weight: 600; color: var(--fg-muted); }
+  .agent pre { width: fit-content; max-width: 100%; margin: 0 0 .75rem; border-color: rgb(175 152 228 / .3); }
+  .agent pre code { -webkit-user-select: all; user-select: all; }
+  .agent pre span { white-space: nowrap; }
+  .agent .more { font-size: .875rem; }
+  .agent .more a { font-weight: 600; }
+
   .grid { display: grid; gap: 1rem; margin-top: clamp(3rem, 7vw, 5rem);
           grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(0, 1.1fr); }
   .card { display: flex; flex-direction: column; gap: .375rem; padding: 1.375rem 1.5rem 1.5rem;
@@ -152,7 +174,7 @@ String welcomePage({
   footer div { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; }
 
   @media (prefers-reduced-motion: no-preference) {
-    .grid > * { animation: rise .22s cubic-bezier(.2, .8, .2, 1) both; }
+    .agent, .grid > * { animation: rise .22s cubic-bezier(.2, .8, .2, 1) both; }
     a.card::after { transition: opacity .2s ease; }
   }
   @media (hover: hover) and (prefers-reduced-motion: no-preference) {
@@ -163,6 +185,8 @@ String welcomePage({
   }
   @keyframes rise { from { opacity: 0; transform: translate(0, .5rem) scale(.96); } }
   @media (max-width: 960px) {
+    .agent { grid-template-columns: minmax(0, 1fr); align-items: start; }
+    .agent .connect { margin-top: .5rem; }
     .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .steps { grid-column: 1 / -1; grid-row: auto; }
   }
@@ -171,6 +195,9 @@ String welcomePage({
     .links { display: none; }
     .env { margin-left: auto; }
     .grid { grid-template-columns: minmax(0, 1fr); }
+    .agent { padding: 1.375rem 1.25rem; }
+    .agent::before { left: 1.25rem; right: 1.25rem; }
+    .agent pre { white-space: pre-wrap; }
   }
 </style>
 </head>
@@ -189,7 +216,7 @@ String welcomePage({
 
 <main>
   <div class="status glass"><span class="dot"></span>Running on Daravel ${escape(frameworkVersion)}</div>
-  <h1><span>The Laravel experience,<br>compiled to native Dart.</span></h1>
+  <h1><span>Batteries included,<br>compiled to native Dart.</span></h1>
   <p class="lead">Your application is up. Read the guide, give your coding agent the docs, or
   scaffold your first model with <code>dartisan</code>.</p>
   <div class="actions">
@@ -197,16 +224,32 @@ String welcomePage({
     <a class="btn glass" href="https://github.com/daravel-dev/daravel">Browse the source</a>
   </div>
 
+  <section class="agent glass" aria-labelledby="agent">
+    <div>
+      <p class="tag">MCP &middot; free, no account</p>
+      <h2 id="agent">Give your coding agent the Daravel docs</h2>
+    </div>
+    <p>The latest guide, from the main branch, in English and Indonesian, as a read-only MCP server at
+    <code>https://mcp.daravel.dev/mcp</code>. Your agent searches and reads it with
+    <code>docs_search</code>, <code>docs_read</code>, <code>docs_pages</code> and <code>conventions</code>.</p>
+    <div class="connect">
+      <span class="label">Add it to Claude Code</span>
+<pre><code><span>claude mcp add</span> <span>--scope user</span> <span>--transport http</span> <span>daravel-docs</span> <span>https://mcp.daravel.dev/mcp</span></code></pre>
+      <p class="more">Other clients take the URL as a remote (Streamable HTTP) server.
+      <a href="https://mcp.daravel.dev">mcp.daravel.dev</a> shows the rest.</p>
+    </div>
+  </section>
+
   <div class="grid">
     <a class="card glass" href="https://daravel.dev">
       <h2>Guide</h2>
       <p>Routing, validation, the ORM, auth, queues, testing and deployment, in English and Indonesian.</p>
       <span class="to">daravel.dev</span>
     </a>
-    <a class="card glass" href="https://mcp.daravel.dev">
-      <h2>Docs for your coding agent</h2>
-      <p>An MCP server that searches the guide. Add <code>https://mcp.daravel.dev/mcp</code> to your agent.</p>
-      <span class="to">mcp.daravel.dev</span>
+    <a class="card glass" href="https://daravel.dev/docs/1.x/dartisan.html#ai-coding-agents-mcp">
+      <h2>This project, to your agent</h2>
+      <p><code>dartisan mcp:serve</code> is the local counterpart: it also knows this project's routes, schema, models and logs.</p>
+      <span class="to">daravel.dev/docs/1.x/dartisan.html</span>
     </a>
     <a class="card glass" href="https://daravel.dev/parity.html">
       <h2>Laravel &harr; Daravel</h2>

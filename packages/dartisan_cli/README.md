@@ -14,6 +14,14 @@ dartisan new blog                  # api template: auth, users, tokens, tests, C
 dartisan new tiny --template=minimal
 ```
 
+> **Docs for your coding agent.** The Daravel guide is an MCP server at
+> `https://mcp.daravel.dev/mcp`: free, no account, read-only, in English and
+> Indonesian, the latest guide, from the main branch. In Claude Code:
+> `claude mcp add --scope user --transport http daravel-docs https://mcp.daravel.dev/mcp`.
+> Other clients take the URL as a remote (Streamable HTTP) server;
+> [mcp.daravel.dev](https://mcp.daravel.dev) shows the rest. `mcp:serve`,
+> below, is the local counterpart that also knows the project itself.
+
 Inside a project, the project-bound CLI (`bin/dartisan.dart`) knows your
 application:
 

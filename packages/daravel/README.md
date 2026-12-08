@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <strong>The Laravel developer experience, compiled to a single native binary.</strong><br>
+  <strong>A batteries-included web framework for Dart: your app compiles to a single native binary.</strong><br>
   <em>A Laravel-inspired, AOT-native backend framework for Dart with routing, validation, ORM, auth, queues, and wire compatibility.</em>
 </p>
 
@@ -42,6 +42,13 @@
 **Daravel** brings the beloved developer experience of **Laravel 11/12** to Dart and Flutter developers. It combines expressive, elegant syntax and convention-over-configuration with the unrivaled superpowers of the Dart runtime: **single-binary AOT compilation**, static types from routes to database queries, and **multi-isolate concurrency** across all CPU cores on a single port.
 
 Daravel is built to **coexist side-by-side with Laravel on the same database**: error payloads, paginator JSON, Sanctum personal access tokens, `$2y$` bcrypt hashes, `Crypt` payloads, and framework tables share the exact same wire format, locked by a rigorous conformance suite.
+
+> **Give your coding agent the Daravel docs.** The guide is an MCP server at
+> `https://mcp.daravel.dev/mcp`: free, no account, read-only, in English and Indonesian, the latest guide, from the main branch. In Claude Code:
+> `claude mcp add --scope user --transport http daravel-docs https://mcp.daravel.dev/mcp`. Other clients
+> take the URL as a remote (Streamable HTTP) server; [mcp.daravel.dev](https://mcp.daravel.dev)
+> shows the rest. Inside a project, `dartisan mcp:serve` is the local counterpart that also
+> knows the project itself.
 
 ---
 

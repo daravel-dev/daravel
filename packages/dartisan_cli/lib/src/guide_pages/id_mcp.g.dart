@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/mcp.md`.
-const String pageIdMcp = r'''<!-- source: mcp.md sha256:d2d4087b9294 -->
+const String pageIdMcp = r'''<!-- source: mcp.md sha256:d7ede18c193f -->
 # Server MCP (daravel_mcp)
 
 [Model Context Protocol](https://modelcontextprotocol.io) memungkinkan
@@ -19,8 +19,25 @@ dua kebutuhan:
 | Berjalan | Streamable HTTP di server, dan stdio | stdio, `dartisan mcp:serve` |
 
 Halaman ini membahas yang pertama; yang kedua dijelaskan di
-[dartisan](dartisan.md#ai-coding-agents-mcp). Keduanya tidak pernah memakai
+[dartisan](dartisan.md#agen-ai-coding-mcp). Keduanya tidak pernah memakai
 nama class yang sama, jadi satu file boleh meng-import keduanya.
+
+> [!TIP]
+> **Panduan Daravel juga sebuah server MCP.** `https://mcp.daravel.dev/mcp`
+> melayani panduan terbaru, dari branch main, dalam bahasa Inggris dan Indonesia:
+> gratis, tanpa akun, read-only, dengan tool `docs_search`, `docs_read`,
+> `docs_pages`, dan `conventions`. Untuk menambahkannya ke Claude Code:
+>
+> ```bash
+> claude mcp add --scope user --transport http daravel-docs https://mcp.daravel.dev/mcp
+> ```
+>
+> Client lain menerima URL-nya sebagai server remote (Streamable HTTP);
+> [mcp.daravel.dev](https://mcp.daravel.dev) menjelaskan sisanya. Server
+> itu dibangun dengan paket ini
+> ([`apps/docs_mcp`](https://github.com/daravel-dev/daravel/tree/main/apps/docs_mcp)),
+> dan `dartisan mcp:serve` adalah padanan lokalnya yang juga mengenal
+> proyek Anda.
 
 ```bash
 dart pub add daravel_mcp          # atau: dartisan pub:add mcp
