@@ -395,7 +395,7 @@ String landingPage({
   }
   final reasons = [
     for (final (title, text, page) in _reasons[lang]!)
-      '<div><dt><a href="${link(page)}">${escapeHtml(title)}</a></dt>'
+      '<div class="card"><dt><a href="${link(page)}">${escapeHtml(title)}</a></dt>'
           '<dd>${escapeHtml(text)}</dd></div>',
   ].join();
   final packages = [
@@ -409,6 +409,7 @@ String landingPage({
   return '''
 ${pageHead(title: t['title']!, prefix: prefix, lang: lang)}
 <body>
+$auroraCanvas
 ${topBar(prefix: prefix, docs: docs, lang: lang, releaseVersion: releaseVersion, enHref: '${prefix}index.html', idHref: '${prefix}id/index.html')}
 <main id="content">
 <section class="hero">
@@ -433,16 +434,16 @@ $panels
 <h2>${escapeHtml(t['measuredTitle']!)}</h2>
 <p>${escapeHtml(t['measuredLede']!)}</p>
 <div class="measures">
-<div class="measure"><strong>14 ms</strong><span>${t['startup']}</span></div>
-<div class="measure"><strong>11 MB</strong><span>${t['memory']}</span></div>
-<div class="measure"><strong>78%</strong><span>${t['throughput']}</span><div class="bar" role="img" aria-label="78%"><i style="width:78%"></i></div></div>
+<div class="measure card"><strong>14 ms</strong><span>${t['startup']}</span></div>
+<div class="measure card"><strong>11 MB</strong><span>${t['memory']}</span></div>
+<div class="measure card"><strong>78%</strong><span>${t['throughput']}</span><div class="bar" role="img" aria-label="78%"><i style="width:78%"></i></div></div>
 </div>
 <p class="source">${t['source']} <a href="${link('performance.html')}">${docs.contains('id/') ? 'Performa' : 'Performance'}</a>.</p>
 </section>
 <section class="section">
 <h2>${t['packagesTitle']}</h2>
 <p>${t['packagesLede']}</p>
-<table class="packages">$packages</table>
+<div class="packages-card"><table class="packages">$packages</table></div>
 </section>
 </main>
 <footer class="footer">

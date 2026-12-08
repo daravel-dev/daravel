@@ -1,24 +1,12 @@
-// Daravel documentation site: theme, search, copy buttons, highlighting,
-// "on this page" scroll-spy, version switcher, landing tabs. No dependencies.
+// Daravel documentation site (the "Aurora" theme): search, copy buttons,
+// highlighting, "on this page" scroll-spy, version switcher, landing tabs,
+// the card spotlight. No dependencies; the pages read without it.
 (function () {
   "use strict";
   var root = document.documentElement;
-  var STORAGE = "daravel-theme";
-
-  function storedTheme() {
-    try { return localStorage.getItem(STORAGE); } catch (e) { return null; }
-  }
-  function applyTheme(theme) {
-    if (theme === "light" || theme === "dark") root.setAttribute("data-theme", theme);
-    else root.removeAttribute("data-theme");
-    var button = document.querySelector("[data-theme-toggle]");
-    if (button) {
-      var label = theme === "light" ? "Light" : theme === "dark" ? "Dark" : "System";
-      button.textContent = label;
-      button.setAttribute("aria-label", "Theme: " + label);
-    }
-  }
-  applyTheme(storedTheme());
+  // Marks that scripts run, so CSS only hides what this file can bring back
+  // (the sidebar behind the menu button, the search and copy buttons).
+  root.classList.add("js");
 
   // Language: the EN / ID choice is remembered, and a visitor arriving from
   // another site (a search engine, a README link) on a page in the other
@@ -50,20 +38,6 @@
       });
     });
 
-    applyTheme(storedTheme());
-
-    var themeButton = document.querySelector("[data-theme-toggle]");
-    if (themeButton) {
-      themeButton.addEventListener("click", function () {
-        var order = [null, "light", "dark"];
-        var next = order[(order.indexOf(storedTheme()) + 1) % order.length];
-        try {
-          if (next) localStorage.setItem(STORAGE, next); else localStorage.removeItem(STORAGE);
-        } catch (e) { /* private mode */ }
-        applyTheme(next);
-      });
-    }
-
     var menu = document.querySelector("[data-menu-toggle]");
     var sidebar = document.querySelector(".sidebar");
     if (menu && sidebar) {
@@ -86,6 +60,7 @@
     initTabs();
     initToc();
     initSearch();
+    initSpotlight();
   });
 
   // Highlighting: a small tokenizer for the languages the guides use.
@@ -199,6 +174,19 @@
     Object.keys(byId).forEach(function (id) {
       var heading = document.getElementById(id);
       if (heading) observer.observe(heading);
+    });
+  }
+
+  // A soft glow that follows the pointer on cards, only on devices that can
+  // hover and when motion is welcome.
+  function initSpotlight() {
+    if (!window.matchMedia || !window.matchMedia("(hover: hover) and (prefers-reduced-motion: no-preference)").matches) return;
+    document.querySelectorAll(".card").forEach(function (card) {
+      card.addEventListener("pointermove", function (event) {
+        var box = card.getBoundingClientRect();
+        card.style.setProperty("--x", (event.clientX - box.left) + "px");
+        card.style.setProperty("--y", (event.clientY - box.top) + "px");
+      });
     });
   }
 
