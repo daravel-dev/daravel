@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/testing.md`.
-const String pageIdTesting = r'''<!-- source: testing.md sha256:2403fb92a6d6 -->
+const String pageIdTesting = r'''<!-- source: testing.md sha256:e89248fdd9a7 -->
 # Testing
 
 `package:daravel_test` menjalankan aplikasi Anda tanpa membuka socket:
@@ -66,7 +66,7 @@ package. Sebelum:
 setUp(() async {
   app = createApp(
     basePath: Directory.current.path,
-    env: <String, String>{
+    env: {
       'APP_ENV': 'testing',
       'APP_NAME': 'Starter',
       'DB_CONNECTION': 'sqlite',
@@ -91,9 +91,11 @@ tearDown(() => app.shutdown());
 
 Nilai `env` diterapkan sesudah environment test, sehingga bisa
 menggantinya. Mematikan aplikasi tetap menjadi langkah test, di dekat
-tempat ia dijalankan. Dengan `refreshDatabase`, berikan `testEnv()`
-sendiri: `refreshDatabase(() => createApp(basePath: Directory.current.path,
-env: testEnv()))`.
+tempat ia dijalankan. `tearDown(() => app.shutdown())` tetap berupa
+closure: `app` baru diisi di `setUp`, dan tear-off `app.shutdown` akan
+membacanya saat `tearDown` dipanggil, sebelum `setUp` berjalan. Dengan
+`refreshDatabase`, berikan `testEnv()` sendiri: `refreshDatabase(() =>
+createApp(basePath: Directory.current.path, env: testEnv()))`.
 
 ## Route web: cookie, session, dan CSRF
 
@@ -171,7 +173,7 @@ DARAVEL_TEST_TRANSPORT=socket dart test      # setiap TestClient di suite
 ```
 
 ```dart
-final client = TestClient(app, transport: TestTransport.socket);  // satu client
+final client = TestClient(app, transport: .socket); // satu client
 ```
 
 Aplikasi melihat request yang sama dengan cara mana pun (host `localhost`,
@@ -226,7 +228,12 @@ sebagai matcher, sehingga aplikasi bisa membuktikan bahwa aplikasinya masih
 ```dart
 import 'package:daravel_test/conformance.dart';
 
-expect(response.json, isLaravelValidationError({'email': ['The email field is required.']}));
+expect(
+  response.json,
+  isLaravelValidationError({
+    'email': ['The email field is required.'],
+  }),
+);
 expect(response.json, isLaravelErrorBody(LaravelContract.unauthenticated));
 expect(token, matches(LaravelContract.sanctumPlainTextToken));
 expect(body, isLaravelLengthAwarePaginator());

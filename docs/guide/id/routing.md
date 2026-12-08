@@ -1,4 +1,4 @@
-<!-- source: routing.md sha256:53ef17c4fd87 -->
+<!-- source: routing.md sha256:ad0729b33e21 -->
 # Routing
 
 Route didaftarkan di `routes/api.dart` (di-mount di bawah `/api`) dan
@@ -8,36 +8,53 @@ Route didaftarkan di `routes/api.dart` (di-mount di bawah `/api`) dan
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#routing -->
 ```dart
+// routes/api.dart
 void apiRoutes(Router router) {
-  router
-      .get('/posts', (request) async {
-        final page = await Post.query().scope('published').latest().paginate();
-        return JsonResource.collection(page, PostResource.new);
-      })
-      .name('posts.index');
+  final posts = PostController();
 
+  router.get('/posts', posts.index).name('posts.index');
   router
-      .get('/posts/{id}', (request) async {
-        final post = await Post.query().findOrFail(request.param<int>('id'));
-        return PostResource(post);
-      })
+      .get('/posts/{post}', posts.show)
       .name('posts.show')
-      .whereNumber('id');
+      .whereNumber('post');
 
   router.group((router) {
     router
-        .post('/posts', (request) async {
-          final data = request.validated();
-          final post = await Post.query().create(data.toMap());
-          return PostResource(post).withStatus(201);
-        })
+        .postValidated('/posts', const StorePostRequest(), posts.store)
         .name('posts.store')
-        .validates(const StorePostRequest())
         .returns(PostResource.schema, name: 'Post');
-  }, middleware: const ['auth', 'throttle:writes']);
+    router
+        .patchValidated('/posts/{post}', const StorePostRequest(), posts.update)
+        .name('posts.update');
+  }, middleware: [Mw.auth(), Mw.throttle('writes')]);
+}
+
+// lib/app/http/controllers/post_controller.dart
+final class PostController {
+  Future<Object?> index(Request request) async => JsonResource.collection(
+    await Post.query().scope('published').latest().paginate(),
+    PostResource.new,
+  );
+
+  Future<Object?> show(Request request) async =>
+      PostResource(await Post.findOrFail(request.param<int>('post')));
+
+  Future<Object?> store(Request request, ValidatedData data) async =>
+      PostResource(await Post.create(data.toMap())); // 201 Created
+
+  Future<Object?> update(Request request, ValidatedData data) async {
+    final post = await Post.findOrFail(request.param<int>('post'));
+    await post.update(data.toMap());
+    return PostResource(post);
+  }
 }
 ```
 <!-- /include -->
+
+Seperti di berkas route Laravel, sebuah route menyebut action controller,
+dan closure dipakai untuk route satu baris. `postValidated` menjalankan form
+request sebelum action dan memberikan input yang sudah divalidasi kepadanya;
+resource dari model yang baru saja dibuat menjawab `201`.
 
 ### Route di luar `/api`
 
@@ -71,8 +88,9 @@ dalam rantai pemanggilannya (sebuah helper, sebuah observer), seperti
 - `apiResource('photos', PhotoController())` mendaftarkan `index`, `store`,
   `show`, `update` (PUT dan PATCH), dan `destroy` sebagai `photos/{photo}`,
   dengan nama `photos.index` dan seterusnya, persis seperti Laravel.
-- `router.url('posts.show', {'id': 1})` membangun URL dari nama route; URL
-  bertanda tangan (signed URL) tersedia untuk middleware `signed`.
+- `router.url('posts.show', params: {'post': 1})` membangun URL dari nama
+  route; URL bertanda tangan (signed URL) tersedia untuk middleware
+  `signed`.
 - `dart run bin/dartisan.dart route:list` mencetak tabelnya.
 - `dart run bin/dartisan.dart names:sync` menulis `lib/app/names.dart`: satu
   pembangun URL per route bernama (`Routes.postsShow(post: 1)`; parameter
@@ -114,10 +132,15 @@ mendokumentasikan keduanya:
 
 - `.validates(const StorePostRequest())` menjalankan form request
   (`authorize()` → 403, rule → 422) sebelum handler;
-  `.rules({'q': 'required|string'})` melakukan hal yang sama dengan rule
-  inline (input query untuk `GET`). Handler membaca hasilnya dengan
+  `.rules({'q': Rules.required().string()})` melakukan hal yang sama dengan
+  rule inline (input query untuk `GET`). Handler membaca hasilnya dengan
   `request.validated()`, yang melempar exception bila route tidak
   mendeklarasikan validasi.
+- `router.postValidated('/posts', const StorePostRequest(), posts.store)`
+  adalah `post(...)` dengan `.validates(...)`, dan memberikan input yang
+  sudah divalidasi kepada handler sebagai argumen keduanya, bertipe tipe
+  input request itu (begitu juga `putValidated`, `patchValidated`, dan
+  `deleteValidated`).
 - `.returns(PostResource.schema, name: 'Post', shape: .paginated)`
   mendokumentasikan respons: `item` (`{"data": ...}`), `raw`, `collection`,
   `paginated`, `simplePaginated`, atau `cursorPaginated`, dibungkus amplop
@@ -154,22 +177,29 @@ Query string sudah ada di memori sejak awal, jadi pembaca bertipenya tidak
 butuh `await`; body dibaca sekali secara asinkron, lalu input yang sudah
 divalidasi tersedia secara sinkron:
 
+<!-- include: packages/daravel/test/docs/guide_examples_test.dart#reading-input -->
 ```dart
-router.get('/posts', (request) async {
-  final page = request.queryInt('page', 1);          // ?page=2 → 2
-  final drafts = request.queryBool('drafts');        // on, 1, true, yes
-  final q = request.queryString('q');                // '' bila tidak ada
-  final tags = request.queryInput['tags'];           // ?tags[]=a&tags[]=b → [a, b]
-  ...
+router.get('/posts', (request) {
+  final page = request.queryInt('page', 1); // ?page=2 → 2
+  final drafts = request.queryBool('drafts'); // on, 1, true, yes
+  final q = request.queryString('q'); // '' when missing
+  final tags = request.queryInput['tags']; // ?tags[]=a&tags[]=b → [a, b]
+  return {'page': page, 'drafts': drafts, 'q': q, 'tags': tags};
 });
 
-router.post('/posts', (request) async {
-  final data = request.validated();                  // setelah .rules / .validates
-  final title = data.string('title');
-  final views = data.maybeInteger('views') ?? 0;
-  ...
-}).rules({'title': 'required|string', 'views': 'nullable|integer'});
+router
+    .post('/posts', (request) {
+      final data = request.validated(); // after .rules or .validates
+      final title = data.string('title');
+      final views = data.maybeInteger('views') ?? 0;
+      return {'title': title, 'views': views};
+    })
+    .rules({
+      'title': Rules.required().string(),
+      'views': Rules.nullable().integer(),
+    });
 ```
+<!-- /include -->
 
 `queryInt`, `queryDouble`, `queryBool`, dan `queryString` mengonversi
 seperti padanan asinkronnya atas seluruh input (`await request.integer(...)`,
@@ -181,9 +211,9 @@ Laravel.
 
 Middleware global dikonfigurasi di `bootstrap/app.dart`
 (`withMiddleware((m) => m.use([...]))`), grup dengan `m.group('api', [...])`,
-dan per route dengan `.middleware(const ['auth', 'can:update,post'])`.
-Urutannya global → grup → route, diurutkan menurut daftar prioritas
-middleware.
+dan per route dengan `.middleware([Mw.auth(), Mw.can('update', ['post'])])`
+(alias `'auth'` dan `'can:update,post'`). Urutannya global → grup →
+route, diurutkan menurut daftar prioritas middleware.
 
 Exception menjadi response di tempat ia dilempar, sehingga middleware luar tetap
 selesai dan `try` di sekitar `next` tidak menangkap apa pun. Baca
@@ -230,16 +260,18 @@ beserta parameternya (`'can:update,post'`) atau lewat tipenya
 parameter, alias itu ditolak saat route dikompilasi. `dartisan route:list`
 dan dokumen OpenAPI menampilkan middleware yang berjalan pada sebuah route.
 
-Alias juga bisa ditulis dengan `Mw`, sehingga editor menampilkan daftar alias
+`Mw` menuliskan alias-alias itu, sehingga editor menampilkan daftar alias
 beserta parameternya dan alias yang salah ketik tidak bisa dikompilasi:
 
 ```dart
-r.patch('/posts/{post}', update).middleware([
-  Mw.auth(['token']),             // 'auth:token'
-  Mw.can('update', ['post']),     // 'can:update,post'
-  Mw.throttle('writes'),          // 'throttle:writes'
-  Mw.cacheHeaders(noStore: true), // 'cache.headers:no_store'
-]);
+router
+    .patchValidated('/posts/{post}', const StorePostRequest(), posts.update)
+    .middleware([
+      Mw.auth(['token']), // 'auth:token'
+      Mw.can('update', ['post']), // 'can:update,post'
+      Mw.throttle('writes'), // 'throttle:writes'
+      Mw.cacheHeaders(noStore: true), // 'cache.headers:no_store'
+    ]);
 ```
 
 Setiap token adalah string alias itu sendiri, jadi token dan string bisa
@@ -251,7 +283,7 @@ ditulis sebagai string: paket-paket itu belum punya token.
 ## Rate limiting
 
 Limiter bernama didefinisikan di `withRateLimits` dan diterapkan dengan
-`throttle:<name>`:
+`Mw.throttle('<name>')` (`throttle:<name>`):
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#rate-limit -->
 ```dart
@@ -314,12 +346,12 @@ untuk seluruh store.
 Group atau route bisa dibatasi untuk satu host:
 
 ```dart
-router.group((r) {
-  r.get('/', dashboard);
+router.group((router) {
+  router.get('/', dashboard);
 }, domain: 'admin.example.com');
 
-router.group((r) {
-  r.get('/exams/{exam}', show).scopeBindings();
+router.group((router) {
+  router.get('/exams/{exam}', show).scopeBindings();
 }, domain: '{tenant:slug}.example.com');
 
 router.get('/health', health).domain('api.example.com');
@@ -342,7 +374,7 @@ router.bindModel('author', Author.definition);
 router.bindModel('post', Post.definition);
 
 router.get('/posts/{post}', (request) => request.binding<Post>('post'));
-router.get('/blog/{post:slug}', show);                  // lewat kolom lain
+router.get('/blog/{post:slug}', show); // lewat kolom lain
 router.get('/authors/{author}/posts/{post}', show).scopeBindings();
 ```
 
