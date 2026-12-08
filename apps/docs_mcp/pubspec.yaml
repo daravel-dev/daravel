@@ -8,6 +8,7 @@ environment:
 resolution: workspace
 
 dependencies:
+  crypto: ^3.0.7
   daravel: any
   daravel_mcp: any
   dartisan_cli: any
