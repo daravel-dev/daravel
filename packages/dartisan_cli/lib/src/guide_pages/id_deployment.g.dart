@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/deployment.md`.
 const String pageIdDeployment =
-    r'''<!-- source: deployment.md sha256:98fcd70b7f4e -->
+    r'''<!-- source: deployment.md sha256:40493057d77b -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Single Binary
@@ -328,6 +328,15 @@ bukan request, ke worker: satu worker bisa penuh saat yang lain masih lega,
 dan server bisa menolak request sebelum seluruh
 `APP_ISOLATES × HTTP_MAX_IN_FLIGHT` slot terpakai. Reverse proxy yang
 membuka beberapa koneksi upstream meratakannya.
+
+Satu worker memegang paling banyak satu request per koneksi keep-alive,
+jadi antreannya paling panjang jumlah koneksinya dikali waktu satu request.
+`HTTP_MAX_QUEUE_DELAY` hanya bisa menolak bila itu lebih lama dari
+batasnya: bila worker melayani kurang dari sekitar jumlah koneksinya ÷
+`HTTP_MAX_QUEUE_DELAY` request per detik (512 koneksi dan 50 ms: sekitar
+10 000). Pada titik itu ia menjawab sekitar sebanyak itu per detik,
+termasuk penolakan, dan beban di atasnya menunggu koneksi kosong di klien
+atau proxy, tempat tidak ada batas worker yang melihatnya.
 
 Tentukan nilainya dari load test (skenario 12 di `bench/` menjalankannya
 dengan laju kedatangan tetap di atas kapasitas):

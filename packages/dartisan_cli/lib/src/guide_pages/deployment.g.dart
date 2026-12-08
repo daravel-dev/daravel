@@ -313,6 +313,15 @@ another has room, and the server refuses a request before all
 `APP_ISOLATES × HTTP_MAX_IN_FLIGHT` slots are taken. A reverse proxy that
 opens several upstream connections evens this out.
 
+A worker holds at most one request per keep-alive connection, so its queue
+is at most its connections times the time a request takes.
+`HTTP_MAX_QUEUE_DELAY` can refuse only when that is longer than the limit:
+when the worker serves fewer than about its connections ÷
+`HTTP_MAX_QUEUE_DELAY` requests a second (512 connections and 50 ms: about
+10 000). There it answers about that many a second, refusals included, and
+a load above that waits in the clients or the proxy for a free connection,
+where no limit of the worker sees it.
+
 Pick the values from a load test (scenario 12 of `bench/` runs one at a
 fixed arrival rate above capacity):
 `HTTP_MAX_QUEUE_DELAY` is the queueing delay you are willing to add to a

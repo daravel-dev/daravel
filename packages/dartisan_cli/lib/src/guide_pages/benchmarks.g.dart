@@ -170,8 +170,13 @@ What the run shows:
   the fifth; without a limit the median p99 was 6.5 s. With four workers
   it refused 53% to 54% of the answered requests, the median p99 was still
   about 3.5 s, and every run had 17 000 to 20 000 errors. On SQLite no run
-  refused more than 1.8%, and every run had more than 20 000 errors: not
-  explained yet.
+  refused more than 1.8%, and every run had more than 20 000 errors:
+  requests still waiting in the load generator for a connection when the
+  run ended. With one worker few were refused because a `GET` refused with
+  `503` closed its keep-alive connection (fixed after this run), so the
+  clients reconnected and the worker's queue never looked full; with four
+  workers, about 128 connections each, a worker's queue stays under the
+  50 ms limit ([Load shedding](deployment.md#load-shedding)).
 - Each point of the saturation curve is one run. Daravel's `GET /ping` at
   1 024 connections gave 17 792 req/s; three repeats of that point alone
   afterwards, from the same tree, gave 29 530 to 29 939 req/s.

@@ -1,4 +1,4 @@
-<!-- source: benchmarks.md sha256:383b1ecb7ea9 -->
+<!-- source: benchmarks.md sha256:a5001019f657 -->
 # Benchmark
 
 Daravel hanya memublikasikan angka bersama skrip yang menghasilkannya,
@@ -175,8 +175,14 @@ Yang ditunjukkan run ini:
   detik. Dengan empat worker, 53% sampai 54% dari request yang dijawab
   ditolak, median p99 masih sekitar 3,5 detik, dan setiap run mencatat
   17 000 sampai 20 000 error. Di SQLite tidak ada run yang menolak lebih
-  dari 1,8%, dan setiap run mencatat lebih dari 20 000 error: belum ada
-  penjelasannya.
+  dari 1,8%, dan setiap run mencatat lebih dari 20 000 error: request yang
+  masih menunggu koneksi di pembangkit beban saat run berakhir. Dengan satu
+  worker hanya sedikit yang ditolak karena `GET` yang ditolak dengan `503`
+  menutup koneksi keep-alive-nya (diperbaiki setelah run ini), sehingga
+  klien menyambung ulang dan antrean worker tidak pernah terlihat penuh;
+  dengan empat worker, masing-masing sekitar 128 koneksi, antrean satu
+  worker tetap di bawah batas 50 ms
+  ([Load shedding](deployment.md#load-shedding)).
 - Setiap titik kurva saturasi adalah satu run. `GET /ping` Daravel pada
   1 024 koneksi memberi 17 792 req/s; tiga ulangan titik itu saja
   sesudahnya, dari pohon yang sama, memberi 29 530 sampai 29 939 req/s.
