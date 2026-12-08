@@ -15,9 +15,10 @@ ImageMagick to install.
 dartisan pub:add media
 ```
 
-```dart
-import 'package:daravel_medialibrary/daravel_medialibrary.dart';
+With `import 'package:daravel_medialibrary/daravel_medialibrary.dart';`:
 
+<!-- include: packages/daravel_medialibrary/test/guide_examples_test.dart#media-model -->
+```dart
 final class Post extends Model with InteractsWithMedia {
   static final ModelDefinition<Post> definition = ModelDefinition<Post>(
     table: 'posts',
@@ -28,20 +29,42 @@ final class Post extends Model with InteractsWithMedia {
   @override
   ModelDefinition<Post> get modelDefinition => Post.definition;
 
+  static ModelQuery<Post> query() => definition.query();
+  static Future<Post> findOrFail(Object id) => query().findOrFail(id);
+
   @override
-  void registerMediaCollections() => addMediaCollection('cover').singleFile();
+  void registerMediaCollections() {
+    addMediaCollection('cover').singleFile();
+    addMediaCollection('attachments')
+        .acceptsMimeTypes(['application/pdf', 'image/jpeg', 'image/png']);
+  }
 
   @override
   void registerMediaConversions([Media? media]) {
     addMediaConversion('thumb').fit(Fit.crop, 300, 200).nonQueued();
+    addMediaConversion('preview').width(1200).performOnCollections(['cover']);
   }
 }
-
-final media = await post
-    .addMedia((await request.file('cover'))!)
-    .toMediaCollection('cover');
-final thumb = await post.getFirstMediaUrl('cover', 'thumb');
 ```
+<!-- /include -->
+
+<!-- include: packages/daravel_medialibrary/test/guide_examples_test.dart#media-add -->
+```dart
+// routes/api.dart
+void apiRoutes(Router router) {
+  router.post('/posts/{post}/cover', (request) async {
+    final post = await Post.findOrFail(request.param<int>('post'));
+    final data = await request.validate({'cover': Rules.required().image()});
+    final media = await post
+        .addMedia(data.file('cover'))
+        .usingName('Cover')
+        .withCustomProperties({'alt': 'The harbour at dawn'})
+        .toMediaCollection('cover');
+    return {'url': media.url(), 'thumb': media.url('thumb')};
+  });
+}
+```
+<!-- /include -->
 
 - Spatie's `media` table, `<id>/<file>` and
   `<id>/conversions/<file>-<conversion>.jpg`: Laravel and Daravel read,

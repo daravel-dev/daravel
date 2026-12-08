@@ -78,7 +78,7 @@ Application createApp() => Application.configure(basePath: '.')
 import 'package:daravel_horizon/commands.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
 
-final List<CommandFactory> commands = <CommandFactory>[...horizonCommands];
+final List<CommandFactory> commands = [...horizonCommands];
 ```
 
 `createApp:` takes the application's own factory, a top-level function:

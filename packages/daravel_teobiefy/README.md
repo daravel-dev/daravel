@@ -14,16 +14,27 @@ payloads are sealed with ChaCha20-Poly1305 IETF.
 dart pub add daravel_teobiefy
 ```
 
+`Application.configure(...).withTeobiefy()` reads `LIBSODIUM_SESSION_TTL`
+and the rest. The handshake route gives a client its session, and the
+`data` of the answers behind `teobiefy` leaves encrypted (`jwt` is the
+application's own authentication middleware):
+
+<!-- include: packages/daravel_teobiefy/test/guide_examples_test.dart#teobiefy-routes -->
 ```dart
-Application.configure(basePath: '.').withTeobiefy() // LIBSODIUM_SESSION_TTL, ...
+// routes/api.dart
+void apiRoutes(Router router) {
+  router
+      .post('/v1/session-key', Teobiefy.handshake)
+      .middleware([Mw.throttleLimit(maxAttempts: 30)])
+      .name('session-key.store');
 
-router.post('/api/v1/session-key', Teobiefy.handshake)
-    .middleware(const ['throttle:30,1']);
-
-router.group(middleware: const ['teobiefy'], (r) {
-  r.get('/api/profile', ProfileController.show); // `data` leaves encrypted
-});
+  router.group(middleware: const ['jwt', 'teobiefy'], (r) {
+    r.get('/profile', ProfileController.show);
+    r.post('/evaluation-class-students/{id}', EvaluationController.update);
+  });
+}
 ```
+<!-- /include -->
 
 - The key exchange and the cipher are checked against vectors made by
   libsodium (PHP's sodium); the zstd frames against the reference `zstd`.

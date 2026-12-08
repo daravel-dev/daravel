@@ -13,27 +13,44 @@ one of 10 000.
 dart pub add daravel_excel
 ```
 
+With `import 'package:daravel_excel/daravel_excel.dart';`:
+
+<!-- include: packages/daravel_excel/test/guide_examples_test.dart#readme-excel -->
 ```dart
-import 'package:daravel_excel/daravel_excel.dart';
-
-final class StudentsExport implements FromQuery, WithHeadings, WithMapping {
+final class ScoresExport implements FromQuery, WithHeadings, WithMapping {
   @override
-  Object query() => Student.query().orderBy('name');
+  Object query() => Student.query().orderBy(Student.cols.name);
 
   @override
-  List<Object?> headings() => ['NISN', 'Name', 'Score'];
+  List<Object?> headings() => ['NISN', 'Name', 'Average'];
 
   @override
   List<Object?> map(Object? row) {
-    final s = row! as Student;
-    return [s.nisn, s.name, s.score];
+    final student = row as Student;
+    return [student.nisn, student.name, student.averageScore];
   }
 }
 
-router.get('/students.xlsx', (_) => Excel.download(StudentsExport(), 'students.xlsx'));
-await Excel.store(StudentsExport(), 'reports/students.xlsx', disk: 's3');
-await Excel.import(StudentsImport(), (await request.file('spreadsheet'))!);
+// routes/web.dart
+void webRoutes(Router router) {
+  router.get(
+    '/students.xlsx',
+    (_) => Excel.download(ScoresExport(), 'students.xlsx'),
+  );
+  router.post('/students/import', (request) async {
+    final data = await request.validate({
+      'spreadsheet': Rules.required().file().mimes(['xlsx', 'csv']),
+    });
+    await Excel.import(StudentsImport(1), data.file('spreadsheet'));
+    return Response.noContent();
+  });
+}
 ```
+<!-- /include -->
+
+`StudentsImport` is an import class (`ToModel`, `WithValidation`, ...) as
+in the guide, and `Excel.store(export, path, disk: 's3')` writes an
+export to a disk.
 
 - Exports from a query (a chunk at a time), a collection or a stream, with
   headings, mapping, sheet titles, several sheets, number formats and

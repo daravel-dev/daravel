@@ -18,15 +18,16 @@ dart pub add daravel_session
 // bootstrap/app.dart
 import 'package:daravel_session/daravel_session.dart';
 
-Application createApp() => Application.configure(basePath: '.')
-    .withSession()
-    .withMigrations([...migrations, const CreateSessionsTable()])
-    .withRouting(
-      web: (Router router) => router.group((Router r) {
-        r.get('/cart', (request) => request.session.get<List<Object?>>('cart'));
-      }, middleware: const ['web']),
-    )
-    .create();
+Application createApp() =>
+    Application.configure(basePath: '.')
+        .withSession()
+        .withMigrations([...migrations, const CreateSessionsTable()])
+        .withRouting(
+          web: (router) => router.group((router) {
+            router.get('/cart', (request) => request.session.get('cart'));
+          }, middleware: const ['web']),
+        )
+        .create();
 ```
 
 `withSession()` registers the `encrypt_cookies`, `session` and `csrf`

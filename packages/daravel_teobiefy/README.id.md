@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:528991e27159 -->
+<!-- source: README.md sha256:632d15237b4b -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_teobiefy
@@ -15,16 +15,27 @@ client sepasang kunci sesi; payload disegel dengan ChaCha20-Poly1305 IETF.
 dart pub add daravel_teobiefy
 ```
 
+`Application.configure(...).withTeobiefy()` membaca `LIBSODIUM_SESSION_TTL`
+dan lainnya. Route handshake memberi client sesinya, dan `data` dari
+jawaban di belakang `teobiefy` keluar dalam keadaan terenkripsi (`jwt`
+adalah middleware autentikasi milik aplikasi sendiri):
+
+<!-- include: packages/daravel_teobiefy/test/guide_examples_test.dart#teobiefy-routes -->
 ```dart
-Application.configure(basePath: '.').withTeobiefy() // LIBSODIUM_SESSION_TTL, ...
+// routes/api.dart
+void apiRoutes(Router router) {
+  router
+      .post('/v1/session-key', Teobiefy.handshake)
+      .middleware([Mw.throttleLimit(maxAttempts: 30)])
+      .name('session-key.store');
 
-router.post('/api/v1/session-key', Teobiefy.handshake)
-    .middleware(const ['throttle:30,1']);
-
-router.group(middleware: const ['teobiefy'], (r) {
-  r.get('/api/profile', ProfileController.show); // `data` leaves encrypted
-});
+  router.group(middleware: const ['jwt', 'teobiefy'], (r) {
+    r.get('/profile', ProfileController.show);
+    r.post('/evaluation-class-students/{id}', EvaluationController.update);
+  });
+}
 ```
+<!-- /include -->
 
 - Pertukaran kunci dan cipher-nya dicek terhadap vector buatan libsodium
   (sodium PHP); frame zstd-nya dicek dengan `zstd` referensi.
