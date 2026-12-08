@@ -64,7 +64,10 @@ void main() {
     options: ServeOptions(
       host: '127.0.0.1',
       port: port,
-      readyTimeout: const Duration(seconds: 60),
+      // A child is a fresh `dart` process that compiles its script first.
+      // On a loaded macOS runner one start took about 40 seconds, and the
+      // crash test's one deadline covers two starts of the same child.
+      readyTimeout: const Duration(seconds: 180),
       shutdownTimeout: const Duration(seconds: 5),
     ),
     processes: 2,
@@ -75,7 +78,7 @@ void main() {
 
   test(
     'runs two children on consecutive ports and stops them',
-    timeout: const Timeout(Duration(minutes: 3)),
+    timeout: const Timeout(Duration(minutes: 8)),
     () async {
       final port = await freePort();
       final manager = supervisor(port);
@@ -98,7 +101,7 @@ void main() {
 
   test(
     'a child that exits is started again',
-    timeout: const Timeout(Duration(minutes: 3)),
+    timeout: const Timeout(Duration(minutes: 8)),
     () async {
       final port = await freePort();
       final marker = File(
@@ -125,7 +128,7 @@ void main() {
 
   test(
     'children stop when the supervisor is killed outright',
-    timeout: const Timeout(Duration(minutes: 3)),
+    timeout: const Timeout(Duration(minutes: 8)),
     () async {
       final port = await freePort();
       final parent = await Process.start(Platform.resolvedExecutable, [
@@ -150,8 +153,9 @@ void main() {
           .transform(utf8.decoder)
           .transform(const LineSplitter())
           .listen(output.add);
+      // Above the fixture's own readyTimeout of 180 seconds.
       await ready.future.timeout(
-        const Duration(seconds: 90),
+        const Duration(seconds: 240),
         onTimeout: () => fail('no "ready":\n${output.join('\n')}'),
       );
       expect(await ask(port + 1), containsPair('index', 1));
