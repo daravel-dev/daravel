@@ -5,7 +5,6 @@ import 'dart:io';
 import 'package:args/command_runner.dart';
 import 'package:daravel/daravel.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
-import 'package:dartisan_cli/src/guide_pages.g.dart';
 import 'package:test/test.dart';
 
 final class Post extends Model {

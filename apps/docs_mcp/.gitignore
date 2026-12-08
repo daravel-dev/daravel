@@ -1,0 +1,4 @@
+# Runtime files of a local run.
+storage/
+build/
+.env

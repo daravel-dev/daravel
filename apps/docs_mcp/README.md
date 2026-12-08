@@ -1,0 +1,110 @@
+# Daravel docs MCP
+
+English · [Bahasa Indonesia](README.id.md)
+
+The public Model Context Protocol server of the Daravel guide, served at
+`https://mcp.daravel.dev/mcp`. Any MCP client can search and read the
+guide of the current release, in English and Indonesian, without an
+account. It is built with [`daravel_mcp`](../../packages/daravel_mcp) and
+reuses the guide and the search of `dartisan mcp:serve` from
+[`dartisan_cli`](../../packages/dartisan_cli) (`guidePages`, `searchGuide`,
+`daravelConventions`).
+
+```bash
+claude mcp add --transport http daravel-docs https://mcp.daravel.dev/mcp
+```
+
+Other clients take the endpoint as JSON:
+
+```json
+{ "mcpServers": { "daravel-docs": { "type": "http", "url": "https://mcp.daravel.dev/mcp" } } }
+```
+
+## What it offers
+
+The `daravel-docs` server at `/mcp` is stateless (Streamable HTTP,
+`stateless: true`) and read-only. Every tool is annotated read-only and
+idempotent, validates its arguments with Daravel rules and returns
+structured output:
+
+- `docs_search`: `query` (2 to 100 characters, at most 8 distinct words),
+  `limit` (1 to 10, default 5), `locale` (`en` or `id`, default `en`). The
+  best matching sections of the guide, each cut to 4 000 characters (plus
+  `[...]` where it was cut), as
+  `dartisan mcp:serve` returns them. The guide is cut into sections and
+  lower-cased once, when the server starts, not on every search.
+- `docs_read`: `page`, `locale`, optional `section`. A page in Markdown;
+  `page` is a name from `docs_pages` (`routing`) or a page as `docs_search`
+  returns it (`routing.md`, `id/routing.md`). With `section` (a heading of
+  the page), only that heading and what follows it up to the next heading
+  of the same or a higher level. An unknown page or heading is a tool
+  error that says how to find the right one.
+- `docs_pages`: `locale`. Every page with its title.
+- `conventions`: how a Daravel project is organised, for an agent about to
+  write code.
+
+Resources: `daravel://guide/index` (the English pages, in Markdown) and the
+template `daravel://guide/{locale}/{page}`.
+
+`GET /` answers with the server's name, version, endpoint and the lines
+above; `/up` and `/up/ready` are the framework's health checks.
+
+## Running it
+
+```bash
+cp .env.example .env
+dart run bin/dartisan.dart key:generate
+dart run bin/server.dart                        # http://127.0.0.1:8080
+```
+
+Without `.env`, the server still listens on `127.0.0.1:8080` (`APP_HOST`,
+`APP_PORT`, or a platform's `PORT`, change it), limits request bodies to
+64 KiB (`HTTP_MAX_BODY`, `MCP_MAX_BODY`), uses the in-memory queue
+(nothing is queued), one hashing isolate (nothing is hashed) and opens
+SQLite in memory only for the readiness check: nothing is stored and there
+are no sessions. `dart run bin/dartisan.dart doctor --production` passes with
+`APP_ENV=production` and a generated `APP_KEY`. The guide also runs over
+stdio: `dart run bin/dartisan.dart mcp:app daravel-docs`.
+
+## Protection
+
+- At most `DOCS_MCP_RATE_LIMIT` requests a minute (120) per client on
+  `/mcp` (`throttle:docs`), then 429. An IPv4 client is counted by its
+  address, an IPv6 client by its /64 prefix.
+- One JSON-RPC message per request: a batch (MCP 2025-03-26 and older) of
+  two or more is a 400, so the rate limit counts every call.
+- The only trusted proxy is the same host (`127.0.0.1`, `::1`), where
+  cloudflared runs: the client address is the rightmost address of
+  `X-Forwarded-For` that is not a trusted proxy (the framework's
+  `TrustProxiesMiddleware`), so addresses a client writes in front of it do
+  not change its limit. `CF-Connecting-IP` is not read.
+- Bodies above 64 KiB are a 413; browser requests from another origin than
+  `APP_URL`'s (or `MCP_ALLOWED_ORIGINS`) are a 403.
+- `LOG_STACK=json` in the container: one JSON object per line, on stdout
+  (the framework's `json` channel).
+
+## Docker
+
+The application is part of the Daravel pub workspace, so the image is built
+from the repository root. It holds the AOT-compiled server and `dartisan`
+(built with `dart:3.14.2`) on `debian:bookworm-slim`, and runs as a user
+without privileges that may write only under `storage/`:
+
+```bash
+docker build -f apps/docs_mcp/Dockerfile -t daravel-docs-mcp .
+docker run --network host -e APP_KEY=base64:... daravel-docs-mcp
+```
+
+Run it with `--network host`: the server listens on `127.0.0.1:8080` of
+the host, next to cloudflared, and sees it at `127.0.0.1`, the proxy it
+trusts. On Docker's bridge network a server bound to `127.0.0.1` cannot be
+reached at all; there it needs `APP_HOST=0.0.0.0` and a
+`TrustProxiesMiddleware` that trusts the bridge's gateway, or every client
+shares one rate limit.
+
+`dart test` checks every tool and resource through `McpTestClient`
+(`initialize`, `tools/list`, `tools/call`, `resources/read`), invalid
+arguments, too many words, unknown pages and headings, the rate limit
+behind the proxy (IPv6 by /64), batches, the body limit and `GET /`, and
+that the prepared search answers as `searchGuide`; also with
+`DARAVEL_TEST_TRANSPORT=socket`.
