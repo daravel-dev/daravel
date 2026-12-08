@@ -2,12 +2,14 @@
 
 Guards are registered in `bootstrap/app.dart`:
 
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-guards -->
 ```dart
 .withAuth((auth) {
-  auth.token<User>('token', ModelUserProvider<User>(User.definition));
-  auth.jwt<User>('jwt', ModelUserProvider<User>(User.definition));
+  auth.token<User>('token', ModelUserProvider(User.definition));
+  auth.jwt<User>('jwt', ModelUserProvider(User.definition));
 })
 ```
+<!-- /include -->
 
 The model mixes in `AuthenticatableModel`. `Auth.user()`, `Auth.id()`,
 `Auth.check()` and `Auth.guard('jwt')` work anywhere inside a request, job or
@@ -16,17 +18,34 @@ command; the `auth` (or `auth:jwt`) middleware answers 401 with
 
 ## Personal access tokens (Sanctum)
 
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-token -->
 ```dart
-final user = await Auth.retrieveByCredentials<User>({
-  'email': email,
-  'password': password,
-});
-if (user == null) {
-  throw ValidationException.withMessages({'email': ['Invalid credentials.']});
+// lib/app/http/controllers/token_controller.dart
+final class TokenController {
+  Future<Object?> store(Request request) async {
+    final data = await request.validate({
+      'email': Rules.required().email(),
+      'password': Rules.required().string(),
+    });
+    final user = await Auth.retrieveByCredentials<User>({
+      'email': data.string('email'),
+      'password': data.string('password'),
+    });
+    if (user == null) {
+      throw ValidationException.withMessages({
+        'email': ['Invalid credentials.'],
+      });
+    }
+    final token = await Auth.issueToken(user, 'cli', abilities: ['posts:read']);
+    return {'token': token.plainTextToken, 'token_type': 'Bearer'};
+  }
 }
-final token = await Auth.issueToken(user, 'cli', abilities: ['posts:read']);
-return {'token': token.plainTextToken, 'token_type': 'Bearer'};
 ```
+<!-- /include -->
+
+`Auth.retrieveByCredentials` looks the user up and checks the password
+against the stored hash, and answers `null` when either fails; Laravel's
+provider method of that name only looks the user up.
 
 Tokens use Sanctum 4's format and table: the client receives
 `{id}|{40 random characters}{crc32b checksum}`, the `personal_access_tokens`
@@ -179,16 +198,35 @@ which held JSON, still decrypt.
 
 ## Authorization
 
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-policy -->
 ```dart
-.withPolicies((gate) {
-  gate.define('publish', (user, args) => user is User && user.isEditor);
-  gate.policy<Post>(const PostPolicy());
-})
+// lib/app/policies/post_policy.dart
+final class PostPolicy extends Policy<Post> {
+  const PostPolicy();
+
+  @override
+  bool update(Authenticatable? user, Post post) =>
+      user is User && user.id == post.userId;
+}
 ```
+<!-- /include -->
+
+Gates and policies are registered in `bootstrap/policies.dart`, which
+`bootstrap/app.dart` passes to `.withPolicies(registerPolicies)`:
+
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-gates -->
+```dart
+// bootstrap/policies.dart
+void registerPolicies(AuthorizationGate gate) {
+  gate.define('publish', (user, _) => user is User && user.isEditor);
+  gate.policy<Post>(const PostPolicy());
+}
+```
+<!-- /include -->
 
 `Gate.allows`, `Gate.denies`, `Gate.authorize` (403 with `This action is
-unauthorized.`) and the `can:update,post` middleware work like Laravel's.
-Policy methods default to `false`.
+unauthorized.`) and the `Mw.can('update', ['post'])` middleware
+(`can:update,post`) work like Laravel's. Policy methods default to `false`.
 
 ## Laravel equivalents
 

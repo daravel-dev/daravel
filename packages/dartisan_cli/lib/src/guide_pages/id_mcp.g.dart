@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/mcp.md`.
-const String pageIdMcp = r'''<!-- source: mcp.md sha256:d7ede18c193f -->
+const String pageIdMcp = r'''<!-- source: mcp.md sha256:a1f1b221ea94 -->
 # Server MCP (daravel_mcp)
 
 [Model Context Protocol](https://modelcontextprotocol.io) memungkinkan
@@ -127,8 +127,9 @@ final class RestockAll extends McpServerTool {
   @override
   String get description => 'Orders stock for every empty product.';
 
+  // Hidden from the users who may not restock.
   @override
-  Future<bool> authorize(McpContext context) => Gate.allows('restock'); // hidden from users who may not
+  Future<bool> authorize(McpContext context) => Gate.allows('restock');
 
   @override
   Future<Object?> handle(ValidatedData input, McpContext context) async {
@@ -267,7 +268,9 @@ Application createShopApp() => Application.configure(basePath: '.')
     .withRouting(
       api: (router) {
         router.mcp('/mcp/catalog', server: shop, stateless: true);
-        router.mcp('/mcp', server: shop).middleware(['auth:token']);
+        router.mcp('/mcp', server: shop).middleware([
+          Mw.auth(['token']),
+        ]);
       },
     )
     .create();
@@ -275,9 +278,9 @@ Application createShopApp() => Application.configure(basePath: '.')
 <!-- /include -->
 
 `router.mcp` mendaftarkan satu route untuk `POST`, `GET`, dan `DELETE`,
-sehingga middleware-nya (`auth:token`, `auth:jwt`, `throttle:...`, atau
-milik Anda sendiri) menjaga seluruh endpoint, dan user yang
-diautentikasinya adalah user yang dilihat handler.
+sehingga middleware-nya (`Mw.auth(['token'])`, `Mw.auth(['jwt'])`,
+`Mw.throttle(...)`, atau milik Anda sendiri) menjaga seluruh endpoint, dan
+user yang diautentikasinya adalah user yang dilihat handler.
 
 - **Stateful** (default): `initialize` menjawab dengan `Mcp-Session-Id`
   (256 bit acak). Session disimpan di cache store `MCP_SESSION_STORE`
@@ -344,8 +347,8 @@ stderr. `--user=<id>` mengautentikasi setiap pesan sebagai user tersebut.
 - **Error** tidak membawa stack trace atau teks exception kecuali
   `APP_DEBUG=true`.
 
-Pasang rate limit di endpoint yang terautentikasi (`throttle:mcp` dengan
-`Limit` per user); session juga dihitung ke jumlah entri cache store
+Pasang rate limit di endpoint yang terautentikasi (`Mw.throttle('mcp')`
+dengan `Limit` per user); session juga dihitung ke jumlah entri cache store
 (`CACHE_PROCESS_MAX_ENTRIES`).
 
 ## Testing

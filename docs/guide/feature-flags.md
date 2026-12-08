@@ -11,22 +11,30 @@ the other.
 Define features at boot, for example in a service provider or
 `bootstrap/app.dart`:
 
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#feature-define -->
 ```dart
-Feature.define('new-scoring-engine', (Object? scope) =>
-    scope is User && scope.email.endsWith('@company.com'));
+Feature.define(
+  'new-scoring-engine',
+  (scope) => scope is User && scope.email.endsWith('@company.com'),
+);
 
 // Rich values: any value but false is active.
 Feature.define('checkout', (scope) => scope == null ? 'classic' : 'v2');
 ```
+<!-- /include -->
 
 Check them in controllers, jobs and commands:
 
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#feature-check -->
 ```dart
-if (await Feature.active('new-scoring-engine')) { ... }
-final variant = await Feature.value('checkout');          // 'classic' or 'v2'
-await Feature.forScope(team).active('new-scoring-engine'); // another scope
-await Feature.allAreActive(['a', 'b']);
+if (await Feature.active('new-scoring-engine')) {
+  // ...
+}
+final variant = await Feature.value('checkout'); // 'classic' or 'v2'
+final forTeam = await Feature.forScope(team).active('new-scoring-engine');
+final both = await Feature.allAreActive(['new-scoring-engine', 'checkout']);
 ```
+<!-- /include -->
 
 `forScope` is Pennant's `Feature::for` (`for` is a Dart keyword). A scope is
 serialized as Pennant does: `__laravel_null` for none, strings and numbers
@@ -37,27 +45,33 @@ each value is read once.
 
 ## Changing values
 
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#feature-change -->
 ```dart
-await Feature.activate('checkout', 'v3');      // for the current user
+await Feature.activate('checkout', 'v3'); // for the current user
 await Feature.forScope(user).deactivate('new-scoring-engine');
-await Feature.forget('checkout');               // resolve again next time
+await Feature.forget('checkout'); // resolve again next time
 await Feature.activateForEveryone('new-scoring-engine');
 await Feature.deactivateForEveryone('new-scoring-engine');
-await Feature.purge(['checkout']);              // or purge() for all
+await Feature.purge(['checkout']); // or purge() for all
 ```
+<!-- /include -->
 
 As in Pennant, `activateForEveryone` changes the stored values; scopes that
 have none yet still resolve through the definition.
 
 ## Routes
 
-`feature:a,b` (Pennant's `EnsureFeaturesAreActive`) answers `400 Bad
-Request` unless every listed feature is active for the user; with
-`APP_DEBUG` the message names them.
+`Mw.feature(['a', 'b'])` (the alias `feature:a,b`, Pennant's
+`EnsureFeaturesAreActive`) answers `400 Bad Request` unless every listed
+feature is active for the user; with `APP_DEBUG` the message names them.
 
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#feature-route -->
 ```dart
-router.get('/api/v2/scores', scores.index).middleware(const ['feature:new-scoring-engine']);
+router.get('/api/v2/scores', scores.index).middleware([
+  Mw.feature(['new-scoring-engine']),
+]);
 ```
+<!-- /include -->
 
 ## Storage
 
