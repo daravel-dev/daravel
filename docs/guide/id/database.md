@@ -1,4 +1,4 @@
-<!-- source: database.md sha256:1e8ed7dba1ac -->
+<!-- source: database.md sha256:b15b9b68164e -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -444,7 +444,9 @@ final class Post extends Model {
     fillable: ['title', 'body', 'published'],
     casts: {'published': Cast.boolean},
     attributes: {'published': false},
-    scopes: {'published': (query, args) => query.where('published', true)},
+    scopes: {
+      'published': (query, args) => query.where(Post.cols.published.eq(true)),
+    },
   );
 
   @override
@@ -464,9 +466,18 @@ final class Post extends Model {
   ]) => query().where(column, operatorOrValue, value);
   // </dartisan:statics>
 
+  // <dartisan:accessors>
+  /// The columns of `posts`, for typed queries: `Post.cols.id`.
+  static const cols = (
+    id: ModelColumn<Post, int>('id'),
+    title: ModelColumn<Post, String>('title'),
+    body: ModelColumn<Post, String?>('body'),
+    published: ModelColumn<Post, bool>('published'),
+  );
   int get id => getAttr('id');
   String get title => getAttr('title');
   bool get published => getAttr('published');
+  // </dartisan:accessors>
 }
 ```
 <!-- /include -->
@@ -475,8 +486,13 @@ final class Post extends Model {
 keadaan belum terbit, karena nilai bawaan database tidak dibaca kembali
 setelah insert (lihat [Atribut](orm.md#atribut)). `dartisan make:model`
 menulis class beserta blok `<dartisan:statics>`-nya (`Post.findOrFail`,
-`Post.create`, ...), dan `dartisan model:sync` membangkitkan ulang accessor
-bertipe dari tabel. Relasi (`HasOne`,
+`Post.create`, ...), dan `dartisan model:sync` menulis anggota bertipe dari
+tabel: record `cols` berisi kolom bertipe
+(`where(Post.cols.published.eq(true))` adalah `where('published', true)`
+dengan nama kolom dan tipe nilainya diperiksa compiler), getter, setter, dan
+`createWith`, di antara penanda `<dartisan:accessors>`. Contoh di atas
+menampilkan sebagian region itu: `cols` tanpa kolom timestamp, dan tiga di
+antara getter-nya. Relasi (`HasOne`,
 `HasMany`, `BelongsTo`, `BelongsToMany`, `HasManyThrough`, dan
 [relasi polimorfik](orm.md#relasi-polimorfik)) dideklarasikan di
 `relations:` dan di-eager load dengan `with_([...])` (`with` adalah kata
@@ -620,18 +636,17 @@ input yang masuk ke SQL tetap dijaga oleh binding dan lint
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#query -->
 ```dart
-await Post.query().create({'title': 'Hello', 'published': true});
+await Post.create({'title': 'Hello', 'published': true});
 await DB.table('posts').insert({'title': 'Draft'});
 
-final published = await Post.query()
-    .where('published', true)
-    .orderByDesc('id')
+final published = await Post.where(Post.cols.published.eq(true))
+    .orderByDesc(Post.cols.id)
     .get();
 final titles = await DB.table('posts').orderBy('id').pluck('title');
 final count = await Post.query().scope('published').count();
 
 await DB.transaction(() async {
-  final post = await Post.query().findOrFail(1);
+  final post = await Post.findOrFail(1);
   await post.update({'title': 'Hello, Daravel'});
 });
 ```
@@ -688,7 +703,8 @@ yang digabung dengan titik (`email`, `users.id`); selain itu melempar
 kolom menerimanya, dan SQL-nya sama dengan SQL untuk string tersebut:
 
 ```dart
-final column = SqlIdentifier(Config.get<String>('reports.sort')); // melempar pada 'id; DROP ...'
+// Melempar ArgumentError untuk 'id; DROP ...'.
+final column = SqlIdentifier(Config.get<String>('reports.sort'));
 await DB.table('users').orderBy(column).get();
 ```
 
@@ -756,7 +772,7 @@ await Schema.ensureVectorExtensionExists();
 await Schema.create('documents', (table) {
   table.id();
   table.vector('embedding', dimensions: 1536);
-  table.vectorIndex('embedding');              // HNSW, cosine
+  table.vectorIndex('embedding'); // HNSW, cosine
   table.tsvector('search').nullable();
 });
 
@@ -842,15 +858,17 @@ MySQL/MariaDB `1062`), seperti di Laravel, dan seperti Laravel pula ia
 menjadi 500 bila tidak ditangkap. Rule `unique` menjawab 422 sebelum insert;
 exception ini menangani dua request yang sama-sama lolos pengecekan itu:
 
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#unique-violation -->
 ```dart
 try {
-  await User.query().create({'email': email, 'name': name});
+  await User.create({'email': email, 'name': name});
 } on UniqueConstraintViolationException {
   throw ValidationException.withMessages({
     'email': 'The email has already been taken.',
   });
 }
 ```
+<!-- /include -->
 
 `createOrFirst(attributes, values)` membuat barisnya atau, bila request lain
 sudah membuatnya lebih dulu, mengembalikan baris itu; `firstOrCreate` dan
@@ -915,7 +933,10 @@ koneksinya, misalnya untuk mencatat query yang lambat:
 ```dart
 DB.listen((query) {
   if (query.time > 100.milliseconds) {
-    Log.warning('Slow query', {'sql': query.sql, 'ms': query.time.inMilliseconds});
+    Log.warning('Slow query', {
+      'sql': query.sql,
+      'ms': query.time.inMilliseconds,
+    });
   }
 });
 ```
@@ -938,8 +959,9 @@ ambang:
 
 ```dart
 DB.whenQueryingForLongerThan(500.milliseconds, (query) {
-  Log.warning('Request spent over 500 ms in queries',
-      {'total_ms': DB.totalQueryDuration.inMilliseconds});
+  Log.warning('Request spent over 500 ms in queries', {
+    'total_ms': DB.totalQueryDuration.inMilliseconds,
+  });
 });
 ```
 
@@ -947,12 +969,14 @@ DB.whenQueryingForLongerThan(500.milliseconds, (query) {
 query yang dijalankannya, sehingga masalah N+1 berubah menjadi test yang
 gagal:
 
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#query-count -->
 ```dart
 final (users, count, queries) = await DB.withQueryCount(
-  () => User.query().with_('posts').get(),
+  () => User.query().with_([User.rels.posts]).get(),
 );
-expect(count, 2); // users, lalu semua post dalam satu query
+expect(count, 2); // users, then every post in one query
 ```
+<!-- /include -->
 
 `DB.listenTransactions` melihat transaksi dimulai dan berakhir. `poolWait` adalah
 lama transaksi menunggu koneksi, yang membedakan pool yang terlalu kecil dari

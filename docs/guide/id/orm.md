@@ -1,4 +1,4 @@
-<!-- source: orm.md sha256:21bf7acb76f2 -->
+<!-- source: orm.md sha256:061a3fd3d2f4 -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -18,7 +18,8 @@ final class User extends Model {
     casts: {'email_verified_at': Cast.dateTime, 'settings': Cast.json},
     softDeletes: true,
     relations: {
-      'posts': () => HasMany<Post>(() => Post.definition, foreignKey: 'user_id'),
+      'posts': () =>
+          HasMany<Post>(() => Post.definition, foreignKey: 'user_id'),
       'roles': () => BelongsToMany<Role>(
         () => Role.definition,
         pivotTable: 'role_user',
@@ -120,7 +121,7 @@ mencantumkan migrasi dan job (Daravel tidak menemukan apa pun lewat
 reflection):
 
 ```dart
-final List<ModelDefinition<Model>> models = <ModelDefinition<Model>>[
+final List<ModelDefinition<Model>> models = [
   // <dartisan:entries>
   User.definition,
   Post.definition,
@@ -153,20 +154,38 @@ memakai nama relasi (`author` membaca `author_id`, `coAuthor` membaca
 induknya dari `morphClass` (`user_id` pada `App\Models\User`, `blog_post_id`
 pada `BlogPost`).
 
+Contoh-contoh di bawah memakai apa yang ditulis `dartisan model:sync` ke
+setiap model (lihat [Jalur relasi bertipe](#jalur-relasi-bertipe)): record
+`rels` dan `cols`, dengan `User.rels.posts` mewakili `'posts'` dan
+`where(Post.cols.published.eq(true))` mewakili `where('published', true)`,
+nama dan tipe nilainya diperiksa compiler, serta satu getter dan satu
+loader per relasi: `user.posts` (`$user->posts` di Laravel) adalah
+`ModelCollection<Post>` yang sudah dimuat, dan `user.loadPosts()`
+memuatnya. String tetap diterima. Beberapa method hanya menerima nama
+relasi sebagai string: `related`, `relatedQuery`, `loadMissing`,
+`relationLoaded`, dan method pivot (`attach`, `sync`, `detach`, `toggle`,
+`syncWithoutDetaching`, `updateExistingPivot`).
+
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#orm-relations -->
 ```dart
 final users = await User.query()
-    .with_(['posts', 'roles'])      // eager loading; `with` dicadangkan di Dart
-    .withCount('posts')
-    .whereHas('posts', (q) => q.where('published', true))
+    .with_([User.rels.posts, User.rels.roles]) // `with` is reserved in Dart
+    .withCount(User.rels.posts)
+    .whereHas(User.rels.posts, (q) => q.where(Post.cols.published.eq(true)))
     .paginate();
 
-final posts = users.items.first.related<List<Post>>('posts');
-final drafts = await user.relatedQuery<Post>('posts').where('published', false).get();
+final user = users.items.first;
+final posts = user.posts;
+final drafts = await user
+    .relatedQuery<Post>('posts')
+    .where(Post.cols.published.eq(false))
+    .get();
 
 await user.attach('roles', [1, 2]);
 await user.sync('roles', [2, 3]);
 await user.detach('roles', [3]);
 ```
+<!-- /include -->
 
 `load` dan `loadMissing` memuat relasi ke model yang sudah Anda punya.
 `Model.preventLazyLoading` mengubah relasi yang belum dimuat menjadi error,
@@ -177,14 +196,16 @@ satu query, membuat model dalam satu hasil dimuat bersama: `load` atau
 `loadMissing` pertama pada sebuah relasi mengambilnya untuk semua model itu, dan
 model yang terbawa membentuk grup sendiri.
 
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#orm-autoload -->
 ```dart
 Model.automaticallyEagerLoad = true;
 
-final posts = await Post.query().get();
+final posts = await Post.all();
 for (final post in posts) {
-  await post.load('author'); // Satu query untuk seluruh loop.
+  await post.load(Post.rels.author); // One query for the whole loop.
 }
 ```
+<!-- /include -->
 
 `load` pertama pada model yang sudah terlayani model lain tidak membaca apa pun;
 `load` berikutnya membaca ulang, seperti `load` biasa. `load('author:name')` dan
@@ -222,12 +243,17 @@ Setiap level menjadi `EXISTS` di dalam level sebelumnya, batasannya berlaku
 pada level terakhir, dan soft delete serta global scope berlaku di setiap
 level:
 
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#orm-nested-where-has -->
 ```dart
-// User yang punya setidaknya satu komentar yang disetujui di salah satu post-nya.
+// Users with at least one approved comment on one of their posts.
 final users = await User.query()
-    .whereHas('posts.comments', (q) => q.where('approved', true))
+    .whereHas(
+      User.rels.posts.comments,
+      (q) => q.where(Comment.cols.approved.eq(true)),
+    )
     .get();
 ```
+<!-- /include -->
 
 Batasannya ditempatkan setelah kondisi yang mengikat baris relasi ke
 parent-nya, di dalam tanda kurung bila memuat `OR`, seperti yang dilakukan
@@ -265,15 +291,19 @@ terbaca seperti string yang diwakilinya, editor menawarkan relasi setiap
 model secara bergiliran, dan langkah yang tidak mengikuti modelnya tidak
 lolos kompilasi:
 
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#orm-relation-paths -->
 ```dart
 final users = await User.query()
     .with_([
-      User.rels.posts.comments.author,                    // 'posts.comments.author'
-      User.rels.posts.only([Post.cols.id, Post.cols.title]), // 'posts:id,title'
+      // 'posts.comments.author'
+      User.rels.posts.comments.author,
+      // 'posts:id,title'
+      User.rels.posts.only([Post.cols.id, Post.cols.title]),
     ])
     .whereHas(User.rels.posts.comments)
     .get();
 ```
+<!-- /include -->
 
 Saat runtime, jalur adalah string-nya, sehingga `with_`, `whereHas`, `has`,
 `load` dan yang lain berperilaku persis seperti dengan
@@ -307,14 +337,19 @@ menambahkan satu kolom per relasi, dengan nama seperti di Laravel
 (`posts_count`, `orders_sum_total`, `orders_exists`);
 `'orders as paid_orders'` memilih namanya, dan map menambahkan batasan:
 
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#orm-aggregates -->
 ```dart
 final users = await User.query()
-    .withCount('posts')
-    .withSum('orders', 'total')
-    .withMax({'orders': (ModelQuery<Model> q) => q.where('paid', true)}, 'total')
-    .withExists('orders')
+    .withCount(User.rels.posts)
+    .withSum(User.rels.orders, Order.cols.total)
+    .withMax({
+      User.rels.orders: (ModelQuery<Model> q) =>
+          q.where(Order.cols.paid.eq(true)),
+    }, Order.cols.total)
+    .withExists(User.rels.orders)
     .get();
 ```
+<!-- /include -->
 
 `*_exists` terbaca sebagai `bool`. Jumlah dan rata-rata dikembalikan apa
 adanya dari driver: angka di SQLite, string untuk hasil `DECIMAL`/`numeric`
@@ -324,12 +359,13 @@ di MySQL dan PostgreSQL, sama seperti PDO di Laravel.
 
 ```dart
 BelongsTo<User>(() => User.definition, foreignKey: 'user_id').withDefault();
-BelongsTo<User>(...).withDefault((post) => User()..setAttr('name', 'Guest'));
+BelongsTo<User>(() => User.definition)
+    .withDefault((post) => User()..setAttr('name', 'Guest'));
 
 HasOne<Order>(() => Order.definition, foreignKey: 'user_id').latestOfMany();
-HasOne<Attempt>(...).latestOfMany('score');
-HasOne<Order>(...).oldestOfMany();
-HasOne<Attempt>(...).ofMany('score', 'max');
+HasOne<Attempt>(() => Attempt.definition).latestOfMany('score');
+HasOne<Order>(() => Order.definition).oldestOfMany();
+HasOne<Attempt>(() => Attempt.definition).ofMany('score', 'max');
 
 await user.syncWithoutDetaching('roles', [1, 2]);
 await user.toggle('roles', [1, 2]);
@@ -363,15 +399,25 @@ schema.create('comments', (table) {
 });
 
 // Post (dan Video, dengan cara yang sama)
-'comments': () => MorphMany<Comment>(() => Comment.definition, morphName: 'commentable'),
+'comments': () =>
+    MorphMany<Comment>(() => Comment.definition, morphName: 'commentable'),
 'image': () => MorphOne<Image>(() => Image.definition, morphName: 'imageable'),
-'tags': () => MorphToMany<Tag>(() => Tag.definition, morphName: 'taggable', relatedPivotKey: 'tag_id'),
+'tags': () => MorphToMany<Tag>(
+  () => Tag.definition,
+  morphName: 'taggable',
+  relatedPivotKey: 'tag_id',
+),
 
 // Comment: pemiliknya, sebuah Post atau Video
-'commentable': () => MorphTo(types: [() => Post.definition, () => Video.definition]),
+'commentable': () =>
+    MorphTo(types: [() => Post.definition, () => Video.definition]),
 
 // Tag: kebalikan dari morphToMany
-'posts': () => MorphedByMany<Post>(() => Post.definition, morphName: 'taggable', foreignPivotKey: 'tag_id'),
+'posts': () => MorphedByMany<Post>(
+  () => Post.definition,
+  morphName: 'taggable',
+  foreignPivotKey: 'tag_id',
+),
 ```
 
 - `MorphMany` / `MorphOne` bekerja seperti `HasMany` / `HasOne`, disaring
@@ -396,8 +442,15 @@ default, seperti nama kelas di Laravel). Daftarkan alias seperti di
 Laravel; baris yang masih menyimpan nama kelas tetap bisa di-resolve:
 
 ```dart
-Relation.morphMap({'post': () => Post.definition, 'video': () => Video.definition});
-Relation.enforceMorphMap({...}); // setiap model polimorfik lalu wajib punya alias
+Relation.morphMap({
+  'post': () => Post.definition,
+  'video': () => Video.definition,
+});
+// Atau, agar setiap model polimorfik wajib punya alias:
+Relation.enforceMorphMap({
+  'post': () => Post.definition,
+  'video': () => Video.definition,
+});
 ```
 
 Dart tidak punya reflection, jadi `MorphTo` tidak bisa mengubah nama kelas
