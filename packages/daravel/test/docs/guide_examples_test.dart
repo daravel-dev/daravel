@@ -116,7 +116,9 @@ final class Post extends Model {
     fillable: ['title', 'body', 'published'],
     casts: {'published': Cast.boolean},
     attributes: {'published': false},
-    scopes: {'published': (query, args) => query.where('published', true)},
+    scopes: {
+      'published': (query, args) => query.where(Post.cols.published.eq(true)),
+    },
   );
 
   @override
@@ -136,9 +138,18 @@ final class Post extends Model {
   ]) => query().where(column, operatorOrValue, value);
   // </dartisan:statics>
 
+  // <dartisan:accessors>
+  /// The columns of `posts`, for typed queries: `Post.cols.id`.
+  static const cols = (
+    id: ModelColumn<Post, int>('id'),
+    title: ModelColumn<Post, String>('title'),
+    body: ModelColumn<Post, String?>('body'),
+    published: ModelColumn<Post, bool>('published'),
+  );
   int get id => getAttr('id');
   String get title => getAttr('title');
   bool get published => getAttr('published');
+  // </dartisan:accessors>
 }
 // #endregion model
 
@@ -213,7 +224,7 @@ final class PublishPost extends Job {
 
   @override
   Future<void> handle(JobContext ctx) async {
-    final post = await Post.query().findOrFail(postId);
+    final post = await Post.findOrFail(postId);
     await post.update({'published': true});
   }
 }
@@ -390,24 +401,13 @@ void main() {
 
   test('query builder and Eloquent', () async {
     await app.run(() async {
-      // #region query
-      await Post.query().create({'title': 'Hello', 'published': true});
-      await DB.table('posts').insert({'title': 'Draft'});
-
-      final published = await Post.query()
-          .where('published', true)
-          .orderByDesc('id')
-          .get();
-      final titles = await DB.table('posts').orderBy('id').pluck('title');
-      final count = await Post.query().scope('published').count();
-
-      await DB.transaction(() async {
-        final post = await Post.query().findOrFail(1);
-        await post.update({'title': 'Hello, Daravel'});
-      });
-      // #endregion query
-      expect(published, hasLength(1));
+      final (published, titles, count) = await queries();
+      expect(published.map((post) => post.title), ['Hello']);
       expect(titles, ['Hello', 'Draft']);
+      expect(
+        await Post.findOrFail(1),
+        isA<Post>().having((post) => post.title, 'title', 'Hello, Daravel'),
+      );
       expect(count, 1);
     });
   });
@@ -429,6 +429,14 @@ void main() {
       expect(total, 0);
       events.assertDispatched<PostPublished>();
       jobs.assertPushedOn<PublishPost>('posts');
+    });
+  });
+
+  test('the job publishes its post', () async {
+    await app.run(() async {
+      final post = await Post.create({'title': 'Hello'});
+      await Queue.dispatch(PublishPost(post.id)); // the sync queue
+      expect((await Post.findOrFail(post.id)).published, isTrue);
     });
   });
 
@@ -654,6 +662,26 @@ void main() {
     );
     expect(noStars.stars, isNull);
   });
+}
+
+/// database.md, "Querying".
+Future<(ModelCollection<Post>, Object, int)> queries() async {
+  // #region query
+  await Post.create({'title': 'Hello', 'published': true});
+  await DB.table('posts').insert({'title': 'Draft'});
+
+  final published = await Post.where(Post.cols.published.eq(true))
+      .orderByDesc(Post.cols.id)
+      .get();
+  final titles = await DB.table('posts').orderBy('id').pluck('title');
+  final count = await Post.query().scope('published').count();
+
+  await DB.transaction(() async {
+    final post = await Post.findOrFail(1);
+    await post.update({'title': 'Hello, Daravel'});
+  });
+  // #endregion query
+  return (published, titles, count);
 }
 
 /// Fails twice, then answers (the `retry` example).

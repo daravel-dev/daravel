@@ -21,7 +21,8 @@ final class User extends Model {
     casts: {'email_verified_at': Cast.dateTime, 'settings': Cast.json},
     softDeletes: true,
     relations: {
-      'posts': () => HasMany<Post>(() => Post.definition, foreignKey: 'user_id'),
+      'posts': () =>
+          HasMany<Post>(() => Post.definition, foreignKey: 'user_id'),
       'roles': () => BelongsToMany<Role>(
         () => Role.definition,
         pivotTable: 'role_user',
@@ -122,7 +123,7 @@ registries list migrations and jobs (Daravel discovers nothing by
 reflection):
 
 ```dart
-final List<ModelDefinition<Model>> models = <ModelDefinition<Model>>[
+final List<ModelDefinition<Model>> models = [
   // <dartisan:entries>
   User.definition,
   Post.definition,
@@ -153,20 +154,38 @@ the relation name (`author` reads `author_id`, `coAuthor` reads
 `co_author_id`), a `HasMany` or `HasOne` the parent's class name from its
 `morphClass` (`user_id` on `App\Models\User`, `blog_post_id` on `BlogPost`).
 
+The examples use what `dartisan model:sync` writes into each model (see
+[Typed relation paths](#typed-relation-paths)): the `rels` and `cols`
+records, where `User.rels.posts` stands for `'posts'` and
+`where(Post.cols.published.eq(true))` for `where('published', true)`, with
+the names and the value's type checked by the compiler, and a getter and a
+loader per relation: `user.posts` (Laravel's `$user->posts`) is the loaded
+`ModelCollection<Post>`, and `user.loadPosts()` loads it. The strings stay
+accepted. Some methods take the relation's name only as a string:
+`related`, `relatedQuery`, `loadMissing`, `relationLoaded` and the pivot
+methods (`attach`, `sync`, `detach`, `toggle`, `syncWithoutDetaching`,
+`updateExistingPivot`).
+
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#orm-relations -->
 ```dart
 final users = await User.query()
-    .with_(['posts', 'roles'])      // eager loading; `with` is reserved in Dart
-    .withCount('posts')
-    .whereHas('posts', (q) => q.where('published', true))
+    .with_([User.rels.posts, User.rels.roles]) // `with` is reserved in Dart
+    .withCount(User.rels.posts)
+    .whereHas(User.rels.posts, (q) => q.where(Post.cols.published.eq(true)))
     .paginate();
 
-final posts = users.items.first.related<List<Post>>('posts');
-final drafts = await user.relatedQuery<Post>('posts').where('published', false).get();
+final user = users.items.first;
+final posts = user.posts;
+final drafts = await user
+    .relatedQuery<Post>('posts')
+    .where(Post.cols.published.eq(false))
+    .get();
 
 await user.attach('roles', [1, 2]);
 await user.sync('roles', [2, 3]);
 await user.detach('roles', [3]);
 ```
+<!-- /include -->
 
 `load` and `loadMissing` load relations onto models you already have.
 `Model.preventLazyLoading` turns an unloaded relation into an error, which
@@ -177,14 +196,16 @@ query, makes the models of a result load together: the first `load` or
 `loadMissing` of a relation fetches it for all of them, and the models it
 brings form a group of their own.
 
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#orm-autoload -->
 ```dart
 Model.automaticallyEagerLoad = true;
 
-final posts = await Post.query().get();
+final posts = await Post.all();
 for (final post in posts) {
-  await post.load('author'); // One query for the whole loop.
+  await post.load(Post.rels.author); // One query for the whole loop.
 }
 ```
+<!-- /include -->
 
 The first `load` on a model that a sibling already served reads nothing; the
 next one reads again, as `load` always does. `load('author:name')` and
@@ -219,12 +240,17 @@ selected, and their columns are qualified, so `id` is never ambiguous.
 level becomes an `EXISTS` inside the previous one, the constraint applies to
 the last, and soft deletes and global scopes apply at every level:
 
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#orm-nested-where-has -->
 ```dart
 // Users with at least one approved comment on one of their posts.
 final users = await User.query()
-    .whereHas('posts.comments', (q) => q.where('approved', true))
+    .whereHas(
+      User.rels.posts.comments,
+      (q) => q.where(Comment.cols.approved.eq(true)),
+    )
     .get();
 ```
+<!-- /include -->
 
 The constraint comes after the condition that ties the related row to its
 parent, in parentheses when it holds an `OR`, as Laravel's `callScope` puts
@@ -261,15 +287,19 @@ reads like the string it stands for, with the editor offering the relations
 of each model in turn, and a step that does not follow the models does not
 compile:
 
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#orm-relation-paths -->
 ```dart
 final users = await User.query()
     .with_([
-      User.rels.posts.comments.author,                    // 'posts.comments.author'
-      User.rels.posts.only([Post.cols.id, Post.cols.title]), // 'posts:id,title'
+      // 'posts.comments.author'
+      User.rels.posts.comments.author,
+      // 'posts:id,title'
+      User.rels.posts.only([Post.cols.id, Post.cols.title]),
     ])
     .whereHas(User.rels.posts.comments)
     .get();
 ```
+<!-- /include -->
 
 At run time a path is its string, so `with_`, `whereHas`, `has`, `load` and
 the others behave exactly as with `'posts.comments.author'`, which stays
@@ -301,14 +331,19 @@ a column per relation, named as in Laravel (`posts_count`,
 `orders_sum_total`, `orders_exists`); `'orders as paid_orders'` picks the
 name, and a map adds a constraint:
 
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#orm-aggregates -->
 ```dart
 final users = await User.query()
-    .withCount('posts')
-    .withSum('orders', 'total')
-    .withMax({'orders': (ModelQuery<Model> q) => q.where('paid', true)}, 'total')
-    .withExists('orders')
+    .withCount(User.rels.posts)
+    .withSum(User.rels.orders, Order.cols.total)
+    .withMax({
+      User.rels.orders: (ModelQuery<Model> q) =>
+          q.where(Order.cols.paid.eq(true)),
+    }, Order.cols.total)
+    .withExists(User.rels.orders)
     .get();
 ```
+<!-- /include -->
 
 `*_exists` reads as a `bool`. Sums and averages come back as the driver
 returns them: numbers on SQLite, strings for `DECIMAL`/`numeric` results on
@@ -318,12 +353,13 @@ MySQL and PostgreSQL, as with Laravel's PDO.
 
 ```dart
 BelongsTo<User>(() => User.definition, foreignKey: 'user_id').withDefault();
-BelongsTo<User>(...).withDefault((post) => User()..setAttr('name', 'Guest'));
+BelongsTo<User>(() => User.definition)
+    .withDefault((post) => User()..setAttr('name', 'Guest'));
 
 HasOne<Order>(() => Order.definition, foreignKey: 'user_id').latestOfMany();
-HasOne<Attempt>(...).latestOfMany('score');
-HasOne<Order>(...).oldestOfMany();
-HasOne<Attempt>(...).ofMany('score', 'max');
+HasOne<Attempt>(() => Attempt.definition).latestOfMany('score');
+HasOne<Order>(() => Order.definition).oldestOfMany();
+HasOne<Attempt>(() => Attempt.definition).ofMany('score', 'max');
 
 await user.syncWithoutDetaching('roles', [1, 2]);
 await user.toggle('roles', [1, 2]);
@@ -355,15 +391,25 @@ schema.create('comments', (table) {
 });
 
 // Post (and Video, the same way)
-'comments': () => MorphMany<Comment>(() => Comment.definition, morphName: 'commentable'),
+'comments': () =>
+    MorphMany<Comment>(() => Comment.definition, morphName: 'commentable'),
 'image': () => MorphOne<Image>(() => Image.definition, morphName: 'imageable'),
-'tags': () => MorphToMany<Tag>(() => Tag.definition, morphName: 'taggable', relatedPivotKey: 'tag_id'),
+'tags': () => MorphToMany<Tag>(
+  () => Tag.definition,
+  morphName: 'taggable',
+  relatedPivotKey: 'tag_id',
+),
 
 // Comment: the owner, a Post or a Video
-'commentable': () => MorphTo(types: [() => Post.definition, () => Video.definition]),
+'commentable': () =>
+    MorphTo(types: [() => Post.definition, () => Video.definition]),
 
 // Tag: the inverse of morphToMany
-'posts': () => MorphedByMany<Post>(() => Post.definition, morphName: 'taggable', foreignPivotKey: 'tag_id'),
+'posts': () => MorphedByMany<Post>(
+  () => Post.definition,
+  morphName: 'taggable',
+  foreignPivotKey: 'tag_id',
+),
 ```
 
 - `MorphMany` / `MorphOne` work like `HasMany` / `HasOne`, filtered on the
@@ -386,8 +432,15 @@ like Laravel's class name). Register aliases as in Laravel; rows that still
 hold the class name keep resolving:
 
 ```dart
-Relation.morphMap({'post': () => Post.definition, 'video': () => Video.definition});
-Relation.enforceMorphMap({...}); // every polymorphic model must then have an alias
+Relation.morphMap({
+  'post': () => Post.definition,
+  'video': () => Video.definition,
+});
+// Or, so that every polymorphic model must have an alias:
+Relation.enforceMorphMap({
+  'post': () => Post.definition,
+  'video': () => Video.definition,
+});
 ```
 
 Dart has no reflection, so a `MorphTo` cannot turn a stored class name into
