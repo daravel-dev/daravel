@@ -1126,6 +1126,42 @@ final class Score extends Model {
       );
       expect(files['routes/web.dart'], contains('WelcomeController'));
     });
+
+    test('the landing page needs no network and no script', () {
+      final page = newProjectFiles(
+        package: 'shop',
+        appName: 'Shop',
+        source: const GitSource(),
+      )['lib/resources/views/welcome_page.dart']!;
+      // The CSS is inline and the fonts fall back to the system's: nothing
+      // is fetched from another host, and the page works without script.
+      expect(page, contains('<style>'));
+      expect(page, isNot(contains('<script')));
+      expect(page, isNot(contains('rel="stylesheet"')));
+      expect(page, isNot(contains('@import')));
+      expect(page, isNot(contains('@font-face')));
+      expect(page, isNot(contains('url(')));
+      expect(page, isNot(contains('src="http')));
+      // Every animation and transition sits in a media block for those who
+      // did not ask for less motion.
+      final motion = RegExp(r'\b(animation|transition):').allMatches(page);
+      expect(motion, isNotEmpty);
+      for (final m in motion) {
+        final media = page.lastIndexOf('@media', m.start);
+        expect(media, isNot(-1));
+        final open = page.indexOf('{', media);
+        expect(
+          page.substring(media, open),
+          contains('prefers-reduced-motion: no-preference'),
+        );
+        // Still inside that block: more braces opened than closed since.
+        final between = page.substring(open, m.start);
+        expect(
+          '{'.allMatches(between).length,
+          greaterThan('}'.allMatches(between).length),
+        );
+      }
+    });
   });
 
   group('framework sources', () {
