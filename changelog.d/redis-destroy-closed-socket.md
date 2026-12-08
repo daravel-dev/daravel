@@ -1,0 +1,3 @@
+### Fixed
+
+- `daravel_redis`: a connection the server closes (a Redis restart, a failover, a proxy's idle timeout) or that fails is now closed on this side too (#622). It was only marked closed, its socket left half open, and once the client had moved on to a new connection nothing closed it: the process no longer exited after `Application.shutdown()`, so a long-running `dartisan` command that had lived through a reconnect waited for its supervisor's stop timeout after SIGTERM. Not covered: connections in a client's pool of idle blocking connections that `RedisClient.close()` drops, which were not reproduced.
