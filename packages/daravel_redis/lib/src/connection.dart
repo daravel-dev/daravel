@@ -31,9 +31,18 @@ final class RedisConnection {
           unawaited(close());
         }
       },
-      onError: (Object error) =>
-          _fail(RedisConnectionException('Connection failed: $error')),
-      onDone: () => _fail(const RedisConnectionException('Connection closed.')),
+      // The server closed the connection, or it failed: this side is
+      // closed too, or its socket keeps the process alive after the client
+      // has opened another one (#622). What waited has failed by then, so
+      // [close] has no undo to write.
+      onError: (Object error) {
+        _fail(RedisConnectionException('Connection failed: $error'));
+        unawaited(close());
+      },
+      onDone: () {
+        _fail(const RedisConnectionException('Connection closed.'));
+        unawaited(close());
+      },
       cancelOnError: true,
     );
   }
