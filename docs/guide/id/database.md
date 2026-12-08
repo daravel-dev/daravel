@@ -1,4 +1,4 @@
-<!-- source: database.md sha256:0d95c229df2c -->
+<!-- source: database.md sha256:1e8ed7dba1ac -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -443,13 +443,26 @@ final class Post extends Model {
     factory: Post.new,
     fillable: ['title', 'body', 'published'],
     casts: {'published': Cast.boolean},
+    attributes: {'published': false},
     scopes: {'published': (query, args) => query.where('published', true)},
   );
 
   @override
   ModelDefinition<Post> get modelDefinition => Post.definition;
 
+  // <dartisan:statics>
   static ModelQuery<Post> query() => definition.query();
+  static Future<Post?> find(Object id) => query().find(id);
+  static Future<Post> findOrFail(Object id) => query().findOrFail(id);
+  static Future<Post> create(Map<String, Object?> attributes) =>
+      query().create(attributes);
+  static Future<ModelCollection<Post>> all() => query().get();
+  static ModelQuery<Post> where(
+    Object column, [
+    Object? operatorOrValue = QueryBuilder.absent,
+    Object? value = QueryBuilder.absent,
+  ]) => query().where(column, operatorOrValue, value);
+  // </dartisan:statics>
 
   int get id => getAttr('id');
   String get title => getAttr('title');
@@ -458,8 +471,12 @@ final class Post extends Model {
 ```
 <!-- /include -->
 
-`dartisan make:model` menuliskannya untuk Anda dan `dartisan model:sync`
-membangkitkan ulang accessor bertipe dari tabel. Relasi (`HasOne`,
+`attributes:` adalah `$attributes` dari Laravel: post baru dimulai dalam
+keadaan belum terbit, karena nilai bawaan database tidak dibaca kembali
+setelah insert (lihat [Atribut](orm.md#atribut)). `dartisan make:model`
+menulis class beserta blok `<dartisan:statics>`-nya (`Post.findOrFail`,
+`Post.create`, ...), dan `dartisan model:sync` membangkitkan ulang accessor
+bertipe dari tabel. Relasi (`HasOne`,
 `HasMany`, `BelongsTo`, `BelongsToMany`, `HasManyThrough`, dan
 [relasi polimorfik](orm.md#relasi-polimorfik)) dideklarasikan di
 `relations:` dan di-eager load dengan `with_([...])` (`with` adalah kata

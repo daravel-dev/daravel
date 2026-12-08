@@ -85,16 +85,19 @@ final class PostResource extends JsonApiResource<Post> {
   };
 }
 
-router.get('/posts/{post}', (Request request) async {
-  return PostResource((await Post.find(request.param('post')))!);
-});
+router.get(
+  '/posts/{post}',
+  (request) async =>
+      PostResource(await Post.findOrFail(request.param<int>('post'))),
+);
 
-router.get('/posts', (Request request) async {
-  return JsonApiResource.collection<Post>(
+router.get(
+  '/posts',
+  (request) async => JsonApiResource.collection(
     await Post.query().paginate(perPage: 20),
     PostResource.new,
-  );
-});
+  ),
+);
 ```
 
 `?fields[posts]=title` narrows the attributes, and `?include=author,comments.user`
@@ -135,14 +138,17 @@ from a handler is sent as `text/html`:
 import 'package:daravel/html.dart';
 
 HtmlNode userCard(User user) => div(classes: 'card', [
-  h2([user.name]),                                   // escaped
+  h2([user.name]), // escaped
   p(classes: 'muted', [user.email]),
   if (user.isAdmin) span(classes: 'badge', ['Admin']),
 ]);
 
-router.get('/users/{id}', (request) async => document(title: 'Profile', [
-  mainEl([userCard(await User.query().findOrFail(request.param<int>('id')))]),
-]));
+router.get(
+  '/users/{id}',
+  (request) async => document(title: 'Profile', [
+    mainEl([userCard(await User.findOrFail(request.param<int>('id')))]),
+  ]),
+);
 ```
 
 Children are nodes, strings (escaped text), numbers, `null` (skipped) and
@@ -251,7 +257,7 @@ Element postRow(Post post) => tr(id: 'post-${post.id}', [
 void webRoutes(Router router) {
   router.get('/posts', (request) async {
     final rows = tbody(id: 'posts', [
-      for (final post in await Post.query().get()) postRow(post),
+      for (final post in await Post.all()) postRow(post),
     ]);
     // htmx asks for the rows only; a browser gets the whole page.
     if (request.isHtmx) {
@@ -272,7 +278,7 @@ void webRoutes(Router router) {
 
   // The answer is the fragment htmx swaps in: the updated row.
   router.post('/posts/{id}/publish', (request) async {
-    final post = await Post.query().findOrFail(request.param<int>('id'));
+    final post = await Post.findOrFail(request.param<int>('id'));
     await post.update({'published': true});
     return postRow(post);
   });
@@ -305,10 +311,13 @@ Laravel's `cache.headers` middleware sets `Cache-Control`, `ETag` and
 `304 Not Modified` when the client's copy is current:
 
 ```dart
-router.get('/catalog', catalog).middleware(const [
-  'cache.headers:public;max_age=3600;etag',
+router.get('/catalog', catalog).middleware([
+  Mw.cacheHeaders(public: true, maxAge: 3600, etag: true),
 ]);
 ```
+
+`Mw.cacheHeaders(...)` writes the alias
+`'cache.headers:public;max_age=3600;etag'`.
 
 The options are Laravel's (`public`, `private`, `max_age`, `s_maxage`,
 `must_revalidate`, `no_cache`, `no_store`, `immutable`, `etag`,
@@ -344,16 +353,22 @@ building models: it reads the rows in pages of `chunk` (500) like `lazy()`,
 so order the query.
 
 ```dart
-r.get('/users/export', (req) => Response.streamJson(
-  DB.table('users').select(['id', 'name', 'email']).orderBy('id').lazy(),
-  wrap: 'data',
-));
+router.get(
+  '/users/export',
+  (request) => Response.streamJson(
+    DB.table('users').select(['id', 'name', 'email']).orderBy('id').lazy(),
+    wrap: 'data',
+  ),
+);
 
 // The same bytes, from the query builder.
-r.get('/users/export', (req) => Response.stream(
-  DB.table('users').orderBy('id').streamJson(),
-  contentType: 'application/json',
-));
+router.get(
+  '/users/export',
+  (request) => Response.stream(
+    DB.table('users').orderBy('id').streamJson(),
+    contentType: 'application/json',
+  ),
+);
 ```
 
 Streaming bounds memory, not CPU: the rows are still decoded and encoded
@@ -371,11 +386,11 @@ name, `id` and `retry`. When the stream ends, `</stream>` is sent as Laravel
 does, or pass `endStreamWith: null` to send nothing.
 
 ```dart
-r.get('/api/orders/{id}/status', (request) async {
+router.get('/api/orders/{id}/status', (request) {
   final id = request.param<int>('id');
   return Response.sse(
-    Stream.periodic(2.seconds, (_) => id)
-        .asyncMap((id) async => (await Order.find(id))?.toJson())
+    Stream<void>.periodic(2.seconds)
+        .asyncMap((_) async => (await Order.find(id))?.toJson())
         .take(30),
   );
 });
@@ -408,18 +423,22 @@ any route, and the handler runs in the request's scope, so `Auth.user()`
 works there:
 
 ```dart
-r.ws('/ws/rooms/{room}', (socket, request) async {
-  final room = request.param<String>('room');
-  socket.add(jsonEncode({'joined': room, 'user': await Auth.id()}));
-  socket.listen((message) => socket.add('echo: $message'));
-}).middleware(['auth:sanctum']);
+router
+    .ws('/ws/rooms/{room}', (socket, request) async {
+      final room = request.param<String>('room');
+      socket.add(jsonEncode({'joined': room, 'user': await Auth.id()}));
+      socket.listen((message) => socket.add('echo: $message'));
+    })
+    .middleware([
+      Mw.auth(['sanctum']),
+    ]);
 ```
 
 A plain HTTP request to that path gets `426 Upgrade Required`. On shutdown
 open sockets are closed with `1001` (going away). This is a raw WebSocket;
 Laravel Echo connects through [Broadcasting](broadcasting.md).
 permessage-deflate is off unless a route asks for it with
-`r.ws(path, handler, compress: true)`; clients that offer it connect
+`router.ws(path, handler, compress: true)`; clients that offer it connect
 uncompressed otherwise. Compression keeps zlib state per connection, and
 a small compressed message can inflate to its route's `maxPayloadBytes`:
 turn it on for known clients sending large, repetitive text, not for
@@ -492,8 +511,11 @@ publishes to a channel and every isolate delivers to its own listeners,
 through the coordinator, without Redis:
 
 ```dart
-r.ws('/ws/orders/{id}', (socket, request) =>
-    Broadcast.pipe(socket, ['orders.${request.param<int>('id')}']));
+router.ws(
+  '/ws/orders/{id}',
+  (socket, request) =>
+      Broadcast.pipe(socket, ['orders.${request.param<int>('id')}']),
+);
 
 // Anywhere: a controller, a job, a listener.
 await Broadcast.publish('orders.7', {'status': 'shipped'});
@@ -503,8 +525,9 @@ await Broadcast.publish('orders.7', {'status': 'shipped'});
 the messages as a stream, for SSE or anything else:
 
 ```dart
-r.get('/orders/{id}/events', (request) async {
-  final updates = await Broadcast.subscribe('orders.${request.param<int>('id')}');
+router.get('/orders/{id}/events', (request) async {
+  final id = request.param<int>('id');
+  final updates = await Broadcast.subscribe('orders.$id');
   return Response.sse(updates.messages);
 });
 ```

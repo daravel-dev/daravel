@@ -7,36 +7,53 @@ a `Response`, a resource, a model, a map or list (JSON), a string (text) or
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#routing -->
 ```dart
+// routes/api.dart
 void apiRoutes(Router router) {
-  router
-      .get('/posts', (request) async {
-        final page = await Post.query().scope('published').latest().paginate();
-        return JsonResource.collection(page, PostResource.new);
-      })
-      .name('posts.index');
+  final posts = PostController();
 
+  router.get('/posts', posts.index).name('posts.index');
   router
-      .get('/posts/{id}', (request) async {
-        final post = await Post.query().findOrFail(request.param<int>('id'));
-        return PostResource(post);
-      })
+      .get('/posts/{post}', posts.show)
       .name('posts.show')
-      .whereNumber('id');
+      .whereNumber('post');
 
   router.group((router) {
     router
-        .post('/posts', (request) async {
-          final data = request.validated();
-          final post = await Post.query().create(data.toMap());
-          return PostResource(post).withStatus(201);
-        })
+        .postValidated('/posts', const StorePostRequest(), posts.store)
         .name('posts.store')
-        .validates(const StorePostRequest())
         .returns(PostResource.schema, name: 'Post');
-  }, middleware: const ['auth', 'throttle:writes']);
+    router
+        .patchValidated('/posts/{post}', const StorePostRequest(), posts.update)
+        .name('posts.update');
+  }, middleware: [Mw.auth(), Mw.throttle('writes')]);
+}
+
+// lib/app/http/controllers/post_controller.dart
+final class PostController {
+  Future<Object?> index(Request request) async => JsonResource.collection(
+    await Post.query().scope('published').latest().paginate(),
+    PostResource.new,
+  );
+
+  Future<Object?> show(Request request) async =>
+      PostResource(await Post.findOrFail(request.param<int>('post')));
+
+  Future<Object?> store(Request request, ValidatedData data) async =>
+      PostResource(await Post.create(data.toMap())); // 201 Created
+
+  Future<Object?> update(Request request, ValidatedData data) async {
+    final post = await Post.findOrFail(request.param<int>('post'));
+    await post.update(data.toMap());
+    return PostResource(post);
+  }
 }
 ```
 <!-- /include -->
+
+As in Laravel's route files, a route names a controller action, and a
+closure is for a one-liner. `postValidated` runs the form request before
+the action and passes it the validated input; a resource of a model that
+was just created answers `201`.
 
 ### Routes outside `/api`
 
@@ -69,8 +86,8 @@ outside a request.
 - `apiResource('photos', PhotoController())` registers `index`, `store`,
   `show`, `update` (PUT and PATCH) and `destroy` as `photos/{photo}`, named
   `photos.index` and so on, exactly like Laravel.
-- `router.url('posts.show', {'id': 1})` builds URLs from names; signed URLs
-  are available for the `signed` middleware.
+- `router.url('posts.show', params: {'post': 1})` builds URLs from names;
+  signed URLs are available for the `signed` middleware.
 - `dart run bin/dartisan.dart route:list` prints the table.
 - `dart run bin/dartisan.dart names:sync` writes `lib/app/names.dart`: a URL
   builder per named route (`Routes.postsShow(post: 1)`, a missing parameter
@@ -109,9 +126,14 @@ handler runs and `dartisan openapi:generate` documents both:
 
 - `.validates(const StorePostRequest())` runs the form request
   (`authorize()` → 403, rules → 422) before the handler;
-  `.rules({'q': 'required|string'})` does the same with inline rules (query
-  input for `GET`). The handler reads the result with `request.validated()`,
-  which throws when the route declares no validation.
+  `.rules({'q': Rules.required().string()})` does the same with inline
+  rules (query input for `GET`). The handler reads the result with
+  `request.validated()`, which throws when the route declares no
+  validation.
+- `router.postValidated('/posts', const StorePostRequest(), posts.store)`
+  is `post(...)` with `.validates(...)`, and passes the validated input to
+  the handler as its second argument, typed as the request's input type
+  (`putValidated`, `patchValidated` and `deleteValidated` too).
 - `.returns(PostResource.schema, name: 'Post', shape: .paginated)` documents
   the response: `item` (`{"data": ...}`), `raw`, `collection`, `paginated`,
   `simplePaginated` or `cursorPaginated`, wrapped in Laravel's resource and
@@ -145,22 +167,29 @@ The query string is in memory from the start, so its typed readers need no
 `await`; the body is read once, asynchronously, and validated input is then
 available synchronously:
 
+<!-- include: packages/daravel/test/docs/guide_examples_test.dart#reading-input -->
 ```dart
-router.get('/posts', (request) async {
-  final page = request.queryInt('page', 1);          // ?page=2 → 2
-  final drafts = request.queryBool('drafts');        // on, 1, true, yes
-  final q = request.queryString('q');                // '' when missing
-  final tags = request.queryInput['tags'];           // ?tags[]=a&tags[]=b → [a, b]
-  ...
+router.get('/posts', (request) {
+  final page = request.queryInt('page', 1); // ?page=2 → 2
+  final drafts = request.queryBool('drafts'); // on, 1, true, yes
+  final q = request.queryString('q'); // '' when missing
+  final tags = request.queryInput['tags']; // ?tags[]=a&tags[]=b → [a, b]
+  return {'page': page, 'drafts': drafts, 'q': q, 'tags': tags};
 });
 
-router.post('/posts', (request) async {
-  final data = request.validated();                  // after .rules / .validates
-  final title = data.string('title');
-  final views = data.maybeInteger('views') ?? 0;
-  ...
-}).rules({'title': 'required|string', 'views': 'nullable|integer'});
+router
+    .post('/posts', (request) {
+      final data = request.validated(); // after .rules or .validates
+      final title = data.string('title');
+      final views = data.maybeInteger('views') ?? 0;
+      return {'title': title, 'views': views};
+    })
+    .rules({
+      'title': Rules.required().string(),
+      'views': Rules.nullable().integer(),
+    });
 ```
+<!-- /include -->
 
 `queryInt`, `queryDouble`, `queryBool` and `queryString` convert like their
 asynchronous counterparts over the whole input (`await request.integer(...)`,
@@ -171,8 +200,9 @@ input transformers such as `TrimStrings`, as Laravel's query bag does.
 
 Global middleware is configured in `bootstrap/app.dart`
 (`withMiddleware((m) => m.use([...]))`), groups with `m.group('api', [...])`,
-and routes with `.middleware(const ['auth', 'can:update,post'])`. The order
-is global → group → route, sorted by the middleware priority list.
+and routes with `.middleware([Mw.auth(), Mw.can('update', ['post'])])`
+(the aliases `'auth'` and `'can:update,post'`). The order is global →
+group → route, sorted by the middleware priority list.
 
 `.withoutMiddleware(['csrf'])` leaves middleware out of a route, also what
 an outer group or a middleware group brought in. Each entry leaves out what
@@ -210,16 +240,18 @@ or by its type (`.withoutMiddleware<AuthorizeMiddleware>()`); named bare,
 it is refused when the routes compile. `dartisan route:list` and the
 OpenAPI document show the middleware that run on a route.
 
-The aliases can also be written with `Mw`, so the editor lists them and
-their parameters and a misspelled alias does not compile:
+`Mw` writes the aliases, so the editor lists them and their parameters
+and a misspelled alias does not compile:
 
 ```dart
-r.patch('/posts/{post}', update).middleware([
-  Mw.auth(['token']),             // 'auth:token'
-  Mw.can('update', ['post']),     // 'can:update,post'
-  Mw.throttle('writes'),          // 'throttle:writes'
-  Mw.cacheHeaders(noStore: true), // 'cache.headers:no_store'
-]);
+router
+    .patchValidated('/posts/{post}', const StorePostRequest(), posts.update)
+    .middleware([
+      Mw.auth(['token']), // 'auth:token'
+      Mw.can('update', ['post']), // 'can:update,post'
+      Mw.throttle('writes'), // 'throttle:writes'
+      Mw.cacheHeaders(noStore: true), // 'cache.headers:no_store'
+    ]);
 ```
 
 Each token is the alias string itself, so tokens and strings mix in one
@@ -235,7 +267,7 @@ instead, as in Laravel.
 ## Rate limiting
 
 Named limiters are defined in `withRateLimits` and applied with
-`throttle:<name>`:
+`Mw.throttle('<name>')` (`throttle:<name>`):
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#rate-limit -->
 ```dart
@@ -295,12 +327,12 @@ store.
 A group or a route can answer on one host only:
 
 ```dart
-router.group((r) {
-  r.get('/', dashboard);
+router.group((router) {
+  router.get('/', dashboard);
 }, domain: 'admin.example.com');
 
-router.group((r) {
-  r.get('/exams/{exam}', show).scopeBindings();
+router.group((router) {
+  router.get('/exams/{exam}', show).scopeBindings();
 }, domain: '{tenant:slug}.example.com');
 
 router.get('/health', health).domain('api.example.com');
@@ -322,7 +354,7 @@ router.bindModel('author', Author.definition);
 router.bindModel('post', Post.definition);
 
 router.get('/posts/{post}', (request) => request.binding<Post>('post'));
-router.get('/blog/{post:slug}', show);                  // by another column
+router.get('/blog/{post:slug}', show); // by another column
 router.get('/authors/{author}/posts/{post}', show).scopeBindings();
 ```
 

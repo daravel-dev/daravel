@@ -4,27 +4,27 @@
 /// `docs/guide/validation.md`.
 const String pageValidation = r'''# Validation
 
-Validate a request inline with Laravel's rule strings, or with typed rule
-objects from `Rules`:
+Validate a request inline with Laravel's rule strings, or with typed rules
+from `Rules`, which chain:
 
 ```dart
 final data = await request.validate({
   'email': 'required|email|unique:users',
   'password': 'required|min:8|confirmed',
-  'role': [Rules.required(), Rules.inList(['admin', 'editor'])],
+  'role': Rules.required().inList(['admin', 'editor']),
   'tags.*': 'string|max:20',
 });
 data.string('email'); // typed access to validated input only
 ```
 
-Rule objects also chain, so the compiler checks names and arguments:
+With chains the compiler checks the rule names and their arguments:
 
 ```dart
-.rules({
+router.post('/users', users.store).rules({
   'email': Rules.required().string().email().max(255).unique('users'),
   'age': Rules.nullable().integer().min(18),
   'avatar': Rules.nullable().image().max(2048),
-})
+});
 ```
 
 Any `Rules.x()` starts a chain, each step adds the rule of the same name, and
@@ -153,9 +153,14 @@ Rules.enum_(Status.values, only: [Status.draft], toValue: (s) => s.index);
 
 Rules.unique('users', 'email').ignore(user.id);
 Rules.unique('users', 'email').ignore(id, idColumn: 'staff_id');
-Rules.unique('users', 'email').where((QueryBuilder q) => q.whereNull('deleted_at'));
-Rules.exists('billing.invoices', 'id').where((QueryBuilder q) => q.where('open', true));
+Rules.unique('users', 'email').where((q) => q.whereNull('deleted_at'));
+Rules.exists('billing.invoices', 'id').where((q) => q.where('open', true));
+
+Rules.of(User.definition).unique(User.cols.email, ignore: user.id);
 ```
+
+`Rules.of(Model.definition)` takes the table from the model and the column
+from its `cols`, so a column of another model does not compile.
 
 On a list (`items.*` with `unique` or `exists`), each item is one query,
 as in Laravel. Bound the list with `max` (`'items': 'array|max:100'`) and
@@ -203,8 +208,8 @@ A and AAAA only (a domain with only an MX fails, and a null MX goes unseen).
 ### The signed-in user: `current_password` and `can`
 
 ```dart
-'current_password': 'required|current_password',      // or current_password:api
-'tag': [Rules.required(), Rules.can('attach-tag', [post])],
+'current_password': Rules.required().currentPassword(), // or guard: 'api'
+'tag': Rules.required().can('attach-tag', [post]),
 ```
 
 `current_password` passes when the value is the password of the user
@@ -220,13 +225,28 @@ Rules that depend on the input or on each element, as Laravel's `Rule::when`,
 `Rule::unless`, `Rule::forEach` and `Rule::anyOf`:
 
 ```dart
-'company': Rules.whenInput((input) => input['type'] == 'business',
-    [Rules.required(), Rules.string()]),
-'notes': Rules.when(isAdmin, [Rules.nullable()], otherwise: [Rules.prohibited()]),
-'items.*.qty': Rules.forEach((item) =>
-    item.value == 0 ? [Rules.integer(), Rules.min(1)] : [Rules.integer()]),
-'items.*': Rules.forEachNested((item) => {'sku': [Rules.required()]}),
-'login': Rules.anyOf([[Rules.email()], [Rules.integer(), Rules.min(1)]]),
+'company': Rules.whenInput((input) => input['type'] == 'business', [
+  Rules.required(),
+  Rules.string(),
+]),
+'notes': Rules.when(
+  isAdmin,
+  [Rules.nullable()],
+  otherwise: [Rules.prohibited()],
+),
+'items.*.qty': Rules.forEach(
+  (item) =>
+      item.value == 0 ? [Rules.integer(), Rules.min(1)] : [Rules.integer()],
+),
+'items.*': Rules.forEachNested(
+  (item) => {
+    'sku': [Rules.required()],
+  },
+),
+'login': Rules.anyOf([
+  [Rules.email()],
+  [Rules.integer(), Rules.min(1)],
+]),
 ```
 
 A condition is decided once per validation, on the whole input (after
@@ -246,9 +266,9 @@ final class StorePostRequest extends FormRequest {
 
   @override
   Map<String, Object> rules(Request request) => {
-    'title': 'required|string|max:120',
-    'body': 'nullable|string',
-    'published': [Rules.sometimes(), Rules.boolean()],
+    'title': Rules.required().string().max(120),
+    'body': Rules.nullable().string(),
+    'published': Rules.sometimes().boolean(),
   };
 }
 ```
@@ -259,8 +279,11 @@ final class StorePostRequest extends FormRequest {
 validated data. `dart run bin/dartisan.dart make:request StorePostRequest`
 creates one.
 
-Declare it on the route with `.validates(const StorePostRequest())` instead
-and read `request.validated()` in the handler; see
+Declare it on the route instead:
+`router.postValidated('/posts', const StorePostRequest(), posts.store)`
+passes the validated input to the handler, and
+`.validates(const StorePostRequest())` lets the handler read it with
+`request.validated()`; see
 [Routing](routing.md#declared-validation-and-responses).
 
 ### Typed input
@@ -269,6 +292,7 @@ and read `request.validated()` in the handler; see
 constant, the rules are keyed by those fields, and the input type has one
 typed getter per field.
 
+<!-- include: packages/daravel/test/docs/guide_examples_test.dart#typed-request -->
 ```dart
 final class StoreNoteRequest extends FormRequest<StoreNoteRequestInput> {
   const StoreNoteRequest();
@@ -278,8 +302,8 @@ final class StoreNoteRequest extends FormRequest<StoreNoteRequestInput> {
 
   @override
   Map<String, Object> rules(Request request) => {
-    title: [Rules.required(), Rules.string()],
-    stars: [Rules.nullable(), Rules.integer()],
+    title: Rules.required().string(),
+    stars: Rules.nullable().integer(),
   };
 }
 
@@ -293,6 +317,7 @@ extension type const StoreNoteRequestInput(ValidatedData _data)
 }
 // </dartisan:input>
 ```
+<!-- /include -->
 
 `await const StoreNoteRequest().validateRequest(request)` returns the typed
 input (`input.stars` is an `int?`, converted from `'4'`).
@@ -324,6 +349,7 @@ declared type. A field's type and its rules can still disagree (a
 throws, a 500. `make:request` also writes a test that catches this, with
 `daravel_test`:
 
+<!-- include: packages/daravel/test/docs/guide_examples_test.dart#typed-request-test -->
 ```dart
 test('StoreNoteRequest reads every field as its declared type', () async {
   await expectFormRequestTyped(const StoreNoteRequest(), {
@@ -332,6 +358,7 @@ test('StoreNoteRequest reads every field as its declared type', () async {
   }, read: (input) => input.typed);
 });
 ```
+<!-- /include -->
 
 The test is as strong as its sample input: add one call per branch of an
 optional rule (a `nullable` field sent and not). A failure names the
@@ -345,13 +372,17 @@ like a form, and each file is streamed to a temporary file (deleted after the
 response) and appears as an `UploadedFile`. Names such as `photos[]` and
 `user[avatar]` nest as in Laravel.
 
+<!-- include: packages/daravel/test/docs/guide_examples_test.dart#upload -->
 ```dart
 router.post('/avatar', (request) async {
-  final data = request.validated();
+  final data = await request.validate({
+    'avatar': Rules.required().image().max(2048),
+  });
   final path = await data.file('avatar').store('avatars', disk: 'public');
   return {'url': Storage.disk('public').url(path)};
-}).rules(const {'avatar': 'required|image|max:2048'});
+});
 ```
+<!-- /include -->
 
 - `request.file('avatar')`, `request.hasFile('photos')` and
   `request.uploadedFiles()` read the uploads; `all()` includes them.
@@ -379,12 +410,21 @@ router.post('/avatar', (request) async {
 In tests, send files with `client.post(uri, files: {...})` (or
 `Request.fake(files: ...)`) and build them with `UploadedFile.fake`:
 
+<!-- include: packages/daravel/test/docs/guide_examples_test.dart#upload-test -->
 ```dart
-await client.post('/api/avatar', files: {
-  'avatar': UploadedFile.fake.image('me.png', kilobytes: 120),
-  'photos': [UploadedFile.fake.image('1.png'), UploadedFile.fake.image('2.gif')],
-});
+final response = await client.post(
+  '/api/avatar',
+  files: {
+    'avatar': UploadedFile.fake.image('me.png', kilobytes: 120),
+    'photos': [
+      UploadedFile.fake.image('1.png'),
+      UploadedFile.fake.image('2.gif'),
+    ],
+  },
+);
+response.assertOk();
 ```
+<!-- /include -->
 
 ## Laravel equivalents
 

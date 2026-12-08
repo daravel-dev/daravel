@@ -70,8 +70,8 @@ literal. Keep `const` on the value objects the framework stores
 `Field`). Drop it where it forces a string form.
 
 ```dart
-.rules(const {'avatar': 'required|image|max:2048'}) // before
-.rules({'avatar': Rules.required().image().max(2048)}) // after
+await request.validate(const {'avatar': 'required|image|max:2048'}); // before
+await request.validate({'avatar': Rules.required().image().max(2048)}); // after
 ```
 
 **5. `final`, inferred local types, each type written once.** `var` is
