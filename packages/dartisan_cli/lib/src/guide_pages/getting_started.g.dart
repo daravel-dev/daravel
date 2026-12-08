@@ -80,6 +80,159 @@ dartisan make:job PublishPost
 Templates live in `dartisan_cli`; `stub:publish` copies them into `stubs/`
 so you can change them.
 
+## Strings or typed
+
+Daravel takes the strings Laravel taught you: middleware aliases, column and
+relation names, rule strings. Most of them also have a typed form, which
+Daravel provides (`Mw`, the `Rules` chain, the duration shorthand) or which
+`dartisan model:sync` writes into each model (`cols` and `rels`). Both forms
+are Daravel, and neither is deprecated. At run time a typed form is the string
+it stands for, so the SQL, the middleware and the validation errors are the
+same, and the two mix in one list or one query. What the typed form adds: the
+compiler checks it, the editor lists what fits after `Mw.`, `Post.cols.` or
+`Rules.required().`, and when a column or relation is renamed, `model:sync`
+writes the new token, so every place still using the old one stops compiling
+instead of failing when it runs.
+
+<!-- strings-and-typed-table -->
+
+| Task | Strings | Typed |
+| :-- | :-- | :-- |
+| Middleware | `['auth', 'throttle:60,1']` | `[Mw.auth(), Mw.throttleLimit(maxAttempts: 60)]` |
+| Conditions | `.where('published', true)` | `.where(Post.cols.published.eq(true))` |
+| Ordering | `.orderByDesc('id')` | `.orderByDesc(Post.cols.id)` |
+| Eager loading | `.with_(['posts.comments'])`, `.withCount('posts')` | `.with_([User.rels.posts.comments])`, `.withCount(User.rels.posts)` |
+| Validation | `'required\|email\|max:255'` | `Rules.required().email().max(255)` |
+| Durations | `const Duration(minutes: 10)` | `10.minutes` |
+
+More on each: [middleware](routing.md#middleware),
+[querying](database.md#querying), [typed relation
+paths](orm.md#typed-relation-paths), [validation](validation.md) and
+[time](helpers.md#time).
+
+Each pair below runs in `packages/daravel/test/docs/strings_and_typed_test.dart`,
+which checks that both forms send the same SQL with the same bindings, answer
+with the same statuses and validation errors, and keep a value for the same
+time. Middleware, as aliases and as `Mw` tokens:
+
+<!-- include: packages/daravel/test/docs/strings_and_typed_test.dart#strings-middleware -->
+```dart
+router.get('/feed', feed).middleware(['auth', 'throttle:60,1']);
+```
+<!-- /include -->
+
+<!-- include: packages/daravel/test/docs/strings_and_typed_test.dart#typed-middleware -->
+```dart
+router.get('/feed', feed).middleware([
+  Mw.auth(),
+  Mw.throttleLimit(maxAttempts: 60),
+]);
+```
+<!-- /include -->
+
+A query, with column names and with `Post.cols`:
+
+<!-- include: packages/daravel/test/docs/strings_and_typed_test.dart#strings-query -->
+```dart
+final posts = await Post.query()
+    .where('published', true)
+    .orderByDesc('id')
+    .get();
+```
+<!-- /include -->
+
+<!-- include: packages/daravel/test/docs/strings_and_typed_test.dart#typed-query -->
+```dart
+final posts = await Post.query()
+    .where(Post.cols.published.eq(true))
+    .orderByDesc(Post.cols.id)
+    .get();
+```
+<!-- /include -->
+
+Eager loading, with relation names and with `User.rels`:
+
+<!-- include: packages/daravel/test/docs/strings_and_typed_test.dart#strings-eager -->
+```dart
+final users = await User.query()
+    .with_(['posts.comments'])
+    .withCount('posts')
+    .get();
+```
+<!-- /include -->
+
+<!-- include: packages/daravel/test/docs/strings_and_typed_test.dart#typed-eager -->
+```dart
+final users = await User.query()
+    .with_([User.rels.posts.comments])
+    .withCount(User.rels.posts)
+    .get();
+```
+<!-- /include -->
+
+Validation, with rule strings and with the `Rules` chain:
+
+<!-- include: packages/daravel/test/docs/strings_and_typed_test.dart#strings-validation -->
+```dart
+final data = await request.validate({
+  'name': 'required|string|max:255',
+  'email': 'required|email|max:255',
+});
+```
+<!-- /include -->
+
+<!-- include: packages/daravel/test/docs/strings_and_typed_test.dart#typed-validation -->
+```dart
+final data = await request.validate({
+  'name': Rules.required().string().max(255),
+  'email': Rules.required().email().max(255),
+});
+```
+<!-- /include -->
+
+A duration, as a `Duration` and with the shorthand, which is not a constant
+(where Dart needs one, write `const Duration(...)`):
+
+<!-- include: packages/daravel/test/docs/strings_and_typed_test.dart#strings-duration -->
+```dart
+final stats = await Cache.remember(
+  'stats',
+  const Duration(minutes: 10),
+  Stats.compute,
+);
+```
+<!-- /include -->
+
+<!-- include: packages/daravel/test/docs/strings_and_typed_test.dart#typed-duration -->
+```dart
+final stats = await Cache.remember(
+  'stats',
+  10.minutes,
+  Stats.compute,
+);
+```
+<!-- /include -->
+
+Some APIs take only strings so far:
+
+- **On a model:** the relation name of `relatedQuery`, `related`,
+  `relationLoaded`, `loadMissing`, `attach`, `detach`, `sync`,
+  `syncWithoutDetaching`, `toggle` and `updateExistingPivot`, and the column
+  of `increment` and `decrement` (a token's `name` is its string:
+  `post.increment(Post.cols.views.name)`).
+- **On a model query:** the column of `whereIn`, `whereNotIn`, `whereNull`,
+  `whereNotNull`, `whereBetween`, `whereColumn`, `whereLike` and
+  `whereDate`/`whereYear`/`whereMonth`/`whereDay`. For the first five, pass a
+  typed condition to `where` instead: `inValues`, `notInValues`, `isNull()`,
+  `isNotNull()` and `between`. The column of `selectVector`,
+  `orderByVectorDistance` and `whereVectorSimilarTo` is a string too.
+- **`DB.table(...)` queries** have no model, so no `cols`: their columns are
+  strings, as in Laravel.
+- **Middleware that packages register** (`role`, `permission`, `session`,
+  `csrf`, `teobiefy`, ...) has no `Mw` token yet.
+- **`request.validate`** takes field names as strings; a form request names
+  its fields with `Field<T>` constants ([Typed input](validation.md#typed-input)).
+
 ## Inspecting the application
 
 ```bash
