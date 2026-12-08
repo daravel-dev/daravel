@@ -858,12 +858,14 @@ final class Score extends Model {
             '--check',
           ], workingDirectory: target);
           expect(names.exitCode, 0, reason: '${names.stdout}\n${names.stderr}');
-          // Generated mail, notifications and a form request (with its
-          // expectFormRequestTyped test) compile and pass in a new project.
+          // Generated mail, notifications, a form request (with its
+          // expectFormRequestTyped test) and a console command compile and
+          // pass in a new project.
           Generator(ProjectPaths.locate(target))
             ..mail('OrderShipped')
             ..notification('InvoicePaid')
-            ..request('StoreNote');
+            ..request('StoreNote')
+            ..command('PruneNotes');
           expect(
             File(
               p.join(target, 'test/unit/requests/store_note_request_test.dart'),
