@@ -5,11 +5,23 @@ All notable changes to the published Daravel packages (`daravel`, `daravel_test`
 `daravel_excel`, `daravel_log_viewer`, `daravel_pulse`, `daravel_payments`,
 `daravel_medialibrary`, `daravel_redis`, `daravel_sqlite`, `daravel_postgres`,
 `daravel_teorion`, `daravel_livekit`, `daravel_google`, `daravel_teobiefy`,
-`daravel_s3`, `daravel_scout`, `daravel_session`, `dartisan_cli`). Versions follow SemVer: breaking changes to the Dart API
+`daravel_s3`, `daravel_scout`, `daravel_session`, `daravel_mcp`,
+`daravel_horizon`, `daravel_reverb`, `daravel_reverb_client`,
+`daravel_lints_plugin`, `dartisan_cli`). Versions follow SemVer: breaking changes to the Dart API
 wait for a new major version, and Laravel-facing formats change only to
 match Laravel more closely.
 
 ## Unreleased
+
+The third release candidate of 1.28.0, for trying it before the release. To try it, name the version in `pubspec.yaml`: `^1.28.0-rc.3` for `daravel` and for every other Daravel package the application uses. These are the notes of 1.28.0 as they stand, those of 1.28.0-rc.1 and 1.28.0-rc.2 included.
+
+Since 1.28.0-rc.2 (under Fixed): a request that load shedding refuses without a body keeps its keep-alive connection, and a request sent with `Content-Length: 0` followed by a `Transfer-Encoding` other than exactly `chunked` no longer holds its in-flight slot until its whole body has arrived; `daravel_redis` closes a connection the server ended, so a process that lived through a reconnect exits after `Application.shutdown()` (#622). Also since 1.28.0-rc.2 (under Added and Changed): `dartisan_cli` exports `guidePages`; the welcome page of a new project has a new look and points to the docs MCP server at https://mcp.daravel.dev/mcp; `dartisan make:job` writes its backoff as `[10.seconds, 60.seconds]`; and the README of `daravel` on pub.dev now compiles and is run by the test suite.
+
+Since 1.28.0-rc.1, three fixes to `daravel_horizon` (under Fixed): the process of `dartisan horizon` ends once Horizon has stopped, `horizon:terminate --wait` ends for a supervisor embedded in a server, and a replaced worker no longer takes the pool of an `auto` supervisor past `maxProcesses`. The guide gains two pages, [Horizon](docs/guide/horizon.md) and [Upgrading to 1.28](docs/guide/upgrading.md), and the READMEs of `daravel_horizon` and `daravel_lints_plugin` are corrected.
+
+Five packages were published for the first time with 1.28.0-rc.1: `daravel_horizon` (queue supervisors after Laravel Horizon: worker isolates, auto-scaling, a dashboard), `daravel_reverb` (a Pusher-protocol WebSocket server of its own, after Laravel Reverb), `daravel_reverb_client` (a Pusher protocol client for Dart and Flutter, after Laravel Echo), `daravel_mcp` (Model Context Protocol servers, after `laravel/mcp`) and `daravel_lints_plugin` (the Daravel lint rules in the editor, as an analysis server plugin).
+
+The security fixes come first. Before upgrading an application, read "Upgrading can change what an application sees" under Changed.
 
 ### Added
 
