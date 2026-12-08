@@ -93,7 +93,7 @@ final class PublishPost extends Job {
 
   @override
   Future<void> handle(JobContext ctx) async {
-    final post = await Post.query().findOrFail(postId);
+    final post = await Post.findOrFail(postId);
     await post.update({'published': true});
   }
 }

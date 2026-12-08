@@ -430,7 +430,9 @@ final class Post extends Model {
     fillable: ['title', 'body', 'published'],
     casts: {'published': Cast.boolean},
     attributes: {'published': false},
-    scopes: {'published': (query, args) => query.where('published', true)},
+    scopes: {
+      'published': (query, args) => query.where(Post.cols.published.eq(true)),
+    },
   );
 
   @override
@@ -450,9 +452,18 @@ final class Post extends Model {
   ]) => query().where(column, operatorOrValue, value);
   // </dartisan:statics>
 
+  // <dartisan:accessors>
+  /// The columns of `posts`, for typed queries: `Post.cols.id`.
+  static const cols = (
+    id: ModelColumn<Post, int>('id'),
+    title: ModelColumn<Post, String>('title'),
+    body: ModelColumn<Post, String?>('body'),
+    published: ModelColumn<Post, bool>('published'),
+  );
   int get id => getAttr('id');
   String get title => getAttr('title');
   bool get published => getAttr('published');
+  // </dartisan:accessors>
 }
 ```
 <!-- /include -->
@@ -461,8 +472,13 @@ final class Post extends Model {
 because the database's default is not read back after an insert (see
 [Attributes](orm.md#attributes)). `dartisan make:model` writes the class
 with its `<dartisan:statics>` block (`Post.findOrFail`, `Post.create`,
-...), and `dartisan model:sync` regenerates the typed accessors from the
-table. Relations (`HasOne`,
+...), and `dartisan model:sync` writes the typed members from the table:
+the `cols` record of typed columns (`where(Post.cols.published.eq(true))`
+is `where('published', true)` with the column name and the value's type
+checked by the compiler), getters, setters and `createWith`, between
+`<dartisan:accessors>` markers. The example shows part of that region:
+`cols` without the timestamp columns, and three of the getters. Relations
+(`HasOne`,
 `HasMany`, `BelongsTo`, `BelongsToMany`, `HasManyThrough` and the
 [polymorphic ones](orm.md#polymorphic-relations)) are declared in
 `relations:` and eager loaded with `with_([...])` (`with` is a reserved
@@ -603,18 +619,17 @@ input that ends up in SQL is still guarded by bindings and the
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#query -->
 ```dart
-await Post.query().create({'title': 'Hello', 'published': true});
+await Post.create({'title': 'Hello', 'published': true});
 await DB.table('posts').insert({'title': 'Draft'});
 
-final published = await Post.query()
-    .where('published', true)
-    .orderByDesc('id')
+final published = await Post.where(Post.cols.published.eq(true))
+    .orderByDesc(Post.cols.id)
     .get();
 final titles = await DB.table('posts').orderBy('id').pluck('title');
 final count = await Post.query().scope('published').count();
 
 await DB.transaction(() async {
-  final post = await Post.query().findOrFail(1);
+  final post = await Post.findOrFail(1);
   await post.update({'title': 'Hello, Daravel'});
 });
 ```
@@ -670,7 +685,8 @@ names joined by dots (`email`, `users.id`), anything else throws an
 the SQL is the same as for the string:
 
 ```dart
-final column = SqlIdentifier(Config.get<String>('reports.sort')); // throws on 'id; DROP ...'
+// Throws an ArgumentError for 'id; DROP ...'.
+final column = SqlIdentifier(Config.get<String>('reports.sort'));
 await DB.table('users').orderBy(column).get();
 ```
 
@@ -737,7 +753,7 @@ await Schema.ensureVectorExtensionExists();
 await Schema.create('documents', (table) {
   table.id();
   table.vector('embedding', dimensions: 1536);
-  table.vectorIndex('embedding');              // HNSW, cosine
+  table.vectorIndex('embedding'); // HNSW, cosine
   table.tsvector('search').nullable();
 });
 
@@ -818,15 +834,17 @@ MySQL/MariaDB `1062`), as in Laravel, and like Laravel it is a 500 unless
 caught. The `unique` rule answers 422 before the insert; this exception
 covers two requests that both pass that check:
 
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#unique-violation -->
 ```dart
 try {
-  await User.query().create({'email': email, 'name': name});
+  await User.create({'email': email, 'name': name});
 } on UniqueConstraintViolationException {
   throw ValidationException.withMessages({
     'email': 'The email has already been taken.',
   });
 }
 ```
+<!-- /include -->
 
 `createOrFirst(attributes, values)` creates the row or, when another
 request created it first, returns that one; `firstOrCreate` and
@@ -887,7 +905,10 @@ connection, and on SQLite. For example, to log slow queries:
 ```dart
 DB.listen((query) {
   if (query.time > 100.milliseconds) {
-    Log.warning('Slow query', {'sql': query.sql, 'ms': query.time.inMilliseconds});
+    Log.warning('Slow query', {
+      'sql': query.sql,
+      'ms': query.time.inMilliseconds,
+    });
   }
 });
 ```
@@ -908,20 +929,23 @@ command and calls the handler once when the total passes the threshold:
 
 ```dart
 DB.whenQueryingForLongerThan(500.milliseconds, (query) {
-  Log.warning('Request spent over 500 ms in queries',
-      {'total_ms': DB.totalQueryDuration.inMilliseconds});
+  Log.warning('Request spent over 500 ms in queries', {
+    'total_ms': DB.totalQueryDuration.inMilliseconds,
+  });
 });
 ```
 
 `DB.withQueryCount` runs a callback and returns its result with the queries
 it ran, which turns an N+1 into a failing test:
 
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#query-count -->
 ```dart
 final (users, count, queries) = await DB.withQueryCount(
-  () => User.query().with_('posts').get(),
+  () => User.query().with_([User.rels.posts]).get(),
 );
 expect(count, 2); // users, then every post in one query
 ```
+<!-- /include -->
 
 `DB.listenTransactions` sees transactions begin and end. `poolWait` is how long
 one waited for a connection, which tells a small pool from a slow database, and
