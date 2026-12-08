@@ -62,7 +62,7 @@ sections:
       - { php: "(none)", dart: "request.param<PostId>('post', parse: PostId.parse); .withIds((ids) => ids.register<PostId>('post', PostId.parse))", symbol: IdParsers.register, note: "Daravel-only, opt-in: typed id parsers by route parameter name (bootstrap/ids.dart); a parser that throws answers 404." }
       - { php: "$request->expectsJson()", dart: "request.expectsJson", symbol: Request.expectsJson }
       - { php: "$request->cookie('theme') / ->cookies->all()", dart: "request.cookie('theme') / request.cookies", symbol: Request.cookie, note: "Decoded like $_COOKIE; EncryptCookies is not applied." }
-      - { php: "response(...)->withCookie(cookie('theme', 'dark', 60))", dart: "response.withCookie('theme', 'dark', maxAge: Duration(minutes: 60))", symbol: Response.withCookie, note: "Same Set-Cookie text as Symfony's Cookie." }
+      - { php: "response(...)->withCookie(cookie('theme', 'dark', 60))", dart: "response.withCookie('theme', 'dark', maxAge: 60.minutes)", symbol: Response.withCookie, note: "Same Set-Cookie text as Symfony's Cookie." }
       - { php: "response(...)->withoutCookie('theme') / Cookie::forget('theme')", dart: "response.withoutCookie('theme')", symbol: Response.withoutCookie }
       - { php: "response()->json($data, $status)", dart: "Response.json(data, status: status)", symbol: Response.json, note: "phpCompatible: true writes json_encode's bytes (\\/, \\u escapes, [] for an empty map)." }
       - { php: "Blade views ({{ $name }}, {!! $html !!})", dart: "div([user.name]) / raw(html) from package:daravel/html.dart", symbol: HtmlNode, note: "Typed builder, escaped by default; a separate import." }
@@ -136,7 +136,7 @@ sections:
   - name: Redis (daravel_redis)
     symbols:
       - { php: "Redis::command('HSET', [...])", dart: "await Redis.command(['HSET', ...])", symbol: Redis.command, async: true }
-      - { php: "Redis::throttle('key')->allow(10)->every(60)->then(fn, fn)", dart: "await Redis.throttle('key').allow(10).every(const Duration(seconds: 60)).then(() {...}, (e) {...})", symbol: Redis.throttle, async: true, note: "Laravel's DurationLimiter script and key: both count against one limit." }
+      - { php: "Redis::throttle('key')->allow(10)->every(60)->then(fn, fn)", dart: "await Redis.throttle('key').allow(10).every(60.seconds).then(() {...}, (e) {...})", symbol: Redis.throttle, async: true, note: "Laravel's DurationLimiter script and key: both count against one limit." }
       - { php: "Redis::funnel('key')->limit(3)->then(fn, fn)", dart: "await Redis.funnel('key').limit(3).then(() {...}, (e) {...})", symbol: Redis.funnel, async: true, note: "Laravel's ConcurrencyLimiter script and slot keys." }
       - { php: "Redis::publish($channel, $message)", dart: "await Redis.publish(channel, message)", symbol: Redis.publish, async: true }
       - { php: "Redis::subscribe([...], fn ($message) => ...)", dart: "Redis.subscribe([...]).messages.listen(...)", symbol: Redis.subscribe, note: "Subscribes again after the connection drops." }
@@ -375,7 +375,7 @@ sections:
       - { php: "Event::listen(TransactionCommitted::class, fn)", dart: "Event.listen<TransactionCommitted>(fn)", symbol: TransactionCommitted }
       - { php: "DB::listen(...) for transactions", dart: "DB.listenTransactions((e) {...})", symbol: DB.listenTransactions, note: "with poolWait" }
       - { php: "DB::listen(fn (QueryExecuted $q) => ...)", dart: "DB.listen((QueryExecuted q) {...})", symbol: DB.listen }
-      - { php: "DB::whenQueryingForLongerThan(500, fn)", dart: "DB.whenQueryingForLongerThan(const Duration(milliseconds: 500), (q) {...})", symbol: DB.whenQueryingForLongerThan, note: "Total per request, job or command; once." }
+      - { php: "DB::whenQueryingForLongerThan(500, fn)", dart: "DB.whenQueryingForLongerThan(500.milliseconds, (q) {...})", symbol: DB.whenQueryingForLongerThan, note: "Total per request, job or command; once." }
       - { php: "(none)", dart: "DB_IDLE_TRANSACTION_TIMEOUT=15", symbol: PostgresDriver.idleTransactionTimeout, note: "Daravel-only: the server ends a session idle inside a transaction this long (PostgreSQL, MariaDB; MySQL has no such setting)." }
       - { php: "(none)", dart: "DB.manager.openSessions(); (driver as SessionTerminatingDriver).terminateSession(id)", symbol: SessionTerminatingDriver.terminateSession, async: true, note: "Daravel-only: ends the server session of a connection left inside a transaction (pg_terminate_backend, KILL CONNECTION), for supervisors that kill isolates." }
       - { php: "(none)", dart: "app.overrideEnv({...}) before app.boot()", symbol: Application.overrideEnv, note: "Daravel-only: environment overrides for a host given a built Application (a worker isolate, a test harness); they win over withEnv." }
@@ -568,7 +568,7 @@ sections:
       - { php: "->assertOk() / assertCreated() / assertUnprocessable()", dart: ".assertOk() / .assertCreated() / .assertUnprocessable()", symbol: TestResponse.assertUnprocessable }
       - { php: "->assertJsonPath('data.id', 1)", dart: ".assertJsonPath('data.id', 1)", symbol: TestResponse.assertJsonPath }
       - { php: "use RefreshDatabase;", dart: "refreshDatabase(() => app)", symbol: refreshDatabase }
-      - { php: "$this->freezeTime() / travel(5)->minutes()", dart: "freezeTime() / travel(Duration(minutes: 5))", symbol: freezeTime }
+      - { php: "$this->freezeTime() / travel(5)->minutes()", dart: "freezeTime() / travel(5.minutes)", symbol: freezeTime }
 
 middlewareAliases:
   auth: auth

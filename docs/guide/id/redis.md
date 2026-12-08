@@ -1,4 +1,4 @@
-<!-- source: redis.md sha256:e37bc649b7dd -->
+<!-- source: redis.md sha256:98c7f63f9131 -->
 # Redis
 
 Di satu server, Daravel tidak membutuhkan Redis: isolate coordinator
@@ -156,7 +156,7 @@ tidak dibaca keluar lebih dulu.
 ## Cache tags
 
 ```dart
-await Cache.tags(['people', 'artists']).put('John', john, ttl: const Duration(hours: 1));
+await Cache.tags(['people', 'artists']).put('John', john, ttl: 60.minutes);
 await Cache.tags(['people']).flush();
 ```
 
@@ -220,7 +220,7 @@ berbagi satu koneksi `XREAD BLOCK`.
 ## Facade `Redis`
 
 ```dart
-await Redis.set('greeting', 'halo', ttl: const Duration(minutes: 5));
+await Redis.set('greeting', 'halo', ttl: 5.minutes);
 final greeting = await Redis.get('greeting');
 await Redis.command(['HSET', 'user:7', 'name', 'Ana']);
 final [name, ttl] = await Redis.connection().pipeline([
@@ -243,11 +243,11 @@ Channel ber-shard harus berbagi hash slot (`{orders}:created`,
 
 ```dart
 // Paling banyak 10 per menit, dihitung bersama Redis::throttle('reports') dari Laravel
-await Redis.throttle('reports').allow(10).every(const Duration(minutes: 1))
+await Redis.throttle('reports').allow(10).every(60.seconds)
     .then(() => sendReport(), (error) => releaseLater());
 
 // Paling banyak 3 sekaligus (Redis::funnel dari Laravel)
-await Redis.funnel('imports').limit(3).block(const Duration(seconds: 5))
+await Redis.funnel('imports').limit(3).block(5.seconds)
     .then(() => runImport());
 ```
 

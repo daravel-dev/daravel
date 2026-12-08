@@ -153,7 +153,7 @@ first.
 ## Cache tags
 
 ```dart
-await Cache.tags(['people', 'artists']).put('John', john, ttl: const Duration(hours: 1));
+await Cache.tags(['people', 'artists']).put('John', john, ttl: 60.minutes);
 await Cache.tags(['people']).flush();
 ```
 
@@ -213,7 +213,7 @@ channel in an isolate shares one `XREAD BLOCK` connection.
 ## The `Redis` facade
 
 ```dart
-await Redis.set('greeting', 'halo', ttl: const Duration(minutes: 5));
+await Redis.set('greeting', 'halo', ttl: 5.minutes);
 final greeting = await Redis.get('greeting');
 await Redis.command(['HSET', 'user:7', 'name', 'Ana']);
 final [name, ttl] = await Redis.connection().pipeline([
@@ -235,11 +235,11 @@ channels must share a hash slot (`{orders}:created`, `{orders}:paid`).
 
 ```dart
 // At most 10 per minute, counted with Laravel's Redis::throttle('reports')
-await Redis.throttle('reports').allow(10).every(const Duration(minutes: 1))
+await Redis.throttle('reports').allow(10).every(60.seconds)
     .then(() => sendReport(), (error) => releaseLater());
 
 // At most 3 at a time (Laravel's Redis::funnel)
-await Redis.funnel('imports').limit(3).block(const Duration(seconds: 5))
+await Redis.funnel('imports').limit(3).block(5.seconds)
     .then(() => runImport());
 ```
 

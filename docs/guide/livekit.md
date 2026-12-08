@@ -44,7 +44,7 @@ router.post('/classes/{id}/join', (request) async {
   final token = await Livekit.token(
     identity: user.uuid,
     name: user.name,
-    ttl: const Duration(hours: 2),
+    ttl: 2.hours,
     video: VideoGrant(roomJoin: true, room: 'class-7a', roomAdmin: user.isTeacher),
   ).toJwt();
   return {'token': token, 'url': Livekit.config.url};

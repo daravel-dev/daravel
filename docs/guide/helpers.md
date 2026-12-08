@@ -63,8 +63,11 @@ post.createdAt.diffForHumans();                     // 5 minutes ago
 post.createdAt.diffForHumans(locale: 'id');         // 5 menit yang lalu
 ```
 
-- `5.seconds`, `10.minutes`, `2.hours`, `7.days`, `2.weeks` are durations;
-  `.fromNow` and `.ago` turn them into dates.
+- `500.milliseconds`, `5.seconds`, `10.minutes`, `2.hours`, `7.days`,
+  `2.weeks` are durations; `.fromNow` and `.ago` turn them into dates.
+  They are getters, not constants: where Dart needs a constant (a default
+  parameter value, a `const` constructor or collection, an annotation),
+  write `const Duration(seconds: 5)`.
 - On a `DateTime`: `isPast`, `isFuture`, `isToday`, `startOfDay`,
   `endOfDay` and `diffForHumans({other, locale})`.
 - Calendar math as Carbon: `addMonths`/`subMonths` and `addYears`/`subYears`

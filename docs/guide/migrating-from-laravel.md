@@ -329,7 +329,7 @@ Laravel 8.83 application on MariaDB:
   // Laravel: Cache::remember('config.is_sqd', 600, fn () => ...)
   final isSqd = await Cache.remember<bool>(
     'config.is_sqd',
-    const Duration(minutes: 10),
+    10.minutes,
     () => Setting.query().where('key', 'is_sqd').exists(),
   );
   // Laravel: RateLimiter::tooManyAttempts('places:'.$ip, 5)

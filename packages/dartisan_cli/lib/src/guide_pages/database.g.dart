@@ -622,7 +622,7 @@ cannot, so two rules keep it safe:
 
 A transaction holds its connection until it ends, so a body waiting on a
 slow external call can empty the pool. `DB.transaction(fn, timeout:
-Duration(seconds: 10))` gives up a body still running after that time: its
+10.seconds)` gives up a body still running after that time: its
 work rolls back, the connection goes back to the pool, and the call throws
 `TransactionTimeoutException` (never retried), as does any later query of
 that body, including a nested `DB.transaction` (its savepoints end with the
@@ -869,7 +869,7 @@ connection, and on SQLite. For example, to log slow queries:
 
 ```dart
 DB.listen((query) {
-  if (query.time > const Duration(milliseconds: 100)) {
+  if (query.time > 100.milliseconds) {
     Log.warning('Slow query', {'sql': query.sql, 'ms': query.time.inMilliseconds});
   }
 });
@@ -890,7 +890,7 @@ For a time budget rather than single slow queries, Laravel's
 command and calls the handler once when the total passes the threshold:
 
 ```dart
-DB.whenQueryingForLongerThan(const Duration(milliseconds: 500), (query) {
+DB.whenQueryingForLongerThan(500.milliseconds, (query) {
   Log.warning('Request spent over 500 ms in queries',
       {'total_ms': DB.totalQueryDuration.inMilliseconds});
 });

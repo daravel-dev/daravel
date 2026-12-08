@@ -325,7 +325,7 @@ void main() {
       // #region cache-events-queue
       final total = await Cache.remember(
         'posts.count',
-        const Duration(minutes: 5),
+        5.minutes,
         () => Post.query().count(),
       );
 

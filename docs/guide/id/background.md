@@ -1,11 +1,11 @@
-<!-- source: background.md sha256:2b7c153a579b -->
+<!-- source: background.md sha256:39ea22ccdcda -->
 # Cache, event, queue, dan penjadwalan
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#cache-events-queue -->
 ```dart
 final total = await Cache.remember(
   'posts.count',
-  const Duration(minutes: 5),
+  5.minutes,
   () => Post.query().count(),
 );
 
@@ -330,7 +330,7 @@ sudah hangat, lalu mengembalikan hasilnya sesuai urutan. Ini adalah facade
 final [users, orders] = await Concurrency.run<int>([
   () => countLines(userFile),
   () => countLines(orderFile),
-], timeout: const Duration(seconds: 30));
+], timeout: 30.seconds);
 ```
 
 Semua task tetap berjalan. Setelah itu kegagalan pertama menurut posisi dilempar
@@ -451,7 +451,7 @@ menampilkan jadwal berikutnya dalam zona itu.
 ```dart
 schedule.command('reports:send').dailyAt('08:00').timezone('Asia/Jakarta');
 schedule.job(const Digest()).dailyAt('09:00').timezone('America/New_York');
-schedule.call(sync).hourly().timezone(const Duration(hours: 7)); // offset tetap
+schedule.call(sync).hourly().timezone(7.hours); // offset tetap
 ```
 
 Zona IANA mengikuti daylight saving time seperti Laravel: waktu yang
