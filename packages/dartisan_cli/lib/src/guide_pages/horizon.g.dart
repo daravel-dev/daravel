@@ -140,9 +140,9 @@ name is added. `waits:` gives queues their target wait.
       ),
     ],
   },
-  waits: const {
-    'database:high': Duration(seconds: 15),
-    'database:default': Duration(seconds: 60),
+  waits: {
+    'database:high': 15.seconds,
+    'database:default': 60.seconds,
   },
 )
 ```

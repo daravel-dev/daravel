@@ -4,7 +4,7 @@
 ```dart
 final total = await Cache.remember(
   'posts.count',
-  const Duration(minutes: 5),
+  5.minutes,
   () => Post.query().count(),
 );
 
@@ -310,7 +310,7 @@ starting a process per task.
 final [users, orders] = await Concurrency.run<int>([
   () => countLines(userFile),
   () => countLines(orderFile),
-], timeout: const Duration(seconds: 30));
+], timeout: 30.seconds);
 ```
 
 Every task runs. Then the first failure, by position, is rethrown with its stack
@@ -419,7 +419,7 @@ upgrading never moves existing schedules, and `dartisan doctor` warns when
 ```dart
 schedule.command('reports:send').dailyAt('08:00').timezone('Asia/Jakarta');
 schedule.job(const Digest()).dailyAt('09:00').timezone('America/New_York');
-schedule.call(sync).hourly().timezone(const Duration(hours: 7)); // fixed offset
+schedule.call(sync).hourly().timezone(7.hours); // fixed offset
 ```
 
 IANA zones follow daylight saving time as Laravel does: a time skipped when

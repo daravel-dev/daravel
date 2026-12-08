@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/responses.md`.
 const String pageIdResponses =
-    r'''<!-- source: responses.md sha256:2eb86274739e -->
+    r'''<!-- source: responses.md sha256:2a3f79dbd268 -->
 # Respons dan resource
 
 Handler bisa mengembalikan `Response.json(data, status: 201)`,
@@ -24,14 +24,15 @@ atau menandatangani body yang dulu dikirim endpoint Laravel.
 ```dart
 final theme = request.cookie('theme', 'light');
 return Response.json({'theme': theme})
-    .withCookie('theme', 'dark', maxAge: const Duration(days: 30))
+    .withCookie('theme', 'dark', maxAge: 30.days)
     .withoutCookie('legacy');
 ```
 
 `request.cookies` berisi semua cookie, di-decode seperti `$_COOKIE` di PHP.
 `withCookie` menambahkan header `Set-Cookie` dengan format yang dikirim
 Laravel, dengan default Laravel (`path=/`, `httponly`, `samesite=lax`);
-tanpa `maxAge`, cookie berlaku selama sesi browser. Nilai dikirim apa
+tanpa `maxAge`, cookie berlaku selama sesi browser (`30.days` adalah
+singkatan durasi Daravel, lihat [Helper](helpers.md#waktu)). Nilai dikirim apa
 adanya: middleware `EncryptCookies` dari Laravel belum punya padanan,
 sehingga cookie yang dienkripsi Laravel terbaca sebagai payload
 terenkripsinya.
@@ -391,7 +392,7 @@ Laravel, atau berikan `endStreamWith: null` agar tidak mengirim apa pun.
 r.get('/api/orders/{id}/status', (request) async {
   final id = request.param<int>('id');
   return Response.sse(
-    Stream.periodic(const Duration(seconds: 2), (_) => id)
+    Stream.periodic(2.seconds, (_) => id)
         .asyncMap((id) async => (await Order.find(id))?.toJson())
         .take(30),
   );

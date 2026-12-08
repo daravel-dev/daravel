@@ -62,7 +62,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `(none)` | `request.param<PostId>('post', parse: PostId.parse); .withIds((ids) => ids.register<PostId>('post', PostId.parse))` | Daravel-only, opt-in: typed id parsers by route parameter name (bootstrap/ids.dart); a parser that throws answers 404. |
 | `$request->expectsJson()` | `request.expectsJson` |  |
 | `$request->cookie('theme') / ->cookies->all()` | `request.cookie('theme') / request.cookies` | Decoded like $_COOKIE; EncryptCookies is not applied. |
-| `response(...)->withCookie(cookie('theme', 'dark', 60))` | `response.withCookie('theme', 'dark', maxAge: Duration(minutes: 60))` | Same Set-Cookie text as Symfony's Cookie. |
+| `response(...)->withCookie(cookie('theme', 'dark', 60))` | `response.withCookie('theme', 'dark', maxAge: 60.minutes)` | Same Set-Cookie text as Symfony's Cookie. |
 | `response(...)->withoutCookie('theme') / Cookie::forget('theme')` | `response.withoutCookie('theme')` |  |
 | `response()->json($data, $status)` | `Response.json(data, status: status)` | phpCompatible: true writes json_encode's bytes (\/, \u escapes, [] for an empty map). |
 | `Blade views ({{ $name }}, {!! $html !!})` | `div([user.name]) / raw(html) from package:daravel/html.dart` | Typed builder, escaped by default; a separate import. |
@@ -145,7 +145,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | Laravel | Daravel | Notes |
 | :-- | :-- | :-- |
 | `Redis::command('HSET', [...])` | `await Redis.command(['HSET', ...])` | **async** |
-| `Redis::throttle('key')->allow(10)->every(60)->then(fn, fn)` | `await Redis.throttle('key').allow(10).every(const Duration(seconds: 60)).then(() {...}, (e) {...})` | **async**; Laravel's DurationLimiter script and key: both count against one limit. |
+| `Redis::throttle('key')->allow(10)->every(60)->then(fn, fn)` | `await Redis.throttle('key').allow(10).every(60.seconds).then(() {...}, (e) {...})` | **async**; Laravel's DurationLimiter script and key: both count against one limit. |
 | `Redis::funnel('key')->limit(3)->then(fn, fn)` | `await Redis.funnel('key').limit(3).then(() {...}, (e) {...})` | **async**; Laravel's ConcurrencyLimiter script and slot keys. |
 | `Redis::publish($channel, $message)` | `await Redis.publish(channel, message)` | **async** |
 | `Redis::subscribe([...], fn ($message) => ...)` | `Redis.subscribe([...]).messages.listen(...)` | Subscribes again after the connection drops. |
@@ -412,7 +412,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `Event::listen(TransactionCommitted::class, fn)` | `Event.listen<TransactionCommitted>(fn)` |  |
 | `DB::listen(...) for transactions` | `DB.listenTransactions((e) {...})` | with poolWait |
 | `DB::listen(fn (QueryExecuted $q) => ...)` | `DB.listen((QueryExecuted q) {...})` |  |
-| `DB::whenQueryingForLongerThan(500, fn)` | `DB.whenQueryingForLongerThan(const Duration(milliseconds: 500), (q) {...})` | Total per request, job or command; once. |
+| `DB::whenQueryingForLongerThan(500, fn)` | `DB.whenQueryingForLongerThan(500.milliseconds, (q) {...})` | Total per request, job or command; once. |
 | `(none)` | `DB_IDLE_TRANSACTION_TIMEOUT=15` | Daravel-only: the server ends a session idle inside a transaction this long (PostgreSQL, MariaDB; MySQL has no such setting). |
 | `(none)` | `DB.manager.openSessions(); (driver as SessionTerminatingDriver).terminateSession(id)` | **async**; Daravel-only: ends the server session of a connection left inside a transaction (pg_terminate_backend, KILL CONNECTION), for supervisors that kill isolates. |
 | `(none)` | `app.overrideEnv({...}) before app.boot()` | Daravel-only: environment overrides for a host given a built Application (a worker isolate, a test harness); they win over withEnv. |
@@ -623,7 +623,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `->assertOk() / assertCreated() / assertUnprocessable()` | `.assertOk() / .assertCreated() / .assertUnprocessable()` |  |
 | `->assertJsonPath('data.id', 1)` | `.assertJsonPath('data.id', 1)` |  |
 | `use RefreshDatabase;` | `refreshDatabase(() => app)` |  |
-| `$this->freezeTime() / travel(5)->minutes()` | `freezeTime() / travel(Duration(minutes: 5))` |  |
+| `$this->freezeTime() / travel(5)->minutes()` | `freezeTime() / travel(5.minutes)` |  |
 
 ## Middleware aliases
 

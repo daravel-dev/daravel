@@ -1,4 +1,4 @@
-<!-- source: helpers.md sha256:4f60b2e10ef7 -->
+<!-- source: helpers.md sha256:e6858b0c0bc8 -->
 # String, helper, dan koleksi
 
 Utilitas sehari-hari Laravel, dengan nama dan semantik yang sama sejauh
@@ -66,8 +66,11 @@ post.createdAt.diffForHumans();                     // 5 minutes ago
 post.createdAt.diffForHumans(locale: 'id');         // 5 menit yang lalu
 ```
 
-- `5.seconds`, `10.minutes`, `2.hours`, `7.days`, `2.weeks` adalah durasi;
-  `.fromNow` dan `.ago` mengubahnya menjadi tanggal.
+- `500.milliseconds`, `5.seconds`, `10.minutes`, `2.hours`, `7.days`,
+  `2.weeks` adalah durasi; `.fromNow` dan `.ago` mengubahnya menjadi
+  tanggal. Semuanya getter, bukan konstanta: di tempat Dart memerlukan
+  konstanta (nilai default parameter, constructor atau koleksi `const`,
+  anotasi), tulis `const Duration(seconds: 5)`.
 - Pada `DateTime`: `isPast`, `isFuture`, `isToday`, `startOfDay`,
   `endOfDay`, dan `diffForHumans({other, locale})`.
 - Perhitungan kalender seperti Carbon: `addMonths`/`subMonths` dan

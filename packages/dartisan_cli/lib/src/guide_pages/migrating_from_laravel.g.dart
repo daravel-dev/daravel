@@ -334,7 +334,7 @@ Laravel 8.83 application on MariaDB:
   // Laravel: Cache::remember('config.maintenance_banner', 600, fn () => ...)
   final showMaintenanceBanner = await Cache.remember<bool>(
     'config.maintenance_banner',
-    const Duration(minutes: 10),
+    10.minutes,
     () => Setting.query().where('key', 'maintenance_banner').exists(),
   );
   // Laravel: RateLimiter::tooManyAttempts('places:'.$ip, 5)

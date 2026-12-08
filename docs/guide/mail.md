@@ -241,7 +241,7 @@ so the request does not wait for it:
 
 ```dart
 await Mail.to(user).queue(OrderShipped(order));
-await Mail.to(user).later(const Duration(minutes: 10), Reminder(order));
+await Mail.to(user).later(10.minutes, Reminder(order));
 
 // Or make the class itself queued, as Laravel's ShouldQueue does:
 final class OrderShipped extends Mailable with ShouldQueue {

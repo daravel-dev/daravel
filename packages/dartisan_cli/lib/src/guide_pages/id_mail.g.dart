@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/mail.md`.
-const String pageIdMail = r"""<!-- source: mail.md sha256:4a7b91e23300 -->
+const String pageIdMail = r"""<!-- source: mail.md sha256:a8f80126a127 -->
 # Mail dan notifikasi
 
 `Mail` mengirim email lewat SMTP (atau transport lain) dan `Notifications`
@@ -250,7 +250,7 @@ queue agar request tidak perlu menunggunya:
 
 ```dart
 await Mail.to(user).queue(OrderShipped(order));
-await Mail.to(user).later(const Duration(minutes: 10), Reminder(order));
+await Mail.to(user).later(10.minutes, Reminder(order));
 
 // Atau jadikan kelasnya sendiri masuk queue, seperti ShouldQueue di Laravel:
 final class OrderShipped extends Mailable with ShouldQueue {
