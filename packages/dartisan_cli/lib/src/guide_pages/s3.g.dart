@@ -65,14 +65,18 @@ Every `Disk` method works on the bucket, with the same results as on a
 local disk (the package runs one contract test suite against `LocalDisk`,
 `MemoryDisk` and `S3Disk`):
 
+<!-- include: packages/daravel_s3/test/guide_examples_test.dart#s3-disk -->
 ```dart
-await Storage.disk('s3').put('avatars/${user.id}.png', bytes);
-final png = await Storage.disk('s3').getBytes('avatars/${user.id}.png');
+await Storage.disk('s3').put('avatars/$userId.png', bytes);
+final png = await Storage.disk('s3').getBytes('avatars/$userId.png');
 
-await Storage.disk('s3').copy('a.pdf', 'archive/a.pdf'); // copied inside S3
-await Storage.disk('s3').delete(['old/1.txt', 'old/2.txt']); // one request per 1000
+// Copied inside S3: the bytes do not pass through the server.
+await Storage.disk('s3').copy('a.pdf', 'archive/a.pdf');
+// One request per 1000 paths.
+await Storage.disk('s3').delete(['old/1.txt', 'old/2.txt']);
 final files = await Storage.disk('s3').allFiles('reports');
 ```
+<!-- /include -->
 
 Objects are stored with a `Content-Type` from their extension, so a browser
 opening their URL renders them. Directories are key prefixes;
@@ -91,22 +95,31 @@ one part is sent as a single `PUT`; a longer one becomes a multipart upload,
 which is aborted if the stream fails, so a 2 GB recording never sits in
 RAM. Uploaded files are stored this way, from their temporary file:
 
+<!-- include: packages/daravel_s3/test/guide_examples_test.dart#s3-recordings -->
 ```dart
-router.post('/recordings', (request) async {
-  final video = await request.file('video');
-  final path = await video!.store('recordings', disk: 's3');
-  return {'path': path};
-});
+// routes/api.dart
+void recordingRoutes(Router router) {
+  router.post('/recordings', (request) async {
+    final data = await request.validate({'video': Rules.required().file()});
+    final path = await data.file('video').store('recordings', disk: 's3');
+    return {'path': path};
+  });
+}
 ```
+<!-- /include -->
+
+A request without a `video` file answers 422.
 
 `readStream` hands the download to the response as it arrives:
 
+<!-- include: packages/daravel_s3/test/guide_examples_test.dart#s3-stream -->
 ```dart
 return Response.stream(
   Storage.disk('s3').readStream('recordings/$id.mp4'),
   contentType: 'video/mp4',
 );
 ```
+<!-- /include -->
 
 ## Temporary URLs
 
@@ -114,6 +127,7 @@ A temporary (presigned) URL lets a client download a private object straight
 from the bucket until it expires (at most seven days), without the bytes
 passing through your server:
 
+<!-- include: packages/daravel_s3/test/guide_examples_test.dart#s3-temporary-url -->
 ```dart
 final url = Storage.disk('s3').temporaryUrl(
   'invoices/1029.pdf',
@@ -121,6 +135,7 @@ final url = Storage.disk('s3').temporaryUrl(
   responseContentDisposition: 'attachment; filename="invoice-1029.pdf"',
 );
 ```
+<!-- /include -->
 
 The expiry follows Daravel's clock, so `Clock.fake()` in a test fixes it.
 
@@ -129,17 +144,22 @@ The expiry follows Daravel's clock, so `Clock.fake()` in a test fixes it.
 For large uploads, a client asks your server for a presigned `PUT` and sends
 the file straight to the bucket:
 
+<!-- include: packages/daravel_s3/test/guide_examples_test.dart#s3-upload-url -->
 ```dart
-router.post('/api/uploads', (request) async {
-  final path = 'materials/${Str.uuid()}.mp4';
-  final upload = Storage.disk('s3').temporaryUploadUrl(
-    path,
-    expiration: 15.minutes.fromNow,
-    contentType: 'video/mp4',
-  );
-  return {'path': path, ...upload.toJson()}; // method, url, headers
-});
+// routes/api.dart
+void directUploadRoutes(Router router) {
+  router.post('/uploads', (_) {
+    final path = 'materials/${Str.uuid()}.mp4';
+    final upload = Storage.disk('s3').temporaryUploadUrl(
+      path,
+      expiration: 15.minutes.fromNow,
+      contentType: 'video/mp4',
+    );
+    return {'path': path, ...upload.toJson()}; // method, url, headers
+  });
+}
 ```
+<!-- /include -->
 
 The client sends the file with exactly the returned `headers`:
 
@@ -159,18 +179,23 @@ instead (S3's POST policy). The policy is signed, and S3 checks its
 conditions on upload: a file over `maxSize`, a content type that does not
 start with `contentTypePrefix`, or any changed field is refused.
 
+<!-- include: packages/daravel_s3/test/guide_examples_test.dart#s3-upload-form -->
 ```dart
-router.post('/api/uploads', (request) async {
-  final path = 'materials/${Str.uuid()}.mp4';
-  final form = Storage.disk('s3').temporaryUploadForm(
-    path,
-    expiration: 15.minutes.fromNow,
-    maxSize: 500 * 1024 * 1024, // 500 MB
-    contentTypePrefix: 'video/', // or contentType: 'video/mp4', exactly
-  );
-  return {'path': path, ...form.toJson()}; // method, url, fields
-});
+// routes/api.dart
+void formUploadRoutes(Router router) {
+  router.post('/uploads', (_) {
+    final path = 'materials/${Str.uuid()}.mp4';
+    final form = Storage.disk('s3').temporaryUploadForm(
+      path,
+      expiration: 15.minutes.fromNow,
+      maxSize: 500 * 1024 * 1024, // 500 MB
+      contentTypePrefix: 'video/', // or contentType: 'video/mp4', exactly
+    );
+    return {'path': path, ...form.toJson()}; // method, url, fields
+  });
+}
 ```
+<!-- /include -->
 
 The client sends `fields` unchanged as `multipart/form-data` to `url`, adds
 `Content-Type` when a prefix was given, and puts the file last, in a field
@@ -195,13 +220,16 @@ a fake too and return a placeholder
 (`/storage/s3/<path>?expiration=<unix time>`), so routes that hand out URLs
 can be tested without a network:
 
+<!-- include: packages/daravel_s3/test/guide_examples_test.dart#s3-testing -->
 ```dart
 final disk = Storage.fake('s3');
-final response = (await client.post('/api/uploads')).assertOk();
-final body = response.json! as Map<String, Object?>;
-expect(body['url'], startsWith('/storage/s3/materials/'));
-disk.assertMissing(body['path']! as String); // the client uploads it
+final response = await client.post('/api/uploads');
+response.assertOk();
+final path = response.jsonMap['path'].toString();
+expect(response.jsonMap['url'], startsWith('/storage/s3/$path?'));
+disk.assertMissing(path); // the client uploads it
 ```
+<!-- /include -->
 
 Against a real server, the package's integration suite runs on RustFS in
 CI, or on any S3-compatible server:

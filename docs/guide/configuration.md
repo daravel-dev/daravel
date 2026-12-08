@@ -31,13 +31,16 @@ Each module reads its variables into a typed section (`AppConfig`,
 debug mode in production, a malformed `APP_KEY` or an unknown
 `DB_CONNECTION` stop the application with a clear message.
 
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#config-read -->
 ```dart
-final app = Config.section<AppConfig>();      // typed
-final name = Config.get<String>('app.name');  // dot notation, like config()
+final app = Config.section<AppConfig>(); // typed
+final name = Config.get<String>('app.name'); // dot notation, like config()
 ```
+<!-- /include -->
 
 Your own settings get a section too:
 
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#config-section -->
 ```dart
 final class BillingConfig implements ConfigSection {
   BillingConfig(this.currency, this.trialDays);
@@ -54,12 +57,22 @@ final class BillingConfig implements ConfigSection {
   String get key => 'billing';
 
   @override
-  Map<String, Object?> toMap() => {'currency': currency, 'trial_days': trialDays};
+  Map<String, Object?> toMap() => {
+    'currency': currency,
+    'trial_days': trialDays,
+  };
 }
-
-// bootstrap/app.dart
-Application.configure(basePath: '.').withConfig(BillingConfig.fromEnv);
 ```
+<!-- /include -->
+
+Register it in `bootstrap/app.dart`, and read it with
+`Config.section<BillingConfig>()`:
+
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#config-register -->
+```dart
+.withConfig(BillingConfig.fromEnv)
+```
+<!-- /include -->
 
 `Env` has typed readers: `string`, `integer`, `boolean`, `duration`
 (`30s`, `5m`, `500ms`), `list`, `url` and `enumValue`. Configuration is

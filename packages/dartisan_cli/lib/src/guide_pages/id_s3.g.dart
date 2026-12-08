@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/s3.md`.
-const String pageIdS3 = r'''<!-- source: s3.md sha256:2eb6fbe5318c -->
+const String pageIdS3 = r'''<!-- source: s3.md sha256:21c4b2b2a20e -->
 # Penyimpanan S3
 
 Container di Cloud Run, Fargate, Kubernetes, atau Fly.io kehilangan disk-nya
@@ -68,14 +68,18 @@ Semua method `Disk` bekerja pada bucket, dengan hasil yang sama seperti pada
 disk lokal (paket ini menjalankan satu suite tes kontrak terhadap
 `LocalDisk`, `MemoryDisk`, dan `S3Disk`):
 
+<!-- include: packages/daravel_s3/test/guide_examples_test.dart#s3-disk -->
 ```dart
-await Storage.disk('s3').put('avatars/${user.id}.png', bytes);
-final png = await Storage.disk('s3').getBytes('avatars/${user.id}.png');
+await Storage.disk('s3').put('avatars/$userId.png', bytes);
+final png = await Storage.disk('s3').getBytes('avatars/$userId.png');
 
-await Storage.disk('s3').copy('a.pdf', 'archive/a.pdf'); // disalin di dalam S3
-await Storage.disk('s3').delete(['old/1.txt', 'old/2.txt']); // satu request per 1000
+// Copied inside S3: the bytes do not pass through the server.
+await Storage.disk('s3').copy('a.pdf', 'archive/a.pdf');
+// One request per 1000 paths.
+await Storage.disk('s3').delete(['old/1.txt', 'old/2.txt']);
 final files = await Storage.disk('s3').allFiles('reports');
 ```
+<!-- /include -->
 
 Objek disimpan dengan `Content-Type` sesuai ekstensinya, sehingga browser
 yang membuka URL-nya langsung menampilkannya. Direktori adalah prefix key;
@@ -96,22 +100,31 @@ menjadi multipart upload, yang dibatalkan bila stream-nya gagal, sehingga
 rekaman 2 GB tidak pernah menumpuk di RAM. File yang di-upload disimpan
 dengan cara ini, langsung dari file sementaranya:
 
+<!-- include: packages/daravel_s3/test/guide_examples_test.dart#s3-recordings -->
 ```dart
-router.post('/recordings', (request) async {
-  final video = await request.file('video');
-  final path = await video!.store('recordings', disk: 's3');
-  return {'path': path};
-});
+// routes/api.dart
+void recordingRoutes(Router router) {
+  router.post('/recordings', (request) async {
+    final data = await request.validate({'video': Rules.required().file()});
+    final path = await data.file('video').store('recordings', disk: 's3');
+    return {'path': path};
+  });
+}
 ```
+<!-- /include -->
+
+Request tanpa file `video` dijawab 422.
 
 `readStream` meneruskan unduhan ke response sambil datanya tiba:
 
+<!-- include: packages/daravel_s3/test/guide_examples_test.dart#s3-stream -->
 ```dart
 return Response.stream(
   Storage.disk('s3').readStream('recordings/$id.mp4'),
   contentType: 'video/mp4',
 );
 ```
+<!-- /include -->
 
 ## Temporary URL
 
@@ -119,6 +132,7 @@ Temporary URL (presigned URL) memungkinkan client mengunduh objek privat
 langsung dari bucket sampai URL itu kedaluwarsa (paling lama tujuh hari),
 tanpa byte-nya melewati server Anda:
 
+<!-- include: packages/daravel_s3/test/guide_examples_test.dart#s3-temporary-url -->
 ```dart
 final url = Storage.disk('s3').temporaryUrl(
   'invoices/1029.pdf',
@@ -126,6 +140,7 @@ final url = Storage.disk('s3').temporaryUrl(
   responseContentDisposition: 'attachment; filename="invoice-1029.pdf"',
 );
 ```
+<!-- /include -->
 
 Waktu kedaluwarsanya mengikuti clock Daravel, sehingga `Clock.fake()` di
 dalam tes ikut menetapkannya.
@@ -135,17 +150,22 @@ dalam tes ikut menetapkannya.
 Untuk upload berukuran besar, client meminta presigned `PUT` ke server Anda
 lalu mengirim file-nya langsung ke bucket:
 
+<!-- include: packages/daravel_s3/test/guide_examples_test.dart#s3-upload-url -->
 ```dart
-router.post('/api/uploads', (request) async {
-  final path = 'materials/${Str.uuid()}.mp4';
-  final upload = Storage.disk('s3').temporaryUploadUrl(
-    path,
-    expiration: 15.minutes.fromNow,
-    contentType: 'video/mp4',
-  );
-  return {'path': path, ...upload.toJson()}; // method, url, headers
-});
+// routes/api.dart
+void directUploadRoutes(Router router) {
+  router.post('/uploads', (_) {
+    final path = 'materials/${Str.uuid()}.mp4';
+    final upload = Storage.disk('s3').temporaryUploadUrl(
+      path,
+      expiration: 15.minutes.fromNow,
+      contentType: 'video/mp4',
+    );
+    return {'path': path, ...upload.toJson()}; // method, url, headers
+  });
+}
 ```
+<!-- /include -->
 
 Client mengirim file dengan `headers` persis seperti yang dikembalikan:
 
@@ -167,18 +187,23 @@ memeriksa kondisinya saat upload: file yang melebihi `maxSize`, content
 type yang tidak diawali `contentTypePrefix`, atau field yang diubah akan
 ditolak.
 
+<!-- include: packages/daravel_s3/test/guide_examples_test.dart#s3-upload-form -->
 ```dart
-router.post('/api/uploads', (request) async {
-  final path = 'materials/${Str.uuid()}.mp4';
-  final form = Storage.disk('s3').temporaryUploadForm(
-    path,
-    expiration: 15.minutes.fromNow,
-    maxSize: 500 * 1024 * 1024, // 500 MB
-    contentTypePrefix: 'video/', // atau contentType: 'video/mp4', persis
-  );
-  return {'path': path, ...form.toJson()}; // method, url, fields
-});
+// routes/api.dart
+void formUploadRoutes(Router router) {
+  router.post('/uploads', (_) {
+    final path = 'materials/${Str.uuid()}.mp4';
+    final form = Storage.disk('s3').temporaryUploadForm(
+      path,
+      expiration: 15.minutes.fromNow,
+      maxSize: 500 * 1024 * 1024, // 500 MB
+      contentTypePrefix: 'video/', // or contentType: 'video/mp4', exactly
+    );
+    return {'path': path, ...form.toJson()}; // method, url, fields
+  });
+}
 ```
+<!-- /include -->
 
 Client mengirim `fields` apa adanya sebagai `multipart/form-data` ke `url`,
 menambahkan `Content-Type` bila yang diberikan berupa prefix, dan menaruh
@@ -203,13 +228,16 @@ juga bekerja pada fake dan mengembalikan placeholder
 (`/storage/s3/<path>?expiration=<unix time>`), sehingga route yang
 membagikan URL bisa diuji tanpa jaringan:
 
+<!-- include: packages/daravel_s3/test/guide_examples_test.dart#s3-testing -->
 ```dart
 final disk = Storage.fake('s3');
-final response = (await client.post('/api/uploads')).assertOk();
-final body = response.json! as Map<String, Object?>;
-expect(body['url'], startsWith('/storage/s3/materials/'));
-disk.assertMissing(body['path']! as String); // client yang meng-upload-nya
+final response = await client.post('/api/uploads');
+response.assertOk();
+final path = response.jsonMap['path'].toString();
+expect(response.jsonMap['url'], startsWith('/storage/s3/$path?'));
+disk.assertMissing(path); // the client uploads it
 ```
+<!-- /include -->
 
 Terhadap server sungguhan, suite integrasi paket ini berjalan di RustFS
 pada CI, atau di server apa pun yang kompatibel dengan S3:

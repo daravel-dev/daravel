@@ -19,10 +19,11 @@ register it yourself:
 // bootstrap/app.dart
 import 'package:daravel_log_viewer/daravel_log_viewer.dart';
 
-Application createApp() => Application.configure(basePath: basePath)
-    .withLogViewer()
-    // ...
-    .create();
+Application createApp() =>
+    Application.configure(basePath: basePath)
+        .withLogViewer()
+        // ...
+        .create();
 ```
 
 The page is at `/log-viewer` (`LOG_VIEWER_PATH`, or `withLogViewer(path:
@@ -42,7 +43,7 @@ downloads, deletes and the live tail included, answers 403 unless the
 
 ```dart
 // bootstrap/policies.dart
-gate.define('viewLogViewer', (user, args) => user is User && user.isAdmin);
+gate.define('viewLogViewer', (user, _) => user is User && user.isAdmin);
 ```
 
 Without sessions, `LogViewer.auth` decides per request (opcodesio/log-viewer

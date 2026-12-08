@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/deployment.md`.
 const String pageIdDeployment =
-    r'''<!-- source: deployment.md sha256:40493057d77b -->
+    r'''<!-- source: deployment.md sha256:3e5efc738512 -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Single Binary
@@ -649,7 +649,7 @@ Jadwalkan di `routes/console.dart`, lalu salin `storage/backups` keluar dari
 server (object storage, mesin lain):
 
 ```dart
-schedule.command('db:backup', const ['--keep=14']).dailyAt('02:00');
+schedule.command('db:backup', ['--keep=14']).dailyAt('02:00');
 ```
 
 Di PostgreSQL dan MySQL, command ini justru menjelaskan tool native-nya

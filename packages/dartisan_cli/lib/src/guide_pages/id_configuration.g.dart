@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/configuration.md`.
 const String pageIdConfiguration =
-    r'''<!-- source: configuration.md sha256:feac603791f9 -->
+    r'''<!-- source: configuration.md sha256:1e75c46e6276 -->
 # Konfigurasi
 
 ## File environment
@@ -39,13 +39,16 @@ Setiap modul membaca variabelnya ke dalam section bertipe (`AppConfig`,
 boot: mode debug di produksi, `APP_KEY` yang rusak, atau `DB_CONNECTION`
 yang tidak dikenal menghentikan aplikasi dengan pesan yang jelas.
 
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#config-read -->
 ```dart
-final app = Config.section<AppConfig>();      // bertipe
-final name = Config.get<String>('app.name');  // notasi titik, seperti config()
+final app = Config.section<AppConfig>(); // typed
+final name = Config.get<String>('app.name'); // dot notation, like config()
 ```
+<!-- /include -->
 
 Pengaturan Anda sendiri juga mendapat section:
 
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#config-section -->
 ```dart
 final class BillingConfig implements ConfigSection {
   BillingConfig(this.currency, this.trialDays);
@@ -62,12 +65,22 @@ final class BillingConfig implements ConfigSection {
   String get key => 'billing';
 
   @override
-  Map<String, Object?> toMap() => {'currency': currency, 'trial_days': trialDays};
+  Map<String, Object?> toMap() => {
+    'currency': currency,
+    'trial_days': trialDays,
+  };
 }
-
-// bootstrap/app.dart
-Application.configure(basePath: '.').withConfig(BillingConfig.fromEnv);
 ```
+<!-- /include -->
+
+Daftarkan di `bootstrap/app.dart`, lalu baca dengan
+`Config.section<BillingConfig>()`:
+
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#config-register -->
+```dart
+.withConfig(BillingConfig.fromEnv)
+```
+<!-- /include -->
 
 `Env` punya pembaca bertipe: `string`, `integer`, `boolean`, `duration`
 (`30s`, `5m`, `500ms`), `list`, `url`, dan `enumValue`. Konfigurasi dibekukan

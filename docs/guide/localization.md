@@ -10,21 +10,22 @@ languages never see each other's.
 Keyed lines (Laravel's `lang/<locale>/*.php`) are registered in
 `bootstrap/app.dart`; nested maps become dotted keys:
 
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#localization-lines -->
 ```dart
-Application.configure(basePath: '.')
-    .withTranslations({
-      'en': {
-        'auth': {'failed': 'These credentials do not match our records.'},
-        'exam.welcome': 'Welcome, :name!',
-        'exam.minutes': '{1} :count minute left|[2,*] :count minutes left',
-      },
-      'id': {
-        'auth.failed': 'Kredensial ini tidak cocok dengan data kami.',
-        'exam.welcome': 'Selamat datang, :name!',
-        'exam.minutes': ':count menit tersisa',
-      },
-    })
+.withTranslations({
+  'en': {
+    'auth': {'failed': 'These credentials do not match our records.'},
+    'exam.welcome': 'Welcome, :name!',
+    'exam.minutes': '{1} :count minute left|[2,*] :count minutes left',
+  },
+  'id': {
+    'auth.failed': 'Kredensial ini tidak cocok dengan data kami.',
+    'exam.welcome': 'Selamat datang, :name!',
+    'exam.minutes': ':count menit tersisa',
+  },
+})
 ```
+<!-- /include -->
 
 JSON lines are read from `lang/<locale>.json` at boot, the same files a
 Laravel application uses, so the two can share them:
@@ -37,13 +38,15 @@ Ship the `lang/` directory next to the binary, as `.env`.
 
 ## Translating
 
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#localization-trans -->
 ```dart
-trans('exam.welcome', {'name': 'teo'});        // Welcome, teo!
-trans('Log in');                               // Masuk (locale id)
-transChoice('exam.minutes', 5);                // 5 minutes left
-Lang.get('auth.failed', const {}, 'id');       // a given locale
-Lang.has('exam.welcome');
+final welcome = trans('exam.welcome', {'name': 'teo'}); // Welcome, teo!
+final login = trans('Log in'); // Masuk, when the locale is id
+final left = transChoice('exam.minutes', 5); // 5 minutes left
+final failed = Lang.get('auth.failed', {}, 'id'); // in a given locale
+final known = Lang.has('exam.welcome'); // true
 ```
+<!-- /include -->
 
 `trans` is Laravel's `__()` and `trans()`: Dart keeps a leading underscore
 for private names, so there is no `__`. A missing key returns the key.
@@ -67,11 +70,14 @@ for the rest of the current request, job or command, and `App.locale`
 reads it. `SetLocaleMiddleware` picks it from `?lang=` or the
 `Accept-Language` header among the locales you support:
 
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#localization-middleware -->
 ```dart
-.withMiddleware((middleware) {
-  middleware.use(const [SetLocaleMiddleware(supported: ['en', 'id'])]);
-})
+// bootstrap/app.dart, in withMiddleware
+middleware.use(const [
+  SetLocaleMiddleware(supported: ['en', 'id']),
+]);
 ```
+<!-- /include -->
 
 Validation messages follow the current locale (English and Indonesian are
 bundled). The validator reads two kinds of lines of yours: `validation.<rule>`
