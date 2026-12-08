@@ -4,14 +4,14 @@ English · [Bahasa Indonesia](README.id.md)
 
 The public Model Context Protocol server of the Daravel guide, served at
 `https://mcp.daravel.dev/mcp`. Any MCP client can search and read the
-guide of the current release, in English and Indonesian, without an
-account. It is built with [`daravel_mcp`](../../packages/daravel_mcp) and
+latest guide, from the main branch, in English and Indonesian, without
+an account. It is built with [`daravel_mcp`](../../packages/daravel_mcp) and
 reuses the guide and the search of `dartisan mcp:serve` from
 [`dartisan_cli`](../../packages/dartisan_cli) (`guidePages`, `searchGuide`,
 `daravelConventions`).
 
 ```bash
-claude mcp add --transport http daravel-docs https://mcp.daravel.dev/mcp
+claude mcp add --scope user --transport http daravel-docs https://mcp.daravel.dev/mcp
 ```
 
 Other clients take the endpoint as JSON:
@@ -50,7 +50,7 @@ template `daravel://guide/{locale}/{page}`.
 above, as JSON. A browser, whose `Accept` prefers `text/html`, gets a
 page instead, in the Aurora look: the endpoint with a copy button, how to
 connect Claude Code, Claude (a custom connector) and other clients, the
-tools and resources with their titles, the version of the guide, the
+tools and resources with their titles, where the guide comes from (main), the
 limits, and a "Try a search" box that calls `docs_search` on the
 server's own `/mcp` (the page's origin is `APP_URL`'s, which the endpoint
 accepts; the search counts towards the rate limit). What the page says

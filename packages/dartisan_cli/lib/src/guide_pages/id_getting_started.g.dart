@@ -3,8 +3,23 @@
 
 /// `docs/guide/id/getting-started.md`.
 const String pageIdGettingStarted =
-    r'''<!-- source: getting-started.md sha256:1ebb976c5956 -->
+    r'''<!-- source: getting-started.md sha256:9fc0940cbeef -->
 # Memulai
+
+> [!TIP]
+> **Berikan panduan Daravel ke coding agent Anda.** Panduannya adalah server
+> MCP di `https://mcp.daravel.dev/mcp`: gratis, tanpa akun, read-only, dalam
+> bahasa Inggris dan Indonesia, panduan terbaru, dari branch main. Untuk menambahkannya
+> ke Claude Code:
+>
+> ```bash
+> claude mcp add --scope user --transport http daravel-docs https://mcp.daravel.dev/mcp
+> ```
+>
+> Client lain menerima URL-nya sebagai server remote (Streamable HTTP);
+> [mcp.daravel.dev](https://mcp.daravel.dev) menjelaskan sisanya. Di dalam
+> proyek, [`dartisan mcp:serve`](dartisan.md#agen-ai-coding-mcp) adalah
+> padanan lokalnya yang juga mengenal proyek itu sendiri.
 
 ## Kebutuhan
 

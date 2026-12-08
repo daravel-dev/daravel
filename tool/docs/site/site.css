@@ -179,6 +179,7 @@ img { max-width: 100%; }
 .prose h2 .heading-text,
 .hero h1,
 .section > h2,
+.agent h2,
 .measure strong {
   color: var(--lavender);
 }
@@ -187,6 +188,7 @@ img { max-width: 100%; }
   .prose h2 .heading-text,
   .hero h1,
   .section > h2,
+  .agent h2,
   .measure strong {
     background-image: linear-gradient(100deg, var(--lavender) 10%, var(--terracotta-light) 95%);
     -webkit-background-clip: text;
@@ -533,6 +535,43 @@ pre:hover .copy, .copy:focus { opacity: 1; }
 .install button:hover { color: var(--fg); }
 html:not(.js) .install button { display: none; }
 
+/* The docs MCP server, under the hero: a glass banner with a gradient
+   edge and a stronger glow than the cards. */
+.agent {
+  position: relative; display: grid; gap: 8px 48px; align-items: end;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+  width: min(1072px, calc(100% - 48px)); margin: 8px auto 0; padding: 30px 32px 28px;
+  border: 1px solid color-mix(in srgb, var(--lavender) 38%, transparent); border-radius: 1rem;
+  background:
+    linear-gradient(110deg, color-mix(in srgb, var(--indigo) 22%, transparent),
+      color-mix(in srgb, var(--violet) 8%, transparent) 45%,
+      color-mix(in srgb, var(--terracotta) 10%, transparent)),
+    var(--glass);
+  box-shadow: 0 32px 64px -24px var(--obsidian),
+    0 0 96px -20px color-mix(in srgb, var(--violet) 60%, transparent);
+  -webkit-backdrop-filter: blur(24px);
+  backdrop-filter: blur(24px);
+}
+.agent::before {
+  content: ""; position: absolute; top: -1px; left: 32px; right: 32px; height: 1px;
+  background: linear-gradient(90deg, transparent, var(--lavender), var(--terracotta-light), transparent);
+}
+.agent-tag {
+  display: inline-flex; margin: 0 0 12px; padding: 4px 12px; border-radius: 9999px;
+  font: 600 13px/1.4 var(--sans); color: var(--lavender);
+  background: color-mix(in srgb, var(--lavender) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--lavender) 25%, transparent);
+}
+.agent h2 { margin: 0; font: 800 clamp(26px, 2.8vw, 32px)/1.15 var(--display); letter-spacing: -0.02em; }
+.agent-text { margin: 0; color: var(--fg-muted); }
+.agent-text code, .agent-connect p code { font: 500 0.9em var(--mono); color: #e6dcff; }
+.agent-connect { grid-column: 1 / -1; margin-top: 16px; }
+.agent-label { display: block; margin-bottom: 8px; font: 600 13px var(--sans); color: var(--fg-muted); }
+.agent .install { border-color: color-mix(in srgb, var(--lavender) 30%, transparent); }
+.agent-connect p { margin: 14px 0 0; font-size: 15px; color: var(--fg-muted); }
+.agent-connect a { font-weight: 600; color: var(--lavender); text-decoration: underline; text-underline-offset: 3px; }
+.agent-connect a code { color: inherit; }
+
 /* Laravel / Daravel code pairs */
 .compare { max-width: 1120px; margin: 32px auto 0; padding: 0 24px; }
 .tabs {
@@ -667,12 +706,14 @@ html:not(.js) .install button { display: none; }
   .pair .seam { height: 2px; }
   .hero { padding-top: 56px; }
   .section { padding-top: 80px; }
+  .agent { grid-template-columns: 1fr; align-items: start; }
+  .agent-connect { margin-top: 8px; }
 }
 @media (max-width: 640px) {
   body { font-size: 16px; }
   /* Phones: no backdrop blur on cards (it costs every frame while
      scrolling); the pill and the search dialog keep theirs. */
-  .sidebar, .pager a, .reasons > div, .measure, .packages-card, .pair, .button.secondary {
+  .sidebar, .pager a, .reasons > div, .measure, .packages-card, .pair, .button.secondary, .agent {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
@@ -688,6 +729,11 @@ html:not(.js) .install button { display: none; }
   .compare, .section { padding-left: 16px; padding-right: 16px; }
   .install { width: 100%; }
   .install code { flex: 1; }
+  .agent { width: calc(100% - 32px); padding: 24px 18px 22px; }
+  .agent::before { left: 18px; right: 18px; }
+  .agent .install { height: auto; padding: 10px 6px 10px 14px; }
+  .agent .install code { white-space: normal; }
+  .agent .install code span { white-space: nowrap; }
   .tabs { display: flex; border-radius: 1rem; }
   .pager { flex-direction: column; }
   .pager a { max-width: none; }
@@ -711,7 +757,7 @@ html:not(.js) .install button { display: none; }
 /* The aurora would show through the glass: surfaces become solid. */
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .sidebar, .pager a, .reasons > div, .measure, .packages-card, .pair,
-  .button.secondary, .tabs { background: var(--ink); }
+  .button.secondary, .tabs, .agent { background: var(--ink); }
   .search-dialog { background: var(--ink-2); }
   .topbar { background: var(--mist); }
 }
@@ -723,7 +769,7 @@ html:not(.js) .install button { display: none; }
   html, body { background: #fff; color: #111; }
   body { font-size: 11pt; }
   body::before, .aurora, .skip, .topbar, .sidebar, .toc, .pager, .copy,
-  .search-dialog, .actions, .tabs, .footer { display: none !important; }
+  .search-dialog, .actions, .tabs, .footer, .install button { display: none !important; }
   .docs { display: block; padding: 0; }
   .article { padding: 0; }
   .prose, .prose p, .prose li { max-width: none; }
@@ -732,15 +778,17 @@ html:not(.js) .install button { display: none; }
     -webkit-backdrop-filter: none !important; backdrop-filter: none !important;
     filter: none !important; animation: none !important;
   }
-  .prose h1, .prose h2 .heading-text, .hero h1, .section > h2, .measure strong,
+  .prose h1, .prose h2 .heading-text, .hero h1, .section > h2, .agent h2, .measure strong,
   .prose h3, .prose h4, .prose strong, .reasons dt a {
     background: none !important; color: #111 !important; -webkit-text-fill-color: #111 !important;
   }
   a, .prose a:not(.anchor) { color: #2b1f8f; }
   .prose .anchor { display: none; }
+  .agent-text, .agent-connect p, .agent-label, .agent-tag { color: #333; }
+  .agent-text code, .agent-connect p code { color: #111; }
   .hero .lede, .section > p, .reasons dd, .measure span, .source,
   .packages td:last-child, .pair .note, .pair .side h3 { color: #333; }
-  .sidebar, .pager a, .reasons > div, .measure, .packages-card, .pair,
+  .sidebar, .pager a, .reasons > div, .measure, .packages-card, .pair, .agent,
   .prose table, .prose th, .prose blockquote, .markdown-alert, .banner {
     background: #fff !important; border-color: #bbb !important;
   }

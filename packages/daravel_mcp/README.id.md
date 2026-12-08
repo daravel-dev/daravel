@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:e8b92aa69f4e -->
+<!-- source: README.md sha256:4ebb0dee72f0 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_mcp
@@ -11,6 +11,16 @@ aplikasi [Daravel](https://pub.dev/packages/daravel), mengikuti
 resource, resource template, dan prompt, yang dilayani lewat Streamable
 HTTP di belakang middleware Anda dan lewat stdio, di dalam binary AOT yang
 sama.
+
+> **Panduan Daravel dilayani oleh paket ini.** Berikan dokumentasinya ke
+> coding agent Anda: `https://mcp.daravel.dev/mcp` gratis, tanpa akun, dan
+> read-only, dalam bahasa Inggris dan Indonesia, panduan terbaru, dari branch main. Di
+> Claude Code:
+> `claude mcp add --scope user --transport http daravel-docs https://mcp.daravel.dev/mcp`.
+> Client lain menerima URL-nya sebagai server remote (Streamable HTTP);
+> [mcp.daravel.dev](https://mcp.daravel.dev) menjelaskan sisanya. Source-nya
+> ada di
+> [`apps/docs_mcp`](https://github.com/daravel-dev/daravel/tree/main/apps/docs_mcp).
 
 ```bash
 dart pub add daravel_mcp
