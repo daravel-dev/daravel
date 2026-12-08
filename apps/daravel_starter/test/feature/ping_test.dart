@@ -54,6 +54,10 @@ void main() {
         .assertSee('<title>Starter</title>')
         .assertSee('compiled to native Dart')
         .assertSee('dartisan migrate --seed')
+        .assertSee('dartisan make:model Post --all')
+        .assertSee('href="https://daravel.dev"')
+        .assertSee('href="https://mcp.daravel.dev"')
+        .assertSee('Running on Daravel $daravelVersion')
         .assertSee(daravelLogoDataUri);
   });
 
