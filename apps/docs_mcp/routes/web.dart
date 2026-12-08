@@ -53,7 +53,8 @@ void registerRoutes(Router router, McpServerDefinition docs) {
       'mcp': mcp,
       'transport': 'streamable-http',
       'connect': {
-        'claude_code': 'claude mcp add --transport http ${docs.name} $mcp',
+        'claude_code':
+            'claude mcp add --scope user --transport http ${docs.name} $mcp',
         'json': {
           'mcpServers': {
             docs.name: {'type': 'http', 'url': mcp},

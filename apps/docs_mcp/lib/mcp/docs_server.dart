@@ -36,7 +36,7 @@ final class DocsSearch extends McpServerTool {
 
   @override
   String get description =>
-      'Searches the Daravel guide (version $daravelVersion) and returns the '
+      'Searches the latest Daravel guide (from the main branch) and returns the '
       'best matching sections: their page, heading and text. When no '
       'section has every word, the closest sections are returned with the '
       'words they lack under "missing": read those as not found, not as '
@@ -285,7 +285,7 @@ final class GuideIndex extends McpServerResource {
 
   @override
   Object? read(McpContext context) => [
-    '# Daravel guide $daravelVersion',
+    '# Daravel guide (the latest, from the main branch)',
     '',
     for (final page in pagesOf('en'))
       '- [${page.title}](daravel://guide/en/${page.name}) (`${page.name}`)',
@@ -342,11 +342,12 @@ McpServerDefinition _docsServer() => McpServerDefinition(
   version: daravelVersion,
   title: 'Daravel documentation',
   instructions:
-      'The guide of Daravel $daravelVersion, a Laravel-style backend '
-      'framework for Dart, in English and Indonesian (locale "id"). Answer '
-      'questions about Daravel from it: search first with docs_search, then '
-      'read the page or the section it points to with docs_read. docs_pages '
-      'lists the pages; call conventions before writing Daravel code.',
+      'The latest guide of Daravel, a Laravel-style backend framework for '
+      'Dart, from its main branch, in English and Indonesian (locale "id"). '
+      'Answer questions about Daravel from it: search first with '
+      'docs_search, then read the page or the section it points to with '
+      'docs_read. docs_pages lists the pages; call conventions before '
+      'writing Daravel code.',
   tools: [DocsSearch(), DocsRead(), DocsPages(), Conventions()],
   resources: [GuideIndex()],
   resourceTemplates: [GuidePageResource()],

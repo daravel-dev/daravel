@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:ae8fae2652e6 -->
+<!-- source: README.md sha256:911ae8d9d6fa -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # dartisan_cli
@@ -14,6 +14,15 @@ dart pub global activate dartisan_cli
 dartisan new blog                  # template api: auth, user, token, test, CI
 dartisan new tiny --template=minimal
 ```
+
+> **Dokumentasi untuk coding agent Anda.** Panduan Daravel adalah server MCP
+> di `https://mcp.daravel.dev/mcp`: gratis, tanpa akun, read-only, dalam
+> bahasa Inggris dan Indonesia, panduan terbaru, dari branch main. Di Claude Code:
+> `claude mcp add --scope user --transport http daravel-docs https://mcp.daravel.dev/mcp`.
+> Client lain menerima URL-nya sebagai server remote (Streamable HTTP);
+> [mcp.daravel.dev](https://mcp.daravel.dev) menjelaskan sisanya.
+> `mcp:serve`, di bawah, adalah padanan lokalnya yang juga mengenal proyek
+> itu sendiri.
 
 Di dalam proyek, CLI milik proyek (`bin/dartisan.dart`) mengenal aplikasi
 Anda:

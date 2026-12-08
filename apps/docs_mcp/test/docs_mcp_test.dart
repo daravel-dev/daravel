@@ -43,7 +43,7 @@ void main() {
       expect(info['serverInfo'], containsPair('name', 'daravel-docs'));
       expect(info['serverInfo'], containsPair('version', daravelVersion));
       expect(info['instructions'], contains('docs_search'));
-      expect(info['instructions'], contains(daravelVersion));
+      expect(info['instructions'], contains('from its main branch'));
     });
 
     test('tools/list: four read-only, idempotent tools', () async {
@@ -55,6 +55,13 @@ void main() {
         'docs_pages',
         'conventions',
       ]);
+      final search = (list.result!['tools']! as List)
+          .cast<Map<String, Object?>>()
+          .firstWhere((tool) => tool['name'] == 'docs_search');
+      expect(
+        search['description'],
+        allOf(contains('the main branch'), isNot(contains(daravelVersion))),
+      );
       for (final tool
           in (list.result!['tools']! as List).cast<Map<String, Object?>>()) {
         expect(
@@ -268,6 +275,11 @@ void main() {
           ((index.result!['contents']! as List).single as Map)['text']!
               as String;
       expect(indexText, contains('(daravel://guide/en/routing) (`routing`)'));
+      expect(
+        indexText,
+        startsWith('# Daravel guide (the latest, from the main branch)'),
+      );
+      expect(indexText, isNot(contains(daravelVersion)));
       expect(indexText, isNot(contains('daravel://guide/en/id/')));
 
       final page = await mcp.readResource('daravel://guide/id/routing');
@@ -306,7 +318,7 @@ void main() {
         'transport': 'streamable-http',
         'connect': {
           'claude_code':
-              'claude mcp add --transport http daravel-docs '
+              'claude mcp add --scope user --transport http daravel-docs '
               'https://mcp.daravel.dev/mcp',
           'json': {
             'mcpServers': {
@@ -365,7 +377,7 @@ void main() {
       expect(
         html,
         contains(
-          'claude mcp add --transport http daravel-docs '
+          'claude mcp add --scope user --transport http daravel-docs '
           'https://mcp.daravel.dev/mcp',
         ),
       );
@@ -376,7 +388,11 @@ void main() {
       }
       expect(html, contains('daravel://guide/index'));
       expect(html, contains('daravel://guide/{locale}/{page}'));
-      expect(html, contains('Daravel <strong>$daravelVersion</strong>'));
+      expect(html, contains('from the <strong>main</strong> branch'));
+      expect(
+        html,
+        contains('title="The version of this server">v$daravelVersion'),
+      );
       expect(html, contains('120 requests a minute'));
       expect(html, contains('One JSON-RPC message per request'));
       expect(docsMaxBatchSize, 1);

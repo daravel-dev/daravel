@@ -81,20 +81,30 @@
     if (!words) return escapeHtml(code);
     var keywordSet = {};
     words.split(" ").forEach(function (w) { keywordSet[w] = true; });
-    var hashComments = lang === "bash" || lang === "yaml" || lang === "php";
+    // Shell and YAML comments start with a # at the start of a line or
+    // after a space or tab, never with //: a URL (https://..., #anchor)
+    // stays text. The space before the # is matched too (no lookbehind,
+    // which older Safari lacks) and written back as plain text.
+    var shellLike = lang === "bash" || lang === "yaml";
+    var comments = shellLike
+      ? "(?:^|[ \\t])#[^\\n]*"
+      : "\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/" + (lang === "php" ? "|#[^\\n]*" : "");
     var pattern = new RegExp(
-      "(\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/" + (hashComments ? "|#[^\\n]*" : "") + ")" +
+      "(" + comments + ")" +
       "|(r?'(?:\\\\.|[^'\\\\\\n])*'|r?\"(?:\\\\.|[^\"\\\\\\n])*\")" +
       "|\\b(\\d+(?:\\.\\d+)?)\\b" +
       "|(\\$?[A-Za-z_][A-Za-z0-9_]*)",
-      "g"
+      "gm"
     );
     var out = "";
     var last = 0;
     code.replace(pattern, function (match, comment, string, number, word, index) {
       out += escapeHtml(code.slice(last, index));
       last = index + match.length;
-      if (comment) out += '<span class="tok-c">' + escapeHtml(comment) + "</span>";
+      if (comment) {
+        var lead = /^[ \t]/.test(comment) ? comment.charAt(0) : "";
+        out += lead + '<span class="tok-c">' + escapeHtml(comment.slice(lead.length)) + "</span>";
+      }
       else if (string) out += '<span class="tok-s">' + escapeHtml(string) + "</span>";
       else if (number) out += '<span class="tok-n">' + number + "</span>";
       else if (keywordSet[word]) out += '<span class="tok-k">' + word + "</span>";
@@ -109,7 +119,11 @@
       var match = /language-([\w-]+)/.exec(block.className);
       var lang = match ? match[1].toLowerCase() : "";
       lang = LANGS[lang] || lang;
-      block.innerHTML = highlight(block.textContent, lang);
+      // A block the highlighter cannot read stays as it is; the rest of
+      // the page setup still runs.
+      try {
+        block.innerHTML = highlight(block.textContent, lang);
+      } catch (e) {}
     });
   }
 

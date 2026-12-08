@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:117129e177c6 -->
+<!-- source: README.md sha256:72aadc6b2d50 -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/svg/daravel-logo-horizontal-on-dark.svg">
@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <strong>Pengalaman developer Laravel, dikompilasi menjadi satu biner native.</strong><br>
+  <strong>Framework web Dart yang serba lengkap: aplikasi Anda dikompilasi menjadi satu binary native.</strong><br>
   <em>Framework backend terinspirasi Laravel untuk Dart dengan routing, validasi, ORM, autentikasi, queue, dan kompatibilitas format.</em>
 </p>
 
@@ -43,6 +43,14 @@
 **Daravel** menghadirkan pengalaman developer (*DX*) terbaik dari **Laravel 11/12** ke ekosistem Dart dan Flutter. Daravel memadukan sintaks elegan dan konvensi *batteries-included* dengan keunggulan teknis runtime Dart: **kompilasi AOT ke satu biner native**, *type-safety* dari rute hingga database, serta **konkurensi multi-isolate** di seluruh core CPU pada satu port.
 
 Daravel dirancang untuk **berjalan berdampingan dengan Laravel di database yang sama**: format JSON error, paginasi, token Sanctum, hash bcrypt `$2y$`, payload `Crypt`, dan tabel-tabel framework menggunakan format identik yang dikunci oleh rangkaian uji konformansi.
+
+> **Berikan dokumentasi Daravel ke coding agent Anda.** Panduannya adalah server MCP di
+> `https://mcp.daravel.dev/mcp`: gratis, tanpa akun, read-only, dalam bahasa Inggris dan
+> Indonesia, panduan terbaru, dari branch main. Di Claude Code:
+> `claude mcp add --scope user --transport http daravel-docs https://mcp.daravel.dev/mcp`. Client lain
+> menerima URL-nya sebagai server remote (Streamable HTTP);
+> [mcp.daravel.dev](https://mcp.daravel.dev) menjelaskan sisanya. Di dalam proyek,
+> `dartisan mcp:serve` adalah padanan lokalnya yang juga mengenal proyek itu sendiri.
 
 ---
 

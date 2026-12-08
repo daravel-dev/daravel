@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:1bf31fa0d0c0 -->
+<!-- source: README.md sha256:aa1918cd10ba -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/svg/daravel-logo-horizontal-on-dark.svg">
@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <strong>Pengalaman developer Laravel. Kecepatan sistem native. Tanpa kompromi.</strong><br>
+  <strong>Framework web Dart yang serba lengkap: aplikasi Anda dikompilasi menjadi satu binary native.</strong><br>
   Framework backend untuk Dart yang terinspirasi Laravel dan berjalan native secara AOT.
 </p>
 
@@ -58,6 +58,15 @@ butuh Redis, lalu beralih ke `daravel_redis` saat skala horizontal lintas server
 > Daravel lain yang dipakai aplikasi. `daravel_mcp`, `daravel_horizon`, dan `daravel_reverb` baru
 > ada di pub.dev pada kandidat itu, sehingga menambahkan salah satunya ke aplikasi 1.27 ikut
 > memindahkan `daravel` ke kandidat, tanpa `pubspec.yaml` menyebutnya.
+
+> [!TIP]
+> **Berikan dokumentasi Daravel ke coding agent Anda.** Panduannya adalah server MCP di
+> `https://mcp.daravel.dev/mcp`: gratis, tanpa akun, read-only, dalam bahasa Inggris dan
+> Indonesia, panduan terbaru, dari branch main. Di Claude Code:
+> `claude mcp add --scope user --transport http daravel-docs https://mcp.daravel.dev/mcp`. Client lain
+> menerima URL-nya sebagai server remote (Streamable HTTP);
+> [mcp.daravel.dev](https://mcp.daravel.dev) menjelaskan sisanya. Di dalam proyek,
+> `dartisan mcp:serve` adalah padanan lokalnya yang juga mengenal proyek itu sendiri.
 
 Selama ini tim backend harus memilih di antara dua kutub: **framework dinamis** seperti Laravel
 di PHP (ergonomi developer yang tak tertandingi dan fitur lengkap sejak awal, dibayar dengan error tipe

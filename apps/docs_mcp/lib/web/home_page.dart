@@ -126,7 +126,7 @@ String _e(Object? value) => _escape.convert('$value');
 
 /// The home page for people who open the server in a browser: what it is,
 /// its [endpoint], how to connect, the tools and resources of [server]
-/// (their names and titles), the guide's version, the limits
+/// (their names and titles), where the guide comes from, the limits
 /// ([rateLimit] requests a minute, [maxBatchSize] messages a request, the
 /// length and words of a query) and a search box that calls its
 /// [DocsSearch] tool on [mcpPath] with [protocolVersion] (the newest the server speaks
@@ -196,7 +196,7 @@ String homePage({
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${_e(server.title ?? server.name)} over MCP</title>
-<meta name="description" content="Search and read the Daravel guide ($version) from any MCP client at $url.">
+<meta name="description" content="Search and read the latest Daravel guide, from the main branch, from any MCP client at $url.">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#0B0712">
 <link rel="icon" type="image/png" href="${_e(assets.logo.url)}">
@@ -214,14 +214,14 @@ String homePage({
       <li><a href="#limits">Limits</a></li>
       ${search.isEmpty ? '' : '<li><a href="#try">Try it</a></li>'}
     </ul>
-    <span class="version-pill" title="The version of the guide served">v$version</span>
+    <span class="version-pill" title="The version of this server">v$version</span>
   </nav>
 </header>
 <main>
   <section class="hero" aria-labelledby="title">
     <p class="eyebrow">Model Context Protocol · Streamable HTTP · read-only</p>
     <h1 id="title" class="gradient">Daravel documentation over MCP</h1>
-    <p class="lead">Search and read the guide of Daravel $version, in $languages, from any MCP client. No account and no key: add the endpoint and ask.</p>
+    <p class="lead">Search and read the latest Daravel guide, from the main branch, in $languages, from any MCP client. No account and no key: add the endpoint and ask.</p>
     <div class="card endpoint">
       <span class="label">Endpoint</span>
       <code id="endpoint">$url</code>
@@ -239,7 +239,7 @@ String homePage({
           <button class="btn secondary small" type="button" data-copy="cmd-claude-code" hidden>Copy</button>
         </div>
         <p class="muted">One command adds it as <code>$name</code>.</p>
-        <pre class="cmd" id="cmd-claude-code" tabindex="0">claude mcp add --transport http $name $url</pre>
+        <pre class="cmd" id="cmd-claude-code" tabindex="0">claude mcp add --scope user --transport http $name $url</pre>
       </article>
       <article class="card lift">
         <div class="card-head">
@@ -283,7 +283,7 @@ String homePage({
     <h2 id="limits-title" class="gradient">Version and limits</h2>
     <div class="card">
       <dl class="facts">
-        <div><dt>Guide</dt><dd>Daravel <strong>$version</strong>, $languages${otherLocales.isEmpty ? '' : ' ($otherLocales)'}</dd></div>
+        <div><dt>Guide</dt><dd>The latest, from the <strong>main</strong> branch, $languages${otherLocales.isEmpty ? '' : ' ($otherLocales)'}</dd></div>
         <div><dt>Rate limit</dt><dd>${_e(rateLimit)} requests a minute per client on <code>${_e(mcpPath)}</code> (an IPv4 address, or an IPv6 /64), then <code>429</code></dd></div>
         <div><dt>Messages</dt><dd>$messages</dd></div>
         <div><dt>Searches</dt><dd>${_e(minQueryLength)} to ${_e(maxQueryLength)} characters and at most ${_e(maxQueryWords)} distinct words a query</dd></div>
