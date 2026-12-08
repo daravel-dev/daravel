@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:aa1918cd10ba -->
+<!-- source: README.md sha256:5e2a1a0e6613 -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/svg/daravel-logo-horizontal-on-dark.svg">
@@ -319,8 +319,7 @@ SendWelcomeEmail::dispatch($user)->onQueue('emails');
 ```dart
 final class SendWelcomeEmail extends Job {
   @override int get tries => 3;
-  @override List<Duration> get backoff =>
-      const [Duration(seconds: 10), Duration(seconds: 60)];
+  @override List<Duration> get backoff => [10.seconds, 60.seconds];
 
   @override Future<void> handle(JobContext ctx) async { /* … */ }
 }
@@ -346,14 +345,9 @@ Route::get('/search', [SearchController::class, 'index'])
 <td>
 
 ```dart
-final stats = await Cache.remember(
-  'stats',
-  const Duration(minutes: 1),
-  Stats.compute,
-);
+final stats = await Cache.remember('stats', 60.seconds, Stats.compute);
 
-await Cache.lock('report')
-    .block(const Duration(seconds: 5), Report.build);
+await Cache.lock('report').block(5.seconds, Report.build);
 
 router.get('/search', search.index).middleware([
   Mw.throttleLimit(maxAttempts: 60),

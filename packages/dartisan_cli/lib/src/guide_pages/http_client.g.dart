@@ -11,8 +11,8 @@ application, so connections are reused.
 ```dart
 final response = await Http.withToken(apiKey)
     .baseUrl('https://api.example.com')
-    .timeout(const Duration(seconds: 10))
-    .retry(3, delay: const Duration(milliseconds: 200))
+    .timeout(10.seconds)
+    .retry(3, delay: 200.milliseconds)
     .acceptJson()
     .post('/v1/charges', json: {'amount': 5000, 'currency': 'idr'});
 

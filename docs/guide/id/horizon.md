@@ -1,4 +1,4 @@
-<!-- source: horizon.md sha256:ef8317ab97f4 -->
+<!-- source: horizon.md sha256:676bc3458316 -->
 # Horizon (daravel_horizon)
 
 `daravel_horizon` menjalankan queue worker di bawah supervisor, seperti
@@ -141,9 +141,9 @@ ditambahkan. `waits:` memberi queue target waktu tunggunya.
       ),
     ],
   },
-  waits: const {
-    'database:high': Duration(seconds: 15),
-    'database:default': Duration(seconds: 60),
+  waits: {
+    'database:high': 15.seconds,
+    'database:default': 60.seconds,
   },
 )
 ```

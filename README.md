@@ -314,8 +314,7 @@ SendWelcomeEmail::dispatch($user)->onQueue('emails');
 ```dart
 final class SendWelcomeEmail extends Job {
   @override int get tries => 3;
-  @override List<Duration> get backoff =>
-      const [Duration(seconds: 10), Duration(seconds: 60)];
+  @override List<Duration> get backoff => [10.seconds, 60.seconds];
 
   @override Future<void> handle(JobContext ctx) async { /* … */ }
 }
@@ -341,14 +340,9 @@ Route::get('/search', [SearchController::class, 'index'])
 <td>
 
 ```dart
-final stats = await Cache.remember(
-  'stats',
-  const Duration(minutes: 1),
-  Stats.compute,
-);
+final stats = await Cache.remember('stats', 60.seconds, Stats.compute);
 
-await Cache.lock('report')
-    .block(const Duration(seconds: 5), Report.build);
+await Cache.lock('report').block(5.seconds, Report.build);
 
 router.get('/search', search.index).middleware([
   Mw.throttleLimit(maxAttempts: 60),

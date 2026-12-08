@@ -227,7 +227,7 @@ final class ExportStudents extends Job {
   Map<String, Object?> toJson() => {'school_id': schoolId};
 
   @override
-  Duration get timeout => const Duration(minutes: 30);
+  Duration get timeout => 30.minutes;
 
   @override
   Future<void> handle(JobContext ctx) =>

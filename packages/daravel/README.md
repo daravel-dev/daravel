@@ -171,10 +171,10 @@ final class SendAssessmentReportJob extends Job {
   int get tries => 3;
 
   @override
-  Duration get backoff => const Duration(seconds: 5);
+  List<Duration> get backoff => [5.seconds];
 
   @override
-  Future<void> handle() async {
+  Future<void> handle(JobContext ctx) async {
     final assessment = await Assessment.findOrFail(assessmentId);
     await Mail.to(assessment.user.email).send(AssessmentReportMail(assessment));
   }

@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/migrating-from-laravel.md`.
 const String pageIdMigratingFromLaravel =
-    r'''<!-- source: migrating-from-laravel.md sha256:751708ddec32 -->
+    r'''<!-- source: migrating-from-laravel.md sha256:7b53e24b4d27 -->
 # Migrasi dari Laravel, route demi route
 
 Anda tidak harus menulis ulang aplikasi Laravel sekaligus. Karena Daravel
@@ -341,7 +341,7 @@ sebuah aplikasi Laravel 8.83 di MariaDB:
   // Laravel: Cache::remember('config.is_sqd', 600, fn () => ...)
   final isSqd = await Cache.remember<bool>(
     'config.is_sqd',
-    const Duration(minutes: 10),
+    10.minutes,
     () => Setting.query().where('key', 'is_sqd').exists(),
   );
   // Laravel: RateLimiter::tooManyAttempts('places:'.$ip, 5)
