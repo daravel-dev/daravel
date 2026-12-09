@@ -18,6 +18,13 @@ concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Every job only reads: actions/checkout fetches the repository, and
+# setup-node can read Node's public version list. The cache and artifact
+# actions use the runner's own Actions token, which these permissions do
+# not limit; no step writes anything through the GitHub API.
+permissions:
+  contents: read
+
 jobs:
   test:
     name: ${{ matrix.os }} / Dart ${{ matrix.sdk }}

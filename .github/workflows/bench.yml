@@ -12,6 +12,12 @@ on:
         description: Seconds per scenario
         default: "10"
 
+# The job only reads the repository (actions/checkout). The cache and
+# artifact actions use the runner's own Actions token, which these
+# permissions do not limit; no step writes anything through the GitHub API.
+permissions:
+  contents: read
+
 jobs:
   bench:
     runs-on: ubuntu-latest
