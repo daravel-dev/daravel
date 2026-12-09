@@ -1584,10 +1584,21 @@ final class Application {
     List<String> childArguments = const <String>[],
   }) async {
     final probe = factory();
-    if (embedWorkers != null && embedWorkers.isNotEmpty) {
-      // A command-line flag: the config checks at boot see the embedded
-      // workers too, not only the environment's.
-      probe.overrideEnv({'SERVER_EMBED_WORKERS': embedWorkers.join(',')});
+    // Command-line flags: the config checks at boot see the embedded
+    // workers too, not only the environment's, and the default of
+    // HASH_CONCURRENCY counts the isolates the server runs (the Supervisor
+    // does the same for its workers, as APP_PROCESSES does for its
+    // processes).
+    final flags = {
+      if (isolates != null) 'APP_ISOLATES': '$isolates',
+      if (embedQueue != null) 'SERVER_EMBED_QUEUE': '$embedQueue',
+      if (embedScheduler != null) 'SERVER_EMBED_SCHEDULER': '$embedScheduler',
+      // An empty list (`reverb:start`) runs none, whatever the environment
+      // names.
+      if (embedWorkers != null) 'SERVER_EMBED_WORKERS': embedWorkers.join(','),
+    };
+    if (flags.isNotEmpty) {
+      probe.overrideEnv(flags);
     }
     await probe.boot();
     // ADR-027: several processes on consecutive ports behind a proxy. A

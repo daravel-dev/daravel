@@ -1,4 +1,4 @@
-<!-- source: deployment.md sha256:7e8ed5117738 -->
+<!-- source: deployment.md sha256:a5a258be4b93 -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Single Binary
@@ -227,26 +227,61 @@ Yang bisa sibuk bersamaan dalam satu proses server:
 | Isolate | Jumlah |
 | :-- | :-- |
 | HTTP | `APP_ISOLATES`; bila lebih dari satu, ditambah isolate utama di sampingnya |
-| Hashing | sampai `HASH_CONCURRENCY` (bawaan: satu per prosesor) untuk **setiap** isolate HTTP: setiap isolate punya pool sendiri |
+| Hashing | sampai `HASH_CONCURRENCY` untuk **setiap** isolate HTTP: setiap isolate punya pool sendiri. Bila tidak diatur, sisa dari batas itu (di bawah) |
 | `Concurrency.run` | sampai `Concurrency.maxWorkers` (yang lebih kecil di antara jumlah prosesor dan 4) untuk setiap isolate yang memanggilnya |
 | Yang di-embed | satu untuk `--embed-queue`, satu untuk `--embed-scheduler`, satu untuk setiap `--embed-worker` |
 | Isolate aplikasi sendiri | setiap isolate yang di-spawn aplikasi |
 
 Dengan `APP_ISOLATES=8` di delapan core tanpa pengaturan lain, jumlahnya
-1 + 8 × (1 + 8 + 4) = 105. `dartisan doctor` menampilkan catatan, dan
-`serve` mencatat warning saat mulai di production, bila jumlah itu
-melebihi yang dijalankan VM pada saat yang sama. Keduanya menghitung
-isolate HTTP beserta isolate hashing dan worker `Concurrency`
-masing-masing, isolate utama, dan isolate yang di-embed; keduanya tidak
-bisa menghitung isolate yang dijalankan sendiri oleh isolate yang di-embed
-atau oleh aplikasi.
+1 + 8 × (1 + 1 + 4) = 49 (dengan `HASH_CONCURRENCY=8`, 105).
+`dartisan doctor` menampilkan catatan, dan `serve` mencatat warning saat
+mulai di production, bila jumlah itu melebihi yang dijalankan VM pada saat
+yang sama. Keduanya menghitung isolate HTTP beserta isolate hashing dan
+worker `Concurrency` masing-masing, isolate utama, dan isolate yang
+di-embed; keduanya tidak bisa menghitung isolate yang dijalankan sendiri
+oleh isolate yang di-embed atau oleh aplikasi.
+
+Bila tidak diatur atau `0`, `HASH_CONCURRENCY` adalah sisa batas itu untuk
+setiap isolate HTTP sesudah isolate HTTP, isolate utama di samping
+beberapa isolate HTTP, isolate yang di-embed, dan worker `Concurrency`
+setiap isolate HTTP dihitung: paling banyak satu per prosesor, dan paling
+sedikit 1. Dengan flag bawaan dan empat worker `Concurrency`, hasilnya 11
+untuk satu isolate HTTP (di sebelas prosesor atau lebih), 2 untuk setiap
+isolate dari dua, dan 1 untuk setiap isolate dari tiga atau lebih; dengan
+`DART_VM_OPTIONS=--new_gen_semi_max_size=64` (32 sekaligus), 27, 10, dan
+5. Sebelum 1.28.0 bawaannya satu per prosesor: mulai 16 prosesor, hash
+dari satu isolate HTTP saja bisa memenuhi batas itu, dan saat lonjakan
+login, isolate HTTP dan isolate utama berhenti menjawab sampai salah satu hash
+selesai, sementara core menganggur. `HASH_CONCURRENCY=<jumlah prosesor>`
+mempertahankan angka lama itu.
+
+Terukur di host Linux 48 core, server hasil kompilasi yang dipatok ke 16
+core-nya, di bawah 64 koneksi login gagal (masing-masing satu pemeriksaan
+bcrypt dengan cost 12) dan 4 koneksi yang meminta `/up` pada saat yang
+sama, dua kali jalan masing-masing 10 detik: dengan satu isolate HTTP,
+satu per prosesor (48) menjawab `/up` dengan p99 123 sampai 125 ms dan 80
+login per detik; bawaan baru (11), 0,5 ms dan 56 login per detik. Dengan
+dua isolate HTTP, 126 ms dan 81 login per detik; bawaan baru (2 per
+isolate), 0,3 sampai 0,4 ms dan 20 login per detik. Dengan
+`DART_VM_OPTIONS=--new_gen_semi_max_size=64`, bawaan baru (27; 10 per
+isolate) memberi, dalam satu kali jalan, 4,0 dan 3,7 ms serta 78 dan 76
+login per detik: lebih banyak hash sekaligus, dengan isolate HTTP tetap
+menjawab, membutuhkan batas yang lebih besar atau beberapa proses. Dengan
+dua isolate HTTP atau lebih, bawaan ini menyisakan tempat untuk worker
+`Concurrency` setiap isolate, bagi aplikasi yang memanggil
+`Concurrency.run` saat lonjakan login; di situ,
+`--new_gen_semi_max_size` yang lebih besar di `DART_VM_OPTIONS` (64
+mengembalikannya untuk dua isolate HTTP di 16 core; lebih banyak isolate
+HTTP atau core membutuhkan lebih besar lagi) adalah cara mendapatkan
+kembali throughput login tanpa macet, bukan `HASH_CONCURRENCY` yang lebih
+tinggi.
 
 Agar tetap dalam batas itu:
 
-- Turunkan `HASH_CONCURRENCY`. N isolate HTTP melakukan hashing sampai
-  N × `HASH_CONCURRENCY` password sekaligus: dengan `APP_ISOLATES=8` di
-  delapan core, `HASH_CONCURRENCY=1` sudah menaruh satu hash di setiap
-  core.
+- Turunkan `HASH_CONCURRENCY` bila Anda mengaturnya. N isolate HTTP
+  melakukan hashing sampai N × `HASH_CONCURRENCY` password sekaligus:
+  dengan `APP_ISOLATES=8` di delapan core, `HASH_CONCURRENCY=1` sudah
+  menaruh satu hash di setiap core.
 - Jalankan proses, bukan isolate tambahan
   ([`APP_PROCESSES`](#beberapa-proses), atau replika): setiap proses punya
   batasnya sendiri.

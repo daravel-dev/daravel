@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/auth.md`.
-const String pageIdAuth = r'''<!-- source: auth.md sha256:0de6c21493a2 -->
+const String pageIdAuth = r'''<!-- source: auth.md sha256:f888b759adb6 -->
 # Autentikasi dan otorisasi
 
 Guard didaftarkan di `bootstrap/app.dart`:
@@ -185,8 +185,11 @@ lebih besar, tidak dibaca. Login-nya gagal dan sebuah warning mencatatnya
 seperti itu terbaca lagi, dan juga menaikkan memory setiap hash argon2id
 yang baru.
 
-Paling banyak `HASH_CONCURRENCY` hash (default: satu per prosesor) berjalan
-bersamaan, masing-masing di isolate hangat yang dipakai ulang, sehingga
+Paling banyak `HASH_CONCURRENCY` hash berjalan bersamaan (bawaannya: sisa
+dari isolate yang dijalankan VM pada saat yang sama untuk setiap isolate
+HTTP, paling banyak satu per prosesor:
+[Deployment](deployment.md#isolate-yang-berjalan-pada-saat-yang-sama)),
+masing-masing di isolate hangat yang dipakai ulang, sehingga
 lonjakan login menunggu giliran alih-alih menjalankan satu isolate per
 percobaan (dengan argon2id, 64 MiB per hash, cukup untuk menghabiskan
 memori). Sampai `HASH_QUEUE` hash (1024; `0` untuk tanpa batas) menunggu,

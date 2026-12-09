@@ -40,15 +40,30 @@ Application createApp() {
         'METRICS_ENABLED': 'true',
         // With the workers of `Concurrency` (1 to 4): 10 to 13 isolates
         // that can be busy for one HTTP isolate, 21 to 27 for two. The VM
-        // runs 16 at a time.
-        'HASH_CONCURRENCY': '8',
+        // runs 16 at a time. SERVED_HASH_CONCURRENCY=0 asks for the
+        // default.
+        'HASH_CONCURRENCY':
+            Platform.environment['SERVED_HASH_CONCURRENCY'] ?? '8',
         if (Platform.environment['SERVED_EMBED_SCHEDULER'] == 'true')
           'SERVER_EMBED_SCHEDULER': 'true',
+        // With SERVED_NO_EMBED_WORKERS, main passes `embedWorkers: []`, as
+        // `reverb:start` does: none of these runs.
+        if (Platform.environment['SERVED_NO_EMBED_WORKERS'] == 'true')
+          'SERVER_EMBED_WORKERS': 'horizon,ticker',
       })
       .withRouting(
         apiPrefix: '',
         api: (router) => router
           ..get('/ok', (_) => 'ok $_isolate')
+          // The hashing isolates of this isolate's pool, and the HTTP
+          // isolates it counted them for.
+          ..get(
+            '/hashing',
+            (_) =>
+                '${Hash.manager.config.effectiveConcurrency} '
+                '${Hash.manager.config.serverIsolates} '
+                '${Hash.manager.config.embeddedIsolates} $_isolate',
+          )
           // 1024 bytes of the 4096 it declares.
           ..get(
             '/short',
@@ -100,5 +115,8 @@ Future<void> main(List<String> arguments) async {
     host: '127.0.0.1',
     port: int.parse(arguments[0]),
     isolates: arguments.length > 1 ? int.parse(arguments[1]) : 1,
+    embedWorkers: Platform.environment['SERVED_NO_EMBED_WORKERS'] == 'true'
+        ? const []
+        : null,
   );
 }
