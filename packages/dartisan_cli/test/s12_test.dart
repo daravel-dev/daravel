@@ -762,6 +762,14 @@ final class Score extends Model {
       expect(docker, isNot(contains('libsqlite3-0')));
       expect(docker, contains('CMD ["/app/bin/server"]'));
       expect(docker, contains('USER daravel'));
+      // bin/dartisan is only a launcher: its program is in lib/.
+      expect(
+        docker,
+        contains(
+          'COPY --from=build /app/build/dartisan/bundle/lib/'
+          'libdartaotdartisan.so ./lib/',
+        ),
+      );
     });
 
     test('the starter Dockerfile shares the runtime stage', () {
