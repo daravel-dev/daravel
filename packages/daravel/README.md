@@ -38,9 +38,9 @@
 
 ## About Daravel
 
-**Daravel** brings the beloved developer experience of **Laravel 11/12** to Dart and Flutter developers. It combines expressive, elegant syntax and convention-over-configuration with the unrivaled superpowers of the Dart runtime: **single-binary AOT compilation**, static types from routes to database queries, and **multi-isolate concurrency** across all CPU cores on a single port.
+**Daravel** brings the developer experience of **Laravel** to Dart and Flutter developers. It combines expressive, elegant syntax and convention-over-configuration with the unrivaled superpowers of the Dart runtime: **single-binary AOT compilation**, static types from routes to database queries, and **multi-isolate concurrency** across all CPU cores on a single port.
 
-Daravel is built to **coexist side-by-side with Laravel on the same database**: error payloads, paginator JSON, Sanctum personal access tokens, `$2y$` bcrypt hashes, `Crypt` payloads, and framework tables share the exact same wire format, locked by a rigorous conformance suite.
+Daravel is built to **coexist side-by-side with Laravel on the same database**: error payloads, paginator JSON, Sanctum personal access tokens, `$2y$` bcrypt hashes, `Crypt` payloads, and framework tables use Laravel 12's wire and storage formats, locked by a conformance suite.
 
 > **Give your coding agent the Daravel docs.** The guide is an MCP server at
 > `https://mcp.daravel.dev/mcp`: free, no account, read-only, in English and Indonesian, the latest guide, from the main branch. In Claude Code:
@@ -53,47 +53,54 @@ Daravel is built to **coexist side-by-side with Laravel on the same database**: 
 
 ## Why Daravel?
 
-```
-┌────────────────────────────────────────────────────────────────────────┐
-│                      DARAVEL RUNTIME ARCHITECTURE                      │
-├────────────────────────────────────────────────────────────────────────┤
-│                                                                        │
-│   HTTP Client Request  ──►  [:8000] Supervisor Engine                  │
-│                                      │                                 │
-│        ┌─────────────────────────────┼─────────────────────────────┐   │
-│        ▼                             ▼                             ▼   │
-│   Worker Isolate #1             Worker Isolate #2             Worker #N│
-│   ┌─────────────────┐           ┌─────────────────┐          ┌────────┐│
-│   │ Zone Request    │           │ Zone Request    │          │  Zone  ││
-│   │ ├─ Auth Context │           │ ├─ Auth Context │          │ Request││
-│   │ ├─ DB Tx / Save │           │ ├─ DB Tx / Save │          │ Context││
-│   │ └─ Response     │           │ └─ Response     │          │        ││
-│   └────────┬────────┘           └────────┬────────┘          └───┬────┘│
-│            │                             │                       │     │
-│            └──────────────────────┬──────┴───────────────────────┘     │
-│                                   ▼                                    │
-│                     Coordinator Isolate (Shared RAM)                   │
-│                     ├─ Atomic Locks (no Redis needed)                  │
-│                     ├─ Fixed-Window Rate Limiter & Leases              │
-│                     └─ L1 Near-Cache & Multi-Worker State              │
-│                                                                        │
-└────────────────────────────────────────────────────────────────────────┘
-```
+<p align="center"><img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/svg/daravel-runtime.svg" alt="Node graph of the Daravel runtime. Clients reach a reverse proxy over HTTPS; the proxy forwards HTTP to port 8000, which every worker isolate binds with shared: true, so the operating system hands each connection to one worker. Each worker runs the router, middleware and handler, gives every request a Zone scope for the Auth, DB, Cache and Log facades and DB.transaction, and opens its own database connections. In the main isolate, the supervisor spawns, respawns, drains and restarts the workers, and the coordinator keeps fixed-window rate limits, the values and locks of the process cache store, the JWT denylist, merged metrics, broadcast fan-out and presence members for every worker. Redis or the database is optional, for several servers or --processes." width="100%"></p>
 
-1. **⚡ One Native Bundle (14 ms Cold Boot & 11 MB RAM):**  
-   `dartisan build` compiles your entire backend into machine code with SQLite embedded via native build hooks. No Dart SDK, PHP-FPM, or Node.js runtime required on the server.
-2. **🛡️ Zero Reflection, Zero `build_runner`:**  
-   Unlike traditional Dart frameworks, Daravel requires no code-generation wait loops. The CLI writes explicit, clean Dart registries that the AOT compiler sees directly.
-3. **🚀 Every Core on One Port Without Redis:**  
-   A supervisor isolate orchestrates worker isolates with automatic crash respawn and graceful `SIGTERM` draining. A dedicated coordinator isolate maintains atomic locks, rate-limits, and in-memory caches across all workers without an external Redis instance.
-4. **🔒 Zone-Scoped State Isolation:**  
-   Every request, queue job, and command runs in its own Dart `Zone` scope. Facades (`Auth`, `DB`, `Cache`, `Log`) resolve transparently per request. `DB.transaction` is zone-aware: nested transactions become savepoints, and queued jobs wait for the outer commit.
-5. **🤝 100% Laravel Coexistence:**  
-   Migrate from Laravel [endpoint by endpoint](https://daravel.dev/migrating-from-laravel.html) behind a reverse proxy. Both frameworks can read and write to the same SQLite, PostgreSQL, or MySQL database without conflict.
-6. **📖 Self-Documenting Routes & OpenAPI 3.1:**  
-   `router.postValidated('/posts', const StorePostRequest(), posts.store)` validates the request before the handler runs and passes the handler its typed input; with `.returns(PostResource.schema)`, the same declaration generates interactive OpenAPI 3.1 documentation.
-7. **📱 Full-Stack Flutter Client Generation:**  
-   `dartisan client:flutter` generates type-safe Dart/Flutter API clients that share the server's validation rules on mobile devices before network transmission.
+*Every worker binds port 8000 with `shared: true`, so the operating system, not the supervisor,
+hands each connection to a worker. The supervisor and the coordinator share the main isolate; with
+`--processes=P`, each of the P processes has a coordinator of its own.*
+
+1. **One native bundle.** `dartisan build` compiles the application ahead of time into machine
+   code, with SQLite bundled by a build hook. The server needs no Dart SDK, PHP-FPM or Node.js
+   runtime, and no source code. It answers its first request about 14 ms after starting, and
+   worker isolates share the compiled code: about 11 MB of idle memory with one worker, 12 MB
+   with four.
+2. **No reflection, no code generation step.** `dart:mirrors` does not exist in AOT binaries, and
+   Daravel does not need `build_runner` either. `dartisan make:*` and `model:sync` write plain Dart
+   into explicit registries and accessor regions, so the compiler sees exactly the code you read.
+3. **Every core on one port, before you need Redis.** `serve --isolates=N` runs a supervisor that
+   respawns crashed workers, stops on a crash loop and drains in-flight requests on `SIGTERM`. A
+   coordinator in the supervisor's isolate keeps Laravel-style fixed-window rate limits, and the
+   locks and values of the `process` cache store, correct across workers; local leases keep
+   throttled routes off the coordinator's hot path.
+   That state is one server's: across several servers or containers, the same stores move to
+   `daravel_redis` or the database.
+4. **Request state stays in its request.** Every request, job and command runs in its own `Zone`
+   scope, and facades (`Auth`, `DB`, `Cache`, `Log`) resolve from it. `DB.transaction` is
+   zone-aware too: nested calls become savepoints, queued jobs and `dispatchAfterCommit` events
+   wait for the outer commit and are dropped on rollback, and on SQLite other requests wait for an
+   open transaction instead of running inside it.
+5. **Runs next to Laravel on the same database.** `$2y$` bcrypt hashes, `Crypt` payloads
+   (AES-256-CBC or GCM, with `APP_PREVIOUS_KEYS` rotation), Sanctum personal access tokens,
+   422 and paginator JSON, resources and the `migrations`, `cache`, `jobs` and `failed_jobs`
+   tables are Laravel 12's, and Daravel's queue workers leave Laravel's jobs alone. This works on
+   SQLite, PostgreSQL, MySQL and MariaDB, and is locked by a conformance suite.
+   Move an application [endpoint by endpoint](https://daravel.dev/migrating-from-laravel.html).
+6. **Routes that document themselves.**
+   `router.postValidated('/posts', const StorePostRequest(), posts.store)` and `.returns(PostResource.schema)`
+   make the kernel answer 403/422 before your handler runs, pass the handler its typed input, and
+   feed `dartisan openapi:generate`, which turns the same Laravel rules (`required|email|max:255`,
+   `items.*.id`, `confirmed`) into OpenAPI 3.1.
+7. **Guard rails included.** Password hashing (bcrypt, Argon2id, PBKDF2) runs in compute isolates,
+   so login spikes do not block the event loop. `dartisan lint` rejects SQL string interpolation,
+   `dart:mirrors`, `print` and mutable statics in application code, and classes left out of a
+   registry. A security regression suite and the conformance suite run in CI.
+
+Measured, not claimed:
+[`bench/`](https://github.com/daravel-dev/daravel/blob/main/bench/README.md) builds the servers
+AOT and reports every scenario relative to a plain `dart:io` server in the same run. The numbers above come from the
+benchmark workflow on a 4-CPU GitHub Actions Linux runner, where Daravel's `GET /ping` reaches
+55% of plain `dart:io` throughput with one isolate and 78% with four (the load generator
+shares the machine).
 
 ---
 

@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:ed99c61a1d94 -->
+<!-- source: README.md sha256:fe43df64968b -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/svg/daravel-logo-horizontal-on-dark.svg">
@@ -39,9 +39,9 @@
 
 ## Tentang Daravel
 
-**Daravel** menghadirkan pengalaman developer (*DX*) terbaik dari **Laravel 11/12** ke ekosistem Dart dan Flutter. Daravel memadukan sintaks elegan dan konvensi *batteries-included* dengan keunggulan teknis runtime Dart: **kompilasi AOT ke satu biner native**, *type-safety* dari rute hingga database, serta **konkurensi multi-isolate** di seluruh core CPU pada satu port.
+**Daravel** menghadirkan pengalaman developer (*DX*) dari **Laravel** ke ekosistem Dart dan Flutter. Daravel memadukan sintaks elegan dan konvensi *batteries-included* dengan keunggulan teknis runtime Dart: **kompilasi AOT ke satu biner native**, *type-safety* dari rute hingga database, serta **konkurensi multi-isolate** di seluruh core CPU pada satu port.
 
-Daravel dirancang untuk **berjalan berdampingan dengan Laravel di database yang sama**: format JSON error, paginasi, token Sanctum, hash bcrypt `$2y$`, payload `Crypt`, dan tabel-tabel framework menggunakan format identik yang dikunci oleh rangkaian uji konformansi.
+Daravel dirancang untuk **berjalan berdampingan dengan Laravel di database yang sama**: format JSON error, paginasi, token Sanctum, hash bcrypt `$2y$`, payload `Crypt`, dan tabel-tabel framework memakai format wire dan penyimpanan Laravel 12, yang dikunci oleh rangkaian uji konformansi.
 
 > **Berikan dokumentasi Daravel ke coding agent Anda.** Panduannya adalah server MCP di
 > `https://mcp.daravel.dev/mcp`: gratis, tanpa akun, read-only, dalam bahasa Inggris dan
@@ -55,47 +55,56 @@ Daravel dirancang untuk **berjalan berdampingan dengan Laravel di database yang 
 
 ## Mengapa Daravel?
 
-```
-┌────────────────────────────────────────────────────────────────────────┐
-│                      ARSITEKTUR RUNTIME DARAVEL                        │
-├────────────────────────────────────────────────────────────────────────┤
-│                                                                        │
-│   HTTP Client Request  ──►  [:8000] Supervisor Engine                  │
-│                                      │                                 │
-│        ┌─────────────────────────────┼─────────────────────────────┐   │
-│        ▼                             ▼                             ▼   │
-│   Worker Isolate #1             Worker Isolate #2             Worker #N│
-│   ┌─────────────────┐           ┌─────────────────┐          ┌────────┐│
-│   │ Zone Request    │           │ Zone Request    │          │  Zone  ││
-│   │ ├─ Auth Context │           │ ├─ Auth Context │          │ Request││
-│   │ ├─ DB Tx / Save │           │ ├─ DB Tx / Save │          │ Context││
-│   │ └─ Response     │           │ └─ Response     │          │        ││
-│   └────────┬────────┘           └────────┬────────┘          └───┬────┘│
-│            │                             │                       │     │
-│            └──────────────────────┬──────┴───────────────────────┘     │
-│                                   ▼                                    │
-│                     Coordinator Isolate (Shared RAM)                   │
-│                     ├─ Atomic Locks (tanpa butuh Redis)                │
-│                     ├─ Fixed-Window Rate Limiter & Leases              │
-│                     └─ L1 Near-Cache & Multi-Worker State              │
-│                                                                        │
-└────────────────────────────────────────────────────────────────────────┘
-```
+<p align="center"><img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/svg/daravel-runtime.svg" alt="Graf node runtime Daravel. Client mencapai reverse proxy lewat HTTPS; proxy meneruskan HTTP ke port 8000, yang di-bind oleh setiap worker isolate dengan shared: true, sehingga sistem operasi memberikan setiap koneksi ke satu worker. Setiap worker menjalankan router, middleware, dan handler, memberi setiap request scope Zone untuk facade Auth, DB, Cache, dan Log serta DB.transaction, dan membuka koneksi database sendiri. Di main isolate, supervisor menjalankan, menjalankan ulang, menuntaskan, dan me-restart worker, dan coordinator menjaga rate limit fixed-window, nilai dan lock cache store process, denylist JWT, metrik gabungan, fan-out broadcast, dan anggota presence untuk semua worker. Redis atau database bersifat opsional, untuk beberapa server atau --processes." width="100%"></p>
 
-1. **⚡ Satu Bundle Native (Cold Boot 14 ms & 11 MB RAM):**  
-   `dartisan build` mengompilasi seluruh aplikasi menjadi kode mesin AOT dengan SQLite tersemat via native build hooks. Server tidak memerlukan Dart SDK, runtime Node.js, maupun PHP-FPM.
-2. **🛡️ Tanpa Reflection, Tanpa `build_runner`:**  
-   Tidak ada langkah *code generation* yang memakan waktu. CLI menulis kode Dart murni yang eksplisit sehingga langsung terbaca oleh compiler.
-3. **🚀 Semua Core di Satu Port Tanpa Redis:**  
-   Supervisor isolate mengatur worker isolate dengan auto-respawn saat terjadi *crash* dan penutupan *graceful* pada `SIGTERM`. Coordinator isolate menjaga lock atomik, rate limit, dan cache di memori antar-worker tanpa Redis.
-4. **🔒 Isolasi State Berbasis `Zone`:**  
-   Setiap request, background job, dan perintah CLI berjalan di dalam scope `Zone` masing-masing. Facade (`Auth`, `DB`, `Cache`, `Log`) meresolve state per-request. Transaksi `DB.transaction` mendukung nested savepoints dan dispatch after-commit.
-5. **🤝 100% Koeksistensi dengan Laravel:**  
-   Bermigrasi dari Laravel [endpoint demi endpoint](https://daravel.dev/id/migrating-from-laravel.html) di balik reverse proxy. Kedua framework dapat membaca dan menulis ke database SQLite, PostgreSQL, atau MySQL yang sama.
-6. **📖 Route yang Mendokumentasikan Dirinya Sendiri:**  
-   `router.postValidated('/posts', const StorePostRequest(), posts.store)` memvalidasi request sebelum handler berjalan dan memberi handler input bertipenya; bersama `.returns(PostResource.schema)`, deklarasi yang sama menghasilkan dokumentasi OpenAPI 3.1 interaktif.
-7. **📱 Integrasi Klien Flutter Full-Stack:**  
-   `dartisan client:flutter` menghasilkan client API Dart/Flutter bertipe dengan aturan validasi server yang langsung aktif di perangkat mobile.
+*Setiap worker mem-bind port 8000 dengan `shared: true`, sehingga sistem operasi, bukan
+supervisor, yang memberikan setiap koneksi ke sebuah worker. Supervisor dan coordinator berada di
+main isolate; dengan `--processes=P`, masing-masing dari P proses punya coordinator sendiri.*
+
+1. **Satu bundle native.** `dartisan build` mengompilasi aplikasi ahead-of-time menjadi kode
+   mesin, dengan SQLite disertakan lewat build hook. Server tidak butuh Dart SDK, PHP-FPM, runtime
+   Node.js, maupun source code. Server menjawab request pertamanya sekitar 14 ms setelah
+   dijalankan, dan worker isolate berbagi kode yang sudah dikompilasi: sekitar 11 MB memori saat
+   idle dengan satu worker, 12 MB dengan empat.
+2. **Tanpa reflection, tanpa langkah code generation.** `dart:mirrors` tidak ada di biner AOT, dan
+   Daravel juga tidak butuh `build_runner`. `dartisan make:*` dan `model:sync` menulis Dart biasa
+   ke registry dan region accessor yang eksplisit, sehingga compiler melihat persis kode yang Anda
+   baca.
+3. **Semua core di satu port, sebelum Anda butuh Redis.** `serve --isolates=N` menjalankan
+   supervisor yang menjalankan ulang worker yang crash, berhenti bila crash terus berulang, dan
+   menuntaskan request yang sedang berjalan saat `SIGTERM`. Coordinator di isolate supervisor
+   menjaga rate limit fixed-window ala Laravel, serta lock dan nilai di cache store `process`,
+   tetap benar di semua worker; lease lokal menjauhkan route yang di-throttle dari jalur panas
+   coordinator. State itu milik
+   satu server: lintas beberapa server atau container, store yang sama berpindah ke
+   `daravel_redis` atau database.
+4. **State request tetap di request-nya.** Setiap request, job, dan command berjalan di scope
+   `Zone`-nya sendiri, dan facade (`Auth`, `DB`, `Cache`, `Log`) me-resolve dari scope itu.
+   `DB.transaction` juga sadar zone: pemanggilan bersarang menjadi savepoint, job di queue dan
+   event `dispatchAfterCommit` menunggu commit terluar dan dibuang saat rollback, dan di SQLite
+   request lain menunggu transaksi yang terbuka alih-alih berjalan di dalamnya.
+5. **Berjalan berdampingan dengan Laravel di database yang sama.** Hash bcrypt `$2y$`, payload
+   `Crypt` (AES-256-CBC atau GCM, dengan rotasi `APP_PREVIOUS_KEYS`), personal access token
+   Sanctum, JSON 422 dan paginator, resource, serta tabel `migrations`, `cache`, `jobs`, dan
+   `failed_jobs` mengikuti Laravel 12, dan queue worker Daravel membiarkan job Laravel. Ini
+   berlaku di SQLite, PostgreSQL, MySQL, dan MariaDB, dan dikunci oleh suite konformansi.
+   Pindahkan aplikasi [endpoint demi endpoint](https://daravel.dev/docs/1.x/id/migrating-from-laravel.html).
+6. **Route yang mendokumentasikan dirinya sendiri.**
+   `router.postValidated('/posts', const StorePostRequest(), posts.store)` dan `.returns(PostResource.schema)`
+   membuat kernel menjawab 403/422 sebelum handler berjalan, memberi handler input bertipenya, dan
+   menjadi masukan `dartisan openapi:generate`, yang mengubah rule Laravel yang sama
+   (`required|email|max:255`, `items.*.id`, `confirmed`) menjadi OpenAPI 3.1.
+7. **Pengaman bawaan.** Hashing password (bcrypt, Argon2id, PBKDF2) berjalan di compute isolate,
+   sehingga lonjakan login tidak memblokir event loop. `dartisan lint` menolak interpolasi string
+   SQL, `dart:mirrors`, `print`, dan static yang bisa diubah di kode aplikasi, serta kelas yang
+   tertinggal dari registry. Suite regresi keamanan dan suite konformansi berjalan di CI.
+
+Diukur, bukan diklaim:
+[`bench/`](https://github.com/daravel-dev/daravel/blob/main/bench/README.md) mem-build server
+secara AOT dan melaporkan setiap skenario relatif terhadap server `dart:io` polos di run yang sama. Angka di atas berasal dari
+workflow benchmark di runner Linux GitHub Actions dengan 4 CPU, tempat `GET /ping` Daravel
+mencapai 55% throughput `dart:io` polos dengan satu isolate dan 78% dengan empat (generator beban
+berbagi mesin yang sama).
 
 ---
 
@@ -306,13 +315,13 @@ Daravel dirancang modular dengan pustaka-pustaka resmi yang terpadu:
 Dokumentasi lengkap dan panduan interaktif tersedia di situs resmi:
 👉 **[https://daravel.dev](https://daravel.dev)**
 
-- [Panduan Memulai & Instalasi](https://daravel.dev/id/getting-started.html)
-- [Routing & Middleware](https://daravel.dev/id/routing.html)
-- [Validasi & Form Request](https://daravel.dev/id/validation.html)
-- [Database & ORM Eloquent](https://daravel.dev/id/database.html)
-- [Autentikasi & Token Sanctum](https://daravel.dev/id/auth.html)
-- [Tabel Paritas Laravel ⇄ Daravel](https://daravel.dev/id/parity.html)
-- [Migrasi dari Laravel (Strangler Fig)](https://daravel.dev/id/migrating-from-laravel.html)
+- [Panduan Memulai & Instalasi](https://daravel.dev/docs/1.x/id/getting-started.html)
+- [Routing & Middleware](https://daravel.dev/docs/1.x/id/routing.html)
+- [Validasi & Form Request](https://daravel.dev/docs/1.x/id/validation.html)
+- [Database & ORM Eloquent](https://daravel.dev/docs/1.x/id/database.html)
+- [Autentikasi & Token Sanctum](https://daravel.dev/docs/1.x/id/auth.html)
+- [Tabel Paritas Laravel ⇄ Daravel](https://daravel.dev/docs/1.x/id/parity.html)
+- [Migrasi dari Laravel (Strangler Fig)](https://daravel.dev/docs/1.x/id/migrating-from-laravel.html)
 
 ## Lisensi & Trademark
 

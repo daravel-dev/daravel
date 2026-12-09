@@ -4,8 +4,8 @@
 /// `docs/guide/index.md`.
 const String pageIndex = r'''# Daravel documentation
 
-Daravel is a backend framework for Dart that follows the Laravel 11/12
-philosophy and compiles to a native AOT executable. If you know Laravel, you
+Daravel is a backend framework for Dart that follows Laravel's philosophy
+and compiles to a native AOT executable. If you know Laravel, you
 already know where things are: routes, controllers, form requests, Eloquent
 style models, migrations, queues, the scheduler and `artisan` (here
 `dartisan`).
@@ -28,6 +28,13 @@ Daravel runs on Linux, macOS and Windows servers (pub.dev also lists Flutter,
 since the packages are plain Dart).
 
 ## Why Daravel?
+
+![Node graph of the Daravel runtime. Clients reach a reverse proxy over HTTPS; the proxy forwards HTTP to port 8000, which every worker isolate binds with shared: true, so the operating system hands each connection to one worker. Each worker runs the router, middleware and handler, gives every request a Zone scope for the Auth, DB, Cache and Log facades and DB.transaction, and opens its own database connections. In the main isolate, the supervisor spawns, respawns, drains and restarts the workers, and the coordinator keeps fixed-window rate limits, the values and locks of the process cache store, the JWT denylist, merged metrics, broadcast fan-out and presence members for every worker. Redis or the database is optional, for several servers or --processes.](../brand/svg/daravel-runtime.svg)
+
+*Every worker binds port 8000 with `shared: true`, so the operating system,
+not the supervisor, hands each connection to a worker. The supervisor and
+the coordinator share the main isolate; with `--processes=P`, each of the P
+processes has a coordinator of its own.*
 
 1. **One native bundle**: AOT machine code with SQLite bundled; no runtime
    or source on the server ([Deployment](deployment.md)).

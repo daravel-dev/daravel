@@ -96,6 +96,12 @@ executable in production.
 
 ## Why Daravel?
 
+<p align="center"><img src="docs/brand/svg/daravel-runtime.svg" alt="Node graph of the Daravel runtime. Clients reach a reverse proxy over HTTPS; the proxy forwards HTTP to port 8000, which every worker isolate binds with shared: true, so the operating system hands each connection to one worker. Each worker runs the router, middleware and handler, gives every request a Zone scope for the Auth, DB, Cache and Log facades and DB.transaction, and opens its own database connections. In the main isolate, the supervisor spawns, respawns, drains and restarts the workers, and the coordinator keeps fixed-window rate limits, the values and locks of the process cache store, the JWT denylist, merged metrics, broadcast fan-out and presence members for every worker. Redis or the database is optional, for several servers or --processes." width="100%"></p>
+
+*Every worker binds port 8000 with `shared: true`, so the operating system, not the supervisor,
+hands each connection to a worker. The supervisor and the coordinator share the main isolate; with
+`--processes=P`, each of the P processes has a coordinator of its own.*
+
 1. **One native bundle.** `dartisan build` compiles the application ahead of time into machine
    code, with SQLite bundled by a build hook. The server needs no Dart SDK, PHP-FPM or Node.js
    runtime, and no source code. It answers its first request about 14 ms after starting, and
@@ -106,8 +112,9 @@ executable in production.
    into explicit registries and accessor regions, so the compiler sees exactly the code you read.
 3. **Every core on one port, before you need Redis.** `serve --isolates=N` runs a supervisor that
    respawns crashed workers, stops on a crash loop and drains in-flight requests on `SIGTERM`. A
-   coordinator isolate keeps Laravel-style fixed-window rate limits, and the locks and values of
-   the `process` cache store, correct across workers; local leases keep throttled routes off the coordinator's hot path.
+   coordinator in the supervisor's isolate keeps Laravel-style fixed-window rate limits, and the
+   locks and values of the `process` cache store, correct across workers; local leases keep
+   throttled routes off the coordinator's hot path.
    That state is one server's: across several servers or containers, the same stores move to
    `daravel_redis` or the database.
 4. **Request state stays in its request.** Every request, job and command runs in its own `Zone`
@@ -148,7 +155,7 @@ shares the machine).
 | **ORM** | Hybrid Active Record: casts, accessors/mutators, scopes, soft deletes, observers, eager loading, `HasOne/HasMany/BelongsTo/BelongsToMany/HasManyThrough` |
 | **Schema** | Create and alter tables, foreign keys, SQLite table rebuilds, `migrate:fresh`, seeders, model factories with a built-in faker |
 | **Auth** | Argon2id/bcrypt/PBKDF2 hashing off the event loop, AES-256 `Crypt`, Sanctum-compatible tokens, JWT (HS256/EdDSA), multi-guard `auth:token,jwt`, Gate & Policies, `can:` middleware |
-| **Concurrency** | Supervisor + workers sharing one port, readiness barrier, respawn with crash-loop detection, coordinator isolate for process-wide state |
+| **Concurrency** | Supervisor + workers sharing one port, readiness barrier, respawn with crash-loop detection, a coordinator in the main isolate for process-wide state |
 | **Cache & limits** | Memory (LRU), process, file and database stores; `remember` with stampede protection, `flexible`, atomic locks; Laravel-style fixed-window rate limiter (shared by every worker, with adaptive local leases) and `throttle:` |
 | **Realtime** | Laravel Echo over the Pusher protocol as Laravel Reverb (public, private and presence channels, whispers), `ShouldBroadcast`, broadcasting through a Reverb or Pusher Channels, SSE and WebSocket routes |
 | **Queue & schedule** | Events with queued listeners, jobs with retries, backoff, timeouts, unique jobs and middleware; sync/memory/database drivers; cron scheduler with overlap protection |
@@ -708,8 +715,8 @@ created lib/app/http/resources/post_resource.dart
   middleware → handler → automatic response conversion, then a terminate phase after the response
   is written. `404`, `405` (with `Allow`), `HEAD` and `OPTIONS` behave exactly like Laravel.
 - **State scopes (ADR-003).** Every store declares `isolate`, `process` or `cluster` scope. Rate
-  limits default to `process` and are served by a coordinator isolate, so `throttle:60,1`
-  means 60 per minute for the whole server, not 60 per worker. Locks and cached values are
+  limits default to `process` and are served by the coordinator in the main isolate, so
+  `throttle:60,1` means 60 per minute for the whole server, not 60 per worker. Locks and cached values are
   those of their cache store: each worker's own on the default `memory` store, the server's
   on `process`, every server's on `database` or Redis.
 - **Zone-aware transactions.** `DB.transaction(() async { … })` puts the transaction executor in
