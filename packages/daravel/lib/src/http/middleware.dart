@@ -247,9 +247,14 @@ final class MiddlewareRegistry {
 }
 
 /// Echoes the request id as `x-request-id` on every response.
+///
+/// The id is [Request.id], which the server generates for every request
+/// with `RequestId.generate`. An `X-Request-Id` header from the client is
+/// not read: the response carries the server's id, never the client's.
+/// The kernel puts the same id in the log context as `request_id`, with or
+/// without this middleware.
 final class RequestIdMiddleware implements Middleware {
-  /// Gives each request an id (`X-Request-Id`, kept from the client when
-  /// present) and adds it to the log context.
+  /// Creates the middleware; it holds no state.
   const RequestIdMiddleware();
 
   @override
