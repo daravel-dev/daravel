@@ -13,8 +13,13 @@
   // language is sent to the same page in theirs. Links inside the site are
   // never redirected, so the switcher always works.
   var LANG_STORAGE = "daravel-lang";
+  // Only a language the site has: the value goes into a selector below,
+  // and one that is not "en" or "id" (a quote, a bracket) would make
+  // querySelector throw and stop the rest of this setup.
   function storedLang() {
-    try { return localStorage.getItem(LANG_STORAGE); } catch (e) { return null; }
+    var lang = null;
+    try { lang = localStorage.getItem(LANG_STORAGE); } catch (e) { return null; }
+    return lang === "en" || lang === "id" ? lang : null;
   }
   function fromThisSite() {
     try { return document.referrer && new URL(document.referrer).host === location.host; }
