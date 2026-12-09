@@ -102,7 +102,7 @@ dart test                                 # in apps/cat_exam_demo
 timer, 50 parallel answer saves, scoring and tie-breaking, edge cases, and
 both languages.
 
-## Build a native binary
+## Build a native bundle
 
 ```bash
 dart build cli -t bin/server.dart -o build/cat_server

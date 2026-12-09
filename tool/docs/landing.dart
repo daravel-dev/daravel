@@ -282,12 +282,12 @@ const Map<String, Map<String, String>> _text = {
     'title': 'Daravel: a batteries-included web framework for Dart',
     'h1':
         'A batteries-included web framework for Dart: your app compiles to a '
-        'single native binary.',
+        'native bundle you copy to the server.',
     'lede':
         'Routes, form requests, an Eloquent-style ORM, Sanctum tokens, queues '
-        'and a scheduler, in Dart. The server is one ahead-of-time compiled '
-        'executable that uses every core, and it runs next to your Laravel '
-        'application on the same database.',
+        'and a scheduler, in Dart. The server is compiled ahead of time into '
+        'one folder that you copy as is; it uses every core and runs next to '
+        'your Laravel application on the same database.',
     'start': 'Get started',
     'migrate': 'Migrating from Laravel',
     'copy': 'Copy',
@@ -340,12 +340,13 @@ const Map<String, Map<String, String>> _text = {
     'title': 'Daravel: framework web Dart yang serba lengkap',
     'h1':
         'Framework web Dart yang serba lengkap: aplikasi Anda dikompilasi '
-        'menjadi satu binary native.',
+        'menjadi bundle native yang tinggal disalin ke server.',
     'lede':
         'Route, form request, ORM gaya Eloquent, token Sanctum, queue, dan '
-        'scheduler, dalam Dart. Server-nya satu executable hasil kompilasi '
-        'AOT yang memakai semua core, dan berjalan berdampingan dengan '
-        'aplikasi Laravel Anda di database yang sama.',
+        'scheduler, dalam Dart. Server-nya dikompilasi AOT menjadi satu '
+        'folder yang tinggal disalin apa adanya; ia memakai semua core dan '
+        'berjalan berdampingan dengan aplikasi Laravel Anda di database yang '
+        'sama.',
     'start': 'Mulai',
     'migrate': 'Migrasi dari Laravel',
     'copy': 'Salin',

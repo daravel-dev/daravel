@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/s3.md`.
-const String pageIdS3 = r'''<!-- source: s3.md sha256:21c4b2b2a20e -->
+const String pageIdS3 = r'''<!-- source: s3.md sha256:188eed21661e -->
 # Penyimpanan S3
 
 Container di Cloud Run, Fargate, Kubernetes, atau Fly.io kehilangan disk-nya
@@ -11,8 +11,8 @@ lain. `daravel_s3` memindahkan facade `Storage` ke sebuah bucket: AWS S3
 atau penyimpanan apa pun yang kompatibel dengan S3 (Cloudflare R2, MinIO,
 DigitalOcean Spaces, Backblaze B2, Wasabi, Google Cloud Storage lewat
 interoperability API-nya). Request ditandatangani dengan AWS Signature
-Version 4 dalam Dart murni, sehingga paket ini tidak menambah AWS SDK dan
-tetap ter-compile ke satu binary AOT yang sama.
+Version 4 dalam Dart murni, sehingga paket ini tidak menambah AWS SDK
+maupun library native: ia dikompilasi AOT bersama bagian aplikasi lainnya.
 
 ```bash
 dart pub add daravel_s3

@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/localization.md`.
 const String pageIdLocalization =
-    r'''<!-- source: localization.md sha256:526be646d0ef -->
+    r'''<!-- source: localization.md sha256:95650970f184 -->
 # Lokalisasi
 
 Terjemahan bekerja seperti di Laravel: baris ber-key dengan locale fallback,
@@ -40,7 +40,8 @@ yang dipakai aplikasi Laravel, jadi keduanya bisa berbagi:
 {"Log in": "Masuk", "Forgot your password?": "Lupa kata sandi?"}
 ```
 
-Sertakan direktori `lang/` di samping biner, seperti `.env`.
+Sertakan direktori `lang/` di direktori tempat server dijalankan, di samping
+`.env`.
 
 ## Menerjemahkan
 

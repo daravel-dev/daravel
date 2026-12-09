@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <strong>A batteries-included web framework for Dart: your app compiles to a single native binary.</strong><br>
+  <strong>A batteries-included web framework for Dart: your app compiles to a native bundle you copy to the server.</strong><br>
   A Laravel-inspired, AOT-native backend framework for Dart.
 </p>
 
@@ -45,7 +45,7 @@
 ## About Daravel
 
 Expressive routes, typed form requests, an Eloquent-style ORM, Sanctum tokens, queues, WebSockets
-and MCP servers, written in plain Dart and compiled ahead of time to a single native binary.
+and MCP servers, written in plain Dart and compiled ahead of time to a self-contained native bundle.
 It starts in about 14 ms, hot-reloads while you develop, runs side by side with your existing
 Laravel database, and scales across every CPU core on a single server before you add Redis,
 switching to `daravel_redis` when you scale horizontally across nodes.
@@ -75,8 +75,8 @@ by hand).
 
 **Daravel sits at the peak between them.** Built on Dart 3.14, it keeps Laravel's vocabulary,
 directory structure and wire and database contracts, and adds sound static types from the route
-to the database, stateful hot reload in development, and a self-contained AOT machine-code
-executable in production.
+to the database, stateful hot reload in development, and a self-contained AOT native bundle in
+production, with no runtime to install.
 
 | Dimension | Dynamic web (PHP / Laravel) | **Daravel (Dart AOT)** | Systems web (Rust / Go) |
 | :-- | :-- | :-- | :-- |
@@ -565,7 +565,7 @@ The starter application mirrors the Laravel 12 layout, so a Laravel developer is
 ```text
 apps/daravel_starter/
 ├── bin/
-│   ├── server.dart              # HTTP entrypoint (compiles to the native binary)
+│   ├── server.dart              # HTTP entrypoint (compiles to the native bundle)
 │   └── dartisan.dart            # project-bound CLI
 ├── bootstrap/
 │   ├── app.dart                 # Application.configure(...): routing, auth, events, schedule
@@ -596,7 +596,7 @@ apps/daravel_starter/
 ├── test/
 │   ├── feature/                 # TestClient and refreshDatabase tests (in-memory SQLite)
 │   └── architecture_test.dart   # lints, registry completeness, import rules
-└── tool/smoke.dart              # AOT binary smoke test used by CI
+└── tool/smoke.dart              # AOT bundle smoke test used by CI
 ```
 
 The monorepo is a Dart pub workspace:
@@ -770,7 +770,7 @@ Every commit runs on Linux, Windows and macOS: `dart format --set-exit-if-change
 `dart analyze --fatal-infos` with strict casts, inference and raw types, `dart test` for every
 package (including the Laravel conformance suite, the security suite and the `parity.yaml`
 check), a docs freshness check, `dart build cli` of the starter and a smoke test against the
-resulting binary. Benchmarks run nightly (`bench/`).
+resulting bundle. Benchmarks run nightly (`bench/`).
 
 ```bash
 dart format --output=none --set-exit-if-changed .

@@ -346,10 +346,11 @@ String socialSvg(Uint8List jpeg) =>
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640">'
     '<rect width="1280" height="640" fill="$navyDeep"/>'
     '${tileImage(jpeg, x: 110, y: 170, size: 300)}'
-    '${wordmarkPaths('#f8fafc', x: 470, y: 214, scale: 1.0)}'
+    '${wordmarkPaths('#f8fafc', x: 470, y: 194, scale: 1.0)}'
     '<g fill="#94a3b8" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="32">'
-    '<text x="474" y="392">A batteries-included web framework for Dart:</text>'
-    '<text x="474" y="436">your app compiles to a single native binary.</text></g></svg>';
+    '<text x="474" y="372">A batteries-included web framework for Dart:</text>'
+    '<text x="474" y="416">your app compiles to a native bundle</text>'
+    '<text x="474" y="460">you copy to the server.</text></g></svg>';
 
 Future<void> main(List<String> args) async {
   final root = Directory.current.path;

@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <strong>A batteries-included web framework for Dart: your app compiles to a single native binary.</strong><br>
+  <strong>A batteries-included web framework for Dart: your app compiles to a native bundle you copy to the server.</strong><br>
   <em>A Laravel-inspired, AOT-native backend framework for Dart with routing, validation, ORM, auth, queues, and wire compatibility.</em>
 </p>
 
@@ -38,7 +38,7 @@
 
 ## About Daravel
 
-**Daravel** brings the developer experience of **Laravel** to Dart and Flutter developers. It combines expressive, elegant syntax and convention-over-configuration with the unrivaled superpowers of the Dart runtime: **single-binary AOT compilation**, static types from routes to database queries, and **multi-isolate concurrency** across all CPU cores on a single port.
+**Daravel** brings the developer experience of **Laravel** to Dart and Flutter developers. It combines expressive, elegant syntax and convention-over-configuration with the unrivaled superpowers of the Dart runtime: **AOT compilation to a self-contained native bundle**, static types from routes to database queries, and **multi-isolate concurrency** across all CPU cores on a single port.
 
 Daravel is built to **coexist side-by-side with Laravel on the same database**: error payloads, paginator JSON, Sanctum personal access tokens, `$2y$` bcrypt hashes, `Crypt` payloads, and framework tables use Laravel 12's wire and storage formats, locked by a conformance suite.
 

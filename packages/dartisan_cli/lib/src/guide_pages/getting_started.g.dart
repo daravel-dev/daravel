@@ -254,6 +254,7 @@ APP_ISOLATES=4 ./build/server/bundle/bin/server
 dartisan build --docker  # multi-stage Dockerfile
 ```
 
-The bundle is a directory: `bin/server` plus `lib/` with the bundled SQLite.
-Deploy the whole directory. See [Deployment](deployment.md).
+The bundle is a directory: `bin/server` plus `lib/` with the bundled SQLite
+and, when built on Linux, the compiled application (`libdartaotserver.so`,
+which `bin/server` starts). Deploy the whole directory. See [Deployment](deployment.md).
 ''';

@@ -1,33 +1,62 @@
-<!-- source: deployment.md sha256:a5a258be4b93 -->
+<!-- source: deployment.md sha256:31ce9807f909 -->
 # Deployment
 
-## Konsep & Arsitektur Ahead-of-Time (AOT) Single Binary
+## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
 
-Daravel dirancang dari fondasinya untuk memutus ketergantungan pada runtime interpreter yang berat seperti PHP-FPM atau Node.js. Melalui kompilasi **Ahead-of-Time (AOT)**, seluruh kode aplikasi, router, middleware, ORM Eloquent, dan dependensi dikompilasi langsung menjadi **satu file biner mesin native (*native executable binary*)**:
+Daravel dirancang dari fondasinya untuk memutus ketergantungan pada runtime interpreter yang berat seperti PHP-FPM atau Node.js. Melalui kompilasi **Ahead-of-Time (AOT)**, seluruh kode aplikasi, router, middleware, ORM Eloquent, dan dependensi dikompilasi menjadi kode mesin dan dikirim sebagai **satu bundle mandiri (sebuah folder), tanpa Dart SDK atau runtime di server**. Salin folder itu utuh, lalu jalankan `bin/server`:
 
 ```
  ┌────────────────────────────────────────────────────────────────────────────────────────┐
- │                        ALUR KOMPILASI AOT SINGLE BINARY DARAVEL                       │
+ │                        ALUR KOMPILASI AOT NATIVE BUNDLE DARAVEL                        │
  └────────────────────────────────────────────────────────────────────────────────────────┘
     Kode Sumber Proyek                  Tree-Shaking & AOT                   Hasil Akhir
   ┌─────────────────────┐              ┌────────────────────┐          ┌─────────────────────┐
-  │ • routes/           │              │  dart build cli    │          │  bin/server         │
-  │ • app/models/       │ ───────────▶ │  (dartisan build)  │ ───────▶ │  (Single Binary AOT │
-  │ • app/controllers/  │              │  Kompilasi Mesin   │          │   ~25 MB, Standalone│
-  │ • kernel & packages │              │  Bebas Reflection  │          │   Nol Dependensi OS)│
+  │ • routes/           │              │  dart build cli    │          │  build/server/bundle│
+  │ • app/models/       │ ───────────▶ │  (dartisan build)  │ ───────▶ │  • bin/server       │
+  │ • app/controllers/  │              │  Kompilasi Mesin   │          │  • lib/             │
+  │ • kernel & packages │              │  Bebas Reflection  │          │ (satu folder, ~14MB)│
   └─────────────────────┘              └────────────────────┘          └─────────────────────┘
 ```
 
-### Mengapa AOT Single Binary Menjadi Terobosan?
+Isi folder itu bergantung pada sistem yang mem-build-nya. Di host Linux,
+`dart build cli` membagi program menjadi dua:
 
-1. **Nol Dependensi Runtime di Server (*Zero Host Dependencies*):**
-   Server produksi tidak perlu menginstal Dart SDK, tidak perlu interpreter runtime, dan tidak membawa folder dependensi raksasa seperti `vendor/` atau `node_modules/`. Biner hasil build dapat langsung dieksekusi di server Linux kosongan.
-2. **Waktu Booting Secepat Kilat (*Cold-Start 25–40 ms*):**
-   Tanpa overhead *bootstrapping* per-request seperti PHP atau startup V8 engine seperti Node.js, Daravel langsung menjalankan instruksi CPU mesin. Ini sangat ideal untuk arsitektur serverless autoscaling seperti **Google Cloud Run, AWS Fargate, atau Kubernetes KEDA** yang dapat melakukan *scale-to-zero*.
-3. **Ukuran Image Container Super Ramping (~25–40 MB):**
-   Daravel dapat dijalankan di dalam container *Distroless* atau *Debian Slim* minimalis, menghemat bandwidth deployment CI/CD dan penyimpanan registry cloud hingga 90% dibandingkan Docker image PHP-FPM (250–500 MB).
+| File | Isinya |
+| :-- | :-- |
+| `bin/server` | Launcher: runtime AOT dari Dart SDK |
+| `lib/libdartaotserver.so` | Aplikasi yang sudah dikompilasi |
+| `lib/libsqlite3.so` | SQLite, ditinggalkan oleh `build --no-sqlite` |
+
+`build --with-cli` menambahkan `bin/dartisan` beserta program
+terkompilasinya, `lib/libdartaotdartisan.so`, ke folder yang sama.
+
+Di host macOS atau Windows, `bin/server` (`bin/server.exe` di Windows)
+memuat runtime dan aplikasi yang sudah dikompilasi sekaligus, dan `lib/`
+hanya berisi library native seperti SQLite. Begitu pula bundle Linux yang
+di-cross-compile di salah satu sistem itu
+([di bawah](#build-di-satu-os-jalankan-di-os-lain)). Dalam semua kasus,
+file-file itu saling menemukan lewat letaknya di dalam folder, jadi salin
+seluruh folder, jangan hanya `bin/server`. Untuk proyek baru
+(`dartisan new`, template `api`), bundle Linux berukuran sekitar 14 MB:
+5,5 MB launcher, 6,4 MB aplikasi yang sudah dikompilasi, 1,7 MB SQLite.
+
+Di Linux, bundle membutuhkan glibc: 2.34 atau lebih baru untuk SQLite yang
+disertakan (Debian 12, Ubuntu 22.04, RHEL 9 dan sesudahnya;
+`debian:bookworm-slim`, distroless `cc-debian12`), 2.18 untuk launcher saja
+(`--no-sqlite`). Image tanpa glibc, seperti Alpine biasa, tidak bisa
+menjalankannya. `libcrypt.so.1` (libxcrypt) opsional: bila terpasang,
+bcrypt berjalan di library itu, dan bila tidak, di Dart.
+
+### Mengapa AOT Bundle Menjadi Terobosan?
+
+1. **Tanpa SDK atau Runtime di Server:**
+   Server produksi tidak perlu menginstal Dart SDK, tidak perlu interpreter runtime, dan tidak membawa folder dependensi raksasa seperti `vendor/` atau `node_modules/`. Bundle langsung berjalan apa adanya di host Linux yang memiliki glibc 2.34 atau lebih baru.
+2. **Cold Start Cepat (*sekitar 14 ms sampai respons pertama*):**
+   Tanpa overhead *bootstrapping* per-request seperti PHP atau startup V8 engine seperti Node.js, Daravel langsung menjalankan kode mesin hasil kompilasi. Ini sangat ideal untuk arsitektur serverless autoscaling seperti **Google Cloud Run, AWS Fargate, atau Kubernetes KEDA** yang dapat melakukan *scale-to-zero*.
+3. **Image Container yang Ramping:**
+   Daravel berjalan di dalam image *Distroless* atau *Debian Slim* minimalis: dengan `dartisan build --docker --distroless`, image proyek baru berukuran sekitar 84 MB ([Docker](#docker)), tanpa interpreter, extension, atau `vendor/` yang harus dibawa seperti pada image PHP-FPM, sehingga transfer CI/CD lebih singkat dan biaya registry container lebih rendah.
 4. **Optimasi Tertutup (*Tree-Shaking & Closed-World*):**
-   Compiler AOT secara otomatis membuang (*dead-code elimination*) seluruh fungsi dan class yang tidak pernah dipanggil dari `main()`, menghasilkan binary yang sangat teroptimasi dan aman dari serangan *gadget-chain*.
+   Compiler AOT secara otomatis membuang (*dead-code elimination*) seluruh fungsi dan class yang tidak pernah dipanggil dari `main()`, menghasilkan program yang ramping dan aman dari serangan *gadget-chain*.
 
 ---
 
@@ -47,7 +76,7 @@ Berikut adalah panduan langkah demi langkah mempersiapkan, mem-build, dan mendep
 
 ## 1. Persiapan & Audit Pra-Build
 
-Sebelum melakukan kompilasi biner, lakukan verifikasi integritas konfigurasi:
+Sebelum mem-build bundle, lakukan verifikasi integritas konfigurasi:
 
 ```bash
 # 1. Jalankan audit kesiapan produksi
@@ -61,7 +90,7 @@ dart run bin/dartisan.dart env:encrypt --env=production
 
 ---
 
-## 2. Kompilasi Biner (Native Bundle)
+## 2. Kompilasi Native Bundle
 
 Daravel menyediakan perkakas build terintegrasi melalui CLI `dartisan build`:
 
@@ -449,9 +478,12 @@ dan `dartisan doctor` memperingatkan bila sebuah file terenkripsi tidak
 punya kunci.
 
 `dartisan env:obfuscate --only=API_TOKEN` menulis kelas Dart yang nilainya
-di-mask dengan XOR, sehingga tidak muncul di `strings bin/server` (berguna
-untuk kunci yang dikompilasi ke dalam client). Ini obfuskasi, bukan enkripsi:
-mask-nya ikut di biner yang sama, jadi tidak menggantikan `env:encrypt` untuk
+di-mask dengan XOR, sehingga tidak muncul saat `strings` membaca aplikasi
+yang sudah dikompilasi (berguna untuk kunci yang dikompilasi ke dalam
+client). Di host Linux, aplikasi itu adalah `lib/libdartaotserver.so`, bukan
+launcher `bin/server`: periksa dengan `strings -a lib/libdartaotserver.so`,
+atau cari di seluruh bundle. Ini obfuskasi, bukan enkripsi: mask-nya ikut di
+aplikasi terkompilasi yang sama, jadi tidak menggantikan `env:encrypt` untuk
 secret sungguhan.
 
 ## Satu proses: queue dan scheduler tertanam

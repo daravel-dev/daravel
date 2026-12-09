@@ -5,7 +5,7 @@
 const String pageIndex = r'''# Daravel documentation
 
 Daravel is a backend framework for Dart that follows Laravel's philosophy
-and compiles to a native AOT executable. If you know Laravel, you
+and compiles to a native AOT bundle. If you know Laravel, you
 already know where things are: routes, controllers, form requests, Eloquent
 style models, migrations, queues, the scheduler and `artisan` (here
 `dartisan`).
