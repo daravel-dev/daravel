@@ -178,6 +178,20 @@ int buildSite({
     }
   }
   final order = [for (final c in nav) ...c.pages];
+  final built = {
+    for (final slug in order) ...['$slug.html', 'id/$slug.html'],
+  };
+  // Whether [other] has [page] (`horizon.html`, `id/horizon.html`), for the
+  // version switcher. A version not built yet counts as having every page:
+  // its build relinks this version's switchers (below).
+  bool has(String other, String page) {
+    if (other == version) {
+      return built.contains(page);
+    }
+    final dir = Directory('${out.path}/docs/$other');
+    return !dir.existsSync() || File('${dir.path}/$page').existsSync();
+  }
+
   var count = 0;
   for (final lang in ['en', 'id']) {
     for (final slug in order) {
@@ -199,9 +213,37 @@ int buildSite({
           defaultVersion: defaultVersion,
           versions: versions,
           releaseVersion: releaseVersion,
+          has: has,
         ),
       );
       count++;
+    }
+  }
+  // The versions built before this one wrote their switchers without this
+  // version's pages: every build rewrites theirs (the last build wins, as
+  // for the landing pages below).
+  for (final other in versions) {
+    final dir = Directory('${out.path}/docs/${other.id}');
+    if (other.id == version || !dir.existsSync()) {
+      continue;
+    }
+    for (final file in dir.listSync(recursive: true).whereType<File>()) {
+      if (!file.path.endsWith('.html')) {
+        continue;
+      }
+      final html = file.readAsStringSync();
+      final relinked = html.replaceFirst(
+        _versionSelectPattern,
+        _versionSelect(
+          page: file.path.substring(dir.path.length + 1).replaceAll(r'\', '/'),
+          version: other.id,
+          versions: versions,
+          has: has,
+        ),
+      );
+      if (relinked != html) {
+        file.writeAsStringSync(relinked);
+      }
     }
   }
 
@@ -340,6 +382,16 @@ _Page _render(File file, String slug, String lang, {required bool translated}) {
         '</h${m[1]}>';
   });
   final text = _stripTags(html).replaceAll(RegExp(r'\s+'), ' ').trim();
+  // A narrow screen can break a package name such as daravel_horizon in a
+  // heading after "daravel_" instead of between any two letters: the first
+  // "_" of each word of the text of h1-h3, outside code, is followed by
+  // <wbr> (only the first, so daravel_log_viewer breaks after "daravel_",
+  // not after "daravel_log_"). The ids, the "on this page" list and the
+  // search index were taken without it.
+  html = html.replaceAllMapped(
+    RegExp(r'(<h([123])[ >].*?)(</h\2>)'),
+    (m) => '${_breakAfterUnderscores(m[1]!)}${m[3]}',
+  );
   return _Page(
     slug: slug,
     lang: lang,
@@ -351,6 +403,29 @@ _Page _render(File file, String slug, String lang, {required bool translated}) {
     source: file.path.replaceAll(r'\', '/'),
   );
 }
+
+/// [html] with `<wbr>` after the first "_" of each word of its text outside
+/// `<code>`; tags and their attributes are kept as they are.
+String _breakAfterUnderscores(String html) {
+  var inCode = false;
+  return html.replaceAllMapped(RegExp('<[^>]*>|[^<]+'), (m) {
+    final part = m[0]!;
+    if (part.startsWith('<')) {
+      if (RegExp(r'^<code[\s>]').hasMatch(part)) {
+        inCode = true;
+      } else if (part == '</code>') {
+        inCode = false;
+      }
+      return part;
+    }
+    return inCode
+        ? part
+        : part.replaceAllMapped(_wordPrefix, (m) => '${m[0]}<wbr>');
+  });
+}
+
+/// The start of a word up to its first "_", when more of the word follows.
+final RegExp _wordPrefix = RegExp(r'\b[A-Za-z0-9]+_(?=\w)');
 
 String _stripTags(String html) =>
     _unescape(html.replaceAll(RegExp('<[^>]+>'), ''));
@@ -462,6 +537,39 @@ String searchDialog({
 </dialog>
 ''';
 
+/// The version switcher of [page] (`horizon.html`, `id/horizon.html`) in
+/// [version]. Each option names the page it leads to in its version: the
+/// same page when [has] says that version has it, else that version's index
+/// page, so a page that only one version has does not lead to a 404.
+String _versionSelect({
+  required String page,
+  required String version,
+  required List<DocsVersion> versions,
+  required bool Function(String version, String page) has,
+}) {
+  final dir = page.startsWith('id/') ? 'id/' : '';
+  final select = StringBuffer(
+    '<select class="version-select" aria-label="Version" data-version-select '
+    'data-docs-root="${dir.isEmpty ? '../../' : '../../../'}docs/" '
+    'data-page="$page">\n',
+  );
+  for (final v in versions) {
+    final target = has(v.id, page) ? page : '${dir}index.html';
+    select.write(
+      '<option value="${v.id}" data-page="$target"'
+      '${v.id == version ? ' selected' : ''}>${escapeHtml(v.label)}</option>\n',
+    );
+  }
+  select.write('</select>');
+  return select.toString();
+}
+
+/// The switcher [_versionSelect] writes, in a page already built.
+final RegExp _versionSelectPattern = RegExp(
+  '<select class="version-select".*?</select>',
+  dotAll: true,
+);
+
 String _docPage({
   required _Page page,
   required List<NavCategory> nav,
@@ -472,6 +580,7 @@ String _docPage({
   required String defaultVersion,
   required List<DocsVersion> versions,
   required String releaseVersion,
+  required bool Function(String version, String page) has,
 }) {
   final lang = page.lang;
   final t = ui[lang]!;
@@ -481,17 +590,13 @@ String _docPage({
   final versionBase = inId ? '../' : '';
   final sidebar = StringBuffer()
     ..writeln(
-      '<select class="version-select" aria-label="Version" data-version-select '
-      'data-docs-root="$prefix'
-      'docs/" data-page="${inId ? 'id/' : ''}${page.slug}.html">',
+      _versionSelect(
+        page: '${inId ? 'id/' : ''}${page.slug}.html',
+        version: version.id,
+        versions: versions,
+        has: has,
+      ),
     );
-  for (final v in versions) {
-    sidebar.writeln(
-      '<option value="${v.id}"${v.id == version.id ? ' selected' : ''}>'
-      '${escapeHtml(v.label)}</option>',
-    );
-  }
-  sidebar.writeln('</select>');
   for (final category in nav) {
     final open = category.pages.contains(page.slug);
     final title = inId
