@@ -20,9 +20,11 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --system --home /app daravel
 WORKDIR /app
-# bin/server and bin/dartisan share the bundled lib/ (SQLite).
+# bin/server and bin/dartisan share the bundled lib/ (SQLite); each loads
+# its own compiled program from lib/libdartaot<name>.so.
 COPY --from=build /app/build/server/bundle/ ./
 COPY --from=build /app/build/dartisan/bundle/bin/dartisan ./bin/dartisan
+COPY --from=build /app/build/dartisan/bundle/lib/libdartaotdartisan.so ./lib/
 RUN mkdir -p storage/logs storage/app database && chown -R daravel /app
 USER daravel
 # PORT (not APP_PORT) so Cloud Run, Railway, Render and Fly.io can inject theirs.
