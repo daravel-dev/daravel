@@ -772,7 +772,9 @@ final class DoctorCommand extends DaravelCommand {
     }
     final budget = isolateBudgetAdvice(
       isolates: serve.isolates,
-      hashing: app.config.section<HashConfig>().effectiveConcurrency,
+      hashing: app.config.section<HashConfig>().effectiveConcurrencyFor(
+        vmOptions(dartVmOptions),
+      ),
       concurrency: Concurrency.maxWorkers,
       embedded: serve.embeddedIsolates,
       vmArguments: vmOptions(dartVmOptions),

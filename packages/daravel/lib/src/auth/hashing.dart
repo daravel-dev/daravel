@@ -9,12 +9,14 @@ import 'package:cryptography/dart.dart' as cgd;
 import 'package:meta/meta.dart';
 
 import '../concurrency/compute_pool.dart';
+import '../concurrency/concurrency.dart';
 import '../foundation/config.dart';
 import '../foundation/config_validator.dart';
 import 'bcrypt.dart';
 import '../foundation/env.dart';
 import '../foundation/exceptions.dart';
 import '../http/http_exceptions.dart';
+import '../http/server_engine.dart';
 
 /// Password hashing drivers (ADR-008). Every driver produces a self-describing
 /// string so that [HashManager.check] can detect the driver from its prefix.
@@ -61,6 +63,8 @@ final class HashConfig implements ConfigSection {
     this.concurrency,
     this.maxQueue = defaultMaxQueue,
     this.queueTimeout = defaultQueueTimeout,
+    this.serverIsolates = 1,
+    this.embeddedIsolates = 0,
   });
 
   /// Hashes waiting for a busy hashing isolate before more are refused.
@@ -96,7 +100,7 @@ final class HashConfig implements ConfigSection {
       concurrency: switch (env.integer('HASH_CONCURRENCY', 0)) {
         < 0 => throw const ConfigException(
           'HASH_CONCURRENCY must be a positive number of isolates, or 0 for '
-          'one per processor.',
+          'the default (Deployment guide, "Concurrency").',
         ),
         0 => null,
         final int n => n,
@@ -110,7 +114,25 @@ final class HashConfig implements ConfigSection {
         final int n => n,
       },
       queueTimeout: env.duration('HASH_QUEUE_TIMEOUT', defaultQueueTimeout),
+      // Read as ServeOptions.fromEnv reads them, but a value it would refuse
+      // counts as unset here: `serve` refuses it, and every other command
+      // boots as it did before the default counted these isolates.
+      serverIsolates: _lenient(() => env.integer('APP_ISOLATES', 1), 1),
+      embeddedIsolates:
+          (_lenient(() => env.boolean('SERVER_EMBED_QUEUE'), false) ? 1 : 0) +
+          (_lenient(() => env.boolean('SERVER_EMBED_SCHEDULER'), false)
+              ? 1
+              : 0) +
+          env.list('SERVER_EMBED_WORKERS', const <String>[]).length,
     );
+  }
+
+  static T _lenient<T>(T Function() read, T fallback) {
+    try {
+      return read();
+    } on EnvException {
+      return fallback;
+    }
   }
 
   /// The driver new hashes use (`bcrypt`).
@@ -139,9 +161,10 @@ final class HashConfig implements ConfigSection {
   final bool verify;
 
   /// How many hashes run at once, each in its own warm isolate
-  /// (`HASH_CONCURRENCY`); null means one per processor. A login burst
-  /// waits for these isolates instead of spawning one per attempt, which
-  /// with argon2id (64 MiB each) could exhaust memory.
+  /// (`HASH_CONCURRENCY`); null (unset or `0`) means the default,
+  /// [defaultConcurrency]. A login burst waits for these isolates instead
+  /// of spawning one per attempt, which with argon2id (64 MiB each) could
+  /// exhaust memory.
   final int? concurrency;
 
   /// The most hashes waiting for an isolate (`HASH_QUEUE`, 1024); null
@@ -153,8 +176,64 @@ final class HashConfig implements ConfigSection {
   /// (`HASH_QUEUE_TIMEOUT`, 30 s).
   final Duration queueTimeout;
 
-  /// [concurrency], or the number of processors.
-  int get effectiveConcurrency => concurrency ?? Platform.numberOfProcessors;
+  /// The HTTP isolates the server runs (`APP_ISOLATES`, 1), for
+  /// [defaultConcurrency]. `serve --isolates` sets `APP_ISOLATES` in the
+  /// environment of the application of the main isolate and of every HTTP
+  /// isolate.
+  final int serverIsolates;
+
+  /// The isolates the server runs beside the HTTP isolates
+  /// (`SERVER_EMBED_QUEUE`, `SERVER_EMBED_SCHEDULER`, one for each of
+  /// `SERVER_EMBED_WORKERS`), for [defaultConcurrency].
+  final int embeddedIsolates;
+
+  /// [concurrency], or [defaultConcurrency] for this process: its
+  /// processors, the number of isolates its VM runs at a time
+  /// ([isolateRunBudget]), [serverIsolates], [embeddedIsolates] and
+  /// `Concurrency.maxWorkers`.
+  int get effectiveConcurrency => effectiveConcurrencyFor();
+
+  /// [effectiveConcurrency] of a server whose VM is started with
+  /// [vmArguments] (those of this process when null), as
+  /// [isolateRunBudget] reads them: `dartisan doctor` passes the flags of
+  /// `DART_VM_OPTIONS` in its environment.
+  int effectiveConcurrencyFor([List<String>? vmArguments]) =>
+      concurrency ??
+      defaultConcurrency(
+        processors: Platform.numberOfProcessors,
+        budget: isolateRunBudget(vmArguments),
+        isolates: serverIsolates,
+        concurrency: Concurrency.maxWorkers,
+        embedded: embeddedIsolates,
+      );
+
+  /// The hashing isolates of each HTTP isolate when `HASH_CONCURRENCY` is
+  /// unset or `0`: what is left of the [budget] of isolates the VM runs at
+  /// a time once the [isolates] that serve HTTP, the main isolate next to
+  /// several of them, the [embedded] isolates and the [concurrency] workers
+  /// of each HTTP isolate are counted, shared out between the HTTP
+  /// isolates; at most one per processor ([processors]) and at least 1.
+  ///
+  /// With the default flags (a budget of 16) and four `Concurrency`
+  /// workers (their default from four processors on), that is 11 for one
+  /// HTTP isolate on eleven processors or more, 2 for each of two HTTP
+  /// isolates, and 1 for each of three or more. Within it, the count of
+  /// `isolateBudgetAdvice` stays within the budget, so the HTTP isolates
+  /// and the main isolate keep running while every hashing isolate is
+  /// busy. Only 1 for each of many HTTP isolates goes past it, and the
+  /// advice says so.
+  static int defaultConcurrency({
+    required int processors,
+    required int budget,
+    required int isolates,
+    required int concurrency,
+    int embedded = 0,
+  }) {
+    final serving = isolates < 1 ? 1 : isolates;
+    final others =
+        (serving > 1 ? 1 : 0) + serving * (1 + concurrency) + embedded;
+    return max(1, min(processors, (budget - others) ~/ serving));
+  }
 
   /// What keeps [driver] (the configured one when null) from hashing with
   /// these settings, naming the settings; null when it can. A driver runs

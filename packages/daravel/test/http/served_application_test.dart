@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
+import 'package:daravel/daravel.dart' show HashConfig;
 import 'package:test/test.dart';
 
 import 'support/raw_exchange.dart';
@@ -237,6 +239,86 @@ void main() {
         ]),
       );
     });
+  });
+
+  group('two isolates given by serveWith, HASH_CONCURRENCY unset:', () {
+    ServerProcess? process;
+    late ServerProcess server;
+
+    setUpAll(() async {
+      server = process = await ServerProcess.start(
+        script: script,
+        givenPort: true,
+        arguments: ['2'],
+        environment: {'SERVED_HASH_CONCURRENCY': '0'},
+      );
+    });
+
+    tearDownAll(() async => process?.dispose());
+
+    test('the default counts both HTTP isolates, in each worker and in the '
+        'warning, so no warning on any machine', () async {
+      expect(await answering(server), hasLength(2));
+      // What the default is here: Concurrency.maxWorkers is the smaller of
+      // the processors and 4, and the VM runs 16 at a time.
+      final processors = Platform.numberOfProcessors;
+      final hashing = HashConfig.defaultConcurrency(
+        processors: processors,
+        budget: 16,
+        isolates: 2,
+        concurrency: min(processors, 4),
+      );
+      final said = <String>{};
+      final deadline = DateTime.now().add(ceiling);
+      while (said.length < 2 && DateTime.now().isBefore(deadline)) {
+        final answer = await exchange(server.port, 'GET /hashing');
+        expect(answer.status, 200, reason: '$answer');
+        said.add(utf8.decode(answer.body));
+      }
+      expect(said, {
+        '$hashing 2 0 daravel-worker-0',
+        '$hashing 2 0 daravel-worker-1',
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect([
+        for (final record in records(server))
+          if ('${record['message']}'.startsWith('Up to ')) record,
+      ], isEmpty);
+    });
+  });
+
+  group('embedWorkers: [] given by serveWith, as reverb:start gives it:', () {
+    ServerProcess? process;
+    late ServerProcess server;
+
+    setUpAll(() async {
+      server = process = await ServerProcess.start(
+        script: script,
+        givenPort: true,
+        environment: {
+          'SERVED_HASH_CONCURRENCY': '0',
+          'SERVED_NO_EMBED_WORKERS': 'true',
+        },
+      );
+    });
+
+    tearDownAll(() async => process?.dispose());
+
+    test(
+      'the workers the environment names are not counted: none runs',
+      () async {
+        final processors = Platform.numberOfProcessors;
+        final hashing = HashConfig.defaultConcurrency(
+          processors: processors,
+          budget: 16,
+          isolates: 1,
+          concurrency: min(processors, 4),
+        );
+        final answer = await exchange(server.port, 'GET /hashing');
+        expect(answer.status, 200, reason: '$answer');
+        expect(utf8.decode(answer.body), startsWith('$hashing 1 0 '));
+      },
+    );
   });
 
   group('two isolates:', () {

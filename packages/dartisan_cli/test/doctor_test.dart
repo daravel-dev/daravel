@@ -402,6 +402,45 @@ void main() {
       );
     });
 
+    test('HASH_CONCURRENCY unset: no note for one or two HTTP isolates, '
+        'whatever the processors', () async {
+      // The default leaves the budget to them (#574): one per processor
+      // was 1 + 48 + 4 = 53 for one HTTP isolate on 48.
+      for (final isolates in ['1', '2']) {
+        for (final hashing in [
+          <String, String>{},
+          {'HASH_CONCURRENCY': '0'},
+        ]) {
+          expect(
+            notices(await diagnoseWith({'APP_ISOLATES': isolates, ...hashing})),
+            isNot(contains(title)),
+            reason: 'APP_ISOLATES=$isolates $hashing',
+          );
+        }
+      }
+    });
+
+    test('HASH_CONCURRENCY unset: the default is held against '
+        'DART_VM_OPTIONS of the environment doctor runs in', () async {
+      // 8 MB: 4 at a time, nothing left: 1 hashing isolate, 1 + 1 + 4 = 6.
+      final checks = await diagnoseWith({
+        'APP_ISOLATES': '1',
+      }, vm: '--new_gen_semi_max_size=8');
+      expect(
+        checks.singleWhere((c) => c.title == title).detail,
+        allOf([
+          startsWith('Up to 6 isolates'),
+          contains(
+            '(the HTTP isolate with up to 1 hashing isolate '
+            '(HASH_CONCURRENCY) and 4 Concurrency workers)',
+          ),
+          contains(
+            'the Dart VM runs 4 at a time with this --new_gen_semi_max_size',
+          ),
+        ]),
+      );
+    });
+
     test('no note within it, and one more isolate brings it', () async {
       // 1 + 11 + 4 = 16.
       const env = {'APP_ISOLATES': '1', 'HASH_CONCURRENCY': '11'};
