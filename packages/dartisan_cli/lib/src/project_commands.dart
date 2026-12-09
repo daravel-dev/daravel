@@ -1370,18 +1370,19 @@ final class BuildCommand extends Command<int> {
     } finally {
       restore?.call();
     }
+    // Before the SQLite removal, which then also covers what this copies.
+    if (r['with-cli'] as bool) {
+      addCliToBundle(
+        cliBundle: p.join(paths.root, p.dirname(output), 'dartisan', 'bundle'),
+        bundle: p.join(paths.root, output, 'bundle'),
+        executable: bundleExecutableName('dartisan', targetOs),
+      );
+    }
     if (!withSqlite) {
       removeBundledSqlite(p.join(paths.root, output, 'bundle'));
       stdout.writeln(
         'SQLite left out of the bundle (loaded from the OS if used).',
       );
-    }
-    if (r['with-cli'] as bool) {
-      // One bundle: both executables share bin/ and the bundled lib/.
-      final exe = bundleExecutableName('dartisan', targetOs);
-      File(
-        p.join(paths.root, p.dirname(output), 'dartisan', 'bundle', 'bin', exe),
-      ).copySync(p.join(paths.root, output, 'bundle', 'bin', exe));
     }
     final bundle = Directory(p.join(paths.root, output, 'bundle'));
     final size = bundle
@@ -1546,6 +1547,39 @@ void Function() useSystemSqlite(String root) {
   }
   pubspec.writeAsStringSync('${original.trimRight()}\n\n$systemSqliteHooks');
   return () => pubspec.writeAsStringSync(original);
+}
+
+/// Puts dartisan, built by `dart build cli` into [cliBundle], into the
+/// server's [bundle], so both executables share one `bin/` and one `lib/`.
+///
+/// `dart build cli` on a Linux host writes each program as a launcher,
+/// `bin/<name>` (the same file for every program), and its compiled
+/// program, `lib/libdartaot<name>.so`: the launcher alone runs nothing. On
+/// macOS and Windows `bin/<name>` is the whole program and `lib/` holds
+/// only native assets. So [executable] is copied into `bin/` and every file
+/// of [cliBundle]'s `lib/` that [bundle] lacks into `lib/`; a file the
+/// server's bundle already has, such as the SQLite library both builds
+/// bundle, stays the server's.
+void addCliToBundle({
+  required String cliBundle,
+  required String bundle,
+  required String executable,
+}) {
+  File(p.join(cliBundle, 'bin', executable))
+      .copySync(p.join(bundle, 'bin', executable));
+  final lib = Directory(p.join(cliBundle, 'lib'));
+  if (!lib.existsSync()) {
+    return;
+  }
+  for (final file in lib.listSync(recursive: true).whereType<File>()) {
+    final target = File(
+      p.join(bundle, 'lib', p.relative(file.path, from: lib.path)),
+    );
+    if (!target.existsSync()) {
+      target.parent.createSync(recursive: true);
+      file.copySync(target.path);
+    }
+  }
 }
 
 /// Removes SQLite libraries left in [bundle] by an earlier build.
