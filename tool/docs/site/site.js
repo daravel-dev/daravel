@@ -21,6 +21,14 @@
     catch (e) { return false; }
   }
 
+  // The links this file makes join paths the generator wrote into the page
+  // (data-docs-root, data-page, data-base, the version ids, the urls of the
+  // search index), all relative to the page. A link is only followed when
+  // it is such a path: no scheme ("javascript:", "https:"), no host ("//")
+  // and no leading "/", so an attribute changed in the page can neither
+  // run script nor lead off the site.
+  var SITE_PATH = /^(?:\.\.\/)*[\w-][\w.\/#-]*$/;
+
   document.addEventListener("DOMContentLoaded", function () {
     var pageLang = root.getAttribute("lang");
     var wanted = storedLang();
@@ -50,8 +58,9 @@
     var versions = document.querySelector("[data-version-select]");
     if (versions) {
       versions.addEventListener("change", function () {
-        var page = versions.getAttribute("data-page");
-        window.location.href = versions.getAttribute("data-docs-root") + versions.value + "/" + page;
+        var target = versions.getAttribute("data-docs-root") + versions.value + "/" +
+          versions.getAttribute("data-page");
+        if (SITE_PATH.test(target)) window.location.href = target;
       });
     }
 
@@ -234,16 +243,24 @@
       selected = 0;
       if (!input.value.trim()) return;
       if (!results.length) {
-        list.innerHTML = '<li class="search-empty">No pages match "' + escapeHtml(input.value) + '".</li>';
+        var empty = document.createElement("li");
+        empty.className = "search-empty";
+        empty.textContent = 'No pages match "' + input.value + '".';
+        list.appendChild(empty);
         return;
       }
-      results.slice(0, 12).forEach(function (result, i) {
+      results.slice(0, 12).forEach(function (result) {
+        var href = base + result.url;
+        if (!SITE_PATH.test(href)) return;
         var item = document.createElement("li");
         item.setAttribute("role", "option");
-        item.setAttribute("aria-selected", String(i === 0));
+        item.setAttribute("aria-selected", String(!list.firstChild));
         var link = document.createElement("a");
-        link.href = base + result.url;
-        link.innerHTML = escapeHtml(result.title) + "<small>" + escapeHtml(result.context) + "</small>";
+        link.href = href;
+        link.textContent = result.title;
+        var context = document.createElement("small");
+        context.textContent = result.context;
+        link.appendChild(context);
         item.appendChild(link);
         list.appendChild(item);
       });
