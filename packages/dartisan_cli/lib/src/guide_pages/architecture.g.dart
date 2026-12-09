@@ -125,10 +125,11 @@ worker isolates that share one port. It waits for every worker to be ready,
 respawns a worker that crashes (and exits on a crash loop), and on `SIGTERM`
 lets in-flight requests finish within `SHUTDOWN_TIMEOUT`.
 
-Isolates share no memory, so state that must be process-wide lives in a
-coordinator isolate: rate limits (`throttle:60,1` means 60 per minute for
-the whole server, not per worker), the `process` cache store, atomic locks
-and merged metrics. Every store declares its scope (`isolate`, `process` or
+Isolates share no memory, so state that must be process-wide is kept by a
+coordinator in the supervisor's main isolate, and the workers send it
+messages: rate limits (`throttle:60,1` means 60 per minute for the whole
+server, not per worker), the `process` cache store, atomic locks and merged
+metrics. Every store declares its scope (`isolate`, `process` or
 `cluster`); rate limiting fails open, locks fail closed.
 
 That state is one process's. `StateScope.process` fits one server or

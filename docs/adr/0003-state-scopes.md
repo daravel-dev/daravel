@@ -21,7 +21,7 @@ Every piece of shared state declares where it lives, as a `StateScope`
 | Scope | Meaning (from the code) | Examples |
 | :-- | :-- | :-- |
 | `isolate` | Fast, but every isolate has its own copy. | `MemoryStore` (cache), `MemoryRateLimitStore` |
-| `process` | Consistent within one process: served by the coordinator isolate. | `ProcessStore` (cache and locks), `ProcessRateLimitStore`, merged metrics, broadcast fan-out |
+| `process` | Consistent within one process: served by the coordinator in the main isolate. | `ProcessStore` (cache and locks), `ProcessRateLimitStore`, merged metrics, broadcast fan-out |
 | `cluster` | Shared across processes and servers (Redis, database). | `DatabaseStore` (Laravel's `cache` / `cache_locks` tables), `FileStore` on a shared disk, the Redis stores of `daravel_redis` |
 
 `process` state is held by the `Coordinator`, which hosts services

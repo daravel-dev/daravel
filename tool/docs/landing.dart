@@ -139,12 +139,12 @@ const List<_Pair> _pairs = [
     {
       'en':
           'With several worker isolates, locks, the process cache and rate '
-          'limits are kept by a coordinator isolate: 60 per minute means 60 '
-          'for the whole server, without Redis.',
+          'limits are kept by a coordinator in the main isolate: 60 per minute '
+          'means 60 for the whole server, without Redis.',
       'id':
           'Dengan beberapa worker isolate, lock, cache proses, dan rate limit '
-          'dijaga oleh isolate coordinator: 60 per menit berarti 60 untuk '
-          'seluruh server, tanpa Redis.',
+          'dijaga oleh coordinator di main isolate: 60 per menit berarti 60 '
+          'untuk seluruh server, tanpa Redis.',
     },
   ),
   _Pair(

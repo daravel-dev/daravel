@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:be50af81bfe9 -->
+<!-- source: README.md sha256:acba1dc35149 -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/svg/daravel-logo-horizontal-on-dark.svg">
@@ -98,6 +98,12 @@ state saat pengembangan, dan satu executable kode mesin AOT yang berdiri sendiri
 
 ## Mengapa Daravel?
 
+<p align="center"><img src="docs/brand/svg/daravel-runtime.svg" alt="Graf node runtime Daravel. Client mencapai reverse proxy lewat HTTPS; proxy meneruskan HTTP ke port 8000, yang di-bind oleh setiap worker isolate dengan shared: true, sehingga sistem operasi memberikan setiap koneksi ke satu worker. Setiap worker menjalankan router, middleware, dan handler, memberi setiap request scope Zone untuk facade Auth, DB, Cache, dan Log serta DB.transaction, dan membuka koneksi database sendiri. Di main isolate, supervisor menjalankan, menjalankan ulang, menuntaskan, dan me-restart worker, dan coordinator menjaga rate limit fixed-window, nilai dan lock cache store process, denylist JWT, metrik gabungan, fan-out broadcast, dan anggota presence untuk semua worker. Redis atau database bersifat opsional, untuk beberapa server atau --processes." width="100%"></p>
+
+*Setiap worker mem-bind port 8000 dengan `shared: true`, sehingga sistem operasi, bukan
+supervisor, yang memberikan setiap koneksi ke sebuah worker. Supervisor dan coordinator berada di
+main isolate; dengan `--processes=P`, masing-masing dari P proses punya coordinator sendiri.*
+
 1. **Satu bundle native.** `dartisan build` mengompilasi aplikasi ahead-of-time menjadi kode
    mesin, dengan SQLite disertakan lewat build hook. Server tidak butuh Dart SDK, PHP-FPM, runtime
    Node.js, maupun source code. Server menjawab request pertamanya sekitar 14 ms setelah
@@ -109,10 +115,10 @@ state saat pengembangan, dan satu executable kode mesin AOT yang berdiri sendiri
    baca.
 3. **Semua core di satu port, sebelum Anda butuh Redis.** `serve --isolates=N` menjalankan
    supervisor yang menjalankan ulang worker yang crash, berhenti bila crash terus berulang, dan
-   menuntaskan request yang sedang berjalan saat `SIGTERM`. Isolate coordinator menjaga rate
-   limit fixed-window ala Laravel, serta lock dan nilai di cache store `process`, tetap benar di
-   semua worker;
-   lease lokal menjauhkan route yang di-throttle dari jalur panas coordinator. State itu milik
+   menuntaskan request yang sedang berjalan saat `SIGTERM`. Coordinator di isolate supervisor
+   menjaga rate limit fixed-window ala Laravel, serta lock dan nilai di cache store `process`,
+   tetap benar di semua worker; lease lokal menjauhkan route yang di-throttle dari jalur panas
+   coordinator. State itu milik
    satu server: lintas beberapa server atau container, store yang sama berpindah ke
    `daravel_redis` atau database.
 4. **State request tetap di request-nya.** Setiap request, job, dan command berjalan di scope
@@ -154,7 +160,7 @@ berbagi mesin yang sama).
 | **ORM** | Hybrid Active Record: cast, accessor/mutator, scope, soft delete, observer, eager loading, `HasOne/HasMany/BelongsTo/BelongsToMany/HasManyThrough` |
 | **Skema** | Membuat dan mengubah tabel, foreign key, rebuild tabel SQLite, `migrate:fresh`, seeder, model factory dengan faker bawaan |
 | **Auth** | Hashing Argon2id/bcrypt/PBKDF2 di luar event loop, `Crypt` AES-256, token yang kompatibel dengan Sanctum, JWT (HS256/EdDSA), multi-guard `auth:token,jwt`, Gate & Policy, middleware `can:` |
-| **Konkurensi** | Supervisor + worker yang berbagi satu port, readiness barrier, respawn dengan deteksi crash berulang, isolate coordinator untuk state seluruh proses |
+| **Konkurensi** | Supervisor + worker yang berbagi satu port, readiness barrier, respawn dengan deteksi crash berulang, coordinator di main isolate untuk state seluruh proses |
 | **Cache & limit** | Store memory (LRU), process, file, dan database; `remember` dengan perlindungan stampede, `flexible`, atomic lock; rate limiter fixed-window ala Laravel (dibagi semua worker, dengan lease lokal adaptif) dan `throttle:` |
 | **Realtime** | Laravel Echo lewat protokol Pusher seperti Laravel Reverb (channel publik, private, dan presence, whisper), `ShouldBroadcast`, broadcast lewat Reverb atau Pusher Channels, route SSE dan WebSocket |
 | **Queue & jadwal** | Event dengan listener di queue, job dengan retry, backoff, timeout, unique job, dan middleware; driver sync/memory/database; scheduler cron dengan perlindungan tumpang tindih |
@@ -715,7 +721,7 @@ created lib/app/http/resources/post_resource.dart
   middleware route → handler → konversi respons otomatis, lalu fase terminate setelah respons
   ditulis. `404`, `405` (dengan `Allow`), `HEAD`, dan `OPTIONS` berperilaku persis seperti Laravel.
 - **Scope state (ADR-003).** Setiap store mendeklarasikan scope `isolate`, `process`, atau
-  `cluster`. Rate limit default-nya `process` dan dilayani isolate coordinator, sehingga
+  `cluster`. Rate limit default-nya `process` dan dilayani coordinator di main isolate, sehingga
   `throttle:60,1` berarti 60 per menit untuk seluruh server, bukan 60 per worker. Lock dan nilai
   cache mengikuti cache store-nya: milik tiap worker di store `memory` bawaan, milik server di
   `process`, milik semua server di `database` atau Redis.

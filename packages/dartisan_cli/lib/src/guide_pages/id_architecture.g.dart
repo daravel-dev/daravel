@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/architecture.md`.
 const String pageIdArchitecture =
-    r'''<!-- source: architecture.md sha256:718672fef2b2 -->
+    r'''<!-- source: architecture.md sha256:efb088bd95d9 -->
 # Arsitektur
 
 Daravel mempertahankan konsep Laravel dan mengubah mekanisme yang tidak bisa
@@ -133,9 +133,10 @@ berulang), dan saat `SIGTERM` membiarkan request yang sedang berjalan
 selesai dalam `SHUTDOWN_TIMEOUT`.
 
 Isolate tidak berbagi memori, jadi state yang harus berlaku untuk seluruh
-proses berada di isolate coordinator: rate limit (`throttle:60,1` berarti 60
-per menit untuk seluruh server, bukan per worker), penyimpanan cache
-`process`, atomic lock, dan metrik yang digabung. Setiap store
+proses dijaga oleh coordinator di main isolate milik supervisor, dan worker
+mengiriminya pesan: rate limit (`throttle:60,1` berarti 60 per menit untuk
+seluruh server, bukan per worker), penyimpanan cache `process`, atomic
+lock, dan metrik yang digabung. Setiap store
 mendeklarasikan scope-nya (`isolate`, `process`, atau `cluster`); rate
 limiting gagal terbuka, lock gagal tertutup.
 
