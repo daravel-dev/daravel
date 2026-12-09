@@ -370,6 +370,16 @@ _Page _render(File file, String slug, String lang, {required bool translated}) {
         '</h${m[1]}>';
   });
   final text = _stripTags(html).replaceAll(RegExp(r'\s+'), ' ').trim();
+  // A narrow screen can break a package name such as daravel_horizon in a
+  // heading after "daravel_" instead of between any two letters: the first
+  // "_" of each word of the text of h1-h3, outside code, is followed by
+  // <wbr> (only the first, so daravel_log_viewer breaks after "daravel_",
+  // not after "daravel_log_"). The ids, the "on this page" list and the
+  // search index were taken without it.
+  html = html.replaceAllMapped(
+    RegExp(r'(<h([123])[ >].*?)(</h\2>)'),
+    (m) => '${_breakAfterUnderscores(m[1]!)}${m[3]}',
+  );
   return _Page(
     slug: slug,
     lang: lang,
@@ -381,6 +391,29 @@ _Page _render(File file, String slug, String lang, {required bool translated}) {
     source: file.path.replaceAll(r'\', '/'),
   );
 }
+
+/// [html] with `<wbr>` after the first "_" of each word of its text outside
+/// `<code>`; tags and their attributes are kept as they are.
+String _breakAfterUnderscores(String html) {
+  var inCode = false;
+  return html.replaceAllMapped(RegExp('<[^>]*>|[^<]+'), (m) {
+    final part = m[0]!;
+    if (part.startsWith('<')) {
+      if (RegExp(r'^<code[\s>]').hasMatch(part)) {
+        inCode = true;
+      } else if (part == '</code>') {
+        inCode = false;
+      }
+      return part;
+    }
+    return inCode
+        ? part
+        : part.replaceAllMapped(_wordPrefix, (m) => '${m[0]}<wbr>');
+  });
+}
+
+/// The start of a word up to its first "_", when more of the word follows.
+final RegExp _wordPrefix = RegExp(r'\b[A-Za-z0-9]+_(?=\w)');
 
 String _stripTags(String html) =>
     _unescape(html.replaceAll(RegExp('<[^>]+>'), ''));
