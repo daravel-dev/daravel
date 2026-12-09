@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/routing.md`.
-const String pageIdRouting = r'''<!-- source: routing.md sha256:ad0729b33e21 -->
+const String pageIdRouting = r'''<!-- source: routing.md sha256:e5aadf41463a -->
 # Routing
 
 Route didaftarkan di `routes/api.dart` (di-mount di bawah `/api`) dan
@@ -344,6 +344,19 @@ limiter.define(
 `ThrottleMiddleware(failClosed: true)` melakukan hal yang sama untuk setiap
 batas pada satu middleware, dan `ProcessRateLimitStore(failClosed: true)`
 untuk seluruh store.
+
+Key sering berisi apa yang dikirim klien
+(`Limit.by('$email|${request.ip}')`), sehingga panjangnya ditentukan klien,
+dan limiter tidak pernah menyimpannya apa adanya: store menghitung di bawah
+SHA-1 dari key itu, 40 karakter (`RateLimiter.storeKey`).
+`ThrottleRequests` Laravel hanya meng-hash key milik middleware; di sini
+`RateLimiter` meng-hash key di setiap method, sehingga pemanggilan dengan
+key yang dihitung middleware (nama limiter, titik dua, lalu nilai
+`Limit.by`) membaca dan menghapus counter yang sama:
+`limiter.clear('login:$email|${request.ip}')` setelah login berhasil, atau
+`limiter.attempts(...)`. Sejak 1.28.0 counter disimpan di bawah hash: counter
+yang dihitung sebelum upgrade tidak dibaca lagi, dan setiap batas mulai dari
+awal satu kali.
 
 ## Subdomain
 

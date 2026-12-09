@@ -841,6 +841,26 @@ final class Score extends Model {
       );
     });
 
+    test('the api template has the rate limiters of the starter', () {
+      String limiters(String bootstrap) {
+        final start = bootstrap.indexOf('.withRateLimits(');
+        final end = bootstrap.indexOf('\n        })', start);
+        expect(start, isNonNegative);
+        expect(end, greaterThan(start));
+        return bootstrap.substring(start, end);
+      }
+
+      final files = newProjectFiles(
+        package: 'shop',
+        appName: 'Shop',
+        source: const GitSource(),
+      );
+      final starter = File(
+        p.join(repoRoot, 'apps', 'daravel_starter', 'bootstrap', 'app.dart'),
+      ).readAsStringSync().replaceAll('\r\n', '\n');
+      expect(limiters(files['bootstrap/app.dart']!), limiters(starter));
+    });
+
     for (final template in ['api', 'minimal']) {
       test(
         '$template project resolves, analyzes and passes its tests (e2e)',
