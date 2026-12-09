@@ -247,9 +247,10 @@ final class DartisanRunner extends CommandRunner<int> with DartisanConsole {
 
   /// Runs [args] and returns a process exit code (never throws for usage
   /// errors). A framework error (configuration, a migration the registry
-  /// does not know, a refused command) is one line on stderr and exit 1
-  /// instead of a stack trace and the VM's 255; `DARAVEL_DEBUG=true` (or
-  /// `--verbose`) keeps the trace.
+  /// does not know, a refused command, a timeout such as a `serve
+  /// --processes` child that did not listen in time) is one line on stderr
+  /// and exit 1 instead of a stack trace and the VM's 255;
+  /// `DARAVEL_DEBUG=true` (or `--verbose`) keeps the trace.
   Future<int> execute(List<String> args) async {
     try {
       return await run(args) ?? 0;
@@ -262,12 +263,17 @@ final class DartisanRunner extends CommandRunner<int> with DartisanConsole {
       return _fail(error, stackTrace, args);
     } on ArgumentError catch (error, stackTrace) {
       return _fail(error, stackTrace, args);
+    } on TimeoutException catch (error, stackTrace) {
+      // `serve --processes`: a child that did not listen in time.
+      return _fail(error, stackTrace, args);
     }
   }
 
   static int _fail(Object error, StackTrace stackTrace, List<String> args) {
     final message = error is DaravelException
         ? error.message
+        : error is TimeoutException
+        ? error.message ?? '$error'
         : error is Error
         ? '$error'.replaceFirst(RegExp(r'^\w+: '), '')
         : '$error';
@@ -413,6 +419,28 @@ final class ServeCommand extends DaravelCommand {
       );
   }
 
+  /// The arguments of `serve` for a child of `--processes`: [arguments]
+  /// without `--processes`, `--host` and `--port`. The supervisor gives
+  /// every child `APP_PROCESSES=1`, the shared host in `APP_HOST` and a
+  /// port of its own in `APP_PORT`; a `--port` would put every child on
+  /// the same port.
+  static List<String> childArguments(List<String> arguments) {
+    const supervised = {'--processes', '--host', '--port'};
+    final result = <String>[];
+    for (var i = 0; i < arguments.length; i++) {
+      final argument = arguments[i];
+      if (supervised.contains(argument)) {
+        i++;
+        continue;
+      }
+      if (supervised.any((option) => argument.startsWith('$option='))) {
+        continue;
+      }
+      result.add(argument);
+    }
+    return result;
+  }
+
   @override
   String get name => 'serve';
 
@@ -501,9 +529,9 @@ final class ServeCommand extends DaravelCommand {
       maxQueueDelay: maxQueueDelay,
       commandRunner: dartisan is DartisanRunner ? dartisan.runNamed : null,
       processes: processes,
-      // Each child runs `serve` again with the same options, minus
-      // --processes (the parent sets APP_PROCESSES=1 for it).
-      childArguments: ['serve', ..._withoutProcesses(results.arguments)],
+      // Each child runs `serve` again with the same options, minus those
+      // the supervisor sets for it (see childArguments).
+      childArguments: ['serve', ...childArguments(results.arguments)],
     );
   }
 }
@@ -859,23 +887,6 @@ final class AboutCommand extends DaravelCommand {
       );
     return 0;
   });
-}
-
-/// [arguments] without `--processes=N` / `--processes N`.
-List<String> _withoutProcesses(List<String> arguments) {
-  final result = <String>[];
-  for (var i = 0; i < arguments.length; i++) {
-    final argument = arguments[i];
-    if (argument == '--processes') {
-      i++;
-      continue;
-    }
-    if (argument.startsWith('--processes=')) {
-      continue;
-    }
-    result.add(argument);
-  }
-  return result;
 }
 
 /// The **Daravel** section of `dartisan about`: what a bug report needs.
