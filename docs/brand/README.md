@@ -2,7 +2,7 @@
 
 The Daravel mark is an infinity loop on a navy tile. Its blue loop stands for Dart, its red loop for the Laravel heritage, and the loop itself for an application that runs on both side by side and migrates either way. Gold floral ornament frames it.
 
-The source of truth is the illustration `source/daravel-icon-source.jpg`. Every other file is generated from it by `tool/brand/generate.dart`: it finds the navy tile, crops it and gives it the icon's rounded corners, keys the transparent mark out of the navy background, and adds the stroke-built wordmark for the lockups. To change the logo, replace the source and regenerate. Do not edit the SVG or PNG files by hand.
+The source of truth is the illustration `source/daravel-icon-source.jpg`. Every other file, except the [runtime diagram](#diagrams), is generated from it by `tool/brand/generate.dart`: it finds the navy tile, crops it and gives it the icon's rounded corners, keys the transparent mark out of the navy background, and adds the stroke-built wordmark for the lockups. To change the logo, replace the source and regenerate. Do not edit the logo's SVG or PNG files by hand.
 
 ```bash
 dart run tool/brand/generate.dart            # SVG, PNG, favicon.ico, starter logo data
@@ -37,6 +37,14 @@ The SVGs wrap the generated rasters (a JPEG for the tile, a PNG for the transpar
 <link rel="icon" href="/daravel-icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/daravel-icon-180.png">
 ```
+
+## Diagrams
+
+`svg/daravel-runtime.svg`, the runtime architecture in the READMEs and the guide, is the one file
+in `svg/` that is not generated: it is hand-written SVG in the colours of the documentation site's
+"Aurora" theme (`tool/docs/site/site.css`), with system fonts only, so it shows the same through
+an `<img>` on GitHub, pub.dev and daravel.dev. When the runtime changes, edit it by hand; its
+header comment names the code each node comes from.
 
 ## Usage
 
