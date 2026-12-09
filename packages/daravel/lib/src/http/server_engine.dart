@@ -435,8 +435,10 @@ final BigInt _mostMegabytes = BigInt.from(1 << 40);
 ///
 /// Counted are the [isolates] that serve HTTP (`APP_ISOLATES`; with more
 /// than one, the main isolate next to them), for each of them the [hashing]
-/// isolates of its `HashManager` (`HASH_CONCURRENCY`, by default one per
-/// processor) and the [concurrency] workers of its `Concurrency` pool
+/// isolates of its `HashManager` (`HASH_CONCURRENCY`; its default,
+/// `HashConfig.defaultConcurrency`, keeps this count within the budget
+/// unless one for each HTTP isolate is already more) and the
+/// [concurrency] workers of its `Concurrency` pool
 /// (`Concurrency.maxWorkers`), and the [embedded] isolates (queue worker,
 /// scheduler, embedded workers). Every HTTP isolate has pools of its own,
 /// so both are counted once per HTTP isolate. Not counted: the pools an
@@ -475,11 +477,16 @@ String? isolateBudgetAdvice({
   final flags = _newGenSemiMaxSize(vmArguments) == null
       ? 'with its default flags'
       : 'with this --new_gen_semi_max_size';
+  // At 1, which the default comes down to with many HTTP isolates, there
+  // is no lower HASH_CONCURRENCY to advise.
+  final lower = hashing > 1
+      ? 'Lower HASH_CONCURRENCY (every HTTP isolate has a pool of its own) '
+            'or APP_ISOLATES'
+      : 'Lower APP_ISOLATES';
   return 'Up to $busy isolates of one server process can be busy at once '
       '(${parts.join('; ')}), and the Dart VM runs $budget at a time '
       '$flags: past that, an isolate with work to do waits for another '
-      'one, also when cores are idle. Lower HASH_CONCURRENCY (every HTTP '
-      'isolate has a pool of its own) or APP_ISOLATES, spread the isolates '
+      'one, also when cores are idle. $lower, spread the isolates '
       'over processes (APP_PROCESSES), or raise what the VM runs at a '
       'time: DART_VM_OPTIONS=--new_gen_semi_max_size=<megabytes> in the '
       'environment of a compiled server makes it half that number '

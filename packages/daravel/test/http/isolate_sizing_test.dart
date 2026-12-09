@@ -310,6 +310,17 @@ void main() {
           endsWith('(Deployment guide, "Concurrency").'),
         ]),
       );
+      // At 1, where the default of HASH_CONCURRENCY ends for many HTTP
+      // isolates (#574), there is nothing lower to advise:
+      // 1 + 3 * (1 + 1 + 4) = 19.
+      expect(
+        advice(isolates: 3, hashing: 1),
+        allOf([
+          startsWith('Up to 19 isolates'),
+          contains('also when cores are idle. Lower APP_ISOLATES, spread'),
+          isNot(contains('Lower HASH_CONCURRENCY')),
+        ]),
+      );
     });
   });
 
