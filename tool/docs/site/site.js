@@ -13,8 +13,13 @@
   // language is sent to the same page in theirs. Links inside the site are
   // never redirected, so the switcher always works.
   var LANG_STORAGE = "daravel-lang";
+  // Only a language the site has: the value goes into a selector below,
+  // and one that is not "en" or "id" (a quote, a bracket) would make
+  // querySelector throw and stop the rest of this setup.
   function storedLang() {
-    try { return localStorage.getItem(LANG_STORAGE); } catch (e) { return null; }
+    var lang = null;
+    try { lang = localStorage.getItem(LANG_STORAGE); } catch (e) { return null; }
+    return lang === "en" || lang === "id" ? lang : null;
   }
   function fromThisSite() {
     try { return document.referrer && new URL(document.referrer).host === location.host; }
@@ -57,6 +62,16 @@
 
     var versions = document.querySelector("[data-version-select]");
     if (versions) {
+      // Each option names its version's page: the same page, or that
+      // version's index page when it has no such page. It becomes the
+      // select's data-page before the listener below, added after this
+      // one, reads it.
+      versions.addEventListener("change", function () {
+        var option = versions.options[versions.selectedIndex];
+        if (option && option.hasAttribute("data-page")) {
+          versions.setAttribute("data-page", option.getAttribute("data-page"));
+        }
+      });
       versions.addEventListener("change", function () {
         var target = versions.getAttribute("data-docs-root") + versions.value + "/" +
           versions.getAttribute("data-page");
