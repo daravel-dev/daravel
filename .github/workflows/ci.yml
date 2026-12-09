@@ -32,15 +32,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # macOS is the job below (test-macos), which shares these steps.
+        os: [ubuntu-latest, windows-latest]
         sdk: [stable]
         include:
           - os: ubuntu-latest
             sdk: "3.14.0"
+    env:
+      # The shared steps read the SDK from here, not from matrix.sdk:
+      # test-macos below has no matrix.
+      DARAVEL_CI_SDK: ${{ matrix.sdk }}
     defaults:
       run:
         shell: bash
-    steps:
+    steps: &test-steps
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           # The Changelog step compares a pull request with its base.
@@ -48,7 +53,7 @@ jobs:
 
       - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1
         with:
-          sdk: ${{ matrix.sdk }}
+          sdk: ${{ env.DARAVEL_CI_SDK }}
 
       - name: Resolve workspace
         run: dart pub get
@@ -117,7 +122,7 @@ jobs:
       # lint rules as a user's project (no_inline_js_interpolation included).
       # Once, on Linux: the rules read source, the same on every OS.
       - name: Lint the example applications
-        if: runner.os == 'Linux' && matrix.sdk == 'stable'
+        if: runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable'
         run: |
           for app in apps/*/; do
             if [ -f "$app/bin/dartisan.dart" ]; then
@@ -130,7 +135,7 @@ jobs:
       # model accessors for the migrated schema, and form request inputs.
       # Once, on Linux: the output is the same on every OS.
       - name: Generated regions of the starter are up to date
-        if: runner.os == 'Linux' && matrix.sdk == 'stable'
+        if: runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable'
         working-directory: apps/daravel_starter
         env:
           APP_ENV: local
@@ -144,12 +149,12 @@ jobs:
         env:
           # `dartisan new` end-to-end (pub get + analyze + test of a generated
           # project) runs once, on Linux.
-          DARAVEL_E2E: ${{ runner.os == 'Linux' && matrix.sdk == 'stable' && '1' || '0' }}
+          DARAVEL_E2E: ${{ runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable' && '1' || '0' }}
         # The oldest SDK (3.14.0) runs every suite where the result is kept
         # (merge queue, main, release branches); on a pull request only the
         # core's, as analyze above already checks the whole workspace on it.
         run: |
-          if [ "${{ matrix.sdk }}" != stable ] && [ "${{ github.event_name }}" = pull_request ]; then
+          if [ "${{ env.DARAVEL_CI_SDK }}" != stable ] && [ "${{ github.event_name }}" = pull_request ]; then
             echo "== packages/daravel (oldest SDK, pull request)"
             (cd packages/daravel && dart test --reporter=expanded)
             exit 0
@@ -165,7 +170,7 @@ jobs:
       # Application.handle: dart:io's own behaviour (default headers, HEAD,
       # lengths, compression) is only visible there.
       - name: Test over a real socket
-        if: matrix.sdk == 'stable'
+        if: env.DARAVEL_CI_SDK == 'stable'
         env:
           DARAVEL_TEST_TRANSPORT: socket
         run: |
@@ -179,12 +184,12 @@ jobs:
       # The files that need dart:io are @TestOn('vm'). Chrome is on GitHub's
       # Ubuntu runners; locally this takes about 45 s.
       - name: Test daravel_reverb_client in a browser
-        if: runner.os == 'Linux' && matrix.sdk == 'stable'
+        if: runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable'
         working-directory: packages/daravel_reverb_client
         run: dart test -p chrome --reporter=expanded
 
       - name: Verify pub.dev packaging (dry-run)
-        if: runner.os == 'Linux' && matrix.sdk == 'stable'
+        if: runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable'
         run: |
           for pkg in packages/daravel_lints packages/daravel_lints_plugin packages/daravel packages/daravel_test packages/daravel_mysql packages/daravel_permission packages/daravel_activitylog packages/daravel_excel packages/daravel_log_viewer packages/daravel_pulse packages/daravel_horizon packages/daravel_reverb packages/daravel_reverb_client packages/daravel_payments packages/daravel_medialibrary packages/daravel_redis packages/daravel_sqlite packages/daravel_postgres packages/daravel_teorion packages/daravel_livekit packages/daravel_google packages/daravel_teobiefy packages/daravel_s3 packages/daravel_scout packages/daravel_session packages/daravel_mcp packages/dartisan_cli; do
             echo "== $pkg"
@@ -200,6 +205,27 @@ jobs:
       - name: Smoke test AOT bundle
         working-directory: apps/daravel_starter
         run: dart run tool/smoke.dart
+
+  # The steps of `test`, on macOS. macOS runners are the scarce ones, so a
+  # pull request's own run skips this job; the merge queue's run
+  # (merge_group), pushes to main and to the release branches run it. A
+  # skipped job counts as passed for a required check, and main's branch
+  # protection requires this check, so the merge queue still waits for it
+  # in the merge group: every commit merged into main is tested on macOS.
+  # No matrix, and the name written out: a skipped job does not expand
+  # matrix expressions in its name, and a job that runs with a matrix and a
+  # name without them gets the matrix values appended, e.g. "macos-latest /
+  # Dart stable (macos-latest, stable)", which is not the required check.
+  test-macos:
+    name: macos-latest / Dart stable
+    if: github.event_name != 'pull_request'
+    runs-on: macos-latest
+    env:
+      DARAVEL_CI_SDK: stable
+    defaults:
+      run:
+        shell: bash
+    steps: *test-steps
 
   cross-build:
     # ADR-032 T3: a Linux bundle built on Windows, run on Linux by
