@@ -391,7 +391,9 @@ html:not(.js) .menu-toggle { display: none !important; }
 /* 7. Long-form text ----------------------------------------------------- */
 .prose { max-width: 46rem; line-height: 1.72; }
 .prose p, .prose li { max-width: 70ch; }
-.prose h1, .prose h2, .prose h3, .prose h4 { font-family: var(--display); }
+/* A long word in a heading, such as "(daravel_medialibrary)", wraps
+   instead of widening the page on a phone. */
+.prose h1, .prose h2, .prose h3, .prose h4 { font-family: var(--display); overflow-wrap: anywhere; }
 .prose h1 { margin: 8px 0 24px; font-size: 44px; font-weight: 800; line-height: 1.12; letter-spacing: -0.025em; }
 .prose h2 { margin: 56px 0 14px; font-size: 28px; font-weight: 700; line-height: 1.25; letter-spacing: -0.015em; }
 .prose h3 { margin: 36px 0 10px; font-size: 20px; font-weight: 700; line-height: 1.35; color: var(--fg); }
@@ -404,6 +406,9 @@ html:not(.js) .menu-toggle { display: none !important; }
 .prose h2 .anchor:hover, .prose h3 .anchor:hover { color: var(--lavender); text-decoration: none; }
 .prose a:not(.anchor) { text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--lavender) 40%, transparent); }
 .prose a:not(.anchor):hover { text-decoration-color: currentColor; }
+/* A link whose text is a long URL wraps in a paragraph. break-word, as for
+   code below: table columns keep their min-content width and scroll. */
+.prose a:not(.anchor) { overflow-wrap: break-word; }
 .prose strong { color: #fff; font-weight: 650; }
 .prose ul, .prose ol { padding-left: 1.4em; }
 .prose li { margin: 4px 0; }
