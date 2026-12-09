@@ -1,14 +1,14 @@
-<!-- source: redis.md sha256:bcd3c28d922e -->
+<!-- source: redis.md sha256:37ffbbdb8349 -->
 # Redis
 
-Di satu server, Daravel tidak membutuhkan Redis: isolate coordinator
-menyimpan cache, lock, dan rate limit untuk semua worker isolate di memori,
-dan queue database bersifat ACID. `daravel_redis` ditujukan untuk beberapa
+Di satu server, Daravel tidak membutuhkan Redis: coordinator, di main
+isolate, menyimpan cache store `process`, lock-nya, dan rate limit untuk
+semua worker isolate di memori, dan queue database bersifat ACID. `daravel_redis` ditujukan untuk beberapa
 server, saat state itu harus dibagi dan database menjadi bottleneck.
 
 | Setup Anda | Pakai |
 | :-- | :-- |
-| Satu VPS atau satu container | Default-nya (`CACHE_STORE=process`, queue database). Jangan tambahkan Redis |
+| Satu VPS atau satu container | `CACHE_STORE=process` dan queue database. Jangan tambahkan Redis |
 | Beberapa server, trafik kecil, sudah ada PostgreSQL atau MySQL | `CACHE_STORE=database`, queue database, `REVERB_SCALING_ENABLED` lewat database. Tetap tanpa Redis |
 | Beberapa server dengan latensi ketat, rate limit yang ketat, banyak job atau WebSocket lintas server, atau aplikasi Laravel yang sudah memakai Redis | `daravel_redis` |
 

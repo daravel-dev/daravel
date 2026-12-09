@@ -1,13 +1,13 @@
 # Redis
 
-On one server Daravel needs no Redis: the coordinator isolate keeps the
-cache, locks and rate limits for every worker isolate in memory, and the
-database queue is ACID. `daravel_redis` is for several servers, where that
+On one server Daravel needs no Redis: the coordinator, in the main
+isolate, keeps the `process` cache store, its locks and the rate limits for
+every worker isolate in memory, and the database queue is ACID. `daravel_redis` is for several servers, where that
 state has to be shared and the database becomes the bottleneck.
 
 | Your setup | Use |
 | :-- | :-- |
-| One VPS or one container | The defaults (`CACHE_STORE=process`, the database queue). Do not add Redis |
+| One VPS or one container | `CACHE_STORE=process` and the database queue. Do not add Redis |
 | Several servers, little traffic, PostgreSQL or MySQL already there | `CACHE_STORE=database`, the database queue, `REVERB_SCALING_ENABLED` on the database. Still no Redis |
 | Several servers with tight latency, strict rate limits, many jobs or WebSockets across servers, or a Laravel app on Redis already | `daravel_redis` |
 

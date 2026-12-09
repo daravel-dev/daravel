@@ -308,11 +308,23 @@ _Page _render(File file, String slug, String lang, {required bool translated}) {
   final source = file.readAsStringSync();
   final title =
       RegExp(r'^# (.+)$', multiLine: true).firstMatch(source)?.group(1) ?? slug;
+  // An image of docs/brand/svg, linked relative to the page so it shows on
+  // GitHub (`../brand/svg/x.svg`, `../../brand/svg/x.svg` from id/), is
+  // served from the site's assets/brand (_copyAssets), seen from
+  // docs/<version>/ or docs/<version>/id/.
+  final assets = lang == 'en'
+      ? '../../assets/brand/'
+      : '../../../assets/brand/';
   var html = md.markdownToHtml(
-    source.replaceAllMapped(
-      RegExp(r'\]\(([^)#:]+)\.md(#[^)]*)?\)'),
-      (m) => '](${m[1]}.html${m[2] ?? ''})',
-    ),
+    source
+        .replaceAllMapped(
+          RegExp(r'\]\(([^)#:]+)\.md(#[^)]*)?\)'),
+          (m) => '](${m[1]}.html${m[2] ?? ''})',
+        )
+        .replaceAllMapped(
+          RegExp(r'\]\((?:\.\./)+brand/svg/([A-Za-z0-9_.-]+\.svg)\)'),
+          (m) => ']($assets${m[1]})',
+        ),
     extensionSet: md.ExtensionSet.gitHubWeb,
   );
   final headings = <(int, String, String)>[];

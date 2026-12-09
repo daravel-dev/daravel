@@ -1,8 +1,8 @@
-<!-- source: index.md sha256:c23a36112780 -->
+<!-- source: index.md sha256:16ba248c5304 -->
 # Dokumentasi Daravel
 
 Daravel adalah framework backend untuk Dart yang mengikuti filosofi Laravel
-11/12 dan dikompilasi menjadi executable native AOT. Jika Anda mengenal
+dan dikompilasi menjadi executable native AOT. Jika Anda mengenal
 Laravel, Anda sudah tahu letak semuanya: route, controller, form request,
 model ala Eloquent, migrasi, queue, scheduler, dan `artisan` (di sini
 `dartisan`).
@@ -26,6 +26,13 @@ proyek ini. Daravel berjalan di server Linux, macOS, dan Windows (pub.dev
 juga mencantumkan Flutter, karena paketnya Dart murni).
 
 ## Mengapa Daravel?
+
+![Graf node runtime Daravel. Client mencapai reverse proxy lewat HTTPS; proxy meneruskan HTTP ke port 8000, yang di-bind oleh setiap worker isolate dengan shared: true, sehingga sistem operasi memberikan setiap koneksi ke satu worker. Setiap worker menjalankan router, middleware, dan handler, memberi setiap request scope Zone untuk facade Auth, DB, Cache, dan Log serta DB.transaction, dan membuka koneksi database sendiri. Di main isolate, supervisor menjalankan, menjalankan ulang, menuntaskan, dan me-restart worker, dan coordinator menjaga rate limit fixed-window, nilai dan lock cache store process, denylist JWT, metrik gabungan, fan-out broadcast, dan anggota presence untuk semua worker. Redis atau database bersifat opsional, untuk beberapa server atau --processes.](../../brand/svg/daravel-runtime.svg)
+
+*Setiap worker mem-bind port 8000 dengan `shared: true`, sehingga sistem
+operasi, bukan supervisor, yang memberikan setiap koneksi ke sebuah worker.
+Supervisor dan coordinator berada di main isolate; dengan `--processes=P`,
+masing-masing dari P proses punya coordinator sendiri.*
 
 1. **Satu bundle native**: kode mesin AOT dengan SQLite terbawa; server tidak
    membutuhkan runtime maupun source code ([Deployment](deployment.md)).
