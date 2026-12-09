@@ -1569,6 +1569,11 @@ final class Application {
   /// [embedWorkers] (`serve --embed-worker`, `SERVER_EMBED_WORKERS`) names
   /// isolates registered with [ApplicationBuilder.withEmbeddedWorker]; a
   /// name nothing registered is a [ConfigException].
+  ///
+  /// With [processes] (or `APP_PROCESSES`) above 1, a [ProcessSupervisor]
+  /// runs that many copies of this program with [childArguments]; each
+  /// child serves on the host and the port of its own that the supervisor
+  /// gives it, whatever [host] and [port] it passes here.
   static Future<int> serveWith(
     ApplicationFactory factory, {
     String? host,
@@ -1602,9 +1607,11 @@ final class Application {
     }
     await probe.boot();
     // ADR-027: several processes on consecutive ports behind a proxy. A
-    // child (DARAVEL_PROCESS_INDEX set) serves normally.
+    // child (DARAVEL_PROCESS_INDEX set) serves normally, whatever
+    // [processes] says.
     final processCount = processes ?? probe.env.integer('APP_PROCESSES', 1);
-    if (processCount > 1 && !probe.env.has('DARAVEL_PROCESS_INDEX')) {
+    final child = probe.env.has('DARAVEL_PROCESS_INDEX');
+    if (processCount > 1 && !child) {
       final options = ServeOptions.fromEnv(probe.env, host: host, port: port);
       probe._ensureProcessesShareState(processCount);
       final logger = probe.logger;
@@ -1630,8 +1637,11 @@ final class Application {
     }
     final options = ServeOptions.fromEnv(
       probe.env,
-      host: host,
-      port: port,
+      // A child serves where its supervisor put it (APP_HOST, and a port
+      // of its own in APP_PORT), not on the host and port of the arguments
+      // it shares with the supervisor and the other children.
+      host: child ? null : host,
+      port: child ? null : port,
       isolates: isolates,
       embedQueue: embedQueue,
       embedScheduler: embedScheduler,
@@ -1715,12 +1725,15 @@ final class Application {
     await embedded?.start();
     // A child of APP_PROCESSES: drain and stop when the parent goes away.
     Supervisor? supervisor;
-    watchSupervisorParent(Platform.environment, () async {
-      probe.logger.warning('Parent process is gone; stopping.');
-      await (supervisor?.stop() ?? probe._engine?.stop() ?? Future.value())
-          .timeout(options.shutdownTimeout, onTimeout: () {});
-      exit(0);
-    });
+    final stopWatchingParent = watchSupervisorParent(
+      Platform.environment,
+      () async {
+        probe.logger.warning('Parent process is gone; stopping.');
+        await (supervisor?.stop() ?? probe._engine?.stop() ?? Future.value())
+            .timeout(options.shutdownTimeout, onTimeout: () {});
+        exit(0);
+      },
+    );
     try {
       if (options.isolates <= 1) {
         await probe.serve(options: options);
@@ -1780,6 +1793,9 @@ final class Application {
       await probe.shutdown();
       return started.exitCode;
     } finally {
+      // Serving has ended: the lifeline is not needed any more, and its
+      // stdin would keep this process running after the stop.
+      await stopWatchingParent();
       await embedded?.stop(timeout: options.shutdownTimeout);
       // With one isolate the embedded workers listened on the application's
       // own coordinator; its port would keep the main isolate alive after

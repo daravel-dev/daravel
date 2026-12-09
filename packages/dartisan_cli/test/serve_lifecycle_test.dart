@@ -1,0 +1,201 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:args/command_runner.dart';
+import 'package:daravel/daravel.dart';
+import 'package:dartisan_cli/dartisan_cli.dart';
+import 'package:path/path.dart' as p;
+import 'package:test/test.dart';
+
+/// A command that fails as `serve --processes` fails when a child never
+/// listens: with the supervisor's [TimeoutException].
+final class _NeverReadyCommand extends Command<int> {
+  @override
+  String get name => 'never-ready';
+
+  @override
+  String get description => 'Test.';
+
+  @override
+  Future<int> run() async => throw TimeoutException(
+    'Process 1 did not listen on port 23422 within 30s.',
+  );
+}
+
+/// What a command writes to stderr, for [IOOverrides].
+final class _Captured implements Stdout {
+  final StringBuffer text = StringBuffer();
+
+  @override
+  void write(Object? object) => text.write(object);
+
+  @override
+  void writeln([Object? object = '']) => text.writeln(object);
+
+  @override
+  Future<void> close() async {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+void main() {
+  group('serve --processes', () {
+    test('a child is not given the host and port of its supervisor', () {
+      expect(
+        ServeCommand.childArguments([
+          '--port=23421',
+          '--processes=2',
+          '--host',
+          '0.0.0.0',
+          '--isolates=2',
+          '--port',
+          '23500',
+          '--processes',
+          '3',
+          '--host=127.0.0.1',
+          '--embed-queue',
+        ]),
+        ['--isolates=2', '--embed-queue'],
+      );
+    });
+
+    test('a child that never listens is one line and exit code 1', () async {
+      final runner = DartisanRunner(Application.configure(basePath: '.').create)
+        ..addCommand(_NeverReadyCommand());
+      final err = _Captured();
+      final code = await IOOverrides.runZoned(
+        () => runner.execute(['never-ready']),
+        stderr: () => err,
+      );
+      await err.close();
+      expect(code, 1);
+      expect(
+        '${err.text}',
+        'Error: Process 1 did not listen on port 23422 within 30s.\n',
+      );
+    });
+  });
+
+  group('serve --watch', () {
+    /// A free port, below every ephemeral range (see the supervisor tests
+    /// of package:daravel).
+    Future<int> freePort() async {
+      final random = Random();
+      while (true) {
+        final port = 20000 + random.nextInt(12000);
+        try {
+          final socket = await ServerSocket.bind('127.0.0.1', port);
+          await socket.close();
+          return port;
+        } on SocketException {
+          // Taken: try another.
+        }
+      }
+    }
+
+    for (final signal in [ProcessSignal.sigterm, ProcessSignal.sigint]) {
+      test(
+        'ends after $signal once it stopped the server',
+        testOn: '!windows',
+        timeout: const Timeout(Duration(minutes: 4)),
+        () async {
+          final project = await Directory.systemTemp.createTemp(
+            'dartisan_watch_',
+          );
+          addTearDown(() => project.delete(recursive: true));
+          await File(p.join(project.path, 'pubspec.yaml'))
+              .writeAsString('name: demo\nenvironment:\n  sdk: ^3.14.0\n');
+          await Directory(p.join(project.path, 'bootstrap')).create();
+          // The server: it ends when SIGINT (sent by the watcher) or the
+          // end of its stdin (its parent gone) says so.
+          await File(p.join(project.path, 'bin', 'server.dart'))
+              .create(recursive: true);
+          await File(p.join(project.path, 'bin', 'server.dart'))
+              .writeAsString('''
+import 'dart:io';
+import 'dart:math';
+
+Future<void> main() async {
+  final port = int.parse(Platform.environment['APP_PORT']!);
+  final server = await HttpServer.bind('127.0.0.1', port);
+  stdin.listen((_) {}, onDone: () => exit(0));
+  print('serving on \$port');
+  await for (final request in server) {
+    request.response.write('ok');
+    await request.response.close();
+  }
+}
+''');
+          final port = await freePort();
+          // In the project's directory, as a project's CLI runs: not by
+          // moving this process's working directory, which the test files
+          // running beside share.
+          final watcher = await Process.start(Platform.resolvedExecutable, [
+            p.absolute('test', 'fixtures', 'dartisan_in.dart'),
+            'serve',
+            '--watch',
+            '--port=$port',
+          ], workingDirectory: project.path);
+          int? exited;
+          unawaited(watcher.exitCode.then((code) => exited = code));
+          addTearDown(() async {
+            // Not once it has exited: its pid may belong to another
+            // process by then. Its server sees its stdin close and ends.
+            if (exited == null) {
+              watcher.kill(ProcessSignal.sigkill);
+              await watcher.exitCode.timeout(const Duration(seconds: 20));
+            }
+          });
+          final output = <String>[];
+          final serving = Completer<void>();
+          final watching = Completer<void>();
+          void line(String line) {
+            output.add(line);
+            if (line.startsWith('serving on') && !serving.isCompleted) {
+              serving.complete();
+            }
+            if (line.startsWith('Watching') && !watching.isCompleted) {
+              watching.complete();
+            }
+          }
+
+          watcher.stdout
+              .transform(utf8.decoder)
+              .transform(const LineSplitter())
+              .listen(line);
+          watcher.stderr
+              .transform(utf8.decoder)
+              .transform(const LineSplitter())
+              .listen(line);
+          await Future.wait([serving.future, watching.future]).timeout(
+            const Duration(minutes: 2),
+            onTimeout: () => fail('not serving:\n${output.join('\n')}'),
+          );
+          final client = HttpClient();
+          addTearDown(() => client.close(force: true));
+          final request = await client.get('127.0.0.1', port, '/');
+          expect(
+            await (await request.close()).transform(utf8.decoder).join(),
+            'ok',
+          );
+
+          watcher.kill(signal);
+          final code = await watcher.exitCode.timeout(
+            const Duration(seconds: 30),
+            onTimeout: () =>
+                fail('still running 30 s after $signal:\n${output.join('\n')}'),
+          );
+          expect(code, 0, reason: output.join('\n'));
+          await expectLater(
+            client.get('127.0.0.1', port, '/'),
+            throwsA(isA<SocketException>()),
+            reason: 'the server stopped with the watcher',
+          );
+        },
+      );
+    }
+  });
+}

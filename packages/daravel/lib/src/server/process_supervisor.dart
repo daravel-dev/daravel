@@ -333,19 +333,24 @@ final class ProcessSupervisor {
 /// In a child of [ProcessSupervisor] (`DARAVEL_PROCESS_WATCH_PARENT=stdin`),
 /// calls [onParentGone] once the parent's end of stdin closes: the parent
 /// stopped, crashed or was killed. Does nothing in any other process.
-void watchSupervisorParent(
+///
+/// Returns a function that stops watching. While it watches, stdin keeps
+/// the process running: a child that stopped serving (after `SIGTERM`)
+/// calls it, or it would run on until the supervisor kills it.
+Future<void> Function() watchSupervisorParent(
   Map<String, String> environment,
   Future<void> Function() onParentGone,
 ) {
   if (environment['DARAVEL_PROCESS_WATCH_PARENT'] != 'stdin') {
-    return;
+    return () async {};
   }
-  stdin.listen(
+  final subscription = stdin.listen(
     (_) {},
     onDone: () => unawaited(onParentGone()),
     onError: (Object _) => unawaited(onParentGone()),
     cancelOnError: true,
   );
+  return subscription.cancel;
 }
 
 /// The arguments that start this same program again: for an AOT binary
