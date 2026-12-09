@@ -79,8 +79,8 @@ final class TranslationReport {
 }
 
 /// Checks every page under [guide]`/id/` against its English page, and
-/// each `README.id.md` (the repository's and the packages') against its
-/// `README.md`.
+/// each `README.id.md` (the repository's, the packages' and the apps')
+/// against its `README.md`.
 TranslationReport checkTranslations(Directory guide) {
   final report = TranslationReport();
   final english = [
@@ -111,12 +111,14 @@ TranslationReport checkTranslations(Directory guide) {
 }
 
 /// The English READMEs that have an Indonesian counterpart: the
-/// repository's and every package's, relative to the repository root.
+/// repository's, every package's and every app's, relative to the
+/// repository root.
 List<String> readmes() => [
   'README.md',
-  for (final dir in Directory('packages').listSync().whereType<Directory>())
-    if (File('${dir.path}/README.md').existsSync())
-      '${dir.path.replaceAll(r'\', '/')}/README.md',
+  for (final parent in ['packages', 'apps'])
+    for (final dir in Directory(parent).listSync().whereType<Directory>())
+      if (File('${dir.path}/README.md').existsSync())
+        '${dir.path.replaceAll(r'\', '/')}/README.md',
 ]..sort();
 
 void _checkPair(
@@ -163,7 +165,8 @@ void _checkPair(
 
 /// Writes (or refreshes) the source marker of a translation and returns
 /// it: a guide page (`id/routing.md`, under [guide]) or a README
-/// (`README.id.md`, `packages/daravel/README.id.md`).
+/// (`README.id.md`, `packages/daravel/README.id.md`,
+/// `apps/daravel_starter/README.id.md`).
 String stampTranslation(Directory guide, String path) {
   final File translation;
   final File source;
