@@ -49,6 +49,16 @@
 
     var versions = document.querySelector("[data-version-select]");
     if (versions) {
+      // Each option names its version's page: the same page, or that
+      // version's index page when it has no such page. It becomes the
+      // select's data-page before the listener below, added after this
+      // one, reads it.
+      versions.addEventListener("change", function () {
+        var option = versions.options[versions.selectedIndex];
+        if (option && option.hasAttribute("data-page")) {
+          versions.setAttribute("data-page", option.getAttribute("data-page"));
+        }
+      });
       versions.addEventListener("change", function () {
         var page = versions.getAttribute("data-page");
         window.location.href = versions.getAttribute("data-docs-root") + versions.value + "/" + page;
