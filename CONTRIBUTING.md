@@ -24,8 +24,9 @@ dart pub get                                         # once, at the repository r
 
 ## Before you push
 
-Every pull request must keep these green (CI runs them on Linux, Windows and
-macOS):
+Every pull request must keep these green (CI runs them on Linux and Windows
+in the pull request's own run, and on Linux, Windows and macOS in the merge
+queue, before anything reaches `main`):
 
 ```bash
 dart format --output=none --set-exit-if-changed .
