@@ -101,6 +101,53 @@ void main() {
     )).assertUnprocessable();
   });
 
+  test('the login throttle ignores the case and the spaces of the email '
+      '(one allowance per address)', () async {
+    for (final email in [
+      'ana@example.com',
+      'Ana@Example.com',
+      ' ANA@EXAMPLE.COM ',
+      'ana@EXAMPLE.com',
+      'aNa@example.com',
+    ]) {
+      (await client.post(
+        '/api/auth/login',
+        json: {'email': email, 'password': 'wrong'},
+      )).assertUnprocessable();
+    }
+    (await client.post(
+      '/api/auth/login',
+      json: {'email': 'ANA@example.COM', 'password': 'wrong'},
+    )).assertStatus(429);
+  });
+
+  test(
+    'an email that is not a string shares one allowance per address',
+    () async {
+      for (var i = 0; i < 5; i++) {
+        (await client.post(
+          '/api/auth/login',
+          json: {
+            'email': {'n': i},
+            'password': 'wrong',
+          },
+        )).assertUnprocessable();
+      }
+      (await client.post(
+        '/api/auth/login',
+        json: {
+          'email': ['x' * 1000],
+          'password': 'wrong',
+        },
+      )).assertStatus(429);
+      // An email (a string) has its own allowance.
+      (await client.post(
+        '/api/auth/login',
+        json: {'email': 'ana@example.com', 'password': 'wrong'},
+      )).assertUnprocessable();
+    },
+  );
+
   test('policies: users may only update their own profile', () async {
     final anaToken = await register();
     final boToken = await register({
