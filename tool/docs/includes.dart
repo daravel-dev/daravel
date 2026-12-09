@@ -3,8 +3,9 @@ import 'dart:io';
 import 'i18n.dart';
 
 /// The Markdown files outside `docs/guide` whose include blocks
-/// `generate.dart` expands: the repository's `README.md` and every
-/// package's ([readmes]), each with its `README.id.md` when there is one.
+/// `generate.dart` expands: the repository's `README.md`, every package's
+/// and every app's ([readmes]), each with its `README.id.md` when there is
+/// one.
 List<String> includeReadmes() => [
   for (final readme in readmes()) ...[
     readme,
