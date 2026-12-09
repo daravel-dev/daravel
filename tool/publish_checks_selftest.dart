@@ -44,6 +44,46 @@ void main() {
     ],
   );
 
+  // bench.yml and docs.yml kept tag refs because the check read a fixed
+  // list of workflows: it now finds them, so a new one is checked too.
+  final root = Directory.systemTemp.createTempSync('publish_checks_');
+  try {
+    void write(String path, String text) => (File(
+      '${root.path}/$path',
+    )..createSync(recursive: true)).writeAsStringSync(text);
+    Directory('${root.path}/packages').createSync();
+    write('.github/workflows/new.yml', '      - uses: actions/checkout@v4\n');
+    write('.github/workflows/ci.yaml', '      - uses: actions/checkout@$sha\n');
+    write('.github/workflows/notes/old.yml', '      - uses: a/b@v1\n');
+    write('.github/workflows/README.md', '      - uses: a/b@v1\n');
+    write(
+      '.github/actions/cache/action.yml',
+      '      uses: actions/cache/restore@v5\n',
+    );
+    check(
+      'every workflow and composite action is found, nothing else',
+      pinnedWorkflows(root.path),
+      [
+        '.github/actions/cache/action.yml',
+        '.github/workflows/ci.yaml',
+        '.github/workflows/new.yml',
+      ],
+    );
+    check(
+      'a tag in a new workflow or a composite action is a problem',
+      [
+        for (final problem in publishProblems(root.path))
+          problem.split(': pin').first,
+      ],
+      [
+        '.github/actions/cache/action.yml uses actions/cache/restore@v5',
+        '.github/workflows/new.yml uses actions/checkout@v4',
+      ],
+    );
+  } finally {
+    root.deleteSync(recursive: true);
+  }
+
   String step(String name) =>
       '      - name: $name\n'
       "        if: needs.verify.outputs.$name != 'published'\n"

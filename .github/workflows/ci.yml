@@ -75,7 +75,7 @@ jobs:
           dart run tool/docs/includes_selftest.dart
           dart run tool/docs/generate.dart --check
 
-      # Also: every `uses:` of publish.yml, release.yml and ci.yml pinned to
+      # Also: every `uses:` of every workflow and composite action pinned to
       # a commit SHA, and no cycle in the publish jobs' needs; and what the
       # shell of release.yml does (on Linux, where it runs).
       - name: Every package has an example and a publish job after its dependencies
