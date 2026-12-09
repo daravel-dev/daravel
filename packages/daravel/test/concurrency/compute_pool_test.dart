@@ -167,7 +167,17 @@ void main() {
     test('HASH_CONCURRENCY, HASH_QUEUE and HASH_QUEUE_TIMEOUT', () {
       final defaults = HashConfig.fromEnv(Env.fromMap(const {}));
       expect(defaults.concurrency, isNull);
-      expect(defaults.effectiveConcurrency, Platform.numberOfProcessors);
+      // No longer one per processor: what the isolates the VM runs at a
+      // time leave (#574; test/auth/hash_concurrency_test.dart).
+      expect(
+        defaults.effectiveConcurrency,
+        HashConfig.defaultConcurrency(
+          processors: Platform.numberOfProcessors,
+          budget: isolateRunBudget(),
+          isolates: 1,
+          concurrency: Concurrency.maxWorkers,
+        ),
+      );
       expect(defaults.maxQueue, HashConfig.defaultMaxQueue);
       expect(defaults.queueTimeout, const Duration(seconds: 30));
       final set = HashConfig.fromEnv(
