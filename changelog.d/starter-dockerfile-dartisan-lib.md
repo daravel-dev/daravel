@@ -1,0 +1,3 @@
+### Fixed
+
+- The `Dockerfile` that `dartisan new` and `dartisan build --docker` write (also with `--distroless` and for a database other than SQLite), and `apps/daravel_starter/Dockerfile`, copied `bin/dartisan` into the image without `lib/libdartaotdartisan.so`, the compiled program that `dart build cli` puts beside it, so `/app/bin/dartisan migrate` and every other command in the container failed (`... is not an AOT snapshot, it cannot be run with 'dartaotruntime'`) and `--version` printed the Dart SDK's version. The runtime stage now copies that library into `lib/`, as `apps/docs_mcp/Dockerfile` already did.

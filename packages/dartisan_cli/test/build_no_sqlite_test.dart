@@ -100,7 +100,7 @@ void main() {
     expect(lean, contains(r'sqlite3:\n      source: system'));
     expect(
       lean,
-      contains('# bin/server and bin/dartisan (no bundled libraries).'),
+      contains('# bin/server and bin/dartisan (no SQLite in lib/); each loads'),
     );
     // The build stage still builds both executables.
     expect(
@@ -121,6 +121,10 @@ void main() {
       contains('COPY --from=build --chown=65532:65532 /runtime/ ./'),
     );
     expect(image, contains('mkdir -p /runtime/storage/logs'));
+    expect(
+      runtime,
+      contains('/app/build/dartisan/bundle/lib/libdartaotdartisan.so ./lib/'),
+    );
     final lean = dockerfileTemplate(sqlite: false, distroless: true);
     expect(lean, contains(r'sqlite3:\n      source: system'));
     expect(lean, contains('FROM gcr.io/distroless/cc-debian12:nonroot'));
