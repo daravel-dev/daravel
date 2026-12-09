@@ -82,6 +82,9 @@ void main() {
     () async {
       final port = await freePort();
       final manager = supervisor(port);
+      // Also when start() throws: its children would otherwise outlive the
+      // test. After the stop() below, this one only returns its future.
+      addTearDown(manager.stop);
       await manager.start();
       expect(manager.ports, [port, port + 1]);
       expect(await ask(port), {'index': 0, 'port': port, 'count': '2'});
@@ -116,6 +119,9 @@ void main() {
         port,
         env: {'CRASH_INDEX': '1', 'CRASH_ONCE': marker.path},
       );
+      // Tear-downs run last first: the children stop before the marker goes,
+      // or a leftover child 1 would crash again during the next test (CI).
+      addTearDown(manager.stop);
       // Child 1 exits once with code 3 before listening; the supervisor
       // respawns it after a second and readiness waits for the respawn.
       await manager.start();
@@ -135,6 +141,17 @@ void main() {
         p.join('test', 'server', 'fixtures', 'supervisor_main.dart'),
         '$port',
       ]);
+      // A failed wait or answer would leave the supervisor and its children
+      // running; killing it closes their stdin, and they exit. Not once it
+      // has exited: its pid may belong to another process by then.
+      var exited = false;
+      unawaited(parent.exitCode.then((_) => exited = true));
+      addTearDown(() async {
+        if (!exited) {
+          parent.kill(ProcessSignal.sigkill);
+          await parent.exitCode.timeout(const Duration(seconds: 20));
+        }
+      });
       // Both pipes are read to the end, so the supervisor (which forwards
       // its children's output) never blocks on a full pipe, and what it
       // printed explains a failure.
