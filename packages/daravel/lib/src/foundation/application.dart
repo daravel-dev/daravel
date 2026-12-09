@@ -1714,12 +1714,15 @@ final class Application {
     await embedded?.start();
     // A child of APP_PROCESSES: drain and stop when the parent goes away.
     Supervisor? supervisor;
-    watchSupervisorParent(Platform.environment, () async {
-      probe.logger.warning('Parent process is gone; stopping.');
-      await (supervisor?.stop() ?? probe._engine?.stop() ?? Future.value())
-          .timeout(options.shutdownTimeout, onTimeout: () {});
-      exit(0);
-    });
+    final stopWatchingParent = watchSupervisorParent(
+      Platform.environment,
+      () async {
+        probe.logger.warning('Parent process is gone; stopping.');
+        await (supervisor?.stop() ?? probe._engine?.stop() ?? Future.value())
+            .timeout(options.shutdownTimeout, onTimeout: () {});
+        exit(0);
+      },
+    );
     try {
       if (options.isolates <= 1) {
         await probe.serve(options: options);
@@ -1779,6 +1782,9 @@ final class Application {
       await probe.shutdown();
       return started.exitCode;
     } finally {
+      // Serving has ended: the lifeline is not needed any more, and its
+      // stdin would keep this process running after the stop.
+      await stopWatchingParent();
       await embedded?.stop(timeout: options.shutdownTimeout);
       // With one isolate the embedded workers listened on the application's
       // own coordinator; its port would keep the main isolate alive after

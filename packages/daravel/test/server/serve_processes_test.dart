@@ -99,6 +99,77 @@ void main() {
       );
     },
   );
+
+  test(
+    'after SIGTERM each child ends once it has stopped serving',
+    testOn: '!windows',
+    timeout: const Timeout(Duration(minutes: 8)),
+    () async {
+      final port = await freePort();
+      final served = await serve(port);
+      final stopwatch = Stopwatch()..start();
+      served.process.kill(ProcessSignal.sigterm);
+      // The fixture's SHUTDOWN_TIMEOUT is 10 s: a child that does not end
+      // by itself is killed 12 s after the signal.
+      final code = await served.process.exitCode.timeout(
+        const Duration(seconds: 60),
+        onTimeout: () => fail('still running:\n${served.output.join('\n')}'),
+      );
+      stopwatch.stop();
+      expect(code, 0, reason: served.output.join('\n'));
+      expect(
+        served.output.where((line) => line.contains('did not stop in time')),
+        isEmpty,
+        reason:
+            'stopped after ${stopwatch.elapsed}:\n'
+            '${served.output.join('\n')}',
+      );
+      expect(stopwatch.elapsed, lessThan(const Duration(seconds: 10)));
+      for (final target in [port, port + 1]) {
+        await expectLater(
+          which(target),
+          throwsA(isA<SocketException>()),
+          reason: 'nothing listens on $target any more',
+        );
+      }
+    },
+  );
+
+  test(
+    'a child still ends when its supervisor is killed outright',
+    timeout: const Timeout(Duration(minutes: 8)),
+    () async {
+      final port = await freePort();
+      final served = await serve(port);
+      // No signal handler runs: TerminateProcess on Windows, SIGKILL here.
+      served.process.kill(ProcessSignal.sigkill);
+      await served.process.exitCode.timeout(const Duration(seconds: 20));
+      final deadline = DateTime.now().add(const Duration(seconds: 30));
+      for (final target in [port, port + 1]) {
+        while (true) {
+          // A connection, not a request: a child that logged a request
+          // would fail on its broken stdout and end for that reason alone.
+          try {
+            final socket = await Socket.connect(
+              '127.0.0.1',
+              target,
+              timeout: const Duration(seconds: 5),
+            );
+            socket.destroy();
+          } on SocketException {
+            break; // Refused: the child is gone.
+          }
+          if (DateTime.now().isAfter(deadline)) {
+            fail(
+              'the child on port $target outlived its supervisor:\n'
+              '${served.output.join('\n')}',
+            );
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+        }
+      }
+    },
+  );
 }
 
 /// The fixture's process and the lines it printed.
