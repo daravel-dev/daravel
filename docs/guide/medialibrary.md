@@ -143,8 +143,95 @@ no encoder for them.
 
 Conversions run on the queue (`PerformConversionsJob`, on `MEDIA_QUEUE`)
 unless they say `nonQueued()` or `QUEUE_CONVERSIONS_BY_DEFAULT=false`; on
-the `sync` queue they run at once. The image work itself runs in a separate
-isolate, so a large photo does not hold up the requests beside it.
+the `sync` queue they run at once. The image work itself runs on a worker
+of the framework's `Concurrency` pool, so a large photo does not hold up
+the requests beside it.
+
+### Limits
+
+A file of one megabyte can declare 16 000 x 16 000 pixels: decoding it took
+2 seconds and 2 GiB of memory. So the size of an image is read from its
+header first, and an image that declares more than `MEDIA_MAX_IMAGE_PIXELS`
+pixels (40 million) or more than `MEDIA_MAX_IMAGE_FRAMES` frames (1 000) is
+not decoded. Its conversions fail with `ImageTooLargeException` (an
+`ImageConversionException`) as any failing conversion does: the original
+stays stored, a `nonQueued()` conversion makes `toMediaCollection` throw,
+and a queued one fails its job.
+
+The pixels are counted as 8-bit RGBA, 4 bytes each, which bounds the
+buffers of the decoded image: width x height, times the frames of an
+animation, the pages of a TIFF added up, and a pixel that decodes to more
+than 4 bytes counts as its bytes over 4. A 16-bit RGBA PNG counts twice
+(1.5 times without alpha), a 32-bit or 32-bit float RGBA TIFF four times,
+and a 64-bit float TIFF eight times a channel (32 times for RGBA), since
+`package:image` allocates four doubles for each of its samples. A pixel of
+fewer bytes, grey or with a palette, still counts as one, and a TIFF's
+palette adds its bytes over 4 (65 536 colors of 6 bytes for a 16-bit
+page). The buffer a TIFF is decoded into, one strip or tile at a time, is
+held to the same limit, counted from its samples.
+
+Metadata has limits of its own, checked before `package:image` reads the
+file: it keeps the ICC profile, EXIF and text of an image with each frame
+of an animation, and reads a TIFF's tag values again for each directory
+that points at them. A 226 KB TIFF of 1 000 directories that share their
+values took 1.5 GiB, an animated WebP of 1 MB with an ICC profile of 1 MiB
+2.0 GiB. So an image is not converted when:
+
+- its ICC profile, EXIF and text (PNG `tEXt`), counted once for each frame,
+  come to more than 16 MiB;
+- the directories of a TIFF and the values of their tags come to more than
+  16 MiB, a rational value counted as 64 bytes (the objects it is read
+  to), and so does a WebP's EXIF;
+- the directories of a TIFF, or of the EXIF of a JPEG or WebP, and their
+  values come to more than the bytes that hold them, 64 KiB aside: they
+  share their values;
+- its directories hold more than 65 536 entries, those of a WebP's EXIF
+  counted once for each frame;
+- a TIFF has more pages than `MEDIA_MAX_IMAGE_FRAMES`, counted before any
+  is read.
+
+A camera's EXIF has a few hundred entries in a JPEG segment of at most
+64 KB, and an ICC profile takes a few KB to a few MB; a TIFF of 1 000 fax
+pages has some 20 000 entries. GIF keeps no metadata with its frames, and
+BMP has none.
+
+The default takes the photos of a 24 or 33 MP camera; raise it for larger
+photos (a 45 MP camera, a phone's 48 MP mode), and memory grows with it.
+Converting one image at the default limit, to a width of 100 or at full
+size, peaked at 470 MiB at most in our measurements (`package:image`
+4.13.1), for a deflate-compressed 32-bit TIFF. A progressive JPEG of four
+components at 40 MP peaked at 448 MiB, a JPEG-compressed TIFF at 372 MiB,
+a baseline 40 MP JPEG at 130 MiB, and the PNG, WebP and uncompressed TIFF
+files at the limit, 16-bit and floating-point ones among them, at 87 to
+317 MiB. Metadata at its limits, in files of the 10 MiB
+`MEDIA_MAX_FILE_SIZE` allows, peaked at 112 MiB at most (a WebP of 1 000
+frames with an ICC profile of 16 KB), and a TIFF at both the pixel and
+the metadata limits at 592 MiB. Content other than JPEG, PNG, GIF, WebP,
+BMP and TIFF is not converted, whatever the file is named.
+
+Each image a conversion makes is held to `MEDIA_MAX_IMAGE_PIXELS` as
+well, counted the same way, before it is made: every frame of a resized
+image, the canvas of `Fit.fill`, `Fit.fillMax` and `Fit.crop` (one frame
+of 8-bit RGBA), and the channels `greyscale()` and `blur()` convert a
+palette image to. `width()` and `height()` keep the aspect ratio of the
+upload, so a 159-byte PNG of 1 x 40 000 pixels converted to a width of
+100 would make 100 x 4 000 000 pixels: that took 50.6 seconds and
+432 MiB, and is now refused in 4 ms. Spatie's resize rules are otherwise
+the same; `fit(Fit.max, 100, 100)` converts that file to 1 x 100. A size
+below 1 in `width()`, `height()`, `fit()` or `crop()` fails the
+conversion with an `ImageConversionException`.
+
+Conversions keep the metadata `package:image` writes: a JPEG conversion
+the original's EXIF, its GPS position among it, and ICC profile, a TIFF
+one its EXIF, a PNG one its ICC profile; GIF and BMP keep none. A
+thumbnail of a 10 MB TIFF of tag values was a JPEG of 9.9 MB.
+
+An isolate runs at most `MEDIA_MAX_CONCURRENT_CONVERSIONS` conversions at
+once (2); the others wait their turn. The memory of one conversion can be
+taken that many times over: two of those TIFF files at both limits at
+once peaked at 1 155 MiB. With `serve --isolates=N` each isolate counts its
+own, so N isolates can run 2 x N conversions at once.
+`activeImageConversions` tells how many are running.
 
 ## Commands
 
@@ -159,6 +246,9 @@ isolate, so a large photo does not hold up the requests beside it.
 | :-- | :-- | :-- |
 | `MEDIA_DISK` | `public` | The disk of collections that choose none |
 | `MEDIA_MAX_FILE_SIZE` | `10485760` | The largest file, in bytes |
+| `MEDIA_MAX_IMAGE_PIXELS` | `40000000` | The most pixels an image may declare for its conversions, counted as 8-bit RGBA |
+| `MEDIA_MAX_IMAGE_FRAMES` | `1000` | The most frames an image may hold for its conversions |
+| `MEDIA_MAX_CONCURRENT_CONVERSIONS` | `2` | Conversions an isolate runs at once |
 | `MEDIA_QUEUE` | the default queue | The queue of conversion jobs |
 | `QUEUE_CONVERSIONS_BY_DEFAULT` | `true` | Queue conversions that do not say `nonQueued()` |
 | `MEDIA_PREFIX` | none | A directory in front of every media directory |
