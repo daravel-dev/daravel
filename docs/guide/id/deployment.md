@@ -1,4 +1,4 @@
-<!-- source: deployment.md sha256:3e5efc738512 -->
+<!-- source: deployment.md sha256:7e8ed5117738 -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Single Binary
@@ -80,7 +80,7 @@ Aplikasi di PostgreSQL atau MySQL tidak membutuhkan library SQLite di
 bundle-nya:
 
 ```bash
-dart run bin/dartisan.dart build --no-sqlite   # hanya bundle/bin/server (sekitar 1,7 MB lebih kecil)
+dart run bin/dartisan.dart build --no-sqlite   # tanpa library SQLite di bundle/lib/ (sekitar 1,7 MB lebih kecil)
 ```
 
 `--no-sqlite` men-set opsi build `source: system` milik `package:sqlite3`

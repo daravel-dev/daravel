@@ -1,0 +1,3 @@
+### Fixed
+
+- On a Linux host, `dartisan build --with-cli` put only the launcher `bin/dartisan` into `build/server/bundle`, without `lib/libdartaotdartisan.so`, the compiled program that `dart build cli` puts beside it, so `bin/dartisan migrate` and every other command run from the bundle failed (`... is not an AOT snapshot, it cannot be run with 'dartaotruntime'`) and `--version` printed the Dart SDK's version. The build now also copies the files of dartisan's `lib/` that the server's bundle lacks; the files the server's bundle already has, such as the SQLite library, stay as they are. Builds on macOS and Windows were not affected: there `bin/dartisan` is the whole program. Rebuild a bundle made on Linux by an earlier `--with-cli` build.

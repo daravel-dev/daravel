@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:args/command_runner.dart';
 import 'package:dartisan_cli/src/project_commands.dart';
+import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 void main() {
@@ -76,6 +77,92 @@ void main() {
       bundleExecutableName('server', null),
       Platform.isWindows ? 'server.exe' : 'server',
     );
+  });
+
+  group('addCliToBundle (build --with-cli)', () {
+    late Directory root;
+
+    setUp(() => root = Directory.systemTemp.createTempSync('dartisan_cli'));
+    tearDown(() => root.deleteSync(recursive: true));
+
+    /// Writes [files] (path: contents) under [root].
+    void write(Map<String, String> files) {
+      for (final MapEntry(key: path, value: contents) in files.entries) {
+        File(p.join(root.path, path))
+          ..createSync(recursive: true)
+          ..writeAsStringSync(contents);
+      }
+    }
+
+    String read(String path) =>
+        File(p.join(root.path, path)).readAsStringSync();
+
+    /// The files under [directory] of [root], relative to it, sorted.
+    List<String> filesIn(String directory) {
+      final dir = Directory(p.join(root.path, directory));
+      return [
+        for (final f in dir.listSync(recursive: true).whereType<File>())
+          p.relative(f.path, from: dir.path).replaceAll(r'\', '/'),
+      ]..sort();
+    }
+
+    test('adds the launcher and its compiled program', () {
+      // What `dart build cli` writes on a Linux host for each program: the
+      // same launcher in bin/, the compiled program and SQLite in lib/.
+      write({
+        'server/bundle/bin/server': 'launcher',
+        'server/bundle/lib/libdartaotserver.so': 'server program',
+        'server/bundle/lib/libsqlite3.so': 'sqlite (server build)',
+        'dartisan/bundle/bin/dartisan': 'launcher',
+        'dartisan/bundle/lib/libdartaotdartisan.so': 'dartisan program',
+        'dartisan/bundle/lib/libsqlite3.so': 'sqlite (dartisan build)',
+      });
+      addCliToBundle(
+        cliBundle: p.join(root.path, 'dartisan', 'bundle'),
+        bundle: p.join(root.path, 'server', 'bundle'),
+        executable: 'dartisan',
+      );
+      expect(filesIn('server/bundle'), [
+        'bin/dartisan',
+        'bin/server',
+        'lib/libdartaotdartisan.so',
+        'lib/libdartaotserver.so',
+        'lib/libsqlite3.so',
+      ]);
+      expect(
+        read('server/bundle/lib/libdartaotdartisan.so'),
+        'dartisan program',
+        reason: 'the launcher alone runs nothing',
+      );
+      expect(read('server/bundle/bin/dartisan'), 'launcher');
+      expect(
+        read('server/bundle/lib/libsqlite3.so'),
+        'sqlite (server build)',
+        reason: "a file the server's bundle has stays the server's",
+      );
+      expect(read('server/bundle/lib/libdartaotserver.so'), 'server program');
+      expect(read('server/bundle/bin/server'), 'launcher');
+    });
+
+    test('names the executable for the target (Windows: .exe)', () {
+      write({
+        'server/bundle/bin/server.exe': 'server program',
+        'dartisan/bundle/bin/dartisan.exe': 'dartisan program',
+        // A name the code does not depend on: on Windows the .exe is the
+        // whole program, and lib/ holds only native assets.
+        'dartisan/bundle/lib/program': 'native asset',
+      });
+      addCliToBundle(
+        cliBundle: p.join(root.path, 'dartisan', 'bundle'),
+        bundle: p.join(root.path, 'server', 'bundle'),
+        executable: bundleExecutableName('dartisan', 'windows'),
+      );
+      expect(filesIn('server/bundle'), [
+        'bin/dartisan.exe',
+        'bin/server.exe',
+        'lib/program',
+      ]);
+    });
   });
 
   group('sqliteDownloadHint', () {

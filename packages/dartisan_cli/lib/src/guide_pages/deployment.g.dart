@@ -80,7 +80,7 @@ An application on PostgreSQL or MySQL does not need the SQLite library in
 its bundle:
 
 ```bash
-dart run bin/dartisan.dart build --no-sqlite   # bundle/bin/server only (about 1.7 MB smaller)
+dart run bin/dartisan.dart build --no-sqlite   # no SQLite library in bundle/lib/ (about 1.7 MB smaller)
 ```
 
 `--no-sqlite` sets `package:sqlite3`'s `source: system` build option only for
