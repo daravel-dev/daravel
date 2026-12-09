@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:meta/meta.dart';
+
 import '../http/server_engine.dart';
 import '../logging/logger.dart';
 
@@ -28,6 +30,7 @@ import '../logging/logger.dart';
 /// Windows) and wait for [ServeOptions.shutdownTimeout].
 final class ProcessSupervisor {
   /// Runs [processes] copies of [executable] on consecutive ports.
+  /// [startProcess] replaces `Process.start` in tests.
   ProcessSupervisor({
     required this.executable,
     required this.arguments,
@@ -37,7 +40,15 @@ final class ProcessSupervisor {
     Map<String, String> environment = const <String, String>{},
     this.maxCrashesPerMinute = 5,
     this.handleSignals = true,
-  }) : environment = Map.unmodifiable(environment);
+    @visibleForTesting
+    Future<Process> Function(
+      String executable,
+      List<String> arguments, {
+      Map<String, String>? environment,
+    })?
+    startProcess,
+  }) : environment = Map.unmodifiable(environment),
+       _startProcess = startProcess ?? Process.start;
 
   /// The program run.
   final String executable;
@@ -64,12 +75,23 @@ final class ProcessSupervisor {
   /// Whether `SIGINT` and `SIGTERM` stop the processes.
   final bool handleSignals;
 
+  final Future<Process> Function(
+    String executable,
+    List<String> arguments, {
+    Map<String, String>? environment,
+  })
+  _startProcess;
+
   final Map<int, Process> _children = <int, Process>{};
   final List<DateTime> _crashes = <DateTime>[];
   final List<StreamSubscription<ProcessSignal>> _signals = [];
   final Completer<void> _done = Completer<void>();
   bool _stopping = false;
   int _exitCode = 0;
+
+  /// Spawns whose `Process.start` has not returned yet: [done] waits for
+  /// them too, since [stop] cannot signal a child it does not know of.
+  int _starting = 0;
 
   /// The port of child [index].
   int portOf(int index) => options.port + index;
@@ -84,14 +106,23 @@ final class ProcessSupervisor {
   int get exitCode => _exitCode;
 
   /// Starts the children and waits until each answers on its port.
+  ///
+  /// When it fails (a child not ready within [ServeOptions.readyTimeout],
+  /// a start that throws, a [stop] meanwhile), the children it started
+  /// are not stopped: a caller of [start] stops them with [stop]; [run]
+  /// does. After [stop] it starts nothing and throws a [StateError].
   Future<void> start() async {
     if (processes < 2) {
       throw ArgumentError.value(processes, 'processes', 'needs at least 2');
     }
+    // Before the signal handlers, which only stop() cancels.
+    if (_stopping) {
+      throw StateError('The supervisor was stopped before it started.');
+    }
     if (handleSignals) {
       _installSignalHandlers();
     }
-    for (var i = 0; i < processes; i++) {
+    for (var i = 0; i < processes && !_stopping; i++) {
       await _spawn(i);
     }
     await Future.wait([for (var i = 0; i < processes; i++) _waitReady(i)]);
@@ -101,9 +132,16 @@ final class ProcessSupervisor {
     );
   }
 
-  /// Starts, waits for the children and returns the exit code.
+  /// Starts, waits for the children and returns the exit code. When
+  /// [start] fails, [run] stops the children (or waits for the stop under
+  /// way) and rethrows the error of [start] once [done] completes.
   Future<int> run() async {
-    await start();
+    try {
+      await start();
+    } on Object {
+      await stop();
+      rethrow;
+    }
     await done;
     return exitCode;
   }
@@ -122,28 +160,57 @@ final class ProcessSupervisor {
   }
 
   Future<void> _spawn(int index) async {
-    final process = await Process.start(
-      executable,
-      arguments,
-      environment: <String, String>{
-        ...environment,
-        'APP_HOST': options.host,
-        'APP_PORT': '${portOf(index)}',
-        'APP_PROCESSES': '1',
-        'DARAVEL_PROCESS_INDEX': '$index',
-        'DARAVEL_PROCESS_COUNT': '$processes',
-        // The child exits when its stdin closes, which the operating system
-        // does when this process dies, even when it is killed outright
-        // (no signal reaches it on Windows): no orphan keeps the port.
-        'DARAVEL_PROCESS_WATCH_PARENT': 'stdin',
-      },
-    );
+    _starting++;
+    final Process process;
+    try {
+      process = await _startProcess(
+        executable,
+        arguments,
+        environment: <String, String>{
+          ...environment,
+          'APP_HOST': options.host,
+          'APP_PORT': '${portOf(index)}',
+          'APP_PROCESSES': '1',
+          'DARAVEL_PROCESS_INDEX': '$index',
+          'DARAVEL_PROCESS_COUNT': '$processes',
+          // The child exits when its stdin closes, which the operating system
+          // does when this process dies, even when it is killed outright
+          // (no signal reaches it on Windows): no orphan keeps the port.
+          'DARAVEL_PROCESS_WATCH_PARENT': 'stdin',
+        },
+      );
+    } on Object {
+      _starting--;
+      _finishIfStopped();
+      rethrow;
+    }
+    _starting--;
     // Logs go where this process's go; stdin stays open as the lifeline.
     process.stdout.listen(stdout.add, onError: (Object _) {});
     process.stderr.listen(stderr.add, onError: (Object _) {});
     _children[index] = process;
     logger.info('Process $index (pid ${process.pid}) on port ${portOf(index)}');
     unawaited(process.exitCode.then((code) => _onExit(index, process, code)));
+    if (_stopping) {
+      // stop() ran during the start and signalled only the others; done
+      // waits for this one's exit. After the shutdown timeout nothing
+      // waits any more, so it is killed outright.
+      process.kill(
+        Platform.isWindows || _done.isCompleted
+            ? ProcessSignal.sigkill
+            : ProcessSignal.sigterm,
+      );
+    }
+  }
+
+  /// Completes [done] once stopping and no child runs or is starting.
+  void _finishIfStopped() {
+    if (_stopping &&
+        _children.isEmpty &&
+        _starting == 0 &&
+        !_done.isCompleted) {
+      _done.complete();
+    }
   }
 
   Future<void> _waitReady(int index) async {
@@ -189,9 +256,7 @@ final class ProcessSupervisor {
     }
     _children.remove(index);
     if (_stopping) {
-      if (_children.isEmpty && !_done.isCompleted) {
-        _done.complete();
-      }
+      _finishIfStopped();
       return;
     }
     final now = DateTime.now();
@@ -222,21 +287,18 @@ final class ProcessSupervisor {
       return done;
     }
     _stopping = true;
-    for (final subscription in _signals) {
-      await subscription.cancel();
-    }
-    _signals.clear();
-    if (_children.isEmpty) {
-      if (!_done.isCompleted) {
-        _done.complete();
-      }
-      return;
-    }
+    // Before the first await: a start that returns during it signals its
+    // own child, which this loop must not signal again.
     for (final child in _children.values) {
       child.kill(
         Platform.isWindows ? ProcessSignal.sigkill : ProcessSignal.sigterm,
       );
     }
+    _finishIfStopped();
+    for (final subscription in _signals) {
+      await subscription.cancel();
+    }
+    _signals.clear();
     await done.timeout(
       options.shutdownTimeout + const Duration(seconds: 2),
       onTimeout: () {
