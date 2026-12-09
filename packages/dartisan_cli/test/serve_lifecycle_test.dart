@@ -130,13 +130,15 @@ Future<void> main() async {
 }
 ''');
           final port = await freePort();
+          // In the project's directory, as a project's CLI runs: not by
+          // moving this process's working directory, which the test files
+          // running beside share.
           final watcher = await Process.start(Platform.resolvedExecutable, [
-            p.join('test', 'fixtures', 'dartisan_in.dart'),
-            project.path,
+            p.absolute('test', 'fixtures', 'dartisan_in.dart'),
             'serve',
             '--watch',
             '--port=$port',
-          ]);
+          ], workingDirectory: project.path);
           int? exited;
           unawaited(watcher.exitCode.then((code) => exited = code));
           addTearDown(() async {
