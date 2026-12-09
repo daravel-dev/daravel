@@ -1,0 +1,3 @@
+### Fixed
+
+- `serve --port=N --processes=M` (and `Application.serveWith(port: N, processes: M)`, also with `APP_PROCESSES`): every child now serves on its own port, `N`, `N + 1`, ..., on the host of the supervisor. Before, each child was also given `--port=N` (and `--host`), which won over the port its supervisor gave it: every child after the first failed with "Address already in use" and was restarted in a loop, and the supervisor ended after 30 seconds with an unhandled `TimeoutException` (a stack trace and exit code 255). `APP_PORT=N` instead of `--port` was not affected. A `serve --processes` child that does not listen in time now ends the command with one line, `Error: Process 1 did not listen on port … within 30s.`, and exit code 1.
