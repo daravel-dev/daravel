@@ -502,14 +502,10 @@ final class ServeCommand extends DaravelCommand {
         },
       );
       await server.start();
-      final signals = [
-        ProcessSignal.sigint.watch(),
-        if (!Platform.isWindows) ProcessSignal.sigterm.watch(),
-      ];
-      for (final signal in signals) {
-        signal.listen((_) => server.stop());
-      }
+      final stopWatching = watchStopSignals(() => unawaited(server.stop()));
       await server.done;
+      // A signal handler left in place would keep this process running.
+      await stopWatching();
       return 0;
     }
     final dartisan = runner;
