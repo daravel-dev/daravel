@@ -1,4 +1,4 @@
-<!-- source: medialibrary.md sha256:d91bc7ad5b8a -->
+<!-- source: medialibrary.md sha256:739799e0f0de -->
 # Media library
 
 `daravel_medialibrary` melekatkan file ke model, seperti
@@ -146,8 +146,100 @@ memiliki encoder untuk keduanya.
 Konversi berjalan di queue (`PerformConversionsJob`, di `MEDIA_QUEUE`),
 kecuali konversi menyatakan `nonQueued()` atau
 `QUEUE_CONVERSIONS_BY_DEFAULT=false`; di queue `sync` konversi langsung
-berjalan. Pemrosesan gambar sendiri berjalan di isolate terpisah, sehingga
-foto besar tidak menahan request lain.
+berjalan. Pemrosesan gambar sendiri berjalan di worker dari pool
+`Concurrency` milik framework, sehingga foto besar tidak menahan request
+lain.
+
+### Batas
+
+File berukuran satu megabyte bisa menyatakan 16 000 x 16 000 piksel:
+men-decode-nya memakan waktu 2 detik dan memori 2 GiB. Karena itu ukuran
+gambar dibaca lebih dulu dari header-nya, dan gambar yang menyatakan lebih
+dari `MEDIA_MAX_IMAGE_PIXELS` piksel (40 juta) atau lebih dari
+`MEDIA_MAX_IMAGE_FRAMES` frame (1 000) tidak di-decode. Konversinya gagal
+dengan `ImageTooLargeException` (sebuah `ImageConversionException`) seperti
+konversi lain yang gagal: file aslinya tetap tersimpan, konversi
+`nonQueued()` membuat `toMediaCollection` melempar exception, dan konversi
+di queue menggagalkan job-nya.
+
+Piksel dihitung sebagai RGBA 8-bit, 4 byte per piksel, sehingga buffer
+gambar hasil decode ikut dibatasi: lebar x tinggi, dikali jumlah frame
+untuk animasi, halaman-halaman TIFF dijumlahkan, dan piksel yang di-decode
+menjadi lebih dari 4 byte dihitung sebanyak jumlah byte-nya dibagi 4. PNG
+RGBA 16-bit dihitung dua kali (1,5 kali tanpa alpha), TIFF RGBA 32-bit
+atau float 32-bit empat kali, dan TIFF float 64-bit delapan kali per
+channel (32 kali untuk RGBA), karena `package:image` mengalokasikan empat
+double untuk setiap sampelnya. Piksel dengan byte lebih sedikit, abu-abu
+atau dengan palet, tetap dihitung satu, dan palet TIFF menambahkan jumlah
+byte-nya dibagi 4 (65 536 warna masing-masing 6 byte untuk halaman
+16-bit). Buffer tempat TIFF di-decode, satu strip atau tile setiap kali,
+juga dibatasi oleh batas yang sama, dihitung dari sampelnya.
+
+Metadata punya batasnya sendiri, yang diperiksa sebelum `package:image`
+membaca file: `package:image` menyimpan profil ICC, EXIF, dan teks gambar
+bersama setiap frame animasi, dan membaca ulang nilai tag TIFF untuk
+setiap direktori yang menunjuk ke nilai itu. TIFF 226 KB dengan 1 000
+direktori yang berbagi nilai memakan 1,5 GiB, WebP animasi 1 MB dengan
+profil ICC 1 MiB memakan 2,0 GiB. Karena itu gambar tidak dikonversi bila:
+
+- profil ICC, EXIF, dan teksnya (`tEXt` PNG), dihitung sekali untuk setiap
+  frame, berjumlah lebih dari 16 MiB;
+- direktori TIFF dan nilai tag-nya berjumlah lebih dari 16 MiB, dengan
+  setiap nilai rasional dihitung 64 byte (objek hasil bacaannya), begitu
+  pula EXIF WebP;
+- direktori TIFF, atau EXIF di JPEG atau WebP, beserta nilainya berjumlah
+  lebih dari byte yang memuatnya, dengan kelonggaran 64 KiB: direktori
+  itu berbagi nilai;
+- direktorinya memuat lebih dari 65 536 entri, entri EXIF WebP dihitung
+  sekali untuk setiap frame;
+- TIFF punya halaman lebih banyak dari `MEDIA_MAX_IMAGE_FRAMES`, dihitung
+  sebelum halaman mana pun dibaca.
+
+EXIF kamera berisi beberapa ratus entri dalam segmen JPEG yang paling
+besar 64 KB, dan profil ICC berukuran beberapa KB sampai beberapa MB; TIFF
+faks 1 000 halaman berisi sekitar 20 000 entri. GIF tidak menyimpan
+metadata bersama frame-nya, dan BMP tidak punya metadata.
+
+Nilai default ini menerima foto dari kamera 24 atau 33 MP; naikkan nilainya
+untuk foto yang lebih besar (kamera 45 MP, mode 48 MP pada ponsel), dan
+memori ikut bertambah. Mengonversi satu gambar pada batas default, ke lebar
+100 atau dalam ukuran penuh, memakan paling banyak 470 MiB pada puncaknya
+dalam pengukuran kami (`package:image` 4.13.1), untuk TIFF 32-bit dengan
+kompresi deflate. JPEG progresif empat komponen 40 MP memakan 448 MiB, TIFF
+dengan kompresi JPEG 372 MiB, JPEG baseline 40 MP 130 MiB, dan file PNG,
+WebP, serta TIFF tanpa kompresi pada batasnya, termasuk yang 16-bit dan
+floating-point, 87 sampai 317 MiB. Metadata pada batasnya, dalam file
+sebesar 10 MiB yang diizinkan `MEDIA_MAX_FILE_SIZE`, memakan paling banyak
+112 MiB (WebP 1 000 frame dengan profil ICC 16 KB), dan TIFF pada batas
+piksel dan batas metadata sekaligus 592 MiB. Isi selain JPEG, PNG, GIF,
+WebP, BMP, dan TIFF tidak dikonversi, apa pun nama file-nya.
+
+Setiap gambar yang dibuat konversi juga dibatasi oleh
+`MEDIA_MAX_IMAGE_PIXELS`, dihitung dengan cara yang sama, sebelum gambar
+itu dibuat: setiap frame gambar hasil resize, kanvas `Fit.fill`,
+`Fit.fillMax`, dan `Fit.crop` (satu frame RGBA 8-bit), serta channel
+hasil konversi gambar berpalet oleh `greyscale()` dan `blur()`.
+`width()` dan `height()` mengikuti rasio aspek file yang diunggah,
+sehingga PNG 159 byte berukuran 1 x 40 000 piksel yang dikonversi ke
+lebar 100 akan menjadi 100 x 4 000 000 piksel: dulu memakan 50,6 detik
+dan 432 MiB, kini ditolak dalam 4 ms. Selebihnya aturan resize Spatie
+tetap sama; `fit(Fit.max, 100, 100)` mengonversi file itu menjadi
+1 x 100. Ukuran di bawah 1 pada `width()`, `height()`, `fit()`, atau
+`crop()` menggagalkan konversi dengan `ImageConversionException`.
+
+Konversi menyimpan metadata yang ditulis `package:image`: konversi JPEG
+menyimpan EXIF file asli, termasuk posisi GPS-nya, dan profil ICC-nya,
+konversi TIFF menyimpan EXIF-nya, konversi PNG menyimpan profil ICC-nya;
+GIF dan BMP tidak menyimpan apa pun. Thumbnail dari TIFF 10 MB berisi
+nilai tag menjadi JPEG 9,9 MB.
+
+Satu isolate menjalankan paling banyak `MEDIA_MAX_CONCURRENT_CONVERSIONS`
+konversi sekaligus (2); sisanya menunggu giliran. Memori satu konversi bisa
+terpakai sebanyak itu kali lipat: dua file TIFF tadi pada kedua batas
+sekaligus memakan 1 155 MiB pada puncaknya. Dengan `serve --isolates=N`
+setiap isolate menghitungnya sendiri, sehingga N isolate bisa menjalankan
+2 x N konversi sekaligus. `activeImageConversions` memberi tahu berapa yang
+sedang berjalan.
 
 ## Command
 
@@ -162,6 +254,9 @@ foto besar tidak menahan request lain.
 | :-- | :-- | :-- |
 | `MEDIA_DISK` | `public` | Disk untuk collection yang tidak memilih disk |
 | `MEDIA_MAX_FILE_SIZE` | `10485760` | Ukuran file terbesar, dalam byte |
+| `MEDIA_MAX_IMAGE_PIXELS` | `40000000` | Jumlah piksel terbanyak yang boleh dinyatakan gambar untuk konversinya, dihitung sebagai RGBA 8-bit |
+| `MEDIA_MAX_IMAGE_FRAMES` | `1000` | Jumlah frame terbanyak yang boleh dimiliki gambar untuk konversinya |
+| `MEDIA_MAX_CONCURRENT_CONVERSIONS` | `2` | Konversi yang dijalankan satu isolate sekaligus |
 | `MEDIA_QUEUE` | queue default | Queue untuk job konversi |
 | `QUEUE_CONVERSIONS_BY_DEFAULT` | `true` | Konversi tanpa `nonQueued()` dijalankan di queue |
 | `MEDIA_PREFIX` | tidak ada | Direktori di depan setiap direktori media |
