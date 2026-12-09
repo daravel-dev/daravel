@@ -13,12 +13,22 @@ supervisedApp() => Application.configure(basePath: Directory.systemTemp.path)
       'APP_ENV': 'testing',
       'DB_DATABASE': ':memory:',
       'METRICS_ENABLED': 'true',
+      // Named by the environment, run by no supervisor here: the workers
+      // are told what the supervisor's options run instead.
+      'SERVER_EMBED_WORKERS': 'horizon',
     })
     .withLogLevel(LogLevel.warning)
     .withRouting(
       apiPrefix: '',
       api: (router) {
         router.get('/whoami', (_) => {'isolate': Isolate.current.debugName});
+        router.get(
+          '/hashing',
+          (_) => {
+            'isolates': Hash.manager.config.serverIsolates,
+            'embedded': Hash.manager.config.embeddedIsolates,
+          },
+        );
         router.get('/limited', (_) => 'ok').middleware(const ['throttle:3,1']);
         router.get(
           '/hits',
@@ -80,6 +90,9 @@ void main() {
           host: '127.0.0.1',
           port: port,
           isolates: 2,
+          // Started by serveWith, not by the supervisor: here only what
+          // the workers are told the process runs.
+          embedScheduler: true,
           handleSignals: false,
           shutdownTimeout: const Duration(seconds: 5),
           readyTimeout: const Duration(seconds: 60),
@@ -112,6 +125,16 @@ void main() {
       }
       expect(isolates, isNotEmpty);
       expect(isolates.every((n) => n.startsWith('daravel-worker-')), isTrue);
+
+      // The environment of every worker says what the server runs, though
+      // the application's own says nothing of it: the default of
+      // HASH_CONCURRENCY counts it.
+      for (var i = 0; i < 4; i++) {
+        expect(jsonDecode((await get('/hashing')).$2), {
+          'isolates': 2,
+          'embedded': 1,
+        });
+      }
 
       // Rate limit is process-wide: exactly 3 succeed no matter which
       // worker answered.

@@ -223,22 +223,53 @@ What can be busy at once in one server process:
 | Isolates | How many |
 | :-- | :-- |
 | HTTP | `APP_ISOLATES`; with more than one, the main isolate next to them |
-| Hashing | up to `HASH_CONCURRENCY` (one per processor by default) for **each** HTTP isolate: every isolate has a pool of its own |
+| Hashing | up to `HASH_CONCURRENCY` for **each** HTTP isolate: every isolate has a pool of its own. Unset, what the number leaves (below) |
 | `Concurrency.run` | up to `Concurrency.maxWorkers` (the smaller of the processors and 4) for each isolate that calls it |
 | Embedded | one for `--embed-queue`, one for `--embed-scheduler`, one for each `--embed-worker` |
 | The application's own | every isolate it spawns |
 
 With `APP_ISOLATES=8` on eight cores and nothing else set, that is
-1 + 8 × (1 + 8 + 4) = 105. `dartisan doctor` shows a note, and `serve` logs
-a warning at its start in production, when the count is more than the VM
-runs at a time. Both count the HTTP isolates with the hashing isolates and
-`Concurrency` workers of each, the main isolate and the embedded isolates;
-they cannot count what an embedded isolate or the application starts
-itself.
+1 + 8 × (1 + 1 + 4) = 49 (with `HASH_CONCURRENCY=8`, 105).
+`dartisan doctor` shows a note, and `serve` logs a warning at its start in
+production, when the count is more than the VM runs at a time. Both count
+the HTTP isolates with the hashing isolates and `Concurrency` workers of
+each, the main isolate and the embedded isolates; they cannot count what
+an embedded isolate or the application starts itself.
+
+Unset or `0`, `HASH_CONCURRENCY` is what the number leaves for each HTTP
+isolate once the HTTP isolates, the main isolate next to several of them,
+the embedded isolates and the `Concurrency` workers of each HTTP isolate
+are counted: at most one per processor, and at least 1. With the default
+flags and four `Concurrency` workers that is 11 for one HTTP isolate (on
+eleven processors or more), 2 for each of two, and 1 for each of three or
+more; with `DART_VM_OPTIONS=--new_gen_semi_max_size=64` (32 at a time),
+27, 10 and 5. Before 1.28.0 the default was one per processor: from 16
+processors on, the hashes of one HTTP isolate alone could fill the
+number, and in a burst of logins the HTTP isolates and the main isolate
+stopped answering until one of the hashes ended, while cores were idle.
+`HASH_CONCURRENCY=<processors>` keeps that number.
+
+Measured on a 48-core Linux host, a compiled server pinned to 16 of its
+cores, under 64 connections of failed logins (a bcrypt check of cost 12
+each) and 4 asking `/up` at the same time, two runs of 10 s each: with one
+HTTP isolate, one per processor (48) answered `/up` with a p99 of 123 to
+125 ms and 80 logins a second; the default (11), 0.5 ms and 56 logins a
+second. With two HTTP isolates, 126 ms and 81 logins a second; the default
+(2 each), 0.3 to 0.4 ms and 20 logins a second. With
+`DART_VM_OPTIONS=--new_gen_semi_max_size=64` the default (27; 10 each)
+gave, in one run, 4.0 and 3.7 ms and 78 and 76 logins a second: more
+hashes at once, with the HTTP isolates still answering, take a larger
+number or processes. With two HTTP isolates or more, the default leaves
+room for the `Concurrency` workers of each, for an application that calls
+`Concurrency.run` during a burst of logins; there, a larger
+`--new_gen_semi_max_size` in `DART_VM_OPTIONS` (64 gave it back for two
+HTTP isolates on 16 cores; more HTTP isolates or cores need more) is the
+way to get the login throughput back without the stalls, rather than a
+higher `HASH_CONCURRENCY`.
 
 To stay within the number:
 
-- Lower `HASH_CONCURRENCY`. N HTTP isolates hash up to
+- Lower `HASH_CONCURRENCY` if it is set. N HTTP isolates hash up to
   N × `HASH_CONCURRENCY` passwords at once: with `APP_ISOLATES=8` on eight
   cores, `HASH_CONCURRENCY=1` already puts a hash on every core.
 - Run processes instead of more isolates

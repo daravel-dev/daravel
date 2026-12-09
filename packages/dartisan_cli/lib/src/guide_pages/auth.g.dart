@@ -173,8 +173,11 @@ login fails and a warning says so (at most one a minute). Raising
 `ARGON_MEMORY` reads such hashes again, and it also raises the memory of
 every new argon2id hash.
 
-At most `HASH_CONCURRENCY` hashes (default: one per processor) run at once,
-each in a warm isolate that is reused, so a burst of logins waits its turn
+At most `HASH_CONCURRENCY` hashes run at once (by default, what the
+isolates the VM runs at a time leave for each HTTP isolate, at most one per
+processor:
+[Deployment](deployment.md#isolates-that-run-at-the-same-time)), each in a
+warm isolate that is reused, so a burst of logins waits its turn
 instead of starting an isolate per attempt (with argon2id at 64 MiB each,
 enough to run out of memory). Up to `HASH_QUEUE` hashes (1024; `0` for no
 limit) wait, each for at most `HASH_QUEUE_TIMEOUT` (`30s`); past either

@@ -637,9 +637,18 @@ final class Supervisor {
     final Application app;
     try {
       app = spawn.factory();
+      final options = spawn.options;
       app
         ..coordinator = channel
-        ..markSupervised();
+        ..markSupervised()
+        // What the server runs, also when `serve` flags rather than the
+        // environment said it: the default of HASH_CONCURRENCY counts it.
+        ..overrideEnv({
+          'APP_ISOLATES': '${options.isolates}',
+          'SERVER_EMBED_QUEUE': '${options.embedQueue}',
+          'SERVER_EMBED_SCHEDULER': '${options.embedScheduler}',
+          'SERVER_EMBED_WORKERS': options.embedWorkers.join(','),
+        });
       await app.boot();
     } catch (error) {
       spawn.supervisor.send(WorkerFailed(spawn.index, '$error'));
