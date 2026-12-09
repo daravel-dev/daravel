@@ -91,11 +91,14 @@ void main() {
   );
 
   // The READMEs generate.dart expands: the package README whose code is
-  // tested, and its translation.
+  // tested, and its translation. readmes() also lists the apps' READMEs,
+  // whose translations generate.dart --check compares with them.
   final expanded = includeReadmes();
   for (final readme in [
     'packages/daravel/README.md',
     'packages/daravel/README.id.md',
+    'apps/daravel_starter/README.md',
+    'apps/daravel_starter/README.id.md',
   ]) {
     check(expanded.contains(readme), '$readme is expanded');
   }
