@@ -9,8 +9,9 @@ every redeploy, and two replicas never see each other's files. `daravel_s3`
 puts the `Storage` facade on a bucket instead: AWS S3 or any S3-compatible
 store (Cloudflare R2, MinIO, DigitalOcean Spaces, Backblaze B2, Wasabi,
 Google Cloud Storage through its interoperability API). It signs requests
-with AWS Signature Version 4 in pure Dart, so it adds no AWS SDK and
-compiles into the same single AOT binary.
+with AWS Signature Version 4 in pure Dart, so it adds no AWS SDK and no
+native library: it is compiled ahead of time with the rest of the
+application.
 
 ```bash
 dart pub add daravel_s3

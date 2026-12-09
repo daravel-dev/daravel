@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:422f7db87ebf -->
+<!-- source: README.md sha256:b518a1ef67b1 -->
 # CAT Exam Demo
 
 [English](README.md) · Bahasa Indonesia
@@ -103,7 +103,7 @@ dart test                                 # di apps/cat_exam_demo
 penyimpanan jawaban paralel, penilaian dan pemecahan nilai seri, kasus
 tepi, serta kedua bahasa.
 
-## Membangun binary native
+## Membangun bundle native
 
 ```bash
 dart build cli -t bin/server.dart -o build/cat_server

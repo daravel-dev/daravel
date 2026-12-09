@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:74d661e239af -->
+<!-- source: README.md sha256:9d69c58d6999 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_s3
@@ -34,7 +34,7 @@ final upload = Storage.disk('s3').temporaryUploadUrl(
 <!-- /include -->
 
 - AWS Signature Version 4 dalam Dart murni, diuji terhadap contoh S3 yang
-  dipublikasikan AWS; tanpa AWS SDK, tetap satu binary AOT.
+  dipublikasikan AWS; tanpa AWS SDK dan tanpa library native.
 - Semua method `Disk`, diuji dengan tes kontrak yang sama seperti
   `LocalDisk` dan `MemoryDisk` di core; server-side copy, delete secara
   batch.

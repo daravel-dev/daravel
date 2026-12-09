@@ -253,6 +253,6 @@ names.
 
 Responses are Zstandard frames of raw blocks: every decoder reads them, but
 they are not smaller. Requests may use any frame `ext-zstd` or a mobile library
-writes; dictionaries are refused. The decoder is pure Dart, so the server stays
-one binary.
+writes; dictionaries are refused. The decoder is pure Dart, so the server needs
+no native Zstandard library.
 ''';

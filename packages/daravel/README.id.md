@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:fe43df64968b -->
+<!-- source: README.md sha256:ef243e3e11ea -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/svg/daravel-logo-horizontal-on-dark.svg">
@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <strong>Framework web Dart yang serba lengkap: aplikasi Anda dikompilasi menjadi satu binary native.</strong><br>
+  <strong>Framework web Dart yang serba lengkap: aplikasi Anda dikompilasi menjadi bundle native yang tinggal disalin ke server.</strong><br>
   <em>Framework backend terinspirasi Laravel untuk Dart dengan routing, validasi, ORM, autentikasi, queue, dan kompatibilitas format.</em>
 </p>
 
@@ -39,7 +39,7 @@
 
 ## Tentang Daravel
 
-**Daravel** menghadirkan pengalaman developer (*DX*) dari **Laravel** ke ekosistem Dart dan Flutter. Daravel memadukan sintaks elegan dan konvensi *batteries-included* dengan keunggulan teknis runtime Dart: **kompilasi AOT ke satu biner native**, *type-safety* dari rute hingga database, serta **konkurensi multi-isolate** di seluruh core CPU pada satu port.
+**Daravel** menghadirkan pengalaman developer (*DX*) dari **Laravel** ke ekosistem Dart dan Flutter. Daravel memadukan sintaks elegan dan konvensi *batteries-included* dengan keunggulan teknis runtime Dart: **kompilasi AOT ke bundle native yang mandiri**, *type-safety* dari rute hingga database, serta **konkurensi multi-isolate** di seluruh core CPU pada satu port.
 
 Daravel dirancang untuk **berjalan berdampingan dengan Laravel di database yang sama**: format JSON error, paginasi, token Sanctum, hash bcrypt `$2y$`, payload `Crypt`, dan tabel-tabel framework memakai format wire dan penyimpanan Laravel 12, yang dikunci oleh rangkaian uji konformansi.
 

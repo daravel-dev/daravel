@@ -464,7 +464,7 @@ String pageHead({
   required String lang,
   String description =
       'A batteries-included web framework for Dart: your app compiles to a '
-      'single native binary.',
+      'native bundle you copy to the server.',
 }) =>
     '''
 <!doctype html>

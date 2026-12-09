@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:bd016b07cfbc -->
+<!-- source: README.md sha256:14224e78fe0f -->
 # Daravel starter
 
 [English](README.md) · Bahasa Indonesia
@@ -71,7 +71,7 @@ curl -s http://127.0.0.1:8000/api/users -H 'Authorization: Bearer 1|...'
 dart test                                 # di apps/daravel_starter
 ```
 
-## Membangun binary native
+## Membangun bundle native
 
 ```bash
 dart build cli -t bin/server.dart -o build/server
