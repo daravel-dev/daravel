@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:daravel/daravel.dart';
 import 'package:path/path.dart' as p;
@@ -79,6 +80,59 @@ void main() {
         for (final job in await failed.all()) job.id,
       ], unorderedEquals([6, 7, 8, 9, 10]));
     });
+  });
+
+  group('a store that is slow when the budget passes (#582)', () {
+    // The budget is looked at before each page and each row. Once it has
+    // passed, the call ends the operation under way, forgets the row whose
+    // push that was (or it would run again), and counts the rows left: the
+    // read or the row under way and one count past the budget, however
+    // slow the store. Here the budget passes during the operation [slow]
+    // names, which alone takes longer than the whole budget. The ones
+    // before it are in memory and take microseconds: a whole second leaves
+    // a stalled runner room.
+    const budget = Duration(seconds: 1);
+    List<String> rows(int from, int to) => [
+      for (var id = from; id <= to; id++) ...['push $id', 'forget $id'],
+    ];
+    final firstPages = ['page after 0', ...rows(1, 2), 'page after 2'];
+    for (final (slow, before, done) in [
+      ('lastId', <String>[], 0),
+      // The last row of a page: no next page is read.
+      ('forget 2', ['page after 0', ...rows(1, 1), 'push 2'], 2),
+      ('page after 2', ['page after 0', ...rows(1, 2)], 2),
+      ('push 3', firstPages, 3),
+      ('forget 3', [...firstPages, 'push 3'], 3),
+    ]) {
+      test('during $slow', () async {
+        final ops = <String>[];
+        final (manager, failed, queue) = _slowManager(ops, slow, budget);
+        for (var i = 0; i < 10; i++) {
+          await failed.log(
+            connection: 'slow',
+            queue: 'default',
+            payload: JobPayload.forJob(const Fine(), uuid: 'u$i').encode(),
+            exception: 'StateError: boom',
+          );
+        }
+        final result = await manager.retryAllFailed(
+          budget: budget,
+          pageSize: 2,
+        );
+        expect(ops, [
+          if (slow != 'lastId') 'lastId',
+          ...before,
+          slow,
+          if (slow == 'push 3') 'forget 3',
+          'count',
+        ], reason: 'the operations of the call, in order');
+        expect(result.retried, hasLength(done));
+        expect(queue.pushed, done);
+        expect(result.after, done);
+        expect(result.remaining, 10 - done);
+        expect(result.upTo, 10);
+      });
+    }
   });
 
   final rows = int.tryParse(
@@ -207,14 +261,26 @@ void main() {
               }
             }
 
-            final result = await manager.retryAllFailed(
-              limit: 1000,
-              budget: budget,
-              after: after,
-              upTo: upTo,
-              onRetried: (_) => rowDone(),
-              onSkipped: (_, _) => rowDone(),
-            );
+            // The slowest statement of the call, for the line below.
+            QueryExecuted? slowest;
+            final stopListening = App.make<DatabaseManager>().listen((query) {
+              if (slowest == null || query.time > slowest!.time) {
+                slowest = query;
+              }
+            });
+            final RetryAllResult result;
+            try {
+              result = await manager.retryAllFailed(
+                limit: 1000,
+                budget: budget,
+                after: after,
+                upTo: upTo,
+                onRetried: (_) => rowDone(),
+                onSkipped: (_, _) => rowDone(),
+              );
+            } finally {
+              stopListening();
+            }
             final took = call.elapsed;
             calls++;
             expect(
@@ -228,14 +294,24 @@ void main() {
               reason: 'the lock of the run lasts no longer',
             );
             if (took > budget + const Duration(seconds: 2)) {
-              // Seen on a CI runner, and not known where the time goes
-              // (#582): say it.
+              // Seen on windows-latest (#582): calls of 244 to 693 rows
+              // that took 12.1 to 14.9 s, each with a gap of 5.8 to 9.4 s
+              // between two rows done, and 2 to 6 ms after the last one.
+              // That last row was begun before the budget had passed (its
+              // check let it through) and was done seconds after it, so
+              // the time past the budget went to that row's own work
+              // (reading its payload, its INSERT into jobs and its DELETE
+              // from failed_jobs), not to the count or the lock after it.
+              // The line names the slowest statement of the call as well.
+              final query = slowest;
               stdout.writeln(
                 'RETRY_ALL $name: a call of '
                 '${result.retried.length + result.skippedCount} rows took '
                 '$took with a budget of $budget: $firstRowAt until its '
                 'first row was done, $longestRow at most between two rows '
-                'done, ${took - lastRowAt} after its last one',
+                'done, ${took - lastRowAt} after its last one; its slowest '
+                'statement took ${query?.time}: '
+                '${query?.sql.substring(0, min(query.sql.length, 60))}',
               );
             }
             final rss = ProcessInfo.currentRss;
@@ -371,4 +447,142 @@ void main() {
       });
     });
   }
+}
+
+/// A [QueueManager] on a queue named `slow` ([_SlowQueue]) whose failed
+/// jobs are in [_SlowPages]: each operation of either is written to [ops]
+/// as it begins, and the one named [slow] takes longer than [budget].
+(QueueManager, _SlowPages, _SlowQueue) _slowManager(
+  List<String> ops,
+  String slow,
+  Duration budget,
+) {
+  Future<void> begin(String op) async {
+    ops.add(op);
+    if (op != slow) {
+      return;
+    }
+    // Longer than the budget by this stopwatch, which starts after the
+    // call's: so the budget has passed by the call's as well.
+    final took = Stopwatch()..start();
+    while (took.elapsed <= budget) {
+      await Future<void>.delayed(
+        budget - took.elapsed + const Duration(milliseconds: 1),
+      );
+    }
+  }
+
+  final container = Container();
+  final events = EventDispatcher();
+  final registry = JobRegistry([JobDefinition('fine', (_) => const Fine())]);
+  final failed = _SlowPages(begin);
+  final queue = _SlowQueue(begin);
+  final manager = QueueManager(
+    config: const QueueConfig(defaultConnection: 'slow'),
+    registry: registry,
+    events: events,
+    container: container,
+    processor: JobProcessor(
+      registry: registry,
+      events: events,
+      failedJobs: failed,
+      container: container,
+    ),
+  )..extend('slow', () => queue);
+  return (manager, failed, queue);
+}
+
+/// Failed jobs in memory, read a page at a time; [begin] is called with
+/// the name of each operation of a retry-all before it runs.
+final class _SlowPages implements FailedJobProvider, FailedJobPages {
+  _SlowPages(this.begin);
+
+  final Future<void> Function(String op) begin;
+  final MemoryFailedJobProvider _inner = MemoryFailedJobProvider();
+
+  @override
+  Future<int?> lastId({String? queue}) async {
+    await begin('lastId');
+    return _inner.lastId(queue: queue);
+  }
+
+  @override
+  Future<List<FailedJob>> page({
+    required int after,
+    required int upTo,
+    int limit = 500,
+    String? queue,
+  }) async {
+    await begin('page after $after');
+    return _inner.page(after: after, upTo: upTo, limit: limit, queue: queue);
+  }
+
+  @override
+  Future<int> countBetween({
+    required int after,
+    required int upTo,
+    String? queue,
+  }) async {
+    await begin('count');
+    return _inner.countBetween(after: after, upTo: upTo, queue: queue);
+  }
+
+  @override
+  Future<bool> forget(Object id) async {
+    await begin('forget $id');
+    return _inner.forget(id);
+  }
+
+  @override
+  Future<Object> log({
+    required String connection,
+    required String queue,
+    required String payload,
+    required String exception,
+  }) => _inner.log(
+    connection: connection,
+    queue: queue,
+    payload: payload,
+    exception: exception,
+  );
+
+  @override
+  Future<List<FailedJob>> all() => _inner.all();
+
+  @override
+  Future<FailedJob?> find(Object id) => _inner.find(id);
+
+  @override
+  Future<int> flush() => _inner.flush();
+
+  @override
+  Future<int> prune(Duration olderThan) => _inner.prune(olderThan);
+}
+
+/// A queue that only counts its pushes; [begin] is called with `push` and
+/// the number of the push before each.
+final class _SlowQueue implements QueueDriver {
+  _SlowQueue(this.begin);
+
+  final Future<void> Function(String op) begin;
+  int pushed = 0;
+
+  @override
+  String get name => 'slow';
+
+  @override
+  StateScope get scope => StateScope.isolate;
+
+  @override
+  Future<Object> push(
+    JobPayload payload, {
+    required String queue,
+    Duration? delay,
+  }) async {
+    await begin('push ${pushed + 1}');
+    return ++pushed;
+  }
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
