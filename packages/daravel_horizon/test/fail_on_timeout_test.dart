@@ -104,15 +104,33 @@ Application fotApp() =>
         .withJobs([JobDefinition('blocks', Blocks.fromJson)])
         .create();
 
+/// What [until] prints when it times out, besides the jobs' log: set by
+/// [main] to the master's log and the rows of `jobs` (#617), so a failure
+/// tells a job left reserved from a worker that came late.
+Future<String> Function() describe = () async => '';
+
 Future<void> until(
   FutureOr<bool> Function() done,
   String what, {
   int seconds = 60,
 }) async {
+  final waited = Stopwatch()..start();
   final deadline = DateTime.now().add(Duration(seconds: seconds));
   while (!await done()) {
     if (DateTime.now().isAfter(deadline)) {
-      fail('timed out waiting for $what (log: ${logged()})');
+      // The master runs in this isolate: a wait well past [seconds] shows
+      // the isolate was stalled, not only the workers.
+      final ms = waited.elapsedMilliseconds;
+      String state;
+      try {
+        state = await describe();
+      } on Object catch (error) {
+        state = 'the state could not be read: $error';
+      }
+      fail(
+        'timed out waiting for $what: waited $ms ms of $seconds s '
+        '(log: ${logged()})\n$state',
+      );
     }
     await Future<void>.delayed(const Duration(milliseconds: 50));
   }
@@ -160,6 +178,27 @@ void main() {
       }
     }
   });
+
+  describe = () async {
+    String rows;
+    try {
+      rows = (await app.run(
+        () => DB.table('jobs').select([
+          'id',
+          'attempts',
+          'reserved_at',
+          'available_at',
+        ]).get(),
+      )).join('\n');
+    } on Object catch (error) {
+      rows = 'could not be read: $error';
+    }
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final told = events.map((e) => '${e.$1} ${jsonEncode(e.$2)}').join('\n');
+    return 'jobs at $now s (QUEUE_RETRY_AFTER 90 s):\n$rows\n'
+        'events:\n$told\n'
+        'master log:\n$masterLog';
+  };
 
   late Coordinator coordinator;
   setUp(
@@ -368,6 +407,10 @@ void main() {
     final m = master();
     addTearDown(() => m.stop(timeout: const Duration(seconds: 20)));
     await m.start();
+    // Attempt 2 starts about 3 s in (the 2 s timeout, the 1 s kill grace,
+    // a new worker). 60 s stays below QUEUE_RETRY_AFTER (90 s): a job left
+    // reserved fails this wait, with the master's log and its row (#617),
+    // instead of coming back through retry_after.
     await until(() => logged().contains('start:retry:2'), 'attempt 2');
     await until(() async => await jobRows() == 0, 'attempt 2 done');
     expect(timedOut().single['fate'], 'made available again');
@@ -382,5 +425,7 @@ void main() {
       isNull,
     );
     await m.stop(timeout: const Duration(seconds: 20));
-  }, timeout: const Timeout(Duration(minutes: 2)));
+    // Above its two 60 s waits and the 20 s stop, so a wait that times out
+    // prints its state rather than the test timing out first.
+  }, timeout: const Timeout(Duration(minutes: 3)));
 }
