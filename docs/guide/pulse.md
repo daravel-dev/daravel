@@ -57,6 +57,15 @@ group when the application has sessions, else behind nothing.
 
 `PULSE_ENABLED=false` records nothing and answers 404.
 
+The page has its own Content-Security-Policy, with a fresh nonce for its
+inline style and script. Swapped by htmx into the page a link is on, it
+would lose its style, which is in its head (htmx 1.x and 2.x keep only the
+body), and under that page's policy its script would not run: no card would
+fill. So an htmx request for it (`HX-Request: true`, which an `hx-boost`ed link sends)
+gets `204` with `HX-Redirect` to the same URL, and htmx loads the dashboard
+as a whole page: links to it need no `hx-boost="false"`. The API is
+unchanged.
+
 ## What it shows
 
 - **Requests.** The count, server errors (5xx), slow requests and the

@@ -401,6 +401,14 @@ Payloads are shown without the hidden Context
 ([Context](background.md#context)) and with the values of `LOG_REDACT` keys
 replaced, as in the logs.
 
+The page has its own Content-Security-Policy, with a fresh nonce for its
+inline style and script. Swapped by htmx into a page that links to it, it
+would lose its style, which is in its head (htmx 1.x and 2.x keep only the
+body), and its script would not run under that page's policy, which does
+not list the nonce. An htmx request for a tab (`HX-Request: true`, which an
+`hx-boost`ed link sends) therefore gets `204` with `HX-Redirect` to the
+same URL, and htmx loads it as a whole page instead of swapping it in.
+
 ### JSON API
 
 The routes carry Laravel Horizon's names (`horizon.stats.index`, ...);

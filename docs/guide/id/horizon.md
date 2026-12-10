@@ -1,4 +1,4 @@
-<!-- source: horizon.md sha256:9af021dd7dcb -->
+<!-- source: horizon.md sha256:86af8a73676d -->
 # Horizon (daravel_horizon)
 
 `daravel_horizon` menjalankan queue worker di bawah supervisor, seperti
@@ -413,6 +413,15 @@ tidak didaftarkan aplikasi menghentikan boot.
 Payload ditampilkan tanpa hidden Context
 ([Context](background.md#context)) dan dengan nilai key `LOG_REDACT`
 diganti, seperti di log.
+
+Halaman ini punya Content-Security-Policy sendiri, dengan nonce baru untuk
+style dan script inline-nya. Bila htmx menukarnya ke halaman yang
+menautkannya, style-nya, yang ada di head, hilang (htmx 1.x dan 2.x hanya
+mengambil body), dan script-nya tidak berjalan di bawah policy halaman itu,
+yang tidak mencantumkan nonce tersebut. Karena itu request htmx untuk sebuah tab (`HX-Request: true`,
+yang dikirim link ber-`hx-boost`) dijawab `204` dengan `HX-Redirect` ke URL
+yang sama, dan htmx memuatnya sebagai halaman utuh alih-alih menukarnya ke
+halaman itu.
 
 ### JSON API
 
