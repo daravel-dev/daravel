@@ -2,11 +2,11 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/index.md`.
-const String pageIdIndex = r'''<!-- source: index.md sha256:16ba248c5304 -->
+const String pageIdIndex = r'''<!-- source: index.md sha256:27b8dfb8912c -->
 # Dokumentasi Daravel
 
 Daravel adalah framework backend untuk Dart yang mengikuti filosofi Laravel
-dan dikompilasi menjadi executable native AOT. Jika Anda mengenal
+dan dikompilasi menjadi bundle native AOT. Jika Anda mengenal
 Laravel, Anda sudah tahu letak semuanya: route, controller, form request,
 model ala Eloquent, migrasi, queue, scheduler, dan `artisan` (di sini
 `dartisan`).

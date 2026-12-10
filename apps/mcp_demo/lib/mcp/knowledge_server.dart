@@ -36,8 +36,9 @@ const List<Article> articles = [
     title: 'Deployment',
     tags: ['aot', 'docker'],
     body:
-        'Build one native binary with `dart build cli -t bin/server.dart` and '
-        'run it behind a reverse proxy; `--isolates=N` uses every core.',
+        'Build a native bundle with `dart build cli -t bin/server.dart`, copy '
+        'the whole bundle folder and run its bin/server behind a reverse '
+        'proxy; `--isolates=N` uses every core.',
   ),
 ];
 

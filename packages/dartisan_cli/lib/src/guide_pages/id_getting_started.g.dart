@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/getting-started.md`.
 const String pageIdGettingStarted =
-    r'''<!-- source: getting-started.md sha256:84447a726e32 -->
+    r'''<!-- source: getting-started.md sha256:d92f802fdd23 -->
 # Memulai
 
 > [!TIP]
@@ -263,5 +263,7 @@ dartisan build --docker  # Dockerfile multi-stage
 ```
 
 Bundle-nya berupa direktori: `bin/server` ditambah `lib/` berisi SQLite yang
-disertakan. Deploy seluruh direktorinya. Lihat [Deployment](deployment.md).
+disertakan dan, bila di-build di Linux, aplikasi yang sudah dikompilasi
+(`libdartaotserver.so`, yang dijalankan `bin/server`). Deploy seluruh
+direktorinya. Lihat [Deployment](deployment.md).
 ''';

@@ -1447,11 +1447,11 @@ const int _excerptLength = 4000;
 const String daravelConventions = '''
 # Daravel conventions
 
-Daravel is a Laravel-style backend framework for Dart, compiled to one
-native binary. Laravel and Daravel can share a database, so wire and
-storage formats (422 and error JSON, paginator and resource JSON,
-personal_access_tokens, bcrypt \$2y\$, Crypt payloads, migrations/cache/jobs
-tables) are Laravel's on purpose: do not change them.
+Daravel is a Laravel-style backend framework for Dart, compiled ahead of
+time to a native bundle (one folder). Laravel and Daravel can share a
+database, so wire and storage formats (422 and error JSON, paginator and
+resource JSON, personal_access_tokens, bcrypt \$2y\$, Crypt payloads,
+migrations/cache/jobs tables) are Laravel's on purpose: do not change them.
 
 ## No reflection, no build_runner
 Everything Laravel discovers automatically is an explicit list in

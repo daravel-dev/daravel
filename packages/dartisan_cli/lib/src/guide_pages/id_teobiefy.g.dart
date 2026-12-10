@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/teobiefy.md`.
 const String pageIdTeobiefy =
-    r'''<!-- source: teobiefy.md sha256:9037d69f9bd2 -->
+    r'''<!-- source: teobiefy.md sha256:01f69842e594 -->
 # Teobiefy
 
 `daravel_teobiefy` berbicara dengan protokol payload terenkripsi teobiefy
@@ -266,5 +266,5 @@ nama yang sama.
 Response berupa frame Zstandard dengan raw block: semua decoder bisa membacanya,
 tetapi ukurannya tidak mengecil. Request boleh memakai frame apa pun yang ditulis
 `ext-zstd` atau library mobile; dictionary ditolak. Decoder-nya murni Dart,
-sehingga server tetap satu binary.
+sehingga server tidak membutuhkan library Zstandard native.
 ''';

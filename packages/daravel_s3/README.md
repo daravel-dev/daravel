@@ -32,7 +32,7 @@ final upload = Storage.disk('s3').temporaryUploadUrl(
 <!-- /include -->
 
 - AWS Signature Version 4 in pure Dart, checked against AWS's published S3
-  examples; no AWS SDK, one AOT binary.
+  examples; no AWS SDK and no native library.
 - Every `Disk` method, held to the same contract tests as the core's
   `LocalDisk` and `MemoryDisk`; server-side copy, batched deletes.
 - Streams upload in 8 MiB parts and download as they arrive.
