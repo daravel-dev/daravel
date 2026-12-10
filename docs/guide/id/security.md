@@ -1,4 +1,4 @@
-<!-- source: security.md sha256:f2345a55c0c9 -->
+<!-- source: security.md sha256:5cacea9a9505 -->
 # Keamanan Sistem (Security Guide)
 
 Pelaporan kerentanan keamanan secara privat dijelaskan pada berkas
@@ -17,7 +17,7 @@ Daravel dirancang dengan arsitektur **Secure-by-Default** dan prinsip *defense-i
 | 3 | **CORS Lockdown** | Menolak seluruh origin liar secara default; wildcard `*` dengan kredensial ditolak keras | `CorsMiddleware` |
 | 4 | **Header Keamanan HTTP** | Memasang `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `X-Frame-Options: DENY` (hanya untuk HTML), HSTS pada HTTPS, serta [Content-Security-Policy](#content-security-policy) dengan nonce per request bila dikonfigurasi | `SecurityHeadersMiddleware` |
 | 5 | **Isolasi Header Bersih (v1.4.1)** | Menghapus default header `dart:io` dan mengganti nilai per-request agar tidak terjadi akumulasi header berulang | `ServerEngine`, `Response` |
-| 6 | **Pencegahan Abuse & Brute Force** | Starter template membatasi login (5x/menit per email + IP) dan register (5x/menit per IP) | `bootstrap/app.dart` |
+| 6 | **Pencegahan Abuse & Brute Force** | Starter template membatasi login (5x/menit per email huruf kecil + IP) dan register (5x/menit per IP) | `bootstrap/app.dart` |
 | 7 | **Sanitasi Log Audit** | Redaksi otomatis pada password, token, dan data rahasia; request body tidak pernah dicatat mentah ke stdout | `Logger` |
 | 8 | **Proteksi File Upload** | Tipe MIME dibaca dari *magic bytes* konten asli (bukan ekstensi file), blokir file PHP, batasan ukuran, dan pembersihan file temporer | `detectMimeType`, `normalizeDiskPath` |
 | 9 | **Pencegahan User Enumeration** | Pesan error autentikasi generik; satu pemeriksaan password per login yang gagal, terhadap hash tersimpan bila akun punya hash yang bisa diperiksa dan selain itu terhadap hash tiruan (*dummy hash*) dengan driver dan cost yang dikonfigurasi | `HashManager.checkLogin`, `equalizeLoginTiming` |
