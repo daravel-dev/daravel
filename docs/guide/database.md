@@ -659,6 +659,47 @@ outside one). A query already waiting inside the database (on a row lock,
 say) ends only when the database lets it go, so pair this with the
 database's own lock timeout.
 
+### Nested conditions
+
+`whereNested(callback)` puts conditions in parentheses, as Laravel's
+`whereNested`; `whereNested(callback, 'or')` joins the group with `OR`. A
+group without a condition adds nothing. `where(closure)` and
+`orWhere(closure)` build the same group, as in Laravel.
+
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#nested-where -->
+```dart
+// WHERE published = ? AND (user_id = ? OR title = ?)
+final drafts = await Post.query()
+    .where(Post.cols.published.eq(false))
+    .whereNested((q) => q.where('user_id', 2).orWhere('title', 'Hello'))
+    .get();
+// The same group through where: its closure needs the parameter type.
+final same = await Post.query()
+    .where(Post.cols.published.eq(false))
+    .where(
+      (QueryBuilder q) => q.where('user_id', 2).orWhere('title', 'Hello'),
+    )
+    .get();
+
+// value<T> takes T from a declared type or a type argument.
+final String? title = await DB.table('posts').where('id', 1).value('title');
+final other = await DB.table('posts').where('id', 2).value<String>('title');
+```
+<!-- /include -->
+
+Under `strict-inference` (on in the `analysis_options.yaml` that
+`dartisan new` writes), two calls need a type the analyzer can see:
+
+- `where((q) => ...)` is reported as `inference_failure_on_untyped_parameter`:
+  `where` takes its first argument as an `Object`, so the closure's
+  parameter has no type to come from. Write `whereNested((q) => ...)`, or
+  `where((QueryBuilder q) => ...)`.
+- `final title = await query.value('title');` is reported as
+  `inference_failure_on_function_invocation`: nothing gives the `T` of
+  `value<T>`. Declare the variable's type
+  (`final String? title = await query.value('title');`) or pass it
+  (`query.value<String>('title')`).
+
 ## Column names from input
 
 Values go into bindings; column names go into the SQL text, quoted by the

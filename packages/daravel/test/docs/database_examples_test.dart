@@ -373,6 +373,17 @@ void main() {
     });
   });
 
+  test('nested conditions and value under strict-inference', () async {
+    await app.run(() async {
+      await seed();
+      final (drafts, same, title, other) = await nestedWhere();
+      expect(drafts.map((post) => post.title), ['Budi draft']);
+      expect(same.map((post) => post.title), ['Budi draft']);
+      expect(title, 'Hello');
+      expect(other, 'Ana draft');
+    });
+  });
+
   test('nested whereHas', () async {
     await app.run(() async {
       await seed();
@@ -424,6 +435,30 @@ Future<(ModelCollection<User>, List<QueryExecuted>)> queryCount() async {
   expect(count, 2); // users, then every post in one query
   // #endregion query-count
   return (users, queries);
+}
+
+/// database.md, "Nested conditions".
+Future<(ModelCollection<Post>, ModelCollection<Post>, String?, String?)>
+nestedWhere() async {
+  // #region nested-where
+  // WHERE published = ? AND (user_id = ? OR title = ?)
+  final drafts = await Post.query()
+      .where(Post.cols.published.eq(false))
+      .whereNested((q) => q.where('user_id', 2).orWhere('title', 'Hello'))
+      .get();
+  // The same group through where: its closure needs the parameter type.
+  final same = await Post.query()
+      .where(Post.cols.published.eq(false))
+      .where(
+        (QueryBuilder q) => q.where('user_id', 2).orWhere('title', 'Hello'),
+      )
+      .get();
+
+  // value<T> takes T from a declared type or a type argument.
+  final String? title = await DB.table('posts').where('id', 1).value('title');
+  final other = await DB.table('posts').where('id', 2).value<String>('title');
+  // #endregion nested-where
+  return (drafts, same, title, other);
 }
 
 /// orm.md, "Relations".

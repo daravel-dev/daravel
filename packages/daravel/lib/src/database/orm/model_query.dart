@@ -99,6 +99,18 @@ final class ModelQuery<T extends Model> {
     return this;
   }
 
+  /// A nested group in parentheses, joined with [boolean] (`AND` or `OR`),
+  /// as [QueryBuilder.whereNested]: the group `where(closure)` builds, with
+  /// a typed [callback] parameter, so `(q) => ...` needs no type under
+  /// `strict-inference`.
+  ModelQuery<T> whereNested(
+    void Function(QueryBuilder query) callback, [
+    String boolean = 'AND',
+  ]) {
+    builder.whereNested(callback, boolean);
+    return this;
+  }
+
   /// Rows whose primary key is [key].
   ModelQuery<T> whereKey(Object? key) =>
       where(_qualify(definition.primaryKey), key);
