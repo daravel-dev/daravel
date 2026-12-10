@@ -1,4 +1,4 @@
-<!-- source: releases.md sha256:c51e8c7bd529 -->
+<!-- source: releases.md sha256:8fe720428d0a -->
 # Rilis dan versioning
 
 Daravel `1.x` adalah lini rilis stabil. Paket-paketnya (didaftar
@@ -10,6 +10,7 @@ terverifikasi `framework.daravel.dev`.
 
 | Versi | Sorotan |
 | :-- | :-- |
+| `1.28.0` | Kolom, relasi, form request, dan token middleware bertipe, semua rule validasi Laravel 13, Dart 3.14 atau lebih baru, paket baru daravel_horizon, daravel_reverb, daravel_reverb_client, daravel_mcp, dan daravel_lints_plugin, serta perbaikan keamanan untuk TLS database, SQL berisi beberapa statement, JWT tanpa exp, konversi gambar, key rate limit, dan daftar perintah yang diizinkan untuk run_command MCP di produksi |
 | `1.27.15` | Lock Redis yang SET-nya belum dijalankan server yang macet saat timeout perintah tiba tidak lagi dibiarkan terpegang; dartisan menulis import sebuah registry seperti tata letak dart format dan, di dalam region import, dalam urutan directives_ordering |
 | `1.27.14` | Client yang putus di tengah body, angka tanpa nilai integer, dan byte bukan UTF-8 tidak lagi menjadi error server |
 | `1.27.13` | Cast tanggal menulis string tanggal dalam format kolom; QueryException tetap membawa stack trace saat driver tidak memberinya |
