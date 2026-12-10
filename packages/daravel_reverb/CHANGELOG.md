@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.28.1
+
+- Version aligned with Daravel 1.28.1; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
 ## 1.28.0
 
 - First stable release; first published as 1.28.0-rc.1.
