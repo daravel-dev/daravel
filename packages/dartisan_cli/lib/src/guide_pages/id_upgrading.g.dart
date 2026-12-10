@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/upgrading.md`.
 const String pageIdUpgrading =
-    r'''<!-- source: upgrading.md sha256:b21a182c4ec9 -->
+    r'''<!-- source: upgrading.md sha256:3ed3aa600c78 -->
 # Upgrade ke 1.28
 
 Halaman ini untuk aplikasi yang berjalan di Daravel 1.27.x dan akan pindah
@@ -176,6 +176,28 @@ ganti nama class Anda. Class yang dideklarasikan di file yang memakainya
 tidak bentrok. Changelog mencantumkan setiap nama baru di bawah "Upgrading
 can change what an application sees" ([Versioning](releases.md#versioning)).
 
+### 9. Gambar besar tidak mendapat konversi
+
+Yang terdampak: aplikasi yang mengonversi gambar dengan
+`daravel_medialibrary`. Gambar tidak lagi dikonversi bila header-nya
+menyatakan lebih dari 40 juta piksel (`MEDIA_MAX_IMAGE_PIXELS`, dihitung
+sebagai RGBA 8-bit, sehingga PNG RGBA 16-bit dihitung dua kali) atau lebih
+dari 1 000 frame (`MEDIA_MAX_IMAGE_FRAMES`), bila metadatanya melewati
+batas yang dicantumkan di [Batas](medialibrary.md#batas), atau bila
+gambarnya bukan JPEG, PNG, GIF, WebP, BMP, atau TIFF. Foto ukuran penuh
+kamera 45 MP, atau mode 48 MP sebuah ponsel, berada di atas bawaannya.
+File aslinya tetap tersimpan; konversi `nonQueued()` membuat
+`toMediaCollection` melempar exception (`ImageTooLargeException` untuk
+ukuran atau metadata yang melewati batas, `ImageConversionException` untuk
+yang lain), dan konversi yang di-queue menggagalkan job-nya. Ukuran di
+bawah 1 pada `width()`, `height()`, `fit()`, atau `crop()` juga
+menggagalkan konversi. Naikkan `MEDIA_MAX_IMAGE_PIXELS` atau
+`MEDIA_MAX_IMAGE_FRAMES` bila gambar seperti itu memang diharapkan; memori
+ikut bertambah. Satu isolate menjalankan paling banyak dua konversi
+sekaligus (`MEDIA_MAX_CONCURRENT_CONVERSIONS`), di worker `Concurrency`
+milik framework, yang dipakai bersama dengan task aplikasi.
+`daravel_medialibrary` membutuhkan `image` 4.13.1 atau lebih baru.
+
 ## Yang juga perlu diketahui
 
 - Boot juga berhenti (`ConfigException`) bila `METRICS_TOKEN` di-set tetapi
@@ -222,6 +244,31 @@ can change what an application sees" ([Versioning](releases.md#versioning)).
   juga berakhir setelah waktu itu (error 1205), bukan setelah 50 detik
   bawaan server, lihat
   [Statement timeout](database.md#statement-timeout-di-mysql-dan-mariadb).
+- Counter rate limit disimpan di bawah SHA-1 key-nya
+  (`RateLimiter.storeKey`), sehingga setiap batas mulai dari awal sekali
+  saat upgrade, dan entri lama di tabel cache atau di Redis kedaluwarsa
+  bersama window-nya. Selama rolling deploy yang versi lama dan barunya
+  berbagi store `CACHE_LIMITER=database` atau `redis`, setiap versi
+  menghitung di bawah key-nya sendiri, sehingga klien bisa mendapat sampai
+  dua kali batasnya hingga semua server menjalankan 1.28. Kode yang membaca
+  `limiter.store` dengan sebuah key memberikan `RateLimiter.storeKey(key)`.
+  Proyek yang dibuat sebelum 1.28.0 mempertahankan limiter `login`-nya
+  seperti semula; limiter milik starter dan template `api` sekarang
+  mengubah email ke huruf kecil
+  (`(await request.string('email')).toLowerCase()`). Lihat
+  [Rate limiting](routing.md#rate-limiting).
+- `HASH_CONCURRENCY` yang tidak di-set (atau `0`) tidak lagi berarti satu
+  isolate hashing per prosesor di setiap isolate HTTP, melainkan jumlah
+  yang disisakan untuk setiap isolate HTTP oleh isolate yang dijalankan
+  Dart VM pada saat yang sama, paling banyak satu per prosesor dan paling
+  sedikit 1: dengan flag
+  VM bawaan dan empat worker `Concurrency`, 11 untuk satu isolate HTTP, 2
+  untuk masing-masing dari dua, 1 untuk masing-masing dari tiga atau
+  lebih. Di tempat angka itu lebih kecil dari sebelumnya, lonjakan login
+  dijawab lebih lambat sementara bagian server lainnya tetap menjawab.
+  `HASH_CONCURRENCY=<jumlah prosesor>` mempertahankan angka lama, dan
+  bersamanya peringatan `serve` dan macet yang disebutnya; lihat
+  [Isolate yang berjalan pada saat yang sama](deployment.md#isolate-yang-berjalan-pada-saat-yang-sama).
 
 Selebihnya, termasuk perbaikan keamanan, ada di
 [changelog di GitHub](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
