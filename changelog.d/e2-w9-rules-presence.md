@@ -1,7 +1,7 @@
 ### Added
 
 - Validation: the twelve presence rules of Laravel 13 that Daravel lacked, as strings and as `Rules.*` builders, with Laravel's messages and placeholders: `missing`, `missing_if`, `missing_unless`, `missing_with`, `missing_with_all`, `present_unless`, `present_with`, `present_with_all`, `prohibited_if_accepted`, `prohibited_if_declined`, `required_if_declined`, `required_array_keys`; `invalid_validation_rule` knows them (wave 9, W9.4a).
-- Validation: `rule_completeness_test.dart` keeps the string rules, the `Rules.*` builders and the rules of Laravel 13's `lang/en/validation.php` in step; the Laravel rules still missing are listed there by name.
+- Validation: `rule_completeness_test.dart` keeps the string rules, the `Rules.*` builders and the rules of Laravel 13's `lang/en/validation.php` in step; a Laravel rule with no Daravel rule fails it unless it is listed there by name (only `uploaded`, a message and not a rule).
 
 ### Upgrade notes
 

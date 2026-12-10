@@ -11,8 +11,8 @@
 ### Fixed
 
 - With two or more wildcards (`items.*.tags.*`), `distinct` now compares values across different parents too, as Laravel's `getDistinctValues` does (1.27.x compared within one parent).
-- A numeric string beyond the 64-bit integer range (30 digits, say) compared by `required_if` and the other rules that compare another field's value gave a 500 (`FormatException`); it is now read as a float, as PHP reads it. The fault came with a change on `main` that no release has.
-- `in_array` with two or more `*` matched a key in time growing with the square of the key's length (the cube with three `*`), on keys the client writes; keys are now matched in one pass. `in_array` is in no release yet.
+- A numeric string beyond the 64-bit integer range (30 digits, say) compared by `required_if` and the other rules that compare another field's value gave a 500 (`FormatException`); it is now read as a float, as PHP reads it. The fault came with a change on `main` and reached no release.
+- `in_array` with two or more `*` matched a key in time growing with the square of the key's length (the cube with three `*`), on keys the client writes; keys are now matched in one pass. `in_array` is new in 1.28.0, so the fault reached no release.
 
 ### Upgrade notes
 
