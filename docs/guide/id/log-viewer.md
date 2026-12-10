@@ -1,4 +1,4 @@
-<!-- source: log-viewer.md sha256:1242a5bc749f -->
+<!-- source: log-viewer.md sha256:04a9a750ccd2 -->
 # Log viewer
 
 `daravel_log_viewer` menyajikan sebuah halaman, dari aplikasi Anda, yang
@@ -94,7 +94,12 @@ pada kedalaman berapa pun, dan di teks seperti `password=...`,
 Halaman ini tidak memuat apa pun dari host lain: script dan style-nya
 inline, diizinkan oleh nonce baru di `Content-Security-Policy` yang tidak
 mengizinkan apa pun selain itu, dan teks log selalu disisipkan sebagai
-teks, tidak pernah sebagai HTML. Nama file harus file `.log` yang langsung
+teks, tidak pernah sebagai HTML. Request htmx untuk halaman ini
+(`HX-Request: true`, yang dikirim link ber-`hx-boost`) dijawab `204` dengan
+`HX-Redirect` ke URL yang sama, sehingga htmx memuatnya sebagai halaman
+utuh: bila ditukar ke halaman lain, style-nya, yang ada di head, hilang
+(htmx 1.x dan 2.x hanya mengambil body), dan di bawah policy halaman itu
+script-nya tidak berjalan. Nama file harus file `.log` yang langsung
 berada di folder tersebut: path, `..`, file tersembunyi, dan link yang
 keluar dari folder dijawab 404.
 
