@@ -122,6 +122,34 @@ void main() {
     expect(app.router.routes.map((r) => r.routeName), contains('reverb.index'));
   });
 
+  test('an htmx request for a page loads it as a whole page (#670)', () async {
+    final app = await booted(appWith());
+    final client = TestClient(app);
+    const htmx = {'HX-Request': 'true', 'HX-Boosted': 'true'};
+    for (final path in ['/reverb', '/reverb/workers']) {
+      final boosted = await client.get(path, headers: htmx);
+      expect(boosted.status, 204, reason: path);
+      expect(boosted.headers['hx-redirect'], path);
+      expect(boosted.body, isNot(contains('<script')));
+    }
+    expect((await client.get('/reverb/nope', headers: htmx)).status, 404);
+    final api = await client.get('/reverb/api/stats', headers: htmx);
+    expect(api.status, 200);
+    expect(api.headers['hx-redirect'], isNull);
+  });
+
+  test('an htmx request for a closed page is refused, not redirected '
+      '(#670)', () async {
+    ReverbDashboard.auth((_) => false);
+    final client = TestClient(await booted(appWith()));
+    const htmx = {'HX-Request': 'true', 'HX-Boosted': 'true'};
+    for (final path in ['/reverb', '/reverb/workers']) {
+      final closed = await client.get(path, headers: htmx);
+      expect(closed.status, 403, reason: path);
+      expect(closed.headers['hx-redirect'], isNull, reason: path);
+    }
+  }, tags: 'security');
+
   test('at the root, page URLs stay on this origin', () async {
     final app = await booted(appWith(dashboard: '/'));
     final page = await TestClient(app).get('/');

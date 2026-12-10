@@ -123,12 +123,18 @@ abstract final class HorizonDashboard {
         ).name('horizon.jobs.show')
         ..get(
           path,
-          (Request q) => guard((r) => _page(prefix, 'dashboard')),
+          (Request q) => guard(
+            (r) =>
+                DashboardGate.htmxFullPageLoad(r) ?? _page(prefix, 'dashboard'),
+          ),
         ).name('horizon.index')
         ..get(
               '$prefix/{view}',
-              (Request q) =>
-                  guard((r) => _page(prefix, r.param<String>('view'))),
+              (Request q) => guard(
+                (r) =>
+                    DashboardGate.htmxFullPageLoad(r) ??
+                    _page(prefix, r.param<String>('view')),
+              ),
             )
             // Only the tabs: anything else is not this route (a 404, or
             // the application's own route when HORIZON_PATH is /), not a

@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel_pulse/daravel_pulse.dart';
+import 'package:daravel_test/daravel_test.dart';
 import 'package:test/test.dart';
 
 void main() {
@@ -333,6 +334,41 @@ void main() {
       expect(html, isNot(contains(RegExp(r'(src|href)="https?:'))));
       expect(html, isNot(contains('<link')));
       expect(response.headers.first('x-frame-options'), 'DENY');
+    });
+
+    test('an htmx request for the page loads it as a whole page '
+        '(#670)', () async {
+      app = await boot();
+      final client = TestClient(app);
+      const htmx = {'HX-Request': 'true', 'HX-Boosted': 'true'};
+      // htmx would swap the body into the page the link was on, under that
+      // page's CSP, which lacks this response's nonce: the script would
+      // never run. HX-Redirect makes htmx load the URL as a whole page.
+      final boosted = await client.get('/pulse?period=24h', headers: htmx);
+      expect(boosted.status, 204);
+      expect(boosted.headers['hx-redirect'], '/pulse?period=24h');
+      expect(boosted.headers['cache-control'], 'no-store');
+      expect(boosted.headers['content-security-policy'], isNull);
+      expect(boosted.body, isNot(contains('<script')));
+      // A plain htmx request (hx-get) swaps the page in just the same.
+      final plain = await client.get(
+        '/pulse',
+        headers: const {'HX-Request': 'true'},
+      );
+      expect(plain.headers['hx-redirect'], '/pulse');
+      // The full page load itself, and the API, are as before.
+      final page = await client.get('/pulse');
+      expect(page.status, 200);
+      expect(page.headers['hx-redirect'], isNull);
+      expect(page.body, contains('<script nonce='));
+      final api = await client.get('/pulse/api/stats', headers: htmx);
+      expect(api.status, 200);
+      expect(api.headers['hx-redirect'], isNull);
+      // Closed is closed: no redirect before the gate.
+      Pulse.auth((_) => false);
+      final closed = await client.get('/pulse', headers: htmx);
+      expect(closed.status, 403);
+      expect(closed.headers['hx-redirect'], isNull);
     });
 
     test('at the root, page URLs stay on this origin', () async {

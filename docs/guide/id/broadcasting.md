@@ -1,4 +1,4 @@
-<!-- source: broadcasting.md sha256:0ab6cc75cb1e -->
+<!-- source: broadcasting.md sha256:504e7163345f -->
 # Broadcasting
 
 Daravel berbicara dengan protokol Pusher, seperti Laravel Reverb, di port
@@ -413,7 +413,12 @@ sebelum keputusan itu (bawaannya group `web` bila aplikasi punya session);
 `withReverb(dashboard: '')` tidak menyajikan route apa pun. Halaman ini membawa
 Content-Security-Policy sendiri dengan nonce baru, tidak memuat apa pun dari
 origin lain, dan menulis setiap nilai sebagai teks. Kartu *Reverb* di Pulse
-menautkan ke halaman ini.
+menautkan ke halaman ini. Request htmx untuk halaman ini (`HX-Request:
+true`, yang dikirim link ber-`hx-boost`) dijawab `204` dengan `HX-Redirect`
+ke URL yang sama, sehingga htmx memuatnya sebagai halaman utuh: bila
+ditukar ke halaman lain, style-nya, yang ada di head, hilang (htmx 1.x dan
+2.x hanya mengambil body), dan di bawah policy halaman itu script-nya tidak
+berjalan.
 
 ## Mendeskripsikan channel
 

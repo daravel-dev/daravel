@@ -5,6 +5,7 @@ import '../foundation/container.dart';
 import '../foundation/exceptions.dart';
 import '../http/middleware.dart';
 import '../http/request.dart';
+import '../http/response.dart';
 import '../logging/logger.dart';
 import 'auth_facades.dart';
 
@@ -56,6 +57,39 @@ abstract final class DashboardGate {
       }
       return false;
     }
+  }
+
+  /// For a request htmx sent (`HX-Request: true`), the answer that makes
+  /// htmx load the dashboard page as a whole page: `204` with
+  /// `HX-Redirect` to the request's own path and query; null for any
+  /// other request, which gets the page itself.
+  ///
+  /// A dashboard page carries its own CSP nonce on its inline style and
+  /// script. An `hx-boost`ed link (or an `hx-get`) to it would swap its
+  /// body into the page the link is on: the style, in the page's head, is
+  /// left behind (htmx 1.x and 2.x keep only the body), and under the
+  /// linking page's CSP, which lacks the nonce, the script never runs, so
+  /// the dashboard stays empty (#670). htmx (1.x, 2.x, 4.x) acts on
+  /// `HX-Redirect` before it looks at the status, by setting
+  /// `location.href`; `HX-Refresh` would reload the page the link is on
+  /// instead. Call it after the authorization, so that a closed dashboard
+  /// answers as before.
+  static Response? htmxFullPageLoad(Request request) {
+    // Not `request.isHtmx`: that is in the view module, which support
+    // does not import (test/architecture_test.dart).
+    if (request.header('hx-request') != 'true') {
+      return null;
+    }
+    final uri = request.uri;
+    // `//host/...` would leave this origin: one leading slash only. (A
+    // backslash never gets here: `Uri` reads `/\host` as `//host`.)
+    final path = '/${uri.path.replaceFirst(RegExp('^/+'), '')}';
+    return Response.noContent(
+      headers: {
+        'hx-redirect': uri.hasQuery ? '$path?${uri.query}' : path,
+        'cache-control': 'no-store',
+      },
+    );
   }
 
   /// The middleware a dashboard sits behind: [given] when the application
