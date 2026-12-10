@@ -13,6 +13,27 @@ match Laravel more closely.
 
 ## Unreleased
 
+A patch: fixes only, and no new public name. Upgrade an application
+served with several isolates (`APP_ISOLATES` above 1, or `dartisan serve
+--isolates`): when one worker failed to start while others became ready,
+the ready ones kept serving on the port and kept the process running
+after the start had failed; they are now stopped, and the server ends
+and frees the port (`dartisan serve` with exit code 1). That fix also
+changes what happens when the replacements of a crashed worker keep
+dying before they are ready without reporting an error (an uncaught
+asynchronous error, `Isolate.exit`): the supervisor now reaches its
+crash-loop limit and exits, where it kept retrying with one worker
+fewer, and a rolling restart reports such a replacement as `failed` at
+once instead of `timedOut` (see the entry under Fixed). The other fixes
+are in `dartisan`. A project from `dartisan new` passes the format step
+of the CI workflow it writes, and that workflow keeps the SQLite library
+between runs and retries its download; run `dart format .` in a project
+made before, and copy the three new steps into its workflow if you want
+them. `dartisan build` explains a failed download of that library. The
+`validate()` of a `dartisan client:flutter` input with a file field
+checks the file, and an input with an optional file field compiles;
+regenerate the client to get both.
+
 ### Added
 
 ### Changed
