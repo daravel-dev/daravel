@@ -1,10 +1,15 @@
 // Follows spatie/laravel-medialibrary and spatie/image, Copyright (c)
 // Spatie bvba, MIT License: see THIRD_PARTY_NOTICES.md.
-import 'dart:isolate';
+import 'dart:async';
+import 'dart:collection';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:daravel/daravel.dart' show Concurrency;
 import 'package:image/image.dart' as img;
+
+import 'config.dart';
+import 'image_checks.dart';
 
 /// How [Conversion.fit] fits an image into a box (spatie/image's `Fit`).
 enum Fit {
@@ -241,6 +246,46 @@ final class ImageConversionException implements Exception {
   String toString() => 'ImageConversionException: $message';
 }
 
+/// Thrown when an image's header declares more pixels or frames than
+/// conversions take (`MEDIA_MAX_IMAGE_PIXELS`, counted as 8-bit RGBA, and
+/// `MEDIA_MAX_IMAGE_FRAMES`), or more metadata than they keep, before
+/// anything is decoded, or when a conversion would make an image of more
+/// pixels than `MEDIA_MAX_IMAGE_PIXELS`, before it is made. The original
+/// file stays stored; its conversions are not made.
+final class ImageTooLargeException extends ImageConversionException {
+  /// The image was refused for [message].
+  const ImageTooLargeException(super.message);
+
+  @override
+  String toString() => 'ImageTooLargeException: $message';
+}
+
+/// How many [convertImage] calls of this isolate are converting right now;
+/// those waiting for their turn are not counted.
+int get activeImageConversions => _active;
+
+int _active = 0;
+final ListQueue<({int limit, Completer<void> turn})> _waiting = ListQueue();
+
+/// Waits until fewer than [limit] conversions run, first come first served.
+Future<void> _acquire(int limit) {
+  if (_waiting.isEmpty && _active < limit) {
+    _active++;
+    return Future.value();
+  }
+  final turn = Completer<void>();
+  _waiting.add((limit: limit, turn: turn));
+  return turn.future;
+}
+
+void _release() {
+  _active--;
+  while (_waiting.isNotEmpty && _active < _waiting.first.limit) {
+    _active++;
+    _waiting.removeFirst().turn.complete();
+  }
+}
+
 /// Whether `package:image` can decode files of [mimeType] or with
 /// [extension] (JPEG, PNG, GIF, WebP, BMP, TIFF).
 bool canConvert({String? mimeType, String? extension}) {
@@ -262,45 +307,149 @@ bool canConvert({String? mimeType, String? extension}) {
 }
 
 /// Applies [manipulations] (from [Conversion.manipulations]) to the image
-/// in [bytes] and encodes the result, in a separate isolate so decoding and
-/// resizing do not hold up the event loop.
+/// in [bytes] and encodes the result, on a worker of the framework's
+/// `Concurrency` pool so decoding and resizing do not hold up the event
+/// loop.
+///
+/// At most [maxConcurrent] conversions of this isolate run at once; the
+/// others wait for their turn, first come first served. The image is
+/// refused as [convertImageSync] says, past [maxPixels] or [maxFrames].
 Future<Uint8List> convertImage(
   Uint8List bytes,
-  Map<String, List<Object?>> manipulations,
-) => Isolate.run(() => convertImageSync(bytes, manipulations));
+  Map<String, List<Object?>> manipulations, {
+  int maxPixels = MediaLibraryConfig.defaultMaxImagePixels,
+  int maxFrames = MediaLibraryConfig.defaultMaxImageFrames,
+  int maxConcurrent = MediaLibraryConfig.defaultMaxConcurrentConversions,
+}) async {
+  if (maxConcurrent < 1) {
+    throw RangeError.range(maxConcurrent, 1, null, 'maxConcurrent');
+  }
+  await _acquire(maxConcurrent);
+  try {
+    final [converted] = await Concurrency.runBytes([
+      _task(bytes, manipulations, maxPixels, maxFrames),
+    ]);
+    return converted;
+  } finally {
+    _release();
+  }
+}
 
-/// [convertImage] on the calling isolate.
-Uint8List convertImageSync(
+/// The task sent to the worker, built outside [convertImage] so it captures
+/// only its arguments.
+Uint8List Function() _task(
   Uint8List bytes,
   Map<String, List<Object?>> manipulations,
-) {
-  final decoded = img.decodeImage(bytes);
+  int maxPixels,
+  int maxFrames,
+) =>
+    () => convertImageSync(
+      bytes,
+      manipulations,
+      maxPixels: maxPixels,
+      maxFrames: maxFrames,
+    );
+
+/// [convertImage] on the calling isolate.
+///
+/// The image's header is read first, and nothing is decoded when it
+/// declares more than [maxPixels] pixels or more than [maxFrames] frames:
+/// [ImageTooLargeException]. The pixels are counted as 8-bit RGBA, 4 bytes
+/// each: width x height, times the frames of an animation (each decoded to
+/// the whole canvas), the pages of a TIFF added up, and a pixel that
+/// `package:image` decodes to more than 4 bytes counts as its bytes over 4
+/// (a 16-bit RGBA PNG twice, a 32-bit RGBA TIFF four times, a 64-bit float
+/// one 32 times); a pixel of fewer counts as one. The buffer a TIFF is
+/// decoded into, a strip or a tile at a time, is held to [maxPixels] the
+/// same way. The image is then decoded by a decoder held to [maxPixels] as
+/// well; what `package:image` refuses there, or finds damaged, is thrown as
+/// an [ImageConversionException]. Content other than JPEG, PNG, GIF, WebP,
+/// BMP and TIFF, whatever the file is named, is not converted
+/// ([ImageConversionException]). Each image the manipulations make, resized
+/// (every frame), cut or on a canvas, is held to [maxPixels] the same way
+/// before it is allocated: `width(100)` of a 1 x 40 000 image would make
+/// 100 x 4 000 000 pixels, and is refused ([ImageTooLargeException]).
+Uint8List convertImageSync(
+  Uint8List bytes,
+  Map<String, List<Object?>> manipulations, {
+  int maxPixels = MediaLibraryConfig.defaultMaxImagePixels,
+  int maxFrames = MediaLibraryConfig.defaultMaxImageFrames,
+}) {
+  final img.Image? decoded;
+  try {
+    decoded = checkedImageDecoder(
+      bytes,
+      maxPixels: maxPixels,
+      maxFrames: maxFrames,
+    ).decode(bytes);
+  } on img.ImageException catch (error) {
+    // Bad data, or a size past the decoder's own limit that the header
+    // does not tell (a TIFF tile, samples beyond four a pixel).
+    throw ImageConversionException(error.message);
+  }
   if (decoded == null) {
     throw const ImageConversionException('The file is not a known image.');
   }
   // Camera photos carry their rotation in EXIF; apply it, as Spatie's
-  // drivers do on load.
-  var image = img.bakeOrientation(decoded);
+  // drivers do on load. bakeOrientation copies the image even when there
+  // is nothing to turn, which would double the memory of the conversion.
+  final exif = decoded.exif.imageIfd;
+  img.Image image;
+  if (exif.hasOrientation && exif.orientation != 1) {
+    image = img.bakeOrientation(decoded);
+  } else {
+    exif.orientation = null;
+    image = decoded;
+  }
+  // The manipulations run on the image's size first, which refuses any
+  // image they would make past maxPixels before one is allocated, then on
+  // its pixels, by the same rules.
+  _manipulate(_Plan.of(image, maxPixels), manipulations);
+  final (_Pixels(image: result), quality, format) = _manipulate(
+    _Pixels(image),
+    manipulations,
+  );
+  try {
+    return switch (ImageFormat.fromExtension(format)) {
+      ImageFormat.png => img.encodePng(result),
+      ImageFormat.gif => img.encodeGif(result),
+      ImageFormat.bmp => img.encodeBmp(result),
+      ImageFormat.tiff => img.encodeTiff(result),
+      // GD's default JPEG quality when none is set.
+      ImageFormat.jpg || null => img.encodeJpg(result, quality: quality ?? 75),
+    };
+  } on img.ImageException catch (error) {
+    throw ImageConversionException(error.message);
+  }
+}
+
+/// [manipulations] applied to [picture], in their order, with the quality
+/// and format they set.
+(P, int?, String) _manipulate<P extends _Picture<P>>(
+  P picture,
+  Map<String, List<Object?>> manipulations,
+) {
   int? quality;
   var format = 'jpg';
   for (final MapEntry(key: name, value: args) in manipulations.entries) {
     switch (name) {
       case 'width':
-        image = _width(image, args[0]! as int);
+        picture = _width(picture, _side(name, args[0]! as int));
       case 'height':
-        image = _height(image, args[0]! as int);
+        picture = _height(picture, _side(name, args[0]! as int));
       case 'fit':
-        image = _fit(
-          image,
+        final (width, height) = (args[1] as int?, args[2] as int?);
+        picture = _fit(
+          picture,
           Fit.values.byName(args[0]! as String),
-          args[1] as int?,
-          args[2] as int?,
+          width == null ? null : _side(name, width),
+          height == null ? null : _side(name, height),
         );
       case 'crop':
-        image = _crop(
-          image,
-          args[0]! as int,
-          args[1]! as int,
+        picture = _crop(
+          picture,
+          _side(name, args[0]! as int),
+          _side(name, args[1]! as int),
           CropPosition.values.byName(args[2]! as String),
         );
       case 'quality':
@@ -308,45 +457,221 @@ Uint8List convertImageSync(
       case 'format':
         format = args[0]! as String;
       case 'greyscale':
-        image = img.grayscale(image);
+        picture = picture.greyscale();
       case 'blur':
         final amount = (args[0]! as int).clamp(0, 100);
         if (amount > 0) {
-          image = img.gaussianBlur(image, radius: math.max(1, amount ~/ 2));
+          picture = picture.blur(math.max(1, amount ~/ 2));
         }
       default:
         throw ImageConversionException('Unknown manipulation [$name].');
     }
   }
-  return switch (ImageFormat.fromExtension(format)) {
-    ImageFormat.png => img.encodePng(image),
-    ImageFormat.gif => img.encodeGif(image),
-    ImageFormat.bmp => img.encodeBmp(image),
-    ImageFormat.tiff => img.encodeTiff(image),
-    // GD's default JPEG quality when none is set.
-    ImageFormat.jpg || null => img.encodeJpg(image, quality: quality ?? 75),
-  };
+  return (picture, quality, format);
 }
 
-double _aspect(img.Image image) => image.width / image.height;
+/// [size], a width or height [manipulation] asks for, when it is at least
+/// 1. `package:image` takes 0 or less as "keep the aspect ratio" when it
+/// resizes, and refuses it when it crops or encodes.
+int _side(String manipulation, int size) {
+  if (size < 1) {
+    throw ImageConversionException(
+      'A size in [$manipulation] must be at least 1, not $size.',
+    );
+  }
+  return size;
+}
+
+/// What the manipulations work on: an image's pixels ([_Pixels]), or only
+/// its size, to plan them ([_Plan]).
+abstract interface class _Picture<P extends _Picture<P>> {
+  int get width;
+
+  int get height;
+
+  /// Every frame resized to [width] x [height].
+  P resize(int width, int height);
+
+  /// The [width] x [height] of every frame at [x], [y].
+  P crop(int x, int y, int width, int height);
+
+  /// The first frame centered on a white canvas of [width] x [height].
+  P onCanvas(int width, int height);
+
+  P greyscale();
+
+  P blur(int radius);
+}
+
+/// The pixels of [image].
+final class _Pixels implements _Picture<_Pixels> {
+  _Pixels(this.image);
+
+  final img.Image image;
+
+  @override
+  int get width => image.width;
+
+  @override
+  int get height => image.height;
+
+  @override
+  _Pixels resize(int width, int height) => _Pixels(
+    img.copyResize(
+      image,
+      width: width,
+      height: height,
+      interpolation: img.Interpolation.cubic,
+    ),
+  );
+
+  @override
+  _Pixels crop(int x, int y, int width, int height) =>
+      _Pixels(img.copyCrop(image, x: x, y: y, width: width, height: height));
+
+  @override
+  _Pixels onCanvas(int width, int height) {
+    final canvas = img.Image(
+      width: width,
+      height: height,
+      numChannels: math.max(3, image.numChannels),
+    );
+    img.fill(canvas, color: img.ColorRgba8(255, 255, 255, 255));
+    return _Pixels(
+      img.compositeImage(
+        canvas,
+        image,
+        dstX: (width - image.width) ~/ 2,
+        dstY: (height - image.height) ~/ 2,
+      ),
+    );
+  }
+
+  @override
+  _Pixels greyscale() => _Pixels(img.grayscale(image));
+
+  @override
+  _Pixels blur(int radius) => _Pixels(img.gaussianBlur(image, radius: radius));
+}
+
+/// The size of an image the manipulations make, and the memory
+/// `package:image` 4.13.1 allocates for it: [frames] frames of [width] x
+/// [height] pixels of [pixelBytes] bytes each. Each image made past
+/// [maxPixels], counted as the decoded image is (pixels of 8-bit RGBA),
+/// is refused with [ImageTooLargeException] before it is allocated.
+final class _Plan implements _Picture<_Plan> {
+  _Plan(
+    this.width,
+    this.height, {
+    required this.frames,
+    required this.pixelBytes,
+    required this.convertedBytes,
+    required this.maxPixels,
+  });
+
+  /// The plan of [image], held to [maxPixels].
+  factory _Plan.of(img.Image image, int maxPixels) {
+    final bytes = image.data!.lengthInBytes / (image.width * image.height);
+    return _Plan(
+      image.width,
+      image.height,
+      frames: image.numFrames,
+      pixelBytes: bytes,
+      // greyscale and gaussianBlur convert a palette image to its
+      // palette's channels.
+      convertedBytes: image.hasPalette
+          ? image.numChannels * image.bitsPerChannel / 8
+          : bytes,
+      maxPixels: maxPixels,
+    );
+  }
+
+  @override
+  final int width;
+
+  @override
+  final int height;
+
+  final int frames;
+
+  final double pixelBytes;
+
+  /// [pixelBytes] once greyscale or blur has converted a palette.
+  final double convertedBytes;
+
+  final int maxPixels;
+
+  /// The image [made] next, refused past [maxPixels].
+  _Plan _made(_Plan made) {
+    final area = made.width.toDouble() * made.height * made.frames;
+    final counted = area * math.max(1, made.pixelBytes / 4);
+    if (counted > maxPixels) {
+      final memory = counted > area
+          ? ', which take as much memory as ${counted.toStringAsFixed(0)} '
+                'pixels of 8-bit RGBA'
+          : '';
+      throw ImageTooLargeException(
+        'The conversion would make an image of ${made.width} x '
+        '${made.height} pixels'
+        '${made.frames > 1 ? ' in ${made.frames} frames' : ''}$memory, past '
+        'the limit of $maxPixels pixels (MEDIA_MAX_IMAGE_PIXELS); it was not '
+        'converted.',
+      );
+    }
+    return made;
+  }
+
+  _Plan _with(
+    int width,
+    int height, {
+    int? frames,
+    double? pixelBytes,
+    double? convertedBytes,
+  }) => _Plan(
+    width,
+    height,
+    frames: frames ?? this.frames,
+    pixelBytes: pixelBytes ?? this.pixelBytes,
+    convertedBytes: convertedBytes ?? this.convertedBytes,
+    maxPixels: maxPixels,
+  );
+
+  @override
+  _Plan resize(int width, int height) => _made(_with(width, height));
+
+  // copyCrop makes no image larger than the one it cuts, already held.
+  @override
+  _Plan crop(int x, int y, int width, int height) => _with(width, height);
+
+  // A canvas of 8-bit RGB or RGBA, of one frame: a pixel counts as one.
+  @override
+  _Plan onCanvas(int width, int height) =>
+      _made(_with(width, height, frames: 1, pixelBytes: 4, convertedBytes: 4));
+
+  @override
+  _Plan greyscale() => _made(_with(width, height, pixelBytes: convertedBytes));
+
+  // gaussianBlur converts a palette too, and works on a copy of each frame
+  // of the same size.
+  @override
+  _Plan blur(int radius) =>
+      _made(_with(width, height, pixelBytes: convertedBytes));
+}
+
+double _aspect(_Picture<Object?> picture) => picture.width / picture.height;
 
 /// spatie/image's `width()`: the height follows the aspect ratio.
-img.Image _width(img.Image image, int width) =>
-    _resize(image, width, math.max(1, (width / _aspect(image)).round()));
+P _width<P extends _Picture<P>>(P picture, int width) =>
+    _resize(picture, width, math.max(1, (width / _aspect(picture)).round()));
 
 /// spatie/image's `height()`: the width follows the aspect ratio.
-img.Image _height(img.Image image, int height) =>
-    _resize(image, math.max(1, (height * _aspect(image)).round()), height);
+P _height<P extends _Picture<P>>(P picture, int height) =>
+    _resize(picture, math.max(1, (height * _aspect(picture)).round()), height);
 
-img.Image _resize(img.Image image, int width, int height) =>
-    width == image.width && height == image.height
-    ? image
-    : img.copyResize(
-        image,
-        width: width,
-        height: height,
-        interpolation: img.Interpolation.cubic,
-      );
+P _resize<P extends _Picture<P>>(P picture, int width, int height) =>
+    width == picture.width && height == picture.height
+    ? picture
+    : picture.resize(width, height);
 
 /// spatie/image's `Fit::calculateSize()` and `Size::resize()`.
 (int, int) _size(
@@ -389,7 +714,7 @@ img.Image _resize(img.Image image, int width, int height) =>
       : dominantWidth;
 }
 
-img.Image _fit(img.Image image, Fit fit, int? width, int? height) {
+P _fit<P extends _Picture<P>>(P image, Fit fit, int? width, int? height) {
   final desiredWidth = width ?? image.width;
   final desiredHeight = height ?? image.height;
   switch (fit) {
@@ -442,7 +767,7 @@ img.Image _fit(img.Image image, Fit fit, int? width, int? height) {
 
 /// spatie/image's `resizeCanvas()` centered: [image] on a white canvas of
 /// [width] × [height], cut where it is larger.
-img.Image _canvas(img.Image image, int width, int height) {
+P _canvas<P extends _Picture<P>>(P image, int width, int height) {
   if (image.width == width && image.height == height) {
     return image;
   }
@@ -450,22 +775,16 @@ img.Image _canvas(img.Image image, int width, int height) {
   if (cut.width == width && cut.height == height) {
     return cut;
   }
-  final canvas = img.Image(
-    width: width,
-    height: height,
-    numChannels: math.max(3, cut.numChannels),
-  );
-  img.fill(canvas, color: img.ColorRgba8(255, 255, 255, 255));
-  return img.compositeImage(
-    canvas,
-    cut,
-    dstX: (width - cut.width) ~/ 2,
-    dstY: (height - cut.height) ~/ 2,
-  );
+  return cut.onCanvas(width, height);
 }
 
 /// spatie/image's `crop()` with its `calculateCropOffsets()`.
-img.Image _crop(img.Image image, int width, int height, CropPosition position) {
+P _crop<P extends _Picture<P>>(
+  P image,
+  int width,
+  int height,
+  CropPosition position,
+) {
   final w = math.min(width, image.width);
   final h = math.min(height, image.height);
   final dx = image.width - w;
@@ -481,5 +800,5 @@ img.Image _crop(img.Image image, int width, int height, CropPosition position) {
     CropPosition.bottom => (dx ~/ 2, dy),
     CropPosition.bottomRight => (dx, dy),
   };
-  return img.copyCrop(image, x: x, y: y, width: w, height: h);
+  return image.crop(x, y, w, h);
 }

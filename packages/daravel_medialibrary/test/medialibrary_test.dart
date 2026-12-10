@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -216,6 +217,120 @@ void main() {
         stored('${media.id}/conversions/q-preview.jpg').existsSync(),
         isTrue,
       );
+    });
+  });
+
+  test('the image limits are read from MEDIA_MAX_IMAGE_PIXELS, '
+      'MEDIA_MAX_IMAGE_FRAMES and MEDIA_MAX_CONCURRENT_CONVERSIONS', () {
+    final defaults = MediaLibraryConfig.fromEnv(Env.fromMap(const {}));
+    expect(defaults.maxImagePixels, 40000000);
+    expect(defaults.maxImageFrames, 1000);
+    expect(defaults.maxConcurrentConversions, 2);
+    final set = MediaLibraryConfig.fromEnv(
+      Env.fromMap(const {
+        'MEDIA_MAX_IMAGE_PIXELS': '50000',
+        'MEDIA_MAX_IMAGE_FRAMES': '3',
+        'MEDIA_MAX_CONCURRENT_CONVERSIONS': '1',
+      }),
+    );
+    expect(set.maxImagePixels, 50000);
+    expect(set.maxImageFrames, 3);
+    expect(set.maxConcurrentConversions, 1);
+    expect(set.toMap(), {
+      ...defaults.toMap(),
+      'max_image_pixels': 50000,
+      'max_image_frames': 3,
+      'max_concurrent_conversions': 1,
+    });
+    for (final key in [
+      'MEDIA_MAX_IMAGE_PIXELS',
+      'MEDIA_MAX_IMAGE_FRAMES',
+      'MEDIA_MAX_CONCURRENT_CONVERSIONS',
+    ]) {
+      expect(
+        () => MediaLibraryConfig.fromEnv(Env.fromMap({key: '0'})),
+        throwsA(
+          isA<ConfigException>().having(
+            (e) => e.message,
+            'message',
+            contains(key),
+          ),
+        ),
+        reason: key,
+      );
+    }
+  });
+
+  test('an image past MEDIA_MAX_IMAGE_PIXELS is stored without '
+      'conversions', () async {
+    final app = await migrated({'MEDIA_MAX_IMAGE_PIXELS': '4000000'});
+    await app.run(() async {
+      final post = await Post.definition.query().create({'title': 'L'});
+      // 3 000 x 2 000 is 6 million pixels. As with any conversion that
+      // fails, the add fails and the original stays stored.
+      await expectLater(
+        post
+            .addMediaFromBytes(jpeg(3000, 2000), fileName: 'big.jpg')
+            .toMediaCollection(),
+        throwsA(isA<ImageTooLargeException>()),
+      );
+      final refused = (await Media.query().first())!;
+      expect(stored('${refused.id}/big.jpg').existsSync(), isTrue);
+      expect(refused.generatedConversions, isEmpty);
+      expect(folder('${refused.id}/conversions').existsSync(), isFalse);
+    });
+  });
+
+  test('an animation past MEDIA_MAX_IMAGE_FRAMES is stored without '
+      'conversions', () async {
+    final app = await migrated({'MEDIA_MAX_IMAGE_FRAMES': '2'});
+    await app.run(() async {
+      final post = await Post.definition.query().create({'title': 'F'});
+      final animation = img.Image(width: 20, height: 20)
+        ..addFrame(img.Image(width: 20, height: 20))
+        ..addFrame(img.Image(width: 20, height: 20));
+      await expectLater(
+        post
+            .addMediaFromBytes(img.encodeGif(animation), fileName: 'a.gif')
+            .toMediaCollection(),
+        throwsA(
+          isA<ImageTooLargeException>().having(
+            (e) => e.message,
+            'message',
+            contains('MEDIA_MAX_IMAGE_FRAMES'),
+          ),
+        ),
+      );
+      final refused = (await Media.query().first())!;
+      expect(stored('${refused.id}/a.gif').existsSync(), isTrue);
+      expect(refused.generatedConversions, isEmpty);
+    });
+  });
+
+  test('conversions run MEDIA_MAX_CONCURRENT_CONVERSIONS at a time', () async {
+    final app = await migrated({'MEDIA_MAX_CONCURRENT_CONVERSIONS': '1'});
+    await app.run(() async {
+      final post = await Post.definition.query().create({'title': 'C'});
+      var most = 0;
+      final sampler = Timer.periodic(const Duration(milliseconds: 1), (_) {
+        if (activeImageConversions > most) {
+          most = activeImageConversions;
+        }
+      });
+      try {
+        final added = await Future.wait([
+          for (var i = 0; i < 4; i++)
+            post
+                .addMediaFromBytes(jpeg(2000, 2000), fileName: 'ok$i.jpg')
+                .toMediaCollection(),
+        ]);
+        for (final media in added) {
+          expect(media.generatedConversions, {'thumb': true, 'preview': true});
+        }
+      } finally {
+        sampler.cancel();
+      }
+      expect(most, 1);
     });
   });
 

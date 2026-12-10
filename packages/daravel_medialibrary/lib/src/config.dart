@@ -12,11 +12,26 @@ final class MediaLibraryConfig implements ConfigSection {
     this.prefix = '',
     this.versionUrls = false,
     this.disallowedExtensions = defaultDisallowedExtensions,
+    this.maxImagePixels = defaultMaxImagePixels,
+    this.maxImageFrames = defaultMaxImageFrames,
+    this.maxConcurrentConversions = defaultMaxConcurrentConversions,
   });
 
   /// The settings in `MEDIA_*`.
+  ///
+  /// `MEDIA_MAX_IMAGE_PIXELS`, `MEDIA_MAX_IMAGE_FRAMES` or
+  /// `MEDIA_MAX_CONCURRENT_CONVERSIONS` below 1 stops the boot with a
+  /// [ConfigException].
   factory MediaLibraryConfig.fromEnv(Env env) {
     final queue = env.maybeString('MEDIA_QUEUE');
+    int atLeastOne(String key, int fallback) {
+      final value = env.integer(key, fallback);
+      if (value < 1) {
+        throw ConfigException('$key must be at least 1, not $value.');
+      }
+      return value;
+    }
+
     return MediaLibraryConfig(
       diskName: env.string('MEDIA_DISK', 'public'),
       maxFileSize: env.integer('MEDIA_MAX_FILE_SIZE', 10 * 1024 * 1024),
@@ -27,6 +42,18 @@ final class MediaLibraryConfig implements ConfigSection {
       ),
       prefix: env.string('MEDIA_PREFIX', ''),
       versionUrls: env.boolean('MEDIA_VERSION_URLS', false),
+      maxImagePixels: atLeastOne(
+        'MEDIA_MAX_IMAGE_PIXELS',
+        defaultMaxImagePixels,
+      ),
+      maxImageFrames: atLeastOne(
+        'MEDIA_MAX_IMAGE_FRAMES',
+        defaultMaxImageFrames,
+      ),
+      maxConcurrentConversions: atLeastOne(
+        'MEDIA_MAX_CONCURRENT_CONVERSIONS',
+        defaultMaxConcurrentConversions,
+      ),
     );
   }
 
@@ -65,6 +92,50 @@ final class MediaLibraryConfig implements ConfigSection {
   /// Extensions refused whatever the collection accepts.
   final List<String> disallowedExtensions;
 
+  /// [maxImagePixels] by default: 40 million, a 7 680 x 5 200 photo. The
+  /// photos of a 24 or 33 MP camera fit; the full-size photos of a 45 MP
+  /// camera, or a phone's 48 MP mode, need it raised. The limit bounds the
+  /// buffers of the decoded image; metadata has limits of its own (16 MiB
+  /// counted for each frame, 65 536 directory entries). Converting one
+  /// image at this limit peaked at 470 MiB at most in measurements with
+  /// `package:image` 4.13.1 (a deflate-compressed TIFF; a baseline 40 MP
+  /// JPEG at 130 MiB), and at 592 MiB with its metadata at those limits
+  /// too.
+  static const int defaultMaxImagePixels = 40000000;
+
+  /// [maxImageFrames] by default: 40 seconds of animation at 25 frames a
+  /// second.
+  static const int defaultMaxImageFrames = 1000;
+
+  /// [maxConcurrentConversions] by default: two of the framework's
+  /// `Concurrency` workers (at most four by default) busy with images, the
+  /// others free for the application's own tasks.
+  static const int defaultMaxConcurrentConversions = 2;
+
+  /// The most pixels an image may declare for its conversions to run
+  /// (`MEDIA_MAX_IMAGE_PIXELS`), read from the file's header before
+  /// anything is decoded, and counted as 8-bit RGBA, 4 bytes each: width x
+  /// height, times the frames of an animation, the pages of a TIFF added
+  /// up, and a pixel that decodes to more than 4 bytes counts as its bytes
+  /// over 4 (a 16-bit RGBA PNG twice, a 32-bit RGBA TIFF four times, a
+  /// 64-bit float one 32 times); a pixel of fewer counts as one. The buffer
+  /// a TIFF is decoded into, a strip or a tile at a time, is held to it
+  /// too, and so is each image a conversion makes, resized, cut or on a
+  /// canvas, before it is made. A larger image is refused with
+  /// `ImageTooLargeException`. A PNG of one megabyte can declare
+  /// 16 000 x 16 000 pixels, a gigabyte once decoded; one of 159 bytes and
+  /// 1 x 40 000 pixels, resized to a width of 100, 100 x 4 000 000.
+  final int maxImagePixels;
+
+  /// The most frames an image may hold for its conversions to run
+  /// (`MEDIA_MAX_IMAGE_FRAMES`), read from its header as well.
+  final int maxImageFrames;
+
+  /// How many conversions an isolate runs at once
+  /// (`MEDIA_MAX_CONCURRENT_CONVERSIONS`); the others wait their turn.
+  /// With `serve --isolates=N` each isolate has its own count.
+  final int maxConcurrentConversions;
+
   @override
   String get key => 'media_library';
 
@@ -77,5 +148,8 @@ final class MediaLibraryConfig implements ConfigSection {
     'prefix': prefix,
     'version_urls': versionUrls,
     'disallowed_extensions': disallowedExtensions,
+    'max_image_pixels': maxImagePixels,
+    'max_image_frames': maxImageFrames,
+    'max_concurrent_conversions': maxConcurrentConversions,
   };
 }

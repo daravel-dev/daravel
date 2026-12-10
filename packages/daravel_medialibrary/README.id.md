@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:d0bf1f079da6 -->
+<!-- source: README.md sha256:39010714ecf1 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_medialibrary
@@ -71,8 +71,14 @@ void apiRoutes(Router router) {
   `<id>/conversions/<file>-<konversi>.jpg`: Laravel dan Daravel saling
   membaca, menyajikan, dan menghapus media satu sama lain.
 - Konversi dengan aturan resize Spatie (`width`, `height`, `fit`, `crop`)
-  di isolate terpisah, JPEG secara default, rotasi EXIF diterapkan;
-  konversi di queue berjalan sebagai job.
+  di worker dari pool `Concurrency` milik framework, JPEG secara default,
+  rotasi EXIF diterapkan; konversi di queue berjalan sebagai job. Gambar di
+  atas 40 juta piksel, dihitung sebagai RGBA 8-bit, atau dengan metadata
+  lebih dari 16 MiB yang dihitung untuk setiap frame, ditolak dari
+  header-nya sebelum di-decode, begitu pula konversi yang akan membuat
+  gambar lebih besar, dan secara default satu isolate menjalankan paling
+  banyak dua konversi sekaligus (`MEDIA_MAX_IMAGE_PIXELS`,
+  `MEDIA_MAX_CONCURRENT_CONVERSIONS`).
 - Collection satu file, MIME type yang diterima, batas ukuran, serta
   pembersihan nama file dan ekstensi terlarang seperti Spatie
   (`shell.php.jpg`).
