@@ -21,6 +21,38 @@ match Laravel more closely.
 
 ### Fixed
 
+## 1.28.1
+
+A patch: fixes only, and no new public name. Upgrade an application
+served with several isolates (`APP_ISOLATES` above 1, or `dartisan serve
+--isolates`): when one worker failed to start while others became ready,
+the ready ones kept serving on the port and kept the process running
+after the start had failed; they are now stopped, and the server ends
+and frees the port (`dartisan serve` with exit code 1). That fix also
+changes what happens when the replacements of a crashed worker keep
+dying before they are ready without reporting an error (an uncaught
+asynchronous error, `Isolate.exit`): the supervisor now reaches its
+crash-loop limit and exits, where it kept retrying with one worker
+fewer, and a rolling restart reports such a replacement as `failed` at
+once instead of `timedOut` (see the entry under Fixed). The other fixes
+are in `dartisan`. A project from `dartisan new` passes the format step
+of the CI workflow it writes, and that workflow keeps the SQLite library
+between runs and retries its download; run `dart format .` in a project
+made before, and copy the three new steps into its workflow if you want
+them. `dartisan build` explains a failed download of that library. The
+`validate()` of a `dartisan client:flutter` input with a file field
+checks the file, and an input with an optional file field compiles;
+regenerate the client to get both.
+
+### Fixed
+
+- `dartisan client:flutter`: `validate()` of an input with a required file field always failed with the file's `required` message, because it checked `toJson()`, which leaves the files out of the body; it now checks each file field's `http.MultipartFile`. `min`, `max`, `between` and `size` on a file field count kilobytes, as on the server, with its "kilobytes" message, instead of always failing with the "characters" message. Regenerate the client to get the fix (#347).
+- `dartisan client:flutter`: an input with an optional file field now compiles under the generated `pubspec.yaml`, which allows Dart 3.6: its `files` getter used null-aware elements (`?doc`), which need Dart 3.8, and now uses `if (doc case final doc?) doc` (#347).
+- `dartisan new` writes every Dart file of the `api` and `minimal` templates as `dart format` lays it out, so the format step of the CI workflow it writes (`dart format --output=none --set-exit-if-changed .`) passes on a new project: five files of a new `api` project and two of a new `minimal` project were changed by it (the user model, the database seeder and three tests). A project created before is put right with `dart format .`.
+- `dartisan make:model` writes the `casts:` map of a new model on one line, as `dart format` lays it out.
+- The `.github/workflows/ci.yml` that `dartisan new` writes failed now and then in `dart test` for no fault of the change under test: `package:sqlite3`'s build hook downloads the SQLite library from GitHub on the first Dart run of a fresh checkout, which on a hosted runner is every run, once and without a retry, so a transient error (`Unexpected response code: 618 jwt:expired`) failed the step. The workflow now keeps the downloaded library between runs in the Actions cache (`actions/cache/restore` and `actions/cache/save` pinned to a commit, keyed on the runner's OS, its architecture and `pubspec.lock`; the hook checks a restored library's SHA-256 before using it), and runs the hook once right after `dart pub get`, retrying a failed download once 10 seconds later. An existing application can copy those three steps into its own workflow. `dartisan build` now also explains the `This failed (attepted to download ...)` error of `package:sqlite3`, which it prints when the connection fails and, from 3.9.1, for an HTTP error status too, not only the hash mismatch that earlier versions report for an error status. (#534)
+- Supervisor (`serve` with several isolates): when a worker failed to start (its boot or bind failed, it exited before it was ready, or it was not ready within the ready timeout) while others became ready, `Supervisor.start()` now stops the workers that did become ready, as `stop()` does, and completes `done` before it throws the failure; `Application.serveWith` then also shuts down its main isolate application when supervisor hooks kept it (a failure of that shutdown is logged, and the start failure is still what it throws), so `serveWith` (and `dartisan serve`, with exit code 1) ends with nothing left listening on the port, and neither the workers nor that application keep the process running. A worker that exits before it is ready without reporting an error (an uncaught asynchronous error, `Isolate.exit`) now fails its start at once instead of after the ready timeout (30 s by default). This also applies to replacement workers: such a death counts as a crash at once, as a replacement that fails with an error already did, so a worker whose replacements keep dying this way reaches the crash-loop limit (`maxCrashesPerMinute`, 5 by default) and the supervisor exits with code 1 in about 15 s, where it used to keep retrying with one worker fewer; and a rolling restart reports such a replacement as `failed` at once instead of `timedOut` after the round's ready timeout (in `WorkersRestarted` too). Before, the ready workers kept serving on the port after the failed start, their calls to the coordinator (throttling, the `process` cache) timed out once `serveWith` had closed it, and their isolates kept the process running (#442).
+
 ## 1.28.0
 
 These are the notes of everything since 1.27.15, the three release candidates included (1.28.0-rc.1, 1.28.0-rc.2 and 1.28.0-rc.3). To upgrade, name `^1.28.0` in `pubspec.yaml` for `daravel` and for every other Daravel package the application uses. Every package of 1.28 requires Dart 3.14 or later.
