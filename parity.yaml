@@ -388,6 +388,7 @@ sections:
       - { php: "response()->streamJson(['data' => $query->cursor()])", dart: "Response.stream(query.streamJson(), contentType: 'application/json')", symbol: QueryBuilder.streamJson, note: "The rows as the bytes of one JSON array, a page at a time, without building models; or `Response.streamJson(query.lazy(), wrap: 'data')`." }
       - { php: "->toSql() / toRawSql()", dart: ".toSql() / .toRawSql()", symbol: QueryBuilder.toRawSql }
       - { php: "->selectSub($query, 'alias')", dart: ".selectSub(query, 'alias')", symbol: QueryBuilder.selectSub }
+      - { php: "->whereNested(fn ($q) => ..., 'or')", dart: ".whereNested((q) => ..., 'or')", symbol: QueryBuilder.whereNested, note: "where(closure) builds the same group, as in Laravel; the typed callback needs no parameter type under strict-inference. A group without a condition adds nothing." }
 
   - name: Schema & migrations
     symbols:
