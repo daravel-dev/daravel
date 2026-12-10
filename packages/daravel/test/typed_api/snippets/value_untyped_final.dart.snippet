@@ -1,0 +1,9 @@
+// expect: inference_failure_on_function_invocation @7
+import 'package:daravel/daravel.dart';
+
+// Issue #672: with final and no type argument, T of value<T> has nothing
+// to be inferred from; a declared type or value<String> gives it one.
+Future<void> value(int id) async {
+  final title = await DB.table('posts').where('id', id).value('title');
+  print(title);
+}

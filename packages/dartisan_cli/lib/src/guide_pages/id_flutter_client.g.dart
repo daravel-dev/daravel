@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/flutter-client.md`.
 const String pageIdFlutterClient =
-    r'''<!-- source: flutter-client.md sha256:de1b38a733fe -->
+    r'''<!-- source: flutter-client.md sha256:8e9761d850af -->
 # Client Flutter
 
 `dartisan client:flutter` menghasilkan paket client Dart bertipe dari route
@@ -109,15 +109,16 @@ translator server saat client dihasilkan, dengan `attributes()` dan
 `messages()` milik form request, jadi bunyinya persis seperti 422 yang akan
 dikirim server. Semantik rule-nya juga disalin dari server. Semantik itu
 mencakup nilai kosong, `nullable`, `sometimes`, dan `bail`, dan `min`/`max`
-memilih pesan string, numerik, atau array berdasarkan tipe nilainya, seperti
-di server. Test generator menjalankan keduanya pada input yang sama dan
-mengharapkan pesan yang sama.
+memilih pesan string, numerik, array, atau file berdasarkan tipe nilainya,
+seperti di server. Field file diperiksa pada `http.MultipartFile`-nya, dan
+rule ukurannya dihitung dalam kilobyte. Test generator menjalankan keduanya
+pada input yang sama dan mengharapkan pesan yang sama.
 
-Rule yang butuh server, seperti `unique`, `exists`, tanggal, file, closure,
-dan rule wildcard (`tags.*`), tidak disertakan. Kelas input mencantumkannya
-("Checked by the server only"), begitu pula output command-nya. Server
-tetap menjadi penentu: client yang lolos tetap bisa mendapat 422 bila,
-misalnya, email-nya sudah dipakai.
+Rule yang butuh server, seperti `unique`, `exists`, tanggal, tipe file,
+closure, dan rule wildcard (`tags.*`), tidak disertakan. Kelas input
+mencantumkannya ("Checked by the server only"), begitu pula output
+command-nya. Server tetap menjadi penentu: client yang lolos tetap bisa
+mendapat 422 bila, misalnya, email-nya sudah dipakai.
 
 `confirmed` membandingkan dua field, jadi validator satu field melewatinya
 kecuali Anda memberikan nilai lainnya: `validatePassword(value,

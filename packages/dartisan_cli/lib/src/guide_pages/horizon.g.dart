@@ -38,15 +38,14 @@ the dashboard.
 dart pub add daravel_horizon      # or: dartisan pub:add horizon
 ```
 
-`daravel_horizon` comes with 1.28. Until 1.28.0 is out it is on pub.dev as
-a release candidate only: name `^1.28.0-rc.3` for it, for `daravel` and for
-every other Daravel package the application uses.
+`daravel_horizon` comes with 1.28.0: name the same version for it, for
+`daravel` and for every other Daravel package the application uses.
 
 ```yaml
 dependencies:
-  daravel: ^1.28.0-rc.3
-  daravel_horizon: ^1.28.0-rc.3
-  dartisan_cli: ^1.28.0-rc.3
+  daravel: ^1.28.0
+  daravel_horizon: ^1.28.0
+  dartisan_cli: ^1.28.0
 ```
 
 `withHorizon` registers the supervisors, the store and the dashboard, and

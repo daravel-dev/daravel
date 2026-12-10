@@ -4,7 +4,7 @@
 //
 //   plugins:
 //     daravel_lints_plugin:
-//       version: ^1.27.0
+//       version: ^1.28.0
 //       diagnostics:
 //         prefer_sql_identifier: true   # an opt-in rule
 //

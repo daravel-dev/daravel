@@ -1,3 +1,0 @@
-### Fixed
-
-- Horizon's failed job page and its forget command look a failed job up through `DatabaseFailedJobProvider.find` and `forget`, as `queue:retry` and `queue:forget` do, so the fix published in 1.27.8 holds for them too: a value is compared with the integer `id` column only when it is a row id (an `int`, or text an `int` writes back exactly: `'123'`, not `'0123'` or `'+123'`), and with `uuid` always, as Laravel's `DatabaseUuidFailedJobProvider` does, so a UUID starting with digits (`123abc00-…`) neither fails with a database error on PostgreSQL nor, on MySQL and MariaDB, finds or deletes the failed job whose id is its leading digits.

@@ -29,6 +29,20 @@ Map<String, Object> signupRules({bool serverOnly = true}) => {
   'tags.*': 'string',
 };
 
+/// The rules of `POST /api/avatar`: a file field and a text field.
+const Map<String, Object> avatarRules = {
+  'avatar': 'required|file|max:100',
+  'caption': 'nullable|string',
+};
+
+/// The rules of `POST /api/documents`: optional files with size rules.
+const Map<String, Object> documentRules = {
+  'title': 'required|string',
+  'scan': 'sometimes|file|size:2',
+  'doc': 'nullable|file|between:1,3',
+  'thumb': 'nullable|file|min:1',
+};
+
 const Map<String, String> signupAttributes = {'email': 'email address'};
 const Map<String, String> signupMessages = {'name.min': 'Name is too short.'};
 
@@ -132,7 +146,16 @@ void routes(Router r) {
         });
       })
       .name('accounts.avatar')
-      .rules({'avatar': 'required|file|max:100', 'caption': 'nullable|string'});
+      .rules(avatarRules);
+  r
+      .post('/documents', (request) async {
+        return Response.json({
+          for (final key in ['scan', 'doc', 'thumb'])
+            key: (await request.file(key))?.size,
+        });
+      })
+      .name('documents.store')
+      .rules(documentRules);
   r
       .get(
         '/tags',
@@ -296,7 +319,7 @@ void main() {
     expect(api, contains('defaultValue('));
     // A one-segment name is a method on the client itself.
     expect(api, contains('Future<List<TagsItem>> tags('));
-    expect(client.operations, 13);
+    expect(client.operations, 14);
   });
 
   test('typed signatures from rules, path constraints and responses', () {
@@ -423,6 +446,52 @@ void main() {
     expect(client.notes, contains(contains('server-only rules')));
   });
 
+  test('a file field is validated as the file, its size in kilobytes', () {
+    final inputs = file('lib/src/inputs.dart');
+    final avatar = inputs.substring(
+      inputs.indexOf('/// Input of `POST /api/avatar`'),
+    );
+    // validate() sees the file, which toJson() (the body) leaves out.
+    expect(
+      avatar,
+      contains(
+        'validate() => validateAll(rules, {\n'
+        '        ...toJson(),\n'
+        "        'avatar': avatar,\n"
+        '      });',
+      ),
+    );
+    // `max:100` on a file: the server's kilobytes message.
+    expect(
+      avatar,
+      contains(
+        "'file': 'The avatar field must not be greater than 100 kilobytes.'",
+      ),
+    );
+    expect(avatar, contains('Checked by the server only: `avatar`: file.'));
+    // Optional files: left out when null, in code Dart 3.6 compiles (no
+    // null-aware elements), in the parts and in what validate() checks.
+    final documents = inputs.substring(
+      inputs.indexOf('/// Input of `POST /api/documents`'),
+    );
+    expect(documents, contains('        if (doc case final doc?) doc,\n'));
+    expect(documents, contains("        if (doc != null) 'doc': doc,\n"));
+    expect(documents, isNot(contains('?doc')));
+    expect(
+      documents,
+      allOf(
+        contains("'file': 'The scan field must be 2 kilobytes.'"),
+        contains("'file': 'The doc field must be between 1 and 3 kilobytes.'"),
+        contains("'file': 'The thumb field must be at least 1 kilobytes.'"),
+      ),
+    );
+    // Fields without a file keep their messages as they were.
+    expect(
+      inputs.substring(0, inputs.indexOf(avatar)),
+      isNot(contains("'file':")),
+    );
+  });
+
   test('state adapters: providers, cubits, blocs and their dependencies', () {
     expect(
       file('pubspec.yaml'),
@@ -540,8 +609,11 @@ void main() {
         await writeClient(client, dir.path);
         await File(p.join(dir.path, 'bin', 'parity.dart'))
             .create(recursive: true);
-        await File(p.join(dir.path, 'bin', 'parity.dart'))
-            .writeAsString(_program);
+        await File(p.join(dir.path, 'bin', 'parity.dart')).writeAsString(
+          '$_program\n'
+          'const List<List<int?>> documentCases = '
+          '${jsonEncode(_documentCases)};\n',
+        );
       });
 
       tearDownAll(() async {
@@ -673,6 +745,62 @@ void main() {
         ]);
         expect(out['ws'], 'joined lobby');
         expect(out['avatar'], {'size': 3, 'caption': 'hi'});
+        // A file input validates against the file, as the server does.
+        final avatars = out['avatarValidate']! as List<Object?>;
+        final avatarCases = <Map<String, Object?>>[
+          {
+            'avatar': UploadedFile.fake.withContent('a.png', [1, 2, 3]),
+          },
+          {'avatar': UploadedFile.fake.create('a.png', kilobytes: 100)},
+          {
+            'avatar': UploadedFile.fake.withContent(
+              'a.png',
+              List.filled(100 * 1024 + 1, 0),
+            ),
+          },
+          {'caption': 'hi'},
+        ];
+        for (var i = 0; i < avatarCases.length; i++) {
+          final server = await Validator(avatarCases[i], avatarRules).run();
+          expect(avatars[i], server, reason: 'avatar case $i');
+        }
+        expect(avatars.take(2), everyElement(isEmpty));
+        expect(avatars[2], {
+          'avatar': [
+            'The avatar field must not be greater than 100 kilobytes.',
+          ],
+        });
+        expect(avatars[3], {
+          'avatar': ['The avatar field is required.'],
+        });
+        expect(out['avatarField'], [
+          'The avatar field is required.',
+          null,
+          'The avatar field must not be greater than 100 kilobytes.',
+        ]);
+        // Optional files: absent ones are skipped, min, between and size
+        // count kilobytes; the same messages as the server.
+        final documents = out['documentsValidate']! as List<Object?>;
+        expect(documents, hasLength(_documentCases.length));
+        for (var i = 0; i < _documentCases.length; i++) {
+          final server = await Validator({
+            'title': 't',
+            for (final (j, key) in ['scan', 'doc', 'thumb'].indexed)
+              if (_documentCases[i][j] case final length?)
+                key: UploadedFile.fake.withContent(
+                  '$key.pdf',
+                  List.filled(length, 0),
+                ),
+          }, documentRules).run();
+          expect(documents[i], server, reason: 'document case $i');
+        }
+        expect(documents.take(2), everyElement(isEmpty));
+        expect(documents[2], {
+          'scan': ['The scan field must be 2 kilobytes.'],
+          'doc': ['The doc field must be between 1 and 3 kilobytes.'],
+          'thumb': ['The thumb field must be at least 1 kilobytes.'],
+        });
+        expect(out['documents'], {'scan': null, 'doc': 1024, 'thumb': null});
         expect(out['report'], [
           [1, 2, 3, 4],
           'laporan é.xlsx',
@@ -705,6 +833,15 @@ void main() {
         : 'set DARAVEL_E2E=1 to run (pub get + analyze + run, ~40 s)',
   );
 }
+
+/// File lengths in bytes of `scan`, `doc` and `thumb` (`null`: absent),
+/// at and around their kilobyte bounds.
+const List<List<int?>> _documentCases = [
+  [null, null, null],
+  [2048, 1024, 1024],
+  [2049, 3 * 1024 + 1, 1023],
+  [2047, 3 * 1024, 5000],
+];
 
 /// Inputs covering each client-checkable rule, valid and invalid.
 List<Map<String, Object?>> _cases() => [
@@ -773,6 +910,9 @@ import 'package:riverpod/riverpod.dart';
 Future<void> main(List<String> args) async {
   final cases = (jsonDecode(File(args[0]).readAsStringSync()) as List<Object?>)
       .cast<Map<String, Object?>>();
+  http.MultipartFile? part(String key, int? length) => length == null
+      ? null
+      : http.MultipartFile.fromBytes(key, List.filled(length, 1), filename: '$key.pdf');
   final out = <String, Object?>{
     'validate': [
       for (final data in cases) validateAll(AccountsSignupInput.rules, data),
@@ -786,6 +926,39 @@ Future<void> main(List<String> args) async {
       password: 'Secret123',
       passwordConfirmation: 'Secret124',
     ).validate()['password'],
+    'avatarValidate': [
+      for (final length in [3, 100 * 1024, 100 * 1024 + 1])
+        AccountsAvatarInput(
+          avatar: http.MultipartFile.fromBytes(
+            'avatar',
+            List.filled(length, 1),
+            filename: 'a.png',
+          ),
+          caption: 'hi',
+        ).validate(),
+      validateAll(AccountsAvatarInput.rules, {'caption': 'hi'}),
+    ],
+    'documentsValidate': [
+      for (final [scan, doc, thumb] in documentCases)
+        DocumentsStoreInput(
+          title: 't',
+          scan: part('scan', scan),
+          doc: part('doc', doc),
+          thumb: part('thumb', thumb),
+        ).validate(),
+    ],
+    'avatarField': [
+      for (final length in [null, 3, 100 * 1024 + 1])
+        AccountsAvatarInput.validateAvatar(
+          length == null
+              ? null
+              : http.MultipartFile.fromBytes(
+                  'avatar',
+                  List.filled(length, 1),
+                  filename: 'a.png',
+                ),
+        ),
+    ],
   };
 
   final api = AppClient(baseUrl: args[1]);
@@ -835,6 +1008,10 @@ Future<void> main(List<String> args) async {
   out['avatar'] = await api.accounts.avatar(
     avatar: http.MultipartFile.fromBytes('avatar', [1, 2, 3], filename: 'a.png'),
     caption: 'hi',
+  );
+  out['documents'] = await api.documents.store(
+    title: 't',
+    doc: part('doc', 1024),
   );
   await api.accounts.destroy(3);
   final report = await api.reports.download(4);

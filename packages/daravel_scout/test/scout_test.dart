@@ -60,6 +60,21 @@ final class FullText extends Model with Searchable {
   List<String> get searchUsingFullText => const ['body'];
 }
 
+final class NoColumns extends Model with Searchable {
+  static final ModelDefinition<NoColumns> definition =
+      ModelDefinition<NoColumns>(
+        table: 'posts',
+        factory: NoColumns.new,
+        timestamps: false,
+      );
+
+  @override
+  ModelDefinition<NoColumns> get modelDefinition => definition;
+
+  @override
+  Map<String, Object?> toSearchableArray() => const {};
+}
+
 void main() {
   late Application app;
 
@@ -110,6 +125,18 @@ void main() {
 
   test('an empty query lists everything', () async {
     expect(await ids(Scout.search(Post.definition)), [12, 3, 2, 1]);
+  });
+
+  test('no searchable column: the query adds no condition', () async {
+    // The text group is empty, and an empty group adds nothing, as
+    // Laravel's addNestedWhereQuery (it used to be WHERE (), an error).
+    final keys = await app.run(
+      () async => [
+        for (final p in await Scout.search(NoColumns.definition, 'x').get())
+          p.key,
+      ],
+    );
+    expect(keys, [12, 3, 2, 1]);
   });
 
   test('where, whereIn, whereNotIn, take and orderBy', () async {

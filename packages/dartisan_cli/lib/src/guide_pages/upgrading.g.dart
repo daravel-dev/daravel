@@ -163,6 +163,26 @@ rename yours. A class declared in the file that uses it does not clash. The
 changelog lists each new name under "Upgrading can change what an
 application sees" ([Versioning](releases.md#versioning)).
 
+### 9. Large images get no conversions
+
+Affected: an application that converts images with `daravel_medialibrary`.
+An image is no longer converted when its header declares more than
+40 million pixels (`MEDIA_MAX_IMAGE_PIXELS`, counted as 8-bit RGBA, so a
+16-bit RGBA PNG counts twice) or more than 1 000 frames
+(`MEDIA_MAX_IMAGE_FRAMES`), when its metadata is past the limits
+[Limits](medialibrary.md#limits) lists, or when it is not JPEG, PNG, GIF,
+WebP, BMP or TIFF. The full-size photos of a 45 MP camera, or of a phone's
+48 MP mode, are above the default. The original stays stored; a
+`nonQueued()` conversion makes `toMediaCollection` throw
+(`ImageTooLargeException` for a size or metadata past the limits, an
+`ImageConversionException` otherwise), and a queued one fails its job. A
+size below 1 in `width()`, `height()`, `fit()` or `crop()` fails the
+conversion too. Raise `MEDIA_MAX_IMAGE_PIXELS` or `MEDIA_MAX_IMAGE_FRAMES`
+if such images are expected; memory grows with them. An isolate runs at
+most two conversions at once (`MEDIA_MAX_CONCURRENT_CONVERSIONS`), on the
+framework's `Concurrency` workers, which they share with the application's
+tasks. `daravel_medialibrary` needs `image` 4.13.1 or later.
+
 ## Also worth knowing
 
 - The boot also stops (`ConfigException`) for a `METRICS_TOKEN` that is set
@@ -205,6 +225,27 @@ application sees" ([Versioning](releases.md#versioning)).
   is a `StatementTimeoutException`, and a write waiting for a row lock ends
   after that time too (error 1205), not after the server's 50 s, see
   [Statement timeouts](database.md#statement-timeouts-on-mysql-and-mariadb).
+- Rate limit counters are stored under the SHA-1 of their key
+  (`RateLimiter.storeKey`), so every limit starts over once at the upgrade,
+  and the old entries of a cache table or of Redis expire with their
+  window. During a rolling deploy in which old and new versions share a
+  `CACHE_LIMITER=database` or `redis` store, each version counts under its
+  own key, so a client can get up to twice the limit until every server runs
+  1.28. Code that reads `limiter.store` with a key passes
+  `RateLimiter.storeKey(key)`. A project made before 1.28.0 keeps its
+  `login` limiter as it was; that of the starter and of the `api` template
+  now lowercases the email
+  (`(await request.string('email')).toLowerCase()`). See
+  [Rate limiting](routing.md#rate-limiting).
+- `HASH_CONCURRENCY` unset (or `0`) is no longer one hashing isolate per
+  processor in each HTTP isolate, but what the isolates the Dart VM runs at
+  a time leave for each, at most one per processor and at least 1: with the
+  default VM flags and four `Concurrency` workers, 11 for one HTTP isolate,
+  2 each for two, 1 each for three or more. Where that is fewer than
+  before, a burst of logins is answered more slowly while the rest of the
+  server keeps answering. `HASH_CONCURRENCY=<processors>` keeps the old
+  number, and with it the warning of `serve` and the stalls it names; see
+  [Isolates that run at the same time](deployment.md#isolates-that-run-at-the-same-time).
 
 Everything else, the security fixes included, is in the
 [changelog on GitHub](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).

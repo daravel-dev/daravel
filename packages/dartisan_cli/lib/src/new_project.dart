@@ -941,6 +941,7 @@ final class User extends Model with AuthenticatableModel {
   set password(String value) => setAttr('password', value);
   DateTime? get createdAt => getAttr('created_at');
   DateTime? get updatedAt => getAttr('updated_at');
+
   /// Creates and saves a `User` (`create` with a map, checked by
   /// the compiler): a `required` column has no default.
   static Future<User> createWith({
@@ -952,6 +953,7 @@ final class User extends Model with AuthenticatableModel {
     'email': email,
     'password': password,
   });
+
   /// [createWith] without saving (`make`).
   static User makeWith({
     required String name,
@@ -962,12 +964,9 @@ final class User extends Model with AuthenticatableModel {
     'email': email,
     'password': password,
   });
+
   /// Fills the given columns (`fill`).
-  User fillWith({
-    String? name,
-    String? email,
-    String? password,
-  }) {
+  User fillWith({String? name, String? email, String? password}) {
     fill(<String, Object?>{
       'name': ?name,
       'email': ?email,
@@ -975,16 +974,14 @@ final class User extends Model with AuthenticatableModel {
     });
     return this;
   }
+
   /// Updates the given columns and saves (`update`).
-  Future<bool> updateWith({
-    String? name,
-    String? email,
-    String? password,
-  }) => update(<String, Object?>{
-    'name': ?name,
-    'email': ?email,
-    'password': ?password,
-  });
+  Future<bool> updateWith({String? name, String? email, String? password}) =>
+      update(<String, Object?>{
+        'name': ?name,
+        'email': ?email,
+        'password': ?password,
+      });
   // </dartisan:accessors>
 }
 ''';
@@ -1212,10 +1209,8 @@ final class DatabaseSeeder extends Seeder {
   @override
   Future<void> run() async {
     final password = await Hash.make('password');
-    await userFactory(passwordHash: password).create({
-      'name': 'Test User',
-      'email': 'test@example.com',
-    });
+    await userFactory(passwordHash: password)
+        .create({'name': 'Test User', 'email': 'test@example.com'});
   }
 }
 ''';
@@ -1269,7 +1264,10 @@ import 'package:test/test.dart';
 void main() {
   test('passes every Daravel lint rule', expectLintClean);
   test('keeps no mutable static state in lib/app', expectNoMutableStatics);
-  test('registers every migration, seeder, job and command', expectRegistryComplete);
+  test(
+    'registers every migration, seeder, job and command',
+    expectRegistryComplete,
+  );
 }
 ''';
 
@@ -1358,7 +1356,10 @@ void main() {
       },
     );
     res.assertCreated();
-    expect(res.jsonMap['token'], matches(LaravelContract.sanctumPlainTextToken));
+    expect(
+      res.jsonMap['token'],
+      matches(LaravelContract.sanctumPlainTextToken),
+    );
   });
 }
 ''';
@@ -1414,6 +1415,34 @@ jobs:
         with:
           sdk: stable
       - run: dart pub get
+      # package:sqlite3's build hook downloads the SQLite library from
+      # GitHub on the first Dart run of a fresh checkout, and a failed
+      # download fails that step. The library is kept between runs (the
+      # hook checks its hash before using it), and the hook runs here once,
+      # with one retry, before the steps that need it.
+      - name: Restore the SQLite library
+        id: sqlite3
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: .dart_tool/hooks_runner/shared/sqlite3/build/download-*
+          key: sqlite3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pubspec.lock') }}
+      - name: Run the sqlite3 build hook (one retry)
+        run: |
+          probe=.dart_tool/sqlite3_hook_probe.dart
+          trap 'rm -f "$probe"' EXIT
+          echo 'void main() {}' > "$probe"
+          if dart run "$probe"; then
+            exit 0
+          fi
+          echo "::warning::The sqlite3 build hook failed (its download); retrying once."
+          sleep 10
+          dart run "$probe"
+      - name: Keep the SQLite library
+        if: steps.sqlite3.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: .dart_tool/hooks_runner/shared/sqlite3/build/download-*
+          key: sqlite3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pubspec.lock') }}
       - run: dart format --output=none --set-exit-if-changed .
       - run: dart analyze --fatal-infos
       - run: dart test
@@ -1979,10 +2008,8 @@ void main() {
 
   test('GET / renders the welcome page for browsers', () async {
     // The URL from the route's name (lib/app/names.dart, names:sync).
-    (await TestClient(app).get(
-      Routes.welcome(),
-      headers: {'accept': 'text/html'},
-    ))
+    (await TestClient(app)
+            .get(Routes.welcome(), headers: {'accept': 'text/html'}))
         .assertOk()
         .assertHeader('content-type', 'text/html; charset=utf-8')
         .assertSee('compiled to native Dart');

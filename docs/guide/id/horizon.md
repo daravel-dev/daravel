@@ -1,4 +1,4 @@
-<!-- source: horizon.md sha256:86af8a73676d -->
+<!-- source: horizon.md sha256:0920c1b84adb -->
 # Horizon (daravel_horizon)
 
 `daravel_horizon` menjalankan queue worker di bawah supervisor, seperti
@@ -37,16 +37,15 @@ dihentikan, atau dashboard-nya.
 dart pub add daravel_horizon      # atau: dartisan pub:add horizon
 ```
 
-`daravel_horizon` hadir bersama 1.28. Sampai 1.28.0 terbit, di pub.dev
-paket ini baru ada sebagai kandidat rilis: tulis `^1.28.0-rc.3` untuk paket
+`daravel_horizon` hadir bersama 1.28.0: tulis versi yang sama untuk paket
 ini, untuk `daravel`, dan untuk setiap paket Daravel lain yang dipakai
 aplikasi.
 
 ```yaml
 dependencies:
-  daravel: ^1.28.0-rc.3
-  daravel_horizon: ^1.28.0-rc.3
-  dartisan_cli: ^1.28.0-rc.3
+  daravel: ^1.28.0
+  daravel_horizon: ^1.28.0
+  dartisan_cli: ^1.28.0
 ```
 
 `withHorizon` mendaftarkan supervisor, store, dan dashboard, dan
