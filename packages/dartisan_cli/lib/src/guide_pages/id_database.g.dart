@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/database.md`.
 const String pageIdDatabase =
-    r"""<!-- source: database.md sha256:b15b9b68164e -->
+    r"""<!-- source: database.md sha256:f04ad99cfddb -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -685,6 +685,49 @@ yang timeout, sehingga tidak pernah menulis ke transaksi di sekitarnya atau
 di luar transaksi). Query yang sudah menunggu di dalam database (misalnya pada row lock) baru
 selesai saat database melepaskannya, jadi pasangkan dengan lock timeout
 dari database itu sendiri.
+
+### Kondisi bersarang
+
+`whereNested(callback)` menaruh kondisi di dalam tanda kurung, seperti
+`whereNested` di Laravel; `whereNested(callback, 'or')` menggabungkan grup
+itu dengan `OR`. Grup tanpa kondisi tidak menambahkan apa pun.
+`where(closure)` dan `orWhere(closure)` membangun grup yang sama, seperti
+di Laravel.
+
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#nested-where -->
+```dart
+// WHERE published = ? AND (user_id = ? OR title = ?)
+final drafts = await Post.query()
+    .where(Post.cols.published.eq(false))
+    .whereNested((q) => q.where('user_id', 2).orWhere('title', 'Hello'))
+    .get();
+// The same group through where: its closure needs the parameter type.
+final same = await Post.query()
+    .where(Post.cols.published.eq(false))
+    .where(
+      (QueryBuilder q) => q.where('user_id', 2).orWhere('title', 'Hello'),
+    )
+    .get();
+
+// value<T> takes T from a declared type or a type argument.
+final String? title = await DB.table('posts').where('id', 1).value('title');
+final other = await DB.table('posts').where('id', 2).value<String>('title');
+```
+<!-- /include -->
+
+Dengan `strict-inference` (aktif di `analysis_options.yaml` yang ditulis
+`dartisan new`), dua pemanggilan butuh tipe yang bisa dilihat analyzer:
+
+- `where((q) => ...)` dilaporkan sebagai
+  `inference_failure_on_untyped_parameter`: `where` menerima argumen
+  pertamanya sebagai `Object`, sehingga parameter closure tidak punya
+  sumber tipe. Tulis `whereNested((q) => ...)`, atau
+  `where((QueryBuilder q) => ...)`.
+- `final title = await query.value('title');` dilaporkan sebagai
+  `inference_failure_on_function_invocation`: tidak ada yang memberi `T`
+  pada `value<T>`. Deklarasikan tipe variabelnya
+  (`final String? title = await query.value('title');`) atau berikan
+  (`query.value<String>('title')`).
 
 ## Nama kolom dari input
 

@@ -152,6 +152,12 @@ final class PostQueryFilter extends QueryFilter<Post> {
   List<String> get defaultSort => ['-id'];
 }
 
+/// A multi-column search over no column: its group is empty.
+final class NoColumnsPostFilter extends QueryFilter<Post> {
+  @override
+  Map<String, Filter> get filters => {'q': Filter.multiLike(const [])};
+}
+
 /// The same filter, letting a client see the hidden `body`.
 final class OpenPostQueryFilter extends PostQueryFilter {
   @override
@@ -315,6 +321,16 @@ void teorionTests({String? databaseUrl}) {
     expect(await titles('ids[]=2'), ['Laravel notes']);
     expect(await titles('has_comments=1'), ['Dart tips']);
     expect(await titles('has_comments=0'), ['Daravel launch', 'Laravel notes']);
+  });
+
+  test('multiLike over no column adds no condition', () async {
+    // An empty group adds nothing, as Laravel's addNestedWhereQuery (it
+    // used to be WHERE (), an error).
+    final result = await list('q=x', NoColumnsPostFilter());
+    expect(
+      [for (final post in result as ModelCollection<Post>) post.title],
+      ['Dart tips', 'Laravel notes', 'Daravel launch'],
+    );
   });
 
   test('sorts: Spatie style, the legacy formats, and the whitelist', () async {
