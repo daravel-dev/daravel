@@ -444,8 +444,7 @@ final BigInt _mostMegabytes = BigInt.from(1 << 40);
 /// so both are counted once per HTTP isolate. Not counted: the pools an
 /// embedded isolate uses itself, the isolates an embedded worker starts
 /// (the workers of an embedded Horizon master), and isolates a package or
-/// the application starts by itself (`convertImage` of
-/// `daravel_medialibrary` runs each conversion in one).
+/// the application starts by itself.
 String? isolateBudgetAdvice({
   required int isolates,
   required int hashing,

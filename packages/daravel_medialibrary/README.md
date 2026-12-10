@@ -70,8 +70,13 @@ void apiRoutes(Router router) {
   `<id>/conversions/<file>-<conversion>.jpg`: Laravel and Daravel read,
   serve and delete each other's media.
 - Conversions with Spatie's resize rules (`width`, `height`, `fit`, `crop`)
-  in a separate isolate, JPEG by default, EXIF rotation applied; queued
-  ones run as a job.
+  on a worker of the framework's `Concurrency` pool, JPEG by default, EXIF
+  rotation applied; queued ones run as a job. Images over 40 million pixels,
+  counted as 8-bit RGBA, or with more than 16 MiB of metadata counted for
+  each frame, are refused from their header before they are decoded, so
+  is a conversion that would make a larger image, and an isolate runs at
+  most two conversions at once by default
+  (`MEDIA_MAX_IMAGE_PIXELS`, `MEDIA_MAX_CONCURRENT_CONVERSIONS`).
 - Single-file collections, accepted MIME types, size limit, and Spatie's
   file name cleaning and refused extensions (`shell.php.jpg`).
 - `media:regenerate` and `media:clean`.
