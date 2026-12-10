@@ -101,13 +101,14 @@ server's translator when the client was generated, with the form request's
 `attributes()` and `messages()`, so they read exactly like the 422 the
 server would send. The rule semantics are copied from the server too. They
 cover empty values, `nullable`, `sometimes` and `bail`, and `min`/`max`
-choose the string, numeric or array message by the value's type, as on the
-server. The generator's test runs both on the same inputs and expects the
-same messages.
+choose the string, numeric, array or file message by the value's type, as on
+the server. A file field is checked on its `http.MultipartFile`, and its size
+rules count kilobytes. The generator's test runs both on the same inputs and
+expects the same messages.
 
-Rules that need the server, such as `unique`, `exists`, dates, files, closures
-and wildcard (`tags.*`) rules, are left out. The input class lists them
-("Checked by the server only"), and so does the command's output. The
+Rules that need the server, such as `unique`, `exists`, dates, file types,
+closures and wildcard (`tags.*`) rules, are left out. The input class lists
+them ("Checked by the server only"), and so does the command's output. The
 server stays the authority: a client that passes still gets a 422 when, for
 example, the email is taken.
 

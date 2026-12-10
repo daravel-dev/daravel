@@ -550,8 +550,8 @@ final class Check {
   const Check.uppercase(String message) : this._('uppercase', message: message);
 
   /// `min`, `max`, `between` and `size`: [messages] keyed by the size kind
-  /// (`string`, `numeric`, `array`), which follows the value's type as on
-  /// the server.
+  /// (`string`, `numeric`, `array`, `file`), which follows the value's type
+  /// as on the server. A file is measured in kilobytes.
   const Check.size(String rule, Map<String, String> messages, {num? a, num? b})
       : this._(rule, messages: messages, a: a, b: b);
   const Check.digits(String message, int length)
@@ -809,6 +809,7 @@ bool? _asBool(Object? value) => switch (value) {
 
 num? _sizeOf(Object? value, {bool numeric = false}) => switch (value) {
       num() => value,
+      http.MultipartFile() => value.length / 1024,
       String() when numeric => num.tryParse(value.trim()) ?? value.runes.length,
       String() => value.runes.length,
       List() => value.length,
@@ -819,6 +820,7 @@ num? _sizeOf(Object? value, {bool numeric = false}) => switch (value) {
 String _sizeKind(Object? value, {bool numeric = false}) => switch (value) {
       num() => 'numeric',
       String() when numeric && num.tryParse(value.trim()) != null => 'numeric',
+      http.MultipartFile() => 'file',
       List() || Map() => 'array',
       _ => 'string',
     };
