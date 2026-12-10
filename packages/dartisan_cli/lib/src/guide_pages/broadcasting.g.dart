@@ -405,6 +405,11 @@ decision (by default the `web` group when the application has sessions);
 `withReverb(dashboard: '')` serves none. The page carries its own
 Content-Security-Policy with a fresh nonce, loads nothing from another
 origin, and writes every value as text. Pulse's *Reverb* card links to it.
+An htmx request for the page (`HX-Request: true`, which an `hx-boost`ed
+link sends) gets `204` with `HX-Redirect` to the same URL, so htmx loads it
+as a whole page: swapped into another page, it would lose its style, which
+is in its head (htmx 1.x and 2.x keep only the body), and under that page's
+policy its script would not run.
 
 ## Describing channels
 

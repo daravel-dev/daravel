@@ -62,11 +62,19 @@ abstract final class ReverbDashboard {
         ).name('reverb.restart')
         ..get(
           path,
-          (Request q) => guard((_) => _page(prefix, reverbTabs.first)),
+          (Request q) => guard(
+            (r) =>
+                DashboardGate.htmxFullPageLoad(r) ??
+                _page(prefix, reverbTabs.first),
+          ),
         ).name('reverb.index')
         ..get(
           '$prefix/{view}',
-          (Request q) => guard((r) => _page(prefix, r.param<String>('view'))),
+          (Request q) => guard(
+            (r) =>
+                DashboardGate.htmxFullPageLoad(r) ??
+                _page(prefix, r.param<String>('view')),
+          ),
         ).whereIn('view', reverbTabs).name('reverb.view');
     }, middleware: middleware);
   }
