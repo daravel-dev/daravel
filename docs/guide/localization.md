@@ -34,7 +34,8 @@ Laravel application uses, so the two can share them:
 {"Log in": "Masuk", "Forgot your password?": "Lupa kata sandi?"}
 ```
 
-Ship the `lang/` directory next to the binary, as `.env`.
+Ship the `lang/` directory in the directory the server starts in, next to
+`.env`.
 
 ## Translating
 

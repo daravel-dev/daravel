@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:acba1dc35149 -->
+<!-- source: README.md sha256:df9c91b863a9 -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/svg/daravel-logo-horizontal-on-dark.svg">
@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <strong>Framework web Dart yang serba lengkap: aplikasi Anda dikompilasi menjadi satu binary native.</strong><br>
+  <strong>Framework web Dart yang serba lengkap: aplikasi Anda dikompilasi menjadi bundle native yang tinggal disalin ke server.</strong><br>
   Framework backend untuk Dart yang terinspirasi Laravel dan berjalan native secara AOT.
 </p>
 
@@ -46,7 +46,7 @@
 ## Tentang Daravel
 
 Route ekspresif, form request bertipe, ORM bergaya Eloquent, token Sanctum, queue, WebSocket, dan
-server MCP, ditulis dalam Dart biasa dan dikompilasi AOT menjadi satu biner native. Daravel
+server MCP, ditulis dalam Dart biasa dan dikompilasi AOT menjadi bundle native yang mandiri. Daravel
 menyala dalam sekitar 14 ms, mendukung hot reload saat pengembangan, berjalan berdampingan di
 database Laravel yang sudah ada, dan diskalakan ke semua core CPU di satu server sebelum Anda
 butuh Redis, lalu beralih ke `daravel_redis` saat skala horizontal lintas server.
@@ -78,7 +78,8 @@ boilerplate yang dirakit sendiri).
 **Daravel berdiri di titik puncak di antara keduanya.** Dibangun di atas Dart 3.14, Daravel
 mempertahankan kosakata, struktur direktori, serta kontrak wire dan database Laravel, dan
 menambahkan tipe statis yang sound dari route sampai database, hot reload yang mempertahankan
-state saat pengembangan, dan satu executable kode mesin AOT yang berdiri sendiri saat produksi.
+state saat pengembangan, dan bundle native AOT yang mandiri saat produksi, tanpa runtime yang perlu
+dipasang.
 
 | Dimensi | Web dinamis (PHP / Laravel) | **Daravel (Dart AOT)** | Web sistem (Rust / Go) |
 | :-- | :-- | :-- | :-- |
@@ -571,7 +572,7 @@ Aplikasi starter mengikuti tata letak Laravel 12, jadi developer Laravel tidak a
 ```text
 apps/daravel_starter/
 ├── bin/
-│   ├── server.dart              # entrypoint HTTP (dikompilasi menjadi biner native)
+│   ├── server.dart              # entrypoint HTTP (dikompilasi menjadi bundle native)
 │   └── dartisan.dart            # CLI milik proyek
 ├── bootstrap/
 │   ├── app.dart                 # Application.configure(...): routing, auth, event, jadwal
@@ -602,7 +603,7 @@ apps/daravel_starter/
 ├── test/
 │   ├── feature/                 # test TestClient dan refreshDatabase (SQLite in-memory)
 │   └── architecture_test.dart   # lint, kelengkapan registry, aturan import
-└── tool/smoke.dart              # smoke test biner AOT yang dipakai CI
+└── tool/smoke.dart              # smoke test bundle AOT yang dipakai CI
 ```
 
 Monorepo ini adalah pub workspace Dart:
@@ -778,7 +779,7 @@ Setiap commit dijalankan di Linux, Windows, dan macOS: `dart format --set-exit-i
 `dart analyze --fatal-infos` dengan strict casts, inference, dan raw types, `dart test` untuk
 setiap paket (termasuk suite konformansi Laravel, suite keamanan, dan pengecekan `parity.yaml`),
 pengecekan kemutakhiran dokumentasi dan terjemahannya, `dart build cli` untuk starter, dan smoke
-test terhadap biner yang dihasilkan. Benchmark dijalankan setiap malam (`bench/`).
+test terhadap bundle yang dihasilkan. Benchmark dijalankan setiap malam (`bench/`).
 
 ```bash
 dart format --output=none --set-exit-if-changed .

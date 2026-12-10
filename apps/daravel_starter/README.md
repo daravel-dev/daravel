@@ -70,7 +70,7 @@ curl -s http://127.0.0.1:8000/api/users -H 'Authorization: Bearer 1|...'
 dart test                                 # in apps/daravel_starter
 ```
 
-## Build a native binary
+## Build a native bundle
 
 ```bash
 dart build cli -t bin/server.dart -o build/server

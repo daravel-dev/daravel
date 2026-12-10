@@ -4,33 +4,61 @@
 /// `docs/guide/deployment.md`.
 const String pageDeployment = r'''# Deployment
 
-## Ahead-of-Time (AOT) Single Binary Concept & Architecture
+## Ahead-of-Time (AOT) Native Bundle Concept & Architecture
 
-Daravel is built from the ground up to eliminate dependency on heavy runtime interpreters such as PHP-FPM or Node.js. Through native **Ahead-of-Time (AOT)** compilation, the entire application codebase—including routing, middleware pipelines, Eloquent-grade ORM, and database drivers—is compiled directly into a **single native executable machine binary**:
+Daravel is built from the ground up to eliminate dependency on heavy runtime interpreters such as PHP-FPM or Node.js. Through native **Ahead-of-Time (AOT)** compilation, the entire application codebase—including routing, middleware pipelines, Eloquent-grade ORM, and database drivers—is compiled to machine code and delivered as **one self-contained bundle (a folder), with no Dart SDK or runtime on the server**. Copy the folder as a whole and start `bin/server`:
 
 ```
  ┌────────────────────────────────────────────────────────────────────────────────────────┐
- │                      DARAVEL AOT SINGLE BINARY COMPILATION PIPELINE                    │
+ │                      DARAVEL AOT NATIVE BUNDLE COMPILATION PIPELINE                    │
  └────────────────────────────────────────────────────────────────────────────────────────┘
     Project Source Code                 Tree-Shaking & AOT                   Final Artifact
   ┌─────────────────────┐              ┌────────────────────┐          ┌─────────────────────┐
-  │ • routes/           │              │  dart build cli    │          │  bin/server         │
-  │ • app/models/       │ ───────────▶ │  (dartisan build)  │ ───────▶ │  (Single Binary AOT │
-  │ • app/controllers/  │              │  Native Machine    │          │   ~25 MB, Standalone│
-  │ • kernel & packages │              │  Zero Reflection   │          │   Zero OS Runtime)  │
+  │ • routes/           │              │  dart build cli    │          │  build/server/bundle│
+  │ • app/models/       │ ───────────▶ │  (dartisan build)  │ ───────▶ │  • bin/server       │
+  │ • app/controllers/  │              │  Native Machine    │          │  • lib/             │
+  │ • kernel & packages │              │  Zero Reflection   │          │  (one folder, ~14MB)│
   └─────────────────────┘              └────────────────────┘          └─────────────────────┘
 ```
 
-### Why AOT Single Binary is a Game Changer:
+What the folder holds depends on the system that builds it. On a Linux host,
+`dart build cli` splits the program in two:
 
-1. **Zero Runtime Dependencies on the Host (*Zero Host Dependencies*):**
-   Production servers do not need the Dart SDK, runtime interpreters, or massive dependency folders like `vendor/` or `node_modules/`. The compiled binary executes directly on any bare Linux host.
-2. **Lightning-Fast Cold Starts (*Cold-Start 25–40 ms*):**
-   Without per-request bootstrapping penalties (PHP) or V8 engine startup times (Node.js), Daravel executes raw CPU instructions immediately. This is ideal for serverless autoscaling platforms like **Google Cloud Run, AWS Fargate, and Kubernetes KEDA** that scale to zero.
-3. **Ultra-Slim Container Images (~25–40 MB):**
-   Daravel runs effortlessly inside minimal *Distroless* or *Debian Slim* containers, slashing CI/CD build transfer times and cloud container registry costs by up to 90% compared to PHP-FPM images (250–500 MB).
+| File | What it is |
+| :-- | :-- |
+| `bin/server` | The launcher: the Dart SDK's AOT runtime |
+| `lib/libdartaotserver.so` | The compiled application |
+| `lib/libsqlite3.so` | SQLite, left out by `build --no-sqlite` |
+
+`build --with-cli` adds `bin/dartisan` and its compiled program,
+`lib/libdartaotdartisan.so`, to the same folder.
+
+On a macOS or Windows host, `bin/server` (`bin/server.exe` on Windows) holds
+the runtime and the compiled application together, and `lib/` holds only
+native libraries such as SQLite. The same goes for a Linux bundle
+cross-compiled on one of them ([below](#build-on-one-os-run-on-another)). In
+every case the files find each other by their places in the folder, so copy
+the whole folder, never `bin/server` alone. For a new project
+(`dartisan new`, `api` template) the Linux bundle is about 14 MB: 5.5 MB of
+launcher, 6.4 MB of compiled application, 1.7 MB of SQLite.
+
+On Linux the bundle needs glibc: 2.34 or newer for the bundled SQLite
+(Debian 12, Ubuntu 22.04, RHEL 9 and later; `debian:bookworm-slim`,
+distroless `cc-debian12`), 2.18 for the launcher alone (`--no-sqlite`). An
+image without glibc, such as plain Alpine, does not run it.
+`libcrypt.so.1` (libxcrypt) is optional: where it is installed, bcrypt runs
+in it, and elsewhere in Dart.
+
+### Why an AOT Bundle is a Game Changer:
+
+1. **No SDK or Runtime on the Host:**
+   Production servers do not need the Dart SDK, runtime interpreters, or massive dependency folders like `vendor/` or `node_modules/`. The bundle runs as it is on a Linux host with glibc 2.34 or newer.
+2. **Fast Cold Starts (*about 14 ms to the first response*):**
+   Without per-request bootstrapping penalties (PHP) or V8 engine startup times (Node.js), Daravel executes compiled machine code immediately. This is ideal for serverless autoscaling platforms like **Google Cloud Run, AWS Fargate, and Kubernetes KEDA** that scale to zero.
+3. **Slim Container Images:**
+   Daravel runs inside minimal *Distroless* or *Debian Slim* images: with `dartisan build --docker --distroless`, a new project's image is about 84 MB ([Docker](#docker)), with no interpreter, extensions or `vendor/` to ship as a PHP-FPM image does, which shortens CI/CD transfers and lowers container registry costs.
 4. **Closed-World & Tree-Shaking Optimizations:**
-   The AOT compiler automatically discards (*dead-code elimination*) all unused functions and classes not reachable from `main()`, yielding a lean, hardened binary with reduced attack surface.
+   The AOT compiler automatically discards (*dead-code elimination*) all unused functions and classes not reachable from `main()`, yielding a lean, hardened program with reduced attack surface.
 
 ---
 
@@ -48,7 +76,7 @@ Daravel is built from the ground up to eliminate dependency on heavy runtime int
 
 ## 1. Pre-Build Preparation & Production Audit
 
-Before compiling the binary, verify configuration integrity and security:
+Before building the bundle, verify configuration integrity and security:
 
 ```bash
 # 1. Run production readiness audit
@@ -62,7 +90,7 @@ dart run bin/dartisan.dart env:encrypt --env=production
 
 ---
 
-## 2. Binary Compilation (Native Bundle)
+## 2. Native Bundle Compilation
 
 Daravel provides integrated build tooling via `dartisan build`:
 
@@ -429,9 +457,12 @@ boot with a clear error, and `dartisan doctor` warns when an encrypted file
 has no key.
 
 `dartisan env:obfuscate --only=API_TOKEN` writes a Dart class whose values are
-XOR-masked, so they do not show up in `strings bin/server` (useful for keys
-compiled into a client). This is obfuscation, not encryption: the mask ships
-in the same binary, so it does not replace `env:encrypt` for real secrets.
+XOR-masked, so they do not show up when `strings` reads the compiled
+application (useful for keys compiled into a client). On a Linux host that is
+`lib/libdartaotserver.so`, not the launcher `bin/server`: check with
+`strings -a lib/libdartaotserver.so`, or search the whole bundle. This is
+obfuscation, not encryption: the mask ships in the same compiled application,
+so it does not replace `env:encrypt` for real secrets.
 
 ## One process: embedded queue and scheduler
 
