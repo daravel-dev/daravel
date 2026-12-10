@@ -1414,6 +1414,34 @@ jobs:
         with:
           sdk: stable
       - run: dart pub get
+      # package:sqlite3's build hook downloads the SQLite library from
+      # GitHub on the first Dart run of a fresh checkout, and a failed
+      # download fails that step. The library is kept between runs (the
+      # hook checks its hash before using it), and the hook runs here once,
+      # with one retry, before the steps that need it.
+      - name: Restore the SQLite library
+        id: sqlite3
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: .dart_tool/hooks_runner/shared/sqlite3/build/download-*
+          key: sqlite3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pubspec.lock') }}
+      - name: Run the sqlite3 build hook (one retry)
+        run: |
+          probe=.dart_tool/sqlite3_hook_probe.dart
+          trap 'rm -f "$probe"' EXIT
+          echo 'void main() {}' > "$probe"
+          if dart run "$probe"; then
+            exit 0
+          fi
+          echo "::warning::The sqlite3 build hook failed (its download); retrying once."
+          sleep 10
+          dart run "$probe"
+      - name: Keep the SQLite library
+        if: steps.sqlite3.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: .dart_tool/hooks_runner/shared/sqlite3/build/download-*
+          key: sqlite3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pubspec.lock') }}
       - run: dart format --output=none --set-exit-if-changed .
       - run: dart analyze --fatal-infos
       - run: dart test

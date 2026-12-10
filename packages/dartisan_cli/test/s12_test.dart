@@ -6,6 +6,7 @@ import 'package:daravel/daravel.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
+import 'package:yaml/yaml.dart';
 
 /// The repository root, from where this package's library is rather than
 /// the working directory: `dart test` runs the test files as isolates of
@@ -792,7 +793,11 @@ final class Score extends Model {
         source: const PathSource('/repo'),
       );
       for (final entry in files.entries) {
-        expect(entry.value, isNot(contains('{{')), reason: entry.key);
+        // The CI workflow's `${{ ... }}` are GitHub Actions expressions.
+        final text = entry.key == '.github/workflows/ci.yml'
+            ? entry.value.replaceAll(RegExp(r'\$\{\{ [^}]* \}\}'), '')
+            : entry.value;
+        expect(text, isNot(contains('{{')), reason: entry.key);
       }
       expect(
         files.keys,
@@ -1252,6 +1257,94 @@ final class Score extends Model {
       );
       expect(minimal.keys, contains('.github/workflows/ci.yml'));
       expect(minimal.keys, isNot(contains('docker-compose.yml')));
+    });
+
+    // #534: package:sqlite3's build hook downloads SQLite on the first run
+    // of a fresh checkout, once, with no retry; a failed download failed
+    // the CI run. The workflow keeps the library between runs and runs the
+    // hook once, with one retry, before any step that needs it.
+    test('CI keeps the SQLite library and retries its download', () {
+      for (final template in ['api', 'minimal']) {
+        final text = newProjectFiles(
+          package: 'shop',
+          appName: 'Shop',
+          source: const GitSource(),
+          template: template,
+        )['.github/workflows/ci.yml']!;
+        final workflow = loadYaml(text) as YamlMap;
+        final job = (workflow['jobs'] as YamlMap)['test'] as YamlMap;
+        final steps = [
+          for (final step in job['steps'] as YamlList) step as YamlMap,
+        ];
+        int indexWhere(bool Function(YamlMap step) test, String what) {
+          final index = steps.indexWhere(test);
+          expect(index, isNonNegative, reason: '$template: no step $what');
+          return index;
+        }
+
+        final order = [
+          indexWhere((s) => s['run'] == 'dart pub get', 'dart pub get'),
+          indexWhere(
+            (s) => '${s['uses']}'.startsWith('actions/cache/restore@'),
+            'restoring the library',
+          ),
+          indexWhere(
+            (s) => '${s['run']}'.contains('sqlite3_hook_probe.dart'),
+            'running the hook',
+          ),
+          indexWhere(
+            (s) => '${s['uses']}'.startsWith('actions/cache/save@'),
+            'keeping the library',
+          ),
+          indexWhere((s) => s['run'] == 'dart test', 'dart test'),
+        ];
+        expect(
+          order,
+          [...order]..sort(),
+          reason: '$template: pub get, restore, hook, save, then dart test',
+        );
+        final [_, restore, hook, save, _] = order;
+        final restoreStep = steps[restore];
+        final saveStep = steps[save];
+        for (final step in [restoreStep, saveStep]) {
+          final inputs = step['with'] as YamlMap;
+          expect(
+            inputs['path'],
+            '.dart_tool/hooks_runner/shared/sqlite3/build/download-*',
+            reason: template,
+          );
+          expect(
+            inputs['key'],
+            r'sqlite3-${{ runner.os }}-${{ runner.arch }}-'
+            r"${{ hashFiles('pubspec.lock') }}",
+            reason: template,
+          );
+          expect(
+            step['uses'],
+            matches(RegExp(r'^actions/cache/(restore|save)@[0-9a-f]{40}$')),
+            reason: '$template: pinned to a commit',
+          );
+        }
+        expect(
+          saveStep['if'],
+          "steps.${restoreStep['id']}.outputs.cache-hit != 'true'",
+          reason: template,
+        );
+        // Two tries at most, a pause between them.
+        final run = '${steps[hook]['run']}';
+        expect(
+          RegExp(r'dart run "\$probe"').allMatches(run),
+          hasLength(2),
+          reason: template,
+        );
+        expect(run, contains('sleep'), reason: template);
+        // Every pin has its version beside it, as in this repository.
+        for (final line in LineSplitter.split(text)) {
+          if (line.contains(RegExp(r'uses: \S+@[0-9a-f]{40}'))) {
+            expect(line, matches(RegExp(r' # v\d+(\.\d+)*$')), reason: line);
+          }
+        }
+      }
     });
   });
 }
