@@ -1,6 +1,6 @@
 name: docs_mcp
 description: The public MCP server of the Daravel guide at mcp.daravel.dev (stateless, read-only search and reading of the English and Indonesian guide).
-version: 1.27.15
+version: 1.28.0
 publish_to: none
 
 environment:
