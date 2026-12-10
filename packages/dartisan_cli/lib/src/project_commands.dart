@@ -1466,13 +1466,29 @@ String bundleExecutableName(String base, String? targetOs) =>
     (targetOs ?? Platform.operatingSystem) == 'windows' ? '$base.exe' : base;
 
 /// Advice for a build whose output has package:sqlite3's "Hash of downloaded
-/// file" error, or null when it has none.
+/// file" error or its "This failed (attepted to download ...)" error, or
+/// null when it has neither.
 ///
 /// package:sqlite3 3.8.0 hashes whatever the download returned without
 /// checking the HTTP status, so an error response from GitHub surfaces as a
 /// hash mismatch (on CI the same wrong hash appeared for the Linux and the
-/// macOS library at once).
+/// macOS library at once). The "This failed" error, with the URL, is what
+/// it prints when the connection itself fails; from 3.9.1 it checks the
+/// HTTP status and prints it for an error status too (#534).
 String? sqliteDownloadHint(String output) {
+  const noSqlite =
+      'An application on PostgreSQL or MySQL does not need the library: '
+      'build with --no-sqlite --force (SQLite, if used, then comes from the '
+      'operating system).';
+  final failed = RegExp(r'This failed \(att\w*pted to download (\S+)\)')
+      .firstMatch(output);
+  if (failed != null) {
+    return '\n'
+        'The sqlite3 build hook could not download ${failed[1]} (a prebuilt '
+        'SQLite library). This is usually a temporary network or GitHub '
+        'error: run the build again.\n'
+        '$noSqlite';
+  }
   final match = RegExp(r'Hash of downloaded file (\S+) is [0-9a-f]+')
       .firstMatch(output);
   if (match == null) {
@@ -1484,9 +1500,7 @@ String? sqliteDownloadHint(String output) {
       'and its hash did not match. The hook does not check the HTTP status '
       'of that download, so this is usually a temporary error response, not '
       'a broken library: run the build again.\n'
-      'An application on PostgreSQL or MySQL does not need the library: '
-      'build with --no-sqlite --force (SQLite, if used, then comes from the '
-      'operating system).';
+      '$noSqlite';
 }
 
 /// `package:sqlite3`'s build-hook setting that loads SQLite from the OS
