@@ -326,6 +326,18 @@ limiter.define(
 middleware, and `ProcessRateLimitStore(failClosed: true)` for the whole
 store.
 
+A key often holds what the client sent (`Limit.by('$email|${request.ip}')`),
+so its length is the client's choice, and the limiter never stores it as it
+is: a store counts under the key's SHA-1, 40 characters
+(`RateLimiter.storeKey`). Laravel's `ThrottleRequests` hashes the keys of
+the middleware only; here `RateLimiter` hashes the key in every method, so
+a call with the key the middleware counts (the limiter's name, a colon and
+the `Limit.by` value) reads and clears the same counter:
+`limiter.clear('login:$email|${request.ip}')` after a successful login, or
+`limiter.attempts(...)`. Since 1.28.0 counters are stored under the hash:
+those counted before the upgrade are not read again, and every limit starts
+over once.
+
 ## Subdomains
 
 A group or a route can answer on one host only:

@@ -20,7 +20,7 @@ Daravel is built with a **secure-by-default, defense-in-depth architecture**. Ra
 | 3 | **CORS Lockdown** | Rejects all origins by default until explicitly whitelisted; wildcard `*` with credentials is refused | `CorsMiddleware` |
 | 4 | **HTTP Security Headers** | Injects `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `X-Frame-Options: DENY` (HTML only), HSTS on HTTPS, and a [Content-Security-Policy](#content-security-policy) with per-request nonces when configured | `SecurityHeadersMiddleware` |
 | 5 | **Strict Header Isolation (v1.4.1)** | Clears `dart:io` default headers and replaces values per response to prevent cross-request header accumulation | `ServerEngine`, `Response` |
-| 6 | **Abuse & Rate Limiting** | Starter template throttles `login` (5/min per e-mail + IP) and `register` (5/min per IP) | `bootstrap/app.dart` |
+| 6 | **Abuse & Rate Limiting** | Starter template throttles `login` (5/min per lowercased e-mail + IP) and `register` (5/min per IP) | `bootstrap/app.dart` |
 | 7 | **Audit Log Sanitization** | Automatic redaction of secrets, passwords, tokens; request bodies are never logged to stdout | `Logger` |
 | 8 | **Secure File Uploads** | MIME types determined from file magic bytes (never extensions), PHP execution blocked, disk traversal prevented | `detectMimeType`, `normalizeDiskPath` |
 | 9 | **Anti-Timing User Enumeration** | Generic auth errors; one password check per failed login, against the stored hash when the account has a usable one and otherwise against a dummy hash of the configured driver and cost | `HashManager.checkLogin`, `equalizeLoginTiming` |
