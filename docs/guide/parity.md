@@ -420,6 +420,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `response()->streamJson(['data' => $query->cursor()])` | `Response.stream(query.streamJson(), contentType: 'application/json')` | The rows as the bytes of one JSON array, a page at a time, without building models; or `Response.streamJson(query.lazy(), wrap: 'data')`. |
 | `->toSql() / toRawSql()` | `.toSql() / .toRawSql()` |  |
 | `->selectSub($query, 'alias')` | `.selectSub(query, 'alias')` |  |
+| `->whereNested(fn ($q) => ..., 'or')` | `.whereNested((q) => ..., 'or')` | where(closure) builds the same group, as in Laravel; the typed callback needs no parameter type under strict-inference. A group without a condition adds nothing. |
 
 ## Schema & migrations
 

@@ -138,7 +138,9 @@ final class QueryBuilder {
   // ---------------------------------------------------------------------------
 
   /// `where('col', value)`, `where('col', '>', value)` or
-  /// `where((q) => q.where(...).orWhere(...))` for a nested group.
+  /// `where((QueryBuilder q) => q.where(...).orWhere(...))` for a nested
+  /// group, as [whereNested] (whose `(q) => ...` needs no type under
+  /// `strict-inference`).
   ///
   /// A typed column's condition (`where(User.cols.age.gte(18))`) is added
   /// as built, joined with `OR` by [orWhere].
@@ -189,9 +191,7 @@ final class QueryBuilder {
       );
     }
     if (column is void Function(QueryBuilder)) {
-      final nested = QueryBuilder(_db, _ast.table, connection: _connection);
-      column(nested);
-      return _add(NestedWhere(nested._ast.wheres, boolean: boolean));
+      return whereNested(column, boolean);
     }
     if (column is Map<String, Object?>) {
       // `addArrayOfWheres`: each entry is `key = value`.
@@ -263,14 +263,43 @@ final class QueryBuilder {
   /// its own default so the difference reaches [where].
   static const Object absent = _Absent();
 
-  /// Negates a nested group: `WHERE NOT (...)`.
+  /// A nested group in parentheses, joined with [boolean] (`AND` or `OR`,
+  /// in any letter case): `whereNested((q) => q.whereNull('a').orWhere('b',
+  /// 1))` is `WHERE ("a" IS NULL OR "b" = ?)`. Laravel's `whereNested`,
+  /// which `where(closure)` calls, so both build the same SQL; a group
+  /// without a condition adds nothing.
+  ///
+  /// The [callback]'s parameter is typed, so `(q) => ...` needs no type
+  /// under `strict-inference`, where `where((q) => ...)` must be written
+  /// `where((QueryBuilder q) => ...)`: [where] takes the closure as an
+  /// `Object`.
+  QueryBuilder whereNested(
+    void Function(QueryBuilder query) callback, [
+    String boolean = 'AND',
+  ]) => _nested(callback, boolean, not: false);
+
+  /// Negates a nested group: `WHERE NOT (...)`. A group without a
+  /// condition adds nothing, as in Laravel, whose `whereNot(closure)` is
+  /// `where(closure, null, null, 'and not')`, which calls `whereNested`.
   QueryBuilder whereNot(
     void Function(QueryBuilder query) nested, [
     String boolean = 'AND',
-  ]) {
-    final sub = QueryBuilder(_db, _ast.table, connection: _connection);
-    nested(sub);
-    return _add(NestedWhere(sub._ast.wheres, not: true, boolean: boolean));
+  ]) => _nested(nested, boolean, not: true);
+
+  /// The group [callback] builds, negated when [not]; nothing when it adds
+  /// no condition (Laravel's `addNestedWhereQuery`).
+  QueryBuilder _nested(
+    void Function(QueryBuilder query) callback,
+    String boolean, {
+    required bool not,
+  }) {
+    SqlTokens.boolean(boolean);
+    final nested = QueryBuilder(_db, _ast.table, connection: _connection);
+    callback(nested);
+    if (nested._ast.wheres.isEmpty) {
+      return this;
+    }
+    return _add(NestedWhere(nested._ast.wheres, not: not, boolean: boolean));
   }
 
   /// Compares two columns: `whereColumn('updated_at', '>', 'created_at')`.
@@ -960,6 +989,11 @@ final class QueryBuilder {
       clone().where(column, id).first();
 
   /// The value of [column] in the first row, or null.
+  ///
+  /// Under `strict-inference`, `T` needs a type to come from: a declared
+  /// variable (`final String? title = await q.value('title');`) or a type
+  /// argument (`q.value<String>('title')`). `final title = await
+  /// q.value('title');` gives it none.
   Future<T?> value<T>(Object column) async {
     final row = await clone().select([columnName(column, 'column')]).first();
     return row?.values.first as T?;

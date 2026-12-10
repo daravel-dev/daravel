@@ -1753,7 +1753,24 @@ final class Application {
       if (hooks.isEmpty) {
         return await started.run();
       }
-      await started.start();
+      try {
+        await started.start();
+      } on Object {
+        // The workers are gone already (start() stops them); the hooks'
+        // application would otherwise stay booted, and a timer it holds
+        // would keep the process running after the failure (#442). A
+        // failing shutdown is logged: the start failure is what is thrown.
+        try {
+          await probe.shutdown();
+        } on Object catch (error, stackTrace) {
+          logger.error(
+            'Shutdown after the failed supervisor start failed',
+            error: error,
+            stackTrace: stackTrace,
+          );
+        }
+        rethrow;
+      }
       final stops = await _installSupervisorHooks(
         hooks,
         probe,

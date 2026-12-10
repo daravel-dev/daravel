@@ -1,0 +1,24 @@
+// expect: none
+import 'package:daravel/daravel.dart';
+
+import '_models.dart';
+
+// Issue #672: the two calls in the forms the query-builder guide shows,
+// clean under strict-inference.
+Future<void> nested(DateTime now, int id) async {
+  await Post.definition
+      .query()
+      .where(Post.cols.title, 'Hello')
+      .whereNested(
+        (q) => q.whereNull('scheduled_at').orWhere('scheduled_at', '<=', now),
+      )
+      .get();
+  await DB
+      .table('posts')
+      .where('id', id)
+      .whereNested((q) => q.where('a', 1).orWhere('b', 2), 'or')
+      .get();
+  final String? title = await DB.table('posts').where('id', id).value('title');
+  final title2 = await DB.table('posts').where('id', id).value<String>('title');
+  print([title, title2]);
+}

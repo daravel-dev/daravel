@@ -1,0 +1,8 @@
+// expect: inference_failure_on_untyped_parameter @7
+import 'package:daravel/daravel.dart';
+
+// Issue #672: where takes the closure as an Object, so the parameter of
+// an unannotated closure has no type to infer from; whereNested has one.
+Future<void> nested() async {
+  await DB.table('posts').where((q) => print(q)).get();
+}

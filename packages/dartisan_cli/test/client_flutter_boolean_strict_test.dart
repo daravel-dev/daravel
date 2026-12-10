@@ -79,9 +79,14 @@ void main() {
       expect(start, greaterThan(0));
       final dir = Directory.systemTemp.createTempSync('bool_strict');
       addTearDown(() => dir.deleteSync(recursive: true));
+      // The validation part sizes an `http.MultipartFile`: a stand-in.
+      File(p.join(dir.path, 'http.dart'))
+          .writeAsStringSync('class MultipartFile { int get length => 0; }\n');
       final script = File(p.join(dir.path, 'main.dart'))
         ..writeAsStringSync('''
 import 'dart:convert';
+
+import 'http.dart' as http;
 
 ${source.substring(start)}
 
@@ -151,9 +156,14 @@ void main() {
       expect(start, greaterThan(0));
       final dir = Directory.systemTemp.createTempSync('unknown_kind');
       addTearDown(() => dir.deleteSync(recursive: true));
+      // The validation part sizes an `http.MultipartFile`: a stand-in.
+      File(p.join(dir.path, 'http.dart'))
+          .writeAsStringSync('class MultipartFile { int get length => 0; }\n');
       final script = File(p.join(dir.path, 'main.dart'))
         ..writeAsStringSync('''
 import 'dart:convert';
+
+import 'http.dart' as http;
 
 ${source.substring(start)}
 

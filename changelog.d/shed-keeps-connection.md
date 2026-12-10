@@ -1,4 +1,0 @@
-### Fixed
-
-- Load shedding: a request refused with `503` that has no body keeps its keep-alive connection, as the guide said. A `GET` sent without `Content-Length` (as clients send one) was taken for a body of unknown length, so its connection was closed after the `503`: the clients reconnected instead of waiting, the worker's queue never looked full, and `HTTP_MAX_QUEUE_DELAY` refused few requests. A request with neither `Content-Length` nor `Transfer-Encoding` has no body (RFC 9112 §6.3).
-- HTTP: a request sent with `Content-Length: 0` followed by a `Transfer-Encoding` other than exactly `chunked` (such as `Chunked`), which `dart:io` reads as a chunked body, held its response and its in-flight slot until the client had sent the whole body. It is now refused at once under load shedding, otherwise answered once its body has arrived or after at most 1 s, and its connection is closed if the body has not all arrived by then.
