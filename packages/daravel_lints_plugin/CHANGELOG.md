@@ -1,10 +1,9 @@
 # Changelog
 
-## Unreleased
+## 1.28.0
 
-Not on pub.dev yet: first published with the Daravel release after 1.27.0.
-
-- First release: the rules of `daravel_lints` as a Dart analysis server plugin (`analysis_server_plugin`), so that the findings of `dartisan lint` appear in the editor and in `dart analyze`.
+- First stable release; first published as 1.28.0-rc.1.
+- The rules of `daravel_lints` as a Dart analysis server plugin (`analysis_server_plugin`), so that the findings of `dartisan lint` appear in the editor and in `dart analyze`.
 
 ## 1.27.15
 

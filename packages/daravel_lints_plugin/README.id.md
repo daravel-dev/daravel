@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:ac770fb48127 -->
+<!-- source: README.md sha256:9ec97f39a149 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_lints_plugin
@@ -15,7 +15,7 @@ paket ini memerlukan Dart 3.14 ke atas), lalu restart analysis server:
 
 ```yaml
 plugins:
-  daravel_lints_plugin: ^1.27.0
+  daravel_lints_plugin: ^1.28.0
 ```
 
 Rule yang dijalankan `dartisan lint` secara default langsung menyala. Rule
@@ -25,7 +25,7 @@ opt-in (`prefer_sql_identifier`, `string_validation_rule`,
 ```yaml
 plugins:
   daravel_lints_plugin:
-    version: ^1.27.0
+    version: ^1.28.0
     diagnostics:
       prefer_sql_identifier: true
       string_column_name: true

@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:df9c91b863a9 -->
+<!-- source: README.md sha256:2462187df1b7 -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/svg/daravel-logo-horizontal-on-dark.svg">
@@ -51,13 +51,11 @@ menyala dalam sekitar 14 ms, mendukung hot reload saat pengembangan, berjalan be
 database Laravel yang sudah ada, dan diskalakan ke semua core CPU di satu server sebelum Anda
 butuh Redis, lalu beralih ke `daravel_redis` saat skala horizontal lintas server.
 
-> README ini menjelaskan `main`. Yang sudah ada di `main` tetapi belum ada di rilis stabil di
-> pub.dev (kolom, relasi, dan request bertipe, `daravel_mcp`, plugin analyzer, dan lainnya)
-> tercantum di [roadmap](#roadmap). Semuanya ada di pub.dev sebagai kandidat rilis
-> `1.28.0-rc.3`: untuk mencobanya, tulis `^1.28.0-rc.3` untuk `daravel` dan untuk setiap paket
-> Daravel lain yang dipakai aplikasi. `daravel_mcp`, `daravel_horizon`, dan `daravel_reverb` baru
-> ada di pub.dev pada kandidat itu, sehingga menambahkan salah satunya ke aplikasi 1.27 ikut
-> memindahkan `daravel` ke kandidat, tanpa `pubspec.yaml` menyebutnya.
+> README ini menjelaskan `main`. 1.28.0 membawa kolom, relasi, dan request bertipe,
+> `daravel_mcp`, `daravel_horizon`, `daravel_reverb`, plugin analyzer, dan lainnya, yang
+> tercantum di [roadmap](#roadmap). Untuk upgrade dari 1.27, tulis `^1.28.0` untuk `daravel` dan
+> untuk setiap paket Daravel lain yang dipakai aplikasi, dan baca dulu
+> [Upgrade ke 1.28](docs/guide/id/upgrading.md).
 
 > [!TIP]
 > **Berikan dokumentasi Daravel ke coding agent Anda.** Panduannya adalah server MCP di
@@ -92,7 +90,7 @@ dipasang.
 | **Berdampingan dengan Laravel** | Asli | **Paritas wire dan database yang terkunci (Sanctum, `$2y$`, `Crypt`, tabel queue)** | Ditulis ulang sendiri |
 
 > **Status.** Daravel stabil sejak `1.0.0`; rilis saat ini adalah
-> `<!-- release -->1.27.15<!-- /release -->`, dipublikasikan di
+> `<!-- release -->1.28.0<!-- /release -->`, dipublikasikan di
 > [pub.dev](https://pub.dev/packages/daravel) oleh publisher terverifikasi
 > `framework.daravel.dev`. API Dart mengikuti SemVer di lini `1.x`; format yang berhadapan
 > dengan Laravel dikunci oleh suite konformansi.
@@ -177,9 +175,9 @@ berbagi mesin yang sama).
 Daravel mempertahankan nama dan semantik Laravel dan hanya menyesuaikan sintaksnya dengan Dart.
 Setiap sel Dart di bawah ini dikompilasi dan dijalankan oleh test suite, yang gagal bila sebuah sel
 berbeda dari kode yang dijalankannya. Sel-sel ini menampilkan `main`: nama bertipe (`User.cols`,
-`User.rels`, `createWith`, `Mw.*`, `postValidated` beserta input bertipenya) dan `daravel_mcp` hadir
-bersama 1.28, dan di pub.dev baru ada di kandidat rilisnya (`1.28.0-rc.3`). Nama kolom, path relasi,
-middleware `Mw.*`, dan field request diperiksa oleh compiler: salah ketik tidak lolos kompilasi.
+`User.rels`, `createWith`, `Mw.*`, `postValidated` beserta input bertipenya) dan `daravel_mcp` baru
+ada di 1.28.0. Nama kolom, path relasi, middleware `Mw.*`, dan field request diperiksa oleh
+compiler: salah ketik tidak lolos kompilasi.
 Nama yang tetap berupa string (`'roles'` pada `sync`, limiter `'posts'`) diperiksa saat dipakai.
 
 <table>
@@ -646,6 +644,7 @@ Paket yang diterbitkan di pub.dev ([`daravel`](https://pub.dev/packages/daravel)
 [`dartisan_cli`](https://pub.dev/packages/dartisan_cli),
 [`daravel_test`](https://pub.dev/packages/daravel_test),
 [`daravel_lints`](https://pub.dev/packages/daravel_lints),
+[`daravel_lints_plugin`](https://pub.dev/packages/daravel_lints_plugin),
 [`daravel_mysql`](https://pub.dev/packages/daravel_mysql),
 [`daravel_permission`](https://pub.dev/packages/daravel_permission),
 [`daravel_session`](https://pub.dev/packages/daravel_session),
@@ -662,13 +661,18 @@ Paket yang diterbitkan di pub.dev ([`daravel`](https://pub.dev/packages/daravel)
 [`daravel_teobiefy`](https://pub.dev/packages/daravel_teobiefy),
 [`daravel_s3`](https://pub.dev/packages/daravel_s3),
 [`daravel_scout`](https://pub.dev/packages/daravel_scout),
+[`daravel_mcp`](https://pub.dev/packages/daravel_mcp),
+[`daravel_horizon`](https://pub.dev/packages/daravel_horizon),
+[`daravel_reverb`](https://pub.dev/packages/daravel_reverb),
+[`daravel_reverb_client`](https://pub.dev/packages/daravel_reverb_client),
 [`daravel_sqlite`](https://pub.dev/packages/daravel_sqlite),
 [`daravel_postgres`](https://pub.dev/packages/daravel_postgres)) dirilis bersama dengan satu
 versi oleh publisher terverifikasi
 [`framework.daravel.dev`](https://pub.dev/publishers/framework.daravel.dev); hanya paket
 dari publisher itu yang merupakan bagian dari proyek ini. pub.dev juga menandainya kompatibel
 dengan Flutter karena paketnya Dart murni, tetapi Daravel adalah framework server untuk Linux,
-macOS, dan Windows.
+macOS, dan Windows; `daravel_reverb_client` satu-satunya paket yang juga ditujukan untuk aplikasi
+Flutter.
 
 ## CLI dartisan
 
@@ -738,8 +742,8 @@ created lib/app/http/resources/post_resource.dart
 | Tahap | Cakupan | Status |
 | :-- | :-- | :-- |
 | **0 & 1** | Fondasi inti, pengerasan HTTP, router radix, validasi, query builder & ORM SQLite/PostgreSQL/MySQL, migrasi/factory, auth Sanctum/JWT/Gate, supervisor multi-isolate & coordinator, event/queue/scheduler, OpenAPI 3.1, generator CLI, suite konformansi & keamanan → **1.0.0** | ✅ selesai |
-| **1.x** | Lokalisasi, feature flag, SSE & WebSocket, `client:flutter`, `dartisan mcp:serve`, `adopt` & `route:diff`, replikasi WAL SQLite, Redis/Valkey, S3, session/CSRF, Scout (full-text search), Pulse, Log Viewer, Permission, Activity Log, Media Library, Excel, Payments, LiveKit, Google, Teorion, Teobiefy; terbaru **<!-- release -->1.27.15<!-- /release -->** | ✅ selesai |
-| **Berikutnya (`1.28`)** | Sudah di `main`, di pub.dev sebagai kandidat rilis `1.28.0-rc.3`: kolom, relasi, dan request bertipe (`Model.cols`, `Model.rels`, `createWith`, `FormRequest<T>` dan `request:sync`, `Mw.*`, `Routes.*` dan `names:sync`), vector rerank SIMD di Scout, `daravel_mcp` (server `laravel/mcp` lewat Streamable HTTP & stdio), `daravel_horizon` (supervisor queue berbasis isolate & dashboard), `daravel_reverb` & `daravel_reverb_client` (server Pusher mandiri & client Echo Dart/Flutter), `daravel_lints_plugin` (plugin analyzer IDE langsung) | kandidat rilis |
+| **1.x** | Lokalisasi, feature flag, SSE & WebSocket, `client:flutter`, `dartisan mcp:serve`, `adopt` & `route:diff`, replikasi WAL SQLite, Redis/Valkey, S3, session/CSRF, Scout (full-text search), Pulse, Log Viewer, Permission, Activity Log, Media Library, Excel, Payments, LiveKit, Google, Teorion, Teobiefy; terbaru **<!-- release -->1.28.0<!-- /release -->** | ✅ selesai |
+| **1.28** | Dirilis di `1.28.0`: kolom, relasi, dan request bertipe (`Model.cols`, `Model.rels`, `createWith`, `FormRequest<T>` dan `request:sync`, `Mw.*`, `Routes.*` dan `names:sync`), vector rerank SIMD di Scout, `daravel_mcp` (server `laravel/mcp` lewat Streamable HTTP & stdio), `daravel_horizon` (supervisor queue berbasis isolate & dashboard), `daravel_reverb` & `daravel_reverb_client` (server Pusher mandiri & client Echo Dart/Flutter), `daravel_lints_plugin` (plugin analyzer IDE langsung) | ✅ selesai |
 | **DX & Tooling** | Codegen `part` bebas boilerplate (`*.daravel.dart`) agar file model/request tetap bersih, *primary constructors* di stub, migrasi otomatis `fix_data.yaml`, serta `dartisan` & launcher MCP ber-cache yang menyala di bawah satu detik | direncanakan |
 | **Runtime & Ekosistem** | Client `Http` keluar v2 berbasis stream (stream, multipart & rantai `CancellationToken` ujung-ke-ujung untuk proxy AI/LLM), `daravel_otel` (OpenTelemetry `traceparent`), `daravel_socialite`, `daravel_telescope`, dan pemisahan driver micro-kernel murni (`2.0`) | direncanakan |
 
