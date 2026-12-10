@@ -219,6 +219,11 @@ final class Supervisor {
   ];
 
   /// Spawns the workers and waits until all are ready.
+  ///
+  /// When one of them fails (it reports an error, exits before it is
+  /// ready, or is not ready within [ServeOptions.readyTimeout]), the
+  /// workers that did become ready are stopped as [stop] does and [done]
+  /// completes before this throws the first failure.
   Future<void> start() async {
     _coordinatorPort = coordinator.listen();
     _inbox = ReceivePort('daravel-supervisor');
@@ -226,13 +231,31 @@ final class Supervisor {
     if (options.handleSignals) {
       _installSignalHandlers();
     }
+    final failures = <(Object, StackTrace)>[];
     final readiness = <Future<void>>[];
     for (var i = 0; i < options.isolates; i++) {
       final worker = _Worker(i);
       _workers.add(worker);
-      readiness.add(_spawn(worker));
+      readiness.add(
+        _spawn(worker).catchError((Object error, StackTrace stackTrace) {
+          failures.add((error, stackTrace));
+        }),
+      );
     }
+    // Every worker settles (ready or failed) before stop() below: one
+    // whose isolate was still being spawned has no isolate yet, so stop()
+    // could finish without it, and it would serve until its ready
+    // timeout killed it.
     await Future.wait(readiness);
+    if (failures.isNotEmpty) {
+      // The ready workers serve on the shared port and call the
+      // coordinator: left running, they kept the process alive and the
+      // port bound after start() failed, and each of their coordinator
+      // calls timed out once serveWith closed the coordinator (#442).
+      await stop();
+      final (error, stackTrace) = failures.first;
+      Error.throwWithStackTrace(error, stackTrace);
+    }
     logger.info(
       'Daravel supervisor: ${options.isolates} workers listening on '
       'http://${options.host}:${ports.isEmpty ? options.port : ports.first}',
@@ -366,12 +389,20 @@ final class Supervisor {
     // ghosts in every presence channel, and a port per respawn that only
     // ever grew.
     coordinator.forgetWorker('daravel-worker-${worker.index}');
+    // Died before ready without a WorkerFailed (an uncaught asynchronous
+    // error, Isolate.exit): nothing else would complete its readiness
+    // before the ready timeout, so its exit does (#442).
+    final ready = _ready.remove(worker.index);
+    ready?.completeError(
+      StateError('Worker ${worker.index} exited before it was ready.'),
+    );
     if (_stopping) {
       _checkAllStopped();
       return;
     }
-    if (_ready.containsKey(worker.index)) {
-      // Died before ready: the readiness future reports it.
+    if (ready != null) {
+      // The readiness future reports it (start() throws, a respawn
+      // counts it).
       return;
     }
     if (worker.restarting) {
