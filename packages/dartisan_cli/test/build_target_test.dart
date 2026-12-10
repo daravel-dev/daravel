@@ -181,6 +181,29 @@ void main() {
       expect(hint, contains('--no-sqlite --force'));
     });
 
+    // #534: package:sqlite3 prints this for a failed connection, and from
+    // 3.9.1 also for an HTTP error status ("attepted" is its spelling).
+    // The status is the one of the issue.
+    test('explains a failed download (sqlite3 3.9.1+)', () {
+      const url =
+          'https://github.com/simolus3/sqlite3.dart/releases/download/'
+          'sqlite3-3.9.2/libsqlite3.x64.linux.so';
+      const output =
+          'Running build hooks...Unhandled exception:\n'
+          'By default, this package downloads a pre-compiled SQLite library.\n'
+          'This failed (attepted to download $url).\n'
+          'For alternatives to downloading SQLite, see '
+          'https://pub.dev/documentation/sqlite3/latest/topics/hook-topic.html\n'
+          'Original cause: Unexpected response code: 618 jwt:expired\n';
+      final hint = sqliteDownloadHint(output);
+      expect(hint, isNotNull);
+      expect(hint, contains(url));
+      expect(hint, isNot(contains('3.8.0')));
+      expect(hint, isNot(contains('hash')));
+      expect(hint, contains('run the build again'));
+      expect(hint, contains('--no-sqlite --force'));
+    });
+
     test('says nothing about other failures', () {
       expect(sqliteDownloadHint('Error: compilation failed.'), isNull);
       expect(sqliteDownloadHint(''), isNull);
