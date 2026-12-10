@@ -941,6 +941,7 @@ final class User extends Model with AuthenticatableModel {
   set password(String value) => setAttr('password', value);
   DateTime? get createdAt => getAttr('created_at');
   DateTime? get updatedAt => getAttr('updated_at');
+
   /// Creates and saves a `User` (`create` with a map, checked by
   /// the compiler): a `required` column has no default.
   static Future<User> createWith({
@@ -952,6 +953,7 @@ final class User extends Model with AuthenticatableModel {
     'email': email,
     'password': password,
   });
+
   /// [createWith] without saving (`make`).
   static User makeWith({
     required String name,
@@ -962,12 +964,9 @@ final class User extends Model with AuthenticatableModel {
     'email': email,
     'password': password,
   });
+
   /// Fills the given columns (`fill`).
-  User fillWith({
-    String? name,
-    String? email,
-    String? password,
-  }) {
+  User fillWith({String? name, String? email, String? password}) {
     fill(<String, Object?>{
       'name': ?name,
       'email': ?email,
@@ -975,16 +974,14 @@ final class User extends Model with AuthenticatableModel {
     });
     return this;
   }
+
   /// Updates the given columns and saves (`update`).
-  Future<bool> updateWith({
-    String? name,
-    String? email,
-    String? password,
-  }) => update(<String, Object?>{
-    'name': ?name,
-    'email': ?email,
-    'password': ?password,
-  });
+  Future<bool> updateWith({String? name, String? email, String? password}) =>
+      update(<String, Object?>{
+        'name': ?name,
+        'email': ?email,
+        'password': ?password,
+      });
   // </dartisan:accessors>
 }
 ''';
@@ -1212,10 +1209,8 @@ final class DatabaseSeeder extends Seeder {
   @override
   Future<void> run() async {
     final password = await Hash.make('password');
-    await userFactory(passwordHash: password).create({
-      'name': 'Test User',
-      'email': 'test@example.com',
-    });
+    await userFactory(passwordHash: password)
+        .create({'name': 'Test User', 'email': 'test@example.com'});
   }
 }
 ''';
@@ -1269,7 +1264,10 @@ import 'package:test/test.dart';
 void main() {
   test('passes every Daravel lint rule', expectLintClean);
   test('keeps no mutable static state in lib/app', expectNoMutableStatics);
-  test('registers every migration, seeder, job and command', expectRegistryComplete);
+  test(
+    'registers every migration, seeder, job and command',
+    expectRegistryComplete,
+  );
 }
 ''';
 
@@ -1358,7 +1356,10 @@ void main() {
       },
     );
     res.assertCreated();
-    expect(res.jsonMap['token'], matches(LaravelContract.sanctumPlainTextToken));
+    expect(
+      res.jsonMap['token'],
+      matches(LaravelContract.sanctumPlainTextToken),
+    );
   });
 }
 ''';
@@ -2007,10 +2008,8 @@ void main() {
 
   test('GET / renders the welcome page for browsers', () async {
     // The URL from the route's name (lib/app/names.dart, names:sync).
-    (await TestClient(app).get(
-      Routes.welcome(),
-      headers: {'accept': 'text/html'},
-    ))
+    (await TestClient(app)
+            .get(Routes.welcome(), headers: {'accept': 'text/html'}))
         .assertOk()
         .assertHeader('content-type', 'text/html; charset=utf-8')
         .assertSee('compiled to native Dart');

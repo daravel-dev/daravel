@@ -882,6 +882,14 @@ final class Score extends Model {
             ]),
             0,
           );
+          // The format step of the CI workflow the project is created with.
+          final format = await Process.run(dartExecutable(), const [
+            'format',
+            '--output=none',
+            '--set-exit-if-changed',
+            '.',
+          ], workingDirectory: target);
+          expect(format.exitCode, 0, reason: '${format.stdout}');
           // The names.dart the template writes is what names:sync writes
           // for the new project.
           final names = await Process.run(dartExecutable(), const [
