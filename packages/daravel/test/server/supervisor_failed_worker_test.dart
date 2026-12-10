@@ -96,6 +96,10 @@ final String badShutdownLogs =
     '${Directory.systemTemp.path}${Platform.pathSeparator}'
     'daravel_partly_failing_logs_$pid';
 
+/// The main isolate application of [worker1FailsBadShutdownApp], kept by
+/// its shutdown hook so the test can close its logger.
+Application? badShutdownApp;
+
 /// [worker1FailsHookedApp] whose shutdown hook throws, logging errors to
 /// [badShutdownLogs].
 Application worker1FailsBadShutdownApp() =>
@@ -108,8 +112,11 @@ Application worker1FailsBadShutdownApp() =>
         })
         .withLogLevel(LogLevel.error)
         .withProviders([const _Worker1Fails('throw'), _ProbeTimer()])
-        .withShutdown((_) async {
+        .withShutdown((container) async {
           probeTimer?.cancel();
+          if (!'${Isolate.current.debugName}'.startsWith('daravel-worker')) {
+            badShutdownApp = container.make<Application>();
+          }
           throw StateError('the shutdown hook fails');
         })
         .withSupervisorHook((app, supervisor) => null)
@@ -334,10 +341,12 @@ void main() {
       probeTimer = null;
       addTearDown(() => probeTimer?.cancel());
       final logs = Directory(badShutdownLogs);
-      addTearDown(() {
-        if (logs.existsSync()) {
-          logs.deleteSync(recursive: true);
-        }
+      badShutdownApp = null;
+      addTearDown(() async {
+        // The hook threw before the application closed its logger, so its
+        // daily file is still open; Windows refuses to delete an open file.
+        await badShutdownApp?.logger.close();
+        if (logs.existsSync()) logs.deleteSync(recursive: true);
       });
       await expectLater(
         Application.serveWith(
@@ -354,6 +363,7 @@ void main() {
           ),
         ),
       );
+      expect(badShutdownApp, isNotNull, reason: 'its shutdown hook ran');
       // The daily file is written in the background.
       String logged() => !logs.existsSync()
           ? ''
