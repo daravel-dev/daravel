@@ -58,10 +58,7 @@ final class {{ class }} extends Model {
     factory: {{ class }}.new,
     fillable: [],
     hidden: [],
-    casts: {
-      'created_at': Cast.dateTime,
-      'updated_at': Cast.dateTime,
-    },{{ softDeletes }}
+    casts: {'created_at': Cast.dateTime, 'updated_at': Cast.dateTime},{{ softDeletes }}
   );
 
   @override
