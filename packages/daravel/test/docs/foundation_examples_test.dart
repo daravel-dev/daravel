@@ -77,12 +77,13 @@ final class BillingConfig implements ConfigSection {
 // #endregion config-section
 
 /// The configuration page's reads.
-(AppConfig, String?) readConfig() {
+(AppConfig, String?, String) readConfig() {
   // #region config-read
   final app = Config.section<AppConfig>(); // typed
   final name = Config.get<String>('app.name'); // dot notation, like config()
+  final key = Config.get<String>('app.key'); // APP_KEY, as config('app.key')
   // #endregion config-read
-  return (app, name);
+  return (app, name, key);
 }
 
 /// The localization page's calls, in the current locale.
@@ -263,9 +264,11 @@ void main() {
   group('configuration.md', () {
     test('sections are typed, and read with dot notation', () async {
       await app.run(() {
-        final (app, name) = readConfig();
+        final (app, name, key) = readConfig();
         expect(app.name, 'Exam');
         expect(name, 'Exam');
+        expect(key, startsWith('base64:'));
+        expect(key, app.appKey);
 
         final billing = Config.section<BillingConfig>();
         expect(billing.currency, 'IDR'); // the default

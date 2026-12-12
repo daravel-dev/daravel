@@ -2,6 +2,9 @@
 # The starter is part of the Daravel pub workspace, so build it from the
 # repository root:
 #   docker build -f apps/daravel_starter/Dockerfile -t daravel-starter .
+#   docker run -p 8080:8080 -e APP_KEY=base64:... daravel-starter
+# APP_ENV=production below: the server does not start without an APP_KEY
+# (`dartisan key:generate --show` prints one).
 # Projects created with `dartisan new` get a standalone Dockerfile with the
 # same runtime stage.
 FROM dart:stable AS build

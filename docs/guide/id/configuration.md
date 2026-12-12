@@ -1,4 +1,4 @@
-<!-- source: configuration.md sha256:0ecb7fa78aff -->
+<!-- source: configuration.md sha256:bdd41b952f5a -->
 # Konfigurasi
 
 ## File environment
@@ -18,7 +18,11 @@ kurawal tetap seperti yang ditulis, jadi password seperti `p$ss` terbaca
 sama di Laravel dan Daravel.
 
 `dartisan key:generate` menulis `APP_KEY` baru. Tanpa `.env`, `APP_ENV`
-default-nya `production`.
+default-nya `production`. Dengan `APP_ENV=production`, server (`serve`,
+`bin/server`) tidak mau start tanpa `APP_KEY`; perintah yang boot tanpa
+melayani request, seperti `migrate`, `db:seed` atau `doctor`, tetap
+berjalan dan mencatat peringatan, dan `key:generate` tidak pernah
+mem-boot aplikasi.
 
 ## File environment terenkripsi
 
@@ -38,8 +42,35 @@ yang tidak dikenal menghentikan aplikasi dengan pesan yang jelas.
 ```dart
 final app = Config.section<AppConfig>(); // typed
 final name = Config.get<String>('app.name'); // dot notation, like config()
+final key = Config.get<String>('app.key'); // APP_KEY, as config('app.key')
 ```
 <!-- /include -->
+
+`app.key` dan `app.previous_keys` adalah `APP_KEY` dan
+`APP_PREVIOUS_KEYS`, seperti di `config/app.php` Laravel; versi bertipenya
+`AppConfig.appKey` dan `AppConfig.previousKeys` (`AppConfig.key` adalah
+nama section-nya, `app`, seperti di setiap section). `AppConfig.toString()`
+tidak menampilkan kedua key itu, tetapi `Config.get('app')` dan
+`AppConfig.toMap()` memuat keduanya apa adanya, seperti `config('app')`:
+jangan mencatat, mengembalikan, atau menserialisasinya. Redaksi log
+(`LOG_REDACT`) bekerja menurut nama field, bukan path-nya, jadi tidak
+menangkap `key` di sana. `APP_KEY` yang tidak di-set terbaca sebagai
+string kosong: kode yang menandatangani dengannya sebaiknya menolak key
+kosong.
+
+`Config.get` mengembalikan fallback untuk key yang tidak didefinisikan
+section mana pun, seperti `config()`. Karena itu menyembunyikan pengaturan
+yang tidak dibaca apa pun (`app.demo_password` tanpa `DEMO_PASSWORD` di
+baliknya), aplikasi mencatat satu peringatan per key seperti itu, bertitik
+atau tidak, saat pertama kali tiap isolate membacanya:
+`Config: [app.demo_password] is defined by no configuration section`. Key
+yang didefinisikan section, atau diberi nilai dengan
+`ConfigRepository.set`, tidak pernah dilaporkan, walaupun nilainya `null`,
+begitu pula `Config.has`. Paling banyak 256 key yang hilang dilacak;
+peringatan untuk key tak terdefinisi pertama sesudahnya menyebutkan hal
+itu, dan tidak ada peringatan lain sesudahnya. Baca variabel environment
+Anda sendiri dengan `env('DEMO_PASSWORD')`, atau beri section seperti di
+bawah.
 
 Pengaturan Anda sendiri juga mendapat section:
 
@@ -146,7 +177,7 @@ setelah boot.
 `doctor --production` memperlakukan peringatan sebagai kegagalan dan
 mewajibkan `APP_ENV=production`, karena pemeriksaan yang hanya berlaku di
 sana akan terlewati tanpanya. Dengan `APP_ENV=production`, `APP_KEY` yang
-kosong adalah error, `HASH_VERIFY=false`, `BCRYPT_ROUNDS` di bawah 10, `HTTP_MAX_BODY=0`, `HTTP_MAX_JSON_BODY=0` atau `HTTP_MAX_FORM_BODY=0` (tanpa `BodyLimitsMiddleware`) dan `HTTP_JSON_MAX_DEPTH` bernilai `0` atau di atas 1 024 (body JSON sedalam beberapa ribu tingkat bisa membuat stack meluap)
+kosong adalah error (server tidak mau start tanpanya), `HASH_VERIFY=false`, `BCRYPT_ROUNDS` di bawah 10, `HTTP_MAX_BODY=0`, `HTTP_MAX_JSON_BODY=0` atau `HTTP_MAX_FORM_BODY=0` (tanpa `BodyLimitsMiddleware`) dan `HTTP_JSON_MAX_DEPTH` bernilai `0` atau di atas 1 024 (body JSON sedalam beberapa ribu tingkat bisa membuat stack meluap)
 adalah peringatan, sedangkan `APP_URL` yang masih `http`,
 `HASH_DRIVER=pbkdf2` dan rahasia di `.env` polos adalah catatan. Saran
 tuning (satu isolate di mesin dengan core lebih banyak, `LOG_LEVEL` di bawah

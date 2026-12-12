@@ -19,7 +19,10 @@ several lines, and `${NAME}` references. A bare `$NAME` stays as written, so
 a password such as `p$ss` reads the same in Laravel and Daravel.
 
 `dartisan key:generate` writes a fresh `APP_KEY`. Without a `.env`,
-`APP_ENV` defaults to `production`.
+`APP_ENV` defaults to `production`. Under `APP_ENV=production` the server
+(`serve`, `bin/server`) does not start without an `APP_KEY`; commands that
+boot without serving, such as `migrate`, `db:seed` or `doctor`, still run
+and log a warning, and `key:generate` never boots the application.
 
 ## Encrypted environment files
 
@@ -39,8 +42,32 @@ debug mode in production, a malformed `APP_KEY` or an unknown
 ```dart
 final app = Config.section<AppConfig>(); // typed
 final name = Config.get<String>('app.name'); // dot notation, like config()
+final key = Config.get<String>('app.key'); // APP_KEY, as config('app.key')
 ```
 <!-- /include -->
+
+`app.key` and `app.previous_keys` are `APP_KEY` and `APP_PREVIOUS_KEYS`,
+as in Laravel's `config/app.php`; typed, they are `AppConfig.appKey` and
+`AppConfig.previousKeys` (`AppConfig.key` is the section's name, `app`, as
+for every section). `AppConfig.toString()` shows neither key, but
+`Config.get('app')` and `AppConfig.toMap()` hold both as they are, as
+`config('app')` does: do not log, return or serialise them. Log redaction
+(`LOG_REDACT`) goes by the name of a field, not its path, so it does not
+catch `key` there. An unset `APP_KEY` reads as an empty string: code that
+signs with it should refuse an empty key.
+
+`Config.get` returns the fallback for a key no section defines, as
+`config()` does. Since that hides a setting nothing reads (an
+`app.demo_password` with no `DEMO_PASSWORD` behind it), the application
+logs one warning per such key, dotted or not, the first time each isolate
+reads it:
+`Config: [app.demo_password] is defined by no configuration section`. A
+key that a section defines, or that was given a value with
+`ConfigRepository.set`, is never reported, even when its value is `null`,
+and neither is `Config.has`. At most 256 missing keys are tracked; the
+warning for the first undefined key after that says so, and no other
+follows. Read an environment variable of your own with
+`env('DEMO_PASSWORD')`, or give it a section as below.
 
 Your own settings get a section too:
 
@@ -147,7 +174,7 @@ frozen after boot.
 `doctor --production` treats warnings as failures and requires
 `APP_ENV=production`, since the checks that only apply there would
 otherwise be skipped. Under `APP_ENV=production` a missing `APP_KEY` is an
-error, `HASH_VERIFY=false`, `BCRYPT_ROUNDS` below 10, `HTTP_MAX_BODY=0`, `HTTP_MAX_JSON_BODY=0` or `HTTP_MAX_FORM_BODY=0` (without `BodyLimitsMiddleware`) and `HTTP_JSON_MAX_DEPTH` at `0` or above 1 024 (a JSON body a few thousand levels deep can overflow the stack) are warnings, and a
+error (the server does not start without one), `HASH_VERIFY=false`, `BCRYPT_ROUNDS` below 10, `HTTP_MAX_BODY=0`, `HTTP_MAX_JSON_BODY=0` or `HTTP_MAX_FORM_BODY=0` (without `BodyLimitsMiddleware`) and `HTTP_JSON_MAX_DEPTH` at `0` or above 1 024 (a JSON body a few thousand levels deep can overflow the stack) are warnings, and a
 plain-`http` `APP_URL`, `HASH_DRIVER=pbkdf2` and secrets in a plain `.env`
 are notes. Tuning advice (one isolate on a machine with more cores,
 `LOG_LEVEL` below `warning`, a SQLite file shared by several isolates, the
