@@ -58,6 +58,16 @@ the socket handler puts in the session is not saved. A WebSocket route for
 clients without a session belongs in `then:`, or leaves the group out with
 `.withoutMiddleware(['web'])`.
 
+A request has one session, as in Laravel: a `StartSessionMiddleware` of a
+web route's own (listed directly or under another alias) inside the
+group's uses the session the group started and only calls the next layer,
+so its own options, such as its GC `lottery`, do not apply. An
+`EncryptCookiesMiddleware` of its own likewise leaves the cookies to the
+group's, whose `except` counts. A `VerifyCsrfTokenMiddleware` of its own
+runs after the group's, which checks first: its `except` no longer exempts
+the route, which answers `419`. Exempt it with `withSession(csrfExcept:
+[...])`, `.withoutMiddleware(['csrf'])` on the route, or `webMiddleware:`.
+
 ## Settings
 
 | Variable | Default | Purpose |
