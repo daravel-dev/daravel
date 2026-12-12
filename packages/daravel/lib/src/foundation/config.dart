@@ -19,7 +19,25 @@ abstract interface class ConfigSection {
 final class ConfigRepository {
   final Map<String, Object?> _items = <String, Object?>{};
   final Map<Type, ConfigSection> _sections = <Type, ConfigSection>{};
+  final Set<String> _missesSeen = <String>{};
+  bool _limitReported = false;
   bool _frozen = false;
+
+  /// Called once per key the first time [get] is asked for a key (dotted
+  /// or not) that no registered section and no [set] defines, so the
+  /// fallback was returned (`Config.get('app.demo_password', 'password')`
+  /// when nothing reads `DEMO_PASSWORD`). A key that is defined with a
+  /// `null` value is not reported, nor is [has]. A booted application logs
+  /// a warning through its logger here.
+  ///
+  /// At most [undefinedKeyLimit] keys are tracked, so keys built at run
+  /// time cannot grow the repository without bound: the first undefined
+  /// key read after that is reported with `limitReached` true, and no key
+  /// is reported after it.
+  void Function(String key, bool limitReached)? onUndefinedKey;
+
+  /// How many distinct missing keys [get] tracks for [onUndefinedKey].
+  static const int undefinedKeyLimit = 256;
 
   /// Whether the repository is frozen (read-only).
   bool get frozen => _frozen;
@@ -49,6 +67,10 @@ final class ConfigRepository {
   T get<T>(String key, [T? fallback]) {
     final value = _lookup(key);
     if (value == null) {
+      // Only on a miss, and once per key: the hit path is unchanged.
+      if (onUndefinedKey case final report? when !_limitReported) {
+        _reportMiss(key, report);
+      }
       if (fallback != null) {
         return fallback;
       }
@@ -107,6 +129,36 @@ final class ConfigRepository {
     return current;
   }
 
+  void _reportMiss(String key, void Function(String, bool) report) {
+    if (_missesSeen.contains(key)) {
+      return;
+    }
+    if (_missesSeen.length >= undefinedKeyLimit) {
+      if (!_defines(key)) {
+        _limitReported = true;
+        report(key, true);
+      }
+      return;
+    }
+    _missesSeen.add(key);
+    if (!_defines(key)) {
+      report(key, false);
+    }
+  }
+
+  /// Whether every segment of [key] exists, the last one perhaps `null`.
+  bool _defines(String key) {
+    Object? current = _items;
+    for (final segment in key.split('.')) {
+      if (current is Map<Object?, Object?> && current.containsKey(segment)) {
+        current = current[segment];
+      } else {
+        return false;
+      }
+    }
+    return true;
+  }
+
   void _ensureMutable() {
     if (_frozen) {
       throw ConfigException(
@@ -128,6 +180,8 @@ final class AppConfig implements ConfigSection {
     required this.timezone,
     required this.locale,
     this.laravelCompat = defaultLaravelCompat,
+    this.appKey = '',
+    this.previousKeys = const <String>[],
   });
 
   /// Reads `APP_*` variables with Laravel-compatible defaults.
@@ -141,6 +195,8 @@ final class AppConfig implements ConfigSection {
     laravelCompat: parseLaravelCompat(
       env.maybeString('COMPAT_LARAVEL_VERSION'),
     ),
+    appKey: env.string('APP_KEY', ''),
+    previousKeys: List<String>.unmodifiable(env.list('APP_PREVIOUS_KEYS')),
   );
 
   /// The application name (`APP_NAME`).
@@ -167,6 +223,21 @@ final class AppConfig implements ConfigSection {
   /// 8 also answers `The given data was invalid.` for every 422, an empty
   /// 404 message and `... not supported for this route.` for a 405.
   final int laravelCompat;
+
+  /// The application key (`APP_KEY`, `base64:` and 32 bytes), empty when
+  /// it is not set: Laravel's `config('app.key')`, read as
+  /// `Config.get<String>('app.key')`. The encrypter, the URL signer and
+  /// the session guards are keyed by it. Not [key], which is the name of
+  /// this section (`app`), as for every [ConfigSection]. [toString] does
+  /// not show it.
+  final String appKey;
+
+  /// The keys before [appKey] (`APP_PREVIOUS_KEYS`, comma separated, empty
+  /// entries left out): Laravel's `config('app.previous_keys')`. The
+  /// encrypter still decrypts what they encrypted, so a key can be rotated
+  /// without losing data. [toString] does not show them. Unmodifiable when
+  /// read by [AppConfig.fromEnv], and in [toMap].
+  final List<String> previousKeys;
 
   /// The default of [laravelCompat]: the Laravel the conformance suite pins.
   static const int defaultLaravelCompat = 12;
@@ -195,6 +266,7 @@ final class AppConfig implements ConfigSection {
   /// Whether [env] is `local`.
   bool get isLocal => env == 'local';
 
+  /// The name of this section, `app`; the application key is [appKey].
   @override
   String get key => 'app';
 
@@ -207,7 +279,20 @@ final class AppConfig implements ConfigSection {
     'timezone': timezone,
     'locale': locale,
     'laravel_compat': laravelCompat,
+    'key': appKey,
+    'previous_keys': List<String>.unmodifiable(previousKeys),
   };
+
+  /// The settings, with [appKey] and [previousKeys] redacted: `[redacted]`,
+  /// or `[empty]` for a key that is not set, and how many previous keys
+  /// there are.
+  @override
+  String toString() =>
+      'AppConfig(name: $name, env: $env, debug: $debug, url: $url, '
+      'timezone: $timezone, locale: $locale, laravel_compat: $laravelCompat, '
+      'key: ${appKey.isEmpty ? '[empty]' : '[redacted]'}, '
+      'previous_keys: '
+      '${previousKeys.isEmpty ? '[]' : '[${previousKeys.length} redacted]'})';
 }
 
 /// The `COMPAT_LARAVEL_VERSION` of the active application, or

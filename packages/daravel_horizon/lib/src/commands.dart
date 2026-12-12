@@ -91,12 +91,15 @@ final class HorizonCommand extends DaravelCommand {
   }
 
   /// A server answering only the dashboard's routes of [app], on [host]
-  /// and [port], with the application's middleware and error pages.
+  /// and [port], with the application's middleware and error pages. Under
+  /// `APP_ENV=production` without `APP_KEY` it throws a [ConfigException]
+  /// before binding ([Application.ensureAppKey]), as `serve` does.
   static Future<ServerEngine> serveDashboard(
     Application app, {
     required String host,
     required int port,
   }) async {
+    app.ensureAppKey();
     final routes = app.container.make<HorizonRoutes>();
     final router = Router();
     HorizonDashboard.routes(
@@ -138,6 +141,10 @@ final class HorizonCommand extends DaravelCommand {
     final address = dashboard == null ? null : parseAddress(dashboard);
     if (dashboard != null && address == null) {
       usageException('--dashboard takes [host]:port, such as :8090.');
+    }
+    if (address != null) {
+      // Before the supervisors start: the dashboard is an HTTP server.
+      app.ensureAppKey();
     }
     final queues = app.container.make<QueueManager>();
     final channel = app.container.make<CoordinatorChannel>();

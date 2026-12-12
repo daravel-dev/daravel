@@ -335,6 +335,16 @@ final class Application {
     exceptions.logger = logger;
 
     config = ConfigRepository()
+      ..onUndefinedKey = ((key, limitReached) {
+        logger.warning(
+          'Config: [$key] is defined by no configuration section, so '
+          'Config.get returned the fallback. Read an environment variable '
+          "with env('NAME'), or register a section with withConfig."
+          '${limitReached ? ' ${ConfigRepository.undefinedKeyLimit} keys '
+                    'were checked; further undefined keys are not '
+                    'reported.' : ''}',
+        );
+      })
       ..register(AppConfig.fromEnv(env))
       ..register(
         DatabaseConfig.fromEnv(env, basePath: basePath).withConnections({
@@ -1617,6 +1627,7 @@ final class Application {
       probe.overrideEnv(flags);
     }
     await probe.boot();
+    probe.ensureAppKey();
     // ADR-027: several processes on consecutive ports behind a proxy. A
     // child (DARAVEL_PROCESS_INDEX set) serves normally, whatever
     // [processes] says.
@@ -1881,6 +1892,7 @@ final class Application {
     void Function(ServerEngine engine)? onStarted,
   }) async {
     await boot();
+    ensureAppKey();
     final resolved = options ?? ServeOptions.fromEnv(env);
     _ensureServeable(resolved);
     final metrics = container.make<AppMetrics>();
@@ -1899,6 +1911,34 @@ final class Application {
     await engine.done;
     _engine = null;
     await _closeResources();
+  }
+
+  /// Throws a [ConfigException] when this booted application runs with
+  /// `APP_ENV=production` and no `APP_KEY`: call it before serving HTTP,
+  /// since cookies, sessions, signed URLs, tokens and
+  /// `Config.get('app.key')` would have no key. [serve] and [serveWith]
+  /// call it before they bind, and so does a package that starts an HTTP
+  /// server of its own (`horizon --dashboard`).
+  ///
+  /// A boot that does not serve (`migrate`, `db:seed`, `doctor`) only
+  /// warns, so a deploy pipeline can still run them. A
+  /// [serveBroadcastingOnly] server that does not answer
+  /// `/broadcasting/auth` passes: it serves only what `REVERB_APP_SECRET`
+  /// signs, as Laravel's `reverb:start`, which needs no `APP_KEY`.
+  void ensureAppKey() {
+    if (!config.section<AppConfig>().isProduction ||
+        _broadcastingOnly?.auth == false) {
+      return;
+    }
+    final key = env.maybeString('APP_KEY') ?? '';
+    if (key.isEmpty) {
+      throw ConfigException(
+        'Invalid configuration:\n  - APP_KEY is not set while '
+        'APP_ENV=production, so the server does not start: encryption, '
+        'cookies, sessions, signed URLs and tokens need it. Run '
+        '`dartisan key:generate` (or set APP_KEY in the environment).',
+      );
+    }
   }
 
   /// With several processes the `process` cache store, the coordinator's
