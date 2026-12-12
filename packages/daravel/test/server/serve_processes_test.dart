@@ -149,6 +149,8 @@ void main() {
         while (true) {
           // A connection, not a request: a child that logged a request
           // would fail on its broken stdout and end for that reason alone.
+          // Every way through the catches below that goes on is a reset.
+          var last = 'reset';
           try {
             final socket = await Socket.connect(
               '127.0.0.1',
@@ -156,12 +158,28 @@ void main() {
               timeout: const Duration(seconds: 5),
             );
             socket.destroy();
-          } on SocketException {
-            break; // Refused: the child is gone.
+            last = 'connected';
+          } on SocketException catch (error) {
+            if (!_isReset(error.osError)) {
+              break; // Refused: the child is gone.
+            }
+          } on OSError catch (error) {
+            // What SO_ERROR gave once the connection was under way comes
+            // as a bare OSError, not a SocketException: a refusal, or a
+            // reset when the child closed its listening socket while this
+            // connection waited to be accepted (it is stopping). After a
+            // reset, ask again until the port refuses.
+            if (_isRefusal(error)) {
+              break; // Refused: the child is gone.
+            }
+            if (!_isReset(error)) {
+              rethrow;
+            }
           }
           if (DateTime.now().isAfter(deadline)) {
             fail(
-              'the child on port $target outlived its supervisor:\n'
+              'the child on port $target outlived its supervisor '
+              '(last probe: $last):\n'
               '${served.output.join('\n')}',
             );
           }
@@ -171,6 +189,17 @@ void main() {
     },
   );
 }
+
+/// Whether [error] is a reset (ECONNRESET on Linux, macOS and Windows): a
+/// socket listened on the port when the connection was made, and closed
+/// before accepting it.
+bool _isReset(OSError? error) =>
+    const {104, 54, 10054}.contains(error?.errorCode);
+
+/// Whether [error] is a refusal (ECONNREFUSED on Linux, macOS and Windows):
+/// nothing listens on the port.
+bool _isRefusal(OSError error) =>
+    const {111, 61, 10061}.contains(error.errorCode);
 
 /// The fixture's process and the lines it printed.
 final class _Served {
