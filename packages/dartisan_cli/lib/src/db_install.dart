@@ -5,6 +5,7 @@ import 'package:daravel/daravel.dart' show daravelVersion;
 import 'package:path/path.dart' as p;
 
 import 'generator.dart';
+import 'pub_commands.dart' show addPathDependency, daravelPath;
 
 /// A database driver package `db:install` can add.
 final class DriverPackage {
@@ -259,14 +260,19 @@ final class DbInstallCommand extends Command<int> {
 
     final pubspec = File(p.join(root, 'pubspec.yaml'));
     final pubspecText = pubspec.readAsStringSync();
-    final withDependency = addDependency(
-      pubspecText,
-      driver.package,
-      '^$daravelVersion',
-    );
+    // A project on a local checkout takes the driver from it too, as
+    // pub:add does for the other packages (#483).
+    final local = daravelPath(pubspecText);
+    final withDependency = local != null
+        ? addPathDependency(pubspecText, driver.package, local)
+        : addDependency(pubspecText, driver.package, '^$daravelVersion');
     if (withDependency != pubspecText) {
       pubspec.writeAsStringSync(withDependency);
-      changed.add('pubspec.yaml (${driver.package}: ^$daravelVersion)');
+      changed.add(
+        local != null
+            ? 'pubspec.yaml (${driver.package} from the local checkout)'
+            : 'pubspec.yaml (${driver.package}: ^$daravelVersion)',
+      );
     }
 
     // The bootstrap/database.dart registry, which model:sync reads too,

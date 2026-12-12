@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:args/command_runner.dart';
 import 'package:daravel/daravel.dart' show Encrypter, daravelVersion;
@@ -83,6 +84,76 @@ final class PathSource extends FrameworkSource {
     return '''
   $package:
     path: $path''';
+  }
+}
+
+/// The root of the Daravel repository that this `dartisan` runs from, or
+/// `null` when it runs from a release.
+///
+/// A release is the `dartisan_cli` package that `dart pub global activate
+/// dartisan_cli` or a project's `dart pub get` took from pub.dev. A
+/// repository is a source checkout run with `dart run
+/// packages/dartisan_cli/bin/...`, `dart pub global activate --source
+/// path`, or an executable compiled inside a clone, and also the commit
+/// that a git dependency on the repository put in the pub cache
+/// (`<cache>/git/<name>-<commit>`), which is not a source checkout: see
+/// [daravelCheckoutOf]. `dartisan new` stops and names the options when
+/// it runs from either (#483).
+String? dartisanCheckout() {
+  Uri? library;
+  try {
+    library = Isolate.resolvePackageUriSync(Uri.parse('package:dartisan_cli/'));
+  } on UnsupportedError {
+    library = null;
+  }
+  return daravelCheckoutOf(
+    packageRoot: library != null && library.isScheme('file')
+        ? p.dirname(library.toFilePath())
+        : null,
+    executable: Platform.resolvedExecutable,
+  );
+}
+
+/// The root of the Daravel repository that holds [packageRoot], the
+/// directory of the running `dartisan_cli` package, or `null`.
+///
+/// [packageRoot] is a repository's when it is `<root>/packages/dartisan_cli`
+/// and `<root>/packages/daravel/pubspec.yaml` exists; a package from the
+/// pub cache's `hosted/` directory (`dartisan_cli-<version>`) never is. A
+/// git dependency's commit in the pub cache (`<cache>/git/<name>-<sha>`)
+/// is one too: `dartisan new` tells it from a source checkout by that
+/// name. A compiled executable has no package directory: then
+/// [executable] decides, the nearest directory above it that has both
+/// packages, so a copy of the executable outside a clone counts as a
+/// release.
+String? daravelCheckoutOf({String? packageRoot, String? executable}) {
+  bool isCheckout(String root) =>
+      File(p.join(root, 'packages', 'daravel', 'pubspec.yaml')).existsSync() &&
+      File(p.join(root, 'packages', 'dartisan_cli', 'pubspec.yaml'))
+          .existsSync();
+  if (packageRoot != null) {
+    final package = p.normalize(p.absolute(packageRoot));
+    final packages = p.dirname(package);
+    if (p.basename(package) != 'dartisan_cli' ||
+        p.basename(packages) != 'packages') {
+      return null;
+    }
+    final root = p.dirname(packages);
+    return isCheckout(root) ? root : null;
+  }
+  if (executable == null) {
+    return null;
+  }
+  var directory = p.dirname(p.normalize(p.absolute(executable)));
+  while (true) {
+    if (isCheckout(directory)) {
+      return directory;
+    }
+    final parent = p.dirname(directory);
+    if (parent == directory) {
+      return null;
+    }
+    directory = parent;
   }
 }
 
@@ -197,10 +268,29 @@ Map<String, String> newProjectFiles({
   };
 }
 
-/// `new <name> [--template=api|minimal] [--path=<repo>] [--git] [--no-pub]`
+/// The commit of [root] when it is a git dependency's directory in the pub
+/// cache, `<cache>/git/<name>-<40 hex digits>`, or `null`.
+String? _pubCacheGitCommit(String root) {
+  if (p.basename(p.dirname(root)) != 'git') {
+    return null;
+  }
+  return RegExp(r'-([0-9a-f]{40})$').firstMatch(p.basename(root))?[1];
+}
+
+/// `new <name> [--template=api|minimal] [--path=<repo>] [--path-deps]`
+/// `[--git] [--no-pub]`
+///
+/// From a source checkout of the framework ([dartisanCheckout]) it needs
+/// a source: `--path-deps` (that checkout), `--path`, or an explicit
+/// `--source`, since the templates of a checkout can use APIs that the
+/// packages on pub.dev do not have yet (#483). From a git dependency's
+/// commit in the pub cache it names `--source=git --ref=<commit>`
+/// instead, and refuses `--path-deps`.
 final class NewCommand extends Command<int> {
-  /// The `dartisan new` command.
-  NewCommand() {
+  /// The `dartisan new` command. [checkout] replaces [dartisanCheckout];
+  /// it is for tests.
+  NewCommand({String? Function()? checkout})
+    : _checkout = checkout ?? dartisanCheckout {
     argParser
       ..addOption(
         'template',
@@ -219,6 +309,13 @@ final class NewCommand extends Command<int> {
       ..addOption(
         'path',
         help: 'Use a local Daravel checkout (overrides --source).',
+      )
+      ..addFlag(
+        'path-deps',
+        negatable: false,
+        help:
+            'Use the Daravel checkout this dartisan runs from (path: '
+            'dependencies).',
       )
       ..addOption(
         'ref',
@@ -239,6 +336,8 @@ final class NewCommand extends Command<int> {
       );
   }
 
+  final String? Function() _checkout;
+
   @override
   String get name => 'new';
 
@@ -256,6 +355,65 @@ final class NewCommand extends Command<int> {
     if (!RegExp(r'^[a-z][a-z0-9_]*$').hasMatch(package)) {
       usageException('"$package" is not a valid Dart package name.');
     }
+    final path = r['path'] as String?;
+    final FrameworkSource source;
+    if (r['path-deps'] as bool) {
+      if (path != null || r.wasParsed('source')) {
+        usageException(
+          '--path-deps cannot be combined with --path or --source.',
+        );
+      }
+      final checkout = _checkout();
+      if (checkout == null) {
+        stderr.writeln(
+          'This dartisan does not run from a Daravel checkout, so '
+          '--path-deps has no packages to point at. Use '
+          '--path=<checkout> to name one.',
+        );
+        return 1;
+      }
+      if (_pubCacheGitCommit(checkout) case final commit?) {
+        stderr.writeln('''
+This dartisan comes from a git dependency on Daravel (commit $commit),
+which the pub cache holds; it is not a source checkout. --path-deps would
+point into the pub cache, which `dart pub cache clean` deletes. Use
+  --source=git --ref=$commit
+for the same commit, or --path=<checkout> for a clone of your own.''');
+        return 1;
+      }
+      source = PathSource(checkout);
+    } else if (path != null) {
+      source = PathSource(path);
+    } else if (r['source'] == 'git') {
+      source = GitSource(ref: r['ref'] as String);
+    } else {
+      final checkout = r.wasParsed('source') ? null : _checkout();
+      if (checkout != null) {
+        if (_pubCacheGitCommit(checkout) case final commit?) {
+          stderr.writeln('''
+This dartisan comes from a git dependency on Daravel (commit $commit),
+not from a release. Its templates can use APIs that the packages on
+pub.dev (^$daravelVersion) do not have yet, so a project that takes them
+from pub.dev might not compile. Add one of:
+  --source=git --ref=$commit
+                  depend on the same commit through git
+  --source=pub    depend on the packages on pub.dev anyway''');
+          return 1;
+        }
+        stderr.writeln('''
+This dartisan runs from a source checkout of Daravel, not from a release:
+  $checkout
+Its templates can use APIs that the packages on pub.dev (^$daravelVersion)
+do not have yet, so a project that takes them from pub.dev might not
+compile. Add one of:
+  --path-deps     depend on this checkout's packages (path: dependencies)
+  --source=pub    depend on the packages on pub.dev anyway
+or create the project with the published CLI
+(dart pub global activate dartisan_cli).''');
+        return 1;
+      }
+      source = const PubHostedSource();
+    }
     final dir = Directory(directory);
     if (dir.existsSync() &&
         dir.listSync().isNotEmpty &&
@@ -263,16 +421,11 @@ final class NewCommand extends Command<int> {
       stderr.writeln('Directory ${r.rest.first} is not empty (use --force).');
       return 1;
     }
-    final path = r['path'] as String?;
     final files = newProjectFiles(
       package: package,
       appName: Naming.pascal(package),
       template: r['template'] as String,
-      source: path != null
-          ? PathSource(path)
-          : r['source'] == 'git'
-          ? GitSource(ref: r['ref'] as String)
-          : const PubHostedSource(),
+      source: source,
     );
     for (final entry in files.entries) {
       final file = File(p.join(directory, entry.key));

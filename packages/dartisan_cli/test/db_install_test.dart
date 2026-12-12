@@ -236,6 +236,29 @@ dev_dependencies:
       },
     );
 
+    test('a project on a local checkout gets the driver from it', () async {
+      // As `dartisan new --path-deps` (or --path) writes it; pub:add
+      // runs db:install for the database drivers (#483).
+      const repo = '/work/daravel';
+      File(p.join(project.path, 'pubspec.yaml')).writeAsStringSync(
+        newProjectFiles(
+          package: 'shop',
+          appName: 'Shop',
+          source: const PathSource(repo),
+          appKey: 'base64:test',
+        )['pubspec.yaml']!,
+      );
+      expect(await dartisan(['db:install', 'pgsql', '--no-get']), 0);
+      final pubspec = read('pubspec.yaml');
+      final local = p
+          .join(p.absolute(repo), 'packages', 'daravel_postgres')
+          .replaceAll(r'\', '/');
+      expect(pubspec, contains('  daravel_postgres:\n    path: $local\n'));
+      expect(pubspec, isNot(contains('daravel_postgres: ^')));
+      expect(await dartisan(['db:install', 'pgsql', '--no-get']), 0);
+      expect(read('pubspec.yaml'), pubspec);
+    });
+
     test('rejects an unknown driver', () async {
       expect(
         () => dartisan(['db:install', 'oracle', '--no-get']),

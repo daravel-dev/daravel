@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/getting-started.md`.
 const String pageIdGettingStarted =
-    r'''<!-- source: getting-started.md sha256:d92f802fdd23 -->
+    r'''<!-- source: getting-started.md sha256:4ea99d97868c -->
 # Memulai
 
 > [!TIP]
@@ -52,6 +52,26 @@ aplikasi Anda (`createApp()` di `bootstrap/app.dart`). Di dalam proyek,
 semua command, termasuk milik Anda, dan `dartisan migrate --help`
 menampilkan opsi sebuah command. `dart run bin/dartisan.dart <command>`
 sama saja, tanpa tool global.
+
+`dartisan` dari pub.dev menulis constraint `^<versi>` ke paket di pub.dev.
+Bila dijalankan dari clone repositori Daravel (`dart run
+packages/dartisan_cli/bin/dartisan.dart new`, `dart pub global activate
+--source path`, atau executable yang dikompilasi di dalam clone), `dartisan
+new` berhenti dan menyebutkan pilihannya, karena template sebuah clone bisa
+memakai API yang belum ada di pub.dev:
+
+```bash
+dart run packages/dartisan_cli/bin/dartisan.dart new ../blog --path-deps
+```
+
+`--path-deps` menulis dependensi `path:` ke paket clone itu (`daravel`,
+`daravel_mysql`, `dartisan_cli`, `daravel_test` dan `daravel_lints`),
+`--path=<checkout>` ke clone lain, `--source=git` ke repositori git, dan
+`--source=pub` tetap mengambil paket dari pub.dev. `dartisan` yang
+diletakkan dependensi git di pub cache bukan clone, tetapi berhenti dengan
+cara yang sama dan menyebutkan `--source=git --ref=<commit>` dengan
+commit-nya sendiri; `--path-deps` ditolak di sana, karena `dart pub cache
+clean` menghapus pub cache.
 
 ## Struktur proyek
 
