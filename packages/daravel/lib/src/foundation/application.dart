@@ -98,6 +98,7 @@ final class _RoutingConfig {
   const _RoutingConfig({
     this.api,
     this.web,
+    this.webMiddleware,
     this.apiPrefix = '/api',
     this.health = '/up',
     this.then = const <void Function(Router)>[],
@@ -105,6 +106,7 @@ final class _RoutingConfig {
 
   final void Function(Router router)? api;
   final void Function(Router router)? web;
+  final List<Object>? webMiddleware;
   final String apiPrefix;
   final String? health;
   final List<void Function(Router router)> then;
@@ -1149,7 +1151,16 @@ final class Application {
     }
     final web = routing.web;
     if (web != null) {
-      router.group(web);
+      // Laravel's `Route::middleware('web')->group(...)`: the group that
+      // withSession() registers, when the application has one by now.
+      router.group(
+        web,
+        middleware:
+            routing.webMiddleware ??
+            (middleware.groups.contains('web')
+                ? const <Object>['web']
+                : const <Object>[]),
+      );
     }
     for (final extra in routing.then) {
       extra(router);
@@ -2313,9 +2324,23 @@ final class ApplicationBuilder {
 
   /// Registers route callbacks. [api] routes are grouped under [apiPrefix];
   /// [health] registers the liveness endpoint (`null` disables it).
+  ///
+  /// [web] routes run [webMiddleware], as Laravel's `routes/web.php` runs
+  /// the `web` group. Without it (`null`), they run the `web` middleware
+  /// group when the application registers one before the routes are
+  /// mounted at boot (in [withMiddleware], or in a service provider's
+  /// `register` or `boot`; `withSession()` of `daravel_session` does:
+  /// cookie encryption, the session and CSRF verification on unsafe
+  /// methods), and nothing otherwise. `const []`
+  /// runs none; a list runs what it names instead (aliases, groups,
+  /// instances). A route that names the group or one of its middleware
+  /// again runs each middleware once (see [RouteEntry.middleware]); leave
+  /// one out with [RouteEntry.withoutMiddleware] (`['csrf']` on a webhook).
+  /// [api] routes, the health probes and [then] are not in it.
   ApplicationBuilder withRouting({
     void Function(Router router)? api,
     void Function(Router router)? web,
+    List<Object>? webMiddleware,
     String apiPrefix = '/api',
     String? health = '/up',
     List<void Function(Router router)> then = const <void Function(Router)>[],
@@ -2323,6 +2348,7 @@ final class ApplicationBuilder {
     _routing = _RoutingConfig(
       api: api,
       web: web,
+      webMiddleware: webMiddleware,
       apiPrefix: apiPrefix,
       health: health,
       then: then,

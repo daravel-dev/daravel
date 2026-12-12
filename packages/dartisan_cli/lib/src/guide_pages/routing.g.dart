@@ -208,6 +208,31 @@ and routes with `.middleware([Mw.auth(), Mw.can('update', ['post'])])`
 (the aliases `'auth'` and `'can:update,post'`). The order is global →
 group → route, sorted by the middleware priority list.
 
+`withRouting(web:)` routes run the `web` middleware group, as Laravel's
+`routes/web.php` does, when the application registers one by the time the
+routes are mounted (`withSession()` of `daravel_session` registers it, see
+[Sessions](sessions.md)); without one, they run no group.
+`webMiddleware:` names what they run instead: `const []` for nothing,
+`['web', 'auth']` for a list of your own. `api:` routes, the health probes
+and `then:` routes are not in it (`api:` routes run no `api` group either:
+name it on them).
+
+A route runs each middleware once, where it first comes, as Laravel's
+`Router::uniqueMiddleware` keeps one of each: a group named again
+(`middleware: ['web']` inside the web routes), the same instance, and an
+alias with the same parameters (`'throttle:60,1'` twice) run once, while
+`'throttle:30,1'` is another middleware. Two closures are two middleware
+unless they are one object. Two rules are Daravel's own: an instance equal
+(`==`) to an earlier one of its class counts as the same (in Laravel only
+the same object does), and parameters are compared trimmed, so
+`'throttle:60, 1'` is `'throttle:60,1'` (in Laravel both run). Two aliases
+of one class are two middleware unless they hand out the same instance
+(Laravel keeps one).
+
+Since the `web` group is the outermost middleware of web routes, a
+middleware a group writes before it (`middleware: ['x', 'web']`) runs after
+it, where Laravel runs it too; `webMiddleware: ['x', 'web']` puts it first.
+
 `.withoutMiddleware(['csrf'])` leaves middleware out of a route, also what
 an outer group or a middleware group brought in. Each entry leaves out what
 it names, as in Laravel:
