@@ -228,6 +228,9 @@ void main() {
           .withLogLevel(LogLevel.critical)
           .withSession()
           .withRouting(
+            // The routes name what they run, without the CSRF check of the
+            // web group.
+            webMiddleware: const [],
             web: (router) => router.group((r) {
               r.post('/name', (Request request) async {
                 request.session.put('name', 'Jane');
