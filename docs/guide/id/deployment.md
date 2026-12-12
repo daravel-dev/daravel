@@ -1,4 +1,4 @@
-<!-- source: deployment.md sha256:31ce9807f909 -->
+<!-- source: deployment.md sha256:d8c97a480652 -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -86,7 +86,7 @@ dart run bin/dartisan.dart doctor --production
 dart run bin/dartisan.dart env:encrypt --env=production
 ```
 
-`dartisan doctor --production` mewajibkan `APP_ENV=production` dan memeriksa keterjangkauan database, kunci aplikasi (`APP_KEY`), hashing password (`HASH_VERIFY`, `BCRYPT_ROUNDS`), proteksi route `/metrics`, dan memastikan driver queue bukan `sync`; lihat [Konfigurasi](configuration.md).
+`dartisan doctor --production` mewajibkan `APP_ENV=production` dan memeriksa keterjangkauan database, kunci aplikasi (`APP_KEY`), hashing password (`HASH_VERIFY`, `BCRYPT_ROUNDS`), proteksi route `/metrics`, dan memastikan driver queue bukan `sync`; lihat [Konfigurasi](configuration.md). Dengan `withSession()` dan `APP_URL` `https`, cookie sesi yang tidak Secure (`SESSION_SECURE_COOKIE` bukan `true`, yang ditulis `dartisan install session` sebagai `false`) adalah peringatan, jadi `doctor --production` gagal sampai `SESSION_SECURE_COOKIE=true`.
 
 ---
 
@@ -737,7 +737,11 @@ berada di storage yang dipakai bersama, atau jalankan `down` di setiap server.
 ## Daftar periksa produksi
 
 - `APP_ENV=production`, `APP_DEBUG=false` (boot gagal bila tidak, kecuali
-  diizinkan secara eksplisit), dan `APP_KEY` 32 byte dari secret manager.
+  diizinkan secara eksplisit), dan `APP_KEY` 32 byte dari secret manager
+  (server tidak mau start di produksi tanpanya; `migrate` dan perintah
+  lain yang tidak melayani request tetap berjalan).
+- Dengan `APP_URL` `https`, `SESSION_SECURE_COOKIE=true`: bila tidak,
+  boot produksi mencatat peringatan dan `doctor --production` gagal.
 - `dart run bin/dartisan.dart doctor --production` mengecek konfigurasi,
   keterjangkauan database, `/metrics` yang terbuka untuk publik,
   `QUEUE_CONNECTION=sync`, dan lainnya; jalankan di entrypoint container.

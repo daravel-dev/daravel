@@ -82,7 +82,7 @@ dart run bin/dartisan.dart doctor --production
 dart run bin/dartisan.dart env:encrypt --env=production
 ```
 
-`dartisan doctor --production` requires `APP_ENV=production` and checks database connectivity, the application key (`APP_KEY`), password hashing (`HASH_VERIFY`, `BCRYPT_ROUNDS`), that `/metrics` is protected and that the queue connection is not `sync`; see [Configuration](configuration.md).
+`dartisan doctor --production` requires `APP_ENV=production` and checks database connectivity, the application key (`APP_KEY`), password hashing (`HASH_VERIFY`, `BCRYPT_ROUNDS`), that `/metrics` is protected and that the queue connection is not `sync`; see [Configuration](configuration.md). With `withSession()` and an `https` `APP_URL`, a session cookie that is not Secure (`SESSION_SECURE_COOKIE` not `true`, which `dartisan install session` writes as `false`) is a warning, so `doctor --production` fails until `SESSION_SECURE_COOKIE=true`.
 
 ---
 
@@ -702,7 +702,11 @@ on each.
 ## Production checklist
 
 - `APP_ENV=production`, `APP_DEBUG=false` (boot fails otherwise unless
-  explicitly allowed), a 32-byte `APP_KEY` from a secret manager.
+  explicitly allowed), a 32-byte `APP_KEY` from a secret manager (the
+  server does not start in production without one; `migrate` and the other
+  commands that do not serve still run).
+- With an `https` `APP_URL`, `SESSION_SECURE_COOKIE=true`: otherwise a
+  production boot logs a warning and `doctor --production` fails.
 - `dart run bin/dartisan.dart doctor --production` checks configuration,
   database reachability, public `/metrics`, `QUEUE_CONNECTION=sync` and
   more; run it in the container entrypoint.
