@@ -89,6 +89,11 @@ final class ReverbStartCommand extends DaravelCommand {
             'set REVERB_APP_ID, REVERB_APP_KEY and REVERB_APP_SECRET (or '
             'REVERB_APPS).';
       }
+      // Answering /broadcasting/auth with the application's guards needs
+      // APP_KEY in production: refuse before saying the server starts.
+      if (config?.auth == ReverbAuth.local) {
+        app.ensureAppKey();
+      }
       return 0;
     });
     final settings = config;

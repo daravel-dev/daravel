@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/auth.md`.
-const String pageIdAuth = r'''<!-- source: auth.md sha256:f888b759adb6 -->
+const String pageIdAuth = r'''<!-- source: auth.md sha256:e79068b56d2d -->
 # Autentikasi dan otorisasi
 
 Guard didaftarkan di `bootstrap/app.dart`:
@@ -211,7 +211,12 @@ sekitar 1,5 kali lebih lambat. Keduanya membaca hash `$2a$`, `$2b$`, dan
 adalah `APP_CIPHER`: `AES-256-CBC` (default, seperti Laravel;
 encrypt-then-MAC dengan HMAC-SHA256) atau `AES-256-GCM`. Pakai nilai yang
 sama dengan aplikasi Laravel mana pun yang berbagi data dengan Anda.
-`APP_PREVIOUS_KEYS` memungkinkan rotasi kunci. `Crypt.encrypt` membawa nilai
+`APP_PREVIOUS_KEYS` memungkinkan rotasi kunci. Kode Anda sendiri yang
+menandatangani dengan kunci itu (HMAC untuk kode atau token) membacanya
+sebagai `Config.get<String>('app.key')` (`AppConfig.appKey`) atau
+`env('APP_KEY')`, dan sebaiknya menolak kunci kosong; dengan
+`APP_ENV=production` server tidak mau start tanpanya. `Crypt.encrypt`
+membawa nilai
 sebagai teks PHP `serialize()`, seperti `Crypt::encrypt` di Laravel: map atau
 list yang dienkripsi di sini menjadi array di Laravel, dan sebaliknya (objek
 PHP tiba sebagai `PhpObject`). Payload buatan Daravel 1.17 atau sebelumnya,

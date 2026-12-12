@@ -102,12 +102,22 @@ final class ConfigValidator {
   static Iterable<ConfigIssue> _appKey(Env env, ConfigRepository config) {
     final key = env.maybeString('APP_KEY');
     if (key == null || key.isEmpty) {
-      return const [
-        ConfigIssue(
-          ConfigIssueLevel.warning,
-          'APP_KEY is not set. Run `dartisan key:generate` before using '
-          'encryption, signed URLs or tokens.',
-        ),
+      // A warning here: in production, Application.serve refuses to start
+      // without a key, while a command that boots without serving, such
+      // as `migrate` in a deploy pipeline, still runs.
+      return [
+        if (config.section<AppConfig>().isProduction)
+          const ConfigIssue(
+            ConfigIssueLevel.warning,
+            'APP_KEY is not set while APP_ENV=production: `serve` does not '
+            'start until it is. Run `dartisan key:generate`.',
+          )
+        else
+          const ConfigIssue(
+            ConfigIssueLevel.warning,
+            'APP_KEY is not set. Run `dartisan key:generate` before using '
+            'encryption, signed URLs or tokens.',
+          ),
       ];
     }
     const prefix = 'base64:';
