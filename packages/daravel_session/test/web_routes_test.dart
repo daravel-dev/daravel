@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 import 'package:daravel/daravel.dart';
@@ -23,13 +24,26 @@ String? cookieValue(TestResponse response, String name) {
 }
 
 /// The CSRF token in the encrypted XSRF-TOKEN cookie [value].
-Future<String> decryptToken(Application app, String value) => app.run(() async {
-  final encrypter = Crypt.encrypter;
-  final clear = await encrypter.decryptString(value);
-  final prefix =
-      '${Hmac(sha1, encrypter.key).convert(utf8.encode('XSRF-TOKENv2'))}|';
-  return clear.substring(prefix.length);
-});
+Future<String> decryptToken(Application app, String value) =>
+    decryptCookie(app, 'XSRF-TOKEN', value);
+
+/// The clear value of the encrypted cookie [name], once decrypted.
+Future<String> decryptCookie(Application app, String name, String value) =>
+    app.run(() async {
+      final encrypter = Crypt.encrypter;
+      final clear = await encrypter.decryptString(value);
+      final prefix =
+          '${Hmac(sha1, encrypter.key).convert(utf8.encode('${name}v2'))}|';
+      expect(clear, startsWith(prefix), reason: 'encrypted once');
+      return clear.substring(prefix.length);
+    });
+
+/// Counts the visits in the session.
+Map<String, Object?> _visit(Request request) {
+  final n = (request.session.get<int>('n') ?? 0) + 1;
+  request.session.put('n', n);
+  return {'n': n};
+}
 
 /// Counts the runs of [inner] under [name] in [runs].
 final class Counting implements RunsBeforeBindings {
@@ -51,6 +65,25 @@ void main() {
   final runs = <String, int>{};
 
   void routes(Router router) {
+    // A session middleware of the route's own, inside the group's.
+    router.get('/own/direct', _visit).middleware([
+      StartSessionMiddleware(lottery: Random(1)),
+    ]);
+    router.get('/own/alias', _visit).middleware(const ['session_own']);
+    router.get('/own/read', (request) => {'n': request.session.get<int>('n')});
+    router
+        .get(
+          '/own/cookies',
+          (request) =>
+              Response.json({'flavor': request.cookie('flavor')})
+                  .withCookie('flavor', 'mint'),
+        )
+        .middleware(const [
+          EncryptCookiesMiddleware(except: ['theme']),
+        ]);
+    router.post('/own/hook', (_) => {'ok': true}).middleware([
+      VerifyCsrfTokenMiddleware(except: const ['own/hook']),
+    ]);
     router.get('/bare', (request) => {'id': request.session.id});
     router.post('/bare', (_) => {'ok': true});
     router.post('/hooks/pay', (_) => {'ok': true}).withoutMiddleware(const [
@@ -79,7 +112,13 @@ void main() {
           'SESSION_DRIVER': 'array',
         })
         .withLogLevel(LogLevel.warning)
-        .withSession();
+        .withSession()
+        .withMiddleware(
+          (m) => m.alias(
+            'session_own',
+            StartSessionMiddleware(lottery: Random(2)),
+          ),
+        );
     if (count) {
       // The web group names its members: these stand in for them.
       builder = builder.withMiddleware(
@@ -238,6 +277,41 @@ void main() {
       expect(outside.headers.all('set-cookie'), isEmpty);
       final route = app.router.routes.singleWhere((r) => r.path == '/live');
       expect(route.runningMiddlewareEntries, isEmpty);
+    });
+
+    for (final path in ['/own/direct', '/own/alias']) {
+      test('a session middleware of the route inside the group\'s keeps the '
+          'writes, with one cookie ($path)', () async {
+        await boot();
+        final browser = client.browser();
+        for (final n in [1, 2]) {
+          final response = await browser.get(path);
+          response.assertOk();
+          expect(response.jsonMap['n'], n, reason: path);
+          expect(setCookies(response, 'my_app_session'), hasLength(1));
+        }
+        expect((await browser.get('/own/read')).jsonMap['n'], 2);
+      });
+    }
+
+    test('cookie encryption of the route inside the group\'s: cookies '
+        'decrypt and encrypt once', () async {
+      await boot();
+      final browser = client.browser();
+      final first = await browser.get('/own/cookies');
+      first.assertOk();
+      expect(setCookies(first, 'flavor'), hasLength(1));
+      expect(
+        await decryptCookie(app, 'flavor', cookieValue(first, 'flavor')!),
+        'mint',
+      );
+      expect((await browser.get('/own/cookies')).jsonMap['flavor'], 'mint');
+    });
+
+    test('a CSRF middleware of the route\'s own does not exempt it: the '
+        'group\'s checks first', () async {
+      await boot();
+      expect((await client.post('/own/hook', json: {})).status, 419);
     });
 
     test('webMiddleware: const [] keeps web routes out of it', () async {

@@ -51,6 +51,9 @@ and boots it. `createApp` is the one in `bootstrap/app.dart`, of type
 - `APP_ENV=testing`
 - `DB_CONNECTION=sqlite`
 - `DB_URL=sqlite::memory:`, a fresh database per application
+- `SESSION_DRIVER=array` (since 1.29), sessions in memory as in Laravel's
+  `phpunit.xml`, so a test of a web route needs no `sessions` table; pass
+  `{'SESSION_DRIVER': 'database'}` to test the table itself
 
 The base path is the current directory, which `dart test` sets to the
 package root. Before:

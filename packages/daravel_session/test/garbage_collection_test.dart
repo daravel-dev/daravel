@@ -229,6 +229,9 @@ void main() {
             ),
           )
           .withRouting(
+            // Only session_gc: the web group's session would draw its own
+            // lottery and sweep too.
+            webMiddleware: const [],
             web: (router) =>
                 router.get('/', (request) => {'ok': true})
                   ..middleware(const ['session_gc']),

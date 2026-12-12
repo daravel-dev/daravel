@@ -1,4 +1,4 @@
-<!-- source: sessions.md sha256:e8c5d16e968a -->
+<!-- source: sessions.md sha256:e836ac702083 -->
 # Session, cookie, dan CSRF
 
 `daravel_session` memberi route web sebuah session seperti di Laravel: id
@@ -61,6 +61,18 @@ session dibaca dan disimpan sebelum upgrade, respons `101` tidak men-set
 cookie, dan apa yang dimasukkan handler socket ke session tidak disimpan.
 Route WebSocket untuk client tanpa session sebaiknya ditaruh di `then:`,
 atau melepas grup ini dengan `.withoutMiddleware(['web'])`.
+
+Sebuah request memiliki satu session, seperti di Laravel:
+`StartSessionMiddleware` milik route web sendiri (disebut langsung atau
+lewat alias lain) di dalam milik grup memakai session yang sudah dimulai
+grup dan hanya memanggil lapisan berikutnya, sehingga opsinya sendiri,
+seperti `lottery` GC-nya, tidak berlaku. `EncryptCookiesMiddleware` milik
+route sendiri juga menyerahkan cookie kepada milik grup, yang `except`-nya
+berlaku. `VerifyCsrfTokenMiddleware` milik route sendiri berjalan sesudah
+milik grup, yang memeriksa lebih dulu: `except`-nya tidak lagi membebaskan
+route itu, yang menjawab `419`. Bebaskan route itu dengan
+`withSession(csrfExcept: [...])`, `.withoutMiddleware(['csrf'])` pada route
+itu, atau `webMiddleware:`.
 
 ## Pengaturan
 
