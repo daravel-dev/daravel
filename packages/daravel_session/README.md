@@ -23,16 +23,18 @@ Application createApp() =>
         .withSession()
         .withMigrations([...migrations, const CreateSessionsTable()])
         .withRouting(
-          web: (router) => router.group((router) {
+          web: (router) {
             router.get('/cart', (request) => request.session.get('cart'));
-          }, middleware: const ['web']),
+          },
         )
         .create();
 ```
 
 `withSession()` registers the `encrypt_cookies`, `session` and `csrf`
 middleware and the `web` group that runs them in Laravel's order
-(`EncryptCookies`, `StartSession`, `VerifyCsrfToken`).
+(`EncryptCookies`, `StartSession`, `VerifyCsrfToken`). `withRouting(web:)`
+routes run the group, as Laravel's `routes/web.php` does; other routes name
+it: `router.group(routes, middleware: ['web'])`.
 
 ```dart
 final session = request.session;   // or Session.current

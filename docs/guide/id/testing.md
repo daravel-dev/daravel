@@ -1,4 +1,4 @@
-<!-- source: testing.md sha256:e89248fdd9a7 -->
+<!-- source: testing.md sha256:df1607f73ace -->
 # Testing
 
 `package:daravel_test` menjalankan aplikasi Anda tanpa membuka socket:
@@ -54,6 +54,10 @@ mem-boot-nya. `createApp` adalah fungsi di `bootstrap/app.dart`, bertipe
 - `APP_ENV=testing`
 - `DB_CONNECTION=sqlite`
 - `DB_URL=sqlite::memory:`, database baru untuk setiap aplikasi
+- `SESSION_DRIVER=array` (sejak 1.29), session di memori seperti
+  `phpunit.xml` Laravel, sehingga test route web tidak membutuhkan tabel
+  `sessions`; berikan `{'SESSION_DRIVER': 'database'}` untuk menguji tabel
+  itu sendiri
 
 Base path-nya direktori saat ini, yang oleh `dart test` diatur ke root
 package. Sebelum:
