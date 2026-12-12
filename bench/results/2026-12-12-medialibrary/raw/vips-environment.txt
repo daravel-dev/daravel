@@ -1,0 +1,4 @@
+image:   daravel-bench-vips:local (sha256:d20f342db892207147f78dc495539a8a0e8198db752df2c3073b4c1c03fafe05)
+libvips: vips-8.14.1
+debian:  12.15
+nproc in the container: redacted, the host's CPU count (--cpus sets a CPU quota, not the CPUs a process may run on)
