@@ -146,7 +146,7 @@ const List<PackageManifest> officialPackages = [
     ],
     next: [
       'dartisan migrate   # creates the sessions table (SESSION_DRIVER=database)',
-      "router.group((r) {...}, middleware: ['web'])",
+      'withRouting(web:) routes run the web group (session, CSRF)',
       "request.session.put('key', value); request.session.token",
     ],
   ),

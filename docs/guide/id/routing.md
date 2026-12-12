@@ -1,4 +1,4 @@
-<!-- source: routing.md sha256:e5aadf41463a -->
+<!-- source: routing.md sha256:48cae7166559 -->
 # Routing
 
 Route didaftarkan di `routes/api.dart` (di-mount di bawah `/api`) dan
@@ -214,6 +214,34 @@ Middleware global dikonfigurasi di `bootstrap/app.dart`
 dan per route dengan `.middleware([Mw.auth(), Mw.can('update', ['post'])])`
 (alias `'auth'` dan `'can:update,post'`). Urutannya global → grup →
 route, diurutkan menurut daftar prioritas middleware.
+
+Route `withRouting(web:)` menjalankan middleware group `web`, seperti
+`routes/web.php` di Laravel, bila aplikasi sudah mendaftarkannya saat route
+dipasang (`withSession()` dari `daravel_session` mendaftarkannya, lihat
+[Session](sessions.md)); tanpa group itu, route web tidak menjalankan group
+apa pun. `webMiddleware:` menyebut apa yang dijalankan sebagai gantinya:
+`const []` untuk tidak ada, `['web', 'auth']` untuk daftar Anda sendiri.
+Route `api:`, probe health, dan route `then:` tidak termasuk (route `api:`
+juga tidak menjalankan group `api`: sebutkan group itu pada route-nya).
+
+Sebuah route menjalankan setiap middleware sekali, di tempat ia pertama
+muncul, seperti `Router::uniqueMiddleware` di Laravel menyisakan satu dari
+masing-masing: group yang disebut lagi (`middleware: ['web']` di dalam
+route web), instance yang sama, dan alias dengan parameter yang sama
+(`'throttle:60,1'` dua kali) berjalan sekali, sedangkan `'throttle:30,1'`
+adalah middleware lain. Dua closure adalah dua middleware kecuali keduanya
+objek yang sama. Dua aturan adalah milik Daravel sendiri: instance yang
+setara (`==`) dengan instance sebelumnya dari class yang sama dihitung
+sama (di Laravel hanya objek yang sama), dan parameter dibandingkan
+setelah di-trim, sehingga `'throttle:60, 1'` sama dengan `'throttle:60,1'`
+(di Laravel keduanya berjalan). Dua alias dari satu class adalah dua
+middleware kecuali keduanya memberikan instance yang sama (Laravel
+menyisakan satu).
+
+Karena group `web` adalah middleware terluar route web, middleware yang
+ditulis sebuah group sebelumnya (`middleware: ['x', 'web']`) berjalan
+sesudahnya, sama seperti di Laravel; `webMiddleware: ['x', 'web']`
+menaruhnya di depan.
 
 Exception menjadi response di tempat ia dilempar, sehingga middleware luar tetap
 selesai dan `try` di sekitar `next` tidak menangkap apa pun. Baca

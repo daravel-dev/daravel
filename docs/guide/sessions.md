@@ -20,9 +20,9 @@ Application createApp() =>
         .withSession()
         .withMigrations([...migrations, const CreateSessionsTable()])
         .withRouting(
-          web: (router) => router.group((router) {
+          web: (router) {
             router.get('/cart', (request) => request.session.get('cart'));
-          }, middleware: const ['web']),
+          },
         )
         .create();
 ```
@@ -36,8 +36,37 @@ runs them in Laravel's order:
 | `session` | `StartSessionMiddleware` | `StartSession` |
 | `csrf` | `VerifyCsrfTokenMiddleware` | `VerifyCsrfToken` |
 
-Put the group on the routes that need a session. API routes with bearer
-tokens or JWTs do not need it, and do not pay for it.
+`withRouting(web:)` routes run the group, as Laravel's `routes/web.php`
+runs its `web` group: a session, the CSRF check on every method but `GET`,
+`HEAD` and `OPTIONS`, and encrypted cookies. Other routes (`api:`, `then:`) name
+it where they need a session: `router.group(routes, middleware: ['web'])`.
+API routes with bearer tokens or JWTs do not need it, and do not pay for
+it. `withRouting(web: ..., webMiddleware: const [])` keeps the web routes
+out of it, and `webMiddleware: ['web', 'auth']` runs a list of your own
+there instead.
+
+Since 1.29 a route runs each middleware once, so web routes that still
+name the group (`middleware: ['web']`, or `encrypt_cookies`, `session` and
+`csrf` one by one) run each of the three once, where it first comes. Before
+1.29, web routes ran it only where they named it. The group comes first:
+a middleware written before `'web'` in a group of web routes now runs after
+the session and the CSRF check ([Routing](routing.md#middleware)).
+
+WebSocket routes (`router.ws`) under `web:` run the group too: the session
+is read and saved before the upgrade, the `101` sets no cookie, and what
+the socket handler puts in the session is not saved. A WebSocket route for
+clients without a session belongs in `then:`, or leaves the group out with
+`.withoutMiddleware(['web'])`.
+
+A request has one session, as in Laravel: a `StartSessionMiddleware` of a
+web route's own (listed directly or under another alias) inside the
+group's uses the session the group started and only calls the next layer,
+so its own options, such as its GC `lottery`, do not apply. An
+`EncryptCookiesMiddleware` of its own likewise leaves the cookies to the
+group's, whose `except` counts. A `VerifyCsrfTokenMiddleware` of its own
+runs after the group's, which checks first: its `except` no longer exempts
+the route, which answers `419`. Exempt it with `withSession(csrfExcept:
+[...])`, `.withoutMiddleware(['csrf'])` on the route, or `webMiddleware:`.
 
 ## Settings
 
@@ -170,7 +199,9 @@ requires the session's token on anything else, from the `_token` input, the
 Angular send back as `X-XSRF-TOKEN`. A missing or wrong token answers `419`
 with `{"message": "CSRF token mismatch."}`, as Laravel does. Webhooks and
 other endpoints called without a session skip the check with
-`withSession(csrfExcept: ['webhooks/*'])`.
+`withSession(csrfExcept: ['webhooks/*'])`, or on the route itself with
+`.withoutMiddleware(['csrf'])`; a whole set of them can live under `api:`
+or `then:`, outside the web routes.
 
 ```html
 <form method="post" action="/profile">
@@ -260,5 +291,5 @@ More of Laravel that this works with, and the API to look up on pub.dev.
 
 | Laravel | Daravel | API | Note |
 | :-- | :-- | :-- | :-- |
-| `Route::middleware('web')` | `.group(routes, middleware: ['web'])` | `SessionApplicationBuilder` | withSession() registers encrypt_cookies, session and csrf, and the web group that runs them in Laravel's order. |
+| `Route::middleware('web')` | `withRouting(web: routes), or .group(routes, middleware: ['web'])` | `SessionApplicationBuilder` | withSession() registers encrypt_cookies, session and csrf, and the web group that runs them in Laravel's order; withRouting(web:) routes run it, as routes/web.php does. |
 | `SESSION_DRIVER=file\|database` | `SESSION_DRIVER=file\|database (array for tests)` | `SessionManager.extend` | Laravel's sessions table (payload base64(serialize()) or base64(json_encode()), last_activity) and file format; extend() adds a driver. |

@@ -18,18 +18,28 @@ Application createApp({String? basePath, Map<String, String>? env}) {
 }
 
 void main() {
-  test('testEnv: testing, SQLite in memory, overrides last', () {
+  test('testEnv: testing, SQLite in memory, sessions in memory, overrides '
+      'last', () {
     expect(testEnv(), {
       'APP_ENV': 'testing',
       'DB_CONNECTION': 'sqlite',
       'DB_URL': 'sqlite::memory:',
+      'SESSION_DRIVER': 'array',
     });
-    expect(testEnv({'APP_NAME': 'Starter', 'DB_URL': 'sqlite:x.db'}), {
-      'APP_ENV': 'testing',
-      'DB_CONNECTION': 'sqlite',
-      'DB_URL': 'sqlite:x.db',
-      'APP_NAME': 'Starter',
-    });
+    expect(
+      testEnv({
+        'APP_NAME': 'Starter',
+        'DB_URL': 'sqlite:x.db',
+        'SESSION_DRIVER': 'database',
+      }),
+      {
+        'APP_ENV': 'testing',
+        'DB_CONNECTION': 'sqlite',
+        'DB_URL': 'sqlite:x.db',
+        'SESSION_DRIVER': 'database',
+        'APP_NAME': 'Starter',
+      },
+    );
   });
 
   test('a createApp of the generated shape is a TestAppFactory', () {
