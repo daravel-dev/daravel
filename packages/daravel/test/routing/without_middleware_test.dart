@@ -356,11 +356,11 @@ final List<Row> table = <Row>[
     runs: ['a:1', 'b', 'inst-b'],
   ),
   _row(
-    'an alias of one instance, with parameters',
+    'an alias of one instance, with parameters: the instance runs once',
     outer: ['fixed', 'fixed:9'],
     route: ['fixed:8'],
     without: ['fixed:9'],
-    runs: ['fixed', 'fixed'],
+    runs: ['fixed'],
   ),
   _row(
     'an alias of one instance, without parameters: its class',
@@ -396,7 +396,7 @@ final List<Row> table = <Row>[
     outer: ['fn:1', 'fnb:1'],
     route: ['fnb'],
     without: ['fn:1'],
-    runs: ['fn2', 'fn2'],
+    runs: ['fn2'],
   ),
   _row('a closure itself', outer: ['fn', fn2], without: [fn2], runs: ['fn']),
   _row(
@@ -408,11 +408,50 @@ final List<Row> table = <Row>[
     runs: ['a:1', 'inst-a', 'fn'],
   ),
   _row(
-    'the same entry declared twice runs twice',
+    'the same entry declared twice runs once, where it first comes',
     outer: ['a:1'],
-    inner: ['a:1'],
+    inner: ['b', 'a:1'],
     route: ['a:1'],
-    runs: ['a:1', 'a:1', 'a:1'],
+    runs: ['a:1', 'b'],
+  ),
+  _row(
+    'the same parameters, spaced otherwise, are the same entry; others '
+    'are another',
+    outer: ['a:60,1'],
+    route: ['a: 60 , 1', 'a:60', 'a2:60,1'],
+    runs: ['a:60,1', 'a:60', 'a2:60,1'],
+  ),
+  _row(
+    'a group named twice, and a member of it named again, run once',
+    outer: ['g1'],
+    inner: ['b', 'g2'],
+    route: ['g1', 'a:2'],
+    runs: ['a:1', 'b', 'a:2', 'inst-b'],
+  ),
+  _row(
+    'an instance named twice, or an equal one of its class, runs once',
+    outer: [instA, eqX],
+    route: [instA, eqX2, eqY],
+    runs: ['inst-a', 'eq-x', 'eq-y'],
+  ),
+  _row(
+    'an instance and an alias that builds its class are two',
+    outer: [instA, RecLoose('inst-a')],
+    route: ['a', 'a'],
+    runs: ['inst-a', 'inst-a', 'a'],
+  ),
+  _row(
+    'an instance that says it equals one of another class is another '
+    'middleware',
+    outer: [RecLoose('inst-a')],
+    route: [instA],
+    runs: ['inst-a', 'inst-a'],
+  ),
+  _row(
+    'two closures are two; one named twice runs once',
+    outer: ['fn', fn2],
+    route: [fn, 'fnb:3'],
+    runs: ['fn', 'fn2'],
   ),
   _row(
     'the same entry declared twice is left out twice',
@@ -523,40 +562,69 @@ bool leftOut(Leaf leaf, List<Object> without) {
   return false;
 }
 
+/// The rule of one middleware: whether a route runs [a] and [b] as one,
+/// the same instance or an equal one of its class, or the same alias with
+/// the same parameters.
+bool sameMiddleware(Leaf a, Leaf b) {
+  final (first, second) = (a.instance, b.instance);
+  if (first != null &&
+      second != null &&
+      (identical(first, second) || (a.type == b.type && first == second))) {
+    return true;
+  }
+  String alias(String entry) => entry.split(':').first;
+  final (x, y) = (a.entry, b.entry);
+  return x is String &&
+      y is String &&
+      alias(x) == alias(y) &&
+      a.params == b.params;
+}
+
+/// Each of [declared] with the middleware it stands for and those of them
+/// that run: not left out by [without], and not one an earlier entry
+/// runs.
+List<(Object, List<Leaf>, List<Leaf>)> modelKept(
+  List<Object> declared,
+  List<Object> without,
+) {
+  final seen = <Leaf>[];
+  final result = <(Object, List<Leaf>, List<Leaf>)>[];
+  for (final entry in declared) {
+    final members = leaves(entry);
+    final kept = <Leaf>[];
+    for (final leaf in members) {
+      if (leftOut(leaf, without) ||
+          seen.any((earlier) => sameMiddleware(earlier, leaf))) {
+        continue;
+      }
+      seen.add(leaf);
+      kept.add(leaf);
+    }
+    result.add((entry, members, kept));
+  }
+  return result;
+}
+
 /// What a request runs after the global middleware, by the model.
 List<String> modelRuns(List<Object> declared, List<Object> without) => [
-  for (final entry in declared)
-    for (final leaf in leaves(entry))
-      if (!leftOut(leaf, without)) leaf.label,
+  for (final (_, _, kept) in modelKept(declared, without))
+    for (final leaf in kept) leaf.label,
 ];
 
 /// The entries of what runs, by the model: one for each middleware, the
 /// groups written out.
 List<Object> modelRunningEntries(List<Object> declared, List<Object> without) =>
     [
-      for (final entry in declared)
-        for (final leaf in leaves(entry))
-          if (!leftOut(leaf, without)) leaf.entry,
+      for (final (_, _, kept) in modelKept(declared, without))
+        for (final leaf in kept) leaf.entry,
     ];
 
 /// The entries a route shows, by the model: each entry as it is written,
 /// a group that loses a member as the members it keeps.
-List<Object> modelEntries(List<Object> declared, List<Object> without) {
-  final entries = <Object>[];
-  for (final entry in declared) {
-    final members = leaves(entry);
-    final kept = [
-      for (final leaf in members)
-        if (!leftOut(leaf, without)) leaf.entry,
-    ];
-    if (kept.length == members.length) {
-      entries.add(entry);
-    } else {
-      entries.addAll(kept);
-    }
-  }
-  return entries;
-}
+List<Object> modelEntries(List<Object> declared, List<Object> without) => [
+  for (final (entry, members, kept) in modelKept(declared, without))
+    if (kept.length == members.length) entry else ...kept.map((l) => l.entry),
+];
 
 /// The routes of [app] by path.
 Map<String, RouteEntry> _routes(Application app) => {
@@ -1068,13 +1136,15 @@ void whatAnExclusionNames() {
     });
     final client = TestClient(app);
     final route = _routes(app)['/again']!;
-    expect(route.runningMiddlewareEntries, ['a:1', 'a:1', 'b']);
-    expect(await _runs(client, '/again'), ['a:1', 'a:1', 'b']);
+    // The a:1 of g1 is the group's: it runs once.
+    expect(route.runningMiddlewareEntries, ['a:1', 'b']);
+    expect(route.activeMiddlewareEntries, ['a:1', 'b']);
+    expect(await _runs(client, '/again'), ['a:1', 'b']);
     route.middleware(['a:9']).withoutMiddleware(['b']);
     app.router.compile(app.middleware);
-    expect(route.runningMiddlewareEntries, ['a:1', 'a:1', 'a:9']);
-    expect(route.activeMiddlewareEntries, ['a:1', 'a:1', 'a:9']);
-    expect(await _runs(client, '/again'), ['a:1', 'a:1', 'a:9']);
+    expect(route.runningMiddlewareEntries, ['a:1', 'a:9']);
+    expect(route.activeMiddlewareEntries, ['a:1', 'a:9']);
+    expect(await _runs(client, '/again'), ['a:1', 'a:9']);
   });
 
   group('an alias names the class it builds', () {

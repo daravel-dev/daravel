@@ -9,11 +9,15 @@ typedef TestAppFactory = Application Function({
   Map<String, String>? env,
 });
 
-/// The environment of a test application, with [overrides] applied last:
+/// The environment of a test application, with [overrides] applied last,
+/// as Laravel's `phpunit.xml` sets it:
 ///
 /// - `APP_ENV=testing`
 /// - `DB_CONNECTION=sqlite`
 /// - `DB_URL=sqlite::memory:`, a fresh in-memory database per application
+/// - `SESSION_DRIVER=array`: sessions in memory (`daravel_session`), so a
+///   test of a web route needs no `sessions` table; give
+///   `{'SESSION_DRIVER': 'database'}` to test the table itself
 ///
 /// ```dart
 /// final app = createApp(env: testEnv({'APP_NAME': 'Starter'}));
@@ -24,6 +28,7 @@ Map<String, String> testEnv([
   'APP_ENV': 'testing',
   'DB_CONNECTION': 'sqlite',
   'DB_URL': 'sqlite::memory:',
+  'SESSION_DRIVER': 'array',
   ...overrides,
 };
 
