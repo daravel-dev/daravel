@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:2462187df1b7 -->
+<!-- source: README.md sha256:961031218580 -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/svg/daravel-logo-horizontal-on-dark.svg">
@@ -535,11 +535,13 @@ curl -X POST http://127.0.0.1:8000/api/auth/register \
      -d '{"name":"Ana","email":"ana@example.com","password":"secret-123","password_confirmation":"secret-123"}'
 ```
 
-Atau mulai aplikasi baru dari clone (`--path` menunjuk ke checkout framework; `--source=git`
-bergantung pada repository ini lewat git; default-nya memakai pub.dev):
+Atau mulai aplikasi baru dari clone. Bila dijalankan dari clone, `dartisan new` berhenti dan
+menyebutkan dari mana framework bisa diambil, karena template clone bisa memakai API yang belum
+ada di pub.dev: `--path-deps` bergantung pada paket clone ini, `--path` pada checkout lain,
+`--source=git` pada repository ini lewat git, dan `--source=pub` pada pub.dev:
 
 ```bash
-dart run packages/dartisan_cli/bin/dartisan.dart new ../blog --path=.
+dart run packages/dartisan_cli/bin/dartisan.dart new ../blog --path-deps
 cd ../blog
 dart run bin/dartisan.dart migrate --seed
 dart run bin/dartisan.dart serve --watch

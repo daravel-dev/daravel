@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/dartisan.md`.
 const String pageIdDartisan =
-    r'''<!-- source: dartisan.md sha256:26de688e73e0 -->
+    r'''<!-- source: dartisan.md sha256:c4c846a27d84 -->
 # dartisan
 
 `dartisan` adalah `artisan`-nya Daravel. Pasang sekali, lalu pakai di proyek
@@ -57,8 +57,9 @@ Nama harus cocok persis dengan paket atau alias: salah ketik berhenti
 dengan "Did you mean …?" alih-alih menebak. Paket di luar Daravel dipasang
 lewat `dart pub add` setelah Anda konfirmasi, atau dengan `--yes`. Tanpa
 terminal, `pub:add` tidak pernah bertanya: nama yang ambigu keluar dengan
-kode 64. Proyek yang memakai checkout lokal (`--path`) mengambil paket dari
-checkout yang sama.
+kode 64. Proyek yang memakai checkout lokal (`dartisan new --path-deps`
+atau `--path`) mengambil paket dari checkout yang sama, termasuk paket
+database dan Redis (`db:install`, `redis:install`).
 
 ### Upgrade
 

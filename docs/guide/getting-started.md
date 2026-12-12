@@ -45,6 +45,26 @@ global `dartisan` runs it, so `dartisan` alone lists every command, including
 your own, and `dartisan migrate --help` shows a command's options.
 `dart run bin/dartisan.dart <command>` is the same without the global tool.
 
+The `dartisan` from pub.dev writes `^<version>` constraints on the packages
+on pub.dev. Run from a clone of the Daravel repository instead (`dart run
+packages/dartisan_cli/bin/dartisan.dart new`, `dart pub global activate
+--source path`, or an executable compiled inside the clone), `dartisan new`
+stops and names the options, because the templates of a clone can use APIs
+that pub.dev does not have yet:
+
+```bash
+dart run packages/dartisan_cli/bin/dartisan.dart new ../blog --path-deps
+```
+
+`--path-deps` writes `path:` dependencies on that clone's packages
+(`daravel`, `daravel_mysql`, `dartisan_cli`, `daravel_test` and
+`daravel_lints`), `--path=<checkout>` on another clone, `--source=git` on
+the git repository, and `--source=pub` takes the packages on pub.dev
+anyway. A `dartisan` that a git dependency put in the pub cache is not a
+clone, but it stops the same way and names `--source=git --ref=<commit>`
+with its own commit; `--path-deps` refuses there, since `dart pub cache
+clean` deletes the pub cache.
+
 ## Project structure
 
 The layout mirrors Laravel 12:

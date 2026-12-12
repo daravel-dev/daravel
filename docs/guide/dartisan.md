@@ -51,8 +51,9 @@ A name must match a package or an alias exactly: a typo stops with
 "Did you mean …?" instead of guessing. A package that is not part of
 Daravel goes through `dart pub add` after you confirm it, or with `--yes`.
 Without a terminal, `pub:add` never asks: an ambiguous name exits with
-code 64. A project on a local checkout (`--path`) gets the package from the
-same checkout.
+code 64. A project on a local checkout (`dartisan new --path-deps` or
+`--path`) gets the package from the same checkout, the database and Redis
+packages (`db:install`, `redis:install`) too.
 
 ### Upgrading
 

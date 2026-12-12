@@ -529,11 +529,13 @@ curl -X POST http://127.0.0.1:8000/api/auth/register \
      -d '{"name":"Ana","email":"ana@example.com","password":"secret-123","password_confirmation":"secret-123"}'
 ```
 
-Or start a fresh application from the clone (`--path` points at the framework checkout;
-`--source=git` depends on this repository through git; the default uses pub.dev):
+Or start a fresh application from the clone. Run from a clone, `dartisan new` stops and names
+where the framework can come from, since the clone's templates can use APIs that pub.dev does
+not have yet: `--path-deps` depends on this clone's packages, `--path` on another checkout,
+`--source=git` on this repository through git, and `--source=pub` on pub.dev:
 
 ```bash
-dart run packages/dartisan_cli/bin/dartisan.dart new ../blog --path=.
+dart run packages/dartisan_cli/bin/dartisan.dart new ../blog --path-deps
 cd ../blog
 dart run bin/dartisan.dart migrate --seed
 dart run bin/dartisan.dart serve --watch
