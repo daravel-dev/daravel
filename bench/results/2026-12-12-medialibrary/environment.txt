@@ -1,0 +1,11 @@
+date:        2026-12-12 (Dart scenarios 15:33–15:55 UTC, libvips 15:55–16:00 UTC, C1 16:10–16:11 UTC)
+commit:      fd887ebfca91137e1f356000ea75402279a7d388 (origin/main) plus this bench
+daravel:     1.28.1 (daravel, daravel_medialibrary)
+machine:     x86-64 Linux server shared with other workloads, with more cores than any run used
+load:        7.02 8.32 5.05 (1, 5, 15 min) before the Dart scenarios, 4.95 4.89 5.14 after the libvips runs; 1.22 2.59 3.94 before C1, 2.17 2.68 3.93 after
+dart:        Dart SDK version: 3.14.2 (stable) (Tue Dec 1 00:07:37 2026 -0800) on "linux_x64", AOT (dart build cli)
+image:       package:image 4.13.1
+sqlite:      the sqlite3 package's bundled library, file in a temporary directory
+libvips:     vips-8.14.1 (Debian 12.15 bookworm-slim, libvips-tools), image daravel-bench-vips:local
+settings:    MEDIA_MAX_CONCURRENT_CONVERSIONS=2 (B4: 4), Concurrency.maxWorkers 4 (the default, min(CPUs, 4)), MEDIA_MAX_FILE_SIZE=128 MiB, QUEUE_CONNECTION=sync, conversions nonQueued()
+inputs:      photo-24mp.jpg 6000 x 4000, 10 598 903 bytes, sha256 1cd45ca9ca01b072b18f05d4021168e7b0ae5e7459c898fc84c88c39bd2c9863; blob-64mib.bin 67 108 864 bytes, sha256 85e770dd18f40cc837468517055b017e62bd9d0e65162921eb510f28d062d5e9

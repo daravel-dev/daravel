@@ -204,10 +204,11 @@ final class RouteEntry {
   List<Object> get middlewareEntries => List.unmodifiable(_middleware);
 
   /// The entries of the middleware that run on this route:
-  /// [middlewareEntries] without what [withoutMiddleware] leaves out, in
-  /// the order they were registered. A middleware group that loses an
-  /// entry is written out as the entries it keeps. Before `Router.compile`
-  /// resolves them, [middlewareEntries] as registered.
+  /// [middlewareEntries] without what [withoutMiddleware] leaves out and
+  /// without a middleware an earlier entry already runs (see
+  /// [middleware]), in the order they were registered. A middleware group
+  /// that loses an entry is written out as the entries it keeps. Before
+  /// `Router.compile` resolves them, [middlewareEntries] as registered.
   List<Object> get activeMiddlewareEntries => _active ?? middlewareEntries;
 
   /// The route middleware that run on this route (global middleware and the
@@ -215,9 +216,10 @@ final class RouteEntry {
   /// each, in the order they were registered: the alias as it is written
   /// (`'auth:api'`,
   /// `'throttle:60,1'`) or the instance, with every middleware group, also
-  /// a group inside a group, written out as its members and without what
-  /// [withoutMiddleware] leaves out. `Router.compile` records it while it
-  /// resolves the middleware, so reading it calls no middleware factory.
+  /// a group inside a group, written out as its members, without what
+  /// [withoutMiddleware] leaves out and each middleware once (see
+  /// [middleware]). `Router.compile` records it while it resolves the
+  /// middleware, so reading it calls no middleware factory.
   /// Before the routes compile, [middlewareEntries] as registered (group
   /// names not written out).
   List<Object> get runningMiddlewareEntries => _running ?? middlewareEntries;
@@ -270,6 +272,23 @@ final class RouteEntry {
   }
 
   /// Appends route middleware (instances, aliases or groups).
+  ///
+  /// A route runs each middleware once, where it first comes (an outer
+  /// group's before the route's own), as Laravel's
+  /// `Router::uniqueMiddleware` keeps one of each: the middleware of a
+  /// group named again (`'web'` inside the `web` routes of
+  /// `withRouting`), an instance listed again, and an alias listed again
+  /// with the same parameters (`'throttle:60,1'` twice; `'throttle:30,1'`
+  /// is another) run once. Two closures ([FunctionalMiddleware]) are two
+  /// middleware, unless they are the same object.
+  ///
+  /// Daravel's own rules, where Laravel compares the resolved class names
+  /// as written: an instance equal to an earlier one of its class (`==`)
+  /// counts as the same (Laravel: only the same object), alias parameters
+  /// are compared trimmed (`'throttle:60, 1'` is `'throttle:60,1'`; in
+  /// Laravel both run), and two aliases of one class are two middleware
+  /// unless they hand out the same instance (Laravel resolves both to the
+  /// class and keeps one).
   RouteEntry middleware(List<Object> entries) {
     _middleware.addAll(entries);
     return this;
@@ -455,18 +474,25 @@ final class RouteEntry {
   }
 
   /// Resolves aliases into instances, without what [withoutMiddleware]
-  /// leaves out. Called by `Router.compile`.
+  /// leaves out, each middleware once (see [middleware]). Called by
+  /// `Router.compile`.
   void resolveMiddleware(MiddlewareRegistry registry) {
     final without = _Excluded(registry, _excluded, this);
     final running = <Middleware>[];
     final entries = <Object>[];
     final leaves = <Object>[];
+    final seen = <_Member>[];
     for (final declared in _middleware) {
       final members = registry.expand(declared);
-      final kept = [
-        for (final member in members)
-          if (!without.names(member.middleware, member.parameters)) member,
-      ];
+      final kept = <_Member>[];
+      for (final member in members) {
+        if (without.names(member.middleware, member.parameters) ||
+            seen.any((earlier) => _sameMiddleware(earlier, member))) {
+          continue;
+        }
+        seen.add(member);
+        kept.add(member);
+      }
       running.addAll(kept.map((member) => member.middleware));
       leaves.addAll(kept.map((member) => member.entry));
       // A group that loses an entry is written out as the ones it keeps.
@@ -480,6 +506,29 @@ final class RouteEntry {
     _active = List.unmodifiable(entries);
     _running = List.unmodifiable(leaves);
     _withBindings = null;
+  }
+
+  /// Whether [a] and [b] stand for one middleware, which a route runs
+  /// once (see [middleware]): the same instance or one of its class equal
+  /// to it (`==`), or the same alias with the same parameters
+  /// (`'throttle:60,1'` twice, even when its factory builds a new instance
+  /// each time).
+  static bool _sameMiddleware(_Member a, _Member b) {
+    if (identical(a.middleware, b.middleware) ||
+        (a.middleware.runtimeType == b.middleware.runtimeType &&
+            a.middleware == b.middleware)) {
+      return true;
+    }
+    final (first, second) = (a.entry, b.entry);
+    return first is String &&
+        second is String &&
+        _aliasName(first) == _aliasName(second) &&
+        a.parameters == b.parameters;
+  }
+
+  static String _aliasName(String entry) {
+    final colon = entry.indexOf(':');
+    return colon == -1 ? entry : entry.substring(0, colon);
   }
 
   /// [resolvedMiddleware] with [bindings] in its place: after the last
@@ -501,6 +550,9 @@ final class RouteEntry {
       'RouteEntry(${methods.join('|')} $path'
       '${_name == null ? '' : ' name=$_name'})';
 }
+
+/// One middleware a route's entry stands for ([MiddlewareRegistry.expand]).
+typedef _Member = ({Object entry, Middleware middleware, String? parameters});
 
 /// What the entries of [RouteEntry.withoutMiddleware] name, as Laravel's
 /// `Router::resolveMiddleware` compares them: a class with its parameters,

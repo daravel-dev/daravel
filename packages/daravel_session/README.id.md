@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:498592e5e24b -->
+<!-- source: README.md sha256:e4c59f002bd5 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_session
@@ -24,16 +24,18 @@ Application createApp() =>
         .withSession()
         .withMigrations([...migrations, const CreateSessionsTable()])
         .withRouting(
-          web: (router) => router.group((router) {
+          web: (router) {
             router.get('/cart', (request) => request.session.get('cart'));
-          }, middleware: const ['web']),
+          },
         )
         .create();
 ```
 
 `withSession()` mendaftarkan middleware `encrypt_cookies`, `session`, dan
 `csrf` serta grup `web` yang menjalankannya dalam urutan Laravel
-(`EncryptCookies`, `StartSession`, `VerifyCsrfToken`).
+(`EncryptCookies`, `StartSession`, `VerifyCsrfToken`). Route
+`withRouting(web:)` menjalankan grup ini, seperti `routes/web.php` di
+Laravel; route lain menyebutnya: `router.group(routes, middleware: ['web'])`.
 
 ```dart
 final session = request.session;   // atau Session.current
