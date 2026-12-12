@@ -205,6 +205,40 @@ workers on SQLite, warns when it runs them standalone (`HORIZON_ALLOW_SQLITE`),
 and exits with code 75 after such a kill, so the process manager starts a
 fresh process.
 
+### Media library uploads and conversions
+
+`bin/medialibrary_bench.dart` measures `daravel_medialibrary` through its
+own API (a model with three non-queued conversions, SQLite and the
+`public` disk in a temporary directory) on a 24 MP JPEG and a 64 MiB file
+it generates the same way every time:
+
+| Id | Scenario |
+| :-- | :-- |
+| A | one 24 MP JPEG (6000 × 4000) added with three conversions: `fit(Fit.crop, 300, 200)`, `width(800)`, `width(1600)` |
+| B | eight of those uploads at once (`B4`: with `MEDIA_MAX_CONCURRENT_CONVERSIONS=4` instead of 2) |
+| C | a 64 MiB file that is not an image, to the local disk (`C1`: one upload per process, for the peak of a single upload) |
+| D | a page of 20 models, `getFirstMediaUrl('cover', 'thumb')` on each, with the queries counted |
+| E | `package:image` alone, called as the library calls it: decode, resize and encode of each conversion timed apart |
+| F | libvips's command-line tools in a container, the same JPEG and outputs, as an external reference (`bench/vips/run.sh`, which builds and keeps the image `daravel-bench-vips:local`) |
+
+Each scenario runs in processes of its own, so the peak RSS a process
+reports (`ProcessInfo.maxRss`, the high-water mark of the whole process)
+is that scenario's. `all` stops when less than 2 GiB of memory is
+available.
+
+```bash
+cd bench
+dart build cli -t bin/medialibrary_bench.dart -o build/medialibrary_bench
+B=build/medialibrary_bench/bundle/bin/medialibrary_bench
+$B generate --out=build/media-input
+$B all --input=build/media-input --out=results/<date>-medialibrary/raw
+bash vips/run.sh build/media-input results/<date>-medialibrary/raw
+$B report --raw=results/<date>-medialibrary/raw
+```
+
+The baseline before any change to the library (Blueprint #175, M0) is in
+[results/2026-12-12-medialibrary](results/2026-12-12-medialibrary/README.md).
+
 ## Interop with Laravel's broadcasting
 
 `bench/interop/run.sh` (Linux and Docker) runs `laravel-echo` and
