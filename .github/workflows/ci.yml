@@ -80,6 +80,16 @@ jobs:
           dart run tool/docs/includes_selftest.dart
           dart run tool/docs/generate.dart --check
 
+      # The generated files match their generators: a case added to the
+      # generated test alone is dropped at the next regeneration. Once, on
+      # Linux: the output is the same on every OS.
+      - name: Generated files up to date
+        if: runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable'
+        run: |
+          dart run tool/validation/generate_case_folding.dart --check
+          cd packages/dartisan_cli
+          dart run tool/rule_chain_cases.dart --check
+
       # Also: every `uses:` of every workflow and composite action pinned to
       # a commit SHA, and no cycle in the publish jobs' needs; and what the
       # shell of release.yml does (on Linux, where it runs).
