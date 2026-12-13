@@ -574,7 +574,13 @@ abstract base class Model implements JsonSerializable, Responsable {
       amount,
       {
         ...extra,
-        if (modelDefinition.timestamps) modelDefinition.updatedAt: _now(),
+        if (modelDefinition.timestamps)
+          modelDefinition.updatedAt:
+              switch (modelDefinition.casts[modelDefinition.updatedAt]) {
+                // As setAttr writes it when the model is saved.
+                final ZonedDateTimeCast cast => cast.set(_now()),
+                _ => _now(),
+              },
       },
     );
     final current = getAttr<num?>(column) ?? 0;
@@ -877,16 +883,22 @@ abstract base class Model implements JsonSerializable, Responsable {
     return result;
   }
 
-  /// [key] as `toJson` writes it. A [Cast.dateTimeFormat] attribute is
+  /// [key] as `toJson` writes it. A [Cast.dateTimeFormat] attribute, and a
+  /// [Cast.dateTimeIn] or [Cast.dateIn] attribute with a format, is
   /// formatted unless an accessor replaces it: Laravel skips the cast of a
   /// mutated attribute (`addCastAttributesToArray`).
   Object? _serializeAttribute(String key) {
     final value = getAttr<Object?>(key);
-    final cast = modelDefinition.casts[key];
-    if (cast is DateTimeFormatCast &&
-        value is DateTime &&
-        !modelDefinition.accessors.containsKey(key)) {
-      return cast.serialize(value);
+    if (value is DateTime && !modelDefinition.accessors.containsKey(key)) {
+      final formatted = switch (modelDefinition.casts[key]) {
+        final DateTimeFormatCast cast => cast.serialize(value),
+        final ZonedDateTimeCast cast => cast.serialize(value),
+        final ZonedDateCast cast => cast.serialize(value),
+        _ => null,
+      };
+      if (formatted != null) {
+        return formatted;
+      }
     }
     return _serialize(value);
   }
