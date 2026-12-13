@@ -59,23 +59,95 @@ dartisan test:stress --url=https://shop.ddev.site --path=/api/products
 | `not_found` | an unknown route | 404 |
 | `auth_me` | `GET /api/auth/me` with the token of a user it registers (`stress_…@example.test`) | 200 |
 | `rate_limit` | failed logins for one email | 422, then 429 |
-| `custom_N` | `GET` of each `--path` | 200 |
+| `custom_N` | each `--path`, a `GET` unless `--method` says otherwise | 200, or `--expect` |
+| your names | each scenario of `--scenario-file` | its `expect` |
 
 Only the scenarios the application answers run; `--scenario=ping,auth_me`
-picks some. Any 5xx, request without a response or unexpected status
-fails the run (exit 1), and so do `--max-p95=150` (milliseconds) and
-`--min-rps=500`, which makes it a performance gate in CI. The login
-scenario is held to its statuses only, since password hashing makes it slow
-on purpose.
+picks some, by the names above and those of `--scenario-file`. Any 5xx,
+request without a response or unexpected status fails the run (exit 1),
+and so do `--max-p95=150` (milliseconds) and `--min-rps=500`, which makes
+it a performance gate in CI. The login scenario is held to its statuses
+only, since password hashing makes it slow on purpose.
 
-`--json=report.json` keeps everything, the target included.
+A redirect is not followed, in any scenario: the 3xx is the status
+measured, so a route that redirects fails the run unless its scenario
+expects that status (`--expect=302`). To measure the page it leads to,
+give that page's path. The probes that find the scenarios follow none
+either: a `/up` that redirects leaves out `health`, with a note that gives
+its status (point `--url` at the address it redirects to), and a
+registration that redirects leaves out `auth_me`, with a note too. Before
+1.29 GET requests followed redirects, and so did a POST answered with 303:
+the page they led to was measured, and `Accept` and `Content-Type` went on
+to it (`Authorization` and `Cookie` only on the same origin).
+
+The `--path` routes take `--method`, `--header="Name: value"` (repeatable),
+`--body` or `--body-file`, and `--expect=201` (repeatable or comma
+separated). They send `Accept` and `Content-Type: application/json` unless a
+`--header` replaces them, so a route behind authentication can be loaded
+with a token of your own:
+
+```bash
+dartisan test:stress --scenario=custom_1 --path=/api/posts \
+  --header="Authorization: Bearer $TOKEN"
+dartisan test:stress --scenario=custom_1 --path=/api/posts --method=POST \
+  --header="Authorization: Bearer $TOKEN" --body='{"title": "Hi"}' --expect=201
+```
+
+Several different requests go in a JSON file, `--scenario-file=stress.json`.
+Each scenario has a `name` (at most 64 letters, digits, `_`, `.` and `-`,
+not one of the names above) and a `path` starting with `/`; `method`
+(`GET`), `headers`, `body` (a string is sent as written, any other JSON
+value encoded), `expect` (a status or a list; `200`) and `description` are
+optional. Another key is refused, so a misspelt `expect` does not pass
+unnoticed; there is no weight, since every scenario runs its own rounds.
+The `--header` options apply to these scenarios too, below their own
+`headers`, which keeps a token out of the file; `--method`, `--body`,
+`--body-file` and `--expect` apply to `--path` only, and are refused
+without one:
+
+```json
+{
+  "scenarios": [
+    {"name": "posts_index", "path": "/api/posts"},
+    {"name": "posts_store", "method": "POST", "path": "/api/posts",
+     "body": {"title": "Hi"}, "expect": [201]}
+  ]
+}
+```
+
+```bash
+dartisan test:stress --scenario-file=stress.json \
+  --header="Authorization: Bearer $TOKEN"
+```
+
+Every request stays on the scheme, host and port of `--url`: a `--path` or
+a file's `path` that resolves elsewhere (`//other.test/`,
+`https://other.test/`) is refused, and so is a path holding a space, a
+control character or a backslash. A header name is a token of at most 64
+letters, digits and `` !#$%&'*+-.^_`|~ ``, a value printable ASCII or tabs;
+`Content-Length` and `Transfer-Encoding` are left to the client, and a
+`HEAD` request takes no body. A header without a colon, an unknown method,
+a status outside 100 to 599, a missing file and a file that does not hold
+this are refused too (exit 64), all before any request. The message names
+the option, the scenario and the field, never a header's value, and names
+a header, a key or a scenario by its position unless its name passes the
+rules above.
+
+`--json=report.json` keeps the results, the target, and the method, path,
+expected statuses and headers of each scenario; not the bodies. Only the
+values of `Accept`, `Accept-Encoding`, `Accept-Language`, `Content-Type`
+and `User-Agent` are written; every other header's value, `Authorization`
+and `Cookie` among them, is `[redacted]`, and the terminal output never
+shows a header's value.
 `--export-public=benchmarks.json` writes what may be published: statistics
 by scenario, statuses by class (`2xx`, `4xx`), the settings, and the
 operating system, CPU count and Dart and Daravel versions. It is built from
 a list of allowed fields, so the URL, host and port, tokens, the synthetic
-user and the `--path` routes cannot reach it. Before you publish a number,
-say what produced it: the machine, whether the load generator shared it,
-and how many rounds.
+user, the `--path` routes, and the paths, headers and bodies of
+`--scenario-file` cannot reach it; the names of its scenarios do, so give
+them names you can publish. Before you publish a number, say what produced
+it: the machine, whether the load generator shared it, and how many
+rounds.
 
 These numbers are one server's: the coordinator behind throttles, locks and
 the `process` cache runs in the same process. Behind several replicas those
