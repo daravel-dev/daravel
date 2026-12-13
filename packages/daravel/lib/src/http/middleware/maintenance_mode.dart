@@ -2,210 +2,18 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
-import 'package:path/path.dart' as p;
 
-import '../../cache/cache.dart';
 import '../../foundation/clock.dart';
 import '../../foundation/container.dart';
+import '../../foundation/detached.dart';
 import '../../foundation/glob.dart';
+import '../../foundation/maintenance_mode.dart';
 import '../../logging/logger.dart';
 import '../headers.dart';
 import '../http_exceptions.dart';
 import '../middleware.dart';
 import '../request.dart';
 import '../response.dart';
-
-/// Maintenance mode state in `storage/framework/down`, the file and JSON
-/// shape Laravel's `php artisan down` writes (`dartisan down` / `up`).
-final class MaintenanceMode {
-  /// The maintenance state in the file [path].
-  MaintenanceMode(this.path);
-
-  /// The `down` file of the application at [basePath].
-  factory MaintenanceMode.at(String basePath) =>
-      MaintenanceMode(p.join(basePath, 'storage', 'framework', 'down'));
-
-  /// The `down` file.
-  final String path;
-
-  /// Whether the application is down.
-  bool get active => File(path).existsSync();
-
-  /// The stored options, or `null` when the application is up.
-  Map<String, Object?>? read() {
-    try {
-      final decoded = jsonDecode(File(path).readAsStringSync());
-      return decoded is Map<String, Object?> ? decoded : <String, Object?>{};
-    } on PathNotFoundException {
-      return null;
-    } on FormatException {
-      return <String, Object?>{};
-    }
-  }
-
-  /// Takes the application down: [secret] lets visitors through with a
-  /// cookie, [retry] sets `Retry-After`, [refresh] the `Refresh` header,
-  /// [except] lists paths that stay up.
-  void activate({
-    String? secret,
-    int? retry,
-    int? refresh,
-    int status = 503,
-    List<String> except = const <String>[],
-  }) => _write(
-    MaintenanceModeDriver.payload(
-      secret: secret,
-      retry: retry,
-      refresh: refresh,
-      status: status,
-      except: except,
-    ),
-  );
-
-  void _write(Map<String, Object?> payload) => File(path)
-    ..parent.createSync(recursive: true)
-    ..writeAsStringSync(jsonEncode(payload));
-
-  /// Returns whether the application was down.
-  bool deactivate() {
-    final file = File(path);
-    if (!file.existsSync()) {
-      return false;
-    }
-    file.deleteSync();
-    return true;
-  }
-}
-
-/// Where maintenance mode is kept: Laravel's
-/// `Illuminate\Contracts\Foundation\MaintenanceMode`. The application's
-/// driver is `Application.maintenanceMode`, chosen by
-/// `APP_MAINTENANCE_DRIVER`: [FileBasedMaintenanceMode] (`file`, the
-/// default) or [CacheBasedMaintenanceMode] (`cache`).
-abstract interface class MaintenanceModeDriver {
-  /// Whether the application is down.
-  Future<bool> active();
-
-  /// The payload the application was taken down with, or `null` when it is
-  /// up. A stored value that is not a map reads as an empty map: down, with
-  /// the defaults.
-  Future<Map<String, Object?>?> read();
-
-  /// Takes the application down with [payload] (see [payload]).
-  Future<void> activate(Map<String, Object?> payload);
-
-  /// Brings the application up; returns whether it was down.
-  Future<bool> deactivate();
-
-  /// The payload Laravel's `php artisan down` stores, with the keys in its
-  /// order: [secret] lets visitors through with a cookie, [retry] sets
-  /// `Retry-After`, [refresh] the `Refresh` header, [status] the status of
-  /// the answer, and [except] lists paths that stay up. `redirect` and
-  /// `template` are always `null`.
-  static Map<String, Object?> payload({
-    String? secret,
-    int? retry,
-    int? refresh,
-    int status = 503,
-    List<String> except = const <String>[],
-  }) => <String, Object?>{
-    'except': except,
-    'redirect': null,
-    'retry': retry,
-    'refresh': refresh,
-    'secret': secret,
-    'status': status,
-    'template': null,
-  };
-}
-
-/// Maintenance mode in the `down` file of one machine
-/// (`APP_MAINTENANCE_DRIVER=file`, the default): Laravel's
-/// `FileBasedMaintenanceMode`.
-final class FileBasedMaintenanceMode implements MaintenanceModeDriver {
-  /// Maintenance mode in [file].
-  FileBasedMaintenanceMode(this.file);
-
-  /// The `down` file of the application at [basePath].
-  factory FileBasedMaintenanceMode.at(String basePath) =>
-      FileBasedMaintenanceMode(MaintenanceMode.at(basePath));
-
-  /// The `down` file.
-  final MaintenanceMode file;
-
-  @override
-  Future<bool> active() async => file.active;
-
-  @override
-  Future<Map<String, Object?>?> read() async => file.read();
-
-  @override
-  Future<void> activate(Map<String, Object?> payload) async =>
-      file._write(payload);
-
-  @override
-  Future<bool> deactivate() async => file.deactivate();
-}
-
-/// Maintenance mode in a cache store that several machines share
-/// (`APP_MAINTENANCE_DRIVER=cache`, the store in `APP_MAINTENANCE_STORE`):
-/// Laravel's `CacheBasedMaintenanceMode`.
-///
-/// The payload is stored without expiry under [key], Laravel's
-/// `illuminate:foundation:down` by default, after the store's prefix
-/// (`CACHE_PREFIX`), where Laravel's stores put their own prefix: a Laravel
-/// application whose `cache.prefix` is the same, on a store both can read
-/// (Redis with `REDIS_SERIALIZER=php`), sees one maintenance state.
-final class CacheBasedMaintenanceMode implements MaintenanceModeDriver {
-  /// Maintenance mode under [key] in [store].
-  CacheBasedMaintenanceMode(this.store, {this.key = laravelKey});
-
-  /// The key Laravel's `MaintenanceModeManager` uses.
-  static const String laravelKey = 'illuminate:foundation:down';
-
-  /// The store the payload is kept in.
-  final CacheRepository store;
-
-  /// The key of the payload, before the store's prefix.
-  final String key;
-
-  @override
-  Future<bool> active() => store.has(key);
-
-  @override
-  Future<Map<String, Object?>?> read() async =>
-      switch (await store.get<Object?>(key)) {
-        null => null,
-        final Map<Object?, Object?> map => <String, Object?>{
-          for (final MapEntry(:key, :value) in map.entries) '$key': value,
-        },
-        final String text => _decode(text),
-        _ => <String, Object?>{},
-      };
-
-  /// Laravel's down file, stored as text.
-  static Map<String, Object?> _decode(String text) {
-    try {
-      final decoded = jsonDecode(text);
-      return decoded is Map<String, Object?> ? decoded : <String, Object?>{};
-    } on FormatException {
-      return <String, Object?>{};
-    }
-  }
-
-  @override
-  Future<void> activate(Map<String, Object?> payload) =>
-      store.forever(key, payload);
-
-  @override
-  Future<bool> deactivate() async {
-    if (!await active()) {
-      return false;
-    }
-    await store.forget(key);
-    return true;
-  }
-}
 
 /// Answers 503 while the application is in maintenance mode, like Laravel's
 /// `PreventRequestsDuringMaintenance`.
@@ -293,6 +101,9 @@ final class PreventRequestsDuringMaintenance implements Middleware {
     ..reset()
     ..start();
 
+  /// Reads [driver] once and keeps what it read. It never fails: a driver
+  /// that fails keeps the state read last, and a logger that fails is
+  /// ignored.
   Future<void> _read() async {
     try {
       final state = await driver.read();
@@ -300,23 +111,27 @@ final class PreventRequestsDuringMaintenance implements Middleware {
       _known = true;
       if (_failing) {
         _failing = false;
-        _logger()?.notice(
-          'Maintenance mode: the ${driver.runtimeType} can be read again; '
-          'the application is ${state == null ? 'up' : 'down'}.',
+        _log(
+          (logger) => logger.notice(
+            'Maintenance mode: the ${driver.runtimeType} can be read again; '
+            'the application is ${state == null ? 'up' : 'down'}.',
+          ),
         );
       }
     } on Object catch (error, stack) {
       if (!_failing) {
         _failing = true;
-        _logger()?.error(
-          'Maintenance mode: the ${driver.runtimeType} could not be read; '
-          'the application ${switch ((_known, _state)) {
-            (false, _) => 'answers as down until it can be read',
-            (true, null) => 'stays up until it can be read',
-            (true, _) => 'stays down until it can be read',
-          }}.',
-          error: error,
-          stackTrace: stack,
+        _log(
+          (logger) => logger.error(
+            'Maintenance mode: the ${driver.runtimeType} could not be read; '
+            'the application ${switch ((_known, _state)) {
+              (false, _) => 'answers as down until it can be read',
+              (true, null) => 'stays up until it can be read',
+              (true, _) => 'stays down until it can be read',
+            }}.',
+            error: error,
+            stackTrace: stack,
+          ),
         );
       }
     } finally {
@@ -325,7 +140,18 @@ final class PreventRequestsDuringMaintenance implements Middleware {
     }
   }
 
-  static Logger? _logger() => Container.currentOrNull?.tryMake<Logger>();
+  /// Writes to the application's logger, if there is one; a logger that
+  /// fails is ignored, so that [_read] never fails.
+  static void _log(void Function(Logger logger) write) {
+    try {
+      final logger = Container.currentOrNull?.tryMake<Logger>();
+      if (logger != null) {
+        write(logger);
+      }
+    } on Object {
+      // Nowhere to report it: the state is kept as it is.
+    }
+  }
 
   @override
   Future<Response> handle(Request request, Next next) {
@@ -338,9 +164,15 @@ final class PreventRequestsDuringMaintenance implements Middleware {
       return _answer(_state, request, next);
     }
     if (_due) {
-      // Cleared by a callback, which runs after the assignment even when
-      // the read fails at once.
-      _reading ??= _read().whenComplete(() => _reading = null);
+      // One read shared by every request: detached, so it runs with the
+      // application's container and nothing of the request that starts it
+      // (its scope, its transaction, its query capture). Cleared by a
+      // callback, which runs after the assignment even when the read fails
+      // at once.
+      _reading ??= runDetachedAsync(
+        () => _read().whenComplete(() => _reading = null),
+        name: 'maintenance mode read',
+      ).value;
     }
     final reading = _reading;
     if (!_attempted && reading != null) {
