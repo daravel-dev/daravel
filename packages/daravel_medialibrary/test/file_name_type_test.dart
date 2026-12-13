@@ -142,6 +142,22 @@ void main() {
     });
   });
 
+  test('on another disk (a fake in place of S3) the image named .html is '
+      'refused before anything is written', () async {
+    await app.run(() async {
+      final s3 = Storage.fake('s3');
+      final gallery = await Gallery.definition.query().create({'title': 'A'});
+      await expectLater(
+        gallery
+            .addMediaFromBytes(pngThenScript, fileName: 'y.html')
+            .toMediaCollection('images', 's3'),
+        throwsA(byName),
+      );
+      expect(await s3.allFiles(), isEmpty);
+      expect(await Media.query().get(), isEmpty);
+    });
+  });
+
   test('on every way in, before anything is written', () async {
     await app.run(() async {
       final gallery = await Gallery.definition.query().create({'title': 'A'});
