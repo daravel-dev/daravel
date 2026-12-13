@@ -5,7 +5,7 @@
 
 ### Changed
 
-- `daravel_medialibrary`: the check of 1.28.2 that refuses a file whose name and content disagree, when either is a page or an XML document (SVG included), also runs on the ways in added since, before they write the file: `addMediaFromBase64`, `addMediaFromStream`, `addMediaFromUrl`, `addMediaFromPresignedUpload` (on the uploaded object, and again on the copy it makes), and `addMediaFromDisk` when it copies a file on the media's own disk. `addMediaFromUrl` of an SVG whose URL has no extension names it `<name>.svg+xml` as Spatie does, a name of no known type, so it is refused unless given a `fileName`; `addMediaFromStream` without a `fileName` names a file `text.txt`, so it refuses a page, SVG or XML stream. `MEDIA_CHECK_NAME_MATCHES_CONTENT=false` turns the check off on these as on the others.
+- `daravel_medialibrary`: the check of 1.28.2 that refuses a file whose name and content disagree, when either is a page or an XML document (SVG included), also runs on the ways in and paths added in this release: `addMediaFromBase64`, `addMediaFromStream`, `addMediaFromUrl` and `addMediaFromDisk` when it copies a file on the media's own disk check the file before they store the media, and `addMediaFromPresignedUpload` checks the uploaded object and again the copy it makes, which a refusal deletes with the media's row. `addMediaFromUrl` of an SVG whose URL has no extension names it `<name>.svg+xml` as Spatie does, a name of no known type, so it is refused unless given a `fileName`; `addMediaFromStream` without a `fileName` names a file `text.txt`, so it refuses a page, SVG or XML stream. `MEDIA_CHECK_NAME_MATCHES_CONTENT=false` turns the check off on these as on the others.
 
 ### Upgrade notes
 
