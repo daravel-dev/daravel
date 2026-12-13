@@ -1,4 +1,4 @@
-<!-- source: medialibrary.md sha256:739799e0f0de -->
+<!-- source: medialibrary.md sha256:fd660861e874 -->
 # Media library
 
 `daravel_medialibrary` melekatkan file ke model, seperti
@@ -27,7 +27,9 @@ dartisan storage:link   # menyajikan disk public di /storage
 Model yang memiliki media memakai mixin `InteractsWithMedia` dan mendaftarkan
 `MediaObserver`, yang menghapus media beserta file-nya bersama model
 tersebut. Tambahkan model ke `withModels(...)` agar konversi di queue bisa
-memuatnya.
+memuatnya. Relasi `media` (`InteractsWithMedia.mediaRelation`, `media()`
+milik Spatie) memungkinkan sebuah query memuat media semua model-nya
+sekaligus (lihat [Membaca dan menghapus](#membaca-dan-menghapus)).
 
 <!-- include: packages/daravel_medialibrary/test/guide_examples_test.dart#media-model -->
 ```dart
@@ -36,6 +38,7 @@ final class Post extends Model with InteractsWithMedia {
     table: 'posts',
     factory: Post.new,
     observers: [MediaObserver<Post>()],
+    relations: {'media': InteractsWithMedia.mediaRelation},
   );
 
   @override
@@ -89,13 +92,39 @@ Seperti route model binding dan `$request->validate()` di Laravel, post
 yang tidak ada menjadi 404, dan `cover` yang tidak dikirim atau bukan
 gambar menjadi 422.
 
-`addMediaFromBytes(bytes, fileName: ...)`, `addMediaFromPath(path)`, dan
-`addMediaFromDisk(path, disk: ...)` menambahkan file dari sumber lain.
-`toMediaCollection(collection, disk)` menyimpan file di disk collection
-(`useDisk('s3')`), atau di `MEDIA_DISK` bila collection tidak memilih disk.
+`addMediaFromBytes(bytes, fileName: ...)`, `addMediaFromPath(path)`,
+`addMediaFromDisk(path, disk: ...)`, `addMediaFromStream(stream,
+fileName: ...)`, dan `addMediaFromBase64(data)` menambahkan file dari
+sumber lain. `toMediaCollection(collection, disk)` menyimpan file di disk
+collection (`useDisk('s3')`), atau di `MEDIA_DISK` bila collection tidak
+memilih disk.
+
+Upload, path lokal, stream, dan file dari disk lain di-stream ke disk,
+tidak pernah ditampung utuh di memori: hanya 64 KiB pertamanya yang
+disimpan untuk membaca tipe dari isinya. File yang diambil
+`addMediaFromDisk` dari disk yang sama dengan tujuan media disalin di disk
+itu (`Disk.copy`), tidak dibaca lewat aplikasi. Semua sumber itu tetap di
+tempatnya: media library menyalin, tidak memindahkan. Konversi tetap
+membaca kembali gambar yang tersimpan untuk mengonversinya.
+
+`addMediaFromPath`, `addMediaFromDisk`, dan `addMediaFromStream` membaca
+sumbernya, beserta tipenya, saat `toMediaCollection` berjalan, bukan
+sebelumnya. `addMediaFromStream` membaca stream-nya sekali, dan menamai
+file-nya `text.txt`, seperti Spatie, kecuali diberi `fileName`. Ukurannya
+baru diketahui setelah dibaca, jadi pembacaan berhenti begitu lebih dari
+`MEDIA_MAX_FILE_SIZE` byte masuk, lalu apa yang sudah ditulis dan barisnya
+dihapus; pemeriksaan `acceptsFile` collection berjalan setelah stream
+ditulis, dan penolakan juga menghapus keduanya. `addMediaFromBase64(data,
+allowedMimeTypes: ..., fileName: ...)` menerima base64 dengan atau tanpa
+data URI (`data:image/png;base64,...`), menolak data yang bukan base64
+kanonik seperti Spatie (`Invalid base64 data provided`) dan, bila
+`allowedMimeTypes` diberikan, tipe yang dibaca dari isinya yang tidak ada
+di daftar itu. File-nya bernama `file` dengan ekstensi tipe tersebut
+kecuali diberi `fileName` (di Spatie, nama file sementaranya).
 
 File ditolak dengan `FileCannotBeAdded` bila ukurannya melebihi
-`MEDIA_MAX_FILE_SIZE` (10 MiB), bila collection-nya tidak menerimanya, atau
+`MEDIA_MAX_FILE_SIZE` (10 MiB; sebelum apa pun ditulis bila ukurannya
+sudah diketahui), bila collection-nya tidak menerimanya, atau
 bila salah satu bagian namanya adalah ekstensi yang bisa dijalankan web
 server (`php`, `phtml`, `phar`, `cgi`, `jsp`, ...; termasuk `shell.php.jpg`).
 Nama file dibersihkan seperti Spatie: karakter kontrol dibuang, spasi serta
@@ -119,7 +148,46 @@ await post.deleteMedia(mediaId);
 `path([conversion])` relatif terhadap disk, dan `bytes([conversion])`.
 `media.toJson()` menambahkan `original_url` dan `preview_url` seperti Spatie.
 `getFirstMediaUrl` mengembalikan `useFallbackUrl(...)` collection, atau `''`,
-saat collection kosong.
+saat collection kosong. `Media.setNewOrder([3, 1, 2])` memberi nomor urut
+media sesuai urutan itu mulai dari 1 (atau dari argumen keduanya), seperti
+`setNewOrder` milik Spatie.
+
+Setiap pembacaan di atas adalah satu query tersendiri, jadi satu halaman
+berisi 20 model menjalankan 20 query. Muat relasi `media` bersama
+halamannya, seperti Spatie membaca relasi `media` yang sudah dimuat:
+`getMedia`, `hasMedia`, `getFirstMedia`, `getLastMedia`,
+`getFirstMediaUrl`, dan `getFirstMediaPath` lalu menjawab dari relasi itu
+tanpa query, diurutkan menurut kolom urutan, lalu id. Media tanpa kolom
+urutan berada paling depan, seperti urutan SQLite dan MySQL; query di
+PostgreSQL menaruhnya paling belakang (media library selalu mengisi kolom
+itu).
+
+<!-- include: packages/daravel_medialibrary/test/guide_examples_test.dart#media-page -->
+```dart
+final page = await Post.query().with_(['media']).paginate(perPage: 20);
+final thumbs = [
+  for (final post in page.items)
+    await post.getFirstMediaUrl('cover', 'thumb'),
+];
+```
+<!-- /include -->
+
+Halaman ini menjalankan tiga query: hitungan, post, dan media-nya. Dengan
+`Model.automaticallyEagerLoad` aktif, pembacaan pertama pada model yang
+mendeklarasikan relasi itu memuatnya untuk semua model dari query-nya
+sekaligus; `withRelationshipAutoloading()` milik satu query tidak
+terlihat oleh pembacaan ini, hanya pengaturan globalnya.
+
+Menambah dan menghapus media lewat model (`toMediaCollection`,
+`deleteMedia`, `clearMediaCollection`, `clearMediaCollectionExcept`,
+`deleteAllMedia`) menjaga relasi yang sudah dimuat tetap mutakhir. Media
+yang berubah dengan cara lain, lewat instance lain dari model atau lewat
+`Media` itu sendiri, baru terlihat setelah `load(['media'])`; sampai saat
+itu `clearMediaCollection` dan `clearMediaCollectionExcept` hanya
+menghapus media yang ada di relasi, seperti di Spatie. Collection
+single-file atau `onlyKeepLatest` menghitung media-nya di database,
+seperti Spatie dengan model yang di-fresh, sehingga batasnya tetap
+terjaga apa pun yang sudah dimuat.
 
 ## Konversi
 

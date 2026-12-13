@@ -230,6 +230,10 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `$user->getFirstMediaUrl('avatars', 'thumb')` | `await user.getFirstMediaUrl('avatars', 'thumb')` | **async** |
 | `$user->getMedia('documents')` | `await user.getMedia('documents')` | **async** |
 | `$user->clearMediaCollection('avatars')` | `await user.clearMediaCollection('avatars')` | **async** |
+| `$user->addMediaFromStream($stream)->usingFileName('scan.pdf')->toMediaCollection()` | `await user.addMediaFromStream(stream, fileName: 'scan.pdf').toMediaCollection()` | **async**; Written to the disk as it is read, never held whole; Spatie writes the stream to a temporary file first. text.txt by default, as Spatie. |
+| `$user->addMediaFromBase64($data, 'image/png', 'image/jpeg')` | `user.addMediaFromBase64(data, allowedMimeTypes: ['image/png', 'image/jpeg'])` | A data URI in front is removed; data that is not canonical base64, or of a type not listed, is refused with FileCannotBeAdded (Spatie: InvalidBase64Data, MimeTypeNotAllowed). The file is named file.<ext> from its type, or fileName:; Spatie's takes the name of its temporary file. |
+| `User::with('media')->paginate()` | `await User.query().with_(['media']).paginate() (relations: {'media': InteractsWithMedia.mediaRelation})` | **async**; getMedia, hasMedia, getFirstMedia, getLastMedia, getFirstMediaUrl and getFirstMediaPath read a loaded media relation without a query, as Spatie does. |
+| `Media::setNewOrder([3, 1, 2])` | `await Media.setNewOrder([3, 1, 2])` | **async** |
 | `$media->getUrl('thumb')` | `media.url('thumb')` |  |
 | `$media->human_readable_size` | `media.humanReadableSize` |  |
 | `php artisan media-library:regenerate` | `dartisan media:regenerate` |  |
