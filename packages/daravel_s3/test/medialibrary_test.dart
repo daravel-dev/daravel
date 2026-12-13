@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel_medialibrary/daravel_medialibrary.dart';
+import 'package:daravel_medialibrary/src/url_download.dart';
 import 'package:daravel_s3/daravel_s3.dart';
 import 'package:test/test.dart';
 
@@ -27,8 +28,24 @@ final class Album extends Model with InteractsWithMedia {
   void registerMediaCollections() {
     addMediaCollection('pdfs').acceptsMimeTypes(['application/pdf']);
     addMediaCollection('files');
+    addMediaCollection('images').acceptsMimeTypes(['image/png', 'image/jpeg']);
+    addMediaCollection('photos').acceptsMimeTypes(['image/png']);
+  }
+
+  @override
+  void registerMediaConversions([Media? media]) {
+    addMediaConversion('thumb')
+        .format(ImageFormat.png)
+        .nonQueued()
+        .performOnCollections(['photos']);
   }
 }
+
+/// A 1x1 PNG.
+final Uint8List png = base64.decode(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGA'
+  'WjR9awAAAABJRU5ErkJggg==',
+);
 
 final class CreateAlbums extends Migration {
   const CreateAlbums();
@@ -70,6 +87,7 @@ void main() {
           'AWS_ENDPOINT': s3.endpoint,
           'AWS_USE_PATH_STYLE_ENDPOINT': 'true',
           'AWS_VISIBILITY': 'public',
+          'MEDIA_DOWNLOADER_ALLOW_HTTP': 'true',
         })
         .withS3()
         .withMediaLibrary()
@@ -91,6 +109,105 @@ void main() {
     bytes.setAll(0, utf8.encode('%PDF-1.7\n'));
     return bytes;
   }
+
+  test('an image named .html is refused, not stored as a page on the '
+      'public bucket', () async {
+    await app.run(() async {
+      final album = await Album.definition.query().create({'title': 'A'});
+      final bytes = [
+        ...png.sublist(0, 16),
+        ...utf8.encode('<script>alert(document.domain)</script>'),
+      ];
+      Object? refused;
+      try {
+        final media = await album
+            .addMediaFromBytes(bytes, fileName: 'y.html')
+            .toMediaCollection('images');
+        final object = s3.objects[media.path()]!;
+        fail(
+          'stored as ${media.mimeType}, served as ${object.type} '
+          '(${s3.acls[media.path()]})',
+        );
+      } on FileCannotBeAdded catch (error) {
+        refused = error;
+      }
+      expect('$refused', contains('y.html'));
+      expect(s3.objects, isEmpty);
+    });
+  });
+
+  test('every way in stores the type read from the content, and the '
+      "disk's ACL", () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((request) async {
+      request.response
+        ..headers.contentType = ContentType.text
+        ..add(png);
+      await request.response.close();
+    });
+    final source = File('${dir.path}/c.bin')..writeAsBytesSync(png);
+    // Over a part (8 MiB): a multipart upload.
+    final large = Uint8List(9 * 1024 * 1024)..setAll(0, png);
+    await app.run(() async {
+      // The test server on 127.0.0.1 and its port only: no other service,
+      // no outside network.
+      App.container.instance<UrlDownloader>(
+        UrlDownloader(
+          lookup: (host) async => host == 'media.test'
+              ? [InternetAddress('127.0.0.1')]
+              : throw SocketException('Failed host lookup: $host'),
+          allowAddress: (address, port) =>
+              address.address == '127.0.0.1' && port == server.port,
+        ),
+      );
+      final album = await Album.definition.query().create({'title': 'A'});
+      await Storage.disk('s3').put('incoming/e.bin', png);
+      await Storage.disk('local').put('incoming/f.bin', png);
+      final adders = <String, Future<FileAdder> Function()>{
+        'bytes': () async => album.addMediaFromBytes(png, fileName: 'a.bin'),
+        'base64': () async =>
+            album.addMediaFromBase64(base64.encode(png), fileName: 'b.bin'),
+        'path': () => album.addMediaFromPath(source.path),
+        'upload': () async =>
+            album.addMedia(UploadedFile.fake.withContent('d.bin', png)),
+        'stream': () async =>
+            album.addMediaFromStream(Stream.value(png), fileName: 'g.bin'),
+        'multipart': () async =>
+            album.addMediaFromStream(Stream.value(large), fileName: 'h.bin'),
+        'same disk': () => album.addMediaFromDisk('incoming/e.bin', disk: 's3'),
+        'other disk': () =>
+            album.addMediaFromDisk('incoming/f.bin', disk: 'local'),
+        'url': () =>
+            album.addMediaFromUrl('http://media.test:${server.port}/i.bin'),
+      };
+      for (final MapEntry(:key, :value) in adders.entries) {
+        final media = await (await value()).toMediaCollection('images');
+        expect(media.mimeType, 'image/png', reason: key);
+        expect(s3.objects[media.path()]?.type, 'image/png', reason: key);
+        expect(s3.acls[media.path()], 'public-read', reason: key);
+      }
+      // The source of the copy is as it was.
+      expect(s3.objects['incoming/e.bin']?.type, 'application/octet-stream');
+      expect(s3.log.where((line) => line.contains('?uploads')), hasLength(1));
+      expect(
+        s3.log.where((line) => line.startsWith('PUT ') && line.contains('?')),
+        hasLength(2),
+      );
+    });
+  });
+
+  test('a conversion is stored with the type of what it wrote', () async {
+    await app.run(() async {
+      final album = await Album.definition.query().create({'title': 'A'});
+      final media = await album
+          .addMediaFromBytes(png, fileName: 'photo.jpg')
+          .toMediaCollection('photos');
+      expect(s3.objects[media.path()]?.type, 'image/png');
+      expect(s3.objects[media.path('thumb')]?.type, 'image/png');
+      expect(s3.acls[media.path('thumb')], 'public-read');
+    });
+  });
 
   test('a file posted to the bucket, then added with its token', () async {
     await app.run(() async {
@@ -139,6 +256,10 @@ void main() {
       expect(media.size, bytes.length);
       expect(s3.objects.keys, ['${media.id}/report.pdf']);
       expect(s3.objects['${media.id}/report.pdf']!.bytes, bytes);
+      // The staged object has the type of the form (none: S3's default);
+      // the copy has the one read from the content, and the disk's ACL.
+      expect(s3.objects['${media.id}/report.pdf']!.type, 'application/pdf');
+      expect(s3.acls['${media.id}/report.pdf'], 'public-read');
 
       final url = media.temporaryUrl(
         responseContentDisposition: 'attachment; filename="report.pdf"',

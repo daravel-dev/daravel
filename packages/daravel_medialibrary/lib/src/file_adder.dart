@@ -124,6 +124,142 @@ void guardMimeType(String mimeType, List<String> allowed) {
   throw MimeTypeNotAllowed(mimeType, allowed);
 }
 
+/// Refuses [fileName] with [FileCannotBeAdded] when it and [mimeType], read
+/// from the content whose first bytes are [header], disagree: what serves a
+/// file by its name (a web server on `public/storage`, `Storage.response`)
+/// and what serves it by its stored type (S3) must send the same type, and
+/// one a browser runs only for content that is of it.
+///
+/// - Every extension of the name counts, not only the last: Apache types a
+///   file by each of them (`y.html.fr` is a page), and the media library
+///   does not know which one a server picks. Each one that is a page's or
+///   an XML document's (SVG included) needs content of that kind; one that
+///   is a script's needs text, which JavaScript is to the content check (a
+///   browser runs no script it is sent to, only one a page includes).
+/// - A page or XML document needs a name with an extension of its kind.
+/// - Content that starts as a browser's sniffer takes for a page or XML
+///   (`<p`, `<script`, `<!--`, ...) needs a name of a known type, whatever
+///   type the content check read (markup followed by a NUL is binary to
+///   it): without one, a server may send no type and the browser sniffs
+///   it.
+///
+/// `MEDIA_CHECK_NAME_MATCHES_CONTENT` turns this off. Not exported.
+void guardNameMatchesContent(
+  String fileName,
+  String mimeType, [
+  List<int> header = const [],
+]) {
+  final nameKinds = {
+    for (final segment in fileName.toLowerCase().split('.').skip(1))
+      ?_activeKind(_extensionType(segment)),
+  };
+  final contentKind = _activeKind(mimeType);
+  final bool matches;
+  if (contentKind != null) {
+    matches =
+        nameKinds.isNotEmpty && nameKinds.every((kind) => kind == contentKind);
+  } else {
+    matches =
+        nameKinds.every((kind) => kind == 'script' && _isText(mimeType)) &&
+        !(nameKinds.isEmpty &&
+            mimeTypeOf(fileName) == 'application/octet-stream' &&
+            _looksLikeMarkup(header));
+  }
+  if (!matches) {
+    throw FileCannotBeAdded(
+      'The file name `$fileName` is served as ${mimeTypeOf(fileName)}, but '
+      'its content is $mimeType: a page, an XML document or a script is only '
+      'added under a name of its own type.',
+    );
+  }
+}
+
+/// The type a server gives the extension [segment]: [mimeTypeOf]'s, and
+/// for the page, XML and script extensions of Debian's `mime.types` that
+/// `package:mime` lacks, theirs.
+String _extensionType(String segment) =>
+    _debianTypes[segment] ?? mimeTypeOf('x.$segment');
+
+final _debianTypes = <String, String>{
+  'shtml': 'text/html',
+  'es': 'text/javascript',
+  'xhtm': 'application/xhtml+xml',
+  for (final xml in [
+    'atomdeleted', 'dwd', 'held', 'rsat', 'apxml', 'xcs', 'ccmp', //
+    'cellml', 'cml', 'clue', 'cpl', 'mpd', 'xmls', 'emotionml', 'fdt', //
+    'its', 'kbl', 'lgr', 'lostsyncxml', 'mml', 'maei', 'musd', 'relo', //
+    'xsf', 'provx', 'rfcxml', 'rapd', 'sls', 'rusd', 'senmlx', 'sensmlx', //
+    'cl', 'sml', 'swidtag', 'odd', 'ttml', 'gsheet', 'rsheet', 'td', //
+    'uis', 'vec', 'wif', 'xav', 'xca', 'xel', 'xns', '1km', 'bmml', 'csl', //
+    'dcmp', 'bdo', 'obgx', 'osm', 'systemverify', 'fo', 'wadl', 'scl', //
+    'ddf', 'uo', 'xsd',
+  ])
+    xml: 'application/xml',
+};
+
+/// `html`, `xml` (`text/xml`, `application/xml`, any `+xml`: SVG, XHTML),
+/// `script`, or `null` for a type a browser does not run.
+String? _activeKind(String mimeType) {
+  final type = mimeType.split(';').first.trim().toLowerCase();
+  if (type == 'text/html') {
+    return 'html';
+  }
+  if (type == 'text/xml' ||
+      type == 'application/xml' ||
+      type.endsWith('+xml')) {
+    return 'xml';
+  }
+  if (type.contains('javascript') || type.contains('ecmascript')) {
+    return 'script';
+  }
+  return null;
+}
+
+/// Whether the content check read [mimeType] as text it cannot tell
+/// JavaScript from: plain text, JSON, or nothing.
+bool _isText(String mimeType) => const {
+  'text/plain',
+  'application/json',
+  'application/x-empty',
+}.contains(mimeType);
+
+/// Whether [header], after a byte order mark and white space, starts as
+/// WHATWG's MIME sniffing takes for HTML (`<!DOCTYPE HTML`, `<p`,
+/// `<script`, `<!--`, ... followed by a space or `>`), or as XML (`<?xml`,
+/// `<svg`), in any case.
+bool _looksLikeMarkup(List<int> header) {
+  var start = 0;
+  if (header.length >= 3 &&
+      header[0] == 0xEF &&
+      header[1] == 0xBB &&
+      header[2] == 0xBF) {
+    start = 3;
+  }
+  while (start < header.length &&
+      const {0x09, 0x0A, 0x0C, 0x0D, 0x20}.contains(header[start])) {
+    start++;
+  }
+  final rest = String.fromCharCodes(header.skip(start).take(16)).toLowerCase();
+  if (rest.startsWith('<!--') || rest.startsWith('<?xml')) {
+    return true;
+  }
+  for (final tag in _sniffedTags) {
+    if (rest.startsWith(tag) &&
+        rest.length > tag.length &&
+        (rest[tag.length] == ' ' || rest[tag.length] == '>')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// The tags WHATWG's sniffing reads as HTML, and `<svg`.
+const _sniffedTags = [
+  '<!doctype html', '<html', '<head', '<script', '<iframe', '<h1', '<div', //
+  '<font', '<table', '<a', '<style', '<title', '<b', '<body', '<br', '<p', //
+  '<svg',
+];
+
 /// Spatie's `FileIsTooBig` message, for a file of [size] bytes over [max].
 /// Not exported.
 FileCannotBeAdded fileTooBig(int size, int max) => FileCannotBeAdded(
@@ -294,18 +430,36 @@ final class FileAdder {
         sourceDisk != null && Storage.disk(sourceDisk).name == target.name;
     var mimeType = _mimeType;
     Sniffed? sniffed;
-    if (mimeType == null) {
-      if (copyOnDisk) {
-        mimeType = detectMimeType(await _header(_open!()));
+    // The first bytes, read when the type is not known yet, or when the
+    // name check needs to see whether the content starts as markup: under
+    // a name of no known type, whatever type was read (markup followed by
+    // a NUL is binary to the content check, a page to a browser).
+    Uint8List? header;
+    Uint8List? bytes;
+    if (mimeType == null ||
+        (config.checkNameMatchesContent &&
+            mimeTypeOf(fileName) == 'application/octet-stream')) {
+      final read = _read;
+      if (read != null) {
+        bytes = await read();
+        header = bytes.length > UploadedFile.headerLength
+            ? Uint8List.sublistView(bytes, 0, UploadedFile.headerLength)
+            : bytes;
+      } else if (copyOnDisk) {
+        header = await _header(_open!());
       } else {
         sniffed = await Sniffed.read(_open!());
-        mimeType = detectMimeType(sniffed.header);
+        header = sniffed.header;
       }
+      mimeType ??= detectMimeType(header);
     }
     final Media media;
     try {
       if (knownSize != null) {
         _guardAccepted(mediaCollection, fileName, knownSize, mimeType);
+      }
+      if (config.checkNameMatchesContent) {
+        guardNameMatchesContent(fileName, mimeType, header ?? const []);
       }
       media = _newMedia(
         mediaCollection,
@@ -319,21 +473,29 @@ final class FileAdder {
       await sniffed?.cancel();
       rethrow;
     }
+    // The type read from the content, not the name's: S3 serves the
+    // object with it (Spatie's `ContentType` header).
+    final options = DiskWriteOptions(contentType: mimeType);
     try {
       final read = _read;
       if (copyOnDisk) {
-        await target.copy(_sourcePath!, media.path());
+        await target.copyWithOptions(_sourcePath!, media.path(), options);
       } else if (read != null) {
-        await target.put(media.path(), await read());
+        await target.putWithOptions(
+          media.path(),
+          bytes ?? await read(),
+          options,
+        );
       } else {
         var count = 0;
-        await target.putStream(
+        await target.putStreamWithOptions(
           media.path(),
           _limited(
             sniffed?.stream ?? _open!(),
             config.maxFileSize,
             (total) => count = total,
           ),
+          options,
         );
         if (knownSize == null) {
           _guardAccepted(mediaCollection, fileName, count, mimeType);
@@ -454,10 +616,12 @@ final class FileAdder {
     if (staged > limit) {
       throw fileTooBig(staged, limit);
     }
-    final mimeType = detectMimeType(
-      await _header(target.readStream(claim.path)),
-    );
+    final stagedHeader = await _header(target.readStream(claim.path));
+    final mimeType = detectMimeType(stagedHeader);
     _guardAccepted(mediaCollection, fileName, staged, mimeType);
+    if (config.checkNameMatchesContent) {
+      guardNameMatchesContent(fileName, mimeType, stagedHeader);
+    }
     final media = _newMedia(
       mediaCollection,
       fileName: fileName,
@@ -475,19 +639,33 @@ final class FileAdder {
       throw FileCannotBeAdded('The upload was already added.');
     }
     try {
-      await target.copy(claim.path, media.path());
+      // With the type that was checked: the staged object has the form's.
+      await target.copyWithOptions(
+        claim.path,
+        media.path(),
+        DiskWriteOptions(contentType: mimeType),
+      );
       final size = await target.size(media.path());
       if (size > limit) {
         throw fileTooBig(size, limit);
       }
-      final copiedType = detectMimeType(
-        await _header(target.readStream(media.path())),
-      );
+      final copiedHeader = await _header(target.readStream(media.path()));
+      final copiedType = detectMimeType(copiedHeader);
       _guardAccepted(mediaCollection, fileName, size, copiedType);
-      if (size != staged || copiedType != mimeType) {
-        media
-          ..setAttr('size', size)
-          ..setAttr('mime_type', copiedType);
+      if (config.checkNameMatchesContent) {
+        // Text replaced by text that starts as markup has the same type.
+        guardNameMatchesContent(fileName, copiedType, copiedHeader);
+      }
+      if (copiedType != mimeType) {
+        // Replaced in between: the copy was stored with the type of
+        // another content.
+        throw FileCannotBeAdded(
+          'The uploaded file changed while it was added: it was $mimeType, '
+          'it is $copiedType.',
+        );
+      }
+      if (size != staged) {
+        media.setAttr('size', size);
         await media.save();
       }
     } on Object {

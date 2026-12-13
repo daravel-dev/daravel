@@ -27,7 +27,12 @@ typedef S3PresignedPost = PresignedPost;
 /// Directories are key prefixes; [makeDirectory] writes the empty `dir/`
 /// marker object flysystem writes, so Laravel and Daravel see the same
 /// tree.
-final class S3Disk implements TemporaryUrlDisk, TemporaryUploadDisk {
+///
+/// An object is written with the `Content-Type` of its extension, unless a
+/// write with [DiskWriteOptions] gives one (a [WriteOptionsDisk]): the
+/// media library gives the type it read from the file's content.
+final class S3Disk
+    implements TemporaryUrlDisk, TemporaryUploadDisk, WriteOptionsDisk {
   /// The `s3` disk over a client.
   S3Disk(
     this.name,
@@ -110,8 +115,9 @@ final class S3Disk implements TemporaryUrlDisk, TemporaryUploadDisk {
 
   String _relative(String key) => key.substring(_prefix.length);
 
-  Map<String, String> _writeHeaders(String path) => {
-    'content-type': lookupMimeType(path) ?? 'application/octet-stream',
+  Map<String, String> _writeHeaders(String path, [String? contentType]) => {
+    'content-type':
+        contentType ?? lookupMimeType(path) ?? 'application/octet-stream',
     if (visibility == 'public') 'x-amz-acl': 'public-read',
   };
 
@@ -121,7 +127,16 @@ final class S3Disk implements TemporaryUrlDisk, TemporaryUploadDisk {
   /// Errors (an escaping path included) arrive through the future, as with
   /// the core disks.
   @override
-  Future<void> put(String path, Object contents) async {
+  Future<void> put(String path, Object contents) =>
+      putWithOptions(path, contents, const DiskWriteOptions());
+
+  /// [put] with the `Content-Type` of [options], when it has one.
+  @override
+  Future<void> putWithOptions(
+    String path,
+    Object contents,
+    DiskWriteOptions options,
+  ) async {
     await client.putObject(_objectKey(path), switch (contents) {
       String() => utf8.encode(contents),
       List<int>() => contents,
@@ -130,16 +145,25 @@ final class S3Disk implements TemporaryUrlDisk, TemporaryUploadDisk {
         'contents',
         'Expected a String or List<int>.',
       ),
-    }, headers: _writeHeaders(path));
+    }, headers: _writeHeaders(path, options.contentType));
   }
 
   /// Uploads [stream] holding at most [partSize] bytes in memory: one
   /// `PUT` when it fits in a part, a multipart upload (aborted on failure)
   /// when it does not.
   @override
-  Future<void> putStream(String path, Stream<List<int>> stream) async {
+  Future<void> putStream(String path, Stream<List<int>> stream) =>
+      putStreamWithOptions(path, stream, const DiskWriteOptions());
+
+  /// [putStream] with the `Content-Type` of [options], when it has one.
+  @override
+  Future<void> putStreamWithOptions(
+    String path,
+    Stream<List<int>> stream,
+    DiskWriteOptions options,
+  ) async {
     final objectKey = _objectKey(path);
-    final headers = _writeHeaders(path);
+    final headers = _writeHeaders(path, options.contentType);
     var buffer = BytesBuilder(copy: false);
     final etags = <String>[];
     String? uploadId;
@@ -281,17 +305,51 @@ final class S3Disk implements TemporaryUrlDisk, TemporaryUploadDisk {
     return true;
   }
 
-  /// A server-side copy: the bytes never pass through this process.
+  /// A server-side copy: the bytes never pass through this process. The
+  /// copy keeps [from]'s `Content-Type` and other metadata (S3's `COPY`
+  /// directive), and gets the disk's ACL.
   @override
   Future<void> copy(String from, String to) async {
     if (await _ontoItself(from, to)) {
       return;
     }
+    await _copy(from, to, _writeHeaders(to));
+  }
+
+  /// [copy] with the metadata of [options] instead of [from]'s, when they
+  /// give a `Content-Type`: S3's `REPLACE` directive, which also drops
+  /// [from]'s other metadata (`Cache-Control`, `x-amz-meta-*`), as
+  /// Flysystem's copy with `MetadataDirective` `REPLACE` does. The copy
+  /// gets the disk's ACL either way. Onto [from] itself it changes the
+  /// object's type in place, and so also sets its ACL to the disk's and
+  /// drops its other metadata; Flysystem's copy does nothing when the
+  /// source and the destination are one.
+  @override
+  Future<void> copyWithOptions(
+    String from,
+    String to,
+    DiskWriteOptions options,
+  ) async {
+    final contentType = options.contentType;
+    if (contentType == null) {
+      return copy(from, to);
+    }
+    await _copy(from, to, {
+      ..._writeHeaders(to, contentType),
+      'x-amz-metadata-directive': 'REPLACE',
+    });
+  }
+
+  Future<void> _copy(
+    String from,
+    String to,
+    Map<String, String> headers,
+  ) async {
     try {
       await client.copyObject(
         _objectKey(from),
         _objectKey(to),
-        headers: _writeHeaders(to),
+        headers: headers,
       );
     } on S3Exception catch (error) {
       if (error.status == 404 && error.code != 'NoSuchBucket') {

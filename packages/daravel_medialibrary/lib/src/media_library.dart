@@ -182,7 +182,19 @@ abstract final class MediaLibrary {
         maxFrames: config.maxImageFrames,
         maxConcurrent: config.maxConcurrentConversions,
       );
-      await target.put(path, converted);
+      // With the type of what was written, as Spatie's `ContentType` of a
+      // conversion.
+      await target.putWithOptions(
+        path,
+        converted,
+        DiskWriteOptions(
+          contentType: detectMimeType(
+            converted.length > UploadedFile.headerLength
+                ? Uint8List.sublistView(converted, 0, UploadedFile.headerLength)
+                : converted,
+          ),
+        ),
+      );
       media.markAsConversionGenerated(conversion.name);
     }
     if (media.isDirty()) {
