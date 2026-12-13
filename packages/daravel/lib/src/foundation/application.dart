@@ -98,6 +98,7 @@ final class _RoutingConfig {
   const _RoutingConfig({
     this.api,
     this.web,
+    this.apiMiddleware,
     this.webMiddleware,
     this.apiPrefix = '/api',
     this.health = '/up',
@@ -106,6 +107,7 @@ final class _RoutingConfig {
 
   final void Function(Router router)? api;
   final void Function(Router router)? web;
+  final List<Object>? apiMiddleware;
   final List<Object>? webMiddleware;
   final String apiPrefix;
   final String? health;
@@ -1155,22 +1157,24 @@ final class Application {
           .get('$docs.json', (_) => Response.json(_apiDocument()))
           .name('daravel.api-docs.json');
     }
+    // Laravel's `Route::middleware('api')->prefix($apiPrefix)->group(...)`
+    // and `Route::middleware('web')->group(...)`: each runs its group when
+    // the application has registered one by now (withSession() registers
+    // `web`), or what apiMiddleware / webMiddleware name instead.
+    List<Object> groupOf(String name, List<Object>? given) =>
+        given ??
+        (middleware.groups.contains(name) ? <Object>[name] : const <Object>[]);
     final api = routing.api;
     if (api != null) {
-      router.group(api, prefix: routing.apiPrefix);
+      router.group(
+        api,
+        prefix: routing.apiPrefix,
+        middleware: groupOf('api', routing.apiMiddleware),
+      );
     }
     final web = routing.web;
     if (web != null) {
-      // Laravel's `Route::middleware('web')->group(...)`: the group that
-      // withSession() registers, when the application has one by now.
-      router.group(
-        web,
-        middleware:
-            routing.webMiddleware ??
-            (middleware.groups.contains('web')
-                ? const <Object>['web']
-                : const <Object>[]),
-      );
+      router.group(web, middleware: groupOf('web', routing.webMiddleware));
     }
     for (final extra in routing.then) {
       extra(router);
@@ -2377,9 +2381,18 @@ final class ApplicationBuilder {
   /// again runs each middleware once (see [RouteEntry.middleware]); leave
   /// one out with [RouteEntry.withoutMiddleware] (`['csrf']` on a webhook).
   /// [api] routes, the health probes and [then] are not in it.
+  ///
+  /// [api] routes run [apiMiddleware] the same way, as Laravel's
+  /// `routes/api.php` runs the `api` group: without it (`null`), the `api`
+  /// middleware group when the application registers one by then, and
+  /// nothing otherwise; `const []` runs none; a list runs what it names
+  /// instead. The group is the outermost middleware of the api routes,
+  /// which stay under [apiPrefix]. [web] routes, the health probes and
+  /// [then] are not in it.
   ApplicationBuilder withRouting({
     void Function(Router router)? api,
     void Function(Router router)? web,
+    List<Object>? apiMiddleware,
     List<Object>? webMiddleware,
     String apiPrefix = '/api',
     String? health = '/up',
@@ -2388,6 +2401,7 @@ final class ApplicationBuilder {
     _routing = _RoutingConfig(
       api: api,
       web: web,
+      apiMiddleware: apiMiddleware,
       webMiddleware: webMiddleware,
       apiPrefix: apiPrefix,
       health: health,
