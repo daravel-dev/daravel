@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/medialibrary.md`.
 const String pageIdMedialibrary =
-    r'''<!-- source: medialibrary.md sha256:fd660861e874 -->
+    r'''<!-- source: medialibrary.md sha256:2bc310012886 -->
 # Media library
 
 `daravel_medialibrary` melekatkan file ke model, seperti
@@ -99,8 +99,8 @@ gambar menjadi 422.
 
 `addMediaFromBytes(bytes, fileName: ...)`, `addMediaFromPath(path)`,
 `addMediaFromDisk(path, disk: ...)`, `addMediaFromStream(stream,
-fileName: ...)`, dan `addMediaFromBase64(data)` menambahkan file dari
-sumber lain. `toMediaCollection(collection, disk)` menyimpan file di disk
+fileName: ...)`, `addMediaFromBase64(data)`, dan `addMediaFromUrl(url)`
+menambahkan file dari sumber lain. `toMediaCollection(collection, disk)` menyimpan file di disk
 collection (`useDisk('s3')`), atau di `MEDIA_DISK` bila collection tidak
 memilih disk.
 
@@ -124,16 +124,95 @@ allowedMimeTypes: ..., fileName: ...)` menerima base64 dengan atau tanpa
 data URI (`data:image/png;base64,...`), menolak data yang bukan base64
 kanonik seperti Spatie (`Invalid base64 data provided`) dan, bila
 `allowedMimeTypes` diberikan, tipe yang dibaca dari isinya yang tidak ada
-di daftar itu. File-nya bernama `file` dengan ekstensi tipe tersebut
+di daftar itu (`MimeTypeNotAllowed`; `image/*` mengizinkan semua tipe
+gambar, seperti rule `mimetypes` Laravel). File-nya bernama `file` dengan ekstensi tipe tersebut
 kecuali diberi `fileName` (di Spatie, nama file sementaranya).
 
 File ditolak dengan `FileCannotBeAdded` bila ukurannya melebihi
 `MEDIA_MAX_FILE_SIZE` (10 MiB; sebelum apa pun ditulis bila ukurannya
 sudah diketahui), bila collection-nya tidak menerimanya, atau
 bila salah satu bagian namanya adalah ekstensi yang bisa dijalankan web
-server (`php`, `phtml`, `phar`, `cgi`, `jsp`, ...; termasuk `shell.php.jpg`).
+server (`php`, `phtml`, `phar`, `cgi`, `jsp`, ...; termasuk `shell.php.jpg`),
+atau bila namanya kosong, `.`, atau `..` setelah dibersihkan.
 Nama file dibersihkan seperti Spatie: karakter kontrol dibuang, spasi serta
 `#`, `/`, `\` diganti `-`.
+
+### Dari URL
+
+```dart
+final media = await (await post.addMediaFromUrl(
+  'https://cdn.example.com/photos/holiday.jpg',
+  allowedMimeTypes: ['image/jpeg', 'image/png'],
+)).toMediaCollection('photos');
+```
+
+`addMediaFromUrl(url, allowedMimeTypes: ..., fileName: ...)` mengunduh
+file, seperti `addMediaFromUrl()` Spatie, dan menjaga request-nya agar URL
+yang diberikan pengguna tidak bisa menjangkau jaringan aplikasi itu
+sendiri (SSRF):
+
+- Hanya `https://`, kecuali `MEDIA_DOWNLOADER_ALLOW_HTTP=true` juga
+  mengizinkan `http://`. Skema lain ditolak dengan `InvalidUrl` dan pesan
+  Spatie; begitu pula URL dengan nama pengguna atau password, URL tanpa
+  host, host numerik yang tidak ditulis sebagai alamat IP (`2130706433`,
+  `0x7f.1`, `127.1`), dan port di luar 1 sampai 65535. Port lain apa pun
+  diizinkan, seperti di Spatie. Spasi di sekitar URL diabaikan.
+- Host di-resolve sebelum koneksi dibuka, dan ditolak bila salah satu
+  alamatnya bukan alamat publik: loopback, rentang privat, link-local
+  (termasuk `169.254.169.254`, layanan metadata cloud), carrier-grade NAT
+  `100.64.0.0/10`, rentang IETF, dokumentasi, benchmarking, dan relay
+  6to4, multicast, `240.0.0.0/4` dan broadcast; untuk IPv6, semua alamat
+  di luar global unicast `2000::/3` (termasuk `::`, `::1`, `fc00::/7`,
+  `fe80::/10`, `ff00::/8`) atau di rentang IETF dan dokumentasinya, serta
+  alamat IPv6 yang membungkus alamat IPv4 seperti itu (`::ffff:10.0.0.1`,
+  `::ffff:0:10.0.0.1`, NAT64 `64:ff9b::/96`, 6to4).
+- Koneksi dibuka ke alamat yang sudah diperiksa, tanpa me-resolve nama itu
+  lagi, sehingga DNS tidak bisa menjawab dengan alamat lain di antaranya.
+  Lewat TLS, sertifikat diperiksa untuk nama host, yang juga dikirim
+  sebagai SNI dan di header `Host`. Koneksi yang gagal, ditolak, atau
+  kehabisan waktu ditutup, termasuk saat handshake TLS.
+- Redirect diikuti, paling banyak 5 seperti Guzzle (dan karena itu
+  `HttpFacadeDownloader` Spatie), masing-masing diperiksa seperti URL
+  pertama; dari `https://` ke `http://` hanya bila `http://` diizinkan.
+- Tidak ada proxy dari environment yang dipakai dan tidak ada kompresi
+  yang diminta; response dengan `Content-Encoding` selain `identity`
+  ditolak, jadi tidak ada yang didekompresi.
+
+Host yang tidak ditemukan atau bukan publik, redirect yang ditolak, status
+selain 2xx, response terkompresi, koneksi atau handshake TLS yang gagal,
+dan unduhan yang lebih lama dari `MEDIA_DOWNLOADER_TIMEOUT` (30 detik,
+dari pemanggilan sampai akhir body; tiap koneksi beserta handshake TLS-nya
+mendapat `MEDIA_DOWNLOADER_CONNECT_TIMEOUT`, 10 detik) melempar
+`UnreachableUrl`,
+sebuah `FileCannotBeAdded`. Pesannya adalah pesan Spatie (``Url `...`
+cannot be reached``) dengan URL seperti yang diberikan tetapi tanpa query,
+fragment, nama pengguna, atau password-nya, yang bisa berisi rahasia;
+`reason`-nya menyebutkan alasannya (`the host has an address that is not
+public`, `the server answered with status 404`, ...) untuk log. Keduanya
+tidak menyebut alamat hasil resolve host, dan media library tidak
+me-log apa pun darinya.
+
+`addMediaFromUrl` kembali begitu jawaban masuk dan 64 KiB pertamanya
+terbaca. Tipe dibaca dari bagian itu, tidak pernah dari `Content-Type`, dan
+diperiksa terhadap `allowedMimeTypes` (`MimeTypeNotAllowed`). `image/*`
+juga menerima `image/svg+xml`, dan SVG yang disajikan inline dari disk
+publik bisa menjalankan script di origin aplikasi: sebutkan tipe gambar
+yang diinginkan, atau sajikan file seperti itu sebagai attachment.
+`Content-Length` yang melebihi `MEDIA_MAX_FILE_SIZE` ditolak sebelum body
+dibaca; sisanya di-stream ke disk oleh `toMediaCollection`, yang berhenti
+membaca, lalu menghapus apa yang sudah ditulis dan barisnya, begitu lebih
+dari `MEDIA_MAX_FILE_SIZE` byte masuk. Panggil `toMediaCollection` segera:
+batas waktunya berjalan sejak `addMediaFromUrl`, dan koneksinya ditutup
+saat `toMediaCollection` selesai. Response tanpa `Content-Length` maupun
+chunked encoding berakhir saat koneksinya berakhir, sehingga tidak bisa
+dibedakan dari response yang terpotong: file seperti itu disimpan sejauh
+yang sampai.
+
+File diberi nama seperti Spatie menamainya, kecuali diberi `fileName`:
+segmen terakhir path URL, di-decode (`+` menjadi spasi), `file` bila
+kosong, dan bila tidak mengandung `.`, ditambah `.` dan subtipe tipenya
+(`photo.jpeg` untuk JPEG). Nama yang kosong, `.`, atau `..` setelah
+dibersihkan ditolak, seperti untuk file mana pun.
 
 ## Membaca dan menghapus
 
@@ -334,6 +413,9 @@ sedang berjalan.
 | `QUEUE_CONVERSIONS_BY_DEFAULT` | `true` | Konversi tanpa `nonQueued()` dijalankan di queue |
 | `MEDIA_PREFIX` | tidak ada | Direktori di depan setiap direktori media |
 | `MEDIA_VERSION_URLS` | `false` | Menambahkan `?v=<updated_at>` ke URL |
+| `MEDIA_DOWNLOADER_ALLOW_HTTP` | `false` | `addMediaFromUrl` juga mengunduh URL `http://` |
+| `MEDIA_DOWNLOADER_CONNECT_TIMEOUT` | `10` | Detik untuk membuka tiap koneksi `addMediaFromUrl`, termasuk handshake TLS-nya |
+| `MEDIA_DOWNLOADER_TIMEOUT` | `30` | Detik yang boleh dipakai satu unduhan `addMediaFromUrl` seluruhnya |
 
 ## Media Laravel
 
