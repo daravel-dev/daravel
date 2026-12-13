@@ -75,9 +75,12 @@ void apiRoutes(Router router) {
   rotation applied; queued ones run as a job. Images over 40 million pixels,
   counted as 8-bit RGBA, or with more than 16 MiB of metadata counted for
   each frame, are refused from their header before they are decoded, so
-  is a conversion that would make a larger image, and an isolate runs at
-  most two conversions at once by default
-  (`MEDIA_MAX_IMAGE_PIXELS`, `MEDIA_MAX_CONCURRENT_CONVERSIONS`).
+  is a conversion that would make a larger image. The conversions of a
+  media decode its image once; an isolate converts at most two media at
+  once by default, those of an upload ahead of queued conversions on
+  other queues and `media:regenerate`, and at most 64 turns wait, or any
+  number with `none` (`MEDIA_MAX_IMAGE_PIXELS`,
+  `MEDIA_MAX_CONCURRENT_CONVERSIONS`, `MEDIA_CONVERSION_MAX_QUEUE`).
 - Single-file collections, accepted MIME types, size limit, and Spatie's
   file name cleaning and refused extensions (`shell.php.jpg`).
 - `media:regenerate` and `media:clean`.

@@ -110,7 +110,8 @@ application lists them.
   session's lifetime (the protocol has no timestamp, so this is the replay
   check; the Laravel application has none).
 - A JSON response with a `data` key is encrypted with the session's `tx`
-  key. Other keys (`status`, `message`, `data_count`) stay in clear.
+  key, unless `encryptResponse` leaves it in clear ([below](#answers-in-clear)).
+  Other keys (`status`, `message`, `data_count`) stay in clear.
   Responses without `data`, and anything that is not JSON, pass as they
   are.
 - Without a session and without the legacy key the answer is `409` with
@@ -126,6 +127,93 @@ Enable it only once every client does, as in Laravel.
 Responses are zstd frames of stored blocks: every zstd decoder reads them
 (checked with the reference `zstd`), and no native library is needed, but
 they are not smaller than the JSON.
+
+### Answers in clear
+
+The Laravel application encrypts the answers of the routes it lists by
+name; the other routes answer in clear, and its clients rely on that
+(cheaper, cacheable, readable in logs). `encryptResponse` gives the
+`teobiefy` middleware such a list: a function of the request that says
+whether its answer is encrypted.
+
+<!-- include: packages/daravel_teobiefy/test/guide_examples_test.dart#teobiefy-encrypt-response -->
+```dart
+// bootstrap/app.dart: these answers are encrypted, the others in clear.
+ApplicationBuilder withPostEncryption(ApplicationBuilder app) =>
+    app.withTeobiefy(
+      encryptResponse: (request) =>
+          Teobiefy.routeIs(request, const ['posts.show', 'comments.*']),
+    );
+
+// routes/api.dart
+void postRoutes(Router router) {
+  router.group(middleware: const ['teobiefy'], (r) {
+    r.get('/posts', PostController.index).name('posts.index'); // clear
+    r.get('/posts/{id}', PostController.show).name('posts.show');
+    r
+        .get('/posts/{id}/comments', CommentController.index)
+        .name('comments.index');
+  });
+}
+```
+<!-- /include -->
+
+`Teobiefy.routeIs(request, patterns)` is Laravel's `$request->routeIs()`:
+the route's name against `Str::is` patterns, where `*` stands for any text,
+dots included, and the pattern is anchored at both ends, so `comments.*`
+takes `comments.index` and not `admin.comments.index`. Case counts, and a
+route without a name matches nothing.
+
+Decide on the route, by its name through `routeIs` or by its template
+(`request.route?.path`, such as `/api/posts/{id}`), never on the path as
+the client sent it (`request.path`): `/api/posts/7/` and `/api//posts/7`
+reach `posts.show` as well, so a test of the path that does not expect them
+leaves their answers in clear. An answer that no named route gave counts
+as unnamed: a `router.fallback` without `.name(...)`, and, where
+`teobiefy` is global middleware, what `withUpstream` passes on from the
+upstream application, which has no route at all. An allowlist leaves those
+answers in clear; a denylist keeps them encrypted.
+
+Where the middleware is built by hand,
+`TeobiefyMiddleware(encryptResponse: ...)` takes the same function, also as
+global middleware (`middleware.use([...])`): the route is known once the
+handler has answered. Two instances with the same function, or both
+without one, are one middleware on a route, and
+`withoutMiddleware(const [TeobiefyMiddleware()])` leaves out the
+`teobiefy` alias registered without a function.
+
+- Requests are decrypted on every route behind `teobiefy`, whatever the
+  function says: an encrypted body is opened with the session's `rx` key
+  and checked as above (`406` for a body that does not open or is sent
+  again, `409` for one from a client without a key, and a clear body from
+  such a client is refused before the handler). Only the answer changes.
+- An answer left in clear goes as the handler wrote it, `data` included,
+  also to a client without a session (a `GET` without a body); the answers
+  that stay encrypted still need a session (`409`).
+- Without `encryptResponse`, every JSON answer with `data` is encrypted, as
+  before.
+- The function is asked after the handler has answered, and not for the
+  handshake: `Teobiefy.handshakeAttribute` keeps its meaning, "the client
+  has no key yet", and the handshake's answer stays in clear whatever the
+  function says. Do not set that attribute to leave other answers in
+  clear.
+- If the function throws, the exception handler answers, as for an
+  exception from the handler: an error, not the data in clear.
+
+An answer left in clear is a decision about that route's data: it leaves
+with TLS as its only protection, readable by whatever sees the HTTP
+traffic after TLS (a proxy, a log, a cache, the browser's developer
+tools). An allowlist of the encrypted routes, as above, leaves every route
+it does not name in clear, a new route, a renamed one and one without a
+name included. To keep those encrypted, list the routes that answer in
+clear instead:
+
+```dart
+.withTeobiefy(
+  encryptResponse: (request) =>
+      !Teobiefy.routeIs(request, const ['posts.index', 'comments.index']),
+)
+```
 
 ## The legacy key
 
@@ -215,8 +303,10 @@ ChaCha20-Poly1305 IETF both ways. Differences:
   checked end to end here). The core `database` store wraps values in JSON,
   so through it they cannot: behind a proxy that sends a client to both,
   the client meets a `409` and handshakes again.
-- Which responses are encrypted is decided by where the middleware is, not
-  by Laravel's list of route names and sensitive relation keywords.
+- Which responses are encrypted is decided by where the middleware is and,
+  with `encryptResponse`, by the route names the application lists, as
+  Laravel's list of route names does; Laravel's sensitive relation
+  keywords are not read.
 
 The blueprint's protocol v2 (keys derived from the bearer token, request
 signatures) is not implemented: a key derived from a token that travels

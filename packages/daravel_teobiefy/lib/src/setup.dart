@@ -5,6 +5,7 @@ import 'package:daravel/daravel.dart';
 import 'crypto.dart';
 import 'middleware.dart';
 import 'profiles.dart';
+import 'route_patterns.dart';
 import 'sessions.dart';
 
 /// teobiefy's settings, under the names the Laravel application reads (`config/app.php`), so one `.env` serves both:
@@ -116,31 +117,47 @@ extension TeobiefyApplicationBuilder on ApplicationBuilder {
   /// the default cache store, or in the `process` store when the default
   /// keeps a copy per isolate (a handshake on one worker must hold on the
   /// others).
-  ApplicationBuilder withTeobiefy() =>
-      withConfig<TeobiefyConfig>(TeobiefyConfig.fromEnv)
-          .withConfigCheck(TeobiefyConfig.check)
-          .withBindings(
-            (container) => container.singleton<TeobiefyService>((c) {
-              final config = c
-                  .make<ConfigRepository>()
-                  .section<TeobiefyConfig>();
-              final cache = c.make<CacheManager>();
-              final store = cache.store();
-              return TeobiefyService(
-                TeobiefySessions(
-                  store.store.scope == StateScope.isolate
-                      ? cache.store('process')
-                      : store,
-                  ttl: config.sessionTtl,
-                ),
-                config,
-              );
-            }),
-          )
-          .withMiddleware(
-            (middleware) =>
-                middleware.alias('teobiefy', const TeobiefyMiddleware()),
+  ///
+  /// [encryptResponse] is the `teobiefy` middleware's
+  /// [TeobiefyMiddleware.encryptResponse]: which answers are encrypted.
+  /// Without it every JSON answer with `data` is, as before.
+  ///
+  /// ```dart
+  /// .withTeobiefy(
+  ///   encryptResponse: (request) =>
+  ///       Teobiefy.routeIs(request, const ['posts.show', 'comments.*']),
+  /// )
+  /// ```
+  ApplicationBuilder withTeobiefy({
+    bool Function(Request request)? encryptResponse,
+  }) => withConfig<TeobiefyConfig>(TeobiefyConfig.fromEnv)
+      .withConfigCheck(TeobiefyConfig.check)
+      .withBindings(
+        (container) => container.singleton<TeobiefyService>((c) {
+          final config = c.make<ConfigRepository>().section<TeobiefyConfig>();
+          final cache = c.make<CacheManager>();
+          final store = cache.store();
+          return TeobiefyService(
+            TeobiefySessions(
+              store.store.scope == StateScope.isolate
+                  ? cache.store('process')
+                  : store,
+              ttl: config.sessionTtl,
+            ),
+            config,
           );
+        }),
+      )
+      .withMiddleware(
+        (middleware) => middleware.alias(
+          'teobiefy',
+          // Without a function, the instance of 1.28 and earlier:
+          // `const TeobiefyMiddleware()` itself.
+          encryptResponse == null
+              ? const TeobiefyMiddleware()
+              : TeobiefyMiddleware(encryptResponse: encryptResponse),
+        ),
+      );
 }
 
 /// `withTeobiefyProfiles()` on the application builder.
@@ -211,8 +228,21 @@ abstract final class Teobiefy {
       Container.current.make<TeobiefyService>();
 
   /// Set on the request by [handshake], so the middleware leaves its
-  /// answer in clear.
+  /// answer in clear: the client has no key yet. To leave the answers of
+  /// other routes in clear, use [TeobiefyMiddleware.encryptResponse].
   static const String handshakeAttribute = 'teobiefy.handshake';
+
+  /// Laravel's `$request->routeIs(...$patterns)`: whether the name of the
+  /// request's route matches one of [patterns], as `Str::is` matches (`*`
+  /// stands for any text, dots included; the rest, case included, for
+  /// itself; anchored at both ends, so `comments.*` takes `comments.index`
+  /// and not `admin.comments.index`). False for a request without a route
+  /// or whose route has no name. For [TeobiefyMiddleware.encryptResponse].
+  static bool routeIs(Request request, Iterable<String> patterns) {
+    final name = request.route?.routeName;
+    return name != null &&
+        patterns.any((pattern) => teobiefyPatternMatches(pattern, name));
+  }
 
   /// `POST /api/v1/session-key` (`SessionKeyController@store`): the
   /// client's X25519 public key in, the server's and a session id out.

@@ -1,7 +1,6 @@
 // Follows spatie/laravel-medialibrary and spatie/image, Copyright (c)
 // Spatie bvba, MIT License: see THIRD_PARTY_NOTICES.md.
-import 'dart:async';
-import 'dart:collection';
+import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -9,6 +8,7 @@ import 'package:daravel/daravel.dart' show Concurrency;
 import 'package:image/image.dart' as img;
 
 import 'config.dart';
+import 'conversion_gate.dart';
 import 'image_checks.dart';
 
 /// How [Conversion.fit] fits an image into a box (spatie/image's `Fit`).
@@ -260,31 +260,21 @@ final class ImageTooLargeException extends ImageConversionException {
   String toString() => 'ImageTooLargeException: $message';
 }
 
-/// How many [convertImage] calls of this isolate are converting right now;
-/// those waiting for their turn are not counted.
-int get activeImageConversions => _active;
+/// How many conversion turns of this isolate are running right now: calls
+/// of [convertImage], and the media whose conversions the media library
+/// makes together; those waiting for their turn are not counted.
+int get activeImageConversions => conversionGate.active;
 
-int _active = 0;
-final ListQueue<({int limit, Completer<void> turn})> _waiting = ListQueue();
+/// How many images this isolate has decoded for conversions.
+int get imageDecodes => _imageDecodes;
 
-/// Waits until fewer than [limit] conversions run, first come first served.
-Future<void> _acquire(int limit) {
-  if (_waiting.isEmpty && _active < limit) {
-    _active++;
-    return Future.value();
-  }
-  final turn = Completer<void>();
-  _waiting.add((limit: limit, turn: turn));
-  return turn.future;
-}
+int _imageDecodes = 0;
 
-void _release() {
-  _active--;
-  while (_waiting.isNotEmpty && _active < _waiting.first.limit) {
-    _active++;
-    _waiting.removeFirst().turn.complete();
-  }
-}
+/// How many times this isolate has copied a decoded image, for a filter
+/// that changes it in place while another conversion still needs it.
+int get imageCopies => _imageCopies;
+
+int _imageCopies = 0;
 
 /// Whether `package:image` can decode files of [mimeType] or with
 /// [extension] (JPEG, PNG, GIF, WebP, BMP, TIFF).
@@ -312,8 +302,10 @@ bool canConvert({String? mimeType, String? extension}) {
 /// loop.
 ///
 /// At most [maxConcurrent] conversions of this isolate run at once; the
-/// others wait for their turn, first come first served. The image is
-/// refused as [convertImageSync] says, past [maxPixels] or [maxFrames].
+/// others wait for their turn, in the urgent lane of the media library's
+/// conversions (ahead of queued conversions and `media:regenerate`). The
+/// image is refused as [convertImageSync] says, past [maxPixels] or
+/// [maxFrames].
 Future<Uint8List> convertImage(
   Uint8List bytes,
   Map<String, List<Object?>> manipulations, {
@@ -324,15 +316,16 @@ Future<Uint8List> convertImage(
   if (maxConcurrent < 1) {
     throw RangeError.range(maxConcurrent, 1, null, 'maxConcurrent');
   }
-  await _acquire(maxConcurrent);
-  try {
-    final [converted] = await Concurrency.runBytes([
-      _task(bytes, manipulations, maxPixels, maxFrames),
-    ]);
-    return converted;
-  } finally {
-    _release();
-  }
+  return conversionGate.run(
+    (_) async {
+      final [converted] = await Concurrency.runBytes([
+        _task(bytes, manipulations, maxPixels, maxFrames),
+      ]);
+      return converted;
+    },
+    urgent: true,
+    maxConcurrent: maxConcurrent,
+  );
 }
 
 /// The task sent to the worker, built outside [convertImage] so it captures
@@ -349,6 +342,173 @@ Uint8List Function() _task(
       maxPixels: maxPixels,
       maxFrames: maxFrames,
     );
+
+/// What [convertImages] made: the [converted] images, in the order of
+/// their manipulations, up to the first that failed, and that [failure].
+typedef ConvertedImages = ({
+  List<Uint8List> converted,
+  (Object, StackTrace)? failure,
+});
+
+/// The conversions of one image, each of [manipulations] applied to the
+/// image in [bytes], decoded once, on a worker as [convertImage] does.
+///
+/// They take one turn among the [maxConcurrent] of this isolate, in the
+/// urgent lane when [urgent] and the background lane otherwise. When
+/// [maxQueue] media already wait for a turn, the call fails at once with a
+/// [ConversionQueueFullException]; [timeout] runs from the call, the wait
+/// for a turn and for a worker included, and past it the call fails with
+/// a `TimeoutException` (a worker still converting is stopped). A
+/// conversion that fails ends the others: what was made before it comes
+/// back with the failure.
+Future<ConvertedImages> convertImages(
+  Uint8List bytes,
+  List<Map<String, List<Object?>>> manipulations, {
+  int maxPixels = MediaLibraryConfig.defaultMaxImagePixels,
+  int maxFrames = MediaLibraryConfig.defaultMaxImageFrames,
+  int maxConcurrent = MediaLibraryConfig.defaultMaxConcurrentConversions,
+  int? maxQueue,
+  Duration? timeout,
+  bool urgent = true,
+}) async {
+  if (maxConcurrent < 1) {
+    throw RangeError.range(maxConcurrent, 1, null, 'maxConcurrent');
+  }
+  return conversionGate.run(
+    (remaining) async {
+      final [(made, error, stack)] = await Concurrency.run([
+        _batchTask(bytes, manipulations, maxPixels, maxFrames),
+      ], timeout: remaining);
+      return (
+        converted: [
+          for (final image in made) image.materialize().asUint8List(),
+        ],
+        failure: error == null
+            ? null
+            : (error, StackTrace.fromString(stack ?? '')),
+      );
+    },
+    urgent: urgent,
+    maxConcurrent: maxConcurrent,
+    maxQueue: maxQueue,
+    timeout: timeout,
+  );
+}
+
+/// The task of [convertImages]: each image made moves back without a
+/// second copy, and a failure comes back with them.
+(List<TransferableTypedData>, Object?, String?) Function() _batchTask(
+  Uint8List bytes,
+  List<Map<String, List<Object?>>> manipulations,
+  int maxPixels,
+  int maxFrames,
+) => () {
+  final ConvertedImages result;
+  try {
+    result = _convertAll(bytes, manipulations, maxPixels, maxFrames);
+  } on Object catch (error, stackTrace) {
+    return (<TransferableTypedData>[], error, '$stackTrace');
+  }
+  final (:converted, :failure) = result;
+  return (
+    [
+      for (final image in converted) TransferableTypedData.fromList([image]),
+    ],
+    failure?.$1,
+    failure == null ? null : '${failure.$2}',
+  );
+};
+
+/// [convertImages] on the calling isolate: the image in [bytes] is checked
+/// and decoded once, as [convertImageSync] does, and each of
+/// [manipulations] is applied to that image and encoded, giving the bytes
+/// [convertImageSync] gives for it, in the order of [manipulations]. The
+/// first failure, in that order, is thrown.
+List<Uint8List> convertImagesSync(
+  Uint8List bytes,
+  List<Map<String, List<Object?>>> manipulations, {
+  int maxPixels = MediaLibraryConfig.defaultMaxImagePixels,
+  int maxFrames = MediaLibraryConfig.defaultMaxImageFrames,
+}) {
+  final (:converted, :failure) = _convertAll(
+    bytes,
+    manipulations,
+    maxPixels,
+    maxFrames,
+  );
+  if (failure != null) {
+    Error.throwWithStackTrace(failure.$1, failure.$2);
+  }
+  return converted;
+}
+
+/// The conversions of [convertImagesSync], up to the first that fails in
+/// the order of [manipulations], and that failure; the checks and the
+/// decoding throw.
+///
+/// Each conversion is planned first, on sizes alone, in order, up to the
+/// first one refused. Those that run a filter on the decoded image itself
+/// (`greyscale()` or `blur()` before anything that makes a new image),
+/// which changes it in place, then run after the others, so that only
+/// such a conversion with another one still to run after it works on a
+/// copy of the decoded image. Whatever the order they run in, the result
+/// is that of the order given: a conversion that fails ends the ones after
+/// it, and every one before it is made.
+ConvertedImages _convertAll(
+  Uint8List bytes,
+  List<Map<String, List<Object?>>> manipulations,
+  int maxPixels,
+  int maxFrames,
+) {
+  if (manipulations.isEmpty) {
+    return (converted: const [], failure: null);
+  }
+  final image = _decode(bytes, maxPixels, maxFrames);
+  var end = manipulations.length;
+  (Object, StackTrace)? failure;
+  final filtersDecoded = <int>{};
+  for (final (index, each) in manipulations.indexed) {
+    final plan = _Plan.of(image, maxPixels);
+    try {
+      _manipulate(plan, each);
+    } on Object catch (error, stackTrace) {
+      end = index;
+      failure = (error, stackTrace);
+      break;
+    }
+    if (plan.filters.decoded) {
+      filtersDecoded.add(index);
+    }
+  }
+  final order = [
+    for (var i = 0; i < end; i++)
+      if (!filtersDecoded.contains(i)) i,
+    for (var i = 0; i < end; i++)
+      if (filtersDecoded.contains(i)) i,
+  ];
+  final made = List<Uint8List?>.filled(end, null);
+  for (final (position, index) in order.indexed) {
+    if (index >= end) {
+      continue;
+    }
+    try {
+      made[index] = _convert(
+        image,
+        manipulations[index],
+        maxPixels,
+        // Only the last conversion to run may change the decoded image.
+        shared: order.skip(position + 1).any((next) => next < end),
+      );
+    } on Object catch (error, stackTrace) {
+      end = index;
+      failure = (error, stackTrace);
+    }
+  }
+  return (
+    converted: [for (var i = 0; i < end; i++) made[i]!],
+    failure: failure,
+  );
+}
 
 /// [convertImage] on the calling isolate.
 ///
@@ -374,14 +534,25 @@ Uint8List convertImageSync(
   Map<String, List<Object?>> manipulations, {
   int maxPixels = MediaLibraryConfig.defaultMaxImagePixels,
   int maxFrames = MediaLibraryConfig.defaultMaxImageFrames,
-}) {
+}) => _convert(
+  _decode(bytes, maxPixels, maxFrames),
+  manipulations,
+  maxPixels,
+  shared: false,
+);
+
+/// The image in [bytes], checked and decoded as [convertImageSync] says,
+/// with its EXIF rotation applied.
+img.Image _decode(Uint8List bytes, int maxPixels, int maxFrames) {
   final img.Image? decoded;
   try {
-    decoded = checkedImageDecoder(
+    final decoder = checkedImageDecoder(
       bytes,
       maxPixels: maxPixels,
       maxFrames: maxFrames,
-    ).decode(bytes);
+    );
+    _imageDecodes++;
+    decoded = decoder.decode(bytes);
   } on img.ImageException catch (error) {
     // Bad data, or a size past the decoder's own limit that the header
     // does not tell (a TIFF tile, samples beyond four a pixel).
@@ -394,19 +565,28 @@ Uint8List convertImageSync(
   // drivers do on load. bakeOrientation copies the image even when there
   // is nothing to turn, which would double the memory of the conversion.
   final exif = decoded.exif.imageIfd;
-  img.Image image;
   if (exif.hasOrientation && exif.orientation != 1) {
-    image = img.bakeOrientation(decoded);
-  } else {
-    exif.orientation = null;
-    image = decoded;
+    return img.bakeOrientation(decoded);
   }
+  exif.orientation = null;
+  return decoded;
+}
+
+/// [manipulations] applied to [image] and encoded. When [shared], [image]
+/// is left as it was, for the next conversion: a filter that works in
+/// place works on a copy.
+Uint8List _convert(
+  img.Image image,
+  Map<String, List<Object?>> manipulations,
+  int maxPixels, {
+  required bool shared,
+}) {
   // The manipulations run on the image's size first, which refuses any
   // image they would make past maxPixels before one is allocated, then on
   // its pixels, by the same rules.
   _manipulate(_Plan.of(image, maxPixels), manipulations);
   final (_Pixels(image: result), quality, format) = _manipulate(
-    _Pixels(image),
+    _Pixels(image, shared: shared),
     manipulations,
   );
   try {
@@ -503,11 +683,23 @@ abstract interface class _Picture<P extends _Picture<P>> {
   P blur(int radius);
 }
 
-/// The pixels of [image].
+/// The pixels of [image]. A [shared] image, the decoded one that other
+/// conversions start from too, is copied before a filter changes it in
+/// place; the images the manipulations make are their own.
 final class _Pixels implements _Picture<_Pixels> {
-  _Pixels(this.image);
+  _Pixels(this.image, {this.shared = false});
 
   final img.Image image;
+
+  final bool shared;
+
+  img.Image get _own {
+    if (!shared) {
+      return image;
+    }
+    _imageCopies++;
+    return image.clone();
+  }
 
   @override
   int get width => image.width;
@@ -547,11 +739,12 @@ final class _Pixels implements _Picture<_Pixels> {
     );
   }
 
+  // grayscale and gaussianBlur change the image they are given.
   @override
-  _Pixels greyscale() => _Pixels(img.grayscale(image));
+  _Pixels greyscale() => _Pixels(img.grayscale(_own));
 
   @override
-  _Pixels blur(int radius) => _Pixels(img.gaussianBlur(image, radius: radius));
+  _Pixels blur(int radius) => _Pixels(img.gaussianBlur(_own, radius: radius));
 }
 
 /// The size of an image the manipulations make, and the memory
@@ -567,6 +760,8 @@ final class _Plan implements _Picture<_Plan> {
     required this.pixelBytes,
     required this.convertedBytes,
     required this.maxPixels,
+    required this.filters,
+    this.decoded = false,
   });
 
   /// The plan of [image], held to [maxPixels].
@@ -583,8 +778,17 @@ final class _Plan implements _Picture<_Plan> {
           ? image.numChannels * image.bitsPerChannel / 8
           : bytes,
       maxPixels: maxPixels,
+      filters: _Filters(),
+      decoded: true,
     );
   }
+
+  /// Whether this is the decoded image itself, not one made from it.
+  final bool decoded;
+
+  /// What the filters of the plan work on, shared by every plan made
+  /// from this one.
+  final _Filters filters;
 
   @override
   final int width;
@@ -634,6 +838,7 @@ final class _Plan implements _Picture<_Plan> {
     pixelBytes: pixelBytes ?? this.pixelBytes,
     convertedBytes: convertedBytes ?? this.convertedBytes,
     maxPixels: maxPixels,
+    filters: filters,
   );
 
   @override
@@ -649,13 +854,24 @@ final class _Plan implements _Picture<_Plan> {
       _made(_with(width, height, frames: 1, pixelBytes: 4, convertedBytes: 4));
 
   @override
-  _Plan greyscale() => _made(_with(width, height, pixelBytes: convertedBytes));
+  _Plan greyscale() {
+    filters.decoded |= decoded;
+    return _made(_with(width, height, pixelBytes: convertedBytes));
+  }
 
   // gaussianBlur converts a palette too, and works on a copy of each frame
   // of the same size.
   @override
-  _Plan blur(int radius) =>
-      _made(_with(width, height, pixelBytes: convertedBytes));
+  _Plan blur(int radius) {
+    filters.decoded |= decoded;
+    return _made(_with(width, height, pixelBytes: convertedBytes));
+  }
+}
+
+/// Whether a filter of a plan works on the decoded image itself, which
+/// changes it in place.
+final class _Filters {
+  bool decoded = false;
 }
 
 double _aspect(_Picture<Object?> picture) => picture.width / picture.height;

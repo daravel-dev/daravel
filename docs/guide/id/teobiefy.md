@@ -1,4 +1,4 @@
-<!-- source: teobiefy.md sha256:01f69842e594 -->
+<!-- source: teobiefy.md sha256:cf96506f4a61 -->
 # Teobiefy
 
 `daravel_teobiefy` berbicara dengan protokol payload terenkripsi teobiefy
@@ -114,9 +114,11 @@ aplikasi Laravel.
   begitu pula body yang dikirim ulang: setiap nonce diingat selama sesi
   hidup (protokolnya tidak punya timestamp, jadi inilah pemeriksaan replay;
   aplikasi Laravel tidak memilikinya).
-- Response JSON yang punya key `data` dienkripsi dengan kunci `tx` sesi.
-  Key lain (`status`, `message`, `data_count`) tetap terbuka. Response tanpa
-  `data`, dan apa pun yang bukan JSON, diteruskan apa adanya.
+- Response JSON yang punya key `data` dienkripsi dengan kunci `tx` sesi,
+  kecuali `encryptResponse` membiarkannya terbuka
+  ([di bawah](#jawaban-yang-terbuka)). Key lain (`status`, `message`,
+  `data_count`) tetap terbuka. Response tanpa `data`, dan apa pun yang
+  bukan JSON, diteruskan apa adanya.
 - Tanpa sesi dan tanpa legacy key, jawabannya `409` dengan
   `type: SESSION_KEY_REQUIRED`, tidak pernah data polos; client melakukan
   handshake ulang lalu mengulang request. Body polos dari client seperti
@@ -131,6 +133,97 @@ Laravel.
 Response berupa frame zstd dengan blok tersimpan (stored): semua decoder
 zstd bisa membacanya (sudah dicek dengan `zstd` referensi), dan tidak butuh
 library native, tetapi ukurannya tidak lebih kecil dari JSON-nya.
+
+### Jawaban yang terbuka
+
+Aplikasi Laravel mengenkripsi jawaban route yang ada di daftar nama
+route-nya; route lain menjawab terbuka, dan client-nya mengandalkan hal itu
+(lebih murah, bisa di-cache, terbaca di log). `encryptResponse` memberi
+middleware `teobiefy` daftar seperti itu: fungsi dari request yang
+menentukan apakah jawabannya dienkripsi.
+
+<!-- include: packages/daravel_teobiefy/test/guide_examples_test.dart#teobiefy-encrypt-response -->
+```dart
+// bootstrap/app.dart: these answers are encrypted, the others in clear.
+ApplicationBuilder withPostEncryption(ApplicationBuilder app) =>
+    app.withTeobiefy(
+      encryptResponse: (request) =>
+          Teobiefy.routeIs(request, const ['posts.show', 'comments.*']),
+    );
+
+// routes/api.dart
+void postRoutes(Router router) {
+  router.group(middleware: const ['teobiefy'], (r) {
+    r.get('/posts', PostController.index).name('posts.index'); // clear
+    r.get('/posts/{id}', PostController.show).name('posts.show');
+    r
+        .get('/posts/{id}/comments', CommentController.index)
+        .name('comments.index');
+  });
+}
+```
+<!-- /include -->
+
+`Teobiefy.routeIs(request, patterns)` adalah `$request->routeIs()` Laravel:
+nama route dicocokkan dengan pola `Str::is`, `*` berarti teks apa pun,
+termasuk titik, dan pola terkunci di kedua ujung, sehingga `comments.*`
+cocok dengan `comments.index` tetapi tidak dengan `admin.comments.index`.
+Huruf besar-kecil dibedakan, dan route tanpa nama tidak cocok dengan pola
+apa pun.
+
+Putuskan berdasarkan route, lewat namanya dengan `routeIs` atau lewat
+template-nya (`request.route?.path`, misalnya `/api/posts/{id}`), jangan
+berdasarkan path seperti yang dikirim client (`request.path`):
+`/api/posts/7/` dan `/api//posts/7` juga sampai ke `posts.show`, sehingga
+pemeriksaan path yang tidak memperhitungkannya membiarkan jawabannya
+terbuka. Jawaban yang tidak berasal dari route bernama dihitung sebagai
+tanpa nama: `router.fallback` tanpa `.name(...)`, dan, bila `teobiefy`
+dipasang sebagai global middleware, apa yang diteruskan `withUpstream` dari
+aplikasi upstream, yang sama sekali tidak punya route. Allowlist
+membiarkan jawaban seperti itu terbuka; denylist menjaganya tetap
+dienkripsi.
+
+Bila middleware dibuat sendiri, `TeobiefyMiddleware(encryptResponse: ...)`
+menerima fungsi yang sama, juga sebagai global middleware
+(`middleware.use([...])`): route sudah diketahui setelah handler menjawab.
+Dua instance dengan fungsi yang sama, atau keduanya tanpa fungsi, dihitung
+satu middleware pada sebuah route, dan
+`withoutMiddleware(const [TeobiefyMiddleware()])` mengecualikan alias
+`teobiefy` yang didaftarkan tanpa fungsi.
+
+- Request tetap didekripsi di setiap route di belakang `teobiefy`, apa pun
+  jawaban fungsinya: body terenkripsi dibuka dengan kunci `rx` sesi dan
+  diperiksa seperti di atas (`406` untuk body yang gagal dibuka atau
+  dikirim ulang, `409` untuk body dari client tanpa kunci, dan body polos
+  dari client seperti itu ditolak sebelum handler). Hanya jawabannya yang
+  berubah.
+- Jawaban yang dibiarkan terbuka dikirim apa adanya dari handler, termasuk
+  `data`, juga ke client tanpa sesi (`GET` tanpa body); jawaban yang tetap
+  dienkripsi tetap membutuhkan sesi (`409`).
+- Tanpa `encryptResponse`, setiap jawaban JSON yang punya `data`
+  dienkripsi, seperti sebelumnya.
+- Fungsinya ditanyakan setelah handler menjawab, dan tidak untuk
+  handshake: `Teobiefy.handshakeAttribute` tetap berarti "client belum
+  punya kunci", dan jawaban handshake tetap terbuka apa pun jawaban
+  fungsinya. Jangan memasang attribute itu untuk membiarkan jawaban lain
+  terbuka.
+- Bila fungsinya melempar exception, exception handler yang menjawab,
+  sama seperti exception dari handler: sebuah error, bukan data terbuka.
+
+Membiarkan jawaban terbuka adalah keputusan atas data route itu: data
+keluar hanya dilindungi TLS, dan terbaca oleh apa pun yang melihat lalu
+lintas HTTP setelah TLS (proxy, log, cache, developer tools browser).
+Allowlist route yang dienkripsi, seperti di atas, membiarkan terbuka setiap
+route yang tidak disebutnya, termasuk route baru, route yang diganti
+namanya, dan route tanpa nama. Agar route seperti itu tetap dienkripsi,
+daftarkan route yang menjawab terbuka:
+
+```dart
+.withTeobiefy(
+  encryptResponse: (request) =>
+      !Teobiefy.routeIs(request, const ['posts.index', 'comments.index']),
+)
+```
 
 ## Legacy key
 
@@ -225,8 +318,10 @@ dua arah. Perbedaannya:
   JSON, sehingga lewat store itu tidak bisa: di belakang proxy yang
   mengirim client ke keduanya, client akan menerima `409` lalu handshake
   ulang.
-- Response mana yang dienkripsi ditentukan oleh letak middleware, bukan
-  oleh daftar nama route dan keyword relasi sensitif di Laravel.
+- Response mana yang dienkripsi ditentukan oleh letak middleware dan,
+  dengan `encryptResponse`, oleh nama route yang didaftarkan aplikasi,
+  seperti daftar nama route di Laravel; keyword relasi sensitif di
+  Laravel tidak dibaca.
 
 Protokol v2 di blueprint (kunci diturunkan dari bearer token, tanda tangan
 request) tidak diimplementasikan: kunci yang diturunkan dari token yang
