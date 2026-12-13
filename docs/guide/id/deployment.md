@@ -1,4 +1,4 @@
-<!-- source: deployment.md sha256:d8c97a480652 -->
+<!-- source: deployment.md sha256:6d137d535809 -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -728,11 +728,69 @@ dart run bin/dartisan.dart up
 `down` menulis `storage/framework/down` dalam format Laravel, dan server yang
 sedang berjalan menjawab `503 {"message": "Service Unavailable"}` (dengan
 `Retry-After` dan `Refresh` bila diberikan) dalam satu detik, tanpa restart.
-Route health (`/up`, `/up/ready`) dan `--except=/path` tetap bisa diakses.
-Mengunjungi `/<secret>` memasang cookie `daravel_maintenance` (ditandatangani
-HMAC, berlaku 12 jam, seperti di Laravel) yang memungkinkan Anda memakai
-aplikasi selama mode maintenance. Dengan beberapa server, file itu harus
-berada di storage yang dipakai bersama, atau jalankan `down` di setiap server.
+Route health (`/up`, `/up/ready`) dan `--except=/path` tetap bisa diakses;
+entri `except` dicocokkan seperti di stub maintenance Laravel, tanpa garis
+miring di kedua ujungnya dan dengan `*` untuk teks apa pun
+(`--except='api/docs/*'`). Mengunjungi `/<secret>` memasang cookie
+`daravel_maintenance` (ditandatangani HMAC, berlaku 12 jam, seperti di
+Laravel) yang memungkinkan Anda memakai aplikasi selama mode maintenance.
+`retry` atau `refresh` yang disimpan Laravel sebagai teks (`"15"`, atau
+tanggal HTTP untuk `retry`) ikut dikirim; teks lain tidak. `redirect` dan
+`template` Laravel tidak diterapkan.
+
+`down` dan `up` mem-boot aplikasi, di root proyek meskipun dijalankan dari
+direktori di bawahnya, untuk mengetahui di mana mode maintenance disimpan;
+bila deploy yang rusak menggagalkan boot, hapus `storage/framework/down`
+secara manual (driver file).
+
+### Beberapa server
+
+File itu ada di disk satu mesin. Dengan beberapa server (container,
+instance yang di-autoscale), simpan mode maintenance di cache store yang
+dipakai bersama, seperti `APP_MAINTENANCE_DRIVER=cache` di Laravel:
+
+```dotenv
+APP_MAINTENANCE_DRIVER=cache
+APP_MAINTENANCE_STORE=redis   # tidak diisi atau kosong: CACHE_STORE
+```
+
+`APP_MAINTENANCE_STORE` yang tidak diisi berarti store default,
+`CACHE_STORE`, sedangkan `config/app.php` skeleton Laravel memakai
+`database`.
+
+`down` di mesin mana pun lalu menyimpan payload yang sama di bawah key
+Laravel, `illuminate:foundation:down`, setelah `CACHE_PREFIX` store itu,
+tanpa kedaluwarsa, dan setiap server menjawab 503 dalam satu detik; `up`
+menghapus key itu. Setiap isolate server membaca store paling banyak
+sekali per detik; setelah pembacaan pertamanya ia membaca di latar
+belakang, sehingga request tidak menunggu. Store itu harus dipakai
+bersama oleh server-server (`redis`, `database`, store `file` di storage
+bersama): `down` dan `up` menolak store `memory` dan `process`, yang hidup
+di proses command itu sendiri, dan boot di luar `APP_ENV=testing`
+mencatat peringatan untuk keduanya. Nama store yang tidak dikenal
+menggagalkan boot.
+
+Bila store tidak bisa dibaca, server mempertahankan state yang terakhir
+dibacanya: situs yang sedang down tetap down dan situs yang sedang up
+tetap up. Server mencatat satu error sampai pembacaan berhasil lagi (lalu
+sebuah notice). Server yang belum pernah membaca store, yang dijalankan
+saat gangguan, menjawab sebagai down (503) sampai bisa membacanya: hanya
+route health-nya yang tetap terbuka, karena `except` dan secret dari
+payload belum diketahui. Middleware Laravel membaca store di setiap
+request dan membiarkan error itu menggagalkan request tersebut. `down` dan
+`up` mencetak `Failed to enter maintenance mode: ...` (atau `disable`) dan
+keluar dengan kode 1 bila store gagal, seperti command Laravel.
+
+Aplikasi Laravel melihat state yang sama bila keduanya memakai satu Redis
+dengan `REDIS_PREFIX` dan `CACHE_PREFIX` yang sama (`cache.prefix` Laravel,
+`laravel-cache-` untuk `APP_NAME` Laravel), dan `REDIS_SERIALIZER=php`
+agar keduanya bisa membaca payload itu
+([Redis](redis.md#bersama-laravel-di-redis-yang-sama)). Jangan berbagi
+tabel cache `database` dan prefix dengan Laravel untuk ini: Daravel
+membaca teks `serialize()` Laravel di sana sebagai miss, dan `unserialize`
+Laravel gagal pada JSON yang ditulis Daravel, sehingga setelah `down` dari
+Daravel setiap request Laravel gagal. Pakai `CACHE_PREFIX` yang berbeda
+untuk masing-masing pada tabel bersama.
 
 ## Daftar periksa produksi
 

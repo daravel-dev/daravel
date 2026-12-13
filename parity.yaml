@@ -512,6 +512,8 @@ sections:
       - { php: "(none)", dart: "Http.retry(5, backoff: Http.exponentialBackoff(), jitter: 0.2, honorRetryAfter: true)", symbol: Http.exponentialBackoff, note: "Daravel-only: exponential waits, jitter and Retry-After on 429/503." }
       - { php: "Http::fake([...]) / Http::assertSent(...)", dart: "Http.fake({...}).assertSent(...)", symbol: Http.fake }
       - { php: "php artisan down --secret / up", dart: "dartisan down --secret / up", symbol: PreventRequestsDuringMaintenance, note: "Same storage/framework/down file; bypass cookie daravel_maintenance." }
+      - { php: "APP_MAINTENANCE_DRIVER=cache, APP_MAINTENANCE_STORE=redis", dart: "APP_MAINTENANCE_DRIVER=cache, APP_MAINTENANCE_STORE=redis", symbol: CacheBasedMaintenanceMode, note: "Laravel's payload under illuminate:foundation:down, after CACHE_PREFIX, with no expiry; servers read it at most once a second, in the background after the first read, keep the last state when the store cannot be read, and answer as down before their first read." }
+      - { php: "app()->maintenanceMode()->active()", dart: "await app.maintenanceMode.active()", symbol: Application.maintenanceMode, note: "**async**; FileBasedMaintenanceMode or CacheBasedMaintenanceMode." }
       - { php: "Log::info($message, $context)", dart: "Log.info(message, context)", symbol: Log.info }
       - { php: "Log::withContext([...])", dart: "Log.withContext({...})", symbol: Log.withContext }
       - { php: "config('app.name')", dart: "Config.get<String>('app.name')", symbol: Config.get }
