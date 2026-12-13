@@ -1,0 +1,630 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:daravel/daravel.dart';
+import 'package:path/path.dart' as p;
+import 'package:test/test.dart';
+
+/// `APP_MAINTENANCE_DRIVER=cache`: maintenance mode in a cache store that
+/// several instances share, under Laravel's key and payload (#687).
+void main() {
+  final bases = <Directory>[];
+  final apps = <Application>[];
+
+  Directory base() {
+    final dir = Directory.systemTemp.createTempSync('daravel_down_cache');
+    bases.add(dir);
+    return dir;
+  }
+
+  Future<Application> boot(
+    Directory dir, {
+    Map<String, String> env = const {},
+    CacheStore? shared,
+  }) async {
+    var builder = Application.configure(basePath: dir.path)
+        .withEnv({
+          'APP_ENV': 'testing',
+          'DB_DATABASE': ':memory:',
+          'CACHE_PREFIX': 'laravel-cache-',
+          ...env,
+        })
+        .withRouting(
+          apiPrefix: '/api',
+          health: '/up',
+          api: (r) => r.get('/ping', (_) => {'ok': true}),
+        );
+    if (shared != null) {
+      builder = builder.withCacheStore('shared', (_) => shared);
+    }
+    final app = builder.create();
+    apps.add(app);
+    await app.boot();
+    return app;
+  }
+
+  tearDown(() async {
+    for (final app in apps) {
+      await app.shutdown();
+    }
+    apps.clear();
+    for (final dir in bases) {
+      dir.deleteSync(recursive: true);
+    }
+    bases.clear();
+  });
+
+  Future<int> status(Application app, String path) async =>
+      (await app.handle(Request.fake(path: path))).status;
+
+  /// Polls [app] until [path] answers [expected], for at most [within].
+  Future<Duration> until(
+    Application app,
+    String path,
+    int expected, {
+    Duration within = const Duration(milliseconds: 1500),
+  }) async {
+    final watch = Stopwatch()..start();
+    while (await status(app, path) != expected) {
+      if (watch.elapsed > within) {
+        fail('$path did not answer $expected within $within');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    return watch.elapsed;
+  }
+
+  const cacheDriver = {
+    'APP_MAINTENANCE_DRIVER': 'cache',
+    'APP_MAINTENANCE_STORE': 'shared',
+  };
+
+  group('two instances sharing one store', () {
+    test('down on one answers 503 on the other within the interval; '
+        'up brings it back', () async {
+      final shared = MemoryStore();
+      final dirA = base();
+      final dirB = base();
+      final a = await boot(dirA, env: cacheDriver, shared: shared);
+      final b = await boot(dirB, env: cacheDriver, shared: shared);
+      expect(await status(b, '/api/ping'), 200);
+
+      await a.maintenanceMode.activate(
+        MaintenanceModeDriver.payload(
+          retry: 60,
+          refresh: 15,
+          secret: 'preview-123',
+          except: ['/api/status'],
+        ),
+      );
+      final noticed = await until(b, '/api/ping', 503);
+      expect(noticed, lessThan(const Duration(milliseconds: 1500)));
+      final response = await b.handle(Request.fake(path: '/api/ping'));
+      expect(response.headers.first('retry-after'), '60');
+      expect(response.headers.first('refresh'), '15');
+      expect(jsonDecode(await response.bodyText()), {
+        'message': 'Service Unavailable',
+      });
+      expect(await status(b, '/up'), 200, reason: 'health stays up');
+      expect(await status(b, '/api/status'), isNot(503), reason: 'except');
+      expect(await status(a, '/api/ping'), 503);
+
+      // The bypass secret works on the instance that did not go down.
+      final bypass = await b.handle(Request.fake(path: '/preview-123'));
+      expect(bypass.status, 302);
+      final cookie = bypass.headers.first('set-cookie')!.split(';').first;
+      final allowed = await b.handle(
+        Request.fake(path: '/api/ping', headers: {'cookie': cookie}),
+      );
+      expect(allowed.status, 200);
+
+      // Neither instance wrote a down file.
+      for (final dir in [dirA, dirB]) {
+        expect(
+          File(p.join(dir.path, 'storage', 'framework', 'down')).existsSync(),
+          isFalse,
+        );
+      }
+
+      expect(await a.maintenanceMode.deactivate(), isTrue);
+      await until(b, '/api/ping', 200);
+      expect(await a.maintenanceMode.deactivate(), isFalse);
+      expect(await a.maintenanceMode.active(), isFalse);
+    });
+
+    test('the entry is Laravel\'s payload under Laravel\'s key, after the '
+        'cache prefix, with no expiry', () async {
+      final shared = MemoryStore();
+      final app = await boot(base(), env: cacheDriver, shared: shared);
+      await app.maintenanceMode.activate(
+        MaintenanceModeDriver.payload(secret: 's', retry: 5),
+      );
+      expect(await shared.get('laravel-cache-illuminate:foundation:down'), {
+        'except': <Object?>[],
+        'redirect': null,
+        'retry': 5,
+        'refresh': null,
+        'secret': 's',
+        'status': 503,
+        'template': null,
+      });
+      expect(await shared.get('illuminate:foundation:down'), isNull);
+      expect(await app.maintenanceMode.active(), isTrue);
+    });
+
+    test('a payload Laravel wrote under the key is honoured', () async {
+      final shared = MemoryStore();
+      // What `php artisan down --retry=30 --secret=lv --status=418` puts in
+      // a store whose prefix is `laravel-cache-` (Laravel's default for an
+      // APP_NAME of Laravel).
+      await shared.forever('laravel-cache-illuminate:foundation:down', {
+        'except': <Object?>[],
+        'redirect': null,
+        'retry': 30,
+        'refresh': null,
+        'secret': 'lv',
+        'status': 418,
+        'template': null,
+      });
+      final app = await boot(base(), env: cacheDriver, shared: shared);
+      final response = await app.handle(Request.fake(path: '/api/ping'));
+      expect(response.status, 418);
+      expect(response.headers.first('retry-after'), '30');
+      expect((await app.handle(Request.fake(path: '/lv'))).status, 302);
+      expect(await app.maintenanceMode.read(), containsPair('secret', 'lv'));
+
+      expect(await app.maintenanceMode.deactivate(), isTrue);
+      expect(
+        await shared.get('laravel-cache-illuminate:foundation:down'),
+        isNull,
+      );
+    });
+
+    test('a value that is not a map still means down, with defaults', () async {
+      final shared = MemoryStore();
+      await shared.forever('laravel-cache-illuminate:foundation:down', 'x');
+      final app = await boot(base(), env: cacheDriver, shared: shared);
+      expect(await status(app, '/api/ping'), 503);
+      expect(await app.maintenanceMode.read(), <String, Object?>{});
+    });
+  });
+
+  test('two instances on one SQLite database store', () async {
+    final dirA = base();
+    final dirB = base();
+    final database = p.join(dirA.path, 'shared.sqlite');
+    final env = {
+      'DB_DATABASE': database,
+      'CACHE_STORE': 'database',
+      'APP_MAINTENANCE_DRIVER': 'cache',
+      // Empty: the default store (CACHE_STORE).
+      'APP_MAINTENANCE_STORE': '',
+    };
+    Future<Application> bootDb(Directory dir) async {
+      final app = Application.configure(basePath: dir.path)
+          .withEnv({'APP_ENV': 'testing', ...env})
+          .withMigrations(const [CreateCacheTable()])
+          .withRouting(api: (r) => r.get('/ping', (_) => {'ok': true}))
+          .create();
+      apps.add(app);
+      await app.boot();
+      return app;
+    }
+
+    final a = await bootDb(dirA);
+    await a.run(() => App.make<Migrator>().run());
+    final b = await bootDb(dirB);
+    expect(await status(b, '/api/ping'), 200);
+    await a.maintenanceMode.activate(MaintenanceModeDriver.payload());
+    await until(b, '/api/ping', 503);
+    await a.maintenanceMode.deactivate();
+    await until(b, '/api/ping', 200);
+  });
+
+  group('driver selection', () {
+    test('file is the default and keeps the down file', () async {
+      final dir = base();
+      final app = await boot(dir);
+      final mode = app.maintenanceMode;
+      expect(mode, isA<FileBasedMaintenanceMode>());
+      expect(
+        (mode as FileBasedMaintenanceMode).file.path,
+        p.join(dir.path, 'storage', 'framework', 'down'),
+      );
+      expect(app.config.get<String>('app.maintenance.driver'), 'file');
+      await mode.activate(MaintenanceModeDriver.payload(retry: 7));
+      expect(
+        jsonDecode(File(mode.file.path).readAsStringSync()),
+        containsPair('retry', 7),
+      );
+      expect(await status(app, '/api/ping'), 503);
+    });
+
+    test('APP_MAINTENANCE_DRIVER=file names the default', () async {
+      final app = await boot(base(), env: {'APP_MAINTENANCE_DRIVER': 'file'});
+      expect(app.maintenanceMode, isA<FileBasedMaintenanceMode>());
+    });
+
+    test('cache with no store uses the default cache store', () async {
+      final app = await boot(
+        base(),
+        env: {'APP_MAINTENANCE_DRIVER': 'cache', 'CACHE_STORE': 'memory'},
+      );
+      final mode = app.maintenanceMode;
+      expect(mode, isA<CacheBasedMaintenanceMode>());
+      final cache = app.container.make<CacheManager>();
+      expect((mode as CacheBasedMaintenanceMode).store, same(cache.store()));
+      expect(mode.key, 'illuminate:foundation:down');
+      expect(app.config.get<String?>('app.maintenance.store'), isNull);
+    });
+
+    test('cache with a store uses that store', () async {
+      final app = await boot(base(), env: cacheDriver, shared: MemoryStore());
+      final cache = app.container.make<CacheManager>();
+      expect(
+        (app.maintenanceMode as CacheBasedMaintenanceMode).store,
+        same(cache.store('shared')),
+      );
+      expect(app.config.get<String>('app.maintenance.store'), 'shared');
+    });
+
+    test('an unknown driver fails the boot, naming the variable', () async {
+      await expectLater(
+        boot(base(), env: {'APP_MAINTENANCE_DRIVER': 'redis'}),
+        throwsA(
+          isA<ConfigException>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('APP_MAINTENANCE_DRIVER'), contains('redis')),
+          ),
+        ),
+      );
+    });
+
+    test('an unknown store fails the boot, naming the variable', () async {
+      await expectLater(
+        boot(
+          base(),
+          env: {
+            'APP_MAINTENANCE_DRIVER': 'cache',
+            'APP_MAINTENANCE_STORE': 'nowhere',
+          },
+        ),
+        throwsA(
+          isA<ConfigException>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('APP_MAINTENANCE_STORE'), contains('nowhere')),
+          ),
+        ),
+      );
+    });
+  });
+
+  group('a cache that cannot be read', () {
+    Future<int> send(
+      PreventRequestsDuringMaintenance middleware, [
+      String path = '/x',
+    ]) async {
+      try {
+        return (await middleware.handle(
+          Request.fake(path: path),
+          (_) async => Response.text('ok'),
+        )).status;
+      } on HttpException catch (e) {
+        return e.status;
+      }
+    }
+
+    /// A request that starts a background read, a pause for it, and the
+    /// request answered from what it read.
+    Future<int> sendAfterRead(
+      PreventRequestsDuringMaintenance middleware,
+    ) async {
+      await send(middleware);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      return send(middleware);
+    }
+
+    test('keeps the last state it read, and logs once', () async {
+      final app = await boot(base());
+      final driver = _FlakyDriver();
+      final middleware = PreventRequestsDuringMaintenance.using(
+        driver,
+        checkInterval: Duration.zero,
+      );
+      await app.run(() async {
+        final logs = Log.spy();
+        expect(await send(middleware), 200);
+
+        // Up, then the cache fails: the site stays up.
+        driver.failing = true;
+        expect(await sendAfterRead(middleware), 200);
+        expect(await sendAfterRead(middleware), 200);
+        expect(
+          logs.records.where((r) => r.level == LogLevel.error),
+          hasLength(1),
+          reason: 'one error for the outage, not one per check',
+        );
+        expect(
+          logs.records.firstWhere((r) => r.level == LogLevel.error).message,
+          allOf(contains('Maintenance mode'), contains('stays up')),
+        );
+
+        // Down while it is readable, then it fails: the site stays down.
+        driver
+          ..failing = false
+          ..state = MaintenanceModeDriver.payload();
+        expect(await sendAfterRead(middleware), 503);
+        driver.failing = true;
+        expect(await sendAfterRead(middleware), 503);
+        expect(await sendAfterRead(middleware), 503);
+        expect(
+          logs.records.lastWhere((r) => r.level == LogLevel.error).message,
+          contains('stays down'),
+        );
+        expect(
+          logs.records.where((r) => r.level == LogLevel.notice),
+          hasLength(1),
+          reason: 'the read that succeeded after the first outage',
+        );
+
+        // Readable again: the state it holds is used.
+        driver
+          ..failing = false
+          ..state = null;
+        expect(await sendAfterRead(middleware), 200);
+      });
+    });
+
+    test('before any read succeeds, it answers as down (fails closed); '
+        'health stays open', () async {
+      final app = await boot(base());
+      final driver = _FlakyDriver()..failing = true;
+      final middleware = PreventRequestsDuringMaintenance.using(
+        driver,
+        except: {'/up'},
+      );
+      await app.run(() async {
+        final logs = Log.spy();
+        final response = middleware.handle(
+          Request.fake(path: '/x'),
+          (_) async => Response.text('ok'),
+        );
+        await expectLater(
+          response,
+          throwsA(isA<HttpException>().having((e) => e.status, 'status', 503)),
+        );
+        expect(await send(middleware), 503, reason: 'no wait after it');
+        expect(await send(middleware, '/up'), 200);
+        expect(
+          logs.records.firstWhere((r) => r.level == LogLevel.error).message,
+          contains('answers as down'),
+        );
+      });
+    });
+
+    test('a read that throws at once is retried at the next check', () async {
+      final driver = _FlakyDriver()..throwAtOnce = true;
+      final middleware = PreventRequestsDuringMaintenance.using(
+        driver,
+        checkInterval: Duration.zero,
+      );
+      expect(await send(middleware), 503, reason: 'nothing read yet');
+      driver.throwAtOnce = false;
+      expect(await sendAfterRead(middleware), 200);
+      expect(driver.reads, greaterThanOrEqualTo(2));
+    });
+
+    test(
+      'a slow read does not hold requests once the state is known',
+      () async {
+        final driver = _FlakyDriver();
+        final middleware = PreventRequestsDuringMaintenance.using(
+          driver,
+          checkInterval: Duration.zero,
+        );
+        expect(await send(middleware), 200);
+        driver
+          ..delay = const Duration(milliseconds: 600)
+          ..failing = true;
+        final watch = Stopwatch()..start();
+        for (var i = 0; i < 5; i++) {
+          expect(await send(middleware), 200);
+        }
+        expect(watch.elapsed, lessThan(const Duration(milliseconds: 300)));
+        expect(driver.reads, 2, reason: 'one read in flight at a time');
+        await Future<void>.delayed(const Duration(milliseconds: 700));
+      },
+    );
+
+    test('concurrent requests share one read per interval', () async {
+      final driver = _FlakyDriver();
+      final middleware = PreventRequestsDuringMaintenance.using(driver);
+      await Future.wait<Response>([
+        for (var i = 0; i < 20; i++)
+          middleware.handle(
+            Request.fake(path: '/x'),
+            (_) async => Response.text('ok'),
+          ),
+      ]);
+      expect(driver.reads, 1);
+    });
+  });
+
+  group('the payload', () {
+    test('Laravel\'s text retry and refresh are sent', () async {
+      final shared = MemoryStore();
+      // `php artisan down --refresh=15 --retry="2026-12-24 10:00"`.
+      await shared.forever('laravel-cache-illuminate:foundation:down', {
+        'except': <Object?>[],
+        'redirect': null,
+        'retry': 'Thu, 24 Dec 2026 10:00:00 GMT',
+        'refresh': '15',
+        'secret': null,
+        'status': 503,
+        'template': null,
+      });
+      final app = await boot(base(), env: cacheDriver, shared: shared);
+      final response = await app.handle(Request.fake(path: '/api/ping'));
+      expect(response.status, 503);
+      expect(
+        response.headers.first('retry-after'),
+        'Thu, 24 Dec 2026 10:00:00 GMT',
+      );
+      expect(response.headers.first('refresh'), '15');
+    });
+
+    test('retry and refresh accept numbers, digits and HTTP dates only', () {
+      expect(PreventRequestsDuringMaintenance.retryAfter(60), '60');
+      expect(PreventRequestsDuringMaintenance.retryAfter('60'), '60');
+      expect(
+        PreventRequestsDuringMaintenance.retryAfter(
+          'Thu, 24 Dec 2026 10:00:00 GMT',
+        ),
+        'Thu, 24 Dec 2026 10:00:00 GMT',
+      );
+      for (final bad in [
+        'soon',
+        '6 0',
+        '-1',
+        '60\r\nX-Evil: 1',
+        'Thu, 24 Dec 2026 10:00:00 GMT\r\nX-Evil: 1',
+        1.5,
+        null,
+      ]) {
+        expect(
+          PreventRequestsDuringMaintenance.retryAfter(bad),
+          isNull,
+          reason: '$bad',
+        );
+      }
+      expect(PreventRequestsDuringMaintenance.refreshAfter(15), '15');
+      expect(PreventRequestsDuringMaintenance.refreshAfter('15'), '15');
+      for (final bad in [
+        'Thu, 24 Dec 2026 10:00:00 GMT',
+        '15\n',
+        '15; url=x',
+        null,
+      ]) {
+        expect(
+          PreventRequestsDuringMaintenance.refreshAfter(bad),
+          isNull,
+          reason: '$bad',
+        );
+      }
+    });
+
+    test('except entries match as Laravel\'s stub matches them', () async {
+      final dir = base();
+      MaintenanceMode.at(dir.path)
+          .activate(except: ['/api/status', 'api/docs/*', '/', 'a b']);
+      final app = await boot(dir);
+      Future<bool> open(String path) async => await status(app, path) != 503;
+      expect(await open('/api/status'), isTrue);
+      expect(await open('/api/status/'), isTrue);
+      expect(await open('/api/docs/a/b'), isTrue);
+      expect(await open('/'), isTrue);
+      expect(await open('/a%20b'), isTrue, reason: 'the path is decoded');
+      expect(await open('/api/statuses'), isFalse);
+      expect(await open('/api/docs'), isFalse);
+      expect(await open('/api/ping'), isFalse);
+    });
+  });
+
+  test('the cache driver stores without expiry (database store)', () async {
+    Clock.freeze();
+    addTearDown(Clock.restore);
+    final dir = base();
+    final app = Application.configure(basePath: dir.path)
+        .withEnv({
+          'APP_ENV': 'testing',
+          'DB_DATABASE': p.join(dir.path, 'db.sqlite'),
+          'CACHE_STORE': 'database',
+          'CACHE_PREFIX': 'p_',
+          'APP_MAINTENANCE_DRIVER': 'cache',
+        })
+        .withMigrations(const [CreateCacheTable()])
+        .create();
+    apps.add(app);
+    await app.boot();
+    await app.run(() async {
+      await App.make<Migrator>().run();
+      await app.maintenanceMode.activate(MaintenanceModeDriver.payload());
+      final row = await DB
+          .table('cache')
+          .where('key', 'p_illuminate:foundation:down')
+          .first();
+      expect(row, isNotNull);
+      expect(row!['expiration'], DatabaseStore.foreverExpiration);
+    });
+  });
+
+  test('an in-process store outside testing logs a boot warning', () async {
+    final dir = base();
+    final logs = Directory(p.join(dir.path, 'logs'))..createSync();
+    final app = Application.configure(basePath: dir.path).withEnv({
+      'APP_ENV': 'local',
+      'DB_DATABASE': ':memory:',
+      'CACHE_STORE': 'memory',
+      'APP_MAINTENANCE_DRIVER': 'cache',
+      'LOG_CHANNEL': 'daily',
+      'LOG_PATH': logs.path,
+    }).create();
+    await app.boot();
+    await app.shutdown();
+    final text = [
+      for (final file in logs.listSync().whereType<File>())
+        file.readAsStringSync(),
+    ].join();
+    expect(text, contains('APP_MAINTENANCE_DRIVER=cache keeps maintenance'));
+    expect(text, contains('[memory]'));
+  });
+
+  test('the file constructor still reads the down file', () {
+    final mode = MaintenanceMode.at(base().path);
+    final middleware = PreventRequestsDuringMaintenance(mode);
+    expect(middleware.mode, same(mode));
+    expect(middleware.driver, isA<FileBasedMaintenanceMode>());
+    expect(
+      () => PreventRequestsDuringMaintenance.using(_FlakyDriver()).mode,
+      throwsStateError,
+    );
+  });
+}
+
+final class _FlakyDriver implements MaintenanceModeDriver {
+  bool failing = false;
+  bool throwAtOnce = false;
+  Duration delay = Duration.zero;
+  Map<String, Object?>? state;
+  int reads = 0;
+
+  @override
+  Future<bool> active() async => (await read()) != null;
+
+  @override
+  Future<Map<String, Object?>?> read() {
+    reads++;
+    if (throwAtOnce) {
+      // Before any future exists, as a resolver that throws does.
+      throw StateError('cache store not defined');
+    }
+    return Future<void>.delayed(delay).then((_) {
+      if (failing) {
+        throw const SocketException('cache unreachable');
+      }
+      return state;
+    });
+  }
+
+  @override
+  Future<void> activate(Map<String, Object?> payload) async => state = payload;
+
+  @override
+  Future<bool> deactivate() async {
+    final was = state != null;
+    state = null;
+    return was;
+  }
+}

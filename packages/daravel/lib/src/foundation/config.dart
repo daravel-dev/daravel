@@ -182,6 +182,8 @@ final class AppConfig implements ConfigSection {
     this.laravelCompat = defaultLaravelCompat,
     this.appKey = '',
     this.previousKeys = const <String>[],
+    this.maintenanceDriver = 'file',
+    this.maintenanceStore,
   });
 
   /// Reads `APP_*` variables with Laravel-compatible defaults.
@@ -197,7 +199,37 @@ final class AppConfig implements ConfigSection {
     ),
     appKey: env.string('APP_KEY', ''),
     previousKeys: List<String>.unmodifiable(env.list('APP_PREVIOUS_KEYS')),
+    maintenanceDriver: parseMaintenanceDriver(
+      env.maybeString('APP_MAINTENANCE_DRIVER'),
+    ),
+    maintenanceStore: switch (env
+        .maybeString('APP_MAINTENANCE_STORE')
+        ?.trim()) {
+      null || '' => null,
+      final store => store,
+    },
   );
+
+  /// The drivers of [maintenanceDriver], as Laravel's
+  /// `MaintenanceModeManager` has them.
+  static const List<String> maintenanceDrivers = <String>['file', 'cache'];
+
+  /// Parses `APP_MAINTENANCE_DRIVER`: `file` when it is not set or empty,
+  /// else one of [maintenanceDrivers]; any other value is a
+  /// [ConfigException].
+  static String parseMaintenanceDriver(String? value) {
+    final driver = value?.trim() ?? '';
+    if (driver.isEmpty) {
+      return 'file';
+    }
+    if (!maintenanceDrivers.contains(driver)) {
+      throw ConfigException(
+        'APP_MAINTENANCE_DRIVER=$driver is not supported: use '
+        '${maintenanceDrivers.join(' or ')}.',
+      );
+    }
+    return driver;
+  }
 
   /// The application name (`APP_NAME`).
   final String name;
@@ -238,6 +270,21 @@ final class AppConfig implements ConfigSection {
   /// without losing data. [toString] does not show them. Unmodifiable when
   /// read by [AppConfig.fromEnv], and in [toMap].
   final List<String> previousKeys;
+
+  /// Where maintenance mode is kept (`APP_MAINTENANCE_DRIVER`, Laravel's
+  /// `app.maintenance.driver`): `file`, the default, is the
+  /// `storage/framework/down` file of this machine; `cache` is the
+  /// [maintenanceStore] cache store, which several machines can share.
+  final String maintenanceDriver;
+
+  /// The cache store of the `cache` [maintenanceDriver]
+  /// (`APP_MAINTENANCE_STORE`, Laravel's `app.maintenance.store`); `null`
+  /// when it is not set or empty, which is the default store
+  /// (`CACHE_STORE`), as Laravel's manager falls back to `cache.default`.
+  /// Laravel's skeleton `config/app.php` gives an unset variable the
+  /// `database` store instead; Daravel has no such file, so an unset
+  /// variable is the default store too.
+  final String? maintenanceStore;
 
   /// The default of [laravelCompat]: the Laravel the conformance suite pins.
   static const int defaultLaravelCompat = 12;
@@ -281,6 +328,10 @@ final class AppConfig implements ConfigSection {
     'laravel_compat': laravelCompat,
     'key': appKey,
     'previous_keys': List<String>.unmodifiable(previousKeys),
+    'maintenance': <String, Object?>{
+      'driver': maintenanceDriver,
+      'store': maintenanceStore,
+    },
   };
 
   /// The settings, with [appKey] and [previousKeys] redacted: `[redacted]`,
@@ -292,7 +343,8 @@ final class AppConfig implements ConfigSection {
       'timezone: $timezone, locale: $locale, laravel_compat: $laravelCompat, '
       'key: ${appKey.isEmpty ? '[empty]' : '[redacted]'}, '
       'previous_keys: '
-      '${previousKeys.isEmpty ? '[]' : '[${previousKeys.length} redacted]'})';
+      '${previousKeys.isEmpty ? '[]' : '[${previousKeys.length} redacted]'}, '
+      'maintenance: {driver: $maintenanceDriver, store: $maintenanceStore})';
 }
 
 /// The `COMPAT_LARAVEL_VERSION` of the active application, or

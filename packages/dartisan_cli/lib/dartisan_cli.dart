@@ -170,8 +170,8 @@ final class DartisanRunner extends CommandRunner<int> with DartisanConsole {
     addCommand(EnvDecryptCommand());
     addCommand(EnvObfuscateCommand());
     addCommand(AdoptCommand());
-    addCommand(DownCommand());
-    addCommand(UpCommand());
+    addCommand(DownCommand(createApp: createApp));
+    addCommand(UpCommand(createApp: createApp));
     addCommand(TinkerCommand());
     addCommand(DoctorCommand(createApp));
     addCommand(BuildCommand());
