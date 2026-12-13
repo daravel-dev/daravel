@@ -8,6 +8,8 @@ import 'package:daravel_reverb/commands.dart';
 import 'package:daravel_reverb/daravel_reverb.dart';
 import 'package:test/test.dart';
 
+import 'support/free_port.dart';
+
 final String secret = 's' * 32;
 
 /// One directory for the process: a top-level initializer runs again in
@@ -73,13 +75,6 @@ Future<int?> dartisan(
     runner.addCommand(command(factory));
   }
   return runner.run(args);
-}
-
-Future<int> freePort() async {
-  final socket = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
-  final port = socket.port;
-  await socket.close();
-  return port;
 }
 
 const String sample = '''
