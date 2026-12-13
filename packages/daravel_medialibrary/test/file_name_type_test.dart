@@ -106,7 +106,10 @@ void main() {
     return root.existsSync()
         ? [
             for (final entity in root.listSync(recursive: true))
-              if (entity is File) entity.path.substring(root.path.length + 1),
+              if (entity is File)
+                entity.path
+                    .substring(root.path.length + 1)
+                    .replaceAll(r'\', '/'),
           ]
         : const [];
   }
