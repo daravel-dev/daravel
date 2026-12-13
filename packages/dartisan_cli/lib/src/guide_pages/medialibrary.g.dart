@@ -113,7 +113,9 @@ convert it.
 `addMediaFromPath`, `addMediaFromDisk` and `addMediaFromStream` read their
 source, and its type, when `toMediaCollection` runs, not before.
 `addMediaFromStream` reads its stream once, and names the file `text.txt`,
-as Spatie does, unless given a `fileName`. Its size is only known once it
+as Spatie does, unless given a `fileName` (a page, SVG or XML stream
+needs one: [the name check](#names-and-content-types) refuses it as
+`text.txt`). Its size is only known once it
 was read, so it stops reading as soon as more than `MEDIA_MAX_FILE_SIZE`
 bytes arrive, and deletes what it wrote and the row; the collection's
 `acceptsFile` check runs after the stream was written, and a refusal
@@ -131,10 +133,79 @@ A file is refused with `FileCannotBeAdded` when it is larger than
 `MEDIA_MAX_FILE_SIZE` (10 MiB; before anything is written when its size is
 known), when its collection does not accept it, or
 when any part of its name is an extension a web server may run (`php`,
-`phtml`, `phar`, `cgi`, `jsp`, ...; `shell.php.jpg` included), or when
-its name is empty, `.` or `..` once cleaned. File names
-are cleaned as Spatie cleans them: control characters removed, spaces and
-`#`, `/`, `\` turned into `-`.
+`phtml`, `phar`, `cgi`, `jsp`, ...; `shell.php.jpg` included), when its
+name and its content disagree and either is a page or an XML document
+(below), or when its name is empty, `.` or `..` once cleaned. File
+names are cleaned as Spatie cleans them: control characters removed, spaces
+and `#`, `/`, `\` turned into `-`.
+
+### Names and content types
+
+The type in `mime_type` is read from the content. Where a file is served,
+its `Content-Type` comes from one of the two:
+
+- **S3** stores the original, and each conversion, with the type read from
+  its content, as Spatie sets `ContentType` (see
+  [S3 storage](s3.md#using-the-disk)). A file added from the same bucket is
+  copied with that type, not the source's.
+- **A local disk** has no type of its own: a web server on
+  `public/storage` (`dartisan storage:link`, as in Laravel) and
+  `Storage.response` send the type of the file's name.
+
+So a page or an XML document (SVG included) is added only under a name of
+its own type, and such a name only for such content, whatever the
+collection accepts. An image named `y.html` (a PNG to the content check, a
+page to a browser told `text/html`), a page named `y.jpg` and a fragment of
+HTML named `y.html` (text to the content check: only `<!DOCTYPE html` or
+`<html` makes a page, and an SVG must start with `<svg` or `<?xml`) are
+refused with `FileCannotBeAdded`. Every XML type counts as one: XML named
+`ride.gpx` is added as `text/xml`.
+
+Every extension of the name counts, not only the last, since Apache types
+a file by each of them: `y.html.fr`, `y.html.foo` and `y.html.` are
+refused for an image as `y.html` is, and so is `photo.svg.png`. The
+extensions are those Daravel knows (`mimeTypeOf`) and the page, XML and
+script ones of Debian's `mime.types` (`.xhtm`, `.xsd`, ...). Content that
+starts as a browser's sniffer takes for markup (`<p`, `<script`, `<!--`,
+`<svg`, ... after white space), even when the content check reads it as
+binary (markup followed by a NUL), needs a name of a known type: a server may
+send no type for `README` or `y.foo`, and the browser sniffs a page.
+
+A type Daravel knows may still be one a web server does not: `y.log` and
+`y.conf` are `text/plain` to `mimeTypeOf`, and absent from Debian's
+`mime.types`, so Apache sends them with no type and the browser sniffs
+them. Give the server of `public/storage` a default type and
+`X-Content-Type-Options: nosniff`: with nginx, `default_type
+application/octet-stream;` and `add_header X-Content-Type-Options nosniff;`
+in its `location` (an `add_header` there replaces every `add_header` the
+`location` would inherit from the `server` block, so repeat those you
+need); with Apache, `Header set X-Content-Type-Options nosniff`, and
+`ForceType application/octet-stream` in a `<FilesMatch>` for the names
+without a known extension (`DefaultType` does nothing since Apache 2.3).
+`Storage.response` sends `nosniff` already.
+
+A script's name (`.js`, `.mjs`) takes text, since JavaScript is text to
+the content check and a browser runs no script it is sent to, only one a
+page includes; an image, a PDF, an archive, a page or XML under such a
+name is refused. Text named `.js` is accepted, though, and a script stored
+on the application's own origin satisfies `script-src 'self'`: together
+with an HTML injection elsewhere, it defeats that Content Security Policy.
+Where users upload, list the types a collection accepts
+(`acceptsMimeTypes`). Spatie leaves all of this to the application's
+validation, where Laravel's `mimes` rule checks the content and its
+`extensions` rule the name.
+
+`MEDIA_CHECK_NAME_MATCHES_CONTENT=false` turns the check off, for an
+application whose users never choose both the name and the content of a
+file. Then an image named `y.html` is added, and a local public disk serves
+it as a page that runs script in the application's origin; S3 still
+stores the type of its content.
+
+A collection that accepts `image/svg+xml` or `text/html` still has such
+files served inline, and an SVG or a page from a public disk can run
+script in the application's origin: serve them from another domain, or as
+attachments (`Storage.download`, a temporary URL with
+`responseContentDisposition`).
 
 ### From a URL
 
@@ -153,7 +224,8 @@ a user gives cannot reach the application's own network (SSRF):
   `http://` too. Another scheme is refused with `InvalidUrl` and Spatie's
   message; so are a URL with a user name or password, one without a host,
   a numeric host not written as an IP address (`2130706433`, `0x7f.1`,
-  `127.1`) and a port outside 1 to 65535. Any other port is allowed, as
+  `127.1`), an IPv6 address with a zone id (`[fe80::1%25eth0]`) and a
+  port outside 1 to 65535. Any other port is allowed, as
   Spatie allows it. White space around the URL is ignored.
 - The host is resolved before connecting, and refused when any of its
   addresses is not public: loopback, the private ranges, link-local
@@ -208,8 +280,10 @@ as it arrived.
 The file is named as Spatie names it, unless given a `fileName`: the last
 segment of the URL's path, decoded (`+` is a space), `file` when it is
 empty, and when it has no `.`, a `.` and the subtype of its type
-(`photo.jpeg` for a JPEG). A name that is empty, `.` or `..` once cleaned
-is refused, as it is for any file.
+(`photo.jpeg` for a JPEG). An SVG is named `logo.svg+xml` so, a name of no
+known type, which [the name check](#names-and-content-types) refuses: give
+it a `fileName`. A name that is empty, `.` or `..` once cleaned is refused,
+as it is for any file.
 
 ### Straight to S3
 
@@ -290,8 +364,8 @@ expires, so give `expiresIn` room for both. `toMediaCollection` then:
   it once; the others get `FileCannotBeAdded`. This needs the unique
   index on `media.uuid` of Daravel's and Spatie's migrations: a table
   made without it gets no such guard against two requests at once. A
-  table upgraded from Spatie v7 has none (v8's upgrade adds `uuid` as a
-  nullable `char(36)` without an index): add a unique index on
+  table upgraded from Spatie v7 usually has none (v8's upgrade adds
+  `uuid` as a nullable `char(36)` without an index): add a unique index on
   `media.uuid` before using direct uploads. Once
   that media is deleted the UUID is free again, and until
   the token expires a file posted again with its form can be added
@@ -299,9 +373,12 @@ expires, so give `expiresIn` room for both. `toMediaCollection` then:
 - reads the staged file's size and first 64 KiB: more bytes than `size`
   or `MEDIA_MAX_FILE_SIZE`, or a type (read from the content, never from
   the name or a header) the collection does not accept, is refused;
-- copies it to the media's path and checks the copy the same way, since
-  the form still works and the staged file could be replaced in between;
-  then deletes the staged file and runs or queues the conversions.
+- copies it to the media's path, stored with the type read from the
+  staged file's content (the staged object has the form's), and checks
+  the copy the same way, since the form still works and the staged file
+  could be replaced in between: a copy of another type is refused, as it
+  was stored with the type checked before; then deletes the staged file
+  and runs or queues the conversions.
 
 A refusal leaves no row and no media file. The staged file stays where it
 was, as does a file uploaded and never added: give the bucket a lifecycle
@@ -511,6 +588,7 @@ own, so N isolates can run 2 x N conversions at once.
 | `MEDIA_DOWNLOADER_CONNECT_TIMEOUT` | `10` | Seconds to open each connection of `addMediaFromUrl`, its TLS handshake included |
 | `MEDIA_DOWNLOADER_TIMEOUT` | `30` | Seconds a download of `addMediaFromUrl` may take in all |
 | `MEDIA_TEMPORARY_URL_DEFAULT_LIFETIME` | `5` | Minutes `media.temporaryUrl()` works without an `expiration` |
+| `MEDIA_CHECK_NAME_MATCHES_CONTENT` | `true` | Refuses a file whose name and content disagree when either is a page or XML ([Names and content types](#names-and-content-types)) |
 
 ## Laravel media
 

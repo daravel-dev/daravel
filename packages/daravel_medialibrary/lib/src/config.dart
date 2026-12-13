@@ -19,6 +19,7 @@ final class MediaLibraryConfig implements ConfigSection {
     this.downloaderConnectTimeout = const Duration(seconds: 10),
     this.downloaderTimeout = const Duration(seconds: 30),
     this.temporaryUrlDefaultLifetime = const Duration(minutes: 5),
+    this.checkNameMatchesContent = true,
   });
 
   /// The settings in `MEDIA_*`.
@@ -68,6 +69,10 @@ final class MediaLibraryConfig implements ConfigSection {
       ),
       temporaryUrlDefaultLifetime: Duration(
         minutes: atLeastOne('MEDIA_TEMPORARY_URL_DEFAULT_LIFETIME', 5),
+      ),
+      checkNameMatchesContent: env.boolean(
+        'MEDIA_CHECK_NAME_MATCHES_CONTENT',
+        true,
       ),
     );
   }
@@ -172,6 +177,16 @@ final class MediaLibraryConfig implements ConfigSection {
   /// `temporary_url_default_lifetime`).
   final Duration temporaryUrlDefaultLifetime;
 
+  /// Whether a file whose name and content disagree is refused when either
+  /// is a page or an XML document (SVG included), or the name is a
+  /// script's and the content neither text nor a script
+  /// (`MEDIA_CHECK_NAME_MATCHES_CONTENT`, true). Turned off, an image named
+  /// `y.html` is added, and a local public disk, which is served by name,
+  /// serves it as a page that runs script in the application's origin: only
+  /// for files no user can choose the name and content of. S3 stores the
+  /// type of the content either way.
+  final bool checkNameMatchesContent;
+
   @override
   String get key => 'media_library';
 
@@ -191,5 +206,6 @@ final class MediaLibraryConfig implements ConfigSection {
     'downloader_connect_timeout': downloaderConnectTimeout.inSeconds,
     'downloader_timeout': downloaderTimeout.inSeconds,
     'temporary_url_default_lifetime': temporaryUrlDefaultLifetime.inMinutes,
+    'check_name_matches_content': checkNameMatchesContent,
   };
 }

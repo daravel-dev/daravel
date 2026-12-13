@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:daravel/daravel.dart' show DiskWriteOptions;
 import 'package:daravel_s3/daravel_s3.dart';
 import 'package:test/test.dart';
 
@@ -180,5 +181,79 @@ void main() {
     // AWS answers 403 AccessDenied, RustFS 400 InvalidPolicyDocument.
     expect(wrongType.status, greaterThanOrEqualTo(400), reason: wrongType.body);
     expect(await disk.exists('form/video.mp4'), isFalse);
+  });
+
+  test('a content type with the write, and a copy that replaces it', () async {
+    disk = S3Disk(
+      's3',
+      S3Disk.fromConfig('s3', config).client,
+      root: 'run-${Random().nextInt(1 << 32)}',
+      partSize: 5 * 1024 * 1024,
+    );
+    const png = DiskWriteOptions(contentType: 'image/png');
+    final http = HttpClient();
+    addTearDown(() => http.close(force: true));
+    // The Content-Type the server answers a GET of [path] with.
+    Future<String?> typeOf(String path) async {
+      final request = await http.getUrl(
+        Uri.parse(
+          disk.temporaryUrl(
+            path,
+            expiration: DateTime.now().add(const Duration(minutes: 5)),
+          ),
+        ),
+      );
+      final response = await request.close();
+      await response.drain<void>();
+      expect(response.statusCode, 200, reason: path);
+      return response.headers.contentType?.mimeType;
+    }
+
+    await disk.putWithOptions('y.html', [1, 2, 3], png);
+    expect(await typeOf('y.html'), 'image/png');
+    await disk.putStreamWithOptions(
+      'big.html',
+      Stream.fromIterable([for (var i = 0; i < 96; i++) List.filled(65536, i)]),
+      png,
+    );
+    expect(await typeOf('big.html'), 'image/png');
+
+    await disk.put('staged.bin', [1, 2, 3]);
+    expect(await typeOf('staged.bin'), 'application/octet-stream');
+    // The expectations are AWS's; a server that differs is named in the
+    // reason, as for the POST policy below.
+    await disk.copy('staged.bin', 'kept.html');
+    expect(
+      await typeOf('kept.html'),
+      'application/octet-stream',
+      reason:
+          "AWS keeps the source's Content-Type on a copy without a "
+          'metadata directive (COPY); this server does not',
+    );
+    await disk.copyWithOptions('staged.bin', 'typed.html', png);
+    expect(
+      await typeOf('typed.html'),
+      'image/png',
+      reason:
+          'AWS stores the Content-Type of a copy with the REPLACE '
+          'directive; this server does not',
+    );
+    expect(await disk.getBytes('typed.html'), [1, 2, 3]);
+    try {
+      await disk.copyWithOptions('kept.html', 'kept.html', png);
+    } on S3Exception catch (error) {
+      fail(
+        'AWS allows a copy onto itself with the REPLACE directive, to '
+        'change its metadata; this server refused it: $error',
+      );
+    }
+    expect(
+      await typeOf('kept.html'),
+      'image/png',
+      reason:
+          'AWS changes the Content-Type of an object copied onto '
+          'itself with REPLACE; this server does not',
+    );
+    expect(await disk.getBytes('kept.html'), [1, 2, 3]);
   });
 }
