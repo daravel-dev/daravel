@@ -15,6 +15,7 @@ final class MediaLibraryConfig implements ConfigSection {
     this.maxImagePixels = defaultMaxImagePixels,
     this.maxImageFrames = defaultMaxImageFrames,
     this.maxConcurrentConversions = defaultMaxConcurrentConversions,
+    this.checkNameMatchesContent = true,
   });
 
   /// The settings in `MEDIA_*`.
@@ -53,6 +54,10 @@ final class MediaLibraryConfig implements ConfigSection {
       maxConcurrentConversions: atLeastOne(
         'MEDIA_MAX_CONCURRENT_CONVERSIONS',
         defaultMaxConcurrentConversions,
+      ),
+      checkNameMatchesContent: env.boolean(
+        'MEDIA_CHECK_NAME_MATCHES_CONTENT',
+        true,
       ),
     );
   }
@@ -136,6 +141,16 @@ final class MediaLibraryConfig implements ConfigSection {
   /// With `serve --isolates=N` each isolate has its own count.
   final int maxConcurrentConversions;
 
+  /// Whether a file whose name and content disagree is refused when either
+  /// is a page or an XML document (SVG included), or the name is a
+  /// script's and the content neither text nor a script
+  /// (`MEDIA_CHECK_NAME_MATCHES_CONTENT`, true). Turned off, an image named
+  /// `y.html` is added and served as a page that runs script in the
+  /// application's origin, by a local public disk, which is served by name,
+  /// and by S3, which stores the type of the extension: only for files no
+  /// user can choose the name and content of.
+  final bool checkNameMatchesContent;
+
   @override
   String get key => 'media_library';
 
@@ -151,5 +166,6 @@ final class MediaLibraryConfig implements ConfigSection {
     'max_image_pixels': maxImagePixels,
     'max_image_frames': maxImageFrames,
     'max_concurrent_conversions': maxConcurrentConversions,
+    'check_name_matches_content': checkNameMatchesContent,
   };
 }
