@@ -20,6 +20,7 @@ export 'src/file_adder.dart'
         claimingFileAdder,
         fileTooBig,
         guardMimeType,
+        guardNameMatchesContent,
         shownUrl,
         streamingFileAdder;
 export 'src/interacts_with_media.dart';

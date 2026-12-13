@@ -395,9 +395,29 @@ void main() {
         // Left for the lifecycle rule; nothing else was written.
         expect(await s3.allFiles(), [upload.path]);
 
-        final media = await (await post.addMediaFromPresignedUpload(
-          upload.token,
-        )).toMediaCollection('files');
+        // A collection that takes any type still refuses a page under
+        // the name of an image.
+        await expectLater(
+          (await post.addMediaFromPresignedUpload(upload.token))
+              .toMediaCollection('files'),
+          throwsA(
+            isA<FileCannotBeAdded>().having(
+              (e) => e.message,
+              'message',
+              contains('`photo.jpg` is served as image/jpeg'),
+            ),
+          ),
+        );
+        expect(await mediaCount(), 0);
+
+        final page = await MediaLibrary.presignUpload(
+          fileName: 'page.html',
+          size: 100,
+          disk: 's3',
+        );
+        await s3.put(page.path, html);
+        final media = await (await post.addMediaFromPresignedUpload(page.token))
+            .toMediaCollection('files');
         expect(media.mimeType, 'text/html');
       });
     });
@@ -464,6 +484,50 @@ void main() {
               (e) => e.message,
               'message',
               contains('mime: text/html'),
+            ),
+          ),
+        );
+        expect(await mediaCount(), 0);
+        expect(await swapping.allFiles(), [upload.path]);
+
+        // Text replaced by text that starts as a page, under a name of no
+        // known type: the same type, still refused.
+        final readme = await MediaLibrary.presignUpload(
+          fileName: 'README',
+          size: 100,
+          disk: 's3',
+        );
+        swapping.beforeCopy = () =>
+            swapping.put(readme.path, utf8.encode('<p>hi</p>'));
+        await swapping.put(readme.path, utf8.encode('plain words'));
+        await expectLater(
+          (await post.addMediaFromPresignedUpload(readme.token))
+              .toMediaCollection('files'),
+          throwsA(
+            isA<FileCannotBeAdded>().having(
+              (e) => e.message,
+              'message',
+              contains('`README` is served as application/octet-stream'),
+            ),
+          ),
+        );
+        expect(await mediaCount(), 0);
+        await swapping.delete(readme.path);
+
+        // Another type the collection takes: the copy was stored with the
+        // type that was checked, not its own.
+        swapping.beforeCopy = () =>
+            swapping.put(upload.path, utf8.encode('plain text'));
+        await swapping.put(upload.path, photo);
+        await expectLater(
+          (await post.addMediaFromPresignedUpload(upload.token))
+              .toMediaCollection('files'),
+          throwsA(
+            isA<FileCannotBeAdded>().having(
+              (e) => e.message,
+              'message',
+              'The uploaded file changed while it was added: it was '
+                  'image/jpeg, it is text/plain.',
             ),
           ),
         );
