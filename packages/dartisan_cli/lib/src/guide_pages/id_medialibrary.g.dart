@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/medialibrary.md`.
 const String pageIdMedialibrary =
-    r'''<!-- source: medialibrary.md sha256:e4f471d8b32b -->
+    r'''<!-- source: medialibrary.md sha256:e9b0fecc99cf -->
 # Media library
 
 `daravel_medialibrary` melekatkan file ke model, seperti
@@ -115,7 +115,9 @@ membaca kembali gambar yang tersimpan untuk mengonversinya.
 `addMediaFromPath`, `addMediaFromDisk`, dan `addMediaFromStream` membaca
 sumbernya, beserta tipenya, saat `toMediaCollection` berjalan, bukan
 sebelumnya. `addMediaFromStream` membaca stream-nya sekali, dan menamai
-file-nya `text.txt`, seperti Spatie, kecuali diberi `fileName`. Ukurannya
+file-nya `text.txt`, seperti Spatie, kecuali diberi `fileName` (stream
+halaman, SVG, atau XML membutuhkannya: [pemeriksaan
+nama](#nama-dan-tipe-konten) menolaknya sebagai `text.txt`). Ukurannya
 baru diketahui setelah dibaca, jadi pembacaan berhenti begitu lebih dari
 `MEDIA_MAX_FILE_SIZE` byte masuk, lalu apa yang sudah ditulis dan barisnya
 dihapus; pemeriksaan `acceptsFile` collection berjalan setelah stream
@@ -133,9 +135,81 @@ File ditolak dengan `FileCannotBeAdded` bila ukurannya melebihi
 sudah diketahui), bila collection-nya tidak menerimanya, atau
 bila salah satu bagian namanya adalah ekstensi yang bisa dijalankan web
 server (`php`, `phtml`, `phar`, `cgi`, `jsp`, ...; termasuk `shell.php.jpg`),
-atau bila namanya kosong, `.`, atau `..` setelah dibersihkan.
+bila nama dan isinya tidak sepakat dan salah satunya berupa halaman atau
+dokumen XML (lihat di bawah), atau bila namanya kosong, `.`,
+atau `..` setelah dibersihkan.
 Nama file dibersihkan seperti Spatie: karakter kontrol dibuang, spasi serta
 `#`, `/`, `\` diganti `-`.
+
+### Nama dan tipe konten
+
+Tipe di `mime_type` dibaca dari isinya. Di tempat file disajikan,
+`Content-Type`-nya berasal dari salah satu dari keduanya:
+
+- **S3** menyimpan file asli, dan setiap konversi, dengan tipe yang dibaca
+  dari isinya, seperti Spatie mengisi `ContentType` (lihat
+  [Penyimpanan S3](s3.md#memakai-disk)). File yang ditambahkan dari bucket
+  yang sama disalin dengan tipe itu, bukan tipe sumbernya.
+- **Disk lokal** tidak punya tipe sendiri: web server di `public/storage`
+  (`dartisan storage:link`, seperti di Laravel) dan `Storage.response`
+  mengirim tipe dari nama file-nya.
+
+Karena itu halaman atau dokumen XML (termasuk SVG) hanya ditambahkan
+dengan nama bertipe sama, dan nama bertipe seperti itu hanya untuk isi
+seperti itu, apa pun yang diterima collection. Gambar bernama `y.html` (PNG
+bagi pemeriksaan isi, halaman bagi browser yang diberi tahu `text/html`),
+halaman bernama `y.jpg`, dan potongan HTML bernama `y.html` (teks bagi
+pemeriksaan isi: hanya `<!DOCTYPE html` atau `<html` yang dianggap
+halaman, dan SVG harus diawali `<svg` atau `<?xml`) ditolak dengan
+`FileCannotBeAdded`. Semua tipe XML dihitung satu: XML bernama `ride.gpx`
+ditambahkan sebagai `text/xml`.
+
+Setiap ekstensi pada nama dihitung, bukan hanya yang terakhir, karena
+Apache memberi tipe sebuah file dari setiap ekstensinya: `y.html.fr`,
+`y.html.foo`, dan `y.html.` ditolak untuk gambar seperti `y.html`, begitu
+pula `photo.svg.png`. Ekstensi yang dimaksud adalah yang dikenal Daravel
+(`mimeTypeOf`) dan ekstensi halaman, XML, dan script dari `mime.types`
+Debian (`.xhtm`, `.xsd`, ...). Isi yang diawali sesuatu yang dianggap
+markup oleh sniffer browser (`<p`, `<script`, `<!--`, `<svg`, ... setelah
+spasi), meski pemeriksaan isi membacanya sebagai biner (markup diikuti
+NUL), membutuhkan nama bertipe yang dikenal: server bisa tidak mengirim
+tipe untuk `README` atau `y.foo`, dan browser menebaknya sebagai halaman.
+
+Tipe yang dikenal Daravel belum tentu dikenal web server: `y.log` dan
+`y.conf` adalah `text/plain` bagi `mimeTypeOf`, dan tidak ada di
+`mime.types` Debian, sehingga Apache mengirimnya tanpa tipe dan browser
+menebak isinya. Beri server `public/storage` tipe default dan
+`X-Content-Type-Options: nosniff`: di nginx, `default_type
+application/octet-stream;` dan `add_header X-Content-Type-Options nosniff;`
+di `location`-nya (`add_header` di sana menggantikan setiap `add_header`
+yang akan diwarisi `location` itu dari blok `server`, jadi ulangi yang
+Anda perlukan); di Apache, `Header set X-Content-Type-Options nosniff`,
+dan `ForceType application/octet-stream` di dalam `<FilesMatch>` untuk
+nama tanpa ekstensi yang dikenal (`DefaultType` tidak berbuat apa pun
+sejak Apache 2.3). `Storage.response` sudah mengirim `nosniff`.
+
+Nama script (`.js`, `.mjs`) menerima teks, karena JavaScript adalah teks
+bagi pemeriksaan isi dan browser tidak menjalankan script yang dikirim
+kepadanya, hanya script yang disertakan sebuah halaman; gambar, PDF,
+arsip, halaman, atau XML dengan nama seperti itu ditolak. Meski begitu,
+teks bernama `.js` diterima, dan script yang disimpan di origin aplikasi
+sendiri memenuhi `script-src 'self'`: bersama injeksi HTML di tempat lain,
+ia mengalahkan Content Security Policy tersebut. Di tempat pengguna
+meng-upload, daftarkan tipe yang diterima collection (`acceptsMimeTypes`).
+Spatie menyerahkan semua ini pada validasi aplikasi, di mana rule `mimes`
+Laravel memeriksa isi dan rule `extensions`-nya memeriksa nama.
+
+`MEDIA_CHECK_NAME_MATCHES_CONTENT=false` mematikan pemeriksaan ini, untuk
+aplikasi yang penggunanya tidak pernah memilih nama sekaligus isi sebuah
+file. Dengan begitu gambar bernama `y.html` ditambahkan, dan disk publik
+lokal menyajikannya sebagai halaman yang menjalankan script di origin
+aplikasi; S3 tetap menyimpan tipe dari isinya.
+
+Collection yang menerima `image/svg+xml` atau `text/html` tetap membuat
+file seperti itu disajikan inline, dan SVG atau halaman dari disk publik
+bisa menjalankan script di origin aplikasi: sajikan dari domain lain, atau
+sebagai lampiran (`Storage.download`, temporary URL dengan
+`responseContentDisposition`).
 
 ### Dari URL
 
@@ -155,7 +229,8 @@ sendiri (SSRF):
   mengizinkan `http://`. Skema lain ditolak dengan `InvalidUrl` dan pesan
   Spatie; begitu pula URL dengan nama pengguna atau password, URL tanpa
   host, host numerik yang tidak ditulis sebagai alamat IP (`2130706433`,
-  `0x7f.1`, `127.1`), dan port di luar 1 sampai 65535. Port lain apa pun
+  `0x7f.1`, `127.1`), alamat IPv6 dengan zone id (`[fe80::1%25eth0]`), dan
+  port di luar 1 sampai 65535. Port lain apa pun
   diizinkan, seperti di Spatie. Spasi di sekitar URL diabaikan.
 - Host di-resolve sebelum koneksi dibuka, dan ditolak bila salah satu
   alamatnya bukan alamat publik: loopback, rentang privat, link-local
@@ -211,8 +286,10 @@ yang sampai.
 File diberi nama seperti Spatie menamainya, kecuali diberi `fileName`:
 segmen terakhir path URL, di-decode (`+` menjadi spasi), `file` bila
 kosong, dan bila tidak mengandung `.`, ditambah `.` dan subtipe tipenya
-(`photo.jpeg` untuk JPEG). Nama yang kosong, `.`, atau `..` setelah
-dibersihkan ditolak, seperti untuk file mana pun.
+(`photo.jpeg` untuk JPEG). Dengan begitu SVG dinamai `logo.svg+xml`, nama
+bertipe yang tidak dikenal, yang ditolak [pemeriksaan
+nama](#nama-dan-tipe-konten): beri `fileName`. Nama yang kosong, `.`, atau
+`..` setelah dibersihkan ditolak, seperti untuk file mana pun.
 
 ### Langsung ke S3
 
@@ -297,8 +374,9 @@ untuk keduanya. `toMediaCollection` lalu:
   `FileCannotBeAdded`. Ini membutuhkan unique index pada `media.uuid`
   dari migration Daravel dan Spatie: tabel yang dibuat tanpanya tidak
   punya penjagaan seperti itu terhadap dua request sekaligus. Tabel yang
-  di-upgrade dari Spatie v7 tidak memilikinya (upgrade v8 menambahkan
-  `uuid` sebagai `char(36)` nullable tanpa index): tambahkan unique index
+  di-upgrade dari Spatie v7 biasanya tidak memilikinya (upgrade v8
+  menambahkan `uuid` sebagai `char(36)` nullable tanpa index): tambahkan
+  unique index
   pada `media.uuid` sebelum memakai upload langsung. Setelah
   media itu dihapus,
   UUID-nya bebas lagi, dan sampai token kedaluwarsa, file yang dikirim
@@ -307,9 +385,12 @@ untuk keduanya. `toMediaCollection` lalu:
   dari `size` atau `MEDIA_MAX_FILE_SIZE`, atau tipe (dibaca dari isinya,
   tidak pernah dari nama atau header) yang tidak diterima collection,
   ditolak;
-- menyalinnya ke path media dan memeriksa salinannya dengan cara yang
-  sama, karena form masih berlaku dan file yang di-stage bisa diganti di
-  antaranya; lalu menghapus file yang di-stage dan menjalankan atau
+- menyalinnya ke path media, disimpan dengan tipe yang dibaca dari isi
+  file yang di-stage (objek yang di-stage memiliki tipe dari form-nya),
+  dan memeriksa salinannya dengan cara yang sama, karena form masih
+  berlaku dan file yang di-stage bisa diganti di antaranya: salinan
+  bertipe lain ditolak, karena disimpan dengan tipe yang diperiksa
+  sebelumnya; lalu menghapus file yang di-stage dan menjalankan atau
   mengantrekan konversinya.
 
 Penolakan tidak meninggalkan baris maupun file media. File yang di-stage
@@ -529,6 +610,7 @@ sedang berjalan.
 | `MEDIA_DOWNLOADER_CONNECT_TIMEOUT` | `10` | Detik untuk membuka tiap koneksi `addMediaFromUrl`, termasuk handshake TLS-nya |
 | `MEDIA_DOWNLOADER_TIMEOUT` | `30` | Detik yang boleh dipakai satu unduhan `addMediaFromUrl` seluruhnya |
 | `MEDIA_TEMPORARY_URL_DEFAULT_LIFETIME` | `5` | Menit berlakunya `media.temporaryUrl()` tanpa `expiration` |
+| `MEDIA_CHECK_NAME_MATCHES_CONTENT` | `true` | Menolak file yang nama dan isinya tidak sepakat bila salah satunya halaman atau XML ([Nama dan tipe konten](#nama-dan-tipe-konten)) |
 
 ## Media Laravel
 

@@ -41,6 +41,14 @@ final class FakeS3 {
   final Map<String, ({Uint8List bytes, DateTime modified, String type})>
   objects = {};
   final Map<String, Map<int, Uint8List>> _uploads = {};
+
+  /// The `Content-Type` and `x-amz-acl` a multipart upload was started
+  /// with, which its object gets on completion.
+  final Map<String, ({String type, String? acl})> _uploadHeaders = {};
+
+  /// The canned ACL of each object (`x-amz-acl`, or a form's `acl`),
+  /// `null` for the bucket's default (private).
+  final Map<String, String?> acls = {};
   var _uploadIds = 0;
 
   /// `METHOD path?query` of every request, in order.
@@ -104,6 +112,11 @@ final class FakeS3 {
         case ('POST', false) when query.containsKey('uploads'):
           final id = 'upload-${++_uploadIds}';
           _uploads[id] = {};
+          _uploadHeaders[id] = (
+            type:
+                request.headers.value('content-type') ?? 'binary/octet-stream',
+            acl: request.headers.value('x-amz-acl'),
+          );
           return await _xml(
             response,
             '<InitiateMultipartUploadResult><Key>${xmlEscape(key)}</Key>'
@@ -148,10 +161,12 @@ final class FakeS3 {
           return await response.close();
         case ('DELETE', false) when query.containsKey('uploadId'):
           _uploads.remove(query['uploadId']);
+          _uploadHeaders.remove(query['uploadId']);
           response.statusCode = 204;
           return await response.close();
         case ('DELETE', false):
           objects.remove(key);
+          acls.remove(key);
           response.statusCode = 204;
           return await response.close();
       }
@@ -329,6 +344,7 @@ final class FakeS3 {
       modified: DateTime.now().toUtc(),
       type: fields['content-type'] ?? 'binary/octet-stream',
     );
+    acls[fields['key']!] = fields['acl'];
     response.statusCode = 204;
     return response.close();
   }
@@ -355,11 +371,28 @@ final class FakeS3 {
       if (object == null) {
         return _error(response, 404, 'NoSuchKey', 'No such key.');
       }
+      // As S3: the metadata (Content-Type among it) is the source's unless
+      // the copy replaces it, and an object is copied onto itself only to
+      // replace it. The ACL is never copied: the request's, else private.
+      final replace =
+          request.headers.value('x-amz-metadata-directive') == 'REPLACE';
+      if (from == key && !replace) {
+        return _error(
+          response,
+          400,
+          'InvalidRequest',
+          'This copy request is illegal because it is trying to copy an '
+              "object to itself without changing the object's metadata.",
+        );
+      }
       objects[key] = (
         bytes: object.bytes,
         modified: DateTime.now().toUtc(),
-        type: object.type,
+        type: replace
+            ? request.headers.value('content-type') ?? 'binary/octet-stream'
+            : object.type,
       );
+      acls[key] = request.headers.value('x-amz-acl');
       return _xml(response, '<CopyObjectResult></CopyObjectResult>');
     }
     final length = request.headers.value('content-length');
@@ -371,6 +404,7 @@ final class FakeS3 {
       modified: DateTime.now().toUtc(),
       type: request.headers.value('content-type') ?? 'binary/octet-stream',
     );
+    acls[key] = request.headers.value('x-amz-acl');
     return response.close();
   }
 
@@ -382,7 +416,8 @@ final class FakeS3 {
     HttpRequest request,
   ) {
     final parts = _uploads.remove(uploadId);
-    if (parts == null) {
+    final headers = _uploadHeaders.remove(uploadId);
+    if (parts == null || headers == null) {
       return _error(response, 404, 'NoSuchUpload', 'No such upload.');
     }
     final numbers = xmlValues(utf8.decode(body), 'PartNumber').map(int.parse);
@@ -393,8 +428,9 @@ final class FakeS3 {
     objects[key] = (
       bytes: all.takeBytes(),
       modified: DateTime.now().toUtc(),
-      type: 'binary/octet-stream',
+      type: headers.type,
     );
+    acls[key] = headers.acl;
     return _xml(
       response,
       '<CompleteMultipartUploadResult><Key>${xmlEscape(key)}</Key>'

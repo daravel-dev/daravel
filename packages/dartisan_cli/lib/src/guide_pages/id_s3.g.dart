@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/s3.md`.
-const String pageIdS3 = r'''<!-- source: s3.md sha256:391772d4565d -->
+const String pageIdS3 = r'''<!-- source: s3.md sha256:884c3cce8c99 -->
 # Penyimpanan S3
 
 Container di Cloud Run, Fargate, Kubernetes, atau Fly.io kehilangan disk-nya
@@ -82,7 +82,32 @@ final files = await Storage.disk('s3').allFiles('reports');
 <!-- /include -->
 
 Objek disimpan dengan `Content-Type` sesuai ekstensinya, sehingga browser
-yang membuka URL-nya langsung menampilkannya. Direktori adalah prefix key;
+yang membuka URL-nya langsung menampilkannya. `putWithOptions`,
+`putStreamWithOptions`, dan `copyWithOptions` menyimpan tipe lain, seperti
+`put($path, $contents, ['ContentType' => ...])` di Laravel:
+
+```dart
+await Storage.disk('s3').putWithOptions(
+  'uploads/$id',
+  bytes,
+  const DiskWriteOptions(contentType: 'image/png'),
+);
+```
+
+Method itu bisa dipakai di setiap `Disk`: disk yang tidak menyimpan metadata
+seperti itu (disk lokal, `Storage.fake()`) hanya menulis byte-nya, seperti
+adapter lokal Flysystem mengabaikan `mimetype`; `storesWriteOptions`
+memberi tahu yang mana (sebuah `WriteOptionsDisk`). `copy` mempertahankan
+`Content-Type` dan metadata lain dari sumbernya. `copyWithOptions` dengan
+content type menggantinya (directive `REPLACE` S3, sehingga `Cache-Control`
+dan `x-amz-meta-*` sumbernya tidak ikut), dan ke path yang sama mengubah
+tipe objek di tempatnya, yang juga mengubah ACL-nya menjadi ACL disk dan
+membuang `Cache-Control` dan `x-amz-meta-*`-nya (copy Flysystem tidak
+melakukan apa pun bila sumber dan tujuannya sama). Dengan cara mana pun,
+salinannya mendapat ACL disk. [Media library](medialibrary.md#nama-dan-tipe-konten) menyimpan
+setiap file dengan tipe yang dibaca dari isinya.
+
+Direktori adalah prefix key;
 `makeDirectory` menulis objek kosong `dir/` seperti yang ditulis Laravel,
 dan kedua framework melihat pohon yang sama. `append` membaca objek lalu
 menulisnya kembali, karena S3 tidak bisa menambahkan isi ke objek.
