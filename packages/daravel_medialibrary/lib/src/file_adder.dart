@@ -18,6 +18,103 @@ final class FileCannotBeAdded extends DaravelException {
   FileCannotBeAdded(super.message);
 }
 
+/// Thrown when a file's type, read from its content, is not one of the
+/// types allowed (Spatie's `MimeTypeNotAllowed`).
+final class MimeTypeNotAllowed extends FileCannotBeAdded {
+  /// A file of [mimeType] where only [allowedMimeTypes] are allowed.
+  MimeTypeNotAllowed(this.mimeType, this.allowedMimeTypes)
+    : super(
+        'File has a mime type of $mimeType, while only '
+        '${allowedMimeTypes.join(', ')} are allowed',
+      );
+
+  /// The type read from the file's content.
+  final String mimeType;
+
+  /// The types that were allowed.
+  final List<String> allowedMimeTypes;
+}
+
+/// Thrown by `addMediaFromUrl` when the file cannot be downloaded
+/// (Spatie's `UnreachableUrl`).
+///
+/// [message] is Spatie's, with the URL as it was given but without a user
+/// name, password, query or fragment, which may hold secrets. [reason]
+/// says why, for the application's logs; neither names an address the
+/// host resolved to.
+final class UnreachableUrl extends FileCannotBeAdded {
+  /// [url] could not be downloaded, for [reason].
+  UnreachableUrl(String url, this.reason)
+    : super('Url `${shownUrl(url)}` cannot be reached');
+
+  /// Why the URL could not be downloaded: `the host was not found`, `the
+  /// host has an address that is not public`, `the server answered with
+  /// status 404`, `it took longer than 30 s`, ...
+  final String reason;
+}
+
+/// Thrown by `addMediaFromUrl` for a URL it does not download at all
+/// (Spatie's `InvalidUrl`): not `http://` or `https://`, `http://` when
+/// it is not allowed, with a user name or password, without a host, or
+/// with a numeric host that is not an IP address written out.
+///
+/// The URL is repeated without a user name, password, query or fragment.
+final class InvalidUrl extends DaravelException {
+  /// [url] is not downloaded: [because].
+  InvalidUrl(String url, String because)
+    : super('Could not add `${shownUrl(url)}` because $because');
+
+  /// Spatie's message: [url] does not start with `http://` or `https://`.
+  InvalidUrl.doesNotStartWithProtocol(String url)
+    : this(url, 'it does not start with either `http://` or `https://`');
+}
+
+/// [url] without a user name, password, query or fragment, to repeat in a
+/// message: its scheme, host, port and path as `Uri` reads them. When
+/// `Uri` cannot read it, or reads no host in it, nothing after its scheme
+/// is shown (`https://…`, `https:…`), as a user name or password may be
+/// where it fails. Not exported.
+String shownUrl(String url) {
+  final text = url.trim();
+  final uri = Uri.tryParse(text);
+  if (uri == null) {
+    final scheme = RegExp(r'^[A-Za-z][A-Za-z0-9+.-]*:(//)?')
+        .matchAsPrefix(text);
+    return '${scheme?[0] ?? ''}…';
+  }
+  if (!uri.hasAuthority) {
+    // `https:user:pw@h/` reads as a path: show the scheme only, and a path
+    // without a scheme only when it holds no `@`.
+    if (uri.hasScheme) {
+      return '${uri.scheme}:…';
+    }
+    return uri.path.contains('@') ? '…' : uri.path;
+  }
+  final host = uri.host.contains(':') ? '[${uri.host}]' : uri.host;
+  return '${uri.hasScheme ? '${uri.scheme}:' : ''}'
+      '${uri.hasAuthority ? '//$host${uri.hasPort ? ':${uri.port}' : ''}' : ''}'
+      '${uri.path}';
+}
+
+/// Refuses [mimeType] with [MimeTypeNotAllowed] when [allowed] is not empty
+/// and holds neither it nor its `type/*`, as Laravel's `mimetypes` rule
+/// Spatie checks with. Not exported.
+void guardMimeType(String mimeType, List<String> allowed) {
+  if (allowed.isEmpty ||
+      allowed.contains(mimeType) ||
+      allowed.contains('${mimeType.split('/').first}/*')) {
+    return;
+  }
+  throw MimeTypeNotAllowed(mimeType, allowed);
+}
+
+/// Spatie's `FileIsTooBig` message, for a file of [size] bytes over [max].
+/// Not exported.
+FileCannotBeAdded fileTooBig(int size, int max) => FileCannotBeAdded(
+  'File has a size of ${humanReadableFileSize(size)} which is greater than '
+  'the maximum allowed ${humanReadableFileSize(max)}',
+);
+
 /// Adds a file to a model (Spatie's `FileAdder`); finish with
 /// [toMediaCollection].
 ///
@@ -48,7 +145,8 @@ final class FileAdder {
        _mediaName = _withoutExtension(fileName),
        _open = null,
        _sourceDisk = null,
-       _sourcePath = null;
+       _sourcePath = null,
+       _release = null;
 
   FileAdder._source(
     this._subject, {
@@ -58,6 +156,7 @@ final class FileAdder {
     required Stream<List<int>> Function() this._open,
     this._sourceDisk,
     this._sourcePath,
+    this._release,
   }) : _fileName = fileName,
        _mediaName = _withoutExtension(fileName),
        _read = null;
@@ -77,6 +176,10 @@ final class FileAdder {
   /// media goes to the same disk.
   final String? _sourceDisk;
   final String? _sourcePath;
+
+  /// Frees the source once [toMediaCollection] is done with it, stored or
+  /// not (a download's connection).
+  final Future<void> Function()? _release;
   String _mediaName;
   Map<String, Object?> _customProperties = const {};
   Map<String, Object?> _manipulations = const {};
@@ -126,6 +229,14 @@ final class FileAdder {
     String collection = 'default',
     String? disk,
   ]) async {
+    try {
+      return await _store(collection, disk);
+    } finally {
+      await _release?.call();
+    }
+  }
+
+  Future<Media> _store(String collection, String? disk) async {
     if (!_subject.exists) {
       throw StateError(
         'Save the ${_subject.runtimeType} before adding media to it.',
@@ -134,11 +245,7 @@ final class FileAdder {
     final config = MediaLibrary.config;
     final knownSize = _size;
     if (knownSize != null && knownSize > config.maxFileSize) {
-      throw FileCannotBeAdded(
-        'File has a size of ${humanReadableFileSize(knownSize)} which is '
-        'greater than the maximum allowed '
-        '${humanReadableFileSize(config.maxFileSize)}',
-      );
+      throw fileTooBig(knownSize, config.maxFileSize);
     }
     final fileName = sanitizeFileName(
       _fileName,
@@ -151,12 +258,12 @@ final class FileAdder {
     final copyOnDisk =
         sourceDisk != null && Storage.disk(sourceDisk).name == target.name;
     var mimeType = _mimeType;
-    _Sniffed? sniffed;
+    Sniffed? sniffed;
     if (mimeType == null) {
       if (copyOnDisk) {
         mimeType = detectMimeType(await _header(_open!()));
       } else {
-        sniffed = await _Sniffed.read(_open!());
+        sniffed = await Sniffed.read(_open!());
         mimeType = detectMimeType(sniffed.header);
       }
     }
@@ -336,12 +443,20 @@ final class FileAdder {
 
 /// Spatie's `defaultSanitizer()`: removes control characters, turns spaces
 /// into `-` and `#`, `/`, `\` into `-`; then refuses a name with a
-/// [disallowed] extension in any segment (`shell.php.jpg` included).
+/// [disallowed] extension in any segment (`shell.php.jpg` included), and
+/// one that is empty, `.` or `..` once cleaned.
 String sanitizeFileName(String fileName, {List<String> disallowed = const []}) {
   final sanitized = fileName
       .replaceAll(RegExp(r'\p{C}+', unicode: true), '')
       .replaceAll(RegExp(r'\p{Z}', unicode: true), '-')
       .replaceAll(RegExp(r'[#/\\]'), '-');
+  if (sanitized.isEmpty || sanitized == '.' || sanitized == '..') {
+    // It would name the media's directory, or the one above it.
+    throw FileCannotBeAdded(
+      'The file name `$fileName` (sanitized to `$sanitized`) is not a file '
+      'name.',
+    );
+  }
   final segments = sanitized.toLowerCase().split('.').skip(1);
   for (final segment in segments) {
     if (disallowed.contains(segment)) {
@@ -357,7 +472,8 @@ String sanitizeFileName(String fileName, {List<String> disallowed = const []}) {
 /// A [FileAdder] reading [open]'s stream once, when the media is stored.
 /// [size] and [mimeType] are read from the stream when null. A file of
 /// [sourceDisk] at [sourcePath] is copied on that disk when the media goes
-/// there. Not exported: `InteractsWithMedia` makes these.
+/// there. [release] runs when `toMediaCollection` is done, whether or not
+/// it stored the file. Not exported: `InteractsWithMedia` makes these.
 FileAdder streamingFileAdder(
   InteractsWithMedia subject, {
   required String fileName,
@@ -366,6 +482,7 @@ FileAdder streamingFileAdder(
   String? mimeType,
   String? sourceDisk,
   String? sourcePath,
+  Future<void> Function()? release,
 }) => FileAdder._source(
   subject,
   fileName: fileName,
@@ -374,19 +491,22 @@ FileAdder streamingFileAdder(
   open: open,
   sourceDisk: sourceDisk,
   sourcePath: sourcePath,
+  release: release,
 );
 
 /// A stream whose first [UploadedFile.headerLength] bytes were read to
-/// detect its type; [stream] replays them, then reads on.
-final class _Sniffed {
-  _Sniffed._(this.header, this._chunks, this._rest);
+/// detect its type; [stream] replays them, then reads on. Not exported.
+final class Sniffed {
+  Sniffed._(this.header, this._chunks, this._rest);
 
+  /// The first bytes, at most [UploadedFile.headerLength].
   final Uint8List header;
   final List<List<int>> _chunks;
   final StreamIterator<List<int>> _rest;
   bool _listened = false;
 
-  static Future<_Sniffed> read(Stream<List<int>> source) async {
+  /// Reads the first bytes of [source]; the rest waits for [stream].
+  static Future<Sniffed> read(Stream<List<int>> source) async {
     final rest = StreamIterator(source);
     final chunks = <List<int>>[];
     var length = 0;
@@ -407,7 +527,7 @@ final class _Sniffed {
       }
       header.add(chunk.length <= room ? chunk : chunk.sublist(0, room));
     }
-    return _Sniffed._(header.takeBytes(), chunks, rest);
+    return Sniffed._(header.takeBytes(), chunks, rest);
   }
 
   /// The whole source, its first bytes included; it can be listened to

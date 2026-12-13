@@ -93,7 +93,8 @@ unknown post is a 404 and a `cover` that is missing or not an image a
 
 `addMediaFromBytes(bytes, fileName: ...)`, `addMediaFromPath(path)`,
 `addMediaFromDisk(path, disk: ...)`, `addMediaFromStream(stream,
-fileName: ...)` and `addMediaFromBase64(data)` add files from elsewhere.
+fileName: ...)`, `addMediaFromBase64(data)` and `addMediaFromUrl(url)`
+add files from elsewhere.
 `toMediaCollection(collection, disk)` stores the file on the collection's
 disk (`useDisk('s3')`), else on `MEDIA_DISK`.
 
@@ -116,17 +117,95 @@ deletes them too. `addMediaFromBase64(data, allowedMimeTypes: ...,
 fileName: ...)` takes base64 with or without a data URI
 (`data:image/png;base64,...`), refuses data that is not canonical base64
 as Spatie does (`Invalid base64 data provided`) and, given
-`allowedMimeTypes`, a type read from the content that is not one of them.
-Its file is named `file` with the extension of that type unless given a
-`fileName` (Spatie's is the name of its temporary file).
+`allowedMimeTypes`, a type read from the content that is not one of them
+(`MimeTypeNotAllowed`; `image/*` allows every image type, as Laravel's
+`mimetypes` rule). Its file is named `file` with the extension of that
+type unless given a `fileName` (Spatie's is the name of its temporary
+file).
 
 A file is refused with `FileCannotBeAdded` when it is larger than
 `MEDIA_MAX_FILE_SIZE` (10 MiB; before anything is written when its size is
 known), when its collection does not accept it, or
 when any part of its name is an extension a web server may run (`php`,
-`phtml`, `phar`, `cgi`, `jsp`, ...; `shell.php.jpg` included). File names
+`phtml`, `phar`, `cgi`, `jsp`, ...; `shell.php.jpg` included), or when
+its name is empty, `.` or `..` once cleaned. File names
 are cleaned as Spatie cleans them: control characters removed, spaces and
 `#`, `/`, `\` turned into `-`.
+
+### From a URL
+
+```dart
+final media = await (await post.addMediaFromUrl(
+  'https://cdn.example.com/photos/holiday.jpg',
+  allowedMimeTypes: ['image/jpeg', 'image/png'],
+)).toMediaCollection('photos');
+```
+
+`addMediaFromUrl(url, allowedMimeTypes: ..., fileName: ...)` downloads a
+file, as Spatie's `addMediaFromUrl()`, and guards the request so that a URL
+a user gives cannot reach the application's own network (SSRF):
+
+- Only `https://`, unless `MEDIA_DOWNLOADER_ALLOW_HTTP=true` allows
+  `http://` too. Another scheme is refused with `InvalidUrl` and Spatie's
+  message; so are a URL with a user name or password, one without a host,
+  a numeric host not written as an IP address (`2130706433`, `0x7f.1`,
+  `127.1`) and a port outside 1 to 65535. Any other port is allowed, as
+  Spatie allows it. White space around the URL is ignored.
+- The host is resolved before connecting, and refused when any of its
+  addresses is not public: loopback, the private ranges, link-local
+  (`169.254.169.254`, the cloud metadata service, included), carrier-grade
+  NAT `100.64.0.0/10`, the IETF, documentation, benchmarking and 6to4
+  relay ranges, multicast, `240.0.0.0/4` and broadcast; for IPv6, every
+  address outside global unicast `2000::/3` (`::`, `::1`, `fc00::/7`,
+  `fe80::/10`, `ff00::/8` among them) or in its IETF and documentation
+  ranges, and IPv6 addresses that wrap such an IPv4 address
+  (`::ffff:10.0.0.1`, `::ffff:0:10.0.0.1`, NAT64 `64:ff9b::/96`, 6to4).
+- The connection goes to the addresses that were checked, without
+  resolving the name again, so DNS cannot answer with another address in
+  between. Over TLS the certificate is checked for the host name, which is
+  also sent as SNI and in the `Host` header. A connection that fails, is
+  refused or runs out of time is closed, its TLS handshake included.
+- Redirects are followed, at most 5 as Guzzle (and so Spatie's
+  `HttpFacadeDownloader`), each checked as the first URL; `https://` to
+  `http://` only when `http://` is allowed.
+- No proxy from the environment is used and no compression is asked for;
+  a response with a `Content-Encoding` other than `identity` is refused, so
+  nothing is decompressed.
+
+A host that is not found or not public, a refused redirect, a status
+other than 2xx, a compressed response, a failed connection or TLS
+handshake, and a download that takes longer than `MEDIA_DOWNLOADER_TIMEOUT`
+(30 s, from the call to the end of the body; each connection and its TLS
+handshake get `MEDIA_DOWNLOADER_CONNECT_TIMEOUT`, 10 s) throw
+`UnreachableUrl`, a
+`FileCannotBeAdded`. Its message is Spatie's (``Url `...` cannot be
+reached``) with the URL as given but without its query, fragment, user
+name or password, which may hold secrets; its `reason` tells why (`the
+host has an address that is not public`, `the server answered with status
+404`, ...) for the logs. Neither names an address the host resolved to,
+and the media library logs nothing of it.
+
+`addMediaFromUrl` returns once the answer is in and its first 64 KiB are
+read. The type is read from them, never from `Content-Type`, and checked
+against `allowedMimeTypes` (`MimeTypeNotAllowed`). `image/*` takes
+`image/svg+xml` too, and an SVG served inline from a public disk can run
+script in the application's origin: list the image types you want, or
+serve such files as attachments. A `Content-Length` over
+`MEDIA_MAX_FILE_SIZE` is refused before the body is read; the rest is
+streamed to the disk by `toMediaCollection`, which stops reading, and
+deletes what it wrote and the row, as soon as more than
+`MEDIA_MAX_FILE_SIZE` bytes arrive. Call `toMediaCollection` right away:
+the time limit runs from `addMediaFromUrl`, and the connection is closed
+when `toMediaCollection` is done. A response with neither a
+`Content-Length` nor chunked encoding ends when its connection does, so
+it cannot be told apart from one cut short: such a file is stored as far
+as it arrived.
+
+The file is named as Spatie names it, unless given a `fileName`: the last
+segment of the URL's path, decoded (`+` is a space), `file` when it is
+empty, and when it has no `.`, a `.` and the subtype of its type
+(`photo.jpeg` for a JPEG). A name that is empty, `.` or `..` once cleaned
+is refused, as it is for any file.
 
 ## Reading and deleting
 
@@ -319,6 +398,9 @@ own, so N isolates can run 2 x N conversions at once.
 | `QUEUE_CONVERSIONS_BY_DEFAULT` | `true` | Queue conversions that do not say `nonQueued()` |
 | `MEDIA_PREFIX` | none | A directory in front of every media directory |
 | `MEDIA_VERSION_URLS` | `false` | Appends `?v=<updated_at>` to URLs |
+| `MEDIA_DOWNLOADER_ALLOW_HTTP` | `false` | `addMediaFromUrl` downloads `http://` URLs too |
+| `MEDIA_DOWNLOADER_CONNECT_TIMEOUT` | `10` | Seconds to open each connection of `addMediaFromUrl`, its TLS handshake included |
+| `MEDIA_DOWNLOADER_TIMEOUT` | `30` | Seconds a download of `addMediaFromUrl` may take in all |
 
 ## Laravel media
 
