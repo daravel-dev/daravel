@@ -35,7 +35,8 @@ extension S3ApplicationBuilder on ApplicationBuilder {
 }
 
 /// Presigned URLs on any [Disk], as Laravel's `Storage::disk('s3')`
-/// offers them. An [S3Disk] signs them; a `Storage.fake()` disk returns a
+/// offers them. A [TemporaryUrlDisk] or [TemporaryUploadDisk] answers
+/// them: an [S3Disk] signs them, a `Storage.fake()` disk returns a
 /// placeholder URL so code that hands them out can be tested; any other
 /// disk throws [StorageException].
 extension S3TemporaryUrls on Disk {
@@ -46,13 +47,12 @@ extension S3TemporaryUrls on Disk {
     String? responseContentType,
     String? responseContentDisposition,
   }) => switch (this) {
-    final S3Disk s3 => s3.temporaryUrl(
+    final TemporaryUrlDisk disk => disk.temporaryUrl(
       path,
       expiration: expiration,
       responseContentType: responseContentType,
       responseContentDisposition: responseContentDisposition,
     ),
-    final MemoryDisk fake => _fakeUrl(fake, path, expiration),
     _ => throw StorageException(
       'Disk [$name] does not support temporary URLs.',
     ),
@@ -65,16 +65,11 @@ extension S3TemporaryUrls on Disk {
     String? contentType,
     int? contentLength,
   }) => switch (this) {
-    final S3Disk s3 => s3.temporaryUploadUrl(
+    final TemporaryUploadDisk disk => disk.temporaryUploadUrl(
       path,
       expiration: expiration,
       contentType: contentType,
       contentLength: contentLength,
-    ),
-    final MemoryDisk fake => S3PresignedRequest(
-      'PUT',
-      _fakeUrl(fake, path, expiration),
-      {'content-type': ?contentType},
     ),
     _ => throw StorageException(
       'Disk [$name] does not support temporary upload URLs.',
@@ -89,25 +84,19 @@ extension S3TemporaryUrls on Disk {
     int minSize = 0,
     String? contentType,
     String? contentTypePrefix,
+    String? visibility,
   }) => switch (this) {
-    final S3Disk s3 => s3.temporaryUploadForm(
+    final TemporaryUploadDisk disk => disk.temporaryUploadForm(
       path,
       expiration: expiration,
       maxSize: maxSize,
       minSize: minSize,
       contentType: contentType,
       contentTypePrefix: contentTypePrefix,
+      visibility: visibility,
     ),
-    final MemoryDisk fake => S3PresignedPost(_fakeUrl(fake, path, expiration), {
-      'key': path,
-      'Content-Type': ?contentType,
-    }),
     _ => throw StorageException(
       'Disk [$name] does not support temporary upload forms.',
     ),
   };
-
-  static String _fakeUrl(MemoryDisk disk, String path, DateTime expiration) =>
-      '${disk.url(path)}?expiration='
-      '${expiration.toUtc().millisecondsSinceEpoch ~/ 1000}';
 }
