@@ -7,6 +7,8 @@ import 'dart:math';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import 'support/free_port.dart';
+
 /// Set per isolate when its application is built: a new value after each
 /// restart.
 final String bootId = '${Random().nextInt(1 << 32)}';
@@ -88,13 +90,6 @@ Application nullHookApp() => hookBase().withSupervisorHook((app, supervisor) {
   hooked = supervisor;
   return null;
 }).create();
-
-Future<int> freePort() async {
-  final socket = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
-  final port = socket.port;
-  await socket.close();
-  return port;
-}
 
 void main() {
   late int port;
