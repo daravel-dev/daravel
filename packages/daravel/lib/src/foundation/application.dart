@@ -380,6 +380,7 @@ final class Application {
     final auth = AuthManager(
       config.section<AuthConfig>(),
       appKey: env.maybeString('APP_KEY'),
+      onConfigWarning: (message) => logger.warning('Config: $message'),
       // A revoked JWT is refused on every isolate (and every machine with
       // a shared store), not only on the one that handled the logout.
       // In memory (the `memory` or `process` store), the ids get a store of

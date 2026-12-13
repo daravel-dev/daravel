@@ -152,6 +152,64 @@ JWT_LEEWAY=0                        # seconds, tymon's leeway
 A token Laravel issued then signs the same user in on Daravel and the
 other way round; a `prv` for another model class is refused.
 
+### Rotating the HS256 secret
+
+New tokens are signed with the secret in use (`JWT_SECRET`, or `APP_KEY`
+without it). A secret of before a rotation verifies the tokens it signed,
+and never signs, once it is listed in `JWT_PREVIOUS_SECRETS` (comma
+separated), whichever of the two the guard signs with:
+
+```dotenv
+JWT_SECRET=<the new secret>
+JWT_PREVIOUS_SECRETS=<the old secret>
+```
+
+`APP_PREVIOUS_KEYS` is not read: an old `APP_KEY` kept there so that
+`Crypt` still decrypts, perhaps one rotated out after it leaked, verifies
+no JWT. To rotate an `APP_KEY` that a JWT guard signs with, and keep its
+users signed in, generate the new key, put the old one in
+`APP_PREVIOUS_KEYS` for `Crypt` and signed URLs, and in
+`JWT_PREVIOUS_SECRETS` too:
+
+```dotenv
+APP_KEY=<the new key>
+APP_PREVIOUS_KEYS=<the old key>
+JWT_PREVIOUS_SECRETS=<the old key>   # as written, base64: included
+```
+
+A previous secret is written as the secret is, text or `base64:`
+followed by its bytes, so an old `APP_KEY` listed as written gives the
+bytes the guard signed with. Spaces around an entry are ignored, and a
+secret that holds a comma is listed in its `base64:` form. A guard that
+moves from `APP_KEY` to a `JWT_SECRET` of its own lists the `APP_KEY` the
+same way. Once the tokens a previous secret signed have expired
+(`JWT_TTL`), remove it: from then on, a token it signed is refused. The
+list is not read with `JWT_ALGO=EdDSA`.
+
+A previous secret verifies a token whatever `kid` its header holds, so
+`JWT_KID` may stay, change, appear or go at the rotation: the tokens
+signed before still verify, and the new ones carry the `JWT_KID` of now.
+A `kid` chooses the keys a token is checked against and proves nothing,
+since a token without one is checked against all of them.
+
+HMAC pads a key with zero bytes up to its block size, so a key of zero
+bytes only, such as the placeholder `base64:AAAA...A=`, is the empty key,
+which anybody can sign with. The secret in use must be at least 32 bytes
+and keep at least 16 of them once its trailing zero bytes are removed, or
+the boot stops with a `ConfigException`. A previous secret that would not
+do as the secret in use (shorter, mostly zero bytes, malformed base64
+after `base64:`) is skipped, and the boot logs a warning that names its
+position in the list, never its value; blank entries are skipped without
+one.
+
+A codec of your own handles a `kid` the same way: `JwtCodec(keys:
+[current], previousKeys: [old])` signs with `current` and verifies with
+both. A previous key without a `kid` is tried whatever `kid` a token
+holds; one with a `kid`, for the tokens of that `kid` and those without
+one. The length rules above are the guard's: such a codec only gets the
+refusal of `HmacJwtKey`, which throws for a secret that is empty or all
+zero bytes.
+
 ## Hashing
 
 `Hash.make` / `Hash.check` run in compute isolates. Drivers: `bcrypt`
