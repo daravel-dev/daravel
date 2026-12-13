@@ -10,6 +10,7 @@ import 'package:daravel_mcp/daravel_mcp.dart';
 import 'package:test/test.dart';
 
 import 'support.dart';
+import 'support/free_port.dart';
 
 /// Different in every isolate (a top-level final is per isolate).
 final int isolateMark = Random.secure().nextInt(1 << 30);
@@ -53,13 +54,6 @@ Application workerApp() => buildApp(
     tools: [WhichIsolate(), NotifyMe()],
   ),
 );
-
-Future<int> freePort() async {
-  final socket = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
-  final port = socket.port;
-  await socket.close();
-  return port;
-}
 
 void main() {
   test('serve --isolates=4: a session started in one isolate works in '
