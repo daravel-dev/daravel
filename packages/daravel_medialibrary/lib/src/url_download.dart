@@ -357,22 +357,37 @@ Uri vetUrl(String url, {required bool allowHttp}) {
   if (uri.hasPort && (uri.port < 1 || uri.port > 65535)) {
     throw InvalidUrl(url, 'its port is not between 1 and 65535');
   }
-  if (InternetAddress.tryParse(host) == null) {
-    final last = host.endsWith('.')
-        ? host.substring(0, host.length - 1).split('.').last
-        : host.split('.').last;
-    if (host.contains(':') ||
-        host.contains('%') ||
-        RegExp(
-          r'^(0x[0-9a-f]*|[0-9]+)$',
-          caseSensitive: false,
-        ).hasMatch(last)) {
-      throw InvalidUrl(url, 'its host is not a name or an IP address');
+  // Decided here, not by the platform's address parser, which reads zone
+  // ids, short and octal forms differently from one system to another.
+  final refused = InvalidUrl(url, 'its host is not a name or an IP address');
+  if (host.contains('%')) {
+    throw refused; // an IPv6 zone id, `[fe80::1%25eth0]`
+  }
+  if (host.contains(':')) {
+    if (InternetAddress.tryParse(host)?.type != InternetAddressType.IPv6) {
+      throw refused;
     }
-  } else if (RegExp(r'^[0-9.]+$').hasMatch(host) &&
-      host.split('.').any((part) => part.length > 1 && part.startsWith('0'))) {
-    // `010.0.0.1`: octal for some resolvers, decimal for others.
-    throw InvalidUrl(url, 'its host is not a name or an IP address');
+  } else if (RegExp(r'^[0-9.]+$').hasMatch(host)) {
+    // Only four decimal numbers up to 255, without leading zeros:
+    // `127.1`, `2130706433` and `0177.0.0.1` are other addresses to some
+    // resolvers.
+    final parts = host.split('.');
+    if (parts.length != 4 ||
+        parts.any(
+          (part) =>
+              !RegExp(r'^(0|[1-9][0-9]{0,2})$').hasMatch(part) ||
+              int.parse(part) > 255,
+        )) {
+      throw refused;
+    }
+  } else {
+    final name = host.endsWith('.') ? host.substring(0, host.length - 1) : host;
+    if (RegExp(
+      r'^(0x[0-9a-f]*|[0-9]+)$',
+      caseSensitive: false,
+    ).hasMatch(name.split('.').last)) {
+      throw refused; // `0x7f.1`, `example.0x10`
+    }
   }
   return uri;
 }
