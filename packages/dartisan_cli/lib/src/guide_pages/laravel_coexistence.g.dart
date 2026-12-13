@@ -77,6 +77,7 @@ them). Dates without a format stay ISO-8601 UTC (`Carbon::toJSON()`).
 | Resources | `{data}`, `{data, links, meta}` |
 | Dates | `2026-01-02T03:04:05.000000Z` |
 | Routes | `apiResource` names, URIs and parameters |
+| Signed URLs | relative ones (`absolute: false`, `signed:relative`): HMAC-SHA256 of the path and query keyed with `APP_KEY` as written; `APP_PREVIOUS_KEYS` verify ([Routing](routing.md#signed-urls)) |
 
 ## Deliberate differences
 
