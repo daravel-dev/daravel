@@ -6,6 +6,8 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import 'support/free_port.dart';
+
 /// Counts calls and remembers the workers that exited.
 final class TallyService implements CoordinatorService, WorkerAwareService {
   final Map<String, int> counts = {};
@@ -80,13 +82,6 @@ Future<void> until(Future<bool> Function() done, String what) async {
     }
     await Future<void>.delayed(const Duration(milliseconds: 20));
   }
-}
-
-Future<int> freePort() async {
-  final socket = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
-  final port = socket.port;
-  await socket.close();
-  return port;
 }
 
 void main() {

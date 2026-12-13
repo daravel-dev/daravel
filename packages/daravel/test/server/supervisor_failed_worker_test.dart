@@ -5,6 +5,8 @@ import 'dart:isolate';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import 'support/free_port.dart';
+
 /// A provider whose boot throws: the worker reports WorkerFailed and
 /// exits on its own.
 final class _FailsToBoot extends ServiceProvider {
@@ -150,13 +152,6 @@ Future<void> expectNothingListens(int port) async {
   }
   socket.destroy();
   fail('a worker still listens on port $port');
-}
-
-Future<int> freePort() async {
-  final socket = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
-  final port = socket.port;
-  await socket.close();
-  return port;
 }
 
 /// A worker that fails to boot is reported once: its readiness future

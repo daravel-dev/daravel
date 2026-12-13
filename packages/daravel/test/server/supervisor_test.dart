@@ -6,6 +6,8 @@ import 'dart:isolate';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import 'support/free_port.dart';
+
 /// Top-level factory: sendable to worker isolates (BLUEPRINT_V2 §5.2).
 Application
 supervisedApp() => Application.configure(basePath: Directory.systemTemp.path)
@@ -42,13 +44,6 @@ supervisedApp() => Application.configure(basePath: Directory.systemTemp.path)
       },
     )
     .create();
-
-Future<int> freePort() async {
-  final socket = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
-  final port = socket.port;
-  await socket.close();
-  return port;
-}
 
 void main() {
   supervisorRobustnessTests();
