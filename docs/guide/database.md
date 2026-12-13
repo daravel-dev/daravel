@@ -737,10 +737,12 @@ await DB.table('users').orderBy(column).get();
 
 The opt-in lint `prefer_sql_identifier` (see the `daravel_lints` README)
 reports column arguments that are neither a literal, a `const`, a choice
-between literals nor a `SqlIdentifier`. `DB.raw(...)` and the `*Raw`
-methods insert their SQL as written; `RawExpression.sql` is a
-`SqlFragment`, a `String` that only the framework makes. Neither type is a
-guarantee against injection: values belong in bindings, which
+between literals, a typed column nor a `SqlIdentifier`. A typed column's
+name (`Post.cols.userId.name`, for `whereIn`, `whereNull` and the other
+methods that take a `String`) is accepted as the column is. `DB.raw(...)`
+and the `*Raw` methods insert their SQL as written; `RawExpression.sql` is
+a `SqlFragment`, a `String` that only the framework makes. Neither type is
+a guarantee against injection: values belong in bindings, which
 `no_sql_string_interpolation` checks.
 
 ## JSON columns
