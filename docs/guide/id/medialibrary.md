@@ -1,4 +1,4 @@
-<!-- source: medialibrary.md sha256:e9b0fecc99cf -->
+<!-- source: medialibrary.md sha256:d62f32808b13 -->
 # Media library
 
 `daravel_medialibrary` melekatkan file ke model, seperti
@@ -64,6 +64,11 @@ final class Post extends Model with InteractsWithMedia {
 <!-- /include -->
 
 `query()` dan `findOrFail` adalah dua dari static yang ditulis `make:model`.
+
+`registerMediaConversions` menerima media yang dikonversi. Saat file
+ditambahkan, method ini juga dipanggil dengan media yang belum disimpan
+(`id`-nya null), untuk memeriksa antrean konversi sebelum apa pun
+disimpan.
 
 Model yang memakai soft delete menyimpan media-nya sampai di-force delete.
 `post.deletePreservingMedia()` menghapus model dan mempertahankan media-nya.
@@ -488,7 +493,18 @@ kecuali konversi menyatakan `nonQueued()` atau
 `QUEUE_CONVERSIONS_BY_DEFAULT=false`; di queue `sync` konversi langsung
 berjalan. Pemrosesan gambar sendiri berjalan di worker dari pool
 `Concurrency` milik framework, sehingga foto besar tidak menahan request
-lain.
+lain. Konversi sebuah media yang dibuat pada saat yang sama men-decode
+file asli sekali, lalu masing-masing dibuat dari gambar itu, byte demi
+byte sama seperti bila dibuat sendiri-sendiri: dalam pengukuran kami,
+upload JPEG 24 MP dengan tiga konversi (`fit(Fit.crop, 300, 200)`,
+`width(800)`, `width(1600)`) memakan 1,8 detik, bukan 4,3 detik, dengan
+puncak memori proses 173 sampai 191 MiB, bukan 264 sampai 269 MiB. Delapan
+upload seperti itu sekaligus memakan 7,9 detik, bukan 17,6 detik.
+Puncaknya 494 sampai 576 MiB dalam satu putaran tiga proses dan 450 sampai
+504 MiB dalam putaran lain, dibandingkan 463 sampai 485 MiB sebelumnya dan
+435 sampai 476 MiB untuk kode yang sama dengan satu giliran per konversi:
+rentangnya saling tumpang-tindih, dan penyebab puncak yang lebih tinggi
+belum dipisahkan.
 
 ### Batas
 
@@ -573,13 +589,96 @@ konversi TIFF menyimpan EXIF-nya, konversi PNG menyimpan profil ICC-nya;
 GIF dan BMP tidak menyimpan apa pun. Thumbnail dari TIFF 10 MB berisi
 nilai tag menjadi JPEG 9,9 MB.
 
-Satu isolate menjalankan paling banyak `MEDIA_MAX_CONCURRENT_CONVERSIONS`
-konversi sekaligus (2); sisanya menunggu giliran. Memori satu konversi bisa
-terpakai sebanyak itu kali lipat: dua file TIFF tadi pada kedua batas
-sekaligus memakan 1 155 MiB pada puncaknya. Dengan `serve --isolates=N`
-setiap isolate menghitungnya sendiri, sehingga N isolate bisa menjalankan
-2 x N konversi sekaligus. `activeImageConversions` memberi tahu berapa yang
-sedang berjalan.
+Satu isolate mengonversi paling banyak `MEDIA_MAX_CONCURRENT_CONVERSIONS`
+media sekaligus (2), masing-masing dalam satu giliran untuk semua
+konversinya yang dibuat saat itu; sisanya menunggu giliran. Satu media
+adalah satu giliran, sehingga sebuah upload menunggu semua konversi setiap
+media di depannya, bukan satu konversi dari masing-masing.
+`activeImageConversions` memberi tahu berapa giliran yang sedang berjalan.
+Dengan `serve --isolates=N` setiap isolate menghitungnya sendiri, sehingga
+N isolate bisa menjalankan 2 x N giliran sekaligus.
+
+Satu giliran menyimpan gambar asli yang sudah di-decode dan konversi yang
+sedang dibuat darinya. `greyscale()` dan `blur()` mengubah gambar yang
+diberikan kepadanya, sehingga konversi yang menjalankan salah satunya pada
+gambar asli itu sendiri, sebelum ada langkah yang membuat gambar baru
+(resize, potongan, atau kanvas), dijalankan setelah konversi lain dari
+media yang sama, pada gambar asli. Bila sebuah media punya beberapa
+konversi seperti itu, masing-masing kecuali yang terakhir dijalankan
+bekerja pada salinan gambar asli, sehingga selama konversi itu berjalan
+gilirannya menyimpan gambar asli dua kali. File tetap ditulis sesuai
+urutan konversi didefinisikan, dan konversi yang gagal tetap menghentikan
+konversi yang didefinisikan sesudahnya dan membiarkan konversi yang
+didefinisikan sebelumnya tertulis, mana pun yang berjalan lebih dulu.
+Memori satu giliran bisa terpakai `MEDIA_MAX_CONCURRENT_CONVERSIONS` kali
+lipat: di 1.28, ketika setiap konversi mendapat giliran sendiri, dua file
+TIFF tadi pada kedua batas sekaligus memakan 1 155 MiB pada puncaknya.
+Satu giliran membuat satu konversi setiap kali dari gambar asli yang sudah
+di-decode, seperti setiap giliran itu dulu, dan giliran yang menyalin
+gambar aslinya untuk filter kedua menyimpan salinan itu sebagai tambahan;
+ini belum diukur ulang.
+
+Giliran yang menunggu dilayani dalam dua jalur. Jalur mendesak berisi
+konversi yang sedang ditunggu seseorang: konversi `nonQueued()` dari
+sebuah upload, yang ditunggu `toMediaCollection`, dan
+`MediaLibrary.performConversions` yang dipanggil aplikasi (kecuali
+aplikasi memberikan `urgent: false`), serta konversi yang di-queue dari
+sebuah upload yang dijalankan queue `sync` selagi upload itu ditunggu (di
+dalam transaksi dengan `QUEUE_AFTER_COMMIT`, saat transaksi itu
+di-commit). Jalur latar berisi `PerformConversionsJob` lainnya dan
+`media:regenerate`. Setiap jalur dilayani sesuai urutan datang, dan
+giliran bebas berikutnya diberikan ke jalur mendesak, tetapi selama ada
+giliran latar yang menunggu, paling banyak empat giliran mendesak
+berturut-turut boleh mendahuluinya: giliran kelima diberikan ke giliran
+latar yang paling lama menunggu. Arus upload yang terus-menerus
+memperlambat `media:regenerate`, tetapi tidak bisa menghentikannya.
+Panggilan `convertImage` mengambil giliran mendesak.
+
+`MEDIA_CONVERSION_MAX_QUEUE` (64) membatasi jumlah giliran yang boleh
+menunggu di satu isolate: lewat dari itu konversi sebuah media langsung
+gagal dengan `ConversionQueueFullException`, konversi upload sebelum
+upload itu disimpan (lihat di bawah), konversi media yang sudah tersimpan
+sebelum file aslinya dibaca. `none` (atau 0) berarti tanpa batas, sehingga
+setiap media menunggu gilirannya seperti di 1.28. Di kode, batasnya adalah
+`MediaLibraryConfig(maxQueuedConversions:)`: null berarti tanpa batas,
+sedangkan 0 adalah batas yang tidak membiarkan satu giliran pun menunggu.
+Panggilan `convertImage` yang menunggu ikut dihitung, karena gambarnya
+tersimpan di memori seperti file asli media yang menunggu, tetapi
+panggilan itu sendiri tidak pernah ditolak: ia tidak punya pengaturan
+sendiri, dan di 1.28 juga tidak ditolak. `MEDIA_CONVERSION_TIMEOUT` (dalam
+detik; 0, default-nya, untuk tanpa batas) membatasi konversi satu media
+sejak konversi itu meminta giliran, termasuk menunggu giliran dan worker:
+lewat dari itu konversi gagal dengan `TimeoutException`, dan worker yang
+masih mengonversi dihentikan.
+
+Konversi yang terlambat gagal seperti konversi lain yang gagal: file asli
+tetap tersimpan, konversi `nonQueued()` membuat `toMediaCollection`
+melempar exception, dan konversi yang di-queue menggagalkan percobaan
+job-nya itu. Konversi yang ditolak gagal dengan cara yang sama, tetapi
+upload diperiksa sebelum apa pun darinya disimpan: jika konversi yang
+dibuat saat upload ditambahkan (konversi `nonQueued()`-nya, dan konversi
+yang di-queue jika koneksi queue default-nya `sync`) akan mendapati
+antrean penuh, `toMediaCollection` melempar `ConversionQueueFullException`
+sebelum baris dan file media ditulis, dan sebelum batas ukuran collection
+menghapus media yang lebih lama. Upload yang lolos pemeriksaan itu tidak
+ditolak lagi sesudahnya: konversi itu lalu menunggu giliran berapa pun
+giliran yang sedang menunggu, sehingga hanya upload yang sudah lolos
+pemeriksaan, dan panggilan `convertImage`, yang tidak pernah ditolak, yang
+bisa membuat antrean melewati batasnya. Upload yang sudah lolos dan
+menunggu commit (`QUEUE_AFTER_COMMIT`) termasuk di antaranya. Apakah
+konversi yang di-queue dijalankan saat upload ditambahkan dibaca dari
+koneksi queue default: `Queue.route` untuk `PerformConversionsJob` ke
+koneksi lain tidak terlihat, dan worker queue menjalankan job yang
+ditandai untuk queue `sync` seperti job lain. Dalam request,
+`ConversionQueueFullException` dijawab `503 Service Unavailable` dengan
+`Retry-After: 1`, seperti antrean hashing yang penuh
+(`HashingSaturatedException`); 503 dari sebuah upload berarti tidak ada
+apa pun darinya yang disimpan, dan client bisa mengirimnya lagi. Media
+library Spatie tidak punya kedua pengaturan ini (satu-satunya timeout-nya,
+`ffmpeg_timeout`, untuk thumbnail video): di sana jumlah worker PHP yang
+membatasi konversi. Dengan dua giliran, dari 64 media foto 24 MP dengan
+tiga konversi yang menunggu, media terakhir menunggu sekitar satu menit;
+setiap media yang menunggu menyimpan file aslinya di memori.
 
 ## Command
 
@@ -596,7 +695,9 @@ sedang berjalan.
 | `MEDIA_MAX_FILE_SIZE` | `10485760` | Ukuran file terbesar, dalam byte |
 | `MEDIA_MAX_IMAGE_PIXELS` | `40000000` | Jumlah piksel terbanyak yang boleh dinyatakan gambar untuk konversinya, dihitung sebagai RGBA 8-bit |
 | `MEDIA_MAX_IMAGE_FRAMES` | `1000` | Jumlah frame terbanyak yang boleh dimiliki gambar untuk konversinya |
-| `MEDIA_MAX_CONCURRENT_CONVERSIONS` | `2` | Konversi yang dijalankan satu isolate sekaligus |
+| `MEDIA_MAX_CONCURRENT_CONVERSIONS` | `2` | Media yang dikonversi satu isolate sekaligus ([Batas](#batas)) |
+| `MEDIA_CONVERSION_MAX_QUEUE` | `64` | Giliran konversi yang boleh menunggu di satu isolate; `none` untuk tanpa batas |
+| `MEDIA_CONVERSION_TIMEOUT` | `0` | Detik yang boleh dipakai konversi satu media, termasuk menunggu; 0 untuk tanpa batas |
 | `MEDIA_QUEUE` | queue default | Queue untuk job konversi |
 | `QUEUE_CONVERSIONS_BY_DEFAULT` | `true` | Konversi tanpa `nonQueued()` dijalankan di queue |
 | `MEDIA_PREFIX` | tidak ada | Direktori di depan setiap direktori media |

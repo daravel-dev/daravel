@@ -13,7 +13,14 @@ library;
 
 export 'src/collection.dart';
 export 'src/config.dart';
-export 'src/conversion.dart';
+export 'src/conversion.dart'
+    hide
+        ConvertedImages,
+        convertImages,
+        convertImagesSync,
+        imageCopies,
+        imageDecodes;
+export 'src/conversion_gate.dart' show ConversionQueueFullException;
 export 'src/file_adder.dart'
     hide
         Sniffed,
@@ -26,7 +33,11 @@ export 'src/file_adder.dart'
 export 'src/interacts_with_media.dart';
 export 'src/jobs.dart';
 export 'src/media.dart';
-export 'src/media_library.dart';
+export 'src/media_library.dart'
+    hide
+        checkUploadConversionRoom,
+        performCheckedUploadJob,
+        performUploadConversions;
 export 'src/migration.dart';
 export 'src/presigned_upload.dart'
     hide
