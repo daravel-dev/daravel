@@ -13,6 +13,23 @@ match Laravel more closely.
 
 ## Unreleased
 
+A patch: a security fix in `daravel_medialibrary`, and one new public
+name. Upgrade an application that stores media on a disk the web
+serves, such as S3 or a local public disk: a file whose type was read
+from its content could be stored under a name of another type, so an
+image followed by a `<script>` and named `y.html` was accepted by a
+collection of images and then served as a page, running script in the
+application's origin (see the entry under Security). The media library
+now refuses, before writing anything, a file whose name and content
+disagree when either is a page or an XML document (SVG included). Some
+files that were accepted are now refused, such as `y.html.fr` (every
+extension of the name counts), a `README` that starts with markup (a
+name of no known type), or XML named as an image (see the upgrade
+notes under Changed). Applications that need such names can turn the
+check off with `MEDIA_CHECK_NAME_MATCHES_CONTENT=false` (the new
+`MediaLibraryConfig.checkNameMatchesContent`), but only where users
+never choose both a file's name and its content.
+
 ### Added
 
 ### Changed
