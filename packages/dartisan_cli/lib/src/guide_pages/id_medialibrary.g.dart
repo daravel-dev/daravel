@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/medialibrary.md`.
 const String pageIdMedialibrary =
-    r'''<!-- source: medialibrary.md sha256:2bc310012886 -->
+    r'''<!-- source: medialibrary.md sha256:e4f471d8b32b -->
 # Media library
 
 `daravel_medialibrary` melekatkan file ke model, seperti
@@ -214,6 +214,111 @@ kosong, dan bila tidak mengandung `.`, ditambah `.` dan subtipe tipenya
 (`photo.jpeg` untuk JPEG). Nama yang kosong, `.`, atau `..` setelah
 dibersihkan ditolak, seperti untuk file mana pun.
 
+### Langsung ke S3
+
+File besar tidak perlu melewati server: client meng-upload-nya ke bucket
+dengan form presigned, lalu mengembalikan sebuah token, dan aplikasi
+menambahkan file itu seperti file lainnya. Ini milik Daravel sendiri;
+media library Spatie tidak punya upload langsung.
+
+<!-- include: packages/daravel_medialibrary/test/guide_examples_test.dart#media-direct-upload -->
+```dart
+// routes/api.dart
+void directUploadRoutes(Router router) {
+  // 1. The client asks for a ticket for its file.
+  router.post('/posts/{post}/uploads', (request) async {
+    final data = await request.validate({
+      'name': Rules.required().string().max(255),
+      'size': Rules.required().integer().min(0),
+    });
+    final upload = await MediaLibrary.presignUpload(
+      fileName: data.string('name'),
+      size: data.integer('size'),
+      disk: 's3',
+    );
+    return upload.toJson(); // method, url, fields, token, expires_at
+  });
+
+  // 2. It posts the file to the bucket with the form, then hands back the
+  // token.
+  router.post('/posts/{post}/attachments', (request) async {
+    final post = await Post.findOrFail(request.param<int>('post'));
+    final data = await request.validate({'token': Rules.required().string()});
+    try {
+      final media = await (await post.addMediaFromPresignedUpload(
+        data.string('token'),
+      )).toMediaCollection('attachments');
+      return {'id': media.id, 'download': media.temporaryUrl()};
+    } on FileCannotBeAdded catch (error) {
+      // A token changed or expired, a file missing, too big, of a type
+      // the collection refuses, or added already.
+      return Response.json({'message': error.message}, status: 422);
+    }
+  });
+}
+```
+<!-- /include -->
+
+`MediaLibrary.presignUpload(fileName: ..., size: ..., disk: ...,
+expiresIn: ...)` menolak `size` yang melebihi `MEDIA_MAX_FILE_SIZE`, dan
+nama file yang ditolak `toMediaCollection`, dengan `FileCannotBeAdded`,
+serta disk yang tidak bisa membuat form presigned (selain disk S3 dari
+`daravel_s3`, atau disk `Storage.fake()` di dalam tes) dengan
+`StorageException`. Tiketnya berisi:
+
+- sebuah form (`url` dan `fields`, dikirim seperti di
+  [Upload langsung](s3.md#membatasi-ukuran-form-post)) untuk key
+  `_media_staging/<uuid>/<nama file>` dan tidak untuk key lain, yang
+  diterima bucket sampai `expires_at` (15 menit secara default) dan hanya
+  sampai `size` byte; file yang di-stage bersifat private, apa pun
+  visibility disk-nya;
+- sebuah `token`, ditandatangani dengan key yang diturunkan dari
+  application key khusus untuk kegunaan ini: token itu menyebut disk,
+  key, nama file, ukuran, dan waktu kedaluwarsa, yang bisa dibaca client
+  tetapi tidak bisa diubahnya, dan tidak ada hal lain yang dibuat dengan
+  application key (payload `Crypt`, cast terenkripsi dari aplikasi
+  Laravel yang memakai key yang sama) yang diterima sebagai token. Token
+  tetap berlaku setelah `APP_KEY` berganti selama key lama ada di
+  `APP_PREVIOUS_KEYS`. `expiresIn` dibulatkan ke atas ke detik utuh, dan
+  minimal 2 detik.
+
+`addMediaFromPresignedUpload(token)` melempar `InvalidUploadToken`
+(sebuah `FileCannotBeAdded`) untuk token yang diubah, dibuat dengan key
+yang tidak dikenal, atau sudah kedaluwarsa menurut `Clock`; upload harus
+ditambahkan sebelum kedaluwarsa, jadi beri `expiresIn` waktu yang cukup
+untuk keduanya. `toMediaCollection` lalu:
+
+- menyimpan media hanya di disk upload-nya: collection dengan
+  `useDisk(...)` ke disk lain, atau argumen `disk` yang lain, ditolak;
+  collection tanpa disk memakai disk upload-nya;
+- menolak token yang sama untuk kedua kalinya: media memakai UUID
+  upload-nya, yang dijaga unik oleh tabel `media`, sehingga dua request
+  sekaligus pun hanya menambahkannya sekali; yang lain mendapat
+  `FileCannotBeAdded`. Ini membutuhkan unique index pada `media.uuid`
+  dari migration Daravel dan Spatie: tabel yang dibuat tanpanya tidak
+  punya penjagaan seperti itu terhadap dua request sekaligus. Tabel yang
+  di-upgrade dari Spatie v7 tidak memilikinya (upgrade v8 menambahkan
+  `uuid` sebagai `char(36)` nullable tanpa index): tambahkan unique index
+  pada `media.uuid` sebelum memakai upload langsung. Setelah
+  media itu dihapus,
+  UUID-nya bebas lagi, dan sampai token kedaluwarsa, file yang dikirim
+  lagi dengan form-nya bisa ditambahkan lagi;
+- membaca ukuran dan 64 KiB pertama file yang di-stage: lebih banyak byte
+  dari `size` atau `MEDIA_MAX_FILE_SIZE`, atau tipe (dibaca dari isinya,
+  tidak pernah dari nama atau header) yang tidak diterima collection,
+  ditolak;
+- menyalinnya ke path media dan memeriksa salinannya dengan cara yang
+  sama, karena form masih berlaku dan file yang di-stage bisa diganti di
+  antaranya; lalu menghapus file yang di-stage dan menjalankan atau
+  mengantrekan konversinya.
+
+Penolakan tidak meninggalkan baris maupun file media. File yang di-stage
+tetap di tempatnya, begitu pula file yang di-upload dan tidak pernah
+ditambahkan: beri bucket aturan lifecycle yang menghapus isi
+`_media_staging/` (di bawah `root` disk, bila ada) setelah sehari. Token
+tidak terikat pada user atau model; otorisasi kedua route seperti upload
+lainnya.
+
 ## Membaca dan menghapus
 
 <!-- include: packages/daravel_medialibrary/test/guide_examples_test.dart#media-read -->
@@ -231,6 +336,13 @@ await post.deleteMedia(mediaId);
 `customProperties` (`getCustomProperty('alt')`), `url([conversion])`,
 `path([conversion])` relatif terhadap disk, dan `bytes([conversion])`.
 `media.toJson()` menambahkan `original_url` dan `preview_url` seperti Spatie.
+`media.temporaryUrl()` adalah link ke file private yang berlaku selama
+`MEDIA_TEMPORARY_URL_DEFAULT_LIFETIME` (5 menit), atau sampai
+`expiration:`, seperti `getTemporaryUrl()` milik Spatie: untuk konversi
+dengan `conversion: 'thumb'` (di disk konversi), dan dengan
+`responseContentType:` atau `responseContentDisposition:` sebagai jawaban
+disk S3. Disk tanpa temporary URL, seperti disk lokal, melempar
+`StorageException`.
 `getFirstMediaUrl` mengembalikan `useFallbackUrl(...)` collection, atau `''`,
 saat collection kosong. `Media.setNewOrder([3, 1, 2])` memberi nomor urut
 media sesuai urutan itu mulai dari 1 (atau dari argumen keduanya), seperti
@@ -416,6 +528,7 @@ sedang berjalan.
 | `MEDIA_DOWNLOADER_ALLOW_HTTP` | `false` | `addMediaFromUrl` juga mengunduh URL `http://` |
 | `MEDIA_DOWNLOADER_CONNECT_TIMEOUT` | `10` | Detik untuk membuka tiap koneksi `addMediaFromUrl`, termasuk handshake TLS-nya |
 | `MEDIA_DOWNLOADER_TIMEOUT` | `30` | Detik yang boleh dipakai satu unduhan `addMediaFromUrl` seluruhnya |
+| `MEDIA_TEMPORARY_URL_DEFAULT_LIFETIME` | `5` | Menit berlakunya `media.temporaryUrl()` tanpa `expiration` |
 
 ## Media Laravel
 

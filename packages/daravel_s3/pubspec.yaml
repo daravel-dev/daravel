@@ -24,5 +24,6 @@ dependencies:
   mime: ^2.1.0
 
 dev_dependencies:
+  daravel_medialibrary: ^1.28.1
   daravel_test: ^1.28.1
   test: ^1.33.0

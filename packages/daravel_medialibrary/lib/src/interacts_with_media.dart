@@ -12,6 +12,7 @@ import 'file_adder.dart';
 import 'loaded_media.dart';
 import 'media.dart';
 import 'media_library.dart';
+import 'presigned_upload.dart';
 import 'url_download.dart';
 
 /// Files attached to a model (Spatie's `InteractsWithMedia`). Daravel has
@@ -301,6 +302,30 @@ base mixin InteractsWithMedia on Model {
       sourcePath: path,
     );
   }
+
+  /// Adds the file a client uploaded with a ticket of
+  /// [MediaLibrary.presignUpload], given its [token] (Daravel's own:
+  /// Spatie's media library has no direct upload); finish with
+  /// [FileAdder.toMediaCollection].
+  ///
+  /// ```dart
+  /// final media = await (await user.addMediaFromPresignedUpload(token))
+  ///     .toMediaCollection('avatars');
+  /// ```
+  ///
+  /// The token is checked now: one that was changed, made with a key the
+  /// application no longer has, or past its expiry by [Clock] throws
+  /// [InvalidUploadToken]. `toMediaCollection` then stores the media on the
+  /// upload's disk (a collection or a `disk` naming another is refused),
+  /// not while a media of the token exists (it takes the upload's UUID),
+  /// and only when the file is there, holds no more
+  /// bytes than the size the ticket was made for and `MEDIA_MAX_FILE_SIZE`,
+  /// and its type, read from its content, is one the collection accepts;
+  /// else it throws [FileCannotBeAdded] and leaves no media. The staged
+  /// file is copied to the media's path, the copy checked again, then the
+  /// staged file deleted.
+  Future<FileAdder> addMediaFromPresignedUpload(String token) async =>
+      claimingFileAdder(this, await readUploadToken(token));
 
   /// This model's media, in every collection.
   ModelQuery<Media> media() => Media.query()
