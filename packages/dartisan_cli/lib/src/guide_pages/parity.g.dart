@@ -504,6 +504,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `Horizon::auth(fn ($request) => ...)` | `HorizonDashboard.auth((request) => ...)` | daravel_horizon: decides outside APP_ENV=local instead of the viewHorizon gate; a callback that throws denies, logged. |
 | `(none)` | `await (Queue.connection() as ReclaimableQueueDriver).reclaim('default', jobId)` | **async**; Daravel-only: a reserved job of a worker known to be gone is available again at once, attempts kept, instead of after retry_after. |
 | `(none)` | `worker.reassign(['high', 'default'])` | Daravel-only: a running worker polls other queues from its next job on (daravel_horizon auto-scaling). |
+| `php artisan queue:prune-batches --hours=48 --unfinished=72 --cancelled=72 / queue:prune-failed --hours=48` | `dartisan queue:prune-batches --hours=48 --unfinished=72 --cancelled=72 / queue:prune-failed --hours=48` | Laravel's options, defaults (24 hours), comparisons and output lines; the rows go 1,000 at a time. The hours are whole numbers from 0 to 876000 (100 years), digits only; any other value is a usage error. |
 | `php artisan queue:pause database:default / queue:continue` | `dartisan queue:pause database:default / queue:continue` |  |
 | `public $maxExceptions = 3;` | `int? get maxExceptions => 3;` |  |
 | `php artisan queue:work --memory=128` | `dartisan queue:work --memory=128` |  |

@@ -1,0 +1,19 @@
+### Added
+
+- `dartisan queue:prune-batches [--hours=24] [--unfinished=N] [--cancelled=N]` and `dartisan queue:prune-failed [--hours=24]`, as Laravel's `PruneBatchesCommand` and `PruneFailedJobsCommand`: the first deletes the rows of Laravel's `job_batches` whose `finished_at` is more than `--hours` ago, with `--unfinished` also those without `finished_at` created more than that many hours ago, and with `--cancelled` those with `cancelled_at` set created more than that many hours ago (Laravel compares `created_at` there, and so does Daravel); the second deletes the failed jobs whose `failed_at` is more than `--hours` ago. They print Laravel's lines (`N entries deleted.`, `N unfinished entries deleted.`, `N cancelled entries deleted.`), take the cutoff from `Clock.now()`, and delete 1,000 rows at a time, each chunk in a statement of its own. The hours are whole numbers from 0 to 876000 (100 years), in digits only; any other value is a usage error (exit code 64) that deletes nothing. (#708)
+- `DatabaseBatchRepository`, Laravel's repository of `job_batches` for pruning (`prune`, `pruneUnfinished`, `pruneCancelled`, each taking the cutoff as a `DateTime` and comparing Unix seconds), bound in the application's container on the default connection. `DatabaseFailedJobProvider` takes `pruneChunkSize:` (1,000 by default, from 1 to 10,000; any other value throws an `ArgumentError`), and so does `DatabaseBatchRepository`. (#708)
+- `schedule.command('queue:prune-batches --hours=48')` runs the command with its arguments under `schedule:run`, `schedule:work` and `serve`, as Laravel's `$schedule->command()` does: dartisan's command runner splits a command string with a blank in it when the task runs, as a shell splits it (quotes group words, a backslash escapes, nothing is expanded, and `>`, `;`, `|`, `#` are passed as literal arguments), and the list of arguments, when given, follows. (#708)
+
+### Changed
+
+- `DatabaseFailedJobProvider.prune`, which `queue:flush --hours` and `queue:prune-failed` call, deletes 1,000 rows at a time, each chunk in a statement of its own, instead of in one `DELETE`; the rows it deletes and the count it returns are the same. (#708)
+
+### Fixed
+
+- `queue:flush --hours` with a count of hours too large for a `Duration` (such as `--hours=5124095576`) wrapped round to a cutoff in the future and deleted every failed job, and it also took `0x10` and `+5`. It now takes whole numbers from 1 to 876000 (100 years), in digits only, and any other value is a usage error (exit code 64) that deletes nothing. (#708)
+
+### Upgrade notes
+
+- Under `schedule:run`, `schedule:work` and `serve`, a scheduled command string with a blank in it (`schedule.command('queue:prune-batches --hours=48')`) now runs the named command with its options; before, the whole string was taken as the command's name and the task failed each time it ran, with no command of that name. Such a string with a quote left open, or ending in a backslash, fails that task when it runs with an `ArgumentError`, as before it failed with no such command; the application still boots and the other tasks run. The task's name, the string `schedule:list` shows and `onOneServer` locks name, and what a command runner of the application's own receives are the string as written, as before. (#708)
+- `queue:flush --hours` refuses a value above 876000 or one that is not written in digits only (`+5`, `0x10`), as a usage error that deletes nothing. (#708)
+- New public names in `package:daravel`: `DatabaseBatchRepository`, and the `pruneChunkSize` parameter and field of `DatabaseFailedJobProvider`; the container gives `App.make<DatabaseBatchRepository>()`. New in `package:dartisan_cli`: `QueuePruneBatchesCommand` and `QueuePruneFailedCommand`; `mcp:serve` refuses to open both with `APP_ENV=production`, as it refuses `queue:flush`. (#708)

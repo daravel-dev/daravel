@@ -300,6 +300,44 @@ on):
   `debounceId`, that long after it. `debounceMaxWait` lets a long burst through,
   and a job cannot be both debounced and unique.
 
+### Pruning failed jobs and batches
+
+`failed_jobs` and Laravel's `job_batches` grow until something deletes their
+old rows. As in Laravel, two commands do it, usually scheduled daily:
+
+```dart
+void consoleRoutes(Schedule schedule) {
+  schedule.command('queue:prune-failed --hours=48').daily();
+  schedule.command('queue:prune-batches --hours=48 --unfinished=72').daily();
+}
+```
+
+- `queue:prune-failed [--hours=24]` deletes the failed jobs whose
+  `failed_at` is more than `--hours` ago and prints `N entries deleted.`.
+  With the `sync` or `memory` connection, failed jobs are kept in the
+  memory of the process where they failed, so a `dartisan` process finds
+  none to delete.
+- `queue:prune-batches [--hours=24]` deletes the batches whose
+  `finished_at` is more than `--hours` ago. `--unfinished=N` also deletes
+  the batches without `finished_at` created more than N hours ago, and
+  `--cancelled=N` the cancelled ones (`cancelled_at` set) created more than
+  N hours ago: Laravel compares `created_at` for both, not `cancelled_at`,
+  and so does Daravel. Each prints its own line: `N entries deleted.`,
+  `N unfinished entries deleted.`, `N cancelled entries deleted.`. The
+  timestamps of `job_batches` are Unix seconds, as Laravel writes them.
+  Daravel does not dispatch batches itself; it keeps the table so that a
+  database can be shared with, or taken over from, a Laravel application.
+
+The hours are whole numbers from 0 to 876000 (100 years), written in
+digits only (no sign, no `0x`); any other value is a usage error (exit code
+64) and deletes nothing. `queue:flush --hours` takes the same, from 1. A row exactly at the cutoff stays. The
+cutoff is `Clock.now()` less the hours, so `Clock.travel` moves it in
+tests. Rows are deleted 1,000 at a time, as Laravel does, each chunk in a
+statement of its own, so a large table is not locked for the whole run.
+From code: `App.make<DatabaseBatchRepository>().prune(before)` (and
+`pruneUnfinished`, `pruneCancelled`), and
+`App.make<QueueManager>().processor.failedJobs.prune(const Duration(hours: 24))`.
+
 ## Concurrency
 
 `Concurrency.run` runs tasks at once on a pool of warm worker isolates, and
@@ -393,6 +431,18 @@ void consoleRoutes(Schedule schedule) {
 
 Run it with `schedule:work` (long-running) or `schedule:run` from cron;
 `schedule:list` shows the next runs and each task's zone.
+
+`schedule.command` takes a command's arguments as a list
+(`schedule.command('db:backup', ['--keep=14'])`) or, as Laravel does, in
+the same string (`schedule.command('queue:prune-batches --hours=48')`).
+Under `schedule:run`, `schedule:work` and `serve`, a string with a blank in
+it is split when the task runs, as a shell splits it: quotes group words, a
+backslash escapes, nothing is expanded, and there are no shell operators
+(`>`, `;`, `|`, `#` are passed as literal arguments). A quote left open, or
+a backslash at the end, fails that task with an `ArgumentError`; the other
+tasks run. The task keeps the string as written, as its name in
+`schedule:list` and `onOneServer` locks, and a scheduler given a command
+runner of its own receives the string as written.
 
 On `SIGTERM`, `schedule:work` (and the embedded scheduler) starts nothing
 new and waits for the tasks under way, background ones included, for up to
