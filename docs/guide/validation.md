@@ -400,6 +400,17 @@ router.post('/avatar', (request) async {
 - Types are detected from the content (PDF, images, Office and OpenDocument
   files, archives, text), never from the file name: a text file named
   `photo.png` is not an image.
+- Text is told from binary as PHP's `finfo` (libmagic) tells it, from the
+  first 64 KiB: UTF-8 (with a character cut at 64 KiB), UTF-16 with a byte
+  order mark, and 8-bit text such as Windows-1252, in which Excel on
+  Windows saves a CSV, are `text/plain` (`txt`). A NUL, a DEL or a control
+  character other than tab, line feed, carriage return, form feed, vertical
+  tab, backspace, bell and escape makes a file `application/octet-stream`,
+  so the usual executables, archives and binary Office files, whose first
+  bytes hold such characters, are not text. A whole JSON object or array in
+  the first 64 KiB is `application/json` even with a DEL in a string, since
+  libmagic tests JSON apart from text. `mimes:csv,txt` takes a CSV in any
+  of these encodings.
 - The body size limit of `BodyLimitsMiddleware` (50 MiB by default) covers
   uploads; a request also accepts at most 1 000 fields and 20 files.
 

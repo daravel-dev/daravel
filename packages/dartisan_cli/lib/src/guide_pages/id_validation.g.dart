@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/validation.md`.
 const String pageIdValidation =
-    r'''<!-- source: validation.md sha256:2c77ea11772b -->
+    r'''<!-- source: validation.md sha256:073fa0c3ef54 -->
 # Validasi
 
 Validasi request secara inline dengan string rule Laravel, atau dengan rule
@@ -423,6 +423,18 @@ router.post('/avatar', (request) async {
 - Tipe dideteksi dari isinya (PDF, gambar, file Office dan OpenDocument,
   arsip, teks), tidak pernah dari nama file: file teks bernama `photo.png`
   bukan gambar.
+- Teks dibedakan dari biner seperti `finfo` PHP (libmagic) membedakannya,
+  dari 64 KiB pertama: UTF-8 (dengan karakter yang terpotong di 64 KiB),
+  UTF-16 dengan byte order mark, dan teks 8-bit seperti Windows-1252, yang
+  dipakai Excel di Windows untuk menyimpan CSV, adalah `text/plain` (`txt`).
+  Sebuah NUL, DEL, atau karakter kontrol selain tab, line feed, carriage
+  return, form feed, vertical tab, backspace, bell, dan escape membuat file
+  menjadi `application/octet-stream`, sehingga executable, arsip, dan file
+  Office biner yang umum, yang byte awalnya memuat karakter seperti itu,
+  bukan teks. Objek atau array JSON utuh di 64 KiB pertama adalah
+  `application/json` meski ada DEL di sebuah string, karena libmagic
+  menguji JSON terpisah dari teks. `mimes:csv,txt` menerima CSV dalam
+  encoding mana pun dari ini.
 - Batas ukuran body dari `BodyLimitsMiddleware` (default 50 MiB) mencakup
   upload; sebuah request juga menerima paling banyak 1 000 field dan 20 file.
 
