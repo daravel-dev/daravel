@@ -1,4 +1,4 @@
-<!-- source: database.md sha256:f04ad99cfddb -->
+<!-- source: database.md sha256:5bf75cec4ea1 -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -210,6 +210,16 @@ aplikasi dari SQLite ke PostgreSQL:
    `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD`.
 3. `dartisan migrate`, atau salin data yang ada dengan `db:transfer` (di
    bawah), yang lebih dulu memigrasi database baru.
+
+Sejak 1.29 koneksi `pgsql` (beserta alias-nya `postgres`, `postgresql`),
+`mysql` atau `mariadb` yang database-nya `:memory:` ditolak saat dibuka:
+sebuah `ConfigException` menyebut nama koneksinya, dan driver-nya (juga
+yang didaftarkan dengan `withDatabaseDriver`) tidak dibuat, sehingga tidak
+ada server yang dihubungi. `:memory:` milik SQLite, dan merupakan database
+yang diatur `testEnv()` untuk test
+([Testing](testing.md#aplikasi-untuk-test)); tanpa penolakan ini,
+`DB_CONNECTION=pgsql` yang tetap memakainya akan mencapai server yang
+disebut `.env`.
 
 ### URL database
 
