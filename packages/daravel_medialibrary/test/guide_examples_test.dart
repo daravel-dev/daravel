@@ -18,6 +18,7 @@ final class Post extends Model with InteractsWithMedia {
     table: 'posts',
     factory: Post.new,
     observers: [MediaObserver<Post>()],
+    relations: {'media': InteractsWithMedia.mediaRelation},
   );
 
   @override
@@ -68,6 +69,18 @@ Future<String> readAndDelete(Post post, int mediaId) async {
   await post.deleteMedia(mediaId);
   // #endregion media-read
   return cover;
+}
+
+/// The guide's page of posts with their thumbs.
+Future<List<String>> thumbs() async {
+  // #region media-page
+  final page = await Post.query().with_(['media']).paginate(perPage: 20);
+  final thumbs = [
+    for (final post in page.items)
+      await post.getFirstMediaUrl('cover', 'thumb'),
+  ];
+  // #endregion media-page
+  return thumbs;
 }
 
 final class CreatePosts extends Migration {
@@ -204,6 +217,23 @@ void main() {
         id,
         UploadedFile.fromBytes(utf8.encode('%PDF-1.4'), name: 'cover.pdf'),
       )).assertJsonValidationErrors(['cover']);
+    });
+  });
+
+  test('a page of posts and their thumbs in three queries', () async {
+    await app.run(() async {
+      for (var i = 0; i < 5; i++) {
+        await (await Post.query().create({}))
+            .addMediaFromBytes(jpeg(40, 40), fileName: 'cover$i.jpg')
+            .toMediaCollection('cover');
+      }
+      final (urls, count, _) = await DB.withQueryCount(thumbs);
+      // The count, the page and the media of the page.
+      expect(count, 3);
+      expect(urls, [
+        for (var i = 0; i < 5; i++)
+          'https://example.test/storage/${i + 1}/conversions/cover$i-thumb.jpg',
+      ]);
     });
   });
 
