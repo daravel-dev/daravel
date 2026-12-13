@@ -83,6 +83,7 @@ export 'src/support/dashboard_gate.dart';
 export 'src/support/collection.dart';
 export 'src/support/helpers.dart';
 export 'src/support/request_id.dart';
+export 'src/support/trace_context.dart';
 export 'src/support/number.dart';
 export 'src/support/str.dart';
 export 'src/support/str_extensions.dart';
