@@ -96,6 +96,8 @@ Available commands:
   queue:flush           Flush all of the failed queue jobs.
   queue:forget          Delete a failed queue job.
   queue:pause           Pause job processing for a queue.
+  queue:prune-batches   Prune stale entries from the batches database.
+  queue:prune-failed    Prune stale entries from the failed jobs table.
   queue:restart         Restart queue worker daemons after their current job.
   queue:retry           Retry a failed queue job (or `all`).
   queue:work            Start processing jobs on the queue.
