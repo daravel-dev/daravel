@@ -114,9 +114,10 @@ frozen after boot.
 | Variable | Default | Purpose |
 | :-- | :-- | :-- |
 | `APP_ENV`, `APP_DEBUG` | `production`, `false` | Environment and debug output |
-| `APP_KEY`, `APP_PREVIOUS_KEYS` | none | Encryption, signed URLs, tokens; key rotation |
+| `APP_KEY`, `APP_PREVIOUS_KEYS` | none | `APP_KEY` encrypts (`Crypt`, cookies) and signs (signed URLs, HS256 JWTs without `JWT_SECRET`); after a rotation, the keys of `APP_PREVIOUS_KEYS` (comma separated) still decrypt cookies and `Crypt` payloads and verify signed URLs and `daravel_medialibrary` upload tokens, and never encrypt or sign. JWTs read `JWT_PREVIOUS_SECRETS` instead |
 | `APP_CIPHER` | `AES-256-CBC` | `Crypt` cipher (as Laravel) |
 | `SIGNED_URL_DECODED_KEY` | `false` | `true` signs new URLs with the decoded key, as 1.28 and earlier did ([Routing](routing.md#signed-urls)) |
+| `JWT_SECRET`, `JWT_PREVIOUS_SECRETS` | `APP_KEY`, none | The HS256 secret of JWT guards (at least 32 bytes, at least 16 of them left once trailing zero bytes are removed), and the secrets of before a rotation of it or of `APP_KEY` (comma separated), which verify and never sign ([Authentication](auth.md#rotating-the-hs256-secret)) |
 | `APP_HOST`, `APP_PORT`, `PORT` | `127.0.0.1`, `8000` | Server address; `PORT` for container platforms |
 | `APP_ISOLATES` | `1` | HTTP worker isolates ([Operations](operations.md#isolates)) |
 | `APP_PROCESSES` | `1` | Server processes on consecutive ports behind a proxy ([Deployment](deployment.md#several-processes)); needs shared stores or `APP_PROCESSES_ALLOW_UNSHARED_STATE` |

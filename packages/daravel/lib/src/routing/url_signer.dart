@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import '../foundation/clock.dart';
+import '../foundation/hmac_keys.dart';
 
 import 'package:crypto/crypto.dart';
 
@@ -35,7 +36,7 @@ final class UrlSigner {
     : _hmac = Hmac(sha256, signingKey),
       _verifiers = <Hmac>[
         for (final key in _distinct(verifyingKeys))
-          if (_effectiveLength(key) > 0) Hmac(sha256, key),
+          if (hmacEffectiveLength(key) > 0) Hmac(sha256, key),
       ];
 
   /// Builds a signer from an `APP_KEY` value (`base64:...` or raw text) and
@@ -78,7 +79,7 @@ final class UrlSigner {
     final decoded = _decode(appKey);
     final verifying = <List<int>>[
       // The text of an all-zero key is a placeholder anybody can copy.
-      if (_effectiveLength(decoded) > 0) ...[written, decoded],
+      if (hmacEffectiveLength(decoded) > 0) ...[written, decoded],
     ];
     var position = 0;
     for (final key in previousKeys) {
@@ -127,17 +128,10 @@ final class UrlSigner {
     } on FormatException {
       return null;
     }
-    return bytes.length == 32 && _effectiveLength(bytes) >= 16 ? bytes : null;
-  }
-
-  /// The length of [key] without its trailing zero bytes: what HMAC keys
-  /// with, since it pads a key of up to 64 bytes with zeros.
-  static int _effectiveLength(List<int> key) {
-    var length = key.length;
-    while (length > 0 && key[length - 1] == 0) {
-      length--;
-    }
-    return length;
+    return bytes.length == 32 &&
+            hmacEffectiveLength(bytes) >= minHmacEffectiveLength
+        ? bytes
+        : null;
   }
 
   static List<List<int>> _distinct(List<List<int>> keys) {
