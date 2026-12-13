@@ -34,6 +34,17 @@ final class ImportSource {
       path != null ? File(path!).openRead() : Stream.value(bytes!);
 }
 
+/// The workbook in [source]; the file is closed when it is not one.
+Future<XlsxReader> _openXlsx(ImportSource source) async {
+  final file = await source.open();
+  try {
+    return await XlsxReader.open(file);
+  } catch (_) {
+    await file.close();
+    rethrow;
+  }
+}
+
 /// Runs [import] over [source] of [type], in one database transaction
 /// unless [transaction] is false.
 Future<void> runImport(
@@ -44,7 +55,7 @@ Future<void> runImport(
 }) async {
   Future<void> body() async {
     if (type == ExcelType.xlsx) {
-      final reader = await XlsxReader.open(await source.open());
+      final reader = await _openXlsx(source);
       try {
         for (final (sheetImport, sheet) in _selectSheets(
           import,
@@ -92,7 +103,7 @@ Future<List<List<Map<String, Object?>>>> readSheets(
 }) async {
   final sheets = <List<Map<String, Object?>>>[];
   if (type == ExcelType.xlsx) {
-    final reader = await XlsxReader.open(await source.open());
+    final reader = await _openXlsx(source);
     try {
       for (final sheet in reader.sheets) {
         final collector = _SheetCollector(headingRow);
