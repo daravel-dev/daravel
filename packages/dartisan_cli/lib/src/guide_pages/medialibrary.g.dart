@@ -29,7 +29,10 @@ dartisan storage:link   # serves the public disk at /storage
 
 A model with media mixes in `InteractsWithMedia` and lists a
 `MediaObserver`, which deletes its media and their files with it. Add the
-model to `withModels(...)` so queued conversions can load it.
+model to `withModels(...)` so queued conversions can load it. The
+`media` relation (`InteractsWithMedia.mediaRelation`, Spatie's `media()`)
+lets a query load the media of its models together (see
+[Reading and deleting](#reading-and-deleting)).
 
 <!-- include: packages/daravel_medialibrary/test/guide_examples_test.dart#media-model -->
 ```dart
@@ -38,6 +41,7 @@ final class Post extends Model with InteractsWithMedia {
     table: 'posts',
     factory: Post.new,
     observers: [MediaObserver<Post>()],
+    relations: {'media': InteractsWithMedia.mediaRelation},
   );
 
   @override
@@ -91,13 +95,38 @@ As with Laravel's route model binding and `$request->validate()`, an
 unknown post is a 404 and a `cover` that is missing or not an image a
 422.
 
-`addMediaFromBytes(bytes, fileName: ...)`, `addMediaFromPath(path)` and
-`addMediaFromDisk(path, disk: ...)` add files from elsewhere.
+`addMediaFromBytes(bytes, fileName: ...)`, `addMediaFromPath(path)`,
+`addMediaFromDisk(path, disk: ...)`, `addMediaFromStream(stream,
+fileName: ...)` and `addMediaFromBase64(data)` add files from elsewhere.
 `toMediaCollection(collection, disk)` stores the file on the collection's
 disk (`useDisk('s3')`), else on `MEDIA_DISK`.
 
+An upload, a local path, a stream and a file of another disk are streamed
+to the disk, never held whole in memory: only their first 64 KiB are kept
+to read the type from the content. A file `addMediaFromDisk` takes from
+the disk the media go to is copied there (`Disk.copy`), not read through
+the application. Each of them stays where it was: the media library
+copies, it does not move. Conversions still read the stored image back to
+convert it.
+
+`addMediaFromPath`, `addMediaFromDisk` and `addMediaFromStream` read their
+source, and its type, when `toMediaCollection` runs, not before.
+`addMediaFromStream` reads its stream once, and names the file `text.txt`,
+as Spatie does, unless given a `fileName`. Its size is only known once it
+was read, so it stops reading as soon as more than `MEDIA_MAX_FILE_SIZE`
+bytes arrive, and deletes what it wrote and the row; the collection's
+`acceptsFile` check runs after the stream was written, and a refusal
+deletes them too. `addMediaFromBase64(data, allowedMimeTypes: ...,
+fileName: ...)` takes base64 with or without a data URI
+(`data:image/png;base64,...`), refuses data that is not canonical base64
+as Spatie does (`Invalid base64 data provided`) and, given
+`allowedMimeTypes`, a type read from the content that is not one of them.
+Its file is named `file` with the extension of that type unless given a
+`fileName` (Spatie's is the name of its temporary file).
+
 A file is refused with `FileCannotBeAdded` when it is larger than
-`MEDIA_MAX_FILE_SIZE` (10 MiB), when its collection does not accept it, or
+`MEDIA_MAX_FILE_SIZE` (10 MiB; before anything is written when its size is
+known), when its collection does not accept it, or
 when any part of its name is an extension a web server may run (`php`,
 `phtml`, `phar`, `cgi`, `jsp`, ...; `shell.php.jpg` included). File names
 are cleaned as Spatie cleans them: control characters removed, spaces and
@@ -121,7 +150,44 @@ await post.deleteMedia(mediaId);
 `path([conversion])` relative to the disk and `bytes([conversion])`.
 `media.toJson()` adds `original_url` and `preview_url` as Spatie does.
 `getFirstMediaUrl` returns the collection's `useFallbackUrl(...)`, or `''`,
-when the collection is empty.
+when the collection is empty. `Media.setNewOrder([3, 1, 2])` numbers the
+media in that order from 1 (or from its second argument), as Spatie's
+`setNewOrder`.
+
+Each of these reads is a query of its own, so a page of 20 models runs 20
+of them. Load the `media` relation with the page instead, as Spatie reads
+a loaded `media` relation: `getMedia`, `hasMedia`, `getFirstMedia`,
+`getLastMedia`, `getFirstMediaUrl` and `getFirstMediaPath` then answer
+from it without a query, sorted by the order column, then the id. A
+media without an order column comes first, as SQLite and MySQL sort it;
+PostgreSQL's query puts it last (the media library always fills the
+column).
+
+<!-- include: packages/daravel_medialibrary/test/guide_examples_test.dart#media-page -->
+```dart
+final page = await Post.query().with_(['media']).paginate(perPage: 20);
+final thumbs = [
+  for (final post in page.items)
+    await post.getFirstMediaUrl('cover', 'thumb'),
+];
+```
+<!-- /include -->
+
+The page runs three queries: the count, the posts and their media. With
+`Model.automaticallyEagerLoad` on, the first of these reads on a model
+that declares the relation loads it for every model of its query at
+once; a query's own `withRelationshipAutoloading()` is not seen by these
+reads, only the global setting.
+
+Adding and deleting media through the model (`toMediaCollection`,
+`deleteMedia`, `clearMediaCollection`, `clearMediaCollectionExcept`,
+`deleteAllMedia`) keeps its loaded relation up to date. Media changed in
+any other way, through another instance of the model or a `Media` of its
+own, are seen after `load(['media'])`; until then
+`clearMediaCollection` and `clearMediaCollectionExcept` delete only the
+media the relation holds, as Spatie's do. A single-file or
+`onlyKeepLatest` collection counts its media in the database, as Spatie
+does with a fresh model, so it keeps its limit whatever is loaded.
 
 ## Conversions
 

@@ -27,7 +27,8 @@
 // - C: a 64 MiB file that is not an image, to the local disk; C1 makes
 //   one such upload per process, for the peak of a single upload.
 // - D: a page of 20 models, `getFirstMediaUrl('cover', 'thumb')` on each;
-//   the queries are counted.
+//   the queries are counted. DE loads the page with `with_(['media'])`,
+//   DA with `Model.automaticallyEagerLoad` on instead.
 // - E: `package:image` alone, the calls `convertImageSync` makes, timed
 //   apart: decode, resize, encode, for each of the three conversions, and
 //   `convertImageSync` itself as the check of their sum.
@@ -64,6 +65,12 @@ final class Post extends Model with InteractsWithMedia {
     factory: Post.new,
     fillable: ['title'],
     observers: [MediaObserver<Post>()],
+    // As `InteractsWithMedia.mediaRelation` declares it; spelled out so
+    // the same bench builds against a library without that name.
+    relations: {
+      'media': () =>
+          MorphMany<Media>(() => Media.definition, morphName: 'model'),
+    },
   );
 
   @override
@@ -267,7 +274,7 @@ Future<Map<String, Object?>> _scenario(Map<String, String> options) async {
           concurrency: int.parse(options['concurrency'] ?? '8'),
         ),
         'C' => await _blob(input, iterations, warmup),
-        'D' => await _page(iterations, warmup),
+        'D' => await _page(iterations, warmup, eager: options['eager']),
         _ => throw ArgumentError('unknown scenario $id'),
       };
       return {
@@ -417,7 +424,13 @@ Future<Map<String, Object?>> _blob(
 }
 
 /// D: 100 models with a cover each; a page of 20, the thumb URL of each.
-Future<Map<String, Object?>> _page(int iterations, int warmup) async {
+/// [eager] `with` loads the page with `with_(['media'])`, `auto` turns
+/// `Model.automaticallyEagerLoad` on.
+Future<Map<String, Object?>> _page(
+  int iterations,
+  int warmup, {
+  String? eager,
+}) async {
   final small = img.Image(width: 64, height: 48);
   img.fill(small, color: img.ColorRgb8(90, 140, 200));
   final jpeg = img.encodeJpg(small);
@@ -433,12 +446,11 @@ Future<Map<String, Object?>> _page(int iterations, int warmup) async {
   final rssBoot = ProcessInfo.currentRss;
   for (var i = 0; i < warmup + iterations; i++) {
     final watch = Stopwatch()..start();
+    Model.automaticallyEagerLoad = eager == 'auto';
     final (found, count, _) = await DB.withQueryCount(() async {
-      final page = await Post.definition.query().paginate(
-        page: 2,
-        perPage: 20,
-        path: '/posts',
-      );
+      final query = Post.definition.query();
+      final page = await (eager == 'with' ? query.with_(['media']) : query)
+          .paginate(page: 2, perPage: 20, path: '/posts');
       return [
         for (final post in page.items)
           await post.getFirstMediaUrl('cover', 'thumb'),
@@ -560,6 +572,8 @@ const List<(String, String, List<String>, int, int)> _plan = [
   // the buffers earlier uploads left for the collector.
   ('C', 'C1', [], 1, 0),
   ('D', 'D', [], 200, 20),
+  ('D', 'DE', ['--eager=with'], 200, 20),
+  ('D', 'DA', ['--eager=auto'], 200, 20),
 ];
 
 Future<void> _all(Map<String, String> options) async {
@@ -662,7 +676,9 @@ String _report(String raw) {
   };
 
   final out = StringBuffer();
-  if (runs.keys.any(const {'A', 'B', 'B4', 'C', 'C1', 'D'}.contains)) {
+  if (runs.keys.any(
+    const {'A', 'B', 'B4', 'C', 'C1', 'D', 'DE', 'DA'}.contains,
+  )) {
     out
       ..writeln(
         '| Scenario | Processes × iterations | Median | p99 | Throughput | '
@@ -670,7 +686,7 @@ String _report(String raw) {
       )
       ..writeln('| :-- | --: | --: | --: | --: | --: | --: | --: |');
   }
-  for (final label in ['A', 'B', 'B4', 'C', 'C1', 'D']) {
+  for (final label in ['A', 'B', 'B4', 'C', 'C1', 'D', 'DE', 'DA']) {
     final of = runs[label];
     if (of == null) {
       continue;
@@ -689,7 +705,7 @@ String _report(String raw) {
             '(batch of ${of.first['concurrency']}: median '
             '${_ms(_percentile(batches, 50))} ms)';
         queries = '${distinct(of, 'queries_per_upload').join(', ')} per upload';
-      case 'D':
+      case 'D' || 'DE' || 'DA':
         final total = latencies.fold<int>(0, (a, b) => a + b);
         throughput =
             '${(latencies.length / (total / 1e6)).toStringAsFixed(0)} pages/s';

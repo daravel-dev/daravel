@@ -25,6 +25,7 @@ final class Post extends Model with InteractsWithMedia {
     table: 'posts',
     factory: Post.new,
     observers: [MediaObserver<Post>()],
+    relations: {'media': InteractsWithMedia.mediaRelation},
   );
 
   @override
