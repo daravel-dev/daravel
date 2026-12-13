@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/configuration.md`.
 const String pageIdConfiguration =
-    r'''<!-- source: configuration.md sha256:4ffddd22c5a6 -->
+    r'''<!-- source: configuration.md sha256:e887a21399d9 -->
 # Konfigurasi
 
 ## File environment
@@ -122,9 +122,10 @@ setelah boot.
 | Variabel | Default | Kegunaan |
 | :-- | :-- | :-- |
 | `APP_ENV`, `APP_DEBUG` | `production`, `false` | Environment dan output debug |
-| `APP_KEY`, `APP_PREVIOUS_KEYS` | tidak ada | Enkripsi, signed URL, token; rotasi kunci |
+| `APP_KEY`, `APP_PREVIOUS_KEYS` | tidak ada | `APP_KEY` mengenkripsi (`Crypt`, cookie) dan menandatangani (signed URL, JWT HS256 tanpa `JWT_SECRET`); setelah rotasi, kunci di `APP_PREVIOUS_KEYS` (dipisah koma) tetap mendekripsi cookie dan payload `Crypt` serta memverifikasi signed URL dan token upload `daravel_medialibrary`, tetapi tidak pernah mengenkripsi atau menandatangani. JWT membaca `JWT_PREVIOUS_SECRETS` sebagai gantinya |
 | `APP_CIPHER` | `AES-256-CBC` | Cipher `Crypt` (seperti Laravel) |
 | `SIGNED_URL_DECODED_KEY` | `false` | `true` menandatangani URL baru dengan kunci hasil decode, seperti 1.28 dan sebelumnya ([Routing](routing.md#signed-url)) |
+| `JWT_SECRET`, `JWT_PREVIOUS_SECRETS` | `APP_KEY`, tidak ada | Secret HS256 guard JWT (minimal 32 byte, minimal 16 di antaranya tersisa setelah byte nol di ujungnya dibuang), dan secret dari sebelum rotasinya atau rotasi `APP_KEY` (dipisah koma), yang memverifikasi tetapi tidak pernah menandatangani ([Autentikasi](auth.md#merotasi-secret-hs256)) |
 | `APP_HOST`, `APP_PORT`, `PORT` | `127.0.0.1`, `8000` | Alamat server; `PORT` untuk platform container |
 | `APP_ISOLATES` | `1` | Worker isolate HTTP ([Operasional](operations.md#isolate)) |
 | `APP_PROCESSES` | `1` | Proses server di port berurutan di belakang proxy ([Deployment](deployment.md#beberapa-proses)); butuh penyimpanan bersama atau `APP_PROCESSES_ALLOW_UNSHARED_STATE` |
