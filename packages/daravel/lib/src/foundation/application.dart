@@ -710,6 +710,10 @@ final class Application {
       ..instance<JobRegistry>(jobs)
       ..instance<Schedule>(schedule)
       ..singleton<QueueManager>((c) => _buildQueue(c, events, jobs))
+      // Laravel's BatchRepository: job_batches on the default connection.
+      ..singleton<DatabaseBatchRepository>(
+        (c) => DatabaseBatchRepository(c.make<DatabaseManager>()),
+      )
       ..singleton<CacheManager>((c) {
         final manager =
             CacheManager.fromConfig(

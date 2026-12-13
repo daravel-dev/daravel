@@ -231,11 +231,19 @@ void main() {
       expect(await refused(local, 'tinker'), isTrue);
 
       final prod = await server(
-        allowed: {'probe', 'db:restore', 'migrate:fresh'},
+        allowed: {
+          'probe',
+          'db:restore',
+          'migrate:fresh',
+          'queue:prune-batches',
+          'queue:prune-failed',
+        },
       );
       expect(await refused(prod, 'probe'), isFalse);
       expect(await refused(prod, 'db:restore', ['--force']), isTrue);
       expect(await refused(prod, 'migrate:fresh', ['--force']), isTrue);
+      expect(await refused(prod, 'queue:prune-batches'), isTrue);
+      expect(await refused(prod, 'queue:prune-failed', ['--hours=1']), isTrue);
     },
   );
 

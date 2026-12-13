@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/background.md`.
 const String pageIdBackground =
-    r'''<!-- source: background.md sha256:39ea22ccdcda -->
+    r'''<!-- source: background.md sha256:f25517db8c40 -->
 # Cache, event, queue, dan penjadwalan
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#cache-events-queue -->
@@ -325,6 +325,48 @@ Horizon):
   dengan `debounceId` yang sama, selama itu setelahnya. `debounceMaxWait` meloloskan
   burst yang panjang, dan job tidak bisa debounced sekaligus unique.
 
+### Memangkas job gagal dan batch
+
+`failed_jobs` dan `job_batches` milik Laravel terus bertambah sampai ada
+yang menghapus baris lamanya. Seperti di Laravel, dua command melakukannya,
+biasanya dijadwalkan harian:
+
+```dart
+void consoleRoutes(Schedule schedule) {
+  schedule.command('queue:prune-failed --hours=48').daily();
+  schedule.command('queue:prune-batches --hours=48 --unfinished=72').daily();
+}
+```
+
+- `queue:prune-failed [--hours=24]` menghapus job gagal yang `failed_at`-nya
+  lebih dari `--hours` jam yang lalu dan mencetak `N entries deleted.`.
+  Dengan koneksi `sync` atau `memory`, job gagal disimpan di memori proses
+  tempat job itu gagal, sehingga proses `dartisan` tidak menemukan apa pun
+  untuk dihapus.
+- `queue:prune-batches [--hours=24]` menghapus batch yang `finished_at`-nya
+  lebih dari `--hours` jam yang lalu. `--unfinished=N` juga menghapus batch
+  tanpa `finished_at` yang dibuat lebih dari N jam yang lalu, dan
+  `--cancelled=N` batch yang dibatalkan (`cancelled_at` terisi) yang dibuat
+  lebih dari N jam yang lalu: Laravel membandingkan `created_at` untuk
+  keduanya, bukan `cancelled_at`, dan Daravel juga. Masing-masing mencetak
+  barisnya sendiri: `N entries deleted.`, `N unfinished entries deleted.`,
+  `N cancelled entries deleted.`. Timestamp di `job_batches` berupa detik
+  Unix, seperti yang ditulis Laravel. Daravel sendiri tidak men-dispatch
+  batch; tabelnya dipertahankan supaya database bisa dipakai bersama
+  aplikasi Laravel, atau diambil alih darinya.
+
+Jumlah jam berupa bilangan bulat dari 0 sampai 876000 (100 tahun), ditulis
+dengan digit saja (tanpa tanda, tanpa `0x`); nilai lain adalah usage error
+(exit code 64) dan tidak menghapus apa pun. `queue:flush --hours` menerima
+nilai yang sama, mulai dari 1. Baris yang tepat berada di
+batas tetap ada. Batasnya adalah `Clock.now()` dikurangi jumlah jam itu,
+sehingga `Clock.travel` menggesernya di test. Baris dihapus 1.000 sekaligus,
+seperti di Laravel, setiap potongan dalam statement-nya sendiri, sehingga
+tabel yang besar tidak terkunci selama seluruh proses. Dari kode:
+`App.make<DatabaseBatchRepository>().prune(before)` (juga
+`pruneUnfinished`, `pruneCancelled`), dan
+`App.make<QueueManager>().processor.failedJobs.prune(const Duration(hours: 24))`.
+
 ## Concurrency
 
 `Concurrency.run` menjalankan beberapa task sekaligus di pool worker isolate yang
@@ -428,6 +470,19 @@ void consoleRoutes(Schedule schedule) {
 Jalankan dengan `schedule:work` (berjalan terus) atau `schedule:run` dari
 cron; `schedule:list` menampilkan jadwal berikutnya beserta zona setiap
 task.
+
+`schedule.command` menerima argumen command sebagai list
+(`schedule.command('db:backup', ['--keep=14'])`) atau, seperti di Laravel,
+dalam string yang sama (`schedule.command('queue:prune-batches --hours=48')`).
+Di bawah `schedule:run`, `schedule:work`, dan `serve`, string yang berisi
+spasi dipecah saat task berjalan, seperti shell memecahnya: tanda kutip
+mengelompokkan kata, backslash meng-escape, tidak ada yang diekspansi, dan
+tidak ada operator shell (`>`, `;`, `|`, `#` diteruskan sebagai argumen
+biasa). Tanda kutip yang tidak ditutup, atau backslash di akhir, menggagalkan
+task itu dengan `ArgumentError`; task lain tetap berjalan. Task menyimpan
+string apa adanya, sebagai namanya di `schedule:list` dan lock
+`onOneServer`, dan scheduler yang diberi command runner sendiri menerima
+string itu apa adanya.
 
 Saat `SIGTERM`, `schedule:work` (dan scheduler embedded) tidak memulai task
 baru dan menunggu task yang sedang berjalan, termasuk yang di background,
