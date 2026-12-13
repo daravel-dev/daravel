@@ -42,6 +42,22 @@ void apiRoutes(Router router) {
 - Sessions survive several worker isolates (the `process` cache store when
   the default keeps a copy per isolate).
 
+To answer some routes in clear, as a Laravel API that encrypts only the
+routes it lists by name, give `withTeobiefy` the routes whose answers are
+encrypted. Requests are still decrypted on every route behind `teobiefy`;
+without `encryptResponse` every answer with `data` is encrypted:
+
+```dart
+.withTeobiefy(
+  encryptResponse: (request) =>
+      Teobiefy.routeIs(request, const ['posts.show', 'comments.*']),
+)
+```
+
+`Teobiefy.routeIs` is Laravel's `$request->routeIs()`. The guide explains
+what an answer in clear gives away, and the denylist form that keeps new
+and unnamed routes encrypted.
+
 For an API whose clients open an OpenSSL `{data_enc, iv}` envelope instead
 (`openssl_encrypt(json_encode($data), 'aes-256-cbc', $key, OPENSSL_RAW_DATA, $iv)`
 with a static key), `withTeobiefyAesCbc()` reads the key from `OPENSSL_KEY`
