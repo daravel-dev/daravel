@@ -116,6 +116,7 @@ frozen after boot.
 | `APP_ENV`, `APP_DEBUG` | `production`, `false` | Environment and debug output |
 | `APP_KEY`, `APP_PREVIOUS_KEYS` | none | Encryption, signed URLs, tokens; key rotation |
 | `APP_CIPHER` | `AES-256-CBC` | `Crypt` cipher (as Laravel) |
+| `SIGNED_URL_DECODED_KEY` | `false` | `true` signs new URLs with the decoded key, as 1.28 and earlier did ([Routing](routing.md#signed-urls)) |
 | `APP_HOST`, `APP_PORT`, `PORT` | `127.0.0.1`, `8000` | Server address; `PORT` for container platforms |
 | `APP_ISOLATES` | `1` | HTTP worker isolates ([Operations](operations.md#isolates)) |
 | `APP_PROCESSES` | `1` | Server processes on consecutive ports behind a proxy ([Deployment](deployment.md#several-processes)); needs shared stores or `APP_PROCESSES_ALLOW_UNSHARED_STATE` |

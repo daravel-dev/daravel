@@ -397,6 +397,55 @@ first, and the host is matched without its port or case. `router.url()` answers
 an absolute URL on that host, with the scheme of the base URL. Behind a proxy,
 `TrustProxies` decides which host counts.
 
+## Signed URLs
+
+```dart
+router.get('/unsubscribe/{user}', unsubscribe)
+    .name('unsubscribe')
+    .middleware(['signed']);
+
+final link = router.signedUrl(
+  'unsubscribe',
+  params: {'user': 1},
+  expires: const Duration(days: 7),
+);
+```
+
+`router.signedUrl` adds `signature` (and `expires`, with `expires:`) to the
+route's URL, absolute unless `absolute: false`. The `signed` middleware
+answers `403` to a URL whose signature is missing or wrong, or whose time
+has passed. The signature is an HMAC-SHA256 of the path and query string,
+which is what Laravel signs for a relative URL
+(`URL::signedRoute(..., absolute: false)`), and its key is `APP_KEY` as
+written, `base64:` prefix included, as in Laravel. So a Laravel application
+with the same `APP_KEY` accepts these URLs on routes with its
+`signed:relative` middleware, and Daravel accepts the relative URLs that
+Laravel signs. Laravel's default, absolute signatures cover the scheme and
+host and do not verify here; nor does a URL of a route with a domain, whose
+host Daravel signs in a form of its own.
+
+After a key rotation, a URL signed with a key of `APP_PREVIOUS_KEYS` still
+verifies while that key is listed (and until the URL expires, if it has an
+expiry); new URLs are signed with `APP_KEY`. Listing an old key there
+revives the URLs signed with it, and removing it revokes them. A previous
+key counts only when it is `base64:` with 32 bytes, as `APP_KEY` must be,
+or 32 bytes as written, as Laravel accepts, and when at least 16 of those
+bytes remain once its trailing zero bytes are removed: HMAC pads a key with
+zero bytes, so an all-zero placeholder is the empty key, which anybody has.
+Any other non-blank entry is skipped, and boot logs a warning that names its
+position in the list, not its value; a blank entry is skipped silently.
+An `APP_KEY` that is all zero bytes verifies no signed URL, not even the
+ones the application signs, and boot logs a warning.
+
+Daravel 1.28 and earlier keyed the HMAC with the bytes a `base64:` key
+decodes to. Those URLs still verify, under `APP_KEY` and under each
+previous key. `SIGNED_URL_DECODED_KEY=true` signs new URLs in that older
+form, for as long as a server on 1.28 or earlier must accept them (during
+a rolling deploy, or to keep a rollback possible); Laravel does not accept
+them. Accepting the decoded form is what keeps URLs signed by 1.28 and
+earlier working; as a change in what verifies, it would only be removed in
+a major version.
+
 ## Route model binding
 
 Bind a parameter to a model, explicitly, because a Dart handler has no

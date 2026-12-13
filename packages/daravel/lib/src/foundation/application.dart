@@ -832,7 +832,27 @@ final class Application {
     router.baseUrl = appConfig.url;
     final appKey = env.maybeString('APP_KEY');
     if (appKey != null && appKey.isNotEmpty) {
-      final signer = UrlSigner.fromAppKey(appKey);
+      final signer = UrlSigner.fromAppKey(
+        appKey,
+        // As `env.list` reads it, blank entries kept so that a position
+        // is the one in the variable.
+        previousKeys: (env.maybeString('APP_PREVIOUS_KEYS') ?? '')
+            .split(',')
+            .map((key) => key.trim()),
+        signWithDecodedKey: env.boolean('SIGNED_URL_DECODED_KEY'),
+        // The position, never the value: the log must not hold a key.
+        onSkippedPreviousKey: (position) => logger.warning(
+          'Config: APP_PREVIOUS_KEYS: key $position is neither "base64:" '
+          'with 32 bytes nor 32 bytes as written, or is mostly zero bytes, '
+          'so signed URLs do not accept it. Remove it, or correct it.',
+        ),
+      );
+      if (_allZeroBytes(appKey)) {
+        logger.warning(
+          'Config: APP_KEY is all zero bytes, so signed URLs do not verify; '
+          'set a key with `dartisan key:generate`.',
+        );
+      }
       router.signer = signer;
       middleware.alias('signed', ValidateSignatureMiddleware(signer));
     }
@@ -1065,6 +1085,21 @@ final class Application {
     } on StateError {
       return null;
     }
+  }
+
+  /// Whether [appKey] (`base64:` or as written) is all zero bytes, a
+  /// placeholder [UrlSigner] does not verify with.
+  static bool _allZeroBytes(String appKey) {
+    const prefix = 'base64:';
+    final List<int> bytes;
+    try {
+      bytes = appKey.startsWith(prefix)
+          ? base64.decode(appKey.substring(prefix.length))
+          : utf8.encode(appKey);
+    } on FormatException {
+      return false;
+    }
+    return bytes.every((byte) => byte == 0);
   }
 
   static Encrypter _encrypter(Env env) {

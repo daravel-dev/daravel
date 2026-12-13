@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/configuration.md`.
 const String pageIdConfiguration =
-    r'''<!-- source: configuration.md sha256:bdd41b952f5a -->
+    r'''<!-- source: configuration.md sha256:4ffddd22c5a6 -->
 # Konfigurasi
 
 ## File environment
@@ -124,6 +124,7 @@ setelah boot.
 | `APP_ENV`, `APP_DEBUG` | `production`, `false` | Environment dan output debug |
 | `APP_KEY`, `APP_PREVIOUS_KEYS` | tidak ada | Enkripsi, signed URL, token; rotasi kunci |
 | `APP_CIPHER` | `AES-256-CBC` | Cipher `Crypt` (seperti Laravel) |
+| `SIGNED_URL_DECODED_KEY` | `false` | `true` menandatangani URL baru dengan kunci hasil decode, seperti 1.28 dan sebelumnya ([Routing](routing.md#signed-url)) |
 | `APP_HOST`, `APP_PORT`, `PORT` | `127.0.0.1`, `8000` | Alamat server; `PORT` untuk platform container |
 | `APP_ISOLATES` | `1` | Worker isolate HTTP ([Operasional](operations.md#isolate)) |
 | `APP_PROCESSES` | `1` | Proses server di port berurutan di belakang proxy ([Deployment](deployment.md#beberapa-proses)); butuh penyimpanan bersama atau `APP_PROCESSES_ALLOW_UNSHARED_STATE` |

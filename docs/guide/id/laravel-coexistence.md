@@ -1,4 +1,4 @@
-<!-- source: laravel-coexistence.md sha256:a0d57e87b2bd -->
+<!-- source: laravel-coexistence.md sha256:5c6cc189b53e -->
 # Koeksistensi dengan Laravel
 
 Tujuan produk Daravel adalah aplikasi Laravel dan aplikasi Daravel bisa
@@ -77,6 +77,7 @@ ISO-8601 UTC (`Carbon::toJSON()`).
 | Resource | `{data}`, `{data, links, meta}` |
 | Tanggal | `2026-01-02T03:04:05.000000Z` |
 | Route | nama, URI, dan parameter `apiResource` |
+| Signed URL | yang relatif (`absolute: false`, `signed:relative`): HMAC-SHA256 dari path dan query dengan kunci `APP_KEY` apa adanya; `APP_PREVIOUS_KEYS` ikut memverifikasi ([Routing](routing.md#signed-url)) |
 
 ## Perbedaan yang disengaja
 
