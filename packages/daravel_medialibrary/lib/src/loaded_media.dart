@@ -7,13 +7,25 @@ const String mediaRelationName = 'media';
 
 /// [owner]'s loaded `media` relation, or null when it is not loaded or
 /// holds something other than [Media] (a relation of that name the media
-/// library did not declare): the reads then query.
+/// library did not declare): the reads then query. An empty one is read
+/// only when it is a list of [Media] or the model declares `media` as a
+/// relation to [Media]: an empty relation to other models says nothing
+/// of the model's files.
 List<Media>? loadedMedia(Model owner) {
   if (!owner.relationLoaded(mediaRelationName)) {
     return null;
   }
   final value = owner.related<Object?>(mediaRelationName);
-  return value is List && value.every((item) => item is Media)
+  if (value is! List) {
+    return null;
+  }
+  if (value.isEmpty) {
+    final declared = owner.modelDefinition.relation(mediaRelationName);
+    return value is List<Media> || declared?.related is ModelDefinition<Media>
+        ? <Media>[]
+        : null;
+  }
+  return value.every((item) => item is Media)
       ? [for (final item in value) item as Media]
       : null;
 }

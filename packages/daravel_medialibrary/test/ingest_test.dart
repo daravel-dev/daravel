@@ -43,6 +43,25 @@ final class Album extends Model with InteractsWithMedia {
   }
 }
 
+/// A model on the albums table whose `media` relation is to other
+/// albums, not to its files.
+final class Scrapbook extends Model with InteractsWithMedia {
+  static final ModelDefinition<Scrapbook> definition =
+      ModelDefinition<Scrapbook>(
+        table: 'albums',
+        factory: Scrapbook.new,
+        fillable: ['title'],
+        relations: {
+          // No album's title is an id: always empty.
+          'media': () =>
+              HasMany<Album>(() => Album.definition, foreignKey: 'title'),
+        },
+      );
+
+  @override
+  ModelDefinition<Scrapbook> get modelDefinition => Scrapbook.definition;
+}
+
 final class CreateAlbums extends Migration {
   const CreateAlbums();
 
@@ -675,6 +694,34 @@ void main() {
         });
       },
     );
+
+    test('an empty media relation of other models is not read: the reads '
+        'query', () async {
+      final app = await migrated();
+      await app.run(() async {
+        final book = await Scrapbook.definition.query().create({'title': 'S'});
+        await book
+            .addMediaFromBytes(utf8.encode('page'), fileName: 'page.txt')
+            .toMediaCollection('pages');
+        await book.load(['media']);
+        expect(book.related<Object?>('media'), isEmpty);
+        expect(await book.hasMedia('pages'), isTrue);
+        expect((await book.getMedia('pages')).map((m) => m.fileName), [
+          'page.txt',
+        ]);
+
+        // An empty relation to Media is read: no query.
+        await Album.definition.query().create({'title': 'E'});
+        final empty = (await Album.definition.query().where('title', 'E').with_(
+          ['media'],
+        ).first())!;
+        final (has, count, _) = await DB.withQueryCount(
+          () => empty.hasMedia('notes'),
+        );
+        expect(has, isFalse);
+        expect(count, 0);
+      });
+    });
 
     test('Model.automaticallyEagerLoad loads it for the whole page in one '
         'query', () async {
