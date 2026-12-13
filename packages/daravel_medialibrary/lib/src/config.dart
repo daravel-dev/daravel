@@ -15,12 +15,16 @@ final class MediaLibraryConfig implements ConfigSection {
     this.maxImagePixels = defaultMaxImagePixels,
     this.maxImageFrames = defaultMaxImageFrames,
     this.maxConcurrentConversions = defaultMaxConcurrentConversions,
+    this.downloaderAllowsHttp = false,
+    this.downloaderConnectTimeout = const Duration(seconds: 10),
+    this.downloaderTimeout = const Duration(seconds: 30),
   });
 
   /// The settings in `MEDIA_*`.
   ///
-  /// `MEDIA_MAX_IMAGE_PIXELS`, `MEDIA_MAX_IMAGE_FRAMES` or
-  /// `MEDIA_MAX_CONCURRENT_CONVERSIONS` below 1 stops the boot with a
+  /// `MEDIA_MAX_IMAGE_PIXELS`, `MEDIA_MAX_IMAGE_FRAMES`,
+  /// `MEDIA_MAX_CONCURRENT_CONVERSIONS`, `MEDIA_DOWNLOADER_CONNECT_TIMEOUT`
+  /// or `MEDIA_DOWNLOADER_TIMEOUT` below 1 stops the boot with a
   /// [ConfigException].
   factory MediaLibraryConfig.fromEnv(Env env) {
     final queue = env.maybeString('MEDIA_QUEUE');
@@ -53,6 +57,13 @@ final class MediaLibraryConfig implements ConfigSection {
       maxConcurrentConversions: atLeastOne(
         'MEDIA_MAX_CONCURRENT_CONVERSIONS',
         defaultMaxConcurrentConversions,
+      ),
+      downloaderAllowsHttp: env.boolean('MEDIA_DOWNLOADER_ALLOW_HTTP', false),
+      downloaderConnectTimeout: Duration(
+        seconds: atLeastOne('MEDIA_DOWNLOADER_CONNECT_TIMEOUT', 10),
+      ),
+      downloaderTimeout: Duration(
+        seconds: atLeastOne('MEDIA_DOWNLOADER_TIMEOUT', 30),
       ),
     );
   }
@@ -136,6 +147,22 @@ final class MediaLibraryConfig implements ConfigSection {
   /// With `serve --isolates=N` each isolate has its own count.
   final int maxConcurrentConversions;
 
+  /// Whether `addMediaFromUrl` downloads `http://` URLs, and follows
+  /// redirects from `https://` to `http://` (`MEDIA_DOWNLOADER_ALLOW_HTTP`,
+  /// false: `https://` only).
+  final bool downloaderAllowsHttp;
+
+  /// How long `addMediaFromUrl` waits for each connection to open and, for
+  /// `https://`, end its TLS handshake (`MEDIA_DOWNLOADER_CONNECT_TIMEOUT`,
+  /// in seconds, 10 as Laravel's `connect_timeout`); looking up the host
+  /// name gets as long.
+  final Duration downloaderConnectTimeout;
+
+  /// How long a download of `addMediaFromUrl` may take in all, from the
+  /// call to the end of the body, redirects included
+  /// (`MEDIA_DOWNLOADER_TIMEOUT`, in seconds, 30 as Laravel's `timeout`).
+  final Duration downloaderTimeout;
+
   @override
   String get key => 'media_library';
 
@@ -151,5 +178,8 @@ final class MediaLibraryConfig implements ConfigSection {
     'max_image_pixels': maxImagePixels,
     'max_image_frames': maxImageFrames,
     'max_concurrent_conversions': maxConcurrentConversions,
+    'downloader_allows_http': downloaderAllowsHttp,
+    'downloader_connect_timeout': downloaderConnectTimeout.inSeconds,
+    'downloader_timeout': downloaderTimeout.inSeconds,
   };
 }
