@@ -209,9 +209,19 @@ group → route, sorted by the middleware priority list.
 routes are mounted (`withSession()` of `daravel_session` registers it, see
 [Sessions](sessions.md)); without one, they run no group.
 `webMiddleware:` names what they run instead: `const []` for nothing,
-`['web', 'auth']` for a list of your own. `api:` routes, the health probes
-and `then:` routes are not in it (`api:` routes run no `api` group either:
-name it on them).
+`['web', 'auth']` for a list of your own.
+
+`withRouting(api:)` routes run the `api` middleware group the same way, as
+Laravel's `routes/api.php` does (`Route::middleware('api')`), when the
+application registers one (`m.group('api', [...])`); without one, they run
+no group. `apiMiddleware:` names what they run instead: `const []` for
+nothing, `['api', 'auth']` for a list of your own. The two are apart: web
+routes run neither the `api` group nor `apiMiddleware`; api routes run
+neither the `web` group nor `webMiddleware`; and the health probes,
+`/metrics`, the API reference, `then:` routes and the routes a package
+mounts itself (such as the Pulse and Horizon dashboards, the log viewer,
+payment webhooks and the Reverb dashboard) run neither group. The api
+routes keep their `apiPrefix`.
 
 A route runs each middleware once, where it first comes, as Laravel's
 `Router::uniqueMiddleware` keeps one of each: a group named again
@@ -228,6 +238,8 @@ of one class are two middleware unless they hand out the same instance
 Since the `web` group is the outermost middleware of web routes, a
 middleware a group writes before it (`middleware: ['x', 'web']`) runs after
 it, where Laravel runs it too; `webMiddleware: ['x', 'web']` puts it first.
+The `api` group of api routes is outermost the same way, and
+`apiMiddleware: ['x', 'api']` puts `x` first.
 
 `.withoutMiddleware(['csrf'])` leaves middleware out of a route, also what
 an outer group or a middleware group brought in. Each entry leaves out what

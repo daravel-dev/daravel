@@ -46,6 +46,8 @@ Application createApp({String? basePath, Map<String, String>? env}) =>
             TrimStringsMiddleware(),
             ConvertEmptyStringsToNullMiddleware(),
           ]);
+          // Every api: route runs the api group, as in Laravel (empty
+          // here); `apiMiddleware:` of withRouting names another list.
           middleware.group('api', const <Object>[]);
         })
         .withAuth((auth) {
