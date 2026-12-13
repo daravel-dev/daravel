@@ -142,8 +142,31 @@ message can name a field differently from the server's.
   it compares the tags of all items, and `1`, `1.0`, `'1.0'` and `true` are
   one value unless you write `distinct:strict`; `distinct:ignore_case` ignores
   case. `in_array:others.*` compares strictly (`1` is not `'1'`).
-- **Others:** `date_equals`, and `timezone` or `timezone:Asia`. It also accepts
-  old IANA aliases such as `Asia/Calcutta`, and not `per_country`.
+- **Dates:** `after`, `after_or_equal`, `before`, `before_or_equal` and
+  `date_equals` compare the value with a date (`after:2026-01-01`), a relative
+  date (`after_or_equal:today`) or another field (`after:start_date`), tried in
+  that order when the rule runs, as Laravel does. A relative date is `now`,
+  `today`, `midnight`, `tomorrow` or `yesterday` (the last four at midnight),
+  `noon` (12:00), an offset such as `+1 day`, `-2 weeks`, `+3 hours` or
+  `1 month ago` (seconds to years), or keywords with offsets (`today +1 week`,
+  `tomorrow noon`), read as PHP's `strtotime` reads them: an offset moves the
+  wall clock, so on a day the clocks change `+3 hours` from 00:30 is 03:30. It
+  is counted from
+  `Clock.now()`, so `freezeTime()` and `travel()` apply, in the local time zone
+  of the process, the zone `DateTime.tryParse` gives `2026-01-01`;
+  `APP_TIMEZONE` does not change it. A field named `today` is not read by
+  `after:today`, as in Laravel, and a message shows a relative date as written
+  (`after today`). `strtotime` reads more (`next monday`,
+  `Friday 25 December 2026`); Daravel does not, and a parameter that is
+  neither a date it reads nor a field in the input fails the rule. When such a
+  parameter looks like a date, a warning is logged, once per parameter and for
+  at most 256 parameters per isolate. It shows only the rule parameter (its
+  first 100 characters, escaped), which holds input only if the rule was built
+  from input. Build these rules from your own text, not from input: validate an
+  input date with `date` and compare it in code. The value itself is still read by `DateTime.tryParse` only, so an input
+  of `today` is not a date.
+- **Others:** `timezone` or `timezone:Asia`. It also accepts old IANA aliases
+  such as `Asia/Calcutta`, and not `per_country`.
 
 Rules that need objects:
 
