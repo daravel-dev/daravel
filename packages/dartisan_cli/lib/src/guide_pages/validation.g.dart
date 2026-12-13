@@ -407,14 +407,22 @@ router.post('/avatar', (request) async {
 - Text is told from binary as PHP's `finfo` (libmagic) tells it, from the
   first 64 KiB: UTF-8 (with a character cut at 64 KiB), UTF-16 with a byte
   order mark, and 8-bit text such as Windows-1252, in which Excel on
-  Windows saves a CSV, are `text/plain` (`txt`). A NUL, a DEL or a control
-  character other than tab, line feed, carriage return, form feed, vertical
-  tab, backspace, bell and escape makes a file `application/octet-stream`,
-  so the usual executables, archives and binary Office files, whose first
-  bytes hold such characters, are not text. A whole JSON object or array in
-  the first 64 KiB is `application/json` even with a DEL in a string, since
-  libmagic tests JSON apart from text. `mimes:csv,txt` takes a CSV in any
-  of these encodings.
+  Windows saves a CSV, are text. A NUL, a DEL or a control character other
+  than tab, line feed, carriage return, form feed, vertical tab, backspace,
+  bell and escape makes a file `application/octet-stream`, so the usual
+  executables, archives and binary Office files, whose first bytes hold
+  such characters, are not text. A whole JSON object or array in the first
+  64 KiB is `application/json` even with a DEL in a string, since libmagic
+  tests JSON apart from text.
+- Text is `text/csv` (`csv`), as libmagic in every PHP 8.2 to 8.5 build
+  calls it, when its lines ended by a newline, up to the first ten, each
+  hold the same number of commas outside double quotes, two or more, and
+  there are at least three of them; lines after the tenth, and a last line
+  without a newline, are not read. Other text is `text/plain` (`txt`), and
+  an SVG, PDF, page, XML or JSON file keeps its own type. `mimes:csv` alone
+  refuses a CSV separated by semicolons, of two columns or of fewer than
+  three lines (some PHP builds call the last two CSV), and `mimes:txt` alone
+  refuses a CSV, as in Laravel: `mimes:csv,txt` takes both.
 - The body size limit of `BodyLimitsMiddleware` (50 MiB by default) covers
   uploads; a request also accepts at most 1 000 fields and 20 files.
 

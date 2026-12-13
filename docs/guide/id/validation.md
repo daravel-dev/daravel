@@ -1,4 +1,4 @@
-<!-- source: validation.md sha256:073fa0c3ef54 -->
+<!-- source: validation.md sha256:ca8f7e2cb46e -->
 # Validasi
 
 Validasi request secara inline dengan string rule Laravel, atau dengan rule
@@ -421,15 +421,24 @@ router.post('/avatar', (request) async {
 - Teks dibedakan dari biner seperti `finfo` PHP (libmagic) membedakannya,
   dari 64 KiB pertama: UTF-8 (dengan karakter yang terpotong di 64 KiB),
   UTF-16 dengan byte order mark, dan teks 8-bit seperti Windows-1252, yang
-  dipakai Excel di Windows untuk menyimpan CSV, adalah `text/plain` (`txt`).
-  Sebuah NUL, DEL, atau karakter kontrol selain tab, line feed, carriage
-  return, form feed, vertical tab, backspace, bell, dan escape membuat file
-  menjadi `application/octet-stream`, sehingga executable, arsip, dan file
-  Office biner yang umum, yang byte awalnya memuat karakter seperti itu,
-  bukan teks. Objek atau array JSON utuh di 64 KiB pertama adalah
+  dipakai Excel di Windows untuk menyimpan CSV, adalah teks. Sebuah NUL,
+  DEL, atau karakter kontrol selain tab, line feed, carriage return, form
+  feed, vertical tab, backspace, bell, dan escape membuat file menjadi
+  `application/octet-stream`, sehingga executable, arsip, dan file Office
+  biner yang umum, yang byte awalnya memuat karakter seperti itu, bukan
+  teks. Objek atau array JSON utuh di 64 KiB pertama adalah
   `application/json` meski ada DEL di sebuah string, karena libmagic
-  menguji JSON terpisah dari teks. `mimes:csv,txt` menerima CSV dalam
-  encoding mana pun dari ini.
+  menguji JSON terpisah dari teks.
+- Teks adalah `text/csv` (`csv`), seperti libmagic di setiap build PHP 8.2
+  sampai 8.5 menyebutnya, bila baris-barisnya yang diakhiri newline, sampai
+  sepuluh yang pertama, masing-masing memuat jumlah koma yang sama di luar
+  tanda kutip ganda, dua atau lebih, dan jumlahnya sedikitnya tiga; baris
+  setelah yang kesepuluh, dan baris terakhir tanpa newline, tidak dibaca.
+  Teks lain adalah `text/plain` (`txt`), dan file SVG, PDF, halaman, XML,
+  atau JSON tetap dengan tipenya sendiri. `mimes:csv` saja menolak CSV yang
+  dipisah titik koma, yang dua kolom, atau yang kurang dari tiga baris
+  (sebagian build PHP menyebut dua yang terakhir CSV), dan `mimes:txt` saja
+  menolak CSV, seperti di Laravel: `mimes:csv,txt` menerima keduanya.
 - Batas ukuran body dari `BodyLimitsMiddleware` (default 50 MiB) mencakup
   upload; sebuah request juga menerima paling banyak 1 000 field dan 20 file.
 

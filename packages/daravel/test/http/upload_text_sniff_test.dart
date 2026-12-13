@@ -102,8 +102,8 @@ void main() {
           cutInside(char, cut),
           name: 'cities.csv',
         );
-        expect(file.mimeType, 'text/plain', reason: '$char cut after $cut');
-        expect(file.extension, 'txt');
+        expect(file.mimeType, 'text/csv', reason: '$char cut after $cut');
+        expect(file.extension, 'csv');
       }
     });
 
@@ -119,7 +119,7 @@ void main() {
 
     test('malformed UTF-8 elsewhere means 8-bit text, not UTF-8', () {
       // libmagic: "ISO-8859 text", so the byte order mark stays in front
-      // of the markup and the file is text/plain, not an SVG.
+      // of the markup and the file is text, not an SVG.
       final bom = utf8.encode('\u{FEFF}$svgStart');
       expect(
         sniff([...bom, 0xC3, 0x28, ...utf8.encode('</text></svg>')]),
@@ -143,7 +143,8 @@ void main() {
       ]) {
         final bytes = cutInside('日', 1, start: '\u{FEFF}$svgStart')
           ..setAll(headerLength - tail.length, tail);
-        expect(sniff(bytes), 'text/plain', reason: '$tail');
+        // Its rows make it CSV once it is not an SVG.
+        expect(sniff(bytes), 'text/csv', reason: '$tail');
       }
       expect(
         sniff(utf8.encode('Hello w') + [0xC3] + utf8.encode('rld\n')),
@@ -160,8 +161,13 @@ void main() {
         ),
         name: 'export.csv',
       );
+      // Semicolons: text, not CSV, for libmagic.
       expect(excel.mimeType, 'text/plain');
       expect(excel.extension, 'txt');
+      expect(
+        sniff(cp1252('Name,City,Price\r\nJosé,München,€12\r\nA,B,C\r\n')),
+        'text/csv',
+      );
       expect(sniff(latin1.encode('Café naïve résumé\n')), 'text/plain');
       expect(sniff(List.filled(200, 0xE9)), 'text/plain');
       final large = [
@@ -278,6 +284,59 @@ void main() {
       );
     });
 
+    test('CSV is told as every PHP 8.2 to 8.5 build tells it', () {
+      // libmagic's is_csv.c: up to ten lines ended by a newline, each with
+      // the same number of commas outside double quotes. PHP 8.2 and 8.3
+      // want three lines, 8.4 two; 8.5 wants two commas.
+      const csv = [
+        'a,b,c\n1,2,3\n4,5,6\n',
+        'a,b,c\r\n1,2,3\r\n4,5,6\r\n',
+        'a,"b,x",c\n1,"2\n,y",3\n4,"say ""hi, you""",6\n',
+        'a,b,c\n,,\n1,2,3\nunfinished',
+        '\u{FEFF}name,city,price\nAna,Köln,3\nBo,Zürich,4\n',
+      ];
+      const text = [
+        'a,b,c\n1,2,3\n', // two lines: text for PHP 8.2 and 8.3
+        'a,b\n1,2\n3,4\n', // one comma a line: text for PHP 8.5
+        'a,b,c\n1,2,3\n4,5,6', // the last line has no newline
+        'a,b,c\n1,2\n4,5,6\n',
+        'a;b;c\n1;2;3\n4;5;6\n',
+        'a,"b\n1,2,3\n4,5,6\n', // a quote that never closes
+        'just,a,line\n',
+        'no commas\nat all\nhere\n',
+      ];
+      for (final content in csv) {
+        expect(sniff(utf8.encode(content)), 'text/csv', reason: content);
+      }
+      for (final content in text) {
+        expect(sniff(utf8.encode(content)), 'text/plain', reason: content);
+      }
+      final nine = List.filled(9, 'a,b,c\n').join();
+      expect(
+        sniff(utf8.encode('${nine}x\n')),
+        'text/plain',
+        reason: 'the tenth line is counted',
+      );
+      expect(
+        sniff(utf8.encode('${nine}1,2,3\nx\n')),
+        'text/csv',
+        reason: 'the eleventh is not',
+      );
+      expect(sniff(utf16('a,b,c\r\n1,2,3\r\n4,5,6\r\n')), 'text/csv');
+      // JSON first, as in libmagic; an SVG, page or XML file before CSV too.
+      expect(
+        sniff(utf8.encode('<svg>a,b,c\n1,2,3\n4,5,6\n</svg>')),
+        'image/svg+xml',
+      );
+      expect(sniff(utf8.encode('[1,2,\n3,4,\n5,6,\n7]')), 'application/json');
+      final upload = UploadedFile.fromBytes(
+        utf8.encode(csv.first),
+        name: 'data.txt',
+      );
+      expect(upload.extension, 'csv');
+      expect(upload.hashName(), endsWith('.csv'));
+    });
+
     test('binaries are not text', () {
       for (final MapEntry(key: name, value: bytes) in binaries.entries) {
         final type = sniff(bytes);
@@ -312,6 +371,12 @@ void main() {
               router.post('/strings', (request) async => {'ok': true}).rules(
                 const {'sheet': 'required|file|mimes:csv,txt'},
               );
+              router.post('/csv', (request) async => {'ok': true}).rules(const {
+                'sheet': 'required|file|mimes:csv',
+              });
+              router.post('/txt', (request) async => {'ok': true}).rules(const {
+                'sheet': 'required|file|mimes:txt',
+              });
             },
           )
           .create();
@@ -332,15 +397,34 @@ void main() {
 
     test('UTF-8 over 64 KiB and Windows-1252 CSVs pass', () async {
       final uploads = {
-        'cjk.csv': cutInside('日', 2),
-        'emoji.csv': cutInside('😀', 3),
-        'excel.csv': cp1252('Name;City\r\nJosé;München €\r\n'),
+        'cjk.csv': (cutInside('日', 2), 'csv'),
+        'emoji.csv': (cutInside('😀', 3), 'csv'),
+        'excel.csv': (
+          cp1252('Name,City,Price\r\nJosé,München,€12\r\nA,B,C\r\n'),
+          'csv',
+        ),
+        'excel-semicolons.csv': (
+          cp1252('Name;City;Price\r\nJosé;München;€12\r\nA;B;C\r\n'),
+          'txt',
+        ),
       };
-      for (final MapEntry(key: name, value: bytes) in uploads.entries) {
+      for (final MapEntry(key: name, value: (bytes, extension))
+          in uploads.entries) {
         (await send('/api/import', name, bytes))
           ..assertOk()
-          ..assertJson({'type': 'text/plain', 'extension': 'txt'});
+          ..assertJson({
+            'type': extension == 'csv' ? 'text/csv' : 'text/plain',
+            'extension': extension,
+          });
         (await send('/api/strings', name, bytes)).assertOk();
+        // mimes:csv alone takes a CSV and mimes:txt alone refuses it, as in
+        // Laravel; a file libmagic does not call CSV is the other way round.
+        (await send('/api/$extension', name, bytes)).assertOk();
+        (await send(
+          extension == 'csv' ? '/api/txt' : '/api/csv',
+          name,
+          bytes,
+        )).assertStatus(422);
       }
     });
 
