@@ -64,6 +64,10 @@ final class Post extends Model with InteractsWithMedia {
 
 `query()` and `findOrFail` are two of the statics `make:model` writes.
 
+`registerMediaConversions` gets the media the conversions are for. While a
+file is added, it is also called with the media not saved yet (its `id`
+null), to check the conversion queue before anything is stored.
+
 A model that soft deletes keeps its media until it is force deleted.
 `post.deletePreservingMedia()` deletes the model and keeps them.
 
@@ -472,7 +476,16 @@ Conversions run on the queue (`PerformConversionsJob`, on `MEDIA_QUEUE`)
 unless they say `nonQueued()` or `QUEUE_CONVERSIONS_BY_DEFAULT=false`; on
 the `sync` queue they run at once. The image work itself runs on a worker
 of the framework's `Concurrency` pool, so a large photo does not hold up
-the requests beside it.
+the requests beside it. The conversions of a media made at the same time
+decode the original once and are each made from that image, byte for byte
+as they would be on their own: in our measurements, an upload of a 24 MP
+JPEG with three conversions (`fit(Fit.crop, 300, 200)`, `width(800)`,
+`width(1600)`) took 1.8 s instead of 4.3 s, the process peaking at 173 to
+191 MiB instead of 264 to 269 MiB. Eight such uploads at once took 7.9 s
+instead of 17.6 s. Their peak was 494 to 576 MiB in one run of three
+processes and 450 to 504 MiB in another, against 463 to 485 MiB before and
+435 to 476 MiB for the same code with a turn for each conversion: the
+ranges overlap, and what raised the higher ones was not isolated.
 
 ### Limits
 
@@ -553,12 +566,85 @@ the original's EXIF, its GPS position among it, and ICC profile, a TIFF
 one its EXIF, a PNG one its ICC profile; GIF and BMP keep none. A
 thumbnail of a 10 MB TIFF of tag values was a JPEG of 9.9 MB.
 
-An isolate runs at most `MEDIA_MAX_CONCURRENT_CONVERSIONS` conversions at
-once (2); the others wait their turn. The memory of one conversion can be
-taken that many times over: two of those TIFF files at both limits at
-once peaked at 1 155 MiB. With `serve --isolates=N` each isolate counts its
-own, so N isolates can run 2 x N conversions at once.
-`activeImageConversions` tells how many are running.
+An isolate converts at most `MEDIA_MAX_CONCURRENT_CONVERSIONS` media at
+once (2), each in one turn for all of its conversions made at that time;
+the others wait their turn. A media is one turn, so an upload waits for
+every conversion of each media ahead of it, not for one conversion of
+each. `activeImageConversions` tells how many turns are running. With
+`serve --isolates=N` each isolate counts its own, so N isolates can run
+2 x N turns at once.
+
+A turn holds the decoded original and the conversion being made from it.
+`greyscale()` and `blur()` change the image they are given, so a
+conversion that runs one of them on the decoded original itself, before
+anything that makes a new image (a resize, a cut or a canvas), runs after
+the other conversions of its media, on the original. When a media has
+several such conversions, each of them but the last to run works on a copy
+of the decoded original, so while it runs its turn holds the original
+twice. The files are still written in the order the conversions are
+defined, and a conversion that fails still ends the ones defined after it
+and leaves those defined before it written, whichever ran first. The
+memory of one turn can be taken `MEDIA_MAX_CONCURRENT_CONVERSIONS` times
+over: in 1.28, where each conversion had a turn of its own, two of those
+TIFF files at both limits at once peaked at 1 155 MiB. A turn makes one
+conversion at a time from its decoded original, as each of those turns
+did, and one that copies the original for a second filter holds that copy
+more; this was not measured again.
+
+Waiting turns are served in two lanes. The urgent lane holds the
+conversions someone is waiting for: the `nonQueued()` conversions of an
+upload, which `toMediaCollection` waits for, and
+`MediaLibrary.performConversions` called by the application (unless it
+passes `urgent: false`), and the queued conversions of an upload that the
+`sync` queue runs while the upload waits (in a transaction with
+`QUEUE_AFTER_COMMIT`, when it commits). The background lane holds every
+other `PerformConversionsJob` and `media:regenerate`. Each lane is first
+come first served, and the next free turn goes to the urgent lane, but
+while background turns wait, at most four urgent turns in a row go ahead
+of them: the fifth goes to the background turn that has waited longest. A
+steady stream of uploads slows `media:regenerate` down but cannot stop it.
+A `convertImage` call takes an urgent turn.
+
+`MEDIA_CONVERSION_MAX_QUEUE` (64) bounds the turns that may wait in an
+isolate: past it the conversions of a media fail at once with
+`ConversionQueueFullException`, those of an upload before it is stored
+(below), those of a stored media before its original is read. `none` (or
+0) sets no limit, so every media waits for its turn as in 1.28. In code
+the limit is `MediaLibraryConfig(maxQueuedConversions:)`, where null sets
+no limit and 0 is a limit that lets no turn wait. A waiting `convertImage`
+call counts against the limit, since it holds its image in memory as a
+waiting media holds its original, but it is never refused itself: it has
+no setting of its own, and was not refused in 1.28.
+`MEDIA_CONVERSION_TIMEOUT` (in seconds; 0, the default, for no limit)
+bounds the conversions of one media from the moment they ask for a turn,
+the wait for it and for a worker included: past it they fail with a
+`TimeoutException`, and a worker still converting is stopped.
+
+A late conversion fails as any failing conversion does: the original stays
+stored, a `nonQueued()` conversion makes `toMediaCollection` throw, and a
+queued one fails that attempt of its job. A refused one fails the same
+way, but an upload is checked before anything of it is stored: when the
+conversions it makes while it is added (its `nonQueued()` ones, and its
+queued ones when the default queue connection is `sync`) would find the
+queue full, `toMediaCollection` throws `ConversionQueueFullException`
+before the media's row and file are written, and before the collection's
+size limit removes an older media. An upload that passes the check is not
+refused later: those conversions then wait for their turn however many
+turns wait, so only uploads already past the check, and `convertImage`
+calls, which are never refused, take the queue over its limit. Uploads
+past the check that wait for a commit (`QUEUE_AFTER_COMMIT`) are among
+them. Whether queued conversions run while the upload is added is read
+from the default queue connection: a `Queue.route` of
+`PerformConversionsJob` to another connection is not seen, and a queue
+worker runs a job marked for the `sync` queue as any other. In a request,
+`ConversionQueueFullException` is answered `503 Service Unavailable` with
+`Retry-After: 1`, as hashing's full queue is
+(`HashingSaturatedException`); a 503 from an upload means nothing of it
+was stored, and the client can send it again. Spatie's media library has
+neither setting (its only timeout, `ffmpeg_timeout`, is for video
+thumbnails): there PHP's own worker count bounds the conversions. With two
+turns, the last of 64 waiting media of 24 MP photos with three conversions
+waits about a minute; each waiting media holds its original in memory.
 
 ## Commands
 
@@ -575,7 +661,9 @@ own, so N isolates can run 2 x N conversions at once.
 | `MEDIA_MAX_FILE_SIZE` | `10485760` | The largest file, in bytes |
 | `MEDIA_MAX_IMAGE_PIXELS` | `40000000` | The most pixels an image may declare for its conversions, counted as 8-bit RGBA |
 | `MEDIA_MAX_IMAGE_FRAMES` | `1000` | The most frames an image may hold for its conversions |
-| `MEDIA_MAX_CONCURRENT_CONVERSIONS` | `2` | Conversions an isolate runs at once |
+| `MEDIA_MAX_CONCURRENT_CONVERSIONS` | `2` | Media an isolate converts at once ([Limits](#limits)) |
+| `MEDIA_CONVERSION_MAX_QUEUE` | `64` | Conversion turns that may wait in an isolate; `none` for no limit |
+| `MEDIA_CONVERSION_TIMEOUT` | `0` | Seconds the conversions of one media may take, waiting included; 0 for no limit |
 | `MEDIA_QUEUE` | the default queue | The queue of conversion jobs |
 | `QUEUE_CONVERSIONS_BY_DEFAULT` | `true` | Queue conversions that do not say `nonQueued()` |
 | `MEDIA_PREFIX` | none | A directory in front of every media directory |
