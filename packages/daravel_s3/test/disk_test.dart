@@ -493,7 +493,73 @@ void main() {
           throwsArgumentError,
         );
       });
+
+      test('visibility overrides the disk\'s for the uploaded file', () async {
+        final public = S3Disk('s3', disk.client, visibility: 'public');
+        expect(
+          public.temporaryUploadForm('a', expiration: soon()).fields['acl'],
+          'public-read',
+        );
+        final private = public.temporaryUploadForm(
+          'staged/a.bin',
+          expiration: soon(),
+          visibility: 'private',
+        );
+        expect(private.fields, isNot(contains('acl')));
+        final response = await postForm(private.url, private.fields, [1]);
+        expect(response.status, 204, reason: response.body);
+        // An acl the policy does not name is refused.
+        final withAcl = await postForm(
+          private.url,
+          {...private.fields, 'acl': 'public-read'},
+          [1],
+        );
+        expect(withAcl.status, 403);
+        expect(
+          disk
+              .temporaryUploadForm(
+                'a',
+                expiration: soon(),
+                visibility: 'public',
+              )
+              .fields['acl'],
+          'public-read',
+        );
+      });
     });
+
+    test(
+      'provides temporary URLs and uploads through the core interfaces',
+      () async {
+        expect(disk, isA<TemporaryUrlDisk>());
+        expect(disk, isA<TemporaryUploadDisk>());
+        expect(disk.providesTemporaryUrls, isTrue);
+        expect(disk.providesTemporaryUploadUrls, isTrue);
+        final upload = disk.temporaryUploadUrl(
+          'a.txt',
+          expiration: DateTime.now().add(const Duration(minutes: 5)),
+        );
+        expect(upload, isA<PresignedRequest>());
+        final S3PresignedRequest same = upload;
+        expect(same.method, 'PUT');
+        final PresignedPost form = disk.temporaryUploadForm(
+          'a.txt',
+          expiration: DateTime.now().add(const Duration(minutes: 5)),
+        );
+        expect(form, isA<S3PresignedPost>());
+
+        // Through the interface, a download URL S3 accepts.
+        await disk.put('private/r.txt', 'report');
+        final TemporaryUrlDisk generic = disk;
+        final url = generic.temporaryUrl(
+          'private/r.txt',
+          expiration: DateTime.now().add(const Duration(minutes: 5)),
+        );
+        final response = await _send('GET', url);
+        expect(response.status, 200, reason: response.body);
+        expect(response.body, 'report');
+      },
+    );
   });
 }
 

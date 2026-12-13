@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/s3.md`.
-const String pageIdS3 = r'''<!-- source: s3.md sha256:188eed21661e -->
+const String pageIdS3 = r'''<!-- source: s3.md sha256:391772d4565d -->
 # Penyimpanan S3
 
 Container di Cloud Run, Fargate, Kubernetes, atau Fly.io kehilangan disk-nya
@@ -145,6 +145,17 @@ final url = Storage.disk('s3').temporaryUrl(
 Waktu kedaluwarsanya mengikuti clock Daravel, sehingga `Clock.fake()` di
 dalam tes ikut menetapkannya.
 
+Disk S3 adalah `TemporaryUrlDisk` dan `TemporaryUploadDisk`, interface
+`package:daravel` untuk disk yang membagikan URL seperti ini;
+`disk.providesTemporaryUrls` dan `disk.providesTemporaryUploadUrls`
+menanyakannya, seperti `providesTemporaryUrls()` milik Laravel. Dengan
+`daravel_s3` di-import, `temporaryUrl`, `temporaryUploadUrl`, dan
+`temporaryUploadForm` bisa dipanggil pada `Disk` mana pun dan menjawab
+untuk setiap disk dari interface tersebut. Disk lokal bukan keduanya:
+Laravel hanya menandatangani URL lokal untuk disk yang disajikan route-nya
+sendiri (`'serve' => true`), yang tidak dimiliki Daravel, sehingga disk
+lokal melempar `StorageException`.
+
 ## Upload langsung
 
 Untuk upload berukuran besar, client meminta presigned `PUT` ke server Anda
@@ -219,6 +230,11 @@ final response = await upload.send(); // 204 bila S3 sudah menyimpannya
 
 Browser melakukan hal yang sama dengan
 `<form method="post" enctype="multipart/form-data">` atau `FormData`.
+
+File ditulis dengan visibility disk (`AWS_VISIBILITY`);
+`visibility: 'private'` menjaganya tetap private di disk public sampai
+aplikasi memeriksanya, seperti yang dilakukan
+[upload langsung](medialibrary.md#langsung-ke-s3) media library.
 
 ## Testing
 

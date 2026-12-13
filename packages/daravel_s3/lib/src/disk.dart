@@ -10,60 +10,24 @@ import 'client.dart';
 import 'config.dart';
 import 'signer.dart';
 
-/// A presigned request for a client to send itself, such as a browser or
-/// Flutter app uploading straight to the bucket (Laravel's
-/// `temporaryUploadUrl` array: `url` and `headers`).
-final class S3PresignedRequest {
-  /// A presigned request: [method] on [url] with [headers].
-  const S3PresignedRequest(this.method, this.url, this.headers);
+/// A presigned request for a client to send itself (Laravel's
+/// `temporaryUploadUrl` array: `url` and `headers`): the core
+/// [PresignedRequest], under the name it had before it moved there.
+typedef S3PresignedRequest = PresignedRequest;
 
-  /// The HTTP method.
-  final String method;
-
-  /// The presigned URL.
-  final String url;
-
-  /// Headers the request must carry unchanged: they are signed.
-  final Map<String, String> headers;
-
-  /// The request as JSON, for a browser client.
-  Map<String, Object?> toJson() => {
-    'method': method,
-    'url': url,
-    'headers': headers,
-  };
-}
-
-/// A presigned `POST` form (S3's POST policy) for a browser or app to
-/// upload with: send [fields] as `multipart/form-data` to [url], with the
-/// file as the last field, named `file`. Unlike a presigned `PUT` the
-/// policy can bound the size and the content type.
-final class S3PresignedPost {
-  /// A presigned form upload to [url] with [fields].
-  const S3PresignedPost(this.url, this.fields);
-
-  /// The form's action URL.
-  final String url;
-
-  /// Form fields to send unchanged, before `file`.
-  final Map<String, String> fields;
-
-  /// The upload as JSON, for a browser client.
-  Map<String, Object?> toJson() => {
-    'method': 'POST',
-    'url': url,
-    'fields': fields,
-  };
-}
+/// A presigned `POST` form (S3's POST policy): the core [PresignedPost],
+/// under the name it had before it moved there.
+typedef S3PresignedPost = PresignedPost;
 
 /// A [Disk] on an S3 bucket or an S3-compatible store (Cloudflare R2,
 /// MinIO, DigitalOcean Spaces, Google Cloud Storage's interoperability
-/// API), with presigned download and upload URLs.
+/// API), with presigned download and upload URLs: a [TemporaryUrlDisk]
+/// and a [TemporaryUploadDisk].
 ///
 /// Directories are key prefixes; [makeDirectory] writes the empty `dir/`
 /// marker object flysystem writes, so Laravel and Daravel see the same
 /// tree.
-final class S3Disk implements Disk {
+final class S3Disk implements TemporaryUrlDisk, TemporaryUploadDisk {
   /// The `s3` disk over a client.
   S3Disk(
     this.name,
@@ -377,6 +341,7 @@ final class S3Disk implements Disk {
   /// seven days away), for private objects. [responseContentType] and
   /// [responseContentDisposition] override what S3 answers with (an
   /// `attachment; filename=...` download, say).
+  @override
   String temporaryUrl(
     String path, {
     required DateTime expiration,
@@ -397,6 +362,7 @@ final class S3Disk implements Disk {
   /// A presigned `PUT` of [path] until [expiration], for a client to upload
   /// straight to the bucket. [contentType] and [contentLength] are signed,
   /// so S3 rejects an upload of another type or size.
+  @override
   S3PresignedRequest temporaryUploadUrl(
     String path, {
     required DateTime expiration,
@@ -422,7 +388,11 @@ final class S3Disk implements Disk {
   /// a direct upload's size: S3 rejects a file over [maxSize] bytes (or
   /// under [minSize]), and a content type other than [contentType] or not
   /// starting with [contentTypePrefix] (then the client adds its own
-  /// `Content-Type` field).
+  /// `Content-Type` field). The file is written `public-read` when
+  /// [visibility], else the disk's [visibility], is `public`; pass
+  /// `private` for a file nobody should read before the application checked
+  /// it.
+  @override
   S3PresignedPost temporaryUploadForm(
     String path, {
     required DateTime expiration,
@@ -430,6 +400,7 @@ final class S3Disk implements Disk {
     int minSize = 0,
     String? contentType,
     String? contentTypePrefix,
+    String? visibility,
   }) {
     if (contentType != null && contentTypePrefix != null) {
       throw ArgumentError(
@@ -445,7 +416,7 @@ final class S3Disk implements Disk {
       fields: {
         'key': _objectKey(path),
         'Content-Type': ?contentType,
-        if (visibility == 'public') 'acl': 'public-read',
+        if ((visibility ?? this.visibility) == 'public') 'acl': 'public-read',
       },
       conditions: [
         {'bucket': client.bucket},
