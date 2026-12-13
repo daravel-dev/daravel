@@ -145,6 +145,14 @@ final class Relay {
 
 /// A CA and a certificate for `media.test` it signs, made with `openssl`;
 /// null when there is no `openssl`.
+///
+/// Within what macOS's trust evaluation, which `dart:io` uses there,
+/// takes for a TLS server certificate (Apple's "Requirements for trusted
+/// certificates in iOS 13 and macOS 10.15", and the 398-day limit after):
+/// RSA 2048 and SHA-256, the name in the subject alternative names, the
+/// serverAuth extended key usage, and a validity of 365 days; the CA has
+/// `CA:TRUE` and `keyCertSign`. No `-subj` and only relative paths, which
+/// the MSYS `openssl` of Git for Windows could rewrite.
 final class TestCertificates {
   TestCertificates(this.ca, this.chain, this.key);
 
@@ -153,22 +161,31 @@ final class TestCertificates {
   final List<int> key;
 
   static Future<TestCertificates?> make(Directory dir) async {
-    final cnf = File('${dir.path}/openssl.cnf')
-      ..writeAsStringSync('''
+    File('${dir.path}/ca.cnf').writeAsStringSync('''
 [req]
 distinguished_name = dn
 prompt = no
+x509_extensions = ca
 [dn]
 CN = Daravel test CA
 [ca]
 basicConstraints = critical, CA:TRUE
 keyUsage = critical, keyCertSign, cRLSign
 subjectKeyIdentifier = hash
+''');
+    File('${dir.path}/leaf.cnf').writeAsStringSync('''
+[req]
+distinguished_name = dn
+prompt = no
+[dn]
+CN = media.test
 [leaf]
-basicConstraints = CA:FALSE
+basicConstraints = critical, CA:FALSE
 keyUsage = critical, digitalSignature, keyEncipherment
 extendedKeyUsage = serverAuth
 subjectAltName = DNS:media.test
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid, issuer
 ''');
     Future<bool> run(List<String> args) async {
       try {
@@ -185,19 +202,19 @@ subjectAltName = DNS:media.test
 
     final made =
         await run([
-          'req', '-x509', '-config', cnf.path, '-extensions', 'ca', //
-          '-newkey', 'rsa:2048', '-nodes', '-keyout', 'ca.key', //
-          '-out', 'ca.crt', '-days', '3650',
+          'req', '-x509', '-config', 'ca.cnf', '-newkey', 'rsa:2048', //
+          '-nodes', '-sha256', '-keyout', 'ca.key', '-out', 'ca.crt', //
+          '-days', '3650',
         ]) &&
         await run([
-          'req', '-new', '-config', cnf.path, '-newkey', 'rsa:2048', //
-          '-nodes', '-keyout', 'leaf.key', '-out', 'leaf.csr', //
-          '-subj', '/CN=media.test',
+          'req', '-new', '-config', 'leaf.cnf', '-newkey', 'rsa:2048', //
+          '-nodes', '-sha256', '-keyout', 'leaf.key', '-out', 'leaf.csr',
         ]) &&
         await run([
           'x509', '-req', '-in', 'leaf.csr', '-CA', 'ca.crt', //
-          '-CAkey', 'ca.key', '-CAcreateserial', '-out', 'leaf.crt', //
-          '-days', '3650', '-extfile', cnf.path, '-extensions', 'leaf',
+          '-CAkey', 'ca.key', '-CAcreateserial', '-sha256', //
+          '-out', 'leaf.crt', '-days', '365', //
+          '-extfile', 'leaf.cnf', '-extensions', 'leaf',
         ]);
     if (!made) {
       return null;
@@ -207,6 +224,15 @@ subjectAltName = DNS:media.test
       File('${dir.path}/leaf.crt').readAsBytesSync(),
       File('${dir.path}/leaf.key').readAsBytesSync(),
     );
+  }
+}
+
+/// [download], failing the test with the reason when it is unreachable.
+Future<FileAdder> reached(Future<FileAdder> download) async {
+  try {
+    return await download;
+  } on UnreachableUrl catch (error) {
+    fail('${error.message}: ${error.reason}');
   }
 }
 
@@ -345,7 +371,12 @@ void main() {
         'https://127.1/',
         'https://0177.0.0.1/',
         'https://[fe80::1%25eth0]/',
+        'https://[fe80::1%251]/',
+        'https://[::ffff:7f00:1%25lo]/',
         'https://example.0x10/',
+        'https://127.000.0.1/',
+        'https://256.0.0.1/',
+        'https://1.2.3.4.5/',
       ]) {
         expect(
           () => vetUrl(url, allowHttp: false),
@@ -1332,8 +1363,9 @@ void main() {
         };
         await app.run(() async {
           final owner = await Photo.definition.query().create({'title': 'A'});
-          final media = await (await owner.addMediaFromUrl(secureUrl('/a.jpg')))
-              .toMediaCollection();
+          final media = await (await reached(
+            owner.addMediaFromUrl(secureUrl('/a.jpg')),
+          )).toMediaCollection();
           expect(await Storage.disk(media.disk).getBytes(media.path()), photo);
           expect(secure.requests.single.headers.host, 'media.test');
 
@@ -1442,8 +1474,10 @@ void main() {
           await app.run(() async {
             final owner = await Photo.definition.query().create({'title': 'A'});
             // Never stored: only the time limit ends it.
-            await owner.addMediaFromUrl(
-              'https://media.test:${relay.port}/stall.bin',
+            await reached(
+              owner.addMediaFromUrl(
+                'https://media.test:${relay.port}/stall.bin',
+              ),
             );
           });
           await relay.clientClosed.timeout(const Duration(seconds: 3));
