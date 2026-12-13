@@ -8,6 +8,7 @@ import 'package:crypto/crypto.dart' as crypto;
 import 'package:cryptography/cryptography.dart' as cg;
 
 import '../foundation/exceptions.dart';
+import '../foundation/hmac_keys.dart';
 import '../http/request.dart';
 import 'contracts.dart';
 import 'ed25519_key_pairs.dart';
@@ -51,11 +52,15 @@ sealed class JwtKey {
 
 /// Shared secret for HS256. An empty secret is refused: HMAC over an
 /// empty key signs and verifies like any other, so a `JWT_SECRET` that
-/// was never set would accept tokens anyone could mint (`AuthManager`
-/// also requires 32 bytes for the guard's secret; this is the floor for
-/// every other use of the codec).
+/// was never set would accept tokens anyone could mint. So is a secret of
+/// zero bytes only (32 of them, the placeholder `base64:AAAA...A=`): HMAC
+/// pads a key with zero bytes up to its block size, so such a secret is
+/// the empty key. `AuthManager` also requires 32 bytes for the guard's
+/// secret, at least 16 of them left once its trailing zero bytes are
+/// removed; this is the floor for every other use of the codec.
 final class HmacJwtKey extends JwtKey {
-  /// An HS256 key from [secret].
+  /// An HS256 key from [secret]; throws [ArgumentError] when [secret] is
+  /// empty or all zero bytes.
   HmacJwtKey(List<int> secret, {super.kid})
     : secret = Uint8List.fromList(secret) {
     if (secret.isEmpty) {
@@ -63,6 +68,13 @@ final class HmacJwtKey extends JwtKey {
         secret,
         'secret',
         'an HMAC key must not be empty',
+      );
+    }
+    if (hmacEffectiveLength(secret) == 0) {
+      throw ArgumentError(
+        'an HMAC key must not be all zero bytes: HMAC pads a key with zero '
+            'bytes, so this one is the empty key',
+        'secret',
       );
     }
   }
@@ -185,17 +197,21 @@ final class JwtClaims {
 /// The first key signs; verification picks the key by `kid` when present,
 /// otherwise tries every key of the token's algorithm — which is what makes
 /// rotation painless: add the new key first, keep the old one for a while.
+/// The keys of before a rotation can go in [previousKeys] instead, which
+/// verify whatever `kid` a token carries.
 final class JwtCodec {
-  /// A codec signing with the first of its keys and verifying with the
-  /// one the header names.
+  /// A codec signing with the first of [keys] and verifying with the one
+  /// the header names, or with one of [previousKeys].
   JwtCodec({
     required List<JwtKey> keys,
+    List<JwtKey> previousKeys = const <JwtKey>[],
     this.leeway = const Duration(seconds: 30),
     this.issuer,
     this.audience,
     List<String> requiredClaims = const <String>[],
     DateTime Function()? clock,
   }) : keys = List<JwtKey>.unmodifiable(keys),
+       previousKeys = List<JwtKey>.unmodifiable(previousKeys),
        requiredClaims = List<String>.unmodifiable(requiredClaims),
        _clock = clock ?? _utcNow {
     if (keys.isEmpty) {
@@ -220,6 +236,18 @@ final class JwtCodec {
 
   /// The keys, the signing one first.
   final List<JwtKey> keys;
+
+  /// Keys that verify and never sign: the keys of before a rotation
+  /// (`JWT_PREVIOUS_SECRETS` for the guards of `AuthManager.jwt`), tried
+  /// after [keys]. A previous key without a
+  /// `kid` is tried for a token of its algorithm whatever `kid` the token
+  /// carries, since what the tokens it signed carry is not known: a
+  /// `JWT_KID` that was renamed, removed or kept across the rotation.
+  /// One with a `kid` is tried for the tokens of that `kid` and those
+  /// without one, as [keys] are. A `kid` chooses keys and proves nothing
+  /// (a token without one is tried against every key), so this verifies
+  /// no token that the same key would not verify without its `kid`.
+  final List<JwtKey> previousKeys;
 
   /// Clock skew tolerated for `exp`/`nbf`/`iat`.
   final Duration leeway;
@@ -294,9 +322,16 @@ final class JwtCodec {
       final String value => value,
       _ => throw const JwtException('Malformed token.'),
     };
-    final candidates = keys.where(
-      (k) => k.algorithm == algorithm && (kid == null || k.kid == kid),
-    );
+    final candidates = [
+      ...keys.where(
+        (k) => k.algorithm == algorithm && (kid == null || k.kid == kid),
+      ),
+      ...previousKeys.where(
+        (k) =>
+            k.algorithm == algorithm &&
+            (kid == null || k.kid == null || k.kid == kid),
+      ),
+    ];
     if (candidates.isEmpty) {
       throw const JwtException('No key matches the token.');
     }

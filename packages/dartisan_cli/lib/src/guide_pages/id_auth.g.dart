@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/auth.md`.
-const String pageIdAuth = r'''<!-- source: auth.md sha256:e79068b56d2d -->
+const String pageIdAuth = r'''<!-- source: auth.md sha256:15d9bdf3b150 -->
 # Autentikasi dan otorisasi
 
 Guard didaftarkan di `bootstrap/app.dart`:
@@ -165,6 +165,69 @@ JWT_LEEWAY=0                        # detik, sama dengan leeway tymon
 
 Token yang diterbitkan Laravel lalu dapat dipakai untuk login sebagai user
 yang sama di Daravel, dan sebaliknya; `prv` untuk class model lain ditolak.
+
+### Merotasi secret HS256
+
+Token baru ditandatangani dengan secret yang sedang dipakai (`JWT_SECRET`,
+atau `APP_KEY` bila tidak ada). Secret dari sebelum rotasi memverifikasi
+token yang dulu ditandatanganinya, dan tidak pernah menandatangani,
+setelah dicantumkan di `JWT_PREVIOUS_SECRETS` (dipisah koma), mana pun
+dari keduanya yang dipakai guard untuk menandatangani:
+
+```dotenv
+JWT_SECRET=<secret yang baru>
+JWT_PREVIOUS_SECRETS=<secret yang lama>
+```
+
+`APP_PREVIOUS_KEYS` tidak dibaca: `APP_KEY` lama yang disimpan di sana
+agar `Crypt` tetap bisa mendekripsi, mungkin kunci yang dirotasi karena
+bocor, tidak memverifikasi JWT apa pun. Untuk merotasi `APP_KEY` yang
+dipakai guard JWT untuk menandatangani, dan menjaga user-nya tetap login,
+buat kunci baru, taruh kunci lama di `APP_PREVIOUS_KEYS` untuk `Crypt` dan
+signed URL, dan juga di `JWT_PREVIOUS_SECRETS`:
+
+```dotenv
+APP_KEY=<kunci yang baru>
+APP_PREVIOUS_KEYS=<kunci yang lama>
+JWT_PREVIOUS_SECRETS=<kunci yang lama>   # apa adanya, termasuk base64:
+```
+
+Secret lama ditulis seperti secret-nya sendiri, berupa teks atau
+`base64:` diikuti byte-nya, sehingga `APP_KEY` lama yang dicantumkan apa
+adanya menghasilkan byte yang dulu dipakai guard untuk menandatangani.
+Spasi di sekitar sebuah entri diabaikan, dan secret yang memuat koma
+dicantumkan dalam bentuk `base64:`. Guard yang pindah dari `APP_KEY` ke
+`JWT_SECRET` miliknya sendiri mencantumkan `APP_KEY` itu dengan cara yang
+sama. Setelah token yang ditandatangani secret lama sudah kedaluwarsa
+(`JWT_TTL`), hapus secret itu: sejak saat itu token yang
+ditandatanganinya ditolak. Daftar ini tidak dibaca dengan
+`JWT_ALGO=EdDSA`.
+
+Secret lama memverifikasi token apa pun `kid` di header-nya, sehingga
+`JWT_KID` boleh tetap, berganti, muncul, atau hilang saat rotasi: token
+yang ditandatangani sebelumnya tetap lolos, dan token baru membawa
+`JWT_KID` yang berlaku sekarang. `kid` hanya memilih kunci yang dipakai
+untuk memeriksa token dan tidak membuktikan apa pun, karena token tanpa
+`kid` diperiksa dengan semua kunci.
+
+HMAC mengisi kunci dengan byte nol sampai ukuran blok-nya, sehingga kunci
+yang seluruhnya byte nol, seperti placeholder `base64:AAAA...A=`, sama
+dengan kunci kosong, yang bisa dipakai siapa saja untuk menandatangani.
+Secret yang sedang dipakai harus minimal 32 byte dan masih menyisakan
+minimal 16 byte setelah byte nol di ujungnya dibuang; bila tidak, boot
+berhenti dengan `ConfigException`. Secret lama yang tidak akan lolos
+sebagai secret yang sedang dipakai (lebih pendek, sebagian besar byte nol,
+base64 yang rusak setelah `base64:`) dilewati, dan boot mencatat
+peringatan yang menyebut posisinya di daftar, tidak pernah nilainya; entri
+kosong dilewati tanpa peringatan.
+
+Codec buatan sendiri menangani `kid` dengan cara yang sama:
+`JwtCodec(keys: [current], previousKeys: [old])` menandatangani dengan
+`current` dan memverifikasi dengan keduanya. Kunci lama tanpa `kid`
+dicoba apa pun `kid` sebuah token; kunci lama dengan `kid` dicoba untuk
+token ber-`kid` itu dan token tanpa `kid`. Aturan panjang di atas milik
+guard: codec seperti itu hanya mendapat penolakan dari `HmacJwtKey`, yang
+melempar error untuk secret yang kosong atau seluruhnya byte nol.
 
 ## Hashing
 
