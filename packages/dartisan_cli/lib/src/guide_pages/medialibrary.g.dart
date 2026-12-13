@@ -211,6 +211,104 @@ empty, and when it has no `.`, a `.` and the subtype of its type
 (`photo.jpeg` for a JPEG). A name that is empty, `.` or `..` once cleaned
 is refused, as it is for any file.
 
+### Straight to S3
+
+A large file need not pass through the server: the client uploads it to
+the bucket with a presigned form, then hands back a token, and the
+application adds the file as any other. This is Daravel's own; Spatie's
+media library has no direct upload.
+
+<!-- include: packages/daravel_medialibrary/test/guide_examples_test.dart#media-direct-upload -->
+```dart
+// routes/api.dart
+void directUploadRoutes(Router router) {
+  // 1. The client asks for a ticket for its file.
+  router.post('/posts/{post}/uploads', (request) async {
+    final data = await request.validate({
+      'name': Rules.required().string().max(255),
+      'size': Rules.required().integer().min(0),
+    });
+    final upload = await MediaLibrary.presignUpload(
+      fileName: data.string('name'),
+      size: data.integer('size'),
+      disk: 's3',
+    );
+    return upload.toJson(); // method, url, fields, token, expires_at
+  });
+
+  // 2. It posts the file to the bucket with the form, then hands back the
+  // token.
+  router.post('/posts/{post}/attachments', (request) async {
+    final post = await Post.findOrFail(request.param<int>('post'));
+    final data = await request.validate({'token': Rules.required().string()});
+    try {
+      final media = await (await post.addMediaFromPresignedUpload(
+        data.string('token'),
+      )).toMediaCollection('attachments');
+      return {'id': media.id, 'download': media.temporaryUrl()};
+    } on FileCannotBeAdded catch (error) {
+      // A token changed or expired, a file missing, too big, of a type
+      // the collection refuses, or added already.
+      return Response.json({'message': error.message}, status: 422);
+    }
+  });
+}
+```
+<!-- /include -->
+
+`MediaLibrary.presignUpload(fileName: ..., size: ..., disk: ...,
+expiresIn: ...)` refuses a `size` over `MEDIA_MAX_FILE_SIZE`, and a file
+name `toMediaCollection` refuses, with `FileCannotBeAdded`, and a disk that
+cannot presign a form (anything but an S3 disk of `daravel_s3`, or a
+`Storage.fake()` disk in tests) with a `StorageException`. Its ticket
+holds:
+
+- a form (`url` and `fields`, sent as in
+  [Direct uploads](s3.md#capping-the-size-a-post-form)) for the key
+  `_media_staging/<uuid>/<file name>` and no other, which the bucket takes
+  until `expires_at` (15 minutes by default) and only up to `size` bytes;
+  the staged file is private, whatever the disk's visibility;
+- a `token`, signed with a key derived from the application key for
+  this use only: it names the disk, the key, the file name, the size and
+  the expiry, which the client can read but not change, and nothing else
+  made with the application key (a `Crypt` payload, an encrypted cast of
+  a Laravel application sharing the key) is taken for one. A token keeps
+  working after `APP_KEY` changes as long as the old key is in
+  `APP_PREVIOUS_KEYS`. `expiresIn` is rounded up to a whole second, and
+  must be at least 2 seconds.
+
+`addMediaFromPresignedUpload(token)` throws `InvalidUploadToken` (a
+`FileCannotBeAdded`) for a token that was changed, made with an unknown
+key, or is past its expiry by `Clock`; the upload must be added before it
+expires, so give `expiresIn` room for both. `toMediaCollection` then:
+
+- stores the media on the upload's disk only: a collection with
+  `useDisk(...)` of another disk, or another `disk` argument, is refused;
+  a collection without a disk takes the upload's;
+- refuses the token a second time: the media takes the upload's UUID,
+  which the `media` table keeps unique, so even two requests at once add
+  it once; the others get `FileCannotBeAdded`. This needs the unique
+  index on `media.uuid` of Daravel's and Spatie's migrations: a table
+  made without it gets no such guard against two requests at once. A
+  table upgraded from Spatie v7 has none (v8's upgrade adds `uuid` as a
+  nullable `char(36)` without an index): add a unique index on
+  `media.uuid` before using direct uploads. Once
+  that media is deleted the UUID is free again, and until
+  the token expires a file posted again with its form can be added
+  again;
+- reads the staged file's size and first 64 KiB: more bytes than `size`
+  or `MEDIA_MAX_FILE_SIZE`, or a type (read from the content, never from
+  the name or a header) the collection does not accept, is refused;
+- copies it to the media's path and checks the copy the same way, since
+  the form still works and the staged file could be replaced in between;
+  then deletes the staged file and runs or queues the conversions.
+
+A refusal leaves no row and no media file. The staged file stays where it
+was, as does a file uploaded and never added: give the bucket a lifecycle
+rule that deletes `_media_staging/` (under the disk's `root`, if it has
+one) after a day. The token is not tied to a user or a model; authorize
+both routes as any upload.
+
 ## Reading and deleting
 
 <!-- include: packages/daravel_medialibrary/test/guide_examples_test.dart#media-read -->
@@ -228,6 +326,13 @@ await post.deleteMedia(mediaId);
 `customProperties` (`getCustomProperty('alt')`), `url([conversion])`,
 `path([conversion])` relative to the disk and `bytes([conversion])`.
 `media.toJson()` adds `original_url` and `preview_url` as Spatie does.
+`media.temporaryUrl()` is a link to a private file that works for
+`MEDIA_TEMPORARY_URL_DEFAULT_LIFETIME` (5 minutes), or until
+`expiration:`, as Spatie's `getTemporaryUrl()`: of a conversion with
+`conversion: 'thumb'` (on the conversions disk), and with
+`responseContentType:` or `responseContentDisposition:` for an S3 disk to
+answer with. A disk without temporary URLs, such as the local disks,
+throws a `StorageException`.
 `getFirstMediaUrl` returns the collection's `useFallbackUrl(...)`, or `''`,
 when the collection is empty. `Media.setNewOrder([3, 1, 2])` numbers the
 media in that order from 1 (or from its second argument), as Spatie's
@@ -405,6 +510,7 @@ own, so N isolates can run 2 x N conversions at once.
 | `MEDIA_DOWNLOADER_ALLOW_HTTP` | `false` | `addMediaFromUrl` downloads `http://` URLs too |
 | `MEDIA_DOWNLOADER_CONNECT_TIMEOUT` | `10` | Seconds to open each connection of `addMediaFromUrl`, its TLS handshake included |
 | `MEDIA_DOWNLOADER_TIMEOUT` | `30` | Seconds a download of `addMediaFromUrl` may take in all |
+| `MEDIA_TEMPORARY_URL_DEFAULT_LIFETIME` | `5` | Minutes `media.temporaryUrl()` works without an `expiration` |
 
 ## Laravel media
 

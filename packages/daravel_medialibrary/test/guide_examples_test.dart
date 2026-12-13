@@ -58,6 +58,42 @@ void apiRoutes(Router router) {
 }
 // #endregion media-add
 
+// #region media-direct-upload
+// routes/api.dart
+void directUploadRoutes(Router router) {
+  // 1. The client asks for a ticket for its file.
+  router.post('/posts/{post}/uploads', (request) async {
+    final data = await request.validate({
+      'name': Rules.required().string().max(255),
+      'size': Rules.required().integer().min(0),
+    });
+    final upload = await MediaLibrary.presignUpload(
+      fileName: data.string('name'),
+      size: data.integer('size'),
+      disk: 's3',
+    );
+    return upload.toJson(); // method, url, fields, token, expires_at
+  });
+
+  // 2. It posts the file to the bucket with the form, then hands back the
+  // token.
+  router.post('/posts/{post}/attachments', (request) async {
+    final post = await Post.findOrFail(request.param<int>('post'));
+    final data = await request.validate({'token': Rules.required().string()});
+    try {
+      final media = await (await post.addMediaFromPresignedUpload(
+        data.string('token'),
+      )).toMediaCollection('attachments');
+      return {'id': media.id, 'download': media.temporaryUrl()};
+    } on FileCannotBeAdded catch (error) {
+      // A token changed or expired, a file missing, too big, of a type
+      // the collection refuses, or added already.
+      return Response.json({'message': error.message}, status: 422);
+    }
+  });
+}
+// #endregion media-direct-upload
+
 /// The guide's reading and deleting example; returns the cover's URL.
 Future<String> readAndDelete(Post post, int mediaId) async {
   // #region media-read
@@ -126,6 +162,7 @@ void main() {
           'APP_URL': 'https://example.test',
           'DB_DATABASE': '${dir.path}/app.sqlite',
           'QUEUE_CONNECTION': 'sync',
+          'APP_KEY': Encrypter.generateKey(),
           'LOG_CHANNEL': 'null', // Log.spy() reads the records
         })
         .withLogLevel(LogLevel.info)
@@ -135,7 +172,13 @@ void main() {
           CreateMediaTable(),
         ])
         .withModels([Post.definition])
-        .withRouting(apiPrefix: '', api: apiRoutes)
+        .withRouting(
+          apiPrefix: '',
+          api: (router) {
+            apiRoutes(router);
+            directUploadRoutes(router);
+          },
+        )
         .create();
     await app.boot();
     await app.run(() => App.make<Migrator>().run());
@@ -236,6 +279,42 @@ void main() {
       ]);
     });
   });
+
+  test(
+    'a direct upload: a ticket, the file in the bucket, the token back',
+    () async {
+      final s3 = await app.run(() async => Storage.fake('s3'));
+      final id = (await post()).getAttr<int>('id');
+      final pdf = utf8.encode('%PDF-1.4 notes');
+      final ticket = await client.post(
+        '/posts/$id/uploads',
+        json: {'name': 'notes.pdf', 'size': pdf.length},
+      );
+      ticket.assertOk();
+      final fields = ticket.jsonMap['fields']! as Map<String, Object?>;
+      // What the bucket would do with the form.
+      await s3.put(fields['key']! as String, pdf);
+
+      final added = await client.post(
+        '/posts/$id/attachments',
+        json: {'token': ticket.jsonMap['token']},
+      );
+      added.assertOk();
+      final mediaId = added.jsonMap['id']! as int;
+      expect(
+        added.jsonMap['download'],
+        startsWith('/storage/s3/$mediaId/notes.pdf?expiration='),
+      );
+      expect(await s3.get('$mediaId/notes.pdf'), '%PDF-1.4 notes');
+      // Once only.
+      (await client.post(
+        '/posts/$id/attachments',
+        json: {'token': ticket.jsonMap['token']},
+      )).assertStatus(422).assertJson({
+        'message': 'The upload was already added.',
+      });
+    },
+  );
 
   test('reading and deleting', () async {
     await app.run(() async {

@@ -231,6 +231,8 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `User::with('media')->paginate()` | `await User.query().with_(['media']).paginate() (relations: {'media': InteractsWithMedia.mediaRelation})` | **async**; getMedia, hasMedia, getFirstMedia, getLastMedia, getFirstMediaUrl and getFirstMediaPath read a loaded media relation without a query, as Spatie does. |
 | `Media::setNewOrder([3, 1, 2])` | `await Media.setNewOrder([3, 1, 2])` | **async** |
 | `$media->getUrl('thumb')` | `media.url('thumb')` |  |
+| `$media->getTemporaryUrl(now()->addMinutes(30), 'thumb')` | `media.temporaryUrl(expiration: 30.minutes.fromNow, conversion: 'thumb')` | Named arguments (Dart has no optional positional ones beside named ones); Spatie's $options are responseContentType and responseContentDisposition. Without an expiration, MEDIA_TEMPORARY_URL_DEFAULT_LIFETIME (5 minutes) from Clock.now(). The conversions disk for a conversion; a disk without temporary URLs throws StorageException. |
+| `(none)` | `await MediaLibrary.presignUpload(fileName: name, size: size, disk: 's3') / await (await user.addMediaFromPresignedUpload(token)).toMediaCollection()` | **async**; Daravel-only: Spatie has no direct upload. A presigned POST form to _media_staging/<uuid>/<name>, capped at size, and a token signed with a key derived from APP_KEY for this use only (APP_PREVIOUS_KEYS read too); the file is added once, on that disk, checked for size and type from its content, then copied to the media's path, checked again, and deleted from staging. |
 | `$media->human_readable_size` | `media.humanReadableSize` |  |
 | `php artisan media-library:regenerate` | `dartisan media:regenerate` |  |
 | `php artisan media-library:clean` | `dartisan media:clean` |  |
@@ -542,6 +544,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `Vite::asset('resources/js/app.js')` | `Assets.vite('resources/js/app.js')` | Reads public/build/manifest.json. |
 | `Storage::disk('s3')->temporaryUrl($path, now()->addMinutes(30))` | `Storage.disk('s3').temporaryUrl(path, expiration: 30.minutes.fromNow)` | package:daravel_s3 (withS3()); same AWS_* variables. |
 | `Storage::disk('s3')->temporaryUploadUrl($path, $expiration)` | `Storage.disk('s3').temporaryUploadUrl(path, expiration: ...)` | Returns url and headers, as Laravel's array. |
+| `Storage::disk('s3')->providesTemporaryUrls()` | `Storage.disk('s3').providesTemporaryUrls` | True for a TemporaryUrlDisk: an S3 disk, or Storage.fake() (a placeholder URL with ?expiration=, as Laravel's fake). The local disks give none: Laravel's need 'serve' => true and its route, which Daravel has not; temporaryUrl on them throws StorageException. providesTemporaryUploadUrls too. |
 | `Http::withToken($t)->retry(3, 100)->post($url, $data)` | `await Http.withToken(t).retry(3).post(url, json: data)` | **async** |
 | `Http::retry(3, [100, 200, 500])` | `Http.retry(3, backoff: Http.backoffSequence([...]))` |  |
 | `Http::retry(3, 100, fn ($exception, $request) => ...)` | `Http.retry(3, when: (response, error) => ...)` | Every failed response is retried by default, as in Laravel; when: Http.retryOnConnectionOr5xx leaves other 4xx alone. |

@@ -18,14 +18,15 @@ final class MediaLibraryConfig implements ConfigSection {
     this.downloaderAllowsHttp = false,
     this.downloaderConnectTimeout = const Duration(seconds: 10),
     this.downloaderTimeout = const Duration(seconds: 30),
+    this.temporaryUrlDefaultLifetime = const Duration(minutes: 5),
   });
 
   /// The settings in `MEDIA_*`.
   ///
   /// `MEDIA_MAX_IMAGE_PIXELS`, `MEDIA_MAX_IMAGE_FRAMES`,
-  /// `MEDIA_MAX_CONCURRENT_CONVERSIONS`, `MEDIA_DOWNLOADER_CONNECT_TIMEOUT`
-  /// or `MEDIA_DOWNLOADER_TIMEOUT` below 1 stops the boot with a
-  /// [ConfigException].
+  /// `MEDIA_MAX_CONCURRENT_CONVERSIONS`, `MEDIA_DOWNLOADER_CONNECT_TIMEOUT`,
+  /// `MEDIA_DOWNLOADER_TIMEOUT` or `MEDIA_TEMPORARY_URL_DEFAULT_LIFETIME`
+  /// below 1 stops the boot with a [ConfigException].
   factory MediaLibraryConfig.fromEnv(Env env) {
     final queue = env.maybeString('MEDIA_QUEUE');
     int atLeastOne(String key, int fallback) {
@@ -64,6 +65,9 @@ final class MediaLibraryConfig implements ConfigSection {
       ),
       downloaderTimeout: Duration(
         seconds: atLeastOne('MEDIA_DOWNLOADER_TIMEOUT', 30),
+      ),
+      temporaryUrlDefaultLifetime: Duration(
+        minutes: atLeastOne('MEDIA_TEMPORARY_URL_DEFAULT_LIFETIME', 5),
       ),
     );
   }
@@ -163,6 +167,11 @@ final class MediaLibraryConfig implements ConfigSection {
   /// (`MEDIA_DOWNLOADER_TIMEOUT`, in seconds, 30 as Laravel's `timeout`).
   final Duration downloaderTimeout;
 
+  /// How long `Media.temporaryUrl` works when no expiration is given
+  /// (`MEDIA_TEMPORARY_URL_DEFAULT_LIFETIME`, in minutes, 5 as Spatie's
+  /// `temporary_url_default_lifetime`).
+  final Duration temporaryUrlDefaultLifetime;
+
   @override
   String get key => 'media_library';
 
@@ -181,5 +190,6 @@ final class MediaLibraryConfig implements ConfigSection {
     'downloader_allows_http': downloaderAllowsHttp,
     'downloader_connect_timeout': downloaderConnectTimeout.inSeconds,
     'downloader_timeout': downloaderTimeout.inSeconds,
+    'temporary_url_default_lifetime': temporaryUrlDefaultLifetime.inMinutes,
   };
 }

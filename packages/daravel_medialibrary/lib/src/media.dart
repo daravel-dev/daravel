@@ -206,6 +206,45 @@ final class Media extends Model {
         : url;
   }
 
+  /// A URL of the file or of [conversion] that works until [expiration]
+  /// (Spatie's `getTemporaryUrl()`), from the disk's
+  /// [TemporaryUrlDisk.temporaryUrl]: the conversions disk for a
+  /// conversion. Without [expiration], it works for
+  /// `MEDIA_TEMPORARY_URL_DEFAULT_LIFETIME` (5 minutes) from [Clock.now].
+  /// [responseContentType] and [responseContentDisposition] are Spatie's
+  /// `$options` an S3 disk takes (`ResponseContentType`,
+  /// `ResponseContentDisposition`). A disk without temporary URLs, such as
+  /// the local disks, throws a [StorageException].
+  ///
+  /// ```dart
+  /// final link = media.temporaryUrl(
+  ///   expiration: Clock.now().add(const Duration(minutes: 30)),
+  ///   responseContentDisposition: 'attachment; filename="${media.fileName}"',
+  /// );
+  /// ```
+  String temporaryUrl({
+    DateTime? expiration,
+    String conversion = '',
+    String? responseContentType,
+    String? responseContentDisposition,
+  }) {
+    final diskName = conversion.isEmpty ? disk : conversionsDisk;
+    final target = Storage.disk(diskName);
+    if (target is! TemporaryUrlDisk) {
+      throw StorageException(
+        'Disk [$diskName] does not support temporary URLs.',
+      );
+    }
+    return target.temporaryUrl(
+      path(conversion),
+      expiration:
+          expiration ??
+          Clock.now().add(MediaLibrary.config.temporaryUrlDefaultLifetime),
+      responseContentType: responseContentType,
+      responseContentDisposition: responseContentDisposition,
+    );
+  }
+
   /// The URL of the first generated conversion of [conversions], else of
   /// the file (Spatie's `getAvailableUrl()`).
   String availableUrl(List<String> conversions) {

@@ -15,10 +15,22 @@ export 'src/collection.dart';
 export 'src/config.dart';
 export 'src/conversion.dart';
 export 'src/file_adder.dart'
-    hide Sniffed, fileTooBig, guardMimeType, shownUrl, streamingFileAdder;
+    hide
+        Sniffed,
+        claimingFileAdder,
+        fileTooBig,
+        guardMimeType,
+        shownUrl,
+        streamingFileAdder;
 export 'src/interacts_with_media.dart';
 export 'src/jobs.dart';
 export 'src/media.dart';
 export 'src/media_library.dart';
 export 'src/migration.dart';
+export 'src/presigned_upload.dart'
+    hide
+        UploadClaim,
+        presignMediaUpload,
+        presignedStagingDirectory,
+        readUploadToken;
 export 'src/setup.dart';

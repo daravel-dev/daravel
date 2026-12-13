@@ -7,6 +7,7 @@ import 'conversion.dart';
 import 'interacts_with_media.dart';
 import 'jobs.dart';
 import 'media.dart';
+import 'presigned_upload.dart';
 
 /// Lookups and conversion runs of the media library.
 abstract final class MediaLibrary {
@@ -22,6 +23,37 @@ abstract final class MediaLibrary {
     }
     return const MediaLibraryConfig();
   }
+
+  /// A ticket for a browser or app to upload a file of [size] bytes
+  /// named [fileName] straight to [disk] (`MEDIA_DISK` by default), which
+  /// must hand out presigned forms ([TemporaryUploadDisk]: an S3 disk;
+  /// any other throws a [StorageException]). Daravel's own: Spatie's
+  /// media library has no direct upload.
+  ///
+  /// The client posts the file with the ticket's form, which works until
+  /// [expiresIn] (15 minutes; at least 2 seconds) from now, rounded up to a
+  /// whole second, and lets the store take at most
+  /// [size] bytes, to `_media_staging/<uuid>/<file name>`, a private file
+  /// whatever the disk's visibility. It then hands [PresignedMediaUpload.token]
+  /// back, and `addMediaFromPresignedUpload(token)` checks the file and
+  /// adds it as any other. A [size] over `MEDIA_MAX_FILE_SIZE`, and a file
+  /// name `toMediaCollection` refuses, are refused here with
+  /// [FileCannotBeAdded] before anything is signed; the application key
+  /// must be set (`APP_KEY`).
+  ///
+  /// A file uploaded and never added stays in `_media_staging/`: give the
+  /// bucket a lifecycle rule that deletes what is there after a day.
+  static Future<PresignedMediaUpload> presignUpload({
+    required String fileName,
+    required int size,
+    String? disk,
+    Duration expiresIn = const Duration(minutes: 15),
+  }) => presignMediaUpload(
+    fileName: fileName,
+    size: size,
+    disk: disk,
+    expiresIn: expiresIn,
+  );
 
   /// The model stored as [type] in `model_type`: its morph alias
   /// ([Relation.morphMap]) or a model of `withModels(...)` whose morph class

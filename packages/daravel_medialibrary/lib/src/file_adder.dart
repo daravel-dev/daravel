@@ -1,6 +1,7 @@
 // Follows spatie/laravel-medialibrary and spatie/image, Copyright (c)
 // Spatie bvba, MIT License: see THIRD_PARTY_NOTICES.md.
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
@@ -10,6 +11,7 @@ import 'interacts_with_media.dart';
 import 'loaded_media.dart';
 import 'media.dart';
 import 'media_library.dart';
+import 'presigned_upload.dart';
 
 /// Thrown when a file cannot be added: too big, a disallowed file name, or
 /// refused by its collection.
@@ -33,6 +35,20 @@ final class MimeTypeNotAllowed extends FileCannotBeAdded {
 
   /// The types that were allowed.
   final List<String> allowedMimeTypes;
+}
+
+/// Thrown by `addMediaFromPresignedUpload` for a token this application
+/// did not make with [MediaLibrary.presignUpload] (changed, cut, or made
+/// with a key it no longer knows), or one past its expiry.
+final class InvalidUploadToken extends FileCannotBeAdded {
+  /// A token that cannot be used: [message].
+  InvalidUploadToken(super.message);
+
+  /// A token that does not decrypt, or not to a presigned upload.
+  InvalidUploadToken.invalid() : this('The upload token is not valid.');
+
+  /// A token past its expiry.
+  InvalidUploadToken.expired() : this('The upload token has expired.');
 }
 
 /// Thrown by `addMediaFromUrl` when the file cannot be downloaded
@@ -146,7 +162,8 @@ final class FileAdder {
        _open = null,
        _sourceDisk = null,
        _sourcePath = null,
-       _release = null;
+       _release = null,
+       _claim = null;
 
   FileAdder._source(
     this._subject, {
@@ -159,7 +176,19 @@ final class FileAdder {
     this._release,
   }) : _fileName = fileName,
        _mediaName = _withoutExtension(fileName),
-       _read = null;
+       _read = null,
+       _claim = null;
+
+  FileAdder._claim(this._subject, UploadClaim this._claim)
+    : _fileName = _claim.fileName,
+      _mediaName = _withoutExtension(_claim.fileName),
+      _size = null,
+      _mimeType = null,
+      _read = null,
+      _open = null,
+      _sourceDisk = null,
+      _sourcePath = null,
+      _release = null;
 
   final InteractsWithMedia _subject;
   String _fileName;
@@ -180,6 +209,9 @@ final class FileAdder {
   /// Frees the source once [toMediaCollection] is done with it, stored or
   /// not (a download's connection).
   final Future<void> Function()? _release;
+
+  /// The upload of a presigned form, when the file is one.
+  final UploadClaim? _claim;
   String _mediaName;
   Map<String, Object?> _customProperties = const {};
   Map<String, Object?> _manipulations = const {};
@@ -242,6 +274,9 @@ final class FileAdder {
         'Save the ${_subject.runtimeType} before adding media to it.',
       );
     }
+    if (_claim case final claim?) {
+      return _storeClaim(claim, collection, disk);
+    }
     final config = MediaLibrary.config;
     final knownSize = _size;
     if (knownSize != null && knownSize > config.maxFileSize) {
@@ -272,32 +307,13 @@ final class FileAdder {
       if (knownSize != null) {
         _guardAccepted(mediaCollection, fileName, knownSize, mimeType);
       }
-      media = Media()
-        ..setAttr('model_type', Relation.morphClassOf(_subject.modelDefinition))
-        ..setAttr('model_id', _subject.key)
-        ..setAttr('collection_name', collection)
-        ..setAttr('name', _mediaName)
-        ..setAttr('file_name', fileName)
-        ..setAttr('mime_type', mimeType)
-        ..setAttr('disk', diskName)
-        ..setAttr(
-          'conversions_disk',
-          mediaCollection.conversionsDiskName ?? diskName,
-        )
-        ..setAttr('size', knownSize ?? 0)
-        ..setAttr(
-          'custom_properties',
-          _customProperties.isEmpty ? const <Object?>[] : _customProperties,
-        )
-        ..setAttr(
-          'manipulations',
-          _manipulations.isEmpty ? const <Object?>[] : _manipulations,
-        )
-        ..setAttr('generated_conversions', const <Object?>[])
-        ..setAttr('responsive_images', const <Object?>[]);
-      if (_order != null) {
-        media.setAttr('order_column', _order);
-      }
+      media = _newMedia(
+        mediaCollection,
+        fileName: fileName,
+        mimeType: mimeType,
+        diskName: diskName,
+        size: knownSize ?? 0,
+      );
       await media.save();
     } on Object {
       await sniffed?.cancel();
@@ -340,14 +356,156 @@ final class FileAdder {
       await Media.query().whereKey(media.id).builder.delete();
       rethrow;
     }
+    return _stored(media, mediaCollection);
+  }
+
+  /// The row of a new media in [collection], not saved yet.
+  Media _newMedia(
+    MediaCollection collection, {
+    required String fileName,
+    required String mimeType,
+    required String diskName,
+    required int size,
+    String? uuid,
+  }) {
+    final media = Media()
+      ..setAttr('model_type', Relation.morphClassOf(_subject.modelDefinition))
+      ..setAttr('model_id', _subject.key)
+      ..setAttr('collection_name', collection.name)
+      ..setAttr('name', _mediaName)
+      ..setAttr('file_name', fileName)
+      ..setAttr('mime_type', mimeType)
+      ..setAttr('disk', diskName)
+      ..setAttr('conversions_disk', collection.conversionsDiskName ?? diskName)
+      ..setAttr('size', size)
+      ..setAttr(
+        'custom_properties',
+        _customProperties.isEmpty ? const <Object?>[] : _customProperties,
+      )
+      ..setAttr(
+        'manipulations',
+        _manipulations.isEmpty ? const <Object?>[] : _manipulations,
+      )
+      ..setAttr('generated_conversions', const <Object?>[])
+      ..setAttr('responsive_images', const <Object?>[]);
+    if (_order != null) {
+      media.setAttr('order_column', _order);
+    }
+    if (uuid != null) {
+      media.setAttr('uuid', uuid);
+    }
+    return media;
+  }
+
+  /// What follows a stored file: the collection's size limit, the
+  /// conversions, and the row as they left it.
+  Future<Media> _stored(Media media, MediaCollection collection) async {
     rememberLoadedMedia(_subject, media);
-    await _applyCollectionSizeLimit(mediaCollection);
+    await _applyCollectionSizeLimit(collection);
     await MediaLibrary.performConversions(media, owner: _subject);
     // A queued conversion on the sync queue updated another instance of
     // the row.
     final stored = await Media.query().whereKey(media.id).first() ?? media;
     rememberLoadedMedia(_subject, stored);
     return stored;
+  }
+
+  /// Adds the file of a presigned upload: on its own disk only, once while
+  /// its media exists (the media takes the upload's UUID, which the
+  /// `media` table keeps unique, so the losers of a race are refused),
+  /// within the size it was made for and `MEDIA_MAX_FILE_SIZE`, and of a
+  /// type the collection accepts, read from the content. The staged file
+  /// is checked, copied to the media's path, and the copy checked again:
+  /// the form works until it expires, so the staged file can be replaced
+  /// in between. Then the staged file is deleted. A refusal leaves no row
+  /// and no media file, and the staged file where it was.
+  Future<Media> _storeClaim(
+    UploadClaim claim,
+    String collection,
+    String? disk,
+  ) async {
+    final config = MediaLibrary.config;
+    final fileName = sanitizeFileName(
+      _fileName,
+      disallowed: config.disallowedExtensions,
+    );
+    final mediaCollection = _subject.mediaCollection(collection);
+    final diskName = disk ?? mediaCollection.diskName ?? claim.disk;
+    final target = Storage.disk(diskName);
+    if (Storage.disk(claim.disk).name != target.name) {
+      throw FileCannotBeAdded(
+        'The file was uploaded to disk `${claim.disk}`, not to disk '
+        '`$diskName` of the collection named `$collection`',
+      );
+    }
+    if (await Media.query().where('uuid', claim.uuid).first() != null) {
+      throw FileCannotBeAdded('The upload was already added.');
+    }
+    final limit = math.min(claim.size, config.maxFileSize);
+    final int staged;
+    try {
+      staged = await target.size(claim.path);
+    } on StorageException {
+      throw FileCannotBeAdded(
+        'The uploaded file was not found: it was not sent, or it was '
+        'removed.',
+      );
+    }
+    if (staged > limit) {
+      throw fileTooBig(staged, limit);
+    }
+    final mimeType = detectMimeType(
+      await _header(target.readStream(claim.path)),
+    );
+    _guardAccepted(mediaCollection, fileName, staged, mimeType);
+    final media = _newMedia(
+      mediaCollection,
+      fileName: fileName,
+      mimeType: mimeType,
+      diskName: diskName,
+      size: staged,
+      uuid: claim.uuid,
+    );
+    try {
+      // The row comes before the copy, and its UUID is unique: of claims
+      // racing past the check above, only one gets a row, and only it
+      // writes to its own media path.
+      await media.save();
+    } on UniqueConstraintViolationException {
+      throw FileCannotBeAdded('The upload was already added.');
+    }
+    try {
+      await target.copy(claim.path, media.path());
+      final size = await target.size(media.path());
+      if (size > limit) {
+        throw fileTooBig(size, limit);
+      }
+      final copiedType = detectMimeType(
+        await _header(target.readStream(media.path())),
+      );
+      _guardAccepted(mediaCollection, fileName, size, copiedType);
+      if (size != staged || copiedType != mimeType) {
+        media
+          ..setAttr('size', size)
+          ..setAttr('mime_type', copiedType);
+        await media.save();
+      }
+    } on Object {
+      try {
+        await target.deleteDirectory(media.directory);
+      } on Object {
+        // The error that stopped the copy is the one thrown.
+      }
+      await Media.query().whereKey(media.id).builder.delete();
+      rethrow;
+    }
+    try {
+      await target.delete(claim.path);
+    } on Object {
+      // Added: the row's UUID refuses the token from now on, and the
+      // lifecycle rule removes the staged file.
+    }
+    return _stored(media, mediaCollection);
   }
 
   void _guardAccepted(
@@ -493,6 +651,11 @@ FileAdder streamingFileAdder(
   sourcePath: sourcePath,
   release: release,
 );
+
+/// A [FileAdder] of the presigned upload [claim]. Not exported:
+/// `InteractsWithMedia.addMediaFromPresignedUpload` makes these.
+FileAdder claimingFileAdder(InteractsWithMedia subject, UploadClaim claim) =>
+    FileAdder._claim(subject, claim);
 
 /// A stream whose first [UploadedFile.headerLength] bytes were read to
 /// detect its type; [stream] replays them, then reads on. Not exported.
