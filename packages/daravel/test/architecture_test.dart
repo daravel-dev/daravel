@@ -521,6 +521,8 @@ const Map<String, String> _knownFutureFields = {
   'http/graceful_server_socket.dart:_finishing':
       'the server socket, one owner (stop, HttpServer.close); never fails',
   'http/kernel.dart:result': 'per request, one zone',
+  'http/middleware/maintenance_mode.dart:_reading':
+      'shared read of the maintenance state, detached; never fails',
   'http/multipart.dart:_changed': 'per request body, one zone',
   'http/server_engine.dart:_done': 'completed with no error',
   'http/server_engine.dart:_arrival': 'completed with no error',

@@ -95,6 +95,8 @@ export 'src/http/middleware/input_normalization.dart';
 export 'src/http/csp.dart';
 export 'src/http/middleware/security_headers.dart';
 export 'src/http/middleware/trust_proxies.dart';
+export 'src/cache/maintenance_mode.dart';
+export 'src/foundation/maintenance_mode.dart';
 export 'src/http/middleware/maintenance_mode.dart';
 export 'src/http/middleware/validate_signature.dart';
 export 'src/routing/resource_controller.dart';

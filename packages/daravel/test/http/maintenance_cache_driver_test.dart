@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -450,6 +451,34 @@ void main() {
       ]);
       expect(driver.reads, 1);
     });
+
+    test('two first requests share one read, which runs outside the '
+        'request that starts it', () async {
+      final app = await boot(base());
+      // Up: a request that did not wait for the read would answer 503.
+      final driver = _FlakyDriver()..delay = const Duration(milliseconds: 20);
+      final middleware = PreventRequestsDuringMaintenance.using(driver);
+      final marker = _Marker();
+      final first = app.container.runScoped(
+        'request',
+        (scope) => runZoned(() {
+          scope.put<_Marker>(marker);
+          return send(middleware);
+        }, zoneValues: {_Marker: marker}),
+      );
+      expect(driver.reads, 1, reason: 'the first request started the read');
+      final second = send(middleware);
+      expect(await Future.wait([first, second]), [
+        200,
+        200,
+      ], reason: 'both waited for the first read');
+      expect(driver.reads, 1, reason: 'one read for both requests');
+      expect(driver.seen, hasLength(1));
+      final (:container, :scope, :zoneMarker) = driver.seen.single;
+      expect(container, same(app.container), reason: 'the container bound');
+      expect(scope, isNull, reason: 'not the first request\'s scope');
+      expect(zoneMarker, isNull, reason: 'nor its zone values');
+    });
   });
 
   group('the payload', () {
@@ -600,12 +629,21 @@ final class _FlakyDriver implements MaintenanceModeDriver {
   Map<String, Object?>? state;
   int reads = 0;
 
+  /// What each read saw of its zone.
+  final seen = <({Container? container, Scope? scope, Object? zoneMarker})>[];
+
   @override
   Future<bool> active() async => (await read()) != null;
 
   @override
   Future<Map<String, Object?>?> read() {
     reads++;
+    final container = Container.currentOrNull;
+    seen.add((
+      container: container,
+      scope: container?.currentScope,
+      zoneMarker: Zone.current[_Marker],
+    ));
     if (throwAtOnce) {
       // Before any future exists, as a resolver that throws does.
       throw StateError('cache store not defined');
@@ -628,3 +666,6 @@ final class _FlakyDriver implements MaintenanceModeDriver {
     return was;
   }
 }
+
+/// A value of one request's scope and zone.
+final class _Marker {}
