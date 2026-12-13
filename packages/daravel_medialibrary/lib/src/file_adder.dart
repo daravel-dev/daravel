@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:daravel/daravel.dart';
 
 import 'collection.dart';
+import 'conversion_gate.dart' show ConversionQueueFullException;
 import 'interacts_with_media.dart';
 import 'loaded_media.dart';
 import 'media.dart';
@@ -395,6 +396,14 @@ final class FileAdder {
   /// deleted. A stream's collection checks ([MediaCollection.acceptsFile])
   /// run once its size is known, after it was written; a refusal deletes
   /// the file and the row.
+  ///
+  /// When the conversions made while the file is added (its `nonQueued()`
+  /// ones, and its queued ones when the default queue connection is
+  /// `sync`) would find `MEDIA_CONVERSION_MAX_QUEUE` turns waiting, the
+  /// file is refused with a [ConversionQueueFullException] before anything
+  /// is written and before the collection's size limit removes older
+  /// media. Past that check, those conversions take urgent turns and wait
+  /// however many turns wait.
   Future<Media> toMediaCollection([
     String collection = 'default',
     String? disk,
@@ -470,6 +479,8 @@ final class FileAdder {
         diskName: diskName,
         size: knownSize ?? 0,
       );
+      // Before anything is stored: a full queue leaves nothing behind.
+      checkUploadConversionRoom(_subject, media);
       await media.save();
     } on Object {
       await sniffed?.cancel();
@@ -566,7 +577,7 @@ final class FileAdder {
   Future<Media> _stored(Media media, MediaCollection collection) async {
     rememberLoadedMedia(_subject, media);
     await _applyCollectionSizeLimit(collection);
-    await MediaLibrary.performConversions(media, owner: _subject);
+    await performUploadConversions(media, _subject);
     // A queued conversion on the sync queue updated another instance of
     // the row.
     final stored = await Media.query().whereKey(media.id).first() ?? media;
@@ -632,6 +643,7 @@ final class FileAdder {
       size: staged,
       uuid: claim.uuid,
     );
+    checkUploadConversionRoom(_subject, media);
     try {
       // The row comes before the copy, and its UUID is unique: of claims
       // racing past the check above, only one gets a row, and only it

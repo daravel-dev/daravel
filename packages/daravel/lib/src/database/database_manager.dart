@@ -956,6 +956,16 @@ final class DatabaseManager {
 
   String? _refusal;
 
+  /// The drivers of a database server, built in or registered for these
+  /// names: a connection of one with the database `:memory:` is refused.
+  static const Set<String> _serverDrivers = {
+    'pgsql',
+    'postgres',
+    'postgresql',
+    'mysql',
+    'mariadb',
+  };
+
   /// Makes every later attempt to open a connection throw a [StateError]
   /// that says [reason] (`Application.bootForInspection`: tooling that
   /// boots the application to read its registrations must not connect).
@@ -970,6 +980,27 @@ final class DatabaseManager {
     final connection = config.connections[name];
     if (connection == null) {
       throw ConfigException('Database connection [$name] is not configured.');
+    }
+    // `:memory:` is SQLite's: on a server connection it is most likely
+    // testEnv's default left in place, and the server named in `.env`
+    // would be reached with its credentials before the name failed. It is
+    // refused everywhere (a production `.env`, `adopt`, an extra
+    // connection), and the message says the SQLite way back is for tests
+    // only. Refused here,
+    // before any driver (a registered one too, as package:daravel_mysql's)
+    // is made. Other drivers, an in-process one registered under its own
+    // name, may use `:memory:` as they like.
+    if (_serverDrivers.contains(connection.driver) &&
+        connection.database == ':memory:') {
+      throw ConfigException(
+        'Database connection ${_described(name)} has the database '
+        "`:memory:`, SQLite's in-memory name, which a ${connection.driver} "
+        'server does not serve, so it was refused before connecting. Give '
+        'it a real database (DB_DATABASE, and DB_HOST). In a test, where '
+        'testEnv() sets DB_DATABASE=:memory:, DB_URL=sqlite::memory: '
+        'instead runs every built-in connection on SQLite in memory, as '
+        'testEnv did before 1.29.',
+      );
     }
     final custom = _driverFactories[connection.driver];
     if (custom != null) {

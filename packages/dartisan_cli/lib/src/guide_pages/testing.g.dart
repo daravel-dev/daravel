@@ -53,8 +53,10 @@ and boots it. `createApp` is the one in `bootstrap/app.dart`, of type
 `TestAppFactory`. The environment is `testEnv()`:
 
 - `APP_ENV=testing`
-- `DB_CONNECTION=sqlite`
-- `DB_URL=sqlite::memory:`, a fresh database per application
+- `DB_CONNECTION=sqlite` and `DB_DATABASE=:memory:`, a fresh in-memory
+  database per application
+- `DB_URL=` (empty, so ignored): a `DB_URL` in `.env` does not reach the
+  tests
 - `SESSION_DRIVER=array` (since 1.29), sessions in memory as in Laravel's
   `phpunit.xml`, so a test of a web route needs no `sessions` table; pass
   `{'SESSION_DRIVER': 'database'}` to test the table itself
@@ -96,6 +98,23 @@ starts. `tearDown(() => app.shutdown())` stays a closure: `app` is set in
 called, before `setUp` ran. With `refreshDatabase`, pass `testEnv()`
 yourself: `refreshDatabase(() => createApp(basePath:
 Directory.current.path, env: testEnv()))`.
+
+Since 1.29 these database settings are the ones of Laravel's
+`phpunit.xml`, and a database override selects a connection as it would
+in `.env` (until 1.28, `DB_URL=sqlite::memory:` turned every built-in
+connection, also the one named `mysql`, into SQLite in memory):
+
+| `env` | The tests run on |
+|---|---|
+| nothing about the database | SQLite in memory |
+| `{'DB_DATABASE': 'database/testing.sqlite'}` | that SQLite file |
+| `{'DB_CONNECTION': 'mysql', 'DB_HOST': 'db.test', 'DB_DATABASE': 'app_test'}` | that MySQL database (`pgsql`, `mariadb` alike) |
+| `{'DB_CONNECTION': 'mysql'}` alone | nothing: the database name stays `:memory:`, and opening the connection throws a `ConfigException` before it reaches the server `.env` names |
+| `{'DB_URL': '...'}` | the URL, applied to every built-in connection as in `.env`; `{'DB_URL': 'sqlite::memory:'}` is the behaviour of 1.28 |
+
+Other `DB_*` values a server connection reads (`DB_PORT`,
+`DB_USERNAME`, `DB_PASSWORD`) come from `.env`, `.env.testing` or the
+process environment unless `env` gives them.
 
 ## Web routes: cookies, session and CSRF
 
