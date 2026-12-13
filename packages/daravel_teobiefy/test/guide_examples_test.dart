@@ -34,6 +34,41 @@ void apiRoutes(Router router) {
 }
 // #endregion teobiefy-routes
 
+abstract final class PostController {
+  static Object? index(Request request) => Teobiefy.api(200, 'ok', [
+    {'id': 1},
+  ]);
+
+  static Object? show(Request request) =>
+      Teobiefy.api(200, 'ok', {'id': request.param<int>('id')});
+}
+
+abstract final class CommentController {
+  static Object? index(Request request) => Teobiefy.api(200, 'ok', [
+    {'post': request.param<int>('id')},
+  ]);
+}
+
+// #region teobiefy-encrypt-response
+// bootstrap/app.dart: these answers are encrypted, the others in clear.
+ApplicationBuilder withPostEncryption(ApplicationBuilder app) =>
+    app.withTeobiefy(
+      encryptResponse: (request) =>
+          Teobiefy.routeIs(request, const ['posts.show', 'comments.*']),
+    );
+
+// routes/api.dart
+void postRoutes(Router router) {
+  router.group(middleware: const ['teobiefy'], (r) {
+    r.get('/posts', PostController.index).name('posts.index'); // clear
+    r.get('/posts/{id}', PostController.show).name('posts.show');
+    r
+        .get('/posts/{id}/comments', CommentController.index)
+        .name('comments.index');
+  });
+}
+// #endregion teobiefy-encrypt-response
+
 void main() {
   late Application app;
   late TestClient client;
@@ -102,4 +137,70 @@ void main() {
       expect(jwtSeen, ['/api/profile', '/api/evaluation-class-students/7']);
     },
   );
+
+  group('encryptResponse (#692)', () {
+    late Application posts;
+    late TestClient postClient;
+
+    setUp(() async {
+      posts =
+          withPostEncryption(
+                Application.configure(basePath: '.')
+                    .withEnv({
+                      'APP_ENV': 'testing',
+                      'DB_DATABASE': ':memory:',
+                      'APP_KEY':
+                          'base64:${base64.encode(List<int>.filled(32, 7))}',
+                    })
+                    .withLogLevel(LogLevel.critical),
+              )
+              .withRouting(
+                api: (router) {
+                  router.post('/v1/session-key', Teobiefy.handshake);
+                  postRoutes(router);
+                },
+              )
+              .create();
+      await posts.boot();
+      postClient = TestClient(posts);
+    });
+
+    tearDown(() => posts.shutdown());
+
+    test('posts.index answers in clear, the listed routes encrypted', () async {
+      // Without a session the clear route answers; the others ask for one.
+      (await postClient.get('/api/posts'))
+        ..assertOk()
+        ..assertJsonPath('data.0.id', 1);
+      for (final path in ['/api/posts/7', '/api/posts/7/comments']) {
+        (await postClient.get(path))
+          ..assertStatus(409)
+          ..assertJsonPath('type', 'SESSION_KEY_REQUIRED');
+      }
+      final key = await (await X25519().newKeyPair()).extractPublicKey();
+      final handshake = await postClient.post(
+        '/api/v1/session-key',
+        json: {'client_public_key': base64.encode(key.bytes)},
+      );
+      handshake.assertOk();
+      final id =
+          (handshake.jsonMap['data']! as Map<String, Object?>)['session_id']!
+              as String;
+      (await postClient.get('/api/posts', headers: {'X-Session-Id': id}))
+        ..assertOk()
+        ..assertJsonPath('data.0.id', 1)
+        ..assertJsonMissingPath('data_enc');
+      for (final path in ['/api/posts/7', '/api/posts/7/comments']) {
+        final response = await postClient.get(
+          path,
+          headers: {'X-Session-Id': id},
+        );
+        response
+          ..assertOk()
+          ..assertJsonMissingPath('data')
+          ..assertJsonPath('status', 200);
+        expect(response.jsonMap['data_enc'], isA<String>(), reason: path);
+      }
+    });
+  });
 }
