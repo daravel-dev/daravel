@@ -255,6 +255,16 @@ void main() {
             .toMediaCollection('files');
         expect(media.mimeType, 'text/plain', reason: name);
       }
+      // Three calls of three arguments are CSV to the content check.
+      for (final name in ['app.js', 'module.mjs']) {
+        final media = await gallery
+            .addMediaFromBytes(
+              utf8.encode('foo(a, b, c);\nbar(1, 2, 3);\nbaz(x, y, z);\n'),
+              fileName: name,
+            )
+            .toMediaCollection('files');
+        expect(media.mimeType, 'text/csv', reason: name);
+      }
       // Neither name nor content is a page, an XML document or a script.
       for (final name in ['photo.jpg', 'photo', 'scan.bin', 'notes.txt']) {
         final media = await gallery

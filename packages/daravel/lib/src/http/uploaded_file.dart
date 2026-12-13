@@ -209,7 +209,10 @@ final class UploadedFileFactory {
 /// Windows-1252 are text; a NUL, a DEL or a C0 control other than BEL, BS,
 /// HT, LF, VT, FF, CR and ESC makes the content binary
 /// (`application/octet-stream`), unless it is a whole JSON object or array,
-/// which libmagic tests apart from text.
+/// which libmagic tests apart from text. Text that is not an SVG, PDF,
+/// page, XML or JSON is `text/csv` when libmagic's CSV test, in the form
+/// every PHP 8.2 to 8.5 build agrees on, calls it CSV, and `text/plain`
+/// otherwise.
 String detectMimeType(List<int> header) {
   if (header.isEmpty) {
     return 'application/x-empty';
@@ -260,6 +263,9 @@ String detectMimeType(List<int> header) {
   // every ASCII character, is text to it.
   if (utf16 == null && _isJson(text)) {
     return 'application/json';
+  }
+  if (_isCsv(text)) {
+    return 'text/csv';
   }
   return 'text/plain';
 }
@@ -423,6 +429,56 @@ String? _utf16Text(List<int> header) {
   return String.fromCharCodes(units);
 }
 
+/// Whether [text] is CSV as libmagic's `is_csv.c` reads it, in the form
+/// every PHP 8.2 to 8.5 build agrees on: the lines ended by a newline (up
+/// to ten) all hold the same number of commas, at least two, outside
+/// double quotes, and there are at least three such lines. A comma inside
+/// quotes (`""` is a quote) does not count, nor does a newline.
+bool _isCsv(String text) {
+  var commas = 0;
+  var expected = 0;
+  var lines = 0;
+  for (var i = 0; i < text.length; i++) {
+    switch (text.codeUnitAt(i)) {
+      case 0x22: // "
+        i = _afterQuoted(text, i + 1) - 1;
+      case 0x2C: // ,
+        commas++;
+      case 0x0A: // \n
+        lines++;
+        if (lines == 10) {
+          return expected > 1 && expected == commas;
+        }
+        if (expected == 0) {
+          if (commas == 0) {
+            return false;
+          }
+          expected = commas;
+        } else if (expected != commas) {
+          return false;
+        }
+        commas = 0;
+    }
+  }
+  return expected > 1 && lines > 2;
+}
+
+/// The index after the quoted field that starts at [start] (just after its
+/// opening quote), as libmagic's `eatquote`: `""` is a quote.
+int _afterQuoted(String text, int start) {
+  var quote = false;
+  for (var i = start; i < text.length; i++) {
+    if (text.codeUnitAt(i) != 0x22) {
+      if (quote) {
+        return i;
+      }
+    } else {
+      quote = !quote;
+    }
+  }
+  return text.length;
+}
+
 /// The usual extension for [mimeType] (Symfony's `guessExtension`).
 String? extensionForMimeType(String mimeType) => switch (mimeType) {
   'image/jpeg' => 'jpg',
@@ -438,6 +494,7 @@ String? extensionForMimeType(String mimeType) => switch (mimeType) {
   'application/gzip' => 'gz',
   'application/json' => 'json',
   'text/plain' => 'txt',
+  'text/csv' => 'csv',
   'text/html' => 'html',
   'text/xml' => 'xml',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document' =>
