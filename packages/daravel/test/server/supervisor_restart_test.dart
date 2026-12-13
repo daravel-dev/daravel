@@ -6,6 +6,8 @@ import 'dart:isolate';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import 'support/free_port.dart';
+
 /// Top-level factory: sendable to worker isolates. `/restart` answers,
 /// then asks the application to be started again (`reverb:restart`).
 Application restartingApp() =>
@@ -30,13 +32,6 @@ Application restartingApp() =>
           },
         )
         .create();
-
-Future<int> freePort() async {
-  final socket = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
-  final port = socket.port;
-  await socket.close();
-  return port;
-}
 
 void main() {
   test('a worker that asks to restart is spawned again at once, '
