@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:39010714ecf1 -->
+<!-- source: README.md sha256:fa7905b29e12 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_medialibrary
@@ -77,9 +77,12 @@ void apiRoutes(Router router) {
   atas 40 juta piksel, dihitung sebagai RGBA 8-bit, atau dengan metadata
   lebih dari 16 MiB yang dihitung untuk setiap frame, ditolak dari
   header-nya sebelum di-decode, begitu pula konversi yang akan membuat
-  gambar lebih besar, dan secara default satu isolate menjalankan paling
-  banyak dua konversi sekaligus (`MEDIA_MAX_IMAGE_PIXELS`,
-  `MEDIA_MAX_CONCURRENT_CONVERSIONS`).
+  gambar lebih besar. Konversi sebuah media men-decode gambarnya sekali;
+  secara default satu isolate mengonversi paling banyak dua media
+  sekaligus, konversi upload didahulukan daripada konversi di queue lain
+  dan `media:regenerate`, dan paling banyak 64 giliran menunggu, atau berapa
+  pun dengan `none` (`MEDIA_MAX_IMAGE_PIXELS`,
+  `MEDIA_MAX_CONCURRENT_CONVERSIONS`, `MEDIA_CONVERSION_MAX_QUEUE`).
 - Collection satu file, MIME type yang diterima, batas ukuran, serta
   pembersihan nama file dan ekstensi terlarang seperti Spatie
   (`shell.php.jpg`).
