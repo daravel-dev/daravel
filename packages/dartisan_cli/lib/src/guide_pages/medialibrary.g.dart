@@ -97,11 +97,77 @@ unknown post is a 404 and a `cover` that is missing or not an image a
 disk (`useDisk('s3')`), else on `MEDIA_DISK`.
 
 A file is refused with `FileCannotBeAdded` when it is larger than
-`MEDIA_MAX_FILE_SIZE` (10 MiB), when its collection does not accept it, or
+`MEDIA_MAX_FILE_SIZE` (10 MiB), when its collection does not accept it,
 when any part of its name is an extension a web server may run (`php`,
-`phtml`, `phar`, `cgi`, `jsp`, ...; `shell.php.jpg` included). File names
-are cleaned as Spatie cleans them: control characters removed, spaces and
-`#`, `/`, `\` turned into `-`.
+`phtml`, `phar`, `cgi`, `jsp`, ...; `shell.php.jpg` included), or when its
+name and its content disagree and either is a page or an XML document
+(below). File names are cleaned as Spatie cleans them: control characters
+removed, spaces and `#`, `/`, `\` turned into `-`.
+
+### Names and content types
+
+The type in `mime_type` is read from the content, but where a file is
+served its name decides its `Content-Type`:
+
+- **A local disk** has no type of its own: a web server on
+  `public/storage` (`dartisan storage:link`, as in Laravel) and
+  `Storage.response` send the type of the file's name.
+- **S3** stores each object with the type of its extension (see
+  [S3 storage](s3.md#using-the-disk)).
+
+So a page or an XML document (SVG included) is added only under a name of
+its own type, and such a name only for such content, whatever the
+collection accepts. An image named `y.html` (a PNG to the content check, a
+page to a browser told `text/html`), a page named `y.jpg` and a fragment of
+HTML named `y.html` (text to the content check: only `<!DOCTYPE html` or
+`<html` makes a page, and an SVG must start with `<svg` or `<?xml`) are
+refused with `FileCannotBeAdded`. Every XML type counts as one: XML named
+`ride.gpx` is added as `text/xml`.
+
+Every extension of the name counts, not only the last, since Apache types
+a file by each of them: `y.html.fr`, `y.html.foo` and `y.html.` are
+refused for an image as `y.html` is, and so is `photo.svg.png`. The
+extensions are those Daravel knows (`mimeTypeOf`) and the page, XML and
+script ones of Debian's `mime.types` (`.xhtm`, `.xsd`, ...). Content that
+starts as a browser's sniffer takes for markup (`<p`, `<script`, `<!--`,
+`<svg`, ... after white space), even when the content check reads it as
+binary (markup followed by a NUL), needs a name of a known type: a server may
+send no type for `README` or `y.foo`, and the browser sniffs a page.
+
+A type Daravel knows may still be one a web server does not: `y.log` and
+`y.conf` are `text/plain` to `mimeTypeOf`, and absent from Debian's
+`mime.types`, so Apache sends them with no type and the browser sniffs
+them. Give the server of `public/storage` a default type and
+`X-Content-Type-Options: nosniff`: with nginx, `default_type
+application/octet-stream;` and `add_header X-Content-Type-Options nosniff;`
+in its `location` (an `add_header` there replaces every `add_header` the
+`location` would inherit from the `server` block, so repeat those you
+need); with Apache, `Header set X-Content-Type-Options nosniff`, and
+`ForceType application/octet-stream` in a `<FilesMatch>` for the names
+without a known extension (`DefaultType` does nothing since Apache 2.3).
+`Storage.response` sends `nosniff` already.
+
+A script's name (`.js`, `.mjs`) takes text, since JavaScript is text to
+the content check and a browser runs no script it is sent to, only one a
+page includes; an image, a PDF, an archive, a page or XML under such a
+name is refused. Text named `.js` is accepted, though, and a script stored
+on the application's own origin satisfies `script-src 'self'`: together
+with an HTML injection elsewhere, it defeats that Content Security Policy.
+Where users upload, list the types a collection accepts
+(`acceptsMimeTypes`). Spatie leaves all of this to the application's
+validation, where Laravel's `mimes` rule checks the content and its
+`extensions` rule the name.
+
+`MEDIA_CHECK_NAME_MATCHES_CONTENT=false` turns the check off, for an
+application whose users never choose both the name and the content of a
+file. Then an image named `y.html` is added, and a local public disk and
+S3 alike serve it as a page that runs script in the application's origin.
+
+A collection that accepts `image/svg+xml` or `text/html` still has such
+files served inline, and an SVG or a page from a public disk can run
+script in the application's origin: serve them from another domain, or as
+attachments (`Storage.download`, a temporary URL with
+`responseContentDisposition`).
 
 ## Reading and deleting
 
@@ -257,6 +323,7 @@ own, so N isolates can run 2 x N conversions at once.
 | `QUEUE_CONVERSIONS_BY_DEFAULT` | `true` | Queue conversions that do not say `nonQueued()` |
 | `MEDIA_PREFIX` | none | A directory in front of every media directory |
 | `MEDIA_VERSION_URLS` | `false` | Appends `?v=<updated_at>` to URLs |
+| `MEDIA_CHECK_NAME_MATCHES_CONTENT` | `true` | Refuses a file whose name and content disagree when either is a page or XML ([Names and content types](#names-and-content-types)) |
 
 ## Laravel media
 
