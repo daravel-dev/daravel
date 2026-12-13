@@ -10,6 +10,8 @@ import 'package:args/command_runner.dart';
 import 'package:test/test.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
+import 'support/free_port.dart';
+
 final String secret = 's' * 32;
 
 /// One directory for the process: a top-level initializer runs again in
@@ -86,13 +88,6 @@ Future<int?> dartisan(List<String> args) {
     runner.addCommand(command(rollingApp));
   }
   return runner.run(args);
-}
-
-Future<int> freePort() async {
-  final socket = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
-  final port = socket.port;
-  await socket.close();
-  return port;
 }
 
 /// One user's client, with what it saw.
