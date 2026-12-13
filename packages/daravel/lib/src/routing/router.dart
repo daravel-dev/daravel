@@ -71,7 +71,8 @@ final class Router {
 
   bool _hasDomains = false;
 
-  /// Signer used by [signedUrl] (set from `APP_KEY` at boot).
+  /// Signer used by [signedUrl] (set from `APP_KEY`, `APP_PREVIOUS_KEYS`
+  /// and `SIGNED_URL_DECODED_KEY` at boot).
   UrlSigner? signer;
 
   static const List<String> _allMethods = <String>[

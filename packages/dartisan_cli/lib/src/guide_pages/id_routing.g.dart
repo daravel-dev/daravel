@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/routing.md`.
-const String pageIdRouting = r'''<!-- source: routing.md sha256:f5d3f41aec95 -->
+const String pageIdRouting = r'''<!-- source: routing.md sha256:efb801daf754 -->
 # Routing
 
 Route didaftarkan di `routes/api.dart` (di-mount di bawah `/api`) dan
@@ -422,6 +422,57 @@ dengan domain dicoba lebih dulu, dan host dicocokkan tanpa port serta tanpa
 membedakan huruf besar. `router.url()` menghasilkan URL absolut pada host itu,
 dengan skema dari base URL. Di belakang proxy, `TrustProxies` menentukan host
 yang dipakai.
+
+## Signed URL
+
+```dart
+router.get('/unsubscribe/{user}', unsubscribe)
+    .name('unsubscribe')
+    .middleware(['signed']);
+
+final link = router.signedUrl(
+  'unsubscribe',
+  params: {'user': 1},
+  expires: const Duration(days: 7),
+);
+```
+
+`router.signedUrl` menambahkan `signature` (dan `expires`, dengan `expires:`)
+ke URL route, absolut kecuali dengan `absolute: false`. Middleware `signed`
+menjawab `403` untuk URL yang tanda tangannya tidak ada atau salah, atau yang
+waktunya sudah lewat. Tanda tangannya adalah HMAC-SHA256 dari path dan query
+string, yaitu yang ditandatangani Laravel untuk URL relatif
+(`URL::signedRoute(..., absolute: false)`), dan kuncinya adalah `APP_KEY`
+apa adanya, termasuk awalan `base64:`, seperti di Laravel. Jadi aplikasi
+Laravel dengan `APP_KEY` yang sama menerima URL ini pada route dengan
+middleware `signed:relative`-nya, dan Daravel menerima URL relatif yang
+ditandatangani Laravel. Tanda tangan absolut, bawaan Laravel, mencakup skema
+dan host sehingga tidak lolos di sini; begitu juga URL dari route dengan
+domain, yang host-nya ditandatangani Daravel dengan bentuknya sendiri.
+
+Setelah rotasi kunci, URL yang ditandatangani dengan kunci di
+`APP_PREVIOUS_KEYS` tetap lolos selama kunci itu tercantum (dan sampai URL
+kedaluwarsa, bila punya waktu kedaluwarsa); URL baru ditandatangani dengan
+`APP_KEY`. Mencantumkan kunci lama di sana menghidupkan kembali URL yang
+ditandatangani dengannya, dan menghapusnya mencabut URL itu. Kunci sebelumnya
+hanya dihitung bila berupa `base64:` dengan 32 byte, seperti yang diharuskan
+untuk `APP_KEY`, atau 32 byte apa adanya, seperti yang diterima Laravel, dan
+bila paling sedikit 16 byte tersisa setelah byte nol di ujungnya dibuang:
+HMAC mengisi kunci dengan byte nol, sehingga placeholder yang seluruhnya nol
+sama dengan kunci kosong, yang dimiliki siapa saja. Entri lain yang tidak
+kosong dilewati, dan boot mencatat peringatan yang menyebut posisinya di
+daftar, bukan nilainya; entri kosong dilewati tanpa peringatan. `APP_KEY`
+yang seluruhnya byte nol tidak meloloskan signed URL apa pun, termasuk yang
+ditandatangani aplikasinya sendiri, dan boot mencatat peringatan.
+
+Daravel 1.28 dan sebelumnya memakai byte hasil decode kunci `base64:` sebagai
+kunci HMAC. URL seperti itu tetap lolos, dengan `APP_KEY` maupun dengan tiap
+kunci sebelumnya. `SIGNED_URL_DECODED_KEY=true` menandatangani URL baru dalam
+bentuk lama itu, selama server dengan 1.28 atau sebelumnya masih harus
+menerimanya (saat rolling deploy, atau agar rollback tetap mungkin); Laravel
+tidak menerimanya. Penerimaan bentuk hasil decode inilah yang membuat URL
+yang ditandatangani 1.28 dan sebelumnya tetap lolos; karena mengubah apa yang
+lolos, penerimaan itu hanya akan dihapus di versi mayor.
 
 ## Route model binding
 
