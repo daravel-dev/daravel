@@ -16,6 +16,142 @@ final class FileCannotBeAdded extends DaravelException {
   FileCannotBeAdded(super.message);
 }
 
+/// Refuses [fileName] with [FileCannotBeAdded] when it and [mimeType], read
+/// from the content whose first bytes are [header], disagree: what serves a
+/// file by its name (a web server on `public/storage`, `Storage.response`)
+/// and what serves it by its stored type (S3) must send the same type, and
+/// one a browser runs only for content that is of it.
+///
+/// - Every extension of the name counts, not only the last: Apache types a
+///   file by each of them (`y.html.fr` is a page), and the media library
+///   does not know which one a server picks. Each one that is a page's or
+///   an XML document's (SVG included) needs content of that kind; one that
+///   is a script's needs text, which JavaScript is to the content check (a
+///   browser runs no script it is sent to, only one a page includes).
+/// - A page or XML document needs a name with an extension of its kind.
+/// - Content that starts as a browser's sniffer takes for a page or XML
+///   (`<p`, `<script`, `<!--`, ...) needs a name of a known type, whatever
+///   type the content check read (markup followed by a NUL is binary to
+///   it): without one, a server may send no type and the browser sniffs
+///   it.
+///
+/// `MEDIA_CHECK_NAME_MATCHES_CONTENT` turns this off. Not exported.
+void guardNameMatchesContent(
+  String fileName,
+  String mimeType, [
+  List<int> header = const [],
+]) {
+  final nameKinds = {
+    for (final segment in fileName.toLowerCase().split('.').skip(1))
+      ?_activeKind(_extensionType(segment)),
+  };
+  final contentKind = _activeKind(mimeType);
+  final bool matches;
+  if (contentKind != null) {
+    matches =
+        nameKinds.isNotEmpty && nameKinds.every((kind) => kind == contentKind);
+  } else {
+    matches =
+        nameKinds.every((kind) => kind == 'script' && _isText(mimeType)) &&
+        !(nameKinds.isEmpty &&
+            mimeTypeOf(fileName) == 'application/octet-stream' &&
+            _looksLikeMarkup(header));
+  }
+  if (!matches) {
+    throw FileCannotBeAdded(
+      'The file name `$fileName` is served as ${mimeTypeOf(fileName)}, but '
+      'its content is $mimeType: a page, an XML document or a script is only '
+      'added under a name of its own type.',
+    );
+  }
+}
+
+/// The type a server gives the extension [segment]: [mimeTypeOf]'s, and
+/// for the page, XML and script extensions of Debian's `mime.types` that
+/// `package:mime` lacks, theirs.
+String _extensionType(String segment) =>
+    _debianTypes[segment] ?? mimeTypeOf('x.$segment');
+
+final _debianTypes = <String, String>{
+  'shtml': 'text/html',
+  'es': 'text/javascript',
+  'xhtm': 'application/xhtml+xml',
+  for (final xml in [
+    'atomdeleted', 'dwd', 'held', 'rsat', 'apxml', 'xcs', 'ccmp', //
+    'cellml', 'cml', 'clue', 'cpl', 'mpd', 'xmls', 'emotionml', 'fdt', //
+    'its', 'kbl', 'lgr', 'lostsyncxml', 'mml', 'maei', 'musd', 'relo', //
+    'xsf', 'provx', 'rfcxml', 'rapd', 'sls', 'rusd', 'senmlx', 'sensmlx', //
+    'cl', 'sml', 'swidtag', 'odd', 'ttml', 'gsheet', 'rsheet', 'td', //
+    'uis', 'vec', 'wif', 'xav', 'xca', 'xel', 'xns', '1km', 'bmml', 'csl', //
+    'dcmp', 'bdo', 'obgx', 'osm', 'systemverify', 'fo', 'wadl', 'scl', //
+    'ddf', 'uo', 'xsd',
+  ])
+    xml: 'application/xml',
+};
+
+/// `html`, `xml` (`text/xml`, `application/xml`, any `+xml`: SVG, XHTML),
+/// `script`, or `null` for a type a browser does not run.
+String? _activeKind(String mimeType) {
+  final type = mimeType.split(';').first.trim().toLowerCase();
+  if (type == 'text/html') {
+    return 'html';
+  }
+  if (type == 'text/xml' ||
+      type == 'application/xml' ||
+      type.endsWith('+xml')) {
+    return 'xml';
+  }
+  if (type.contains('javascript') || type.contains('ecmascript')) {
+    return 'script';
+  }
+  return null;
+}
+
+/// Whether the content check read [mimeType] as text it cannot tell
+/// JavaScript from: plain text, JSON, or nothing.
+bool _isText(String mimeType) => const {
+  'text/plain',
+  'application/json',
+  'application/x-empty',
+}.contains(mimeType);
+
+/// Whether [header], after a byte order mark and white space, starts as
+/// WHATWG's MIME sniffing takes for HTML (`<!DOCTYPE HTML`, `<p`,
+/// `<script`, `<!--`, ... followed by a space or `>`), or as XML (`<?xml`,
+/// `<svg`), in any case.
+bool _looksLikeMarkup(List<int> header) {
+  var start = 0;
+  if (header.length >= 3 &&
+      header[0] == 0xEF &&
+      header[1] == 0xBB &&
+      header[2] == 0xBF) {
+    start = 3;
+  }
+  while (start < header.length &&
+      const {0x09, 0x0A, 0x0C, 0x0D, 0x20}.contains(header[start])) {
+    start++;
+  }
+  final rest = String.fromCharCodes(header.skip(start).take(16)).toLowerCase();
+  if (rest.startsWith('<!--') || rest.startsWith('<?xml')) {
+    return true;
+  }
+  for (final tag in _sniffedTags) {
+    if (rest.startsWith(tag) &&
+        rest.length > tag.length &&
+        (rest[tag.length] == ' ' || rest[tag.length] == '>')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// The tags WHATWG's sniffing reads as HTML, and `<svg`.
+const _sniffedTags = [
+  '<!doctype html', '<html', '<head', '<script', '<iframe', '<h1', '<div', //
+  '<font', '<table', '<a', '<style', '<title', '<b', '<body', '<br', '<p', //
+  '<svg',
+];
+
 /// Adds a file to a model (Spatie's `FileAdder`); finish with
 /// [toMediaCollection].
 ///
@@ -113,6 +249,22 @@ final class FileAdder {
         '`${_subject.key}`',
       );
     }
+    // The first bytes, read when the name check needs to see whether the
+    // content starts as markup: under a name of no known type, whatever
+    // type was read (markup followed by a NUL is binary to the content
+    // check, a page to a browser).
+    Uint8List? header;
+    Uint8List? bytes;
+    if (config.checkNameMatchesContent &&
+        mimeTypeOf(fileName) == 'application/octet-stream') {
+      bytes = await _read();
+      header = bytes.length > UploadedFile.headerLength
+          ? Uint8List.sublistView(bytes, 0, UploadedFile.headerLength)
+          : bytes;
+    }
+    if (config.checkNameMatchesContent) {
+      guardNameMatchesContent(fileName, _mimeType, header ?? const []);
+    }
     final diskName = disk ?? mediaCollection.diskName ?? config.diskName;
     final media = Media()
       ..setAttr('model_type', Relation.morphClassOf(_subject.modelDefinition))
@@ -142,7 +294,7 @@ final class FileAdder {
     }
     await media.save();
     try {
-      await Storage.disk(diskName).put(media.path(), await _read());
+      await Storage.disk(diskName).put(media.path(), bytes ?? await _read());
     } catch (_) {
       // No row without its file.
       await Media.query().whereKey(media.id).builder.delete();
