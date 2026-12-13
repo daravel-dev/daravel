@@ -337,6 +337,73 @@ loopback address: a second FrankenPHP on the same machine makes Octane
 fail to start.
 
 
+## Laravel's Chirper benchmark
+
+Laravel's December 2026 post
+[Laravel Rust: 18× the throughput of Laravel PHP](https://laravel.com/blog/laravel-rust-benchmark)
+measures one small JSON API ("Chirper") in several frameworks with k6 on
+Laravel Cloud. `bench/chirper/` is that API written with Daravel, the way
+`dartisan new --template=minimal` and `dartisan make:model` lay a project
+out: `Author` and `Chirp` models with a `belongsTo`, an eager-loaded
+`paginate(perPage: 50)` in Laravel's paginator JSON, route model binding
+for `/api/v1/chirps/{chirp}`, and the post's two migrations (the tables,
+then the same 10 authors and 200 chirps). It depends on the packages
+published on pub.dev at exact versions (`pubspec.lock`), not on this
+workspace, so it is not a workspace member and the workspace's
+`dart analyze` leaves it out: run `dart pub get`, `dart analyze` and
+`dart test` in its own directory.
+
+`bench/chirper-run/` measures it next to Laravel's PHP, Go and Rust apps,
+built from Laravel's repository at the commit the post used:
+
+```bash
+WORK=/tmp/chirper bash bench/chirper-run/build.sh          # the four images
+WORK=/tmp/chirper OUT=/tmp/chirper/out SMOKE=1 bash bench/chirper-run/run.sh
+WORK=/tmp/chirper OUT=/tmp/chirper/out bash bench/chirper-run/run.sh   # about 6 hours
+WORK=/tmp/chirper bash bench/chirper-run/environment.sh > environment.txt
+cd bench && dart run bin/chirper_summary.dart /tmp/chirper/out --json=summary.json
+```
+
+- `fetch.sh` downloads Laravel's repository at that commit and checks
+  every file it uses against `upstream.sha256`. That repository has no
+  licence, so none of its files (the apps, `k6/benchmark.js`) are kept
+  here, only their paths and SHA-256 sums; the Dockerfiles and entrypoints
+  here are ours, and run the post's build, deploy and start commands with
+  the settings of its README (`OCTANE_WORKERS=4`, `DB_MAX_CONNECTIONS` 40
+  for Go and 20 for Rust).
+- `run.sh` gives each run a fresh MySQL 8.4, the app with its migrations,
+  a fresh Caddy in front of it that gzips every response and adds
+  `Vary: Accept-Encoding` (Cloud's edge does that, and the k6 preflight
+  requires it), and k6 v2.3.0 running the post's script unmodified, with
+  the flags of its `run.sh`. Every container has cores of its own
+  (`APP_CPUS`, `DB_CPUS`, `PROXY_CPUS`, `K6_CPUS`): the app one core and
+  4 GiB, as on Cloud. Each round runs every app on the ramp profile (1 to
+  2 000 requests per second over 20 minutes), then every app on the steady
+  one (50 per second for 5 minutes); `ROUNDS` (3). The cgroups of the app,
+  MySQL and k6 are read every second for CPU and memory.
+- `bin/chirper_summary.dart` computes the post's numbers from k6's samples
+  (the method of the upstream README, tested in
+  `test/chirper_summary_test.dart`): for the ramp, the full 10-second window
+  without an HTTP failure that has the most successful requests; for the
+  steady run, the full window with the most; p50, p95 and p99 of that
+  window; the highest CPU and memory of the run.
+
+Daravel runs with its defaults for one core: one HTTP isolate
+(`APP_ISOLATES` is 1 unless set) and a pool of 10 MySQL connections for it
+(`DB_POOL_SIZE`), with the settings of the `Dockerfile` that
+`dartisan new` writes; no load shedding, since `HTTP_MAX_QUEUE_DELAY` is
+off by default (a new project's `.env.example` sets 200 ms, and its
+Docker image has no `.env`). The results of 2026-12-13, what differs from
+the post (one machine with pinned cores instead of Laravel Cloud, the
+shared proxy, no TLS, the load generator on the same machine), and the
+post's Cloud numbers beside them as context are in
+[results/2026-12-13-chirper](results/2026-12-13-chirper/report.md). In
+short, median of three runs on one core: on the ramp, Daravel's best
+window without a failure held 259 requests a second (p99 20 ms), Laravel
+PHP's 156 (p99 1 290 ms), and Laravel Go and Rust reached the profile's
+end at about 2 000; at 50 a second the p99 was 35 ms for Daravel, 42 ms
+for Laravel PHP and 7 and 5 ms for Laravel Go and Rust.
+
 ## The coordinator: ceiling, census and saturation (Blueprint #141, K0)
 
 Measured on 2026-11-10 on one machine: Intel i7-10875H (8 cores, 16

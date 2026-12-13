@@ -1,0 +1,2132 @@
+{
+  "runs": [
+    {
+      "app": "daravel",
+      "profile": "ramp",
+      "round": 1,
+      "start": "2026-12-13T17:55:55.849Z",
+      "end": "2026-12-13T18:16:02.104Z",
+      "window": {
+        "start_s": 150,
+        "successful_rps": 258.6,
+        "successful": 2586,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "dropped_iterations": 0.0,
+        "latency_samples": 2586,
+        "latency_includes_failures": false,
+        "p50_ms": 10.2158765,
+        "p95_ms": 17.84047925,
+        "p99_ms": 24.147098700000015
+      },
+      "totals": {
+        "successful": 29245,
+        "http_failures": 319054,
+        "failed_checks": 638108,
+        "passed_checks": 58490,
+        "dropped_iterations": 852297.0,
+        "failures_by_status": {
+          "0": 278053,
+          "502": 41001
+        },
+        "failures_by_error_code": {
+          "1050": 278053,
+          "1502": 41001
+        },
+        "full_windows": 120
+      },
+      "resources": {
+        "app": {
+          "samples": 1168,
+          "max_cpu_percent": 100.28646543330088,
+          "mean_cpu_percent": 94.38622184736518,
+          "max_memory_mib": 527.37109375,
+          "max_anon_mib": 493.5703125
+        },
+        "mysql": {
+          "samples": 1168,
+          "max_cpu_percent": 11.52970106075217,
+          "mean_cpu_percent": 8.4731318564666,
+          "max_memory_mib": 445.2734375,
+          "max_anon_mib": 438.6640625
+        },
+        "k6": {
+          "samples": 1167,
+          "max_cpu_percent": 67.60712909441233,
+          "mean_cpu_percent": 28.991293102661174,
+          "max_memory_mib": 771.640625,
+          "max_anon_mib": 761.19140625
+        }
+      }
+    },
+    {
+      "app": "laravel-go",
+      "profile": "ramp",
+      "round": 1,
+      "start": "2026-12-13T18:36:23.915Z",
+      "end": "2026-12-13T18:56:26.249Z",
+      "window": {
+        "start_s": 1190,
+        "successful_rps": 1992.1,
+        "successful": 19921,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "dropped_iterations": 0.0,
+        "latency_samples": 19921,
+        "latency_includes_failures": false,
+        "p50_ms": 2.041311,
+        "p95_ms": 22.909479,
+        "p99_ms": 31.49507759999999
+      },
+      "totals": {
+        "successful": 1200595,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "passed_checks": 2401190,
+        "dropped_iterations": 0.0,
+        "failures_by_status": {},
+        "failures_by_error_code": {},
+        "full_windows": 120
+      },
+      "resources": {
+        "app": {
+          "samples": 1162,
+          "max_cpu_percent": 84.44932432432432,
+          "mean_cpu_percent": 45.05293777871736,
+          "max_memory_mib": 15.3046875,
+          "max_anon_mib": 13.56640625
+        },
+        "mysql": {
+          "samples": 1162,
+          "max_cpu_percent": 78.88661493695442,
+          "mean_cpu_percent": 44.116121842248944,
+          "max_memory_mib": 490.98828125,
+          "max_anon_mib": 483.16796875
+        },
+        "k6": {
+          "samples": 1162,
+          "max_cpu_percent": 172.17458617332036,
+          "mean_cpu_percent": 73.33147006045837,
+          "max_memory_mib": 677.12890625,
+          "max_anon_mib": 669.25390625
+        }
+      }
+    },
+    {
+      "app": "laravel-php",
+      "profile": "ramp",
+      "round": 1,
+      "start": "2026-12-13T18:16:10.626Z",
+      "end": "2026-12-13T18:36:16.699Z",
+      "window": {
+        "start_s": 100,
+        "successful_rps": 156.3,
+        "successful": 1563,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "dropped_iterations": 19.0,
+        "latency_samples": 1563,
+        "latency_includes_failures": false,
+        "p50_ms": 664.504285,
+        "p95_ms": 1207.0948967,
+        "p99_ms": 1257.32423956
+      },
+      "totals": {
+        "successful": 18000,
+        "http_failures": 313669,
+        "failed_checks": 627338,
+        "passed_checks": 36000,
+        "dropped_iterations": 868928.0,
+        "failures_by_status": {
+          "0": 313669
+        },
+        "failures_by_error_code": {
+          "1050": 313669
+        },
+        "full_windows": 120
+      },
+      "resources": {
+        "app": {
+          "samples": 1166,
+          "max_cpu_percent": 100.18633720930232,
+          "mean_cpu_percent": 96.26015187935974,
+          "max_memory_mib": 227.3515625,
+          "max_anon_mib": 199.65234375
+        },
+        "mysql": {
+          "samples": 1166,
+          "max_cpu_percent": 11.886627906976743,
+          "mean_cpu_percent": 9.826112532308963,
+          "max_memory_mib": 445.8046875,
+          "max_anon_mib": 439.25390625
+        },
+        "k6": {
+          "samples": 1166,
+          "max_cpu_percent": 63.36417475728155,
+          "mean_cpu_percent": 26.016327101469486,
+          "max_memory_mib": 737.12109375,
+          "max_anon_mib": 726.609375
+        }
+      }
+    },
+    {
+      "app": "laravel-rust",
+      "profile": "ramp",
+      "round": 1,
+      "start": "2026-12-13T18:56:33.701Z",
+      "end": "2026-12-13T19:16:36.411Z",
+      "window": {
+        "start_s": 1190,
+        "successful_rps": 1991.1,
+        "successful": 19911,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "dropped_iterations": 0.0,
+        "latency_samples": 19911,
+        "latency_includes_failures": false,
+        "p50_ms": 1.017212,
+        "p95_ms": 13.2915915,
+        "p99_ms": 21.835507700000004
+      },
+      "totals": {
+        "successful": 1200594,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "passed_checks": 2401188,
+        "dropped_iterations": 0.0,
+        "failures_by_status": {},
+        "failures_by_error_code": {},
+        "full_windows": 120
+      },
+      "resources": {
+        "app": {
+          "samples": 1162,
+          "max_cpu_percent": 80.25705996131528,
+          "mean_cpu_percent": 42.33669535965502,
+          "max_memory_mib": 17.40234375,
+          "max_anon_mib": 16.5234375
+        },
+        "mysql": {
+          "samples": 1162,
+          "max_cpu_percent": 58.59874274661509,
+          "mean_cpu_percent": 29.36552044826129,
+          "max_memory_mib": 485.45703125,
+          "max_anon_mib": 478.45703125
+        },
+        "k6": {
+          "samples": 1162,
+          "max_cpu_percent": 157.25183752417794,
+          "mean_cpu_percent": 74.36735764570244,
+          "max_memory_mib": 689.15625,
+          "max_anon_mib": 679.8828125
+        }
+      }
+    },
+    {
+      "app": "daravel",
+      "profile": "steady",
+      "round": 1,
+      "start": "2026-12-13T19:16:43.765Z",
+      "end": "2026-12-13T19:21:44.386Z",
+      "window": {
+        "start_s": 10,
+        "successful_rps": 50.0,
+        "successful": 500,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "dropped_iterations": 0.0,
+        "latency_samples": 500,
+        "latency_includes_failures": true,
+        "p50_ms": 13.041279,
+        "p95_ms": 33.449196449999995,
+        "p99_ms": 34.29835058
+      },
+      "window_successful_only": {
+        "start_s": 10,
+        "successful_rps": 50.0,
+        "successful": 500,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "dropped_iterations": 0.0,
+        "latency_samples": 500,
+        "latency_includes_failures": false,
+        "p50_ms": 13.041279,
+        "p95_ms": 33.449196449999995,
+        "p99_ms": 34.29835058
+      },
+      "totals": {
+        "successful": 15000,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "passed_checks": 30000,
+        "dropped_iterations": 0.0,
+        "failures_by_status": {},
+        "failures_by_error_code": {},
+        "full_windows": 30
+      },
+      "resources": {
+        "app": {
+          "samples": 290,
+          "max_cpu_percent": 47.61264367816092,
+          "mean_cpu_percent": 43.60396061393184,
+          "max_memory_mib": 30.109375,
+          "max_anon_mib": 29.40234375
+        },
+        "mysql": {
+          "samples": 290,
+          "max_cpu_percent": 4.424684159378037,
+          "mean_cpu_percent": 2.9938611583475043,
+          "max_memory_mib": 443.90234375,
+          "max_anon_mib": 437.578125
+        },
+        "k6": {
+          "samples": 290,
+          "max_cpu_percent": 15.550673076923077,
+          "mean_cpu_percent": 9.378301185335845,
+          "max_memory_mib": 106.01171875,
+          "max_anon_mib": 104.00390625
+        }
+      }
+    },
+    {
+      "app": "laravel-go",
+      "profile": "steady",
+      "round": 1,
+      "start": "2026-12-13T19:27:03.822Z",
+      "end": "2026-12-13T19:32:04.440Z",
+      "window": {
+        "start_s": 10,
+        "successful_rps": 50.0,
+        "successful": 500,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "dropped_iterations": 0.0,
+        "latency_samples": 500,
+        "latency_includes_failures": true,
+        "p50_ms": 3.011753,
+        "p95_ms": 5.131664150000001,
+        "p99_ms": 6.157799259999997
+      },
+      "window_successful_only": {
+        "start_s": 10,
+        "successful_rps": 50.0,
+        "successful": 500,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "dropped_iterations": 0.0,
+        "latency_samples": 500,
+        "latency_includes_failures": false,
+        "p50_ms": 3.011753,
+        "p95_ms": 5.131664150000001,
+        "p99_ms": 6.157799259999997
+      },
+      "totals": {
+        "successful": 14999,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "passed_checks": 29998,
+        "dropped_iterations": 0.0,
+        "failures_by_status": {},
+        "failures_by_error_code": {},
+        "full_windows": 30
+      },
+      "resources": {
+        "app": {
+          "samples": 290,
+          "max_cpu_percent": 6.411100478468899,
+          "mean_cpu_percent": 5.551416893460671,
+          "max_memory_mib": 8.7734375,
+          "max_anon_mib": 7.4140625
+        },
+        "mysql": {
+          "samples": 290,
+          "max_cpu_percent": 5.322157996146435,
+          "mean_cpu_percent": 3.6874512834520297,
+          "max_memory_mib": 446.046875,
+          "max_anon_mib": 439.95703125
+        },
+        "k6": {
+          "samples": 289,
+          "max_cpu_percent": 14.267760617760617,
+          "mean_cpu_percent": 8.766864211891487,
+          "max_memory_mib": 105.453125,
+          "max_anon_mib": 103.66796875
+        }
+      }
+    },
+    {
+      "app": "laravel-php",
+      "profile": "steady",
+      "round": 1,
+      "start": "2026-12-13T19:21:55.437Z",
+      "end": "2026-12-13T19:26:56.342Z",
+      "window": {
+        "start_s": 10,
+        "successful_rps": 50.0,
+        "successful": 500,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "dropped_iterations": 0.0,
+        "latency_samples": 500,
+        "latency_includes_failures": true,
+        "p50_ms": 10.3539895,
+        "p95_ms": 27.54634975,
+        "p99_ms": 28.55737432
+      },
+      "window_successful_only": {
+        "start_s": 10,
+        "successful_rps": 50.0,
+        "successful": 500,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "dropped_iterations": 0.0,
+        "latency_samples": 500,
+        "latency_includes_failures": false,
+        "p50_ms": 10.3539895,
+        "p95_ms": 27.54634975,
+        "p99_ms": 28.55737432
+      },
+      "totals": {
+        "successful": 14997,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "passed_checks": 29994,
+        "dropped_iterations": 0.0,
+        "failures_by_status": {},
+        "failures_by_error_code": {},
+        "full_windows": 30
+      },
+      "resources": {
+        "app": {
+          "samples": 290,
+          "max_cpu_percent": 49.15297504798465,
+          "mean_cpu_percent": 35.54038075751618,
+          "max_memory_mib": 95.47265625,
+          "max_anon_mib": 70.890625
+        },
+        "mysql": {
+          "samples": 290,
+          "max_cpu_percent": 4.8989433237271856,
+          "mean_cpu_percent": 4.10032457254063,
+          "max_memory_mib": 444.73046875,
+          "max_anon_mib": 438.4296875
+        },
+        "k6": {
+          "samples": 290,
+          "max_cpu_percent": 14.838528557599226,
+          "mean_cpu_percent": 9.044070033257134,
+          "max_memory_mib": 106.4453125,
+          "max_anon_mib": 104.01171875
+        }
+      }
+    },
+    {
+      "app": "laravel-rust",
+      "profile": "steady",
+      "round": 1,
+      "start": "2026-12-13T19:32:11.632Z",
+      "end": "2026-12-13T19:37:12.040Z",
+      "window": {
+        "start_s": 10,
+        "successful_rps": 50.0,
+        "successful": 500,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "dropped_iterations": 0.0,
+        "latency_samples": 500,
+        "latency_includes_failures": true,
+        "p50_ms": 2.5523,
+        "p95_ms": 4.0691934000000005,
+        "p99_ms": 5.165147459999999
+      },
+      "window_successful_only": {
+        "start_s": 10,
+        "successful_rps": 50.0,
+        "successful": 500,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "dropped_iterations": 0.0,
+        "latency_samples": 500,
+        "latency_includes_failures": false,
+        "p50_ms": 2.5523,
+        "p95_ms": 4.0691934000000005,
+        "p99_ms": 5.165147459999999
+      },
+      "totals": {
+        "successful": 15000,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "passed_checks": 30000,
+        "dropped_iterations": 0.0,
+        "failures_by_status": {},
+        "failures_by_error_code": {},
+        "full_windows": 30
+      },
+      "resources": {
+        "app": {
+          "samples": 290,
+          "max_cpu_percent": 5.000961538461539,
+          "mean_cpu_percent": 4.1520466527986,
+          "max_memory_mib": 7.87109375,
+          "max_anon_mib": 6.86328125
+        },
+        "mysql": {
+          "samples": 290,
+          "max_cpu_percent": 4.4421103581800585,
+          "mean_cpu_percent": 2.7524483043009353,
+          "max_memory_mib": 444.8671875,
+          "max_anon_mib": 438.7265625
+        },
+        "k6": {
+          "samples": 290,
+          "max_cpu_percent": 14.814946962391513,
+          "mean_cpu_percent": 8.721117072958995,
+          "max_memory_mib": 105.75,
+          "max_anon_mib": 103.95703125
+        }
+      }
+    },
+    {
+      "app": "daravel",
+      "profile": "ramp",
+      "round": 2,
+      "start": "2026-12-13T19:37:19.221Z",
+      "end": "2026-12-13T19:57:25.953Z",
+      "window": {
+        "start_s": 150,
+        "successful_rps": 258.7,
+        "successful": 2587,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "dropped_iterations": 0.0,
+        "latency_samples": 2587,
+        "latency_includes_failures": false,
+        "p50_ms": 10.255899,
+        "p95_ms": 16.9814096,
+        "p99_ms": 18.817690959999997
+      },
+      "totals": {
+        "successful": 31300,
+        "http_failures": 316217,
+        "failed_checks": 632434,
+        "passed_checks": 62600,
+        "dropped_iterations": 853078.0,
+        "failures_by_status": {
+          "0": 277608,
+          "502": 38609
+        },
+        "failures_by_error_code": {
+          "1050": 277608,
+          "1502": 38609
+        },
+        "full_windows": 120
+      },
+      "resources": {
+        "app": {
+          "samples": 1166,
+          "max_cpu_percent": 100.30992217898833,
+          "mean_cpu_percent": 94.39853038032433,
+          "max_memory_mib": 527.58203125,
+          "max_anon_mib": 494.11328125
+        },
+        "mysql": {
+          "samples": 1166,
+          "max_cpu_percent": 12.109990300678952,
+          "mean_cpu_percent": 8.75180539403461,
+          "max_memory_mib": 446.23046875,
+          "max_anon_mib": 439.64453125
+        },
+        "k6": {
+          "samples": 1166,
+          "max_cpu_percent": 67.09504373177843,
+          "mean_cpu_percent": 29.791638975478573,
+          "max_memory_mib": 771.75390625,
+          "max_anon_mib": 761.5625
+        }
+      }
+    },
+    {
+      "app": "laravel-go",
+      "profile": "ramp",
+      "round": 2,
+      "start": "2026-12-13T20:17:53.950Z",
+      "end": "2026-12-13T20:37:56.692Z",
+      "window": {
+        "start_s": 1170,
+        "successful_rps": 2017.9,
+        "successful": 20179,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "dropped_iterations": 0.0,
+        "latency_samples": 20179,
+        "latency_includes_failures": false,
+        "p50_ms": 7.66916,
+        "p95_ms": 197.7250466999999,
+        "p99_ms": 418.20643190000055
+      },
+      "totals": {
+        "successful": 1186824,
+        "http_failures": 4,
+        "failed_checks": 8,
+        "passed_checks": 2373648,
+        "dropped_iterations": 13759.0,
+        "failures_by_status": {
+          "0": 4
+        },
+        "failures_by_error_code": {
+          "1050": 4
+        },
+        "full_windows": 120
+      },
+      "resources": {
+        "app": {
+          "samples": 1162,
+          "max_cpu_percent": 100.18106796116506,
+          "mean_cpu_percent": 47.11517455289821,
+          "max_memory_mib": 152.57421875,
+          "max_anon_mib": 147.91015625
+        },
+        "mysql": {
+          "samples": 1162,
+          "max_cpu_percent": 78.72331406551059,
+          "mean_cpu_percent": 42.18870115708336,
+          "max_memory_mib": 490.13671875,
+          "max_anon_mib": 482.2265625
+        },
+        "k6": {
+          "samples": 1162,
+          "max_cpu_percent": 194.2062015503876,
+          "mean_cpu_percent": 75.55725574091203,
+          "max_memory_mib": 1471.47265625,
+          "max_anon_mib": 1456.17578125
+        }
+      }
+    },
+    {
+      "app": "laravel-php",
+      "profile": "ramp",
+      "round": 2,
+      "start": "2026-12-13T19:57:35.895Z",
+      "end": "2026-12-13T20:17:42.640Z",
+      "window": {
+        "start_s": 100,
+        "successful_rps": 156.6,
+        "successful": 1566,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "dropped_iterations": 25.0,
+        "latency_samples": 1566,
+        "latency_includes_failures": false,
+        "p50_ms": 756.9527860000001,
+        "p95_ms": 1264.55398725,
+        "p99_ms": 1290.0366035499999
+      },
+      "totals": {
+        "successful": 18395,
+        "http_failures": 313284,
+        "failed_checks": 626568,
+        "passed_checks": 36790,
+        "dropped_iterations": 868917.0,
+        "failures_by_status": {
+          "0": 313284
+        },
+        "failures_by_error_code": {
+          "1050": 313284
+        },
+        "full_windows": 120
+      },
+      "resources": {
+        "app": {
+          "samples": 1166,
+          "max_cpu_percent": 100.2195145631068,
+          "mean_cpu_percent": 96.26402156066008,
+          "max_memory_mib": 224.14453125,
+          "max_anon_mib": 196.46484375
+        },
+        "mysql": {
+          "samples": 1166,
+          "max_cpu_percent": 11.464494163424124,
+          "mean_cpu_percent": 9.99126456168982,
+          "max_memory_mib": 445.20703125,
+          "max_anon_mib": 438.6484375
+        },
+        "k6": {
+          "samples": 1165,
+          "max_cpu_percent": 60.08218780251694,
+          "mean_cpu_percent": 26.442147914590027,
+          "max_memory_mib": 726.44921875,
+          "max_anon_mib": 715.9453125
+        }
+      }
+    },
+    {
+      "app": "laravel-rust",
+      "profile": "ramp",
+      "round": 2,
+      "start": "2026-12-13T20:38:03.935Z",
+      "end": "2026-12-13T20:58:06.551Z",
+      "window": {
+        "start_s": 1190,
+        "successful_rps": 1991.1,
+        "successful": 19911,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "dropped_iterations": 0.0,
+        "latency_samples": 19911,
+        "latency_includes_failures": false,
+        "p50_ms": 1.045434,
+        "p95_ms": 15.7408205,
+        "p99_ms": 29.25534720000004
+      },
+      "totals": {
+        "successful": 1200586,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "passed_checks": 2401172,
+        "dropped_iterations": 0.0,
+        "failures_by_status": {},
+        "failures_by_error_code": {},
+        "full_windows": 120
+      },
+      "resources": {
+        "app": {
+          "samples": 1161,
+          "max_cpu_percent": 69.18201160541587,
+          "mean_cpu_percent": 42.08716620296723,
+          "max_memory_mib": 17.58203125,
+          "max_anon_mib": 16.6640625
+        },
+        "mysql": {
+          "samples": 1161,
+          "max_cpu_percent": 61.82181467181467,
+          "mean_cpu_percent": 29.056441368660842,
+          "max_memory_mib": 485.703125,
+          "max_anon_mib": 478.5
+        },
+        "k6": {
+          "samples": 1161,
+          "max_cpu_percent": 162.62730769230768,
+          "mean_cpu_percent": 73.77710587160558,
+          "max_memory_mib": 677.5625,
+          "max_anon_mib": 668.91015625
+        }
+      }
+    },
+    {
+      "app": "daravel",
+      "profile": "steady",
+      "round": 2,
+      "start": "2026-12-13T20:58:13.750Z",
+      "end": "2026-12-13T21:03:14.339Z",
+      "window": {
+        "start_s": 10,
+        "successful_rps": 50.0,
+        "successful": 500,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "dropped_iterations": 0.0,
+        "latency_samples": 500,
+        "latency_includes_failures": true,
+        "p50_ms": 12.95044,
+        "p95_ms": 33.469469849999996,
+        "p99_ms": 35.77358767999999
+      },
+      "window_successful_only": {
+        "start_s": 10,
+        "successful_rps": 50.0,
+        "successful": 500,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "dropped_iterations": 0.0,
+        "latency_samples": 500,
+        "latency_includes_failures": false,
+        "p50_ms": 12.95044,
+        "p95_ms": 33.469469849999996,
+        "p99_ms": 35.77358767999999
+      },
+      "totals": {
+        "successful": 14999,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "passed_checks": 29998,
+        "dropped_iterations": 0.0,
+        "failures_by_status": {},
+        "failures_by_error_code": {},
+        "full_windows": 30
+      },
+      "resources": {
+        "app": {
+          "samples": 290,
+          "max_cpu_percent": 49.473795761078996,
+          "mean_cpu_percent": 40.51507568901549,
+          "max_memory_mib": 31.01953125,
+          "max_anon_mib": 29.89453125
+        },
+        "mysql": {
+          "samples": 290,
+          "max_cpu_percent": 4.958117195004803,
+          "mean_cpu_percent": 2.8315872782645863,
+          "max_memory_mib": 443.84765625,
+          "max_anon_mib": 437.5234375
+        },
+        "k6": {
+          "samples": 290,
+          "max_cpu_percent": 15.976112185686654,
+          "mean_cpu_percent": 8.831487869629827,
+          "max_memory_mib": 105.453125,
+          "max_anon_mib": 103.66015625
+        }
+      }
+    },
+    {
+      "app": "laravel-go",
+      "profile": "steady",
+      "round": 2,
+      "start": "2026-12-13T21:08:31.597Z",
+      "end": "2026-12-13T21:13:32.818Z",
+      "window": {
+        "start_s": 10,
+        "successful_rps": 50.0,
+        "successful": 500,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "dropped_iterations": 0.0,
+        "latency_samples": 500,
+        "latency_includes_failures": true,
+        "p50_ms": 2.6249070000000003,
+        "p95_ms": 5.511523350000001,
+        "p99_ms": 6.97413422
+      },
+      "window_successful_only": {
+        "start_s": 10,
+        "successful_rps": 50.0,
+        "successful": 500,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "dropped_iterations": 0.0,
+        "latency_samples": 500,
+        "latency_includes_failures": false,
+        "p50_ms": 2.6249070000000003,
+        "p95_ms": 5.511523350000001,
+        "p99_ms": 6.97413422
+      },
+      "totals": {
+        "successful": 14997,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "passed_checks": 29994,
+        "dropped_iterations": 0.0,
+        "failures_by_status": {},
+        "failures_by_error_code": {},
+        "full_windows": 30
+      },
+      "resources": {
+        "app": {
+          "samples": 291,
+          "max_cpu_percent": 6.4459825750242015,
+          "mean_cpu_percent": 5.360343088797691,
+          "max_memory_mib": 8.953125,
+          "max_anon_mib": 7.5703125
+        },
+        "mysql": {
+          "samples": 291,
+          "max_cpu_percent": 4.385575992255566,
+          "mean_cpu_percent": 3.5305815629274853,
+          "max_memory_mib": 446.58203125,
+          "max_anon_mib": 440.2578125
+        },
+        "k6": {
+          "samples": 290,
+          "max_cpu_percent": 15.029457364341086,
+          "mean_cpu_percent": 8.137983895477575,
+          "max_memory_mib": 105.89453125,
+          "max_anon_mib": 103.86328125
+        }
+      }
+    },
+    {
+      "app": "laravel-php",
+      "profile": "steady",
+      "round": 2,
+      "start": "2026-12-13T21:03:22.789Z",
+      "end": "2026-12-13T21:08:23.708Z",
+      "window": {
+        "start_s": 10,
+        "successful_rps": 50.0,
+        "successful": 500,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "dropped_iterations": 0.0,
+        "latency_samples": 500,
+        "latency_includes_failures": true,
+        "p50_ms": 10.8204755,
+        "p95_ms": 31.37485565,
+        "p99_ms": 42.420024739999995
+      },
+      "window_successful_only": {
+        "start_s": 10,
+        "successful_rps": 50.0,
+        "successful": 500,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "dropped_iterations": 0.0,
+        "latency_samples": 500,
+        "latency_includes_failures": false,
+        "p50_ms": 10.8204755,
+        "p95_ms": 31.37485565,
+        "p99_ms": 42.420024739999995
+      },
+      "totals": {
+        "successful": 14998,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "passed_checks": 29996,
+        "dropped_iterations": 0.0,
+        "failures_by_status": {},
+        "failures_by_error_code": {},
+        "full_windows": 30
+      },
+      "resources": {
+        "app": {
+          "samples": 291,
+          "max_cpu_percent": 63.54368370298939,
+          "mean_cpu_percent": 36.47836488405898,
+          "max_memory_mib": 95.48828125,
+          "max_anon_mib": 70.68359375
+        },
+        "mysql": {
+          "samples": 291,
+          "max_cpu_percent": 5.416809933142312,
+          "mean_cpu_percent": 3.912761866746499,
+          "max_memory_mib": 445.484375,
+          "max_anon_mib": 439.18359375
+        },
+        "k6": {
+          "samples": 290,
+          "max_cpu_percent": 15.031160115052732,
+          "mean_cpu_percent": 8.877823616980086,
+          "max_memory_mib": 105.44921875,
+          "max_anon_mib": 103.49609375
+        }
+      }
+    },
+    {
+      "app": "laravel-rust",
+      "profile": "steady",
+      "round": 2,
+      "start": "2026-12-13T21:13:41.391Z",
+      "end": "2026-12-13T21:18:41.849Z",
+      "window": {
+        "start_s": 10,
+        "successful_rps": 50.0,
+        "successful": 500,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "dropped_iterations": 0.0,
+        "latency_samples": 500,
+        "latency_includes_failures": true,
+        "p50_ms": 2.5714755,
+        "p95_ms": 4.2516805,
+        "p99_ms": 5.079489489999999
+      },
+      "window_successful_only": {
+        "start_s": 10,
+        "successful_rps": 50.0,
+        "successful": 500,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "dropped_iterations": 0.0,
+        "latency_samples": 500,
+        "latency_includes_failures": false,
+        "p50_ms": 2.5714755,
+        "p95_ms": 4.2516805,
+        "p99_ms": 5.079489489999999
+      },
+      "totals": {
+        "successful": 15000,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "passed_checks": 30000,
+        "dropped_iterations": 0.0,
+        "failures_by_status": {},
+        "failures_by_error_code": {},
+        "full_windows": 30
+      },
+      "resources": {
+        "app": {
+          "samples": 289,
+          "max_cpu_percent": 4.786323957322987,
+          "mean_cpu_percent": 4.212212207865093,
+          "max_memory_mib": 7.8828125,
+          "max_anon_mib": 6.8515625
+        },
+        "mysql": {
+          "samples": 289,
+          "max_cpu_percent": 4.330635838150289,
+          "mean_cpu_percent": 2.8439174224582855,
+          "max_memory_mib": 445.0,
+          "max_anon_mib": 438.875
+        },
+        "k6": {
+          "samples": 289,
+          "max_cpu_percent": 14.78704414587332,
+          "mean_cpu_percent": 8.689627239353156,
+          "max_memory_mib": 105.671875,
+          "max_anon_mib": 103.64453125
+        }
+      }
+    },
+    {
+      "app": "daravel",
+      "profile": "ramp",
+      "round": 3,
+      "start": "2026-12-13T21:18:49.041Z",
+      "end": "2026-12-13T21:38:54.964Z",
+      "window": {
+        "start_s": 150,
+        "successful_rps": 258.6,
+        "successful": 2586,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "dropped_iterations": 0.0,
+        "latency_samples": 2586,
+        "latency_includes_failures": false,
+        "p50_ms": 10.466837,
+        "p95_ms": 17.80610475,
+        "p99_ms": 20.217683000000008
+      },
+      "totals": {
+        "successful": 31333,
+        "http_failures": 316492,
+        "failed_checks": 632984,
+        "passed_checks": 62666,
+        "dropped_iterations": 852771.0,
+        "failures_by_status": {
+          "0": 277137,
+          "502": 39355
+        },
+        "failures_by_error_code": {
+          "1050": 277137,
+          "1502": 39355
+        },
+        "full_windows": 120
+      },
+      "resources": {
+        "app": {
+          "samples": 1164,
+          "max_cpu_percent": 100.33015564202334,
+          "mean_cpu_percent": 94.3475973273114,
+          "max_memory_mib": 533.2734375,
+          "max_anon_mib": 500.078125
+        },
+        "mysql": {
+          "samples": 1164,
+          "max_cpu_percent": 12.013640730067243,
+          "mean_cpu_percent": 8.769152558689985,
+          "max_memory_mib": 445.3515625,
+          "max_anon_mib": 438.76171875
+        },
+        "k6": {
+          "samples": 1164,
+          "max_cpu_percent": 66.9558994197292,
+          "mean_cpu_percent": 30.30548585608352,
+          "max_memory_mib": 773.40234375,
+          "max_anon_mib": 762.9765625
+        }
+      }
+    },
+    {
+      "app": "laravel-go",
+      "profile": "ramp",
+      "round": 3,
+      "start": "2026-12-13T21:59:18.075Z",
+      "end": "2026-12-13T22:19:20.980Z",
+      "window": {
+        "start_s": 1190,
+        "successful_rps": 2002.0,
+        "successful": 20020,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "dropped_iterations": 0.0,
+        "latency_samples": 20020,
+        "latency_includes_failures": false,
+        "p50_ms": 11.0583285,
+        "p95_ms": 41.37387459999996,
+        "p99_ms": 66.8537052000003
+      },
+      "totals": {
+        "successful": 1200511,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "passed_checks": 2401022,
+        "dropped_iterations": 85.0,
+        "failures_by_status": {},
+        "failures_by_error_code": {},
+        "full_windows": 120
+      },
+      "resources": {
+        "app": {
+          "samples": 1162,
+          "max_cpu_percent": 95.45520231213872,
+          "mean_cpu_percent": 45.66772328420954,
+          "max_memory_mib": 22.45703125,
+          "max_anon_mib": 20.64453125
+        },
+        "mysql": {
+          "samples": 1162,
+          "max_cpu_percent": 79.54640776699028,
+          "mean_cpu_percent": 43.819731227426914,
+          "max_memory_mib": 491.03125,
+          "max_anon_mib": 482.8828125
+        },
+        "k6": {
+          "samples": 1162,
+          "max_cpu_percent": 184.95990291262135,
+          "mean_cpu_percent": 74.04001159532162,
+          "max_memory_mib": 720.546875,
+          "max_anon_mib": 712.359375
+        }
+      }
+    },
+    {
+      "app": "laravel-php",
+      "profile": "ramp",
+      "round": 3,
+      "start": "2026-12-13T21:39:03.502Z",
+      "end": "2026-12-13T21:59:09.861Z",
+      "window": {
+        "start_s": 110,
+        "successful_rps": 155.4,
+        "successful": 1554,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "dropped_iterations": 185.0,
+        "latency_samples": 1554,
+        "latency_includes_failures": false,
+        "p50_ms": 1745.345037,
+        "p95_ms": 2253.6549096999997,
+        "p99_ms": 2301.6171576
+      },
+      "totals": {
+        "successful": 17470,
+        "http_failures": 314209,
+        "failed_checks": 628418,
+        "passed_checks": 34940,
+        "dropped_iterations": 868917.0,
+        "failures_by_status": {
+          "0": 314209
+        },
+        "failures_by_error_code": {
+          "1050": 314209
+        },
+        "full_windows": 120
+      },
+      "resources": {
+        "app": {
+          "samples": 1167,
+          "max_cpu_percent": 100.22730806608358,
+          "mean_cpu_percent": 96.21268270673448,
+          "max_memory_mib": 225.078125,
+          "max_anon_mib": 197.40625
+        },
+        "mysql": {
+          "samples": 1167,
+          "max_cpu_percent": 11.205888030888032,
+          "mean_cpu_percent": 9.468570393003828,
+          "max_memory_mib": 445.6640625,
+          "max_anon_mib": 439.12109375
+        },
+        "k6": {
+          "samples": 1166,
+          "max_cpu_percent": 67.46067961165049,
+          "mean_cpu_percent": 26.026385636480907,
+          "max_memory_mib": 725.19140625,
+          "max_anon_mib": 714.73046875
+        }
+      }
+    },
+    {
+      "app": "laravel-rust",
+      "profile": "ramp",
+      "round": 3,
+      "start": "2026-12-13T22:19:28.417Z",
+      "end": "2026-12-13T22:39:31.589Z",
+      "window": {
+        "start_s": 1190,
+        "successful_rps": 1990.0,
+        "successful": 19900,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "dropped_iterations": 0.0,
+        "latency_samples": 19900,
+        "latency_includes_failures": false,
+        "p50_ms": 9.076668,
+        "p95_ms": 54.522967399999985,
+        "p99_ms": 77.71985955999996
+      },
+      "totals": {
+        "successful": 1200194,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "passed_checks": 2400388,
+        "dropped_iterations": 400.0,
+        "failures_by_status": {},
+        "failures_by_error_code": {},
+        "full_windows": 120
+      },
+      "resources": {
+        "app": {
+          "samples": 1163,
+          "max_cpu_percent": 99.75508228460794,
+          "mean_cpu_percent": 39.69050611760363,
+          "max_memory_mib": 42.4140625,
+          "max_anon_mib": 41.390625
+        },
+        "mysql": {
+          "samples": 1163,
+          "max_cpu_percent": 59.836557059961315,
+          "mean_cpu_percent": 28.931620652590468,
+          "max_memory_mib": 485.5078125,
+          "max_anon_mib": 478.50390625
+        },
+        "k6": {
+          "samples": 1162,
+          "max_cpu_percent": 193.6106075216972,
+          "mean_cpu_percent": 74.36292155304749,
+          "max_memory_mib": 777.35546875,
+          "max_anon_mib": 767.72265625
+        }
+      }
+    },
+    {
+      "app": "daravel",
+      "profile": "steady",
+      "round": 3,
+      "start": "2026-12-13T22:39:40.421Z",
+      "end": "2026-12-13T22:44:41.367Z",
+      "window": {
+        "start_s": 10,
+        "successful_rps": 50.0,
+        "successful": 500,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "dropped_iterations": 0.0,
+        "latency_samples": 500,
+        "latency_includes_failures": true,
+        "p50_ms": 13.0968915,
+        "p95_ms": 33.690055349999994,
+        "p99_ms": 34.57733898
+      },
+      "window_successful_only": {
+        "start_s": 10,
+        "successful_rps": 50.0,
+        "successful": 500,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "dropped_iterations": 0.0,
+        "latency_samples": 500,
+        "latency_includes_failures": false,
+        "p50_ms": 13.0968915,
+        "p95_ms": 33.690055349999994,
+        "p99_ms": 34.57733898
+      },
+      "totals": {
+        "successful": 14998,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "passed_checks": 29996,
+        "dropped_iterations": 0.0,
+        "failures_by_status": {},
+        "failures_by_error_code": {},
+        "full_windows": 30
+      },
+      "resources": {
+        "app": {
+          "samples": 290,
+          "max_cpu_percent": 47.81,
+          "mean_cpu_percent": 40.49819671255558,
+          "max_memory_mib": 31.06640625,
+          "max_anon_mib": 30.0078125
+        },
+        "mysql": {
+          "samples": 290,
+          "max_cpu_percent": 4.248643410852713,
+          "mean_cpu_percent": 2.7995670417636123,
+          "max_memory_mib": 443.22265625,
+          "max_anon_mib": 436.88671875
+        },
+        "k6": {
+          "samples": 290,
+          "max_cpu_percent": 14.74280193236715,
+          "mean_cpu_percent": 8.790252060446438,
+          "max_memory_mib": 105.703125,
+          "max_anon_mib": 103.671875
+        }
+      }
+    },
+    {
+      "app": "laravel-go",
+      "profile": "steady",
+      "round": 3,
+      "start": "2026-12-13T22:49:57.753Z",
+      "end": "2026-12-13T22:54:59.086Z",
+      "window": {
+        "start_s": 10,
+        "successful_rps": 50.1,
+        "successful": 501,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "dropped_iterations": 0.0,
+        "latency_samples": 501,
+        "latency_includes_failures": true,
+        "p50_ms": 2.816751,
+        "p95_ms": 5.07971,
+        "p99_ms": 6.871828
+      },
+      "window_successful_only": {
+        "start_s": 10,
+        "successful_rps": 50.1,
+        "successful": 501,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "dropped_iterations": 0.0,
+        "latency_samples": 501,
+        "latency_includes_failures": false,
+        "p50_ms": 2.816751,
+        "p95_ms": 5.07971,
+        "p99_ms": 6.871828
+      },
+      "totals": {
+        "successful": 14997,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "passed_checks": 29994,
+        "dropped_iterations": 0.0,
+        "failures_by_status": {},
+        "failures_by_error_code": {},
+        "full_windows": 30
+      },
+      "resources": {
+        "app": {
+          "samples": 291,
+          "max_cpu_percent": 7.128557504873294,
+          "mean_cpu_percent": 5.512412620567813,
+          "max_memory_mib": 8.7109375,
+          "max_anon_mib": 7.3359375
+        },
+        "mysql": {
+          "samples": 291,
+          "max_cpu_percent": 4.196920115495669,
+          "mean_cpu_percent": 3.5268934655310087,
+          "max_memory_mib": 446.48046875,
+          "max_anon_mib": 440.390625
+        },
+        "k6": {
+          "samples": 290,
+          "max_cpu_percent": 15.428100775193798,
+          "mean_cpu_percent": 8.392820728543814,
+          "max_memory_mib": 105.13671875,
+          "max_anon_mib": 103.19140625
+        }
+      }
+    },
+    {
+      "app": "laravel-php",
+      "profile": "steady",
+      "round": 3,
+      "start": "2026-12-13T22:44:49.868Z",
+      "end": "2026-12-13T22:49:50.517Z",
+      "window": {
+        "start_s": 60,
+        "successful_rps": 50.1,
+        "successful": 501,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "dropped_iterations": 0.0,
+        "latency_samples": 501,
+        "latency_includes_failures": true,
+        "p50_ms": 10.481573,
+        "p95_ms": 30.233467,
+        "p99_ms": 42.259156
+      },
+      "window_successful_only": {
+        "start_s": 60,
+        "successful_rps": 50.1,
+        "successful": 501,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "dropped_iterations": 0.0,
+        "latency_samples": 501,
+        "latency_includes_failures": false,
+        "p50_ms": 10.481573,
+        "p95_ms": 30.233467,
+        "p99_ms": 42.259156
+      },
+      "totals": {
+        "successful": 15000,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "passed_checks": 30000,
+        "dropped_iterations": 0.0,
+        "failures_by_status": {},
+        "failures_by_error_code": {},
+        "full_windows": 30
+      },
+      "resources": {
+        "app": {
+          "samples": 291,
+          "max_cpu_percent": 59.66106280193237,
+          "mean_cpu_percent": 38.743393932530374,
+          "max_memory_mib": 94.86328125,
+          "max_anon_mib": 70.2890625
+        },
+        "mysql": {
+          "samples": 291,
+          "max_cpu_percent": 5.572683397683398,
+          "mean_cpu_percent": 3.6623955793596865,
+          "max_memory_mib": 445.69921875,
+          "max_anon_mib": 439.39453125
+        },
+        "k6": {
+          "samples": 290,
+          "max_cpu_percent": 14.386253630203292,
+          "mean_cpu_percent": 8.45304852370034,
+          "max_memory_mib": 105.6953125,
+          "max_anon_mib": 103.9140625
+        }
+      }
+    },
+    {
+      "app": "laravel-rust",
+      "profile": "steady",
+      "round": 3,
+      "start": "2026-12-13T22:55:07.790Z",
+      "end": "2026-12-13T23:00:08.211Z",
+      "window": {
+        "start_s": 10,
+        "successful_rps": 50.0,
+        "successful": 500,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "dropped_iterations": 0.0,
+        "latency_samples": 500,
+        "latency_includes_failures": true,
+        "p50_ms": 2.5839855,
+        "p95_ms": 3.97096045,
+        "p99_ms": 5.0350619
+      },
+      "window_successful_only": {
+        "start_s": 10,
+        "successful_rps": 50.0,
+        "successful": 500,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "dropped_iterations": 0.0,
+        "latency_samples": 500,
+        "latency_includes_failures": false,
+        "p50_ms": 2.5839855,
+        "p95_ms": 3.97096045,
+        "p99_ms": 5.0350619
+      },
+      "totals": {
+        "successful": 14997,
+        "http_failures": 0,
+        "failed_checks": 0,
+        "passed_checks": 29994,
+        "dropped_iterations": 0.0,
+        "failures_by_status": {},
+        "failures_by_error_code": {},
+        "full_windows": 30
+      },
+      "resources": {
+        "app": {
+          "samples": 290,
+          "max_cpu_percent": 4.86625,
+          "mean_cpu_percent": 4.146210574767851,
+          "max_memory_mib": 7.7890625,
+          "max_anon_mib": 6.86328125
+        },
+        "mysql": {
+          "samples": 290,
+          "max_cpu_percent": 4.266666666666667,
+          "mean_cpu_percent": 2.754809831461611,
+          "max_memory_mib": 444.49609375,
+          "max_anon_mib": 438.12890625
+        },
+        "k6": {
+          "samples": 290,
+          "max_cpu_percent": 14.530568948891032,
+          "mean_cpu_percent": 8.501884482867883,
+          "max_memory_mib": 105.7265625,
+          "max_anon_mib": 103.9453125
+        }
+      }
+    }
+  ],
+  "medians": {
+    "ramp/daravel": {
+      "runs": 3,
+      "rps": {
+        "median": 258.6,
+        "min": 258.6,
+        "max": 258.7
+      },
+      "p50": {
+        "median": 10.255899,
+        "min": 10.2158765,
+        "max": 10.466837
+      },
+      "p95": {
+        "median": 17.80610475,
+        "min": 16.9814096,
+        "max": 17.84047925
+      },
+      "p99": {
+        "median": 20.217683000000008,
+        "min": 18.817690959999997,
+        "max": 24.147098700000015
+      },
+      "cpu": {
+        "median": 100.30992217898833,
+        "min": 100.28646543330088,
+        "max": 100.33015564202334
+      },
+      "cpu_mean": {
+        "median": 94.38622184736518,
+        "min": 94.3475973273114,
+        "max": 94.39853038032433
+      },
+      "ram": {
+        "median": 527.58203125,
+        "min": 527.37109375,
+        "max": 533.2734375
+      },
+      "rss": {
+        "median": 494.11328125,
+        "min": 493.5703125,
+        "max": 500.078125
+      },
+      "mysql_cpu": {
+        "median": 12.013640730067243,
+        "min": 11.52970106075217,
+        "max": 12.109990300678952
+      },
+      "k6_cpu": {
+        "median": 67.09504373177843,
+        "min": 66.9558994197292,
+        "max": 67.60712909441233
+      },
+      "window_start_s": {
+        "median": 150.0,
+        "min": 150.0,
+        "max": 150.0
+      },
+      "window_dropped": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "window_failed_checks": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "http_failures": {
+        "median": 316492.0,
+        "min": 316217.0,
+        "max": 319054.0
+      },
+      "dropped": {
+        "median": 852771.0,
+        "min": 852297.0,
+        "max": 853078.0
+      },
+      "failed_checks": {
+        "median": 632984.0,
+        "min": 632434.0,
+        "max": 638108.0
+      }
+    },
+    "ramp/laravel-go": {
+      "runs": 3,
+      "rps": {
+        "median": 2002.0,
+        "min": 1992.1,
+        "max": 2017.9
+      },
+      "p50": {
+        "median": 7.66916,
+        "min": 2.041311,
+        "max": 11.0583285
+      },
+      "p95": {
+        "median": 41.37387459999996,
+        "min": 22.909479,
+        "max": 197.7250466999999
+      },
+      "p99": {
+        "median": 66.8537052000003,
+        "min": 31.49507759999999,
+        "max": 418.20643190000055
+      },
+      "cpu": {
+        "median": 95.45520231213872,
+        "min": 84.44932432432432,
+        "max": 100.18106796116506
+      },
+      "cpu_mean": {
+        "median": 45.66772328420954,
+        "min": 45.05293777871736,
+        "max": 47.11517455289821
+      },
+      "ram": {
+        "median": 22.45703125,
+        "min": 15.3046875,
+        "max": 152.57421875
+      },
+      "rss": {
+        "median": 20.64453125,
+        "min": 13.56640625,
+        "max": 147.91015625
+      },
+      "mysql_cpu": {
+        "median": 78.88661493695442,
+        "min": 78.72331406551059,
+        "max": 79.54640776699028
+      },
+      "k6_cpu": {
+        "median": 184.95990291262135,
+        "min": 172.17458617332036,
+        "max": 194.2062015503876
+      },
+      "window_start_s": {
+        "median": 1190.0,
+        "min": 1170.0,
+        "max": 1190.0
+      },
+      "window_dropped": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "window_failed_checks": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "http_failures": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 4.0
+      },
+      "dropped": {
+        "median": 85.0,
+        "min": 0.0,
+        "max": 13759.0
+      },
+      "failed_checks": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 8.0
+      }
+    },
+    "ramp/laravel-php": {
+      "runs": 3,
+      "rps": {
+        "median": 156.3,
+        "min": 155.4,
+        "max": 156.6
+      },
+      "p50": {
+        "median": 756.9527860000001,
+        "min": 664.504285,
+        "max": 1745.345037
+      },
+      "p95": {
+        "median": 1264.55398725,
+        "min": 1207.0948967,
+        "max": 2253.6549096999997
+      },
+      "p99": {
+        "median": 1290.0366035499999,
+        "min": 1257.32423956,
+        "max": 2301.6171576
+      },
+      "cpu": {
+        "median": 100.2195145631068,
+        "min": 100.18633720930232,
+        "max": 100.22730806608358
+      },
+      "cpu_mean": {
+        "median": 96.26015187935974,
+        "min": 96.21268270673448,
+        "max": 96.26402156066008
+      },
+      "ram": {
+        "median": 225.078125,
+        "min": 224.14453125,
+        "max": 227.3515625
+      },
+      "rss": {
+        "median": 197.40625,
+        "min": 196.46484375,
+        "max": 199.65234375
+      },
+      "mysql_cpu": {
+        "median": 11.464494163424124,
+        "min": 11.205888030888032,
+        "max": 11.886627906976743
+      },
+      "k6_cpu": {
+        "median": 63.36417475728155,
+        "min": 60.08218780251694,
+        "max": 67.46067961165049
+      },
+      "window_start_s": {
+        "median": 100.0,
+        "min": 100.0,
+        "max": 110.0
+      },
+      "window_dropped": {
+        "median": 25.0,
+        "min": 19.0,
+        "max": 185.0
+      },
+      "window_failed_checks": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "http_failures": {
+        "median": 313669.0,
+        "min": 313284.0,
+        "max": 314209.0
+      },
+      "dropped": {
+        "median": 868917.0,
+        "min": 868917.0,
+        "max": 868928.0
+      },
+      "failed_checks": {
+        "median": 627338.0,
+        "min": 626568.0,
+        "max": 628418.0
+      }
+    },
+    "ramp/laravel-rust": {
+      "runs": 3,
+      "rps": {
+        "median": 1991.1,
+        "min": 1990.0,
+        "max": 1991.1
+      },
+      "p50": {
+        "median": 1.045434,
+        "min": 1.017212,
+        "max": 9.076668
+      },
+      "p95": {
+        "median": 15.7408205,
+        "min": 13.2915915,
+        "max": 54.522967399999985
+      },
+      "p99": {
+        "median": 29.25534720000004,
+        "min": 21.835507700000004,
+        "max": 77.71985955999996
+      },
+      "cpu": {
+        "median": 80.25705996131528,
+        "min": 69.18201160541587,
+        "max": 99.75508228460794
+      },
+      "cpu_mean": {
+        "median": 42.08716620296723,
+        "min": 39.69050611760363,
+        "max": 42.33669535965502
+      },
+      "ram": {
+        "median": 17.58203125,
+        "min": 17.40234375,
+        "max": 42.4140625
+      },
+      "rss": {
+        "median": 16.6640625,
+        "min": 16.5234375,
+        "max": 41.390625
+      },
+      "mysql_cpu": {
+        "median": 59.836557059961315,
+        "min": 58.59874274661509,
+        "max": 61.82181467181467
+      },
+      "k6_cpu": {
+        "median": 162.62730769230768,
+        "min": 157.25183752417794,
+        "max": 193.6106075216972
+      },
+      "window_start_s": {
+        "median": 1190.0,
+        "min": 1190.0,
+        "max": 1190.0
+      },
+      "window_dropped": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "window_failed_checks": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "http_failures": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "dropped": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 400.0
+      },
+      "failed_checks": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      }
+    },
+    "steady/daravel": {
+      "runs": 3,
+      "rps": {
+        "median": 50.0,
+        "min": 50.0,
+        "max": 50.0
+      },
+      "p50": {
+        "median": 13.041279,
+        "min": 12.95044,
+        "max": 13.0968915
+      },
+      "p95": {
+        "median": 33.469469849999996,
+        "min": 33.449196449999995,
+        "max": 33.690055349999994
+      },
+      "p99": {
+        "median": 34.57733898,
+        "min": 34.29835058,
+        "max": 35.77358767999999
+      },
+      "cpu": {
+        "median": 47.81,
+        "min": 47.61264367816092,
+        "max": 49.473795761078996
+      },
+      "cpu_mean": {
+        "median": 40.51507568901549,
+        "min": 40.49819671255558,
+        "max": 43.60396061393184
+      },
+      "ram": {
+        "median": 31.01953125,
+        "min": 30.109375,
+        "max": 31.06640625
+      },
+      "rss": {
+        "median": 29.89453125,
+        "min": 29.40234375,
+        "max": 30.0078125
+      },
+      "mysql_cpu": {
+        "median": 4.424684159378037,
+        "min": 4.248643410852713,
+        "max": 4.958117195004803
+      },
+      "k6_cpu": {
+        "median": 15.550673076923077,
+        "min": 14.74280193236715,
+        "max": 15.976112185686654
+      },
+      "window_start_s": {
+        "median": 10.0,
+        "min": 10.0,
+        "max": 10.0
+      },
+      "window_dropped": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "window_failed_checks": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "http_failures": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "dropped": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "failed_checks": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      }
+    },
+    "steady/laravel-go": {
+      "runs": 3,
+      "rps": {
+        "median": 50.0,
+        "min": 50.0,
+        "max": 50.1
+      },
+      "p50": {
+        "median": 2.816751,
+        "min": 2.6249070000000003,
+        "max": 3.011753
+      },
+      "p95": {
+        "median": 5.131664150000001,
+        "min": 5.07971,
+        "max": 5.511523350000001
+      },
+      "p99": {
+        "median": 6.871828,
+        "min": 6.157799259999997,
+        "max": 6.97413422
+      },
+      "cpu": {
+        "median": 6.4459825750242015,
+        "min": 6.411100478468899,
+        "max": 7.128557504873294
+      },
+      "cpu_mean": {
+        "median": 5.512412620567813,
+        "min": 5.360343088797691,
+        "max": 5.551416893460671
+      },
+      "ram": {
+        "median": 8.7734375,
+        "min": 8.7109375,
+        "max": 8.953125
+      },
+      "rss": {
+        "median": 7.4140625,
+        "min": 7.3359375,
+        "max": 7.5703125
+      },
+      "mysql_cpu": {
+        "median": 4.385575992255566,
+        "min": 4.196920115495669,
+        "max": 5.322157996146435
+      },
+      "k6_cpu": {
+        "median": 15.029457364341086,
+        "min": 14.267760617760617,
+        "max": 15.428100775193798
+      },
+      "window_start_s": {
+        "median": 10.0,
+        "min": 10.0,
+        "max": 10.0
+      },
+      "window_dropped": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "window_failed_checks": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "http_failures": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "dropped": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "failed_checks": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      }
+    },
+    "steady/laravel-php": {
+      "runs": 3,
+      "rps": {
+        "median": 50.0,
+        "min": 50.0,
+        "max": 50.1
+      },
+      "p50": {
+        "median": 10.481573,
+        "min": 10.3539895,
+        "max": 10.8204755
+      },
+      "p95": {
+        "median": 30.233467,
+        "min": 27.54634975,
+        "max": 31.37485565
+      },
+      "p99": {
+        "median": 42.259156,
+        "min": 28.55737432,
+        "max": 42.420024739999995
+      },
+      "cpu": {
+        "median": 59.66106280193237,
+        "min": 49.15297504798465,
+        "max": 63.54368370298939
+      },
+      "cpu_mean": {
+        "median": 36.47836488405898,
+        "min": 35.54038075751618,
+        "max": 38.743393932530374
+      },
+      "ram": {
+        "median": 95.47265625,
+        "min": 94.86328125,
+        "max": 95.48828125
+      },
+      "rss": {
+        "median": 70.68359375,
+        "min": 70.2890625,
+        "max": 70.890625
+      },
+      "mysql_cpu": {
+        "median": 5.416809933142312,
+        "min": 4.8989433237271856,
+        "max": 5.572683397683398
+      },
+      "k6_cpu": {
+        "median": 14.838528557599226,
+        "min": 14.386253630203292,
+        "max": 15.031160115052732
+      },
+      "window_start_s": {
+        "median": 10.0,
+        "min": 10.0,
+        "max": 60.0
+      },
+      "window_dropped": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "window_failed_checks": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "http_failures": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "dropped": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "failed_checks": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      }
+    },
+    "steady/laravel-rust": {
+      "runs": 3,
+      "rps": {
+        "median": 50.0,
+        "min": 50.0,
+        "max": 50.0
+      },
+      "p50": {
+        "median": 2.5714755,
+        "min": 2.5523,
+        "max": 2.5839855
+      },
+      "p95": {
+        "median": 4.0691934000000005,
+        "min": 3.97096045,
+        "max": 4.2516805
+      },
+      "p99": {
+        "median": 5.079489489999999,
+        "min": 5.0350619,
+        "max": 5.165147459999999
+      },
+      "cpu": {
+        "median": 4.86625,
+        "min": 4.786323957322987,
+        "max": 5.000961538461539
+      },
+      "cpu_mean": {
+        "median": 4.1520466527986,
+        "min": 4.146210574767851,
+        "max": 4.212212207865093
+      },
+      "ram": {
+        "median": 7.87109375,
+        "min": 7.7890625,
+        "max": 7.8828125
+      },
+      "rss": {
+        "median": 6.86328125,
+        "min": 6.8515625,
+        "max": 6.86328125
+      },
+      "mysql_cpu": {
+        "median": 4.330635838150289,
+        "min": 4.266666666666667,
+        "max": 4.4421103581800585
+      },
+      "k6_cpu": {
+        "median": 14.78704414587332,
+        "min": 14.530568948891032,
+        "max": 14.814946962391513
+      },
+      "window_start_s": {
+        "median": 10.0,
+        "min": 10.0,
+        "max": 10.0
+      },
+      "window_dropped": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "window_failed_checks": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "http_failures": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "dropped": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "failed_checks": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      }
+    }
+  }
+}

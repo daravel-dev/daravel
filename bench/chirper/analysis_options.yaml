@@ -1,0 +1,21 @@
+include: package:lints/recommended.yaml
+
+analyzer:
+  language:
+    strict-casts: true
+    strict-inference: true
+    strict-raw-types: true
+
+linter:
+  rules:
+    - prefer_final_locals
+    - unawaited_futures
+
+# Opt-in Daravel lints, read by `dartisan lint` and `expectLintClean()`:
+# rules as a `Rules` chain, model columns as their typed tokens
+# (`User.cols.email`), and computed column names as `SqlIdentifier`s.
+daravel_lints:
+  diagnostics:
+    string_validation_rule: true
+    string_column_name: true
+    prefer_sql_identifier: true
