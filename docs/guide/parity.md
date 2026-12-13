@@ -15,6 +15,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `Route::redirect($from, $to)` | `router.redirect(from, to)` |  |
 | `Route::fallback(...)` | `router.fallback(handler)` |  |
 | `Route::middleware(...)->prefix(...)->group(...)` | `router.group((r) {...}, prefix:, middleware:)` |  |
+| `Route::middleware('api')->prefix('api')->group(base_path('routes/api.php'))` | `withRouting(api: apiRoutes)` | api: routes are mounted under apiPrefix ('/api') and run the api middleware group when the application registers one, as withRouting's buildRoutingCallback does; apiMiddleware: names another list (const [] for none). web: routes run the web group the same way, with webMiddleware:. |
 | `Route::apiResource('photos', PhotoController::class)` | `router.apiResource('photos', PhotoController())` |  |
 | `Route::resource(...)` | `router.resource(name, controller)` |  |
 | `->name('users.show')` | `.name('users.show')` |  |

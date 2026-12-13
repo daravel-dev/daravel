@@ -22,6 +22,7 @@ sections:
       - { php: "Route::redirect($from, $to)", dart: "router.redirect(from, to)", symbol: Router.redirect }
       - { php: "Route::fallback(...)", dart: "router.fallback(handler)", symbol: Router.fallback }
       - { php: "Route::middleware(...)->prefix(...)->group(...)", dart: "router.group((r) {...}, prefix:, middleware:)", symbol: Router.group }
+      - { php: "Route::middleware('api')->prefix('api')->group(base_path('routes/api.php'))", dart: "withRouting(api: apiRoutes)", symbol: ApplicationBuilder.withRouting, note: "api: routes are mounted under apiPrefix ('/api') and run the api middleware group when the application registers one, as withRouting's buildRoutingCallback does; apiMiddleware: names another list (const [] for none). web: routes run the web group the same way, with webMiddleware:." }
       - { php: "Route::apiResource('photos', PhotoController::class)", dart: "router.apiResource('photos', PhotoController())", symbol: Router.apiResource }
       - { php: "Route::resource(...)", dart: "router.resource(name, controller)", symbol: Router.resource }
       - { php: "->name('users.show')", dart: ".name('users.show')", symbol: RouteEntry.name }

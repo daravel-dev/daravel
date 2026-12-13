@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/routing.md`.
-const String pageIdRouting = r'''<!-- source: routing.md sha256:48cae7166559 -->
+const String pageIdRouting = r'''<!-- source: routing.md sha256:f5d3f41aec95 -->
 # Routing
 
 Route didaftarkan di `routes/api.dart` (di-mount di bawah `/api`) dan
@@ -225,8 +225,20 @@ dipasang (`withSession()` dari `daravel_session` mendaftarkannya, lihat
 [Session](sessions.md)); tanpa group itu, route web tidak menjalankan group
 apa pun. `webMiddleware:` menyebut apa yang dijalankan sebagai gantinya:
 `const []` untuk tidak ada, `['web', 'auth']` untuk daftar Anda sendiri.
-Route `api:`, probe health, dan route `then:` tidak termasuk (route `api:`
-juga tidak menjalankan group `api`: sebutkan group itu pada route-nya).
+
+Route `withRouting(api:)` menjalankan middleware group `api` dengan cara
+yang sama, seperti `routes/api.php` di Laravel
+(`Route::middleware('api')`), bila aplikasi mendaftarkannya
+(`m.group('api', [...])`); tanpa group itu, route api tidak menjalankan
+group apa pun. `apiMiddleware:` menyebut apa yang dijalankan sebagai
+gantinya: `const []` untuk tidak ada, `['api', 'auth']` untuk daftar Anda
+sendiri. Keduanya terpisah: route web tidak menjalankan group `api` maupun
+`apiMiddleware`; route api tidak menjalankan group `web` maupun
+`webMiddleware`; dan probe health, `/metrics`, referensi API, route
+`then:`, serta route yang dipasang sendiri oleh sebuah package (seperti
+dashboard Pulse dan Horizon, log viewer, webhook pembayaran, dan dashboard
+Reverb) tidak menjalankan group mana pun. Route api tetap
+memakai `apiPrefix`-nya.
 
 Sebuah route menjalankan setiap middleware sekali, di tempat ia pertama
 muncul, seperti `Router::uniqueMiddleware` di Laravel menyisakan satu dari
@@ -245,7 +257,9 @@ menyisakan satu).
 Karena group `web` adalah middleware terluar route web, middleware yang
 ditulis sebuah group sebelumnya (`middleware: ['x', 'web']`) berjalan
 sesudahnya, sama seperti di Laravel; `webMiddleware: ['x', 'web']`
-menaruhnya di depan.
+menaruhnya di depan. Group `api` juga menjadi middleware terluar route api
+dengan cara yang sama, dan `apiMiddleware: ['x', 'api']` menaruh `x` di
+depan.
 
 Exception menjadi response di tempat ia dilempar, sehingga middleware luar tetap
 selesai dan `try` di sekitar `next` tidak menangkap apa pun. Baca
