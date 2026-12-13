@@ -71,6 +71,11 @@ String castName(Cast cast) => switch (cast) {
   DateTimeCast() => 'datetime',
   DateTimeFormatCast(:final format) => 'datetime:$format',
   DateCast() => 'date',
+  // Laravel names the column's cast without a zone: its app.timezone is it.
+  ZonedDateTimeCast(format: null) => 'datetime',
+  ZonedDateTimeCast(:final format?) => 'datetime:$format',
+  ZonedDateCast(format: null) => 'date',
+  ZonedDateCast(:final format?) => 'date:$format',
   JsonCast() => 'json',
   VectorCast() => 'vector',
   EnumCast() => 'enum',

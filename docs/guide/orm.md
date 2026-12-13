@@ -50,6 +50,10 @@ name stored in polymorphic columns, `App\Models\User` by default).
 
 Casts: `Cast.integer`, `decimal`, `boolean`, `string`, `dateTime`, `date`,
 `json`, `Cast.enumeration(MyEnum.values)` and `Cast.custom(...)`.
+`Cast.dateTimeIn('Asia/Makassar')` and `Cast.dateIn(...)` are for columns
+without a zone that hold the wall clock of a zone, as a Laravel application
+with that `app.timezone` writes them: see [Sharing a database with a
+non-UTC Laravel app](database.md#sharing-a-database-with-a-non-utc-laravel-app).
 `Cast.decimalString(2)` is Laravel's `decimal:2`: the string `"12.50"`,
 rounded half up without going through a double. `Cast.decimal` reads a
 `double`. `accessors:` and `mutators:` replace Laravel's attribute methods,
