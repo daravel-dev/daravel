@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:632d15237b4b -->
+<!-- source: README.md sha256:965255554703 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_teobiefy
@@ -43,6 +43,23 @@ void apiRoutes(Router router) {
   polos.
 - Sesi tetap berlaku di beberapa worker isolate (store cache `process` bila
   store default menyimpan salinan per isolate).
+
+Agar sebagian route menjawab terbuka, seperti API Laravel yang hanya
+mengenkripsi route yang ada di daftar nama route-nya, berikan `withTeobiefy`
+route yang jawabannya dienkripsi. Request tetap didekripsi di setiap route
+di belakang `teobiefy`; tanpa `encryptResponse` setiap jawaban yang punya
+`data` dienkripsi:
+
+```dart
+.withTeobiefy(
+  encryptResponse: (request) =>
+      Teobiefy.routeIs(request, const ['posts.show', 'comments.*']),
+)
+```
+
+`Teobiefy.routeIs` adalah `$request->routeIs()` Laravel. Panduannya
+menjelaskan apa yang terbuka dalam jawaban tanpa enkripsi, dan bentuk
+denylist yang menjaga route baru dan route tanpa nama tetap dienkripsi.
 
 Untuk API yang client-nya membuka envelope OpenSSL `{data_enc, iv}`
 (`openssl_encrypt(json_encode($data), 'aes-256-cbc', $key, OPENSSL_RAW_DATA, $iv)`

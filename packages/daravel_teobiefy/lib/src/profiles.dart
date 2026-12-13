@@ -6,6 +6,7 @@ import 'package:cryptography/cryptography.dart';
 import 'package:daravel/daravel.dart';
 
 import 'crypto.dart';
+import 'route_patterns.dart';
 import 'zstd_decoder.dart';
 
 /// teobiefy-laravel-api-response 0.3 payload profiles (`Profile`): what is
@@ -574,15 +575,6 @@ final class TeobiefyProfiles {
   }
 }
 
-/// Laravel's `Str::is`: `*` matches anything, across `/` too.
-bool _matches(String pattern, String value) {
-  if (pattern == value) {
-    return true;
-  }
-  final regex = pattern.split('*').map(RegExp.escape).join('.*');
-  return RegExp('^$regex\$', dotAll: true).hasMatch(value);
-}
-
 /// `RouteProfileResolver`: the profile of a request, from a pattern on the
 /// route's name or path, else [fallback].
 TeobiefyProfile resolveTeobiefyProfile(
@@ -599,7 +591,9 @@ TeobiefyProfile resolveTeobiefyProfile(
     ?route?.path.replaceFirst(RegExp('^/'), ''),
   ];
   for (final MapEntry(key: pattern, value: profile) in routeProfiles.entries) {
-    if (candidates.any((candidate) => _matches(pattern, candidate))) {
+    if (candidates.any(
+      (candidate) => teobiefyPatternMatches(pattern, candidate),
+    )) {
       return TeobiefyProfile.from(profile);
     }
   }
