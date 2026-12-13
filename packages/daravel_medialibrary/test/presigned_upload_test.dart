@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -5,6 +6,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:daravel/daravel.dart';
 import 'package:daravel_medialibrary/daravel_medialibrary.dart';
+import 'package:daravel_medialibrary/src/conversion_gate.dart';
 import 'package:image/image.dart' as img;
 import 'package:test/test.dart';
 
@@ -341,6 +343,51 @@ void main() {
         final media = results.whereType<Media>().single;
         expect(await s3.get(media.path()), 'hello');
         expect(await s3.allFiles(), [media.path()]);
+      });
+    });
+
+    test('a full conversion queue refuses the claim before anything is '
+        'stored, and the token can be used again', () async {
+      final app = await migrated({
+        'MEDIA_MAX_CONCURRENT_CONVERSIONS': '1',
+        'MEDIA_CONVERSION_MAX_QUEUE': '1',
+      });
+      await app.run(() async {
+        final s3 = Storage.fake('s3');
+        final post = await gallery();
+        final bytes = jpeg(40, 20);
+        final upload = await MediaLibrary.presignUpload(
+          fileName: 'beach.jpg',
+          size: bytes.length,
+          disk: 's3',
+        );
+        await s3.put(upload.path, bytes);
+        final release = Completer<void>();
+        // One turn running, one waiting.
+        final held = [
+          for (var i = 0; i < 2; i++)
+            conversionGate.run<void>(
+              (_) => release.future,
+              urgent: true,
+              maxConcurrent: 1,
+            ),
+        ];
+        try {
+          await expectLater(
+            (await post.addMediaFromPresignedUpload(upload.token))
+                .toMediaCollection('photos'),
+            throwsA(isA<ConversionQueueFullException>()),
+          );
+          expect(await mediaCount(), 0);
+          expect(await s3.allFiles(), [upload.path]);
+        } finally {
+          release.complete();
+          await Future.wait(held);
+        }
+        final media = await (await post.addMediaFromPresignedUpload(
+          upload.token,
+        )).toMediaCollection('photos');
+        expect(media.hasGeneratedConversion('thumb'), isTrue);
       });
     });
 

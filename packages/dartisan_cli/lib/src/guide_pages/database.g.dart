@@ -205,6 +205,14 @@ application from SQLite to PostgreSQL:
 3. `dartisan migrate`, or copy the existing data across with `db:transfer`
    (below), which migrates the new database first.
 
+Since 1.29 a `pgsql` (and its aliases `postgres`, `postgresql`), `mysql`
+or `mariadb` connection whose database is `:memory:` is refused when it
+opens: a `ConfigException` names the connection, and the driver (also one
+registered with `withDatabaseDriver`) is not made, so no server is
+contacted. `:memory:` is SQLite's, and the database `testEnv()` sets for
+tests ([Testing](testing.md#a-test-application)); a `DB_CONNECTION=pgsql`
+that keeps it would otherwise reach the server `.env` names.
+
 ### Database URLs
 
 `DB_URL` sets a database with one value, as in Laravel 12, so a `.env` that

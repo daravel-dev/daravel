@@ -15,6 +15,8 @@ final class MediaLibraryConfig implements ConfigSection {
     this.maxImagePixels = defaultMaxImagePixels,
     this.maxImageFrames = defaultMaxImageFrames,
     this.maxConcurrentConversions = defaultMaxConcurrentConversions,
+    this.maxQueuedConversions = defaultMaxQueuedConversions,
+    this.conversionTimeout,
     this.downloaderAllowsHttp = false,
     this.downloaderConnectTimeout = const Duration(seconds: 10),
     this.downloaderTimeout = const Duration(seconds: 30),
@@ -27,16 +29,21 @@ final class MediaLibraryConfig implements ConfigSection {
   /// `MEDIA_MAX_IMAGE_PIXELS`, `MEDIA_MAX_IMAGE_FRAMES`,
   /// `MEDIA_MAX_CONCURRENT_CONVERSIONS`, `MEDIA_DOWNLOADER_CONNECT_TIMEOUT`,
   /// `MEDIA_DOWNLOADER_TIMEOUT` or `MEDIA_TEMPORARY_URL_DEFAULT_LIFETIME`
-  /// below 1 stops the boot with a [ConfigException].
+  /// below 1, or `MEDIA_CONVERSION_MAX_QUEUE` or `MEDIA_CONVERSION_TIMEOUT`
+  /// below 0, stops the boot with a [ConfigException].
+  /// `MEDIA_CONVERSION_MAX_QUEUE=none` (or 0) sets no limit.
   factory MediaLibraryConfig.fromEnv(Env env) {
     final queue = env.maybeString('MEDIA_QUEUE');
-    int atLeastOne(String key, int fallback) {
+    int atLeast(int least, String key, int fallback) {
       final value = env.integer(key, fallback);
-      if (value < 1) {
-        throw ConfigException('$key must be at least 1, not $value.');
+      if (value < least) {
+        throw ConfigException('$key must be at least $least, not $value.');
       }
       return value;
     }
+
+    int atLeastOne(String key, int fallback) => atLeast(1, key, fallback);
+    final timeout = atLeast(0, 'MEDIA_CONVERSION_TIMEOUT', 0);
 
     return MediaLibraryConfig(
       diskName: env.string('MEDIA_DISK', 'public'),
@@ -60,6 +67,19 @@ final class MediaLibraryConfig implements ConfigSection {
         'MEDIA_MAX_CONCURRENT_CONVERSIONS',
         defaultMaxConcurrentConversions,
       ),
+      maxQueuedConversions:
+          env.maybeString('MEDIA_CONVERSION_MAX_QUEUE')?.trim().toLowerCase() ==
+              'none'
+          ? null
+          : switch (atLeast(
+              0,
+              'MEDIA_CONVERSION_MAX_QUEUE',
+              defaultMaxQueuedConversions,
+            )) {
+              0 => null,
+              final int n => n,
+            },
+      conversionTimeout: timeout == 0 ? null : Duration(seconds: timeout),
       downloaderAllowsHttp: env.boolean('MEDIA_DOWNLOADER_ALLOW_HTTP', false),
       downloaderConnectTimeout: Duration(
         seconds: atLeastOne('MEDIA_DOWNLOADER_CONNECT_TIMEOUT', 10),
@@ -132,6 +152,13 @@ final class MediaLibraryConfig implements ConfigSection {
   /// others free for the application's own tasks.
   static const int defaultMaxConcurrentConversions = 2;
 
+  /// [maxQueuedConversions] by default. With the default two turns, a
+  /// 24 MP photo's three conversions took about 2 seconds a turn in our
+  /// measurements, so the last of 64 media waits about a minute; each one
+  /// waiting holds its original in memory (64 files of the 10 MiB
+  /// `MEDIA_MAX_FILE_SIZE` allows are 640 MiB).
+  static const int defaultMaxQueuedConversions = 64;
+
   /// The most pixels an image may declare for its conversions to run
   /// (`MEDIA_MAX_IMAGE_PIXELS`), read from the file's header before
   /// anything is decoded, and counted as 8-bit RGBA, 4 bytes each: width x
@@ -151,10 +178,37 @@ final class MediaLibraryConfig implements ConfigSection {
   /// (`MEDIA_MAX_IMAGE_FRAMES`), read from its header as well.
   final int maxImageFrames;
 
-  /// How many conversions an isolate runs at once
-  /// (`MEDIA_MAX_CONCURRENT_CONVERSIONS`); the others wait their turn.
-  /// With `serve --isolates=N` each isolate has its own count.
+  /// How many media an isolate converts at once
+  /// (`MEDIA_MAX_CONCURRENT_CONVERSIONS`), each decoding its image once for
+  /// all of its conversions made at that time; the others wait their
+  /// turn, the `nonQueued()` conversions of an upload, and its queued ones
+  /// the sync queue runs while it waits, ahead of queued conversions on
+  /// other queues and `media:regenerate`. A `convertImage` call takes a
+  /// turn of its own. With `serve --isolates=N` each isolate has its own
+  /// count.
   final int maxConcurrentConversions;
+
+  /// How many turns may wait to convert in an isolate
+  /// (`MEDIA_CONVERSION_MAX_QUEUE`, 64); past it the conversions of a media
+  /// fail at once with `ConversionQueueFullException`: an upload before it
+  /// is stored, a stored media before its original is read. Null sets no
+  /// limit: every media waits for its turn, as in 1.28. The environment's
+  /// `none` and 0 both read as null, as `HASH_QUEUE=0` does; here 0 is a
+  /// limit, and lets no turn wait: a media is refused unless a turn is
+  /// free.
+  ///
+  /// A media is one turn. A `convertImage` call waits for a turn too, and
+  /// counts against the limit while it waits, since it holds its image in
+  /// memory as a waiting media holds its original; but it is never
+  /// refused, as it was not in 1.28: it has no setting of its own.
+  final int? maxQueuedConversions;
+
+  /// How long the conversions of one media may take, from the moment they
+  /// ask for a turn, the wait for it and for a worker included
+  /// (`MEDIA_CONVERSION_TIMEOUT`, in seconds; 0, the default, for no
+  /// limit). Past it they fail with a `TimeoutException`, and a worker
+  /// still converting is stopped and replaced.
+  final Duration? conversionTimeout;
 
   /// Whether `addMediaFromUrl` downloads `http://` URLs, and follows
   /// redirects from `https://` to `http://` (`MEDIA_DOWNLOADER_ALLOW_HTTP`,
@@ -202,6 +256,8 @@ final class MediaLibraryConfig implements ConfigSection {
     'max_image_pixels': maxImagePixels,
     'max_image_frames': maxImageFrames,
     'max_concurrent_conversions': maxConcurrentConversions,
+    'max_queued_conversions': maxQueuedConversions ?? 'none',
+    'conversion_timeout': conversionTimeout?.inSeconds ?? 0,
     'downloader_allows_http': downloaderAllowsHttp,
     'downloader_connect_timeout': downloaderConnectTimeout.inSeconds,
     'downloader_timeout': downloaderTimeout.inSeconds,
