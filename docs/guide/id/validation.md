@@ -1,4 +1,4 @@
-<!-- source: validation.md sha256:ca8f7e2cb46e -->
+<!-- source: validation.md sha256:c6d1e66f338d -->
 # Validasi
 
 Validasi request secara inline dengan string rule Laravel, atau dengan rule
@@ -148,9 +148,33 @@ yang berbeda dari pesan server.
   dan `1`, `1.0`, `'1.0'`, serta `true` dianggap satu nilai kecuali Anda
   menulis `distinct:strict`; `distinct:ignore_case` mengabaikan huruf besar
   kecil. `in_array:others.*` membandingkan secara ketat (`1` bukan `'1'`).
-- **Lainnya:** `date_equals`, dan `timezone` atau `timezone:Asia`. Aturan ini juga
-  menerima alias IANA lama seperti `Asia/Calcutta`, dan tidak mendukung
-  `per_country`.
+- **Tanggal:** `after`, `after_or_equal`, `before`, `before_or_equal`, dan
+  `date_equals` membandingkan nilai dengan tanggal (`after:2026-01-01`),
+  tanggal relatif (`after_or_equal:today`), atau field lain
+  (`after:start_date`), dicoba dengan urutan itu saat aturan dijalankan,
+  seperti Laravel. Tanggal relatif adalah `now`, `today`, `midnight`,
+  `tomorrow`, atau `yesterday` (empat yang terakhir pada tengah malam), `noon`
+  (pukul 12:00), selisih seperti `+1 day`, `-2 weeks`, `+3 hours`, atau
+  `1 month ago` (detik sampai tahun), atau kata kunci dengan selisih
+  (`today +1 week`, `tomorrow noon`), dibaca seperti `strtotime` PHP
+  membacanya: selisih menggeser jam dinding, sehingga pada hari jam berganti
+  `+3 hours` dari 00:30 adalah 03:30. Tanggal ini dihitung dari `Clock.now()`, sehingga `freezeTime()`
+  dan `travel()` berlaku, dalam zona waktu lokal proses, zona yang diberikan
+  `DateTime.tryParse` untuk `2026-01-01`; `APP_TIMEZONE` tidak mengubahnya.
+  Field bernama `today` tidak dibaca oleh `after:today`, seperti di Laravel,
+  dan pesan menampilkan tanggal relatif apa adanya (`after today`). `strtotime`
+  membaca lebih banyak (`next monday`, `Friday 25 December 2026`); Daravel
+  tidak, dan parameter yang bukan tanggal yang dibacanya dan bukan field di
+  input membuat aturan gagal. Bila parameter seperti itu tampak seperti
+  tanggal, sebuah peringatan dicatat di log, sekali per parameter dan untuk
+  paling banyak 256 parameter per isolate. Peringatan itu hanya menampilkan
+  parameter aturan (100 karakter pertamanya, di-escape), yang memuat input
+  hanya bila aturannya dibangun dari input.
+  Bangun aturan ini dari teks Anda sendiri, bukan dari input: validasi tanggal
+  input dengan `date` lalu bandingkan di kode. Nilainya sendiri tetap hanya
+  dibaca oleh `DateTime.tryParse`, sehingga input `today` bukan tanggal.
+- **Lainnya:** `timezone` atau `timezone:Asia`. Aturan ini juga menerima alias
+  IANA lama seperti `Asia/Calcutta`, dan tidak mendukung `per_country`.
 
 Aturan yang membutuhkan objek:
 

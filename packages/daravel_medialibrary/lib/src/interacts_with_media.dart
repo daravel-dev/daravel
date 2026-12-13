@@ -47,7 +47,9 @@ base mixin InteractsWithMedia on Model {
   void registerMediaCollections() {}
 
   /// Declares the conversions with [addMediaConversion]; [media] is the
-  /// file they are for, when there is one.
+  /// file they are for, when there is one. While a file is added, it is
+  /// also called with the media not saved yet (its `id` null), to check
+  /// the conversion queue before anything is stored.
   void registerMediaConversions([Media? media]) {}
 
   /// Declares the collection [name].

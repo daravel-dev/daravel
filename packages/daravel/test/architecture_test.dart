@@ -34,7 +34,8 @@ const Map<String, Set<String>> allowedDependencies = {
     'server',
   },
   'routing': {'foundation', 'http', 'validation', 'database', 'support'},
-  'validation': {'foundation', 'http', 'database'},
+  // A date rule logs a parameter it cannot read (#706).
+  'validation': {'foundation', 'http', 'database', 'logging'},
   'database': {'foundation', 'http', 'logging'},
   'http': {
     'foundation',
@@ -375,8 +376,9 @@ const Map<String, (int, String)> _knownDotReaders = {
         '`unique` ignores, the denominator of a `dimensions` ratio',
   ),
   'rules.dart: int.parse': (
-    1,
-    'the exponent of a decimal string the decimal pattern matched',
+    2,
+    'the exponent of a decimal string the decimal pattern matched, the '
+        'count of a relative date of `after` (`+1 day`)',
   ),
   'rules.dart: num.tryParse': (
     5,
