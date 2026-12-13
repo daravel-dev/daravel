@@ -1692,12 +1692,16 @@ final class MemoryFailedJobProvider
 /// Laravel-compatible `failed_jobs` table.
 final class DatabaseFailedJobProvider
     implements FailedJobProvider, FailedJobPages {
-  /// Failed jobs in the [table] (`failed_jobs`) of [db].
+  /// Failed jobs in the [table] (`failed_jobs`) of [db]; [prune] deletes
+  /// [pruneChunkSize] rows at a time.
   DatabaseFailedJobProvider(
     this.db, {
     this.table = 'failed_jobs',
     this.connection,
-  });
+    this.pruneChunkSize = 1000,
+  }) {
+    _checkChunkSize(pruneChunkSize);
+  }
 
   /// The database holding the failed jobs.
   final DatabaseManager db;
@@ -1707,6 +1711,11 @@ final class DatabaseFailedJobProvider
 
   /// The connection of the table; the default one when null.
   final String? connection;
+
+  /// How many rows each `DELETE` of [prune] removes at most (Laravel's
+  /// `limit(1000)`), from 1 to 10000; any other value throws an
+  /// [ArgumentError].
+  final int pruneChunkSize;
 
   QueryBuilder _query() => db.table(table, connection: connection);
 
@@ -1802,10 +1811,17 @@ final class DatabaseFailedJobProvider
   @override
   Future<int> flush() => _query().delete();
 
+  /// Deletes the failed jobs whose `failed_at` is before now (`Clock`)
+  /// less [olderThan], [pruneChunkSize] rows at a time, as Laravel's
+  /// `DatabaseUuidFailedJobProvider::prune`; returns how many there were.
   @override
-  Future<int> prune(Duration olderThan) => _query()
-      .where('failed_at', '<', Clock.now().toUtc().subtract(olderThan))
-      .delete();
+  Future<int> prune(Duration olderThan) {
+    final before = Clock.now().toUtc().subtract(olderThan);
+    return _deleteInChunks(
+      () => _query().where('failed_at', '<', before),
+      pruneChunkSize,
+    );
+  }
 
   static FailedJob _fromRow(Map<String, Object?> row) => FailedJob(
     id: row['id']!,
@@ -1822,6 +1838,124 @@ final class DatabaseFailedJobProvider
     DateTime() => value.toUtc(),
     _ => parseDateTime(value)?.toUtc(),
   };
+}
+
+/// Laravel's `job_batches` table (`DatabaseBatchRepository`), for pruning:
+/// `dartisan queue:prune-batches` calls [prune], [pruneUnfinished] and
+/// [pruneCancelled], with the columns and comparisons of Laravel's methods
+/// of those names. The timestamps are Unix seconds, as Laravel writes
+/// them. Daravel does not dispatch batches itself; the table is kept so a
+/// database can be shared with, or taken over from, a Laravel application.
+///
+/// The application's container holds one on the default connection
+/// (`App.make<DatabaseBatchRepository>()`); bind another for a different
+/// table or connection.
+final class DatabaseBatchRepository {
+  /// The batches in the [table] (`job_batches`) of [db], deleted
+  /// [pruneChunkSize] rows at a time.
+  DatabaseBatchRepository(
+    this.db, {
+    this.table = 'job_batches',
+    this.connection,
+    this.pruneChunkSize = 1000,
+  }) {
+    _checkChunkSize(pruneChunkSize);
+  }
+
+  /// The database holding the batches.
+  final DatabaseManager db;
+
+  /// The batches table.
+  final String table;
+
+  /// The connection of the table; the default one when null.
+  final String? connection;
+
+  /// How many rows each `DELETE` of a prune removes at most (Laravel's
+  /// `limit(1000)`), from 1 to 10000; any other value throws an
+  /// [ArgumentError].
+  final int pruneChunkSize;
+
+  QueryBuilder _query() => db.table(table, connection: connection);
+
+  /// Deletes the finished batches whose `finished_at` is before [before];
+  /// returns how many there were.
+  Future<int> prune(DateTime before) {
+    final seconds = _unixSeconds(before);
+    return _deleteInChunks(
+      () => _query()
+          .whereNotNull('finished_at')
+          .where('finished_at', '<', seconds),
+      pruneChunkSize,
+    );
+  }
+
+  /// Deletes the unfinished batches (no `finished_at`, cancelled ones
+  /// included) created before [before]; returns how many there were.
+  Future<int> pruneUnfinished(DateTime before) {
+    final seconds = _unixSeconds(before);
+    return _deleteInChunks(
+      () => _query().whereNull('finished_at').where('created_at', '<', seconds),
+      pruneChunkSize,
+    );
+  }
+
+  /// Deletes the cancelled batches (`cancelled_at` set, finished or not)
+  /// created before [before]: Laravel compares `created_at`, not
+  /// `cancelled_at`. Returns how many there were.
+  Future<int> pruneCancelled(DateTime before) {
+    final seconds = _unixSeconds(before);
+    return _deleteInChunks(
+      () => _query()
+          .whereNotNull('cancelled_at')
+          .where('created_at', '<', seconds),
+      pruneChunkSize,
+    );
+  }
+
+  /// `$before->getTimestamp()`: whole seconds, rounded down.
+  static int _unixSeconds(DateTime before) =>
+      (before.microsecondsSinceEpoch / Duration.microsecondsPerSecond).floor();
+}
+
+/// The largest `pruneChunkSize`: each chunk binds that many ids, and
+/// SQLite refuses a statement with more than 32766 bindings, PostgreSQL
+/// and MySQL one with more than 65535.
+const int _maxPruneChunkSize = 10000;
+
+void _checkChunkSize(int size) {
+  if (size < 1 || size > _maxPruneChunkSize) {
+    throw ArgumentError.value(
+      size,
+      'pruneChunkSize',
+      'must be from 1 to $_maxPruneChunkSize',
+    );
+  }
+}
+
+/// Deletes the rows of [query] [chunkSize] at a time, as Laravel's prune
+/// methods loop over `limit(1000)->delete()` until one deletes nothing, so
+/// a large table is never held under one long lock. Each round reads the
+/// `id` of up to [chunkSize] matching rows and deletes those that still
+/// match, in a statement of its own: `QueryBuilder.delete` takes no limit,
+/// and MySQL refuses `LIMIT` in an `IN` subquery. Returns how many rows
+/// were deleted.
+Future<int> _deleteInChunks(
+  QueryBuilder Function() query,
+  int chunkSize,
+) async {
+  var total = 0;
+  while (true) {
+    final ids = await query().limit(chunkSize).pluck('id') as List<Object?>;
+    if (ids.isEmpty) {
+      return total;
+    }
+    final deleted = await query().whereIn('id', ids).delete();
+    if (deleted == 0) {
+      return total;
+    }
+    total += deleted;
+  }
 }
 
 /// Creates `jobs`, `job_batches` and `failed_jobs` with Laravel 11's schema

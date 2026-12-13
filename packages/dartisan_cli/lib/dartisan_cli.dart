@@ -143,6 +143,8 @@ final class DartisanRunner extends CommandRunner<int> with DartisanConsole {
     addCommand(QueueRetryCommand(createApp));
     addCommand(QueueForgetCommand(createApp));
     addCommand(QueueFlushCommand(createApp));
+    addCommand(QueuePruneBatchesCommand(createApp));
+    addCommand(QueuePruneFailedCommand(createApp));
     addCommand(QueueClearCommand(createApp));
     addCommand(QueueRestartCommand(createApp));
     addCommand(QueuePauseCommand(createApp));
@@ -241,9 +243,23 @@ final class DartisanRunner extends CommandRunner<int> with DartisanConsole {
   }
 
   /// Runs [command] with [args] and returns its exit code (used by the
-  /// scheduler for `schedule.command(...)`).
-  Future<int> runNamed(String command, List<String> args) async =>
-      await run(<String>[command, ...args]) ?? 1;
+  /// scheduler for `schedule.command(...)`). A [command] with a blank in it
+  /// is a command line, as Laravel's `$schedule->command('queue:prune-batches
+  /// --hours=48')`: it is split into the name and its arguments as a shell
+  /// splits it (`'` and `"` quote, a backslash escapes; nothing is
+  /// expanded, and shell operators such as `>`, `;`, `|` and `#` are
+  /// arguments like any other), and [args] follow those arguments. A quote
+  /// left open, or a backslash at the end, throws an [ArgumentError], which
+  /// fails that task.
+  Future<int> runNamed(String command, List<String> args) async {
+    if (!command.contains(_blank)) {
+      return await run(<String>[command, ...args]) ?? 1;
+    }
+    final words = _splitCommandLine(command);
+    return await run(<String>[...words, ...args]) ?? 1;
+  }
+
+  static final RegExp _blank = RegExp(r'[ \t\n]');
 
   /// Runs [args] and returns a process exit code (never throws for usage
   /// errors). A framework error (configuration, a migration the registry
@@ -904,3 +920,66 @@ const List<List<String>> aboutCommunity = [
   ['Issues', 'https://github.com/daravel-dev/daravel/issues'],
   ['Sponsor', 'https://$sponsorUrl'],
 ];
+
+/// The scheduled command line [line] split into words as a POSIX shell
+/// splits it, without its expansions: blanks separate words; `'...'` keeps
+/// everything inside as it is; `"..."` too, apart from a backslash before
+/// `"`, `\`, `$` or `` ` ``, which escapes it; a backslash outside quotes
+/// escapes the next character. Quoted parts next to other text join it
+/// (`--subject='Hi there'` is one word). A quote left open, or a backslash
+/// at the end, throws an [ArgumentError].
+List<String> _splitCommandLine(String line) {
+  final words = <String>[];
+  final word = StringBuffer();
+  var inWord = false;
+  String? quote;
+  for (var i = 0; i < line.length; i++) {
+    final char = line[i];
+    if (quote == "'") {
+      if (char == "'") {
+        quote = null;
+      } else {
+        word.write(char);
+      }
+    } else if (quote == '"') {
+      if (char == '"') {
+        quote = null;
+      } else if (char == r'\' &&
+          i + 1 < line.length &&
+          const {'"', r'\', r'$', '`'}.contains(line[i + 1])) {
+        word.write(line[++i]);
+      } else {
+        word.write(char);
+      }
+    } else if (char == ' ' || char == '\t' || char == '\n') {
+      if (inWord) {
+        words.add('$word');
+        word.clear();
+        inWord = false;
+      }
+    } else {
+      inWord = true;
+      if (char == "'" || char == '"') {
+        quote = char;
+      } else if (char == r'\') {
+        if (i + 1 == line.length) {
+          throw ArgumentError(
+            'The scheduled command [$line] ends with a backslash.',
+          );
+        }
+        word.write(line[++i]);
+      } else {
+        word.write(char);
+      }
+    }
+  }
+  if (quote != null) {
+    throw ArgumentError(
+      'The scheduled command [$line] has a $quote quote left open.',
+    );
+  }
+  if (inWord) {
+    words.add('$word');
+  }
+  return words;
+}
