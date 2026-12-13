@@ -12,6 +12,7 @@ import 'file_adder.dart';
 import 'loaded_media.dart';
 import 'media.dart';
 import 'media_library.dart';
+import 'url_download.dart';
 
 /// Files attached to a model (Spatie's `InteractsWithMedia`). Daravel has
 /// no boot hooks, so the model also lists a [MediaObserver], which deletes
@@ -158,9 +159,10 @@ base mixin InteractsWithMedia on Model {
   /// extension of its type unless given).
   ///
   /// Refuses with [FileCannotBeAdded] data that is not canonical base64
-  /// (as Spatie, decoding and encoding again must give it back), and, when
-  /// [allowedMimeTypes] is not empty, a file whose type, read from its
-  /// content, is not one of them.
+  /// (as Spatie, decoding and encoding again must give it back), and, with
+  /// [MimeTypeNotAllowed] when [allowedMimeTypes] is not empty, a file
+  /// whose type, read from its content, is not one of them (`image/*`
+  /// allows every image type, as Laravel's `mimetypes` rule).
   FileAdder addMediaFromBase64(
     String base64data, {
     List<String> allowedMimeTypes = const [],
@@ -187,12 +189,7 @@ base mixin InteractsWithMedia on Model {
           ? Uint8List.sublistView(bytes, 0, UploadedFile.headerLength)
           : bytes,
     );
-    if (allowedMimeTypes.isNotEmpty && !allowedMimeTypes.contains(mimeType)) {
-      throw FileCannotBeAdded(
-        'File has a mime type of $mimeType, while only '
-        '${allowedMimeTypes.join(', ')} are allowed',
-      );
-    }
+    guardMimeType(mimeType, allowedMimeTypes);
     final extension = extensionForMimeType(mimeType);
     return FileAdder(
       this,
@@ -200,6 +197,78 @@ base mixin InteractsWithMedia on Model {
       size: bytes.length,
       mimeType: mimeType,
       read: () async => bytes,
+    );
+  }
+
+  /// Downloads the file at [url] (Spatie's `addMediaFromUrl()`), guarded
+  /// against requests to the application's own network.
+  ///
+  /// The [url] is taken without the white space around it. Only
+  /// `https://` URLs, and `http://` with `MEDIA_DOWNLOADER_ALLOW_HTTP`;
+  /// other schemes, a user name or password in the URL, a port outside 1
+  /// to 65535 and a numeric host not written as an IP address are refused
+  /// with [InvalidUrl]. Any other port is allowed, as Spatie. The host is
+  /// resolved first, and the download refused when any of its addresses
+  /// is not public (loopback, private, link-local and cloud metadata,
+  /// carrier-grade NAT, multicast, reserved; for IPv6, anything outside
+  /// global unicast `2000::/3` or in its special ranges, and addresses
+  /// wrapping such an IPv4 address); the connection then goes to those
+  /// addresses without resolving the name again, the TLS certificate
+  /// checked for the host name. Redirects are followed, at most 5, each
+  /// vetted the same way; `https://` to `http://` only when `http://` is
+  /// allowed. A host that cannot be reached, a refused address or
+  /// redirect, a status other than 2xx, a compressed response (nothing is
+  /// decompressed), a failed connection or TLS handshake, and a download
+  /// that takes longer than `MEDIA_DOWNLOADER_TIMEOUT` (30 s; each
+  /// connection and its TLS handshake get
+  /// `MEDIA_DOWNLOADER_CONNECT_TIMEOUT`, 10 s) throw [UnreachableUrl],
+  /// whose message names the URL without its query and whose `reason`
+  /// says why. A connection that fails or runs out of time is closed.
+  ///
+  /// This returns once the answer is in and its first 64 KiB are read:
+  /// its type is read from them, never from `Content-Type`, and with
+  /// [allowedMimeTypes] a type not listed is refused with
+  /// [MimeTypeNotAllowed] (`image/*` allows every image type, SVG
+  /// included, which runs script when served inline from a public disk).
+  /// A `Content-Length` over `MEDIA_MAX_FILE_SIZE` is refused with
+  /// [FileCannotBeAdded] before the body is read. The rest is streamed to
+  /// the disk by [FileAdder.toMediaCollection], which stops reading, and
+  /// deletes what it wrote and the row, as soon as more than
+  /// `MEDIA_MAX_FILE_SIZE` bytes arrive; call it right away, as the time
+  /// limit counts from this call, and the connection is closed when it
+  /// returns or throws.
+  ///
+  /// The file is named as Spatie names it, unless given a [fileName]: the
+  /// last segment of the URL's path, decoded (`+` is a space), `file` when
+  /// that is empty, followed by `.` and the subtype of its type when it
+  /// has no `.` (`photo.jpeg` for `image/jpeg`).
+  Future<FileAdder> addMediaFromUrl(
+    String url, {
+    List<String> allowedMimeTypes = const [],
+    String? fileName,
+  }) async {
+    final config = MediaLibrary.config;
+    final download = await UrlDownloader.current.start(
+      url,
+      allowHttp: config.downloaderAllowsHttp,
+      connectTimeout: config.downloaderConnectTimeout,
+      timeout: config.downloaderTimeout,
+      maxBytes: config.maxFileSize,
+    );
+    final String mimeType;
+    try {
+      mimeType = detectMimeType(download.header);
+      guardMimeType(mimeType, allowedMimeTypes);
+    } on Object {
+      await download.close();
+      rethrow;
+    }
+    return streamingFileAdder(
+      this,
+      fileName: fileName ?? fileNameFromUrl(Uri.parse(url.trim()), mimeType),
+      mimeType: mimeType,
+      open: download.open,
+      release: download.close,
     );
   }
 
