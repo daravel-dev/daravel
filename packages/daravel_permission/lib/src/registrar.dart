@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:daravel/daravel.dart';
 
 import 'config.dart';
@@ -18,11 +20,18 @@ typedef Access = ({Set<String> roles, Set<String> permissions});
 /// made by a Laravel application sharing the tables takes to show.
 final class PermissionRegistrar {
   /// Loads and caches the roles and permissions.
+  ///
+  /// [wallClock] is what the retry of a failed [checkGuard] measures time
+  /// with, `DateTime.now` unless a test passes its own: the wall clock, as
+  /// detached work does, so a frozen `Clock` does not stop the retry.
   PermissionRegistrar(
     this.config,
     this._shared, {
     this.versionCheck = const Duration(seconds: 1),
-  });
+    DateTime Function()? wallClock,
+  }) : _wallClock = wallClock ?? DateTime.now;
+
+  final DateTime Function() _wallClock;
 
   /// How often this isolate reads the shared version: a check stays a
   /// memory lookup.
@@ -105,6 +114,200 @@ final class PermissionRegistrar {
     });
   }
 
+  /// The check in flight, or done; null before it and after a failure.
+  Future<void>? _guardCheck;
+
+  /// When the last check failed (no tables yet, no database).
+  DateTime? _guardCheckFailedAt;
+
+  /// The most guards a [checkGuard] warning names.
+  static const int maxGuardsNamed = 10;
+
+  // How long after a failed check startGuardCheck waits to try again.
+  static const Duration _guardCheckRetry = Duration(minutes: 1);
+
+  /// Warns, once for this registrar (so once per isolate), when `roles` or
+  /// `permissions` has rows and none of them is of the configured guard
+  /// ([PermissionConfig.guard]): every check of that guard then fails, and
+  /// nothing else says why. The usual cause is a Laravel application
+  /// sharing the tables under another `guard_name` (`api`, `jwt`). The
+  /// warning names the guards found (at most [maxGuardsNamed], quoted and
+  /// cut to 64 characters), and when one of them is the auth default guard
+  /// (`AUTH_GUARD`), the `PERMISSION_GUARD` to set.
+  ///
+  /// Checks and lookups of the configured guard start it in the background
+  /// ([startGuardCheck]) and never wait for it. It runs detached
+  /// ([runDetachedAsync]), so its queries never join the caller's
+  /// transaction or request. Do not await it inside a transaction: on
+  /// SQLite its queries wait for that transaction, so it stalls until the
+  /// connection's busy timeout (5 seconds by default) and gives up with
+  /// `SQLITE_BUSY`, logged at debug level, with no warning.
+  /// Per table, one `exists` query on the configured guard and, when that
+  /// finds none, one `GROUP BY guard_name` query of at most
+  /// [maxGuardsNamed] + 1 rows. When the tables do not exist yet or the
+  /// database cannot be reached, it logs at debug level, never throws, and
+  /// runs again at the next call. With [PermissionConfig.guardCheck] off
+  /// it does nothing. The returned future is the one check in flight, or
+  /// the one that ran.
+  Future<void> checkGuard() {
+    if (!config.guardCheck) {
+      return Future<void>.value();
+    }
+    final running = _guardCheck;
+    if (running != null) {
+      return running;
+    }
+    late final Future<void> check;
+    void failed() {
+      _guardCheckFailedAt = _wallClock();
+      if (identical(_guardCheck, check)) {
+        _guardCheck = null;
+      }
+    }
+
+    // Detached: its transaction, its request scope and its query capture
+    // stay the caller's; a stray error goes to the application's logger.
+    check = runDetachedAsync(_checkGuard, name: 'permission guard check').value
+        .then<void>(
+          (passed) => passed ? null : failed(),
+          onError: (Object _) => failed(),
+        );
+    return _guardCheck = check;
+  }
+
+  /// Starts [checkGuard] in the background when [guard] is the configured
+  /// one, unless it ran or runs already, the current zone is inside a
+  /// database transaction (a later call starts it), or it failed less than
+  /// a minute ago. What the checks and lookups of [HasRoles],
+  /// `Role` and `Permission` call; it never waits.
+  void startGuardCheck(String guard) {
+    if (!config.guardCheck || _guardCheck != null || guard != config.guard) {
+      return;
+    }
+    final failedAt = _guardCheckFailedAt;
+    if (failedAt != null &&
+        _wallClock().difference(failedAt) < _guardCheckRetry) {
+      return;
+    }
+    try {
+      if (DB.inTransaction) {
+        return;
+      }
+    } on Object {
+      return;
+    }
+    unawaited(checkGuard());
+  }
+
+  /// Whether the check ran (whatever it found), not failed.
+  Future<bool> _checkGuard() async {
+    String? authGuard;
+    try {
+      authGuard = Container.current
+          .make<ConfigRepository>()
+          .section<AuthConfig>()
+          .defaultGuard;
+    } on Object {
+      // No application around this registrar: the warning names no guard
+      // to set.
+    }
+    try {
+      for (final (table, noun) in const [
+        ('roles', 'role'),
+        ('permissions', 'permission'),
+      ]) {
+        if (await DB.table(table).where('guard_name', config.guard).exists()) {
+          continue;
+        }
+        final rows = await DB
+            .table(table)
+            .select(['guard_name'])
+            .selectRaw('count(*) as aggregate')
+            .groupBy(['guard_name'])
+            .orderBy('guard_name')
+            .limit(maxGuardsNamed + 1)
+            .get();
+        if (rows.isEmpty) {
+          continue;
+        }
+        final count = rows.fold<int>(
+          0,
+          // An int, or a string from a driver that reads a bigint so.
+          (sum, row) => sum + (int.tryParse('${row['aggregate']}') ?? 0),
+        );
+        final more = rows.length > maxGuardsNamed;
+        final named = [
+          for (final row in rows.take(maxGuardsNamed)) row['guard_name'],
+        ];
+        final exist = count == 1
+            ? '1 $noun exists'
+            : '${more ? 'at least ' : ''}$count ${noun}s exist';
+        final found = [
+          for (final name in named) _quoteGuardName(name),
+          if (more) 'and more',
+        ].join(', ');
+        final auth =
+            authGuard != null &&
+                RegExp(r'^[\w.:-]{1,64}$').hasMatch(authGuard) &&
+                named.contains(authGuard)
+            ? authGuard
+            : null;
+        final advice = auth == null
+            ? '(found: $found). Set PERMISSION_GUARD to the guard_name your '
+                  '${noun}s use'
+            : '(found: $found, ${named.length == 1 ? 'which' : 'of which '
+                            '${_quoteGuardName(auth)}'} is AUTH_GUARD). Set '
+                  'PERMISSION_GUARD=$auth';
+        Log.warning(
+          'Permission: $exist, none for guard '
+          '${_quoteGuardName(config.guard)} $advice, or every $noun check of '
+          'this guard fails.',
+        );
+      }
+      return true;
+    } on Object catch (error) {
+      // Before the migrations, or without a database: not this check's
+      // to report.
+      try {
+        Log.debug('Permission: the guard check was skipped: $error');
+      } on Object {
+        // No logger in this container.
+      }
+      return false;
+    }
+  }
+
+  /// [name], a `guard_name` read from the database, for a log line: quoted,
+  /// with quotes, backslashes, control characters, line separators and
+  /// bidirectional controls escaped, cut to 64
+  /// characters (`...` then marks the cut); `NULL` for a null.
+  static String _quoteGuardName(Object? name) {
+    if (name == null) {
+      return 'NULL';
+    }
+    final runes = '$name'.runes.toList();
+    final buffer = StringBuffer("'");
+    for (final rune in runes.take(64)) {
+      buffer.write(switch (rune) {
+        0x5c => r'\\',
+        0x27 => r"\'",
+        0x0a => r'\n',
+        0x0d => r'\r',
+        0x09 => r'\t',
+        < 0x20 ||
+        0x7f ||
+        (>= 0x80 && <= 0x9f) => '\\x${rune.toRadixString(16).padLeft(2, '0')}',
+        0x2028 ||
+        0x2029 ||
+        (>= 0x202a && <= 0x202e) ||
+        (>= 0x2066 && <= 0x2069) => '\\u{${rune.toRadixString(16)}}',
+        _ => String.fromCharCode(rune),
+      });
+    }
+    buffer.write(runes.length > 64 ? "...'" : "'");
+    return buffer.toString();
+  }
+
   /// Stops listening (at shutdown).
   Future<void> close() async {
     await _subscription?.cancel();
@@ -115,6 +318,7 @@ final class PermissionRegistrar {
   /// The roles and permissions (direct and through roles) of the model
   /// [type] / [id] for [guard].
   Future<Access> accessOf(String type, Object id, String guard) async {
+    startGuardCheck(guard);
     final key = '$type#$id#$guard';
     final version = await _version();
     final now = Clock.now();
@@ -153,6 +357,7 @@ final class PermissionRegistrar {
   /// Every permission name of [guard] (to tell an unknown permission from
   /// one the model lacks).
   Future<Set<String>> permissionNames(String guard) async {
+    startGuardCheck(guard);
     final version = await _version();
     final now = Clock.now();
     final cached = _allPermissions[guard];

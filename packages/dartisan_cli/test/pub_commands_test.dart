@@ -60,6 +60,34 @@ final class Capture implements Stdout {
 
 void main() {
   group('helpers', () {
+    test('a setting the .env.example has already is not set again', () {
+      final permission = officialPackages.firstWhere(
+        (manifest) => manifest.package == 'daravel_permission',
+      );
+      expect(
+        addPackageEnv('APP_NAME=shop\n', permission),
+        contains('(dartisan pub:add permission)\nPERMISSION_GUARD=web\n'),
+      );
+      for (final existing in [
+        'PERMISSION_GUARD=jwt\n',
+        'export PERMISSION_GUARD=jwt\n',
+        '  PERMISSION_GUARD = jwt\n',
+      ]) {
+        final written = addPackageEnv(existing, permission);
+        expect(
+          RegExp('PERMISSION_GUARD *=').allMatches(written),
+          hasLength(1),
+          reason: existing,
+        );
+        expect(written, contains('\n# PERMISSION_CACHE_TTL=5m'));
+      }
+      // A commented one is no setting.
+      expect(
+        addPackageEnv('# PERMISSION_GUARD=jwt\n', permission),
+        contains('\nPERMISSION_GUARD=web\n'),
+      );
+    });
+
     test('installed packages, hosted, path and git', () {
       const pubspec = '''
 name: shop
@@ -237,7 +265,9 @@ dependency_overrides:
       expect(
         read('.env.example'),
         contains(
-          '# Roles and permissions (dartisan pub:add permission)\n# PERMISSION_GUARD=web',
+          '# Roles and permissions (dartisan pub:add permission)\n'
+          'PERMISSION_GUARD=web\n'
+          '# PERMISSION_CACHE_TTL=5m',
         ),
       );
       expect(output, contains('dartisan migrate'));
