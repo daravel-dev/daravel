@@ -337,7 +337,7 @@ Laravel 8.83 application on MariaDB:
     10.minutes,
     () => Setting.where('key', 'maintenance_banner').exists(),
   );
-  // Laravel: RateLimiter::tooManyAttempts('places:'.$ip, 5)
+  // Laravel: RateLimiter::tooManyAttempts('search:'.$ip, 5)
   final limiter = App.make<RateLimiter>();
   // Laravel: JWTAuth::invalidate($token) -> cache blacklist
   await Auth.jwtGuard().invalidate(token);
