@@ -1223,8 +1223,11 @@ void main() {
             apiPrefix: '',
             api: (router) {
               router.get('/fast', (request) => 'ok');
-              // 100 ms of synchronous work a request: twelve at once put
-              // the loop more than a second behind.
+              router.get('/hold', (request) async {
+                await gate.future;
+                return 'held';
+              });
+              // 100 ms of synchronous work a request.
               router.get('/spin', (request) {
                 final spun = Stopwatch()..start();
                 while (spun.elapsed < const Duration(milliseconds: 100)) {}
@@ -1264,27 +1267,82 @@ void main() {
     }
 
     test('sheds with 503 and Retry-After once the loop is behind', () async {
-      await waitFor(
-        () => defaulted.queueDelay < const Duration(milliseconds: 100),
-      );
-      final flood = [for (var i = 0; i < 12; i++) getDefaulted('/spin')];
-      final statuses = <int>[];
-      HttpClientResponse? refused;
-      for (final response in await Future.wait(flood)) {
-        statuses.add(response.statusCode);
-        if (response.statusCode == 503 && refused == null) {
-          refused = response;
-          continue;
+      // The loop is put behind here, by blocking it once the requests are
+      // sent, and not by a flood of slow requests: dart:io accepts a burst
+      // of connections a few at a time, a batch a turn of the loop, so
+      // twelve requests of 100 ms sent at once can reach the engine with a
+      // lag tick after every four, the loop never 500 ms behind while the
+      // last of them waited more than a second.
+      //
+      // A request held in flight keeps the lag timer running, however long
+      // the steps below take on a slow runner.
+      final held = getDefaulted('/hold');
+      await waitFor(() => defaulted.inFlight == 1);
+      expect(defaulted.lagTimerActive, isTrue);
+      // Three connections the engine has accepted, each sending a request.
+      final accepted = defaulted.acceptedConnections;
+      final sockets = <Socket>[
+        for (var i = 0; i < 3; i++)
+          await Socket.connect('127.0.0.1', defaulted.port!),
+      ];
+      addTearDown(() {
+        for (final socket in sockets) {
+          socket.destroy();
         }
-        await response.drain<void>();
-      }
-      expect(statuses, contains(200), reason: 'the first are served');
-      expect(statuses, contains(503), reason: '$statuses');
-      expect(refused!.headers.value(HttpHeaders.retryAfterHeader), '1');
-      expect(refused.headers.contentType?.mimeType, 'application/json');
-      expect(jsonDecode(await utf8.decodeStream(refused)), {
-        'message': 'Service Unavailable',
       });
+      await waitFor(() => defaulted.acceptedConnections == accepted + 3);
+      final replies = [
+        for (final socket in sockets)
+          socket.fold<List<int>>(<int>[], (all, chunk) => all..addAll(chunk)),
+      ];
+      for (final socket in sockets) {
+        socket.write(
+          'GET /fast HTTP/1.1\r\nHost: 127.0.0.1\r\n'
+          'Connection: close\r\n\r\n',
+        );
+        await socket.flush();
+      }
+      // 2.4 s of synchronous work with the three requests sent: once it
+      // ends, the lag tick that fell due during it and the three requests
+      // are queued, in an order no test can count on. Each request reads
+      // more than 500 ms either way. Ahead of the tick, the tick is 2.4 s
+      // overdue; behind it, the tick ran 2.4 s late, which weighs a quarter
+      // in the moving average (600 ms), and the next tick falls due after
+      // the requests that arrived during the block.
+      final blocked = Stopwatch()..start();
+      while (blocked.elapsed < const Duration(milliseconds: 2400)) {}
+
+      for (final reply in replies) {
+        final text = utf8.decode(await reply);
+        final split = text.indexOf('\r\n\r\n');
+        final head = text.substring(0, split).split('\r\n');
+        final headers = {
+          for (final line in head.skip(1))
+            line.substring(0, line.indexOf(':')).toLowerCase(): line
+                .substring(line.indexOf(':') + 1)
+                .trim(),
+        };
+        expect(head.first, startsWith('HTTP/1.1 503 '), reason: text);
+        expect(headers['retry-after'], '1');
+        expect(headers['content-type'], startsWith('application/json'));
+        expect(headers['transfer-encoding'], 'chunked');
+        // One chunk: its size in hex, then the bytes, then the last chunk.
+        final body = text.substring(split + 4);
+        final size = body.indexOf('\r\n');
+        final length = int.parse(body.substring(0, size), radix: 16);
+        expect(body.substring(size + 2 + length), '\r\n0\r\n\r\n');
+        expect(jsonDecode(body.substring(size + 2, size + 2 + length)), {
+          'message': 'Service Unavailable',
+        });
+      }
+      expect(defaulted.shedRequests, 3);
+
+      // The request admitted before the loop fell behind is served.
+      gate.complete();
+      final response = await held;
+      expect(response.statusCode, 200, reason: 'the first are served');
+      await response.drain<void>();
+
       final warning = records.records.firstWhere(
         (r) => r.message.contains('Load shedding'),
       );
