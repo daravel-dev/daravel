@@ -1,4 +1,4 @@
-<!-- source: testing.md sha256:063fe9bde165 -->
+<!-- source: testing.md sha256:3b8fd876e560 -->
 # Testing
 
 `package:daravel_test` menjalankan aplikasi Anda tanpa membuka socket:
@@ -257,6 +257,18 @@ expect(response.json, isLaravelErrorBody(LaravelContract.unauthenticated));
 expect(token, matches(LaravelContract.sanctumPlainTextToken));
 expect(body, isLaravelLengthAwarePaginator());
 ```
+
+`isLaravelLengthAwarePaginator()` memeriksa body `paginate()` sebagaimana
+`COMPAT_LARAVEL_VERSION` aplikasi menuliskannya: Laravel 12 dan 13 memberi
+setiap tautan kecuali pemisah `...` sebuah `page`, Laravel 8 sampai 11
+tidak. Di luar aplikasi, matcher ini memeriksa bentuk Laravel 12. Berikan
+versinya untuk memeriksa versi lain:
+`isLaravelLengthAwarePaginator(laravelCompat: 10)`. Matcher ini juga
+memeriksa `from`, `to`, dan `last_page`, URL halaman pertama, terakhir,
+sebelumnya, dan berikutnya, tautan halaman yang berbeda-beda, dan tautan
+mana yang `active`. Matcher ini mengharapkan jendela bawaan Laravel, tiga
+halaman di setiap sisi halaman saat ini, sehingga paginator yang dibuat
+dengan `onEachSide` lain tidak cocok.
 
 Proyek baru menyertakan `test/conformance/` dan `dart_test.yaml`; jalankan
 dengan `dartisan test --conformance`.
