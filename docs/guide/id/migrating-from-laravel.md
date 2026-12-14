@@ -1,4 +1,4 @@
-<!-- source: migrating-from-laravel.md sha256:84f567f21ee0 -->
+<!-- source: migrating-from-laravel.md sha256:80d163fbd75e -->
 # Migrasi dari Laravel, route demi route
 
 Anda tidak harus menulis ulang aplikasi Laravel sekaligus. Karena Daravel
@@ -339,7 +339,7 @@ sebuah aplikasi Laravel 8.83 di MariaDB:
     10.minutes,
     () => Setting.where('key', 'maintenance_banner').exists(),
   );
-  // Laravel: RateLimiter::tooManyAttempts('places:'.$ip, 5)
+  // Laravel: RateLimiter::tooManyAttempts('search:'.$ip, 5)
   final limiter = App.make<RateLimiter>();
   // Laravel: JWTAuth::invalidate($token) -> blacklist di cache
   await Auth.jwtGuard().invalidate(token);

@@ -1,5 +1,5 @@
 name: daravel_bench
-description: Daravel benchmark harness (BLUEPRINT_V2 §10.2).
+description: Daravel benchmark harness (AOT servers, measured on loopback).
 version: 1.28.2
 publish_to: none
 

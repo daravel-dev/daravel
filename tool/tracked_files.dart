@@ -66,7 +66,8 @@ const List<Untracked> untracked = [
   Untracked(
     'kept local by the maintainers (.gitignore)',
     r'(^|/)(CLAUDE(\.local)?|AGENTS|GEMINI)\.md$|(^|/)BLUEPRINT_'
-        r'|(^|/)\.claude/|^(docs/reviews|docs/external-reviews|reviews)/',
+        r'|(^|/)\.claude/'
+        r'|^(docs/reviews|docs/external-reviews|docs/keputusan|reviews)/',
     caseSensitive: true,
   ),
 ];

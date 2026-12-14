@@ -4,7 +4,7 @@ Each pull request writes its notes in a file of its own here,
 `changelog.d/<slug>.md`, instead of in `## Unreleased` of
 [CHANGELOG.md](../CHANGELOG.md), so two pull requests never touch the same
 lines and the merge queue can take them one after the other (Blueprint
-#142, ADR-038).
+#142).
 
 - **Name:** lower case letters, digits and dashes (`^[a-z0-9][a-z0-9-]*$`),
   ending in `.md`. Use the branch name: `horizon-package.md`. The file is

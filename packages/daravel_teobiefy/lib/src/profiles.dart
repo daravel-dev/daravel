@@ -8,6 +8,7 @@ import 'package:daravel/daravel.dart';
 import 'crypto.dart';
 import 'route_patterns.dart';
 import 'zstd_decoder.dart';
+import 'zstd_encoder.dart';
 
 /// teobiefy-laravel-api-response 0.3 payload profiles (`Profile`): what is
 /// done to the `data` of a response and to the body of a request.
@@ -243,17 +244,19 @@ final class TeobiefyProfilesConfig implements ConfigSection {
 /// `PayloadTransformer`: applies a [TeobiefyProfile] to a response's `data`
 /// and undoes it on a request.
 ///
-/// Compressed responses are Zstandard frames of raw blocks
-/// ([TeobiefyCrypto.zstdFrame]), which every decoder reads but which are not
-/// smaller. Requests may carry any frame `ext-zstd` writes, read by
-/// [zstdDecompress].
+/// Compressed responses are Zstandard frames written by [zstdEncoder]: by
+/// default [TeobiefyCrypto.zstdFrame]'s raw blocks, which every decoder
+/// reads but which are not smaller. Requests may carry any frame `ext-zstd`
+/// writes, read by [zstdDecompress].
 final class TeobiefyProfiles {
-  /// Encodes and decodes bodies with [config]'s keys.
+  /// Encodes and decodes bodies with [config]'s keys; [zstdEncoder] frames
+  /// the compressed ones.
   TeobiefyProfiles(
     this.config, {
     required this.encryption,
     required this.signing,
     this.replayStore,
+    this.zstdEncoder = TeobiefyCrypto.zstdFrame,
   });
 
   /// The profile settings.
@@ -267,6 +270,13 @@ final class TeobiefyProfiles {
 
   /// Remembers replay nonces; needed with `replayProtection`.
   final CacheRepository? replayStore;
+
+  /// Frames the payload of the `compressed` profiles (when it has at least
+  /// `minCompressBytes`): [TeobiefyCrypto.zstdFrame] unless
+  /// `withTeobiefyProfiles(zstdEncoder:)` gave another. Its frame is what is
+  /// base64-encoded, signed or encrypted. See [TeobiefyZstdEncoder] for the
+  /// contract and for what happens when it fails.
+  final TeobiefyZstdEncoder zstdEncoder;
 
   /// The headers carrying a body's profile and key ids.
   static const List<String> metadataKeys = [
@@ -299,7 +309,7 @@ final class TeobiefyProfiles {
     }
     var compression = 'none';
     if (profile.compresses && payload.length >= config.minCompressBytes) {
-      payload = TeobiefyCrypto.zstdFrame(payload);
+      payload = await teobiefyZstdEncode(this, zstdEncoder, payload);
       compression = 'zstd';
     }
     if (profile.encrypts) {

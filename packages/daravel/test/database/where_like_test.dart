@@ -94,14 +94,21 @@ void main() {
       ]);
     });
 
-    test('case-insensitive: LOWER(column) LIKE a lower-case pattern on '
-        'every database, as before', () {
+    test('case-insensitive: LIKE with the pattern as given on SQLite, as '
+        'Laravel 12 and 13 compile it; LOWER(column) LIKE a lower-case '
+        'pattern elsewhere, as before (#755)', () {
       expect(
         all('sqlite', caseSensitive: false).toSql(),
-        'SELECT * FROM "users" WHERE LOWER("name") LIKE ? '
-        'OR LOWER("name") LIKE ? AND LOWER("name") NOT LIKE ? '
-        'OR LOWER("name") NOT LIKE ?',
+        'SELECT * FROM "users" WHERE "name" LIKE ? '
+        'OR "name" LIKE ? AND "name" NOT LIKE ? '
+        'OR "name" NOT LIKE ?',
       );
+      expect(all('sqlite', caseSensitive: false).getBindings(), [
+        'A%',
+        'B_',
+        'C*',
+        'D?',
+      ]);
       for (final connection in ['mysql', 'mariadb']) {
         expect(
           all(connection, caseSensitive: false).toSql(),
@@ -117,7 +124,7 @@ void main() {
         r'OR LOWER("name") LIKE $2 AND LOWER("name") NOT LIKE $3 '
         r'OR LOWER("name") NOT LIKE $4',
       );
-      for (final connection in ['sqlite', 'pgsql', 'mysql', 'mariadb']) {
+      for (final connection in ['pgsql', 'mysql', 'mariadb']) {
         expect(all(connection, caseSensitive: false).getBindings(), [
           'a%',
           'b_',
@@ -125,6 +132,22 @@ void main() {
           'd?',
         ], reason: connection);
       }
+    });
+
+    test('case-insensitive on SQLite keeps a JSON path selector and a '
+        'qualified column as written (#755)', () {
+      expect(
+        db.table('users').whereLike('meta->name', 'É%').toSql(),
+        'SELECT * FROM "users" WHERE '
+        "json_extract(\"meta\", '\$.\"name\"') LIKE ?",
+      );
+      expect(
+        db.table('users').whereNotLike('users.name', 'É%').toSql(),
+        'SELECT * FROM "users" WHERE "users"."name" NOT LIKE ?',
+      );
+      expect(db.table('users').whereLike('meta->name', 'É%').getBindings(), [
+        'É%',
+      ]);
     });
 
     test('the SQLite GLOB pattern is converted as Laravel\'s '
@@ -164,6 +187,10 @@ void main() {
       expect(
         people('pgsql').orWhereNotLike('name', 'A%').toSql(),
         r'SELECT * FROM "like_people" WHERE LOWER("name") NOT LIKE $1',
+      );
+      expect(
+        people('sqlite').orWhereNotLike('name', 'A%').toSql(),
+        'SELECT * FROM "like_people" WHERE "name" NOT LIKE ?',
       );
     });
 
@@ -277,6 +304,48 @@ void whereLikeTests(DatabaseOpener open) {
       ),
       ['ALICE', 'Bob'],
     );
+  });
+
+  test('a value outside ASCII matches a pattern equal to itself; '
+      'SQLite ignores ASCII case only, the LOWER() of the others folds É '
+      '(#755)', () async {
+    final schema = await freshSchema(db, ['like_words']);
+    await schema.create('like_words', (t) {
+      t.id();
+      t.string('v');
+    });
+    for (final v in ['Élan', 'élan', 'Straße']) {
+      await db.table('like_words').insert({'v': v});
+    }
+    Future<List<Object?>> words(String pattern, {bool not = false}) async =>
+        await (not
+                    ? db.table('like_words').whereNotLike('v', pattern)
+                    : db.table('like_words').whereLike('v', pattern))
+                .orderBy('id')
+                .pluck('v')
+            as List<Object?>;
+    final sqlite = db.dialectOf() == SqlDialect.sqlite;
+
+    for (final v in ['Élan', 'élan', 'Straße']) {
+      expect(await words(v), contains(v), reason: v);
+      expect(await words(v, not: true), isNot(contains(v)), reason: v);
+    }
+    // ASCII letters ignore case on every database.
+    expect(await words('%LAN'), ['Élan', 'élan']);
+    expect(await words('straße'), ['Straße']);
+    if (sqlite) {
+      // SQLite's LIKE folds A to Z only: É and é are different letters.
+      expect(await words('Élan'), ['Élan']);
+      expect(await words('élan'), ['élan']);
+      expect(await words('Él%'), ['Élan']);
+      expect(await words('Élan', not: true), ['élan', 'Straße']);
+    } else {
+      expect(await words('Élan'), ['Élan', 'élan']);
+      expect(await words('élan'), ['Élan', 'élan']);
+      expect(await words('Él%'), ['Élan', 'élan']);
+      expect(await words('Élan', not: true), ['Straße']);
+    }
+    await schema.dropIfExists('like_words');
   });
 
   test('a model query matches the same rows', () async {

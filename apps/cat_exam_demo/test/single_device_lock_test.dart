@@ -35,7 +35,7 @@ void main() {
   tearDown(() => app.shutdown());
 
   test('Single-Device Exam Lock: prevents multi-device login, supports resumption, and proctor unlock', () async {
-    const nik = '3201015508960002';
+    const nik = '9900000000000002';
     const examNumber = 'TKA-2026-002';
 
     // 1. Initial login from Workstation A

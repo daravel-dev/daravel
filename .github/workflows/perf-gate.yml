@@ -1,0 +1,103 @@
+name: Performance gate
+
+# The CPU per request of the HTTP + ORM + JSON path (tool/perf_gate.dart):
+# the instructions of four Chirper-like routes, counted by Valgrind's
+# Callgrind on the pull request (GitHub's merge commit, HEAD) and on the
+# base it was merged into (HEAD^1), in this one job. Nothing is stored
+# between runs, and the speed of the runner does not matter: on Linux
+# x64 a count repeats from run to run to within 0.1%. A change of what is
+# allocated can move garbage collection from one route to another, by up
+# to about 0.3%, so a result near the threshold can flip. A route more
+# than 2% dearer per request fails the job; the numbers are in the job
+# summary either way. When the gate cannot measure (the base does not
+# build the pull request's workload, say), the job ends with an error and
+# the summary says what to do. A pull request whose extra cost is intended gets
+# the label `perf-regression-accepted`: the job then reports and passes.
+#
+# Not on merge_group: the label is on the pull request, not in a merge
+# group's event, and the pull request's own run already compared it with
+# the base it was merged into.
+on:
+  pull_request:
+    # labeled and unlabeled: adding or removing the label runs the gate
+    # again, with the labels of the event.
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+    paths:
+      - "packages/daravel/**"
+      - "packages/daravel_mysql/**"
+      - "bench/**"
+      - "pubspec.lock"
+      - "tool/perf_gate*.dart"
+      - "bench/perf_gate/**"
+      - ".github/workflows/perf-gate.yml"
+
+# A new push or label cancels the older run of the same pull request.
+concurrency:
+  group: perf-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+# The job only reads: actions/checkout fetches the repository. The cache
+# and artifact actions use the runner's own Actions token, which these
+# permissions do not limit; no step writes anything through the GitHub API.
+permissions:
+  contents: read
+
+jobs:
+  perf-gate:
+    name: CPU per request (Callgrind)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # HEAD is the merge commit, HEAD^1 the base it was merged into.
+          fetch-depth: 2
+          # Nothing is pushed: no token is left in .git/config for the
+          # code the job builds and runs.
+          persist-credentials: false
+
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1
+        with:
+          sdk: stable
+
+      # Ubuntu's package has the headers (valgrind/callgrind.h) the client
+      # requests are built with; gcc is on the runner.
+      - name: Valgrind
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends valgrind
+          valgrind --version
+
+      - name: Resolve workspace
+        run: dart pub get
+
+      - name: SQLite library of package:sqlite3 (kept between runs, one retry)
+        uses: ./.github/actions/sqlite3-prebuilt
+
+      - name: Self-test of the gate
+        run: dart run tool/perf_gate_selftest.dart
+
+      - name: Instructions per request, base against pull request
+        env:
+          ACCEPTED: ${{ contains(github.event.pull_request.labels.*.name, 'perf-regression-accepted') }}
+          WORK: ${{ runner.temp }}/perf-gate
+        run: |
+          args=(--base=HEAD^1 --runs=3 --work="$WORK" --summary="$GITHUB_STEP_SUMMARY" --json="$WORK/result.json")
+          if [ "$ACCEPTED" = true ]; then
+            args+=(--report-only)
+          fi
+          dart run tool/perf_gate.dart "${args[@]}"
+
+      # Callgrind's dumps keep the cost of every function:
+      # `callgrind_annotate callgrind.out.1` shows where a change went.
+      - name: Upload the counts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: perf-gate-${{ github.event.pull_request.number }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/perf-gate/result.json
+            ${{ runner.temp }}/perf-gate/gate-error.log
+            ${{ runner.temp }}/perf-gate/callgrind-*/callgrind.out*
+          if-no-files-found: ignore
+          retention-days: 14

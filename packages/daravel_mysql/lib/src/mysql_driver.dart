@@ -347,15 +347,42 @@ final class MySqlDriver
     return 'SET SESSION max_execution_time = ${timeout.inMilliseconds}';
   }
 
-  /// The statement bounding a row-lock wait by [timeout], in whole seconds
-  /// (at least 1, the variable's minimum). `max_execution_time` bounds only
+  /// The statement bounding a row-lock wait (`innodb_lock_wait_timeout`, in
+  /// whole seconds, at least 1, the variable's minimum) for a
+  /// `DB_QUERY_TIMEOUT` of [timeout]. `max_execution_time` bounds only
   /// `SELECT`, and the client backstop is off inside a transaction, so
   /// without it an `UPDATE` waiting for a row lock there waited for the
   /// server's `innodb_lock_wait_timeout` (50 s by default) whatever
-  /// `DB_QUERY_TIMEOUT` said. The wait ends with error 1205, which
-  /// `transaction(attempts:)` retries ([isRetryableError]).
-  static String lockWaitStatement(Duration timeout) {
-    final seconds = (timeout.inMilliseconds / 1000).ceil();
+  /// `DB_QUERY_TIMEOUT` said. A wait that ends this way fails with error
+  /// 1205, which `transaction(attempts:)` retries ([isRetryableError]).
+  ///
+  /// Without [serverTimeouts] (client mode, or a server that refused the
+  /// statement timeout) it is [timeout] rounded up. With them it is kept
+  /// at least half a second clear of the server's statement timeout, which
+  /// also bounds a lock wait (every statement on MariaDB, `SELECT` with
+  /// `FOR UPDATE` or a shared lock on MySQL), so the two never race (#761):
+  ///
+  /// - [timeout] of 1.5 s or more: half a second less, rounded down (30 s
+  ///   gives 29, 2 s gives 1). Every lock wait, a write's or a locking
+  ///   read's, ends first, with the retryable 1205, on both servers.
+  /// - below 1.5 s, where the minimum forbids less: [timeout] rounded up,
+  ///   plus one. The statement timeout ends the wait of a statement it
+  ///   bounds ([StatementTimeoutException], 1969 or 3024, not retried); on
+  ///   MySQL a write, which `max_execution_time` does not bound, waits
+  ///   this longer time and fails with 1205.
+  static String lockWaitStatement(
+    Duration timeout, {
+    bool serverTimeouts = false,
+  }) {
+    final ms = timeout.inMilliseconds;
+    final int seconds;
+    if (!serverTimeouts) {
+      seconds = (ms / 1000).ceil();
+    } else if (ms >= 1500) {
+      seconds = (ms - 500) ~/ 1000;
+    } else {
+      seconds = (ms / 1000).ceil() + 1;
+    }
     return 'SET SESSION innodb_lock_wait_timeout = ${seconds < 1 ? 1 : seconds}';
   }
 
@@ -543,14 +570,7 @@ final class MySqlDriver
     if (timeout != null && timeout > Duration.zero) {
       // Before sessionStatements, so an initCommand of the application
       // that sets its own lock wait wins.
-      try {
-        await connection.execute(lockWaitStatement(timeout));
-      } on MySQLServerException catch (error) {
-        // 1227: no privilege; 1193: unknown variable (no InnoDB).
-        if (error.errorCode != 1227 && error.errorCode != 1193) {
-          rethrow;
-        }
-      }
+      await _setLockWait(connection, timeout, serverTimeouts: serverTimeout);
     }
     for (final statement in sessionStatements(_version)) {
       await connection.execute(statement);
@@ -566,6 +586,12 @@ final class MySqlDriver
           rethrow;
         }
         _serverTimeouts = false;
+        // The lock wait was set for a statement timeout the server then
+        // refused: back to the client rule, unless an initCommand set its
+        // own for the session (sessionStatements ran after it).
+        if (!initCommands.any(_setsSessionLockWait.hasMatch)) {
+          await _setLockWait(connection, timeout, serverTimeouts: false);
+        }
         if (!_warned) {
           _warned = true;
           final void Function(String) warn = onWarning ?? stderr.writeln;
@@ -581,6 +607,33 @@ final class MySqlDriver
     final result = await connection.execute('SELECT CONNECTION_ID() AS id');
     _sessions[connection] = int.parse('${result.rows.first.colByName('id')}');
     connection.onClose(() => _sessions.remove(connection));
+  }
+
+  /// A `SET` whose first assignment is the session's lock wait:
+  /// `SET innodb_lock_wait_timeout = 7`, with `SESSION`, `LOCAL`, `@@`,
+  /// `@@session.` or `@@local.` before the name, and `=` or `:=`. Not
+  /// `SET GLOBAL` or `SET PERSIST`, nor a statement that only reads it.
+  static final RegExp _setsSessionLockWait = RegExp(
+    r'^\s*SET\s+(?:(?:SESSION|LOCAL)\s+|@@(?:SESSION\.|LOCAL\.)?)?'
+    r'innodb_lock_wait_timeout\s*:?=',
+    caseSensitive: false,
+  );
+
+  Future<void> _setLockWait(
+    my.MySQLConnection connection,
+    Duration timeout, {
+    required bool serverTimeouts,
+  }) async {
+    try {
+      await connection.execute(
+        lockWaitStatement(timeout, serverTimeouts: serverTimeouts),
+      );
+    } on MySQLServerException catch (error) {
+      // 1227: no privilege; 1193: unknown variable (no InnoDB).
+      if (error.errorCode != 1227 && error.errorCode != 1193) {
+        rethrow;
+      }
+    }
   }
 
   @override

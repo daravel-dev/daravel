@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/deployment.md`.
 const String pageIdDeployment =
-    r'''<!-- source: deployment.md sha256:6e0d08e5a80f -->
+    r'''<!-- source: deployment.md sha256:02d58ee82919 -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -233,6 +233,15 @@ development, test, dan deployment dengan satu isolate; pakai PostgreSQL
 untuk production dengan `APP_ISOLATES` lebih dari 1
 ([alasannya](database.md#sqlite-atau-postgresql)). Cara menentukan jumlah
 isolate, koneksi, dan batas ada di [Operasional](operations.md).
+
+Server mulai melayani setelah semua worker siap. Worker yang melaporkan
+error, berhenti, atau belum siap dalam 30 detik menggagalkan start, dan
+worker yang sudah siap dihentikan. Worker yang kemudian berhenti tanpa
+diminta dijalankan lagi setelah 1 detik, lalu setelah 2, 4, dan 8 detik
+seiring bertambahnya henti seperti itu dalam satu menit. Henti tak terduga
+yang kelima dalam satu menit adalah crash loop: server berhenti, dan
+`Application.serveWith` mengembalikan exit code 1, yang dipasang
+`bin/server.dart` hasil generate sebagai exit code proses.
 
 ### Isolate yang berjalan pada saat yang sama
 

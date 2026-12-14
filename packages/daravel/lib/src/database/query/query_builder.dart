@@ -442,9 +442,12 @@ final class QueryBuilder {
   /// matches neither.
   ///
   /// Case-insensitive, it compares `LOWER(column)` with the lower-cased
-  /// pattern. SQLite's `LOWER()` lowers only ASCII letters while the
-  /// pattern is lowered in full, so there a capital outside ASCII (`É`)
-  /// in the column is matched only by `%` or `_`, never by a letter.
+  /// pattern on PostgreSQL, MySQL and MariaDB. On SQLite it writes what
+  /// Laravel 12 and 13 write there: plain `LIKE`, with the pattern as
+  /// given.
+  /// SQLite's `LIKE` ignores the case of the ASCII letters `A` to `Z`
+  /// only, so there `É` and `é` are different letters, and a value always
+  /// matches a pattern equal to itself.
   ///
   /// Case-sensitive, it writes what Laravel 12 writes: `LIKE` on
   /// PostgreSQL, `LIKE BINARY` on MySQL and MariaDB (bytes, so `_` is one
@@ -470,9 +473,9 @@ final class QueryBuilder {
     }
     return _add(
       BasicWhere(
-        RawExpression('LOWER(${grammar.wrap(column)})'),
+        RawExpression(grammar.caseInsensitiveLikeColumn(grammar.wrap(column))),
         not ? 'NOT LIKE' : 'LIKE',
-        pattern.toLowerCase(),
+        grammar.caseInsensitiveLikePattern(pattern),
         boolean: boolean,
       ),
     );

@@ -7,7 +7,7 @@ Daravel is built with a **secure-by-default, defense-in-depth architecture**. Ra
 
 ---
 
-## Secure by default (BLUEPRINT_V2 §9.2)
+## Secure by default
 
 | # | Security Feature | Default Behavior | Enforcing Component |
 | :-- | :-- | :-- | :-- |
@@ -65,7 +65,7 @@ The same check decides whether a proxy's request id is taken: with `REQUEST_ID_T
 
 In standard `dart:io`, `HttpServer` initializes responses with shared default header lists (`server.defaultResponseHeaders`). Calling `response.headers.add()` in typical servers appends values to this shared server list across requests, which previously led to duplicated headers (`nosniff, nosniff, ...`).
 
-In Daravel `1.4.1` (Blueprint #22):
+In Daravel `1.4.1`:
 1. **Server Default Headers Cleared**: `server.defaultResponseHeaders.clear()` is called on startup.
 2. **Replace Semantics**: `Response.writeTo()` performs `out.headers.removeAll(key)` before adding new headers.
 3. **Semantics-Aware Frame Headers**: `X-Frame-Options` is only added to HTML responses; JSON API endpoints omit it cleanly.
@@ -143,7 +143,7 @@ A failed login through `ModelUserProvider` costs one password check. The check r
 
 ---
 
-## Automated Security Suite (§9.3 & Blueprint #23)
+## Automated Security Suite
 
 The Daravel security regression suite runs against every commit and has achieved **100% compliance across 38 enterprise test vectors (OWASP API Security Top 10 & CWE Top 25)**:
 

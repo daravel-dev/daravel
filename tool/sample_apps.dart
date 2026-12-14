@@ -157,7 +157,7 @@ String renderAppsReadme(
       'Each application in this directory runs and is tested in CI, with the '
       'structure of `daravel_starter`. Every package has, or will have, an '
       'application that uses it on its own and one that combines it with '
-      'others (Blueprint #136). `daravel`, `daravel_test`, `daravel_lints` '
+      'others. `daravel`, `daravel_test`, `daravel_lints` '
       'and `dartisan_cli` are in every application.',
     )
     ..writeln()

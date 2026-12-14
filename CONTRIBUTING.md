@@ -42,6 +42,45 @@ dart run tool/docs/generate.dart --check
 Run tests from inside each package directory. `DARAVEL_E2E=1` enables the
 `dartisan new` end-to-end test in `packages/dartisan_cli`.
 
+### CPU per request
+
+A pull request that touches `packages/daravel`, `packages/daravel_mysql`,
+`bench`, `pubspec.lock`, `tool/perf_gate*.dart` or the workflow itself
+also runs the performance gate (`.github/workflows/perf-gate.yml`). It
+counts the instructions four requests of a Chirper-like application cost
+(a page of 50 chirps with their authors, one chirp, a plain JSON response,
+a validated POST), on the pull request and on the base it is merged into,
+with Valgrind's Callgrind: counts, not time, so the runner's speed and
+load do not matter and nothing is stored between runs. A count repeats to
+within 0.1%, but a change of what is allocated can move garbage collection
+from one route to another by up to about 0.3%, so a result near the
+threshold can flip. A route more than 2% dearer per request fails the job;
+the job summary shows every route either way. The workload is
+`bench/bin/perf_gate.dart`, and the gate builds the pull request's copy of
+it on both revisions.
+
+Run it locally on Linux x64 with `valgrind` and a C compiler installed
+(`sudo apt-get install valgrind` on Ubuntu); it compares the working tree,
+uncommitted changes included, with its merge-base with `origin/main`
+(about 30 seconds on a recent x64 machine):
+
+```bash
+dart run tool/perf_gate.dart                 # or --base=<rev>, --runs=3
+```
+
+When the extra cost is intended (a security check, a feature that has to
+do more work), say why in the pull request and add the label
+`perf-regression-accepted`: the gate runs again, reports the numbers and
+passes. The label is read from the pull request's event, so adding or
+removing it starts a new run. When the gate cannot measure at all, it ends
+with exit code 2 and the summary shows the first lines of the error: most
+often the base does not build the pull request's
+`bench/bin/perf_gate.dart` because the workload uses an API the pull
+request adds. Keep the workload buildable on the base (use the new API in
+it in a later pull request), or add the label. Callgrind's dumps are in
+the job's artifact; `callgrind_annotate callgrind.out.1` lists the
+functions a route's instructions went to (`.1` is the first route).
+
 ### Secrets and local files
 
 The repository is public, and a commit that was pushed stays readable

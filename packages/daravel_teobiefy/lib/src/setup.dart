@@ -7,6 +7,7 @@ import 'middleware.dart';
 import 'profiles.dart';
 import 'route_patterns.dart';
 import 'sessions.dart';
+import 'zstd_encoder.dart';
 
 /// teobiefy's settings, under the names the Laravel application reads (`config/app.php`), so one `.env` serves both:
 /// `LIBSODIUM_SESSION_TTL` (seconds, 1800), `LIBSODIUM_PAYLOAD_V2_ENABLED`
@@ -91,14 +92,18 @@ final class TeobiefyConfig implements ConfigSection {
 
 /// The sessions and settings the middleware and the handshake share.
 final class TeobiefyService {
-  /// The service holding [sessions] with [config].
-  TeobiefyService(this.sessions, this.config)
-    : legacyKey = config.legacyKeyEnabled
-          ? switch (TeobiefyCrypto.strictBase64(config.legacyKey)) {
-              final Uint8List key when key.length == 32 => key,
-              _ => null,
-            }
-          : null;
+  /// The service holding [sessions] with [config]; [zstdEncoder] frames
+  /// the responses the `teobiefy` middleware seals.
+  TeobiefyService(
+    this.sessions,
+    this.config, {
+    this.zstdEncoder = TeobiefyCrypto.zstdFrame,
+  }) : legacyKey = config.legacyKeyEnabled
+           ? switch (TeobiefyCrypto.strictBase64(config.legacyKey)) {
+               final Uint8List key when key.length == 32 => key,
+               _ => null,
+             }
+           : null;
 
   /// The client sessions.
   final TeobiefySessions sessions;
@@ -108,6 +113,12 @@ final class TeobiefyService {
 
   /// The static key when it is accepted, else null.
   final Uint8List? legacyKey;
+
+  /// Frames the JSON of each response's `data` before it is sealed:
+  /// [TeobiefyCrypto.zstdFrame] unless `withTeobiefy(zstdEncoder:)` gave
+  /// another. See [TeobiefyZstdEncoder] for the contract and for what
+  /// happens when it fails.
+  final TeobiefyZstdEncoder zstdEncoder;
 }
 
 /// `withTeobiefy()` on the application builder.
@@ -128,8 +139,17 @@ extension TeobiefyApplicationBuilder on ApplicationBuilder {
   ///       Teobiefy.routeIs(request, const ['posts.show', 'comments.*']),
   /// )
   /// ```
+  ///
+  /// [zstdEncoder] frames the JSON of every response the middleware seals:
+  /// [TeobiefyCrypto.zstdFrame], stored blocks that are not smaller, by
+  /// default; an encoder that compresses (libzstd through FFI, say) makes
+  /// the sealed answers smaller without a change on the clients. It must
+  /// return a complete Zstandard frame, and one that fails falls back to
+  /// [TeobiefyCrypto.zstdFrame] ([TeobiefyZstdEncoder]). It belongs to this
+  /// application: another application, a test's included, keeps its own.
   ApplicationBuilder withTeobiefy({
     bool Function(Request request)? encryptResponse,
+    TeobiefyZstdEncoder zstdEncoder = TeobiefyCrypto.zstdFrame,
   }) => withConfig<TeobiefyConfig>(TeobiefyConfig.fromEnv)
       .withConfigCheck(TeobiefyConfig.check)
       .withBindings(
@@ -145,6 +165,7 @@ extension TeobiefyApplicationBuilder on ApplicationBuilder {
               ttl: config.sessionTtl,
             ),
             config,
+            zstdEncoder: zstdEncoder,
           );
         }),
       )
@@ -167,6 +188,9 @@ extension TeobiefyProfilesApplicationBuilder on ApplicationBuilder {
   /// `.env`, plus what `config/teobiefy.php` keeps in arrays: [keys] and
   /// [signingKeys] by id, and the `route_profiles` patterns (`api/v1/*`,
   /// a route name) of each direction.
+  ///
+  /// [zstdEncoder] frames the `compressed` profiles' payloads, as in
+  /// `withTeobiefy` ([TeobiefyProfiles.zstdEncoder]).
   ApplicationBuilder withTeobiefyProfiles({
     Map<String, String> keys = const {},
     Map<String, String> signingKeys = const {},
@@ -174,6 +198,7 @@ extension TeobiefyProfilesApplicationBuilder on ApplicationBuilder {
     Map<String, String> requestProfiles = const {},
     TeobiefyProfile defaultResponse = TeobiefyProfile.plain,
     TeobiefyProfile defaultRequest = TeobiefyProfile.plain,
+    TeobiefyZstdEncoder zstdEncoder = TeobiefyCrypto.zstdFrame,
   }) => withConfig<TeobiefyProfilesConfig>(TeobiefyProfilesConfig.fromEnv)
       .withConfigCheck(TeobiefyProfilesConfig.check)
       .withBindings(
@@ -199,6 +224,7 @@ extension TeobiefyProfilesApplicationBuilder on ApplicationBuilder {
             replayStore: store.store.scope == StateScope.isolate
                 ? cache.store('process')
                 : store,
+            zstdEncoder: zstdEncoder,
           );
         }),
       )

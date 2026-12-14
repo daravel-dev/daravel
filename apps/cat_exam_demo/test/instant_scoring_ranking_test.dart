@@ -47,7 +47,7 @@ void main() {
     final budiLogin = await client.post(
       '/api/exam/verify',
       json: {
-        'nik': '3201011203950001',
+        'nik': '9900000000000001',
         'exam_number': 'TKA-2026-001',
         'device_id': 'pc_budi',
       },
@@ -92,14 +92,14 @@ void main() {
     expect(budiScores['tkp_max'], 25);
 
     // Verify candidate model status was updated to 'completed':
-    final budiModel = await Candidate.where('nik', '3201011203950001').first();
+    final budiModel = await Candidate.where('nik', '9900000000000001').first();
     expect(budiModel?.status, 'completed');
 
     // Logging in again as Budi immediately returns completed result:
     final budiReLogin = await client.post(
       '/api/exam/verify',
       json: {
-        'nik': '3201011203950001',
+        'nik': '9900000000000001',
         'exam_number': 'TKA-2026-001',
         'device_id': 'pc_budi',
       },
@@ -113,7 +113,7 @@ void main() {
     final sitiLogin = await client.post(
       '/api/exam/verify',
       json: {
-        'nik': '3201015508960002',
+        'nik': '9900000000000002',
         'exam_number': 'TKA-2026-002',
         'device_id': 'pc_siti',
       },
