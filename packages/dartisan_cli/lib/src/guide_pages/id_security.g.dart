@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/security.md`.
 const String pageIdSecurity =
-    r'''<!-- source: security.md sha256:cc1e059f6c53 -->
+    r'''<!-- source: security.md sha256:bd7f3e83f494 -->
 # Keamanan Sistem (Security Guide)
 
 Pelaporan kerentanan keamanan secara privat dijelaskan pada berkas

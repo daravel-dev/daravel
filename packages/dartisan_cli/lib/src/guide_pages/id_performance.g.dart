@@ -3,12 +3,11 @@
 
 /// `docs/guide/id/performance.md`.
 const String pageIdPerformance =
-    r'''<!-- source: performance.md sha256:2b167f518767 -->
+    r'''<!-- source: performance.md sha256:49595becac6c -->
 # Performa
 
-Daravel tidak membuat klaim performa tanpa angka yang bisa direproduksi
-(BLUEPRINT_V2 P10). Harness di `bench/` mem-build server secara AOT lalu
-mengukurnya:
+Daravel tidak membuat klaim performa tanpa angka yang bisa direproduksi.
+Harness di `bench/` mem-build server secara AOT lalu mengukurnya:
 
 ```bash
 cd bench

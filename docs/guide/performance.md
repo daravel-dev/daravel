@@ -1,8 +1,7 @@
 # Performance
 
-Daravel makes no performance claim without a reproducible number
-(BLUEPRINT_V2 P10). The harness in `bench/` builds the servers AOT and
-measures them:
+Daravel makes no performance claim without a reproducible number.
+The harness in `bench/` builds the servers AOT and measures them:
 
 ```bash
 cd bench
