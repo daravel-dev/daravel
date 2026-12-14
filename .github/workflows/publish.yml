@@ -225,10 +225,6 @@ jobs:
         if: needs.verify.outputs.daravel_mcp != 'published'
         working-directory: packages/daravel_mcp
         run: bash ../../tool/ci/pub_publish.sh
-      - name: daravel_relic_native
-        if: needs.verify.outputs.daravel_relic_native != 'published'
-        working-directory: packages/daravel_relic_native
-        run: bash ../../tool/ci/pub_publish.sh
       - name: daravel_lints_plugin
         if: needs.verify.outputs.daravel_lints_plugin != 'published'
         working-directory: packages/daravel_lints_plugin
@@ -240,4 +236,8 @@ jobs:
       - name: daravel_reverb
         if: needs.verify.outputs.daravel_reverb != 'published'
         working-directory: packages/daravel_reverb
+        run: bash ../../tool/ci/pub_publish.sh
+      - name: daravel_relic_native
+        if: needs.verify.outputs.daravel_relic_native != 'published'
+        working-directory: packages/daravel_relic_native
         run: bash ../../tool/ci/pub_publish.sh
