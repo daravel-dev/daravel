@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import 'support/engine.dart';
+
 import 'support/raw_exchange.dart';
 import 'support/write_outcome_app.dart';
 import 'support/write_outcome_process.dart';
@@ -73,6 +75,19 @@ enum As {
   /// `405` with `Allow`: no route of the path takes the method.
   notAllowed,
 }
+
+/// The methods relic_native takes; it answers others with a 400 of its own.
+const Set<String> standardMethods = {
+  'GET',
+  'HEAD',
+  'POST',
+  'PUT',
+  'DELETE',
+  'PATCH',
+  'OPTIONS',
+  'TRACE',
+  'CONNECT',
+};
 
 const Map<String, As> spellings = <String, As>{
   'GET': As.get,
@@ -159,6 +174,16 @@ void cells(Target Function() target) {
         As.notAllowed => 'answered 405 with Allow',
       };
       test('a method written $method x ${body.name}: $what', () async {
+        if (!standardMethods.contains(method)) {
+          if (dartIoOnly(
+                'relic_native takes the nine standard methods, in capitals, '
+                'only',
+              )
+              case final why?) {
+            markTestSkipped(why);
+            return;
+          }
+        }
         final answer = await answered(
           target(),
           '$method ${body.path}',
@@ -205,6 +230,13 @@ void cells(Target Function() target) {
 
   test('a method of 1000 characters is answered 405; the answer and the '
       'access line hold its first 32 characters', () async {
+    if (dartIoOnly(
+          'relic_native takes the nine standard methods, in capitals, only',
+        )
+        case final why?) {
+      markTestSkipped(why);
+      return;
+    }
     final answer = await answered(target(), '${'A' * 1000} /bytes', '/bytes');
     expect(answer.status, 405, reason: '$answer');
     final body = jsonDecode(utf8.decode(answer.body)) as Map<String, Object?>;
@@ -225,6 +257,13 @@ void cells(Target Function() target) {
   ]) {
     test('the line "$line" holds the first 32 characters of a method of '
         '1000', () async {
+      if (dartIoOnly(
+            'relic_native takes the nine standard methods, in capitals, only',
+          )
+          case final why?) {
+        markTestSkipped(why);
+        return;
+      }
       final answer = await exchange(
         target().port,
         '${'A' * 1000} /bytes',
@@ -261,6 +300,13 @@ void cells(Target Function() target) {
   for (final line in const [' /bytes', 'G(T /bytes']) {
     test('the request line "$line", whose method is no token, gets no answer '
         'and its connection is closed', () async {
+      if (dartIoOnly(
+            'relic_native answers a request it cannot parse with its own empty 400',
+          )
+          case final why?) {
+        markTestSkipped(why);
+        return;
+      }
       final answer = await exchange(target().port, line, untilClosed: true);
       expect(answer.timedOut, isFalse);
       expect(answer.status, isNull, reason: '$answer');
@@ -355,7 +401,7 @@ void main() {
       expect(await server.ended(), 0, reason: '${server.errorOutput}');
       expect('${server.errorOutput}', isEmpty);
     });
-  });
+  }, skip: dartIoOnly('a server process of its own registers no other engine'));
 
   test('a method in a text is its first 32 characters and a mark when it is '
       'longer', () {
@@ -368,6 +414,11 @@ void main() {
 
   test('a request refused under load is logged with the first 32 characters '
       'of its method', () async {
+    if (dartIoOnly('load shedding is not applied on this engine yet (#753)')
+        case final why?) {
+      markTestSkipped(why);
+      return;
+    }
     final gate = Completer<void>();
     final logs = MemoryHandler();
     final app = Application.configure(basePath: Directory.systemTemp.path)

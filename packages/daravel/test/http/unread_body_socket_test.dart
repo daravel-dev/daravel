@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import '../http/support/engine.dart';
+
 /// A request whose body nothing reads (a 404, a 401 from middleware, a
 /// 413 from the declared length, a handler that ignores it) is answered
 /// without waiting for that body (#144). `dart:io` reads such a body in
@@ -103,6 +105,13 @@ void main() {
   });
 
   test('a handler that ignores a stalled body answers at once', () async {
+    if (dartIoOnly(
+          'relic_native reads a body up to 1 MiB before the request reaches the route',
+        )
+        case final why?) {
+      markTestSkipped(why);
+      return;
+    }
     final engine = await serve();
     final socket = await stalledPost(engine, '/ignore', declared: 1 << 20);
     final reply = await readUntilClosed(socket);
@@ -112,6 +121,13 @@ void main() {
   });
 
   test('a small stalled body is waited for briefly, then closed', () async {
+    if (dartIoOnly(
+          'relic_native reads a body up to 1 MiB before the request reaches the route',
+        )
+        case final why?) {
+      markTestSkipped(why);
+      return;
+    }
     final engine = await serve();
     final socket = await stalledPost(engine, '/missing', declared: 100);
     // After ServerEngine.unreadBodyDrainTimeout (1 s); without the fix the
@@ -176,6 +192,11 @@ void main() {
   });
 
   test('a shed POST is refused without waiting for its body', () async {
+    if (dartIoOnly('load shedding is not applied on this engine yet (#753)')
+        case final why?) {
+      markTestSkipped(why);
+      return;
+    }
     final engine = await serve(maxInFlight: 1);
     final client = HttpClient();
     addTearDown(() => client.close(force: true));

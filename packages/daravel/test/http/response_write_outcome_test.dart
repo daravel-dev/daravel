@@ -10,6 +10,7 @@ import 'package:test/test.dart';
 import 'support/raw_exchange.dart';
 import 'support/write_outcome_app.dart';
 import 'support/write_outcome_process.dart';
+import 'support/engine.dart';
 
 /// A response that cannot be written whole is a failed write of its
 /// request and nothing else: logged once (`Failed to write response`),
@@ -437,6 +438,20 @@ Future<Map<String, Object?>> settled(
 List<List<Object?>> logsOf(Map<String, Object?> stats) =>
     (stats['logs']! as List<Object?>).cast<List<Object?>>();
 
+/// The cases another engine answers otherwise, and why (#762).
+const Map<String, String> onlyDartIo = {
+  'a method written head, sent to the upstream as a GET':
+      'relic_native takes the nine standard methods, in capitals, only',
+  'a response written to the connection itself, its client gone (a request '
+          'body with a length)':
+      'relic_native reads a body up to 1 MiB before the request reaches the route',
+  'a short stream answering a request whose body nothing read': 'relic_native reads a body up to 1 MiB before the request reaches the route',
+  'HEAD of bytes, to a request that owes a body': 'relic_native reads a body up to 1 MiB before the request reaches the route',
+  'bytes to a client that resets the connection':
+      'relic_native takes a response held in memory whole: its request is '
+      'over before its client has read it',
+};
+
 /// What the kernel holds for a client that stopped reading, measured once.
 final Future<int> held = heldForPausedClient(WriteOutcomeApp.big);
 
@@ -612,6 +627,10 @@ void handshakes(Target Function() target) {
   ];
 
   test('a handshake that cannot be upgraded is answered 400', () async {
+    if (dartIoOnly('WebSockets are served by dart:io only') case final why?) {
+      markTestSkipped(why);
+      return;
+    }
     final answer = await exchange(
       target().port,
       'GET /ws',
@@ -805,6 +824,11 @@ void connections(Target Function() target) {
 
   test('a connection answered 204 goes on: the request after it on the same '
       'connection is answered', () async {
+    if (dartIoOnly('relic_native adds a Date field to every response')
+        case final why?) {
+      markTestSkipped(why);
+      return;
+    }
     final both = await exchange(
       target().port,
       'GET /no-content',
@@ -852,7 +876,14 @@ void main() {
     });
 
     for (final c in cases) {
-      test(c.name, () => check(target, c));
+      test(
+        c.name,
+        () => check(target, c),
+        skip: switch (onlyDartIo[c.name]) {
+          final why? => dartIoOnly(why),
+          null => null,
+        },
+      );
     }
 
     handshakes(() => target);
@@ -896,7 +927,14 @@ void main() {
     tearDownAll(() async => process?.dispose());
 
     for (final c in cases) {
-      test(c.name, () => check(target, c));
+      test(
+        c.name,
+        () => check(target, c),
+        skip: switch (onlyDartIo[c.name]) {
+          final why? => dartIoOnly(why),
+          null => null,
+        },
+      );
     }
 
     handshakes(() => target);
@@ -918,7 +956,7 @@ void main() {
         isEmpty,
       );
     });
-  });
+  }, skip: dartIoOnly('a server process of its own registers no other engine'));
 
   test('a port that is taken makes start() throw, to its caller', () async {
     final taken = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);

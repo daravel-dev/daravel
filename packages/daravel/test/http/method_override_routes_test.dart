@@ -7,6 +7,8 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel_test/daravel_test.dart';
 import 'package:test/test.dart';
 
+import '../http/support/engine.dart';
+
 /// Reads the body before routing, as the global middleware may.
 final class _EarlyReader implements Middleware {
   const _EarlyReader();
@@ -335,6 +337,13 @@ void main() {
       'parsed for its _method: over the limit, too slow, or dropped, '
       'the temporary files go',
       () => inTemp(() async {
+        if (dartIoOnly(
+              'relic_native reads a body up to 1 MiB before the request reaches the route',
+            )
+            case final why?) {
+          markTestSkipped(why);
+          return;
+        }
         await start();
         // Over the loosest limit of /both (256 KiB): refused while parsing.
         expect(

@@ -5,9 +5,18 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import 'support/engine.dart';
+
 void main() {
   for (final shed in [true, false]) {
     test('draining responses close their connections, shed=$shed', () async {
+      if (shed) {
+        if (dartIoOnly('load shedding is not applied on this engine yet (#753)')
+            case final why?) {
+          markTestSkipped(why);
+          return;
+        }
+      }
       final entered = Completer<void>();
       final release = Completer<void>();
       final app = Application.configure(basePath: Directory.systemTemp.path)

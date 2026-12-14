@@ -5,6 +5,8 @@ import 'dart:typed_data';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import '../http/support/engine.dart';
+
 void main() {
   test('uploads stream from a real socket to temporary files', () async {
     final base = Directory.systemTemp.createTempSync('daravel_socket_upload');
@@ -149,6 +151,13 @@ void main() {
     });
 
     test('a client that drops inside a file frees its slot', () async {
+      if (dartIoOnly(
+            'relic_native reads a body up to 1 MiB before the request reaches the route',
+          )
+          case final why?) {
+        markTestSkipped(why);
+        return;
+      }
       final socket = await Socket.connect('127.0.0.1', engine.port!);
       socket
         ..write(

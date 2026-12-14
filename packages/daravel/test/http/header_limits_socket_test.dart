@@ -6,6 +6,8 @@ import 'dart:typed_data';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import '../http/support/engine.dart';
+
 /// Request header limits (`HTTP_MAX_HEADER_BYTES`,
 /// `HTTP_MAX_HEADER_LINE_BYTES`, `HTTP_MAX_HEADERS`): above any of them
 /// the engine answers 431 before routing, for a WebSocket handshake too.
@@ -129,6 +131,13 @@ void main() {
   });
 
   test('the default line limit refuses one header above 16 KiB', () async {
+    if (dartIoOnly(
+          'relic_native refuses a request head over 16 KiB or 128 header fields itself (431)',
+        )
+        case final why?) {
+      markTestSkipped(why);
+      return;
+    }
     final engine = await serve(options());
     expect(status(await send(engine, [('x-pad', 'p' * (16 * 1024 - 5))])), 200);
     expect(status(await send(engine, [('x-pad', 'p' * (16 * 1024 - 4))])), 431);
@@ -145,6 +154,13 @@ void main() {
   });
 
   test('null limits (HTTP_MAX_HEADER_*=0) turn the checks off', () async {
+    if (dartIoOnly(
+          'relic_native refuses a request head over 16 KiB or 128 header fields itself (431)',
+        )
+        case final why?) {
+      markTestSkipped(why);
+      return;
+    }
     final engine = await serve(
       ServeOptions.fromEnv(
         Env.fromMap({
@@ -193,6 +209,10 @@ void main() {
 
   test('a WebSocket handshake above the limit is refused before the '
       'upgrade', () async {
+    if (dartIoOnly('WebSockets are served by dart:io only') case final why?) {
+      markTestSkipped(why);
+      return;
+    }
     final engine = await serve(options(maxHeaderLineBytes: 100));
     final handshake = [
       ('upgrade', 'websocket'),
