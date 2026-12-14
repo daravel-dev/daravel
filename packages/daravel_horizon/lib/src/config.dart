@@ -184,6 +184,7 @@ final class HorizonConfig implements ConfigSection {
     this.fastTermination = false,
     this.memoryLimit = 0,
     this.killGrace = const Duration(seconds: 10),
+    this.shutdownTimeout = const Duration(seconds: 30),
     this.heartbeat = const Duration(seconds: 1),
     this.ewmaAlpha = 0.3,
     this.jobsPerProcess = 100,
@@ -217,6 +218,9 @@ final class HorizonConfig implements ConfigSection {
     fastTermination: env.boolean('HORIZON_FAST_TERMINATION', false),
     memoryLimit: env.integer('HORIZON_MEMORY_LIMIT', 0),
     killGrace: Duration(seconds: env.integer('HORIZON_KILL_GRACE', 10)),
+    shutdownTimeout: Duration(
+      seconds: env.integer('HORIZON_SHUTDOWN_TIMEOUT', 30),
+    ),
     heartbeat: Duration(
       milliseconds: env.integer('HORIZON_HEARTBEAT_MS', 1000),
     ),
@@ -301,6 +305,23 @@ final class HorizonConfig implements ConfigSection {
   /// comes at the latest one heartbeat (at least a second) before
   /// `QUEUE_RETRY_AFTER`, after which another worker may take the job.
   final Duration killGrace;
+
+  /// How long `dartisan horizon` waits, on SIGTERM, SIGINT or
+  /// `horizon:terminate`, for its workers to finish their jobs
+  /// (`HORIZON_SHUTDOWN_TIMEOUT`, whole seconds, 30 by default; 0 waits for
+  /// none). A worker still running a job then is killed, and its job made
+  /// available again at once, its attempt counted: with tries left it runs
+  /// again, otherwise it fails with `MaxAttemptsExceededException`, as
+  /// after a lease kill or a crash. Set it below the grace period of the
+  /// process manager (Kubernetes `terminationGracePeriodSeconds`, systemd
+  /// `TimeoutStopSec`), which kills the process past it.
+  ///
+  /// Laravel Horizon has no such setting: its master waits for the longest
+  /// supervisor `timeout`. The workers of Horizon embedded in the server
+  /// (`serve --embed-worker=horizon`) get three quarters of the server's
+  /// `SHUTDOWN_TIMEOUT` instead; after a kill that left database locks
+  /// (exit 75), the command waits [killGrace].
+  final Duration shutdownTimeout;
 
   /// How often workers report to the supervisor (`HORIZON_HEARTBEAT_MS`).
   /// An idle worker silent for three heartbeats beyond the next is killed
@@ -520,6 +541,7 @@ final class HorizonConfig implements ConfigSection {
     'fast_termination': fastTermination,
     'memory_limit': memoryLimit,
     'kill_grace': killGrace.inSeconds,
+    'shutdown_timeout': shutdownTimeout.inSeconds,
     'heartbeat_ms': heartbeat.inMilliseconds,
     'ewma_alpha': ewmaAlpha,
     'jobs_per_process': jobsPerProcess,
@@ -637,6 +659,16 @@ final class HorizonConfig implements ConfigSection {
           ConfigIssueLevel.error,
           'HORIZON_STORE_MAX_PER_STATUS=${horizon.storeMaxPerStatus}: the '
           'redis store lists at least one job per status.',
+        ),
+      );
+    }
+    if (horizon.shutdownTimeout.isNegative) {
+      issues.add(
+        ConfigIssue(
+          ConfigIssueLevel.error,
+          'HORIZON_SHUTDOWN_TIMEOUT=${horizon.shutdownTimeout.inSeconds}: '
+          'the seconds Horizon waits for its workers to stop must be 0 or '
+          'more (30 by default).',
         ),
       );
     }
