@@ -772,7 +772,7 @@ final class Generator {
       file,
       paths.migrationsRegistry,
       RegistryPatcher.template(
-        header: '// Migration registry (explicit, AOT-friendly). See BLUEPRINT_V2 ADR-002.',
+        header: '// Migration registry (explicit, AOT-friendly).',
         listType: 'Migration',
         listName: 'migrations',
       ),

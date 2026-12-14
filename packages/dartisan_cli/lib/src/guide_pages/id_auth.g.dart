@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/auth.md`.
-const String pageIdAuth = r'''<!-- source: auth.md sha256:15d9bdf3b150 -->
+const String pageIdAuth = r'''<!-- source: auth.md sha256:1a964f986842 -->
 # Autentikasi dan otorisasi
 
 Guard didaftarkan di `bootstrap/app.dart`:
@@ -241,6 +241,11 @@ password yang ada tetap valid, sementara `Hash.needsRehash` dan
 selama aplikasi Laravel berbagi tabel users: secara default Laravel hanya
 memverifikasi bcrypt.
 
+Dengan `APP_ENV=testing`, cost yang tidak diatur lewat variabel diturunkan,
+agar suite test tetap cepat: `BCRYPT_ROUNDS` 4 (nilai yang diatur
+`phpunit.xml` Laravel), `ARGON_MEMORY` 1024 (KiB), `ARGON_TIME` 1, dan
+`PBKDF2_ITERATIONS` 1000.
+
 Satu batas berlaku untuk hash argon2id yang tersimpan: hash yang menyebut
 memory lebih dari 256 MiB, atau lebih dari `ARGON_MEMORY` bila nilai itu
 lebih besar, tidak dibaca. Login-nya gagal dan sebuah warning mencatatnya
@@ -274,6 +279,9 @@ sekitar 1,5 kali lebih lambat. Keduanya membaca hash `$2a$`, `$2b$`, dan
 adalah `APP_CIPHER`: `AES-256-CBC` (default, seperti Laravel;
 encrypt-then-MAC dengan HMAC-SHA256) atau `AES-256-GCM`. Pakai nilai yang
 sama dengan aplikasi Laravel mana pun yang berbagi data dengan Anda.
+Dekripsi membaca cipher dari payload-nya (`tag` yang tidak kosong berarti
+GCM), sehingga payload berbentuk mana pun bisa didekripsi, apa pun nilai
+`APP_CIPHER`.
 `APP_PREVIOUS_KEYS` memungkinkan rotasi kunci. Kode Anda sendiri yang
 menandatangani dengan kunci itu (HMAC untuk kode atau token) membacanya
 sebagai `Config.get<String>('app.key')` (`AppConfig.appKey`) atau

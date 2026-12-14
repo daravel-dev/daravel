@@ -1,4 +1,4 @@
-<!-- source: horizon.md sha256:21db720a1d2e -->
+<!-- source: horizon.md sha256:cd202523731a -->
 # Horizon (daravel_horizon)
 
 `daravel_horizon` menjalankan queue worker di bawah supervisor, seperti
@@ -350,6 +350,18 @@ batasan yang diketahui.
 | Worker jatuh sendiri saat menjalankan job | Diganti | Langsung tersedia lagi. Job yang melakukannya `HORIZON_QUARANTINE_AFTER` kali dipindahkan ke `failed_jobs` dengan `JobQuarantinedException` dan keluar dari queue-nya; `queue:retry` menjalankannya lagi |
 | Proses melewati `HORIZON_MEMORY_LIMIT` | Diminta berhenti, dan diganti setelah ia keluar | Diselesaikan |
 | Horizon berhenti, dan job masih berjalan saat `HORIZON_SHUTDOWN_TIMEOUT` (atau, bila di-embed, tiga perempat `SHUTDOWN_TIMEOUT`) (alasan `shutdown`) | Dibunuh, tidak diganti | Langsung tersedia lagi, percobaannya tetap dihitung; tidak pernah dihitung untuk `HORIZON_QUARANTINE_AFTER`. Job yang tinggal satu heartbeat dari `retry_after`, yang sudah di-reserve tetapi belum dilaporkan, atau milik worker yang keluarnya tidak terdengar dalam satu detik, kembali setelah `retry_after` |
+
+"Langsung tersedia lagi" hanya berlaku selama job itu masih reservation
+yang dipegang worker tersebut. Master mengembalikannya dengan attempt yang
+terakhir dilaporkan worker, dan queue memory, database, serta Redis
+memeriksanya (`AttemptReclaimableQueueDriver`): job yang sudah lepas dari
+worker sesaat sebelum worker itu mati (di-release, atau gagal dengan sisa
+tries) dan sejak itu di-reserve worker lain tetap dipegang worker lain itu,
+dan master mencatat di log bahwa job itu bukan lagi reservation worker yang
+dibunuh. Queue driver buatan sendiri yang hanya mengimplementasikan
+`ReclaimableQueueDriver` di-reclaim berdasarkan id, seperti sebelumnya.
+Laravel Horizon tidak mengembalikan job: di sana job milik worker yang
+dibunuh menunggu `retry_after`.
 
 Pada supervisor dengan `balance` `off` atau `simple`, pengganti worker
 yang dibunuh atau jatuh berjalan setelah jeda: sebanyak detik jumlah worker

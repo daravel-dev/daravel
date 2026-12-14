@@ -152,6 +152,17 @@ abstract class QueryGrammar {
   @internal
   String caseSensitiveLikePattern(String pattern) => pattern;
 
+  /// The left side of a case-insensitive `whereLike`, from the wrapped
+  /// [column]: `LOWER(column)`, compared with the pattern
+  /// [caseInsensitiveLikePattern] lowers.
+  @internal
+  String caseInsensitiveLikeColumn(String column) => 'LOWER($column)';
+
+  /// [pattern] as the binding of a case-insensitive `whereLike`: in lower
+  /// case here.
+  @internal
+  String caseInsensitiveLikePattern(String pattern) => pattern.toLowerCase();
+
   /// Reads a JSON path as text.
   String jsonSelector(String column, List<String> path);
 
@@ -585,6 +596,20 @@ final class SqliteQueryGrammar extends QueryGrammar {
       _ => '?',
     },
   );
+
+  /// The [column] as given, as Laravel 12 and 13 write a case-insensitive
+  /// `whereLike` on SQLite: plain `LIKE`, which ignores the case of the
+  /// ASCII letters `A` to `Z` only. SQLite's `LOWER()` folds the same
+  /// letters, so lowering the pattern in Dart (which folds `É` to `é`)
+  /// would stop a value with `É` from matching itself (#755).
+  @internal
+  @override
+  String caseInsensitiveLikeColumn(String column) => column;
+
+  /// [pattern] as given (see [caseInsensitiveLikeColumn]).
+  @internal
+  @override
+  String caseInsensitiveLikePattern(String pattern) => pattern;
 
   @override
   String jsonSelector(String column, List<String> path) =>

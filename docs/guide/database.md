@@ -923,14 +923,31 @@ final same = await Post.query()
 ## Matching a pattern
 
 `whereLike(column, pattern)` keeps the rows whose column matches a `LIKE`
-pattern (`%` for any text, `_` for one character) and ignores letter case:
-it compares `LOWER(column)` with the pattern in lower case. On SQLite,
-`LOWER()` lowers only the ASCII letters `A` to `Z`, while the pattern is
-lowered in full, so a capital outside ASCII in the column is matched only
-by `%` or `_`, never by a letter: the row `'Élan'` is found by `'%lan'` or
-`'_lan'` but not by `whereLike('name', 'Élan')`, `'élan'` or `'Él%'`, while
-the row `'élan'` is found by `'Élan'` and `'élan'`. `whereNotLike` keeps the other rows whose column is not `NULL`: a
-`NULL` column matches neither form (nor `GLOB`). `orWhereLike` and
+pattern (`%` for any text, `_` for one character) and ignores letter case,
+as far as the database folds it:
+
+| Database | SQL | Letters whose case is ignored |
+| :-- | :-- | :-- |
+| PostgreSQL, MySQL, MariaDB | `LOWER(column) LIKE`, with the pattern in lower case | those the database's `LOWER()` folds |
+| SQLite | `LIKE`, with the pattern as given | only `A` to `Z` |
+
+On SQLite this is what Laravel 12 and 13 write. SQLite's built-in `LIKE`
+folds only ASCII letters, so `É` and `é` are different letters there: of
+the rows `'Élan'` and `'élan'`, `whereLike('name', '%LAN')` finds both,
+`'Élan'` and `'Él%'` find only `'Élan'`, and `'élan'` finds only `'élan'`.
+A value always matches a pattern equal to itself. Daravel does not fold
+other letters on SQLite: a search there that must ignore case outside
+ASCII needs a column that the application keeps in lower case, searched
+with a pattern it lowers too. A connection that sets
+`PRAGMA case_sensitive_like = ON` makes this form compare ASCII case too. Up to Daravel 1.28, SQLite compared `LOWER(column)`
+with the pattern lowered in Dart, and `LOWER()` there leaves `É` as it is,
+so a value with a capital outside ASCII never matched itself.
+PostgreSQL keeps `LOWER()` (Laravel writes `ilike` there); with the `C`
+collation, its `LOWER()` also folds only `A` to `Z`, so there a value with
+a capital outside ASCII does not match itself either.
+
+`whereNotLike` keeps the other rows whose column is not `NULL`: a `NULL`
+column matches neither form (nor `GLOB`). `orWhereLike` and
 `orWhereNotLike` join with `OR`, on `DB.table(...)` and on model queries,
 as in Laravel.
 

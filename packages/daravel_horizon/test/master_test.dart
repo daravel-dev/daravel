@@ -604,6 +604,46 @@ void main() {
   );
 
   test(
+    'a killed worker\'s job reserved again by another worker before the '
+    'hand-back stays with that worker: the master reclaims by the attempt '
+    'the killed worker reported (#746)',
+    timeout: const Timeout(Duration(minutes: 2)),
+    () async {
+      await app.run(
+        () => Queue.push(const Hang('raced', ms: 30000), queue: 'a'),
+      );
+      _RacingDriver? racing;
+      final m = master(
+        plan(timeout: const Duration(seconds: 60)),
+        wrap: (queue) => racing ??= _RacingDriver(
+          queue,
+          // The job left the worker just before the kill and another
+          // worker reserved it: attempts + 1, reserved now.
+          reserveAgain: (id) => app.run(
+            () => DB.table('jobs').where('id', id).update({
+              'attempts': 2,
+              'reserved_at': DateTime.now().millisecondsSinceEpoch ~/ 1000,
+            }),
+          ),
+        ),
+      );
+      addTearDown(() => m.stop(timeout: const Duration(seconds: 20)));
+      await m.start();
+      await until(
+        () => m.workers('s').any((w) => w.busy),
+        'the job running',
+        diagnose: () => diagnosis(m, 's', const {}),
+      );
+      await m.stop(timeout: const Duration(seconds: 1));
+      expect(eventsNamed('WorkerKilled').single['reason'], 'shutdown');
+      expect(racing!.reclaims, ['attempts 1']);
+      final row = (await app.run(() => DB.table('jobs').get())).single;
+      expect(row['reserved_at'], isNotNull, reason: 'still the second one\'s');
+      expect(row['attempts'], 2);
+    },
+  );
+
+  test(
     'a worker reports when a job leaves it, not only at its next heartbeat: '
     'the master sees it idle at once',
     timeout: const Timeout(Duration(minutes: 2)),
@@ -1534,6 +1574,82 @@ final class _WatchingDriver
     await Future<void>.delayed(const Duration(milliseconds: 100));
     handlerAliveAtReclaim.add(stamp() != before);
     return (inner as ReclaimableQueueDriver).reclaim(queue, jobId);
+  }
+
+  @override
+  Duration get retryAfter => (inner as ReservingQueueDriver).retryAfter;
+
+  @override
+  Future<void> touch(QueuedJob job) =>
+      (inner as ReservingQueueDriver).touch(job);
+
+  @override
+  String get name => inner.name;
+
+  @override
+  StateScope get scope => inner.scope;
+
+  @override
+  Future<Object> push(
+    JobPayload payload, {
+    required String queue,
+    Duration? delay,
+  }) => inner.push(payload, queue: queue, delay: delay);
+
+  @override
+  Future<QueuedJob?> pop(String queue) => inner.pop(queue);
+
+  @override
+  Future<void> release(QueuedJob job, Duration delay) =>
+      inner.release(job, delay);
+
+  @override
+  Future<void> delete(QueuedJob job) => inner.delete(job);
+
+  @override
+  Future<int> size(String queue) => inner.size(queue);
+
+  @override
+  Future<Duration?> oldestWait(String queue) => inner.oldestWait(queue);
+
+  @override
+  Future<int> clear(String queue) => inner.clear(queue);
+}
+
+/// The database queue as the master sees it, with the reclaim that checks
+/// the attempt ([AttemptReclaimableQueueDriver]): before each reclaim it
+/// runs [reserveAgain], as when another worker reserved the job since, and
+/// notes which form the master called.
+final class _RacingDriver
+    implements ReservingQueueDriver, AttemptReclaimableQueueDriver {
+  _RacingDriver(this.inner, {required this.reserveAgain});
+
+  final QueueDriver inner;
+
+  final Future<void> Function(Object jobId) reserveAgain;
+
+  /// `id only` or `attempts N`, one per reclaim.
+  final List<String> reclaims = [];
+
+  AttemptReclaimableQueueDriver get _reclaimable =>
+      inner as AttemptReclaimableQueueDriver;
+
+  @override
+  Future<bool> reclaim(String queue, Object jobId) async {
+    reclaims.add('id only');
+    await reserveAgain(jobId);
+    return _reclaimable.reclaim(queue, jobId);
+  }
+
+  @override
+  Future<bool> reclaimReservation(
+    String queue,
+    Object jobId, {
+    required int attempts,
+  }) async {
+    reclaims.add('attempts $attempts');
+    await reserveAgain(jobId);
+    return _reclaimable.reclaimReservation(queue, jobId, attempts: attempts);
   }
 
   @override

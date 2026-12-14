@@ -227,6 +227,15 @@ production with `APP_ISOLATES` greater than 1
 ([why](database.md#sqlite-or-postgresql)). Sizing isolates, connections and
 limits is in [Operations](operations.md).
 
+The server starts serving once every worker is ready. A worker that
+reports an error, exits, or is not ready within 30 seconds fails the
+start, and the workers already ready are stopped. A worker that exits
+unexpectedly later is started again after 1 second, then after 2, 4 and
+8 seconds as such exits add up within one minute. The fifth unexpected
+exit within a minute is a crash loop: the server shuts down, and
+`Application.serveWith` returns exit code 1, which the generated
+`bin/server.dart` sets as the exit code of the process.
+
 ### Isolates that run at the same time
 
 The isolates of one process are one group for the Dart VM: the main

@@ -31,8 +31,8 @@ abstract final class HorizonSignals {
     ttl: ttl,
   );
 
-  /// Removes the mark on job [uuid] (the job was no longer reserved, so
-  /// there is nothing to fail).
+  /// Removes the mark on job [uuid] (the job was no longer reserved, or
+  /// was reserved again by another worker, so there is nothing to fail).
   static Future<bool> unmarkTimedOut(CacheRepository store, String uuid) =>
       store.store.forget(timedOutKey(uuid));
 

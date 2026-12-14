@@ -720,7 +720,7 @@ created lib/app/http/resources/post_resource.dart
 - **Request lifecycle.** Global middleware → radix-tree routing → route model binding → route
   middleware → handler → automatic response conversion, then a terminate phase after the response
   is written. `404`, `405` (with `Allow`), `HEAD` and `OPTIONS` behave exactly like Laravel.
-- **State scopes (ADR-003).** Every store declares `isolate`, `process` or `cluster` scope. Rate
+- **State scopes ([Architecture](docs/guide/architecture.md#concurrency)).** Every store declares `isolate`, `process` or `cluster` scope. Rate
   limits default to `process` and are served by the coordinator in the main isolate, so
   `throttle:60,1` means 60 per minute for the whole server, not 60 per worker. Locks and cached values are
   those of their cache store: each worker's own on the default `memory` store, the server's
@@ -755,8 +755,9 @@ and the generated [Laravel ⇄ Daravel parity table](docs/guide/parity.md).
 
 The design is documented before it is built. Architecture, module specifications and the
 slice-by-slice plan live in maintainer blueprints, with decisions recorded as binding ADRs. Code comments refer to them as `BLUEPRINT_V2 §…` and
-`ADR-…`. The decisions the runtime depends on most (state scopes, the supervisor and its workers,
-the Laravel coexistence defaults) are written up in [`docs/adr`](docs/adr/README.md).
+`ADR-…`. The design decisions are kept in the maintainer's design records, which are not public.
+What an application can observe of them (state scopes, the supervisor and its workers, the Laravel
+coexistence defaults, the deliberate differences from Laravel) is in the [guide](docs/guide/index.md).
 
 ## Brand
 

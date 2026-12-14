@@ -221,6 +221,11 @@ existing password valid while `Hash.needsRehash` and
 `rehashPasswordIfRequired` upgrade hashes at login. Keep bcrypt while a
 Laravel app shares the users table: Laravel verifies only bcrypt by default.
 
+Under `APP_ENV=testing` the costs a variable does not set are lowered, so
+test suites stay fast: `BCRYPT_ROUNDS` 4 (the value Laravel's
+`phpunit.xml` sets), `ARGON_MEMORY` 1024 (KiB), `ARGON_TIME` 1 and
+`PBKDF2_ITERATIONS` 1000.
+
 One bound applies to stored argon2id hashes: a hash that names more memory
 than 256 MiB, or than `ARGON_MEMORY` when that is more, is not read. The
 login fails and a warning says so (at most one a minute). Raising
@@ -251,6 +256,8 @@ gives the same hashes about 1.5 times slower. Both read `$2a$`, `$2b$` and
 `APP_CIPHER`: `AES-256-CBC` (the default, like Laravel; encrypt-then-MAC
 with HMAC-SHA256) or `AES-256-GCM`. Use the same value as any Laravel app
 you share data with.
+Decryption reads the cipher from the payload (a non-empty `tag` is GCM),
+so a payload of either shape decrypts whichever `APP_CIPHER` is set.
 `APP_PREVIOUS_KEYS` enables key rotation. Code of your own that signs with
 the key (HMACs of codes or tokens) reads it as
 `Config.get<String>('app.key')` (`AppConfig.appKey`) or `env('APP_KEY')`,
