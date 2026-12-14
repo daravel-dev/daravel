@@ -1,4 +1,4 @@
-<!-- source: database.md sha256:7d49ee275920 -->
+<!-- source: database.md sha256:99879f986b64 -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -940,15 +940,34 @@ final same = await Post.query()
 
 `whereLike(column, pattern)` menyimpan baris yang kolomnya cocok dengan pola
 `LIKE` (`%` untuk teks apa pun, `_` untuk satu karakter) dan mengabaikan
-huruf besar-kecil: ia membandingkan `LOWER(column)` dengan pola dalam huruf
-kecil. Di SQLite, `LOWER()` hanya mengubah huruf ASCII `A` sampai `Z` ke
-huruf kecil, sedangkan polanya diubah ke huruf kecil seluruhnya, jadi huruf
-kapital di luar ASCII di kolom hanya cocok dengan `%` atau `_`, tidak pernah
-dengan huruf: baris `'Élan'` ditemukan oleh `'%lan'` atau `'_lan'` tetapi
-tidak oleh `whereLike('name', 'Élan')`, `'élan'`, maupun `'Él%'`, sedangkan
-baris `'élan'` ditemukan oleh `'Élan'` dan `'élan'`. `whereNotLike`
-menyimpan baris lain yang kolomnya bukan `NULL`: kolom `NULL` tidak cocok
-dengan bentuk mana pun (begitu juga `GLOB`). `orWhereLike` dan
+huruf besar-kecil, sejauh database melipatnya:
+
+| Database | SQL | Huruf yang besar-kecilnya diabaikan |
+| :-- | :-- | :-- |
+| PostgreSQL, MySQL, MariaDB | `LOWER(column) LIKE`, dengan pola dalam huruf kecil | huruf yang dilipat oleh `LOWER()` milik database |
+| SQLite | `LIKE`, dengan pola apa adanya | hanya `A` sampai `Z` |
+
+Di SQLite inilah yang ditulis Laravel 12 dan 13. `LIKE` bawaan SQLite hanya
+melipat huruf ASCII, jadi `É` dan `é` adalah huruf yang berbeda di sana:
+dari baris `'Élan'` dan `'élan'`, `whereLike('name', '%LAN')` menemukan
+keduanya, `'Élan'` dan `'Él%'` hanya menemukan `'Élan'`, dan `'élan'` hanya
+menemukan `'élan'`. Sebuah nilai selalu cocok dengan pola yang sama dengan
+dirinya sendiri. Daravel tidak melipat huruf lain di SQLite: pencarian di
+sana yang harus mengabaikan huruf besar-kecil di luar ASCII memerlukan kolom
+yang dijaga aplikasi dalam huruf kecil, dicari dengan pola yang juga
+diubahnya ke huruf kecil. Koneksi yang menyetel
+`PRAGMA case_sensitive_like = ON` membuat bentuk ini juga membedakan huruf
+besar-kecil ASCII. Sampai Daravel 1.28, SQLite membandingkan
+`LOWER(column)` dengan pola yang diubah ke huruf kecil di Dart, dan
+`LOWER()` di sana membiarkan `É` apa adanya, jadi nilai dengan huruf kapital
+di luar ASCII tidak pernah cocok dengan dirinya sendiri.
+PostgreSQL tetap memakai `LOWER()` (Laravel menulis `ilike` di sana);
+dengan collation `C`, `LOWER()`-nya juga hanya melipat `A` sampai `Z`, jadi
+di sana nilai dengan huruf kapital di luar ASCII juga tidak cocok dengan
+dirinya sendiri.
+
+`whereNotLike` menyimpan baris lain yang kolomnya bukan `NULL`: kolom `NULL`
+tidak cocok dengan bentuk mana pun (begitu juga `GLOB`). `orWhereLike` dan
 `orWhereNotLike` menggabungkan dengan `OR`, pada `DB.table(...)` dan pada
 query model, seperti di Laravel.
 
