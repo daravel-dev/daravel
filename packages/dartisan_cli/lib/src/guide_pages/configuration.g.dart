@@ -121,6 +121,7 @@ frozen after boot.
 | `APP_HOST`, `APP_PORT`, `PORT` | `127.0.0.1`, `8000` | Server address; `PORT` for container platforms |
 | `APP_ISOLATES` | `1` | HTTP worker isolates ([Operations](operations.md#isolates)) |
 | `APP_PROCESSES` | `1` | Server processes on consecutive ports behind a proxy ([Deployment](deployment.md#several-processes)); needs shared stores or `APP_PROCESSES_ALLOW_UNSHARED_STATE` |
+| `APP_MAINTENANCE_DRIVER`, `APP_MAINTENANCE_STORE` | `file`, `CACHE_STORE` | Where `dartisan down` keeps maintenance mode: `file` (`storage/framework/down`) or `cache`, the `APP_MAINTENANCE_STORE` cache store that several servers share ([Deployment](deployment.md#several-servers)); unset or empty, the store is `CACHE_STORE` (Laravel's skeleton falls back to `database`). Another driver, or an unknown store with `cache`, fails the boot |
 | `SESSION_DRIVER`, `SESSION_LIFETIME`, `SESSION_COOKIE` | `file`, `120`, `<app>_session` | Sessions, encrypted cookies and CSRF, with `daravel_session` ([Sessions](sessions.md)) |
 | `COMPAT_LARAVEL_VERSION` | `12` | The Laravel major (8 to 13) whose error and validation bodies the app answers with ([Laravel coexistence](laravel-coexistence.md#older-laravel-versions)) |
 | `DB_CONNECTION`, `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD` | `sqlite` | `sqlite`, `pgsql`, `mysql` or `mariadb` (a path in `DB_HOST` is a PostgreSQL Unix socket) |
