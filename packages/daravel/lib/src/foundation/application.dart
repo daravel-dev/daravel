@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
+import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 
 import 'clock.dart';
@@ -206,6 +207,13 @@ final class Application {
 
   /// The running server engine, if any.
   ServerEngine? get engine => _engine;
+
+  /// The prefixes the broadcasting HTTP API is served under (`''` for the
+  /// application's own routes): load shedding never refuses a broadcast
+  /// another server publishes through `<prefix>/apps/{id}/events`.
+  @internal
+  Iterable<String> get broadcastPublishPrefixes => _broadcastPublishPrefixes;
+  final Set<String> _broadcastPublishPrefixes = {};
 
   /// Adds environment overrides to an application that has not started
   /// booting, for a host that receives a built [Application] rather than
@@ -1310,6 +1318,7 @@ final class Application {
       _ => broadcasting.maxMessageSize,
     };
     final server = container.make<BroadcastManager>().server!;
+    _broadcastPublishPrefixes.add(prefix);
     final channels = ChannelRegistry();
     setup.channels?.call(channels);
     final authorization = BroadcastAuthorization(
@@ -2004,11 +2013,41 @@ final class Application {
       onUncaughtError: metrics.recordUncaughtError,
     );
     _engine = engine;
-    await engine.start();
-    onStarted?.call(engine);
-    await engine.done;
+    final stopWatchingPools = resolved.maxQueueDelay == null
+        ? null
+        : _reportPoolWaits(engine);
+    try {
+      await engine.start();
+      onStarted?.call(engine);
+      await engine.done;
+    } finally {
+      stopWatchingPools?.call();
+    }
     _engine = null;
     await _closeResources();
+  }
+
+  /// Hands [engine] the wait for a pooled connection of every query and
+  /// every transaction whose driver measured one, for the queue-delay limit
+  /// ([ServerEngine.recordPoolWait]). A query inside a transaction, a
+  /// savepoint and a driver without a pool (SQLite) measure none: their
+  /// zero says nothing about the pool. Returns what stops it.
+  void Function() _reportPoolWaits(ServerEngine engine) {
+    final db = container.make<DatabaseManager>();
+    final stopQueries = db.listen((event) {
+      if (event.poolWaitMeasured) {
+        engine.recordPoolWait(event.poolWait);
+      }
+    });
+    final stopTransactions = db.listenTransactions((event) {
+      if (event is DbTransactionBeginning && event.poolWaitMeasured) {
+        engine.recordPoolWait(event.poolWait);
+      }
+    });
+    return () {
+      stopQueries();
+      stopTransactions();
+    };
   }
 
   /// Throws a [ConfigException] when this booted application runs with

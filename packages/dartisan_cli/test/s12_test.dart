@@ -783,6 +783,34 @@ final class Score extends Model {
       expect(runtime(starter), runtime(dockerfileTemplate()));
       expect(dockerignoreTemplate, contains('!.env.encrypted'));
     });
+
+    test('the template and the starter leave HTTP_MAX_QUEUE_DELAY to the '
+        'production default', () {
+      // An explicit 200ms refused normal bursts once pool waits counted.
+      String block(String env) {
+        final lines = env.replaceAll('\r\n', '\n').split('\n');
+        final at = lines.indexWhere((l) => l.contains('HTTP_MAX_QUEUE_DELAY'));
+        final start = lines.lastIndexWhere(
+          (l) => l.startsWith('# Load shedding'),
+          at,
+        );
+        return lines.sublist(start, at + 1).join('\n');
+      }
+
+      final files = newProjectFiles(
+        package: 'blog',
+        appName: 'Blog',
+        source: const PathSource('/repo'),
+      );
+      final starter = File(
+        p.join(repoRoot, 'apps', 'daravel_starter', '.env.example'),
+      ).readAsStringSync();
+      for (final env in [files['.env']!, files['.env.example']!, starter]) {
+        expect(parseEnvKeys(env), isNot(contains('HTTP_MAX_QUEUE_DELAY')));
+        expect(env, contains('# HTTP_MAX_QUEUE_DELAY=500ms'));
+      }
+      expect(block(starter), block(files['.env.example']!));
+    });
   });
 
   group('new project', () {

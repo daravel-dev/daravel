@@ -96,6 +96,10 @@ Future<void> main(List<String> args) async {
     'BCRYPT_ROUNDS': '10',
     'LOG_LEVEL': 'error',
     'DB_POOL_SIZE': '4',
+    // No load shedding, as before 1.29.0 made 500 ms the default in
+    // production: the scenarios measure the server without it, and the
+    // overload scenarios (11, 12) add their limits themselves.
+    'HTTP_MAX_QUEUE_DELAY': '0',
   };
   await _run(exe('server'), ['--seed'], root, environment: env);
 

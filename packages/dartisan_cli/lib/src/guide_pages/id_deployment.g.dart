@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/deployment.md`.
 const String pageIdDeployment =
-    r'''<!-- source: deployment.md sha256:6d137d535809 -->
+    r'''<!-- source: deployment.md sha256:9f571bb89eec -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -364,9 +364,47 @@ sebagai gantinya, dengan `503 Service Unavailable`, `Retry-After: 1` dan
 body JSON, sebelum routing, middleware, atau request scope berjalan.
 Request tanpa body mempertahankan koneksi keep-alive-nya; yang body-nya
 tidak terbaca ditutup. Health probe (`/up`, `/up/ready`) tidak pernah ditolak,
-sehingga worker yang sibuk tidak di-restart karena sibuk. Keduanya mati
-(`0`) secara default; proyek yang dibuat dengan `dartisan new` men-set
-`HTTP_MAX_QUEUE_DELAY=200ms` di `.env.example`-nya.
+sehingga worker yang sibuk tidak di-restart karena sibuk, begitu pula
+`/metrics` bila dilayani (`METRICS_ENABLED`), sehingga penolakan tetap bisa
+di-scrape selagi terjadi. Begitu pula broadcast yang dipublikasikan server
+lain lewat API Reverb server ini (`POST /apps/{id}/events` dan
+`/batch_events`): pengirimnya akan gagal karenanya.
+
+`HTTP_MAX_QUEUE_DELAY` bernilai `500ms` di production (`APP_ENV=production`,
+atau `APP_ENV` tidak di-set) bila tidak di-set atau kosong, dan mati di
+tempat lain, sehingga debugger yang berhenti di breakpoint tidak menolak
+request di belakangnya. `HTTP_MAX_IN_FLIGHT` mati kecuali di-set. Nilai
+eksplisit selalu menang, di setiap environment: `HTTP_MAX_QUEUE_DELAY=0`
+atau `off` (`serve --max-queue-delay=off`) mematikan batasnya, dan durasi
+lain mana pun men-set-nya. Proyek yang dibuat dengan `dartisan new`
+membiarkannya tidak di-set (`# HTTP_MAX_QUEUE_DELAY=500ms` yang dikomentari
+di `.env.example`), sehingga default-nya berlaku. Kode yang membuat
+`ServeOptions` dengan constructor-nya (test, `daravel_test`) tidak mendapat
+batas kecuali menyebutkannya; default itu milik `ServeOptions.fromEnv`, yang
+dipakai `serve`.
+
+Apa yang dilakukan default ini, diukur dengan `bench/chirper-run` (API
+Chirper dari Laravel di satu core dengan MySQL 8.4 dan pool berisi 10, di
+belakang proxy gzip, k6 menaik dari 1 ke 600 request per detik selama 3
+menit; dua run masing-masing dan run ketiga untuk default dengan aturan dua
+interval, di mesin bersama). Worker jenuh di sekitar
+260 request per detik. Selama 90 detik terakhir (300 sampai 600 yang
+ditawarkan per detik):
+
+| | tanpa batas (`HTTP_MAX_QUEUE_DELAY=0`) | default (500 ms) | `200ms` (satu run) |
+| --- | --- | --- | --- |
+| dijawab `200` per detik | 39, 46 | 213, 219, 225 | 219 |
+| p50 / p99 jawaban itu, ms | 3 084 / 4 907, 3 015 / 4 940 | 1 246 / 1 974, 1 253 / 2 084, 1 386 / 2 187 | 630 / 1 344 |
+| jawaban lain | timeout k6 (5 s) dan `502` dari proxy | hanya `503` | hanya `503` |
+| memori tertinggi, MiB | 352, 355 | 189, 195, 206 | 74 |
+
+Di bawah titik jenuh, run-run itu tidak berbeda (tidak ada penolakan, p99
+28-31 ms, CPU 4,8-5,0 ms per request). Dengan burst 100 dan 200 request
+yang dikirim sekaligus tiap 15 detik di atas 100 per detik (burst 200
+butuh sekitar 1,3 s untuk selesai), default tidak menolak satu pun;
+`200ms` menolak 202 dan 172 request di dua run dengan burst 200. Batas yang lebih
+rendah memberi jawaban lebih cepat saat kelebihan beban dan menolak lebih
+awal saat burst: set bila itu pertukaran yang Anda inginkan.
 
 - `HTTP_MAX_IN_FLIGHT=N` (`serve --max-in-flight=N`) membatasi request yang
   ditangani satu worker pada saat yang sama. Satu slot ditahan sampai
@@ -377,15 +415,30 @@ sehingga worker yang sibuk tidak di-restart karena sibuk. Keduanya mati
   SQLite atau CPU selesai dalam satu putaran event loop, sehingga request
   kedua tidak pernah in-flight di sampingnya, seberapa pun panjang antrean
   di depan worker.
-- `HTTP_MAX_QUEUE_DELAY=200ms` (`serve --max-queue-delay=200ms`) menolak
+- `HTTP_MAX_QUEUE_DELAY=500ms` (`serve --max-queue-delay=500ms`) menolak
   request selama event loop worker berjalan lebih terlambat dari itu. Sebuah
   timer berdetak tiap 5 ms dan mengukur keterlambatannya sendiri, dihaluskan
   selama beberapa detak; keterlambatan itu adalah lamanya request menunggu
   di antrean socket dan event sebelum engine melihatnya, apa pun yang
   dilakukan handler. Inilah batas yang bisa melihat pekerjaan yang berat di
-  CPU atau SQLite, yang tidak terlihat oleh batas in-flight; ukur efeknya di
-  bawah beban Anda sendiri (skenario 12 di `bench/`). Di bawah supervisor,
-  tiap worker mengukur loop-nya sendiri.
+  CPU atau SQLite, yang tidak terlihat oleh batas in-flight. Ia juga menolak
+  selama query menunggu selama itu untuk koneksi database dari pool
+  (PostgreSQL, MySQL, MariaDB): worker yang handler-nya menunggu database
+  menahan setiap request in-flight selagi menunggu salah satu dari
+  `DB_POOL_SIZE` koneksi, dan event loop-nya tidak tertinggal, jadi antrean
+  itu diukur di tempat ia terbentuk. Seperti CoDel, waktu tunggu dibaca per
+  interval 100 ms. Pool punya antrean yang menetap bila waktu tunggu
+  terpendek pun di atas batas pada dua interval berturut-turut, masing-masing
+  dengan sedikitnya dua waktu tunggu. Satu query yang mendapat koneksinya
+  lebih cepat berarti tidak ada antrean seperti itu. Begitu pula satu
+  checkout lambat saja, misalnya koneksi yang harus dibuka ulang oleh pool:
+  waktu tunggunya termasuk connect. Hanya waktu tunggu yang diukur driver
+  ber-pool yang dihitung; SQLite tidak punya pool dan tidak melaporkannya.
+  Ukur efeknya di bawah beban Anda
+  sendiri (skenario 12 di `bench/`). Di bawah supervisor, tiap worker
+  mengukur loop dan pool-nya sendiri, dan dengan `APP_PROCESSES` tiap
+  proses membaca setelan yang sama untuk worker-nya sendiri: batasnya per
+  worker, tidak pernah dijumlahkan.
 
 Worker berbagi port lewat `shared: true`, jadi kernel membagi *koneksi*,
 bukan request, ke worker: satu worker bisa penuh saat yang lain masih lega,
@@ -406,10 +459,10 @@ Tentukan nilainya dari load test (skenario 12 di `bench/` menjalankannya
 dengan laju kedatangan tetap di atas kapasitas):
 `HTTP_MAX_QUEUE_DELAY` adalah keterlambatan antrean yang rela Anda tambahkan
 ke sebuah respons, dan `HTTP_MAX_IN_FLIGHT` sekitar 2–4× `DB_POOL_SIZE`
-untuk worker yang mengakses database. Untuk aplikasi di PostgreSQL, batas
-in-flight-lah yang membatasi latensi, karena worker yang menunggu database
-tidak mengalami lag; `HTTP_MAX_QUEUE_DELAY` menangkap pekerjaan yang berat
-di CPU. Penolakan dihitung di
+untuk worker yang mengakses database. `HTTP_MAX_QUEUE_DELAY` melihat baik
+loop yang tertinggal maupun query yang menunggu koneksi dari pool, tanpa
+penyesuaian ke pool atau hardware; batas in-flight juga membatasi request
+yang menunggu hal lain (Redis, API HTTP). Penolakan dihitung di
 `http_requests_shed_total{worker="..."}` pada `/metrics` (satu seri per
 worker, seperti `http_requests_in_flight`) dan dicatat sebagai warning paling banyak sekali per detik,
 menyebutkan batas yang tersentuh; penolakan yang terus-menerus berarti

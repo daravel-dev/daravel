@@ -5,6 +5,52 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+/// SQLite that reports, as a pooled driver does, that its selects, inserts
+/// and transactions waited [wait] for a connection (`PoolWaitProbe`).
+/// [execute] reports nothing, as a driver without a pool (SQLite itself):
+/// it stands for a query on an unpooled connection.
+final class _WaitingSqlite implements DatabaseDriver {
+  _WaitingSqlite(this._inner);
+
+  final SqliteDriver _inner;
+
+  static Duration wait = Duration.zero;
+
+  Future<T> _waited<T>(Future<T> Function() run) {
+    PoolWaitProbe.current?.waited = wait;
+    return run();
+  }
+
+  @override
+  SqlDialect get dialect => _inner.dialect;
+  @override
+  String get name => _inner.name;
+  @override
+  bool get isConnected => _inner.isConnected;
+  @override
+  Future<void> connect() => _inner.connect();
+  @override
+  Future<void> close() => _inner.close();
+  @override
+  Future<List<Map<String, Object?>>> select(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) => _waited(() => _inner.select(sql, bindings));
+  @override
+  Future<int> execute(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) => _inner.execute(sql, bindings);
+  @override
+  Future<Object?> insertGetId(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) => _waited(() => _inner.insertGetId(sql, bindings));
+  @override
+  Future<T> transaction<T>(Future<T> Function(QueryExecutor tx) body) =>
+      _waited(() => _inner.transaction(body));
+}
+
 /// `HTTP_MAX_IN_FLIGHT`: a worker refuses the request above its limit with
 /// `503` before routing, keeps answering the health probes, and frees the
 /// slot once the response (and terminate phase) is done.
@@ -600,6 +646,377 @@ void main() {
     });
   });
 
+  group('pool waits', () {
+    late ServerEngine pooled;
+
+    setUp(() async {
+      pooled = ServerEngine(
+        app,
+        const ServeOptions(
+          host: '127.0.0.1',
+          port: 0,
+          handleSignals: false,
+          maxQueueDelay: Duration(milliseconds: 150),
+        ),
+        kernel: app.kernel,
+        logger: Logger(handlers: [log]),
+      );
+      await pooled.start();
+      addTearDown(pooled.stop);
+    });
+
+    Future<int> status(String path) async {
+      final request = await client.getUrl(
+        Uri.parse('http://127.0.0.1:${pooled.port}$path'),
+      );
+      final response = await request.close();
+      await response.drain<void>();
+      return response.statusCode;
+    }
+
+    test('sheds while every query of an interval waited longer than the '
+        'limit for a pooled connection, and recovers after', () async {
+      expect(await status('/fast'), 200);
+      var refused = false;
+      final trying = Stopwatch()..start();
+      while (!refused && trying.elapsed < const Duration(seconds: 3)) {
+        pooled.recordPoolWait(const Duration(milliseconds: 400));
+        refused = await status('/fast') == 503;
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(refused, isTrue, reason: 'queries waited 400 ms, limit 150 ms');
+      final warning = log.records.lastWhere(
+        (r) => r.message.contains('Load shedding'),
+      );
+      expect(warning.message, contains('for a database connection'));
+      expect(warning.message, contains('HTTP_MAX_QUEUE_DELAY=150ms'));
+
+      // No query waits any more. Requests keep coming, so the lag timer
+      // keeps running: the next intervals, without a wait, end the
+      // shedding while the traffic goes on.
+      var served = false;
+      final recovering = Stopwatch()..start();
+      while (!served && recovering.elapsed < const Duration(seconds: 3)) {
+        served = await status('/fast') == 200;
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect(served, isTrue, reason: 'served again while traffic goes on');
+      expect(pooled.lagTimerActive, isTrue);
+      expect(
+        recovering.elapsed,
+        lessThan(ServerEngine.lagIdleStop),
+        reason: 'before an idle second could have stopped the timer',
+      );
+    });
+
+    test('one query of the interval served without a long wait means no '
+        'standing queue', () async {
+      expect(await status('/fast'), 200);
+      final shedBefore = pooled.shedRequests;
+      final running = Stopwatch()..start();
+      while (running.elapsed < const Duration(milliseconds: 600)) {
+        pooled
+          ..recordPoolWait(const Duration(milliseconds: 400))
+          ..recordPoolWait(Duration.zero);
+        expect(
+          pooled.queueDelay,
+          lessThan(const Duration(milliseconds: 400)),
+          reason: 'the minimum of the interval counts, not the longest wait',
+        );
+        await status('/fast');
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(
+        log.records.where((r) => r.message.contains('database connection')),
+        isEmpty,
+      );
+      expect(pooled.shedRequests - shedBefore, lessThan(3));
+    });
+
+    test('a stopped engine reports no pool wait', () async {
+      expect(await status('/fast'), 200);
+      final trying = Stopwatch()..start();
+      while (pooled.queueDelay < const Duration(milliseconds: 400) &&
+          trying.elapsed < const Duration(seconds: 3)) {
+        pooled.recordPoolWait(const Duration(milliseconds: 400));
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect(pooled.queueDelay, const Duration(milliseconds: 400));
+      await pooled.stop();
+      expect(pooled.lagTimerActive, isFalse);
+      expect(pooled.queueDelay, Duration.zero, reason: 'nothing measured');
+    });
+
+    test('one slow checkout alone sheds nothing', () async {
+      // A pool that opens a connection for this query (a reconnect) makes
+      // it wait long once; the requests after it are no queue.
+      expect(await status('/fast'), 200);
+      pooled.recordPoolWait(const Duration(milliseconds: 800));
+      final running = Stopwatch()..start();
+      while (running.elapsed < const Duration(milliseconds: 400)) {
+        expect(
+          pooled.queueDelay,
+          lessThan(const Duration(milliseconds: 400)),
+          reason: 'one wait is not a standing queue',
+        );
+        await status('/fast');
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect(
+        log.records.where((r) => r.message.contains('database connection')),
+        isEmpty,
+      );
+    });
+
+    test('the queries that waited for one reconnect shed nothing', () async {
+      // Several queries waiting for the same new connection: one interval
+      // of long waits, and no query after them.
+      expect(await status('/fast'), 200);
+      for (var i = 0; i < 5; i++) {
+        pooled.recordPoolWait(const Duration(milliseconds: 800));
+      }
+      final running = Stopwatch()..start();
+      while (running.elapsed < const Duration(milliseconds: 400)) {
+        expect(
+          pooled.queueDelay,
+          lessThan(const Duration(milliseconds: 400)),
+          reason: 'one interval of long waits is not a standing queue',
+        );
+        await status('/fast');
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect(
+        log.records.where((r) => r.message.contains('database connection')),
+        isEmpty,
+      );
+    });
+
+    test('one slow checkout in each interval is no queue either', () async {
+      expect(await status('/fast'), 200);
+      final running = Stopwatch()..start();
+      var slot = -1;
+      while (running.elapsed < const Duration(milliseconds: 600)) {
+        final now = running.elapsed.inMilliseconds ~/ 100;
+        if (now != slot) {
+          slot = now;
+          pooled.recordPoolWait(const Duration(milliseconds: 800));
+        }
+        expect(
+          pooled.queueDelay,
+          lessThan(const Duration(milliseconds: 400)),
+          reason: 'a queue has more than one waiter',
+        );
+        await status('/fast');
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+    });
+
+    test('waits reported while the engine is idle do not count', () async {
+      pooled.recordPoolWait(const Duration(seconds: 5));
+      expect(pooled.queueDelay, Duration.zero);
+      expect(await status('/fast'), 200);
+    });
+
+    test('an engine without maxQueueDelay ignores them', () async {
+      expect(await status('/fast'), 200);
+      engine.recordPoolWait(const Duration(seconds: 5));
+      expect(engine.queueDelay, Duration.zero);
+      expect((await get('/fast')).statusCode, 200);
+    });
+  });
+
+  test('Application.serve reports the pool waits of its queries to the '
+      'engine', () async {
+    _WaitingSqlite.wait = Duration.zero;
+    addTearDown(() => _WaitingSqlite.wait = Duration.zero);
+    final waiting = Application.configure(basePath: Directory.systemTemp.path)
+        .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+        .withDatabaseDrivers({
+          'sqlite': (name, connection) =>
+              _WaitingSqlite(SqliteDriver.fromConfig(name, connection)),
+        })
+        .withRouting(
+          apiPrefix: '',
+          api: (router) {
+            router.get('/query', (request) async {
+              await DB.select('SELECT 1');
+              return 'queried';
+            });
+            router.get('/transaction', (request) async {
+              await DB.transaction(() => DB.select('SELECT 1'));
+              return 'committed';
+            });
+            // A savepoint and a query inside the transaction wait for no
+            // connection: only the transaction's own wait counts.
+            router.get('/nested', (request) async {
+              await DB.transaction(
+                () => DB.transaction(() => DB.select('SELECT 1')),
+              );
+              return 'nested';
+            });
+            // Queries on an unpooled connection report no wait: they say
+            // nothing about the pool, and do not end its standing queue.
+            router.get('/mixed', (request) async {
+              await DB.select('SELECT 1');
+              for (var i = 0; i < 3; i++) {
+                await DB.statement('SELECT 1');
+              }
+              return 'mixed';
+            });
+          },
+        )
+        .create();
+    final started = Completer<ServerEngine>();
+    final serving = waiting.serve(
+      options: const ServeOptions(
+        host: '127.0.0.1',
+        port: 0,
+        handleSignals: false,
+        maxQueueDelay: Duration(milliseconds: 150),
+      ),
+      onStarted: started.complete,
+    );
+    // A serve that fails to boot fails the test instead of a timeout.
+    unawaited(serving.catchError(started.completeError));
+    final served = await started.future;
+    addTearDown(() async {
+      await served.stop();
+      await serving;
+    });
+    Future<int> status(String path) async {
+      final request = await client.getUrl(
+        Uri.parse('http://127.0.0.1:${served.port}$path'),
+      );
+      final response = await request.close();
+      await response.drain<void>();
+      return response.statusCode;
+    }
+
+    // Queries that got their connection at once: nothing is shed.
+    for (var i = 0; i < 20; i++) {
+      expect(await status('/query'), 200);
+    }
+    expect(served.shedRequests, 0);
+
+    for (final path in ['/query', '/transaction', '/nested', '/mixed']) {
+      _WaitingSqlite.wait = Duration.zero;
+      await waitFor(
+        () => served.queueDelay < const Duration(milliseconds: 150),
+      );
+      _WaitingSqlite.wait = const Duration(milliseconds: 400);
+      var refused = false;
+      final trying = Stopwatch()..start();
+      while (!refused && trying.elapsed < const Duration(seconds: 3)) {
+        refused = await status(path) == 503;
+      }
+      expect(refused, isTrue, reason: '$path waited 400 ms for a connection');
+    }
+  });
+
+  test('never refuses the broadcasting publish endpoint', () async {
+    const appId = '1001';
+    const key = 'shed-key';
+    const secret = 'shed-secret';
+    final reverb = Application.configure(basePath: Directory.systemTemp.path)
+        .withEnv(const {
+          'APP_ENV': 'testing',
+          'DB_DATABASE': ':memory:',
+          'REVERB_APP_ID': appId,
+          'REVERB_APP_KEY': key,
+          'REVERB_APP_SECRET': secret,
+        })
+        .withBroadcasting()
+        .withRouting(
+          apiPrefix: '',
+          api: (router) {
+            router.get('/block', (request) async {
+              await gate.future;
+              return 'released';
+            });
+            router.get('/fast', (request) => 'ok');
+          },
+        )
+        .create();
+    await reverb.boot();
+    addTearDown(reverb.shutdown);
+    final full = ServerEngine(
+      reverb,
+      const ServeOptions(
+        host: '127.0.0.1',
+        port: 0,
+        handleSignals: false,
+        maxInFlight: 1,
+      ),
+      kernel: reverb.kernel,
+      logger: Logger(handlers: [log]),
+    );
+    await full.start();
+    addTearDown(full.stop);
+
+    /// A signed `POST`, as another server's `BroadcastManager` sends it.
+    Future<int> publish(String path, String body) async {
+      final signed = PusherSignature.signRequest(
+        key: key,
+        secret: secret,
+        method: 'POST',
+        path: path,
+        body: body,
+      );
+      final request = await client.postUrl(
+        Uri(
+          scheme: 'http',
+          host: '127.0.0.1',
+          port: full.port,
+          path: path,
+          queryParameters: signed,
+        ),
+      );
+      request.headers.contentType = ContentType.json;
+      request.write(body);
+      final response = await request.close();
+      await response.drain<void>();
+      return response.statusCode;
+    }
+
+    final held = (await client.getUrl(
+      Uri.parse('http://127.0.0.1:${full.port}/block'),
+    )).close();
+    await waitFor(() => full.inFlight == 1);
+    final refused = await (await client.getUrl(
+      Uri.parse('http://127.0.0.1:${full.port}/fast'),
+    )).close();
+    expect(refused.statusCode, 503);
+    await refused.drain<void>();
+
+    final event = jsonEncode({
+      'name': 'shipped',
+      'data': '{}',
+      'channels': ['orders'],
+    });
+    expect(await publish('/apps/$appId/events', event), 200);
+    expect(
+      await publish(
+        '/apps/$appId/batch_events',
+        jsonEncode({
+          'batch': [
+            {'name': 'shipped', 'data': '{}', 'channel': 'orders'},
+          ],
+        }),
+      ),
+      200,
+    );
+    expect(full.shedRequests, 1);
+    // The rest of the API is shed as any request.
+    final channels = await (await client.getUrl(
+      Uri.parse('http://127.0.0.1:${full.port}/apps/$appId/channels'),
+    )).close();
+    expect(channels.statusCode, 503);
+    await channels.drain<void>();
+
+    gate.complete();
+    await (await held).drain<void>();
+  });
+
   group('ServeOptions.fromEnv', () {
     ServeOptions from(Map<String, String> values) =>
         ServeOptions.fromEnv(Env.fromMap(values));
@@ -627,7 +1044,7 @@ void main() {
     });
 
     test('reads HTTP_MAX_QUEUE_DELAY as a duration, 0 meaning off', () {
-      expect(from(const {}).maxQueueDelay, isNull);
+      expect(from(const {'APP_ENV': 'local'}).maxQueueDelay, isNull);
       expect(from(const {'HTTP_MAX_QUEUE_DELAY': '0s'}).maxQueueDelay, isNull);
       expect(
         from(const {'HTTP_MAX_QUEUE_DELAY': '250ms'}).maxQueueDelay,
@@ -642,5 +1059,256 @@ void main() {
         reason: 'zero on the command line turns the .env limit off',
       );
     });
+
+    test('HTTP_MAX_QUEUE_DELAY defaults to 500 ms in production', () {
+      expect(ServeOptions.defaultMaxQueueDelay, Duration(milliseconds: 500));
+      // APP_ENV defaults to production, as AppConfig reads it.
+      expect(from(const {}).maxQueueDelay, ServeOptions.defaultMaxQueueDelay);
+      expect(
+        from(const {'APP_ENV': 'production'}).maxQueueDelay,
+        ServeOptions.defaultMaxQueueDelay,
+      );
+      expect(
+        from(const {'APP_ENV': 'production', 'HTTP_MAX_QUEUE_DELAY': ' '})
+            .maxQueueDelay,
+        ServeOptions.defaultMaxQueueDelay,
+        reason: 'an empty value is an unset one',
+      );
+    });
+
+    test('no default outside production', () {
+      for (final environment in ['local', 'testing', 'staging', '']) {
+        expect(
+          from({'APP_ENV': environment}).maxQueueDelay,
+          isNull,
+          reason: 'APP_ENV=$environment',
+        );
+      }
+    });
+
+    test('0 or off turns the production default off', () {
+      for (final value in ['0', '0ms', '0s', 'off', 'OFF', ' Off ']) {
+        expect(
+          from({'APP_ENV': 'production', 'HTTP_MAX_QUEUE_DELAY': value})
+              .maxQueueDelay,
+          isNull,
+          reason: 'HTTP_MAX_QUEUE_DELAY=$value',
+        );
+      }
+    });
+
+    test('an explicit value wins over the default, in every environment', () {
+      expect(
+        from(const {'APP_ENV': 'production', 'HTTP_MAX_QUEUE_DELAY': '2s'})
+            .maxQueueDelay,
+        const Duration(seconds: 2),
+      );
+      expect(
+        from(const {'APP_ENV': 'production', 'HTTP_MAX_QUEUE_DELAY': '50ms'})
+            .maxQueueDelay,
+        const Duration(milliseconds: 50),
+      );
+      expect(
+        from(const {'APP_ENV': 'local', 'HTTP_MAX_QUEUE_DELAY': '200ms'})
+            .maxQueueDelay,
+        const Duration(milliseconds: 200),
+      );
+      final production = Env.fromMap(const {'APP_ENV': 'production'});
+      expect(
+        ServeOptions.fromEnv(
+          production,
+          maxQueueDelay: const Duration(seconds: 1),
+        ).maxQueueDelay,
+        const Duration(seconds: 1),
+      );
+      expect(
+        ServeOptions.fromEnv(
+          production,
+          maxQueueDelay: Duration.zero,
+        ).maxQueueDelay,
+        isNull,
+        reason: 'zero on the command line turns the default off',
+      );
+    });
+
+    test('the default does not touch HTTP_MAX_IN_FLIGHT', () {
+      expect(from(const {'APP_ENV': 'production'}).maxInFlight, isNull);
+    });
+
+    test('parseMaxQueueDelay reads what HTTP_MAX_QUEUE_DELAY takes', () {
+      expect(ServeOptions.parseMaxQueueDelay('off'), isNull);
+      expect(ServeOptions.parseMaxQueueDelay('0'), isNull);
+      expect(
+        ServeOptions.parseMaxQueueDelay('750ms'),
+        const Duration(milliseconds: 750),
+      );
+      expect(
+        () => ServeOptions.parseMaxQueueDelay('fast'),
+        throwsA(isA<EnvException>()),
+      );
+      expect(
+        () => ServeOptions.parseMaxQueueDelay(''),
+        throwsA(isA<EnvException>()),
+      );
+    });
+  });
+
+  test('never refuses /metrics when it is served', () async {
+    final metered = Application.configure(basePath: Directory.systemTemp.path)
+        .withEnv(const {
+          'APP_ENV': 'testing',
+          'DB_DATABASE': ':memory:',
+          'METRICS_ENABLED': 'true',
+          'METRICS_PATH': '/internal/metrics',
+        })
+        .withRouting(
+          apiPrefix: '',
+          api: (router) {
+            router.get('/block', (request) async {
+              await gate.future;
+              return 'released';
+            });
+            router.get('/fast', (request) => 'ok');
+          },
+        )
+        .create();
+    await metered.boot();
+    addTearDown(metered.shutdown);
+    final full = ServerEngine(
+      metered,
+      const ServeOptions(
+        host: '127.0.0.1',
+        port: 0,
+        handleSignals: false,
+        maxInFlight: 1,
+      ),
+      kernel: metered.kernel,
+      logger: Logger(handlers: [log]),
+    );
+    await full.start();
+    addTearDown(full.stop);
+    Future<HttpClientResponse> getFull(String path) async =>
+        (await client.getUrl(Uri.parse('http://127.0.0.1:${full.port}$path')))
+            .close();
+
+    final held = getFull('/block');
+    await waitFor(() => full.inFlight == 1);
+    final refused = await getFull('/fast');
+    expect(refused.statusCode, 503);
+    await refused.drain<void>();
+    for (final path in ['/internal/metrics', '/up', '/up/ready']) {
+      final response = await getFull(path);
+      expect(response.statusCode, 200, reason: path);
+      await response.drain<void>();
+    }
+    expect(full.shedRequests, 1);
+
+    gate.complete();
+    await (await held).drain<void>();
+  });
+
+  group('the production default', () {
+    late Application served;
+    late ServerEngine defaulted;
+    late MemoryHandler records;
+
+    setUp(() async {
+      served = Application.configure(basePath: Directory.systemTemp.path)
+          .withEnv(const {
+            'APP_ENV': 'testing',
+            'DB_DATABASE': ':memory:',
+            'METRICS_ENABLED': 'true',
+          })
+          .withRouting(
+            apiPrefix: '',
+            api: (router) {
+              router.get('/fast', (request) => 'ok');
+              // 100 ms of synchronous work a request: twelve at once put
+              // the loop more than a second behind.
+              router.get('/spin', (request) {
+                final spun = Stopwatch()..start();
+                while (spun.elapsed < const Duration(milliseconds: 100)) {}
+                return 'spun';
+              });
+            },
+          )
+          .create();
+      await served.boot();
+      addTearDown(served.shutdown);
+      records = MemoryHandler();
+      // What `serve` reads in production when nothing sets the limit.
+      final fromEnv = ServeOptions.fromEnv(
+        Env.fromMap(const {'APP_ENV': 'production'}),
+      );
+      defaulted = ServerEngine(
+        served,
+        ServeOptions(
+          host: '127.0.0.1',
+          port: 0,
+          handleSignals: false,
+          maxQueueDelay: fromEnv.maxQueueDelay,
+        ),
+        kernel: served.kernel,
+        logger: Logger(handlers: [records]),
+        onShed: served.container.make<AppMetrics>().recordShed,
+      );
+      await defaulted.start();
+      addTearDown(defaulted.stop);
+    });
+
+    Future<HttpClientResponse> getDefaulted(String path) async {
+      final request = await client.getUrl(
+        Uri.parse('http://127.0.0.1:${defaulted.port}$path'),
+      );
+      return request.close();
+    }
+
+    test('sheds with 503 and Retry-After once the loop is behind', () async {
+      await waitFor(
+        () => defaulted.queueDelay < const Duration(milliseconds: 100),
+      );
+      final flood = [for (var i = 0; i < 12; i++) getDefaulted('/spin')];
+      final statuses = <int>[];
+      HttpClientResponse? refused;
+      for (final response in await Future.wait(flood)) {
+        statuses.add(response.statusCode);
+        if (response.statusCode == 503 && refused == null) {
+          refused = response;
+          continue;
+        }
+        await response.drain<void>();
+      }
+      expect(statuses, contains(200), reason: 'the first are served');
+      expect(statuses, contains(503), reason: '$statuses');
+      expect(refused!.headers.value(HttpHeaders.retryAfterHeader), '1');
+      expect(refused.headers.contentType?.mimeType, 'application/json');
+      expect(jsonDecode(await utf8.decodeStream(refused)), {
+        'message': 'Service Unavailable',
+      });
+      final warning = records.records.firstWhere(
+        (r) => r.message.contains('Load shedding'),
+      );
+      expect(warning.message, contains('HTTP_MAX_QUEUE_DELAY=500ms'));
+      expect(
+        served.container.make<AppMetrics>().registry.render(),
+        matches(RegExp(r'http_requests_shed_total{worker="[^"]+"} [1-9]')),
+      );
+    });
+
+    test(
+      'a burst that keeps the loop under 500 ms behind is not shed',
+      () async {
+        await waitFor(
+          () => defaulted.queueDelay < const Duration(milliseconds: 100),
+        );
+        // Three requests of 100 ms at once: the last waits 200 ms.
+        final burst = [for (var i = 0; i < 3; i++) getDefaulted('/spin')];
+        for (final response in await Future.wait(burst)) {
+          expect(response.statusCode, 200);
+          await response.drain<void>();
+        }
+        expect(defaulted.shedRequests, 0);
+      },
+    );
   });
 }

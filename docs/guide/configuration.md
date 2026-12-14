@@ -167,7 +167,7 @@ frozen after boot.
 | `HTTP_MULTIPART_MAX_FIELD_BYTES` | `1048576` (1 MiB) | One field's value; `413` above it. `0` for none |
 | `HTTP_MULTIPART_MAX_PART_HEADER_BYTES` | `16384` (16 KiB) | One part's header block, as busboy; `400` above it, before it is buffered. `0` for none |
 | `HTTP_MULTIPART_MAX_PART_HEADERS` | `100` | Header lines of one part; `400` above it. `0` for none |
-| `HTTP_MAX_QUEUE_DELAY`, `HTTP_MAX_IN_FLIGHT` | off (`200ms` in new projects), off | [Load shedding](deployment.md#load-shedding): `503` while a worker's event loop is this late, or above this many requests at once |
+| `HTTP_MAX_QUEUE_DELAY`, `HTTP_MAX_IN_FLIGHT` | `500ms` in production, off elsewhere (`0` or `off` turns it off), off | [Load shedding](deployment.md#load-shedding): `503` while a worker's event loop is this late or its queries keep waiting this long for a pooled database connection, or above this many requests at once |
 | `SERVER_EMBED_QUEUE`, `SERVER_EMBED_SCHEDULER` | `false` | Queue worker and scheduler in the server process |
 
 `dartisan doctor` checks the configuration and the database connection;

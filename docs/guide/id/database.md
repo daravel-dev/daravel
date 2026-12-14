@@ -1,4 +1,4 @@
-<!-- source: database.md sha256:423dda2d51f3 -->
+<!-- source: database.md sha256:f300d4625e61 -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -1047,7 +1047,8 @@ mengulang.
 
 `query.poolWait` pada `DB.listen` adalah waktu menunggu koneksi, terpisah dari
 `query.time`: nilai tinggi berarti pool terlalu kecil, bukan database yang lambat.
-Nilainya nol di dalam transaksi, yang memegang koneksinya sendiri, dan di SQLite.
+Nilainya nol di dalam transaksi, yang memegang koneksinya sendiri, dan di SQLite;
+`query.poolWaitMeasured` bernilai true hanya bila driver ber-pool mengukurnya.
 
 ## Transaksi yang tertinggal terbuka
 
