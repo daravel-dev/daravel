@@ -1,4 +1,4 @@
-<!-- source: database.md sha256:be3e5b1c7408 -->
+<!-- source: database.md sha256:ff396d96f3f2 -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -443,7 +443,30 @@ Migrasi dicantumkan di `bootstrap/migrations.dart` dan dicatat di tabel
 `migrations` dari Laravel (`id`, `migration`, `batch`), sehingga aplikasi
 Laravel dan aplikasi Daravel bisa berbagi satu catatan. Command: `migrate`,
 `migrate:status`, `migrate:rollback`, `migrate:reset`, `migrate:fresh`,
-`db:seed`. Di SQLite, perubahan kolom membangun ulang tabel dengan aman.
+`db:seed`. Setiap migrasi berjalan di dalam transaksi bersama baris
+`migrations`-nya, kecuali migrasi itu meng-override
+`bool get withinTransaction` dengan false (`$withinTransaction` dari
+Laravel).
+
+Di SQLite, perubahan yang tidak bisa dilakukan `ALTER TABLE` (`change()`,
+kolom unique atau foreign key baru, ...) membangun ulang tabel: Daravel
+menyalin baris ke samping, menghapus tabel, membuatnya lagi, lalu
+menyalin barisnya kembali. Saat foreign key aktif, menghapus tabel
+menjalankan aksi `ON DELETE` milik tabel yang merujuknya, jadi rebuild
+mematikan foreign key selama berjalan, seperti yang dijelaskan halaman
+ALTER TABLE SQLite, dan hanya mempertahankan hasilnya bila
+`PRAGMA foreign_key_check` tidak melaporkan pelanggaran baru. SQLite tidak
+bisa mematikan foreign key di dalam transaksi. Di sana, rebuild tabel yang
+dirujuk tabel lain dengan `ON DELETE CASCADE`, `SET NULL`, atau
+`SET DEFAULT`, selagi tabel itu punya baris dengan key, gagal dengan
+`StateError` dan tidak mengubah apa pun. Beri migrasi seperti itu
+`bool get withinTransaction => false` agar berjalan di luar transaksi.
+Test `refreshDatabase` dari `daravel_test` (`db.test`) juga berjalan di
+dalam transaksi: test yang membangun ulang tabel induk yang anaknya punya
+baris dengan aksi `ON DELETE` sekarang mendapat `StateError`, padahal
+dulu lolos sementara baris-baris itu hilang. Hapus dulu baris anaknya,
+atau tulis test itu dengan `test` dan `migrateFresh()` (`DatabaseMigrations`
+dari Laravel), yang tidak membungkus transaksi.
 
 ### Membaca skema
 
