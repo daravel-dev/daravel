@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:961031218580 -->
+<!-- source: README.md sha256:5598aacb1a2e -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/svg/daravel-logo-horizontal-on-dark.svg">
@@ -823,8 +823,10 @@ Daravel adalah perangkat lunak open-source berlisensi [MIT](LICENSE). Kode yang 
 `dartisan` (`new`, `make:*`, `model:sync`, `request:sync`, `names:sync`, `client:flutter`) di
 proyek Anda sepenuhnya milik Anda,
 tanpa batasan lisensi tambahan.
-Teks dan logika yang mengikuti Laravel dan Spatie, beserta lisensi MIT
-keduanya, dicantumkan di [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Teks dan logika yang mengikuti Laravel dan Spatie, client wire MySQL yang
+disertakan `daravel_mysql` dari mysql_dart dan zim32/mysql.dart, beserta
+lisensi MIT dan BSD-nya, dicantumkan di
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 **Penafian merek dagang:** "Laravel" adalah merek dagang Laravel Holdings Inc. "Dart" dan
 "Flutter" adalah merek dagang Google LLC. Daravel adalah proyek open-source independen dan tidak
