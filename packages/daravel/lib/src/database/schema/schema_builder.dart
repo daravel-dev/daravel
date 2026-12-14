@@ -1,5 +1,7 @@
 import '../query_executor.dart';
 import 'blueprint.dart';
+import 'schema_grammars.dart';
+import 'sqlite_generated.dart';
 import 'sqlite_schema.dart';
 
 /// Executes schema operations against a [QueryExecutor] (`Schema::create`,
@@ -137,22 +139,61 @@ final class SchemaBuilder {
   }
 
   /// Column metadata for [table] (empty when the table does not exist).
+  ///
+  /// Generated columns are listed on every database, with
+  /// [ColumnInfo.generation] (virtual or stored, and the expression) as in
+  /// Laravel's `Schema::getColumns()`. On SQLite that takes `table_xinfo`
+  /// (Laravel reads `pragma_table_xinfo` too): `table_info` leaves them
+  /// out. The hidden columns of a virtual table (`hidden` 1) stay out, as
+  /// `table_info` left them out; Laravel lists them. A SQLite library
+  /// older than 3.26 has no `table_xinfo` and answers it with no rows: then
+  /// `table_info` is read, and there is no generated column to miss, since
+  /// SQLite has them from 3.31.
   Future<List<ColumnInfo>> getColumns(String table) async {
     final g = grammar;
     final rows = g is SqliteSchemaGrammar
-        ? await _executor.select('PRAGMA table_info(${g.wrap(table)})')
+        ? [
+            for (final row in await sqliteTableColumns(
+              _executor,
+              g.wrap(table),
+            ))
+              if (row['hidden'] != 1) row,
+          ]
         : await _executor.select(g.compileColumns(), g.tableBindings(table));
     if (g is SqliteSchemaGrammar && rows.isNotEmpty) {
       final sql = await _executor.select(
         "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
         <Object?>[table],
       );
-      final auto =
-          sql.isNotEmpty &&
-          '${sql.first['sql']}'.toUpperCase().contains('AUTOINCREMENT');
+      final createSql = sql.isEmpty ? '' : '${sql.first['sql']}';
+      final auto = createSql.toUpperCase().contains('AUTOINCREMENT');
+      final expressions = rows.any((r) => r['hidden'] == 2 || r['hidden'] == 3)
+          ? sqliteGenerationExpressions(createSql)
+          : const <String, String>{};
       return [
         for (final row in rows)
-          g.columnInfo({...row, 'autoincrement': auto && row['pk'] != 0}),
+          g.columnInfo({
+            ...row,
+            'autoincrement': auto && row['pk'] != 0,
+            'expression': expressions[row['name']],
+          }),
+      ];
+    }
+    if (g is PostgresSchemaGrammar &&
+        rows.any((r) => r['generated'] == 'ALWAYS')) {
+      // Virtual or stored is only in pg_attribute.attgenerated, which a
+      // server before PostgreSQL 12 does not have: it is read only for a
+      // table with generated columns, which such a server cannot have.
+      final kinds = {
+        for (final row in await _executor.select(
+          g.compileGeneratedColumns(),
+          g.tableBindings(table),
+        ))
+          row['name']: row['kind'],
+      };
+      return [
+        for (final row in rows)
+          g.columnInfo({...row, 'kind': kinds[row['name']]}),
       ];
     }
     return [for (final row in rows) g.columnInfo(row)];

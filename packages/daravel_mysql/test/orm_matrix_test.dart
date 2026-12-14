@@ -17,6 +17,8 @@ import '../../daravel/test/database/cache_lock_insert_test.dart'
     show cacheLockInsertTests;
 import '../../daravel/test/database/cache_store_concurrency_test.dart';
 import '../../daravel/test/database/date_queries_and_guards_test.dart';
+import '../../daravel/test/database/generated_columns_test.dart'
+    show generatedColumnTests;
 import '../../daravel/test/database/or_where_variants_test.dart'
     show orWhereVariantTests;
 import '../../daravel/test/database/orm_polymorphic_test.dart';
@@ -78,6 +80,7 @@ void main() {
   group('statement stacking (DB-1)', () => statementStackingTests(open));
   group('cursor values', () => cursorValueTests(open));
   group('whereLike (#740)', () => whereLikeTests(open));
+  group('generated columns (#541)', () => generatedColumnTests(open));
   group(
     'broadcast scaling',
     () => scalingTests(
