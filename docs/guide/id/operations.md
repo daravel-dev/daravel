@@ -1,4 +1,4 @@
-<!-- source: operations.md sha256:2d41bc0c6843 -->
+<!-- source: operations.md sha256:4152b703108d -->
 # Operasional
 
 Menjalankan Daravel di bawah trafik nyata: berapa isolate, berapa koneksi
@@ -276,6 +276,7 @@ setiap worker digabungkan.
 | `http_requests_in_flight{worker}` | satu worker jauh lebih sibuk daripada yang lain: distribusi koneksi (lihat di atas) |
 | `http_requests_total{status}` | porsi `5xx` |
 | `process_resident_memory_bytes` | pertumbuhan terus-menerus selama berjam-jam atau berhari-hari |
+| `db_statement_cache_misses_total{connection}` | di MySQL dan MariaDB, laju yang terus-menerus: hot path memakai lebih banyak statement daripada yang disimpan koneksi (`DB_STATEMENT_CACHE_SIZE`); baca [Database](database.md#prepared-statement-di-mysql-dan-mariadb) sebelum menaikkannya |
 | `log_lines_dropped_total` | kenaikan apa pun: stdout, stderr, atau file log tertinggal atau gagal (pipe yang tidak dibaca, disk penuh), sehingga baris log dibuang alih-alih memblokir worker atau memenuhi memorinya |
 | `shadow_replays_dropped_total`, `shadow_replays_failed_total` | dengan replay shadow `withUpstream`: laju replay yang dilewati yang terus-menerus (naikkan `UPSTREAM_SHADOW_MAX_CONCURRENCY` atau turunkan sample rate) atau replay yang tidak dijawab Laravel |
 | `coordinator_messages_total` | lajunya (`rate(...[1m])`) yang ikut naik bersama trafik: setiap worker bertanya ke coordinator, yang menjawab di event loop supervisor |

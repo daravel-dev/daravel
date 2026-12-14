@@ -1,0 +1,15 @@
+### Added
+
+- MySQL and MariaDB: the prepared statements each pooled connection keeps are configurable with `DB_STATEMENT_CACHE_SIZE` (`statement_cache_size` in a connection's options or in `DB_URL`, `MySqlDriver(statementCacheSize:)`). The default stays at 32, what every connection kept before, because the server's `max_prepared_stmt_count` (16,382 by default) is shared by every connection of every process and instance: 80 connections keeping 256 statements each would already pass it. A value that is not a whole number of at least 1 stops the boot for the default connection (`DatabaseConfig.check`, also run by `dartisan doctor`) and fails any other connection when it is first used, with a `ConfigException` naming it. The database guide explains the trade-off and how to measure prepares with the `Com_stmt_prepare` and `Com_stmt_execute` deltas (#781).
+- MySQL and MariaDB: a pool's first connection reads `max_prepared_stmt_count` once, and when the pool's `DB_POOL_SIZE` × `DB_STATEMENT_CACHE_SIZE` is more than a quarter of it the driver warns once, through `onWarning` (standard error by default), with the numbers; nothing is said when the variable cannot be read (#781).
+- MySQL and MariaDB: `/metrics` counts `db_statement_prepares_total`, `db_statement_cache_misses_total` and `db_statement_cache_evictions_total` per connection name (`connection` label), so an application can see whether its statement cache is large enough (#781).
+- New projects (`dartisan new`, both templates) have a commented-out `DB_STATEMENT_CACHE_SIZE=128` in `.env.example`, with a comment on the server limit (#781).
+
+### Changed
+
+- MySQL and MariaDB: when the server refuses a prepare because it holds `max_prepared_stmt_count` statements (error 1461), the connection now closes the least recently used half of the statements it keeps and prepares once more, where the query failed at once before; a second refusal still fails it. The change is in the vendored client and is listed in `packages/daravel_mysql/lib/src/wire/VENDORED.md` (#781).
+
+### Upgrade notes
+
+- MySQL and MariaDB: a `DB_STATEMENT_CACHE_SIZE` that was set before and is not a whole number of at least 1 now stops the boot (default connection) or fails the connection; it was ignored before. Each pool runs one more statement when its first connection opens (`SELECT @@max_prepared_stmt_count`), and a pool with more than a quarter of the server's limit logs a warning. `/metrics` has the three `db_statement_*` counters, with one series per MySQL or MariaDB connection name that prepared a statement (#781).
+- New members, and no new public name in a library: `MySqlDriver.statementCacheSize`, `MySqlDriver.metrics`, `MySqlDriver.defaultStatementCacheSize`, `MySqlDriver.maxPreparedStatementsQuery`, `MySqlDriver.statementLimitWarning` and `MySqlDriver.warnOfStatementLimit` in `package:daravel_mysql`, the named parameters `statementCacheSize` and `metrics` of `MySqlDriver`, and `DatabaseConfig.statementCacheSizeOption` in `package:daravel` (#781).

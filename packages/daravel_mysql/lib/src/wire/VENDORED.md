@@ -51,6 +51,10 @@ them either, since their names do not end in `_test.dart`).
 Every change made to the upstream files, file by file. Nothing else
 differs from 4.0.1.
 
+The library changes below are of two kinds: those that keep what the
+code does (headers, imports, analyzer fixes), and, under "Changes in
+behaviour", fixes made in Daravel.
+
 ### Every `.dart` file
 
 - A header of seven comment lines: the origin (mysql_dart 4.0.1 and the
@@ -84,6 +88,15 @@ inference chose or a `void` the value is never read through.
 | `src/mysql_protocol/packet/packet_initial_handshake.dart` | `final int length = max(...)` (was `int`) | `prefer_final_locals` |
 | `src/utils/hex.dart` | `library;` (was `library hex;`) | `unnecessary_library_name` |
 | `src/mysql_protocol/packet/packet_empty_payload.dart` | one line wrapped by `dart format` | Upstream's file is not formatted. |
+
+### Changes in behaviour (`lib/src/wire/`)
+
+Unlike those above, these change what the client does.
+
+| File | Change | Why |
+| :-- | :-- | :-- |
+| `src/mysql_client/connection.dart` | `prepare()` and the auto-prepared statements of `execute()` go through the new `_prepareMakingRoom`: when the server refuses the prepare with error 1461 (`ER_MAX_PREPARED_STMT_COUNT_REACHED`, the same code on MySQL and MariaDB) while the connection keeps auto-prepared statements, the least recently used half of them (rounded up) is closed, counted in `evictions`, and the statement is prepared once more; a second refusal is thrown. Upstream threw the first refusal. | #781: `max_prepared_stmt_count` is shared by every connection of the server, and a connection that keeps statements can give some back instead of failing the query. |
+| `src/mysql_client/connection.dart` | `AutoPreparedStatementCacheStats.prepares` (optional constructor parameter, 0 by default): every COM_STMT_PREPARE the connection sent, counted in `_prepare`. | #781: `daravel_mysql` counts prepares per connection name in its metrics. |
 
 ### Tests (`test/wire/`)
 
