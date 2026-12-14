@@ -1337,6 +1337,16 @@ simple pagination, and cursors encoded like Laravel's `Cursor::encode()` so
 a cursor issued by either framework works in the other. Use
 `withQueryString()` or `appends({...})` to keep extra query parameters.
 
+The keys follow `COMPAT_LARAVEL_VERSION`
+([Laravel coexistence](laravel-coexistence.md#older-laravel-versions)), as
+each Laravel major writes them; a resource's `meta` follows with them:
+
+| Key | Paginator | Written from |
+| :-- | :-- | :-- |
+| `page` in each of `links` | `paginate()` | Laravel 12 (12.23.0) |
+| `current_page_url` | `simplePaginate()` | Laravel 12 (12.15.0) |
+| `next_cursor`, `prev_cursor` | `cursorPaginate()` | Laravel 9 (9.1.0) |
+
 A `?page=` is read from the query string by the rule Laravel's paginator
 applies to its input: a whole number written in digits, without a leading
 zero, with an optional sign and spaces around it. Anything else (`010`,

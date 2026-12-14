@@ -1,4 +1,4 @@
-<!-- source: database.md sha256:dee4f514bc98 -->
+<!-- source: database.md sha256:72aab9df60be -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -1389,6 +1389,17 @@ seperti `Cursor::encode()` dari Laravel, sehingga cursor yang diterbitkan
 salah satu framework bekerja di framework lainnya. Pakai
 `withQueryString()` atau `appends({...})` untuk mempertahankan parameter
 query tambahan.
+
+Key-key itu mengikuti `COMPAT_LARAVEL_VERSION`
+([Koeksistensi dengan Laravel](laravel-coexistence.md#versi-laravel-yang-lebih-lama)),
+seperti yang ditulis setiap versi mayor Laravel; `meta` pada resource ikut
+mengikutinya:
+
+| Key | Paginator | Ditulis mulai |
+| :-- | :-- | :-- |
+| `page` di setiap `links` | `paginate()` | Laravel 12 (12.23.0) |
+| `current_page_url` | `simplePaginate()` | Laravel 12 (12.15.0) |
+| `next_cursor`, `prev_cursor` | `cursorPaginate()` | Laravel 9 (9.1.0) |
 
 `?page=` dibaca dari query string dengan aturan yang dipakai paginator
 Laravel untuk inputnya: bilangan bulat yang ditulis dengan digit, tanpa nol
