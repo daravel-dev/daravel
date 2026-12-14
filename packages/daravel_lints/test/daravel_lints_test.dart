@@ -429,6 +429,49 @@ Future<void> f(Request request, String sort, String col) async {
       expect(issues.first.message, contains('SqlIdentifier'));
     });
 
+    test('reports computed column names in the or* forms (#542)', () {
+      const source = r'''
+Future<void> f(String col) async {
+  final q = DB.table('users');
+  q.orWhereNotNull(col);
+  q.orWhereNotIn(col, [1]);
+  q.orWhereBetween(col, 1, 2);
+  q.orWhereNotBetween(col, 1, 2);
+  q.orWhereColumn('a', '=', col);
+  q.orWhereColumn(col, '=', 'a');
+  q.orWhereLike(col, 'x%');
+  q.orWhereDate(col, '2026-01-01');
+  q.orWhereYear(col, 2026);
+  q.orWhereMonth(col, 1);
+  q.orWhereDay(col, 1);
+  q.orWhereJsonContains(col, 'x');
+  q.orWhereJsonLength(col, 1);
+  q.orWhereAny([col], '=', 1);
+  q.orWhereAll([col], '=', 1);
+  q.orWhereNone([col], '=', 1);
+}
+''';
+      final issues = lintSource(source, 'lib/app/a.dart', rules: rule);
+      expect(
+        [for (final i in issues) i.line],
+        [for (var line = 3; line <= 18; line++) line],
+      );
+    });
+
+    test('reports computed column names of every whereLike form', () {
+      const source = r'''
+Future<void> f(String col) async {
+  await DB.table('users').whereLike(col, 'a%').get();
+  await DB.table('users').orWhereLike(col, 'a%').get();
+  await User.query().whereNotLike(col, 'a%').get();
+  await User.query().orWhereNotLike(col, 'a%').get();
+  await DB.table('users').whereNotLike('name', 'a%').get();
+}
+''';
+      final issues = lintSource(source, 'lib/app/a.dart', rules: rule);
+      expect([for (final i in issues) i.line], [2, 3, 4, 5]);
+    });
+
     test('accepts literals, constants, SqlIdentifier and whitelists', () {
       const source = r'''
 const sortColumn = 'name';

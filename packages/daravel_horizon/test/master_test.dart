@@ -8,24 +8,63 @@ import 'package:test/test.dart';
 
 final String _temp = '${Directory.systemTemp.path}${Platform.pathSeparator}';
 
-/// Where the running test's database file is named, for the worker
-/// isolates (they build their application from this file's top-level
-/// code, so they read it rather than share a variable).
-final String _dbMarker = '${_temp}horizon_master_db_$pid.txt';
+/// Where the running test's files are named, for the worker isolates (they
+/// build their application from this file's top-level code, so they read
+/// it rather than share a variable).
+final String _testMarker = '${_temp}horizon_master_test_$pid.txt';
 
-/// The running test's database: a file of its own per test. A worker the
-/// master killed keeps its SQLite handle open while the process lives, and
-/// on Windows such a file cannot be deleted; the next test must not need
-/// to (one stalled test used to fail every later one in `setUp`).
-String get dbPath {
-  final marker = File(_dbMarker);
-  return marker.existsSync()
-      ? marker.readAsStringSync()
-      : '${_temp}horizon_master_$pid.sqlite';
+/// The files of one test, each its own: named by the test's number.
+///
+/// A worker the master killed keeps its SQLite handle open while the
+/// process lives, and one killed between the open and the close of a write
+/// (the `watch` handler rewrites [alive] all the time) keeps that file
+/// open, in practice for good. Windows cannot delete an open file (errno 32
+/// or 5), and a file shared between tests used to fail every later test in
+/// `setUp` (#754): a file of a test is never one of the next.
+final class _TestFiles {
+  _TestFiles(String base)
+    : db = '$base.sqlite',
+      marks = '${base}_marks.txt',
+      stuck = '${base}_stuck',
+      extended = '${base}_extended',
+      alive = '${base}_alive',
+      starts = '${base}_starts';
+
+  /// The running test's, as `setUp` names them in [_testMarker].
+  factory _TestFiles.current() =>
+      _TestFiles(File(_testMarker).readAsStringSync());
+
+  final String db;
+
+  /// The marks the jobs write ([marks()]).
+  final String marks;
+
+  /// The `stuck-pop` job blocked once.
+  final String stuck;
+
+  /// The reservation the `silent` job extended, as `reserved_at`.
+  final String extended;
+
+  /// The `watch` handler's beat ([_WatchingDriver]).
+  final String alive;
+
+  /// When each `cap` or `silent` attempt started.
+  final String starts;
+
+  List<String> get all => [db, marks, stuck, extended, alive, starts];
 }
 
-final String marksPath =
-    '${Directory.systemTemp.path}${Platform.pathSeparator}horizon_master_marks_$pid.txt';
+/// This isolate's test files: set each time its application is built,
+/// so a worker isolate (it builds its own at its start) keeps those of the
+/// test that started it, even past that test's end.
+late _TestFiles _files;
+
+String get dbPath => _files.db;
+String get marksPath => _files.marks;
+String get stuckPath => _files.stuck;
+String get extendedPath => _files.extended;
+String get alivePath => _files.alive;
+String get startsPath => _files.starts;
 
 /// Blocks its isolate's event loop (no heartbeat) on its first attempt.
 final class Hang extends Job {
@@ -98,6 +137,25 @@ final class Hang extends Job {
       final length = Duration(seconds: label == 'slow' ? 5 : 6);
       while (watch.elapsed < length) {}
     }
+    if (label == 'watch') {
+      // Stays alive without blocking, saying so every few milliseconds
+      // ([_WatchingDriver] reads it), and watches its own row: a master
+      // that handed the job back before the kill lets it see the row free.
+      final until = DateTime.now().add(const Duration(seconds: 30));
+      var beats = 0;
+      while (DateTime.now().isBefore(until)) {
+        File(alivePath).writeAsStringSync('${beats++}');
+        final row = await DB.table('jobs').where('id', ctx.id).first();
+        if (row == null || row['reserved_at'] == null) {
+          File(marksPath).writeAsStringSync(
+            '${ctx.queue}:watch-saw-free:${ctx.attempt}\n',
+            mode: FileMode.append,
+          );
+          return;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+    }
     if (label == 'hang' && ctx.attempt == 1) {
       final watch = Stopwatch()..start();
       while (watch.elapsed < const Duration(seconds: 20)) {}
@@ -110,32 +168,27 @@ final class Hang extends Job {
   }
 }
 
-final String stuckPath =
-    '${Directory.systemTemp.path}${Platform.pathSeparator}horizon_master_stuck_$pid';
-final String extendedPath =
-    '${Directory.systemTemp.path}${Platform.pathSeparator}horizon_master_extended_$pid';
-final String startsPath =
-    '${Directory.systemTemp.path}${Platform.pathSeparator}horizon_master_starts_$pid';
-
 Application masterApp() => _masterApp('90s');
 
 /// Workers whose queue hands a reserved job to another after 3 s.
 Application shortRetryApp() => _masterApp('3s');
 
-Application _masterApp(String retryAfter) =>
-    Application.configure(basePath: _basePath())
-        .withEnv({
-          'APP_ENV': 'testing',
-          'DB_CONNECTION': 'sqlite',
-          'DB_DATABASE': dbPath,
-          'QUEUE_CONNECTION': 'database',
-          'QUEUE_RETRY_AFTER': retryAfter,
-          'CACHE_STORE': 'file',
-        })
-        .withLogLevel(LogLevel.error)
-        .withMigrations(const [CreateJobsTable(), CreateCacheTable()])
-        .withJobs([JobDefinition('hang', Hang.fromJson)])
-        .create();
+Application _masterApp(String retryAfter) {
+  _files = _TestFiles.current();
+  return Application.configure(basePath: _basePath())
+      .withEnv({
+        'APP_ENV': 'testing',
+        'DB_CONNECTION': 'sqlite',
+        'DB_DATABASE': dbPath,
+        'QUEUE_CONNECTION': 'database',
+        'QUEUE_RETRY_AFTER': retryAfter,
+        'CACHE_STORE': 'file',
+      })
+      .withLogLevel(LogLevel.error)
+      .withMigrations(const [CreateJobsTable(), CreateCacheTable()])
+      .withJobs([JobDefinition('hang', Hang.fromJson)])
+      .create();
+}
 
 /// The marks the jobs wrote. Several worker isolates append to one file at
 /// once, and on Windows some appends are lost: check what a mark says, never
@@ -159,6 +212,49 @@ Future<void> until(
   }
 }
 
+/// Fails the test if a `watch` handler still beats once the test's master
+/// has stopped: its worker must have been killed, and a handler that
+/// outlived its test would write into that test's files while the next
+/// test runs.
+Future<void> _noWatchHandlerLeft() async {
+  final alive = File(alivePath);
+  if (!alive.existsSync()) {
+    return;
+  }
+  final before = alive.readAsStringSync();
+  // The handler beats every few milliseconds.
+  await Future<void>.delayed(const Duration(milliseconds: 500));
+  if (alive.readAsStringSync() != before) {
+    fail('a watch handler still runs after its master stopped');
+  }
+}
+
+/// What Windows answers when a file it is asked to delete is held open:
+/// ERROR_ACCESS_DENIED (5) and ERROR_SHARING_VIOLATION (32).
+const _heldCodes = {5, 32};
+
+/// Deletes the file at [path], if it is there, at the end of its test.
+///
+/// A worker isolate the master killed can keep a file open, in practice
+/// for good: its SQLite database, or a file it was killed in the middle of
+/// writing (`Isolate.kill` does not let the write close it).
+/// Windows refuses to delete a file held so (errno 32, a sharing
+/// violation, or 5, access denied, which a virus scanner holding a file
+/// just written also gives): such a file is left for the temporary
+/// directory's own cleanup, and no later test uses its name
+/// ([_TestFiles]), so there is no retry. Any other failure is thrown.
+void _deleteTestFile(String path) {
+  try {
+    if (File(path).existsSync()) {
+      File(path).deleteSync();
+    }
+  } on FileSystemException catch (error) {
+    if (!Platform.isWindows || !_heldCodes.contains(error.osError?.errorCode)) {
+      rethrow;
+    }
+  }
+}
+
 void main() {
   late Application app;
   final events = <(String, Map<String, Object?>)>[];
@@ -171,15 +267,10 @@ void main() {
   setUp(() async {
     events.clear();
     masterLog.clear();
-    File(_dbMarker)
-        .writeAsStringSync('${_temp}horizon_master_${pid}_${++tests}.sqlite');
-    for (final path in [
-      dbPath,
-      marksPath,
-      stuckPath,
-      startsPath,
-      extendedPath,
-    ]) {
+    File(_testMarker)
+        .writeAsStringSync('${_temp}horizon_master_${pid}_${++tests}');
+    // Left by an earlier process of the same pid, never by this one.
+    for (final path in _TestFiles.current().all) {
       if (File(path).existsSync()) {
         File(path).deleteSync();
       }
@@ -191,16 +282,12 @@ void main() {
 
   tearDown(() async {
     await app.shutdown();
-    // Best effort: a killed worker may still hold it (see dbPath).
-    try {
-      File(dbPath).deleteSync();
-    } on FileSystemException {
-      // Left for the temporary directory's own cleanup.
-    }
+    await _noWatchHandlerLeft();
+    _files.all.forEach(_deleteTestFile);
   });
   tearDownAll(() {
     try {
-      File(_dbMarker).deleteSync();
+      File(_testMarker).deleteSync();
     } on FileSystemException {
       // Already gone.
     }
@@ -225,18 +312,24 @@ void main() {
     ApplicationFactory factory = masterApp,
     Application? driverApp,
     Duration crashDelay = const Duration(milliseconds: 50),
+    int quarantineAfter = 2,
+    QueueDriver Function(QueueDriver)? wrap,
   }) => HorizonMaster(
     factory,
     HorizonConfig(
       plans: [plan],
       heartbeat: heartbeat,
       killGrace: killGrace,
+      quarantineAfter: quarantineAfter,
       // A short target wait, so a backlog of 20 ms jobs needs workers.
       waits: const {'database:a': Duration(seconds: 1)},
     ),
-    driver: (connection) => (driverApp ?? app).container
-        .make<QueueManager>()
-        .connection(connection),
+    driver: (connection) {
+      final queue = (driverApp ?? app).container
+          .make<QueueManager>()
+          .connection(connection);
+      return wrap == null ? queue : wrap(queue);
+    },
     logger: Logger(
       minimumLevel: LogLevel.warning,
       out: masterLog,
@@ -389,15 +482,16 @@ void main() {
       if (event == name) data,
   ];
 
-  SupervisorPlan plan({Duration? timeout, int? tries}) => SupervisorPlan(
-    name: const SupervisorName('s'),
-    queues: const [QueueName('a')],
-    balance: BalanceStrategy.off,
-    maxProcesses: 1,
-    timeout: timeout,
-    tries: tries,
-    sleep: const Duration(milliseconds: 50),
-  );
+  SupervisorPlan plan({Duration? timeout, int? tries, int workers = 1}) =>
+      SupervisorPlan(
+        name: const SupervisorName('s'),
+        queues: const [QueueName('a')],
+        balance: BalanceStrategy.off,
+        maxProcesses: workers,
+        timeout: timeout,
+        tries: tries,
+        sleep: const Duration(milliseconds: 50),
+      );
 
   test(
     'a job blocking its isolate (5 s, heartbeat 1 s, timeout 60 s) finishes '
@@ -475,6 +569,226 @@ void main() {
       expect(eventsNamed('JobQuarantined'), isEmpty);
       expect(m.status()['timedOut'], hasLength(1));
       await m.stop(timeout: const Duration(seconds: 20));
+    },
+  );
+
+  test(
+    'at the stop deadline the worker is killed before its job is handed '
+    'back: a handler still alive never sees its row free',
+    timeout: const Timeout(Duration(minutes: 2)),
+    () async {
+      await app.run(() => Queue.push(const Hang('watch'), queue: 'a'));
+      _WatchingDriver? watching;
+      final m = master(
+        plan(timeout: const Duration(seconds: 60)),
+        wrap: (queue) => watching ??= _WatchingDriver(queue),
+      );
+      addTearDown(() => m.stop(timeout: const Duration(seconds: 20)));
+      await m.start();
+      await until(
+        () => m.workers('s').any((w) => w.busy),
+        'the job running',
+        diagnose: () => diagnosis(m, 's', const {}),
+      );
+      await m.stop(timeout: const Duration(seconds: 1));
+      // Time for a handler that outlived the hand-back to write its mark.
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      expect(marks(), isEmpty, reason: 'the handler saw its row free');
+      expect(watching!.handlerAliveAtReclaim, [
+        false,
+      ], reason: 'one hand-back, after the handler was gone');
+      final rows = await app.run(() => DB.table('jobs').get());
+      expect(rows.single['reserved_at'], isNull, reason: 'handed back');
+      expect(eventsNamed('WorkerKilled').single['reason'], 'shutdown');
+    },
+  );
+
+  test(
+    'a worker reports when a job leaves it, not only at its next heartbeat: '
+    'the master sees it idle at once',
+    timeout: const Timeout(Duration(minutes: 2)),
+    () async {
+      await app.run(() => Queue.push(const Hang('released'), queue: 'a'));
+      // The first periodic heartbeat comes 10 s after the worker started;
+      // the job is reserved and released long before that.
+      final m = master(plan(), heartbeat: const Duration(seconds: 10));
+      addTearDown(() => m.stop(timeout: const Duration(seconds: 20)));
+      await m.start();
+      final deadline = DateTime.now().add(const Duration(seconds: 30));
+      while (true) {
+        final r = await app.run(() => DB.table('jobs').first());
+        if (r != null && r['reserved_at'] == null && r['attempts'] == 1) {
+          break;
+        }
+        if (DateTime.now().isAfter(deadline)) {
+          fail('never released: ${await diagnosis(m, 's', {'row': r})}');
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      final released = Stopwatch()..start();
+      await until(
+        () => m.workers('s').single.last?.jobId == null,
+        'the master to see the worker idle',
+        seconds: 1,
+        diagnose: () => diagnosis(m, 's', const {}),
+      );
+      expect(released.elapsed, lessThan(const Duration(seconds: 1)));
+      expect(m.workers('s').single.busy, isFalse);
+    },
+  );
+
+  test(
+    'a job that left its worker just before the stop deadline is not handed '
+    'back by it: the worker reports at once that it runs nothing',
+    timeout: const Timeout(Duration(minutes: 2)),
+    () async {
+      await app.run(() => Queue.push(const Hang('released'), queue: 'a'));
+      // A long heartbeat: only the report made when the job leaves tells
+      // the master before the deadline.
+      final m = master(plan(), heartbeat: const Duration(seconds: 5));
+      addTearDown(() => m.stop(timeout: const Duration(seconds: 20)));
+      await m.start();
+      Future<Map<String, Object?>?> row() =>
+          app.run(() => DB.table('jobs').first());
+      // Released for an hour: no longer reserved.
+      final deadline = DateTime.now().add(const Duration(seconds: 30));
+      while (true) {
+        final r = await row();
+        if (r != null && r['reserved_at'] == null && r['attempts'] == 1) {
+          break;
+        }
+        if (DateTime.now().isAfter(deadline)) {
+          fail('never released: ${await diagnosis(m, 's', {'row': r})}');
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      // Well inside one heartbeat: the worker's last heartbeat still
+      // names the job. A worker of another process reserves it now.
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      await app.run(
+        () => DB.table('jobs').update({
+          'reserved_at': now,
+          'available_at': now,
+          'attempts': 2,
+        }),
+      );
+      await m.stop(timeout: Duration.zero);
+      final r = await row();
+      expect(
+        r?['reserved_at'],
+        now,
+        reason: 'the other reservation must not be released',
+      );
+      expect(r?['attempts'], 2);
+    },
+  );
+
+  test(
+    'a job still running at the stop deadline: its worker is killed (reason '
+    'shutdown) and the job made available at once, its attempt counted, '
+    'not a crash; the next master runs it long before retry_after',
+    timeout: const Timeout(Duration(minutes: 2)),
+    () async {
+      await app.run(() => Queue.push(const Hang('hang'), queue: 'a'));
+      // Timeout 60 s: only the stop deadline ends the 20 s attempt. One
+      // crash quarantines a job: a shutdown kill must not count as one.
+      // Two workers: the idle one exits when told, and is not killed.
+      final first = master(
+        plan(timeout: const Duration(seconds: 60), workers: 2),
+        quarantineAfter: 1,
+      );
+      addTearDown(() => first.stop(timeout: const Duration(seconds: 20)));
+      await first.start();
+      await until(
+        () =>
+            first.workers('s').length == 2 &&
+            first.workers('s').every((w) => w.ready) &&
+            first.workers('s').any((w) => w.busy),
+        'two workers, one running the job',
+        diagnose: () => diagnosis(first, 's', const {}),
+      );
+      final watch = Stopwatch()..start();
+      await first.stop(timeout: const Duration(seconds: 1));
+      expect(
+        watch.elapsed,
+        lessThan(const Duration(seconds: 10)),
+        reason: 'the deadline bounds the stop',
+      );
+      final killed = eventsNamed('WorkerKilled');
+      expect(killed.single['reason'], 'shutdown');
+      expect(killed.single['job'], isNotNull);
+      // Time for a quarantine of the killed worker's job to show.
+      await Future<void>.delayed(const Duration(seconds: 1));
+      final rows = await app.run(() => DB.table('jobs').get());
+      expect(rows, hasLength(1), reason: 'not lost');
+      expect(rows.single['reserved_at'], isNull, reason: 'available again');
+      expect(rows.single['attempts'], 1, reason: 'the attempt counted once');
+      expect(eventsNamed('JobQuarantined'), isEmpty);
+      expect(eventsNamed('JobTimedOut'), isEmpty);
+      expect(
+        await app.run(() async => (await DB.table('failed_jobs').get()).length),
+        0,
+      );
+
+      final again = Stopwatch()..start();
+      final second = master(plan(timeout: const Duration(seconds: 60)));
+      addTearDown(() => second.stop(timeout: const Duration(seconds: 20)));
+      await second.start();
+      await until(
+        () => marks().contains('a:hang:2'),
+        'attempt 2 on the next master',
+        diagnose: () => diagnosis(second, 's', const {}),
+      );
+      // retry_after is 90 s: only the reclaim brings it back this soon.
+      expect(again.elapsed, lessThan(const Duration(seconds: 30)));
+      await second.stop(timeout: const Duration(seconds: 20));
+      expect(await app.run(() => Queue.size('a')), 0);
+    },
+  );
+
+  test(
+    'tries 1: the job cut short at the stop deadline has no try left, and '
+    'the next master records it in failed_jobs at once (not lost, not run)',
+    timeout: const Timeout(Duration(minutes: 2)),
+    () async {
+      await app.run(() => Queue.push(const Hang('hang'), queue: 'a'));
+      final first = master(
+        plan(timeout: const Duration(seconds: 60), tries: 1),
+      );
+      addTearDown(() => first.stop(timeout: const Duration(seconds: 20)));
+      await first.start();
+      await until(
+        () => first.workers('s').any((w) => w.busy),
+        'the job running',
+        diagnose: () => diagnosis(first, 's', const {}),
+      );
+      await first.stop(timeout: const Duration(seconds: 1));
+      expect(eventsNamed('WorkerKilled').single['reason'], 'shutdown');
+
+      final second = master(
+        plan(timeout: const Duration(seconds: 60), tries: 1),
+      );
+      addTearDown(() => second.stop(timeout: const Duration(seconds: 20)));
+      await second.start();
+      var rows = const <Map<String, Object?>>[];
+      final deadline = DateTime.now().add(const Duration(seconds: 30));
+      while (rows.isEmpty && DateTime.now().isBefore(deadline)) {
+        rows = await app.run(() => DB.table('failed_jobs').get());
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+      }
+      await second.stop(timeout: const Duration(seconds: 20));
+      expect(
+        rows,
+        hasLength(1),
+        reason: await diagnosis(second, 's', const {}),
+      );
+      expect(
+        '${rows.single['exception']}',
+        contains('attempted too many times'),
+      );
+      expect(marks(), isEmpty, reason: 'attempt 2 never ran');
+      expect(await app.run(() => Queue.size('a')), 0);
     },
   );
 
@@ -1198,4 +1512,66 @@ final class _Stranger extends Job {
   Map<String, Object?> toJson() => const {};
   @override
   Future<void> handle(JobContext ctx) async {}
+}
+
+/// The database queue as the master sees it, noting for each reclaim
+/// whether the `watch` handler still ran when it began: that handler
+/// rewrites [alivePath] every few milliseconds while its isolate lives.
+final class _WatchingDriver
+    implements ReservingQueueDriver, ReclaimableQueueDriver {
+  _WatchingDriver(this.inner);
+
+  final QueueDriver inner;
+
+  final List<bool> handlerAliveAtReclaim = [];
+
+  @override
+  Future<bool> reclaim(String queue, Object jobId) async {
+    String? stamp() => File(alivePath).existsSync()
+        ? File(alivePath).readAsStringSync()
+        : null;
+    final before = stamp();
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    handlerAliveAtReclaim.add(stamp() != before);
+    return (inner as ReclaimableQueueDriver).reclaim(queue, jobId);
+  }
+
+  @override
+  Duration get retryAfter => (inner as ReservingQueueDriver).retryAfter;
+
+  @override
+  Future<void> touch(QueuedJob job) =>
+      (inner as ReservingQueueDriver).touch(job);
+
+  @override
+  String get name => inner.name;
+
+  @override
+  StateScope get scope => inner.scope;
+
+  @override
+  Future<Object> push(
+    JobPayload payload, {
+    required String queue,
+    Duration? delay,
+  }) => inner.push(payload, queue: queue, delay: delay);
+
+  @override
+  Future<QueuedJob?> pop(String queue) => inner.pop(queue);
+
+  @override
+  Future<void> release(QueuedJob job, Duration delay) =>
+      inner.release(job, delay);
+
+  @override
+  Future<void> delete(QueuedJob job) => inner.delete(job);
+
+  @override
+  Future<int> size(String queue) => inner.size(queue);
+
+  @override
+  Future<Duration?> oldestWait(String queue) => inner.oldestWait(queue);
+
+  @override
+  Future<int> clear(String queue) => inner.clear(queue);
 }

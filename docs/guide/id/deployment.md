@@ -1,4 +1,4 @@
-<!-- source: deployment.md sha256:9f571bb89eec -->
+<!-- source: deployment.md sha256:34087f38ff96 -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -348,7 +348,63 @@ server menolak start sampai `CACHE_STORE`, `CACHE_LIMITER`, dan
 Gabungkan dengan `APP_ISOLATES` untuk endpoint yang terikat I/O: empat
 proses berisi dua isolate di mesin delapan core. Platform container
 melakukan hal yang sama dengan replika; pakai satu proses per replika di
-sana.
+sana ([Beberapa replika](#beberapa-replika)).
+
+### Beberapa replika
+
+Replika dari satu server di belakang load balancer (Kubernetes, ECS, Cloud
+Run, beberapa VM) sering masing-masing berjalan dengan `APP_PROCESSES=1`,
+sehingga pemeriksaan di atas tidak melihatnya. Beri tahu server dengan
+`APP_CLUSTERED=true`: server lalu menolak start, di setiap replika dan
+berapa pun `APP_PROCESSES`-nya, selama salah satu setelan ini menyimpan
+state di tempat yang tidak terlihat oleh replika lain:
+
+| Setelan | Yang akan disimpan setiap replika untuk dirinya sendiri | Bersama |
+| --- | --- | --- |
+| `CACHE_STORE` | nilai cache, dan id token yang dicabut milik `auth.jwt` | `database`, `redis` |
+| `CACHE_LIMITER` | rate limit (tidak diset: penyimpanan `process`) | `database`, `redis` |
+| `QUEUE_UNIQUE_LOCK_STORE` | lock unique-job dan debounce, serta lock `withoutOverlapping` dan `onOneServer` milik scheduler | `database`, `redis` |
+
+`memory` (`array`) dan `process` disimpan di satu proses, dan `file` di
+satu mesin: replika jarang berbagi direktorinya, sehingga
+`APP_CLUSTERED=true` menolaknya juga (pemeriksaan `APP_PROCESSES` saja
+menerimanya, karena proses-proses di satu mesin berbagi direktori itu).
+Replika yang penyimpanan `file`-nya ada di storage bersama butuh
+`APP_PROCESSES_ALLOW_UNSHARED_STATE=true`, yang juga mematikan pemeriksaan
+dua setelan lainnya. Penyimpanan yang ditambahkan dengan
+`CacheManager.extend` dengan nama lain tidak diperiksa. Mode maintenance
+adalah state lain yang akan disimpan setiap replika untuk dirinya sendiri:
+simpan di penyimpanan bersama dengan `APP_MAINTENANCE_DRIVER=cache`
+([Beberapa server](#beberapa-server)).
+
+```dotenv
+APP_CLUSTERED=true
+CACHE_STORE=database
+CACHE_LIMITER=database
+QUEUE_UNIQUE_LOCK_STORE=database
+```
+
+Bila `APP_CLUSTERED` tidak diset, server production (`APP_ENV=production`)
+dengan penyimpanan seperti itu tetap start, dan mencatat satu peringatan
+saat boot yang menyebut penyimpanannya: bila aplikasi berjalan sebagai
+beberapa replika, set `APP_CLUSTERED=true` dan pindahkan penyimpanan itu ke
+`database` atau Redis; bila hanya satu instance, set `APP_CLUSTERED=false`
+untuk membungkamnya. `APP_CLUSTERED=false` tidak memeriksa apa pun lagi
+(pemeriksaan `APP_PROCESSES` tetap berjalan), dan
+`APP_PROCESSES_ALLOW_UNSHARED_STATE=true` menerima state per instance di
+keduanya; nilainya yang bukan boolean dibaca sebagai tidak diset untuk
+peringatan, dan ditolak di tempat server akan menolak. Pemeriksaan berjalan
+di tempat `Application.serveWith` melayani (`bin/server.dart`,
+`dartisan serve`, `reverb:start`), sekali per server: dengan
+`APP_PROCESSES` di atas 1, di proses induk setelah pemeriksaannya sendiri
+dan sebelum proses mana pun start, bukan di proses anak; selain itu,
+sebelum queue dan scheduler tertanam start. `queue:work`, `schedule:run`,
+dan command lain tidak menjalankannya, jadi beri mereka environment yang
+sama dengan replika. `dartisan doctor` melaporkan apa yang ditolak
+`APP_CLUSTERED=true` sebagai error; peringatannya tidak ikut dilaporkan,
+karena akan menggagalkan `doctor --production`. Laravel tidak punya
+pemeriksaan seperti ini (`CACHE_STORE` default-nya `database`): ini
+tambahan Daravel.
 
 ## Load shedding
 
@@ -607,6 +663,9 @@ gcloud run deploy api --image $IMAGE --region $REGION \
   hingga `instance × APP_ISOLATES × DB_POOL_SIZE` koneksi. Batasi
   `--max-instances` agar sesuai `max_connections` instance database.
 - **Isolate.** Samakan `APP_ISOLATES` dengan `--cpu`.
+- **Instance.** Cloud Run menjalankan beberapa instance dari service:
+  tambahkan `APP_CLUSTERED=true` dan simpan cache, rate limit, dan lock di
+  database ([Beberapa replika](#beberapa-replika)).
 - **Shutdown.** Cloud Run mengirim `SIGTERM` lalu mematikan container 10
   detik kemudian; `SHUTDOWN_TIMEOUT=8s` menuntaskan request yang sedang
   berjalan di dalam rentang itu.
@@ -864,6 +923,10 @@ untuk masing-masing pada tabel bersama.
   `APP_DEBUG`, body `/up/ready` tidak memuat apa yang dikatakan pengecekan
   yang gagal (host, connection string): itu masuk ke log.
 - Jalankan `queue:work` dan `schedule:work` sebagai proses terpisah.
+- Beberapa replika: `APP_CLUSTERED=true`, dengan `CACHE_STORE`,
+  `CACHE_LIMITER`, dan `QUEUE_UNIQUE_LOCK_STORE` di `database` atau Redis
+  ([Beberapa replika](#beberapa-replika)); satu instance:
+  `APP_CLUSTERED=false`.
 - File yang terbuka: batas yang jauh di atas jumlah koneksi yang diterima
   server sekaligus (`LimitNOFILE` di systemd, `--ulimit nofile` atau
   `ulimits` di Docker); bawaan keduanya bisa 1024.

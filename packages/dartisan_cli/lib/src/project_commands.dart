@@ -790,6 +790,7 @@ final class DoctorCommand extends DaravelCommand {
         ),
       );
     }
+    checks.addAll(_clusterChecks(app));
     if (production) {
       checks.addAll(_topologyChecks(app, serve.isolates, cores));
     }
@@ -872,6 +873,86 @@ final class DoctorCommand extends DaravelCommand {
     return checks;
   }
 
+  /// The settings among `CACHE_STORE`, `CACHE_LIMITER` and
+  /// `QUEUE_UNIQUE_LOCK_STORE` that name a store in [local], as
+  /// `NAME=store`, as `Application.serveWith` lists them (its list is
+  /// private; doctor_test.dart checks that the two agree). An unset
+  /// `CACHE_LIMITER` is the `process` store.
+  static List<String> _unsharedStores(Application app, Set<String> local) {
+    final cache = app.config.section<CacheConfig>();
+    final queue = app.config.section<QueueConfig>();
+    return <String>[
+      if (local.contains(cache.defaultStore))
+        'CACHE_STORE=${cache.defaultStore}',
+      if (cache.limiter == null || local.contains(cache.limiter))
+        'CACHE_LIMITER=${cache.limiter ?? 'process'}',
+      if (local.contains(queue.uniqueLockStore))
+        'QUEUE_UNIQUE_LOCK_STORE=${queue.uniqueLockStore}',
+    ];
+  }
+
+  /// `APP_CLUSTERED=true` (#734): the stores `serveWith` refuses there, in
+  /// every environment, are an error, as they are for `serve`. Unset, a
+  /// production server only logs a warning, which doctor leaves out:
+  /// `doctor --production` fails on any warning, and that server starts.
+  static List<DoctorCheck> _clusterChecks(Application app) {
+    final env = app.env;
+    final raw = env.maybeString('APP_CLUSTERED')?.trim() ?? '';
+    if (raw.isEmpty) {
+      return const [];
+    }
+    final bool clustered;
+    try {
+      clustered = env.boolean('APP_CLUSTERED');
+    } on EnvException catch (e) {
+      return [
+        DoctorCheck(
+          CheckStatus.error,
+          'APP_CLUSTERED=$raw is not a boolean',
+          '${e.message} serve refuses to start.',
+        ),
+      ];
+    }
+    if (!clustered) {
+      return const [];
+    }
+    // In the order of serve: the opt-out is read only for unshared stores.
+    final unshared = _unsharedStores(app, const {
+      'array',
+      'memory',
+      'process',
+      'file',
+    });
+    if (unshared.isEmpty) {
+      return const [];
+    }
+    try {
+      if (env.boolean('APP_PROCESSES_ALLOW_UNSHARED_STATE')) {
+        return const [];
+      }
+    } on EnvException catch (e) {
+      final allow = env.maybeString('APP_PROCESSES_ALLOW_UNSHARED_STATE');
+      return [
+        DoctorCheck(
+          CheckStatus.error,
+          'APP_CLUSTERED=true with APP_PROCESSES_ALLOW_UNSHARED_STATE=$allow, '
+              'which is not a boolean',
+          '${e.message} serve refuses to start.',
+        ),
+      ];
+    }
+    return [
+      DoctorCheck(
+        CheckStatus.error,
+        'APP_CLUSTERED=true with state other instances would not see: '
+            '${unshared.join(', ')}',
+        'serve refuses to start: point these at database or redis, or set '
+            'APP_PROCESSES_ALLOW_UNSHARED_STATE=true to accept caches, rate '
+            'limits and locks of their own in every instance.',
+      ),
+    ];
+  }
+
   /// `--production` only (ADR-031): how to spread [isolates] over
   /// processes, and the VM option for allocation-heavy endpoints. The
   /// advice is a notice; stores that `serve` refuses under
@@ -896,17 +977,7 @@ final class DoctorCommand extends DaravelCommand {
     }
     if (processes > 1 && !env.boolean('APP_PROCESSES_ALLOW_UNSHARED_STATE')) {
       // The same stores Application._ensureProcessesShareState refuses.
-      final cache = app.config.section<CacheConfig>();
-      final queue = app.config.section<QueueConfig>();
-      const local = {'memory', 'process'};
-      final unshared = <String>[
-        if (local.contains(cache.defaultStore))
-          'CACHE_STORE=${cache.defaultStore}',
-        if (cache.limiter == null || local.contains(cache.limiter))
-          'CACHE_LIMITER=${cache.limiter ?? 'process'}',
-        if (local.contains(queue.uniqueLockStore))
-          'QUEUE_UNIQUE_LOCK_STORE=${queue.uniqueLockStore}',
-      ];
+      final unshared = _unsharedStores(app, const {'memory', 'process'});
       if (unshared.isNotEmpty) {
         checks.add(
           DoctorCheck(

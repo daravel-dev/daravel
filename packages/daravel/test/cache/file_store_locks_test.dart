@@ -6,6 +6,8 @@ import 'package:daravel/daravel.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../support/temp_directory.dart';
+
 /// `Cache.lock` on the `file` store holds across processes sharing the
 /// directory (the lock file) and across the isolates of one process (the
 /// coordinator), in two layers that are held or released together
@@ -31,7 +33,7 @@ void main() {
     temp = await Directory.systemTemp.createTemp('daravel_file_locks_');
   });
 
-  tearDown(() => _deleteDirectory(temp));
+  tearDown(() => deleteTempDirectory(temp));
 
   String cachePath() => p.join(temp.path, 'cache');
 
@@ -215,23 +217,4 @@ void main() {
       expect(await two.lockOwner('shared'), 'y');
     });
   });
-}
-
-/// Deletes [directory], trying again for a while: Windows refuses to delete
-/// a file another handle still has open.
-Future<void> _deleteDirectory(Directory directory) async {
-  final waited = Stopwatch()..start();
-  while (true) {
-    try {
-      if (await directory.exists()) {
-        await directory.delete(recursive: true);
-      }
-      return;
-    } on FileSystemException {
-      if (waited.elapsed > const Duration(seconds: 10)) {
-        rethrow;
-      }
-    }
-    await Future<void>.delayed(const Duration(milliseconds: 100));
-  }
 }

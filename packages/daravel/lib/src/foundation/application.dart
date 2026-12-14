@@ -1702,6 +1702,19 @@ final class Application {
   /// runs that many copies of this program with [childArguments]; each
   /// child serves on the host and the port of its own that the supervisor
   /// gives it, whatever [host] and [port] it passes here.
+  ///
+  /// Before it serves, it checks that `CACHE_STORE`, `CACHE_LIMITER` and
+  /// `QUEUE_UNIQUE_LOCK_STORE` are shared where several instances serve:
+  /// with [processes] above 1, a `memory` or `process` store is a
+  /// [ConfigException]; with `APP_CLUSTERED=true` (replicas behind a load
+  /// balancer, whatever [processes] is), so is a `memory`, `array`,
+  /// `process` or `file` store. With `APP_CLUSTERED` unset, a production
+  /// server with one of those logs one warning instead.
+  /// `APP_CLUSTERED=false` turns off that warning (not the check of
+  /// [processes]), and `APP_PROCESSES_ALLOW_UNSHARED_STATE=true` turns off
+  /// all of these checks. The checks run once, in the process that calls
+  /// this (the parent of [processes], not its children); [serve] on its
+  /// own does not check.
   static Future<int> serveWith(
     ApplicationFactory factory, {
     String? host,
@@ -1742,7 +1755,11 @@ final class Application {
     final child = probe.env.has('DARAVEL_PROCESS_INDEX');
     if (processCount > 1 && !child) {
       final options = ServeOptions.fromEnv(probe.env, host: host, port: port);
-      probe._ensureProcessesShareState(processCount);
+      probe
+        .._ensureProcessesShareState(processCount)
+        // Replicas of this supervisor, too: the file store, which its
+        // processes share, is not shared with them.
+        .._ensureClusterSharesState();
       final logger = probe.logger;
       await probe.shutdown();
       return await ProcessSupervisor(
@@ -1763,6 +1780,10 @@ final class Application {
             'HTTP_MAX_QUEUE_DELAY': '${maxQueueDelay.inMilliseconds}ms',
         },
       ).run();
+    }
+    if (!child) {
+      // A child of APP_PROCESSES leaves it to its parent, which checked.
+      probe._ensureClusterSharesState();
     }
     final options = ServeOptions.fromEnv(
       probe.env,
@@ -2085,17 +2106,7 @@ final class Application {
     if (env.boolean('APP_PROCESSES_ALLOW_UNSHARED_STATE')) {
       return;
     }
-    final cache = config.section<CacheConfig>();
-    final queue = config.section<QueueConfig>();
-    const local = {'memory', 'process'};
-    final unshared = <String>[
-      if (local.contains(cache.defaultStore))
-        'CACHE_STORE=${cache.defaultStore}',
-      if (cache.limiter == null || local.contains(cache.limiter))
-        'CACHE_LIMITER=${cache.limiter ?? 'process'}',
-      if (local.contains(queue.uniqueLockStore))
-        'QUEUE_UNIQUE_LOCK_STORE=${queue.uniqueLockStore}',
-    ];
+    final unshared = _unsharedStores(const {'memory', 'process'});
     if (unshared.isNotEmpty) {
       throw ConfigException(
         'APP_PROCESSES=$processes runs $processes separate processes, so '
@@ -2105,6 +2116,82 @@ final class Application {
         'APP_PROCESSES_ALLOW_UNSHARED_STATE=true to accept per-process '
         'caches, rate limits and locks.',
       );
+    }
+  }
+
+  /// The settings among `CACHE_STORE`, `CACHE_LIMITER` and
+  /// `QUEUE_UNIQUE_LOCK_STORE` that name a store in [local], as
+  /// `NAME=store`. An unset `CACHE_LIMITER` is the `process` store.
+  List<String> _unsharedStores(Set<String> local) {
+    final cache = config.section<CacheConfig>();
+    final queue = config.section<QueueConfig>();
+    return <String>[
+      if (local.contains(cache.defaultStore))
+        'CACHE_STORE=${cache.defaultStore}',
+      if (cache.limiter == null || local.contains(cache.limiter))
+        'CACHE_LIMITER=${cache.limiter ?? 'process'}',
+      if (local.contains(queue.uniqueLockStore))
+        'QUEUE_UNIQUE_LOCK_STORE=${queue.uniqueLockStore}',
+    ];
+  }
+
+  /// `APP_CLUSTERED` (#734): several instances of this application serve
+  /// together (replicas behind a load balancer), often each with
+  /// `APP_PROCESSES=1`, where [_ensureProcessesShareState] does not run.
+  /// `true` refuses stores kept in one process or on one machine (`file`:
+  /// replicas seldom share its directory); unset, a production server
+  /// with such stores logs one warning; `false` checks nothing.
+  /// `APP_PROCESSES_ALLOW_UNSHARED_STATE=true` accepts them either way.
+  /// Called once per server: in the parent of `APP_PROCESSES` after
+  /// [_ensureProcessesShareState], or in a server of one process; never
+  /// in a child of `APP_PROCESSES`.
+  void _ensureClusterSharesState() {
+    final raw = env.maybeString('APP_CLUSTERED')?.trim() ?? '';
+    final clustered = raw.isEmpty ? null : env.boolean('APP_CLUSTERED');
+    if (clustered == false ||
+        (clustered == null && !config.section<AppConfig>().isProduction)) {
+      return;
+    }
+    // The scopes of the built-in stores: memory (array) is the isolate's,
+    // process the process's, file the machine's (StateScope.process).
+    final unshared = _unsharedStores(const {
+      'array',
+      'memory',
+      'process',
+      'file',
+    });
+    if (unshared.isEmpty || _allowsUnsharedState(strict: clustered == true)) {
+      return;
+    }
+    if (clustered == true) {
+      throw ConfigException(
+        'APP_CLUSTERED=true says several instances of this application '
+        'serve together, so state in these stores would not be shared '
+        'between them: ${unshared.join(', ')}. Point them at database or '
+        'redis (CACHE_STORE, CACHE_LIMITER, QUEUE_UNIQUE_LOCK_STORE), or set '
+        'APP_PROCESSES_ALLOW_UNSHARED_STATE=true to accept caches, rate '
+        'limits and locks of their own in every instance.',
+      );
+    }
+    logger.warning(
+      'APP_ENV=production with state that other instances would not see: '
+      '${unshared.join(', ')}. If this app runs as several replicas, set '
+      'APP_CLUSTERED=true (and point these at database or redis); if it is '
+      'a single instance, set APP_CLUSTERED=false to silence this.',
+    );
+  }
+
+  /// `APP_PROCESSES_ALLOW_UNSHARED_STATE`. Not [strict], a value that is
+  /// not a boolean reads as unset: only the warning reads it then, where
+  /// 1.28 read nothing, so it must not stop a server that started there.
+  bool _allowsUnsharedState({required bool strict}) {
+    try {
+      return env.boolean('APP_PROCESSES_ALLOW_UNSHARED_STATE');
+    } on EnvException {
+      if (strict) {
+        rethrow;
+      }
+      return false;
     }
   }
 

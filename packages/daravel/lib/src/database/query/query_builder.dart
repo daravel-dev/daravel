@@ -286,6 +286,10 @@ final class QueryBuilder {
     String boolean = 'AND',
   ]) => _nested(nested, boolean, not: true);
 
+  /// [whereNot] joined with `OR`: `OR NOT (...)`.
+  QueryBuilder orWhereNot(void Function(QueryBuilder query) nested) =>
+      whereNot(nested, 'OR');
+
   /// The group [callback] builds, negated when [not]; nothing when it adds
   /// no condition (Laravel's `addNestedWhereQuery`).
   QueryBuilder _nested(
@@ -311,6 +315,10 @@ final class QueryBuilder {
   ]) => _add(
     ColumnWhere(first, SqlTokens.operator(operator), second, boolean: boolean),
   );
+
+  /// [whereColumn] joined with `OR`.
+  QueryBuilder orWhereColumn(String first, String operator, String second) =>
+      whereColumn(first, operator, second, 'OR');
 
   /// `column IN (...)` for a list of [values], or for the rows of a
   /// [QueryBuilder] subquery; [not] makes it `NOT IN`. An empty list matches
@@ -350,6 +358,10 @@ final class QueryBuilder {
   QueryBuilder orWhereIn(String column, Object values) =>
       whereIn(column, values, boolean: 'OR');
 
+  /// [whereNotIn] joined with `OR`.
+  QueryBuilder orWhereNotIn(String column, Object values) =>
+      whereIn(column, values, not: true, boolean: 'OR');
+
   /// `column IS NULL`, or `IS NOT NULL` when [not].
   QueryBuilder whereNull(
     String column, {
@@ -362,6 +374,11 @@ final class QueryBuilder {
 
   /// [whereNull] joined with `OR`.
   QueryBuilder orWhereNull(String column) => whereNull(column, boolean: 'OR');
+
+  /// [whereNotNull] joined with `OR`: `whereNull(column, not: true,
+  /// boolean: 'OR')`.
+  QueryBuilder orWhereNotNull(String column) =>
+      whereNull(column, not: true, boolean: 'OR');
 
   /// `column BETWEEN from AND to`; [not] makes it `NOT BETWEEN`.
   QueryBuilder whereBetween(
@@ -376,6 +393,14 @@ final class QueryBuilder {
   QueryBuilder whereNotBetween(String column, Object? from, Object? to) =>
       whereBetween(column, from, to, not: true);
 
+  /// [whereBetween] joined with `OR`.
+  QueryBuilder orWhereBetween(String column, Object? from, Object? to) =>
+      whereBetween(column, from, to, boolean: 'OR');
+
+  /// [whereNotBetween] joined with `OR`.
+  QueryBuilder orWhereNotBetween(String column, Object? from, Object? to) =>
+      whereBetween(column, from, to, not: true, boolean: 'OR');
+
   /// `EXISTS (subquery)`; [not] makes it `NOT EXISTS`.
   QueryBuilder whereExists(
     QueryBuilder sub, {
@@ -385,6 +410,14 @@ final class QueryBuilder {
 
   /// `NOT EXISTS (subquery)`.
   QueryBuilder whereNotExists(QueryBuilder sub) => whereExists(sub, not: true);
+
+  /// [whereExists] joined with `OR`.
+  QueryBuilder orWhereExists(QueryBuilder sub) =>
+      whereExists(sub, boolean: 'OR');
+
+  /// [whereNotExists] joined with `OR`.
+  QueryBuilder orWhereNotExists(QueryBuilder sub) =>
+      whereExists(sub, not: true, boolean: 'OR');
 
   /// A raw condition with `?` [bindings]: `whereRaw('price > ?', [100])`.
   /// Never interpolate input into [sql].
@@ -404,26 +437,80 @@ final class QueryBuilder {
   QueryBuilder orWhereRaw(String sql, [List<Object?> bindings = const []]) =>
       whereRaw(sql, bindings, 'OR');
 
-  /// `column LIKE pattern`, case-insensitive unless [caseSensitive], on every
-  /// database (Laravel's `whereLike`).
+  /// `column LIKE pattern`, case-insensitive unless [caseSensitive]
+  /// (Laravel's `whereLike`); [not] gives `NOT LIKE`. A `NULL` column
+  /// matches neither.
+  ///
+  /// Case-insensitive, it compares `LOWER(column)` with the lower-cased
+  /// pattern. SQLite's `LOWER()` lowers only ASCII letters while the
+  /// pattern is lowered in full, so there a capital outside ASCII (`É`)
+  /// in the column is matched only by `%` or `_`, never by a letter.
+  ///
+  /// Case-sensitive, it writes what Laravel 12 writes: `LIKE` on
+  /// PostgreSQL, `LIKE BINARY` on MySQL and MariaDB (bytes, so `_` is one
+  /// byte), and `GLOB` on SQLite, with the pattern turned into a `GLOB`
+  /// one (`%` as `*`, `_` as `?`, `*` and `?` matching themselves).
   QueryBuilder whereLike(
     String column,
     String pattern, {
     bool caseSensitive = false,
     String boolean = 'AND',
+    bool not = false,
   }) {
+    final grammar = _db.grammarFor(_connection);
     if (caseSensitive) {
-      return _add(BasicWhere(column, 'LIKE', pattern, boolean: boolean));
+      return _add(
+        BasicWhere(
+          column,
+          grammar.caseSensitiveLike(not: not),
+          grammar.caseSensitiveLikePattern(pattern),
+          boolean: boolean,
+        ),
+      );
     }
     return _add(
       BasicWhere(
-        RawExpression('LOWER(${_db.grammarFor(_connection).wrap(column)})'),
-        'LIKE',
+        RawExpression('LOWER(${grammar.wrap(column)})'),
+        not ? 'NOT LIKE' : 'LIKE',
         pattern.toLowerCase(),
         boolean: boolean,
       ),
     );
   }
+
+  /// [whereLike] joined with `OR`.
+  QueryBuilder orWhereLike(
+    String column,
+    String pattern, {
+    bool caseSensitive = false,
+  }) => whereLike(column, pattern, caseSensitive: caseSensitive, boolean: 'OR');
+
+  /// `column NOT LIKE pattern`: the rows [whereLike] leaves out, but for
+  /// those whose column is `NULL`, which match neither.
+  QueryBuilder whereNotLike(
+    String column,
+    String pattern, {
+    bool caseSensitive = false,
+    String boolean = 'AND',
+  }) => whereLike(
+    column,
+    pattern,
+    caseSensitive: caseSensitive,
+    boolean: boolean,
+    not: true,
+  );
+
+  /// [whereNotLike] joined with `OR`.
+  QueryBuilder orWhereNotLike(
+    String column,
+    String pattern, {
+    bool caseSensitive = false,
+  }) => whereNotLike(
+    column,
+    pattern,
+    caseSensitive: caseSensitive,
+    boolean: 'OR',
+  );
 
   /// Compares the date part of a datetime column: `whereDate('created_at',
   /// '2026-01-31')` or `whereDate('created_at', '>=', '2026-01-01')`.
@@ -431,39 +518,68 @@ final class QueryBuilder {
     String column,
     String operatorOrValue, [
     Object? value = absent,
-  ]) {
-    final (operator, actual) = _operatorAndValue(operatorOrValue, value);
-    return _add(DatePartWhere(column, 'date', operator, actual));
-  }
+  ]) => _datePart(column, 'date', operatorOrValue, value, 'AND');
+
+  /// [whereDate] joined with `OR`.
+  QueryBuilder orWhereDate(
+    String column,
+    String operatorOrValue, [
+    Object? value = absent,
+  ]) => _datePart(column, 'date', operatorOrValue, value, 'OR');
 
   /// Compares the year of a date column.
   QueryBuilder whereYear(
     String column,
     Object operatorOrValue, [
     Object? value = absent,
-  ]) {
-    final (operator, actual) = _operatorAndValue(operatorOrValue, value);
-    return _add(DatePartWhere(column, 'year', operator, actual));
-  }
+  ]) => _datePart(column, 'year', operatorOrValue, value, 'AND');
+
+  /// [whereYear] joined with `OR`.
+  QueryBuilder orWhereYear(
+    String column,
+    Object operatorOrValue, [
+    Object? value = absent,
+  ]) => _datePart(column, 'year', operatorOrValue, value, 'OR');
 
   /// Compares the month (1 to 12) of a date column.
   QueryBuilder whereMonth(
     String column,
     Object operatorOrValue, [
     Object? value = absent,
-  ]) {
-    final (operator, actual) = _operatorAndValue(operatorOrValue, value);
-    return _add(DatePartWhere(column, 'month', operator, actual));
-  }
+  ]) => _datePart(column, 'month', operatorOrValue, value, 'AND');
+
+  /// [whereMonth] joined with `OR`.
+  QueryBuilder orWhereMonth(
+    String column,
+    Object operatorOrValue, [
+    Object? value = absent,
+  ]) => _datePart(column, 'month', operatorOrValue, value, 'OR');
 
   /// Compares the day of the month of a date column.
   QueryBuilder whereDay(
     String column,
     Object operatorOrValue, [
     Object? value = absent,
-  ]) {
+  ]) => _datePart(column, 'day', operatorOrValue, value, 'AND');
+
+  /// [whereDay] joined with `OR`.
+  QueryBuilder orWhereDay(
+    String column,
+    Object operatorOrValue, [
+    Object? value = absent,
+  ]) => _datePart(column, 'day', operatorOrValue, value, 'OR');
+
+  QueryBuilder _datePart(
+    String column,
+    String part,
+    Object operatorOrValue,
+    Object? value,
+    String boolean,
+  ) {
     final (operator, actual) = _operatorAndValue(operatorOrValue, value);
-    return _add(DatePartWhere(column, 'day', operator, actual));
+    return _add(
+      DatePartWhere(column, part, operator, actual, boolean: boolean),
+    );
   }
 
   // Laravel 11's date shortcuts (BuildsWhereDateClauses), against
@@ -574,6 +690,10 @@ final class QueryBuilder {
     bool not = false,
   }) => _add(JsonWhere(column, 'contains', '=', value, not: not));
 
+  /// [whereJsonContains] joined with `OR`.
+  QueryBuilder orWhereJsonContains(String column, Object? value) =>
+      _add(JsonWhere(column, 'contains', '=', value, boolean: 'OR'));
+
   /// Compares the length of the JSON array in [column]:
   /// `whereJsonLength('tags', '>', 2)`.
   QueryBuilder whereJsonLength(
@@ -585,32 +705,84 @@ final class QueryBuilder {
     return _add(JsonWhere(column, 'length', operator, actual));
   }
 
+  /// [whereJsonLength] joined with `OR`.
+  QueryBuilder orWhereJsonLength(
+    String column,
+    Object operatorOrValue, [
+    Object? value = absent,
+  ]) {
+    final (operator, actual) = _operatorAndValue(operatorOrValue, value);
+    return _add(JsonWhere(column, 'length', operator, actual, boolean: 'OR'));
+  }
+
   /// `whereAny(['a','b'], 'like', '%x%')` — any column matches.
   QueryBuilder whereAny(List<String> columns, String operator, Object? value) =>
-      where((QueryBuilder q) {
-        for (final column in columns) {
-          q.orWhere(column, operator, value);
-        }
-      });
+      _anyOf(columns, operator, value, 'AND');
+
+  /// [whereAny] joined with `OR`.
+  QueryBuilder orWhereAny(
+    List<String> columns,
+    String operator,
+    Object? value,
+  ) => _anyOf(columns, operator, value, 'OR');
 
   /// `whereNone(['a','b'], 'like', '%x%')` — no column matches.
   QueryBuilder whereNone(
     List<String> columns,
     String operator,
     Object? value,
-  ) => whereNot((QueryBuilder q) {
-    for (final column in columns) {
-      q.orWhere(column, operator, value);
-    }
-  });
+  ) => _noneOf(columns, operator, value, 'AND');
+
+  /// [whereNone] joined with `OR`.
+  QueryBuilder orWhereNone(
+    List<String> columns,
+    String operator,
+    Object? value,
+  ) => _noneOf(columns, operator, value, 'OR');
 
   /// `whereAll(['a','b'], 'like', '%x%')` — every column matches.
   QueryBuilder whereAll(List<String> columns, String operator, Object? value) =>
-      where((QueryBuilder q) {
-        for (final column in columns) {
-          q.where(column, operator, value);
-        }
-      });
+      _allOf(columns, operator, value, 'AND');
+
+  /// [whereAll] joined with `OR`.
+  QueryBuilder orWhereAll(
+    List<String> columns,
+    String operator,
+    Object? value,
+  ) => _allOf(columns, operator, value, 'OR');
+
+  QueryBuilder _anyOf(
+    List<String> columns,
+    String operator,
+    Object? value,
+    String boolean,
+  ) => whereNested((q) {
+    for (final column in columns) {
+      q.orWhere(column, operator, value);
+    }
+  }, boolean);
+
+  QueryBuilder _noneOf(
+    List<String> columns,
+    String operator,
+    Object? value,
+    String boolean,
+  ) => whereNot((q) {
+    for (final column in columns) {
+      q.orWhere(column, operator, value);
+    }
+  }, boolean);
+
+  QueryBuilder _allOf(
+    List<String> columns,
+    String operator,
+    Object? value,
+    String boolean,
+  ) => whereNested((q) {
+    for (final column in columns) {
+      q.where(column, operator, value);
+    }
+  }, boolean);
 
   // ---------------------------------------------------------------------------
   // Joins
@@ -731,13 +903,28 @@ final class QueryBuilder {
   QueryBuilder orHaving(Object column, String operator, Object? value) =>
       having(column, operator, value, 'OR');
 
-  /// A raw `HAVING` condition with `?` [bindings].
-  QueryBuilder havingRaw(String sql, [List<Object?> bindings = const []]) {
+  /// A raw `HAVING` condition with `?` [bindings], joined with [boolean]
+  /// (`AND` or `OR`, in any letter case).
+  QueryBuilder havingRaw(
+    String sql, [
+    List<Object?> bindings = const [],
+    String boolean = 'AND',
+  ]) {
     _ast.havings.add(
-      HavingClause(null, null, null, raw: RawExpression(sql, bindings)),
+      HavingClause(
+        null,
+        null,
+        null,
+        boolean: SqlTokens.boolean(boolean),
+        raw: RawExpression(sql, bindings),
+      ),
     );
     return this;
   }
+
+  /// [havingRaw] joined with `OR`.
+  QueryBuilder orHavingRaw(String sql, [List<Object?> bindings = const []]) =>
+      havingRaw(sql, bindings, 'OR');
 
   /// Orders by [column], `asc` or `desc`; any other direction throws.
   QueryBuilder orderBy(Object column, [String direction = 'asc']) {
@@ -818,6 +1005,13 @@ final class QueryBuilder {
     jsonEncode(vector),
     maxDistance,
   ], boolean);
+
+  /// [whereVectorDistanceLessThan] joined with `OR`.
+  QueryBuilder orWhereVectorDistanceLessThan(
+    String column,
+    List<num> vector,
+    double maxDistance,
+  ) => whereVectorDistanceLessThan(column, vector, maxDistance, boolean: 'OR');
 
   /// Keeps rows at least [minSimilarity] alike, nearest first unless [order]
   /// is false. Cosine distance is 1 minus the similarity.

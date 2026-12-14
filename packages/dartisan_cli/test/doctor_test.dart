@@ -330,6 +330,157 @@ void main() {
     );
   });
 
+  group('APP_CLUSTERED (#734)', () {
+    const shared = {
+      'CACHE_STORE': 'database',
+      'CACHE_LIMITER': 'database',
+      'QUEUE_UNIQUE_LOCK_STORE': 'database',
+    };
+    List<String> clusterChecks(List<DoctorCheck> checks) => [
+      for (final c in checks)
+        if (c.title.startsWith('APP_CLUSTERED')) '${c.status.name}: ${c.title}',
+    ];
+
+    test('=true with unshared stores is an error, as serve refuses', () async {
+      for (final run in [diagnose, diagnoseProduction]) {
+        final checks = await run({'APP_CLUSTERED': 'true'});
+        expect(clusterChecks(checks), [
+          'error: APP_CLUSTERED=true with state other instances would not '
+              'see: CACHE_STORE=memory, CACHE_LIMITER=process, '
+              'QUEUE_UNIQUE_LOCK_STORE=process',
+        ]);
+        final check = checks.singleWhere(
+          (c) => c.title.startsWith('APP_CLUSTERED'),
+        );
+        expect(check.detail, contains('serve refuses to start'));
+      }
+    });
+
+    test('=true with shared stores, or the opt-out, says nothing', () async {
+      expect(
+        clusterChecks(await diagnose({'APP_CLUSTERED': 'true', ...shared})),
+        isEmpty,
+      );
+      expect(
+        clusterChecks(
+          await diagnose({
+            'APP_CLUSTERED': 'true',
+            'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'true',
+          }),
+        ),
+        isEmpty,
+      );
+    });
+
+    test('unset or false says nothing, so --production does not fail on '
+        'the warning serve logs', () async {
+      for (final env in [
+        <String, String>{},
+        {'APP_CLUSTERED': 'false'},
+      ]) {
+        final checks = await diagnoseProduction(env);
+        expect(clusterChecks(checks), isEmpty, reason: '$env');
+        expect(
+          [
+            for (final c in checks)
+              if (c.detail?.contains('APP_CLUSTERED') ?? false) c.title,
+          ],
+          isEmpty,
+          reason: '$env',
+        );
+      }
+    });
+
+    test('an opt-out that is not a boolean is read only where serve reads '
+        'it', () async {
+      // Unshared stores: serve parses it, and refuses to start.
+      expect(
+        clusterChecks(
+          await diagnose({
+            'APP_CLUSTERED': 'true',
+            'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'y',
+          }),
+        ),
+        [
+          'error: APP_CLUSTERED=true with '
+              'APP_PROCESSES_ALLOW_UNSHARED_STATE=y, which is not a boolean',
+        ],
+      );
+      // Shared stores: serve never reads it, and starts.
+      expect(
+        clusterChecks(
+          await diagnose({
+            'APP_CLUSTERED': 'true',
+            'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'y',
+            ...shared,
+          }),
+        ),
+        isEmpty,
+      );
+    });
+
+    test('a value that is not a boolean is an error', () async {
+      expect(clusterChecks(await diagnose({'APP_CLUSTERED': 'maybe'})), [
+        'error: APP_CLUSTERED=maybe is not a boolean',
+      ]);
+    });
+
+    test('names the stores that serveWith refuses, store by store', () async {
+      // doctor keeps its own list (Application's is private): the two
+      // must agree on every setting and store.
+      for (final setting in shared.keys) {
+        for (final store in [
+          'memory',
+          'array',
+          'process',
+          'file',
+          'database',
+        ]) {
+          final env = {'APP_CLUSTERED': 'true', ...shared, setting: store};
+          // CacheConfig reads CACHE_STORE=array as memory, as Laravel's.
+          final named = setting == 'CACHE_STORE' && store == 'array'
+              ? 'memory'
+              : store;
+          final doctor = clusterChecks(await diagnose(env));
+          Object? refused;
+          try {
+            // Two isolates over an in-memory database: refused right
+            // after the APP_CLUSTERED check, so nothing is served.
+            await Application.serveWith(
+              appWith({...env, 'DB_DATABASE': ':memory:'}),
+              host: '127.0.0.1',
+              port: 0,
+              isolates: 2,
+            );
+          } on ConfigException catch (e) {
+            refused = e.message;
+          }
+          Container.setRoot(null);
+          final clustered =
+              refused is String && refused.startsWith('APP_CLUSTERED=true');
+          expect(
+            clustered,
+            store != 'database',
+            reason: '$setting=$store: $refused',
+          );
+          expect(
+            doctor,
+            clustered
+                ? [
+                    'error: APP_CLUSTERED=true with state other instances '
+                        'would not see: $setting=$named',
+                  ]
+                : isEmpty,
+            reason: '$setting=$store',
+          );
+          if (clustered) {
+            expect(refused, contains('between them: $setting=$named.'));
+          }
+        }
+      }
+    });
+  });
+
   test('--production prints the VM option with several workers', () async {
     for (final env in [
       {'APP_ISOLATES': '2'},

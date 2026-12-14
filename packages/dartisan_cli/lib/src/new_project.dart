@@ -533,6 +533,10 @@ APP_PORT=8000
 APP_ISOLATES=1
 # Server processes on consecutive ports behind a reverse proxy (ADR-027)
 # APP_PROCESSES=1
+# Several replicas behind a load balancer: true refuses to start while
+# CACHE_STORE, CACHE_LIMITER or QUEUE_UNIQUE_LOCK_STORE is not shared;
+# unset, production warns; false checks nothing
+# APP_CLUSTERED=
 # Load shedding: 503 + Retry-After while a worker's event loop is late, or
 # its queries keep waiting for a pooled database connection, by more than
 # this (500ms in production when unset; 0 or off for none)

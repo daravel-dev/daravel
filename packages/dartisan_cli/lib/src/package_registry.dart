@@ -271,6 +271,7 @@ const List<PackageManifest> officialPackages = [
       'HORIZON_PATH=/horizon',
       'HORIZON_HEARTBEAT_MS=1000',
       'HORIZON_KILL_GRACE=10',
+      'HORIZON_SHUTDOWN_TIMEOUT=30',
       'HORIZON_IDLE_TX_TIMEOUT=',
     ],
     next: [

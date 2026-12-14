@@ -246,6 +246,16 @@ expect(token, matches(LaravelContract.sanctumPlainTextToken));
 expect(body, isLaravelLengthAwarePaginator());
 ```
 
+`isLaravelLengthAwarePaginator()` checks a `paginate()` body as the
+application's `COMPAT_LARAVEL_VERSION` writes it: Laravel 12 and 13 give
+every link but the `...` separators a `page`, Laravel 8 to 11 do not.
+Outside an application it checks Laravel 12's. Pass the version to check
+another: `isLaravelLengthAwarePaginator(laravelCompat: 10)`. It also checks
+`from`, `to` and `last_page`, the first, last, previous and next page URLs,
+distinct page links, and which link is `active`. It expects Laravel's
+default window of three pages on each side of the current one, so a
+paginator built with another `onEachSide` does not match.
+
 New projects include `test/conformance/` and `dart_test.yaml`; run them with
 `dartisan test --conformance`.
 
