@@ -441,13 +441,14 @@ final class QueryBuilder {
   /// (Laravel's `whereLike`); [not] gives `NOT LIKE`. A `NULL` column
   /// matches neither.
   ///
-  /// Case-insensitive, it compares `LOWER(column)` with the lower-cased
-  /// pattern on PostgreSQL, MySQL and MariaDB. On SQLite it writes what
-  /// Laravel 12 and 13 write there: plain `LIKE`, with the pattern as
-  /// given.
-  /// SQLite's `LIKE` ignores the case of the ASCII letters `A` to `Z`
-  /// only, so there `É` and `é` are different letters, and a value always
-  /// matches a pattern equal to itself.
+  /// Case-insensitive, it compares `LOWER(column)` with the pattern
+  /// lowered in SQL (`LOWER(?)`) on PostgreSQL, so both sides fold the
+  /// same letters, and with the pattern lowered in Dart on MySQL and
+  /// MariaDB. On SQLite it writes what Laravel 12 and 13 write there:
+  /// plain `LIKE`, with the pattern as given. SQLite's `LIKE` ignores the
+  /// case of the ASCII letters `A` to `Z` only, so there `É` and `é` are
+  /// different letters, and a value always matches a pattern equal to
+  /// itself.
   ///
   /// Case-sensitive, it writes what Laravel 12 writes: `LIKE` on
   /// PostgreSQL, `LIKE BINARY` on MySQL and MariaDB (bytes, so `_` is one
@@ -475,7 +476,9 @@ final class QueryBuilder {
       BasicWhere(
         RawExpression(grammar.caseInsensitiveLikeColumn(grammar.wrap(column))),
         not ? 'NOT LIKE' : 'LIKE',
-        grammar.caseInsensitiveLikePattern(pattern),
+        RawExpression(grammar.caseInsensitiveLikeOperand('?'), [
+          grammar.caseInsensitiveLikePattern(pattern),
+        ]),
         boolean: boolean,
       ),
     );
