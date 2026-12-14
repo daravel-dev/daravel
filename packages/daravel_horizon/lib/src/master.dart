@@ -58,6 +58,10 @@ final class HorizonWorker {
   /// The reclaim of its job after a lease kill, if one ran.
   Future<bool>? _reclaim;
 
+  /// Whether [HorizonMaster.stop] killed it at its deadline: stop hands
+  /// its job back, and its exit is not a crash.
+  bool _killedAtStop = false;
+
   /// Whether the master killed it for running past its job's timeout: the
   /// job's attempt failed, which is not a crash.
   bool _timedOut = false;
@@ -1294,11 +1298,12 @@ final class HorizonMaster {
       w._exited.complete();
     }
     _pools[w.plan.name.value]?.remove(w);
-    if (crashed) {
+    if (crashed && !w._killedAtStop) {
       // A crashed isolate's sockets may stay open as a killed one's do.
+      // (Those of one killed at the stop deadline are ended by stop.)
       w._sessionsEnded ??= _endSessions(w);
     }
-    if (crashed && w.last?.jobId != null) {
+    if (crashed && w.last?.jobId != null && !w._killedAtStop) {
       unawaited(w._timedOut ? _afterTimeout(w) : _afterCrash(w));
     }
     if (w.recycling && !_stopping) {
@@ -1396,8 +1401,15 @@ final class HorizonMaster {
   bool _isPaused(HorizonWorker w) =>
       _paused || _pausedPlans.contains(w.plan.name.value);
 
-  /// Asks every worker to finish its job and exit, waits up to [timeout],
-  /// then kills the rest.
+  /// Asks every worker to finish its job and exit, waits up to [timeout]
+  /// (`HORIZON_SHUTDOWN_TIMEOUT` for `dartisan horizon`), then kills the
+  /// rest (`WorkerKilled`, reason `shutdown`). Once a killed worker's exit
+  /// is heard (a second at most), the job its last heartbeat names is made
+  /// available again at once, its attempt counted; it is not a crash and
+  /// never counts towards `quarantineAfter`. A worker that exited by
+  /// itself meanwhile is not counted as killed. A job within a heartbeat
+  /// of `retry_after`, reserved but not reported yet, or of a worker whose
+  /// exit was not heard, is left to `retry_after`.
   Future<void> stop({Duration timeout = const Duration(seconds: 30)}) async {
     _stopping = true;
     for (final t in _timers) {
@@ -1410,19 +1422,32 @@ final class HorizonMaster {
         ..stopping = true
         .._send(const Stop());
     }
-    await Future.wait([for (final w in all) w.exited]).timeout(
-      timeout,
-      onTimeout: () {
-        for (final w in all) {
-          if (w._isolate case final isolate?) {
-            w._isolate = null;
-            isolate.kill(priority: Isolate.immediate);
-            w._sessionsEnded ??= _endSessions(w);
-          }
-        }
-        return const <void>[];
-      },
-    );
+    await Future.wait([for (final w in all) w.exited])
+        .timeout(timeout, onTimeout: () => const <void>[]);
+    final killed = [
+      for (final w in all)
+        if (w._isolate != null && !w._exited.isCompleted) w,
+    ];
+    for (final w in killed) {
+      _disarmLimit(w);
+      final isolate = w._isolate!;
+      w
+        .._isolate = null
+        .._killedAtStop = true;
+      isolate.kill(priority: Isolate.immediate);
+    }
+    // A worker's messages reach `_reports` in the order it sent them, and
+    // its exit after them all: once the exit is heard, its last heartbeat
+    // is final, and does not name a job it finished just before the kill
+    // (it reports when a job leaves). Heard within milliseconds; a second
+    // at most.
+    await Future.wait([for (final w in killed) w.exited])
+        .timeout(const Duration(seconds: 1), onTimeout: () => const <void>[]);
+    await Future.wait([
+      for (final w in killed)
+        // Said Exited just before the kill: it ended by itself.
+        if (!w._saidExited) _afterStopKill(w),
+    ]);
     await Future.wait([for (final w in all) ?w._sessionsEnded]);
     for (final w in all) {
       _disarmLimit(w);
@@ -1431,13 +1456,43 @@ final class HorizonMaster {
     // The status written above still lists the workers, and no timer
     // writes another one: without this, `horizon:terminate --wait` would
     // wait for workers that are gone whenever the process lives on (the
-    // supervisor embedded in a server). A worker killed just above leaves
-    // its pool only if its exit is heard before `_reports` is closed (it can
-    // be, while sessions are being ended above); after that it never is.
+    // supervisor embedded in a server). A worker whose exit was not heard
+    // before `_reports` closed would otherwise stay listed.
     for (final pool in _pools.values) {
       pool.clear();
     }
     await _publishStatus();
+  }
+
+  /// A worker [stop] killed at its deadline: its sessions are ended, the
+  /// kill is told (`WorkerKilled`, reason `shutdown`), and the job its last
+  /// heartbeat names is made available again ([_reclaim]), but only once
+  /// its exit was heard: before, that heartbeat may not be its last.
+  Future<void> _afterStopKill(HorizonWorker w) async {
+    final heard = w._exited.isCompleted;
+    final job = w.last;
+    logger.warning('Horizon worker ${w.name} killed (shutdown).');
+    final ending = _endSessions(w);
+    w._sessionsEnded = ending;
+    final (ended, failed) = await ending;
+    onEvent?.call('WorkerKilled', {
+      'worker': w.name,
+      'reason': 'shutdown',
+      'job': job?.jobUuid,
+      'sessionsTerminated': ended,
+      'failed': failed,
+    });
+    if (job?.jobId == null) {
+      return;
+    }
+    if (!heard) {
+      logger.warning(
+        'Job ${job?.jobUuid} of ${w.name} left to retry_after: the exit of '
+        'its worker was not heard, so its last report may not be final.',
+      );
+      return;
+    }
+    await _reclaim(w);
   }
 }
 
