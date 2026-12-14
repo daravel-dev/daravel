@@ -30,6 +30,7 @@ import '../../daravel/test/database/statement_stacking_test.dart'
 import '../../daravel/test/database/transaction_concurrency_test.dart';
 import '../../daravel/test/database/transaction_timeout_test.dart'
     show transactionTimeoutTests;
+import '../../daravel/test/database/where_like_test.dart' show whereLikeTests;
 import '../../daravel/test/queue/database_queue_rq2_test.dart'
     show databaseQueueRq2Tests;
 import '../../daravel/test/features/feature_test.dart'
@@ -78,6 +79,7 @@ void main() {
   group('database queue (RQ-2)', () => databaseQueueRq2Tests(open));
   group('statement stacking (DB-1)', () => statementStackingTests(open));
   group('cursor values', () => cursorValueTests(open));
+  group('whereLike (#740)', () => whereLikeTests(open));
   group('generated columns (#541)', () => generatedColumnTests(open));
   group(
     'broadcast scaling',

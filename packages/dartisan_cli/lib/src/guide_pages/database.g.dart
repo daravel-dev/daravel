@@ -878,11 +878,11 @@ Under `strict-inference` (on in the `analysis_options.yaml` that
 These `or…` forms join their condition with `OR`, as in Laravel, on
 `DB.table(...)` and on model queries: `orWhere`, `orWhereIn`,
 `orWhereNotIn`, `orWhereNull`, `orWhereNotNull`, `orWhereBetween`,
-`orWhereNotBetween`, `orWhereColumn`, `orWhereLike`, `orWhereDate`,
-`orWhereYear`, `orWhereMonth`, `orWhereDay`, `orWhereJsonContains`,
-`orWhereJsonLength`, `orWhereAny`, `orWhereAll`, `orWhereNone`,
-`orWhereNot`, `orWhereExists`, `orWhereNotExists`, `orWhereRaw`,
-`orHaving` and `orHavingRaw`. `DB.table(...)` also has
+`orWhereNotBetween`, `orWhereColumn`, `orWhereLike`, `orWhereNotLike`,
+`orWhereDate`, `orWhereYear`, `orWhereMonth`, `orWhereDay`,
+`orWhereJsonContains`, `orWhereJsonLength`, `orWhereAny`, `orWhereAll`,
+`orWhereNone`, `orWhereNot`, `orWhereExists`, `orWhereNotExists`,
+`orWhereRaw`, `orHaving` and `orHavingRaw`. `DB.table(...)` also has
 `orWhereVectorDistanceLessThan`; model queries also have `orHas`,
 `orDoesntHave`, `orWhereHas` and `orWhereDoesntHave`. On a model query the
 global scopes and soft deletes are added after the conditions, which are
@@ -904,6 +904,45 @@ final same = await Post.query()
     .get();
 ```
 <!-- /include -->
+
+## Matching a pattern
+
+`whereLike(column, pattern)` keeps the rows whose column matches a `LIKE`
+pattern (`%` for any text, `_` for one character) and ignores letter case:
+it compares `LOWER(column)` with the pattern in lower case. On SQLite,
+`LOWER()` lowers only the ASCII letters `A` to `Z`, while the pattern is
+lowered in full, so a capital outside ASCII in the column is matched only
+by `%` or `_`, never by a letter: the row `'Élan'` is found by `'%lan'` or
+`'_lan'` but not by `whereLike('name', 'Élan')`, `'élan'` or `'Él%'`, while
+the row `'élan'` is found by `'Élan'` and `'élan'`. `whereNotLike` keeps the other rows whose column is not `NULL`: a
+`NULL` column matches neither form (nor `GLOB`). `orWhereLike` and
+`orWhereNotLike` join with `OR`, on `DB.table(...)` and on model queries,
+as in Laravel.
+
+```dart
+// Names that start with ana, Ana, ANA...
+await DB.table('users').whereLike('name', 'ana%').get();
+// Only names that start with Ana.
+await DB.table('users').whereLike('name', 'Ana%', caseSensitive: true).get();
+await DB.table('users').whereNotLike('email', '%@example.test').get();
+```
+
+`caseSensitive: true` compares letter case, in the SQL Laravel 12 writes
+for each database:
+
+| Database | SQL | Pattern |
+| :-- | :-- | :-- |
+| PostgreSQL | `LIKE` | as given |
+| MySQL, MariaDB | `LIKE BINARY` | as given; compared byte by byte, so `_` is one byte and `é` is two |
+| SQLite | `GLOB` | `%` becomes `*`, `_` becomes `?`, and `*` and `?` match only themselves |
+
+On SQLite only those four characters change, as in Laravel's
+`prepareWhereLikeBinding`: a backslash escapes nothing (`\%` becomes `\*`,
+a backslash then any text), and `[` starts a `GLOB` character class.
+MySQL 8.4 answers with a deprecation warning (1287) for the `BINARY`
+operator; the query still runs. Up to Daravel 1.28, `caseSensitive: true`
+wrote a plain `LIKE`, which ignores case on SQLite and in MySQL's and
+MariaDB's default collations.
 
 ## Column names from input
 
