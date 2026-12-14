@@ -486,6 +486,30 @@ abstract interface class ReclaimableQueueDriver implements QueueDriver {
   Future<bool> reclaim(String queue, Object jobId);
 }
 
+/// A [ReclaimableQueueDriver] that hands a job back only while it is still
+/// the reservation the gone worker held: `attempts` grows with every
+/// reservation (as [OwnershipQueueDriver] relies on), so the job's
+/// `attempts` must still be the ones that worker reported.
+///
+/// [reclaim] matches the id only. A job that left the worker just before
+/// it was killed (released, or failed with tries left) and that another
+/// worker reserved since would be taken from that worker, and a third
+/// worker could then run it beside the second. `daravel_horizon` uses
+/// [reclaimReservation] when the driver has it.
+abstract interface class AttemptReclaimableQueueDriver
+    implements ReclaimableQueueDriver {
+  /// Makes the reserved job [jobId] of [queue] available again, as
+  /// [reclaim] does, only while its `attempts` are [attempts] (those of the
+  /// reservation the gone worker held, its [QueuedJob.attempts]). Returns
+  /// whether it did: false when the job finished, was never there, is
+  /// waiting, or was reserved again since.
+  Future<bool> reclaimReservation(
+    String queue,
+    Object jobId, {
+    required int attempts,
+  });
+}
+
 /// A queue that knows which reservation of a job is current: `attempts`
 /// grows with every reservation, so a worker that ran past `retry_after`
 /// (and lost its job to another worker) can tell. The worker asks before
@@ -544,7 +568,7 @@ final class MemoryQueue
     implements
         WakeableQueueDriver,
         BrowsableQueueDriver,
-        ReclaimableQueueDriver {
+        AttemptReclaimableQueueDriver {
   /// A queue in this isolate's memory; [clock] is for tests.
   MemoryQueue({DateTime Function()? clock}) : _clock = clock ?? _utcNow;
 
@@ -714,9 +738,23 @@ final class MemoryQueue
   }
 
   @override
-  Future<bool> reclaim(String queue, Object jobId) async {
+  Future<bool> reclaim(String queue, Object jobId) async =>
+      _reclaim(queue, jobId, null);
+
+  /// [reclaim], only while the entry's `attempts` are [attempts].
+  @override
+  Future<bool> reclaimReservation(
+    String queue,
+    Object jobId, {
+    required int attempts,
+  }) async => _reclaim(queue, jobId, attempts);
+
+  bool _reclaim(String queue, Object jobId, int? attempts) {
     for (final entry in _entries) {
-      if (entry.id == jobId && entry.queue == queue && entry.reserved) {
+      if (entry.id == jobId &&
+          entry.queue == queue &&
+          entry.reserved &&
+          (attempts == null || entry.attempts == attempts)) {
         entry.reserved = false;
         _wake(queue);
         return true;
@@ -736,7 +774,7 @@ final class DatabaseQueue
         WakeableQueueDriver,
         ExtendingQueueDriver,
         BrowsableQueueDriver,
-        ReclaimableQueueDriver,
+        AttemptReclaimableQueueDriver,
         OwnershipQueueDriver {
   /// A queue in the [table] (`jobs`) of [db], shared with Laravel's
   /// database queue.
@@ -1410,12 +1448,32 @@ final class DatabaseQueue
   /// job may run), so a [pop] past foreign rows finds it below its cursor;
   /// `attempts` stays.
   @override
-  Future<bool> reclaim(String queue, Object jobId) async {
-    final reclaimed = await _query()
+  Future<bool> reclaim(String queue, Object jobId) => _reclaim(queue, jobId);
+
+  /// [reclaim], only while the row's `attempts` are [attempts]: a row
+  /// another worker reserved since (`attempts` + 1) is left alone. At 255
+  /// `attempts` no longer grows ([_maxAttempts]), so there a later
+  /// reservation also matches; that row is failed at its next reservation
+  /// anyway.
+  @override
+  Future<bool> reclaimReservation(
+    String queue,
+    Object jobId, {
+    required int attempts,
+  }) => _reclaim(queue, jobId, attempts: attempts);
+
+  Future<bool> _reclaim(String queue, Object jobId, {int? attempts}) async {
+    var rows = _query()
         .where('id', jobId)
         .where('queue', queue)
-        .whereNotNull('reserved_at')
-        .update(<String, Object?>{'reserved_at': null, 'available_at': _now});
+        .whereNotNull('reserved_at');
+    if (attempts != null) {
+      rows = rows.where('attempts', attempts);
+    }
+    final reclaimed = await rows.update(<String, Object?>{
+      'reserved_at': null,
+      'available_at': _now,
+    });
     if (reclaimed > 0) {
       await db.notify(_channel, queue, connection);
     }
