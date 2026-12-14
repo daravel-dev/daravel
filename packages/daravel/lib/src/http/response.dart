@@ -13,6 +13,7 @@ import 'cookies.dart';
 import 'file_response.dart';
 import 'headers.dart';
 import 'json_stream.dart';
+import 'json_utf8_writer.dart';
 import 'realtime.dart';
 import 'request.dart';
 
@@ -152,7 +153,9 @@ final class Response {
     status: status,
     headers: _headersWithType('application/json', headers),
     body: BytesBody(
-      utf8.encode(phpCompatible ? encodePhpJson(data) : encodeJson(data)),
+      phpCompatible
+          ? utf8.encode(encodePhpJson(data))
+          : encodeJsonUtf8(data, _toEncodable),
     ),
   );
 
