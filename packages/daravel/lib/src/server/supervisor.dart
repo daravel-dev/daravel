@@ -194,7 +194,9 @@ final class Supervisor {
   /// Shares process-wide state between workers.
   final Coordinator coordinator;
 
-  /// Crash-loop threshold: beyond this the supervisor exits with code 1.
+  /// Crash-loop threshold: when this many workers have exited unexpectedly
+  /// within a minute (the fifth exit by default), the supervisor shuts
+  /// down with exit code 1.
   final int maxCrashesPerMinute;
 
   final List<_Worker> _workers = <_Worker>[];

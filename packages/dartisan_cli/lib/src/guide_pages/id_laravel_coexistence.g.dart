@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/laravel-coexistence.md`.
 const String pageIdLaravelCoexistence =
-    r'''<!-- source: laravel-coexistence.md sha256:5c6cc189b53e -->
+    r'''<!-- source: laravel-coexistence.md sha256:7625cb66c700 -->
 # Koeksistensi dengan Laravel
 
 Tujuan produk Daravel adalah aplikasi Laravel dan aplikasi Daravel bisa
@@ -15,7 +15,7 @@ menguncinya:
 - `packages/daravel/test/conformance/` menjalankan setiap kontrak di bawah ini
   terhadap framework (`dart test --tags conformance`);
 - fixture-nya mengutip sumber Laravel 13 / Sanctum 4 asalnya (Laravel 10
-  sampai 12 menulis format yang sama, ADR-025)
+  sampai 12 menulis format yang sama)
   (`packages/daravel_test/lib/src/conformance/`), dan pesan validasi
   dibangkitkan dari `lang/en/validation.php` dari Laravel
   (`dart run tool/conformance/sync_laravel_messages.dart`);
@@ -28,8 +28,9 @@ menguncinya:
 APP_KEY=base64:...        # kunci yang sama dengan aplikasi Laravel
 ```
 
-Hanya itu: default Daravel sama dengan Laravel (ADR-024), yaitu
-`APP_CIPHER=AES-256-CBC` dan `HASH_DRIVER=bcrypt`. Jika aplikasi Laravel
+Hanya itu: default Daravel sama dengan Laravel, yaitu
+`APP_CIPHER=AES-256-CBC` dan `HASH_DRIVER=bcrypt` (lihat
+[Hashing](auth.md#hashing) dan [Enkripsi](auth.md#enkripsi)). Jika aplikasi Laravel
 mengubahnya, samakan nilainya.
 
 ### Versi Laravel yang lebih lama
@@ -88,11 +89,19 @@ ISO-8601 UTC (`Carbon::toJSON()`).
 
 | Laravel | Daravel | Alasannya |
 | :-- | :-- | :-- |
-| `HASH_VERIFY` menolak driver lain | menerima bcrypt dan argon2id saat driver diganti | Agar `rehashPasswordIfRequired` bisa meng-upgrade hash lama (ADR-024) |
+| `HASH_VERIFY` menolak driver lain | menerima bcrypt dan argon2id saat driver diganti | Agar `rehashPasswordIfRequired` bisa meng-upgrade hash lama (lihat [Hashing](auth.md#hashing)) |
 | JSON meng-escape `/` dan non-ASCII (`\/`, `é`) | UTF-8 apa adanya | Setara setelah di-decode; cursor memakai escaping PHP |
 | `$model->with(...)` | `with_(...)` | `with` adalah kata kunci Dart |
 | Rule URL menerima panjang berapa pun | menolak > 8 192 karakter | Waktu validasi yang terbatas (suite keamanan) |
 | `QueryException` menulis binding ke pesannya | mempertahankan placeholder `?` | Nilai (hash password, email) tidak masuk log; nilainya ada di `bindings` |
+| Job unik dengan `uniqueFor` 0 dikunci selamanya | dikunci 365 hari | Lock yang tertinggal karena crash akhirnya kedaluwarsa |
+| Savepoint yang di-release lalu di-rollback bersama induknya mempertahankan lock job unik yang di-dispatch-nya sampai `uniqueFor` | mengembalikan lock-nya | Rollback membatalkan dispatch-nya |
+
+Validasi juga berbeda dari Laravel: `ValidationException` adalah
+`HttpException`, `boolean` biasa menerima lebih banyak (deviasi yang
+sudah diketahui), nilai request di
+dalam pesan dipotong pada 255 karakter, dan placeholder hanya dibaca dari
+template (lihat [Validasi](validation.md#perbedaan-daravel-dari-laravel)).
 
 ## Di mana Dart sengaja berbeda dari PHP
 
@@ -120,6 +129,21 @@ dan kedua aplikasi hanya melihat lock satu sama lain bila `CACHE_PREFIX`-nya sam
 Jadi untuk saat ini awalan adalah pilihan. Awalan berbeda memisahkan nilai, tetapi
 job unik yang sama lalu bisa tertunda di kedua aplikasi sekaligus. Awalan yang sama
 membagi lock, dan kedua aplikasi lalu saling menimpa nilai pada key yang sama.
+
+Key lock sesudah awalan adalah milik Laravel:
+`laravel_unique_job:<displayName>:<uniqueId>` untuk job unik,
+`laravel-queue-overlap:<displayName>:<key>` untuk `WithoutOverlapping`
+(`laravel-queue-overlap:<key>` bila di-share), dan
+`laravel_debounced_job:<displayName>:<debounceId>` untuk job yang
+di-debounce. `<displayName>` adalah `displayName` job, sehingga kedua
+aplikasi berbagi lock bila nilainya adalah nama class job Laravel. Laravel
+menamai lock unik class job yang mendefinisikan `displayName()` dengan hash
+XXH3-128 dari nama itu; set `Job.uniqueKeyHashesDisplayName` pada job
+Daravel agar melakukan hal yang sama. Kode yang membaca key ini sendiri
+menyusunnya dengan `QueueLockKeys`. Selama `QueueLockKeys.legacyKeys`
+bernilai `true`, Daravel juga mengambil dan menulis nama key rilis sebelum
+1.28.0, sehingga rolling deploy dari rilis seperti itu tetap menolak
+dispatch ganda; catatan 1.28.0 di [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md) memuat rinciannya.
 
 **Queue.** Kedua framework bisa memakai satu tabel `jobs`, tetapi
 masing-masing hanya menjalankan job miliknya sendiri: payload Laravel

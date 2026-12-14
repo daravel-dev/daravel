@@ -106,10 +106,10 @@ x64; the two object rows are the range of three runs of
 | `List` of plain objects (copied) | 5–6 µs | 108–113 µs | 1 420–1 870 µs |
 | `List` of deeply-immutable objects (shared; only the list is copied) | 4–6 µs | 10–12 µs | 62–72 µs |
 
-The `process` cache store sends values as JSON strings because of this
-(ADR-031); `TransferableTypedData` pays off only for large binary data.
+The `process` cache store sends values as JSON strings because of this;
+`TransferableTypedData` pays off only for large binary data.
 Typed coordinator messages are deeply-immutable classes
-(`CoordinatorMessage`, ADR-032), so a batch of them is not copied either.
+(`CoordinatorMessage`), so a batch of them is not copied either.
 
 ### Scout rerank
 
@@ -151,7 +151,7 @@ takes about 10 ms for the 788 KB result, of which UTF-8 decoding of the
 for the same rows.
 
 `--processes=N` runs the Daravel server as N processes on consecutive ports
-(`APP_PROCESSES`, ADR-027) and spreads the client isolates over them, for
+(`APP_PROCESSES`) and spreads the client isolates over them, for
 endpoints that do not scale across isolates. On Windows with SQLite, one
 isolate and 16 connections, scenario 13 went from 28 req/s with one process
 to 46 req/s with two (2026-10-29):
