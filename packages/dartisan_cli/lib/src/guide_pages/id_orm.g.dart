@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/orm.md`.
-const String pageIdOrm = r'''<!-- source: orm.md sha256:fb5466270d11 -->
+const String pageIdOrm = r'''<!-- source: orm.md sha256:c97a7108b4a0 -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -84,6 +84,12 @@ database; Laravel mengurai lebih banyak bentuk dan melempar exception untuk
 sisanya. Ini berlaku untuk atribut model (`create`, `fill`, `update` pada
 instance): `ModelQuery.update(values)` menulis nilai yang diberikan
 kepadanya.
+
+Saat membaca, kedua cast memperlakukan teks kolom tanpa zona (`2024-01-03
+17:15:24`) sebagai UTC, zona yang dipakai saat menulis, dan teks dengan `Z`
+atau offset sebagai instan yang disebutnya. Keduanya menerima bentuk yang
+dibaca `DateTime.parse` milik Dart, tanpa zona waktu mesin: di bawah `TZ`
+yang jamnya melompati satu jam, waktu di jam itu dibaca seperti tertulis.
 
 `attributes:` adalah `$attributes` dari Laravel: nilai bawaan yang dimiliki
 setiap model baru (`attributes: {'status': 'draft'}`, nilai tersimpan sebelum
