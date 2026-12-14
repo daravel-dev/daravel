@@ -1,4 +1,4 @@
-<!-- source: getting-started.md sha256:0e8fbca53f82 -->
+<!-- source: getting-started.md sha256:1cd0a9ef1b5e -->
 # Memulai
 
 > [!TIP]
@@ -242,7 +242,7 @@ Beberapa API untuk sekarang hanya menerima string:
   `post.increment(Post.cols.views.name)`).
 - **Pada query model:** kolom untuk `whereIn`, `whereNotIn`, `whereNull`,
   `whereNotNull`, `whereBetween`, `whereNotBetween`, `whereColumn`,
-  `whereLike`, `whereDate`/`whereYear`/`whereMonth`/`whereDay`,
+  `whereLike`, `whereNotLike`, `whereDate`/`whereYear`/`whereMonth`/`whereDay`,
   `whereJsonContains`, dan `whereJsonLength`, kolom-kolom untuk `whereAny`,
   `whereAll`, dan `whereNone`, serta kolom bentuk `or…` dari semuanya.
   Untuk enam yang pertama, berikan kondisi bertipe ke `where` (atau

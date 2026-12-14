@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/database.md`.
 const String pageIdDatabase =
-    r"""<!-- source: database.md sha256:da69d594fc0e -->
+    r"""<!-- source: database.md sha256:4fe31cb6045b -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -839,11 +839,11 @@ Dengan `strict-inference` (aktif di `analysis_options.yaml` yang ditulis
 Bentuk `or…` berikut menggabungkan kondisinya dengan `OR`, seperti di
 Laravel, pada `DB.table(...)` dan pada query model: `orWhere`, `orWhereIn`,
 `orWhereNotIn`, `orWhereNull`, `orWhereNotNull`, `orWhereBetween`,
-`orWhereNotBetween`, `orWhereColumn`, `orWhereLike`, `orWhereDate`,
-`orWhereYear`, `orWhereMonth`, `orWhereDay`, `orWhereJsonContains`,
-`orWhereJsonLength`, `orWhereAny`, `orWhereAll`, `orWhereNone`,
-`orWhereNot`, `orWhereExists`, `orWhereNotExists`, `orWhereRaw`,
-`orHaving`, dan `orHavingRaw`. `DB.table(...)` juga punya
+`orWhereNotBetween`, `orWhereColumn`, `orWhereLike`, `orWhereNotLike`,
+`orWhereDate`, `orWhereYear`, `orWhereMonth`, `orWhereDay`,
+`orWhereJsonContains`, `orWhereJsonLength`, `orWhereAny`, `orWhereAll`,
+`orWhereNone`, `orWhereNot`, `orWhereExists`, `orWhereNotExists`,
+`orWhereRaw`, `orHaving`, dan `orHavingRaw`. `DB.table(...)` juga punya
 `orWhereVectorDistanceLessThan`; query model juga punya `orHas`,
 `orDoesntHave`, `orWhereHas`, dan `orWhereDoesntHave`. Pada query model,
 global scope dan soft delete ditambahkan setelah kondisi-kondisinya, yang
@@ -865,6 +865,47 @@ final same = await Post.query()
     .get();
 ```
 <!-- /include -->
+
+## Mencocokkan pola
+
+`whereLike(column, pattern)` menyimpan baris yang kolomnya cocok dengan pola
+`LIKE` (`%` untuk teks apa pun, `_` untuk satu karakter) dan mengabaikan
+huruf besar-kecil: ia membandingkan `LOWER(column)` dengan pola dalam huruf
+kecil. Di SQLite, `LOWER()` hanya mengubah huruf ASCII `A` sampai `Z` ke
+huruf kecil, sedangkan polanya diubah ke huruf kecil seluruhnya, jadi huruf
+kapital di luar ASCII di kolom hanya cocok dengan `%` atau `_`, tidak pernah
+dengan huruf: baris `'Élan'` ditemukan oleh `'%lan'` atau `'_lan'` tetapi
+tidak oleh `whereLike('name', 'Élan')`, `'élan'`, maupun `'Él%'`, sedangkan
+baris `'élan'` ditemukan oleh `'Élan'` dan `'élan'`. `whereNotLike`
+menyimpan baris lain yang kolomnya bukan `NULL`: kolom `NULL` tidak cocok
+dengan bentuk mana pun (begitu juga `GLOB`). `orWhereLike` dan
+`orWhereNotLike` menggabungkan dengan `OR`, pada `DB.table(...)` dan pada
+query model, seperti di Laravel.
+
+```dart
+// Nama yang diawali ana, Ana, ANA...
+await DB.table('users').whereLike('name', 'ana%').get();
+// Hanya nama yang diawali Ana.
+await DB.table('users').whereLike('name', 'Ana%', caseSensitive: true).get();
+await DB.table('users').whereNotLike('email', '%@example.test').get();
+```
+
+`caseSensitive: true` membedakan huruf besar-kecil, dengan SQL yang ditulis
+Laravel 12 untuk setiap database:
+
+| Database | SQL | Pola |
+| :-- | :-- | :-- |
+| PostgreSQL | `LIKE` | apa adanya |
+| MySQL, MariaDB | `LIKE BINARY` | apa adanya; dibandingkan per byte, jadi `_` adalah satu byte dan `é` dua |
+| SQLite | `GLOB` | `%` menjadi `*`, `_` menjadi `?`, dan `*` serta `?` hanya cocok dengan dirinya sendiri |
+
+Di SQLite hanya keempat karakter itu yang berubah, seperti
+`prepareWhereLikeBinding` milik Laravel: backslash tidak meng-escape apa pun
+(`\%` menjadi `\*`, sebuah backslash lalu teks apa pun), dan `[` memulai
+kelas karakter `GLOB`. MySQL 8.4 menjawab dengan peringatan deprecation
+(1287) untuk operator `BINARY`; query-nya tetap berjalan. Sampai Daravel
+1.28, `caseSensitive: true` menulis `LIKE` biasa, yang mengabaikan huruf
+besar-kecil di SQLite dan di collation bawaan MySQL dan MariaDB.
 
 ## Nama kolom dari input
 
