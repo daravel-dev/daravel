@@ -353,4 +353,38 @@ void main() {
       expect(result.task.name, 'cache:clear memory');
     });
   });
+
+  test('a command string reaches a custom runner as written, blanks, '
+      'quotes and all; the task keeps it as its name', () async {
+    await app.run(() async {
+      final calls = <List<String>>[];
+      final schedule = App.make<Schedule>();
+      schedule.command('queue:prune-batches --hours=48').everyMinute();
+      // A quote left open: defining it does not throw.
+      schedule.command('mail:send "Ana', ['--force']).everyMinute();
+      final scheduler = app.scheduler(
+        commandRunner: (command, args) async {
+          calls.add([command, ...args]);
+          return 0;
+        },
+      );
+      final results = await scheduler.run(at);
+      expect(results.map((r) => r.error), everyElement(isNull));
+      expect(calls, [
+        ['queue:prune-batches --hours=48'],
+        ['mail:send "Ana', '--force'],
+      ]);
+      expect(
+        [for (final r in results) r.task.name],
+        ['queue:prune-batches --hours=48', 'mail:send "Ana --force'],
+      );
+      expect(
+        [
+          for (final task in schedule.tasks)
+            (task.action as CommandAction).command,
+        ],
+        ['queue:prune-batches --hours=48', 'mail:send "Ana'],
+      );
+    });
+  });
 }

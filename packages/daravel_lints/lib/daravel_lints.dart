@@ -24,6 +24,7 @@ import 'package:analyzer/dart/analysis/utilities.dart';
 import 'package:analyzer/dart/ast/ast.dart';
 import 'package:analyzer/dart/ast/token.dart';
 import 'package:analyzer/dart/ast/visitor.dart';
+import 'package:analyzer/dart/element/type.dart';
 import 'package:path/path.dart' as p;
 import 'package:timezone/data/latest_all.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
@@ -929,6 +930,26 @@ final class PreferSqlIdentifier extends LintRule {
     _ => false,
   };
 
+  /// `User.cols.email.name`, or `cols.email.name` inside the model: the
+  /// typed column's name, which `whereIn`, `whereNull` and the like take
+  /// as they take a `String` (#707). In a resolved unit (the editor
+  /// plugin) the column must also be a `ModelColumn`; `dartisan lint`
+  /// parses without types and goes by the shape alone.
+  static bool _isTypedColumnName(Expression expression) {
+    if (expression is! PropertyAccess ||
+        expression.propertyName.name != 'name') {
+      return false;
+    }
+    final column = expression.target;
+    if (!_isTypedColumn(column)) {
+      return false;
+    }
+    final type = column?.staticType;
+    return type == null ||
+        type is InvalidType ||
+        type.element?.name == 'ModelColumn';
+  }
+
   static bool _accepted(
     Expression column,
     Set<String> constants,
@@ -941,6 +962,7 @@ final class PreferSqlIdentifier extends LintRule {
     ),
     // A typed column, or a condition on one (`User.cols.age.gte(18)`).
     _ when _isTypedColumn(column) => true,
+    _ when _isTypedColumnName(column) => true,
     MethodInvocation(:final target) when _isTypedColumn(target) => true,
     // Closures (`where((q) {...})`), maps (`where({...})`) and raw SQL,
     // which `no_sql_string_interpolation` checks.

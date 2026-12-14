@@ -118,7 +118,8 @@ before moving to a new minor version.
 | Command | What it does |
 | :-- | :-- |
 | `queue:work [--queue] [--tries] [--max-time] [--memory] [--stop-when-empty]` | Processes jobs; stops after the current job on `SIGTERM`; `--memory=128` stops it (exit code 12) once it uses that many MB |
-| `queue:failed`, `queue:retry`, `queue:forget`, `queue:flush` | Failed jobs |
+| `queue:failed`, `queue:retry`, `queue:forget`, `queue:flush`, `queue:prune-failed [--hours=24]` | Failed jobs; `queue:prune-failed` deletes those that failed more than `--hours` ago ([Queues](background.md#pruning-failed-jobs-and-batches)) |
+| `queue:prune-batches [--hours=24] [--unfinished=N] [--cancelled=N]` | Deletes old rows of Laravel's `job_batches`: finished batches, and with the options unfinished and cancelled ones ([Queues](background.md#pruning-failed-jobs-and-batches)) |
 | `queue:clear`, `queue:pause`, `queue:continue`, `queue:restart` | Queue control |
 | `schedule:work`, `schedule:run`, `schedule:list`, `schedule:clear-cache` | The scheduler; `schedule:clear-cache` releases `withoutOverlapping` locks left behind |
 | `cache:clear [--locks]`, `cache:prune-expired [store]`, `storage:link`, `static:hash`, `coordinator:stats [--url] [--token] [--json]` | Cache (locks stay unless `--locks`; expired entries of the `database` and `file` stores, see [Cache](background.md#cache)), public storage link, static file versions ([Responses](responses.md#static-files)), the running server's coordinator with advice ([Operations](operations.md#what-to-watch)) |
@@ -185,7 +186,8 @@ Any other command is refused, the project's own commands too. Open one with
 `.mcp.json`; long-running commands (`serve`, `mcp:serve`, `tinker`,
 `queue:work`, `schedule:work`) cannot be opened, nor, with
 `APP_ENV=production`, the ones that change data or the deployment
-(`db:restore`, `db:transfer`, `db:replicate`, `queue:flush`, `queue:clear`,
+(`db:restore`, `db:transfer`, `db:replicate`, `queue:flush`,
+`queue:prune-batches`, `queue:prune-failed`, `queue:clear`,
 `key:generate`, `env:decrypt`, `env:encrypt`, `down`, `up` and the
 outside-production list). The tool's description names what is offered.
 The dartisan process `run_command` starts checks again with the
