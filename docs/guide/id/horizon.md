@@ -1,4 +1,4 @@
-<!-- source: horizon.md sha256:0920c1b84adb -->
+<!-- source: horizon.md sha256:21db720a1d2e -->
 # Horizon (daravel_horizon)
 
 `daravel_horizon` menjalankan queue worker di bawah supervisor, seperti
@@ -221,6 +221,7 @@ Pengaturan lainnya berasal dari `.env`:
 | `HORIZON_STORE_CONNECTION` | koneksi default | Koneksi database untuk store `database`, atau koneksi Redis untuk store `redis` |
 | `HORIZON_STORE_MAX_PER_STATUS` | `10000` | Jumlah job paling banyak yang didaftar store `redis` per status; di bawah 1 adalah error konfigurasi |
 | `HORIZON_KILL_GRACE` | `10` | Detik sebuah job boleh berjalan melewati timeout sebelum worker-nya dibunuh |
+| `HORIZON_SHUTDOWN_TIMEOUT` | `30` | Detik `dartisan horizon` menunggu job yang berjalan saat berhenti, sebelum membunuh worker-nya ([Berhenti](#berhenti)); `0` tidak menunggu sama sekali. Di bawah 0 atau bukan bilangan bulat menghentikan boot |
 | `HORIZON_HEARTBEAT_MS` | `1000` | Seberapa sering worker melapor ke master. Di bawah 50 adalah error konfigurasi; di bawah 250 peringatan di luar `APP_ENV=testing` |
 | `HORIZON_MEMORY_LIMIT` | `0` | Megabyte resident memory proses; bila terlampaui, worker diganti satu per satu, yang menganggur lebih dulu; `0` berarti tanpa batas |
 | `HORIZON_QUARANTINE_AFTER` | `2` | Job yang menjatuhkan worker-nya sebanyak ini dipindahkan ke `failed_jobs` |
@@ -250,23 +251,72 @@ database-nya sendiri: hitung `maxProcesses` setiap supervisor ke dalam
   `SIGINT`, `SIGTERM` (tidak dipantau di Windows), atau
   `dartisan horizon:terminate`. Setiap worker diminta berhenti: ia
   menyelesaikan job yang sedang dijalankannya lalu keluar. Worker yang
-  masih berjalan setelah 30 detik dibunuh, dan job yang terpotong dengan
-  cara itu tetap ter-reserve paling lama sampai `retry_after`. Perintah itu
-  lalu mencetak `Horizon stopped.` dan prosesnya berakhir dengan exit code
-  0. Setelah pembunuhan pada queue file SQLite
+  masih berjalan setelah `HORIZON_SHUTDOWN_TIMEOUT` (default 30 detik)
+  dibunuh (alasan `shutdown`), dan job yang dijalankan masing-masing
+  langsung tersedia lagi, percobaannya tetap dihitung
+  ([di bawah](#worker-yang-dibunuh-dan-yang-crash)). Perintah itu lalu
+  mencetak `Horizon stopped.` dan prosesnya berakhir dengan exit code 0.
+  Setelah pembunuhan pada queue file SQLite
   ([di bawah](#worker-yang-dibunuh-dan-yang-crash)) perintah itu menunggu
-  `HORIZON_KILL_GRACE`, bukan 30 detik, mencetak alasannya berhenti sebagai
-  gantinya, dan berakhir dengan exit code 75, agar manajer proses
-  menjalankannya ulang. Di 1.28.0-rc.1 prosesnya tidak berakhir setelah
-  pesan mana pun dari keduanya: manajer proses harus membunuhnya.
+  `HORIZON_KILL_GRACE`, bukan `HORIZON_SHUTDOWN_TIMEOUT`, mencetak alasannya
+  berhenti sebagai gantinya, dan berakhir dengan exit code 75, agar
+  manajer proses menjalankannya ulang. Di 1.28.0-rc.1 prosesnya tidak
+  berakhir setelah pesan mana pun dari keduanya: manajer proses harus
+  membunuhnya.
 - **Supervisor yang di-embed** berhenti bersama server. Worker-nya mendapat
   tiga perempat shutdown timeout server
-  ([Graceful shutdown](operations.md#graceful-shutdown)) untuk selesai.
-  `horizon:terminate` menghentikan supervisor dan membiarkan server tetap
-  berjalan; supervisor baru berjalan lagi saat server dijalankan ulang.
+  ([Graceful shutdown](operations.md#graceful-shutdown)) untuk selesai;
+  `HORIZON_SHUTDOWN_TIMEOUT` tidak berlaku. Worker yang masih berjalan saat
+  itu dibunuh (alasan `shutdown`) dan job-nya dikembalikan, seperti di
+  atas. `horizon:terminate` menghentikan supervisor dan membiarkan server
+  tetap berjalan; supervisor baru berjalan lagi saat server dijalankan
+  ulang.
 - **`horizon:pause`** membuat setiap worker berhenti mengambil job
   sementara job yang berjalan diselesaikan; `horizon:continue` membuatnya
   mengambil job lagi.
+
+### Di bawah orchestrator
+
+Kubernetes, systemd, Docker, dan Supervisor mengirim `SIGTERM`, menunggu
+masa tenggang, lalu membunuh prosesnya: Kubernetes
+`terminationGracePeriodSeconds` (default 30), systemd `TimeoutStopSec`,
+`docker stop --timeout` (`-t`, default 10), Supervisor `stopwaitsecs`
+(default 10). Atur `HORIZON_SHUTDOWN_TIMEOUT` beberapa detik di bawah masa
+tenggang itu, agar Horizon membunuh worker-nya sendiri dan mengembalikan
+job-nya sebelum prosesnya dibunuh. Bila keduanya memakai default 30 detik
+(Horizon dan Kubernetes), kubelet bisa mengirim `SIGKILL` tepat saat
+Horizon mengembalikan job-nya. Job yang justru dibunuh oleh manajer proses tetap
+ter-reserve sampai `QUEUE_RETRY_AFTER`.
+
+```yaml
+# Kubernetes: 60 detik untuk berhenti, Horizon selesai dalam 50.
+spec:
+  terminationGracePeriodSeconds: 60
+  containers:
+    - name: horizon
+      args: ["dart", "run", "bin/dartisan.dart", "horizon"]
+      env:
+        - name: HORIZON_SHUTDOWN_TIMEOUT
+          value: "50"
+```
+
+Hubungan ketiga angka itu:
+
+- **Timeout job di bawah `HORIZON_SHUTDOWN_TIMEOUT`.** Job yang berjalan
+  kurang dari batas itu selesai sebelum worker-nya berhenti. Job yang lebih
+  lama bisa terpotong: percobaannya dihitung, dan ia dijalankan lagi hanya
+  bila percobaannya masih tersisa (`tries` default-nya 1, jadi job itu
+  lalu gagal dengan `MaxAttemptsExceededException` dan menunggu di
+  `failed_jobs` untuk `queue:retry`). Beri job seperti itu lebih banyak
+  percobaan, atau masa tenggang yang cukup untuk timeout-nya.
+- **`QUEUE_RETRY_AFTER` di atas setiap timeout job ditambah
+  `HORIZON_KILL_GRACE`**, seperti [di bawah](#timeout-dan-retry_after).
+  Itulah lamanya job tetap ter-reserve bila tidak ada yang
+  mengembalikannya, misalnya saat proses dibunuh sebelum batas waktu
+  Horizon.
+- **`HORIZON_SHUTDOWN_TIMEOUT` di bawah masa tenggang.** Di atasnya, manajer
+  proses membunuh Horizon lebih dulu, dan job yang dijalankannya baru
+  kembali setelah `QUEUE_RETRY_AFTER`.
 
 ### Timeout dan `retry_after`
 
@@ -299,6 +349,7 @@ batasan yang diketahui.
 | Worker yang menganggur tidak mengirim apa pun selama empat heartbeat (alasan `lease`) | Dibunuh dan diganti | Ia belum melaporkan job. Job yang sudah di-reserve tetapi belum dilaporkan kembali setelah `retry_after` |
 | Worker jatuh sendiri saat menjalankan job | Diganti | Langsung tersedia lagi. Job yang melakukannya `HORIZON_QUARANTINE_AFTER` kali dipindahkan ke `failed_jobs` dengan `JobQuarantinedException` dan keluar dari queue-nya; `queue:retry` menjalankannya lagi |
 | Proses melewati `HORIZON_MEMORY_LIMIT` | Diminta berhenti, dan diganti setelah ia keluar | Diselesaikan |
+| Horizon berhenti, dan job masih berjalan saat `HORIZON_SHUTDOWN_TIMEOUT` (atau, bila di-embed, tiga perempat `SHUTDOWN_TIMEOUT`) (alasan `shutdown`) | Dibunuh, tidak diganti | Langsung tersedia lagi, percobaannya tetap dihitung; tidak pernah dihitung untuk `HORIZON_QUARANTINE_AFTER`. Job yang tinggal satu heartbeat dari `retry_after`, yang sudah di-reserve tetapi belum dilaporkan, atau milik worker yang keluarnya tidak terdengar dalam satu detik, kembali setelah `retry_after` |
 
 Pada supervisor dengan `balance` `off` atau `simple`, pengganti worker
 yang dibunuh atau jatuh berjalan setelah jeda: sebanyak detik jumlah worker
@@ -494,6 +545,12 @@ master yang diam selama 15 detik terbaca `inactive`.
   dan tidak ada lagi yang dikirim.
 - **Job yang dibunuh karena melewati timeout** dicatat gagal pada reservasi
   berikutnya, bukan pada saat timeout.
+- **Berhenti punya batas waktu sendiri.** Master Laravel Horizon menunggu
+  supervisor-nya selama `timeout` supervisor yang terpanjang, dan setiap
+  supervisor menunggu worker-nya tanpa batas kecuali `fast_termination`
+  aktif. `dartisan horizon` menunggu `HORIZON_SHUTDOWN_TIMEOUT`, lalu
+  membunuh worker yang masih berjalan dan langsung mengembalikan job-nya.
+  `HORIZON_FAST_TERMINATION` dibaca dan tidak berpengaruh apa-apa.
 - **Tag tidak dibaca dari model milik job**: job menyebutkannya di `tags`.
   `HorizonTags.model(user)` menulis `User:42` untuk model atau `ModelRef`.
 - **Dashboard** tidak punya batch, menambahkan `retry-all` dan `stream`,
