@@ -458,7 +458,9 @@ listed types, where Laravel reads the distinct types from the table.
   `where(a).orWhere(b)` on a model with a global scope `s` reads
   `(a OR b) AND s`, and a local scope `c OR d` after `where(a)` reads
   `a AND (c OR d)`. A local scope that starts with `orWhere` is joined with
-  `OR`, as in Laravel.
+  `OR`, as in Laravel. The other `or…` forms (`orWhereNull`, `orWhereIn`,
+  ...) are grouped the same way: on a model with soft deletes,
+  `where(a).orWhereNull(b)` reads `(a OR b IS NULL) AND deleted_at IS NULL`.
 - The global scopes are applied to a copy of the query each time it runs,
   so a query can be extended and run again, and a scope with side effects
   runs once per run. Each scope runs on an empty condition list and its
