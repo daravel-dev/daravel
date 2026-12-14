@@ -10,13 +10,16 @@ final class PermissionConfig implements ConfigSection {
     this.superAdminRole,
     this.displayRoleInException = false,
     this.displayPermissionInException = false,
+    this.guardCheck = true,
   });
 
-  /// The settings in `PERMISSION_*`.
+  /// The settings in `PERMISSION_*`; an empty `PERMISSION_GUARD` is
+  /// `web`, as an unset one is.
   factory PermissionConfig.fromEnv(Env env) {
     final superAdmin = env.maybeString('PERMISSION_SUPER_ADMIN_ROLE');
+    final guard = env.maybeString('PERMISSION_GUARD');
     return PermissionConfig(
-      guard: env.string('PERMISSION_GUARD', 'web'),
+      guard: guard == null || guard.isEmpty ? 'web' : guard,
       cacheTtl: env.duration(
         'PERMISSION_CACHE_TTL',
         const Duration(minutes: 5),
@@ -33,12 +36,20 @@ final class PermissionConfig implements ConfigSection {
         'PERMISSION_DISPLAY_PERMISSION_IN_EXCEPTION',
         false,
       ),
+      guardCheck: env.boolean(
+        'PERMISSION_GUARD_CHECK',
+        env.string('APP_ENV', 'production') != 'testing',
+      ),
     );
   }
 
   /// The `guard_name` of roles and permissions a model gets when it does not
   /// say ([HasRoles.guardName]): `web`, Laravel's default guard, so rows
   /// written by a Laravel application match (`PERMISSION_GUARD`).
+  /// spatie/laravel-permission falls back to `auth.defaults.guard`
+  /// instead; Daravel keeps `web` in 1.x, so an application sharing the
+  /// tables with one whose guard is another sets `PERMISSION_GUARD` to it
+  /// ([PermissionRegistrar.checkGuard] warns when no row is of this one).
   final String guard;
 
   /// How long a model's roles and permissions are kept in memory
@@ -62,6 +73,14 @@ final class PermissionConfig implements ConfigSection {
   /// Whether the 403 names the missing permission.
   final bool displayPermissionInException;
 
+  /// Whether [PermissionRegistrar.checkGuard] looks at the tables, once,
+  /// after the first check of [guard]: it logs a warning when `roles` or
+  /// `permissions` has rows and none of them is of [guard]. `true` by
+  /// default in this constructor; [PermissionConfig.fromEnv] reads
+  /// `PERMISSION_GUARD_CHECK`, which defaults to `false` when `APP_ENV` is
+  /// `testing` and to `true` otherwise.
+  final bool guardCheck;
+
   @override
   String get key => 'permission';
 
@@ -73,5 +92,6 @@ final class PermissionConfig implements ConfigSection {
     'super_admin_role': superAdminRole,
     'display_role_in_exception': displayRoleInException,
     'display_permission_in_exception': displayPermissionInException,
+    'guard_check': guardCheck,
   };
 }

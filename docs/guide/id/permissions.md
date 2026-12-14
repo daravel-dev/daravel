@@ -1,4 +1,4 @@
-<!-- source: permissions.md sha256:241cc0bf4d9f -->
+<!-- source: permissions.md sha256:b4a8df7822c8 -->
 # Role dan permission
 
 `daravel_permission` menyimpan role dan permission di database, di lima
@@ -82,8 +82,10 @@ yang tidak mungkin dimiliki siapa pun (salah ketik), sedangkan
 
 Role dan permission dimiliki oleh sebuah guard (`guard_name`). Nilainya
 `web` kecuali `PERMISSION_GUARD` menentukan lain, karena itulah nama yang
-dipakai aplikasi Laravel, sehingga barisnya cocok. Model dengan guard lain
-meng-override-nya:
+dipakai aplikasi Laravel, sehingga barisnya cocok; `dartisan pub:add
+permission` menulis `PERMISSION_GUARD=web` ke `.env.example`.
+`Role.create` dan `Permission.create` menuliskannya, dan setiap pengecekan
+hanya membaca baris miliknya. Model dengan guard lain meng-override-nya:
 
 ```dart
 final class Admin extends Model with AuthenticatableModel, HasRoles {
@@ -93,6 +95,62 @@ final class Admin extends Model with AuthenticatableModel, HasRoles {
 
 await Role.create('admin', guard: 'admin');
 ```
+
+## Berbagi role dengan aplikasi Laravel
+
+Aplikasi Laravel menulis setiap baris dengan guard yang ditentukan Spatie
+untuk modelnya: property `$guard_name` atau method `guardName()` model itu
+bila ada; selain itu `auth.defaults.guard` bila guard itu salah satu guard
+yang provider-nya memakai model tersebut, atau guard pertama di antaranya;
+selain itu `auth.defaults.guard`. `Role::create` tanpa guard jatuh ke
+`auth.defaults.guard`. Di aplikasi Laravel default nilainya `web`; di
+aplikasi yang user-nya masuk dengan token bisa `api` atau `jwt`. Package
+spatie di Laravel memakai `auth.defaults.guard` sebagai default, sedangkan
+Daravel tetap memakai `web` di 1.x, apa pun isi `AUTH_GUARD`, jadi isi
+`PERMISSION_GUARD` agar cocok: Daravel hanya membaca baris dari guard-nya
+sendiri. Lihat barisnya:
+
+```sql
+SELECT guard_name, count(*) FROM roles GROUP BY guard_name;
+```
+
+lalu isi `PERMISSION_GUARD` dengan nama yang ditemukan:
+
+```dotenv
+PERMISSION_GUARD=jwt
+```
+
+Guard yang salah gagal tanpa memberi tahu sebabnya: `hasRole` dan `can`
+menjawab `false`, sehingga setiap route di balik `role:` atau
+`permission:` menjawab 403, `assignRole` melempar `RoleDoesNotExist`, dan
+role yang dibuat Daravel membawa guard yang tidak pernah dibaca aplikasi
+Laravel. Karena itu pengecekan pertama untuk guard yang dikonfigurasi,
+atau pencarian pertama salah satu role atau permission-nya yang tidak
+menemukan apa pun, memulai pemeriksaan tabel, sekali per isolate: bila
+`roles` atau `permissions` punya baris tetapi tidak satu pun dari guard
+itu, ia mencatat warning yang menyebut guard yang ditemukan (paling banyak
+sepuluh, diberi tanda kutip, masing-masing dipotong menjadi 64 karakter),
+dan guard yang perlu diisi bila guard itu adalah `AUTH_GUARD` aplikasi:
+
+```text
+Permission: 12 roles exist, none for guard 'web' (found: 'jwt', which is AUTH_GUARD). Set PERMISSION_GUARD=jwt, or every role check of this guard fails.
+```
+
+Pemeriksaan ini berjalan di latar belakang dan tidak pernah menunda atau
+menggagalkan pengecekan yang memulainya. Per tabel, ia satu query untuk
+mencari baris dari guard yang dikonfigurasi dan, bila tidak ada, satu
+query `GROUP BY guard_name`. Ia berjalan di luar transaksi database milik
+request; pengecekan di dalam transaksi tidak memulainya, dan pengecekan
+berikutnya yang memulai. Bila tabelnya belum ada (sebelum `dartisan
+migrate`) atau database tidak bisa dijangkau, ia mencatat di level debug
+dan pengecekan satu menit kemudian atau lebih mencobanya lagi.
+Pemeriksaan ini mati bila `APP_ENV` adalah `testing`, dan
+`PERMISSION_GUARD_CHECK` menyalakan atau mematikannya.
+`await PermissionRegistrar.current.checkGuard()` menjalankannya saat itu
+juga, misalnya di `boot` sebuah service provider. Jangan menunggunya
+(`await`) di dalam transaksi: di SQLite query-nya menunggu transaksi itu,
+sehingga ia macet sampai busy timeout (default 5 detik) lalu menyerah
+dengan `SQLITE_BUSY`, dicatat di level debug, tanpa warning.
 
 ## Gate dan middleware
 
@@ -162,6 +220,18 @@ yang dibagi antarserver (`CACHE_STORE=database` atau `redis`), di semua
 server.
 Perubahan yang dibuat aplikasi Laravel terlihat dalam
 `PERMISSION_CACHE_TTL` (5 menit).
+
+## Konfigurasi
+
+| Variabel | Default | |
+| :-- | :-- | :-- |
+| `PERMISSION_GUARD` | `web` | `guard_name` role dan permission; kosong juga berarti `web` |
+| `PERMISSION_GUARD_CHECK` | `true`, `false` bila `APP_ENV` adalah `testing` | Warning di [Berbagi role dengan aplikasi Laravel](#berbagi-role-dengan-aplikasi-laravel) |
+| `PERMISSION_CACHE_TTL` | `5m` | Berapa lama perubahan dari aplikasi Laravel sampai terlihat |
+| `PERMISSION_WILDCARD` | `false` | `enable_wildcard_permission` di Spatie |
+| `PERMISSION_SUPER_ADMIN_ROLE` | tidak ada | Role yang lolos setiap pengecekan gate |
+| `PERMISSION_DISPLAY_ROLE_IN_EXCEPTION` | `false` | `display_role_in_exception` di Spatie |
+| `PERMISSION_DISPLAY_PERMISSION_IN_EXCEPTION` | `false` | `display_permission_in_exception` di Spatie |
 
 ## Perintah
 

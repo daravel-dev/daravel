@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/operations.md`.
 const String pageIdOperations =
-    r'''<!-- source: operations.md sha256:1c84d8f3d0b2 -->
+    r'''<!-- source: operations.md sha256:2d41bc0c6843 -->
 # Operasional
 
 Menjalankan Daravel di bawah trafik nyata: berapa isolate, berapa koneksi
@@ -176,6 +176,95 @@ server {
 
 `http_requests_in_flight{worker="..."}` menunjukkan apakah beban para worker
 merata.
+
+### Request id dan trace context
+
+Setiap request punya id, `request.id`: 24 karakter heksadesimal yang
+dibuat server. Kernel menaruhnya di konteks log request sebagai
+`request_id`, dan `RequestIdMiddleware` mengirimkannya kembali sebagai
+`x-request-id`. Header `X-Request-Id` dari klien tidak dibaca.
+
+Proxy yang membuat id sendiri (`$request_id` nginx, milik load balancer)
+dapat menyerahkan id-nya, sehingga baris log proxy dan aplikasi memakai
+satu id yang sama. Isi `REQUEST_ID_TRUST_HEADER` dengan header tempat
+proxy mengirim id itu, dan percayai proxy dengan `TrustProxiesMiddleware`:
+
+```nginx
+proxy_set_header X-Request-Id $request_id;
+```
+
+```env
+REQUEST_ID_TRUST_HEADER=X-Request-Id
+```
+
+Id itu hanya diambil:
+
+- dari peer yang dipercaya `TrustProxiesMiddleware` (`proxies`-nya, atau
+  `trustAll`), pemeriksaan yang sama dengan `X-Forwarded-*`. Dari peer
+  lain header itu diabaikan, sehingga klien tidak dapat memilih id untuk
+  baris lognya sendiri. Proxy harus mengisi header itu sendiri, menimpa
+  kiriman klien, seperti yang dilakukan `proxy_set_header`.
+- bila header datang sekali, berisi 8 sampai 128 karakter
+  `A-Za-z0-9._-`. 32 karakter heksadesimal nginx dan UUID memenuhinya.
+  Nilai dengan spasi, koma (daftar, dari dua proxy), karakter kontrol,
+  atau karakter lain, maupun header yang dikirim dua kali, membuat id
+  server tetap dipakai, dan nilai itu tidak dicatat di log.
+
+Sejak itu id proxy menjadi `request.id`: `x-request-id` pada response,
+`request_id` pada baris log request dan pada access log.
+`TrustProxiesMiddleware` yang menggantinya, karena server membuat id-nya
+sebelum middleware mana pun berjalan dan hanya middleware itu yang tahu
+peer mana yang dipercaya; test client, yang tidak melewati server,
+berperilaku sama. Baris log yang ditulis sebelum `TrustProxiesMiddleware`
+berjalan membawa id server, jadi tetap jadikan ia global middleware
+pertama. `request_id` yang ditaruh aplikasi sendiri di konteks log
+sebelum itu tetap dipakai.
+
+Request dengan header W3C `traceparent` yang valid
+([Trace Context Level 1](https://www.w3.org/TR/trace-context-1/)) termasuk
+dalam sebuah trace. `request.traceContext` menyimpannya, dan konteks log
+request mendapat tiga key lagi, dengan nama dari OpenTelemetry:
+
+| Key | Nilai |
+| :-- | :-- |
+| `trace_id` | Trace-nya, dari `traceparent`: 32 karakter heksadesimal |
+| `parent_span_id` | Span pemanggil, `parent-id` dari `traceparent`: 16 karakter heksadesimal |
+| `span_id` | Span server ini untuk request tersebut: 16 karakter heksadesimal, baru untuk setiap request |
+
+`traceparent` dibaca dengan ketat: versi `00` dengan tepat empat field-nya,
+atau versi lebih baru yang dibaca pada 55 karakter pertamanya (`ff`
+ditolak); hanya heksadesimal huruf kecil; trace id dan parent id yang
+tidak semuanya nol; header sekali. Selain itu diabaikan, dan request
+tidak punya trace context: server tidak memulai trace sendiri. Dari trace
+flags hanya satu yang didefinisikan versi `00` yang disimpan, sampled
+(`traceFlags` bernilai `0` atau `1`, dan `sampled`): bit lainnya dibuang,
+sehingga tidak pernah diteruskan.
+
+`tracestate` hanya dibaca bersama `traceparent` yang valid, header-header
+nya digabung berurutan, sebagai `request.traceContext?.traceState`.
+Key-nya dibaca seperti di [Level 2](https://www.w3.org/TR/trace-context-2/),
+superset dari Level 1: huruf kecil atau angka, lalu hingga 255 karakter
+`a-z0-9_-*/@`. Nilai itu hanya disimpan bila berupa daftar valid dengan
+paling banyak 32 anggota, dan paling banyak 512 karakter, panjang yang
+diminta spesifikasi untuk diteruskan setiap vendor: itu batas Daravel,
+bukan aturan spesifikasi, dan daftar yang lebih panjang dibuang
+seluruhnya, tidak dipotong. Nilai itu tidak pernah dicatat di log, karena
+setiap vendor tracing menulis apa saja di dalamnya.
+
+`traceparent` dibaca dari pemanggil mana pun, bukan hanya dari proxy
+tepercaya, seperti yang diminta spesifikasi dari layanan dalam sebuah
+trace. Id-nya menyatakan trace mana yang memuat request dan tidak memberi
+hak apa pun, dan hanya heksadesimal huruf kecil yang sampai ke baris log,
+sehingga header itu tidak dapat menulis hal lain ke dalamnya. Klien tetap
+dapat mengaku berada di trace mana pun: baca `trace_id` sebagai petunjuk
+korelasi, bukan bukti asal request. Proxy di depan dapat membuang header
+itu bila klien tidak boleh bergabung ke trace (nginx:
+`proxy_set_header traceparent "";`).
+
+Daravel belum mengirim `traceparent` pada panggilan `Http` keluar atau
+membawanya ke job antrean; itu ditinggalkan untuk perubahan berikutnya.
+Sampai saat itu, teruskan `request.traceContext` secara manual di tempat
+yang membutuhkannya.
 
 ## Yang dipantau
 

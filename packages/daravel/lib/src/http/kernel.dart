@@ -49,6 +49,7 @@ final class HttpKernel {
     this.jsonMaxDepth = Request.defaultJsonMaxDepth,
     this.jsonBodyLimit = BodyLimits.json,
     this.formBodyLimit = BodyLimits.form,
+    this.requestIdTrustHeader,
   });
 
   /// The routes.
@@ -78,6 +79,12 @@ final class HttpKernel {
   /// the same for a served request and one from the test client.
   final int? jsonMaxDepth;
 
+  /// Given to every request before the middleware runs
+  /// ([Request.requestIdTrustHeader]): the application's
+  /// `REQUEST_ID_TRUST_HEADER`, read by `TrustProxiesMiddleware` for a
+  /// trusted peer; `null`, the default, for none.
+  final String? requestIdTrustHeader;
+
   /// The largest JSON body, given to every JSON request before the
   /// middleware runs (`HTTP_MAX_JSON_BODY`, 1 MiB; `null` none of its
   /// own). It lowers the request's limit and never raises it, so a smaller
@@ -106,6 +113,7 @@ final class HttpKernel {
   /// Handles a single request and always yields a response.
   Future<Response> handle(Request request) async {
     _bindLogContext(request);
+    request.requestIdTrustHeader = requestIdTrustHeader;
     request.multipartLimits = multipartLimits;
     request.maxInputVars = maxInputVars;
     request.jsonMaxDepth = jsonMaxDepth;
@@ -304,8 +312,18 @@ final class HttpKernel {
     try {
       final scope = Container.current.currentScope;
       if (scope != null && scope.get<LogContext>() == null) {
+        // The W3C trace context, under OpenTelemetry's names; never the
+        // tracestate.
+        final trace = request.traceContext;
         scope.put<LogContext>(
-          LogContext(<String, Object?>{'request_id': request.id}),
+          LogContext(<String, Object?>{
+            'request_id': request.id,
+            if (trace != null) ...<String, Object?>{
+              'trace_id': trace.traceId,
+              'span_id': trace.spanId,
+              'parent_span_id': trace.parentId,
+            },
+          }),
         );
       }
     } on StateError {

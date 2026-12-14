@@ -30,6 +30,7 @@ import '../database/seeding/seeder.dart';
 import '../observability/health.dart';
 import '../observability/metrics.dart';
 import '../support/brand.dart';
+import '../support/request_id.dart';
 import '../translation/translator.dart';
 import '../storage/storage.dart';
 import '../events/events.dart';
@@ -890,6 +891,7 @@ final class Application {
       jsonMaxDepth: Request.jsonMaxDepthFromEnv(env),
       jsonBodyLimit: BodyLimits.jsonFromEnv(env),
       formBodyLimit: BodyLimits.formFromEnv(env),
+      requestIdTrustHeader: RequestId.trustHeaderFromEnv(env),
     );
     container.instance<HttpKernel>(kernel);
     final upstream = _builder._upstream;
