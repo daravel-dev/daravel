@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import '../../foundation/clock.dart';
 
@@ -317,7 +318,13 @@ abstract base class Model implements JsonSerializable, Responsable {
     }
   }
 
-  /// Typed attribute read with casts and accessors applied.
+  /// Typed attribute read with casts and accessors applied. [toJson] does
+  /// not call an override of it for a [Cast.dateTime] or [Cast.date] column
+  /// whose value the driver gave as SQL date text (`Y-m-d`, optionally with
+  /// ` H:i:s` or `TH:i:s` and up to six fraction digits, each field in
+  /// range, as MySQL and MariaDB always give it and SQLite when stored so),
+  /// as Laravel's `attributesToArray` does not call `getAttribute`: an
+  /// accessor is the hook for that.
   R getAttr<R>(String key) {
     final accessor = modelDefinition.accessors[key];
     if (accessor != null) {
@@ -919,9 +926,9 @@ abstract base class Model implements JsonSerializable, Responsable {
     bool show(String key) =>
         (visible.isEmpty || visible.contains(key)) && !hidden.contains(key);
 
-    for (final key in _attributes.keys) {
+    for (final MapEntry(:key, value: raw) in _attributes.entries) {
       if (show(key)) {
-        result[key] = _serializeAttribute(key);
+        result[key] = _serializeAttribute(key, raw);
       }
     }
     if (modelDefinition.appends.isNotEmpty || _appendsExtra.isNotEmpty) {
@@ -947,7 +954,24 @@ abstract base class Model implements JsonSerializable, Responsable {
   /// [Cast.dateTimeIn] or [Cast.dateIn] attribute with a format, is
   /// formatted unless an accessor replaces it: Laravel skips the cast of a
   /// mutated attribute (`addCastAttributesToArray`).
-  Object? _serializeAttribute(String key) {
+  ///
+  /// A date the driver gave as SQL text (MySQL, MariaDB, SQLite), [raw],
+  /// is cast to a `DateTime` only to be written as `jsonDate`: its text is
+  /// rewritten instead, without [getAttr] (as Laravel's `attributesToArray`
+  /// reads a cast date without `getAttribute`), and any other text goes the
+  /// long way. The cast and the accessors are read from the definition
+  /// each time, so a change to them after it was built counts (#750).
+  Object? _serializeAttribute(String key, Object? raw) {
+    if (raw is String) {
+      final cast = modelDefinition.casts[key];
+      if ((cast is DateTimeCast || cast is DateCast) &&
+          !modelDefinition.accessors.containsKey(key)) {
+        final json = _jsonOfSqlDate(raw, dateOnly: cast is DateCast);
+        if (json != null) {
+          return json;
+        }
+      }
+    }
     final value = getAttr<Object?>(key);
     if (value is DateTime && !modelDefinition.accessors.containsKey(key)) {
       final formatted = switch (modelDefinition.casts[key]) {
@@ -961,6 +985,90 @@ abstract base class Model implements JsonSerializable, Responsable {
       }
     }
     return _serialize(value);
+  }
+
+  /// `jsonDate(parseDateTime(text))`, or of its day alone when [dateOnly]
+  /// (`Cast.date`), for `Y-m-d` and `Y-m-d H:i:s` (or with `T`) with a
+  /// fraction of one to six digits: the date's fields copied into
+  /// `Y-m-dTH:i:s.uZ`. Null for any other text, a field out of range among
+  /// it (which [parseDateTime] carries over), for the cast to read.
+  static String? _jsonOfSqlDate(String text, {required bool dateOnly}) {
+    final length = text.length;
+    if (length != 10 && (length < 19 || length == 20 || length > 26) ||
+        text.codeUnitAt(4) != 0x2D ||
+        text.codeUnitAt(7) != 0x2D) {
+      return null;
+    }
+    final year = _sqlDigits(text, 0, 4);
+    final month = _sqlDigits(text, 5, 2);
+    final day = _sqlDigits(text, 8, 2);
+    if (year < 0 || month < 1 || month > 12 || day < 1) {
+      return null;
+    }
+    final days = month == 2
+        ? (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) ? 29 : 28)
+        : const [31, 0, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+    if (day > days) {
+      return null;
+    }
+    final out = _sqlDateUnits;
+    for (var at = 0; at < 10; at++) {
+      out[at] = text.codeUnitAt(at);
+    }
+    // The time of `0000-00-00T00:00:00.000000Z`, overwritten below.
+    for (var at = 11; at < 26; at++) {
+      out[at] = at == 13 || at == 16
+          ? 0x3A
+          : at == 19
+          ? 0x2E
+          : 0x30;
+    }
+    if (length > 10) {
+      final separator = text.codeUnitAt(10);
+      if (separator != 0x20 && separator != 0x54 ||
+          text.codeUnitAt(13) != 0x3A ||
+          text.codeUnitAt(16) != 0x3A) {
+        return null;
+      }
+      final hour = _sqlDigits(text, 11, 2);
+      final minute = _sqlDigits(text, 14, 2);
+      final second = _sqlDigits(text, 17, 2);
+      if (hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+        return null;
+      }
+      if (second < 0 || second > 59) {
+        return null;
+      }
+      if (length > 19 &&
+          (text.codeUnitAt(19) != 0x2E ||
+              _sqlDigits(text, 20, length - 20) < 0)) {
+        return null;
+      }
+      if (!dateOnly) {
+        for (var at = 11; at < length; at++) {
+          out[at] = text.codeUnitAt(at);
+        }
+      }
+    }
+    return String.fromCharCodes(out);
+  }
+
+  /// `0000-00-00T00:00:00.000000Z`, whose digits [_jsonOfSqlDate] writes.
+  static final Uint8List _sqlDateUnits = Uint8List.fromList(
+    '0000-00-00T00:00:00.000000Z'.codeUnits,
+  );
+
+  /// The [count] ASCII digits of [text] at [start] as a number, or -1.
+  static int _sqlDigits(String text, int start, int count) {
+    var value = 0;
+    for (var at = start; at < start + count; at++) {
+      final digit = text.codeUnitAt(at) - 0x30;
+      if (digit < 0 || digit > 9) {
+        return -1;
+      }
+      value = value * 10 + digit;
+    }
+    return value;
   }
 
   /// Laravel's `Str::snake` on a relation name, kept once per name.
