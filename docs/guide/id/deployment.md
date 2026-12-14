@@ -1,4 +1,4 @@
-<!-- source: deployment.md sha256:02d58ee82919 -->
+<!-- source: deployment.md sha256:b0aa8108f7a5 -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -479,28 +479,33 @@ awal saat burst: set bila itu pertukaran yang Anda inginkan.
   request selama event loop worker berjalan lebih terlambat dari itu. Sebuah
   timer berdetak tiap 5 ms dan mengukur keterlambatannya sendiri, dihaluskan
   selama beberapa detak; keterlambatan itu adalah lamanya request menunggu
-  di antrean socket dan event sebelum engine melihatnya, apa pun yang
-  dilakukan handler. Inilah batas yang bisa melihat pekerjaan yang berat di
-  CPU atau SQLite, yang tidak terlihat oleh batas in-flight. Ia juga menolak
-  selama query menunggu selama itu untuk koneksi database dari pool
-  (PostgreSQL, MySQL, MariaDB): worker yang handler-nya menunggu database
-  menahan setiap request in-flight selagi menunggu salah satu dari
-  `DB_POOL_SIZE` koneksi, dan event loop-nya tidak tertinggal, jadi antrean
-  itu diukur di tempat ia terbentuk. Seperti CoDel, waktu tunggu dibaca per
-  interval 100 ms. Pool punya antrean yang menetap bila waktu tunggu
-  terpendek pun di atas batas pada dua interval berturut-turut,
-  masing-masing dengan sedikitnya dua waktu tunggu. Satu query yang mendapat
-  koneksinya lebih cepat berarti tidak ada antrean seperti itu. Begitu pula
-  satu checkout lambat saja, misalnya koneksi yang harus dibuka ulang oleh
-  pool: waktu tunggunya termasuk connect. Hanya waktu tunggu yang diukur
-  driver ber-pool yang dihitung; SQLite tidak punya pool dan tidak
-  melaporkannya. Di bawah sekitar 20 checkout per detik per worker, sinyal
-  waktu tunggu pool tidak dipakai (satu interval butuh sedikitnya dua waktu
-  tunggu); set `HTTP_MAX_IN_FLIGHT` untuk membatasi kasus itu. Ukur efeknya
-  di bawah beban Anda sendiri (skenario 12 di `bench/`). Di bawah
-  supervisor, tiap worker mengukur loop dan pool-nya sendiri, dan dengan
-  `APP_PROCESSES` tiap proses membaca setelan yang sama untuk worker-nya
-  sendiri: batasnya per worker, tidak pernah dijumlahkan.
+  di antrean event setelah `dart:io` menerima koneksinya, apa pun yang
+  dilakukan handler. Waktu di antrean accept (accept backlog) kernel tidak
+  terlihat: `dart:io` menerima koneksi sebuah burst beberapa sekaligus, satu
+  kelompok per putaran loop, sehingga burst koneksi baru bisa menunggu lebih
+  lama dari batas tanpa ada yang ditolak, seperti pada burst di atas (burst
+  200 butuh sekitar 1,3 s untuk selesai, dan default tidak menolak satu
+  pun). Inilah batas yang bisa melihat pekerjaan yang berat di CPU atau
+  SQLite, yang tidak terlihat oleh batas in-flight. Ia juga menolak selama
+  query menunggu selama itu untuk koneksi database dari pool (PostgreSQL,
+  MySQL, MariaDB): worker yang handler-nya menunggu database menahan setiap
+  request in-flight selagi menunggu salah satu dari `DB_POOL_SIZE` koneksi,
+  dan event loop-nya tidak tertinggal, jadi antrean itu diukur di tempat ia
+  terbentuk. Seperti CoDel, waktu tunggu dibaca per interval 100 ms. Pool
+  punya antrean yang menetap bila waktu tunggu terpendek pun di atas batas
+  pada dua interval berturut-turut, masing-masing dengan sedikitnya dua
+  waktu tunggu. Satu query yang mendapat koneksinya lebih cepat berarti
+  tidak ada antrean seperti itu. Begitu pula satu checkout lambat saja,
+  misalnya koneksi yang harus dibuka ulang oleh pool: waktu tunggunya
+  termasuk connect. Hanya waktu tunggu yang diukur driver ber-pool yang
+  dihitung; SQLite tidak punya pool dan tidak melaporkannya. Di bawah
+  sekitar 20 checkout per detik per worker, sinyal waktu tunggu pool tidak
+  dipakai (satu interval butuh sedikitnya dua waktu tunggu); set
+  `HTTP_MAX_IN_FLIGHT` untuk membatasi kasus itu. Ukur efeknya di bawah
+  beban Anda sendiri (skenario 12 di `bench/`). Di bawah supervisor, tiap
+  worker mengukur loop dan pool-nya sendiri, dan dengan `APP_PROCESSES` tiap
+  proses membaca setelan yang sama untuk worker-nya sendiri: batasnya per
+  worker, tidak pernah dijumlahkan.
 
 Worker berbagi port lewat `shared: true`, jadi kernel membagi *koneksi*,
 bukan request, ke worker: satu worker bisa penuh saat yang lain masih lega,

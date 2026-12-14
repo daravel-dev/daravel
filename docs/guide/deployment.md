@@ -451,26 +451,30 @@ want.
 - `HTTP_MAX_QUEUE_DELAY=500ms` (`serve --max-queue-delay=500ms`) refuses
   requests while the worker's event loop runs more than that late. A timer
   ticks every 5 ms and measures its own delay, smoothed over a few ticks;
-  that delay is how long a request has been waiting in the socket and event
-  queues before the engine sees it, whatever the handler does. This is the
-  limit that sees CPU-bound or SQLite work, which the in-flight limit
-  cannot. It also refuses while queries wait that long for a pooled database
-  connection (PostgreSQL, MySQL, MariaDB): a worker whose handlers wait on
-  the database keeps every request in flight while it waits for one of
-  `DB_POOL_SIZE` connections, and its event loop does not fall behind, so
-  that queue is measured where it forms. As CoDel does, the waits are read
-  over 100 ms intervals. The pool has a standing queue when even the
-  shortest wait was over the limit in two intervals in a row, each with at
-  least two waits. One query that got its connection sooner means there is
-  no such queue. So does one slow checkout alone, such as a connection the
-  pool had to open again: the wait includes the connect. Only waits a pooled
-  driver measured count; SQLite has no pool and reports none. Below about 20
-  checkouts a second per worker the pool-wait signal is not used (an
-  interval needs at least two waits); set `HTTP_MAX_IN_FLIGHT` to bound that
-  case. Measure its effect under your own load (`bench/` scenario 12). Under
-  a supervisor each worker measures its own loop and pools, and with
-  `APP_PROCESSES` each process reads the same setting for its own workers:
-  the limit is per worker, never added up.
+  that delay is how long a request waits in the event queue once `dart:io`
+  has accepted its connection, whatever the handler does. Time in the
+  kernel's accept backlog is not seen: `dart:io` accepts the connections of
+  a burst a few at a time, one batch per loop turn, so a burst of new
+  connections can wait longer than the limit without any being refused, as
+  in the bursts above (the burst of 200 took about 1.3 s to clear, and the
+  default refused none). This is the limit that sees CPU-bound or SQLite
+  work, which the in-flight limit cannot. It also refuses while queries wait
+  that long for a pooled database connection (PostgreSQL, MySQL, MariaDB): a
+  worker whose handlers wait on the database keeps every request in flight
+  while it waits for one of `DB_POOL_SIZE` connections, and its event loop
+  does not fall behind, so that queue is measured where it forms. As CoDel
+  does, the waits are read over 100 ms intervals. The pool has a standing
+  queue when even the shortest wait was over the limit in two intervals in a
+  row, each with at least two waits. One query that got its connection
+  sooner means there is no such queue. So does one slow checkout alone, such
+  as a connection the pool had to open again: the wait includes the connect.
+  Only waits a pooled driver measured count; SQLite has no pool and reports
+  none. Below about 20 checkouts a second per worker the pool-wait signal is
+  not used (an interval needs at least two waits); set `HTTP_MAX_IN_FLIGHT`
+  to bound that case. Measure its effect under your own load (`bench/`
+  scenario 12). Under a supervisor each worker measures its own loop and
+  pools, and with `APP_PROCESSES` each process reads the same setting for
+  its own workers: the limit is per worker, never added up.
 
 Workers share the port with `shared: true`, so the kernel spreads
 *connections*, not requests, over them: one worker can be full while
