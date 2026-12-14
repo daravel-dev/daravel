@@ -1,11 +1,11 @@
-<!-- source: benchmarks.md sha256:a5001019f657 -->
+<!-- source: benchmarks.md sha256:295fc633903c -->
 # Benchmark
 
 Daravel hanya memublikasikan angka bersama skrip yang menghasilkannya,
-mesin tempat skrip itu dijalankan, dan data pengukuran mentahnya
-(BLUEPRINT_V2 P10). Halaman ini membandingkan Daravel dengan Laravel 12, dan
-dengan framework Laravel untuk Go dan untuk Rust, yang mengerjakan hal yang
-sama. Harness dan target internalnya ada di [Performa](performance.md).
+mesin tempat skrip itu dijalankan, dan data pengukuran mentahnya. Halaman
+ini membandingkan Daravel dengan Laravel 12, dan dengan framework Laravel
+untuk Go dan untuk Rust, yang mengerjakan hal yang sama. Harness dan target
+internalnya ada di [Performa](performance.md).
 
 ## Yang dibandingkan
 

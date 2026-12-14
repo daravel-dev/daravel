@@ -997,11 +997,18 @@ final class HorizonMaster {
   /// Makes the job [w] held available again at once; true when it was
   /// still reserved.
   ///
-  /// The driver reclaims by id: within [_reclaimMargin] of the end of the
-  /// job's reservation ([_reservationExpiry]) the driver may have given it
-  /// to another worker already, whose reservation a reclaim would release
-  /// (a third worker could then run it beside the second). Then the job is
-  /// left to `retry_after`, and [HorizonWorker._leftToRetryAfter] is set.
+  /// A driver with [AttemptReclaimableQueueDriver] reclaims it only while
+  /// it is still the reservation [w] reported (its attempt): a job that
+  /// left [w] just before the kill (released, or failed with tries left)
+  /// and that another worker reserved since stays with that worker.
+  /// Another driver, or a report without an attempt, reclaims by id.
+  ///
+  /// Within [_reclaimMargin] of the end of the job's reservation
+  /// ([_reservationExpiry]) the driver may have given it to another worker
+  /// already, whose reservation a reclaim by id would release (a third
+  /// worker could then run it beside the second). Then the job is left to
+  /// `retry_after`, and [HorizonWorker._leftToRetryAfter] is set, whatever
+  /// the driver.
   ///
   /// [pastWindow], when given, is the caller's own reading of
   /// [_pastReclaimWindow], used instead of reading it again.
@@ -1022,10 +1029,13 @@ final class HorizonMaster {
       return false;
     }
     try {
-      final done = await target.reclaim(queue, _key(id));
+      final attempt = job?.attempt;
+      final done = target is AttemptReclaimableQueueDriver && attempt != null
+          ? await target.reclaimReservation(queue, _key(id), attempts: attempt)
+          : await target.reclaim(queue, _key(id));
       logger.info(
         'Job ${job?.jobUuid} of ${w.name} '
-        '${done ? 'reclaimed' : 'was no longer reserved'}.',
+        '${done ? 'reclaimed' : 'was no longer its reservation'}.',
       );
       return done;
     } on Object catch (e) {
@@ -1124,9 +1134,9 @@ final class HorizonMaster {
       var willFail = marked;
       if (marked && !reclaimed && !w._reclaimFailed && store != null) {
         // No longer reserved: the job ended just before the kill (its row
-        // is gone), so there is nothing of this attempt to fail. A reclaim
-        // that failed keeps the mark: the job comes back after retry_after
-        // and fails then.
+        // is gone), or was reserved again by another worker, so there is
+        // nothing of this attempt to fail. A reclaim that failed keeps the
+        // mark: the job comes back after retry_after and fails then.
         await HorizonSignals.unmarkTimedOut(store, job.jobUuid!);
         willFail = false;
       }
@@ -1138,7 +1148,7 @@ final class HorizonMaster {
           ? 'left to retry_after'
           : w._reclaimFailed
           ? 'could not be made available again'
-          : 'was no longer reserved';
+          : 'was no longer its reservation';
       logger.warning(
         'Horizon job ${job.jobUuid ?? job.jobId} (${job.jobName}, attempt '
         '${job.attempt}) ran past its limit of ${limit?.inMilliseconds} ms '

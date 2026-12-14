@@ -126,6 +126,8 @@ void main() {
       '.claude/.env.example',
       'docs/external-reviews/a.md',
       'reviews/notes.md',
+      'docs/keputusan/04.md',
+      './docs/keputusan/sub/a.md',
     ],
   };
   for (final MapEntry(key: what, value: paths) in refused.entries) {
@@ -250,6 +252,9 @@ void main() {
     'packages/x/docs/reviews/a.md',
     'docs/reviews.md',
     'docs/external-reviews.md',
+    'docs/keputusan.md',
+    'docs/guide/keputusan/index.md',
+    'packages/x/docs/keputusan/a.md',
     'README.md',
   ]) {
     check('tracked: $path', untrackedKind(path), null);

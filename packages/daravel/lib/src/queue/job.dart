@@ -463,7 +463,10 @@ final class ModelRef<T extends Model> {
 /// `displayName`, which is the class name on the Laravel side: Laravel uses
 /// the class name, unhashed, for a job without a `displayName()` method,
 /// which is the usual case. Its `xxh128(displayName())` branch, for a job
-/// class that defines one, is not followed yet.
+/// class that defines one, is followed when the Daravel job sets
+/// [Job.uniqueKeyHashesDisplayName]: the unique lock is then
+/// [unique] with `hashed: true`, named by the XXH3-128 hex of the display
+/// name.
 ///
 /// Until [legacyKeys] is removed (ADR-041: the minor release after 1.28.0),
 /// the keys Daravel used before (`unique:<jobName>:<id>`,

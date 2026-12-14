@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/teobiefy.md`.
 const String pageIdTeobiefy =
-    r'''<!-- source: teobiefy.md sha256:cf96506f4a61 -->
+    r'''<!-- source: teobiefy.md sha256:d8591897f39d -->
 # Teobiefy
 
 `daravel_teobiefy` berbicara dengan protokol payload terenkripsi teobiefy
@@ -138,6 +138,55 @@ Laravel.
 Response berupa frame zstd dengan blok tersimpan (stored): semua decoder
 zstd bisa membacanya (sudah dicek dengan `zstd` referensi), dan tidak butuh
 library native, tetapi ukurannya tidak lebih kecil dari JSON-nya.
+
+### Encoder zstd
+
+`zstdEncoder` mengganti fungsi yang menulis frame tersebut, sehingga aplikasi
+bisa mengompresi dengan encoder-nya sendiri (misalnya libzstd lewat FFI) tanpa
+mem-fork package ini. `withTeobiefy` dan `withTeobiefyProfiles` sama-sama
+menerimanya; default keduanya `TeobiefyCrypto.zstdFrame`.
+
+<!-- include: packages/daravel_teobiefy/test/guide_examples_test.dart#teobiefy-zstd-encoder -->
+```dart
+// bootstrap/app.dart: Libzstd is the application's own FFI binding;
+// level 3 is what the PHP side uses.
+Uint8List compressPayload(Uint8List json) => Libzstd.compress(json, level: 3);
+
+ApplicationBuilder withCompressedPayloads(ApplicationBuilder app) => app
+    .withTeobiefy(zstdEncoder: compressPayload)
+    .withTeobiefyProfiles(zstdEncoder: compressPayload);
+```
+<!-- /include -->
+
+Encoder-nya bertipe `TeobiefyZstdEncoder`, `FutureOr<Uint8List>
+Function(Uint8List data)`. Ia menerima byte yang sebaliknya akan di-frame oleh
+`TeobiefyCrypto.zstdFrame`: di middleware `teobiefy` berupa JSON dari `data`
+response; di profil `compressed` berupa JSON dari `data`, atau, dengan
+`TEOBIEFY_REPLAY_PROTECTION` dan profil `compressed_signed` atau
+`compressed_encrypted`, envelope replay (`ts`, `rnonce`, `payload`) yang
+membungkusnya. Byte tersebut berupa view yang tidak bisa diubah: encoder yang
+menulis ke dalamnya akan melempar exception.
+
+Encoder harus mengembalikan satu frame Zstandard (RFC 8878) yang utuh dan bisa
+dibaca decoder mana pun, tanpa dictionary dan tanpa apa pun sebelum atau
+sesudahnya. Frame itu disegel, ditandatangani, atau di-base64 apa adanya,
+sehingga client tidak perlu diubah; hanya empat byte pertamanya yang dicek,
+terhadap magic number frame `28 B5 2F FD`.
+
+Encoder boleh mengembalikan `Future`, misalnya untuk mengompresi body besar
+dengan `Isolate.run`. Future itu harus selesai: response menunggunya dan
+Daravel tidak memasang timeout, jadi encoder yang memindahkan kerjanya ke
+isolate lain sebaiknya memasang timeout sendiri.
+
+Jika encoder melempar exception, future-nya gagal, atau output-nya tidak
+diawali magic number tersebut (JSON mentah, list kosong), response tersebut
+di-frame oleh `TeobiefyCrypto.zstdFrame`, sehingga library native yang rusak
+tidak menjatuhkan response. Sebuah warning dicatat pada kegagalan pertama,
+sekali untuk masing-masing dari dua jalur sebuah aplikasi (middleware
+`teobiefy` dan profil) dan di setiap worker isolate; warning itu hanya
+menyebut tipe exception, bukan pesannya, yang bisa mengutip payload. Encoder
+menjadi milik aplikasi yang menerimanya: aplikasi lain, termasuk aplikasi di
+sebuah test, memakai encoder-nya sendiri.
 
 ### Jawaban yang terbuka
 
@@ -359,7 +408,8 @@ dan `RequestProfile`. Profilnya adalah `plain`, `compressed`, `encrypted`,
 nama yang sama.
 
 Response berupa frame Zstandard dengan raw block: semua decoder bisa membacanya,
-tetapi ukurannya tidak mengecil. Request boleh memakai frame apa pun yang ditulis
+tetapi ukurannya tidak mengecil, kecuali `withTeobiefyProfiles(zstdEncoder:)`
+diberi encoder yang mengompresi ([Encoder zstd](#encoder-zstd)). Request boleh memakai frame apa pun yang ditulis
 `ext-zstd` atau library mobile; dictionary ditolak. Decoder-nya murni Dart,
 sehingga server tidak membutuhkan library Zstandard native.
 ''';

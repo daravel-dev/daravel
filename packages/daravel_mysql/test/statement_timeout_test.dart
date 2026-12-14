@@ -1,4 +1,7 @@
 // #156: DB_QUERY_TIMEOUT enforced by the server.
+@Tags(['integration'])
+library;
+
 import 'dart:async';
 import 'dart:io';
 
@@ -39,6 +42,29 @@ void main() {
       expect(
         MySqlDriver.lockWaitStatement(const Duration(milliseconds: 10)),
         'SET SESSION innodb_lock_wait_timeout = 1',
+      );
+    });
+
+    test('with server-side timeouts the lock wait keeps half a second clear '
+        'of the statement timeout (#761)', () {
+      String server(int ms) => MySqlDriver.lockWaitStatement(
+        Duration(milliseconds: ms),
+        serverTimeouts: true,
+      ).split(' = ').last;
+      // 1.5 s or more: half a second less, rounded down.
+      expect(server(30000), '29');
+      expect(server(2600), '2');
+      expect(server(2499), '1');
+      expect(server(2000), '1');
+      expect(server(1500), '1');
+      // Below 1.5 s: rounded up, plus one.
+      expect(server(1499), '3');
+      expect(server(1000), '2');
+      expect(server(10), '2');
+      // Without them: rounded up, as before.
+      expect(
+        MySqlDriver.lockWaitStatement(const Duration(seconds: 30)),
+        'SET SESSION innodb_lock_wait_timeout = 30',
       );
     });
 
@@ -93,6 +119,7 @@ void main() {
     List<String> initCommands = const [],
     String? username,
     String? password,
+    Duration queryTimeout = const Duration(seconds: 1),
   }) => MySqlDriver(
     host: uri.host,
     port: uri.hasPort ? uri.port : 3306,
@@ -101,11 +128,16 @@ void main() {
     password:
         password ?? (user.length > 1 ? Uri.decodeComponent(user[1]) : null),
     maxConnections: 1,
-    queryTimeout: const Duration(seconds: 1),
+    queryTimeout: queryTimeout,
     statementTimeoutMode: mode,
     onWarning: onWarning,
     initCommands: initCommands,
   );
+
+  Future<bool> isMariaDbServer(MySqlDriver db) async =>
+      '${(await db.select('SELECT VERSION() AS v')).first['v']}'
+          .toLowerCase()
+          .contains('mariadb');
 
   // A SELECT the server stops and reports: SLEEP alone may return 1 when
   // interrupted (MySQL), so it runs per row.
@@ -202,21 +234,71 @@ void main() {
       await refused.connect();
       addTearDown(refused.close);
       expect(refused.serverSideTimeouts, isFalse);
+      // The client rule for the lock wait, not the server's (2 for 1 s).
+      final rows = await refused.select(
+        'SELECT @@SESSION.innodb_lock_wait_timeout AS l',
+      );
+      expect('${rows.first['l']}', '1');
       expect(warnings, hasLength(1));
       expect(warnings.single, contains('enforced by the client'));
     });
 
-    // DB-1 (Reviewer RSEQ 49 #7): max_execution_time bounds only SELECT
-    // and the client backstop is off inside a transaction, so an UPDATE
-    // waiting for a row lock there waited for the server's 50 s.
-    test('an UPDATE waiting for a row lock inside a transaction ends within '
-        'the timeout, with the retryable 1205', () async {
+    test('after the fallback an initCommand that sets the session lock wait '
+        'keeps it; one that only reads it does not', () async {
+      final db = driver();
+      await db.connect();
+      addTearDown(db.close);
+      if (await isMariaDbServer(db)) {
+        markTestSkipped('MariaDB: the version picks its own variable');
+        return;
+      }
+      Future<String> lockWaitAfterFallback(String initCommand) async {
+        final refused = MySqlDriver(
+          host: uri.host,
+          port: uri.hasPort ? uri.port : 3306,
+          database: uri.path.replaceFirst('/', ''),
+          username: user.first,
+          password: user.length > 1 ? Uri.decodeComponent(user[1]) : null,
+          maxConnections: 1,
+          queryTimeout: const Duration(seconds: 1),
+          onWarning: (_) {},
+          // MySQL does not know max_statement_time (1193).
+          dialect: SqlDialect.mariadb,
+          initCommands: [initCommand],
+        );
+        await refused.connect();
+        addTearDown(refused.close);
+        expect(refused.serverSideTimeouts, isFalse);
+        final rows = await refused.select(
+          'SELECT @@SESSION.innodb_lock_wait_timeout AS l',
+        );
+        return '${rows.first['l']}';
+      }
+
+      for (final sets in [
+        'SET SESSION innodb_lock_wait_timeout = 7',
+        'set innodb_lock_wait_timeout=7',
+        'SET @@session.innodb_lock_wait_timeout := 7',
+      ]) {
+        expect(await lockWaitAfterFallback(sets), '7', reason: sets);
+      }
+      // Not a setter: the client rule (1 for 1 s), not the server's (2).
+      expect(
+        await lockWaitAfterFallback('SELECT @@innodb_lock_wait_timeout'),
+        '1',
+      );
+    });
+
+    /// [sql], run in a transaction of [waiter] while another connection
+    /// holds the lock of row 1: the error it ended with, and how long it
+    /// waited.
+    Future<(Object?, Duration)> waitForRowLock(
+      MySqlDriver waiter,
+      String sql,
+    ) async {
       final holder = driver();
-      final waiter = driver();
       await holder.connect();
-      await waiter.connect();
       addTearDown(holder.close);
-      addTearDown(waiter.close);
       await holder.execute('DROP TABLE IF EXISTS db1_lock_wait');
       await holder.execute(
         'CREATE TABLE db1_lock_wait (id INT PRIMARY KEY, v INT) '
@@ -235,19 +317,104 @@ void main() {
       final watch = Stopwatch()..start();
       Object? error;
       try {
-        await waiter.transaction<void>(
-          (tx) => tx.execute('UPDATE db1_lock_wait SET v = 2 WHERE id = 1'),
-        );
+        await waiter.transaction<void>((tx) => tx.execute(sql));
       } on Object catch (e) {
         error = e;
       } finally {
+        watch.stop();
         release.complete();
         await holding;
       }
-      expect(watch.elapsed, lessThan(const Duration(seconds: 4)));
-      expect(error, isNotNull);
-      expect(waiter.isRetryableError(error!), isTrue, reason: '$error');
-    }, timeout: const Timeout(Duration(seconds: 90)));
+      return (error, watch.elapsed);
+    }
+
+    const write = 'UPDATE db1_lock_wait SET v = 2 WHERE id = 1';
+    const lockingReads = [
+      'SELECT v FROM db1_lock_wait WHERE id = 1 FOR UPDATE',
+      'SELECT v FROM db1_lock_wait WHERE id = 1 LOCK IN SHARE MODE',
+    ];
+
+    Matcher lockWaitTimeout(MySqlDriver db) => isA<MySQLServerException>()
+        .having((e) => e.errorCode, 'errorCode', 1205)
+        .having(db.isRetryableError, 'isRetryableError', isTrue);
+
+    Matcher statementTimeout(int code) =>
+        isA<StatementTimeoutException>().having((e) => e.code, 'code', code);
+
+    // DB-1 (Reviewer RSEQ 49 #7): max_execution_time bounds only SELECT
+    // and the client backstop is off inside a transaction, so an UPDATE
+    // waiting for a row lock there waited for the server's 50 s. #761: the
+    // lock wait at the statement timeout's second raced it, on MariaDB
+    // for every statement and on MySQL for locking reads.
+    test(
+      'with a 2 s timeout a write and a locking read waiting for a row '
+      'lock end after 1 s with the retryable 1205, on both servers',
+      () async {
+        final waiter = driver(queryTimeout: const Duration(seconds: 2));
+        await waiter.connect();
+        addTearDown(waiter.close);
+        for (final sql in [write, ...lockingReads]) {
+          final (error, elapsed) = await waitForRowLock(waiter, sql);
+          expect(error, lockWaitTimeout(waiter), reason: sql);
+          expect(elapsed, lessThan(const Duration(milliseconds: 1800)));
+        }
+      },
+      timeout: const Timeout(Duration(seconds: 90)),
+    );
+
+    // Below 1.5 s the lock wait cannot be half a second shorter (its
+    // minimum is 1 s), so it is one second longer than the timeout
+    // rounded up: the statement timeout ends what it bounds.
+    test(
+      'with a 1 s timeout the statement timeout ends the wait where it '
+      'applies (not retried); a MySQL write waits 2 s for its 1205',
+      () async {
+        final waiter = driver();
+        await waiter.connect();
+        addTearDown(waiter.close);
+        final mariaDb = await isMariaDbServer(waiter);
+        for (final sql in lockingReads) {
+          final (error, elapsed) = await waitForRowLock(waiter, sql);
+          expect(error, statementTimeout(mariaDb ? 1969 : 3024), reason: sql);
+          expect(waiter.isRetryableError(error!), isFalse);
+          expect(elapsed, lessThan(const Duration(milliseconds: 1800)));
+        }
+        final (error, elapsed) = await waitForRowLock(waiter, write);
+        if (mariaDb) {
+          expect(error, statementTimeout(1969));
+          expect(waiter.isRetryableError(error!), isFalse);
+          expect(elapsed, lessThan(const Duration(milliseconds: 1800)));
+        } else {
+          // max_execution_time does not bound an UPDATE.
+          expect(error, lockWaitTimeout(waiter));
+          expect(elapsed, greaterThan(const Duration(milliseconds: 1800)));
+          expect(elapsed, lessThan(const Duration(seconds: 4)));
+        }
+      },
+      timeout: const Timeout(Duration(seconds: 90)),
+    );
+
+    test('the session lock wait per mode and timeout', () async {
+      Future<String> lockWait(MySqlDriver db) async {
+        await db.connect();
+        addTearDown(db.close);
+        final rows = await db.select(
+          'SELECT @@SESSION.innodb_lock_wait_timeout AS l',
+        );
+        return '${rows.first['l']}';
+      }
+
+      expect(await lockWait(driver(mode: StatementTimeoutMode.client)), '1');
+      expect(await lockWait(driver()), '2');
+      expect(
+        await lockWait(driver(queryTimeout: const Duration(seconds: 2))),
+        '1',
+      );
+      expect(
+        await lockWait(driver(queryTimeout: const Duration(seconds: 30))),
+        '29',
+      );
+    });
 
     test('an initCommand that sets its own lock wait wins', () async {
       final db = driver(
@@ -292,7 +459,8 @@ void main() {
             'DB_DATABASE': uri.path.replaceFirst('/', ''),
             'DB_USERNAME': user.first,
             'DB_PASSWORD': user.length > 1 ? Uri.decodeComponent(user[1]) : '',
-            'DB_QUERY_TIMEOUT': '1',
+            // 1 s of lock wait, before the statement timeout (#761).
+            'DB_QUERY_TIMEOUT': '2',
           })
           .withLogLevel(LogLevel.critical)
           .withDatabaseDriver('mysql', MySqlDriver.fromConfig)

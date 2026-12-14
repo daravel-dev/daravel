@@ -129,6 +129,10 @@ void main() {
     final registry = File(paths.migrationsRegistry).readAsStringSync();
     expect(
       registry,
+      startsWith('// Migration registry (explicit, AOT-friendly).\n'),
+    );
+    expect(
+      registry,
       contains(
         "import '../database/migrations/m_2026_10_24_090507_create_blog_posts_table.dart';",
       ),

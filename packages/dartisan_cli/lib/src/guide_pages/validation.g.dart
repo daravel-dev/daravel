@@ -468,6 +468,91 @@ response.assertOk();
 ```
 <!-- /include -->
 
+## Where Daravel differs from Laravel
+
+### `ValidationException` is an `HttpException`
+
+Laravel's `ValidationException` extends `Exception`. Daravel's extends
+`HttpException` with status `422`, and it stays one throughout 1.x:
+`catch (HttpException e)`, `e is HttpException` and a renderer or reporter
+registered for `HttpException` receive validation failures too. Without a
+renderer of your own, the answer is the compact 422 body shown above. To
+handle validation failures apart from other HTTP errors, test for
+`ValidationException` first, or register its renderer before the one for
+`HttpException`: the first renderer that matches answers.
+
+### `boolean` accepts more
+
+Plain `boolean` passes `true`, `false`, `1`, `0`, `'1'` and `'0'`, as
+Laravel does, and also `'true'`, `'false'`, `1.0` and `0.0`, which
+Laravel rejects (a JSON `1.0` decodes to a double). `ValidatedData.boolean`,
+`maybeBoolean` and `field` read each of them as the matching `bool`. A
+payload validated by both frameworks therefore gets different answers for
+those four values: send JSON `true` and `false`, or `1` and `0`. For
+Laravel's exact list on plain `boolean`, write a custom `Rule`.
+
+`boolean:strict` (`Rules.boolean(strict: true)`; `bool` is an alias of
+`boolean`) passes only `true` and `false`, as Laravel does. Only a first
+parameter `strict` counts, compared exactly, so `boolean:STRICT` and
+`boolean:x,strict` are plain `boolean`. Daravel's rule parser trims every
+parameter, so `boolean: strict` is strict here and not in Laravel. A form,
+multipart or query value is always a string and never passes
+`boolean:strict`; use plain `boolean` for form input.
+
+### A value from the request is shown up to 255 characters
+
+Where a message shows a value the request sent, Daravel shows at most 255
+characters of it, followed by `...`; Laravel shows it whole. That value is
+`:value` in the messages of `required_if`, `accepted_if`, `declined_if`,
+`prohibited_if`, `missing_if` and `present_if` (the input of the other
+field), and `:unexpected` in a custom message of `array_keys` (the keys
+the rule does not allow, limited as one list). A value of 255 characters
+or fewer is shown as Laravel shows it. One field can appear in the message
+of every attribute that depends on it (`items.*.x` with
+`required_if:plan,paid`), and the limit keeps the size of those messages
+from growing with the length of that field.
+
+A character is a Unicode code point: an emoji counts once and is never cut
+in half, but a combining mark can be cut off from the character before it.
+Laravel's `Str::limit` measures display width, where a wide character
+(CJK, for one) counts two, and removes the whitespace at the end of what it
+keeps; Daravel keeps those characters as they are.
+
+What the developer writes into a rule is shown whole: `:values` of `in`,
+`:min`, `:max`, `:date`, `:format`, and `:value` of `missing_unless` and
+`present_unless` (the rule's own value). Attribute names are not limited.
+The limit cannot be configured. To leave the value out, write a custom
+message for the rule without `:value`
+(`'x.required_if': 'A company needs a tax number.'`).
+
+### Placeholders are read from the template only
+
+Daravel looks for the placeholders of a message in the text of its
+template only: `:attribute` first, then each parameter of the rule in its
+order. A name or a value put into the message is shown as written, even
+when it holds text such as `:max`, and forms no placeholder with the text
+next to it. Laravel replaces step by step over the whole message so far,
+so such text inside a name or a value is replaced as well:
+
+```dart
+Validator(
+  {'range': 50},
+  {'range': 'integer|between:1,5'},
+  attributes: {'range': 'Range (min:max)'},
+)
+```
+
+Laravel 13 writes `The Range (min5) field must be between 1 and 5.`, and
+Daravel `The Range (min:max) field must be between 1 and 5.`. This holds
+for every template (a custom message, `lang/<locale>/validation.php`, the
+built-in lines, those of `COMPAT_LARAVEL_VERSION`) and cannot be
+configured. A message is the same as Laravel's when no name or value put
+into it holds a colon and its template has no placeholder right after a
+colon (`::attribute`) or after a colon and text without a space
+(`:val:attribute`); no built-in line has one. To show the values of a
+rule, write them in the message:
+`messages: {'range.between': 'The range (:min to :max) is not met.'}`.
+
 ## Laravel equivalents
 
 More of Laravel that this works with, and the API to look up on pub.dev.

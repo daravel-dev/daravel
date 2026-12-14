@@ -336,6 +336,17 @@ limits.
 | The process passed `HORIZON_MEMORY_LIMIT` | Told to stop, and replaced once it is gone | It finishes |
 | Horizon stopped, and the job still ran at `HORIZON_SHUTDOWN_TIMEOUT` (or, embedded, three quarters of `SHUTDOWN_TIMEOUT`) (reason `shutdown`) | Killed, not replaced | Available again at once, its attempt counted; never counted towards `HORIZON_QUARANTINE_AFTER`. A job within a heartbeat of `retry_after`, reserved but not reported yet, or of a worker whose exit was not heard within a second, comes back after `retry_after` |
 
+"Available again at once" holds only while the job is still the
+reservation the worker held. The master hands it back with the attempt the
+worker last reported, and the memory, database and Redis queues check it
+(`AttemptReclaimableQueueDriver`): a job that left the worker just before
+it went down (released, or failed with tries left) and that another worker
+reserved since stays with that worker, and the master logs that it was no
+longer the killed worker's reservation. A queue driver of your own that
+implements only `ReclaimableQueueDriver` is reclaimed by id, as before.
+Laravel Horizon hands no job back: there a killed worker's job waits for
+`retry_after`.
+
 In a supervisor with `balance` `off` or `simple`, the replacement of a
 worker that was killed or went down starts after a delay: as many seconds
 as the supervisor lost workers that way in the last minute, and one minute

@@ -1,4 +1,4 @@
-// Migration registry (explicit, AOT-friendly). See BLUEPRINT_V2 ADR-002.
+// Migration registry (explicit, AOT-friendly).
 import 'package:daravel/daravel.dart';
 
 // <dartisan:imports>

@@ -39,7 +39,7 @@ void main() {
   });
 
   test('Server-Side Exam Timer: strictly rejects submissions after deadline and grace period', () async {
-    const nik = '3201012211940003';
+    const nik = '9900000000000003';
     const examNumber = 'TKA-2026-003';
 
     // 1. Verify candidate with a 1-minute exam duration
