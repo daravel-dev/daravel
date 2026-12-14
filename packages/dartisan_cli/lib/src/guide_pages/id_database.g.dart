@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/database.md`.
 const String pageIdDatabase =
-    r"""<!-- source: database.md sha256:5bf75cec4ea1 -->
+    r"""<!-- source: database.md sha256:228f20422b53 -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -768,11 +768,13 @@ await DB.table('users').orderBy(column).get();
 
 Lint opt-in `prefer_sql_identifier` (lihat README `daravel_lints`)
 melaporkan argumen kolom yang bukan literal, bukan `const`, bukan pilihan di
-antara literal, dan bukan `SqlIdentifier`. `DB.raw(...)` dan method `*Raw`
-menyisipkan SQL-nya apa adanya; `RawExpression.sql` adalah `SqlFragment`,
-sebuah `String` yang hanya dibuat oleh framework. Kedua tipe ini bukan
-jaminan terhadap injection: nilai tetap masuk ke binding, yang diperiksa
-oleh `no_sql_string_interpolation`.
+antara literal, bukan kolom bertipe, dan bukan `SqlIdentifier`. Nama kolom
+bertipe (`Post.cols.userId.name`, untuk `whereIn`, `whereNull`, dan method
+lain yang menerima `String`) diterima seperti kolomnya. `DB.raw(...)` dan
+method `*Raw` menyisipkan SQL-nya apa adanya; `RawExpression.sql` adalah
+`SqlFragment`, sebuah `String` yang hanya dibuat oleh framework. Kedua tipe
+ini bukan jaminan terhadap injection: nilai tetap masuk ke binding, yang
+diperiksa oleh `no_sql_string_interpolation`.
 
 ## Kolom JSON
 
