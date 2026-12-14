@@ -242,7 +242,7 @@ Some APIs take only strings so far:
   `post.increment(Post.cols.views.name)`).
 - **On a model query:** the column of `whereIn`, `whereNotIn`, `whereNull`,
   `whereNotNull`, `whereBetween`, `whereNotBetween`, `whereColumn`,
-  `whereLike`, `whereDate`/`whereYear`/`whereMonth`/`whereDay`,
+  `whereLike`, `whereNotLike`, `whereDate`/`whereYear`/`whereMonth`/`whereDay`,
   `whereJsonContains` and `whereJsonLength`, the columns of `whereAny`,
   `whereAll` and `whereNone`, and those of their `or…` forms. For the first
   six, pass a typed condition to `where` (or `orWhere`) instead:

@@ -808,6 +808,8 @@ final class PreferSqlIdentifier extends LintRule {
     'orWhereNotBetween': [0],
     'whereLike': [0],
     'orWhereLike': [0],
+    'whereNotLike': [0],
+    'orWhereNotLike': [0],
     'whereDate': [0],
     'whereYear': [0],
     'whereMonth': [0],
