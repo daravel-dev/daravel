@@ -44,9 +44,15 @@ Future<({List<int> rx, List<int> tx})> _clientKeys(
   List<int> serverPublicKey,
 ) => TeobiefyCrypto.clientSessionKeys(client, serverPublicKey);
 
-/// The content of a zstd frame of raw blocks (what [TeobiefyCrypto.zstdFrame]
-/// writes); a real decoder checked the format separately.
-List<int> _unframe(List<int> frame) {
+/// The content of a zstd frame (what [TeobiefyCrypto.zstdFrame] writes),
+/// read by the package's decoder; the `zstd` command line reads them too
+/// (test/zstd_encoder_test.dart).
+List<int> _unframe(List<int> frame) =>
+    zstdDecompress(Uint8List.fromList(frame), maxOutput: 1 << 26);
+
+/// The content of a zstd frame of raw blocks only (what
+/// [TeobiefyCrypto.zstdStoredFrame] writes), read block by block.
+List<int> _unframeStored(List<int> frame) {
   expect(frame.sublist(0, 4), [0x28, 0xB5, 0x2F, 0xFD]);
   expect(frame[4], 0xE0);
   final out = <int>[];
@@ -63,6 +69,26 @@ List<int> _unframe(List<int> frame) {
   }
   expect(at, frame.length);
   return out;
+}
+
+/// Whether [frame] has a compressed block (type 2) among its blocks.
+bool _hasCompressedBlock(List<int> frame) {
+  final descriptor = frame[4];
+  final fcs = const [1, 2, 4, 8][descriptor >> 6];
+  final single = descriptor & 0x20 != 0;
+  var at = 5 + (single ? 0 : 1) + (descriptor >> 6 == 0 && !single ? 0 : fcs);
+  while (at < frame.length) {
+    final header = frame[at] | frame[at + 1] << 8 | frame[at + 2] << 16;
+    final type = (header >> 1) & 3;
+    if (type == 2) {
+      return true;
+    }
+    at += 3 + (type == 1 ? 1 : header >> 3);
+    if (header & 1 == 1) {
+      break;
+    }
+  }
+  return false;
 }
 
 void main() {
@@ -181,7 +207,19 @@ void main() {
     test('a zstd frame of raw blocks, across block boundaries', () {
       for (final size in [0, 5, 131072, 131073, 300000]) {
         final data = [for (var i = 0; i < size; i++) i % 251];
-        expect(_unframe(TeobiefyCrypto.zstdFrame(data)), data);
+        expect(_unframeStored(TeobiefyCrypto.zstdStoredFrame(data)), data);
+      }
+    });
+
+    test('zstdFrame compresses, across block boundaries', () {
+      for (final size in [0, 5, 131072, 131073, 300000]) {
+        final data = [for (var i = 0; i < size; i++) i % 251];
+        final frame = TeobiefyCrypto.zstdFrame(data);
+        expect(_unframe(frame), data);
+        if (size > 1000) {
+          expect(frame.length, lessThan(size ~/ 50));
+          expect(_hasCompressedBlock(frame), isTrue);
+        }
       }
     });
   });
@@ -207,7 +245,7 @@ void main() {
           })
           .withTeobiefy(
             encryptResponse: encryptResponse,
-            zstdEncoder: zstdEncoder ?? TeobiefyCrypto.zstdFrame,
+            zstdEncoder: zstdEncoder,
           )
           .withRouting(
             apiPrefix: '/api',
@@ -414,6 +452,50 @@ void main() {
         jsonDecode(utf8.decode(_unframe(clear))),
         containsPair('echo', 'Ana'),
       );
+    });
+
+    test('TEOBIEFY_ZSTD: compressed frames, or stored ones (#776)', () async {
+      final name = 'Ana ' * 500;
+      for (final (setting, stored) in [
+        (null, false),
+        ('compressed', false),
+        ('stored', true),
+        (' Stored ', true),
+      ]) {
+        app = await boot({
+          'LIBSODIUM_PAYLOAD_V2_ENABLED': 'true',
+          'TEOBIEFY_ZSTD': ?setting,
+        });
+        expect(app.config.section<TeobiefyConfig>().zstdStored, stored);
+        expect(TeobiefyConfig.check(app.env, app.config), isEmpty);
+        final session = await handshake();
+        final body = await json(
+          await send(session.id, session.keys.tx, {'name': name}),
+        );
+        final clear = await TeobiefyCrypto.open(
+          base64.decode(body['data_enc']! as String),
+          session.keys.rx,
+          base64.decode(body['nonce']! as String),
+        );
+        final content = stored ? _unframeStored(clear) : _unframe(clear);
+        expect(jsonDecode(utf8.decode(content)), containsPair('echo', name));
+        expect(_hasCompressedBlock(clear), !stored, reason: '$setting');
+        if (!stored) {
+          expect(clear.length, lessThan(content.length ~/ 10));
+        }
+      }
+    });
+
+    test('an unknown TEOBIEFY_ZSTD warns and compresses (#776)', () async {
+      app = await boot({'TEOBIEFY_ZSTD': 'fast'});
+      expect(app.config.section<TeobiefyConfig>().zstdStored, isFalse);
+      expect(
+        app.config.section<TeobiefyConfig>().toMap()['zstd'],
+        'compressed',
+      );
+      final issues = TeobiefyConfig.check(app.env, app.config).toList();
+      expect(issues.map((i) => i.level), [ConfigIssueLevel.warning]);
+      expect(issues.single.message, contains('TEOBIEFY_ZSTD=fast'));
     });
 
     test('no session: 409 SESSION_KEY_REQUIRED, never plain data', () async {
@@ -716,6 +798,66 @@ void main() {
           );
         });
       }
+
+      group('with TEOBIEFY_ZSTD', () {
+        Future<Uint8List> opened(
+          Map<String, String> env, [
+          TeobiefyZstdEncoder? encoder,
+        ]) async {
+          app = await boot(
+            {'LIBSODIUM_PAYLOAD_V2_ENABLED': 'true', ...env},
+            null,
+            encoder,
+          );
+          final session = await handshake();
+          final body = await json(
+            await send(session.id, session.keys.tx, {'name': 'Ana'}),
+          );
+          expect(body['status'], 200);
+          return TeobiefyCrypto.open(
+            base64.decode(body['data_enc']! as String),
+            session.keys.rx,
+            base64.decode(body['nonce']! as String),
+          );
+        }
+
+        test('an encoder of the application wins over stored', () async {
+          final marker = TeobiefyCrypto.zstdFrame(utf8.encode('"marker"'));
+          Uint8List encoder(Uint8List data) => marker;
+          expect(
+            await opened(const {'TEOBIEFY_ZSTD': 'stored'}, encoder),
+            marker,
+          );
+          expect(
+            app.container.make<TeobiefyService>().zstdEncoder,
+            same(encoder),
+          );
+        });
+
+        test('without one, stored selects zstdStoredFrame', () async {
+          expect(
+            await opened(const {'TEOBIEFY_ZSTD': 'stored'}),
+            TeobiefyCrypto.zstdStoredFrame(answer),
+          );
+          expect(
+            app.container.make<TeobiefyService>().zstdEncoder,
+            same(TeobiefyCrypto.zstdStoredFrame),
+          );
+          expect(await opened(const {}), TeobiefyCrypto.zstdFrame(answer));
+        });
+
+        for (final (setting, builtIn) in [
+          ('stored', TeobiefyCrypto.zstdStoredFrame),
+          ('compressed', TeobiefyCrypto.zstdFrame),
+        ]) {
+          test('a failing encoder falls back to the $setting writer', () async {
+            final clear = await opened({
+              'TEOBIEFY_ZSTD': setting,
+            }, (_) => throw StateError('libzstd is not loaded'));
+            expect(clear, builtIn(answer));
+          });
+        }
+      });
 
       test('an encoder that overwrites its input and throws: the fallback '
           'frames the JSON intact', () async {

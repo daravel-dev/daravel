@@ -934,7 +934,8 @@ as far as the database folds it:
 
 | Database | SQL | Letters whose case is ignored |
 | :-- | :-- | :-- |
-| PostgreSQL, MySQL, MariaDB | `LOWER(column) LIKE`, with the pattern in lower case | those the database's `LOWER()` folds |
+| PostgreSQL | `LOWER(column) LIKE LOWER(?)`, with the pattern as given | those the database's `LOWER()` folds |
+| MySQL, MariaDB | `LOWER(column) LIKE`, with the pattern in lower case | those the database's `LOWER()` folds |
 | SQLite | `LIKE`, with the pattern as given | only `A` to `Z` |
 
 On SQLite this is what Laravel 12 and 13 write. SQLite's built-in `LIKE`
@@ -948,9 +949,22 @@ with a pattern it lowers too. A connection that sets
 `PRAGMA case_sensitive_like = ON` makes this form compare ASCII case too. Up to Daravel 1.28, SQLite compared `LOWER(column)`
 with the pattern lowered in Dart, and `LOWER()` there leaves `É` as it is,
 so a value with a capital outside ASCII never matched itself.
-PostgreSQL keeps `LOWER()` (Laravel writes `ilike` there); with the `C`
-collation, its `LOWER()` also folds only `A` to `Z`, so there a value with
-a capital outside ASCII does not match itself either.
+PostgreSQL lowers the pattern with the same `LOWER()` as the column
+(Laravel 12 and 13 write `"column"::text ilike ?` there), so both sides
+fold the same letters, and an index on `LOWER(column)` serves the search
+as it did before. With a libc locale (the default provider), `LOWER()`
+follows the character classification (`LC_CTYPE`), not the sort order
+(`LC_COLLATE`): where `LC_CTYPE` is `C` (or `POSIX`) it folds only `A` to
+`Z`, so `É` and `é` are then different letters, as on SQLite, and a value
+still matches a pattern equal to itself. An ICU locale folds by ICU's rules
+whatever `LC_CTYPE` says. Up to Daravel 1.28 the
+pattern was lowered in Dart, so there a value with a capital outside ASCII
+did not match itself. A column with a collation of its own is lowered
+under that collation, while the pattern is lowered under the database's:
+on a `COLLATE "C"` column of a database that folds `É`,
+`whereLike('name', 'Élan')` still misses the row `'Élan'`. Give the
+pattern the column's collation in raw SQL there:
+`whereRaw('LOWER("name") LIKE LOWER(? COLLATE "C")', ['Élan'])`.
 
 `whereNotLike` keeps the other rows whose column is not `NULL`: a `NULL`
 column matches neither form (nor `GLOB`). `orWhereLike` and
@@ -1349,6 +1363,16 @@ with Laravel's sliding window and `page` numbers, `current_page_url` for
 simple pagination, and cursors encoded like Laravel's `Cursor::encode()` so
 a cursor issued by either framework works in the other. Use
 `withQueryString()` or `appends({...})` to keep extra query parameters.
+
+The keys follow `COMPAT_LARAVEL_VERSION`
+([Laravel coexistence](laravel-coexistence.md#older-laravel-versions)), as
+each Laravel major writes them; a resource's `meta` follows with them:
+
+| Key | Paginator | Written from |
+| :-- | :-- | :-- |
+| `page` in each of `links` | `paginate()` | Laravel 12 (12.23.0) |
+| `current_page_url` | `simplePaginate()` | Laravel 12 (12.15.0) |
+| `next_cursor`, `prev_cursor` | `cursorPaginate()` | Laravel 9 (9.1.0) |
 
 A `?page=` is read from the query string by the rule Laravel's paginator
 applies to its input: a whole number written in digits, without a leading

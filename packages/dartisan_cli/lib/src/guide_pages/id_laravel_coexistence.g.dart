@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/laravel-coexistence.md`.
 const String pageIdLaravelCoexistence =
-    r'''<!-- source: laravel-coexistence.md sha256:7625cb66c700 -->
+    r'''<!-- source: laravel-coexistence.md sha256:1515bf51777c -->
 # Koeksistensi dengan Laravel
 
 Tujuan produk Daravel adalah aplikasi Laravel dan aplikasi Daravel bisa
@@ -54,6 +54,11 @@ Pesan yang di-set aplikasi sendiri (`messages:` atau translation) dipakai
 apa adanya. `Response.json(data, phpCompatible: true)` menulis byte yang
 sama dengan `json_encode()` PHP (`\/`, escape `\u`, `[]` untuk map kosong),
 untuk client yang membandingkan atau menandatangani body respons.
+
+Paginator juga mengikuti versi itu: `page` di setiap link `paginate()` dan
+`current_page_url` dari `simplePaginate()` ditulis mulai 12, `next_cursor`
+dan `prev_cursor` dari `cursorPaginate()` mulai 9
+([Paginasi](database.md#paginasi)).
 
 JSON model tidak memerlukan switch versi: Laravel 8 sampai 13 menyerialkan
 model dengan cara yang sama, dan `Model.toJson` mengikutinya. Entri

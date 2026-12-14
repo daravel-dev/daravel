@@ -163,6 +163,12 @@ abstract class QueryGrammar {
   @internal
   String caseInsensitiveLikePattern(String pattern) => pattern.toLowerCase();
 
+  /// The right side of a case-insensitive `whereLike`, from its
+  /// [placeholder] (`?`), bound to [caseInsensitiveLikePattern]: the
+  /// placeholder alone here.
+  @internal
+  String caseInsensitiveLikeOperand(String placeholder) => placeholder;
+
   /// Reads a JSON path as text.
   String jsonSelector(String column, List<String> path);
 
@@ -723,6 +729,20 @@ final class PostgresQueryGrammar extends QueryGrammar {
     }
     return sql;
   }
+
+  /// [pattern] as given: [caseInsensitiveLikeOperand] lowers it in SQL.
+  @internal
+  @override
+  String caseInsensitiveLikePattern(String pattern) => pattern;
+
+  /// `LOWER(?)`, so the pattern is lowered by the same `LOWER()` as the
+  /// column, under the database's collation. Lowered in Dart, which folds
+  /// `É` to `é`, it missed a value with `É` under a libc locale whose
+  /// `LC_CTYPE` is `C`, where `LOWER()` folds `A` to `Z` only (#765).
+  @internal
+  @override
+  String caseInsensitiveLikeOperand(String placeholder) =>
+      'LOWER($placeholder)';
 
   @override
   SqlDialect get dialect => SqlDialect.postgres;

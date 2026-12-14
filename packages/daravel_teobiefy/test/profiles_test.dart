@@ -32,13 +32,15 @@ TeobiefyProfiles _profiles({
   int maxBytes = 10485760,
   Map<String, String> keys = const {},
   String? activeKid,
-  TeobiefyZstdEncoder zstdEncoder = TeobiefyCrypto.zstdFrame,
+  TeobiefyZstdEncoder? zstdEncoder,
+  bool zstdStored = false,
 }) => TeobiefyProfiles(
   TeobiefyProfilesConfig(
     cipher: cipher,
     replayProtection: replay,
     minCompressBytes: minCompress,
     maxDecompressedBytes: maxBytes,
+    zstdStored: zstdStored,
   ),
   encryption: TeobiefyKeyRing(
     keys: keys,
@@ -122,6 +124,44 @@ void main() {
         'data': 1,
       }, TeobiefyProfile.encrypted);
       expect(legacy.containsKey('kid'), isFalse);
+    });
+
+    test(
+      'zstd frames are compressed, or stored with TEOBIEFY_ZSTD (#776)',
+      () async {
+        final data = [
+          for (var i = 0; i < 100; i++)
+            {'id': i, 'name': 'Ana', 'kelas': 'XII'},
+        ];
+        final clear = utf8.encode(jsonEncode(data));
+        for (final stored in [false, true]) {
+          final response = await _profiles(zstdStored: stored)
+              .transformResponse({'data': data}, TeobiefyProfile.compressed);
+          final frame = base64.decode(response['data_comp']! as String);
+          expect(zstdDecompress(frame, maxOutput: 1 << 20), clear);
+          if (stored) {
+            // One raw block: the header, then the JSON as it is.
+            expect(frame.length, clear.length + 16);
+          } else {
+            expect(frame.length, lessThan(clear.length ~/ 10));
+          }
+        }
+      },
+    );
+
+    test('TEOBIEFY_ZSTD in the profiles settings (#776)', () {
+      for (final (value, stored) in [
+        (null, false),
+        ('compressed', false),
+        ('STORED', true),
+        ('other', false),
+      ]) {
+        final config = TeobiefyProfilesConfig.fromEnv(
+          Env.fromMap({'TEOBIEFY_ZSTD': ?value}),
+        );
+        expect(config.zstdStored, stored, reason: '$value');
+        expect(config.toMap()['zstd'], stored ? 'stored' : 'compressed');
+      }
     });
 
     test('compression waits for min_bytes', () async {
@@ -259,6 +299,40 @@ void main() {
       }, TeobiefyProfile.compressed),
       throwsA(isA<TeobiefyInvalidPayload>()),
     );
+  });
+
+  test('an unknown TEOBIEFY_ZSTD warns once, with or without withTeobiefy '
+      '(#776)', () async {
+    for (final both in [false, true]) {
+      final base = Directory.systemTemp.createTempSync('daravel_teobiefy');
+      var builder = Application.configure(basePath: base.path).withEnv({
+        'APP_ENV': 'testing',
+        'DB_DATABASE': ':memory:',
+        'TEOBIEFY_ZSTD': 'fast',
+      });
+      if (both) {
+        builder = builder.withTeobiefy();
+      }
+      final app = builder.withTeobiefyProfiles().create();
+      await app.boot();
+      try {
+        final warnings = [
+          for (final check in app.configChecks)
+            for (final issue in check(app.env, app.config))
+              if (issue.message.contains('TEOBIEFY_ZSTD')) issue,
+        ];
+        expect(warnings.map((i) => i.level), [
+          ConfigIssueLevel.warning,
+        ], reason: both ? 'withTeobiefy too' : 'profiles only');
+        expect(
+          app.config.section<TeobiefyProfilesConfig>().zstdStored,
+          isFalse,
+        );
+      } finally {
+        await app.shutdown();
+        base.deleteSync(recursive: true);
+      }
+    }
   });
 
   group('replay protection', () {
@@ -422,6 +496,80 @@ void main() {
         );
       },
     );
+
+    group('with TEOBIEFY_ZSTD', () {
+      Future<List<int>> framed(TeobiefyProfiles profiles) async =>
+          base64.decode(
+            (await profiles.transformResponse({
+                  'data': {'a': 1},
+                }, TeobiefyProfile.compressed))['data_comp']!
+                as String,
+          );
+
+      test('an encoder of the application wins over stored', () async {
+        Uint8List encoder(Uint8List data) => marker;
+        final profiles = _profiles(
+          minCompress: 1,
+          zstdStored: true,
+          zstdEncoder: encoder,
+        );
+        expect(profiles.zstdEncoder, same(encoder));
+        expect(await framed(profiles), marker);
+      });
+
+      test('without one, stored selects zstdStoredFrame', () async {
+        final stored = _profiles(minCompress: 1, zstdStored: true);
+        expect(stored.zstdEncoder, same(TeobiefyCrypto.zstdStoredFrame));
+        expect(await framed(stored), TeobiefyCrypto.zstdStoredFrame(json));
+      });
+
+      for (final stored in [true, false]) {
+        test('a failing encoder falls back to the '
+            '${stored ? 'stored' : 'compressed'} writer', () async {
+          final profiles = _profiles(
+            minCompress: 1,
+            zstdStored: stored,
+            zstdEncoder: (_) => throw StateError('libzstd is not loaded'),
+          );
+          expect(
+            await framed(profiles),
+            stored
+                ? TeobiefyCrypto.zstdStoredFrame(json)
+                : TeobiefyCrypto.zstdFrame(json),
+          );
+        });
+      }
+
+      test('withTeobiefyProfiles: the same three rules', () async {
+        Uint8List encoder(Uint8List data) => marker;
+        for (final (given, setting, expected) in [
+          (encoder, 'stored', encoder),
+          (null, 'stored', TeobiefyCrypto.zstdStoredFrame),
+          (null, 'compressed', TeobiefyCrypto.zstdFrame),
+        ]) {
+          final base = Directory.systemTemp.createTempSync('daravel_teobiefy');
+          final app = Application.configure(basePath: base.path)
+              .withEnv({
+                'APP_ENV': 'testing',
+                'DB_DATABASE': ':memory:',
+                'TEOBIEFY_ZSTD': setting,
+              })
+              .withTeobiefyProfiles(zstdEncoder: given)
+              .create();
+          await app.boot();
+          try {
+            expect(
+              app.container.make<TeobiefyProfiles>().zstdEncoder,
+              same(expected),
+              reason: '$setting, ${given == null ? 'no' : 'an'} encoder',
+            );
+          } finally {
+            await app.shutdown();
+            base.deleteSync(recursive: true);
+          }
+        }
+      });
+    });
 
     group('withTeobiefyProfiles', () {
       late Directory base;

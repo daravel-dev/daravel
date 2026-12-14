@@ -42,6 +42,83 @@ void main() {
     ]);
   });
 
+  // `Paginator::toArray()` gained `current_page_url` in v12.15.0
+  // (laravel/framework#55789), `CursorPaginator::toArray()` gained
+  // `next_cursor` and `prev_cursor` in v9.1.0 (laravel/framework#41001).
+  test('simplePaginate and cursorPaginate keys follow each major', () async {
+    Future<(List<String>, List<String>, List<Object?>)> keysOf(
+      String version,
+    ) async {
+      final base = Directory.systemTemp.createTempSync('daravel_compat');
+      final app = Application.configure(basePath: base.path).withEnv({
+        'APP_ENV': 'testing',
+        'DB_DATABASE': ':memory:',
+        'COMPAT_LARAVEL_VERSION': version,
+      }).create();
+      await app.boot();
+      addTearDown(() async {
+        await app.shutdown();
+        base.deleteSync(recursive: true);
+      });
+      return app.run(() async {
+        final cursor = CursorPaginator<Map<String, Object?>>(
+          items: const [
+            {'id': 1},
+          ],
+          perPage: 15,
+          nextCursor: const Cursor({'id': 1}),
+          previousCursor: null,
+        );
+        // A resource's `meta` is the paginator array without the URLs.
+        final members = ResourceCollection<Map<String, Object?>>(
+          cursor,
+          (row) => throw UnimplementedError(),
+        ).paginationMembers()!;
+        return (
+          SimplePaginator<int>(
+            items: const [1],
+            perPage: 15,
+            currentPage: 1,
+            hasMorePages: false,
+          ).toJson().keys.toList(),
+          cursor.toJson().keys.toList(),
+          (members['meta']! as Map<String, Object?>).keys.toList(),
+        );
+      });
+    }
+
+    for (final version in ['8', '9', '10', '11', '12', '13']) {
+      final (simple, cursor, meta) = await keysOf(version);
+      final major = int.parse(version);
+      expect(simple, [
+        'current_page',
+        if (major >= 12) 'current_page_url',
+        'data',
+        'first_page_url',
+        'from',
+        'next_page_url',
+        'path',
+        'per_page',
+        'prev_page_url',
+        'to',
+      ], reason: 'simplePaginate, Laravel $version');
+      expect(cursor, [
+        'data',
+        'path',
+        'per_page',
+        if (major >= 9) 'next_cursor',
+        'next_page_url',
+        if (major >= 9) 'prev_cursor',
+        'prev_page_url',
+      ], reason: 'cursorPaginate, Laravel $version');
+      expect(meta, [
+        'path',
+        'per_page',
+        if (major >= 9) ...['next_cursor', 'prev_cursor'],
+      ], reason: 'cursorPaginate resource meta, Laravel $version');
+    }
+  });
+
   Future<TestClient> boot(String? version) async {
     final base = Directory.systemTemp.createTempSync('daravel_compat');
     final app = Application.configure(basePath: base.path)

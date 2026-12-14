@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
@@ -17,6 +19,13 @@ final class LikePerson extends Model {
 
 void main() {
   forEachDatabase(whereLikeTests);
+
+  final pg = Platform.environment['DARAVEL_TEST_PG'];
+  if (pg != null && pg.isNotEmpty) {
+    group('pgsql, a libc database whose LC_CTYPE is C (#765)', () {
+      cCollationTests(pg);
+    }, tags: 'integration');
+  }
 
   group('grammar snapshots (#740)', () {
     late DatabaseManager db;
@@ -95,8 +104,9 @@ void main() {
     });
 
     test('case-insensitive: LIKE with the pattern as given on SQLite, as '
-        'Laravel 12 and 13 compile it; LOWER(column) LIKE a lower-case '
-        'pattern elsewhere, as before (#755)', () {
+        'Laravel 12 and 13 compile it; LOWER(column) LIKE LOWER(?) on '
+        'PostgreSQL (#765); LOWER(column) LIKE a lower-case pattern on '
+        'MySQL and MariaDB, as before (#755)', () {
       expect(
         all('sqlite', caseSensitive: false).toSql(),
         'SELECT * FROM "users" WHERE "name" LIKE ? '
@@ -118,13 +128,22 @@ void main() {
           reason: connection,
         );
       }
+      // The pattern is lowered by the same LOWER() as the column, under
+      // the same collation, so a value always matches itself (#765).
       expect(
         all('pgsql', caseSensitive: false).toSql(),
-        r'SELECT * FROM "users" WHERE LOWER("name") LIKE $1 '
-        r'OR LOWER("name") LIKE $2 AND LOWER("name") NOT LIKE $3 '
-        r'OR LOWER("name") NOT LIKE $4',
+        r'SELECT * FROM "users" WHERE LOWER("name") LIKE LOWER($1) '
+        r'OR LOWER("name") LIKE LOWER($2) '
+        r'AND LOWER("name") NOT LIKE LOWER($3) '
+        r'OR LOWER("name") NOT LIKE LOWER($4)',
       );
-      for (final connection in ['pgsql', 'mysql', 'mariadb']) {
+      expect(all('pgsql', caseSensitive: false).getBindings(), [
+        'A%',
+        'B_',
+        'C*',
+        'D?',
+      ]);
+      for (final connection in ['mysql', 'mariadb']) {
         expect(all(connection, caseSensitive: false).getBindings(), [
           'a%',
           'b_',
@@ -148,6 +167,28 @@ void main() {
       expect(db.table('users').whereLike('meta->name', 'É%').getBindings(), [
         'É%',
       ]);
+    });
+
+    test('case-insensitive on PostgreSQL lowers a JSON path selector and '
+        'a qualified column, and binds the pattern as given (#765)', () {
+      final pg = manager('pgsql');
+      expect(
+        pg.table('users').whereLike('meta->name', 'É%').toSql(),
+        'SELECT * FROM "users" WHERE '
+        "LOWER(\"meta\"->>'name') LIKE LOWER(\$1)",
+      );
+      expect(pg.table('users').whereLike('meta->name', 'É%').getBindings(), [
+        'É%',
+      ]);
+      expect(
+        pg
+            .table('users')
+            .where('id', 1)
+            .whereNotLike('users.name', 'É%')
+            .toSql(),
+        r'SELECT * FROM "users" WHERE "id" = $1 AND '
+        r'LOWER("users"."name") NOT LIKE LOWER($2)',
+      );
     });
 
     test('the SQLite GLOB pattern is converted as Laravel\'s '
@@ -186,7 +227,7 @@ void main() {
       );
       expect(
         people('pgsql').orWhereNotLike('name', 'A%').toSql(),
-        r'SELECT * FROM "like_people" WHERE LOWER("name") NOT LIKE $1',
+        r'SELECT * FROM "like_people" WHERE LOWER("name") NOT LIKE LOWER($1)',
       );
       expect(
         people('sqlite').orWhereNotLike('name', 'A%').toSql(),
@@ -309,43 +350,17 @@ void whereLikeTests(DatabaseOpener open) {
   test('a value outside ASCII matches a pattern equal to itself; '
       'SQLite ignores ASCII case only, the LOWER() of the others folds É '
       '(#755)', () async {
-    final schema = await freshSchema(db, ['like_words']);
-    await schema.create('like_words', (t) {
-      t.id();
-      t.string('v');
-    });
-    for (final v in ['Élan', 'élan', 'Straße']) {
-      await db.table('like_words').insert({'v': v});
-    }
-    Future<List<Object?>> words(String pattern, {bool not = false}) async =>
-        await (not
-                    ? db.table('like_words').whereNotLike('v', pattern)
-                    : db.table('like_words').whereLike('v', pattern))
-                .orderBy('id')
-                .pluck('v')
-            as List<Object?>;
-    final sqlite = db.dialectOf() == SqlDialect.sqlite;
-
-    for (final v in ['Élan', 'élan', 'Straße']) {
-      expect(await words(v), contains(v), reason: v);
-      expect(await words(v, not: true), isNot(contains(v)), reason: v);
-    }
-    // ASCII letters ignore case on every database.
-    expect(await words('%LAN'), ['Élan', 'élan']);
-    expect(await words('straße'), ['Straße']);
-    if (sqlite) {
-      // SQLite's LIKE folds A to Z only: É and é are different letters.
-      expect(await words('Élan'), ['Élan']);
-      expect(await words('élan'), ['élan']);
-      expect(await words('Él%'), ['Élan']);
-      expect(await words('Élan', not: true), ['élan', 'Straße']);
-    } else {
-      expect(await words('Élan'), ['Élan', 'élan']);
-      expect(await words('élan'), ['Élan', 'élan']);
-      expect(await words('Él%'), ['Élan', 'élan']);
-      expect(await words('Élan', not: true), ['Straße']);
-    }
-    await schema.dropIfExists('like_words');
+    await unicodeTable(
+      db,
+      foldsOutsideAscii: switch (db.dialectOf()) {
+        SqlDialect.sqlite => false,
+        // False under a libc locale whose LC_CTYPE is C; DARAVEL_TEST_PG
+        // may name such a database (#765).
+        SqlDialect.postgres =>
+          (await db.select("SELECT LOWER('É') AS l")).single['l'] == 'é',
+        _ => true,
+      },
+    );
   });
 
   test('a model query matches the same rows', () async {
@@ -372,5 +387,99 @@ void whereLikeTests(DatabaseOpener open) {
       ),
       ['alice', 'Bob'],
     );
+  });
+}
+
+/// The rows `Élan`, `élan` and `Straße`, matched by the default,
+/// case-insensitive `whereLike` (#755). [foldsOutsideAscii] says whether
+/// the database folds `É` to `é` there; either way a value matches a
+/// pattern equal to itself.
+Future<void> unicodeTable(
+  DatabaseManager db, {
+  required bool foldsOutsideAscii,
+}) async {
+  final schema = await freshSchema(db, ['like_words']);
+  await schema.create('like_words', (t) {
+    t.id();
+    t.string('v');
+  });
+  for (final v in ['Élan', 'élan', 'Straße']) {
+    await db.table('like_words').insert({'v': v});
+  }
+  Future<List<Object?>> words(String pattern, {bool not = false}) async =>
+      await (not
+                  ? db.table('like_words').whereNotLike('v', pattern)
+                  : db.table('like_words').whereLike('v', pattern))
+              .orderBy('id')
+              .pluck('v')
+          as List<Object?>;
+
+  for (final v in ['Élan', 'élan', 'Straße']) {
+    expect(await words(v), contains(v), reason: v);
+    expect(await words(v, not: true), isNot(contains(v)), reason: v);
+  }
+  // ASCII letters ignore case on every database.
+  expect(await words('%LAN'), ['Élan', 'élan']);
+  expect(await words('straße'), ['Straße']);
+  if (foldsOutsideAscii) {
+    expect(await words('Élan'), ['Élan', 'élan']);
+    expect(await words('élan'), ['Élan', 'élan']);
+    expect(await words('Él%'), ['Élan', 'élan']);
+    expect(await words('Élan', not: true), ['Straße']);
+  } else {
+    // A to Z only: É and é are different letters.
+    expect(await words('Élan'), ['Élan']);
+    expect(await words('élan'), ['élan']);
+    expect(await words('Él%'), ['Élan']);
+    expect(await words('Élan', not: true), ['élan', 'Straße']);
+  }
+  await schema.dropIfExists('like_words');
+}
+
+/// [unicodeTable] in a database created with the libc provider and
+/// `LC_COLLATE` and `LC_CTYPE` `C` next to the one [url] names: a libc
+/// `LOWER()` follows `LC_CTYPE`, and folds `A` to `Z` only there (#765).
+/// An ICU locale would fold `É` whatever `LC_CTYPE` says. Skipped for a
+/// user that may not create a database; CI's may.
+void cCollationTests(String url) {
+  test('the default whereLike matches a value outside ASCII to itself, '
+      'and folds A to Z only', () async {
+    final admin = postgresFromUrl(url);
+    addTearDown(admin.closeAll);
+    final may = await admin.select(
+      'SELECT rolcreatedb OR rolsuper AS may FROM pg_roles '
+      'WHERE rolname = current_user',
+    );
+    if (may.single['may'] != true) {
+      markTestSkipped('the user may not create a database');
+      return;
+    }
+    final uri = Uri.parse(url);
+    final name = '${uri.path.replaceFirst('/', '')}_like_c';
+    await admin.unprepared('DROP DATABASE IF EXISTS "$name" WITH (FORCE)');
+    // LOCALE_PROVIDER (PostgreSQL 15 and later), so a cluster whose
+    // default provider is ICU still gives a libc database.
+    final version = await admin.select(
+      "SELECT current_setting('server_version_num')::int AS v",
+    );
+    final libc = (version.single['v'] as int) >= 150000
+        ? ' LOCALE_PROVIDER libc'
+        : '';
+    await admin.unprepared(
+      'CREATE DATABASE "$name" TEMPLATE template0$libc '
+      "ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C'",
+    );
+    addTearDown(
+      () => admin.unprepared('DROP DATABASE IF EXISTS "$name" WITH (FORCE)'),
+    );
+    final db = postgresFromUrl(uri.replace(path: '/$name').toString());
+    try {
+      expect(await db.select("SELECT lower('É') AS l"), [
+        {'l': 'É'},
+      ], reason: 'LOWER() folds A to Z only here');
+      await unicodeTable(db, foldsOutsideAscii: false);
+    } finally {
+      await db.closeAll();
+    }
   });
 }
