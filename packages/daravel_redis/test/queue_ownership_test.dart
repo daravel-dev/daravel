@@ -135,6 +135,56 @@ void main() {
         expect(warnings(), 1);
       });
 
+      test(
+        '(2b) a reclaim with the reservation of a worker the job left '
+        'does nothing: released by A, reserved by B, B keeps it (#746)',
+        () async {
+          await queue.push(JobPayload.forJob(const _Job()), queue: 'default');
+          final a = (await queue.pop('default'))!;
+          await queue.release(a, Duration.zero);
+          final b = (await queue.pop('default'))!;
+          expect(b.id, a.id);
+          expect(b.attempts, a.attempts + 1);
+          expect(
+            await queue.reclaimReservation(
+              'default',
+              a.id,
+              attempts: a.attempts,
+            ),
+            isFalse,
+          );
+          expect(await queue.pop('default'), isNull, reason: 'no C');
+          expect(await queue.owns(b), isTrue);
+          // B's reservation is whole: it extends, and its delete removes it.
+          expect(await queue.extend(b), isNotNull);
+          await queue.delete(b);
+          expect(await hashExists(b), isFalse);
+          expect(await queue.size('default'), 0);
+          expect(warnings(), 0);
+        },
+      );
+
+      test('(2c) a reclaim with the reservation the job still is hands it '
+          'back at once (#746)', () async {
+        await queue.push(JobPayload.forJob(const _Job()), queue: 'default');
+        final a = (await queue.pop('default'))!;
+        expect(
+          await queue.reclaimReservation('default', a.id, attempts: a.attempts),
+          isTrue,
+        );
+        final again = (await queue.pop('default'))!;
+        expect(again.id, a.id);
+        expect(again.attempts, a.attempts + 1);
+        expect(
+          await queue.reclaimReservation('default', a.id, attempts: a.attempts),
+          isFalse,
+          reason: 'reserved again, by a later attempt',
+        );
+        expect(await queue.pop('default'), isNull);
+        await queue.delete(again);
+        expect(await queue.size('default'), 0);
+      });
+
       test('(3) a release after the job was deleted makes no job', () async {
         final (a, b) = await taken();
         await queue.delete(b);

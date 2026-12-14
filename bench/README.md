@@ -1,8 +1,7 @@
 # Daravel benchmark harness
 
-Implements BLUEPRINT_V2 §10.2. Numbers are measured, never claimed (P10):
-the harness builds the servers AOT, runs them on loopback and reports
-throughput and latency for each scenario.
+Numbers are measured, never claimed: the harness builds the servers AOT,
+runs them on loopback and reports throughput and latency for each scenario.
 
 ```bash
 cd bench
@@ -106,10 +105,10 @@ x64; the two object rows are the range of three runs of
 | `List` of plain objects (copied) | 5–6 µs | 108–113 µs | 1 420–1 870 µs |
 | `List` of deeply-immutable objects (shared; only the list is copied) | 4–6 µs | 10–12 µs | 62–72 µs |
 
-The `process` cache store sends values as JSON strings because of this
-(ADR-031); `TransferableTypedData` pays off only for large binary data.
+The `process` cache store sends values as JSON strings because of this;
+`TransferableTypedData` pays off only for large binary data.
 Typed coordinator messages are deeply-immutable classes
-(`CoordinatorMessage`, ADR-032), so a batch of them is not copied either.
+(`CoordinatorMessage`), so a batch of them is not copied either.
 
 ### Scout rerank
 
@@ -151,7 +150,7 @@ takes about 10 ms for the 788 KB result, of which UTF-8 decoding of the
 for the same rows.
 
 `--processes=N` runs the Daravel server as N processes on consecutive ports
-(`APP_PROCESSES`, ADR-027) and spreads the client isolates over them, for
+(`APP_PROCESSES`) and spreads the client isolates over them, for
 endpoints that do not scale across isolates. On Windows with SQLite, one
 isolate and 16 connections, scenario 13 went from 28 req/s with one process
 to 46 req/s with two (2026-10-29):
@@ -236,8 +235,22 @@ bash vips/run.sh build/media-input results/<date>-medialibrary/raw
 $B report --raw=results/<date>-medialibrary/raw
 ```
 
-The baseline before any change to the library (Blueprint #175, M0) is in
+The baseline before any change to the library is in
 [results/2026-12-12-medialibrary](results/2026-12-12-medialibrary/README.md).
+
+## CPU per request in pull requests
+
+`bin/perf_gate.dart` is not a throughput benchmark: it is the workload of
+the performance gate of pull requests (`tool/perf_gate.dart`,
+`.github/workflows/perf-gate.yml`). It boots a Chirper-like application in
+process, with SQLite in memory, and sends four routes through
+`Application.handle`, while Valgrind's Callgrind counts the instructions of
+the measured requests (`perf_gate/client_requests.c` switches the counting
+on and off around them). The gate runs it on a pull request and on its
+base and fails a route that costs more than 2% more instructions per
+request; see [CONTRIBUTING.md](../CONTRIBUTING.md#cpu-per-request).
+`dart run bin/perf_gate.dart --scale=0.1` runs it without Valgrind and
+prints the time per request of each route.
 
 ## Interop with Laravel's broadcasting
 
@@ -404,7 +417,7 @@ PHP's 156 (p99 1 290 ms), and Laravel Go and Rust reached the profile's
 end at about 2 000; at 50 a second the p99 was 35 ms for Daravel, 42 ms
 for Laravel PHP and 7 and 5 ms for Laravel Go and Rust.
 
-## The coordinator: ceiling, census and saturation (Blueprint #141, K0)
+## The coordinator: ceiling, census and saturation
 
 Measured on 2026-11-10 on one machine: Intel i7-10875H (8 cores, 16
 threads) under WSL 2 (Linux 6.18.58), Docker, servers pinned to cores 0-3

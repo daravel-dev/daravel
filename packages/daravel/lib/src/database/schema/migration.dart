@@ -17,6 +17,13 @@ abstract class Migration {
 
   /// Reverts what [up] did.
   Future<void> down(SchemaBuilder schema);
+
+  /// Whether [up] and [down] run in a transaction with the `migrations`
+  /// row (Laravel's `$withinTransaction`, true by default). Override it
+  /// with false for a migration that rebuilds a SQLite table other tables
+  /// reference with an `ON DELETE` action: SQLite cannot turn foreign keys
+  /// off inside a transaction, so such a rebuild refuses to run there.
+  bool get withinTransaction => true;
 }
 
 /// Status row reported by `migrate:status`.
@@ -72,7 +79,7 @@ final class Migrator {
     final batch = await _lastBatch() + 1;
     final migrated = <String>[];
     for (final migration in pending) {
-      await _db.transaction(() async {
+      await _inTransactionIf(migration.withinTransaction, () async {
         await migration.up(SchemaBuilder(await _db.executor()));
         await _ledger().insert({'migration': migration.name, 'batch': batch});
       });
@@ -154,7 +161,7 @@ final class Migrator {
           'in withMigrations(); cannot roll it back.',
         );
       }
-      await _db.transaction(() async {
+      await _inTransactionIf(migration.withinTransaction, () async {
         await migration.down(SchemaBuilder(await _db.executor()));
         await _ledger().where('migration', name).delete();
       });
@@ -162,6 +169,13 @@ final class Migrator {
     }
     return rolledBack;
   }
+
+  /// Runs [body] in a transaction, or on its own for a migration that is
+  /// not [Migration.withinTransaction] (as Laravel's Migrator does).
+  Future<void> _inTransactionIf(
+    bool transaction,
+    Future<void> Function() body,
+  ) => transaction ? _db.transaction(body) : body();
 
   /// The `migrations` table, quoted by the connection's grammar.
   QueryBuilder _ledger() => _db.table(table);

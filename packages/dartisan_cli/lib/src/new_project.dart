@@ -531,8 +531,12 @@ APP_URL=http://127.0.0.1:8000
 APP_HOST=127.0.0.1
 APP_PORT=8000
 APP_ISOLATES=1
-# Server processes on consecutive ports behind a reverse proxy (ADR-027)
+# Server processes on consecutive ports behind a reverse proxy
 # APP_PROCESSES=1
+# Several replicas behind a load balancer: true refuses to start while
+# CACHE_STORE, CACHE_LIMITER or QUEUE_UNIQUE_LOCK_STORE is not shared;
+# unset, production warns; false checks nothing
+# APP_CLUSTERED=
 # Load shedding: 503 + Retry-After while a worker's event loop is this late
 HTTP_MAX_QUEUE_DELAY=200ms
 # HTTP_MAX_IN_FLIGHT=0
@@ -576,7 +580,7 @@ HASH_DRIVER=bcrypt
 AUTH_GUARD=token
 METRICS_ENABLED=false
 
-# Defaults match Laravel (ADR-024): AES-256-CBC and bcrypt, so a Laravel app
+# Defaults match Laravel: AES-256-CBC and bcrypt, so a Laravel app
 # sharing APP_KEY and the database interoperates without changes.
 # APP_CIPHER=AES-256-GCM
 # HASH_DRIVER=argon2id
@@ -726,7 +730,7 @@ Application createApp({String? basePath, Map<String, String>? env}) =>
 ''';
 
 const String _migrationsRegistry = r'''
-// Migration registry (explicit, AOT-friendly). See BLUEPRINT_V2 ADR-002.
+// Migration registry (explicit, AOT-friendly).
 import 'package:daravel/daravel.dart';
 
 // <dartisan:imports>
@@ -748,7 +752,7 @@ final List<Migration> migrations = <Migration>[
 ''';
 
 const String _emptyMigrations = r'''
-// Migration registry (explicit, AOT-friendly). See BLUEPRINT_V2 ADR-002.
+// Migration registry (explicit, AOT-friendly).
 import 'package:daravel/daravel.dart';
 
 // <dartisan:imports>
@@ -1615,7 +1619,7 @@ import 'package:daravel/daravel.dart'
 
 /// Renders the welcome landing page served at `/`.
 ///
-/// Views are plain Dart until the Blade-compatible compiler lands (ADR-018).
+/// Views are plain Dart until the Blade-compatible compiler lands.
 /// Every dynamic value passes through [escape] so the page is XSS-safe.
 ///
 /// The "Aurora" look: a dark canvas with three slowly drifting, blurred

@@ -1,6 +1,6 @@
 # K1b results, 2026-11-11
 
-Raw files for Blueprint #141 §6.4–§6.8 (K1b: bulk credit window,
+Raw files of the coordinator measurements K1b (bulk credit window,
 queue-evidence state, refusal ticks). All runs are `coordinator_ceiling`
 AOT binaries in WSL2 on one laptop (16 logical CPUs), each run started once
 the 1-minute load was below 2 (`settle` in the scripts).

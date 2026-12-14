@@ -1,7 +1,7 @@
 # Benchmarks
 
 Daravel publishes a number only with the script that produced it, the
-machine it ran on and the raw measurements (BLUEPRINT_V2 P10). This page
+machine it ran on and the raw measurements. This page
 compares Daravel with Laravel 12, and with Laravel's frameworks for Go and
 for Rust, doing the same work. The harness and the internal targets are in
 [Performance](performance.md).

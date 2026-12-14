@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/orm.md`.
-const String pageIdOrm = r'''<!-- source: orm.md sha256:90a9b26f438c -->
+const String pageIdOrm = r'''<!-- source: orm.md sha256:0cd9746aebc2 -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -85,6 +85,12 @@ sisanya. Ini berlaku untuk atribut model (`create`, `fill`, `update` pada
 instance): `ModelQuery.update(values)` menulis nilai yang diberikan
 kepadanya.
 
+Saat membaca, kedua cast memperlakukan teks kolom tanpa zona (`2024-01-03
+17:15:24`) sebagai UTC, zona yang dipakai saat menulis, dan teks dengan `Z`
+atau offset sebagai instan yang disebutnya. Keduanya menerima bentuk yang
+dibaca `DateTime.parse` milik Dart, tanpa zona waktu mesin: di bawah `TZ`
+yang jamnya melompati satu jam, waktu di jam itu dibaca seperti tertulis.
+
 `attributes:` adalah `$attributes` dari Laravel: nilai bawaan yang dimiliki
 setiap model baru (`attributes: {'status': 'draft'}`, nilai tersimpan sebelum
 cast). `create()` menyisipkannya dan model langsung bisa membacanya.
@@ -92,6 +98,12 @@ cast). `create()` menyisipkannya dan model langsung bisa membacanya.
 accessor non-null seperti `String get status` melempar error pada model yang
 baru dibuat sampai `refresh()` (Laravel memberi `null` di sana).
 `model:sync` memberi peringatan untuk kolom seperti itu.
+
+`model.attributes`, `model.original`, dan `model.relations` adalah map
+hanya-baca yang tetap seperti saat dikembalikan, seperti array PHP yang
+dikembalikan `getAttributes()` Laravel. Membacanya tidak menyalin apa pun:
+model berbagi map-nya dengan map tersebut dan baru menyalinnya saat penulisan
+berikutnya.
 
 ### Serialisasi
 

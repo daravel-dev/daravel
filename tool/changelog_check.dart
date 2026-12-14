@@ -2,7 +2,7 @@ import 'dart:io';
 
 import 'changelog.dart';
 
-/// Checks CHANGELOG.md for a change (KEP-04.3):
+/// Checks CHANGELOG.md and `changelog.d/` for a change:
 ///
 /// - `## Unreleased` is there with `### Added`, `### Changed` (and its
 ///   upgrade label) and `### Fixed`, and a release can place every line

@@ -223,6 +223,15 @@ production with `APP_ISOLATES` greater than 1
 ([why](database.md#sqlite-or-postgresql)). Sizing isolates, connections and
 limits is in [Operations](operations.md).
 
+The server starts serving once every worker is ready. A worker that
+reports an error, exits, or is not ready within 30 seconds fails the
+start, and the workers already ready are stopped. A worker that exits
+unexpectedly later is started again after 1 second, then after 2, 4 and
+8 seconds as such exits add up within one minute. The fifth unexpected
+exit within a minute is a crash loop: the server shuts down, and
+`Application.serveWith` returns exit code 1, which the generated
+`bin/server.dart` sets as the exit code of the process.
+
 ### Isolates that run at the same time
 
 The isolates of one process are one group for the Dart VM: the main
@@ -330,7 +339,57 @@ point at `database` or Redis (`APP_PROCESSES_ALLOW_UNSHARED_STATE=true`
 accepts per-process state). Combine with `APP_ISOLATES` for I/O-bound
 endpoints: four processes of two isolates on an eight-core machine.
 Container platforms do the same with replicas; use one process per
-replica there.
+replica there ([Several replicas](#several-replicas)).
+
+### Several replicas
+
+Replicas of one server behind a load balancer (Kubernetes, ECS, Cloud Run,
+several VMs) often each run with `APP_PROCESSES=1`, so the check above does
+not see them. Tell the server with `APP_CLUSTERED=true`: it then refuses to
+start, in every replica and whatever `APP_PROCESSES` is, while one of these
+keeps its state where the other replicas cannot see it:
+
+| Setting | What each replica would keep for itself | Shared |
+| --- | --- | --- |
+| `CACHE_STORE` | cached values, and the revoked token ids of `auth.jwt` | `database`, `redis` |
+| `CACHE_LIMITER` | rate limits (unset: the `process` store) | `database`, `redis` |
+| `QUEUE_UNIQUE_LOCK_STORE` | unique-job and debounce locks, and the scheduler's `withoutOverlapping` and `onOneServer` locks | `database`, `redis` |
+
+`memory` (`array`) and `process` are kept in one process, and `file` on one
+machine: replicas seldom share its directory, so `APP_CLUSTERED=true`
+refuses it too (the `APP_PROCESSES` check alone accepts it, since processes
+of one machine share it). Replicas whose `file` store is on shared storage
+need `APP_PROCESSES_ALLOW_UNSHARED_STATE=true`, which also turns off the
+check of the other two settings. A store added with `CacheManager.extend`
+under another name is not checked. Maintenance mode is another piece of
+state each replica would keep for itself: keep it in a shared store with
+`APP_MAINTENANCE_DRIVER=cache` ([Several servers](#several-servers)).
+
+```dotenv
+APP_CLUSTERED=true
+CACHE_STORE=database
+CACHE_LIMITER=database
+QUEUE_UNIQUE_LOCK_STORE=database
+```
+
+With `APP_CLUSTERED` unset, a production server (`APP_ENV=production`)
+with such a store still starts, and logs one warning at boot naming the
+stores: if the app runs as several replicas, set `APP_CLUSTERED=true` and
+move them to `database` or Redis; if it is a single instance, set
+`APP_CLUSTERED=false` to silence it. `APP_CLUSTERED=false` checks nothing
+more (the `APP_PROCESSES` check still runs), and
+`APP_PROCESSES_ALLOW_UNSHARED_STATE=true` accepts per-instance state under
+both; a value of it that is not a boolean is read as unset for the
+warning, and refused where the server would refuse. The check runs where
+`Application.serveWith` serves (`bin/server.dart`, `dartisan serve`,
+`reverb:start`), once per server: with `APP_PROCESSES` above 1, in the
+parent after its own check and before any process starts, not in the
+children; otherwise before the embedded queue and scheduler start.
+`queue:work`, `schedule:run` and the other commands do not run it, so give
+them the environment of the replicas. `dartisan doctor` reports what
+`APP_CLUSTERED=true` refuses as an error; it leaves out the warning, which
+would fail `doctor --production`. Laravel has no such check (its default
+`CACHE_STORE` is `database`): it is a Daravel addition.
 
 ## Load shedding
 
@@ -523,6 +582,9 @@ gcloud run deploy api --image $IMAGE --region $REGION \
   `instances × APP_ISOLATES × DB_POOL_SIZE` connections. Cap
   `--max-instances` to fit the instance's `max_connections`.
 - **Isolates.** Match `APP_ISOLATES` to `--cpu`.
+- **Instances.** Cloud Run starts several instances of the service: add
+  `APP_CLUSTERED=true` and put the cache, the rate limits and the locks in
+  the database ([Several replicas](#several-replicas)).
 - **Shutdown.** Cloud Run sends `SIGTERM` and kills the container 10 seconds
   later; `SHUTDOWN_TIMEOUT=8s` drains in-flight requests inside that window.
 - **Probes.** Point the startup probe at `/up/ready` (it checks the
@@ -770,6 +832,10 @@ request fails. Keep a different `CACHE_PREFIX` for each on a shared table.
   out what a failing check said (a host, a connection string): it goes to
   the log.
 - Run `queue:work` and `schedule:work` as separate processes.
+- Several replicas: `APP_CLUSTERED=true`, with `CACHE_STORE`,
+  `CACHE_LIMITER` and `QUEUE_UNIQUE_LOCK_STORE` on `database` or Redis
+  ([Several replicas](#several-replicas)); one instance:
+  `APP_CLUSTERED=false`.
 - Open files: a limit well above the connections the server takes at once
   (`LimitNOFILE` under systemd, `--ulimit nofile` or `ulimits` in Docker);
   the default of both can be 1024.

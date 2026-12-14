@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:meta/meta.dart';
+
 import '../query_executor.dart';
 import 'query_ast.dart';
 import 'sql_tokens.dart';
@@ -138,6 +140,28 @@ abstract class QueryGrammar {
   /// [value] as the text a [jsonSelector] gives, where the dialect compares
   /// strictly.
   Object? jsonOperand(Object? value) => value;
+
+  /// The operator of a case-sensitive `whereLike` (`NOT` with [not]):
+  /// `LIKE`, which PostgreSQL compares by case. Laravel 12's
+  /// `whereLike` grammars.
+  @internal
+  String caseSensitiveLike({required bool not}) => not ? 'NOT LIKE' : 'LIKE';
+
+  /// [pattern] as the binding of [caseSensitiveLike]'s operator: the
+  /// same here.
+  @internal
+  String caseSensitiveLikePattern(String pattern) => pattern;
+
+  /// The left side of a case-insensitive `whereLike`, from the wrapped
+  /// [column]: `LOWER(column)`, compared with the pattern
+  /// [caseInsensitiveLikePattern] lowers.
+  @internal
+  String caseInsensitiveLikeColumn(String column) => 'LOWER($column)';
+
+  /// [pattern] as the binding of a case-insensitive `whereLike`: in lower
+  /// case here.
+  @internal
+  String caseInsensitiveLikePattern(String pattern) => pattern.toLowerCase();
 
   /// Reads a JSON path as text.
   String jsonSelector(String column, List<String> path);
@@ -306,7 +330,7 @@ abstract class QueryGrammar {
   String _where(WhereClause where, Compilation c) => switch (where) {
     BasicWhere(:final column, :final operator, :final value, :final escaped) =>
       '${column is RawExpression ? c.raw(column) : wrap(column)} '
-          '${SqlTokens.operator(operator)} '
+          '${SqlTokens.compiledOperator(operator)} '
           '${value is RawExpression ? c.raw(value) : c.bind(_operand(column, value))}'
           "${escaped ? " ESCAPE '${BasicWhere.likeEscape}'" : ''}",
     ColumnWhere(:final first, :final operator, :final second) =>
@@ -552,6 +576,41 @@ final class SqliteQueryGrammar extends QueryGrammar {
   /// The SQLite grammar.
   const SqliteQueryGrammar();
 
+  /// `GLOB`, which compares by case where SQLite's `LIKE` does not.
+  @internal
+  @override
+  String caseSensitiveLike({required bool not}) => not ? 'NOT GLOB' : 'GLOB';
+
+  /// The `LIKE` pattern as a `GLOB` one, as Laravel's
+  /// `SQLiteGrammar::prepareWhereLikeBinding` writes it: `*` and `?` in
+  /// brackets to match themselves, `%` as `*` and `_` as `?`. Nothing
+  /// else changes: a backslash escapes nothing and `[` opens a class.
+  @internal
+  @override
+  String caseSensitiveLikePattern(String pattern) => pattern.replaceAllMapped(
+    RegExp('[*?%_]'),
+    (m) => switch (m[0]) {
+      '*' => '[*]',
+      '?' => '[?]',
+      '%' => '*',
+      _ => '?',
+    },
+  );
+
+  /// The [column] as given, as Laravel 12 and 13 write a case-insensitive
+  /// `whereLike` on SQLite: plain `LIKE`, which ignores the case of the
+  /// ASCII letters `A` to `Z` only. SQLite's `LOWER()` folds the same
+  /// letters, so lowering the pattern in Dart (which folds `É` to `é`)
+  /// would stop a value with `É` from matching itself (#755).
+  @internal
+  @override
+  String caseInsensitiveLikeColumn(String column) => column;
+
+  /// [pattern] as given (see [caseInsensitiveLikeColumn]).
+  @internal
+  @override
+  String caseInsensitiveLikePattern(String pattern) => pattern;
+
   @override
   String jsonSelector(String column, List<String> path) =>
       "json_extract($column, '${QueryGrammar.jsonPath(path)}')";
@@ -739,6 +798,13 @@ final class MySqlQueryGrammar extends QueryGrammar {
   /// The MySQL grammar, or MariaDB's with [dialect]: backtick quoting and
   /// `ON DUPLICATE KEY UPDATE`.
   const MySqlQueryGrammar([this.dialect = SqlDialect.mysql]);
+
+  /// `LIKE BINARY`, which compares bytes where the column's collation
+  /// (`utf8mb4_unicode_ci` by default) ignores case.
+  @internal
+  @override
+  String caseSensitiveLike({required bool not}) =>
+      not ? 'NOT LIKE BINARY' : 'LIKE BINARY';
 
   // `json_unquote` gives 'true', which the driver's 1 would not match.
   @override

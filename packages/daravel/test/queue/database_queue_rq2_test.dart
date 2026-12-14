@@ -196,6 +196,50 @@ void databaseQueueRq2Tests(DatabaseOpener open) {
       expect(warnings(), 1);
     });
 
+    test('a reclaim with the reservation of a worker the job left does '
+        'nothing: released by A, reserved by B, B keeps it (#746)', () async {
+      final q = queue();
+      await q.push(JobPayload.forJob(const Ping()), queue: 'default');
+      final a = (await q.pop('default'))!;
+      await q.release(a, Duration.zero);
+      final b = (await q.pop('default'))!;
+      expect(b.id, a.id);
+      expect(b.attempts, a.attempts + 1);
+      expect(
+        await q.reclaimReservation('default', a.id, attempts: a.attempts),
+        isFalse,
+      );
+      expect(await q.pop('default'), isNull, reason: 'no C');
+      expect(await q.owns(b), isTrue);
+      final row = await db.table(table).first();
+      expect(row!['reserved_at'], isNotNull);
+      expect((row['attempts']! as num).toInt(), 2);
+      await q.delete(b);
+      expect(await rows(), 0);
+      expect(warnings(), 0);
+    });
+
+    test('a reclaim with the reservation the job still is hands it back at '
+        'once (#746)', () async {
+      final q = queue();
+      await q.push(JobPayload.forJob(const Ping()), queue: 'default');
+      final a = (await q.pop('default'))!;
+      expect(
+        await q.reclaimReservation('default', a.id, attempts: a.attempts),
+        isTrue,
+      );
+      final again = (await q.pop('default'))!;
+      expect(again.id, a.id);
+      expect(again.attempts, a.attempts + 1);
+      expect(
+        await q.reclaimReservation('default', a.id, attempts: a.attempts),
+        isFalse,
+        reason: 'reserved again, by a later attempt',
+      );
+      await q.delete(again);
+      expect(await rows(), 0);
+    });
+
     test('a release after the job was deleted does nothing', () async {
       final (q, a, b) = await taken();
       await q.delete(b);

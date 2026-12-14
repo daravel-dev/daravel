@@ -39,7 +39,7 @@ void main() {
     final verifyResp = await client.post(
       '/api/exam/verify',
       json: {
-        'nik': '3201014405970004',
+        'nik': '9900000000000004',
         'exam_number': 'TKA-2026-004',
         'device_id': 'pc_stress_01',
         'duration_minutes': 30,

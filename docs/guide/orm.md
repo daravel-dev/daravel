@@ -78,6 +78,12 @@ throws for the rest. This is the model's attributes (`create`, `fill`,
 `update` on an instance): `ModelQuery.update(values)` writes the values it
 is given.
 
+When reading, both casts take a column's text without a zone (`2024-01-03
+17:15:24`) as UTC, the zone they write in, and text with `Z` or an offset
+as the instant it names. They read the forms Dart's `DateTime.parse` reads,
+without the zone of the machine: under a `TZ` whose clocks skip an hour, a
+time in that hour is read as written.
+
 `attributes:` is Laravel's `$attributes`: default values every new model
 starts with (`attributes: {'status': 'draft'}`, stored values before casts).
 `create()` inserts them and the model reads them at once. A database
@@ -85,6 +91,11 @@ starts with (`attributes: {'status': 'draft'}`, stored values before casts).
 accessor such as `String get status` throws on a freshly created model until
 `refresh()` (Laravel gives `null` there). `model:sync` warns about such
 columns.
+
+`model.attributes`, `model.original` and `model.relations` are read-only
+maps that stay as they were when returned, like the PHP array Laravel's
+`getAttributes()` returns. Reading them copies nothing: the model shares
+its map with them and copies it at its next write.
 
 ### Serialization
 

@@ -1,4 +1,4 @@
-# Media library baseline (Blueprint #175, M0)
+# Media library baseline
 
 The uploads and image conversions of `daravel_medialibrary` 1.28.1 as they
 are before any change to the library: one 24 MP JPEG with three

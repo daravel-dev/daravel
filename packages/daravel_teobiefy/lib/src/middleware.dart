@@ -6,6 +6,7 @@ import 'package:daravel/daravel.dart';
 import 'crypto.dart';
 import 'sessions.dart';
 import 'setup.dart';
+import 'zstd_encoder.dart';
 
 /// `teobiefy`: teobiefy's v1 payload encryption, as a Laravel API
 /// implements it, so that API's web and mobile clients talk to Daravel
@@ -15,9 +16,9 @@ import 'setup.dart';
 ///   session's `rx` key (ChaCha20-Poly1305 IETF) and its JSON object merged
 ///   into the input, `data_enc` and `nonce` removed.
 /// - The `data` of a JSON response is encrypted with the session's `tx`:
-///   `json_encode`d, zstd-framed, base64 (unless
-///   `LIBSODIUM_PAYLOAD_V2_ENABLED`, which sets `enc_v: 2` and skips it),
-///   then sealed into `data_enc` + `nonce`.
+///   `json_encode`d, zstd-framed (by `withTeobiefy(zstdEncoder:)`),
+///   base64 (unless `LIBSODIUM_PAYLOAD_V2_ENABLED`, which sets `enc_v: 2`
+///   and skips it), then sealed into `data_enc` + `nonce`.
 /// - Without a session (`X-Session-Id`) and without the legacy key, the
 ///   answer is `409` with `type: SESSION_KEY_REQUIRED`, never plain data;
 ///   a body that does not decrypt is `406 Invalid payload`.
@@ -203,7 +204,9 @@ final class TeobiefyMiddleware implements Middleware {
       return Teobiefy.sessionKeyRequired();
     }
     final v2 = service.config.payloadV2;
-    final framed = TeobiefyCrypto.zstdFrame(
+    final framed = await teobiefyZstdEncode(
+      service,
+      service.zstdEncoder,
       utf8.encode(jsonEncode(json['data'])),
     );
     final message = v2 ? framed : utf8.encode(base64.encode(framed));

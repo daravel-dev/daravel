@@ -17,6 +17,8 @@ import '../../daravel/test/database/cache_lock_insert_test.dart'
     show cacheLockInsertTests;
 import '../../daravel/test/database/cache_store_concurrency_test.dart';
 import '../../daravel/test/database/date_queries_and_guards_test.dart';
+import '../../daravel/test/database/generated_columns_test.dart'
+    show generatedColumnTests;
 import '../../daravel/test/database/or_where_variants_test.dart'
     show orWhereVariantTests;
 import '../../daravel/test/database/orm_polymorphic_test.dart';
@@ -28,6 +30,9 @@ import '../../daravel/test/database/statement_stacking_test.dart'
 import '../../daravel/test/database/transaction_concurrency_test.dart';
 import '../../daravel/test/database/transaction_timeout_test.dart'
     show transactionTimeoutTests;
+import '../../daravel/test/database/where_like_test.dart' show whereLikeTests;
+import '../../daravel/test/queue/database_queue_claim_race_test.dart'
+    show GatedDriver, databaseQueueClaimRaceTests;
 import '../../daravel/test/queue/database_queue_rq2_test.dart'
     show databaseQueueRq2Tests;
 import '../../daravel/test/features/feature_test.dart'
@@ -42,23 +47,22 @@ void main() {
   }
   final uri = Uri.parse(url);
   final user = uri.userInfo.split(':');
-  DatabaseManager open() => DatabaseManager(
-    DatabaseConfig(
-      defaultConnection: 'mysql',
-      connections: {
-        'mysql': ConnectionConfig(
-          driver: 'mysql',
-          database: uri.path.replaceFirst('/', ''),
-          host: uri.host,
-          port: uri.hasPort ? uri.port : 3306,
-          username: user.first,
-          password: user.length > 1 ? Uri.decodeComponent(user[1]) : null,
-          options: const {'pool': 2},
-        ),
-      },
-    ),
-    drivers: const {'mysql': MySqlDriver.fromConfig},
+  final config = DatabaseConfig(
+    defaultConnection: 'mysql',
+    connections: {
+      'mysql': ConnectionConfig(
+        driver: 'mysql',
+        database: uri.path.replaceFirst('/', ''),
+        host: uri.host,
+        port: uri.hasPort ? uri.port : 3306,
+        username: user.first,
+        password: user.length > 1 ? Uri.decodeComponent(user[1]) : null,
+        options: const {'pool': 2},
+      ),
+    },
   );
+  DatabaseManager open() =>
+      DatabaseManager(config, drivers: const {'mysql': MySqlDriver.fromConfig});
 
   group('polymorphic relations', () => polymorphicTests(open));
   group(
@@ -74,8 +78,22 @@ void main() {
   group('or* where forms (#542)', () => orWhereVariantTests(open));
   group('feature flags (Pennant table)', () => featureDatabaseTests(open));
   group('database queue (RQ-2)', () => databaseQueueRq2Tests(open));
+  group(
+    'database queue claim race (#766)',
+    () => databaseQueueClaimRaceTests(
+      (gate) => DatabaseManager(
+        config,
+        drivers: {
+          'mysql': (name, connection) =>
+              GatedDriver(MySqlDriver.fromConfig(name, connection), gate),
+        },
+      ),
+    ),
+  );
   group('statement stacking (DB-1)', () => statementStackingTests(open));
   group('cursor values', () => cursorValueTests(open));
+  group('whereLike (#740)', () => whereLikeTests(open));
+  group('generated columns (#541)', () => generatedColumnTests(open));
   group(
     'broadcast scaling',
     () => scalingTests(

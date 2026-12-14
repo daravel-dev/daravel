@@ -450,6 +450,11 @@ databases.
 - **Values.** `0`/`1` become booleans on PostgreSQL, JSON documents from
   PostgreSQL become text, and dates become Laravel's `Y-m-d H:i:s` on SQLite
   and MySQL.
+- **Generated columns.** The target computes its own generated columns,
+  and the copy writes nothing into them; when the source's column of that
+  name is a plain one, a note says it was not copied. A generated column
+  of the source is read like any other, so its values reach a plain column
+  of the target.
 - **Ids.** Rows keep their primary keys. PostgreSQL sequences continue after
   the highest copied id, so the next insert does not collide.
 - **Safety.** A target table that already has rows stops the transfer
@@ -460,9 +465,12 @@ databases.
 ### Statement timeouts on MySQL and MariaDB
 
 `DB_QUERY_TIMEOUT` (30 s) bounds each statement. On MySQL and MariaDB the
-server enforces it: each pooled connection sets it once, and a statement
-past it fails with `StatementTimeoutException` (as the `previous` of the
-`QueryException`), never retried, with no second connection to the server.
+server enforces it: each pooled connection sets it once, with no second
+connection to the server. A statement the timeout stops fails with
+`StatementTimeoutException` (as the `previous` of the `QueryException`)
+and is never retried. In `server` mode with a timeout of 1.5 s or more,
+the default among them, a wait for a row lock ends before that, with
+error 1205, which is retried (see below).
 
 | `statement_timeout_mode` | How | Notes |
 | :-- | :-- | :-- |
@@ -470,14 +478,30 @@ past it fails with `StatementTimeoutException` (as the `previous` of the
 | `client` | `KILL QUERY` through a second connection, as before | For a database user that may not `SET SESSION` these variables; the driver also falls back to it, with one warning, when the server refuses |
 
 Inside a transaction only the server bounds a statement: a client timeout
-would leave the `ROLLBACK` queued behind it. MySQL stops only `SELECT`, so
-each connection also sets `innodb_lock_wait_timeout` to `DB_QUERY_TIMEOUT`
-(whole seconds, at least 1; the server's default is 50 s): a write waiting
-for a row lock ends with error 1205, which `transaction(attempts:)`
-retries after rolling the whole attempt back. A write that runs long
-without waiting for a lock is still bounded by nothing in `server` mode;
-use `client` for that. An `initCommands` entry that sets its own
-`innodb_lock_wait_timeout` wins. Set the mode in the
+would leave the `ROLLBACK` queued behind it. Each connection also sets
+`innodb_lock_wait_timeout` (the server's default is 50 s), so a statement
+waiting for a row lock, a write or a locking read (`lockForUpdate`,
+`sharedLock`), fails with error 1205, which `transaction(attempts:)`
+retries after rolling the whole attempt back, as Laravel retries "Lock
+wait timeout exceeded". In `server` mode the lock wait is
+`DB_QUERY_TIMEOUT` less half a second, rounded down (29 s for 30 s, 1 s
+for 2 s), so it ends before the statement timeout, which on MariaDB bounds
+every statement and on MySQL every `SELECT`, locking reads included.
+
+The lock wait cannot be shorter than 1 s, so for a `DB_QUERY_TIMEOUT`
+below 1.5 s it is the timeout rounded up plus one second (2 s for 1 s)
+instead, and the statement timeout ends the wait of each statement it
+bounds, not retried: every statement on MariaDB (error 1969), a `SELECT`
+on MySQL (error 3024). A write on MySQL, which `max_execution_time` does
+not bound, waits that longer lock wait and fails with 1205. In `client`
+mode, and when the driver falls back to it, the lock wait is
+`DB_QUERY_TIMEOUT` rounded up.
+
+On MySQL a write that runs long without waiting for a lock is bounded by
+nothing in `server` mode; use `client` for that. An `initCommands` entry
+that sets its own `innodb_lock_wait_timeout` wins (after a fallback to
+`client`, only a `SET` whose first assignment sets it for the session,
+such as `SET SESSION innodb_lock_wait_timeout = 7`). Set the mode in the
 connection options (`statement_timeout_mode`) or with
 `MySqlDriver(statementTimeoutMode:)`.
 
@@ -510,7 +534,65 @@ Migrations are listed in `bootstrap/migrations.dart` and recorded in
 Laravel's `migrations` table (`id`, `migration`, `batch`), so a Laravel app
 and a Daravel app can share one ledger. Commands: `migrate`,
 `migrate:status`, `migrate:rollback`, `migrate:reset`, `migrate:fresh`,
-`db:seed`. On SQLite, column changes rebuild the table safely.
+`db:seed`. Each migration runs in a transaction with its `migrations`
+row, unless it overrides `bool get withinTransaction` with false
+(Laravel's `$withinTransaction`).
+
+On SQLite, a change `ALTER TABLE` cannot make (`change()`, a new unique
+column or foreign key, ...) rebuilds the table: Daravel copies the rows
+aside, drops the table, creates it again and copies the rows back. With
+foreign keys on, dropping a table runs the `ON DELETE` actions of the
+tables that reference it, so the rebuild turns foreign keys off around
+itself, as SQLite's ALTER TABLE page describes, and keeps the result
+only when `PRAGMA foreign_key_check` reports no new violation. SQLite
+cannot turn foreign keys off inside a transaction. There, a rebuild of a
+table that another table references with `ON DELETE CASCADE`, `SET NULL`
+or `SET DEFAULT`, while that table has rows with a key, fails with a
+`StateError` and changes nothing. Give such a migration
+`bool get withinTransaction => false` so that it runs outside a
+transaction. A test of `refreshDatabase` from `daravel_test` (`db.test`)
+runs inside a transaction as well: one that rebuilds a parent table
+whose children have rows with an `ON DELETE` action now gets the
+`StateError`, where it used to pass while those rows were lost. Delete
+the child rows first, or write that test with `test` and
+`migrateFresh()` (Laravel's `DatabaseMigrations`), which wraps no
+transaction.
+
+### Reading the schema
+
+`Schema.hasTable`, `Schema.hasColumn` and `Schema.getColumns` (and
+`hasColumns` on a `SchemaBuilder`) read a table as the database reports
+it. `getColumns` gives one `ColumnInfo` per column: `name`, `type`,
+`nullable`, `defaultValue`, `autoIncrement`, `primary` and `generation`.
+`generation` is the `generation` key of Laravel's `Schema::getColumns()`.
+For a generated column it is a `ColumnGeneration` with its `type`
+(`ColumnGenerationType.virtual` or `ColumnGenerationType.stored`) and its
+`expression` as the database writes it. For any other column it is null.
+
+| Database | Where the generation comes from |
+| --- | --- |
+| MySQL, MariaDB | `information_schema.columns`: `GENERATION_EXPRESSION`, and `EXTRA` for virtual or stored. MySQL writes the expression with backticks (``lower(`a`)``), and MariaDB writes `lower()` as `lcase()`. An `EXTRA` that names neither `VIRTUAL GENERATED` nor `STORED GENERATED` gives virtual; Laravel gives a null `type` there. |
+| PostgreSQL | `information_schema.columns` (`is_generated`, `generation_expression`), and `pg_attribute.attgenerated` for virtual or stored. Virtual generated columns exist from PostgreSQL 18. |
+| SQLite | `PRAGMA table_xinfo` (`hidden` 2 is virtual, 3 is stored), and the expression from the table's `CREATE TABLE` statement, as Laravel reads it. |
+
+On SQLite, these calls list generated columns since 1.29.0. Before, they
+read `PRAGMA table_info`, which leaves generated columns out, so
+`hasColumn` answered false for one. The hidden columns of a virtual table,
+such as `rank` of an fts5 table, stay out. Laravel lists them. A SQLite
+library older than 3.26 has no `table_xinfo`; there Daravel reads
+`table_info`, and there is no generated column to miss, since SQLite has
+them from 3.31. Daravel states no minimum SQLite version.
+
+When Daravel rebuilds a SQLite table for a change, a generated column
+keeps its definition, and SQLite computes it again in the new table. The
+rows are copied without it. A column renamed in the same change is renamed
+in the expressions too, as `ALTER TABLE ... RENAME COLUMN` does. Dropping
+a column that an expression uses fails, as `ALTER TABLE ... DROP COLUMN`
+does: drop the generated column in the same change, or first. A generated
+column changed with `change()` becomes a plain column and keeps the values
+it had. A generated column whose expression Daravel cannot read from the
+`CREATE TABLE` statement is left out of the rebuilt table, as every
+generated column was before 1.29.0.
 
 ## Models
 
@@ -598,6 +680,12 @@ application no longer accepts, say an accessor whose type changed, is
 repaired by syncing again.
 
 - `--check` writes nothing and exits 1 when a model is out of date (CI).
+- A generated column (`ColumnInfo.generation`) gets a getter and a `cols`
+  entry, but no setter and no `createWith`, `makeWith`, `fillWith` or
+  `updateWith` parameter: the database computes it and refuses a value
+  for it. A `NOT NULL` one also gets a warning: a model made with
+  `create()` or `createWith()` does not see its value, so the getter
+  throws until `refresh()`.
 - `--boot` reads the schema through the application instead (it must
   compile), for a connection the application configures in code.
 - `--reset-regions` empties the generated `accessors` and `relation-path`
@@ -805,11 +893,11 @@ Under `strict-inference` (on in the `analysis_options.yaml` that
 These `or…` forms join their condition with `OR`, as in Laravel, on
 `DB.table(...)` and on model queries: `orWhere`, `orWhereIn`,
 `orWhereNotIn`, `orWhereNull`, `orWhereNotNull`, `orWhereBetween`,
-`orWhereNotBetween`, `orWhereColumn`, `orWhereLike`, `orWhereDate`,
-`orWhereYear`, `orWhereMonth`, `orWhereDay`, `orWhereJsonContains`,
-`orWhereJsonLength`, `orWhereAny`, `orWhereAll`, `orWhereNone`,
-`orWhereNot`, `orWhereExists`, `orWhereNotExists`, `orWhereRaw`,
-`orHaving` and `orHavingRaw`. `DB.table(...)` also has
+`orWhereNotBetween`, `orWhereColumn`, `orWhereLike`, `orWhereNotLike`,
+`orWhereDate`, `orWhereYear`, `orWhereMonth`, `orWhereDay`,
+`orWhereJsonContains`, `orWhereJsonLength`, `orWhereAny`, `orWhereAll`,
+`orWhereNone`, `orWhereNot`, `orWhereExists`, `orWhereNotExists`,
+`orWhereRaw`, `orHaving` and `orHavingRaw`. `DB.table(...)` also has
 `orWhereVectorDistanceLessThan`; model queries also have `orHas`,
 `orDoesntHave`, `orWhereHas` and `orWhereDoesntHave`. On a model query the
 global scopes and soft deletes are added after the conditions, which are
@@ -831,6 +919,62 @@ final same = await Post.query()
     .get();
 ```
 <!-- /include -->
+
+## Matching a pattern
+
+`whereLike(column, pattern)` keeps the rows whose column matches a `LIKE`
+pattern (`%` for any text, `_` for one character) and ignores letter case,
+as far as the database folds it:
+
+| Database | SQL | Letters whose case is ignored |
+| :-- | :-- | :-- |
+| PostgreSQL, MySQL, MariaDB | `LOWER(column) LIKE`, with the pattern in lower case | those the database's `LOWER()` folds |
+| SQLite | `LIKE`, with the pattern as given | only `A` to `Z` |
+
+On SQLite this is what Laravel 12 and 13 write. SQLite's built-in `LIKE`
+folds only ASCII letters, so `É` and `é` are different letters there: of
+the rows `'Élan'` and `'élan'`, `whereLike('name', '%LAN')` finds both,
+`'Élan'` and `'Él%'` find only `'Élan'`, and `'élan'` finds only `'élan'`.
+A value always matches a pattern equal to itself. Daravel does not fold
+other letters on SQLite: a search there that must ignore case outside
+ASCII needs a column that the application keeps in lower case, searched
+with a pattern it lowers too. A connection that sets
+`PRAGMA case_sensitive_like = ON` makes this form compare ASCII case too. Up to Daravel 1.28, SQLite compared `LOWER(column)`
+with the pattern lowered in Dart, and `LOWER()` there leaves `É` as it is,
+so a value with a capital outside ASCII never matched itself.
+PostgreSQL keeps `LOWER()` (Laravel writes `ilike` there); with the `C`
+collation, its `LOWER()` also folds only `A` to `Z`, so there a value with
+a capital outside ASCII does not match itself either.
+
+`whereNotLike` keeps the other rows whose column is not `NULL`: a `NULL`
+column matches neither form (nor `GLOB`). `orWhereLike` and
+`orWhereNotLike` join with `OR`, on `DB.table(...)` and on model queries,
+as in Laravel.
+
+```dart
+// Names that start with ana, Ana, ANA...
+await DB.table('users').whereLike('name', 'ana%').get();
+// Only names that start with Ana.
+await DB.table('users').whereLike('name', 'Ana%', caseSensitive: true).get();
+await DB.table('users').whereNotLike('email', '%@example.test').get();
+```
+
+`caseSensitive: true` compares letter case, in the SQL Laravel 12 writes
+for each database:
+
+| Database | SQL | Pattern |
+| :-- | :-- | :-- |
+| PostgreSQL | `LIKE` | as given |
+| MySQL, MariaDB | `LIKE BINARY` | as given; compared byte by byte, so `_` is one byte and `é` is two |
+| SQLite | `GLOB` | `%` becomes `*`, `_` becomes `?`, and `*` and `?` match only themselves |
+
+On SQLite only those four characters change, as in Laravel's
+`prepareWhereLikeBinding`: a backslash escapes nothing (`\%` becomes `\*`,
+a backslash then any text), and `[` starts a `GLOB` character class.
+MySQL 8.4 answers with a deprecation warning (1287) for the `BINARY`
+operator; the query still runs. Up to Daravel 1.28, `caseSensitive: true`
+wrote a plain `LIKE`, which ignores case on SQLite and in MySQL's and
+MariaDB's default collations.
 
 ## Column names from input
 

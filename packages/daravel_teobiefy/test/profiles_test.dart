@@ -32,6 +32,7 @@ TeobiefyProfiles _profiles({
   int maxBytes = 10485760,
   Map<String, String> keys = const {},
   String? activeKid,
+  TeobiefyZstdEncoder zstdEncoder = TeobiefyCrypto.zstdFrame,
 }) => TeobiefyProfiles(
   TeobiefyProfilesConfig(
     cipher: cipher,
@@ -46,6 +47,7 @@ TeobiefyProfiles _profiles({
   ),
   signing: TeobiefyKeyRing(legacyKey: _php.signingKey),
   replayStore: store,
+  zstdEncoder: zstdEncoder,
 );
 
 void main() {
@@ -305,6 +307,215 @@ void main() {
           throwsA(isA<TeobiefyReplayDetected>()),
         );
       });
+    });
+  });
+
+  group('zstdEncoder (#776)', () {
+    // A frame no stored-block writer makes from {"a":1}: a marker.
+    final marker = TeobiefyCrypto.zstdFrame(utf8.encode('{"marker":true}'));
+    final json = utf8.encode(jsonEncode({'a': 1}));
+
+    test(
+      'compressed and compressed_signed carry the encoder\'s frame',
+      () async {
+        final seen = <List<int>>[];
+        final profiles = _profiles(
+          minCompress: 1,
+          zstdEncoder: (data) {
+            seen.add(data);
+            return marker;
+          },
+        );
+        final compressed = await profiles.transformResponse({
+          'data': {'a': 1},
+        }, TeobiefyProfile.compressed);
+        expect(base64.decode(compressed['data_comp']! as String), marker);
+        expect(compressed['compression'], 'zstd');
+        final signed = await profiles.transformResponse({
+          'data': {'a': 1},
+        }, TeobiefyProfile.compressedSigned);
+        expect(base64.decode(signed['data_comp']! as String), marker);
+        // The signature covers the frame the encoder wrote.
+        expect(
+          await profiles.decodeRequest(
+            signed,
+            TeobiefyProfile.compressedSigned,
+          ),
+          {'marker': true},
+        );
+        expect(seen, [json, json]);
+      },
+    );
+
+    test('compressed_encrypted seals the encoder\'s frame', () async {
+      final profiles = _profiles(minCompress: 1, zstdEncoder: (_) => marker);
+      final envelope = await profiles.transformResponse({
+        'data': {'a': 1},
+      }, TeobiefyProfile.compressedEncrypted);
+      expect(envelope['compression'], 'zstd');
+      expect(
+        await profiles.decodeRequest(
+          envelope,
+          TeobiefyProfile.compressedEncrypted,
+        ),
+        {'marker': true},
+      );
+    });
+
+    test('not asked below min_bytes', () async {
+      var asked = 0;
+      final envelope = await _profiles(
+        zstdEncoder: (data) {
+          asked++;
+          return marker;
+        },
+      ).transformResponse({'data': 'x'}, TeobiefyProfile.compressed);
+      expect(envelope['compression'], 'none');
+      expect(asked, 0);
+    });
+
+    test('the default is TeobiefyCrypto.zstdFrame, byte for byte', () async {
+      final profiles = TeobiefyProfiles(
+        const TeobiefyProfilesConfig(minCompressBytes: 1),
+        encryption: TeobiefyKeyRing(legacyKey: _php.key),
+        signing: TeobiefyKeyRing(legacyKey: _php.signingKey),
+      );
+      expect(profiles.zstdEncoder, same(TeobiefyCrypto.zstdFrame));
+      final envelope = await profiles.transformResponse({
+        'data': {'a': 1},
+      }, TeobiefyProfile.compressed);
+      expect(
+        base64.decode(envelope['data_comp']! as String),
+        TeobiefyCrypto.zstdFrame(json),
+      );
+    });
+
+    for (final (kind, encoder) in <(String, TeobiefyZstdEncoder)>[
+      ('raw JSON', (data) => data),
+      ('no bytes', (_) => Uint8List(0)),
+    ]) {
+      test('an encoder that returns $kind falls back', () async {
+        final envelope = await _profiles(minCompress: 1, zstdEncoder: encoder)
+            .transformResponse({
+              'data': {'a': 1},
+            }, TeobiefyProfile.compressed);
+        expect(
+          base64.decode(envelope['data_comp']! as String),
+          TeobiefyCrypto.zstdFrame(json),
+        );
+      });
+    }
+
+    test(
+      'an encoder that throws falls back, also without a container',
+      () async {
+        final envelope =
+            await _profiles(
+              minCompress: 1,
+              zstdEncoder: (_) => throw StateError('libzstd is not loaded'),
+            ).transformResponse({
+              'data': {'a': 1},
+            }, TeobiefyProfile.compressed);
+        expect(
+          base64.decode(envelope['data_comp']! as String),
+          TeobiefyCrypto.zstdFrame(json),
+        );
+      },
+    );
+
+    group('withTeobiefyProfiles', () {
+      late Directory base;
+      late Application app;
+      late TestClient client;
+
+      Future<void> boot(TeobiefyZstdEncoder zstdEncoder) async {
+        base = Directory.systemTemp.createTempSync('daravel_teobiefy');
+        app = Application.configure(basePath: base.path)
+            .withEnv({
+              'APP_ENV': 'testing',
+              'DB_DATABASE': ':memory:',
+              'TEOBIEFY_ENCRYPTION_KEY': _php.key,
+              'TEOBIEFY_SIGNING_KEY': _php.signingKey,
+            })
+            .withTeobiefyProfiles(
+              responseProfiles: const {'packed': 'compressed'},
+              zstdEncoder: zstdEncoder,
+            )
+            .withRouting(
+              web: (router) => router.group(
+                (r) => r.get(
+                  '/packed',
+                  (_) => Teobiefy.api(200, 'ok', [
+                    for (var i = 0; i < 100; i++) {'id': i, 'name': 'row'},
+                  ]),
+                ),
+                middleware: const ['teobiefy.profile'],
+              ),
+            )
+            .create();
+        await app.boot();
+        client = TestClient(app);
+      }
+
+      tearDown(() async {
+        await app.shutdown();
+        base.deleteSync(recursive: true);
+      });
+
+      test('the middleware answers with the encoder\'s frame', () async {
+        await boot((_) => marker);
+        final response = await client.get('/packed');
+        response.assertOk();
+        expect(response.jsonMap['compression'], 'zstd');
+        expect(base64.decode(response.jsonMap['data_comp']! as String), marker);
+      });
+
+      for (final (kind, encoder, says)
+          in <(String, TeobiefyZstdEncoder, String)>[
+            (
+              'throws',
+              (_) => throw StateError('libzstd is not loaded'),
+              'failed (StateError)',
+            ),
+            (
+              'fails asynchronously',
+              (_) async => throw StateError('no libzstd'),
+              'failed (StateError)',
+            ),
+            ('returns raw JSON', (data) => data, 'not a zstd frame'),
+            ('returns no bytes', (_) => Uint8List(0), 'not a zstd frame'),
+          ]) {
+        test('an encoder that $kind falls back, with one warning', () async {
+          await boot(encoder);
+          final spy = await app.run(() async => Log.spy());
+          for (var i = 0; i < 2; i++) {
+            final response = await client.get('/packed');
+            response.assertOk();
+            final frame = base64.decode(
+              response.jsonMap['data_comp']! as String,
+            );
+            expect(
+              frame,
+              TeobiefyCrypto.zstdFrame(
+                zstdDecompress(frame, maxOutput: 1 << 20),
+              ),
+              reason: 'the stored-block frame',
+            );
+            expect(
+              jsonDecode(
+                utf8.decode(zstdDecompress(frame, maxOutput: 1 << 20)),
+              ),
+              hasLength(100),
+            );
+          }
+          expect(spy.matching(LogLevel.warning, 'zstd encoder'), hasLength(1));
+          expect(
+            spy.matching(LogLevel.warning, 'zstd encoder').single.message,
+            allOf(contains(says), isNot(contains('libzstd'))),
+            reason: 'the type of the exception, not its message',
+          );
+        });
+      }
     });
   });
 
