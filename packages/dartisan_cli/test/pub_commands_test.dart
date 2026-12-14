@@ -402,6 +402,7 @@ dependency_overrides:
       final env = read('.env.example');
       expect(env, contains('# HORIZON_PATH=/horizon'));
       expect(env, contains('# HORIZON_KILL_GRACE=10'));
+      expect(env, contains('# HORIZON_SHUTDOWN_TIMEOUT=30'));
       expect(output, contains("gate.define('viewHorizon'"));
       expect(output, contains('HorizonDashboard.auth((request) =>'));
       expect(output, contains('constantTimeEquals('));

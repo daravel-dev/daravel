@@ -112,6 +112,16 @@ final class ModelQuery<T extends Model> {
     return this;
   }
 
+  /// A negated group: `NOT (...)`, as [QueryBuilder.whereNot].
+  ModelQuery<T> whereNot(
+    void Function(QueryBuilder query) nested, [
+    String boolean = 'AND',
+  ]) => _on((b) => b.whereNot(nested, boolean));
+
+  /// [whereNot] joined with `OR`.
+  ModelQuery<T> orWhereNot(void Function(QueryBuilder query) nested) =>
+      _on((b) => b.orWhereNot(nested));
+
   /// Rows whose primary key is [key].
   ModelQuery<T> whereKey(Object? key) =>
       where(_qualify(definition.primaryKey), key);
@@ -160,6 +170,14 @@ final class ModelQuery<T extends Model> {
     return this;
   }
 
+  /// [whereIn] joined with `OR`.
+  ModelQuery<T> orWhereIn(String column, Object values) =>
+      _on((b) => b.orWhereIn(column, values));
+
+  /// [whereNotIn] joined with `OR`.
+  ModelQuery<T> orWhereNotIn(String column, Object values) =>
+      _on((b) => b.orWhereNotIn(column, values));
+
   /// `column IS NULL`.
   ModelQuery<T> whereNull(String column) {
     builder.whereNull(column);
@@ -172,17 +190,56 @@ final class ModelQuery<T extends Model> {
     return this;
   }
 
+  /// [whereNull] joined with `OR`: `where(a).orWhereNull(b)` reads
+  /// `(a OR b IS NULL)` before the global scopes and soft deletes.
+  ModelQuery<T> orWhereNull(String column) => _on((b) => b.orWhereNull(column));
+
+  /// [whereNotNull] joined with `OR`.
+  ModelQuery<T> orWhereNotNull(String column) =>
+      _on((b) => b.orWhereNotNull(column));
+
   /// `column BETWEEN from AND to`.
   ModelQuery<T> whereBetween(String column, Object? from, Object? to) {
     builder.whereBetween(column, from, to);
     return this;
   }
 
+  /// `column NOT BETWEEN from AND to`.
+  ModelQuery<T> whereNotBetween(String column, Object? from, Object? to) =>
+      _on((b) => b.whereNotBetween(column, from, to));
+
+  /// [whereBetween] joined with `OR`.
+  ModelQuery<T> orWhereBetween(String column, Object? from, Object? to) =>
+      _on((b) => b.orWhereBetween(column, from, to));
+
+  /// [whereNotBetween] joined with `OR`.
+  ModelQuery<T> orWhereNotBetween(String column, Object? from, Object? to) =>
+      _on((b) => b.orWhereNotBetween(column, from, to));
+
   /// Compares two columns: `whereColumn('updated_at', '>', 'created_at')`.
   ModelQuery<T> whereColumn(String first, String operator, String second) {
     builder.whereColumn(first, operator, second);
     return this;
   }
+
+  /// [whereColumn] joined with `OR`.
+  ModelQuery<T> orWhereColumn(String first, String operator, String second) =>
+      _on((b) => b.orWhereColumn(first, operator, second));
+
+  /// `EXISTS (subquery)`, as [QueryBuilder.whereExists].
+  ModelQuery<T> whereExists(QueryBuilder sub) => _on((b) => b.whereExists(sub));
+
+  /// `NOT EXISTS (subquery)`.
+  ModelQuery<T> whereNotExists(QueryBuilder sub) =>
+      _on((b) => b.whereNotExists(sub));
+
+  /// [whereExists] joined with `OR`.
+  ModelQuery<T> orWhereExists(QueryBuilder sub) =>
+      _on((b) => b.orWhereExists(sub));
+
+  /// [whereNotExists] joined with `OR`.
+  ModelQuery<T> orWhereNotExists(QueryBuilder sub) =>
+      _on((b) => b.orWhereNotExists(sub));
 
   /// A raw condition with `?` [bindings]. Never interpolate input into
   /// [sql]. Write an `OR` inside [sql] in parentheses
@@ -194,6 +251,11 @@ final class ModelQuery<T extends Model> {
     return this;
   }
 
+  /// [whereRaw] joined with `OR`; the same rule on an `OR` inside [sql]
+  /// holds.
+  ModelQuery<T> orWhereRaw(String sql, [List<Object?> bindings = const []]) =>
+      _on((b) => b.orWhereRaw(sql, bindings));
+
   /// `column LIKE pattern`, case-insensitive unless asked otherwise.
   ModelQuery<T> whereLike(
     String column,
@@ -203,6 +265,14 @@ final class ModelQuery<T extends Model> {
     builder.whereLike(column, pattern, caseSensitive: caseSensitive);
     return this;
   }
+
+  /// [whereLike] joined with `OR`.
+  ModelQuery<T> orWhereLike(
+    String column,
+    String pattern, {
+    bool caseSensitive = false,
+  }) =>
+      _on((b) => b.orWhereLike(column, pattern, caseSensitive: caseSensitive));
 
   /// Compares the date part of a datetime column.
   ModelQuery<T> whereDate(
@@ -214,12 +284,26 @@ final class ModelQuery<T extends Model> {
     return this;
   }
 
+  /// [whereDate] joined with `OR`.
+  ModelQuery<T> orWhereDate(
+    String column,
+    String operatorOrValue, [
+    Object? value = QueryBuilder.absent,
+  ]) => _on((b) => b.orWhereDate(column, operatorOrValue, value));
+
   /// Compares the year of a date column.
   ModelQuery<T> whereYear(
     String column,
     Object operatorOrValue, [
     Object? value = QueryBuilder.absent,
   ]) => _on((b) => b.whereYear(column, operatorOrValue, value));
+
+  /// [whereYear] joined with `OR`.
+  ModelQuery<T> orWhereYear(
+    String column,
+    Object operatorOrValue, [
+    Object? value = QueryBuilder.absent,
+  ]) => _on((b) => b.orWhereYear(column, operatorOrValue, value));
 
   /// Compares the month of a date column.
   ModelQuery<T> whereMonth(
@@ -228,12 +312,52 @@ final class ModelQuery<T extends Model> {
     Object? value = QueryBuilder.absent,
   ]) => _on((b) => b.whereMonth(column, operatorOrValue, value));
 
+  /// [whereMonth] joined with `OR`.
+  ModelQuery<T> orWhereMonth(
+    String column,
+    Object operatorOrValue, [
+    Object? value = QueryBuilder.absent,
+  ]) => _on((b) => b.orWhereMonth(column, operatorOrValue, value));
+
   /// Compares the day of the month of a date column.
   ModelQuery<T> whereDay(
     String column,
     Object operatorOrValue, [
     Object? value = QueryBuilder.absent,
   ]) => _on((b) => b.whereDay(column, operatorOrValue, value));
+
+  /// [whereDay] joined with `OR`.
+  ModelQuery<T> orWhereDay(
+    String column,
+    Object operatorOrValue, [
+    Object? value = QueryBuilder.absent,
+  ]) => _on((b) => b.orWhereDay(column, operatorOrValue, value));
+
+  /// Rows whose JSON [column] contains [value], as
+  /// [QueryBuilder.whereJsonContains]; [not] negates it.
+  ModelQuery<T> whereJsonContains(
+    String column,
+    Object? value, {
+    bool not = false,
+  }) => _on((b) => b.whereJsonContains(column, value, not: not));
+
+  /// [whereJsonContains] joined with `OR`.
+  ModelQuery<T> orWhereJsonContains(String column, Object? value) =>
+      _on((b) => b.orWhereJsonContains(column, value));
+
+  /// Compares the length of the JSON array in [column].
+  ModelQuery<T> whereJsonLength(
+    String column,
+    Object operatorOrValue, [
+    Object? value = QueryBuilder.absent,
+  ]) => _on((b) => b.whereJsonLength(column, operatorOrValue, value));
+
+  /// [whereJsonLength] joined with `OR`.
+  ModelQuery<T> orWhereJsonLength(
+    String column,
+    Object operatorOrValue, [
+    Object? value = QueryBuilder.absent,
+  ]) => _on((b) => b.orWhereJsonLength(column, operatorOrValue, value));
 
   // Laravel 11's date shortcuts, against Clock.now(); [columns] is a column
   // or a list of columns.
@@ -327,6 +451,41 @@ final class ModelQuery<T extends Model> {
     return this;
   }
 
+  /// [whereAny] joined with `OR`.
+  ModelQuery<T> orWhereAny(
+    List<String> columns,
+    String operator,
+    Object? value,
+  ) => _on((b) => b.orWhereAny(columns, operator, value));
+
+  /// Rows where every one of [columns] matches.
+  ModelQuery<T> whereAll(
+    List<String> columns,
+    String operator,
+    Object? value,
+  ) => _on((b) => b.whereAll(columns, operator, value));
+
+  /// [whereAll] joined with `OR`.
+  ModelQuery<T> orWhereAll(
+    List<String> columns,
+    String operator,
+    Object? value,
+  ) => _on((b) => b.orWhereAll(columns, operator, value));
+
+  /// Rows where none of [columns] matches.
+  ModelQuery<T> whereNone(
+    List<String> columns,
+    String operator,
+    Object? value,
+  ) => _on((b) => b.whereNone(columns, operator, value));
+
+  /// [whereNone] joined with `OR`.
+  ModelQuery<T> orWhereNone(
+    List<String> columns,
+    String operator,
+    Object? value,
+  ) => _on((b) => b.orWhereNone(columns, operator, value));
+
   /// Replaces the selected columns.
   ModelQuery<T> select(List<Object> columns) {
     builder.select(columns);
@@ -385,6 +544,18 @@ final class ModelQuery<T extends Model> {
     builder.having(column, operator, value);
     return this;
   }
+
+  /// [having] joined with `OR`.
+  ModelQuery<T> orHaving(Object column, String operator, Object? value) =>
+      _on((b) => b.orHaving(column, operator, value));
+
+  /// A raw `HAVING` condition with `?` [bindings].
+  ModelQuery<T> havingRaw(String sql, [List<Object?> bindings = const []]) =>
+      _on((b) => b.havingRaw(sql, bindings));
+
+  /// [havingRaw] joined with `OR`.
+  ModelQuery<T> orHavingRaw(String sql, [List<Object?> bindings = const []]) =>
+      _on((b) => b.orHavingRaw(sql, bindings));
 
   /// Orders by [column], `asc` or `desc`.
   ModelQuery<T> orderBy(Object column, [String direction = 'asc']) {
@@ -725,6 +896,9 @@ final class ModelQuery<T extends Model> {
   /// Models with at least one related row through [relation].
   ModelQuery<T> has(Object relation) => whereHas(relation);
 
+  /// [has] joined with `OR`.
+  ModelQuery<T> orHas(Object relation) => whereHas(relation, null, 'OR');
+
   /// Models with no related row matching [constraint] through [relation].
   ModelQuery<T> whereDoesntHave(
     Object relation, [
@@ -739,6 +913,9 @@ final class ModelQuery<T extends Model> {
 
   /// Models with no related row through [relation].
   ModelQuery<T> doesntHave(Object relation) => whereDoesntHave(relation);
+
+  /// [doesntHave] joined with `OR`.
+  ModelQuery<T> orDoesntHave(Object relation) => orWhereDoesntHave(relation);
 
   /// [relation] as a name: a string, which a typed relation
   /// (`User.rels.posts`) is at run time; anything else is an [ArgumentError].

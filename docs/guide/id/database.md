@@ -1,4 +1,4 @@
-<!-- source: database.md sha256:423dda2d51f3 -->
+<!-- source: database.md sha256:da69d594fc0e -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -828,6 +828,38 @@ Dengan `strict-inference` (aktif di `analysis_options.yaml` yang ditulis
   pada `value<T>`. Deklarasikan tipe variabelnya
   (`final String? title = await query.value('title');`) atau berikan
   (`query.value<String>('title')`).
+
+### Kondisi OR
+
+Bentuk `or…` berikut menggabungkan kondisinya dengan `OR`, seperti di
+Laravel, pada `DB.table(...)` dan pada query model: `orWhere`, `orWhereIn`,
+`orWhereNotIn`, `orWhereNull`, `orWhereNotNull`, `orWhereBetween`,
+`orWhereNotBetween`, `orWhereColumn`, `orWhereLike`, `orWhereDate`,
+`orWhereYear`, `orWhereMonth`, `orWhereDay`, `orWhereJsonContains`,
+`orWhereJsonLength`, `orWhereAny`, `orWhereAll`, `orWhereNone`,
+`orWhereNot`, `orWhereExists`, `orWhereNotExists`, `orWhereRaw`,
+`orHaving`, dan `orHavingRaw`. `DB.table(...)` juga punya
+`orWhereVectorDistanceLessThan`; query model juga punya `orHas`,
+`orDoesntHave`, `orWhereHas`, dan `orWhereDoesntHave`. Pada query model,
+global scope dan soft delete ditambahkan setelah kondisi-kondisinya, yang
+diberi tanda kurung bila memuat `OR`: `where(a).orWhereNull(b)` menjadi
+`(a OR b IS NULL) AND deleted_at IS NULL`.
+
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#or-conditions -->
+```dart
+final authors = [2];
+// WHERE published = ? OR user_id IN (?)
+final mine = await Post.query()
+    .where(Post.cols.published.eq(true))
+    .orWhereIn('user_id', authors)
+    .get();
+// The same condition, with the typed column, through orWhere.
+final same = await Post.query()
+    .where(Post.cols.published.eq(true))
+    .orWhere(Post.cols.userId.inValues(authors))
+    .get();
+```
+<!-- /include -->
 
 ## Nama kolom dari input
 
