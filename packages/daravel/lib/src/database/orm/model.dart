@@ -210,13 +210,23 @@ abstract base class Model implements JsonSerializable, Responsable {
 
   // A new instance starts with the definition's defaults (`$attributes`),
   // read on first use; [hydrateFrom] replaces both from the row.
+  //
+  // Copy on write, like a PHP array: [attributes] and [original] are
+  // read-only views, and `_original` may be the very map `_attributes` is
+  // ([hydrateFrom], [syncOriginal]). `_original` is only ever replaced,
+  // never changed in place, and every change of `_attributes` goes through
+  // [_writableAttributes], which copies a shared map first. So a map handed
+  // out never changes, without a copy per read (#750).
   late Map<String, Object?> _attributes = Map<String, Object?>.of(
     modelDefinition.attributes,
   );
   late Map<String, Object?> _original = Map<String, Object?>.of(
     modelDefinition.attributes,
   );
-  final Map<String, Object?> _relations = <String, Object?>{};
+  bool _attributesShared = false;
+  // The same for [relations]: [_writableRelations] copies a shared map.
+  Map<String, Object?> _relations = <String, Object?>{};
+  bool _relationsShared = false;
   final Set<String> _hiddenExtra = <String>{};
   final Set<String> _visibleExtra = <String>{};
   final Set<String> _appendsExtra = <String>{};
@@ -236,14 +246,42 @@ abstract base class Model implements JsonSerializable, Responsable {
   // Attributes
   // ---------------------------------------------------------------------------
 
-  /// Raw stored attributes (after `set` casts).
-  Map<String, Object?> get attributes => Map.unmodifiable(_attributes);
+  /// Raw stored attributes (after `set` casts), read-only. The map does not
+  /// change after it is returned: a later write goes to a copy.
+  Map<String, Object?> get attributes {
+    _attributesShared = true;
+    return UnmodifiableMapView<String, Object?>(_attributes);
+  }
 
-  /// Attributes as last synced with the database.
-  Map<String, Object?> get original => Map.unmodifiable(_original);
+  /// Attributes as last synced with the database, read-only. The map does
+  /// not change after it is returned.
+  Map<String, Object?> get original =>
+      UnmodifiableMapView<String, Object?>(_original);
 
-  /// Loaded relations by name.
-  Map<String, Object?> get relations => Map.unmodifiable(_relations);
+  /// Loaded relations by name, read-only. The map does not change after it
+  /// is returned: a later [setRelation] goes to a copy.
+  Map<String, Object?> get relations {
+    _relationsShared = true;
+    return UnmodifiableMapView<String, Object?>(_relations);
+  }
+
+  /// `_attributes`, copied first when a view or `_original` shares it.
+  Map<String, Object?> get _writableAttributes {
+    if (_attributesShared) {
+      _attributes = Map<String, Object?>.of(_attributes);
+      _attributesShared = false;
+    }
+    return _attributes;
+  }
+
+  /// `_relations`, copied first when a view shares it.
+  Map<String, Object?> get _writableRelations {
+    if (_relationsShared) {
+      _relations = Map<String, Object?>.of(_relations);
+      _relationsShared = false;
+    }
+    return _relations;
+  }
 
   /// Primary key value.
   Object? get key => _attributes[modelDefinition.primaryKey];
@@ -260,16 +298,21 @@ abstract base class Model implements JsonSerializable, Responsable {
 
   /// Replaces every attribute from a database row. Called by the query.
   void hydrateFrom(Map<String, Object?> row, {DatabaseManager? db}) {
-    _attributes = Map<String, Object?>.of(row);
-    _original = Map<String, Object?>.of(row);
+    // One copy of the row, which `_original` shares until the first write.
+    final attributes = Map<String, Object?>.of(row);
+    Map<String, Object?>? pivotColumns;
+    for (final key in row.keys) {
+      if (key.startsWith('pivot_')) {
+        (pivotColumns ??= <String, Object?>{})[key.substring(6)] = attributes
+            .remove(key);
+      }
+    }
+    _attributes = attributes;
+    _original = attributes;
+    _attributesShared = true;
     exists = true;
     _db = db;
-    final pivotColumns = <String, Object?>{};
-    for (final key in row.keys.where((k) => k.startsWith('pivot_')).toList()) {
-      pivotColumns[key.substring(6)] = _attributes.remove(key);
-      _original.remove(key);
-    }
-    if (pivotColumns.isNotEmpty) {
+    if (pivotColumns != null) {
       pivot = pivotColumns;
     }
   }
@@ -303,7 +346,9 @@ abstract base class Model implements JsonSerializable, Responsable {
     final mutator = modelDefinition.mutators[key];
     final mutated = mutator == null ? value : mutator(this, value);
     final cast = modelDefinition.casts[key];
-    _attributes[key] = switch (cast) {
+    // The value first: a cast that reads [attributes] gets a map this
+    // write then leaves alone.
+    final stored = switch (cast) {
       null => mutated,
       final VectorCast vector => vector.setFor(
         mutated,
@@ -311,6 +356,7 @@ abstract base class Model implements JsonSerializable, Responsable {
       ),
       _ => cast.set(mutated),
     };
+    _writableAttributes[key] = stored;
   }
 
   /// The attribute [key], cast: `user['email']`.
@@ -380,7 +426,10 @@ abstract base class Model implements JsonSerializable, Responsable {
   Map<String, Object?> getChanges() => Map.unmodifiable(_changes);
 
   /// Marks the current attributes as the persisted state.
-  void syncOriginal() => _original = Map<String, Object?>.of(_attributes);
+  void syncOriginal() {
+    _original = _attributes;
+    _attributesShared = true;
+  }
 
   // ---------------------------------------------------------------------------
   // Persistence
@@ -428,9 +477,11 @@ abstract base class Model implements JsonSerializable, Responsable {
       if (key == null) {
         switch (modelDefinition.keyType) {
           case .uuid:
-            _attributes[modelDefinition.primaryKey] = KeyGenerator.uuid();
+            _writableAttributes[modelDefinition.primaryKey] =
+                KeyGenerator.uuid();
           case .ulid:
-            _attributes[modelDefinition.primaryKey] = KeyGenerator.ulid();
+            _writableAttributes[modelDefinition.primaryKey] =
+                KeyGenerator.ulid();
           case .manualInt:
             throw StateError(
               '${modelDefinition.table}.${modelDefinition.primaryKey} is '
@@ -448,7 +499,7 @@ abstract base class Model implements JsonSerializable, Responsable {
           idColumn: modelDefinition.primaryKey,
         );
         if (id != null) {
-          _attributes[modelDefinition.primaryKey] = id;
+          _writableAttributes[modelDefinition.primaryKey] = id;
         }
       } else {
         await _query().builder.insert(values);
@@ -547,7 +598,8 @@ abstract base class Model implements JsonSerializable, Responsable {
     }
     _attributes = Map<String, Object?>.of(fresh._attributes);
     syncOriginal();
-    _relations.clear();
+    _relations = <String, Object?>{};
+    _relationsShared = false;
     return this;
   }
 
@@ -584,7 +636,7 @@ abstract base class Model implements JsonSerializable, Responsable {
       },
     );
     final current = getAttr<num?>(column) ?? 0;
-    _attributes[column] = current + amount;
+    _writableAttributes[column] = current + amount;
     extra.forEach(setAttr);
     syncOriginal();
     return affected;
@@ -609,7 +661,7 @@ abstract base class Model implements JsonSerializable, Responsable {
     };
     for (final entry in _attributes.entries) {
       if (!skip.contains(entry.key)) {
-        copy._attributes[entry.key] = entry.value;
+        copy._writableAttributes[entry.key] = entry.value;
       }
     }
     return copy;
@@ -645,7 +697,8 @@ abstract base class Model implements JsonSerializable, Responsable {
   bool relationLoaded(String name) => _relations.containsKey(name);
 
   /// Stores a loaded relation result.
-  void setRelation(String name, Object? value) => _relations[name] = value;
+  void setRelation(String name, Object? value) =>
+      _writableRelations[name] = value;
 
   /// A loaded relation (`List<Post>` / `ModelCollection<Post>` for *-many,
   /// the model or `null` for *-one). Throws when not loaded and
@@ -856,8 +909,13 @@ abstract base class Model implements JsonSerializable, Responsable {
     final visible = modelDefinition.visible.isEmpty
         ? const <String>{}
         : {...modelDefinition.visible, ..._visibleExtra};
-    final hidden = {...modelDefinition.hidden, ..._hiddenExtra}
-      ..removeAll(_visibleExtra);
+    // The definition's list itself when nothing was hidden or shown on
+    // this instance, rather than a new set per model.
+    final Iterable<String> hidden =
+        _hiddenExtra.isEmpty && _visibleExtra.isEmpty
+        ? modelDefinition.hidden
+        : ({...modelDefinition.hidden, ..._hiddenExtra}
+            ..removeAll(_visibleExtra));
     bool show(String key) =>
         (visible.isEmpty || visible.contains(key)) && !hidden.contains(key);
 
@@ -866,9 +924,11 @@ abstract base class Model implements JsonSerializable, Responsable {
         result[key] = _serializeAttribute(key);
       }
     }
-    for (final key in {...modelDefinition.appends, ..._appendsExtra}) {
-      if (show(key)) {
-        result[key] = _serialize(getAttr<Object?>(key));
+    if (modelDefinition.appends.isNotEmpty || _appendsExtra.isNotEmpty) {
+      for (final key in {...modelDefinition.appends, ..._appendsExtra}) {
+        if (show(key)) {
+          result[key] = _serialize(getAttr<Object?>(key));
+        }
       }
     }
     final snake = modelDefinition.snakeAttributes ?? snakeAttributes;

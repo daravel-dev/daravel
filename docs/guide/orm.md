@@ -92,6 +92,11 @@ accessor such as `String get status` throws on a freshly created model until
 `refresh()` (Laravel gives `null` there). `model:sync` warns about such
 columns.
 
+`model.attributes`, `model.original` and `model.relations` are read-only
+maps that stay as they were when returned, like the PHP array Laravel's
+`getAttributes()` returns. Reading them copies nothing: the model shares
+its map with them and copies it at its next write.
+
 ### Serialization
 
 `hidden:` and `visible:` decide what `toJson` writes, as `$hidden` and
