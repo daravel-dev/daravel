@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/database.md`.
 const String pageIdDatabase =
-    r"""<!-- source: database.md sha256:72aab9df60be -->
+    r"""<!-- source: database.md sha256:cb96d887f480 -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -29,7 +29,10 @@ Di MySQL, hasil query terbaca seperti di Laravel (`TINYINT(1)` sebagai
 `TIMESTAMP`, pada aplikasi Laravel di database yang sama, dan pada upgrade.
 MySQL 8.4 dan MariaDB 11 dijalankan di CI pada setiap commit.
 Setiap query dibangun oleh grammar dengan nilai terikat (parameter binding);
-identifier selalu dikutip.
+identifier selalu dikutip. Driver berbicara dengan protokol wire melalui
+mysql_dart 4.0.1, yang sejak 1.29.0 dibawa `daravel_mysql` di dalam kodenya
+sendiri alih-alih bergantung pada `package:mysql_dart`: lihat
+[Error query](#error-query) untuk kelas exception yang berubah karenanya.
 
 Laravel mengatur `sql_mode` pada setiap koneksi MySQL berdasarkan key
 `'strict'` koneksinya (`true` di `config/database.php` bawaannya). Daravel
@@ -41,7 +44,10 @@ alih-alih gagal), dan `DB_SQL_MODES` memasang daftar mode yang eksplisit.
 Samakan dengan aplikasi Laravel yang memakai database yang sama.
 `DB_ISOLATION_LEVEL` mengatur isolation level transaksi, dan
 `MySqlDriver(initCommands: [...], onConnectionOpen: ...)` menjalankan
-perintah lain pada setiap koneksi baru.
+perintah lain pada setiap koneksi baru. Koneksi yang diterima
+`onConnectionOpen` adalah `MySQLConnection` milik client itu sendiri, yang
+tidak diekspor: biarkan parameter callback tanpa tipe
+(`(connection) async { ... }`).
 
 Pengaturan yang dipasang Daravel pada koneksi (`sql_mode`, isolation
 level, timeout statement dan lock, `search_path`) dipasang sekali saat pool
@@ -1236,6 +1242,32 @@ Berbeda dengan Laravel, pesannya mempertahankan placeholder `?` dan hanya
 baris pertama dari error driver, sehingga nilai binding (hash password,
 email) tidak masuk log; kata-kata database sendiri masih bisa menyebut
 nilai yang bentrok (`Duplicate entry` di MySQL, detail di PostgreSQL).
+
+Di MySQL dan MariaDB, `previous` dari error yang dikirim server adalah
+`MySQLServerException`, dengan nomor dari server di `errorCode`; error yang
+dimunculkan client wire itu sendiri adalah `MySQLClientException`
+(`MySQLProtocolException` untuk balasan yang tidak bisa dibacanya). Kelas
+ini diekspor oleh `package:daravel_mysql`. Sampai 1.28 kelas-kelas itu
+adalah kelas dari `package:mysql_dart`. Sejak 1.29.0 client itu menjadi
+bagian dari `daravel_mysql`, sehingga pengecekan yang ditulis dengan kelas
+mysql_dart, dengan `import 'package:mysql_dart/exception.dart'`, tidak lagi
+cocok: import kelasnya dari `package:daravel_mysql/daravel_mysql.dart`
+sebagai gantinya.
+
+<!-- include: packages/daravel_mysql/test/guide_examples_test.dart#mysql-error-code -->
+```dart
+try {
+  await DB.table('orders').insert(row);
+} on QueryException catch (e) {
+  if (e.previous case MySQLServerException(errorCode: 1452)) {
+    throw ValidationException.withMessages({
+      'customer_id': 'The selected customer id is invalid.',
+    });
+  }
+  rethrow;
+}
+```
+<!-- /include -->
 
 ## Mengulang transaksi
 

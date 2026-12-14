@@ -7,7 +7,6 @@ import 'dart:io';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel_mysql/daravel_mysql.dart';
-import 'package:mysql_dart/exception.dart';
 import 'package:test/test.dart';
 
 void main() {

@@ -401,6 +401,16 @@ void main() {
               (e) => '${e.previous.runtimeType}',
               'driver error',
               contains('MySQLServerException'),
+            )
+            // The class package:daravel_mysql exports (#758).
+            .having(
+              (e) => e.previous,
+              'previous',
+              isA<MySQLServerException>().having(
+                (e) => e.errorCode,
+                'errorCode',
+                1062,
+              ),
             ),
       ),
     );

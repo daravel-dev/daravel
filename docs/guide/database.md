@@ -21,6 +21,10 @@ unless `DB_TIMEZONE` is set (until 1.28.0 it was the server's): see
 columns, for a Laravel application on the same database and for an upgrade.
 MySQL 8.4 and MariaDB 11 run in CI on every commit.
 Every query is built by a grammar with bound values; identifiers are quoted.
+The driver speaks the wire protocol through mysql_dart 4.0.1, which
+`daravel_mysql` carries in its own code since 1.29.0 instead of depending
+on `package:mysql_dart`: see [Query errors](#query-errors) for the
+exception classes this changes.
 
 Laravel sets `sql_mode` on each MySQL connection from the connection's
 `'strict'` key (`true` in its default `config/database.php`). Daravel
@@ -31,7 +35,9 @@ a `NOT NULL` column then stores `''` or `0` instead of failing), and
 `DB_SQL_MODES` sets an explicit list. Match the Laravel application that
 shares the database. `DB_ISOLATION_LEVEL` sets the transaction isolation
 level, and `MySqlDriver(initCommands: [...], onConnectionOpen: ...)` runs
-anything else on each new connection.
+anything else on each new connection. The connection `onConnectionOpen`
+gets is the client's own `MySQLConnection`, which is not exported: leave
+the callback's parameter without a type (`(connection) async { ... }`).
 
 The settings Daravel puts on a connection (`sql_mode`, isolation level,
 statement and lock timeouts, `search_path`) are set once when the pool
@@ -1185,6 +1191,31 @@ Unlike Laravel's, the message keeps the `?` placeholders and only the first
 line of the driver's error, so binding values (a password hash, an email)
 stay out of logs; the database's own words may still name a conflicting
 value (MySQL's `Duplicate entry`, PostgreSQL's detail).
+
+On MySQL and MariaDB, the `previous` of an error the server sent is a
+`MySQLServerException`, with the server's number in `errorCode`; errors
+the wire client raises itself are `MySQLClientException`s
+(`MySQLProtocolException` for a reply it cannot read). These classes are
+exported by `package:daravel_mysql`. Until 1.28 they were the classes of
+`package:mysql_dart`. Since 1.29.0 the client is part of `daravel_mysql`,
+so a check written against mysql_dart's class, with
+`import 'package:mysql_dart/exception.dart'`, no longer matches: import
+the class from `package:daravel_mysql/daravel_mysql.dart` instead.
+
+<!-- include: packages/daravel_mysql/test/guide_examples_test.dart#mysql-error-code -->
+```dart
+try {
+  await DB.table('orders').insert(row);
+} on QueryException catch (e) {
+  if (e.previous case MySQLServerException(errorCode: 1452)) {
+    throw ValidationException.withMessages({
+      'customer_id': 'The selected customer id is invalid.',
+    });
+  }
+  rethrow;
+}
+```
+<!-- /include -->
 
 ## Retrying transactions
 
