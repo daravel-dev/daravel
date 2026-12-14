@@ -430,9 +430,10 @@ Over the last 90 seconds (300 to 600 offered a second):
 Below saturation the runs did not differ (no refusal, p99 28-31 ms, 4.8-5.0
 ms of CPU a request). With bursts of 100 and of 200 requests sent at once
 every 15 seconds on top of 100 a second (the burst of 200 took about 1.3 s
-to clear), the default refused none; `200ms` refused 202 and 172 requests
-in two runs with bursts of 200. A lower limit gives faster answers under overload
-and refuses sooner in a burst: set it when that is the trade you want.
+to clear), the default refused none; `200ms` refused 202 and 172 requests in
+two runs with bursts of 200. A lower limit gives faster answers under
+overload and refuses sooner in a burst: set it when that is the trade you
+want.
 
 - `HTTP_MAX_IN_FLIGHT=N` (`serve --max-in-flight=N`) caps the requests one
   worker handles at the same time. A slot is held until the response is
@@ -445,23 +446,24 @@ and refuses sooner in a burst: set it when that is the trade you want.
 - `HTTP_MAX_QUEUE_DELAY=500ms` (`serve --max-queue-delay=500ms`) refuses
   requests while the worker's event loop runs more than that late. A timer
   ticks every 5 ms and measures its own delay, smoothed over a few ticks;
-  that delay is how long a request has been waiting in the socket and
-  event queues before the engine sees it, whatever the handler does. This
-  is the limit that sees CPU-bound or SQLite work, which the in-flight
-  limit cannot. It also refuses while queries wait that long for a pooled
-  database connection (PostgreSQL, MySQL, MariaDB): a worker whose
-  handlers wait on the database keeps every request in flight while it
-  waits for one of `DB_POOL_SIZE` connections, and its event loop does not
-  fall behind, so that queue is measured where it forms. As CoDel does,
-  the waits are read over 100 ms intervals. The pool has a standing queue
-  when even the shortest wait was over the limit in two intervals in a
-  row, each with at least two waits. One query that got its connection
-  sooner means there is no such queue. So does one slow checkout alone,
-  such as a connection the pool had to open again: the wait includes the
-  connect. Only waits a pooled driver measured count; SQLite has no pool
-  and reports none. Measure its effect
-  under your own load (`bench/` scenario 12). Under a supervisor each
-  worker measures its own loop and pools, and with
+  that delay is how long a request has been waiting in the socket and event
+  queues before the engine sees it, whatever the handler does. This is the
+  limit that sees CPU-bound or SQLite work, which the in-flight limit
+  cannot. It also refuses while queries wait that long for a pooled database
+  connection (PostgreSQL, MySQL, MariaDB): a worker whose handlers wait on
+  the database keeps every request in flight while it waits for one of
+  `DB_POOL_SIZE` connections, and its event loop does not fall behind, so
+  that queue is measured where it forms. As CoDel does, the waits are read
+  over 100 ms intervals. The pool has a standing queue when even the
+  shortest wait was over the limit in two intervals in a row, each with at
+  least two waits. One query that got its connection sooner means there is
+  no such queue. So does one slow checkout alone, such as a connection the
+  pool had to open again: the wait includes the connect. Only waits a pooled
+  driver measured count; SQLite has no pool and reports none. Below about 20
+  checkouts a second per worker the pool-wait signal is not used (an
+  interval needs at least two waits); set `HTTP_MAX_IN_FLIGHT` to bound that
+  case. Measure its effect under your own load (`bench/` scenario 12). Under
+  a supervisor each worker measures its own loop and pools, and with
   `APP_PROCESSES` each process reads the same setting for its own workers:
   the limit is per worker, never added up.
 

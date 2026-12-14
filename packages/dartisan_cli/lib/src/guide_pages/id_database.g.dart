@@ -1198,10 +1198,11 @@ percobaan ada jeda acak 2 sampai 250 ms tanpa memegang koneksi, sehingga isolate
 yang bertabrakan tidak bertabrakan lagi. Clock test yang dibekukan langsung
 mengulang.
 
-`query.poolWait` pada `DB.listen` adalah waktu menunggu koneksi, terpisah dari
-`query.time`: nilai tinggi berarti pool terlalu kecil, bukan database yang lambat.
-Nilainya nol di dalam transaksi, yang memegang koneksinya sendiri, dan di SQLite;
-`query.poolWaitMeasured` bernilai true hanya bila driver ber-pool mengukurnya.
+`query.poolWait` pada `DB.listen` adalah waktu menunggu koneksi, terpisah
+dari `query.time`: nilai tinggi berarti pool terlalu kecil, bukan database
+yang lambat. Nilainya nol di dalam transaksi, yang memegang koneksinya
+sendiri, dan di SQLite; `query.poolWaitMeasured` bernilai true hanya bila
+driver ber-pool mengukurnya.
 
 ## Transaksi yang tertinggal terbuka
 

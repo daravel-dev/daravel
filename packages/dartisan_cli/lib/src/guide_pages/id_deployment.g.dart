@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/deployment.md`.
 const String pageIdDeployment =
-    r'''<!-- source: deployment.md sha256:34087f38ff96 -->
+    r'''<!-- source: deployment.md sha256:6e0d08e5a80f -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -455,10 +455,10 @@ ditawarkan per detik):
 | memori tertinggi, MiB | 352, 355 | 189, 195, 206 | 74 |
 
 Di bawah titik jenuh, run-run itu tidak berbeda (tidak ada penolakan, p99
-28-31 ms, CPU 4,8-5,0 ms per request). Dengan burst 100 dan 200 request
-yang dikirim sekaligus tiap 15 detik di atas 100 per detik (burst 200
-butuh sekitar 1,3 s untuk selesai), default tidak menolak satu pun;
-`200ms` menolak 202 dan 172 request di dua run dengan burst 200. Batas yang lebih
+28-31 ms, CPU 4,8-5,0 ms per request). Dengan burst 100 dan 200 request yang
+dikirim sekaligus tiap 15 detik di atas 100 per detik (burst 200 butuh
+sekitar 1,3 s untuk selesai), default tidak menolak satu pun; `200ms`
+menolak 202 dan 172 request di dua run dengan burst 200. Batas yang lebih
 rendah memberi jawaban lebih cepat saat kelebihan beban dan menolak lebih
 awal saat burst: set bila itu pertukaran yang Anda inginkan.
 
@@ -484,17 +484,19 @@ awal saat burst: set bila itu pertukaran yang Anda inginkan.
   `DB_POOL_SIZE` koneksi, dan event loop-nya tidak tertinggal, jadi antrean
   itu diukur di tempat ia terbentuk. Seperti CoDel, waktu tunggu dibaca per
   interval 100 ms. Pool punya antrean yang menetap bila waktu tunggu
-  terpendek pun di atas batas pada dua interval berturut-turut, masing-masing
-  dengan sedikitnya dua waktu tunggu. Satu query yang mendapat koneksinya
-  lebih cepat berarti tidak ada antrean seperti itu. Begitu pula satu
-  checkout lambat saja, misalnya koneksi yang harus dibuka ulang oleh pool:
-  waktu tunggunya termasuk connect. Hanya waktu tunggu yang diukur driver
-  ber-pool yang dihitung; SQLite tidak punya pool dan tidak melaporkannya.
-  Ukur efeknya di bawah beban Anda
-  sendiri (skenario 12 di `bench/`). Di bawah supervisor, tiap worker
-  mengukur loop dan pool-nya sendiri, dan dengan `APP_PROCESSES` tiap
-  proses membaca setelan yang sama untuk worker-nya sendiri: batasnya per
-  worker, tidak pernah dijumlahkan.
+  terpendek pun di atas batas pada dua interval berturut-turut,
+  masing-masing dengan sedikitnya dua waktu tunggu. Satu query yang mendapat
+  koneksinya lebih cepat berarti tidak ada antrean seperti itu. Begitu pula
+  satu checkout lambat saja, misalnya koneksi yang harus dibuka ulang oleh
+  pool: waktu tunggunya termasuk connect. Hanya waktu tunggu yang diukur
+  driver ber-pool yang dihitung; SQLite tidak punya pool dan tidak
+  melaporkannya. Di bawah sekitar 20 checkout per detik per worker, sinyal
+  waktu tunggu pool tidak dipakai (satu interval butuh sedikitnya dua waktu
+  tunggu); set `HTTP_MAX_IN_FLIGHT` untuk membatasi kasus itu. Ukur efeknya
+  di bawah beban Anda sendiri (skenario 12 di `bench/`). Di bawah
+  supervisor, tiap worker mengukur loop dan pool-nya sendiri, dan dengan
+  `APP_PROCESSES` tiap proses membaca setelan yang sama untuk worker-nya
+  sendiri: batasnya per worker, tidak pernah dijumlahkan.
 
 Worker berbagi port lewat `shared: true`, jadi kernel membagi *koneksi*,
 bukan request, ke worker: satu worker bisa penuh saat yang lain masih lega,
