@@ -210,7 +210,13 @@ final class StudentsImport
 void importRoutes(Router router) {
   router.post('/students/import', (request) async {
     final data = await request.validate({
-      'spreadsheet': Rules.required().file().mimes(['xlsx', 'csv']),
+      // mimes reads the content: csv for most comma CSVs, txt for others
+      // (semicolons, tabs, two columns, under three lines), none of these
+      // for a .xls. extensions reads the name.
+      'spreadsheet': Rules.required()
+          .file()
+          .mimes(['xlsx', 'csv', 'txt'])
+          .extensions(['xlsx', 'csv', 'tsv', 'txt']),
     });
     await Excel.import(StudentsImport(1), data.file('spreadsheet'));
     return {'message': 'Imported.'};
@@ -271,7 +277,10 @@ void webRoutes(Router router) {
   );
   router.post('/students/import', (request) async {
     final data = await request.validate({
-      'spreadsheet': Rules.required().file().mimes(['xlsx', 'csv']),
+      'spreadsheet': Rules.required()
+          .file()
+          .mimes(['xlsx', 'csv', 'txt'])
+          .extensions(['xlsx', 'csv', 'tsv', 'txt']),
     });
     await Excel.import(StudentsImport(1), data.file('spreadsheet'));
     return Response.noContent();
@@ -480,6 +489,47 @@ void main() {
       ])).assertJsonValidationErrors(['2.nisn']);
     });
 
+    test('accepts a two-column, two-line CSV upload, sniffed as txt', () async {
+      (await client.post(
+        '/students/import',
+        files: {
+          'spreadsheet': UploadedFile.fromBytes(
+            utf8.encode('NISN,Full Name\n0051234567,Siti\n'),
+            name: 'students.csv',
+          ),
+        },
+      )).assertOk();
+      expect(await app.run(() => Student.query().count()), 1);
+    });
+
+    test('refuses a legacy .xls upload by its content (#719)', () async {
+      // The OLE2 signature: what Excel 97-2003 saves, whatever the name.
+      final xls = Uint8List(512)
+        ..setAll(0, [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]);
+      for (final name in ['students.xls', 'students.xlsx', 'students.csv']) {
+        (await client.post(
+          '/students/import',
+          files: {'spreadsheet': UploadedFile.fromBytes(xls, name: name)},
+        )).assertJsonValidationErrors(['spreadsheet']);
+      }
+      expect(await app.run(() => Student.query().count()), 0);
+    });
+
+    test('refuses text of another name: .md, .xls (#719)', () async {
+      for (final name in ['students.md', 'students.xls']) {
+        (await client.post(
+          '/students/import',
+          files: {
+            'spreadsheet': UploadedFile.fromBytes(
+              utf8.encode('NISN,Full Name\n0051234567,Siti\n'),
+              name: name,
+            ),
+          },
+        )).assertJsonValidationErrors(['spreadsheet']);
+      }
+      expect(await app.run(() => Student.query().count()), 0);
+    });
+
     test('validates the upload first', () async {
       (await client.post(
         '/students/import',
@@ -494,6 +544,34 @@ void main() {
           ),
         },
       )).assertJsonValidationErrors(['spreadsheet']);
+    });
+
+    test('takes a CSV that sniffs as csv or as txt', () async {
+      final uploads = {
+        'students.csv': (
+          'NISN,Full Name,Average\n'
+              '0051234567,Siti,88.5\n'
+              '0051234568,"Budi, Jr.",\n',
+          'csv',
+        ),
+        'semicolons.csv': (
+          'NISN;Full Name;Average\n0051234569;Rina;90\n0051234570;Andi;\n',
+          'txt',
+        ),
+        'tabs.tsv': ('NISN\tFull Name\tAverage\n0051234571\tDewi\t75\n', 'txt'),
+      };
+      for (final MapEntry(key: name, value: (content, sniffed))
+          in uploads.entries) {
+        final file = UploadedFile.fromBytes(utf8.encode(content), name: name);
+        expect(file.extension, sniffed, reason: name);
+        (await client.post('/students/import', files: {'spreadsheet': file}))
+          ..assertOk()
+          ..assertJson({'message': 'Imported.'});
+      }
+      final names = await app.run(
+        () => Student.query().orderBy(Student.cols.nisn).pluck('name'),
+      );
+      expect(names, ['Siti', 'Budi, Jr.', 'Rina', 'Andi', 'Dewi']);
     });
   });
 

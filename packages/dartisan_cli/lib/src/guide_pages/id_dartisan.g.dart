@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/dartisan.md`.
 const String pageIdDartisan =
-    r'''<!-- source: dartisan.md sha256:c4c846a27d84 -->
+    r'''<!-- source: dartisan.md sha256:c696bce3cb56 -->
 # dartisan
 
 `dartisan` adalah `artisan`-nya Daravel. Pasang sekali, lalu pakai di proyek
@@ -125,7 +125,8 @@ sebelum pindah ke versi minor baru.
 | Command | Fungsinya |
 | :-- | :-- |
 | `queue:work [--queue] [--tries] [--max-time] [--memory] [--stop-when-empty]` | Memproses job; berhenti setelah job yang sedang berjalan saat `SIGTERM`; `--memory=128` menghentikannya (exit code 12) begitu memakai sebanyak itu MB |
-| `queue:failed`, `queue:retry`, `queue:forget`, `queue:flush` | Job yang gagal |
+| `queue:failed`, `queue:retry`, `queue:forget`, `queue:flush`, `queue:prune-failed [--hours=24]` | Job yang gagal; `queue:prune-failed` menghapus job yang gagal lebih dari `--hours` jam yang lalu ([Queue](background.md#memangkas-job-gagal-dan-batch)) |
+| `queue:prune-batches [--hours=24] [--unfinished=N] [--cancelled=N]` | Menghapus baris lama `job_batches` milik Laravel: batch yang sudah selesai, dan dengan opsinya batch yang belum selesai dan yang dibatalkan ([Queue](background.md#memangkas-job-gagal-dan-batch)) |
 | `queue:clear`, `queue:pause`, `queue:continue`, `queue:restart` | Kendali queue |
 | `schedule:work`, `schedule:run`, `schedule:list`, `schedule:clear-cache` | Scheduler; `schedule:clear-cache` melepas lock `withoutOverlapping` yang tertinggal |
 | `cache:clear [--locks]`, `cache:prune-expired [store]`, `storage:link`, `static:hash`, `coordinator:stats [--url] [--token] [--json]` | Cache (lock tetap ada kecuali dengan `--locks`; entri kedaluwarsa dari store `database` dan `file`, lihat [Cache](background.md#cache)), link storage publik, versi file statis ([Respons](responses.md#file-statis)), coordinator server yang sedang berjalan beserta saran ([Operasional](operations.md#yang-dipantau)) |
@@ -197,8 +198,9 @@ untuk command lain) di `.mcp.json`. Command yang berjalan lama (`serve`,
 `mcp:serve`, `tinker`, `queue:work`, `schedule:work`) tidak bisa dibuka.
 Dengan `APP_ENV=production`, command yang mengubah data atau deployment juga
 tidak bisa dibuka (`db:restore`, `db:transfer`, `db:replicate`,
-`queue:flush`, `queue:clear`, `key:generate`, `env:decrypt`,
-`env:encrypt`, `down`, `up`, dan daftar di luar production). Deskripsi tool
+`queue:flush`, `queue:prune-batches`, `queue:prune-failed`, `queue:clear`,
+`key:generate`, `env:decrypt`, `env:encrypt`, `down`, `up`, dan daftar di
+luar production). Deskripsi tool
 menyebut apa saja yang ditawarkan. Proses dartisan yang dijalankan
 `run_command` memeriksa lagi dengan konfigurasi yang ia boot sendiri,
 sehingga `.env` yang diubah ke production setelah server berjalan tetap

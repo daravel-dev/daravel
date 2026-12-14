@@ -190,7 +190,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `class UsersExport implements FromQuery, WithHeadings, WithMapping` | `final class UsersExport implements FromQuery, WithHeadings, WithMapping` | Laravel Excel 3.1's concerns; a query is read a chunk at a time and the file streamed. |
 | `return Excel::download(new UsersExport, 'users.xlsx')` | `return Excel.download(UsersExport(), 'users.xlsx')` |  |
 | `Excel::store(new UsersExport, 'users.xlsx', 's3')` | `await Excel.store(UsersExport(), 'users.xlsx', disk: 's3')` | **async** |
-| `Excel::import(new UsersImport, $request->file('file'))` | `await Excel.import(UsersImport(), (await request.file('file'))!)` | **async**; In one transaction; failures carry the sheet row. |
+| `Excel::import(new UsersImport, $request->file('file'))` | `await Excel.import(UsersImport(), (await request.file('file'))!)` | **async**; In one transaction; failures carry the sheet row. Reads .xlsx, .csv and .tsv: a .xls (BIFF8), which Laravel Excel reads, throws UnsupportedSpreadsheetFormatException. |
 | `class UsersImport implements ToModel, WithHeadingRow, WithValidation` | `final class UsersImport with WithHeadingRow implements ToModel, WithValidation` |  |
 | `$e->failures() (Maatwebsite\Excel\Validators\ValidationException)` | `e.failures (ExcelValidationException)` |  |
 | `Excel::toArray(new UsersImport, 'users.xlsx')` | `await Excel.toArray('users.xlsx', headingRow: true)` | **async** |
@@ -499,6 +499,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `Horizon::auth(fn ($request) => ...)` | `HorizonDashboard.auth((request) => ...)` | daravel_horizon: decides outside APP_ENV=local instead of the viewHorizon gate; a callback that throws denies, logged. |
 | `(none)` | `await (Queue.connection() as ReclaimableQueueDriver).reclaim('default', jobId)` | **async**; Daravel-only: a reserved job of a worker known to be gone is available again at once, attempts kept, instead of after retry_after. |
 | `(none)` | `worker.reassign(['high', 'default'])` | Daravel-only: a running worker polls other queues from its next job on (daravel_horizon auto-scaling). |
+| `php artisan queue:prune-batches --hours=48 --unfinished=72 --cancelled=72 / queue:prune-failed --hours=48` | `dartisan queue:prune-batches --hours=48 --unfinished=72 --cancelled=72 / queue:prune-failed --hours=48` | Laravel's options, defaults (24 hours), comparisons and output lines; the rows go 1,000 at a time. The hours are whole numbers from 0 to 876000 (100 years), digits only; any other value is a usage error. |
 | `php artisan queue:pause database:default / queue:continue` | `dartisan queue:pause database:default / queue:continue` |  |
 | `public $maxExceptions = 3;` | `int? get maxExceptions => 3;` |  |
 | `php artisan queue:work --memory=128` | `dartisan queue:work --memory=128` |  |
@@ -552,6 +553,8 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `(none)` | `Http.retry(5, backoff: Http.exponentialBackoff(), jitter: 0.2, honorRetryAfter: true)` | Daravel-only: exponential waits, jitter and Retry-After on 429/503. |
 | `Http::fake([...]) / Http::assertSent(...)` | `Http.fake({...}).assertSent(...)` |  |
 | `php artisan down --secret / up` | `dartisan down --secret / up` | Same storage/framework/down file; bypass cookie daravel_maintenance. |
+| `APP_MAINTENANCE_DRIVER=cache, APP_MAINTENANCE_STORE=redis` | `APP_MAINTENANCE_DRIVER=cache, APP_MAINTENANCE_STORE=redis` | Laravel's payload under illuminate:foundation:down, after CACHE_PREFIX, with no expiry; servers read it at most once a second, in the background after the first read, keep the last state when the store cannot be read, and answer as down before their first read. |
+| `app()->maintenanceMode()->active()` | `await app.maintenanceMode.active()` | **async**; FileBasedMaintenanceMode or CacheBasedMaintenanceMode. |
 | `Log::info($message, $context)` | `Log.info(message, context)` |  |
 | `Log::withContext([...])` | `Log.withContext({...})` |  |
 | `config('app.name')` | `Config.get<String>('app.name')` |  |

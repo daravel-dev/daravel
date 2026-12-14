@@ -39,7 +39,10 @@ void webRoutes(Router router) {
   );
   router.post('/students/import', (request) async {
     final data = await request.validate({
-      'spreadsheet': Rules.required().file().mimes(['xlsx', 'csv']),
+      'spreadsheet': Rules.required()
+          .file()
+          .mimes(['xlsx', 'csv', 'txt'])
+          .extensions(['xlsx', 'csv', 'tsv', 'txt']),
     });
     await Excel.import(StudentsImport(1), data.file('spreadsheet'));
     return Response.noContent();
