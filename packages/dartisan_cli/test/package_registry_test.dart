@@ -41,7 +41,7 @@ Future<void> main() async {
         final method = RegExp(r'\.(\w+)\(').firstMatch(call)![1]!;
         expect(code, contains('$method('), reason: call);
       }
-      for (final line in manifest.env) {
+      for (final line in [...manifest.envSet, ...manifest.env]) {
         final key = line.split('=').first;
         expect(
           code.contains("'$key'") || core.contains("'$key'"),

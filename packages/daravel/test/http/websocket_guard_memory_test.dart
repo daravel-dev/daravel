@@ -9,27 +9,8 @@ import 'dart:typed_data';
 
 import 'package:test/test.dart';
 
+import '../support/temp_directory.dart';
 import 'support/raw_ws_client.dart';
-
-/// Deletes [dir], trying again for a moment when the OS still holds a file
-/// of it (a process that was just killed). A directory that stays does not
-/// fail the run: one line names it.
-Future<void> deleteDirectory(Directory dir) async {
-  const attempts = 5;
-  for (var attempt = 1; attempt <= attempts; attempt++) {
-    try {
-      if (dir.existsSync()) {
-        dir.deleteSync(recursive: true);
-      }
-      return;
-    } on FileSystemException {
-      if (attempt < attempts) {
-        await Future<void>.delayed(const Duration(milliseconds: 200));
-      }
-    }
-  }
-  print('could not delete the temporary directory ${dir.path}');
-}
 
 /// The WebSocket guard keeps a server's memory bounded against clients that
 /// send without end or never read. The server runs in a process of its own
@@ -95,7 +76,7 @@ void main() {
     } finally {
       final dir = scratch;
       if (dir != null) {
-        await deleteDirectory(dir);
+        await deleteTempDirectory(dir);
       }
     }
   });

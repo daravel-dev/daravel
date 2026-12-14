@@ -241,11 +241,14 @@ Some APIs take only strings so far:
   of `increment` and `decrement` (a token's `name` is its string:
   `post.increment(Post.cols.views.name)`).
 - **On a model query:** the column of `whereIn`, `whereNotIn`, `whereNull`,
-  `whereNotNull`, `whereBetween`, `whereColumn`, `whereLike` and
-  `whereDate`/`whereYear`/`whereMonth`/`whereDay`. For the first five, pass a
-  typed condition to `where` instead: `inValues`, `notInValues`, `isNull()`,
-  `isNotNull()` and `between`. The column of `selectVector`,
-  `orderByVectorDistance` and `whereVectorSimilarTo` is a string too.
+  `whereNotNull`, `whereBetween`, `whereNotBetween`, `whereColumn`,
+  `whereLike`, `whereDate`/`whereYear`/`whereMonth`/`whereDay`,
+  `whereJsonContains` and `whereJsonLength`, the columns of `whereAny`,
+  `whereAll` and `whereNone`, and those of their `or…` forms. For the first
+  six, pass a typed condition to `where` (or `orWhere`) instead:
+  `inValues`, `notInValues`, `isNull()`, `isNotNull()`, `between` and
+  `notBetween`. The column of `selectVector`, `orderByVectorDistance` and
+  `whereVectorSimilarTo` is a string too.
 - **`DB.table(...)` queries** have no model, so no `cols`: their columns are
   strings, as in Laravel.
 - **Middleware that packages register** (`role`, `permission`, `session`,

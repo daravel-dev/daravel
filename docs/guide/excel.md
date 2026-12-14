@@ -153,8 +153,9 @@ final class StudentsImport
 void importRoutes(Router router) {
   router.post('/students/import', (request) async {
     final data = await request.validate({
-      // mimes reads the content (a CSV is txt, a .xls none of these),
-      // extensions the name.
+      // mimes reads the content: csv for most comma CSVs, txt for others
+      // (semicolons, tabs, two columns, under three lines), none of these
+      // for a .xls. extensions reads the name.
       'spreadsheet': Rules.required()
           .file()
           .mimes(['xlsx', 'csv', 'txt'])
@@ -170,13 +171,15 @@ void importRoutes(Router router) {
 The route validates the upload before reading it, as a Laravel
 controller would: without a file, or with a file whose content or name
 is of another type, the answer is a 422 on `spreadsheet`. `mimes` reads
-the type from the content, where Daravel finds plain text (`txt`) for a
-CSV, never `csv`, so the rule lists `txt` beside `csv`: `mimes:xlsx,csv`
-alone refuses a CSV. `extensions` reads the client's file name, so text
-named `.md` or `.xls` is refused too. A `.xls` workbook is refused
-whatever it is called (see [Formats](#formats)). A text file named
-`.xlsx` passes both rules and then fails when read, with a
-`ZipFormatException`.
+the type from the content, as PHP's `finfo` does: a CSV split by commas
+is usually `csv`; one split by semicolons or tabs, or of two columns or
+of fewer than three lines, is plain text (`txt`). The exact rule is
+under [File uploads](validation.md#file-uploads). The rule lists `txt`
+beside `csv`, since `mimes:xlsx,csv` alone refuses such a CSV.
+`extensions` reads the client's file name, so text named `.md` or `.xls`
+is refused too. A `.xls` workbook is refused whatever it is called (see
+[Formats](#formats)). A text file named `.xlsx` passes both rules and
+then fails when read, with a `ZipFormatException`.
 
 `WithHeadingRow` keys each row by the first row's cells, slugged with `_`
 (`Full Name` → `full_name`); an empty heading is keyed by its column index.

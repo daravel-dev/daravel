@@ -47,7 +47,7 @@ final class Role extends Model {
   static Future<Role> findByName(String name, {String? guard}) async {
     final guardName = guard ?? PermissionRegistrar.current.config.guard;
     return await _find(name, guardName) ??
-        (throw RoleDoesNotExist.named(name, guardName));
+        _missing(guardName, RoleDoesNotExist.named(name, guardName));
   }
 
   /// The role with [id]; throws [RoleDoesNotExist] without one.
@@ -57,7 +57,7 @@ final class Role extends Model {
             .where('id', id)
             .where('guard_name', guardName)
             .first() ??
-        (throw RoleDoesNotExist.withId(id, guardName));
+        _missing(guardName, RoleDoesNotExist.withId(id, guardName));
   }
 
   /// The role [name], created when missing.
@@ -185,7 +185,7 @@ final class Permission extends Model {
   static Future<Permission> findByName(String name, {String? guard}) async {
     final guardName = guard ?? PermissionRegistrar.current.config.guard;
     return await _find(name, guardName) ??
-        (throw PermissionDoesNotExist.named(name, guardName));
+        _missing(guardName, PermissionDoesNotExist.named(name, guardName));
   }
 
   /// The permission [name], created when missing.
@@ -221,4 +221,19 @@ final class Permission extends Model {
     await PermissionRegistrar.current.forgetCachedPermissions();
     return deleted;
   }
+}
+
+/// Throws [error], a role or permission of [guard] that does not exist,
+/// after starting [PermissionRegistrar.checkGuard] in the background when
+/// [guard] is the configured one: its warning says why every lookup of it
+/// fails. Without a registrar (no `withPermissions()`), it only throws.
+Never _missing(String guard, Object error) {
+  final PermissionRegistrar registrar;
+  try {
+    registrar = PermissionRegistrar.current;
+  } on Object {
+    throw error;
+  }
+  registrar.startGuardCheck(guard);
+  throw error;
 }

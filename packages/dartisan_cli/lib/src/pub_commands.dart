@@ -90,13 +90,30 @@ String addPathDependency(String pubspec, String package, String daravel) {
   return pubspec.replaceRange(section.end, section.end, entry);
 }
 
-/// [example] (`.env.example`) with a commented block for [manifest], once.
+/// [example] (`.env.example`) with a block for [manifest], once: its
+/// [PackageManifest.envSet] lines as settings, except those whose key
+/// [example] sets already (a second one would override it), then its
+/// [PackageManifest.env] lines commented.
 String addPackageEnv(String example, PackageManifest manifest) {
   final marker = '# ${manifest.title} (dartisan pub:add ${manifest.id})';
-  if (manifest.env.isEmpty || example.contains(marker)) {
+  if ((manifest.env.isEmpty && manifest.envSet.isEmpty) ||
+      example.contains(marker)) {
     return example;
   }
-  final block = [marker, for (final line in manifest.env) '# $line'].join('\n');
+  bool isSet(String line) {
+    final key = RegExp.escape(line.split('=').first.trim());
+    return RegExp(
+      '^[ \\t]*(export[ \\t]+)?$key[ \\t]*=',
+      multiLine: true,
+    ).hasMatch(example);
+  }
+
+  final block = [
+    marker,
+    for (final line in manifest.envSet)
+      if (!isSet(line)) line,
+    for (final line in manifest.env) '# $line',
+  ].join('\n');
   final base = example.isEmpty || example.endsWith('\n')
       ? example
       : '$example\n';

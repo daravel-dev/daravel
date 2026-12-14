@@ -2,99 +2,83 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
-import 'package:path/path.dart' as p;
 
 import '../../foundation/clock.dart';
+import '../../foundation/container.dart';
+import '../../foundation/detached.dart';
+import '../../foundation/glob.dart';
+import '../../foundation/maintenance_mode.dart';
+import '../../logging/logger.dart';
 import '../headers.dart';
 import '../http_exceptions.dart';
 import '../middleware.dart';
 import '../request.dart';
 import '../response.dart';
 
-/// Maintenance mode state in `storage/framework/down`, the file and JSON
-/// shape Laravel's `php artisan down` writes (`dartisan down` / `up`).
-final class MaintenanceMode {
-  /// The maintenance state in the file [path].
-  MaintenanceMode(this.path);
-
-  /// The `down` file of the application at [basePath].
-  factory MaintenanceMode.at(String basePath) =>
-      MaintenanceMode(p.join(basePath, 'storage', 'framework', 'down'));
-
-  /// The `down` file.
-  final String path;
-
-  /// Whether the application is down.
-  bool get active => File(path).existsSync();
-
-  /// The stored options, or `null` when the application is up.
-  Map<String, Object?>? read() {
-    try {
-      final decoded = jsonDecode(File(path).readAsStringSync());
-      return decoded is Map<String, Object?> ? decoded : <String, Object?>{};
-    } on PathNotFoundException {
-      return null;
-    } on FormatException {
-      return <String, Object?>{};
-    }
-  }
-
-  /// Takes the application down: [secret] lets visitors through with a
-  /// cookie, [retry] sets `Retry-After`, [refresh] the `Refresh` header,
-  /// [except] lists paths that stay up.
-  void activate({
-    String? secret,
-    int? retry,
-    int? refresh,
-    int status = 503,
-    List<String> except = const <String>[],
-  }) {
-    File(path)
-      ..parent.createSync(recursive: true)
-      ..writeAsStringSync(
-        jsonEncode(<String, Object?>{
-          'except': except,
-          'redirect': null,
-          'retry': retry,
-          'refresh': refresh,
-          'secret': secret,
-          'status': status,
-          'template': null,
-        }),
-      );
-  }
-
-  /// Returns whether the application was down.
-  bool deactivate() {
-    final file = File(path);
-    if (!file.existsSync()) {
-      return false;
-    }
-    file.deleteSync();
-    return true;
-  }
-}
-
 /// Answers 503 while the application is in maintenance mode, like Laravel's
 /// `PreventRequestsDuringMaintenance`.
 ///
-/// Health routes and [except] paths stay available. Visiting `/<secret>`
-/// sets a `daravel_maintenance` bypass cookie (an HMAC of its expiry with
-/// the secret, valid for 12 hours, as Laravel's) and redirects to `/`. The
-/// `down` file is checked at most once a second, so requests stay cheap.
+/// Health routes and [except] paths stay available, and so do the paths of
+/// the payload's `except`, matched as Laravel's maintenance stub matches
+/// them: without the slashes around them, `*` standing for any text.
+/// Visiting `/<secret>` sets a `daravel_maintenance` bypass cookie (an HMAC
+/// of its expiry with the secret, valid for 12 hours, as Laravel's) and
+/// redirects to `/`. The maintenance state is read at most once every
+/// [checkInterval] (a second), so requests stay cheap: a `down` on another
+/// machine is noticed within it.
+///
+/// A [driver] other than the `down` file (a cache store) is read in the
+/// background once its state is known: requests are answered from the
+/// state read last and never wait for the store. Only the first read is
+/// waited for. When the store cannot be read, the state read last is
+/// kept, so an outage neither brings a site that is down back up nor takes
+/// a site that is up down. Before any read has succeeded, the application
+/// answers as down (503, with only the health routes and [except] open:
+/// the payload's `except` and secret are not known yet), so a server that
+/// starts during an outage fails closed. The first failure is logged as an
+/// error, and the read that succeeds after it as a notice. Laravel's
+/// middleware reads the store on every request and lets the error fail
+/// that request. The `down` file is read in place, as before: it is always
+/// known, and an error reading it fails the request.
 final class PreventRequestsDuringMaintenance implements Middleware {
-  /// Answers 503 while [mode] is active.
+  /// Answers 503 while the `down` file [mode] exists.
   PreventRequestsDuringMaintenance(
-    this.mode, {
+    MaintenanceMode mode, {
+    Set<String> except = const <String>{},
+    Duration checkInterval = const Duration(seconds: 1),
+  }) : this.using(
+         FileBasedMaintenanceMode(mode),
+         except: except,
+         checkInterval: checkInterval,
+       );
+
+  /// Answers 503 while [driver] is active.
+  PreventRequestsDuringMaintenance.using(
+    this.driver, {
     this._except = const <String>{},
     this.checkInterval = const Duration(seconds: 1),
-  });
+  }) : _file = switch (driver) {
+         FileBasedMaintenanceMode(:final file) => file,
+         _ => null,
+       };
 
-  /// The maintenance state checked.
-  final MaintenanceMode mode;
+  /// Where the maintenance state is read.
+  final MaintenanceModeDriver driver;
+
+  final MaintenanceMode? _file;
+
+  /// The `down` file checked; a [StateError] when [driver] is not a
+  /// [FileBasedMaintenanceMode].
+  MaintenanceMode get mode =>
+      _file ??
+      (throw StateError(
+        'This middleware reads a ${driver.runtimeType}, not a down file: '
+        'use driver.',
+      ));
+
   final Set<String> _except;
 
-  /// How often the `down` file is checked.
+  /// How often the maintenance state is read.
   final Duration checkInterval;
 
   /// The bypass cookie's name.
@@ -102,25 +86,112 @@ final class PreventRequestsDuringMaintenance implements Middleware {
 
   final Stopwatch _sinceCheck = Stopwatch();
   Map<String, Object?>? _state;
+  Future<void>? _reading;
+  bool _known = false;
+  bool _attempted = false;
+  bool _failing = false;
 
-  Map<String, Object?>? _current() {
-    if (!_sinceCheck.isRunning || _sinceCheck.elapsed >= checkInterval) {
-      _state = mode.read();
-      _sinceCheck
-        ..reset()
-        ..start();
+  /// The state answered with before any read succeeded: down, defaults.
+  static const Map<String, Object?> _unknown = <String, Object?>{};
+
+  bool get _due =>
+      !_sinceCheck.isRunning || _sinceCheck.elapsed >= checkInterval;
+
+  void _checked() => _sinceCheck
+    ..reset()
+    ..start();
+
+  /// Reads [driver] once and keeps what it read. It never fails: a driver
+  /// that fails keeps the state read last, and a logger that fails is
+  /// ignored.
+  Future<void> _read() async {
+    try {
+      final state = await driver.read();
+      _state = state;
+      _known = true;
+      if (_failing) {
+        _failing = false;
+        _log(
+          (logger) => logger.notice(
+            'Maintenance mode: the ${driver.runtimeType} can be read again; '
+            'the application is ${state == null ? 'up' : 'down'}.',
+          ),
+        );
+      }
+    } on Object catch (error, stack) {
+      if (!_failing) {
+        _failing = true;
+        _log(
+          (logger) => logger.error(
+            'Maintenance mode: the ${driver.runtimeType} could not be read; '
+            'the application ${switch ((_known, _state)) {
+              (false, _) => 'answers as down until it can be read',
+              (true, null) => 'stays up until it can be read',
+              (true, _) => 'stays down until it can be read',
+            }}.',
+            error: error,
+            stackTrace: stack,
+          ),
+        );
+      }
+    } finally {
+      _attempted = true;
+      _checked();
     }
-    return _state;
+  }
+
+  /// Writes to the application's logger, if there is one; a logger that
+  /// fails is ignored, so that [_read] never fails.
+  static void _log(void Function(Logger logger) write) {
+    try {
+      final logger = Container.currentOrNull?.tryMake<Logger>();
+      if (logger != null) {
+        write(logger);
+      }
+    } on Object {
+      // Nowhere to report it: the state is kept as it is.
+    }
   }
 
   @override
   Future<Response> handle(Request request, Next next) {
-    final state = _current();
+    final file = _file;
+    if (file != null) {
+      if (_due) {
+        _state = file.read();
+        _checked();
+      }
+      return _answer(_state, request, next);
+    }
+    if (_due) {
+      // One read shared by every request: detached, so it runs with the
+      // application's container and nothing of the request that starts it
+      // (its scope, its transaction, its query capture). Cleared by a
+      // callback, which runs after the assignment even when the read fails
+      // at once.
+      _reading ??= runDetachedAsync(
+        () => _read().whenComplete(() => _reading = null),
+        name: 'maintenance mode read',
+      ).value;
+    }
+    final reading = _reading;
+    if (!_attempted && reading != null) {
+      return reading.then((_) => _answer(_current, request, next));
+    }
+    return _answer(_current, request, next);
+  }
+
+  Map<String, Object?>? get _current => _known ? _state : _unknown;
+
+  Future<Response> _answer(
+    Map<String, Object?>? state,
+    Request request,
+    Next next,
+  ) {
     if (state == null || _except.contains(request.path)) {
       return next(request);
     }
-    final except = state['except'];
-    if (except is List && except.contains(request.path)) {
+    if (_excepted(state['except'], request.path)) {
       return next(request);
     }
     final secret = state['secret'];
@@ -134,18 +205,74 @@ final class PreventRequestsDuringMaintenance implements Middleware {
         return next(request);
       }
     }
-    final retry = state['retry'];
-    final refresh = state['refresh'];
+    final retry = retryAfter(state['retry']);
+    final refresh = refreshAfter(state['refresh']);
     return Future.error(
       HttpException(
         state['status'] is int ? state['status']! as int : 503,
         'Service Unavailable',
-        headers: <String, String>{
-          if (retry is int) 'retry-after': '$retry',
-          if (refresh is int) 'refresh': '$refresh',
-        },
+        headers: <String, String>{'retry-after': ?retry, 'refresh': ?refresh},
       ),
     );
+  }
+
+  /// Whether [path] is in the payload's [except], as Laravel's maintenance
+  /// stub decides: both without the slashes around them (`/` stays `/`),
+  /// the path percent-decoded, and equal or matching with `*` as any text.
+  static bool _excepted(Object? except, String path) {
+    if (except is! List) {
+      return false;
+    }
+    String trim(String value) =>
+        value == '/' ? value : value.replaceAll(RegExp(r'^/+|/+$'), '');
+    var uri = trim(path);
+    try {
+      uri = Uri.decodeComponent(uri);
+    } on ArgumentError {
+      // Laravel's rawurldecode keeps a malformed sequence as it is.
+    } on FormatException {
+      // As above.
+    }
+    for (final entry in except) {
+      if (entry is String && globMatches(trim(entry), uri)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static final RegExp _digits = RegExp(r'^[0-9]+$');
+
+  /// The `Retry-After` value of a payload's `retry`, or null: a whole
+  /// number, digits as text, or an HTTP date as text (Laravel's `down
+  /// --retry` writes a number or an RFC 7231 date). Any other value, a text
+  /// with a line break among them, gives no header.
+  static String? retryAfter(Object? retry) => switch (retry) {
+    final int seconds => '$seconds',
+    final String text when _digits.hasMatch(text) => text,
+    final String text when _isHttpDate(text) => text,
+    _ => null,
+  };
+
+  /// The `Refresh` value of a payload's `refresh`, or null: a whole number
+  /// or digits as text (Laravel's `down --refresh=15` stores `"15"`).
+  static String? refreshAfter(Object? refresh) => switch (refresh) {
+    final int seconds => '$seconds',
+    final String text when _digits.hasMatch(text) => text,
+    _ => null,
+  };
+
+  static bool _isHttpDate(String text) {
+    if (text.contains(RegExp(r'[\x00-\x1f\x7f]'))) {
+      return false;
+    }
+    try {
+      HttpDate.parse(text);
+      return true;
+    } on Exception {
+      // dart:io's HttpException, or a FormatException.
+      return false;
+    }
   }
 
   /// A `Set-Cookie` value granting access for 12 hours.
