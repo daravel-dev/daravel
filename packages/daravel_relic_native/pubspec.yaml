@@ -20,6 +20,7 @@ resolution: workspace
 
 dependencies:
   daravel: ^1.28.2
+  ffi: ^2.1.0
   meta: ^1.16.0
   # Below 2.1: relic_native 2.1 links more into its native library (zlib,
   # AWS-LC's libssl, perhaps libc++), so THIRD_PARTY_NOTICES.md must be
