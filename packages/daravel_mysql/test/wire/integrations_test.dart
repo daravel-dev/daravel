@@ -6,6 +6,9 @@
 // in packages/daravel_mysql/lib/src/wire/VENDORED.md.
 // @dart=3.6
 
+@Tags(['integration'])
+library;
+
 import 'dart:typed_data';
 import 'package:daravel_mysql/src/wire/mysql_dart.dart';
 import 'package:test/test.dart';
@@ -13,6 +16,7 @@ import 'package:test/test.dart';
 import 'test_config.dart';
 
 void main() {
+  if (skipWithoutServer()) return;
   MySQLConnection? conn;
 
   setUpAll(() async {
@@ -206,7 +210,7 @@ void main() {
     final stmtId = await conn!.prepare('SELECT LAST_INSERT_ID() AS id');
     final idResult = await stmtId.execute([]);
     expect(idResult.numOfRows, greaterThan(0));
-    final insertedId = int.tryParse(idResult.rows.first.colAt(0)!);
+    final insertedId = int.tryParse(idResult.rows.first.colAt(0)! as String);
     await stmtId.deallocate();
 
     // Valida os valores inseridos
@@ -226,9 +230,9 @@ void main() {
     expect(row.colAt(3), isNotNull);
     expect(row.colAt(4), equals('0'));
     expect(row.colAt(5), equals('99.99'));
-    expect(double.parse(row.colAt(6)!), closeTo(1.23, 0.001));
-    expect(double.parse(row.colAt(7)!), closeTo(4.56, 0.001));
-    expect(row.colAt(8)?.substring(0, 10), equals('2023-06-15'));
+    expect(double.parse(row.colAt(6)! as String), closeTo(1.23, 0.001));
+    expect(double.parse(row.colAt(7)! as String), closeTo(4.56, 0.001));
+    expect((row.colAt(8) as String?)?.substring(0, 10), equals('2023-06-15'));
     expect(row.colAt(9), startsWith('12:34:56'));
     expect(row.colAt(10), equals('2023'));
 

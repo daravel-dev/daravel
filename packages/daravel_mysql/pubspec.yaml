@@ -20,7 +20,6 @@ resolution: workspace
 
 dependencies:
   daravel: ^1.28.2
-  mysql_dart: ^4.0.1
 
 dev_dependencies:
   test: ^1.33.0

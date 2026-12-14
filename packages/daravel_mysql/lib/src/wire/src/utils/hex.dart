@@ -6,7 +6,7 @@
 // in packages/daravel_mysql/lib/src/wire/VENDORED.md.
 // @dart=3.6
 
-library hex;
+library;
 
 import 'dart:convert';
 import 'dart:typed_data';

@@ -111,7 +111,7 @@ class MySQLConnectionPool {
     required this.host,
     required this.port,
     required this.userName,
-    required password,
+    required String password,
     required this.maxConnections,
     this.databaseName,
     this.secure = true,
@@ -232,7 +232,7 @@ class MySQLConnectionPool {
         if (!_shouldRetry(e, attempt)) {
           rethrow;
         }
-        await Future.delayed(_retryDelay(attempt));
+        await Future<void>.delayed(_retryDelay(attempt));
       }
     }
   }

@@ -6,12 +6,16 @@
 // in packages/daravel_mysql/lib/src/wire/VENDORED.md.
 // @dart=3.6
 
+@Tags(['integration'])
+library;
+
 import 'package:test/test.dart';
 
 import 'test_config.dart';
 import 'package:daravel_mysql/src/wire/mysql_dart.dart';
 
 void main() {
+  if (skipWithoutServer()) return;
   late MySQLConnection connection;
 
   setUpAll(() async {

@@ -6,6 +6,9 @@
 // in packages/daravel_mysql/lib/src/wire/VENDORED.md.
 // @dart=3.6
 
+@Tags(['integration'])
+library;
+
 // Concurrent callers of one MySQLConnection: commands wait for their turn
 // instead of failing with "connection is busy", and commands from outside a
 // transactional() callback wait for it to end instead of running inside it.
@@ -35,10 +38,11 @@ Future<List<String>> _names(MySQLConnection c) async => [
       for (final row
           in (await c.execute('select name from mysql_dart_queue order by id'))
               .rows)
-        row.colByName('name')!,
+        row.colByName('name')! as String,
     ];
 
 void main() {
+  if (skipWithoutServer()) return;
   late MySQLConnection conn;
 
   setUp(() async {

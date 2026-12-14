@@ -170,7 +170,7 @@ class MySQLPacketInitialHandshake extends MySQLPacketPayload {
     Uint8List? authPluginDataPart2;
     if (capabilityFlags & mysqlCapFlagClientSecureConnection != 0) {
       // O comprimento é o máximo entre 13 e (authPluginDataLength - 8)
-      int length = max(13, authPluginDataLength - 8);
+      final int length = max(13, authPluginDataLength - 8);
       if (buffer.length - offset < length) {
         throw MySQLProtocolException(
           'Truncated MySQLPacketInitialHandshake: insufficient bytes for '

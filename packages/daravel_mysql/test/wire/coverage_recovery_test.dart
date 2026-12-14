@@ -5,6 +5,10 @@
 // packages/daravel_mysql/THIRD_PARTY_NOTICES.md. Local changes are listed
 // in packages/daravel_mysql/lib/src/wire/VENDORED.md.
 // @dart=3.6
+// ignore_for_file: cancel_subscriptions
+
+@Tags(['integration'])
+library;
 
 // Errors and recovery: server errors inside result sets, query timeouts,
 // cancelled streams, connections killed by the server (with commands in
@@ -83,6 +87,7 @@ const _digits = '(select 0 n union all select 1 union all select 2 '
     'union all select 9)';
 
 void main() {
+  if (skipWithoutServer()) return;
   late MySQLConnection conn;
   late MySQLConnection admin;
 

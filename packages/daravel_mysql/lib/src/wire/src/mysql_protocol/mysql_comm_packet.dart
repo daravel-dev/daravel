@@ -275,9 +275,9 @@ class MySQLPacketCommStmtExecute extends MySQLPacketPayload {
       case mysqlColumnTypeDate:
       case mysqlColumnTypeDateTime:
       case mysqlColumnTypeTimestamp:
-        return _encodedDateTimeLength(param);
+        return _encodedDateTimeLength(param as DateTime);
       case mysqlColumnTypeTime:
-        return _encodedTimeLength(param);
+        return _encodedTimeLength(param as DateTime);
       case mysqlColumnTypeString:
       case mysqlColumnTypeVarString:
       case mysqlColumnTypeVarChar:

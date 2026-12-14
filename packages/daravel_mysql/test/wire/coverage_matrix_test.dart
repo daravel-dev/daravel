@@ -6,6 +6,9 @@
 // in packages/daravel_mysql/lib/src/wire/VENDORED.md.
 // @dart=3.6
 
+@Tags(['integration'])
+library;
+
 // Every entry point (text, named/positional parameters, prepare, iterable
 // result sets, pool, transactional) against every kind of statement. After
 // each one the NEXT command on the same connection must get its own reply:
@@ -205,6 +208,7 @@ Future<void> _resetTable(MySQLConnection c) async {
 }
 
 void main() {
+  if (skipWithoutServer()) return;
   late MySQLConnection conn;
   late MySQLConnectionPool pool;
 
@@ -377,7 +381,7 @@ void main() {
         [
           {'v': 3, 'w': 6}
         ],
-        [], // the CALL's own OK
+        <Object?>[], // the CALL's own OK
       ]);
       expect(await echoConn(11), 11);
 
@@ -390,7 +394,7 @@ void main() {
           {'v': 2},
           {'v': 3}
         ],
-        [],
+        <Object?>[],
       ]);
       expect(await echoConn(12), 12);
     });

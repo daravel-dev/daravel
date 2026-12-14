@@ -6,6 +6,9 @@
 // in packages/daravel_mysql/lib/src/wire/VENDORED.md.
 // @dart=3.6
 
+@Tags(['integration'])
+library;
+
 // Regression tests for 3.0.1: errors inside a result set, client-side
 // parameter failures, query timeouts, named-parameter parsing, UNSIGNED
 // integers, _bin text columns, transactional() and close() after the server
@@ -37,6 +40,7 @@ Future<Map<String, dynamic>> _row(MySQLConnection c, String sql,
     (await c.execute(sql, params)).rows.single.typedAssoc();
 
 void main() {
+  if (skipWithoutServer()) return;
   late MySQLConnection conn;
 
   setUp(() async => conn = await _open());

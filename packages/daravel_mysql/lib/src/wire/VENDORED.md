@@ -12,7 +12,10 @@ This directory is the MySQL and MariaDB wire-protocol client of
   original work (<https://github.com/zim32/mysql.dart>) BSD, Copyright 2022
   Georgiy Uvarov. The full text is in `../../../THIRD_PARTY_NOTICES.md`
   (`packages/daravel_mysql/THIRD_PARTY_NOTICES.md`).
-- **Not public API:** nothing here is exported by `package:daravel_mysql`.
+- **Not public API,** except the four exception classes of `exception.dart`
+  (`MySQLException`, `MySQLServerException`, `MySQLClientException`,
+  `MySQLProtocolException`), which `package:daravel_mysql` exports: they
+  reach applications as the `previous` of a `QueryException`.
 
 ## Layout
 
@@ -64,3 +67,83 @@ differs from 4.0.1.
 
 The fixtures under `test/wire/fixtures/` are JSON and have no header; they
 are unchanged.
+
+### Library (`lib/src/wire/`)
+
+None of these changes what the code does: each cast below is the one the
+compiler inserted implicitly before, and the type arguments are the ones
+inference chose or a `void` the value is never read through.
+
+| File | Change | Why |
+| :-- | :-- | :-- |
+| `src/mysql_client/connection.dart` | `// ignore_for_file: close_sinks` in the header | The lint's three findings are false positives: the `RawSocketAdapter` becomes the connection's socket, which `close()` and `_forceClose()` destroy, and the two result-set `StreamController`s are closed through their `_sink`, which the reading loop keeps as `sink` and closes. |
+| `src/mysql_client/connection.dart` | `ResultSetRow.typedColAt`: `unrepresentableDate(value as Object)` | `strict-casts`: `value` is `dynamic` and known to be non-null there. |
+| `src/mysql_client/pool.dart` | `MySQLConnectionPool({required String password, ...})` (was untyped) | `strict-inference`; the field it initialises, `_password`, is a `String`, so a non-`String` failed at run time before and fails to compile now. |
+| `src/mysql_client/pool.dart` | `Future<void>.delayed(...)` in the retry loop | `strict-inference`; the result is only awaited. |
+| `src/mysql_protocol/mysql_comm_packet.dart` | `_encodedDateTimeLength(param as DateTime)`, `_encodedTimeLength(param as DateTime)` | `strict-casts`: `param` is `dynamic`; the code that writes the same value casts it to `DateTime` too. |
+| `src/mysql_protocol/packet/packet_initial_handshake.dart` | `final int length = max(...)` (was `int`) | `prefer_final_locals` |
+| `src/utils/hex.dart` | `library;` (was `library hex;`) | `unnecessary_library_name` |
+| `src/mysql_protocol/packet/packet_empty_payload.dart` | one line wrapped by `dart format` | Upstream's file is not formatted. |
+
+### Tests (`test/wire/`)
+
+- `test_config.dart`: the server comes from Daravel's integration
+  variables instead of upstream's `MYSQL_HOST`, `MYSQL_PORT`,
+  `MYSQL_USER`, `MYSQL_PASSWORD`, `MYSQL_DATABASE` and `MYSQL_CA_CERT`:
+  `DARAVEL_TEST_MYSQL_TLS` with the CA in `DARAVEL_TEST_MYSQL_TLS_CA` (both
+  set, as in CI) over TLS with the certificate verified, otherwise
+  `DARAVEL_TEST_MYSQL` without TLS (`MYSQL_SECURE=true` turns TLS on). New
+  `skipWithoutServer()`; `MYSQL_RESTART_COMMAND` is read as before.
+  Without TLS, `skipWithoutServer()` also registers a `setUpAll` that
+  opens one connection with `allowPublicKeyRetrieval: true`: MySQL 8's
+  `caching_sha2_password` accepts the tests' plain connections only once
+  the server has cached the user's hash (upstream's CI runs MySQL 8 and 9
+  over TLS, so its cache is always warm), and a fresh server or
+  `FLUSH PRIVILEGES` has none.
+- The eleven files that need a server (`concurrency`,
+  `coverage_matrix`, `coverage_recovery`, `coverage_types`,
+  `idle_disconnect`, `integrations`, `multi_statement`,
+  `mysql_connection`, `mysql_features`, `pool`, `regression_protocol`)
+  are `@Tags(['integration'])` and start `main()` with
+  `if (skipWithoutServer()) return;`. `tls_security_test.dart` is tagged
+  too; its last group needs the server and is skipped without TLS, as
+  upstream's is; the other groups start their own servers.
+- `mysql_features_test.dart`, "Auth: mysql_native_password": the current
+  user is expected to contain `mysqlTestUser` (was the literal `'dart'`,
+  upstream's CI user).
+- `fuzz_decoders_test.dart`, `protocol_faults_test.dart`: the fixtures are
+  read from `test/wire/fixtures`; the fuzz report names the first frame in
+  `package:daravel_mysql/src/wire/` (was `package:mysql_dart/`); the JSON
+  exchanges are read through `.cast<Map<String, dynamic>>()`
+  (`avoid_dynamic_calls`).
+- `strict-casts`, `strict-inference` and `strict-raw-types` (Daravel's
+  analyzer modes): `as String` / `as String?` on `colAt`/`colByName`
+  values (`dynamic`) in `concurrency`, `integrations`, `multi_statement`,
+  `mysql_features`, `pool` and `test_config`; `<Object?>[]` for two empty
+  expected lists in `coverage_matrix`; `<Future<dynamic>>[]` in
+  `mysql_features`; `Future<void>.delayed` in `pool`.
+- `prefer_final_locals`: `final` added by `dart fix` in
+  `column_type_test.dart` (7) and `mysql_packet_test.dart` (24).
+- `// ignore_for_file: cancel_subscriptions` in
+  `coverage_recovery_test.dart` and
+  `// ignore_for_file: cancel_subscriptions, close_sinks` in
+  `tls_security_test.dart`: the subscriptions and sockets the lints name
+  are the test's own: the sockets are destroyed by the test, and the
+  subscriptions end with their stream; making the lints pass would mean
+  restructuring the tests.
+- `dart format`: lines of `multi_statement_test.dart` and `pool_test.dart`
+  that upstream left unformatted, and, after the edits above, the lines
+  they lengthened in `protocol_faults_test.dart`,
+  `fuzz_decoders_test.dart`, `mysql_packet_test.dart` and
+  `mysql_features_test.dart`.
+
+## Analyzer and format
+
+The copy is analyzed like the rest of the workspace (`dart analyze
+--fatal-infos` with the root `analysis_options.yaml`): no directory is
+excluded, and the only suppressions added are the `ignore_for_file` lines
+above (upstream's own two `// ignore:` lines, in
+`src/mysql_client/raw_socket_adapter.dart` and `mysql_features_test.dart`,
+are kept).
+`// @dart=3.6` keeps `dart format` on upstream's short style, which the
+formatter uses for language versions below 3.7.

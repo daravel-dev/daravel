@@ -265,7 +265,7 @@ void main() {
     () {
       final sqlType = MySQLColumnType.create(mysqlColumnTypeTimestamp);
 
-      dynamic result =
+      final dynamic result =
           sqlType.convertStringValueToProvidedType<String>('123451234');
       expect(result, '123451234');
 
@@ -293,7 +293,7 @@ void main() {
     () {
       final sqlType = MySQLColumnType.create(mysqlColumnTypeDate);
 
-      dynamic result =
+      final dynamic result =
           sqlType.convertStringValueToProvidedType<String>('2022-01-02');
       expect(result, '2022-01-02');
 
@@ -321,7 +321,7 @@ void main() {
     () {
       final sqlType = MySQLColumnType.create(mysqlColumnTypeDate);
 
-      dynamic result =
+      final dynamic result =
           sqlType.convertStringValueToProvidedType<String>('02:00:34');
       expect(result, '02:00:34');
 
@@ -349,11 +349,11 @@ void main() {
     () {
       final sqlType = MySQLColumnType.create(mysqlColumnTypeDate);
 
-      dynamic result = sqlType
+      final dynamic result = sqlType
           .convertStringValueToProvidedType<String>('2022-01-05 02:00:34');
       expect(result, '2022-01-05 02:00:34');
 
-      dynamic resultAsDate = sqlType
+      final dynamic resultAsDate = sqlType
           .convertStringValueToProvidedType<DateTime>('2022-01-05 02:00:34');
       expect(resultAsDate, DateTime.parse('2022-01-05 02:00:34'));
 
@@ -506,7 +506,7 @@ void main() {
     () {
       final sqlType = MySQLColumnType.create(mysqlColumnTypeEnum);
 
-      dynamic result =
+      final dynamic result =
           sqlType.convertStringValueToProvidedType<String>('process');
       expect(result, 'process');
 
@@ -534,7 +534,7 @@ void main() {
     () {
       final sqlType = MySQLColumnType.create(mysqlColumnTypeSet);
 
-      dynamic result =
+      final dynamic result =
           sqlType.convertStringValueToProvidedType<String>('process');
       expect(result, 'process');
 

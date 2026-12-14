@@ -6,6 +6,9 @@
 // in packages/daravel_mysql/lib/src/wire/VENDORED.md.
 // @dart=3.6
 
+@Tags(['integration'])
+library;
+
 import 'dart:async';
 import 'dart:io';
 import 'dart:math';
@@ -59,6 +62,7 @@ Future<void> dropTemporaryTables(
 }
 
 void main() {
+  if (skipWithoutServer()) return;
   late MySQLConnectionPool pool;
 
   setUpAll(() async {
@@ -248,7 +252,7 @@ void main() {
         return res.rows.first.colByName('cid');
       });
 
-      await Future.delayed(const Duration(milliseconds: 5));
+      await Future<void>.delayed(const Duration(milliseconds: 5));
 
       final secondId = await recyclingPool.withConnection((conn) async {
         final res = await conn.execute('SELECT CONNECTION_ID() AS cid');
@@ -315,7 +319,7 @@ void main() {
         concurrentConnections++;
         maxObserved = max(maxObserved, concurrentConnections);
         // Mantém a conexão ocupada por um curto período para forçar espera nas demais tarefas.
-        await Future.delayed(const Duration(milliseconds: 150));
+        await Future<void>.delayed(const Duration(milliseconds: 150));
         concurrentConnections--;
       });
     }
@@ -355,8 +359,8 @@ void main() {
     );
 
     try {
-      final first = Future.sync(() =>
-          singlePool.withConnection((conn) => conn.execute('SELECT 1')));
+      final first = Future.sync(
+          () => singlePool.withConnection((conn) => conn.execute('SELECT 1')));
       await Future<void>.delayed(const Duration(milliseconds: 50));
       final waiting = Future.sync(() => singlePool.withConnection((conn) async {
             final result = await conn.execute('SELECT 2 AS v');
@@ -573,7 +577,7 @@ void main() {
             recoveredConnectionId =
                 await restartPool.withConnection((conn) async {
               final res = await conn.execute('SELECT CONNECTION_ID() AS cid');
-              return res.rows.first.colByName('cid');
+              return res.rows.first.colByName('cid') as String?;
             });
             break;
           } catch (_) {

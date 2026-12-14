@@ -6,6 +6,9 @@
 // in packages/daravel_mysql/lib/src/wire/VENDORED.md.
 // @dart=3.6
 
+@Tags(['integration'])
+library;
+
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -25,6 +28,7 @@ import 'package:daravel_mysql/src/wire/mysql_dart.dart';
 // ssl_key="C:/Program Files/MariaDB 10.11/ssl/server-key.pem"
 
 void main() {
+  if (skipWithoutServer()) return;
   late MySQLConnection connection;
 
   setUpAll(() async {
@@ -63,7 +67,7 @@ void main() {
     expect(result.numOfRows, greaterThan(0));
     final row = result.rows.first;
     final assoc = row.assoc();
-    expect(assoc['user'], contains('dart'));
+    expect(assoc['user'], contains(mysqlTestUser));
   });
 
   test('Connection pool: Query via pool', () async {
@@ -267,8 +271,9 @@ void main() {
     final result = await connection
         .execute("SELECT id, float_val, date_val FROM typed_test");
     final row = result.rows.first;
-    expect(int.tryParse(row.colByName("id")!), equals(1));
-    expect(double.tryParse(row.colByName("float_val")!), closeTo(3.14, 0.01));
+    expect(int.tryParse(row.colByName("id")! as String), equals(1));
+    expect(double.tryParse(row.colByName("float_val")! as String),
+        closeTo(3.14, 0.01));
     expect(row.colByName("date_val"), equals('2020-01-01'));
     await connection.execute("DROP TABLE IF EXISTS typed_test");
   });
@@ -558,7 +563,7 @@ void main() {
       () async {
     // Esse teste *pode* falhar se o driver não suportar queries em paralelo na mesma conexão.
     // Em muitos drivers, isso não é permitido e deve ser feito via "pool" ou conexões separadas.
-    final futures = <Future>[];
+    final futures = <Future<dynamic>>[];
     for (int i = 0; i < 3; i++) {
       futures.add(connection.execute("SELECT SLEEP(1) as s$i"));
     }

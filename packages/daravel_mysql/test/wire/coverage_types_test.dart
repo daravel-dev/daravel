@@ -6,6 +6,9 @@
 // in packages/daravel_mysql/lib/src/wire/VENDORED.md.
 // @dart=3.6
 
+@Tags(['integration'])
+library;
+
 // Type round-trips: each value is written through the text protocol (SQL
 // literal) and the binary protocol (parameter), then read back through both
 // protocols (plain query and prepared statement). NULL is checked in every
@@ -51,6 +54,7 @@ class _Read {
 }
 
 void main() {
+  if (skipWithoutServer()) return;
   late MySQLConnection conn;
 
   setUpAll(() async {

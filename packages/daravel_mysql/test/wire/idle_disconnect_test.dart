@@ -6,6 +6,9 @@
 // in packages/daravel_mysql/lib/src/wire/VENDORED.md.
 // @dart=3.6
 
+@Tags(['integration'])
+library;
+
 // A connection the server closed for being idle (wait_timeout): the next
 // commands fail with an error the caller can catch, and nothing else fails
 // in the background (a write to the closed connection was an uncaught
@@ -17,6 +20,7 @@ import 'package:test/test.dart';
 import 'test_config.dart';
 
 void main() {
+  if (skipWithoutServer()) return;
   test('commands on a connection closed by wait_timeout fail cleanly',
       () async {
     final connection = await MySQLConnection.createConnection(

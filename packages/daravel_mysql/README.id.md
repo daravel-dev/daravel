@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:e7790cfaddb6 -->
+<!-- source: README.md sha256:b91799e46cca -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_mysql
@@ -6,7 +6,9 @@
 [English](https://github.com/daravel-dev/daravel/blob/main/packages/daravel_mysql/README.md) · Bahasa Indonesia
 
 Driver MySQL dan MariaDB untuk [Daravel](https://pub.dev/packages/daravel),
-di atas client Dart murni [`mysql_dart`](https://pub.dev/packages/mysql_dart).
+di atas client wire Dart murni dari
+[`mysql_dart`](https://pub.dev/packages/mysql_dart) 4.0.1, yang dibawanya di
+dalam kodenya sendiri sejak 1.29.0.
 Dengan driver ini, aplikasi Daravel bisa berbagi database MySQL dengan
 aplikasi Laravel: tabel-tabel framework, token Sanctum, dan hasil query sama
 dengan Laravel 12.
@@ -52,7 +54,10 @@ Dokumentasi: <https://github.com/daravel-dev/daravel/blob/main/docs/guide/id/dat
 
 ## Lisensi dan merek dagang
 
-MIT. "Laravel" adalah merek dagang Laravel Holdings Inc.; "Dart" adalah
+MIT. Client wire di `lib/src/wire/` berasal dari mysql_dart (MIT) dan
+zim32/mysql.dart (BSD): lihat
+[THIRD_PARTY_NOTICES.md](https://github.com/daravel-dev/daravel/blob/main/packages/daravel_mysql/THIRD_PARTY_NOTICES.md).
+"Laravel" adalah merek dagang Laravel Holdings Inc.; "Dart" adalah
 merek dagang Google LLC; MySQL adalah merek dagang Oracle; MariaDB adalah
 merek dagang MariaDB plc. Daravel adalah proyek independen, tidak
 berafiliasi dengan maupun didukung oleh pihak mana pun di antaranya.

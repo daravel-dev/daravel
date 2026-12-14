@@ -92,20 +92,20 @@ void main() {
   group("testing variable length int", () {
     group('test decoding one byte ints', () {
       test("decoding int value 16", () {
-        var buff = ByteData.sublistView(Uint8List.fromList([16]));
-        var actual = buff.getVariableEncInt(0);
+        final buff = ByteData.sublistView(Uint8List.fromList([16]));
+        final actual = buff.getVariableEncInt(0);
         expect(actual.$1.toInt(), 16);
         expect(actual.$2, 1);
       });
       test("decoding int value 0", () {
-        var buff = ByteData.sublistView(Uint8List.fromList([0]));
-        var actual = buff.getVariableEncInt(0);
+        final buff = ByteData.sublistView(Uint8List.fromList([0]));
+        final actual = buff.getVariableEncInt(0);
         expect(actual.$1.toInt(), 0);
         expect(actual.$2, 1);
       });
       test("decoding int value 250", () {
-        var buff = ByteData.sublistView(Uint8List.fromList([250]));
-        var actual = buff.getVariableEncInt(0);
+        final buff = ByteData.sublistView(Uint8List.fromList([250]));
+        final actual = buff.getVariableEncInt(0);
         expect(actual.$1.toInt(), 250);
         expect(actual.$2, 1);
       });
@@ -113,14 +113,16 @@ void main() {
 
     group('test decoding two byte ints', () {
       test("decoding int value 251", () {
-        var buff = ByteData.sublistView(Uint8List.fromList([0xfc, 0xfb, 0x00]));
-        var actual = buff.getVariableEncInt(0);
+        final buff =
+            ByteData.sublistView(Uint8List.fromList([0xfc, 0xfb, 0x00]));
+        final actual = buff.getVariableEncInt(0);
         expect(actual.$1.toInt(), 251);
         expect(actual.$2, 3);
       });
       test("decoding int value 252", () {
-        var buff = ByteData.sublistView(Uint8List.fromList([0xfc, 0xfc, 0x00]));
-        var actual = buff.getVariableEncInt(0);
+        final buff =
+            ByteData.sublistView(Uint8List.fromList([0xfc, 0xfc, 0x00]));
+        final actual = buff.getVariableEncInt(0);
         expect(actual.$1.toInt(), 252);
         expect(actual.$2, 3);
       });
@@ -128,53 +130,53 @@ void main() {
 
     group('test decoding three byte ints', () {
       test("decoding int value 0", () {
-        var buff =
+        final buff =
             ByteData.sublistView(Uint8List.fromList([0xfd, 0x00, 0x00, 0x00]));
-        var actual = buff.getVariableEncInt(0);
+        final actual = buff.getVariableEncInt(0);
         expect(actual.$1.toInt(), 0);
         expect(actual.$2, 4);
       });
       test("decoding int value 1048576", () {
-        var buff =
+        final buff =
             ByteData.sublistView(Uint8List.fromList([0xfd, 0x00, 0x00, 0x10]));
-        var actual = buff.getVariableEncInt(0);
+        final actual = buff.getVariableEncInt(0);
         expect(actual.$1.toInt(), 1048576);
         expect(actual.$2, 4);
       });
       test("decoding int value 1048613", () {
-        var buff =
+        final buff =
             ByteData.sublistView(Uint8List.fromList([0xfd, 0x25, 0x00, 0x10]));
-        var actual = buff.getVariableEncInt(0);
+        final actual = buff.getVariableEncInt(0);
         expect(actual.$1.toInt(), 1048613);
         expect(actual.$2, 4);
       });
     });
     group('test decoding eight byte ints', () {
       test("decoding int value 0", () {
-        var buff = ByteData.sublistView(Uint8List.fromList(
+        final buff = ByteData.sublistView(Uint8List.fromList(
             [0xfe, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]));
-        var actual = buff.getVariableEncInt(0);
+        final actual = buff.getVariableEncInt(0);
         expect(actual.$1.toInt(), 0);
         expect(actual.$2, 9);
       });
       test("decoding int value 21", () {
-        var buff = ByteData.sublistView(Uint8List.fromList(
+        final buff = ByteData.sublistView(Uint8List.fromList(
             [0xfe, 0x15, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]));
-        var actual = buff.getVariableEncInt(0);
+        final actual = buff.getVariableEncInt(0);
         expect(actual.$1.toInt(), 21);
         expect(actual.$2, 9);
       });
       test("decoding int value 4294967295", () {
-        var buff = ByteData.sublistView(Uint8List.fromList(
+        final buff = ByteData.sublistView(Uint8List.fromList(
             [0xfe, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00]));
-        var actual = buff.getVariableEncInt(0);
+        final actual = buff.getVariableEncInt(0);
         expect(actual.$1.toInt(), 4294967295);
         expect(actual.$2, 9);
       });
       test("decoding int value 1099511627775", () {
-        var buff = ByteData.sublistView(Uint8List.fromList(
+        final buff = ByteData.sublistView(Uint8List.fromList(
             [0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00]));
-        var actual = buff.getVariableEncInt(0);
+        final actual = buff.getVariableEncInt(0);
         expect(actual.$1.toString(), '1099511627775');
         expect(actual.$2, 9);
       });

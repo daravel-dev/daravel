@@ -5,6 +5,10 @@
 // packages/daravel_mysql/THIRD_PARTY_NOTICES.md. Local changes are listed
 // in packages/daravel_mysql/lib/src/wire/VENDORED.md.
 // @dart=3.6
+// ignore_for_file: cancel_subscriptions, close_sinks
+
+@Tags(['integration'])
+library;
 
 // TLS: certificate verification, a stalled handshake, and the RawSocket
 // adapter TLS connections use. The certificates are generated with openssl

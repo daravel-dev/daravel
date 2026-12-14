@@ -5,6 +5,7 @@
 // packages/daravel_mysql/THIRD_PARTY_NOTICES.md. Local changes are listed
 // in packages/daravel_mysql/lib/src/wire/VENDORED.md.
 // @dart=3.6
+// ignore_for_file: close_sinks
 
 import 'dart:async';
 import 'dart:collection';
@@ -2745,7 +2746,7 @@ class ResultSetRow {
         .convertStringValueToProvidedType<T>(value, colDef.columnLength);
     // Only a date DateTime cannot represent converts a value to null.
     if (typed == null && value != null) {
-      return _metadata.unrepresentableDate(value);
+      return _metadata.unrepresentableDate(value as Object);
     }
     return typed;
   }

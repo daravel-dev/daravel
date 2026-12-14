@@ -7,7 +7,7 @@
 // @dart=3.6
 
 // Fuzzes the decoders of server packets with mutations of real packets
-// (test/fixtures/server_packets_*.json, captured by
+// (test/wire/fixtures/server_packets_*.json, captured by
 // tool/capture_server_packets.dart).
 //
 // Bytes from the server may only fail with a MySQLException: a RangeError,
@@ -209,7 +209,7 @@ Future<List<String>> _fuzz<S>(
           final frame = st
               .toString()
               .split('\n')
-              .firstWhere((l) => l.contains('package:mysql_dart/'),
+              .firstWhere((l) => l.contains('package:daravel_mysql/src/wire/'),
                   orElse: () => st.toString().split('\n').first)
               .replaceFirst(RegExp(r'^#\d+\s+'), '')
               .trim();
@@ -329,13 +329,14 @@ class _Seeds {
 
   static _Seeds load() {
     final seeds = _Seeds();
-    final files = Directory('test/fixtures')
+    final files = Directory('test/wire/fixtures')
         .listSync()
         .whereType<File>()
         .where((f) => f.path.contains('server_packets_'));
     for (final file in files) {
       final json = jsonDecode(file.readAsStringSync()) as Map<String, dynamic>;
-      for (final exchange in json['exchanges'] as List) {
+      for (final exchange
+          in (json['exchanges'] as List).cast<Map<String, dynamic>>()) {
         final command = exchange['command'] as String;
         final packets = [
           for (final hex in exchange['packets'] as List) _unhex(hex as String)

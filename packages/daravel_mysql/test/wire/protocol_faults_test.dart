@@ -6,7 +6,7 @@
 // in packages/daravel_mysql/lib/src/wire/VENDORED.md.
 // @dart=3.6
 
-// Replays exchanges captured from real servers (test/fixtures: MySQL 5.7 for
+// Replays exchanges captured from real servers (test/wire/fixtures: MySQL 5.7 for
 // mysql_native_password and the commands, MySQL 9.7 for the RSA exchange of
 // caching_sha2_password) through a local TCP server and breaks one of them at
 // every packet: the connection drops between two packets or in the middle of
@@ -131,10 +131,10 @@ typedef _Exchange = ({String? sql, List<Uint8List> packets});
 
 List<_Exchange> _load(String server) {
   final fixture = jsonDecode(
-          File('test/fixtures/server_packets_$server.json').readAsStringSync())
-      as Map<String, dynamic>;
+      File('test/wire/fixtures/server_packets_$server.json')
+          .readAsStringSync()) as Map<String, dynamic>;
   return [
-    for (final e in fixture['exchanges'] as List)
+    for (final e in (fixture['exchanges'] as List).cast<Map<String, dynamic>>())
       (
         sql: e['sql'] as String?,
         packets: [
