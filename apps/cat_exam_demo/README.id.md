@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:b518a1ef67b1 -->
+<!-- source: README.md sha256:d357ac052b03 -->
 # CAT Exam Demo
 
 [English](README.md) · Bahasa Indonesia
@@ -59,9 +59,9 @@ Buka <http://127.0.0.1:8000> lalu pilih peserta demo:
 
 | Peserta | NIK | Nomor peserta | Coba |
 | :-- | :-- | :-- | :-- |
-| Budi Santoso | `3201011203950001` | `TKA-2026-001` | Ujian lengkap: jawab, tandai ragu-ragu, selesaikan, lihat skor |
-| Siti Rahmawati | `3201015508960002` | `TKA-2026-002` | Peserta kedua, untuk melihat peringkat |
-| Ahmad Fauzi | `3201012211940003` | `TKA-2026-003` | Kunci perangkat: masuk di sini, lalu di browser lain (atau jendela private) dan muncul layar konflik; **Reset Kunci Perangkat** memerankan proctor |
+| Budi Santoso | `9900000000000001` | `TKA-2026-001` | Ujian lengkap: jawab, tandai ragu-ragu, selesaikan, lihat skor |
+| Siti Rahmawati | `9900000000000002` | `TKA-2026-002` | Peserta kedua, untuk melihat peringkat |
+| Ahmad Fauzi | `9900000000000003` | `TKA-2026-003` | Kunci perangkat: masuk di sini, lalu di browser lain (atau jendela private) dan muncul layar konflik; **Reset Kunci Perangkat** memerankan proctor |
 
 Refresh halaman saat ujian berlangsung: sesi berlanjut dengan jawaban dan
 sisa waktunya. **EN | ID** di header mengganti bahasa; API mengikutinya
@@ -72,7 +72,7 @@ Alur yang sama dari terminal:
 ```bash
 curl -s -X POST http://127.0.0.1:8000/api/exam/verify \
   -H 'Content-Type: application/json' \
-  -d '{"nik": "3201011203950001", "exam_number": "TKA-2026-001", "device_id": "pc-1"}'
+  -d '{"nik": "9900000000000001", "exam_number": "TKA-2026-001", "device_id": "pc-1"}'
 # {"status": "created", "token": "cat_...", ...}
 
 curl -s http://127.0.0.1:8000/api/exam/questions -H 'Authorization: Bearer cat_...'

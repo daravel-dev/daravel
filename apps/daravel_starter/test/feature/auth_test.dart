@@ -70,7 +70,7 @@ void main() {
           .table('users')
           .where('email', 'ana@example.com')
           .first();
-      // bcrypt by default (ADR-024), so a Laravel app can verify it.
+      // bcrypt by default, as Laravel, so a Laravel app can verify it.
       expect(
         Hash.info(stored!['password']! as String).driver,
         HashDriver.bcrypt,

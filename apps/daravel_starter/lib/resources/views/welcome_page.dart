@@ -5,7 +5,7 @@ import 'package:daravel/daravel.dart'
 
 /// Renders the welcome landing page served at `/`.
 ///
-/// Views are plain Dart until the Blade-compatible compiler lands (ADR-018).
+/// Views are plain Dart until the Blade-compatible compiler lands.
 /// Every dynamic value passes through [escape] so the page is XSS-safe.
 ///
 /// The "Aurora" look: a dark canvas with three slowly drifting, blurred
