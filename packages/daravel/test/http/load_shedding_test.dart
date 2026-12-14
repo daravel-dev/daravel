@@ -275,6 +275,9 @@ void main() {
           'Transfer-Encoding: $encoding\r\n\r\n5\r\nhello\r\n';
       final (text, closed) = await onOneConnection([unfinished]);
       expect(text, startsWith('HTTP/1.1 503'), reason: text);
+      expect(text, contains('retry-after: 1'), reason: text);
+      expect(text, contains('content-type: application/json'), reason: text);
+      expect(text, contains('cache-control: no-store'), reason: text);
       expect(text, contains('connection: close'), reason: text);
       await waitFor(closed); // A body still arriving is not kept.
 
@@ -1281,34 +1284,49 @@ void main() {
       expect(defaulted.lagTimerActive, isTrue);
       // Three connections the engine has accepted, each sending a request.
       final accepted = defaulted.acceptedConnections;
-      final sockets = <Socket>[
+      final sockets = <RawSocket>[
         for (var i = 0; i < 3; i++)
-          await Socket.connect('127.0.0.1', defaulted.port!),
+          await RawSocket.connect('127.0.0.1', defaulted.port!),
       ];
-      addTearDown(() {
+      addTearDown(() async {
         for (final socket in sockets) {
-          socket.destroy();
+          await socket.close();
         }
       });
       await waitFor(() => defaulted.acceptedConnections == accepted + 3);
       final replies = [
         for (final socket in sockets)
-          socket.fold<List<int>>(<int>[], (all, chunk) => all..addAll(chunk)),
+          () {
+            final all = <int>[];
+            final done = Completer<List<int>>();
+            socket.listen((event) {
+              if (event == RawSocketEvent.read) {
+                all.addAll(socket.read() ?? const <int>[]);
+              } else if (event == RawSocketEvent.readClosed) {
+                done.complete(all);
+              }
+            });
+            return done.future;
+          }(),
       ];
+      // Written synchronously, with no turn of the loop between the first
+      // write and the end of the block: in a turn the engine could read a
+      // request and serve it before the loop is behind. Socket.flush gives
+      // one on Windows, where it waits for the write to complete.
+      final bytes = utf8.encode(
+        'GET /fast HTTP/1.1\r\nHost: 127.0.0.1\r\n'
+        'Connection: close\r\n\r\n',
+      );
       for (final socket in sockets) {
-        socket.write(
-          'GET /fast HTTP/1.1\r\nHost: 127.0.0.1\r\n'
-          'Connection: close\r\n\r\n',
-        );
-        await socket.flush();
+        expect(socket.write(bytes), bytes.length);
       }
       // 2.4 s of synchronous work with the three requests sent: once it
       // ends, the lag tick that fell due during it and the three requests
       // are queued, in an order no test can count on. Each request reads
       // more than 500 ms either way. Ahead of the tick, the tick is 2.4 s
       // overdue; behind it, the tick ran 2.4 s late, which weighs a quarter
-      // in the moving average (600 ms), and the next tick falls due after
-      // the requests that arrived during the block.
+      // in the moving average (600 ms), and the next tick runs behind the
+      // requests that arrived during the block.
       final blocked = Stopwatch()..start();
       while (blocked.elapsed < const Duration(milliseconds: 2400)) {}
 
