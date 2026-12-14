@@ -17,6 +17,8 @@ import '../../daravel/test/database/cache_lock_insert_test.dart'
     show cacheLockInsertTests;
 import '../../daravel/test/database/cache_store_concurrency_test.dart';
 import '../../daravel/test/database/date_queries_and_guards_test.dart';
+import '../../daravel/test/database/or_where_variants_test.dart'
+    show orWhereVariantTests;
 import '../../daravel/test/database/orm_polymorphic_test.dart';
 import '../../daravel/test/database/orm_self_relations_and_aggregates_test.dart';
 import '../../daravel/test/database/pagination_cursor_values_test.dart'
@@ -69,6 +71,7 @@ void main() {
   group('cache counter values (LK-1)', () => cacheCounterValueTests(open));
   group('cache lock insert (LK-1)', () => cacheLockInsertTests(open));
   group('date queries and guards', () => dateQueryAndGuardTests(open));
+  group('or* where forms (#542)', () => orWhereVariantTests(open));
   group('feature flags (Pennant table)', () => featureDatabaseTests(open));
   group('database queue (RQ-2)', () => databaseQueueRq2Tests(open));
   group('statement stacking (DB-1)', () => statementStackingTests(open));
