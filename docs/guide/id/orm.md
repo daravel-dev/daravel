@@ -1,4 +1,4 @@
-<!-- source: orm.md sha256:2773cc6f5e78 -->
+<!-- source: orm.md sha256:0cd9746aebc2 -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -94,6 +94,12 @@ cast). `create()` menyisipkannya dan model langsung bisa membacanya.
 accessor non-null seperti `String get status` melempar error pada model yang
 baru dibuat sampai `refresh()` (Laravel memberi `null` di sana).
 `model:sync` memberi peringatan untuk kolom seperti itu.
+
+`model.attributes`, `model.original`, dan `model.relations` adalah map
+hanya-baca yang tetap seperti saat dikembalikan, seperti array PHP yang
+dikembalikan `getAttributes()` Laravel. Membacanya tidak menyalin apa pun:
+model berbagi map-nya dengan map tersebut dan baru menyalinnya saat penulisan
+berikutnya.
 
 ### Serialisasi
 
