@@ -1,0 +1,7 @@
+### Added
+
+- `daravel_teobiefy`: `withTeobiefy(zstdEncoder:)` and `withTeobiefyProfiles(zstdEncoder:)` take the function that writes the Zstandard frame of every response the `teobiefy` middleware seals and of every `compressed` profile payload, so an application can compress with its own encoder (libzstd through FFI, for example) without forking the package. The encoder is a `TeobiefyZstdEncoder`, `FutureOr<Uint8List> Function(Uint8List data)`: it must return one complete Zstandard frame (RFC 8878) that any decoder reads, and its bytes are sealed, signed or base64-encoded unchanged, only their first four bytes checked against the frame's magic number; it gets an unmodifiable view of the bytes, and it may return a `Future`, for example to compress on another isolate, which must complete (no timeout is set). When it throws, its future fails or its output does not start with the magic number, that response is framed by `TeobiefyCrypto.zstdFrame` instead, and a warning naming only the exception's type is logged the first time, once for each of the two paths of an application and in each worker isolate. Without it both paths use `TeobiefyCrypto.zstdFrame` as before, and their bytes are the same. (#776)
+
+### Upgrade notes
+
+- New public names in `package:daravel_teobiefy`: the `TeobiefyZstdEncoder` typedef, the `zstdEncoder` parameter of `withTeobiefy`, `withTeobiefyProfiles` and the `TeobiefyService` and `TeobiefyProfiles` constructors, and the `TeobiefyService.zstdEncoder` and `TeobiefyProfiles.zstdEncoder` fields. (#776)
