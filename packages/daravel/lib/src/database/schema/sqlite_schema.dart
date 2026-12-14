@@ -221,11 +221,25 @@ final class _ExistingForeignKey {
 }
 
 /// Rebuilds a SQLite table to apply changes `ALTER TABLE` cannot express
-/// (the documented 12-step procedure, as Laravel/Doctrine do):
-/// create a temp table with the new definition, copy rows, drop the old
-/// table, rename, recreate indexes. Works inside the migration transaction
-/// because the old table is dropped only after the rebuilt table has taken
-/// its name.
+/// (the documented 12-step procedure, as Laravel/Doctrine do): copy the
+/// rows aside, drop the table, create it with the new definition, copy the
+/// rows back, recreate the indexes.
+///
+/// With foreign keys on, `DROP TABLE` deletes every row first and runs the
+/// `ON DELETE` actions of the tables that reference it (`CASCADE` deletes
+/// their rows, `SET NULL` clears their keys); `defer_foreign_keys` defers
+/// checks, not actions. So, as SQLite's ALTER TABLE page says, foreign
+/// keys are turned off around the rebuild, `PRAGMA foreign_key_check`
+/// must report no new violation of this table or of those referencing it
+/// before the rebuild is kept, and foreign keys are turned on again.
+/// Laravel 12's `SQLiteGrammar::compileAlter` turns them off and on too,
+/// without the check.
+///
+/// Inside a transaction SQLite ignores `PRAGMA foreign_keys`. There the
+/// rebuild keeps foreign keys on and defers their checks (the parent rows
+/// come back before the end), and refuses to run with a [StateError] when
+/// a table with an `ON DELETE CASCADE`, `SET NULL` or `SET DEFAULT`
+/// reference to this one has rows the drop would change.
 final class SqliteTableRebuilder {
   /// A rebuilder on a SQLite connection.
   SqliteTableRebuilder(this._executor, {SqliteSchemaGrammar? grammar})
@@ -385,10 +399,142 @@ final class SqliteTableRebuilder {
         .where((c) => c.generated == null && selectSources.containsKey(c.name))
         .toList();
 
-    // Dropping a referenced table increments SQLite's *deferred* foreign key
-    // violation counter; re-inserting the parent rows into the recreated
-    // table decrements it again, so the sequence below is valid both inside
-    // an outer transaction and on its own (the savepoint acts as BEGIN).
+    final foreignKeysOn = await _foreignKeysOn();
+    var switchedOff = false;
+    if (foreignKeysOn) {
+      // A no-op inside a transaction: read it back.
+      await _executor.execute('PRAGMA foreign_keys = OFF');
+      switchedOff = !await _foreignKeysOn();
+      if (!switchedOff) {
+        await _refuseActions(table);
+      }
+    }
+    try {
+      await _copyThrough(
+        table,
+        definition,
+        targetColumns,
+        selectSources,
+        indexes,
+        check: switchedOff,
+      );
+    } finally {
+      if (switchedOff) {
+        await _executor.execute('PRAGMA foreign_keys = ON');
+      }
+    }
+  }
+
+  Future<bool> _foreignKeysOn() async =>
+      '${(await _executor.select('PRAGMA foreign_keys')).first.values.first}' ==
+      '1';
+
+  /// Throws when dropping [table] with foreign keys on would run an
+  /// `ON DELETE` action on rows of another table.
+  Future<void> _refuseActions(String table) async {
+    final actions = <String>[];
+    for (final (:child, :key) in await _referencingKeys(table)) {
+      final action = '${key.first['on_delete']}'.toUpperCase();
+      if (!const {'CASCADE', 'SET NULL', 'SET DEFAULT'}.contains(action)) {
+        continue;
+      }
+      final from = [for (final k in key) k['from'] as String];
+      final referenced = await _executor.select(
+        'SELECT 1 FROM ${grammar.wrap(child)} WHERE '
+        '${from.map((c) => '${grammar.wrap(c)} IS NOT NULL').join(' AND ')} '
+        'LIMIT 1',
+      );
+      if (referenced.isNotEmpty) {
+        actions.add('$child (${from.join(', ')}) ON DELETE $action');
+      }
+    }
+    if (actions.isNotEmpty) {
+      throw StateError(
+        'Cannot rebuild [$table] inside a transaction: dropping it with '
+        'foreign keys on would run ${actions.join('; ')} on existing rows, '
+        'and SQLite cannot turn foreign keys off inside a transaction. Run '
+        'the change outside a transaction (a migration with '
+        '`bool get withinTransaction => false`), or turn foreign keys off '
+        '(PRAGMA foreign_keys = OFF) before the transaction begins.',
+      );
+    }
+  }
+
+  /// The foreign keys of the other tables that reference [table], each as
+  /// its rows of `PRAGMA foreign_key_list` (one per column).
+  Future<List<({String child, List<Map<String, Object?>> key})>>
+  _referencingKeys(String table) async {
+    final name = table.toLowerCase();
+    final result = <({String child, List<Map<String, Object?>> key})>[];
+    final tables = await _executor.select(
+      "SELECT name FROM sqlite_master WHERE type = 'table' "
+      "AND name NOT LIKE 'sqlite_%'",
+    );
+    for (final row in tables) {
+      final child = row['name'] as String;
+      if (child.toLowerCase() == name) {
+        // Its own rows are copied aside before the drop, and
+        // `foreign_key_check` of the table itself covers a self-reference.
+        continue;
+      }
+      final keys = <Object?, List<Map<String, Object?>>>{};
+      for (final key in await _executor.select(
+        'PRAGMA foreign_key_list(${grammar.wrap(child)})',
+      )) {
+        keys.putIfAbsent(key['id'], () => []).add(key);
+      }
+      for (final key in keys.values) {
+        if ('${key.first['table']}'.toLowerCase() == name) {
+          result.add((child: child, key: key));
+        }
+      }
+    }
+    return result;
+  }
+
+  /// The violations of [table]'s own foreign keys, and of the foreign keys
+  /// of [children] that reference it, counted per child, parent and key:
+  /// `PRAGMA foreign_key_check` of those tables only, so a broken key
+  /// elsewhere in the database does not count.
+  Future<Map<String, int>> _violations(
+    String table,
+    Set<String> children,
+  ) async {
+    final counts = <String, int>{};
+    final name = table.toLowerCase();
+    for (final checked in [table, ...children]) {
+      for (final row in await _executor.select(
+        'PRAGMA foreign_key_check(${grammar.wrap(checked)})',
+      )) {
+        final child = '${row['table']}';
+        final parent = '${row['parent']}';
+        if (child.toLowerCase() == name || parent.toLowerCase() == name) {
+          final key = '$child -> $parent (key ${row['fkid']})';
+          counts[key] = (counts[key] ?? 0) + 1;
+        }
+      }
+    }
+    return counts;
+  }
+
+  Future<void> _copyThrough(
+    String table,
+    List<String> definition,
+    List<_ExistingColumn> targetColumns,
+    Map<String, String> selectSources,
+    List<_ExistingIndex> indexes, {
+    required bool check,
+  }) async {
+    final children = check
+        ? {for (final (:child, key: _) in await _referencingKeys(table)) child}
+        : const <String>{};
+    final before = check
+        ? await _violations(table, children)
+        : const <String, int>{};
+    // With foreign keys on (inside a transaction), dropping a referenced
+    // table increments SQLite's *deferred* foreign key violation counter;
+    // re-inserting the parent rows into the recreated table decrements it
+    // again (the savepoint acts as BEGIN on its own).
     final backup = '__daravel_backup_$table';
     await _executor.execute('SAVEPOINT daravel_rebuild');
     try {
@@ -412,6 +558,21 @@ final class SqliteTableRebuilder {
           'CREATE ${index.unique ? 'UNIQUE ' : ''}INDEX ${grammar.wrap(index.name)} ON '
           '${grammar.wrap(table)} (${index.columns.map(grammar.wrap).join(', ')})',
         );
+      }
+      if (check) {
+        final after = await _violations(table, children);
+        final added = [
+          for (final MapEntry(:key, :value) in after.entries)
+            if (value > (before[key] ?? 0))
+              '$key: ${value - (before[key] ?? 0)}',
+        ];
+        if (added.isNotEmpty) {
+          throw StateError(
+            'Rebuilding [$table] would break foreign keys '
+            '(PRAGMA foreign_key_check): ${added.join(', ')} new '
+            'violation(s). Nothing was changed.',
+          );
+        }
       }
       await _executor.execute('RELEASE SAVEPOINT daravel_rebuild');
     } catch (_) {

@@ -423,7 +423,29 @@ Migrations are listed in `bootstrap/migrations.dart` and recorded in
 Laravel's `migrations` table (`id`, `migration`, `batch`), so a Laravel app
 and a Daravel app can share one ledger. Commands: `migrate`,
 `migrate:status`, `migrate:rollback`, `migrate:reset`, `migrate:fresh`,
-`db:seed`. On SQLite, column changes rebuild the table safely.
+`db:seed`. Each migration runs in a transaction with its `migrations`
+row, unless it overrides `bool get withinTransaction` with false
+(Laravel's `$withinTransaction`).
+
+On SQLite, a change `ALTER TABLE` cannot make (`change()`, a new unique
+column or foreign key, ...) rebuilds the table: Daravel copies the rows
+aside, drops the table, creates it again and copies the rows back. With
+foreign keys on, dropping a table runs the `ON DELETE` actions of the
+tables that reference it, so the rebuild turns foreign keys off around
+itself, as SQLite's ALTER TABLE page describes, and keeps the result
+only when `PRAGMA foreign_key_check` reports no new violation. SQLite
+cannot turn foreign keys off inside a transaction. There, a rebuild of a
+table that another table references with `ON DELETE CASCADE`, `SET NULL`
+or `SET DEFAULT`, while that table has rows with a key, fails with a
+`StateError` and changes nothing. Give such a migration
+`bool get withinTransaction => false` so that it runs outside a
+transaction. A test of `refreshDatabase` from `daravel_test` (`db.test`)
+runs inside a transaction as well: one that rebuilds a parent table
+whose children have rows with an `ON DELETE` action now gets the
+`StateError`, where it used to pass while those rows were lost. Delete
+the child rows first, or write that test with `test` and
+`migrateFresh()` (Laravel's `DatabaseMigrations`), which wraps no
+transaction.
 
 ### Reading the schema
 
