@@ -48,10 +48,10 @@ them either, since their names do not end in `_test.dart`).
 
 ## Local changes
 
-Every change made to the upstream files, file by file. Nothing else
-differs from 4.0.1.
+Every change made to the upstream files, file by file, and the files
+Daravel added. Nothing else differs from 4.0.1.
 
-### Every `.dart` file
+### Every vendored `.dart` file
 
 - A header of seven comment lines: the origin (mysql_dart 4.0.1 and the
   upstream path), the copyright lines, where the licenses and this list
@@ -85,8 +85,19 @@ inference chose or a `void` the value is never read through.
 | `src/utils/hex.dart` | `library;` (was `library hex;`) | `unnecessary_library_name` |
 | `src/mysql_protocol/packet/packet_empty_payload.dart` | one line wrapped by `dart format` | Upstream's file is not formatted. |
 
+### Library: performance (`lib/src/wire/`)
+
+These change how the code works, not what it returns.
+
+| File | Change | Why |
+| :-- | :-- | :-- |
+| `src/mysql_protocol/mysql_column_type.dart` | `_parseBinaryDateTime` and `_parseBinaryTime` write the text of a binary DATE, DATETIME, TIMESTAMP or TIME value as ASCII code units into a `Uint8List` with the new `_putPadded`, and make the string with `String.fromCharCodes`, instead of `padLeft`, interpolation and a `StringBuffer` (#750). Each field is padded as before, and one wider than its padding (a year above 9999, a TIME of 100 hours or more) is written whole as before: `test/wire/binary_temporal_text_test.dart` compares the text with upstream's code for edge values and 12,000 random ones. | Speed: every temporal value in the rows of a prepared statement (Daravel's queries with bindings) is read through these two functions, and upstream's code built a string for each field first. |
+
 ### Tests (`test/wire/`)
 
+- `binary_temporal_text_test.dart` is Daravel's, not upstream's: it
+  checks the binary DATE, DATETIME, TIMESTAMP and TIME text against a copy
+  of upstream's `_parseBinaryDateTime` and `_parseBinaryTime` (#750).
 - `test_config.dart`: the server comes from Daravel's integration
   variables instead of upstream's `MYSQL_HOST`, `MYSQL_PORT`,
   `MYSQL_USER`, `MYSQL_PASSWORD`, `MYSQL_DATABASE` and `MYSQL_CA_CERT`:
