@@ -228,12 +228,11 @@ final class DatabaseNotification {
   /// Whether it was read.
   bool get read => readAt != null;
 
+  // Text without a zone is UTC, as written.
   static DateTime? _date(Object? value) => switch (value) {
     null => null,
     final DateTime d => d,
-    final String s => DateTime.tryParse(
-      s.contains('T') ? s : '${s.replaceFirst(' ', 'T')}Z',
-    ),
+    final String s => parseDateTime(s),
     _ => null,
   };
 }
