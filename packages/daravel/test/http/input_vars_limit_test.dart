@@ -10,6 +10,8 @@ import 'package:daravel/src/http/multipart.dart'
     show MultipartBody, parseMultipart;
 import 'package:test/test.dart';
 
+import '../http/support/engine.dart';
+
 void main() {
   test('generated inputs within the limit match the original parser', () {
     for (var seed = 0; seed < 500; seed++) {
@@ -180,6 +182,13 @@ void main() {
   });
 
   test('reviewer form and query shapes are rejected', () async {
+    if (dartIoOnly(
+          'relic_native refuses a request head over 16 KiB or 128 header fields itself (431)',
+        )
+        case final why?) {
+      markTestSkipped(why);
+      return;
+    }
     final nested = StringBuffer();
     var i = 0;
     while (nested.length < 980 * 1024) {

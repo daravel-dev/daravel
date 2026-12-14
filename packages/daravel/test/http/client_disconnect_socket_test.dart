@@ -6,6 +6,8 @@ import 'dart:io' show Directory, Socket;
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import '../http/support/engine.dart';
+
 /// What a real connection can do to a request body, over a socket: stop in
 /// the middle of it (#561), or carry bytes that are not UTF-8 (#563).
 /// Neither is a server error.
@@ -94,6 +96,13 @@ void main() {
   test('a client that goes away in the middle of its body is a '
       'ClientDisconnectedException (499), logged at info, not an unhandled '
       'error', () async {
+    if (dartIoOnly(
+          'relic_native reads a body up to 1 MiB before the request reaches the route',
+        )
+        case final why?) {
+      markTestSkipped(why);
+      return;
+    }
     final socket = await Socket.connect('127.0.0.1', engine.port!);
     socket.add(
       latin1.encode(
@@ -158,6 +167,11 @@ void main() {
 
   test('a chunked body that cannot be parsed is a bad request (400), not a '
       'client that went away', () async {
+    if (dartIoOnly('relic_native does not report a malformed chunked body')
+        case final why?) {
+      markTestSkipped(why);
+      return;
+    }
     final socket = await Socket.connect('127.0.0.1', engine.port!);
     socket.add(
       latin1.encode(

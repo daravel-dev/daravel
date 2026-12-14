@@ -11,6 +11,7 @@ import 'package:daravel/src/foundation/slashes.dart';
 import 'package:test/test.dart';
 
 import 'str_inflect_golden.dart';
+import '../http/support/engine.dart';
 
 /// Slashes are trimmed in one pass. `RegExp(r'^/+|/+$')` and
 /// `RegExp(r'/+$')` took time quadratic in a run of slashes that does not
@@ -134,6 +135,13 @@ void main() {
     test(
       'the 404 of a path with a long run of slashes answers at once',
       () async {
+        if (dartIoOnly(
+              'relic_native refuses a request head over 16 KiB or 128 header fields itself (431)',
+            )
+            case final why?) {
+          markTestSkipped(why);
+          return;
+        }
         final (status, ms) = await get('/x${'/' * 32000}y');
         expect(status, 'HTTP/1.1 404 Not Found');
         expect(ms, lessThan(2000), reason: '$ms ms');

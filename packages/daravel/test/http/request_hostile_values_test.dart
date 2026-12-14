@@ -5,6 +5,8 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel_test/daravel_test.dart';
 import 'package:test/test.dart';
 
+import '../http/support/engine.dart';
+
 /// Values any client can put in a URL or a body, which used to end in a 500:
 /// a number that has no integer (#562) and bytes that are not UTF-8 (#563).
 void main() {
@@ -211,6 +213,13 @@ void main() {
     });
 
     test('a route that reads such a query answers, not 500', () async {
+      if (dartIoOnly(
+            'relic_native refuses a target whose escapes are not UTF-8 (400)',
+          )
+          case final why?) {
+        markTestSkipped(why);
+        return;
+      }
       final app = Application.configure(basePath: Directory.systemTemp.path)
           .withEnv(const {'APP_ENV': 'testing'})
           .withRouting(

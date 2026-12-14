@@ -9,6 +9,8 @@ import 'package:daravel/daravel.dart' hide HttpException;
 import 'package:daravel/src/http/graceful_server_socket.dart';
 import 'package:test/test.dart';
 
+import '../http/support/engine.dart';
+
 /// Opens a connection, waits for [send], then sends one request and
 /// returns the whole response, or `closed` / the error.
 Future<String> requestWhen(
@@ -253,6 +255,13 @@ void main() {
 
     test('connections accepted before the drain are answered, with '
         'Connection: close, and stop ends within its timeout', () async {
+      if (dartIoOnly(
+            'the test counts connections by acceptedConnections, which only dart:io counts',
+          )
+          case final why?) {
+        markTestSkipped(why);
+        return;
+      }
       final (_, engine) = await serving();
       final port = engine.port!;
       final send = Completer<void>();
@@ -279,6 +288,10 @@ void main() {
 
     test('a WebSocket handshake read during the drain is upgraded and told '
         'to go away, not refused with 426', () async {
+      if (dartIoOnly('WebSockets are served by dart:io only') case final why?) {
+        markTestSkipped(why);
+        return;
+      }
       final (_, engine) = await serving();
       final port = engine.port!;
       final send = Completer<void>();
