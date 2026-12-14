@@ -132,6 +132,54 @@ Responses are zstd frames of stored blocks: every zstd decoder reads them
 (checked with the reference `zstd`), and no native library is needed, but
 they are not smaller than the JSON.
 
+### A zstd encoder
+
+`zstdEncoder` replaces the function that writes those frames, so an
+application can compress with its own encoder (libzstd through FFI, for
+example) without forking the package. `withTeobiefy` and
+`withTeobiefyProfiles` both take it; each defaults to
+`TeobiefyCrypto.zstdFrame`.
+
+<!-- include: packages/daravel_teobiefy/test/guide_examples_test.dart#teobiefy-zstd-encoder -->
+```dart
+// bootstrap/app.dart: Libzstd is the application's own FFI binding;
+// level 3 is what the PHP side uses.
+Uint8List compressPayload(Uint8List json) => Libzstd.compress(json, level: 3);
+
+ApplicationBuilder withCompressedPayloads(ApplicationBuilder app) => app
+    .withTeobiefy(zstdEncoder: compressPayload)
+    .withTeobiefyProfiles(zstdEncoder: compressPayload);
+```
+<!-- /include -->
+
+The encoder is a `TeobiefyZstdEncoder`, `FutureOr<Uint8List>
+Function(Uint8List data)`. It gets the bytes that `TeobiefyCrypto.zstdFrame`
+would otherwise frame: on the `teobiefy` middleware the JSON of the response's
+`data`; on a `compressed` profile the JSON of `data`, or, with
+`TEOBIEFY_REPLAY_PROTECTION` and a `compressed_signed` or
+`compressed_encrypted` profile, the replay envelope (`ts`, `rnonce`,
+`payload`) that wraps it. The bytes are an unmodifiable view: an encoder that
+writes into them throws.
+
+It must return one complete Zstandard frame (RFC 8878) that any decoder reads,
+without a dictionary and with nothing before or after it. The frame is sealed,
+signed or base64-encoded as it is, so clients need no change; only its first
+four bytes are checked, against the frame's magic number `28 B5 2F FD`.
+
+It may return a `Future`, for example to compress a large body with
+`Isolate.run`. The future must complete: the response waits for it and Daravel
+sets no timeout, so an encoder that offloads its work should put its own
+timeout on it.
+
+If the encoder throws, its future fails, or its output does not start with the
+magic number (raw JSON, an empty list), that response is framed by
+`TeobiefyCrypto.zstdFrame` instead, so a broken native library does not take
+responses down. A warning is logged the first time, once for each of the two
+paths of an application (the `teobiefy` middleware and the profiles) and in
+each worker isolate; it names the type of the exception, not its message,
+which could quote the payload. The encoder belongs to the application it was
+given to: another one, a test's included, keeps its own.
+
 ### Answers in clear
 
 The Laravel application encrypts the answers of the routes it lists by
@@ -342,7 +390,8 @@ the response and request profiles, as the `ResponseProfile` and
 names.
 
 Responses are Zstandard frames of raw blocks: every decoder reads them, but
-they are not smaller. Requests may use any frame `ext-zstd` or a mobile library
+they are not smaller, unless `withTeobiefyProfiles(zstdEncoder:)` gives an
+encoder that compresses ([A zstd encoder](#a-zstd-encoder)). Requests may use any frame `ext-zstd` or a mobile library
 writes; dictionaries are refused. The decoder is pure Dart, so the server needs
 no native Zstandard library.
 ''';
