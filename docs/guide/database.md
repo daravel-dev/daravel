@@ -143,6 +143,98 @@ old ones are not, so the old ones are converted the other way,
 `CONVERT_TZ(col, '+07:00', '+00:00')`; in a zone with daylight saving time,
 the hour repeated in autumn cannot be told apart.
 
+### Sharing a database with a non-UTC Laravel app
+
+A Laravel application whose `app.timezone` is not `UTC` (say
+`Asia/Makassar`, eight hours east) writes every date as the wall clock of
+that zone. What a column then holds depends on its type:
+
+| Column | What it holds | In Daravel |
+| :-- | :-- | :-- |
+| `TIMESTAMP` (MySQL, MariaDB), `timestamptz` (PostgreSQL) | An instant: the server converts it from and to the session time zone. | `Cast.dateTime`. Laravel stores the real instant when its connection's `'timezone'` matches its `app.timezone` ([Session time zone](#session-time-zone)). |
+| `DATETIME`, `DATE` (MySQL, MariaDB, SQLite), `timestamp`, `date` (PostgreSQL) | The text as written, without a zone: the wall clock of `app.timezone`. | `Cast.dateTimeIn('Asia/Makassar')`, `Cast.dateIn('Asia/Makassar')`. |
+| `TIME` | A time of day, without a date. | A string: without a date, no offset applies. |
+
+`Cast.dateTimeIn(zone)` writes a `DateTime` as `Y-m-d H:i:s` on the wall
+clock of the IANA zone, with its daylight saving time, and reads text
+without a zone in that zone: the attribute is the instant, in UTC, as with
+`Cast.dateTime`. `Cast.dateIn(zone)` writes the date of the zone and reads a
+date as the instant its day starts there (`2026-01-15` in `Asia/Makassar` is
+`2026-01-14T16:00:00Z`). An unknown zone name throws when the model
+definition is built.
+
+```dart
+static final ModelDefinition<Booking> definition = ModelDefinition<Booking>(
+  table: 'bookings',
+  factory: Booking.new,
+  casts: {
+    'starts_at': Cast.dateTimeIn('Asia/Makassar'), // DATETIME
+    'day': Cast.dateIn('Asia/Makassar'), // DATE
+    'paid_at': Cast.dateTime, // TIMESTAMP
+    'created_at': Cast.dateTime,
+    'updated_at': Cast.dateTime,
+  },
+);
+```
+
+Laravel's `timestamps()` makes `TIMESTAMP` columns on MySQL and MariaDB,
+but `timestamp without time zone` on PostgreSQL and `datetime` on SQLite,
+which hold no zone. Where `created_at`,
+`updated_at` or `deleted_at` hold no zone, cast them with
+`Cast.dateTimeIn` as well: saving a model, `increment`, a query's `update`,
+`delete` (soft) and `restore` then stamp them on the zone's wall clock.
+
+A time the zone shows twice, in the hour the clocks go back, is read as PHP
+and Carbon read it: the offset in effect at that wall-clock time taken as
+UTC, which is the first occurrence west of UTC (`01:30` in New York on
+1 November 2026 is `01:30 EDT`) and the second at or east of it (`02:30` in
+Berlin on 25 October 2026 is `02:30 CET`). A time the clocks skip moves
+forward by the gap, as in PHP: `02:30` in New York on 8 March 2026 is
+`03:30 EDT`, and that is what a string with it is stored as. In the hour
+the clocks repeat, two instants have the same wall clock: written to a
+column without a zone, one of them reads back as the other. West of UTC
+the second reads back as the first, an hour early; at or east of UTC the
+first reads back as the second, an hour late (in Berlin, `00:30Z` on
+25 October 2026 is written as `02:30` and reads back as `01:30Z`). That is
+so for any application that stores the wall clock.
+
+The zone data Daravel uses (`package:timezone`) ends in 2037. After that a
+zone with daylight saving time stays on its standard time, where PHP goes
+on with the zone's rule: a summer date after 2037 (in New York, Berlin,
+Sydney) is written and read an hour off from what the Laravel application
+writes and reads. A zone without daylight saving time, such as
+`Asia/Makassar`, is not affected. A `DateTime` whose wall clock in the zone
+falls outside the years 1 to 9999 throws when it is written, and such text
+reads as `null`.
+
+What does not change:
+
+- The session time zone stays UTC, so `TIMESTAMP` columns keep holding
+  instants.
+- A `DateTime` bound to a query (`where`, `insert`, `ModelQuery.update`,
+  raw SQL) is still sent in UTC, and casts do not apply there. To compare
+  with or write a wall-clock column, bind what the cast writes:
+  `where('starts_at', '>=', Cast.dateTimeIn('Asia/Makassar').set(from))`,
+  and for `whereDate`, `Cast.dateIn('Asia/Makassar').set(day)`. The
+  shortcuts that compare with the current time (`wherePast`, `whereToday`,
+  `whereBeforeToday` and the others) use now and today in UTC, which is not
+  the zone's date for part of each day: compare with the cast's value
+  instead (`where('starts_at', '<', cast.set(Clock.now()))`).
+- `Model.toJson` still writes the instant (`2026-01-15T01:00:00.000000Z`).
+  To write the wall clock, as a Laravel `datetime:Y-m-d H:i:s` cast does in
+  that application, give the cast a PHP `date()` format:
+  `Cast.dateTimeIn('Asia/Makassar', format: 'Y-m-d H:i:s')` writes
+  `2026-01-15 09:00:00`, and the zone tokens (`e`, `T`, `P`, `c`) describe
+  the zone (`Asia/Makassar`, `WITA`, `+08:00`).
+- `Cast.dateTime` and `Cast.date` stay in UTC. There is no connection-wide
+  zone: a cast cannot tell a `DATETIME` from a `TIMESTAMP`, and the
+  `created_at` of a Daravel model is usually a `TIMESTAMP` cast with
+  `Cast.dateTime`, which must stay an instant.
+
+`dartisan model:sync` gives a column cast with `Cast.dateTimeIn` or
+`Cast.dateIn` a `DateTime` accessor, and leaves the `casts:` map as it is
+written.
+
 ## Drivers and connections
 
 Each database client is a package. MySQL and MariaDB already work this way.
