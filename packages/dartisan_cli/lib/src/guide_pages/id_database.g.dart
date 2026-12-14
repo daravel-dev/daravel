@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/database.md`.
 const String pageIdDatabase =
-    r"""<!-- source: database.md sha256:792930076b5a -->
+    r"""<!-- source: database.md sha256:72aab9df60be -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -969,7 +969,8 @@ huruf besar-kecil, sejauh database melipatnya:
 
 | Database | SQL | Huruf yang besar-kecilnya diabaikan |
 | :-- | :-- | :-- |
-| PostgreSQL, MySQL, MariaDB | `LOWER(column) LIKE`, dengan pola dalam huruf kecil | huruf yang dilipat oleh `LOWER()` milik database |
+| PostgreSQL | `LOWER(column) LIKE LOWER(?)`, dengan pola apa adanya | huruf yang dilipat oleh `LOWER()` milik database |
+| MySQL, MariaDB | `LOWER(column) LIKE`, dengan pola dalam huruf kecil | huruf yang dilipat oleh `LOWER()` milik database |
 | SQLite | `LIKE`, dengan pola apa adanya | hanya `A` sampai `Z` |
 
 Di SQLite inilah yang ditulis Laravel 12 dan 13. `LIKE` bawaan SQLite hanya
@@ -986,10 +987,23 @@ besar-kecil ASCII. Sampai Daravel 1.28, SQLite membandingkan
 `LOWER(column)` dengan pola yang diubah ke huruf kecil di Dart, dan
 `LOWER()` di sana membiarkan `É` apa adanya, jadi nilai dengan huruf kapital
 di luar ASCII tidak pernah cocok dengan dirinya sendiri.
-PostgreSQL tetap memakai `LOWER()` (Laravel menulis `ilike` di sana);
-dengan collation `C`, `LOWER()`-nya juga hanya melipat `A` sampai `Z`, jadi
-di sana nilai dengan huruf kapital di luar ASCII juga tidak cocok dengan
-dirinya sendiri.
+PostgreSQL mengubah pola ke huruf kecil dengan `LOWER()` yang sama dengan
+kolomnya (Laravel 12 dan 13 menulis `"column"::text ilike ?` di sana), jadi
+kedua sisi melipat huruf yang sama, dan index pada `LOWER(column)`
+melayani pencarian itu seperti sebelumnya. Dengan locale libc (provider
+default), `LOWER()` mengikuti klasifikasi karakter (`LC_CTYPE`), bukan
+urutan sortir (`LC_COLLATE`): di mana `LC_CTYPE` adalah `C` (atau `POSIX`),
+`LOWER()` hanya melipat `A` sampai `Z`, jadi `É` dan `é` lalu menjadi huruf
+yang berbeda, seperti di SQLite, dan sebuah nilai tetap cocok dengan pola
+yang sama dengan dirinya sendiri. Locale ICU melipat menurut aturan ICU,
+apa pun isi `LC_CTYPE`. Sampai Daravel 1.28 pola diubah ke huruf kecil
+di Dart, jadi di sana nilai dengan huruf kapital di luar ASCII tidak cocok
+dengan dirinya sendiri. Kolom dengan collation sendiri diubah ke huruf kecil
+menurut collation itu, sedangkan pola menurut collation database: pada
+kolom `COLLATE "C"` di database yang melipat `É`,
+`whereLike('name', 'Élan')` tetap tidak menemukan baris `'Élan'`. Di sana,
+berikan collation kolom itu kepada pola dalam SQL mentah:
+`whereRaw('LOWER("name") LIKE LOWER(? COLLATE "C")', ['Élan'])`.
 
 `whereNotLike` menyimpan baris lain yang kolomnya bukan `NULL`: kolom `NULL`
 tidak cocok dengan bentuk mana pun (begitu juga `GLOB`). `orWhereLike` dan
