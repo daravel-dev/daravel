@@ -239,6 +239,20 @@ $B report --raw=results/<date>-medialibrary/raw
 The baseline before any change to the library (Blueprint #175, M0) is in
 [results/2026-12-12-medialibrary](results/2026-12-12-medialibrary/README.md).
 
+## CPU per request in pull requests
+
+`bin/perf_gate.dart` is not a throughput benchmark: it is the workload of
+the performance gate of pull requests (`tool/perf_gate.dart`,
+`.github/workflows/perf-gate.yml`). It boots a Chirper-like application in
+process, with SQLite in memory, and sends four routes through
+`Application.handle`, while Valgrind's Callgrind counts the instructions of
+the measured requests (`perf_gate/client_requests.c` switches the counting
+on and off around them). The gate runs it on a pull request and on its
+base and fails a route that costs more than 2% more instructions per
+request; see [CONTRIBUTING.md](../CONTRIBUTING.md#cpu-per-request).
+`dart run bin/perf_gate.dart --scale=0.1` runs it without Valgrind and
+prints the time per request of each route.
+
 ## Interop with Laravel's broadcasting
 
 `bench/interop/run.sh` (Linux and Docker) runs `laravel-echo` and
