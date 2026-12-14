@@ -1,17 +1,21 @@
 // Runs Daravel's HTTP tests on the relic engine (#762): the same files
-// as on dart:io, through sockets, with this package's engine registered.
+// as on dart:io, through sockets, with this package's engine registered
+// for every application they build.
 // What differs is skipped by the tests themselves (`dartIoOnly`, in
 // packages/daravel/test/http/support/engine.dart), with the reason the
 // deployment guide lists. Left out: the WebSocket and realtime files
 // (WebSockets are served by dart:io only), load shedding (not applied on
 // this engine yet, #753), the files that start a server process of their
 // own, and those that read fixtures relative to packages/daravel.
+// ignore_for_file: experimental_member_use
 @Timeout(Duration(minutes: 2))
 library;
 
 import 'dart:io';
 
-import 'package:daravel_relic_native/daravel_relic_native.dart';
+import 'package:daravel/daravel.dart';
+import 'package:daravel_relic_native/src/preflight.dart';
+import 'package:daravel_relic_native/src/relic_transport.dart';
 import 'package:test/test.dart';
 
 import '../../daravel/test/http/body_default_limit_socket_test.dart'
@@ -144,7 +148,20 @@ void main() {
     test("Daravel's HTTP tests on the relic engine", () {}, skip: reason);
     return;
   }
-  registerRelicEngine();
+  // Every application these files build serves on the engine. Chunked
+  // request bodies are let through (HTTP_RELIC_CHUNKED_BODIES=true) so
+  // the files that send them test the engine; relic_engine_test.dart
+  // tests the default, which refuses them.
+  ServerTransport.registerForTests(
+    RelicTransport.engineName,
+    (env) => RelicTransport(
+      chunkedBodies: true,
+      inlineBody: env.integer(
+        'HTTP_RELIC_INLINE_BODY',
+        RelicTransport.defaultInlineBody,
+      ),
+    ),
+  );
   group(
     'http/body_default_limit_socket_test.dart',
     http_body_default_limit_socket.main,

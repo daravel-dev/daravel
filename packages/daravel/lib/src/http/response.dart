@@ -770,7 +770,10 @@ final class Response {
   /// streamed body, which is not sent. [close] ends the connection after
   /// it.
   @internal
-  TransportResponse toTransport({required bool head, required bool close}) {
+  ServerTransportResponse toTransport({
+    required bool head,
+    required bool close,
+  }) {
     final wireHeaders = Headers();
     for (final MapEntry(key: name, value: values) in headers.entries) {
       if (name == 'content-length') {
@@ -785,7 +788,7 @@ final class Response {
       if (body case StreamBody(:final stream)) {
         _letGo(stream);
       }
-      return TransportResponse(
+      return ServerTransportResponse(
         status: status,
         headers: wireHeaders,
         hasBody: false,
@@ -793,27 +796,28 @@ final class Response {
       );
     }
     return switch (body) {
-      EmptyBody() => TransportResponse(
+      EmptyBody() => ServerTransportResponse(
         status: status,
         headers: wireHeaders,
         bytes: const <int>[],
         contentLength: _declaredLength,
         close: close,
       ),
-      BytesBody(:final bytes) => TransportResponse(
+      BytesBody(:final bytes) => ServerTransportResponse(
         status: status,
         headers: wireHeaders,
         bytes: bytes,
         contentLength: bytes.length,
         close: close,
       ),
-      StreamBody(:final stream, :final contentLength) => TransportResponse(
-        status: status,
-        headers: wireHeaders,
-        stream: head ? _letGoEmpty(stream) : stream,
-        contentLength: contentLength,
-        close: close,
-      ),
+      StreamBody(:final stream, :final contentLength) =>
+        ServerTransportResponse(
+          status: status,
+          headers: wireHeaders,
+          stream: head ? _letGoEmpty(stream) : stream,
+          contentLength: contentLength,
+          close: close,
+        ),
     };
   }
 

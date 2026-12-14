@@ -25,9 +25,8 @@ void main() {
     reached = false;
     release = Completer<void>()..complete();
     final fake = transport ?? _FakeTransport('fake');
-    ServerTransport.register(fake);
-    addTearDown(() => ServerTransport.unregister(fake.name));
     final app = Application.configure(basePath: Directory.systemTemp.path)
+        .withHttpEngine(fake.name, (_) => fake)
         .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
         .withLogLevel(LogLevel.critical)
         .withRouting(
@@ -119,8 +118,8 @@ void main() {
       expect(engine.port, isNonZero);
       expect(warnings(), [
         contains(
-          'DARAVEL_ENGINE=unregistered-a: no HTTP engine of that '
-          'name is registered',
+          'DARAVEL_ENGINE=unregistered-a: the application registers no '
+          'HTTP engine of that name',
         ),
       ]);
       final (again, _) = await serve(engine: 'unregistered-a');
@@ -156,11 +155,55 @@ void main() {
       );
     });
 
-    test('the name io is reserved', () {
-      expect(
-        () => ServerTransport.register(_FakeTransport(ServeOptions.ioEngine)),
-        throwsArgumentError,
+    test('the name io is reserved, and an engine has a name', () {
+      for (final name in [ServeOptions.ioEngine, '', ' relic']) {
+        expect(
+          () =>
+              Application.configure(basePath: Directory.systemTemp.path)
+                  .withHttpEngine(name, (_) => _FakeTransport(name)),
+          throwsArgumentError,
+          reason: name,
+        );
+      }
+    });
+
+    test("an engine is the application's: another one in the isolate "
+        'does not see it', () async {
+      final (engine, fake) = await serve(engine: 'fake-own');
+      expect(engine.engineName, ServeOptions.ioEngine);
+      expect(fake.bound, isFalse);
+      // The one registered as fake-own by an application before it.
+      final (first, own) = await serve(
+        engine: 'fake-own',
+        transport: _FakeTransport('fake-own'),
       );
+      expect(first.engineName, 'fake-own');
+      expect(own.bound, isTrue);
+      final (later, _) = await serve(engine: 'fake-own-b');
+      expect(later.engineName, ServeOptions.ioEngine);
+    });
+
+    test('an engine registered for tests serves an application that '
+        'registers none of that name', () async {
+      final fake = _FakeTransport('fake-tests');
+      ServerTransport.registerForTests('fake-tests', (_) => fake);
+      addTearDown(() => ServerTransport.unregisterForTests('fake-tests'));
+      final (engine, own) = await serve(engine: 'fake-tests');
+      expect(engine.engineName, 'fake-tests');
+      expect(own.bound, isFalse);
+      expect(fake.bound, isTrue);
+    });
+
+    test("the factory reads the application's environment", () async {
+      Env? seen;
+      final fake = _FakeTransport('fake-env');
+      ServerTransport.registerForTests('fake-env', (env) {
+        seen = env;
+        return fake;
+      });
+      addTearDown(() => ServerTransport.unregisterForTests('fake-env'));
+      await serve(engine: 'fake-env');
+      expect(seen?.string('APP_ENV'), 'testing');
     });
 
     test('a transport with load shedding configured is warned about', () async {
@@ -338,6 +381,95 @@ void main() {
       expect(reached, isFalse);
     });
 
+    test('a response holds bytes or a stream, not both', () {
+      expect(
+        () => ServerTransportResponse(
+          status: 200,
+          headers: Headers(),
+          bytes: const [1],
+          stream: const Stream<List<int>>.empty(),
+        ),
+        throwsA(isA<AssertionError>()),
+      );
+    });
+
+    test('a request the transport refuses with an HttpException: its '
+        'status, logged, and closed', () async {
+      final (_, fake) = await serve();
+      final response = await fake.send(
+        _FakeExchange(
+          'POST',
+          '/echo',
+          unreadable: const HttpException(411, 'Length Required'),
+        ),
+      );
+      expect(response.status, 411);
+      expect(response.close, isTrue);
+      expect(utf8.decode(response.bytes!), '{"message":"Length Required"}');
+      expect(warnings(), [startsWith('Malformed request refused with 411')]);
+      expect(reached, isFalse);
+    });
+
+    group('body framing a front proxy could read otherwise: 400, closed, '
+        'never routed', () {
+      for (final (label, headers) in [
+        (
+          'a transfer coding that does not end in chunked',
+          {'transfer-encoding': 'chunked, gzip'},
+        ),
+        ('a transfer coding of identity', {'transfer-encoding': 'identity'}),
+        ('an empty transfer coding', {'transfer-encoding': ' , '}),
+        ('chunked named twice', {'transfer-encoding': 'chunked, chunked'}),
+        (
+          'a transfer coding next to a length',
+          {'transfer-encoding': 'chunked', 'content-length': '3'},
+        ),
+        ('a length with a sign', {'content-length': '+3'}),
+        ('a negative length', {'content-length': '-1'}),
+        ('a length of 2^53', {'content-length': '9007199254740992'}),
+        ('a length of 2^63', {'content-length': '9223372036854775808'}),
+        ('a length that is no number', {'content-length': '3 3'}),
+        ('two different lengths in one field', {'content-length': '3, 4'}),
+        ('an empty length', {'content-length': ''}),
+      ]) {
+        test(label, () async {
+          final (_, fake) = await serve();
+          final response = await fake.send(
+            _FakeExchange('POST', '/echo', headers: headers, body: const []),
+          );
+          expect(response.status, 400);
+          expect(response.close, isTrue);
+          expect(
+            utf8.decode(response.bytes!),
+            '{"message":"Malformed request framing."}',
+          );
+          expect(reached, isFalse);
+        });
+      }
+
+      test('what every parser reads alike goes through', () async {
+        final (_, fake) = await serve();
+        for (final headers in [
+          {'transfer-encoding': 'chunked'},
+          {'transfer-encoding': 'gzip, CHUNKED'},
+          {'content-length': '3'},
+          {'content-length': '3, 3'},
+          {'content-length': '9007199254740991'},
+        ]) {
+          reached = false;
+          final response = await fake.send(
+            _FakeExchange(
+              'POST',
+              '/echo',
+              headers: headers,
+              body: utf8.encode('abc'),
+            ),
+          );
+          expect(response.status, isNot(400), reason: '$headers');
+        }
+      });
+    });
+
     test('a malformed Host: 400, as on dart:io', () async {
       final (_, fake) = await serve();
       final response = await fake.send(
@@ -482,19 +614,18 @@ void main() {
 final class _FakeTransport implements ServerTransport {
   _FakeTransport(this.name, {this.unavailable, this.bindError});
 
-  @override
   final String name;
   final String? unavailable;
   final Object? bindError;
   bool closeHangs = false;
   bool bound = false;
   late final _FakeListener listener;
-  late void Function(TransportExchange exchange) _onExchange;
+  late void Function(ServerTransportExchange exchange) _onExchange;
 
   @override
-  Future<TransportListener> bind(
+  Future<ServerTransportListener> bind(
     ServeOptions options,
-    void Function(TransportExchange exchange) onExchange,
+    void Function(ServerTransportExchange exchange) onExchange,
   ) async {
     if (unavailable case final reason?) {
       throw ServerTransportUnavailable(reason);
@@ -508,13 +639,13 @@ final class _FakeTransport implements ServerTransport {
   }
 
   /// Hands [exchange] to the engine and waits for its response.
-  Future<TransportResponse> send(_FakeExchange exchange) {
+  Future<ServerTransportResponse> send(_FakeExchange exchange) {
     _onExchange(exchange);
     return exchange.response.future;
   }
 }
 
-final class _FakeListener implements TransportListener {
+final class _FakeListener implements ServerTransportListener {
   _FakeListener({required this.closeHangs});
 
   final bool closeHangs;
@@ -537,7 +668,7 @@ final class _FakeListener implements TransportListener {
   Future<void> forceClose() async => forced = true;
 }
 
-final class _FakeExchange implements TransportExchange {
+final class _FakeExchange implements ServerTransportExchange {
   _FakeExchange(
     this.method,
     String target, {
@@ -555,7 +686,7 @@ final class _FakeExchange implements TransportExchange {
   final Object? unreadable;
   bool failWrite = false;
   bool aborted = false;
-  final Completer<TransportResponse> response = Completer();
+  final Completer<ServerTransportResponse> response = Completer();
 
   @override
   Uri get target {
@@ -581,7 +712,7 @@ final class _FakeExchange implements TransportExchange {
   final Stream<List<int>>? bodyStream;
 
   @override
-  Future<void> respond(TransportResponse answer) async {
+  Future<void> respond(ServerTransportResponse answer) async {
     response.complete(answer);
     if (failWrite) {
       throw const SocketException('peer gone');

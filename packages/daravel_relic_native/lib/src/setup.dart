@@ -6,20 +6,16 @@ import 'relic_transport.dart';
 
 /// `withRelicEngine()` on the application builder.
 extension RelicEngineApplicationBuilder on ApplicationBuilder {
-  /// Makes the relic engine selectable (experimental): with
+  /// Registers the relic engine (experimental) under `relic`: with
   /// `DARAVEL_ENGINE=relic` the server serves through relic_native
-  /// instead of `dart:io`. Without it, or where relic_native cannot run
-  /// (another platform, musl, a CPU without AES instructions, a build by
-  /// `dart compile exe`), the server logs a warning once and serves with
-  /// `dart:io`.
+  /// instead of `dart:io`. Where relic_native cannot run (a platform it
+  /// ships no library for, musl, glibc older than 2.28, a CPU without the
+  /// instructions its library is compiled for), the server logs a warning
+  /// once and serves with `dart:io`.
   ///
-  /// Every isolate that builds the application registers it, the worker
-  /// isolates of `APP_ISOLATES` among them.
+  /// Its settings come from the application's environment:
+  /// `HTTP_RELIC_CHUNKED_BODIES`, `HTTP_RELIC_INLINE_BODY` and
+  /// `HTTP_RELIC_MAX_CONNECTIONS`.
   ApplicationBuilder withRelicEngine() =>
-      withBindings((_) => registerRelicEngine());
+      withHttpEngine(RelicTransport.engineName, RelicTransport.fromEnv);
 }
-
-/// Registers [RelicTransport] in this isolate, for a server not built
-/// with [RelicEngineApplicationBuilder.withRelicEngine] (a test that
-/// starts a `ServerEngine` itself).
-void registerRelicEngine() => ServerTransport.register(RelicTransport());
