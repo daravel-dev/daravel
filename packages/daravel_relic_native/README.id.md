@@ -1,0 +1,72 @@
+<!-- source: README.md sha256:93bcac3954ed -->
+<img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
+
+# daravel_relic_native
+
+[English](https://github.com/daravel-dev/daravel/blob/main/packages/daravel_relic_native/README.md) · Bahasa Indonesia
+
+Engine HTTP native eksperimental untuk [Daravel](https://pub.dev/packages/daravel),
+di atas [`relic_native`](https://pub.dev/packages/relic_native) dari
+Serverpod: koneksi, parsing HTTP/1.1, dan framing respons berjalan di
+sebuah library native, sedangkan aplikasi tetap berjalan di Dart seperti
+biasa. `dart:io` tetap menjadi engine bawaan Daravel.
+
+```bash
+dart pub add daravel_relic_native
+```
+
+Daftarkan engine-nya di aplikasi, lalu pilih dengan `DARAVEL_ENGINE=relic`:
+
+```dart
+Application createApp() => Application.configure(basePath: '.')
+    .withRelicEngine()
+    .withRouting(api: apiRoutes)
+    .create();
+```
+
+```bash
+dart run bin/dartisan.dart build   # dart build cli: membundel library-nya
+DARAVEL_ENGINE=relic build/server/bundle/bin/server
+```
+
+- Build dengan `dart build cli` (atau jalankan dengan `dart run`).
+  `dart compile exe` tidak menyertakan library native-nya; server lalu
+  mencatat peringatan dan melayani dengan `dart:io`.
+- Linux (glibc 2.28 atau lebih baru, x64 atau arm64), macOS, dan Windows
+  (x64 atau arm64). Di musl (Alpine), glibc yang lebih lama, atau CPU
+  tanpa instruksi yang dipakai saat library di-build, server mencatat
+  alasannya dan melayani dengan `dart:io`.
+- Route WebSocket dijawab 501 di engine ini: layani dengan
+  `DARAVEL_ENGINE=io`. Load shedding (`HTTP_MAX_IN_FLIGHT`) belum
+  diterapkan.
+
+Perbedaan dengan `dart:io` (batas header, `100 Continue`, method, header
+`Date`, drain saat shutdown) tercantum di panduan:
+<https://github.com/daravel-dev/daravel/blob/main/docs/guide/id/deployment.md#engine-http-relic-eksperimental>.
+
+## Lisensi
+
+daravel_relic_native berlisensi MIT, seperti bagian Daravel lainnya.
+Package ini dibangun di atas relic_native (BSD-3-Clause), bagian dari
+Relic milik Serverpod, dan merupakan package Daravel yang independen,
+tidak berafiliasi dengan, tidak disponsori, dan tidak didukung oleh
+Serverpod AB maupun penulis Relic.
+
+`dart build cli` menambahkan library native prebuilt dari relic_native ke
+bundle Anda. Library itu secara statis memuat AWS-LC (Apache-2.0/ISC,
+dengan bagian MIT dan MIT-0), zio dan ztls (MIT), runtime Zig (MIT), dan,
+di Windows, sebagian mingw-w64. Tidak satu pun bersifat copyleft, dan
+tidak ada yang punya klausul iklan. Di Linux library itu juga memuat
+beberapa objek `libc_nonshared` dari glibc (LGPL-2.1-or-later, dengan
+pengecualian glibc yang mengizinkannya di-link ke program apa pun). Jika
+Anda mendistribusikan aplikasi (image Docker, installer, server
+pelanggan), sertakan
+[THIRD_PARTY_NOTICES.md](https://github.com/daravel-dev/daravel/blob/main/packages/daravel_relic_native/THIRD_PARTY_NOTICES.md)
+milik package ini bersama library-nya: file itu memuat lisensi dan NOTICE
+AWS-LC yang diwajibkan Apache-2.0. Aplikasi berlisensi GPL-2.0-only
+sebaiknya tidak mendistribusikan library ini, karena Apache-2.0 tidak
+cocok dengan GPL-2.0.
+
+"Laravel" adalah merek dagang Laravel Holdings Inc.; "Dart" adalah merek
+dagang Google LLC. Daravel adalah proyek independen, tidak berafiliasi
+dengan atau didukung oleh pihak mana pun di atas.

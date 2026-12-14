@@ -1,0 +1,89 @@
+import 'dart:ffi';
+
+import 'package:daravel_relic_native/daravel_relic_native.dart';
+import 'package:test/test.dart';
+
+/// What is checked before relic_native's library is loaded (#762, gap 8):
+/// a reason means the engine serves with `dart:io` instead.
+void main() {
+  const x64Flags =
+      'flags\t\t: fpu sse2 cx16 pni lahf_lm popcnt sse4_1 sse4_2 '
+      'ssse3 aes pclmulqdq avx avx2\n';
+  const arm64Features = 'Features\t: fp asimd aes pmull sha1 sha2 crc32\n';
+
+  String? reason({
+    Abi abi = Abi.linuxX64,
+    String? glibc = '2.39',
+    String? cpu = x64Flags,
+  }) => relicUnavailableReason(
+    abi: abi,
+    glibcVersion: () => glibc,
+    cpuInfo: () => cpu,
+  );
+
+  test('a Linux x64 or arm64 machine with glibc 2.28 or later and the '
+      'CPU flags the library needs runs it', () {
+    expect(reason(), isNull);
+    expect(reason(glibc: '2.28'), isNull);
+    expect(reason(abi: Abi.linuxArm64, cpu: arm64Features), isNull);
+  });
+
+  test('a platform relic_native ships no library for', () {
+    expect(
+      reason(abi: Abi.linuxRiscv64),
+      'relic_native ships no library for linux_riscv64.',
+    );
+    expect(reason(abi: Abi.androidArm64), contains('no library'));
+  });
+
+  test('macOS and Windows: nothing to check before loading', () {
+    for (final abi in [
+      Abi.macosArm64,
+      Abi.macosX64,
+      Abi.windowsX64,
+      Abi.windowsArm64,
+    ]) {
+      expect(
+        reason(abi: abi, glibc: null, cpu: ''),
+        isNull,
+        reason: '$abi',
+      );
+    }
+  });
+
+  test('musl (no glibc) and an older glibc', () {
+    expect(reason(glibc: null), contains('not glibc (musl?)'));
+    expect(
+      reason(glibc: '2.27'),
+      'glibc 2.27 is older than 2.28, which relic_native needs.',
+    );
+    expect(reason(glibc: '1.99'), contains('older than 2.28'));
+  });
+
+  test('a CPU without the instructions the library is compiled for', () {
+    expect(
+      reason(cpu: x64Flags.replaceAll(' avx ', ' ')),
+      startsWith('this CPU lacks avx,'),
+    );
+    expect(
+      reason(cpu: x64Flags.replaceAll(' aes pclmulqdq', '')),
+      startsWith('this CPU lacks aes, pclmulqdq,'),
+    );
+    expect(
+      reason(abi: Abi.linuxArm64, cpu: 'Features\t: fp asimd\n'),
+      startsWith('this CPU lacks aes, sha2,'),
+    );
+    // x64 reads `flags`, not arm64's `Features`.
+    expect(reason(cpu: arm64Features), startsWith('this CPU lacks'));
+  });
+
+  test('no /proc/cpuinfo to read: the library is loaded', () {
+    expect(reason(cpu: null), isNull);
+  });
+
+  test('this machine', () {
+    // The CI runners and the machines the tests run on can load it; a
+    // reason here would skip every test of the engine.
+    expect(relicUnavailableReason(), isNull);
+  }, testOn: 'linux || mac-os || windows');
+}
