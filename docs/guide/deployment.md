@@ -593,8 +593,12 @@ the differences on the wire, each covered by the tests of
 - **The drain.** On `SIGTERM` relic_native keeps accepting during
   `drainGrace` (every response carries `Connection: close`), then stops
   accepting and closes idle connections; a request that arrives on a
-  connection still open after that gets relic_native's `503`. `dart:io`
-  stops accepting first. `/up/ready` answers `503` from the start of the
+  connection still open after that gets relic_native's `503`. A
+  connection accepted near the end of the grace whose request relic_native
+  has not read yet is closed without an answer: its client sees the
+  connection close before a response, which a client that retries an
+  idempotent request takes as a reason to retry.
+  `dart:io` stops accepting first. `/up/ready` answers `503` from the start of the
   drain on both, so point the load balancer at it as above.
 - **Logs.** relic's own log lines are dropped: they name the path and
   query, which may carry a signed URL's signature.
