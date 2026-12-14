@@ -255,6 +255,16 @@ void main() {
             .toMediaCollection('files');
         expect(media.mimeType, 'text/plain', reason: name);
       }
+      // Three calls of three arguments are CSV to the content check.
+      for (final name in ['app.js', 'module.mjs']) {
+        final media = await gallery
+            .addMediaFromBytes(
+              utf8.encode('foo(a, b, c);\nbar(1, 2, 3);\nbaz(x, y, z);\n'),
+              fileName: name,
+            )
+            .toMediaCollection('files');
+        expect(media.mimeType, 'text/csv', reason: name);
+      }
       // Neither name nor content is a page, an XML document or a script.
       for (final name in ['photo.jpg', 'photo', 'scan.bin', 'notes.txt']) {
         final media = await gallery
@@ -420,6 +430,43 @@ void main() {
       );
     }
     guardNameMatchesContent('text.txt', 'text/plain', utf8.encode('hi'));
+  });
+
+  test('a script is text as PHP reads text: 8-bit and UTF-16 pass, DEL does '
+      'not', () async {
+    await app.run(() async {
+      final gallery = await Gallery.definition.query().create({'title': 'A'});
+      for (final (name, bytes) in [
+        // Windows-1252: é is one byte.
+        (
+          'latin.js',
+          [...utf8.encode('alert("caf'), 0xE9, ...utf8.encode('")')],
+        ),
+        (
+          'wide.js',
+          [
+            0xFF,
+            0xFE,
+            for (final c in 'alert(1)'.codeUnits) ...[c, 0],
+          ],
+        ),
+      ]) {
+        final media = await gallery
+            .addMediaFromBytes(bytes, fileName: name)
+            .toMediaCollection('files');
+        expect(media.mimeType, 'text/plain', reason: name);
+      }
+      await expectLater(
+        gallery
+            .addMediaFromBytes([
+              ...utf8.encode('alert('),
+              0x7F,
+              ...utf8.encode(')'),
+            ], fileName: 'del.js')
+            .toMediaCollection('files'),
+        throwsA(byName),
+      );
+    });
   });
 
   test('an image named as a script is refused', () async {

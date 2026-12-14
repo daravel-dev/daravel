@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/excel.md`.
-const String pageIdExcel = r'''<!-- source: excel.md sha256:30c516602b07 -->
+const String pageIdExcel = r'''<!-- source: excel.md sha256:d71d01426a1d -->
 # Excel dan CSV
 
 `daravel_excel` mengekspor dan mengimpor spreadsheet dengan concern dari
@@ -159,8 +159,9 @@ final class StudentsImport
 void importRoutes(Router router) {
   router.post('/students/import', (request) async {
     final data = await request.validate({
-      // mimes reads the content (a CSV is txt, a .xls none of these),
-      // extensions the name.
+      // mimes reads the content: csv for most comma CSVs, txt for others
+      // (semicolons, tabs, two columns, under three lines), none of these
+      // for a .xls. extensions reads the name.
       'spreadsheet': Rules.required()
           .file()
           .mimes(['xlsx', 'csv', 'txt'])
@@ -176,13 +177,15 @@ void importRoutes(Router router) {
 Route memvalidasi upload sebelum membacanya, seperti controller Laravel:
 tanpa file, atau dengan file yang isi atau namanya berjenis lain,
 jawabannya 422 pada `spreadsheet`. `mimes` membaca jenis file dari
-isinya, dan untuk CSV Daravel menemukan teks biasa (`txt`), tidak pernah
-`csv`, sehingga rule-nya mencantumkan `txt` di samping `csv`:
-`mimes:xlsx,csv` saja menolak CSV. `extensions` membaca nama file dari
-client, sehingga teks bernama `.md` atau `.xls` juga ditolak. Workbook
-`.xls` ditolak apa pun namanya (lihat [Format](#format)). File teks
-bernama `.xlsx` lolos kedua rule lalu gagal saat dibaca, dengan
-`ZipFormatException`.
+isinya, seperti `finfo` PHP: CSV yang dipisah koma biasanya `csv`; CSV
+yang dipisah titik koma atau tab, atau yang dua kolom atau kurang dari
+tiga baris, adalah teks biasa (`txt`). Aturan lengkapnya ada di [Upload
+file](validation.md#upload-file). Rule-nya mencantumkan `txt` di samping
+`csv`, karena `mimes:xlsx,csv` saja menolak CSV seperti itu.
+`extensions` membaca nama file dari client, sehingga teks bernama `.md`
+atau `.xls` juga ditolak. Workbook `.xls` ditolak apa pun namanya (lihat
+[Format](#format)). File teks bernama `.xlsx` lolos kedua rule lalu
+gagal saat dibaca, dengan `ZipFormatException`.
 
 `WithHeadingRow` memberi key pada setiap baris dari sel baris pertama,
 di-slug dengan `_` (`Full Name` → `full_name`); heading kosong memakai
