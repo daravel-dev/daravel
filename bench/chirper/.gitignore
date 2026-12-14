@@ -1,0 +1,10 @@
+.dart_tool/
+build/
+*.exe
+.env
+.env.*
+!.env.example
+*.sqlite
+*.sqlite-*
+storage/logs/
+openapi.json

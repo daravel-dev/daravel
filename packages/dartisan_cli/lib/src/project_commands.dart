@@ -2477,11 +2477,15 @@ final class LintCommand extends Command<int> {
 }
 
 /// `down [--secret] [--with-secret] [--retry] [--refresh] [--status]
-/// [--except]` — puts the application in maintenance mode (Laravel's
-/// `storage/framework/down`). Running servers notice within a second.
+/// [--except]` — puts the application in maintenance mode, where
+/// `APP_MAINTENANCE_DRIVER` keeps it (`Application.maintenanceMode`):
+/// Laravel's `storage/framework/down` file, or a cache store several
+/// machines share. Running servers notice within a second.
 final class DownCommand extends Command<int> {
-  /// The `dartisan down` command.
-  DownCommand({this.root}) {
+  /// The `dartisan down` command. With [createApp] it boots the
+  /// application and uses its driver; without, it writes the down file of
+  /// [root].
+  DownCommand({this.root, this.createApp}) {
     argParser
       ..addOption('secret', help: 'Path that sets a bypass cookie (/<secret>).')
       ..addFlag(
@@ -2495,8 +2499,12 @@ final class DownCommand extends Command<int> {
       ..addMultiOption('except', help: 'Paths that stay available.');
   }
 
-  /// Project root; located from the working directory when `null`.
+  /// Project root; located from the working directory when `null`. Read
+  /// only without [createApp].
   final String? root;
+
+  /// Builds the project's application, whose maintenance driver is used.
+  final AppFactory? createApp;
 
   @override
   String get name => 'down';
@@ -2519,13 +2527,25 @@ final class DownCommand extends Command<int> {
     final secret =
         args['secret'] as String? ??
         ((args['with-secret'] as bool) ? Str.random(32) : null);
-    MaintenanceMode.at(root ?? ProjectPaths.locate().root).activate(
+    final payload = MaintenanceModeDriver.payload(
       secret: secret,
       retry: number('retry'),
       refresh: number('refresh'),
       status: number('status') ?? 503,
       except: [for (final path in args['except'] as List<String>) path],
     );
+    final activated = await _withMaintenanceMode(
+      createApp,
+      root,
+      'enter maintenance mode',
+      (mode) async {
+        await mode.activate(payload);
+        return true;
+      },
+    );
+    if (activated == null) {
+      return 1;
+    }
     stdout.writeln('Application is now in maintenance mode.');
     if (secret != null) {
       stdout.writeln('Bypass: visit /$secret to set the bypass cookie.');
@@ -2534,13 +2554,19 @@ final class DownCommand extends Command<int> {
   }
 }
 
-/// `up` — brings the application out of maintenance mode.
+/// `up` — brings the application out of maintenance mode, where
+/// `APP_MAINTENANCE_DRIVER` keeps it.
 final class UpCommand extends Command<int> {
-  /// The `dartisan up` command.
-  UpCommand({this.root});
+  /// The `dartisan up` command. With [createApp] it boots the application
+  /// and uses its driver; without, it removes the down file of [root].
+  UpCommand({this.root, this.createApp});
 
-  /// Project root; located from the working directory when `null`.
+  /// Project root; located from the working directory when `null`. Read
+  /// only without [createApp].
   final String? root;
+
+  /// Builds the project's application, whose maintenance driver is used.
+  final AppFactory? createApp;
 
   @override
   String get name => 'up';
@@ -2550,12 +2576,95 @@ final class UpCommand extends Command<int> {
 
   @override
   Future<int> run() async {
-    final wasDown = MaintenanceMode.at(root ?? ProjectPaths.locate().root)
-        .deactivate();
+    final wasDown = await _withMaintenanceMode(
+      createApp,
+      root,
+      'disable maintenance mode',
+      (mode) => mode.deactivate(),
+    );
+    if (wasDown == null) {
+      return 1;
+    }
     stdout.writeln(
       wasDown ? 'Application is now live.' : 'Application is already up.',
     );
     return 0;
+  }
+}
+
+/// Runs [body] on the maintenance driver of the application [createApp]
+/// builds in the project's root (booted, then shut down), or on the down
+/// file of [root] without one. Returns null, after printing why to
+/// stderr, when the driver's store lives in this process's memory or
+/// [body] fails, as Laravel's `down` and `up` print `Failed to ...` and
+/// return 1.
+Future<T?> _withMaintenanceMode<T>(
+  AppFactory? createApp,
+  String? root,
+  String action,
+  Future<T> Function(MaintenanceModeDriver mode) body,
+) async {
+  if (createApp == null) {
+    return body(
+      FileBasedMaintenanceMode.at(root ?? ProjectPaths.locate().root),
+    );
+  }
+  // As before this change, the command acts on the project's root, also
+  // from a directory under it: the application is built there, so its
+  // basePath and `.env` are the root's (the starter's basePath is the
+  // working directory). Outside a project the working directory stays.
+  final previous = Directory.current;
+  final projectRoot = _projectRoot();
+  if (projectRoot != null && !p.equals(projectRoot, previous.path)) {
+    Directory.current = projectRoot;
+  }
+  try {
+    return await _withApp(createApp(), action, body);
+  } finally {
+    if (!p.equals(Directory.current.path, previous.path)) {
+      Directory.current = previous;
+    }
+  }
+}
+
+String? _projectRoot() {
+  try {
+    return ProjectPaths.locate().root;
+  } on StateError {
+    return null;
+  }
+}
+
+Future<T?> _withApp<T>(
+  Application app,
+  String action,
+  Future<T> Function(MaintenanceModeDriver mode) body,
+) async {
+  try {
+    await app.boot();
+    return await app.run<T?>(() async {
+      final mode = app.maintenanceMode;
+      if (mode is CacheBasedMaintenanceMode &&
+          (mode.store.store is MemoryStore ||
+              mode.store.store is ProcessStore)) {
+        stderr.writeln(
+          'Failed to $action: APP_MAINTENANCE_DRIVER=cache keeps it in a '
+          '${mode.store.store.runtimeType} (APP_MAINTENANCE_STORE, or '
+          'CACHE_STORE when it is empty), which lives in this command\'s '
+          'process, so no server would see it. Use a store the servers '
+          'share, such as database or redis.',
+        );
+        return null;
+      }
+      try {
+        return await body(mode);
+      } on Exception catch (error) {
+        stderr.writeln('Failed to $action: $error.');
+        return null;
+      }
+    });
+  } finally {
+    await app.shutdown();
   }
 }
 

@@ -2,7 +2,9 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:postgres/postgres.dart' as pg;
+import 'package:timezone/timezone.dart' as tz;
 
+import '../../foundation/clock.dart';
 import '../query_executor.dart';
 
 /// Attribute casting (Laravel `$casts`). [get] converts a raw database
@@ -49,6 +51,48 @@ sealed class Cast {
   /// `addCastAttributesToArray` formats it). The value is stored as
   /// `Y-m-d H:i:s`, like [dateTime].
   static Cast dateTimeFormat(String format) => DateTimeFormatCast(format);
+
+  /// A `DATETIME` (or PostgreSQL `timestamp`) column that holds the wall
+  /// clock of the IANA [zone] (`'Asia/Makassar'`), as a Laravel application
+  /// whose `app.timezone` is that zone writes it. A [DateTime] is written as
+  /// `Y-m-d H:i:s` in [zone], with its daylight saving time; text without a
+  /// zone is read in [zone] and the attribute is that instant, in UTC.
+  ///
+  /// A time that occurs twice (when the clocks go back) is read as PHP and
+  /// Carbon read it: the offset in effect at that wall-clock time taken as
+  /// UTC, which is the first occurrence west of UTC and the second at or
+  /// east of it. A time the clocks skip moves forward by the gap, as in PHP
+  /// (`02:30` becomes `03:30`). In the hour the clocks repeat, two
+  /// instants have the same wall clock, so one of them reads back as the
+  /// other: west of UTC the second as the first (an hour early), at or east
+  /// of UTC the first as the second (an hour late). A column without a zone
+  /// cannot tell them apart.
+  ///
+  /// The zone data (`package:timezone`) ends in 2037: after it a zone with
+  /// daylight saving time stays on its standard time, where PHP goes on
+  /// with the zone's rule, so a summer time after 2037 is an hour off from
+  /// what PHP writes and reads.
+  ///
+  /// `Model.toJson` still writes the instant (ISO-8601 UTC); with [format]
+  /// it writes the wall clock in [zone] with that PHP `date()` format, as
+  /// [dateTimeFormat] does in UTC. An unknown [zone] throws an
+  /// [ArgumentError] here, and so does writing a [DateTime] whose wall
+  /// clock in [zone] is outside the years 1 to 9999; text outside them
+  /// reads as null.
+  static Cast dateTimeIn(String zone, {String? format}) {
+    Clock.timeZone(zone);
+    return ZonedDateTimeCast(zone, format: format);
+  }
+
+  /// A `DATE` column that holds dates of the IANA [zone]: a [DateTime] is
+  /// written as its `Y-m-d` there, and a date is read as the instant its
+  /// day starts in [zone], in UTC (`2026-01-15` in `Asia/Makassar` is
+  /// `2026-01-14T16:00:00Z`). [format], an unknown [zone], the years and
+  /// the zone data ending in 2037 as in [dateTimeIn].
+  static Cast dateIn(String zone, {String? format}) {
+    Clock.timeZone(zone);
+    return ZonedDateCast(zone, format: format);
+  }
 
   /// Casts a backed string column to an enum by `name`.
   static Cast enumeration<E extends Enum>(List<E> values) =>
@@ -238,7 +282,7 @@ DateTime? _parseStringDate(String raw) {
 /// digits and, after a time, `Z` or an offset (`+07:00`, `+0700`).
 final RegExp _dateString = RegExp(
   r'^(\d{4})-(\d{2})-(\d{2})'
-  r'(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?'
+  r'(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?'
   r'(Z|[+-]\d{2}:?\d{2})?)?$',
 );
 
@@ -249,12 +293,27 @@ final RegExp _dateString = RegExp(
 ///
 /// A string without a zone is read as UTC, one with an offset is the
 /// instant it names. Nothing here reads the machine's time zone.
-DateTime? _dateOfString(String raw) {
+DateTime? _dateOfString(String raw) => switch (_readDateString(raw)) {
+  null => null,
+  (:final wall, :final offset) => _inRange(wall.subtract(offset ?? .zero)),
+};
+
+/// [instant], or null outside the years 1 to 9999.
+DateTime? _inRange(DateTime instant) =>
+    instant.year < 1 || instant.year > 9999 ? null : instant;
+
+/// A date string of the form above as the wall-clock time it writes (its
+/// fields, in a UTC [DateTime]) and the offset it names: null without a
+/// zone, zero for `Z`. Null for a string that is not of that form or names
+/// no real date, as [_dateOfString] says.
+({DateTime wall, Duration? offset})? _readDateString(String raw) {
   final match = _dateString.firstMatch(raw.trim());
   if (match == null) {
     return null;
   }
   int part(int group) => int.parse(match.group(group) ?? '0');
+  // Nanoseconds past the microsecond are dropped.
+  final fraction = '${match.group(7) ?? ''}000000'.substring(0, 6);
   final wall = DateTime.utc(
     part(1),
     part(2),
@@ -262,29 +321,32 @@ DateTime? _dateOfString(String raw) {
     part(4),
     part(5),
     part(6),
+    0,
+    int.parse(fraction),
   );
   if (wall.year != part(1) ||
       wall.month != part(2) ||
       wall.day != part(3) ||
       wall.hour != part(4) ||
       wall.minute != part(5) ||
-      wall.second != part(6)) {
+      wall.second != part(6) ||
+      wall.year < 1) {
     return null;
   }
-  var instant = wall;
-  final zone = match.group(7);
-  if (zone != null && zone != 'Z') {
-    final hours = int.parse(zone.substring(1, 3));
-    final minutes = int.parse(zone.substring(zone.length - 2));
-    if (hours > 14 || minutes > 59 || (hours == 14 && minutes > 0)) {
-      return null;
-    }
-    final offset = Duration(hours: hours, minutes: minutes);
-    instant = zone.startsWith('-') ? wall.add(offset) : wall.subtract(offset);
+  final zone = match.group(8);
+  if (zone == null) {
+    return (wall: wall, offset: null);
   }
-  return wall.year < 1 || instant.year < 1 || instant.year > 9999
-      ? null
-      : instant;
+  if (zone == 'Z') {
+    return (wall: wall, offset: Duration.zero);
+  }
+  final hours = int.parse(zone.substring(1, 3));
+  final minutes = int.parse(zone.substring(zone.length - 2));
+  if (hours > 14 || minutes > 59 || (hours == 14 && minutes > 0)) {
+    return null;
+  }
+  final offset = Duration(hours: hours, minutes: minutes);
+  return (wall: wall, offset: zone.startsWith('-') ? -offset : offset);
 }
 
 /// Reads and writes [DateTime] values in UTC.
@@ -348,6 +410,182 @@ final class DateTimeFormatCast extends Cast {
   String serialize(DateTime value) => formatPhpDate(value, format);
 }
 
+/// [instant]'s wall clock in [zone], as the fields of a UTC [DateTime].
+DateTime _wallClockOf(DateTime instant, tz.Location zone) {
+  final utc = instant.toUtc();
+  return utc.add(zone.timeZone(utc.millisecondsSinceEpoch).offset);
+}
+
+/// The instant the wall-clock time [wall] (its fields, in a UTC
+/// [DateTime]) names in [zone], as PHP's `new DateTime($wall, $zone)`
+/// reads it. A time the zone shows once is that instant. A time it shows
+/// twice takes the offset in effect at [wall] read as UTC: the first
+/// occurrence west of UTC, the second at or east of it. A time it skips
+/// takes the offset before the gap, so it moves forward by the gap.
+/// Checked against PHP 8.3 and 8.5 for every quarter hour around the
+/// transitions of fifteen zones in 2025 to 2027.
+DateTime _instantOfWallClock(DateTime wall, tz.Location zone) {
+  final ms = wall.millisecondsSinceEpoch;
+  Duration offsetAt(int instant) => zone.timeZone(instant).offset;
+  const day = Duration.millisecondsPerDay;
+  final before = offsetAt(ms - day);
+  final after = offsetAt(ms + day);
+  bool shows(Duration offset) =>
+      offsetAt(wall.subtract(offset).millisecondsSinceEpoch) == offset;
+  final Duration offset;
+  if (shows(before) && shows(after)) {
+    offset = offsetAt(ms) == after ? after : before;
+  } else if (shows(before) || shows(after)) {
+    offset = shows(before) ? before : after;
+  } else {
+    offset = before;
+  }
+  return wall.subtract(offset);
+}
+
+/// A time ending in an offset of whole hours: `10:00:00+00`.
+final RegExp _hoursOnly = RegExp(r':\d\d(?:\.\d+)?[+-]\d\d$');
+
+/// [raw] read as an instant, text without a zone as the wall clock of
+/// [zone]: for [ZonedDateTimeCast] and [ZonedDateCast].
+DateTime? _readInZone(Object? raw, tz.Location zone) {
+  switch (raw) {
+    case null:
+      return null;
+    // A driver's date carries the text the column holds.
+    case DatabaseDateTime():
+      return _readInZone(raw.text, zone);
+    case DateTime():
+      return raw.toUtc();
+    case String():
+      // PostgreSQL writes a `timestamptz` offset in whole hours (`+00`);
+      // a string written to the cast is read the same way.
+      final text = _hoursOnly.hasMatch(raw.trim())
+          ? '${raw.trim()}:00'
+          : raw.trim();
+      return switch (_readDateString(text)) {
+        null => null,
+        (:final wall, offset: null) => _inRange(
+          _instantOfWallClock(wall, zone),
+        ),
+        (:final wall, :final offset?) => _inRange(wall.subtract(offset)),
+      };
+    default:
+      return parseDateTime(raw);
+  }
+}
+
+/// [instant] on the wall clock of [zone], as [write] formats it; an
+/// [ArgumentError] when that falls outside the years 1 to 9999.
+String _writeInZone(
+  DateTime instant,
+  tz.Location zone,
+  String Function(DateTime) write,
+) {
+  final wall = _wallClockOf(instant, zone);
+  if (wall.year < 1 || wall.year > 9999) {
+    throw ArgumentError.value(
+      instant.toIso8601String(),
+      'value',
+      'Outside the years 1 to 9999 in ${zone.name}',
+    );
+  }
+  return write(wall);
+}
+
+/// [value] for a zoned cast to write: the instant a date string names,
+/// read as [_readInZone] reads it, or [value] itself, left to the
+/// database, for a string it does not read or cannot write in [zone].
+Object _writeStringInZone(
+  String value,
+  tz.Location zone,
+  String Function(DateTime) write,
+) {
+  final instant = _readInZone(value, zone);
+  if (instant == null) {
+    return value;
+  }
+  final wall = _wallClockOf(instant, zone);
+  return wall.year < 1 || wall.year > 9999 ? value : write(wall);
+}
+
+/// [Cast.dateTimeIn]: a [DateTime] attribute stored as the wall clock of
+/// [zone].
+final class ZonedDateTimeCast extends Cast {
+  /// The wall clock of the IANA [zone]; prefer [Cast.dateTimeIn], which
+  /// checks the name at once.
+  const ZonedDateTimeCast(this.zone, {this.format});
+
+  /// The IANA zone of the column's wall clock (`Asia/Makassar`).
+  final String zone;
+
+  /// The PHP `date()` format `Model.toJson` writes the wall clock in, or
+  /// null to write the instant as ISO-8601 UTC.
+  final String? format;
+
+  tz.Location get _location => Clock.timeZone(zone);
+
+  @override
+  Object? get(Object? raw) => _readInZone(raw, _location);
+
+  @override
+  Object? set(Object? value) => switch (value) {
+    null => null,
+    DateTime() => _writeInZone(value, _location, formatDateTime),
+    String() => _writeStringInZone(value, _location, formatDateTime),
+    _ => value,
+  };
+
+  /// [value] in [format], on the wall clock of [zone]: what `toJson`
+  /// writes. Null without a [format].
+  String? serialize(DateTime value) => switch (format) {
+    null => null,
+    final format => _formatPhpDate(value.toUtc(), format, _location),
+  };
+}
+
+/// [Cast.dateIn]: a date attribute stored as a date of [zone].
+final class ZonedDateCast extends Cast {
+  /// Dates of the IANA [zone]; prefer [Cast.dateIn], which checks the name
+  /// at once.
+  const ZonedDateCast(this.zone, {this.format});
+
+  /// The IANA zone the column's dates belong to (`Asia/Makassar`).
+  final String zone;
+
+  /// As [ZonedDateTimeCast.format].
+  final String? format;
+
+  tz.Location get _location => Clock.timeZone(zone);
+
+  @override
+  Object? get(Object? raw) {
+    final instant = _readInZone(raw, _location);
+    if (instant == null) {
+      return null;
+    }
+    final wall = _wallClockOf(instant, _location);
+    return _instantOfWallClock(
+      DateTime.utc(wall.year, wall.month, wall.day),
+      _location,
+    );
+  }
+
+  @override
+  Object? set(Object? value) => switch (value) {
+    null => null,
+    DateTime() => _writeInZone(value, _location, formatDate),
+    String() => _writeStringInZone(value, _location, formatDate),
+    _ => value,
+  };
+
+  /// As [ZonedDateTimeCast.serialize].
+  String? serialize(DateTime value) => switch (format) {
+    null => null,
+    final format => _formatPhpDate(value.toUtc(), format, _location),
+  };
+}
+
 const List<String> _dayNames = [
   'Monday',
   'Tuesday',
@@ -377,8 +615,16 @@ const List<String> _monthNames = [
 /// `Y-m-d H:i:s`, `D, d M Y`, `c`, `U`, ... Every PHP token is supported,
 /// `\` escapes the next character and any other character is copied.
 /// Zone tokens (`e`, `T`, `O`, `P`, `p`, `Z`, `I`) describe UTC.
-String formatPhpDate(DateTime value, String format) {
-  final t = value.toUtc();
+String formatPhpDate(DateTime value, String format) =>
+    _formatPhpDate(value.toUtc(), format, null);
+
+/// [formatPhpDate] in [zone]: the fields are the wall clock there, and the
+/// zone tokens describe it (`Asia/Makassar`, `WITA`, `+08:00`, ...). UTC
+/// without one.
+String _formatPhpDate(DateTime instant, String format, tz.Location? zone) {
+  final at = zone?.timeZone(instant.millisecondsSinceEpoch);
+  final offset = at?.offset ?? Duration.zero;
+  final t = instant.toUtc().add(offset);
   final out = StringBuffer();
   String pad(int n, [int width = 2]) => n.toString().padLeft(width, '0');
   final hour12 = t.hour % 12 == 0 ? 12 : t.hour % 12;
@@ -443,8 +689,10 @@ String formatPhpDate(DateTime value, String format) {
       case 'A':
         out.write(t.hour < 12 ? 'AM' : 'PM');
       case 'B':
+        // Swatch time is the same everywhere: from the instant, at UTC+1.
+        final u = instant.toUtc();
         final beat =
-            ((t.hour * 3600 + t.minute * 60 + t.second + 3600) / 86.4).floor() %
+            ((u.hour * 3600 + u.minute * 60 + u.second + 3600) / 86.4).floor() %
             1000;
         out.write(pad(beat, 3));
       case 'g':
@@ -463,27 +711,44 @@ String formatPhpDate(DateTime value, String format) {
         out.write(pad(t.millisecond * 1000 + t.microsecond, 6));
       case 'v':
         out.write(pad(t.millisecond, 3));
-      case 'e' || 'T':
-        out.write('UTC');
-      case 'I' || 'Z':
-        out.write('0');
+      case 'e':
+        out.write(zone?.name ?? 'UTC');
+      case 'T':
+        out.write(at?.abbreviation ?? 'UTC');
+      case 'I':
+        out.write(at != null && at.isDst ? 1 : 0);
+      case 'Z':
+        out.write(offset.inSeconds);
       case 'O':
-        out.write('+0000');
+        out.write(_phpOffset(offset, ''));
       case 'P':
-        out.write('+00:00');
+        out.write(_phpOffset(offset, ':'));
       case 'p':
-        out.write('Z');
+        // PHP writes Z only for UTC itself, not for London in winter.
+        out.write(
+          offset == Duration.zero && (at == null || at.abbreviation == 'UTC')
+              ? 'Z'
+              : _phpOffset(offset, ':'),
+        );
       case 'c':
-        out.write(formatPhpDate(t, r'Y-m-d\TH:i:sP'));
+        out.write(_formatPhpDate(instant, r'Y-m-d\TH:i:sP', zone));
       case 'r':
-        out.write(formatPhpDate(t, 'D, d M Y H:i:s O'));
+        out.write(_formatPhpDate(instant, 'D, d M Y H:i:s O', zone));
       case 'U':
-        out.write((t.millisecondsSinceEpoch / 1000).floor());
+        out.write((instant.millisecondsSinceEpoch / 1000).floor());
       default:
         out.write(c);
     }
   }
   return out.toString();
+}
+
+/// [offset] as PHP's `O` (`+0800`) or, with the [separator] `:`, `P`.
+String _phpOffset(Duration offset, String separator) {
+  final minutes = offset.inMinutes.abs();
+  String two(int n) => n.toString().padLeft(2, '0');
+  return '${offset.isNegative ? '-' : '+'}'
+      '${two(minutes ~/ 60)}$separator${two(minutes % 60)}';
 }
 
 String _ordinalSuffix(int day) {

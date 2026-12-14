@@ -358,6 +358,8 @@ void main() {
         ('integer', 'int'),
         ('boolean', 'bool'),
         ('dateTime', 'DateTime'),
+        ('dateTimeIn', 'DateTime'),
+        ('dateIn', 'DateTime'),
         ('json', 'Object'),
         ('string', 'String'),
       ]) {
@@ -372,6 +374,54 @@ void main() {
         );
         expect((mapped.type, mapped.hint), (type, null));
       }
+    }
+  });
+
+  // #725: the casts of a column that holds the wall clock of a zone.
+  test('Cast.dateTimeIn and Cast.dateIn give DateTime accessors, and a '
+      'sync leaves every cast as the model writes it', () {
+    const casts = """    casts: {
+      'starts_at': Cast.dateTimeIn('Asia/Makassar'),
+      'day': Cast.dateIn('Asia/Makassar', format: 'd/m/Y'),
+      'meta': Cast.custom<String>(get: (raw) => '\$raw', set: (v) => v),
+      'shown_at': witaClock,
+      'created_at': Cast.dateTime,
+    },""";
+    final source = _ticket.replaceFirst(
+      '    factory: Ticket.new,\n',
+      '    factory: Ticket.new,\n$casts\n',
+    );
+    final model = ModelSource.parse(source)!;
+    const columns = [
+      ColumnInfo(name: 'id', type: 'bigint', nullable: false, primary: true),
+      ColumnInfo(name: 'starts_at', type: 'datetime', nullable: true),
+      ColumnInfo(name: 'day', type: 'date', nullable: false),
+      ColumnInfo(name: 'created_at', type: 'timestamp', nullable: true),
+    ];
+    for (final dialect in [SqlDialect.mysql, SqlDialect.sqlite]) {
+      final plan = planAccessors(model, columns, dialect: dialect);
+      expect(
+        plan.lines,
+        containsAll([
+          "  DateTime? get startsAt => getAttr('starts_at');",
+          "  DateTime get day => getAttr('day');",
+        ]),
+      );
+      expect(
+        plan.warnings.where(
+          (w) => w.contains('starts_at') || w.contains('day'),
+        ),
+        isEmpty,
+      );
+      final synced = syncModelSource(
+        source,
+        model,
+        columns,
+        dialect: dialect,
+      ).source!;
+      // model:sync writes its regions only: the casts stay as written,
+      // the ones it does not know included.
+      expect(synced, contains(casts));
     }
   });
 

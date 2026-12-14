@@ -210,8 +210,9 @@ final class StudentsImport
 void importRoutes(Router router) {
   router.post('/students/import', (request) async {
     final data = await request.validate({
-      // mimes reads the content (a CSV is txt, a .xls none of these),
-      // extensions the name.
+      // mimes reads the content: csv for most comma CSVs, txt for others
+      // (semicolons, tabs, two columns, under three lines), none of these
+      // for a .xls. extensions reads the name.
       'spreadsheet': Rules.required()
           .file()
           .mimes(['xlsx', 'csv', 'txt'])
@@ -488,7 +489,7 @@ void main() {
       ])).assertJsonValidationErrors(['2.nisn']);
     });
 
-    test('accepts a CSV upload, sniffed as text', () async {
+    test('accepts a two-column, two-line CSV upload, sniffed as txt', () async {
       (await client.post(
         '/students/import',
         files: {
@@ -543,6 +544,34 @@ void main() {
           ),
         },
       )).assertJsonValidationErrors(['spreadsheet']);
+    });
+
+    test('takes a CSV that sniffs as csv or as txt', () async {
+      final uploads = {
+        'students.csv': (
+          'NISN,Full Name,Average\n'
+              '0051234567,Siti,88.5\n'
+              '0051234568,"Budi, Jr.",\n',
+          'csv',
+        ),
+        'semicolons.csv': (
+          'NISN;Full Name;Average\n0051234569;Rina;90\n0051234570;Andi;\n',
+          'txt',
+        ),
+        'tabs.tsv': ('NISN\tFull Name\tAverage\n0051234571\tDewi\t75\n', 'txt'),
+      };
+      for (final MapEntry(key: name, value: (content, sniffed))
+          in uploads.entries) {
+        final file = UploadedFile.fromBytes(utf8.encode(content), name: name);
+        expect(file.extension, sniffed, reason: name);
+        (await client.post('/students/import', files: {'spreadsheet': file}))
+          ..assertOk()
+          ..assertJson({'message': 'Imported.'});
+      }
+      final names = await app.run(
+        () => Student.query().orderBy(Student.cols.nisn).pluck('name'),
+      );
+      expect(names, ['Siti', 'Budi, Jr.', 'Rina', 'Andi', 'Dewi']);
     });
   });
 
