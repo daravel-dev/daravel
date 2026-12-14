@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:d848361dfa31 -->
+<!-- source: README.md sha256:e4fc85a0079c -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/svg/daravel-logo-horizontal-on-dark.svg">
@@ -636,6 +636,7 @@ Monorepo ini adalah pub workspace Dart:
 | [`packages/daravel_redis`](packages/daravel_redis) | Redis dan Valkey untuk beberapa server: cache, lock, rate limit, queue, broadcasting |
 | [`packages/daravel_sqlite`](packages/daravel_sqlite) | Paket driver SQLite (`db:install sqlite`) |
 | [`packages/daravel_postgres`](packages/daravel_postgres) | Paket driver PostgreSQL (`db:install pgsql`) |
+| [`packages/daravel_relic_native`](packages/daravel_relic_native) | Engine HTTP eksperimental di atas `relic_native` dari Serverpod (`DARAVEL_ENGINE=relic`), untuk dipakai di belakang reverse proxy; `dart:io` tetap menjadi bawaan |
 | [`apps/daravel_starter`](apps/daravel_starter) | Aplikasi referensi dan test end-to-end |
 | [`apps/virtual_classroom`](apps/virtual_classroom) | Aplikasi contoh: jadwal pelajaran di room LiveKit, undangan Google Calendar, role, query filter, activity log |
 | [`apps/websocket_demo`](apps/websocket_demo) | Aplikasi contoh: chat dengan room lewat WebSocket dan `Broadcast`, socket echo, serta endpoint HTTP yang mendorong pesan ke socket |

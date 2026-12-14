@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:93bcac3954ed -->
+<!-- source: README.md sha256:178180af3875 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_relic_native
@@ -29,19 +29,27 @@ dart run bin/dartisan.dart build   # dart build cli: membundel library-nya
 DARAVEL_ENGINE=relic build/server/bundle/bin/server
 ```
 
+- Jalankan hanya di belakang reverse proxy yang membingkai ulang body
+  request (nginx dengan buffering request bawaannya, Caddy, HAProxy),
+  jangan pernah dengan klien yang terhubung langsung: framing request oleh
+  relic_native berbeda dari `dart:io` dengan cara yang belum tentu sama
+  dengan proxy di depannya. Body request chunked ditolak dengan `411`
+  kecuali `HTTP_RELIC_CHUNKED_BODIES=true`, yang hanya untuk proxy seperti
+  itu.
 - Build dengan `dart build cli` (atau jalankan dengan `dart run`).
-  `dart compile exe` tidak menyertakan library native-nya; server lalu
-  mencatat peringatan dan melayani dengan `dart:io`.
-- Linux (glibc 2.28 atau lebih baru, x64 atau arm64), macOS, dan Windows
-  (x64 atau arm64). Di musl (Alpine), glibc yang lebih lama, atau CPU
+  `dart compile exe` menolak package yang punya build hook, dan
+  relic_native punya.
+- Linux (glibc 2.28 atau lebih baru), macOS, dan Windows, di x64 atau
+  arm64. Di musl (Alpine), glibc yang lebih lama, target lain, atau CPU
   tanpa instruksi yang dipakai saat library di-build, server mencatat
   alasannya dan melayani dengan `dart:io`.
 - Route WebSocket dijawab 501 di engine ini: layani dengan
-  `DARAVEL_ENGINE=io`. Load shedding (`HTTP_MAX_IN_FLIGHT`) belum
+  `DARAVEL_ENGINE=io`. Load shedding (`HTTP_MAX_IN_FLIGHT`, #753) belum
   diterapkan.
 
-Perbedaan dengan `dart:io` (batas header, `100 Continue`, method, header
-`Date`, drain saat shutdown) tercantum di panduan:
+Perbedaan dengan `dart:io` (framing request, batas header, `Expect`,
+method, body yang tidak dibaca, header `Date`, drain saat shutdown) dan
+setelan `HTTP_RELIC_*` ada di panduan:
 <https://github.com/daravel-dev/daravel/blob/main/docs/guide/id/deployment.md#engine-http-relic-eksperimental>.
 
 ## Lisensi
@@ -56,7 +64,8 @@ Serverpod AB maupun penulis Relic.
 bundle Anda. Library itu secara statis memuat AWS-LC (Apache-2.0/ISC,
 dengan bagian MIT dan MIT-0), zio dan ztls (MIT), runtime Zig (MIT), dan,
 di Windows, sebagian mingw-w64. Tidak satu pun bersifat copyleft, dan
-tidak ada yang punya klausul iklan. Di Linux library itu juga memuat
+tidak ada yang meminta pencantuman dalam iklan (gdtoa, di mingw-w64,
+hanya melarang nama Lucent dipakai di dalamnya). Di Linux library itu juga memuat
 beberapa objek `libc_nonshared` dari glibc (LGPL-2.1-or-later, dengan
 pengecualian glibc yang mengizinkannya di-link ke program apa pun). Jika
 Anda mendistribusikan aplikasi (image Docker, installer, server
