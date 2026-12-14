@@ -6,6 +6,8 @@ import 'dart:io';
 import 'dart:io' as io show HttpException;
 import 'dart:typed_data';
 
+import 'package:meta/meta.dart';
+
 import '../foundation/slashes.dart';
 import '../foundation/container.dart';
 import '../foundation/env.dart';
@@ -25,6 +27,7 @@ import 'host_header.dart';
 import 'http_exceptions.dart';
 import 'json_nesting.dart';
 import 'multipart.dart';
+import 'server_transport.dart';
 import 'uploaded_file.dart';
 
 /// Rewrites an input value; used by `TrimStrings` and
@@ -100,6 +103,42 @@ final class Request {
       id: id,
       protocolVersion: httpRequest.protocolVersion,
       bodyStream: httpRequest,
+    );
+  }
+
+  /// A request a `ServerTransport` read ([exchange]), checked as
+  /// [Request.fromHttpRequest] checks one from `dart:io`: the URI from the
+  /// target, `Host` and [listenerAuthority], a malformed one a
+  /// [BadRequestHttpException]. Its body is the one the transport read
+  /// already, or the stream it reads it from.
+  @internal
+  factory Request.fromTransport(
+    TransportExchange exchange, {
+    required String id,
+    String listenerAuthority = 'localhost',
+  }) {
+    final Uri uri;
+    final headers = exchange.headers;
+    try {
+      uri = _requestUri(
+        exchange.target,
+        headers.all('host'),
+        secure: false,
+        listenerAuthority: listenerAuthority,
+      );
+    } on FormatException {
+      throw const BadRequestHttpException('Malformed request URI or Host.');
+    }
+    final body = exchange.body;
+    return Request._(
+      method: _methodOf(exchange.method),
+      uri: uri,
+      headers: headers,
+      remoteAddress: exchange.remoteAddress,
+      id: id,
+      protocolVersion: exchange.protocolVersion,
+      bodyStream: body == null ? exchange.bodyStream : null,
+      bodyBytes: body,
     );
   }
 

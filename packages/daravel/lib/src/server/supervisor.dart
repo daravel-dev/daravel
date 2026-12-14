@@ -703,6 +703,7 @@ final class Supervisor {
       maxBodyBytes: spawn.options.maxBodyBytes,
       accessLog: spawn.options.accessLog,
       drainGrace: spawn.options.drainGrace,
+      engine: spawn.options.engine,
     );
     control.listen((Object? message) {
       if (message == 'drain') {
