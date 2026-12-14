@@ -344,6 +344,14 @@ void main() {
 
     test('a keep-alive client sending all along gets every answer: told to '
         'close, it opens its next connection elsewhere', () async {
+      if (dartIoOnly(
+            'relic_native keeps accepting during drainGrace, then closes a '
+            'connection whose request it has not read yet',
+          )
+          case final why?) {
+        markTestSkipped(why);
+        return;
+      }
       final (_, engine) = await serving();
       final port = engine.port!;
       final client = HttpClient();

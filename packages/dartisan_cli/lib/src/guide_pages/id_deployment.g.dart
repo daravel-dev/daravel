@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/deployment.md`.
 const String pageIdDeployment =
-    r'''<!-- source: deployment.md sha256:dc16d394b7d7 -->
+    r'''<!-- source: deployment.md sha256:71c39434691e -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -630,7 +630,11 @@ perbedaannya di jaringan, masing-masing dicakup oleh test di
   `drainGrace` (setiap respons membawa `Connection: close`), lalu berhenti
   menerima dan menutup koneksi yang menganggur; request yang datang
   setelah itu lewat koneksi yang masih terbuka mendapat `503` dari
-  relic_native. `dart:io` berhenti menerima lebih dulu. `/up/ready`
+  relic_native. Koneksi yang diterima menjelang akhir grace dan
+  request-nya belum dibaca relic_native ditutup tanpa jawaban: kliennya
+  melihat koneksi tertutup sebelum ada respons, yang bagi klien yang
+  mengulang request idempoten menjadi alasan untuk mengulang.
+  `dart:io` berhenti menerima lebih dulu. `/up/ready`
   menjawab `503` sejak awal drain di kedua engine, jadi arahkan load
   balancer ke sana seperti di atas.
 - **Log.** Baris log milik relic dibuang: baris itu memuat path dan query,
