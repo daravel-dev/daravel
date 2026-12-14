@@ -629,6 +629,7 @@ The monorepo is a Dart pub workspace:
 | [`packages/daravel_redis`](packages/daravel_redis) | Redis and Valkey for several servers: cache, locks, rate limits, queues, broadcasting |
 | [`packages/daravel_sqlite`](packages/daravel_sqlite) | SQLite driver package (`db:install sqlite`) |
 | [`packages/daravel_postgres`](packages/daravel_postgres) | PostgreSQL driver package (`db:install pgsql`) |
+| [`packages/daravel_relic_native`](packages/daravel_relic_native) | An experimental HTTP engine on Serverpod's `relic_native` (`DARAVEL_ENGINE=relic`), for use behind a reverse proxy; `dart:io` stays the default |
 | [`apps/daravel_starter`](apps/daravel_starter) | Reference application and end-to-end tests |
 | [`apps/virtual_classroom`](apps/virtual_classroom) | Example application: scheduled lessons in LiveKit rooms, Google Calendar invitations, roles, query filters, activity log |
 | [`apps/websocket_demo`](apps/websocket_demo) | Example application: a chat with rooms over WebSockets and `Broadcast`, an echo socket, and an HTTP endpoint that pushes to the sockets |

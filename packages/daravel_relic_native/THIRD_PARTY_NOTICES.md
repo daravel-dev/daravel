@@ -22,7 +22,7 @@ again.
 | AWS-LC libcrypto | v1.73.0, 44766fa7daa88e5afc7fc6de3311c48eeeb02f39 | Apache-2.0, ISC and others, per its LICENSE (s2n-bignum, fiat-crypto, mlkem-native, mldsa-native inside) |
 | Zig std + compiler_rt | 0.17.1 | MIT |
 | glibc `libc_nonshared` objects (Linux) | bundled with Zig 0.17.1 | LGPL-2.1-or-later with the glibc linking exception |
-| mingw-w64 CRT + winpthreads (Windows) | bundled with Zig 0.17.1 | ZPL-2.1, public domain, MIT, Lucent gdtoa |
+| mingw-w64 CRT + winpthreads (Windows) | bundled with Zig 0.17.1 | ZPL-2.1, public domain, MIT, Lucent gdtoa, ISC and BSD-2-Clause (getopt) |
 
 The texts below are copied from the sources at those versions (trailing
 spaces removed).
@@ -31,17 +31,17 @@ spaces removed).
 
 AWS-LC's `NOTICE`:
 
-```text
+~~~~text
 AWS-LC
 Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
-```
+~~~~
 
 s2n-bignum's `NOTICE` (`third_party/s2n-bignum/s2n-bignum-imported/NOTICE`
 of AWS-LC):
 
-```text
+~~~~text
 Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
-```
+~~~~
 
 ## relic_native
 
@@ -50,7 +50,7 @@ Source: <https://github.com/serverpod/relic>, tag `v2.0.1`,
 relic_native compiles in, is under the same BSD-3-Clause terms, with the
 Dart project authors' copyright (the first line below).
 
-```text
+~~~~text
 Copyright 2014-2024, the Dart project authors.
 Copyright 2024-2025, the Serverpod project authors.
 
@@ -79,14 +79,14 @@ DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
 THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-```
+~~~~
 
 ## zio
 
 Source: <https://github.com/nielsenko/zio> at
 `db810c0523d938503a621c1cfee713a53b559b2a`, `LICENSE`:
 
-```text
+~~~~text
 Copyright (c) 2025 Lukas Lalinsky
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -130,11 +130,11 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
-```
+~~~~
 
 libxev's notice, at the top of `src/ev/queue.zig` and `src/ev/heap.zig`:
 
-```text
+~~~~text
 Copyright (c) 2023 Mitchell Hashimoto
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -154,11 +154,11 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-```
+~~~~
 
 The notice of the Go-derived code, at the top of `src/time.zig`:
 
-```text
+~~~~text
 SPDX-FileCopyrightText: 2025 Lukáš Lalinský
 SPDX-License-Identifier: MIT
 
@@ -167,12 +167,12 @@ Parts of the file are based on https://github.com/golang/go/blob/master/src/time
 Copyright 2010 The Go Authors. All rights reserved.
 Use of this source code is governed by a BSD-style
 license that can be found in the LICENSE file.
-```
+~~~~
 
 Go's `LICENSE` (<https://github.com/golang/go/blob/master/LICENSE>), which
 that notice refers to:
 
-```text
+~~~~text
 Copyright 2009 The Go Authors.
 
 Redistribution and use in source and binary forms, with or without
@@ -200,14 +200,14 @@ DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
 THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-```
+~~~~
 
 ## ztls
 
 Source: <https://github.com/lalinsky/ztls>, v0.2.1
 (`a367bac13af75c3c8c4b428cacbd584fd828f813`), `LICENSE`:
 
-```text
+~~~~text
 MIT License
 
 Copyright (c) 2026 Lukáš Lalinský
@@ -230,14 +230,14 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-```
+~~~~
 
 ## AWS-LC
 
 Source: <https://github.com/aws/aws-lc>, v1.73.0
 (`44766fa7daa88e5afc7fc6de3311c48eeeb02f39`), `LICENSE`:
 
-```text
+~~~~text
 AWS Libcrypto (AWS-LC)
 
 AWS-LC is a fork of BoringSSL, which is itself a fork of OpenSSL.
@@ -554,13 +554,13 @@ MIT No Attribution (MIT-0)
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-```
+~~~~
 
 ## Zig
 
 Source: <https://codeberg.org/ziglang/zig>, 0.17.1, `LICENSE`:
 
-```text
+~~~~text
 The MIT License (Expat)
 
 Copyright (c) Zig contributors
@@ -582,13 +582,13 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
-```
+~~~~
 
 ## Windows only: mingw-w64
 
 Zig 0.17.1's `lib/libc/mingw/COPYING`:
 
-```text
+~~~~text
 With exception of certain parts that are prominently marked as being
 in the Public Domain, BSD, or LGPL this Software is provided under the
 Zope Public License (ZPL) Version 2.1.
@@ -632,11 +632,11 @@ OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
 LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
 NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE,
 EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-```
+~~~~
 
 winpthreads (for example `lib/libc/mingw/winpthreads/mutex.c`):
 
-```text
+~~~~text
    Copyright (c) 2011, 2014 mingw-w64 project
    Copyright (c) 2015 Intel Corporation
 
@@ -657,11 +657,11 @@ winpthreads (for example `lib/libc/mingw/winpthreads/mutex.c`):
    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
    FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
    DEALINGS IN THE SOFTWARE.
-```
+~~~~
 
 gdtoa (for example `lib/libc/mingw/gdtoa/gdtoa.c`):
 
-```text
+~~~~text
 /****************************************************************
 
 The author of this software is David M. Gay.
@@ -688,4 +688,58 @@ IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
 ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 
-```
+~~~~
+
+getopt (`lib/libc/mingw/misc/getopt.c`, from OpenBSD and NetBSD), part of
+the mingw-w64 C runtime Zig links; listed whether or not the linker keeps
+it in the library:
+
+~~~~text
+/*
+ * Copyright (c) 2002 Todd C. Miller <Todd.Miller@courtesan.com>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ *
+ * Sponsored in part by the Defense Advanced Research Projects
+ * Agency (DARPA) and Air Force Research Laboratory, Air Force
+ * Materiel Command, USAF, under agreement number F39502-99-1-0512.
+ */
+/*-
+ * Copyright (c) 2000 The NetBSD Foundation, Inc.
+ * All rights reserved.
+ *
+ * This code is derived from software contributed to The NetBSD Foundation
+ * by Dieter Baron and Thomas Klausner.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE NETBSD FOUNDATION, INC. AND CONTRIBUTORS
+ * ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+ * TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE FOUNDATION OR CONTRIBUTORS
+ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+ * POSSIBILITY OF SUCH DAMAGE.
+ */
+~~~~

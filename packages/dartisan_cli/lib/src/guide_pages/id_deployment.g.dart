@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/deployment.md`.
 const String pageIdDeployment =
-    r'''<!-- source: deployment.md sha256:71c39434691e -->
+    r'''<!-- source: deployment.md sha256:4a632c18bc53 -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -512,10 +512,19 @@ Daravel melayani HTTP dengan `dart:io`. Mulai 1.30, package
 `daravel_relic_native` menambahkan engine kedua, masih eksperimental, di
 atas [`relic_native`](https://pub.dev/packages/relic_native) dari
 Serverpod: sebuah library native menerima koneksi, mem-parse HTTP/1.1, dan
-menulis respons dengan kode native, bukan dengan `dart:io`. Routing, middleware,
-scope request, batas body dan header, serta access log tetap milik
-Daravel. `dart:io` tetap menjadi bawaan, dan engine ini bisa berubah di
-rilis minor selama masih eksperimental.
+menulis respons dengan kode native, bukan dengan `dart:io`. Routing,
+middleware, scope request, batas body dan header, serta access log tetap
+milik Daravel. `dart:io` tetap menjadi bawaan, dan engine ini bisa berubah
+di rilis minor selama masih eksperimental.
+
+**Jalankan engine ini hanya di belakang reverse proxy yang membingkai
+ulang body request** (nginx dengan `proxy_request_buffering on`, nilai
+bawaannya; Caddy; HAProxy), jangan pernah dengan klien yang terhubung
+langsung. Pembingkaian (framing) request oleh relic_native berbeda dari
+`dart:io` dengan cara yang belum tentu sama dengan proxy di depannya:
+engine ini menolak yang bisa dikenalinya (lihat di bawah), tetapi proxy
+yang meneruskan byte request apa adanya masih bisa membaca sebuah request
+secara berbeda dari relic_native.
 
 ```yaml
 # pubspec.yaml
@@ -538,38 +547,58 @@ DARAVEL_ENGINE=relic build/server/bundle/bin/server
 `DARAVEL_ENGINE` menerima `io` (atau kosong) untuk `dart:io` dan `relic`
 untuk engine ini. Baris pertama server menyebut engine yang melayani:
 `Daravel server listening on http://0.0.0.0:8000 (relic engine,
-experimental)`. Server melayani dengan `dart:io`, setelah satu peringatan
-yang menyebut alasannya, jika:
+experimental)`. Build dengan `dart build cli` (`dartisan build`) atau
+jalankan dengan `dart run`; `dart compile exe` menolak package yang punya
+build hook, dan relic_native punya. Server melayani dengan `dart:io`,
+setelah satu peringatan yang menyebut alasannya, jika:
 
 - `DARAVEL_ENGINE` menyebut engine yang tidak didaftarkan aplikasi
   (`withRelicEngine()` tidak dipanggil);
 - platformnya tidak punya library: relic_native menyediakan Linux (glibc
-  2.28 atau lebih baru) di x64 dan arm64, macOS di x64 dan arm64, serta
-  Windows di x64 dan arm64. Alpine (musl) dan glibc yang lebih lama
-  ditolak sebelum library dimuat;
-- CPU-nya tidak punya instruksi yang dipakai saat library dikompilasi,
-  diperiksa di Linux dari `/proc/cpuinfo`: x86-64-v2 dengan AES, PCLMUL,
-  dan AVX di x64, AES dan SHA2 di arm64;
-- server di-build dengan `dart compile exe`, yang tidak menyertakan
-  library-nya. Build dengan `dart build cli` (`dartisan build`), atau
-  jalankan dengan `dart run`.
+  2.28 atau lebih baru), macOS, dan Windows, masing-masing di x64 dan
+  arm64. Alpine (musl) dan glibc yang lebih lama ditolak sebelum library
+  dimuat; di target lain (32-bit, sistem operasi lain) library-nya gagal
+  dimuat, dan kegagalan itu ditangkap;
+- CPU-nya tidak punya instruksi yang dipakai saat library dikompilasi: di
+  Linux diperiksa dari `/proc/cpuinfo`, x86-64-v2 dengan AES, PCLMUL, dan
+  AVX di x64, AES dan SHA2 di arm64; di Windows, AVX di x64 dan ekstensi
+  crypto ARMv8 di arm64 (`IsProcessorFeaturePresent`, yang tidak punya
+  fitur untuk AES atau PCLMUL di x64).
+
+Sejumlah `APP_ISOLATES` isolate berbagi satu server relic_native di port
+itu; engine ini meminta satu slot untuk tiap isolate, melebihi bawaan
+relic_native yang 64.
+
+| Variabel | Bawaan | |
+|---|---|---|
+| `HTTP_RELIC_CHUNKED_BODIES` | `false` | Menerima body request dengan transfer coding chunked. Jika mati, request seperti itu dijawab `411 Length Required` dan koneksinya ditutup. Nyalakan hanya di belakang proxy yang membingkai ulang body request (di atas), jangan pernah dengan akses klien langsung. |
+| `HTTP_RELIC_INLINE_BODY` | `1048576` | Body request terbesar yang dibaca sebelum request sampai ke route (tidak pernah lebih dari `HTTP_MAX_BODY`); `0` mengalirkan setiap body ke route. |
+| `HTTP_RELIC_MAX_CONNECTIONS` | `0` | Jumlah koneksi terbanyak yang dibuka relic_native sekaligus; `0` berarti tanpa batas. |
 
 Belum dilayani oleh engine ini:
 
 - WebSocket: handshake WebSocket langsung dijawab `501`, dengan satu
   peringatan. Layani route WebSocket (Reverb, `router.ws`) dengan
   `DARAVEL_ENGINE=io`.
-- [Load shedding](#load-shedding): `HTTP_MAX_IN_FLIGHT` dan
-  `HTTP_MAX_QUEUE_DELAY` tidak diterapkan; server memberi peringatan jika
-  salah satunya diisi.
+- [Load shedding](#load-shedding) (#753, belum selesai):
+  `HTTP_MAX_IN_FLIGHT` dan `HTTP_MAX_QUEUE_DELAY` tidak diterapkan; server
+  memberi peringatan jika salah satunya diisi.
 - `ServerEngine.acceptedConnections` tetap 0.
 
 ### Perbedaan dengan dart:io
 
 Aplikasi yang sama memberi respons yang sama di kedua engine; berikut
-perbedaannya di jaringan, masing-masing dicakup oleh test di
-`packages/daravel_relic_native`:
+perbedaannya di jaringan, sebagaimana ditemukan oleh test di
+`packages/daravel_relic_native` dan oleh uji coba terhadap kedua engine:
 
+- **Framing request.** Request yang transfer coding-nya tidak diakhiri
+  `chunked`, menyebut `chunked` dua kali, atau datang bersama
+  `Content-Length`, serta `Content-Length` yang bukan angka biasa, bernilai
+  2^53 atau lebih, atau memuat dua nilai berbeda, ditolak dengan `400` dan
+  koneksinya ditutup, oleh relic_native atau oleh engine ini; `dart:io`
+  menerima sebagian di antaranya. Transfer coding yang ditulis `Chunked`
+  juga mendapat `400` dari relic_native. Body chunked ditolak dengan `411`
+  kecuali `HTTP_RELIC_CHUNKED_BODIES` dinyalakan.
 - **Batas header.** relic_native sendiri menolak head request (baris
   request dan field header) yang lebih dari 16 KiB, atau yang punya lebih
   dari 128 field: `431` tanpa body, koneksi ditutup, tanpa baris log, dan
@@ -585,40 +614,60 @@ perbedaannya di jaringan, masing-masing dicakup oleh test di
     tidak ditulis dengan huruf kapital (`get`, `PURGE`, `QUERY`): `400`
     kosong, dan koneksi ditutup;
   - head yang tidak bisa di-parse (byte NUL di sebuah field, dua field
-    `Content-Type`);
-  - dua field `Host` (`dart:io` memakai yang terakhir), `Host` dengan port
-    kosong (`app.example:`), path atau query yang escape `%`-nya bukan
-    UTF-8 (`?q=%FF`), dan `Content-Type` yang tidak bisa di-parse pada
-    request ber-body: `400 Bad Request` berupa teks biasa.
-- **Body request.** Body sampai 1 MiB (atau `HTTP_MAX_BODY`, jika lebih
-  kecil) dibaca utuh sebelum request sampai ke route; `dart:io` langsung
-  menyerahkan request-nya. Selama body itu datang belum ada route yang
-  berjalan, sehingga klien yang pergi di tengah body tidak meninggalkan
-  baris log, dan klien yang berhenti mengirim mendapat `408` setelah
-  `HTTP_REQUEST_TIMEOUT` berlalu tanpa satu byte pun. Body yang lebih besar
-  atau chunked dialirkan ke route, dan `HTTP_MAX_BODY` menolaknya dengan
-  `413` seperti di `dart:io`. Body yang dideklarasikan melebihi
+    `Content-Type`): `400` kosong, dan koneksi ditutup;
+  - dua field `Host` (`dart:io` memakai yang terakhir): sama;
+  - `Host` dengan port kosong (`app.example:`), target dengan
+    `#fragment`, `OPTIONS *`, target dalam bentuk authority (`CONNECT
+    host:443`), path atau query yang escape `%`-nya bukan UTF-8
+    (`?q=%FF`), dan `Content-Type` yang tidak bisa di-parse pada request
+    ber-body: `400 Bad Request` berupa teks biasa. `400` ini membiarkan
+    koneksi tetap terbuka, dan request berikutnya di koneksi itu dijawab;
+    setelah body yang dialirkan relic_native (lebih dari 1 MiB), request
+    berikutnya justru hilang, dan koneksinya ditutup setelah
+    `HTTP_REQUEST_TIMEOUT` berlalu.
+- **`Expect`.** `Expect: 100-continue` dijawab `100 Continue` oleh
+  relic_native sebelum route berjalan; `dart:io` tidak mengirimnya, dan
+  klien mengirim body-nya setelah menunggu sebentar. `Expect` lainnya
+  mendapat `417` dari relic_native dan koneksinya ditutup, padahal
+  `dart:io` me-route request itu.
+- **Body request.** Body sampai 1 MiB (`HTTP_RELIC_INLINE_BODY`, atau
+  `HTTP_MAX_BODY` jika lebih kecil) dibaca utuh sebelum request sampai ke
+  route; `dart:io` langsung menyerahkan request-nya. Selama body itu
+  datang belum ada route yang berjalan, sehingga klien yang pergi di
+  tengah body tidak meninggalkan baris log, dan klien yang berhenti
+  mengirim mendapat `408` setelah `HTTP_REQUEST_TIMEOUT` berlalu tanpa satu
+  byte pun. Timeout itu membatasi setiap penantian, bukan seluruh body:
+  klien yang sesekali mengirim satu byte menahan koneksinya dan memori
+  sampai 1 MiB selama ia terus begitu. Proxy di depannya yang membatasi
+  hal itu (`client_body_timeout` nginx, dan buffering body olehnya). Body
+  yang lebih besar dialirkan ke route, dan `HTTP_MAX_BODY` menolaknya
+  dengan `413` seperti di `dart:io`. Body yang dideklarasikan melebihi
   `HTTP_MAX_BODY` langsung ditolak dengan `413` dan koneksinya ditutup.
-- **Body yang tidak dibaca.** Jika route tidak membaca body yang dialirkan
-  (sebuah `401`, sebuah `404`), koneksi ditutup setelah respons. `dart:io`
-  tetap membaca sampai satu detik setelah respons yang menutup koneksi,
-  sehingga klien yang masih mengirim sempat membacanya; di relic_native
-  klien seperti itu bisa mendapat reset. relic_native 2.0.1 bisa membaca
-  dan membuang body seperti itu sendiri, tetapi request yang dikirim tepat
-  setelah respons kadang hilang, jadi engine ini menutup koneksinya.
-- **Body chunked yang tidak bisa di-parse** tidak dilaporkan relic_native:
+- **Body yang tidak dibaca atau ditolak.** Jika route tidak membaca body
+  yang dialirkan (sebuah `401`, sebuah `404`) atau `HTTP_MAX_BODY`
+  menolaknya, engine ini membaca sisanya dan membuangnya sebelum respons
+  dikirim, paling lama 2 detik (`HTTP_REQUEST_TIMEOUT`, jika lebih
+  pendek) dan 64 MiB, lalu menjawab dan menutup koneksi. `dart:io`
+  menjawab lebih dulu dan tetap membaca sampai satu detik setelahnya. Jadi
+  jawabannya menunggu sampai body selesai datang, dan klien yang masih
+  mengirim melewati batas itu bisa mendapat reset alih-alih jawaban.
+  relic_native 2.0.1 bisa membaca dan membuang body seperti itu sendiri
+  dan mempertahankan koneksinya, tetapi request yang dikirim tepat setelah
+  respons kadang hilang, jadi engine ini menutup koneksinya.
+- **Body chunked yang tidak bisa di-parse** (dengan
+  `HTTP_RELIC_CHUNKED_BODIES` menyala) tidak dilaporkan relic_native:
   pembacaan oleh route menunggu `HTTP_REQUEST_TIMEOUT` dan berakhir sebagai
   klien yang sudah pergi (`499`).
-- **`Expect: 100-continue`** dijawab `100 Continue` oleh relic_native
-  sebelum route berjalan. `dart:io` tidak mengirimnya, dan klien mengirim
-  body-nya setelah menunggu sebentar.
 - **Respons.** relic_native menambahkan field `Date`, menulis field dengan
-  urutannya sendiri, memakai reason phrase-nya sendiri (`418` tidak punya,
-  `dart:io` menulis `Status 418`), dan menjawab request HTTP/1.0 dengan
-  `HTTP/1.1` dan `Connection: close`. `Content-Type` dikirim apa adanya,
-  seperti di `dart:io`. Nilai field respons yang berisi karakter kontrol,
-  atau body yang lebih panjang atau lebih pendek dari `Content-Length`-nya,
-  adalah penulisan yang gagal, seperti di `dart:io`: dicatat di log,
+  urutannya sendiri, dan memakai reason phrase-nya sendiri (`418` tidak
+  punya, `dart:io` menulis `Status 418`). Request HTTP/1.0 dijawabnya
+  dengan `HTTP/1.1`; yang meminta `Connection: keep-alive` tetap
+  mempertahankan koneksinya, yang lain dijawab dengan `Connection: close`,
+  sedangkan `dart:io` menjawab `HTTP/1.0` dan menutup koneksi.
+  `Content-Type` dikirim apa adanya, seperti di `dart:io`. Nilai field
+  respons yang berisi karakter kontrol (termasuk DEL, yang dikirim
+  `dart:io`), atau body yang lebih panjang atau lebih pendek dari
+  `Content-Length`-nya, adalah penulisan yang gagal: dicatat di log,
   dihitung, dan koneksinya diputus. Body respons yang ada di memori (teks,
   JSON) diserahkan utuh ke relic_native, sehingga klien yang me-reset
   koneksi sebelum membacanya tidak dihitung sebagai penulisan yang gagal;
@@ -633,22 +682,28 @@ perbedaannya di jaringan, masing-masing dicakup oleh test di
   relic_native. Koneksi yang diterima menjelang akhir grace dan
   request-nya belum dibaca relic_native ditutup tanpa jawaban: kliennya
   melihat koneksi tertutup sebelum ada respons, yang bagi klien yang
-  mengulang request idempoten menjadi alasan untuk mengulang.
-  `dart:io` berhenti menerima lebih dulu. `/up/ready`
-  menjawab `503` sejak awal drain di kedua engine, jadi arahkan load
-  balancer ke sana seperti di atas.
+  mengulang request idempoten menjadi alasan untuk mengulang. `dart:io`
+  berhenti menerima lebih dulu. `/up/ready` menjawab `503` sejak awal
+  drain di kedua engine, jadi arahkan load balancer ke sana seperti di
+  atas.
 - **Log.** Baris log milik relic dibuang: baris itu memuat path dan query,
-  yang bisa berisi signature dari signed URL.
+  yang bisa berisi signature dari signed URL. `print` milik aplikasi tetap
+  keluar ke tempat yang sama seperti di `dart:io`.
 
 ### Lisensi
 
-`daravel_relic_native` berlisensi MIT, seperti bagian Daravel lainnya, dan
-merupakan package independen, tidak berafiliasi dengan atau didukung oleh
+`daravel_relic_native` berlisensi MIT, seperti bagian Daravel lainnya.
+Package ini dibangun di atas relic_native (BSD-3-Clause), bagian dari
+Relic milik Serverpod, dan merupakan package Daravel yang independen,
+tidak berafiliasi dengan, tidak disponsori, dan tidak didukung oleh
 Serverpod AB maupun penulis Relic. `dart build cli` menambahkan library
 prebuilt milik relic_native ke bundle, dan library itu secara statis
-memuat AWS-LC (Apache-2.0 dan ISC), zio dan ztls (MIT), runtime Zig (MIT),
-serta, di Windows, sebagian mingw-w64. Aplikasi yang didistribusikan ke
-pihak lain (image Docker, installer, server pelanggan) menyertakan
+memuat AWS-LC (Apache-2.0/ISC, dengan bagian MIT dan MIT-0), zio dan ztls
+(MIT), runtime Zig (MIT), serta, di Windows, sebagian mingw-w64; di Linux
+library itu juga memuat beberapa objek `libc_nonshared` dari glibc
+(LGPL-2.1-or-later, dengan pengecualian glibc yang mengizinkannya di-link
+ke program apa pun). Aplikasi yang didistribusikan ke pihak lain (image
+Docker, installer, server pelanggan) menyertakan
 [THIRD_PARTY_NOTICES.md](https://github.com/daravel-dev/daravel/blob/main/packages/daravel_relic_native/THIRD_PARTY_NOTICES.md)
 milik package ini. Apache-2.0 tidak cocok dengan GPL-2.0-only: aplikasi
 dengan lisensi itu sebaiknya tidak mendistribusikan library-nya.
@@ -663,6 +718,11 @@ TrustProxiesMiddleware(proxies: ['10.0.0.0/8'])
 ```
 
 Tanpa itu, header `X-Forwarded-*` diabaikan.
+
+Pada [engine relic](#engine-http-relic-eksperimental) proxy itu bukan
+pilihan: proxy itu harus membingkai ulang body request (buffering request
+bawaan nginx, Caddy, HAProxy), dan tidak ada klien yang menjangkau engine
+ini secara langsung.
 
 Biarkan proxy itu menyangga respons (nginx `proxy_buffering on`, nilai
 bawaannya): proxy membaca respons besar sekaligus, sehingga klien yang
