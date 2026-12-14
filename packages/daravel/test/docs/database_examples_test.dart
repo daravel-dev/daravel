@@ -384,6 +384,15 @@ void main() {
     });
   });
 
+  test('or conditions', () async {
+    await app.run(() async {
+      await seed();
+      final (mine, same) = await orConditions();
+      expect(mine.map((post) => post.title), ['Hello', 'Budi draft']);
+      expect(same.map((post) => post.title), ['Hello', 'Budi draft']);
+    });
+  });
+
   test('nested whereHas', () async {
     await app.run(() async {
       await seed();
@@ -459,6 +468,24 @@ nestedWhere() async {
   final other = await DB.table('posts').where('id', 2).value<String>('title');
   // #endregion nested-where
   return (drafts, same, title, other);
+}
+
+/// database.md, "OR conditions".
+Future<(ModelCollection<Post>, ModelCollection<Post>)> orConditions() async {
+  // #region or-conditions
+  final authors = [2];
+  // WHERE published = ? OR user_id IN (?)
+  final mine = await Post.query()
+      .where(Post.cols.published.eq(true))
+      .orWhereIn('user_id', authors)
+      .get();
+  // The same condition, with the typed column, through orWhere.
+  final same = await Post.query()
+      .where(Post.cols.published.eq(true))
+      .orWhere(Post.cols.userId.inValues(authors))
+      .get();
+  // #endregion or-conditions
+  return (mine, same);
 }
 
 /// orm.md, "Relations".

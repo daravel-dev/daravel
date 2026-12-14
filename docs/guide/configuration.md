@@ -117,6 +117,7 @@ frozen after boot.
 | `APP_HOST`, `APP_PORT`, `PORT` | `127.0.0.1`, `8000` | Server address; `PORT` for container platforms |
 | `APP_ISOLATES` | `1` | HTTP worker isolates ([Operations](operations.md#isolates)) |
 | `APP_PROCESSES` | `1` | Server processes on consecutive ports behind a proxy ([Deployment](deployment.md#several-processes)); needs shared stores or `APP_PROCESSES_ALLOW_UNSHARED_STATE` |
+| `APP_MAINTENANCE_DRIVER`, `APP_MAINTENANCE_STORE` | `file`, `CACHE_STORE` | Where `dartisan down` keeps maintenance mode: `file` (`storage/framework/down`) or `cache`, the `APP_MAINTENANCE_STORE` cache store that several servers share ([Deployment](deployment.md#several-servers)); unset or empty, the store is `CACHE_STORE` (Laravel's skeleton falls back to `database`). Another driver, or an unknown store with `cache`, fails the boot |
 | `SESSION_DRIVER`, `SESSION_LIFETIME`, `SESSION_COOKIE` | `file`, `120`, `<app>_session` | Sessions, encrypted cookies and CSRF, with `daravel_session` ([Sessions](sessions.md)) |
 | `COMPAT_LARAVEL_VERSION` | `12` | The Laravel major (8 to 13) whose error and validation bodies the app answers with ([Laravel coexistence](laravel-coexistence.md#older-laravel-versions)) |
 | `DB_CONNECTION`, `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD` | `sqlite` | `sqlite`, `pgsql`, `mysql` or `mariadb` (a path in `DB_HOST` is a PostgreSQL Unix socket) |
@@ -150,6 +151,7 @@ frozen after boot.
 | `HASH_CONCURRENCY`, `HASH_QUEUE`, `HASH_QUEUE_TIMEOUT` | what the isolates the VM runs at a time leave, at most one per processor ([Deployment](deployment.md#isolates-that-run-at-the-same-time)), `1024`, `30s` | Hashes run at once (in warm isolates), hashes waiting, and how long one waits before a `503` ([Hashing](auth.md#hashing)) |
 | `LOG_LEVEL`, `LOG_STACK` | `debug` | Logging level and channels (`json` for production) |
 | `HTTP_ACCESS_LOG` | `true` | One `info` line per request (method, path, status, time); `false` when a proxy in front already logs requests. Console, JSON and daily file output never blocks a worker: past 8 MiB waiting, lines are dropped and counted (`log_lines_dropped_total`) |
+| `REQUEST_ID_TRUST_HEADER` | unset (off) | The header a trusted proxy sends its request id in (`X-Request-Id`), which then becomes the request's id: only from a peer `TrustProxiesMiddleware` trusts, only 8 to 128 of `A-Za-z0-9._-`, since 1.29.0 ([Operations](operations.md#request-ids-and-trace-context)) |
 | `SHUTDOWN_TIMEOUT`, `HTTP_REQUEST_TIMEOUT` | `30s`, `30s` | Graceful shutdown and handler timeouts |
 | `HTTP_IDLE_TIMEOUT` | `60s` | A keep-alive connection idle this long between requests is closed by the server. Within a request, a body the application does not read is not waited for: the server answers at once (after up to 1 s for a body of at most 256 KiB, to keep the connection) and closes the connection if the body has not arrived |
 | `HTTP_MAX_BODY` | `52428800` (50 MiB) | The body limit every request starts with (`413` above it; `0` for none). JSON and form bodies get a lower one of their own, below. `BodyLimitsMiddleware` never exceeds it; a route's `bodyLimit` may |

@@ -17,6 +17,7 @@ final class PackageManifest {
     this.migrations = const [],
     this.commands,
     this.env = const [],
+    this.envSet = const [],
     this.next = const [],
     this.delegate,
     this.dev = false,
@@ -49,6 +50,11 @@ final class PackageManifest {
 
   /// `.env` lines documented in `.env.example`; secrets stay empty.
   final List<String> env;
+
+  /// `.env` lines written into `.env.example` as settings, not comments,
+  /// above [env]: values an application should state rather than leave
+  /// to the package's default (`PERMISSION_GUARD=web`).
+  final List<String> envSet;
 
   /// What to do after installing.
   final List<String> next;
@@ -159,8 +165,8 @@ const List<PackageManifest> officialPackages = [
     registration: ['.withPermissions()'],
     migrations: ['CreatePermissionTables'],
     commands: 'permissionCommands',
+    envSet: ['PERMISSION_GUARD=web'],
     env: [
-      'PERMISSION_GUARD=web',
       'PERMISSION_CACHE_TTL=5m',
       'PERMISSION_WILDCARD=false',
       'PERMISSION_SUPER_ADMIN_ROLE=',
@@ -265,6 +271,7 @@ const List<PackageManifest> officialPackages = [
       'HORIZON_PATH=/horizon',
       'HORIZON_HEARTBEAT_MS=1000',
       'HORIZON_KILL_GRACE=10',
+      'HORIZON_SHUTDOWN_TIMEOUT=30',
       'HORIZON_IDLE_TX_TIMEOUT=',
     ],
     next: [

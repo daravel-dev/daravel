@@ -1,4 +1,4 @@
-<!-- source: database.md sha256:ff396d96f3f2 -->
+<!-- source: database.md sha256:ad4100400e1d -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -151,6 +151,101 @@ menyimpan waktu lokal session: setelah perubahan, nilai barunya UTC
 sedangkan nilai lama tidak, jadi nilai lama dikonversi ke arah sebaliknya,
 `CONVERT_TZ(col, '+07:00', '+00:00')`; di zona dengan daylight saving time,
 jam yang berulang di musim gugur tidak bisa dibedakan.
+
+### Berbagi database dengan aplikasi Laravel yang tidak di UTC
+
+Aplikasi Laravel yang `app.timezone`-nya bukan `UTC` (misalnya
+`Asia/Makassar`, delapan jam di timur) menulis setiap tanggal sebagai jam
+dinding zona itu. Isi sebuah kolom lalu bergantung pada tipenya:
+
+| Kolom | Isinya | Di Daravel |
+| :-- | :-- | :-- |
+| `TIMESTAMP` (MySQL, MariaDB), `timestamptz` (PostgreSQL) | Sebuah instan: server mengonversinya dari dan ke zona waktu session. | `Cast.dateTime`. Laravel menyimpan instan yang sebenarnya bila `'timezone'` koneksinya sama dengan `app.timezone`-nya ([Zona waktu session](#zona-waktu-session)). |
+| `DATETIME`, `DATE` (MySQL, MariaDB, SQLite), `timestamp`, `date` (PostgreSQL) | Teks seperti ditulis, tanpa zona: jam dinding `app.timezone`. | `Cast.dateTimeIn('Asia/Makassar')`, `Cast.dateIn('Asia/Makassar')`. |
+| `TIME` | Jam dalam sehari, tanpa tanggal. | String: tanpa tanggal, tidak ada offset yang berlaku. |
+
+`Cast.dateTimeIn(zone)` menulis `DateTime` sebagai `Y-m-d H:i:s` pada jam
+dinding zona IANA itu, lengkap dengan daylight saving time-nya, dan membaca
+teks tanpa zona di zona itu: atributnya adalah instannya, dalam UTC, seperti
+`Cast.dateTime`. `Cast.dateIn(zone)` menulis tanggal di zona itu dan membaca
+tanggal sebagai instan awal harinya di sana (`2026-01-15` di `Asia/Makassar`
+adalah `2026-01-14T16:00:00Z`). Nama zona yang tidak dikenal melempar error
+saat definisi model dibuat.
+
+```dart
+static final ModelDefinition<Booking> definition = ModelDefinition<Booking>(
+  table: 'bookings',
+  factory: Booking.new,
+  casts: {
+    'starts_at': Cast.dateTimeIn('Asia/Makassar'), // DATETIME
+    'day': Cast.dateIn('Asia/Makassar'), // DATE
+    'paid_at': Cast.dateTime, // TIMESTAMP
+    'created_at': Cast.dateTime,
+    'updated_at': Cast.dateTime,
+  },
+);
+```
+
+`timestamps()` dari Laravel membuat kolom `TIMESTAMP` di MySQL dan MariaDB,
+tetapi `timestamp without time zone` di PostgreSQL dan `datetime` di SQLite,
+yang tidak menyimpan zona. Bila `created_at`,
+`updated_at`, atau `deleted_at` tidak menyimpan zona, cast juga dengan
+`Cast.dateTimeIn`: menyimpan model, `increment`, `update` pada query,
+`delete` (soft), dan `restore` lalu mengisinya dengan jam dinding zona itu.
+
+Waktu yang muncul dua kali di zona itu, pada jam saat jam dimundurkan,
+dibaca seperti PHP dan Carbon membacanya: offset yang berlaku pada jam
+dinding itu bila dibaca sebagai UTC, yaitu kemunculan pertama di barat UTC
+(`01:30` di New York pada 1 November 2026 adalah `01:30 EDT`) dan kemunculan
+kedua di UTC atau di timurnya (`02:30` di Berlin pada 25 Oktober 2026 adalah
+`02:30 CET`). Waktu yang dilewati saat jam dimajukan bergeser maju sebesar
+celahnya, seperti di PHP: `02:30` di New York pada 8 Maret 2026 adalah
+`03:30 EDT`, dan begitulah string berisi waktu itu disimpan. Pada jam yang
+berulang, dua instan punya jam dinding yang sama: bila ditulis ke kolom
+tanpa zona, salah satunya terbaca kembali sebagai yang lain. Di barat UTC
+instan kedua terbaca sebagai yang pertama, satu jam lebih awal; di UTC atau
+di timurnya instan pertama terbaca sebagai yang kedua, satu jam lebih
+lambat (di Berlin, `00:30Z` pada 25 Oktober 2026 ditulis sebagai `02:30`
+dan terbaca kembali sebagai `01:30Z`). Itu berlaku untuk aplikasi apa pun
+yang menyimpan jam dinding.
+
+Data zona yang dipakai Daravel (`package:timezone`) berakhir di 2037.
+Setelah itu zona dengan daylight saving time tetap di waktu standarnya,
+sedangkan PHP melanjutkan aturan zona itu: tanggal musim panas setelah 2037
+(di New York, Berlin, Sydney) ditulis dan dibaca satu jam berbeda dari yang
+ditulis dan dibaca aplikasi Laravel. Zona tanpa daylight saving time,
+seperti `Asia/Makassar`, tidak terpengaruh. `DateTime` yang jam dindingnya
+di zona itu berada di luar tahun 1 sampai 9999 melempar error saat ditulis,
+dan teks seperti itu terbaca sebagai `null`.
+
+Yang tidak berubah:
+
+- Zona waktu session tetap UTC, sehingga kolom `TIMESTAMP` tetap menyimpan
+  instan.
+- `DateTime` yang di-bind ke query (`where`, `insert`,
+  `ModelQuery.update`, SQL mentah) tetap dikirim dalam UTC, dan cast tidak
+  berlaku di sana. Untuk membandingkan dengan atau menulis kolom jam
+  dinding, bind apa yang ditulis cast:
+  `where('starts_at', '>=', Cast.dateTimeIn('Asia/Makassar').set(from))`,
+  dan untuk `whereDate`, `Cast.dateIn('Asia/Makassar').set(day)`. Shortcut
+  yang membandingkan dengan waktu sekarang (`wherePast`, `whereToday`,
+  `whereBeforeToday`, dan lainnya) memakai sekarang dan hari ini dalam UTC,
+  yang bukan tanggal zona itu selama sebagian hari: bandingkan dengan nilai
+  dari cast (`where('starts_at', '<', cast.set(Clock.now()))`).
+- `Model.toJson` tetap menulis instannya (`2026-01-15T01:00:00.000000Z`).
+  Untuk menulis jam dindingnya, seperti cast `datetime:Y-m-d H:i:s` dari
+  Laravel di aplikasi itu, beri cast format `date()` PHP:
+  `Cast.dateTimeIn('Asia/Makassar', format: 'Y-m-d H:i:s')` menulis
+  `2026-01-15 09:00:00`, dan token zonanya (`e`, `T`, `P`, `c`) menjelaskan
+  zona itu (`Asia/Makassar`, `WITA`, `+08:00`).
+- `Cast.dateTime` dan `Cast.date` tetap di UTC. Tidak ada zona untuk seluruh
+  koneksi: cast tidak bisa membedakan `DATETIME` dari `TIMESTAMP`, dan
+  `created_at` sebuah model Daravel biasanya `TIMESTAMP` yang di-cast dengan
+  `Cast.dateTime`, yang harus tetap berupa instan.
+
+`dartisan model:sync` memberi kolom yang di-cast dengan `Cast.dateTimeIn`
+atau `Cast.dateIn` accessor `DateTime`, dan membiarkan map `casts:` seperti
+ditulis.
 
 ## Driver dan koneksi
 
@@ -808,6 +903,38 @@ Dengan `strict-inference` (aktif di `analysis_options.yaml` yang ditulis
   pada `value<T>`. Deklarasikan tipe variabelnya
   (`final String? title = await query.value('title');`) atau berikan
   (`query.value<String>('title')`).
+
+### Kondisi OR
+
+Bentuk `or…` berikut menggabungkan kondisinya dengan `OR`, seperti di
+Laravel, pada `DB.table(...)` dan pada query model: `orWhere`, `orWhereIn`,
+`orWhereNotIn`, `orWhereNull`, `orWhereNotNull`, `orWhereBetween`,
+`orWhereNotBetween`, `orWhereColumn`, `orWhereLike`, `orWhereDate`,
+`orWhereYear`, `orWhereMonth`, `orWhereDay`, `orWhereJsonContains`,
+`orWhereJsonLength`, `orWhereAny`, `orWhereAll`, `orWhereNone`,
+`orWhereNot`, `orWhereExists`, `orWhereNotExists`, `orWhereRaw`,
+`orHaving`, dan `orHavingRaw`. `DB.table(...)` juga punya
+`orWhereVectorDistanceLessThan`; query model juga punya `orHas`,
+`orDoesntHave`, `orWhereHas`, dan `orWhereDoesntHave`. Pada query model,
+global scope dan soft delete ditambahkan setelah kondisi-kondisinya, yang
+diberi tanda kurung bila memuat `OR`: `where(a).orWhereNull(b)` menjadi
+`(a OR b IS NULL) AND deleted_at IS NULL`.
+
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#or-conditions -->
+```dart
+final authors = [2];
+// WHERE published = ? OR user_id IN (?)
+final mine = await Post.query()
+    .where(Post.cols.published.eq(true))
+    .orWhereIn('user_id', authors)
+    .get();
+// The same condition, with the typed column, through orWhere.
+final same = await Post.query()
+    .where(Post.cols.published.eq(true))
+    .orWhere(Post.cols.userId.inValues(authors))
+    .get();
+```
+<!-- /include -->
 
 ## Nama kolom dari input
 
