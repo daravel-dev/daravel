@@ -8,23 +8,26 @@ part of 'server_engine.dart';
 /// [ServeOptions.maxQueueDelay]) and WebSockets, which a transport request
 /// asking for one is refused (`501`).
 extension _TransportServing on ServerEngine {
-  /// The transport [ServeOptions.engine] names, or `null` for `dart:io`;
-  /// a name nothing was registered under is warned about, once.
-  ServerTransport? _selectTransport() {
+  /// The transport [ServeOptions.engine] names and its name, or `null`
+  /// for `dart:io`; a name the application registered nothing under is
+  /// warned about, once.
+  (String, ServerTransport)? _selectTransport() {
     final named = (options.engine ?? Platform.environment['DARAVEL_ENGINE'])
         ?.trim();
     if (named == null || named.isEmpty || named == ServeOptions.ioEngine) {
       return null;
     }
-    final transport = ServerTransport.named(named);
+    final transport =
+        app.httpEngine(named) ?? ServerTransport.forTests(named)?.call(app.env);
     if (transport == null) {
       _warnEngineOnce(
-        'DARAVEL_ENGINE=$named: no HTTP engine of that name is registered '
-        'in this isolate (the relic engine is package:daravel_relic_native, '
+        'DARAVEL_ENGINE=$named: the application registers no HTTP engine '
+        'of that name (the relic engine is package:daravel_relic_native, '
         'registered with withRelicEngine()). Serving with dart:io.',
       );
+      return null;
     }
-    return transport;
+    return (named, transport);
   }
 
   /// Logs [message] at `warning`, once per isolate.
@@ -36,19 +39,19 @@ extension _TransportServing on ServerEngine {
 
   /// Binds [transport]; `false` when it cannot serve in this process,
   /// which was logged, and `dart:io` serves instead.
-  Future<bool> _startTransport(ServerTransport transport) async {
-    final TransportListener listener;
+  Future<bool> _startTransport(String name, ServerTransport transport) async {
+    final ServerTransportListener listener;
     try {
       listener = await transport.bind(options, _handleExchange);
     } on ServerTransportUnavailable catch (unavailable) {
       _warnEngineOnce(
-        'DARAVEL_ENGINE=${transport.name}: ${unavailable.reason} '
+        'DARAVEL_ENGINE=$name: ${unavailable.reason} '
         'Serving with dart:io.',
       );
       return false;
     }
     _listener = listener;
-    _transportName = transport.name;
+    _transportName = name;
     kernel.defaultTimeout = options.requestTimeout;
     final address = listener.address;
     _listenerAuthority = address.type == InternetAddressType.IPv6
@@ -59,13 +62,13 @@ extension _TransportServing on ServerEngine {
     }
     logger.info(
       'Daravel server listening on http://${options.host}:${listener.port} '
-      '(${transport.name} engine, experimental)',
+      '($name engine, experimental)',
     );
     // TODO(#753): re-hook load shedding (maxInFlight, maxQueueDelay and
     // the pool waits #753 adds) for a transport, once #753 has landed.
     if (options.maxInFlight != null || options.maxQueueDelay != null) {
       _warnEngineOnce(
-        'The ${transport.name} engine does not shed load yet: '
+        'The $name engine does not shed load yet (#753): '
         'HTTP_MAX_IN_FLIGHT and HTTP_MAX_QUEUE_DELAY are not applied.',
       );
     }
@@ -126,12 +129,16 @@ extension _TransportServing on ServerEngine {
   }
 
   /// [ServerEngine._handle] for a request a transport read.
-  void _handleExchange(TransportExchange exchange) {
+  void _handleExchange(ServerTransportExchange exchange) {
     final Uri target;
     final Headers headers;
     try {
       target = exchange.target;
       headers = exchange.headers;
+    } on HttpException catch (refusal) {
+      // The transport refuses it (relic: a chunked body it does not take).
+      _refuseMalformedExchange(exchange, RequestId.generate(), refusal);
+      return;
     } on Object catch (error) {
       // What the transport could not read: refused as dart:io's engine
       // refuses a request it cannot represent.
@@ -141,6 +148,16 @@ extension _TransportServing on ServerEngine {
         error is FormatException
             ? const BadRequestHttpException('Malformed request URI or Host.')
             : const BadRequestHttpException('Malformed request headers.'),
+      );
+      return;
+    }
+    // The framing first: what the transport made of the body has to be
+    // what any server in front of it made of it too.
+    if (!_framingIsPlain(headers)) {
+      _refuseMalformedExchange(
+        exchange,
+        RequestId.generate(),
+        const BadRequestHttpException('Malformed request framing.'),
       );
       return;
     }
@@ -297,10 +314,56 @@ extension _TransportServing on ServerEngine {
     );
   }
 
+  /// Whether the body framing of [headers] is one every HTTP/1.1 parser
+  /// reads the same way. Refused: a `Transfer-Encoding` whose last coding
+  /// is not `chunked`, or that names `chunked` twice, or that comes with a
+  /// `Content-Length`; a `Content-Length` that is not digits, is 2^53 or
+  /// more, or whose values differ. A transport whose parser reads such a
+  /// request otherwise than a proxy in front of it would serve a request
+  /// the proxy never saw.
+  static bool _framingIsPlain(Headers headers) {
+    final encodings = headers.all('transfer-encoding');
+    final lengths = headers.all('content-length');
+    if (encodings.isNotEmpty) {
+      final codings = [
+        for (final value in encodings)
+          for (final coding in value.split(','))
+            if (coding.trim().isNotEmpty) coding.trim().toLowerCase(),
+      ];
+      if (codings.isEmpty ||
+          codings.last != 'chunked' ||
+          codings.where((coding) => coding == 'chunked').length > 1 ||
+          lengths.isNotEmpty) {
+        return false;
+      }
+    }
+    int? length;
+    for (final value in lengths) {
+      for (final part in value.split(',')) {
+        final text = part.trim();
+        if (!_digits.hasMatch(text)) {
+          return false;
+        }
+        final parsed = int.parse(text);
+        if (parsed >= _maxLength || (length != null && parsed != length)) {
+          return false;
+        }
+        length = parsed;
+      }
+    }
+    return true;
+  }
+
+  static final RegExp _digits = RegExp(r'^[0-9]{1,16}$');
+
+  /// 2^53: past it a length is no exact number on the web, and no
+  /// parser should be trusted to read it as every other parser does.
+  static const int _maxLength = 1 << 53;
+
   /// [ServerEngine._rejectMalformed] for a transport: the [HttpException]
   /// status of [error], or 400, logged, and the connection closed.
   void _refuseMalformedExchange(
-    TransportExchange exchange,
+    ServerTransportExchange exchange,
     String id,
     Object error,
   ) {
@@ -321,12 +384,16 @@ extension _TransportServing on ServerEngine {
   /// Answers [status] with `{"message": message}` and closes the
   /// connection, as `dart:io` answers a request refused before routing
   /// ([ServerEngine._rejectMalformed], [ServerEngine._refuseHeaders]).
-  void _answerAndClose(TransportExchange exchange, int status, String message) {
+  void _answerAndClose(
+    ServerTransportExchange exchange,
+    int status,
+    String message,
+  ) {
     final body = utf8.encode(jsonEncode(<String, Object?>{'message': message}));
     unawaited(
       Future<void>.sync(
         () => exchange.respond(
-          TransportResponse(
+          ServerTransportResponse(
             status: status,
             headers: Headers(const <String, Object>{
               'content-type': 'application/json; charset=utf-8',

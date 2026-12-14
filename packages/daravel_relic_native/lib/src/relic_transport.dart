@@ -14,36 +14,86 @@ import 'package:relic_native/relic_native.dart' as rn;
 import 'preflight.dart';
 
 /// The relic HTTP engine (`DARAVEL_ENGINE=relic`, experimental, #762): a
-/// [daravel.ServerTransport] on `relic_native`'s adapter, which parses
-/// HTTP/1.1, keeps connections alive and writes responses in native code
-/// on a thread of each isolate.
+/// [daravel.ServerTransport] on `relic_native`'s adapter, which accepts
+/// connections, parses HTTP/1.1 and writes responses in native code.
 ///
-/// Register it with `withRelicEngine()` on the application builder.
+/// An application registers it with `withRelicEngine()` on its builder.
 final class RelicTransport implements daravel.ServerTransport {
-  /// The engine. For tests, [unavailable] stands in for
-  /// [relicUnavailableReason], and [bindAdapter] for
-  /// `NativeAdapter.bind`.
+  /// The engine. [chunkedBodies] lets a request body in chunked transfer
+  /// coding through (refused with `411` otherwise); [inlineBody] is the
+  /// largest body read before the request is handed over;
+  /// [maxConnections] caps the connections open at once (0: no cap).
+  ///
+  /// For tests, [unavailable] stands in for [relicUnavailableReason], and
+  /// [bindAdapter] for `NativeAdapter.bind`.
   RelicTransport({
+    this.chunkedBodies = false,
+    this.inlineBody = defaultInlineBody,
+    this.maxConnections = 0,
     @visibleForTesting String? Function()? unavailable,
-    @visibleForTesting
-    Future<relic.Adapter> Function(
-      InternetAddress address,
-      int port,
-      String? group,
-      rn.NativeOptions options,
-    )?
-    bindAdapter,
+    @visibleForTesting BindAdapter? bindAdapter,
   }) : _unavailable = unavailable ?? relicUnavailableReason,
-       _bindAdapter = bindAdapter ?? _bindNative;
+       _bindAdapter = bindAdapter ?? _bindNative {
+    if (inlineBody < 0) {
+      throw ArgumentError.value(inlineBody, 'inlineBody', 'is negative');
+    }
+    if (maxConnections < 0) {
+      throw ArgumentError.value(
+        maxConnections,
+        'maxConnections',
+        'is negative',
+      );
+    }
+  }
+
+  /// The engine as [env] configures it: `HTTP_RELIC_CHUNKED_BODIES`
+  /// (`false`), `HTTP_RELIC_INLINE_BODY` (bytes, 1 MiB) and
+  /// `HTTP_RELIC_MAX_CONNECTIONS` (0, no cap).
+  factory RelicTransport.fromEnv(daravel.Env env) => RelicTransport(
+    chunkedBodies: env.boolean('HTTP_RELIC_CHUNKED_BODIES'),
+    inlineBody: env.integer('HTTP_RELIC_INLINE_BODY', defaultInlineBody),
+    maxConnections: env.integer('HTTP_RELIC_MAX_CONNECTIONS', 0),
+  );
+
+  /// The name `DARAVEL_ENGINE` selects it by.
+  static const String engineName = 'relic';
+
+  /// How long a request body still arriving when the response is ready
+  /// (one the application did not read, or refused) is read and thrown
+  /// away before the response goes, so that a client still sending gets
+  /// the response and not a reset: relic_native closes the connection
+  /// after the response without reading on, as dart:io does for a
+  /// second. Never longer than `HTTP_REQUEST_TIMEOUT`.
+  static const Duration lingerTime = Duration(seconds: 2);
+
+  /// The most of such a body read and thrown away before the response.
+  static const int lingerBytes = 64 << 20;
+
+  /// [inlineBody] by default: relic_native's own default.
+  static const int defaultInlineBody = 1 << 20;
+
+  /// The isolates relic_native lets attach to one server by default; the
+  /// engine asks for `APP_ISOLATES` slots when there are more.
+  static const int defaultIsolateSlots = 64;
+
+  /// Whether a request body in chunked transfer coding is taken
+  /// (`HTTP_RELIC_CHUNKED_BODIES`). Off by default: relic_native's
+  /// request framing differs from `dart:io`'s, and a front proxy may not
+  /// frame such a body as it does. Turn it on only behind a proxy that
+  /// re-frames request bodies, never with clients connecting directly.
+  final bool chunkedBodies;
+
+  /// The largest request body read before the request is handed over
+  /// (`HTTP_RELIC_INLINE_BODY`); a larger one, or a chunked one, streams.
+  /// Never more than `HTTP_MAX_BODY`. 0 streams every body.
+  final int inlineBody;
+
+  /// The most connections relic_native keeps open at once
+  /// (`HTTP_RELIC_MAX_CONNECTIONS`), 0 for no cap.
+  final int maxConnections;
 
   final String? Function() _unavailable;
-  final Future<relic.Adapter> Function(
-    InternetAddress address,
-    int port,
-    String? group,
-    rn.NativeOptions options,
-  )
-  _bindAdapter;
+  final BindAdapter _bindAdapter;
 
   static Future<relic.Adapter> _bindNative(
     InternetAddress address,
@@ -57,26 +107,10 @@ final class RelicTransport implements daravel.ServerTransport {
     options: options,
   );
 
-  /// The name `DARAVEL_ENGINE` selects it by.
-  static const String engineName = 'relic';
-
-  /// The largest request body read before the request is handed over
-  /// (relic_native's default); a larger one, or a chunked one, streams.
-  /// Never more than `HTTP_MAX_BODY`.
-  static const int maxInlineBody = 1 << 20;
-
-  /// The most of an unread body relic_native reads and throws away after
-  /// the response to keep the connection (`max_discard`). The engine does
-  /// not rely on it: a streamed body left unread closes the connection.
-  static const int maxDiscard = 4 << 20;
-
   @override
-  String get name => engineName;
-
-  @override
-  Future<daravel.TransportListener> bind(
+  Future<daravel.ServerTransportListener> bind(
     daravel.ServeOptions options,
-    void Function(daravel.TransportExchange exchange) onExchange,
+    void Function(daravel.ServerTransportExchange exchange) onExchange,
   ) async {
     if (_unavailable() case final reason?) {
       throw daravel.ServerTransportUnavailable(reason);
@@ -85,15 +119,24 @@ final class RelicTransport implements daravel.ServerTransport {
         InternetAddress.tryParse(options.host) ??
         (await InternetAddress.lookup(options.host)).first;
     final limit = options.maxBodyBytes;
+    final requestTimeout = options.requestTimeout;
+    final linger = requestTimeout != null && requestTimeout < lingerTime
+        ? requestTimeout
+        : lingerTime;
+    // The application's requests run in the zone bind is called in, as
+    // the contract says: its print and its errors go where they go on
+    // dart:io.
+    final caller = Zone.current;
     // relic_core's server reads each exchange into a request (its
     // RequestFactory is not public) and hands it to the handler below;
     // Daravel routes it. relic's own log lines (a request it refused, the
     // failure of a response Daravel gave up on) name the path and query,
-    // which may carry a signature or a token: they are dropped.
-    final zone = Zone.current.fork(
+    // which may carry a signature or a token: they are dropped, by the
+    // zone relic's server runs in.
+    final quiet = caller.fork(
       specification: ZoneSpecification(print: (_, _, _, _) {}),
     );
-    final server = zone.run(
+    final server = quiet.run(
       () => relic.RelicServer(
         () => _bindAdapter(
           address,
@@ -105,34 +148,38 @@ final class RelicTransport implements daravel.ServerTransport {
               ? 'daravel_relic_native/$pid/${address.address}/${options.port}'
               : null,
           rn.NativeOptions(
+            // A slot for each isolate of APP_ISOLATES.
+            reactorCapacity: options.isolates > defaultIsolateSlots
+                ? options.isolates
+                : defaultIsolateSlots,
+            maxConnections: maxConnections,
             idleTimeout: options.idleTimeout,
             // A body relic_native reads before the request is handed over
             // is under no timeout of Daravel's: the request timeout bounds
             // each wait for its next bytes instead (408 past it).
             bodyTimeout: options.requestTimeout ?? const Duration(seconds: 30),
-            maxInlineBody: limit != null && limit < maxInlineBody
+            maxInlineBody: limit != null && limit < inlineBody
                 ? limit
-                : maxInlineBody,
+                : inlineBody,
           ),
         ),
       ),
     );
     try {
-      await zone.run(
+      await quiet.run(
         () => server.mountAndStart((request) {
-          final exchange = _RelicExchange(request);
-          onExchange(exchange);
+          final exchange = _RelicExchange(request, chunkedBodies, linger);
+          caller.run(() => onExchange(exchange));
           return exchange._result.future;
         }),
       );
     } on UnsupportedError catch (error) {
-      // No library to load: a build by `dart compile exe`, or a target
-      // relic_native's hook gave none (musl, 32-bit).
+      // No library to load: a target relic_native's hook gave none
+      // (musl, 32-bit, another operating system).
       throw daravel.ServerTransportUnavailable(
-        'relic_native could not load its library (${error.message}). '
-        'Build the server with `dart build cli` (`dart compile exe` leaves '
-        'native code out), or run it with `dart run`, on a platform '
-        'relic_native ships a library for.',
+        'relic_native could not load its library (${error.message}). It '
+        'ships one for Linux with glibc, macOS and Windows, on x64 and '
+        'arm64; build the server with `dart build cli` there.',
       );
     } on StateError catch (error) {
       if (!error.message.contains('Dart_InitializeApiDL')) {
@@ -146,7 +193,15 @@ final class RelicTransport implements daravel.ServerTransport {
   }
 }
 
-final class _RelicListener implements daravel.TransportListener {
+/// `NativeAdapter.bind`, as [RelicTransport] calls it.
+typedef BindAdapter = Future<relic.Adapter> Function(
+  InternetAddress address,
+  int port,
+  String? group,
+  rn.NativeOptions options,
+);
+
+final class _RelicListener implements daravel.ServerTransportListener {
   _RelicListener(this._server, this.address);
 
   final relic.RelicServer _server;
@@ -164,10 +219,15 @@ final class _RelicListener implements daravel.TransportListener {
   Future<void> forceClose() => _server.close(force: true);
 }
 
-final class _RelicExchange implements daravel.TransportExchange {
-  _RelicExchange(this._wire);
+final class _RelicExchange implements daravel.ServerTransportExchange {
+  _RelicExchange(this._wire, this._chunkedBodies, this._linger);
 
   final relic.Request _wire;
+  final bool _chunkedBodies;
+
+  /// How long a body still arriving is read and thrown away before the
+  /// response (see [_Incoming.drain]).
+  final Duration _linger;
 
   /// What the handler gives relic's server: the response, or a hijack
   /// that closes the connection for [abort].
@@ -176,8 +236,12 @@ final class _RelicExchange implements daravel.TransportExchange {
   /// The body of a streamed response, while relic writes it.
   _Outgoing? _outgoing;
 
-  /// Whether the body streams and was read to its end.
-  bool _streamEnded = false;
+  /// The streamed body, once something asked for it or the response
+  /// had to take it off the connection.
+  _Incoming? _incoming;
+
+  /// Whether [respond] was called.
+  bool _responding = false;
 
   @override
   String get method => _wire.method.value;
@@ -189,6 +253,13 @@ final class _RelicExchange implements daravel.TransportExchange {
   late final daravel.Headers headers = () {
     final headers = daravel.Headers();
     _wire.headers.forEach((name, value) => headers.add(name.lower, value));
+    if (!_chunkedBodies && _chunkedOnce(headers.all('transfer-encoding'))) {
+      // A chunked body: refused unless HTTP_RELIC_CHUNKED_BODIES says a
+      // proxy in front frames it again, since relic_native's framing of
+      // such a body differs from dart:io's. Any other transfer coding is
+      // the engine's to refuse (400).
+      throw const daravel.HttpException(411, 'Length Required');
+    }
     return headers;
   }();
 
@@ -218,22 +289,36 @@ final class _RelicExchange implements daravel.TransportExchange {
     if (!_streamed) {
       return null;
     }
-    return _wire.body.read().transform(
-      StreamTransformer<Uint8List, List<int>>.fromHandlers(
-        handleDone: (sink) {
-          _streamEnded = true;
-          sink.close();
-        },
-      ),
-    );
+    return (_incoming ??= _Incoming(_wire.body.read())).stream;
   }
 
   @override
-  Future<void> respond(daravel.TransportResponse response) async {
-    if (_result.isCompleted) {
+  Future<void> respond(daravel.ServerTransportResponse response) async {
+    if (_responding || _result.isCompleted) {
       throw StateError('The exchange was already answered');
     }
-    final relicResponse = _toRelic(response);
+    _responding = true;
+    // A streamed body the application did not read to its end closes the
+    // connection after the response. relic_native 2.0.1 would read and
+    // throw away up to 4 MiB of it and keep the connection, but a request
+    // the client sent right after the response was then lost now and
+    // again. A body read whole (up to [RelicTransport.inlineBody], or by
+    // the application) keeps the connection, as on dart:io.
+    final closesForBody = _streamed && !(_incoming?.readToEnd ?? false);
+    if (closesForBody) {
+      // relic_native closes without reading what is still arriving, and
+      // a client still sending then gets a reset that can wipe out the
+      // response. The rest of the body is read off and thrown away first,
+      // for a bounded time and size.
+      await (_incoming ??= _Incoming(
+        _wire.body.read(),
+      )).drain(_linger, RelicTransport.lingerBytes);
+      if (_result.isCompleted) {
+        // Aborted meanwhile.
+        return;
+      }
+    }
+    final relicResponse = _toRelic(response, closesForBody: closesForBody);
     _result.complete(relicResponse);
     final outgoing = _outgoing;
     if (outgoing == null) {
@@ -257,23 +342,30 @@ final class _RelicExchange implements daravel.TransportExchange {
     _outgoing?.fail();
   }
 
-  /// Whether the connection closes after the response: a streamed body
-  /// not read to its end. relic_native 2.0.1 would read and throw away up
-  /// to [RelicTransport.maxDiscard] of it and keep the connection, but a
-  /// request the client sent right after the response was then lost now
-  /// and again, and the client waited for an answer that never came. A
-  /// body read whole (up to [RelicTransport.maxInlineBody], or by the
-  /// application) keeps the connection, as on `dart:io`.
-  bool get _closesForBody => _streamed && !_streamEnded;
+  /// Whether [values] (the `Transfer-Encoding` fields) end in `chunked`
+  /// and name it once: a body in chunked framing, and nothing else.
+  static bool _chunkedOnce(List<String> values) {
+    final codings = [
+      for (final value in values)
+        for (final coding in value.split(','))
+          if (coding.trim().isNotEmpty) coding.trim().toLowerCase(),
+    ];
+    return codings.isNotEmpty &&
+        codings.last == 'chunked' &&
+        codings.where((coding) => coding == 'chunked').length == 1;
+  }
 
   /// [response] as relic writes it. Throws, before anything is sent, for
   /// a header `dart:io` does not write either: a name that is not an HTTP
   /// token, or a value with a control character (CR and LF included) or
   /// one past U+00FF.
-  relic.Response _toRelic(daravel.TransportResponse response) {
+  relic.Response _toRelic(
+    daravel.ServerTransportResponse response, {
+    required bool closesForBody,
+  }) {
     final source = response.headers;
     String? contentType;
-    final close = response.close || _closesForBody;
+    final close = response.close || closesForBody;
     for (final MapEntry(key: name, value: values) in source.entries) {
       _checkHeader(name, values);
     }
@@ -495,5 +587,100 @@ final class _Outgoing {
     unawaited(_subscription?.cancel());
     _subscription = null;
     if (!_written.isCompleted) _written.completeError(error, stackTrace);
+  }
+}
+
+/// A streamed request body: what the application reads of it, and what
+/// the engine reads off the connection and throws away before the
+/// response when the application did not read it to its end.
+final class _Incoming {
+  _Incoming(this._source) {
+    _controller = StreamController<List<int>>(
+      onListen: _listen,
+      onPause: () => _subscription?.pause(),
+      onResume: () => _subscription?.resume(),
+      onCancel: () {
+        // The application let go of it: the rest is left on the
+        // connection, paused, until the response reads it off.
+        _forwarding = false;
+        _subscription?.pause();
+      },
+    );
+  }
+
+  final Stream<Uint8List> _source;
+  late final StreamController<List<int>> _controller;
+  StreamSubscription<Uint8List>? _subscription;
+
+  /// Whether what arrives goes to the application.
+  bool _forwarding = true;
+
+  /// Whether the application read the body to its end.
+  bool readToEnd = false;
+
+  /// Completes when the body ended, failed, or the drain gave up on it.
+  final Completer<void> _ended = Completer<void>();
+
+  int _thrownAway = 0;
+  int _throwAwayLimit = 0;
+
+  Stream<List<int>> get stream => _controller.stream;
+
+  void _listen() {
+    _subscription = _source.listen(
+      (chunk) {
+        if (_forwarding) {
+          _controller.add(chunk);
+          return;
+        }
+        _thrownAway += chunk.length;
+        if (_thrownAway > _throwAwayLimit) {
+          _end();
+        }
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        if (_forwarding) {
+          _controller.addError(error, stackTrace);
+        }
+        _end();
+      },
+      onDone: () {
+        if (_forwarding) {
+          readToEnd = true;
+          unawaited(_controller.close());
+        }
+        _end();
+      },
+    );
+  }
+
+  /// Reads the rest of the body and throws it away, for at most [time]
+  /// and [bytes]; completes when it ended or either ran out.
+  Future<void> drain(Duration time, int bytes) {
+    _forwarding = false;
+    _throwAwayLimit = bytes;
+    if (_ended.isCompleted) {
+      return Future<void>.value();
+    }
+    if (_subscription case final subscription?) {
+      while (subscription.isPaused) {
+        subscription.resume();
+      }
+    } else {
+      _listen();
+    }
+    return _ended.future.timeout(time, onTimeout: _end);
+  }
+
+  void _end() {
+    if (!_ended.isCompleted) {
+      _ended.complete();
+    }
+    if (!_forwarding) {
+      // Nothing more is read: relic closes the connection.
+      final subscription = _subscription;
+      _subscription = null;
+      unawaited(subscription?.cancel());
+    }
   }
 }

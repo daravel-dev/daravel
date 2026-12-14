@@ -1,6 +1,6 @@
 import 'dart:ffi';
 
-import 'package:daravel_relic_native/daravel_relic_native.dart';
+import 'package:daravel_relic_native/src/preflight.dart';
 import 'package:test/test.dart';
 
 /// What is checked before relic_native's library is loaded (#762, gap 8):
@@ -15,10 +15,12 @@ void main() {
     Abi abi = Abi.linuxX64,
     String? glibc = '2.39',
     String? cpu = x64Flags,
+    Set<int> windows = const {windowsAvx, windowsArmCrypto},
   }) => relicUnavailableReason(
     abi: abi,
     glibcVersion: () => glibc,
     cpuInfo: () => cpu,
+    windowsFeature: windows.contains,
   );
 
   test('a Linux x64 or arm64 machine with glibc 2.28 or later and the '
@@ -36,13 +38,21 @@ void main() {
     expect(reason(abi: Abi.androidArm64), contains('no library'));
   });
 
-  test('macOS and Windows: nothing to check before loading', () {
-    for (final abi in [
-      Abi.macosArm64,
-      Abi.macosX64,
-      Abi.windowsX64,
-      Abi.windowsArm64,
-    ]) {
+  test('Windows: AVX on x64, the crypto extension on arm64', () {
+    expect(reason(abi: Abi.windowsX64, glibc: null, cpu: ''), isNull);
+    expect(reason(abi: Abi.windowsArm64, glibc: null, cpu: ''), isNull);
+    expect(
+      reason(abi: Abi.windowsX64, windows: const {windowsArmCrypto}),
+      startsWith('this CPU lacks AVX,'),
+    );
+    expect(
+      reason(abi: Abi.windowsArm64, windows: const {windowsAvx}),
+      startsWith('this CPU lacks the ARMv8 crypto extension,'),
+    );
+  });
+
+  test('macOS: nothing to check before loading', () {
+    for (final abi in [Abi.macosArm64, Abi.macosX64]) {
       expect(
         reason(abi: abi, glibc: null, cpu: ''),
         isNull,

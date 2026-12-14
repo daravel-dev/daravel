@@ -8,6 +8,9 @@ import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel_relic_native/daravel_relic_native.dart';
+import 'package:daravel_relic_native/src/preflight.dart';
+import 'package:daravel_relic_native/src/relic_transport.dart';
+import 'package:relic_native/relic_native.dart' as rn;
 import 'package:test/test.dart';
 
 /// The relic engine on real sockets (#762): what it answers where
@@ -29,38 +32,53 @@ void main() {
   }) async {
     release = Completer<void>();
     entered = Completer<void>();
-    final registered = transport ?? RelicTransport();
-    ServerTransport.register(registered);
-    addTearDown(() => ServerTransport.unregister(registered.name));
-    final app = Application.configure(basePath: Directory.systemTemp.path)
-        .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
-        .withLogLevel(LogLevel.critical)
-        .withRouting(
-          apiPrefix: '',
-          api: (router) {
-            router.get('/hello', (request) => Response.text('Hello'));
-            router.get('/json', (request) => {'ok': true});
-            router.get(
-              '/csv',
-              (request) => Response(
-                headers: Headers()..set('content-type', 'text/csv'),
-                body: BytesBody(utf8.encode('a,b')),
-              ),
-            );
-            router.get('/teapot', (request) => Response(status: 418));
-            router.get('/slow', (request) async {
-              entered.complete();
-              await release.future;
-              return Response.text('slow');
-            });
-            router.post('/echo', (request) async {
-              return Response.text('${(await request.bytes()).length}');
-            });
-            router.post('/ignore', (request) => Response.text('ignored'));
-            router.ws('/socket', (socket, request) => socket.close());
-          },
-        )
-        .create();
+    final configured = Application.configure(
+      basePath: Directory.systemTemp.path,
+    );
+    // withRelicEngine(), or the transport a test made.
+    final app =
+        (transport == null
+                ? configured.withRelicEngine()
+                : configured.withHttpEngine(
+                    RelicTransport.engineName,
+                    (_) => transport,
+                  ))
+            .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+            .withLogLevel(LogLevel.critical)
+            .withRouting(
+              apiPrefix: '',
+              api: (router) {
+                router.get('/hello', (request) => Response.text('Hello'));
+                router.get('/json', (request) => {'ok': true});
+                router.get(
+                  '/csv',
+                  (request) => Response(
+                    headers: Headers()..set('content-type', 'text/csv'),
+                    body: BytesBody(utf8.encode('a,b')),
+                  ),
+                );
+                router.get('/teapot', (request) => Response(status: 418));
+                router.get('/slow', (request) async {
+                  entered.complete();
+                  await release.future;
+                  return Response.text('slow');
+                });
+                router.post('/echo', (request) async {
+                  return Response.text('${(await request.bytes()).length}');
+                });
+                router.post('/ignore', (request) => Response.text('ignored'));
+                router.get(
+                  '/del',
+                  (request) => Response.text('x').withHeader('x-a', 'a\x7fb'),
+                );
+                router.get('/print', (request) {
+                  print('printed by the route');
+                  return Response.text('printed');
+                });
+                router.ws('/socket', (socket, request) => socket.close());
+              },
+            )
+            .create();
     await app.boot();
     addTearDown(app.shutdown);
     final memory = MemoryHandler();
@@ -83,7 +101,6 @@ void main() {
 
   test('withRelicEngine() registers the engine DARAVEL_ENGINE=relic '
       'selects, and the start says it is experimental', () async {
-    expect(RelicTransport().name, 'relic');
     final (server, memory) = await serve('relic');
     expect(server.engineName, 'relic');
     expect(
@@ -114,8 +131,8 @@ void main() {
     expect((await _send(server.port!, _getClose('/hello'))).body, 'Hello');
   });
 
-  test('a library that does not load (a build by dart compile exe, musl, '
-      '32-bit): one warning and dart:io', () async {
+  test('a library that does not load (a target relic_native ships none '
+      'for: musl, 32-bit): one warning and dart:io', () async {
     final (server, memory) = await serve(
       'relic',
       transport: RelicTransport(
@@ -135,7 +152,7 @@ void main() {
     expect(warnings, [
       allOf(
         contains('relic_native could not load its library'),
-        contains('dart build cli'),
+        contains('ships one for Linux with glibc'),
         endsWith('Serving with dart:io.'),
       ),
     ]);
@@ -206,6 +223,77 @@ void main() {
       expect(reply.status, 'HTTP/1.1 200 OK');
       expect(reply.headers['connection'], 'close');
       expect(reply.body, 'Hello');
+    });
+
+    test('HTTP/1.0 that asks for keep-alive keeps its connection', () async {
+      final (native, _) = await serve('relic');
+      final reply = await _send(
+        native.port!,
+        'GET /hello HTTP/1.0\r\nConnection: keep-alive\r\n\r\n'
+        'GET /hello HTTP/1.0\r\n\r\n',
+      );
+      expect('Hello'.allMatches(reply.raw), hasLength(2));
+      expect(reply.raw, contains('connection: keep-alive'));
+    });
+
+    test('a response field value with DEL is a failed write: the '
+        'connection is dropped (dart:io sends it)', () async {
+      final (native, memory) = await serve('relic');
+      final reply = await _send(native.port!, _getClose('/del'));
+      expect(reply.raw, isEmpty);
+      expect(reply.closed, isTrue);
+      expect(
+        memory.records.map((record) => record.message),
+        contains(startsWith('Failed to write response')),
+      );
+    });
+  });
+
+  group('targets and fields relic_native refuses itself', () {
+    for (final (label, raw) in [
+      ('a target with a fragment', 'GET /hello#part HTTP/1.1\r\n'),
+      ('OPTIONS *', 'OPTIONS * HTTP/1.1\r\n'),
+      ('a target in authority form', 'CONNECT x:443 HTTP/1.1\r\n'),
+      ('a Host with an empty port', 'GET /hello HTTP/1.1\r\nHost: x:\r\n'),
+    ]) {
+      test(
+        '$label: its 400, and the connection carries the next request',
+        () async {
+          final (native, _) = await serve('relic');
+          final reply = await _send(
+            native.port!,
+            '${raw.contains('Host:') ? raw : '${raw}Host: x\r\n'}\r\n'
+            'GET /hello HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n',
+          );
+          expect(reply.status, 'HTTP/1.1 400 Bad Request');
+          expect(reply.raw, endsWith('Hello'));
+        },
+      );
+    }
+
+    test('a transfer coding spelt Chunked: its 400, and the connection '
+        'closes', () async {
+      final (native, _) = await serve('relic');
+      final reply = await _send(
+        native.port!,
+        'POST /echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: Chunked\r\n'
+        '\r\n3\r\nabc\r\n0\r\n\r\nGET /hello HTTP/1.1\r\nHost: x\r\n\r\n',
+      );
+      expect(reply.status, 'HTTP/1.1 400 Bad Request');
+      expect(reply.closed, isTrue);
+      expect(reply.raw, isNot(contains('Hello')));
+    });
+
+    test('an Expect other than 100-continue: its 417, and the connection '
+        'closes (dart:io routes it)', () async {
+      final (native, _) = await serve('relic');
+      final reply = await _send(
+        native.port!,
+        'POST /echo HTTP/1.1\r\nHost: x\r\nExpect: something\r\n'
+        'Content-Length: 3\r\n\r\nabc',
+      );
+      expect(reply.status, 'HTTP/1.1 417 Expectation Failed');
+      expect(reply.closed, isTrue);
     });
   });
 
@@ -303,6 +391,167 @@ void main() {
     });
   });
 
+  group('request framing', () {
+    const followUp = 'GET /hello HTTP/1.1\r\nHost: x\r\n\r\n';
+    String post(String fields, [String body = '']) =>
+        'POST /echo HTTP/1.1\r\nHost: x\r\n$fields\r\n$body';
+    const chunked = '3\r\nabc\r\n0\r\n\r\n';
+
+    for (final (label, raw) in [
+      (
+        'a request whose transfer coding does not end in chunked',
+        post('Transfer-Encoding: chunked, gzip\r\n', chunked),
+      ),
+      (
+        'a request whose transfer coding is identity',
+        post('Transfer-Encoding: identity\r\n'),
+      ),
+      (
+        'a request that names chunked in two fields',
+        post(
+          'Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n',
+          chunked,
+        ),
+      ),
+      (
+        'a request that names chunked twice in one field',
+        post('Transfer-Encoding: chunked, chunked\r\n', chunked),
+      ),
+      (
+        'a request with a transfer coding and a length',
+        post('Transfer-Encoding: chunked\r\nContent-Length: 3\r\n', chunked),
+      ),
+      ('a length with a sign', post('Content-Length: +3\r\n', 'abc')),
+      ('a negative length', post('Content-Length: -1\r\n')),
+      ('a length of 2^63', post('Content-Length: 9223372036854775808\r\n')),
+      ('a length of 2^53', post('Content-Length: 9007199254740992\r\n')),
+      (
+        'two different lengths',
+        post('Content-Length: 3\r\nContent-Length: 4\r\n', 'abcd'),
+      ),
+    ]) {
+      test('$label is refused with 400, and the request after it on the '
+          'connection is never served', () async {
+        final (native, memory) = await serve('relic');
+        final reply = await _send(native.port!, raw + followUp);
+        expect(reply.code, 400, reason: reply.raw);
+        expect(reply.closed, isTrue);
+        expect(reply.raw, isNot(contains('Hello')));
+        expect(reply.raw, isNot(contains('\r\n\r\n3')));
+      });
+    }
+
+    test('a chunked request body is refused with 411 by default, as '
+        "Daravel's JSON, and the request after it is never served", () async {
+      final (native, memory) = await serve('relic');
+      final reply = await _send(
+        native.port!,
+        post('Transfer-Encoding: chunked\r\n', chunked) + followUp,
+      );
+      expect(reply.status, 'HTTP/1.1 411 Length Required');
+      expect(reply.body, '{"message":"Length Required"}');
+      expect(reply.headers['connection'], 'close');
+      expect(reply.closed, isTrue);
+      expect(reply.raw, isNot(contains('Hello')));
+      expect(
+        memory.records.map((record) => record.message),
+        contains(startsWith('Malformed request refused with 411')),
+      );
+    });
+
+    test('with HTTP_RELIC_CHUNKED_BODIES=true a chunked body is read, and '
+        'the connection carries the next request', () async {
+      final (native, _) = await serve(
+        'relic',
+        transport: RelicTransport.fromEnv(
+          Env.fromMap(const {'HTTP_RELIC_CHUNKED_BODIES': 'true'}),
+        ),
+      );
+      final socket = await Socket.connect('127.0.0.1', native.port!);
+      addTearDown(socket.destroy);
+      final replies = _Replies(socket);
+      socket.write(post('Transfer-Encoding: chunked\r\n', chunked) + followUp);
+      await replies.until('Hello');
+      expect(replies.text, startsWith('HTTP/1.1 200 OK'));
+      expect(replies.text, contains('\r\n\r\n3HTTP/1.1 200 OK'));
+    });
+
+    test('the settings come from the environment', () {
+      final defaults = RelicTransport.fromEnv(Env.fromMap(const {}));
+      expect(defaults.chunkedBodies, isFalse);
+      expect(defaults.inlineBody, 1 << 20);
+      expect(defaults.maxConnections, 0);
+      final set = RelicTransport.fromEnv(
+        Env.fromMap(const {
+          'HTTP_RELIC_CHUNKED_BODIES': 'true',
+          'HTTP_RELIC_INLINE_BODY': '0',
+          'HTTP_RELIC_MAX_CONNECTIONS': '1000',
+        }),
+      );
+      expect(set.chunkedBodies, isTrue);
+      expect(set.inlineBody, 0);
+      expect(set.maxConnections, 1000);
+      expect(() => RelicTransport(inlineBody: -1), throwsArgumentError);
+    });
+
+    test("relic_native's options: a slot for every isolate past 64, the "
+        'inline body under HTTP_MAX_BODY, the connection cap', () async {
+      final seen = <rn.NativeOptions>[];
+      Future<Never> capture(
+        InternetAddress address,
+        int port,
+        String? group,
+        rn.NativeOptions options,
+      ) async {
+        seen.add(options);
+        throw UnsupportedError('captured');
+      }
+
+      for (final (isolates, maxBody) in [(1, null), (100, 4096)]) {
+        await serve(
+          'relic',
+          transport: RelicTransport(
+            maxConnections: 500,
+            unavailable: () => null,
+            bindAdapter: capture,
+          ),
+          options: ServeOptions(
+            host: '127.0.0.1',
+            port: 0,
+            handleSignals: false,
+            engine: 'relic',
+            isolates: isolates,
+            maxBodyBytes: maxBody,
+          ),
+        );
+      }
+      expect(seen.map((options) => options.reactorCapacity), [64, 100]);
+      expect(seen.map((options) => options.maxInlineBody), [1 << 20, 4096]);
+      expect(seen.map((options) => options.maxConnections), [500, 500]);
+    });
+  });
+
+  test("the application's print goes where it goes on dart:io; relic's own "
+      'log lines, which hold the path and query, are dropped', () async {
+    final printed = <String>[];
+    final (native, _) = await runZoned(
+      () => serve('relic'),
+      zoneSpecification: ZoneSpecification(
+        print: (_, _, _, line) => printed.add(line),
+      ),
+    );
+    final reply = await _send(native.port!, _getClose('/print'));
+    expect(reply.body, 'printed');
+    // A Host relic refuses itself, which it logs.
+    final refused = await _send(
+      native.port!,
+      'GET /hello?signature=secret HTTP/1.1\r\nHost: app.example:\r\n'
+      'Connection: close\r\n\r\n',
+    );
+    expect(refused.code, 400);
+    expect(printed, ['printed by the route']);
+  });
+
   group('bodies', () {
     test("a declared length past HTTP_MAX_BODY: Daravel's 413 at once, "
         'and the connection closes, the body never sent', () async {
@@ -353,6 +602,24 @@ void main() {
       await replies.closed.timeout(const Duration(seconds: 5));
       expect(replies.text, contains('\r\nconnection: close\r\n'));
       expect(replies.text, endsWith('ignored'));
+    });
+
+    test('a streamed body the application reads to its end keeps the '
+        'connection', () async {
+      final (native, _) = await serve('relic');
+      final socket = await Socket.connect('127.0.0.1', native.port!);
+      addTearDown(socket.destroy);
+      final replies = _Replies(socket);
+      // Past the 1 MiB read before the route: it streams to /echo.
+      for (var i = 1; i <= 3; i++) {
+        socket.write(
+          'POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: ${2 << 20}\r\n'
+          '\r\n${'a' * (2 << 20)}',
+        );
+        await replies.until('${2 << 20}', times: i);
+      }
+      expect(replies.text, isNot(contains('connection: close')));
+      expect(replies.text.split('HTTP/1.1 200 OK').length, 4);
     });
 
     test(

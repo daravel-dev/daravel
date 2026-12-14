@@ -113,7 +113,7 @@ final class Request {
   /// already, or the stream it reads it from.
   @internal
   factory Request.fromTransport(
-    TransportExchange exchange, {
+    ServerTransportExchange exchange, {
     required String id,
     String listenerAuthority = 'localhost',
   }) {

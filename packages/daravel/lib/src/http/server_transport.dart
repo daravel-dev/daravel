@@ -1,16 +1,18 @@
 import 'dart:async';
-import 'dart:io';
+import 'dart:io' show InternetAddress;
 
 import 'package:meta/meta.dart';
 
+import '../foundation/env.dart';
 import 'headers.dart';
+import 'http_exceptions.dart';
 import 'server_engine.dart';
 
 /// An HTTP/1.1 server other than `dart:io`'s that a [ServerEngine] can
 /// serve through, chosen with `DARAVEL_ENGINE=<name>`
 /// ([ServeOptions.engine]). Experimental (#762): the relic engine of
-/// `package:daravel_relic_native` is the one there is, and this interface may
-/// change in a minor release while it is.
+/// `package:daravel_relic_native` is the one there is, and this interface
+/// may change in a minor release while it is.
 ///
 /// A transport reads requests off the wire and writes the responses the
 /// engine hands it; routing, middleware, the request scope, body limits,
@@ -18,15 +20,11 @@ import 'server_engine.dart';
 /// sees the same [Request] and its client the same response as on
 /// `dart:io` (the guide lists what differs on the wire).
 ///
-/// Register it in every isolate that serves (an `ApplicationBuilder`
-/// extension does that, since every worker isolate builds the
-/// application), with [ServerTransport.register].
+/// An application registers one under its name with
+/// `ApplicationBuilder.withHttpEngine`; a package's builder extension
+/// (`withRelicEngine()`) does that for it.
 @experimental
 abstract interface class ServerTransport {
-  /// The name `DARAVEL_ENGINE` selects it by, such as `relic`. Not `io`,
-  /// which is `dart:io`'s.
-  String get name;
-
   /// Starts listening on [options] (`host`, `port`, `shared`,
   /// `idleTimeout`) and hands every request to [onExchange], in the zone
   /// this is called in.
@@ -36,31 +34,47 @@ abstract interface class ServerTransport {
   /// run on); the engine then logs a warning once and serves with
   /// `dart:io`. Anything else it throws (a port in use) fails the start,
   /// as on `dart:io`.
-  Future<TransportListener> bind(
+  Future<ServerTransportListener> bind(
     ServeOptions options,
-    void Function(TransportExchange exchange) onExchange,
+    void Function(ServerTransportExchange exchange) onExchange,
   );
 
-  static final Map<String, ServerTransport> _registered =
-      <String, ServerTransport>{};
+  static final Map<String, ServerTransport Function(Env env)> _forTests =
+      <String, ServerTransport Function(Env env)>{};
 
-  /// Makes [transport] selectable by its [name] in this isolate. A second
-  /// transport of the same name replaces the first.
-  static void register(ServerTransport transport) {
-    final name = transport.name;
-    if (name.isEmpty || name == ServeOptions.ioEngine) {
-      throw ArgumentError.value(name, 'name', 'is reserved');
-    }
-    _registered[name] = transport;
+  /// Makes [factory] the engine [name] for every application in this
+  /// isolate that registers none of that name itself: for a test suite
+  /// that runs applications it does not build on another engine.
+  /// Applications use `ApplicationBuilder.withHttpEngine`.
+  @visibleForTesting
+  static void registerForTests(
+    String name,
+    ServerTransport Function(Env env) factory,
+  ) {
+    checkName(name);
+    _forTests[name] = factory;
   }
 
-  /// The transport registered as [name] in this isolate, or `null`.
-  static ServerTransport? named(String name) => _registered[name];
-
-  /// Forgets the transport registered as [name], for a test that
-  /// registered one.
+  /// Forgets what [registerForTests] registered as [name].
   @visibleForTesting
-  static void unregister(String name) => _registered.remove(name);
+  static void unregisterForTests(String name) => _forTests.remove(name);
+
+  /// The engine [registerForTests] registered as [name], or `null`.
+  @internal
+  static ServerTransport Function(Env env)? forTests(String name) =>
+      _forTests[name];
+
+  /// Throws an [ArgumentError] for a name an engine cannot have: empty,
+  /// or `io`, which is `dart:io`'s.
+  @internal
+  static void checkName(String name) {
+    if (name.trim().isEmpty || name != name.trim()) {
+      throw ArgumentError.value(name, 'name', 'must be a word');
+    }
+    if (name == ServeOptions.ioEngine) {
+      throw ArgumentError.value(name, 'name', 'is reserved for dart:io');
+    }
+  }
 }
 
 /// Thrown by [ServerTransport.bind] when the transport cannot serve in
@@ -79,7 +93,7 @@ final class ServerTransportUnavailable implements Exception {
 
 /// What a [ServerTransport] listens with.
 @experimental
-abstract interface class TransportListener {
+abstract interface class ServerTransportListener {
   /// The address it listens on.
   InternetAddress get address;
 
@@ -99,7 +113,7 @@ abstract interface class TransportListener {
 /// One request a [ServerTransport] read, and the way back for its
 /// response.
 @experimental
-abstract interface class TransportExchange {
+abstract interface class ServerTransportExchange {
   /// The method as the request line spells it.
   String get method;
 
@@ -109,6 +123,10 @@ abstract interface class TransportExchange {
   Uri get target;
 
   /// The request headers, names in lower case, each value as received.
+  ///
+  /// Throws an [HttpException] when the transport refuses the request
+  /// before it is routed: the engine answers its status, logs it and
+  /// closes the connection.
   Headers get headers;
 
   /// The address of the peer.
@@ -128,7 +146,7 @@ abstract interface class TransportExchange {
   /// Writes [response]. Completes once it was handed to the connection
   /// whole (a streamed body to its end), and fails when it could not be
   /// (its source failed, or the peer went away while it streamed).
-  Future<void> respond(TransportResponse response);
+  Future<void> respond(ServerTransportResponse response);
 
   /// Drops the connection without an answer, or in the middle of one.
   void abort();
@@ -138,9 +156,10 @@ abstract interface class TransportExchange {
 /// `dart:io` (`Response.writeTo`): the status, the headers but
 /// `Content-Length`, and the body with its length.
 @experimental
-final class TransportResponse {
-  /// A response; [contentLength] is declared when not `null`.
-  const TransportResponse({
+final class ServerTransportResponse {
+  /// A response; [contentLength] is declared when not `null`. One of
+  /// [bytes] and [stream] at most.
+  const ServerTransportResponse({
     required this.status,
     required this.headers,
     this.bytes,
@@ -148,7 +167,10 @@ final class TransportResponse {
     this.contentLength,
     this.hasBody = true,
     this.close = false,
-  });
+  }) : assert(
+         bytes == null || stream == null,
+         'A response body is bytes or a stream, not both',
+       );
 
   /// The status code.
   final int status;

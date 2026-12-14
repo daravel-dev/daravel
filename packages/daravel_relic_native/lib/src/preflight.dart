@@ -34,22 +34,44 @@ const List<String> x64CpuFlags = [
 /// for (`generic+aes+sha2`).
 const List<String> arm64CpuFeatures = ['aes', 'sha2'];
 
+/// `IsProcessorFeaturePresent`'s `PF_AVX_INSTRUCTIONS_AVAILABLE`.
+const int windowsAvx = 39;
+
+/// `IsProcessorFeaturePresent`'s `PF_ARM_V8_CRYPTO_INSTRUCTIONS_AVAILABLE`
+/// (AES, PMULL, SHA1 and SHA2).
+const int windowsArmCrypto = 30;
+
 /// Why the relic engine cannot run in this process, or `null` when
 /// nothing seen before loading its library says so: a platform without a
 /// library, a C library other than glibc 2.28 or later, or a CPU without
-/// the instructions it was compiled for (checked on Linux, from
-/// `/proc/cpuinfo`). On macOS every CPU the library's minimum version runs
-/// on has them; on Windows they are not checked.
+/// the instructions it was compiled for. Linux reads them from
+/// `/proc/cpuinfo`. Windows asks `IsProcessorFeaturePresent` for AVX on
+/// x64 (it has no feature for AES or PCLMUL; every CPU with AVX that
+/// Windows runs on has them) and for the crypto extension on arm64. On
+/// macOS every CPU the library's minimum version runs on has them.
 ///
 /// The arguments stand in for this process, for tests.
 String? relicUnavailableReason({
   Abi? abi,
   String? Function()? glibcVersion,
   String? Function()? cpuInfo,
+  bool Function(int feature)? windowsFeature,
 }) {
   final current = abi ?? Abi.current();
   if (!supportedAbis.contains(current)) {
     return 'relic_native ships no library for $current.';
+  }
+  if (current == Abi.windowsX64 || current == Abi.windowsArm64) {
+    final x64 = current == Abi.windowsX64;
+    final present = (windowsFeature ?? _windowsFeature)(
+      x64 ? windowsAvx : windowsArmCrypto,
+    );
+    if (present) {
+      return null;
+    }
+    return 'this CPU lacks ${x64 ? 'AVX' : 'the ARMv8 crypto extension'}, '
+        'which the relic_native library is compiled for (it would stop the '
+        'process with an illegal instruction).';
   }
   if (current != Abi.linuxX64 && current != Abi.linuxArm64) {
     return null;
@@ -101,6 +123,20 @@ Set<String> _cpuFlags(String cpuInfo, String key) {
         .toSet();
   }
   return const <String>{};
+}
+
+/// `IsProcessorFeaturePresent(feature)` of kernel32; `true` when it
+/// cannot be asked, so the library is loaded as it is elsewhere.
+bool _windowsFeature(int feature) {
+  try {
+    final function = DynamicLibrary.open('kernel32.dll')
+        .lookupFunction<Int32 Function(Uint32), int Function(int)>(
+          'IsProcessorFeaturePresent',
+        );
+    return function(feature) != 0;
+  } on ArgumentError {
+    return true;
+  }
 }
 
 String? _cpuInfo() {
