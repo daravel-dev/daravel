@@ -1,0 +1,63 @@
+{
+  "start": "2026-12-13T21:08:31.597Z",
+  "end": "2026-12-13T21:13:32.818Z",
+  "window": {
+    "start_s": 10,
+    "successful_rps": 50.0,
+    "successful": 500,
+    "http_failures": 0,
+    "failed_checks": 0,
+    "dropped_iterations": 0.0,
+    "latency_samples": 500,
+    "latency_includes_failures": true,
+    "p50_ms": 2.6249070000000003,
+    "p95_ms": 5.511523350000001,
+    "p99_ms": 6.97413422
+  },
+  "window_successful_only": {
+    "start_s": 10,
+    "successful_rps": 50.0,
+    "successful": 500,
+    "http_failures": 0,
+    "failed_checks": 0,
+    "dropped_iterations": 0.0,
+    "latency_samples": 500,
+    "latency_includes_failures": false,
+    "p50_ms": 2.6249070000000003,
+    "p95_ms": 5.511523350000001,
+    "p99_ms": 6.97413422
+  },
+  "totals": {
+    "successful": 14997,
+    "http_failures": 0,
+    "failed_checks": 0,
+    "passed_checks": 29994,
+    "dropped_iterations": 0.0,
+    "failures_by_status": {},
+    "failures_by_error_code": {},
+    "full_windows": 30
+  },
+  "resources": {
+    "app": {
+      "samples": 291,
+      "max_cpu_percent": 6.4459825750242015,
+      "mean_cpu_percent": 5.360343088797691,
+      "max_memory_mib": 8.953125,
+      "max_anon_mib": 7.5703125
+    },
+    "mysql": {
+      "samples": 291,
+      "max_cpu_percent": 4.385575992255566,
+      "mean_cpu_percent": 3.5305815629274853,
+      "max_memory_mib": 446.58203125,
+      "max_anon_mib": 440.2578125
+    },
+    "k6": {
+      "samples": 290,
+      "max_cpu_percent": 15.029457364341086,
+      "mean_cpu_percent": 8.137983895477575,
+      "max_memory_mib": 105.89453125,
+      "max_anon_mib": 103.86328125
+    }
+  }
+}

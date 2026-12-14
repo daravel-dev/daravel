@@ -10,6 +10,7 @@ import '../query/query_builder.dart';
 import '../query/query_grammar.dart';
 import '../query/sql_tokens.dart';
 import '../query_executor.dart';
+import 'casts.dart';
 import 'model.dart';
 import 'model_collection.dart';
 import 'model_definition.dart';
@@ -1619,15 +1620,16 @@ final class ModelQuery<T extends Model> {
   Future<int> update(Map<String, Object?> values) => prepared().update({
     ...values,
     if (definition.timestamps && !values.containsKey(definition.updatedAt))
-      definition.updatedAt: _timestamp(),
+      definition.updatedAt: _stamp(definition.updatedAt),
   });
 
   /// Bulk delete (soft delete when configured).
   Future<int> delete() {
     if (definition.softDeletes) {
       return prepared().update({
-        definition.deletedAt: _timestamp(),
-        if (definition.timestamps) definition.updatedAt: _timestamp(),
+        definition.deletedAt: _stamp(definition.deletedAt),
+        if (definition.timestamps)
+          definition.updatedAt: _stamp(definition.updatedAt),
       });
     }
     return prepared().delete();
@@ -1647,7 +1649,8 @@ final class ModelQuery<T extends Model> {
   Future<int> restore() =>
       ModelQuery<T>._copyOf(this).onlyTrashed().prepared().update({
         definition.deletedAt: null,
-        if (definition.timestamps) definition.updatedAt: _timestamp(),
+        if (definition.timestamps)
+          definition.updatedAt: _stamp(definition.updatedAt),
       });
 
   /// Adds [amount] to [column] of the matching rows.
@@ -1676,6 +1679,14 @@ final class ModelQuery<T extends Model> {
 
   String _qualify(String column) =>
       column.contains('.') ? column : '$tableName.$column';
+
+  /// The current time for the timestamp [column]: on the wall clock of
+  /// its zone when the model casts it with [Cast.dateTimeIn], as saving a
+  /// model writes it, otherwise in UTC.
+  Object? _stamp(String column) => switch (definition.casts[column]) {
+    final ZonedDateTimeCast cast => cast.set(Clock.now()),
+    _ => _timestamp(),
+  };
 
   static String _timestamp() {
     final now = Clock.now().toUtc();

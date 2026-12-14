@@ -6,6 +6,7 @@ import 'dart:isolate';
 import 'package:path/path.dart' as p;
 
 import 'clock.dart';
+import 'maintenance_mode.dart';
 
 import '../auth/auth_manager.dart';
 import '../auth/authorization.dart';
@@ -15,6 +16,7 @@ import '../auth/env_encryption.dart';
 import '../auth/hashing.dart';
 import '../auth/jwt.dart';
 import '../cache/cache.dart';
+import '../cache/maintenance_mode.dart';
 import '../cache/stores.dart';
 import '../database/database_config.dart';
 import '../concurrency/concurrency.dart';
@@ -771,11 +773,14 @@ final class Application {
         ),
       ]);
     }
-    // `dartisan down`: answer 503 except for the health probes.
+    // `dartisan down`: answer 503 except for the health probes. The cache
+    // store is resolved at the first request, once providers have run.
     final health = _builder._routing?.health;
     middleware.prepend(
-      PreventRequestsDuringMaintenance(
-        MaintenanceMode.at(basePath),
+      PreventRequestsDuringMaintenance.using(
+        appConfig.maintenanceDriver == 'file'
+            ? maintenanceMode
+            : _DeferredMaintenanceMode(() => maintenanceMode),
         except: {
           if (health != null) ...{
             health,
@@ -984,9 +989,56 @@ final class Application {
       }
     }
 
+    _checkMaintenanceStore(appConfig);
     config.freeze();
     Container.setRoot(container);
     _booted = true;
+  }
+
+  MaintenanceModeDriver? _maintenanceMode;
+
+  /// Where maintenance mode is kept, chosen by `APP_MAINTENANCE_DRIVER`
+  /// (Laravel's `$app->maintenanceMode()`): the `storage/framework/down`
+  /// file of [basePath] ([FileBasedMaintenanceMode], `file`, the default),
+  /// or the `APP_MAINTENANCE_STORE` cache store, the default store when it
+  /// is empty ([CacheBasedMaintenanceMode], `cache`). The HTTP middleware
+  /// and `dartisan down` / `up` use it. Read it after [boot].
+  MaintenanceModeDriver get maintenanceMode =>
+      _maintenanceMode ??= switch (config.section<AppConfig>()) {
+        AppConfig(maintenanceDriver: 'cache', :final maintenanceStore) =>
+          CacheBasedMaintenanceMode(
+            container.make<CacheManager>().store(maintenanceStore),
+          ),
+        _ => FileBasedMaintenanceMode.at(basePath),
+      };
+
+  /// A boot with `APP_MAINTENANCE_DRIVER=cache` fails on a store that is
+  /// not defined, instead of every request, and warns, outside `testing`,
+  /// about a store in the process's own memory.
+  void _checkMaintenanceStore(AppConfig appConfig) {
+    if (appConfig.maintenanceDriver != 'cache') {
+      return;
+    }
+    final cache = container.make<CacheManager>();
+    final store = appConfig.maintenanceStore ?? cache.config.defaultStore;
+    if (store != CacheManager.arrayStore && !cache.storeNames.contains(store)) {
+      throw ConfigException(
+        'APP_MAINTENANCE_STORE: the cache store [$store] that keeps '
+        'maintenance mode is not defined (available: '
+        '${cache.storeNames.join(', ')}). An empty APP_MAINTENANCE_STORE '
+        'is the default store, CACHE_STORE.',
+      );
+    }
+    if (!appConfig.isTesting &&
+        const {'memory', 'process', CacheManager.arrayStore}.contains(store)) {
+      logger.warning(
+        'Config: APP_MAINTENANCE_DRIVER=cache keeps maintenance mode in the '
+        '[$store] cache store, which lives in this process (memory: in each '
+        'isolate), so no other server sees it and dartisan down refuses '
+        'it. Set APP_MAINTENANCE_STORE (or CACHE_STORE) to a store the '
+        'servers share, such as database or redis.',
+      );
+    }
   }
 
   QueueManager _buildQueue(
@@ -2880,4 +2932,25 @@ final class _GateAbilities implements AbilityChecker {
   @override
   Future<bool> allows(String ability, List<Object?> arguments) =>
       _gate.allows(ability, arguments);
+}
+
+/// The application's maintenance driver, resolved at its first use: the
+/// middleware is built before providers run.
+final class _DeferredMaintenanceMode implements MaintenanceModeDriver {
+  _DeferredMaintenanceMode(this._resolve);
+
+  final MaintenanceModeDriver Function() _resolve;
+
+  @override
+  Future<bool> active() => _resolve().active();
+
+  @override
+  Future<Map<String, Object?>?> read() => _resolve().read();
+
+  @override
+  Future<void> activate(Map<String, Object?> payload) =>
+      _resolve().activate(payload);
+
+  @override
+  Future<bool> deactivate() => _resolve().deactivate();
 }

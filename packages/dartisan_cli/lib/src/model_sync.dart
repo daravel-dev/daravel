@@ -310,7 +310,12 @@ _Stored _declaredStored(String name) {
   SqlDialect dialect = SqlDialect.sqlite,
 }) {
   switch (cast) {
-    case 'dateTime' || 'date' || 'immutableDateTime' || 'dateTimeFormat':
+    case 'dateTime' ||
+        'date' ||
+        'immutableDateTime' ||
+        'dateTimeFormat' ||
+        'dateTimeIn' ||
+        'dateIn':
       return (type: 'DateTime', hint: null);
     case 'boolean' || 'bool':
       return (type: 'bool', hint: null);
