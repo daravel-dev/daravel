@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/orm.md`.
-const String pageIdOrm = r'''<!-- source: orm.md sha256:061a3fd3d2f4 -->
+const String pageIdOrm = r'''<!-- source: orm.md sha256:5d5bcfe77052 -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -473,7 +473,9 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   `where(a).orWhere(b)` pada model dengan global scope `s` menjadi
   `(a OR b) AND s`, dan local scope `c OR d` setelah `where(a)` menjadi
   `a AND (c OR d)`. Local scope yang diawali `orWhere` digabung dengan `OR`,
-  seperti di Laravel.
+  seperti di Laravel. Bentuk `or…` lainnya (`orWhereNull`, `orWhereIn`,
+  ...) dikelompokkan dengan cara yang sama: pada model dengan soft delete,
+  `where(a).orWhereNull(b)` menjadi `(a OR b IS NULL) AND deleted_at IS NULL`.
 - Global scope diterapkan pada salinan query setiap kali query dijalankan,
   sehingga query dapat ditambah lalu dijalankan lagi, dan scope yang punya
   efek samping berjalan sekali per eksekusi. Setiap scope berjalan pada

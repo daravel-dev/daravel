@@ -708,6 +708,38 @@ Under `strict-inference` (on in the `analysis_options.yaml` that
   (`final String? title = await query.value('title');`) or pass it
   (`query.value<String>('title')`).
 
+### OR conditions
+
+These `or…` forms join their condition with `OR`, as in Laravel, on
+`DB.table(...)` and on model queries: `orWhere`, `orWhereIn`,
+`orWhereNotIn`, `orWhereNull`, `orWhereNotNull`, `orWhereBetween`,
+`orWhereNotBetween`, `orWhereColumn`, `orWhereLike`, `orWhereDate`,
+`orWhereYear`, `orWhereMonth`, `orWhereDay`, `orWhereJsonContains`,
+`orWhereJsonLength`, `orWhereAny`, `orWhereAll`, `orWhereNone`,
+`orWhereNot`, `orWhereExists`, `orWhereNotExists`, `orWhereRaw`,
+`orHaving` and `orHavingRaw`. `DB.table(...)` also has
+`orWhereVectorDistanceLessThan`; model queries also have `orHas`,
+`orDoesntHave`, `orWhereHas` and `orWhereDoesntHave`. On a model query the
+global scopes and soft deletes are added after the conditions, which are
+put in parentheses when they hold an `OR`: `where(a).orWhereNull(b)` reads
+`(a OR b IS NULL) AND deleted_at IS NULL`.
+
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#or-conditions -->
+```dart
+final authors = [2];
+// WHERE published = ? OR user_id IN (?)
+final mine = await Post.query()
+    .where(Post.cols.published.eq(true))
+    .orWhereIn('user_id', authors)
+    .get();
+// The same condition, with the typed column, through orWhere.
+final same = await Post.query()
+    .where(Post.cols.published.eq(true))
+    .orWhere(Post.cols.userId.inValues(authors))
+    .get();
+```
+<!-- /include -->
+
 ## Column names from input
 
 Values go into bindings; column names go into the SQL text, quoted by the
