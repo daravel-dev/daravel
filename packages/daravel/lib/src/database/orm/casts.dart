@@ -242,39 +242,196 @@ String formatDate(DateTime value) {
 }
 
 /// Parses ISO-8601, `yyyy-MM-dd HH:mm:ss` and epoch values as UTC.
+///
+/// A string is read in the forms [DateTime.parse] accepts, surrounding
+/// white space aside. Text without a zone is read as UTC, the zone the
+/// framework writes in; text with `Z` or an offset is the instant it
+/// names. The machine's time zone plays no part, so a wall-clock time its
+/// clocks skip is read as written. As with [DateTime.parse], a fraction
+/// past the microsecond is cut off and a value out of range carries over
+/// (`2024-02-30` is March 1st); text that is not a date, or lies outside
+/// the range of [DateTime], is null.
 DateTime? parseDateTime(Object? raw) => switch (raw) {
   null => null,
   DateTime() => raw,
   int() => DateTime.fromMillisecondsSinceEpoch(raw, isUtc: true),
-  String() => _parseStringDate(raw),
+  String() => _readSqlDate(raw) ?? _readIsoDate(raw.trim()),
   _ => null,
 };
 
-DateTime? _parseStringDate(String raw) {
-  final text = raw.trim();
-  if (text.isEmpty) {
+/// `Y-m-d`, or `Y-m-d H:i:s` (or with `T` for the space) with a fraction of
+/// one to nine digits and a `Z`, both optional: the forms databases and
+/// `Model.toJson` write, read digit by digit. Null for anything else,
+/// including a value out of range (`2024-02-30`), for [_readIsoDate].
+DateTime? _readSqlDate(String text) {
+  final length = text.length;
+  if (length != 10 && length < 19 ||
+      text.codeUnitAt(4) != 0x2d ||
+      text.codeUnitAt(7) != 0x2d) {
     return null;
   }
-  final parsed = DateTime.tryParse(text);
-  if (parsed == null) {
+  final year = _digits(text, 0, 4);
+  final month = _digits(text, 5, 2);
+  final day = _digits(text, 8, 2);
+  if (year < 0 ||
+      month < 1 ||
+      month > 12 ||
+      day < 1 ||
+      day > 28 && day > _daysInMonth(year, month)) {
     return null;
   }
-  // Values without a zone designator are stored as UTC by the framework.
-  final hasZone =
-      text.endsWith('Z') || RegExp(r'[+-]\d\d:?\d\d$').hasMatch(text);
-  return hasZone
-      ? parsed.toUtc()
-      : DateTime.utc(
-          parsed.year,
-          parsed.month,
-          parsed.day,
-          parsed.hour,
-          parsed.minute,
-          parsed.second,
-          parsed.millisecond,
-          parsed.microsecond,
-        );
+  if (length == 10) {
+    return DateTime.utc(year, month, day);
+  }
+  final separator = text.codeUnitAt(10);
+  if (separator != 0x20 && separator != 0x54 ||
+      text.codeUnitAt(13) != 0x3a ||
+      text.codeUnitAt(16) != 0x3a) {
+    return null;
+  }
+  final hour = _digits(text, 11, 2);
+  final minute = _digits(text, 14, 2);
+  final second = _digits(text, 17, 2);
+  if (hour < 0 ||
+      hour > 23 ||
+      minute < 0 ||
+      minute > 59 ||
+      second < 0 ||
+      second > 59) {
+    return null;
+  }
+  var at = 19;
+  var microsecond = 0;
+  if (at < length && text.codeUnitAt(at) == 0x2e) {
+    final start = ++at;
+    // As DateTime.parse: the first six digits, the rest cut off.
+    var scale = 100000;
+    while (at < length && at - start < 9) {
+      final digit = text.codeUnitAt(at) - 0x30;
+      if (digit < 0 || digit > 9) {
+        break;
+      }
+      microsecond += digit * scale;
+      scale ~/= 10;
+      at++;
+    }
+    if (at == start) {
+      return null;
+    }
+  }
+  if (at < length && text.codeUnitAt(at) == 0x5a) {
+    at++;
+  }
+  if (at != length) {
+    return null;
+  }
+  return DateTime.utc(year, month, day, hour, minute, second, 0, microsecond);
 }
+
+/// The number the [count] ASCII digits of [text] at [start] write, or -1.
+int _digits(String text, int start, int count) {
+  var value = 0;
+  for (var at = start; at < start + count; at++) {
+    final digit = text.codeUnitAt(at) - 0x30;
+    if (digit < 0 || digit > 9) {
+      return -1;
+    }
+    value = value * 10 + digit;
+  }
+  return value;
+}
+
+int _daysInMonth(int year, int month) => month == 2
+    ? (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) ? 29 : 28)
+    : const [31, 0, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+
+/// The grammar of [DateTime.parse], as the SDK writes it: a signed year
+/// of four to six digits, an optional time down to a fraction of any
+/// length after `.` or `,`, and `Z` or an offset after it.
+final RegExp _isoDate = RegExp(
+  r'^([+-]?\d{4,6})-?(\d\d)-?(\d\d)'
+  r'(?:[ T](\d\d)(?::?(\d\d)(?::?(\d\d)(?:[.,](\d+))?)?)?'
+  r'( ?[zZ]| ?([-+])(\d\d)(?::?(\d\d))?)?)?$',
+);
+
+/// [text] read as [DateTime.parse] reads it, with the fields of text
+/// without a zone taken as UTC rather than as the machine's local time.
+DateTime? _readIsoDate(String text) {
+  final match = _isoDate.firstMatch(text);
+  if (match == null) {
+    return null;
+  }
+  int part(int group) => switch (match[group]) {
+    null => 0,
+    final digits => int.parse(digits),
+  };
+  var microsecond = 0;
+  if (match[7] case final fraction?) {
+    for (var at = 0; at < 6; at++) {
+      microsecond *= 10;
+      if (at < fraction.length) {
+        microsecond += fraction.codeUnitAt(at) - 0x30;
+      }
+    }
+  }
+  var minute = part(5);
+  if (match[9] case final sign?) {
+    final offset = part(10) * 60 + part(11);
+    minute += sign == '-' ? offset : -offset;
+  }
+  return _utcOf(
+    part(1),
+    part(2),
+    part(3),
+    part(4),
+    minute,
+    part(6),
+    microsecond,
+  );
+}
+
+/// `DateTime.utc` of these fields, or null outside the range of
+/// [DateTime], where `DateTime.utc` throws or, for a year far enough out,
+/// wraps round. Fields out of range carry over, as `DateTime.utc` has them.
+DateTime? _utcOf(
+  int year,
+  int month,
+  int day,
+  int hour,
+  int minute,
+  int second,
+  int microsecond,
+) {
+  // The other fields move a date by less than nine years (two digits of
+  // months, days, hours, minutes and seconds, an offset under 100 hours).
+  if (year > -271800 && year < 275700) {
+    return DateTime.utc(year, month, day, hour, minute, second, 0, microsecond);
+  }
+  if (year < -271831 || year > 275761) {
+    return null;
+  }
+  // Near the ends: four hundred years nearer the middle, which are 146097
+  // days in every case, and back.
+  final shift = year < 0 ? 400 : -400;
+  final micros =
+      DateTime.utc(
+        year + shift,
+        month,
+        day,
+        hour,
+        minute,
+        second,
+        0,
+        microsecond,
+      ).microsecondsSinceEpoch -
+      shift ~/ 400 * 146097 * Duration.microsecondsPerDay;
+  return micros.abs() > _maxMicrosecondsSinceEpoch
+      ? null
+      : DateTime.fromMicrosecondsSinceEpoch(micros, isUtc: true);
+}
+
+/// The last microsecond [DateTime] holds, on either side of the epoch.
+const int _maxMicrosecondsSinceEpoch = 8640000000000000000;
 
 /// A date, or a date and a time, as the framework writes and reads them:
 /// ISO-8601 (`2024-01-03T17:15:24.000000Z`, what `Model.toJson` gives) or
