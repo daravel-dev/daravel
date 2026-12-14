@@ -162,6 +162,91 @@ server {
 `http_requests_in_flight{worker="..."}` shows whether the workers are
 evenly loaded.
 
+### Request ids and trace context
+
+Every request has an id, `request.id`: 24 hex characters the server
+makes. The kernel puts it in the log context of the request as
+`request_id`, and `RequestIdMiddleware` sends it back as `x-request-id`.
+An `X-Request-Id` header from a client is not read.
+
+A proxy that makes ids of its own (nginx's `$request_id`, a load
+balancer's) can hand its id over, so that its log lines and the
+application's share one id. Set `REQUEST_ID_TRUST_HEADER` to the header
+it sends the id in, and trust the proxy with `TrustProxiesMiddleware`:
+
+```nginx
+proxy_set_header X-Request-Id $request_id;
+```
+
+```env
+REQUEST_ID_TRUST_HEADER=X-Request-Id
+```
+
+The id is taken only:
+
+- from a peer that `TrustProxiesMiddleware` trusts (its `proxies`, or
+  `trustAll`), the same check as for `X-Forwarded-*`. From any other peer
+  the header is ignored, so a client cannot choose the id of its own log
+  lines. The proxy must set the header itself, replacing what a client
+  sent, as `proxy_set_header` does.
+- when the header comes once, with 8 to 128 of `A-Za-z0-9._-`. nginx's 32
+  hex characters and a UUID qualify. A value with a space, a comma (a
+  list, from two proxies), a control character or any other character,
+  or the header sent twice, leaves the server's id, and the value is not
+  logged.
+
+From then on the proxy's id is `request.id`: the `x-request-id` of the
+response, the `request_id` of the request's log lines and of the access
+log. `TrustProxiesMiddleware` replaces it, because the server makes its
+id before any middleware runs and only that middleware knows which peers
+are trusted; the test client, which does not go through the server, does
+the same. Log lines written before `TrustProxiesMiddleware` runs carry
+the server's id, so keep it the first global middleware. A `request_id`
+the application put in the log context itself before that is kept.
+
+A request with a valid W3C `traceparent` header
+([Trace Context Level 1](https://www.w3.org/TR/trace-context-1/)) belongs
+to a trace. `request.traceContext` holds it, and the log context of the
+request gets three more keys, with OpenTelemetry's names:
+
+| Key | Value |
+| :-- | :-- |
+| `trace_id` | The trace, from `traceparent`: 32 hex characters |
+| `parent_span_id` | The caller's span, the `parent-id` of `traceparent`: 16 hex characters |
+| `span_id` | This server's span of the request: 16 hex characters, new for every request |
+
+`traceparent` is read strictly: version `00` with exactly its four
+fields, or a later version read over its first 55 characters (`ff` is
+refused); lowercase hex only; a trace id and a parent id that are not all
+zeros; the header once. Anything else is ignored, and the request then
+has no trace context: the server does not start a trace of its own. Of
+the trace flags only the one version `00` defines is kept, sampled
+(`traceFlags` is `0` or `1`, and `sampled`): the other bits are dropped,
+so they are never passed on.
+
+`tracestate` is read only next to a valid `traceparent`, its headers
+combined in order, as `request.traceContext?.traceState`. Its keys are
+read as [Level 2](https://www.w3.org/TR/trace-context-2/) has them, a
+superset of Level 1's: a lowercase letter or a digit, then up to 255 of
+`a-z0-9_-*/@`. It is kept only when it is a valid list of at most 32
+members, and at most 512 characters, the length the specification asks
+every vendor to propagate: that is Daravel's limit, not a rule of the
+specification, and a longer list is dropped whole, not truncated. It is
+never logged, since each tracing vendor writes what it likes in it.
+
+`traceparent` is read from any caller, not only from a trusted proxy, as
+the specification asks of a service in a trace. Its ids say which trace
+a request belongs to and grant nothing, and only lowercase hex reaches a
+log line, so the header cannot write anything else into one. A client
+can still claim any trace id: read `trace_id` as a correlation hint, not
+as proof of where a request came from. A proxy in front can remove the
+header when clients must not join traces (nginx:
+`proxy_set_header traceparent "";`).
+
+Daravel does not yet send `traceparent` on outgoing `Http` calls or
+carry it into queued jobs; that is left for a later change. Until then,
+pass `request.traceContext` on by hand where it is needed.
+
 ## What to watch
 
 Enable `/metrics` (`METRICS_ENABLED=true`, with `METRICS_TOKEN` in
