@@ -389,10 +389,13 @@ final class SimplePaginator<T> extends _UrlPaginator
         query: <String, String>{...query, ...parameters}..remove(pageName),
       );
 
+  /// The page as Laravel's `Paginator::toArray()` writes it for the
+  /// `COMPAT_LARAVEL_VERSION` of the application: `current_page_url` from
+  /// Laravel 12 (added in 12.15.0), not before.
   @override
   Map<String, Object?> toJson() => {
     'current_page': currentPage,
-    'current_page_url': url(currentPage),
+    if (currentLaravelCompat() >= 12) 'current_page_url': url(currentPage),
     'data': items,
     'first_page_url': url(1),
     'from': from,
@@ -604,23 +607,28 @@ final class CursorPaginator<T> extends _UrlPaginator
       ? null
       : _build(<String, String>{...query, cursorName: cursor.encode()});
 
-  /// The page as Laravel's `CursorPaginator` writes it, each cursor encoded
-  /// ([Cursor.encode]). A cursor whose value cannot be written (the first
-  /// or the last row of the page holds bytes, a list, a map, an object of a
-  /// driver or a number that is not finite in an ordered column) is a
-  /// [StateError] here, and so in [nextPageUrl], [previousPageUrl] and
-  /// [toResponse]; [nextCursor] and [previousCursor] hold it for a walk in
-  /// code.
+  /// The page as Laravel's `CursorPaginator` writes it for the
+  /// `COMPAT_LARAVEL_VERSION` of the application, each cursor encoded
+  /// ([Cursor.encode]): `next_cursor` and `prev_cursor` from Laravel 9
+  /// (added in 9.1.0), not in Laravel 8. A cursor whose value cannot be
+  /// written (the first or the last row of the page holds bytes, a list, a
+  /// map, an object of a driver or a number that is not finite in an
+  /// ordered column) is a [StateError] here, and so in [nextPageUrl],
+  /// [previousPageUrl] and [toResponse]; [nextCursor] and [previousCursor]
+  /// hold it for a walk in code.
   @override
-  Map<String, Object?> toJson() => {
-    'data': items,
-    'path': path,
-    'per_page': perPage,
-    'next_cursor': nextCursor?.encode(),
-    'next_page_url': nextPageUrl,
-    'prev_cursor': previousCursor?.encode(),
-    'prev_page_url': previousPageUrl,
-  };
+  Map<String, Object?> toJson() {
+    final withCursors = currentLaravelCompat() >= 9;
+    return {
+      'data': items,
+      'path': path,
+      'per_page': perPage,
+      if (withCursors) 'next_cursor': nextCursor?.encode(),
+      'next_page_url': nextPageUrl,
+      if (withCursors) 'prev_cursor': previousCursor?.encode(),
+      'prev_page_url': previousPageUrl,
+    };
+  }
 
   @override
   Response toResponse(Request request) => Response.json(toJson());
