@@ -58,6 +58,26 @@ void main() {
       expect(_titles(await q.get()), ['made-t1', 'other-t1']);
     });
 
+    test('orWhereNull on the model query (#542)', () async {
+      final q = notes().where('title', 'like', 'made%').orWhereNull('kind');
+      expect(
+        q.toSql(),
+        'SELECT * FROM "notes" WHERE ("title" LIKE ? OR "kind" IS NULL) '
+        'AND "tenant_id" = ? AND "notes"."deleted_at" IS NULL',
+      );
+      expect(_titles(await q.get()), ['made-t1', 'other-t1']);
+    });
+
+    test('orWhereNotNull on the model query (#542)', () async {
+      final q = notes().where('title', 'like', 'other%').orWhereNotNull('kind');
+      expect(
+        q.toSql(),
+        'SELECT * FROM "notes" WHERE ("title" LIKE ? OR "kind" IS NOT NULL) '
+        'AND "tenant_id" = ? AND "notes"."deleted_at" IS NULL',
+      );
+      expect(_titles(await q.get()), ['made-t1', 'other-t1', 'pub-t1']);
+    });
+
     test('a nested group followed by orWhere', () async {
       final q = notes()
           .where((QueryBuilder g) {

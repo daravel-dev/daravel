@@ -222,6 +222,43 @@ void main() {
     expect(of({}).toMap()['idle_tx_timeout'], 73);
   });
 
+  test('HORIZON_SHUTDOWN_TIMEOUT: whole seconds, 30 by default, 0 allowed; '
+      'not an integer is refused when read, below 0 by check', () async {
+    HorizonConfig of(Map<String, String> env) =>
+        HorizonConfig.fromEnv(Env.fromMap(env), defaults: [one]);
+    expect(of({}).shutdownTimeout, const Duration(seconds: 30));
+    expect(const HorizonConfig().shutdownTimeout, const Duration(seconds: 30));
+    expect(
+      of({'HORIZON_SHUTDOWN_TIMEOUT': '25'}).shutdownTimeout,
+      const Duration(seconds: 25),
+    );
+    expect(
+      of({'HORIZON_SHUTDOWN_TIMEOUT': '0'}).shutdownTimeout,
+      Duration.zero,
+    );
+    expect(of({}).toMap()['shutdown_timeout'], 30);
+    for (final bad in ['abc', '2.5', '10s']) {
+      expect(
+        () => of({'HORIZON_SHUTDOWN_TIMEOUT': bad}),
+        throwsA(
+          isA<EnvException>().having(
+            (e) => '$e',
+            'message',
+            contains('HORIZON_SHUTDOWN_TIMEOUT'),
+          ),
+        ),
+        reason: bad,
+      );
+    }
+    final negative = await issues(of({'HORIZON_SHUTDOWN_TIMEOUT': '-1'}));
+    expect(negative.single.level, ConfigIssueLevel.error);
+    expect(
+      negative.single.message,
+      allOf(contains('HORIZON_SHUTDOWN_TIMEOUT=-1'), contains('0 or more')),
+    );
+    expect(await issues(of({'HORIZON_SHUTDOWN_TIMEOUT': '0'})), isEmpty);
+  });
+
   test('sessions travel as one string', () {
     final sessions = {
       'pgsql': ['812', '815'],

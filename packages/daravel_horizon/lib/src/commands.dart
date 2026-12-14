@@ -236,7 +236,7 @@ final class HorizonCommand extends DaravelCommand {
       }
       await server?.stop();
       await master.stop(
-        timeout: code == 75 ? config.killGrace : const Duration(seconds: 30),
+        timeout: code == 75 ? config.killGrace : config.shutdownTimeout,
       );
       stdout.writeln(
         code == 75
