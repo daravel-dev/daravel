@@ -465,9 +465,12 @@ databases.
 ### Statement timeouts on MySQL and MariaDB
 
 `DB_QUERY_TIMEOUT` (30 s) bounds each statement. On MySQL and MariaDB the
-server enforces it: each pooled connection sets it once, and a statement
-past it fails with `StatementTimeoutException` (as the `previous` of the
-`QueryException`), never retried, with no second connection to the server.
+server enforces it: each pooled connection sets it once, with no second
+connection to the server. A statement the timeout stops fails with
+`StatementTimeoutException` (as the `previous` of the `QueryException`)
+and is never retried. In `server` mode with a timeout of 1.5 s or more,
+the default among them, a wait for a row lock ends before that, with
+error 1205, which is retried (see below).
 
 | `statement_timeout_mode` | How | Notes |
 | :-- | :-- | :-- |
@@ -475,14 +478,30 @@ past it fails with `StatementTimeoutException` (as the `previous` of the
 | `client` | `KILL QUERY` through a second connection, as before | For a database user that may not `SET SESSION` these variables; the driver also falls back to it, with one warning, when the server refuses |
 
 Inside a transaction only the server bounds a statement: a client timeout
-would leave the `ROLLBACK` queued behind it. MySQL stops only `SELECT`, so
-each connection also sets `innodb_lock_wait_timeout` to `DB_QUERY_TIMEOUT`
-(whole seconds, at least 1; the server's default is 50 s): a write waiting
-for a row lock ends with error 1205, which `transaction(attempts:)`
-retries after rolling the whole attempt back. A write that runs long
-without waiting for a lock is still bounded by nothing in `server` mode;
-use `client` for that. An `initCommands` entry that sets its own
-`innodb_lock_wait_timeout` wins. Set the mode in the
+would leave the `ROLLBACK` queued behind it. Each connection also sets
+`innodb_lock_wait_timeout` (the server's default is 50 s), so a statement
+waiting for a row lock, a write or a locking read (`lockForUpdate`,
+`sharedLock`), fails with error 1205, which `transaction(attempts:)`
+retries after rolling the whole attempt back, as Laravel retries "Lock
+wait timeout exceeded". In `server` mode the lock wait is
+`DB_QUERY_TIMEOUT` less half a second, rounded down (29 s for 30 s, 1 s
+for 2 s), so it ends before the statement timeout, which on MariaDB bounds
+every statement and on MySQL every `SELECT`, locking reads included.
+
+The lock wait cannot be shorter than 1 s, so for a `DB_QUERY_TIMEOUT`
+below 1.5 s it is the timeout rounded up plus one second (2 s for 1 s)
+instead, and the statement timeout ends the wait of each statement it
+bounds, not retried: every statement on MariaDB (error 1969), a `SELECT`
+on MySQL (error 3024). A write on MySQL, which `max_execution_time` does
+not bound, waits that longer lock wait and fails with 1205. In `client`
+mode, and when the driver falls back to it, the lock wait is
+`DB_QUERY_TIMEOUT` rounded up.
+
+On MySQL a write that runs long without waiting for a lock is bounded by
+nothing in `server` mode; use `client` for that. An `initCommands` entry
+that sets its own `innodb_lock_wait_timeout` wins (after a fallback to
+`client`, only a `SET` whose first assignment sets it for the session,
+such as `SET SESSION innodb_lock_wait_timeout = 7`). Set the mode in the
 connection options (`statement_timeout_mode`) or with
 `MySqlDriver(statementTimeoutMode:)`.
 
