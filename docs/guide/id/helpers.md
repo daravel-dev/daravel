@@ -1,4 +1,4 @@
-<!-- source: helpers.md sha256:565d1a64d037 -->
+<!-- source: helpers.md sha256:dac481302fec -->
 # String, helper, dan koleksi
 
 Utilitas sehari-hari Laravel, dengan nama dan semantik yang sama sejauh
@@ -81,6 +81,15 @@ post.createdAt.diffForHumans(locale: 'id'); // 5 menit yang lalu
   `isSameDay`, `isSameMonth`, `isSameYear`, dan
   `isBetween(start, end, inclusive:)`.
 - Semuanya membaca `Clock`, jadi `freezeTime()` dan `travel()` berlaku.
+- `isToday` sama dengan dari Carbon: sebuah tanggal adalah hari ini bila
+  harinya adalah hari ini di zonanya sendiri, jadi tanggal UTC dibandingkan
+  dengan hari ini di UTC, waktu `Clock.nowIn(zone)` dengan hari ini di zona
+  itu, dan tanggal lokal dengan hari ini di zona proses; `diffForHumans`
+  membaca waktu sekarang (atau `other:`) di zona tanggal itu dengan cara
+  yang sama. `today()` adalah tengah malam tanggal lokal proses. Jam yang dibekukan dihitung dari
+  instannya, apa pun zona tempat ia dibekukan: setelah
+  `Clock.travelTo(Clock.nowIn('Asia/Tokyo'))`, `today()` sama dengan
+  setelah `Clock.travelTo` instan yang sama dalam UTC.
 - `diffForHumans` sama dengan dari Carbon: satuan kalender utuh terbesar
   (`4 weeks ago`, lalu `1 month ago` dari tanggal yang sama di bulan
   sebelumnya), `from now` untuk masa depan, `before`/`after` dengan
