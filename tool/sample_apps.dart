@@ -42,6 +42,7 @@ const Map<String, List<String>> planned = {
   'daravel_postgres': ['database_matrix_demo'],
   'daravel_pulse': ['pulse_demo', 'ops_console'],
   'daravel_redis': ['redis_demo', 'ops_console', 'api_gateway_demo'],
+  'daravel_relic_native': ['api_gateway_demo'],
   'daravel_reverb': ['ops_console'],
   'daravel_reverb_client': ['reverb_client_demo'],
   'daravel_s3': ['s3_demo', 'storefront_demo'],
