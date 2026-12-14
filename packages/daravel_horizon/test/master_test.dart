@@ -8,24 +8,63 @@ import 'package:test/test.dart';
 
 final String _temp = '${Directory.systemTemp.path}${Platform.pathSeparator}';
 
-/// Where the running test's database file is named, for the worker
-/// isolates (they build their application from this file's top-level
-/// code, so they read it rather than share a variable).
-final String _dbMarker = '${_temp}horizon_master_db_$pid.txt';
+/// Where the running test's files are named, for the worker isolates (they
+/// build their application from this file's top-level code, so they read
+/// it rather than share a variable).
+final String _testMarker = '${_temp}horizon_master_test_$pid.txt';
 
-/// The running test's database: a file of its own per test. A worker the
-/// master killed keeps its SQLite handle open while the process lives, and
-/// on Windows such a file cannot be deleted; the next test must not need
-/// to (one stalled test used to fail every later one in `setUp`).
-String get dbPath {
-  final marker = File(_dbMarker);
-  return marker.existsSync()
-      ? marker.readAsStringSync()
-      : '${_temp}horizon_master_$pid.sqlite';
+/// The files of one test, each its own: named by the test's number.
+///
+/// A worker the master killed keeps its SQLite handle open while the
+/// process lives, and one killed between the open and the close of a write
+/// (the `watch` handler rewrites [alive] all the time) keeps that file
+/// open, in practice for good. Windows cannot delete an open file (errno 32
+/// or 5), and a file shared between tests used to fail every later test in
+/// `setUp` (#754): a file of a test is never one of the next.
+final class _TestFiles {
+  _TestFiles(String base)
+    : db = '$base.sqlite',
+      marks = '${base}_marks.txt',
+      stuck = '${base}_stuck',
+      extended = '${base}_extended',
+      alive = '${base}_alive',
+      starts = '${base}_starts';
+
+  /// The running test's, as `setUp` names them in [_testMarker].
+  factory _TestFiles.current() =>
+      _TestFiles(File(_testMarker).readAsStringSync());
+
+  final String db;
+
+  /// The marks the jobs write ([marks()]).
+  final String marks;
+
+  /// The `stuck-pop` job blocked once.
+  final String stuck;
+
+  /// The reservation the `silent` job extended, as `reserved_at`.
+  final String extended;
+
+  /// The `watch` handler's beat ([_WatchingDriver]).
+  final String alive;
+
+  /// When each `cap` or `silent` attempt started.
+  final String starts;
+
+  List<String> get all => [db, marks, stuck, extended, alive, starts];
 }
 
-final String marksPath =
-    '${Directory.systemTemp.path}${Platform.pathSeparator}horizon_master_marks_$pid.txt';
+/// This isolate's test files: set each time its application is built,
+/// so a worker isolate (it builds its own at its start) keeps those of the
+/// test that started it, even past that test's end.
+late _TestFiles _files;
+
+String get dbPath => _files.db;
+String get marksPath => _files.marks;
+String get stuckPath => _files.stuck;
+String get extendedPath => _files.extended;
+String get alivePath => _files.alive;
+String get startsPath => _files.starts;
 
 /// Blocks its isolate's event loop (no heartbeat) on its first attempt.
 final class Hang extends Job {
@@ -129,34 +168,27 @@ final class Hang extends Job {
   }
 }
 
-final String stuckPath =
-    '${Directory.systemTemp.path}${Platform.pathSeparator}horizon_master_stuck_$pid';
-final String extendedPath =
-    '${Directory.systemTemp.path}${Platform.pathSeparator}horizon_master_extended_$pid';
-final String alivePath =
-    '${Directory.systemTemp.path}${Platform.pathSeparator}horizon_master_alive_$pid';
-final String startsPath =
-    '${Directory.systemTemp.path}${Platform.pathSeparator}horizon_master_starts_$pid';
-
 Application masterApp() => _masterApp('90s');
 
 /// Workers whose queue hands a reserved job to another after 3 s.
 Application shortRetryApp() => _masterApp('3s');
 
-Application _masterApp(String retryAfter) =>
-    Application.configure(basePath: _basePath())
-        .withEnv({
-          'APP_ENV': 'testing',
-          'DB_CONNECTION': 'sqlite',
-          'DB_DATABASE': dbPath,
-          'QUEUE_CONNECTION': 'database',
-          'QUEUE_RETRY_AFTER': retryAfter,
-          'CACHE_STORE': 'file',
-        })
-        .withLogLevel(LogLevel.error)
-        .withMigrations(const [CreateJobsTable(), CreateCacheTable()])
-        .withJobs([JobDefinition('hang', Hang.fromJson)])
-        .create();
+Application _masterApp(String retryAfter) {
+  _files = _TestFiles.current();
+  return Application.configure(basePath: _basePath())
+      .withEnv({
+        'APP_ENV': 'testing',
+        'DB_CONNECTION': 'sqlite',
+        'DB_DATABASE': dbPath,
+        'QUEUE_CONNECTION': 'database',
+        'QUEUE_RETRY_AFTER': retryAfter,
+        'CACHE_STORE': 'file',
+      })
+      .withLogLevel(LogLevel.error)
+      .withMigrations(const [CreateJobsTable(), CreateCacheTable()])
+      .withJobs([JobDefinition('hang', Hang.fromJson)])
+      .create();
+}
 
 /// The marks the jobs wrote. Several worker isolates append to one file at
 /// once, and on Windows some appends are lost: check what a mark says, never
@@ -180,6 +212,49 @@ Future<void> until(
   }
 }
 
+/// Fails the test if a `watch` handler still beats once the test's master
+/// has stopped: its worker must have been killed, and a handler that
+/// outlived its test would write into that test's files while the next
+/// test runs.
+Future<void> _noWatchHandlerLeft() async {
+  final alive = File(alivePath);
+  if (!alive.existsSync()) {
+    return;
+  }
+  final before = alive.readAsStringSync();
+  // The handler beats every few milliseconds.
+  await Future<void>.delayed(const Duration(milliseconds: 500));
+  if (alive.readAsStringSync() != before) {
+    fail('a watch handler still runs after its master stopped');
+  }
+}
+
+/// What Windows answers when a file it is asked to delete is held open:
+/// ERROR_ACCESS_DENIED (5) and ERROR_SHARING_VIOLATION (32).
+const _heldCodes = {5, 32};
+
+/// Deletes the file at [path], if it is there, at the end of its test.
+///
+/// A worker isolate the master killed can keep a file open, in practice
+/// for good: its SQLite database, or a file it was killed in the middle of
+/// writing (`Isolate.kill` does not let the write close it).
+/// Windows refuses to delete a file held so (errno 32, a sharing
+/// violation, or 5, access denied, which a virus scanner holding a file
+/// just written also gives): such a file is left for the temporary
+/// directory's own cleanup, and no later test uses its name
+/// ([_TestFiles]), so there is no retry. Any other failure is thrown.
+void _deleteTestFile(String path) {
+  try {
+    if (File(path).existsSync()) {
+      File(path).deleteSync();
+    }
+  } on FileSystemException catch (error) {
+    if (!Platform.isWindows || !_heldCodes.contains(error.osError?.errorCode)) {
+      rethrow;
+    }
+  }
+}
+
 void main() {
   late Application app;
   final events = <(String, Map<String, Object?>)>[];
@@ -192,16 +267,10 @@ void main() {
   setUp(() async {
     events.clear();
     masterLog.clear();
-    File(_dbMarker)
-        .writeAsStringSync('${_temp}horizon_master_${pid}_${++tests}.sqlite');
-    for (final path in [
-      dbPath,
-      marksPath,
-      stuckPath,
-      startsPath,
-      extendedPath,
-      alivePath,
-    ]) {
+    File(_testMarker)
+        .writeAsStringSync('${_temp}horizon_master_${pid}_${++tests}');
+    // Left by an earlier process of the same pid, never by this one.
+    for (final path in _TestFiles.current().all) {
       if (File(path).existsSync()) {
         File(path).deleteSync();
       }
@@ -213,16 +282,12 @@ void main() {
 
   tearDown(() async {
     await app.shutdown();
-    // Best effort: a killed worker may still hold it (see dbPath).
-    try {
-      File(dbPath).deleteSync();
-    } on FileSystemException {
-      // Left for the temporary directory's own cleanup.
-    }
+    await _noWatchHandlerLeft();
+    _files.all.forEach(_deleteTestFile);
   });
   tearDownAll(() {
     try {
-      File(_dbMarker).deleteSync();
+      File(_testMarker).deleteSync();
     } on FileSystemException {
       // Already gone.
     }
