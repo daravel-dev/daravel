@@ -71,7 +71,7 @@ void postRoutes(Router router) {
 // #endregion teobiefy-encrypt-response
 
 /// Stands in for an application's own binding of libzstd (FFI), so this
-/// file runs without the native library: it writes stored blocks.
+/// file runs without the native library: it uses the built-in writer.
 abstract final class Libzstd {
   static Uint8List compress(Uint8List data, {required int level}) =>
       TeobiefyCrypto.zstdFrame(data);

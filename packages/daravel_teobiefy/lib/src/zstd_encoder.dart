@@ -7,8 +7,10 @@ import 'crypto.dart';
 
 /// Writes [data] as one complete Zstandard frame (RFC 8878), for the
 /// `zstdEncoder` of `withTeobiefy` and `withTeobiefyProfiles`: libzstd
-/// through FFI, for example, where [TeobiefyCrypto.zstdFrame], the default,
-/// writes stored blocks that are not smaller than [data].
+/// through FFI, for example, in place of the built-in writer,
+/// [TeobiefyCrypto.zstdFrame] (compressed in pure Dart) or, with
+/// `TEOBIEFY_ZSTD=stored`, [TeobiefyCrypto.zstdStoredFrame]. An encoder
+/// given there is used whatever `TEOBIEFY_ZSTD` says.
 ///
 /// [data] is what would otherwise be framed by [TeobiefyCrypto.zstdFrame]:
 /// on the `teobiefy` middleware the JSON of the response's `data`; on a
@@ -34,7 +36,9 @@ import 'crypto.dart';
 ///
 /// An encoder that throws, whose future fails, or whose output does not
 /// start with the magic number (raw JSON, an empty list) does not fail the
-/// response: that response is framed by [TeobiefyCrypto.zstdFrame] instead.
+/// response: that response is framed by the built-in writer instead,
+/// [TeobiefyCrypto.zstdFrame], or [TeobiefyCrypto.zstdStoredFrame] with
+/// `TEOBIEFY_ZSTD=stored`.
 /// A warning is logged the first time it happens on each of the two paths
 /// of an application (the `teobiefy` middleware and the profiles), and in
 /// each worker isolate, which holds its own. It names only the type of the
@@ -47,14 +51,22 @@ typedef TeobiefyZstdEncoder = FutureOr<Uint8List> Function(Uint8List data);
 /// each.
 final Expando<bool> _warned = Expando('teobiefy zstd encoder warned');
 
-/// [data] framed by [encoder], or by [TeobiefyCrypto.zstdFrame] when
-/// [encoder] fails or its output does not start with the zstd magic
-/// number; the first such failure for [owner] is logged as a warning.
+/// The built-in writer: [TeobiefyCrypto.zstdStoredFrame] when [stored]
+/// (`TEOBIEFY_ZSTD=stored`), else [TeobiefyCrypto.zstdFrame].
+Uint8List Function(List<int> data) teobiefyBuiltInFrame({
+  required bool stored,
+}) => stored ? TeobiefyCrypto.zstdStoredFrame : TeobiefyCrypto.zstdFrame;
+
+/// [data] framed by [encoder], or by [fallback] (the built-in writer the
+/// configuration chooses) when [encoder] fails or its output does not
+/// start with the zstd magic number; the first such failure for [owner] is
+/// logged as a warning.
 Future<Uint8List> teobiefyZstdEncode(
   Object owner,
   TeobiefyZstdEncoder encoder,
-  Uint8List data,
-) async {
+  Uint8List data, {
+  Uint8List Function(List<int> data) fallback = TeobiefyCrypto.zstdFrame,
+}) async {
   String problem;
   try {
     final frame = await encoder(data.asUnmodifiableView());
@@ -75,11 +87,11 @@ Future<Uint8List> teobiefyZstdEncode(
     // is no log to write to, and the answer must still go out.
     Container.currentOrNull?.tryMake<Logger>()?.warning(
       'Teobiefy: the zstd encoder $problem; responses it fails on are '
-      'framed with stored blocks (TeobiefyCrypto.zstdFrame) instead. '
-      'Logged once.',
+      'framed by the built-in writer (TeobiefyCrypto.zstdFrame, or '
+      'zstdStoredFrame with TEOBIEFY_ZSTD=stored) instead. Logged once.',
     );
   }
-  return TeobiefyCrypto.zstdFrame(data);
+  return fallback(data);
 }
 
 /// Whether [frame] starts with the Zstandard frame magic number
