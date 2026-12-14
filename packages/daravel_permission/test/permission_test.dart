@@ -140,20 +140,31 @@ void permissionTests({String? databaseUrl}) {
     dir.deleteSync(recursive: true);
   });
 
+  const tables = [
+    'role_has_permissions',
+    'model_has_roles',
+    'model_has_permissions',
+    'roles',
+    'permissions',
+    'users',
+  ];
+
+  /// No permission tables: a new SQLite file has none, a server database
+  /// (shared between tests and runs) has them dropped.
+  Future<void> dropTables(Application app) => app.run(() async {
+    if (databaseUrl != null) {
+      final schema = await Schema.builder();
+      for (final table in tables) {
+        await schema.dropIfExists(table);
+      }
+    }
+  });
+
   /// Fresh tables (a server database is shared between runs).
   Future<void> migrate(Application app) => app.run(() async {
     if (databaseUrl != null) {
+      await dropTables(app);
       final schema = await Schema.builder();
-      for (final table in [
-        'role_has_permissions',
-        'model_has_roles',
-        'model_has_permissions',
-        'roles',
-        'permissions',
-        'users',
-      ]) {
-        await schema.dropIfExists(table);
-      }
       if (await schema.hasTable('migrations')) {
         await DB.table('migrations').whereIn('migration', [
           const CreateUsers().name,
@@ -169,6 +180,22 @@ void permissionTests({String? databaseUrl}) {
     await migrate(app);
     return app;
   }
+
+  /// Shuts [app] down, for a test that boots another one afterwards: the
+  /// SQLite file goes, and [migrate] drops a server's tables.
+  Future<void> discard(Application app) async {
+    await app.shutdown();
+    apps.remove(app);
+    final file = File('${dir.path}/app.sqlite');
+    if (file.existsSync()) {
+      file.deleteSync();
+    }
+  }
+
+  /// A database that cannot be reached, on the driver under test.
+  Map<String, String> unreachable() => databaseUrl == null
+      ? {'DB_DATABASE': '${dir.path}/missing/dir/app.sqlite'}
+      : {'DB_URL': Uri.parse(databaseUrl).replace(port: 1).toString()};
 
   Future<User> user(String name) =>
       User.definition.query().create({'name': name});
@@ -311,9 +338,7 @@ void permissionTests({String? databaseUrl}) {
             throwsA(isA<RoleDoesNotExist>()),
           );
         });
-        await app.shutdown();
-        apps.remove(app);
-        File('${dir.path}/app.sqlite').deleteSync();
+        await discard(app);
       }
       expect(PermissionConfig.fromEnv(Env.fromMap(const {})).guard, 'web');
     });
@@ -406,9 +431,7 @@ void permissionTests({String? databaseUrl}) {
           await expectLater(give(await user('Ana')), throwsException);
           expect(await settled(spy, 2), hasLength(2));
         });
-        await app.shutdown();
-        apps.remove(app);
-        File('${dir.path}/app.sqlite').deleteSync();
+        await discard(app);
       }
     });
 
@@ -513,6 +536,7 @@ void permissionTests({String? databaseUrl}) {
       // not stop it.
       var wall = DateTime.utc(2026, 12, 14, 9);
       Clock.travelTo(DateTime.utc(2026, 1, 1));
+      await dropTables(app);
       await app.run(() async {
         app.container.instance<PermissionRegistrar>(
           PermissionRegistrar(
@@ -558,9 +582,7 @@ void permissionTests({String? databaseUrl}) {
             await PermissionRegistrar.current.checkGuard();
             expect(warnings(spy), [roles(guards.length, found, set: 'jwt')]);
           });
-          await app.shutdown();
-          apps.remove(app);
-          File('${dir.path}/app.sqlite').deleteSync();
+          await discard(app);
         }
       },
     );
@@ -649,11 +671,14 @@ void permissionTests({String? databaseUrl}) {
     });
 
     test('no tables yet, or no database: no error, no warning', () async {
-      for (final env in [
-        check,
-        {...check, 'DB_DATABASE': '${dir.path}/missing/dir/app.sqlite'},
+      for (final (env, drop) in [
+        (check, true),
+        ({...check, ...unreachable()}, false),
       ]) {
         final app = await boot(env: env);
+        if (drop) {
+          await dropTables(app);
+        }
         await app.run(() async {
           final spy = Log.spy();
           await PermissionRegistrar.current.checkGuard();
@@ -685,17 +710,22 @@ void permissionTests({String? databaseUrl}) {
     });
 
     test('a lookup with a guard needs no permission registrar', () async {
+      // No withPermissions(): no PermissionRegistrar is bound.
       final app = Application.configure(basePath: dir.path)
+          .withDatabaseDriver('mysql', MySqlDriver.fromConfig)
           .withEnv({
             'APP_ENV': 'testing',
-            'DB_DATABASE': '${dir.path}/app.sqlite',
+            if (databaseUrl == null)
+              'DB_DATABASE': '${dir.path}/app.sqlite'
+            else
+              'DB_URL': databaseUrl,
           })
           .withMigrations(const [CreatePermissionTables()])
           .create();
       await app.boot();
       apps.add(app);
+      await migrate(app);
       await app.run(() async {
-        await App.make<Migrator>().run();
         await expectLater(
           Role.findByName('ghost', guard: 'web'),
           throwsA(isA<RoleDoesNotExist>()),
