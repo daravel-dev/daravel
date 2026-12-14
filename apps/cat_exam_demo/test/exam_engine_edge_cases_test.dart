@@ -36,7 +36,7 @@ void main() {
 
   group('Exam Engine Edge Cases & Input Validation', () {
     test('Whitespace in device_id and credentials is sanitized without false conflict on resume', () async {
-      const rawNik = '  3201011203950001  ';
+      const rawNik = '  9900000000000001  ';
       const rawExamNo = '  TKA-2026-001  ';
       const rawDeviceId = '  pc_whitespace_lab_1  ';
 
@@ -56,7 +56,7 @@ void main() {
       final resumeResp = await client.post(
         '/api/exam/verify',
         json: {
-          'nik': '3201011203950001',
+          'nik': '9900000000000001',
           'exam_number': 'TKA-2026-001',
           'device_id': 'pc_whitespace_lab_1',
         },
@@ -68,7 +68,7 @@ void main() {
       final loginResp = await client.post(
         '/api/exam/verify',
         json: {
-          'nik': '3201015508960002',
+          'nik': '9900000000000002',
           'exam_number': 'TKA-2026-002',
           'device_id': '',
         },
@@ -104,7 +104,7 @@ void main() {
       final loginResp = await client.post(
         '/api/exam/verify',
         json: {
-          'nik': '3201012211940003',
+          'nik': '9900000000000003',
           'exam_number': 'TKA-2026-003',
           'device_id': 'pc_opt_test',
         },
@@ -129,7 +129,7 @@ void main() {
       final loginResp = await client.post(
         '/api/exam/verify',
         json: {
-          'nik': '3201012211940003',
+          'nik': '9900000000000003',
           'exam_number': 'TKA-2026-003',
           'device_id': 'pc_q_test',
         },
@@ -168,7 +168,7 @@ void main() {
         final loginResp = await client.post(
           '/api/exam/verify',
           json: {
-            'nik': '3201014405970004',
+            'nik': '9900000000000004',
             'exam_number': 'TKA-2026-004',
             'device_id': 'pc_batch_edge',
           },
@@ -215,7 +215,7 @@ void main() {
         final loginResp = await client.post(
           '/api/exam/verify',
           json: {
-            'nik': '3201015508960002',
+            'nik': '9900000000000002',
             'exam_number': 'TKA-2026-002',
             'device_id': 'pc_unsubmitted',
           },
@@ -236,13 +236,13 @@ void main() {
       final unlockValid = await client.post(
         '/api/exam/proctor/reset-lock',
         json: {
-          'nik': '  3201011203950001  ',
+          'nik': '  9900000000000001  ',
           'reason': 'Proctor reset with whitespace',
         },
       );
       unlockValid.assertOk().assertJsonPath('status', 'success');
 
-      final cand = await Candidate.where('nik', '3201011203950001').first();
+      final cand = await Candidate.where('nik', '9900000000000001').first();
       expect(cand?.deviceId, isNull);
 
       // 2. Proctor unlock for non-existent candidate
@@ -258,7 +258,7 @@ void main() {
       final l1 = await client.post(
         '/api/exam/verify',
         json: {
-          'nik': '3201011203950001',
+          'nik': '9900000000000001',
           'exam_number': 'TKA-2026-001',
           'device_id': 'pc_lb_1',
         },
@@ -270,7 +270,7 @@ void main() {
       final l2 = await client.post(
         '/api/exam/verify',
         json: {
-          'nik': '3201015508960002',
+          'nik': '9900000000000002',
           'exam_number': 'TKA-2026-002',
           'device_id': 'pc_lb_2',
         },

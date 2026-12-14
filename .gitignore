@@ -87,6 +87,10 @@ docs/external-reviews/
 # Design blueprints (kept local, not published)
 BLUEPRINT_*
 
+# Design decisions and decision records (kept local, not published)
+docs/keputusan/
+docs/adr/
+
 # FVM local SDK link (the pinned version lives in .fvmrc)
 .fvm/
 

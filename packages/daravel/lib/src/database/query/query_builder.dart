@@ -437,22 +437,48 @@ final class QueryBuilder {
   QueryBuilder orWhereRaw(String sql, [List<Object?> bindings = const []]) =>
       whereRaw(sql, bindings, 'OR');
 
-  /// `column LIKE pattern`, case-insensitive unless [caseSensitive], on every
-  /// database (Laravel's `whereLike`).
+  /// `column LIKE pattern`, case-insensitive unless [caseSensitive]
+  /// (Laravel's `whereLike`); [not] gives `NOT LIKE`. A `NULL` column
+  /// matches neither.
+  ///
+  /// Case-insensitive, it compares `LOWER(column)` with the pattern
+  /// lowered in SQL (`LOWER(?)`) on PostgreSQL, so both sides fold the
+  /// same letters, and with the pattern lowered in Dart on MySQL and
+  /// MariaDB. On SQLite it writes what Laravel 12 and 13 write there:
+  /// plain `LIKE`, with the pattern as given. SQLite's `LIKE` ignores the
+  /// case of the ASCII letters `A` to `Z` only, so there `É` and `é` are
+  /// different letters, and a value always matches a pattern equal to
+  /// itself.
+  ///
+  /// Case-sensitive, it writes what Laravel 12 writes: `LIKE` on
+  /// PostgreSQL, `LIKE BINARY` on MySQL and MariaDB (bytes, so `_` is one
+  /// byte), and `GLOB` on SQLite, with the pattern turned into a `GLOB`
+  /// one (`%` as `*`, `_` as `?`, `*` and `?` matching themselves).
   QueryBuilder whereLike(
     String column,
     String pattern, {
     bool caseSensitive = false,
     String boolean = 'AND',
+    bool not = false,
   }) {
+    final grammar = _db.grammarFor(_connection);
     if (caseSensitive) {
-      return _add(BasicWhere(column, 'LIKE', pattern, boolean: boolean));
+      return _add(
+        BasicWhere(
+          column,
+          grammar.caseSensitiveLike(not: not),
+          grammar.caseSensitiveLikePattern(pattern),
+          boolean: boolean,
+        ),
+      );
     }
     return _add(
       BasicWhere(
-        RawExpression('LOWER(${_db.grammarFor(_connection).wrap(column)})'),
-        'LIKE',
-        pattern.toLowerCase(),
+        RawExpression(grammar.caseInsensitiveLikeColumn(grammar.wrap(column))),
+        not ? 'NOT LIKE' : 'LIKE',
+        RawExpression(grammar.caseInsensitiveLikeOperand('?'), [
+          grammar.caseInsensitiveLikePattern(pattern),
+        ]),
         boolean: boolean,
       ),
     );
@@ -464,6 +490,33 @@ final class QueryBuilder {
     String pattern, {
     bool caseSensitive = false,
   }) => whereLike(column, pattern, caseSensitive: caseSensitive, boolean: 'OR');
+
+  /// `column NOT LIKE pattern`: the rows [whereLike] leaves out, but for
+  /// those whose column is `NULL`, which match neither.
+  QueryBuilder whereNotLike(
+    String column,
+    String pattern, {
+    bool caseSensitive = false,
+    String boolean = 'AND',
+  }) => whereLike(
+    column,
+    pattern,
+    caseSensitive: caseSensitive,
+    boolean: boolean,
+    not: true,
+  );
+
+  /// [whereNotLike] joined with `OR`.
+  QueryBuilder orWhereNotLike(
+    String column,
+    String pattern, {
+    bool caseSensitive = false,
+  }) => whereNotLike(
+    column,
+    pattern,
+    caseSensitive: caseSensitive,
+    boolean: 'OR',
+  );
 
   /// Compares the date part of a datetime column: `whereDate('created_at',
   /// '2026-01-31')` or `whereDate('created_at', '>=', '2026-01-01')`.

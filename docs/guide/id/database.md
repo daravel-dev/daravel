@@ -1,4 +1,4 @@
-<!-- source: database.md sha256:52b542405790 -->
+<!-- source: database.md sha256:cb96d887f480 -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -493,9 +493,11 @@ database.
 
 `DB_QUERY_TIMEOUT` (30 detik) membatasi setiap statement. Di MySQL dan
 MariaDB, server yang menegakkannya: setiap koneksi pool mengaturnya sekali,
-dan statement yang melewatinya gagal dengan `StatementTimeoutException`
-(sebagai `previous` dari `QueryException`), tidak pernah diulang, tanpa
-koneksi kedua ke server.
+tanpa koneksi kedua ke server. Statement yang dihentikan timeout gagal
+dengan `StatementTimeoutException` (sebagai `previous` dari
+`QueryException`) dan tidak pernah diulang. Dalam mode `server` dengan
+timeout 1,5 detik atau lebih, termasuk default-nya, penantian lock baris
+berakhir lebih dulu, dengan error 1205, yang diulang (lihat di bawah).
 
 | `statement_timeout_mode` | Cara | Catatan |
 | :-- | :-- | :-- |
@@ -503,15 +505,33 @@ koneksi kedua ke server.
 | `client` | `KILL QUERY` lewat koneksi kedua, seperti sebelumnya | Untuk user database yang tidak boleh `SET SESSION` variabel ini; driver juga kembali ke mode ini, dengan satu peringatan, bila server menolak |
 
 Di dalam transaksi hanya server yang membatasi statement: timeout di sisi
-client akan membuat `ROLLBACK` mengantre di belakangnya. MySQL hanya
-menghentikan `SELECT`, jadi setiap koneksi juga memasang
-`innodb_lock_wait_timeout` sebesar `DB_QUERY_TIMEOUT` (detik bulat, minimal
-1; default server 50 detik): statement tulis yang menunggu lock baris
-berakhir dengan error 1205, yang diulang `transaction(attempts:)` sesudah
-seluruh percobaan di-rollback. Statement tulis yang lama berjalan tanpa
-menunggu lock tetap tidak dibatasi apa pun dalam mode `server`; pakai
-`client` untuk itu. Entri `initCommands` yang memasang
-`innodb_lock_wait_timeout` sendiri yang berlaku. Atur mode di opsi
+client akan membuat `ROLLBACK` mengantre di belakangnya. Setiap koneksi
+juga memasang `innodb_lock_wait_timeout` (default server 50 detik), jadi
+statement yang menunggu lock baris, baik statement tulis maupun locking
+read (`lockForUpdate`, `sharedLock`), gagal dengan error 1205, yang diulang
+`transaction(attempts:)` sesudah seluruh percobaan di-rollback, seperti
+Laravel mengulang "Lock wait timeout exceeded". Dalam mode `server` lock
+wait-nya adalah `DB_QUERY_TIMEOUT` dikurangi setengah detik, dibulatkan ke
+bawah (29 detik untuk 30 detik, 1 detik untuk 2 detik), jadi
+berakhir sebelum statement timeout, yang di MariaDB membatasi setiap
+statement dan di MySQL setiap `SELECT`, termasuk locking read.
+
+Lock wait tidak bisa kurang dari 1 detik, jadi untuk `DB_QUERY_TIMEOUT` di
+bawah 1,5 detik nilainya adalah timeout dibulatkan ke atas ditambah satu
+detik (2 detik untuk 1 detik), dan statement timeout yang mengakhiri
+penantian setiap statement yang dibatasinya, tanpa diulang: setiap
+statement di MariaDB (error 1969), `SELECT` di MySQL (error 3024).
+Statement tulis di MySQL, yang tidak dibatasi `max_execution_time`,
+menunggu lock wait yang lebih lama itu dan gagal dengan 1205. Dalam mode
+`client`, dan saat driver kembali ke mode itu, lock wait-nya adalah
+`DB_QUERY_TIMEOUT` dibulatkan ke atas.
+
+Di MySQL, statement tulis yang lama berjalan tanpa menunggu lock tidak
+dibatasi apa pun dalam mode `server`; pakai `client` untuk itu. Entri
+`initCommands` yang memasang `innodb_lock_wait_timeout` sendiri yang
+berlaku (setelah kembali ke `client`, hanya `SET` yang penugasan
+pertamanya memasang variabel itu untuk sesi, misalnya
+`SET SESSION innodb_lock_wait_timeout = 7`). Atur mode di opsi
 koneksi (`statement_timeout_mode`) atau dengan
 `MySqlDriver(statementTimeoutMode:)`.
 
@@ -915,11 +935,11 @@ Dengan `strict-inference` (aktif di `analysis_options.yaml` yang ditulis
 Bentuk `or…` berikut menggabungkan kondisinya dengan `OR`, seperti di
 Laravel, pada `DB.table(...)` dan pada query model: `orWhere`, `orWhereIn`,
 `orWhereNotIn`, `orWhereNull`, `orWhereNotNull`, `orWhereBetween`,
-`orWhereNotBetween`, `orWhereColumn`, `orWhereLike`, `orWhereDate`,
-`orWhereYear`, `orWhereMonth`, `orWhereDay`, `orWhereJsonContains`,
-`orWhereJsonLength`, `orWhereAny`, `orWhereAll`, `orWhereNone`,
-`orWhereNot`, `orWhereExists`, `orWhereNotExists`, `orWhereRaw`,
-`orHaving`, dan `orHavingRaw`. `DB.table(...)` juga punya
+`orWhereNotBetween`, `orWhereColumn`, `orWhereLike`, `orWhereNotLike`,
+`orWhereDate`, `orWhereYear`, `orWhereMonth`, `orWhereDay`,
+`orWhereJsonContains`, `orWhereJsonLength`, `orWhereAny`, `orWhereAll`,
+`orWhereNone`, `orWhereNot`, `orWhereExists`, `orWhereNotExists`,
+`orWhereRaw`, `orHaving`, dan `orHavingRaw`. `DB.table(...)` juga punya
 `orWhereVectorDistanceLessThan`; query model juga punya `orHas`,
 `orDoesntHave`, `orWhereHas`, dan `orWhereDoesntHave`. Pada query model,
 global scope dan soft delete ditambahkan setelah kondisi-kondisinya, yang
@@ -941,6 +961,80 @@ final same = await Post.query()
     .get();
 ```
 <!-- /include -->
+
+## Mencocokkan pola
+
+`whereLike(column, pattern)` menyimpan baris yang kolomnya cocok dengan pola
+`LIKE` (`%` untuk teks apa pun, `_` untuk satu karakter) dan mengabaikan
+huruf besar-kecil, sejauh database melipatnya:
+
+| Database | SQL | Huruf yang besar-kecilnya diabaikan |
+| :-- | :-- | :-- |
+| PostgreSQL | `LOWER(column) LIKE LOWER(?)`, dengan pola apa adanya | huruf yang dilipat oleh `LOWER()` milik database |
+| MySQL, MariaDB | `LOWER(column) LIKE`, dengan pola dalam huruf kecil | huruf yang dilipat oleh `LOWER()` milik database |
+| SQLite | `LIKE`, dengan pola apa adanya | hanya `A` sampai `Z` |
+
+Di SQLite inilah yang ditulis Laravel 12 dan 13. `LIKE` bawaan SQLite hanya
+melipat huruf ASCII, jadi `É` dan `é` adalah huruf yang berbeda di sana:
+dari baris `'Élan'` dan `'élan'`, `whereLike('name', '%LAN')` menemukan
+keduanya, `'Élan'` dan `'Él%'` hanya menemukan `'Élan'`, dan `'élan'` hanya
+menemukan `'élan'`. Sebuah nilai selalu cocok dengan pola yang sama dengan
+dirinya sendiri. Daravel tidak melipat huruf lain di SQLite: pencarian di
+sana yang harus mengabaikan huruf besar-kecil di luar ASCII memerlukan kolom
+yang dijaga aplikasi dalam huruf kecil, dicari dengan pola yang juga
+diubahnya ke huruf kecil. Koneksi yang menyetel
+`PRAGMA case_sensitive_like = ON` membuat bentuk ini juga membedakan huruf
+besar-kecil ASCII. Sampai Daravel 1.28, SQLite membandingkan
+`LOWER(column)` dengan pola yang diubah ke huruf kecil di Dart, dan
+`LOWER()` di sana membiarkan `É` apa adanya, jadi nilai dengan huruf kapital
+di luar ASCII tidak pernah cocok dengan dirinya sendiri.
+PostgreSQL mengubah pola ke huruf kecil dengan `LOWER()` yang sama dengan
+kolomnya (Laravel 12 dan 13 menulis `"column"::text ilike ?` di sana), jadi
+kedua sisi melipat huruf yang sama, dan index pada `LOWER(column)`
+melayani pencarian itu seperti sebelumnya. Dengan locale libc (provider
+default), `LOWER()` mengikuti klasifikasi karakter (`LC_CTYPE`), bukan
+urutan sortir (`LC_COLLATE`): di mana `LC_CTYPE` adalah `C` (atau `POSIX`),
+`LOWER()` hanya melipat `A` sampai `Z`, jadi `É` dan `é` lalu menjadi huruf
+yang berbeda, seperti di SQLite, dan sebuah nilai tetap cocok dengan pola
+yang sama dengan dirinya sendiri. Locale ICU melipat menurut aturan ICU,
+apa pun isi `LC_CTYPE`. Sampai Daravel 1.28 pola diubah ke huruf kecil
+di Dart, jadi di sana nilai dengan huruf kapital di luar ASCII tidak cocok
+dengan dirinya sendiri. Kolom dengan collation sendiri diubah ke huruf kecil
+menurut collation itu, sedangkan pola menurut collation database: pada
+kolom `COLLATE "C"` di database yang melipat `É`,
+`whereLike('name', 'Élan')` tetap tidak menemukan baris `'Élan'`. Di sana,
+berikan collation kolom itu kepada pola dalam SQL mentah:
+`whereRaw('LOWER("name") LIKE LOWER(? COLLATE "C")', ['Élan'])`.
+
+`whereNotLike` menyimpan baris lain yang kolomnya bukan `NULL`: kolom `NULL`
+tidak cocok dengan bentuk mana pun (begitu juga `GLOB`). `orWhereLike` dan
+`orWhereNotLike` menggabungkan dengan `OR`, pada `DB.table(...)` dan pada
+query model, seperti di Laravel.
+
+```dart
+// Nama yang diawali ana, Ana, ANA...
+await DB.table('users').whereLike('name', 'ana%').get();
+// Hanya nama yang diawali Ana.
+await DB.table('users').whereLike('name', 'Ana%', caseSensitive: true).get();
+await DB.table('users').whereNotLike('email', '%@example.test').get();
+```
+
+`caseSensitive: true` membedakan huruf besar-kecil, dengan SQL yang ditulis
+Laravel 12 untuk setiap database:
+
+| Database | SQL | Pola |
+| :-- | :-- | :-- |
+| PostgreSQL | `LIKE` | apa adanya |
+| MySQL, MariaDB | `LIKE BINARY` | apa adanya; dibandingkan per byte, jadi `_` adalah satu byte dan `é` dua |
+| SQLite | `GLOB` | `%` menjadi `*`, `_` menjadi `?`, dan `*` serta `?` hanya cocok dengan dirinya sendiri |
+
+Di SQLite hanya keempat karakter itu yang berubah, seperti
+`prepareWhereLikeBinding` milik Laravel: backslash tidak meng-escape apa pun
+(`\%` menjadi `\*`, sebuah backslash lalu teks apa pun), dan `[` memulai
+kelas karakter `GLOB`. MySQL 8.4 menjawab dengan peringatan deprecation
+(1287) untuk operator `BINARY`; query-nya tetap berjalan. Sampai Daravel
+1.28, `caseSensitive: true` menulis `LIKE` biasa, yang mengabaikan huruf
+besar-kecil di SQLite dan di collation bawaan MySQL dan MariaDB.
 
 ## Nama kolom dari input
 
@@ -1327,6 +1421,17 @@ seperti `Cursor::encode()` dari Laravel, sehingga cursor yang diterbitkan
 salah satu framework bekerja di framework lainnya. Pakai
 `withQueryString()` atau `appends({...})` untuk mempertahankan parameter
 query tambahan.
+
+Key-key itu mengikuti `COMPAT_LARAVEL_VERSION`
+([Koeksistensi dengan Laravel](laravel-coexistence.md#versi-laravel-yang-lebih-lama)),
+seperti yang ditulis setiap versi mayor Laravel; `meta` pada resource ikut
+mengikutinya:
+
+| Key | Paginator | Ditulis mulai |
+| :-- | :-- | :-- |
+| `page` di setiap `links` | `paginate()` | Laravel 12 (12.23.0) |
+| `current_page_url` | `simplePaginate()` | Laravel 12 (12.15.0) |
+| `next_cursor`, `prev_cursor` | `cursorPaginate()` | Laravel 9 (9.1.0) |
 
 `?page=` dibaca dari query string dengan aturan yang dipakai paginator
 Laravel untuk inputnya: bilangan bulat yang ditulis dengan digit, tanpa nol

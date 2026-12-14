@@ -1143,6 +1143,37 @@ final class Score extends Model {
     });
   });
 
+  test('a new project cites no design document of the maintainers', () {
+    // Those documents are not published, so a generated file explains
+    // itself instead of pointing at one.
+    final private = RegExp(
+      r'BLUEPRINT|Blueprint #|\bADR[- ]?\d|Keputusan|KEP-',
+    );
+    for (final template in ['api', 'minimal']) {
+      final files = newProjectFiles(
+        package: 'shop',
+        appName: 'Shop',
+        source: const GitSource(),
+        template: template,
+      );
+      for (final MapEntry(key: path, value: text) in files.entries) {
+        expect(text, isNot(contains(private)), reason: '$template: $path');
+        // The starter is copied as a starting point too: its file of the
+        // same name holds none either.
+        final starter = File(
+          p.joinAll([repoRoot, 'apps', 'daravel_starter', ...path.split('/')]),
+        );
+        if (starter.existsSync()) {
+          expect(
+            starter.readAsStringSync(),
+            isNot(contains(private)),
+            reason: 'apps/daravel_starter/$path',
+          );
+        }
+      }
+    }
+  });
+
   group('welcome page template', () {
     test('new projects get the starter landing page, verbatim', () {
       final files = newProjectFiles(

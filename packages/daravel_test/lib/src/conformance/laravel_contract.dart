@@ -115,7 +115,9 @@ abstract final class LaravelContract {
     'total',
   ];
 
-  /// `Paginator::toArray()` key order (`simplePaginate`).
+  /// `Paginator::toArray()` key order (`simplePaginate`) in Laravel 12 and
+  /// 13; Laravel 8 to 11 write no `current_page_url` (it came in 12.15.0),
+  /// and neither does the paginator under their `COMPAT_LARAVEL_VERSION`.
   static const List<String> simplePaginatorKeys = <String>[
     'current_page',
     'current_page_url',
@@ -129,7 +131,9 @@ abstract final class LaravelContract {
     'to',
   ];
 
-  /// `CursorPaginator::toArray()` key order.
+  /// `CursorPaginator::toArray()` key order from Laravel 9; Laravel 8
+  /// writes no `next_cursor` or `prev_cursor` (they came in 9.1.0), and
+  /// neither does the paginator under `COMPAT_LARAVEL_VERSION=8`.
   static const List<String> cursorPaginatorKeys = <String>[
     'data',
     'path',

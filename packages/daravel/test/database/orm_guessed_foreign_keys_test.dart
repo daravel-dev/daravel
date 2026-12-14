@@ -66,6 +66,27 @@ void main() {
     expect(key(Comment.definition, 'replies'), 'post_comment_id');
   });
 
+  test('a guessed key is made once and follows the name and parent', () {
+    final belongsTo = BelongsTo<Author>(() => Author.definition)
+      ..name = 'author';
+    expect(belongsTo.foreignKey, 'author_id');
+    // Kept: the snake case of the name is not made again on every read.
+    expect(identical(belongsTo.foreignKey, belongsTo.foreignKey), isTrue);
+    belongsTo.name = 'coAuthor';
+    expect(belongsTo.foreignKey, 'co_author_id');
+    belongsTo.name = 'author';
+    expect(belongsTo.foreignKey, 'author_id');
+
+    final hasMany = HasMany<Comment>(() => Comment.definition)
+      ..parentDefinition = BlogPost.definition;
+    expect(hasMany.foreignKey, 'blog_post_id');
+    expect(identical(hasMany.foreignKey, hasMany.foreignKey), isTrue);
+    hasMany.parentDefinition = Comment.definition;
+    expect(hasMany.foreignKey, 'post_comment_id');
+    hasMany.parentDefinition = null;
+    expect(() => hasMany.foreignKey, throwsStateError);
+  });
+
   test('a relation outside a definition needs its key', () {
     expect(
       () => BelongsTo<Author>(() => Author.definition).foreignKey,

@@ -7,6 +7,8 @@ import 'middleware.dart';
 import 'profiles.dart';
 import 'route_patterns.dart';
 import 'sessions.dart';
+import 'zstd_compressor.dart';
+import 'zstd_encoder.dart';
 
 /// teobiefy's settings, under the names the Laravel application reads (`config/app.php`), so one `.env` serves both:
 /// `LIBSODIUM_SESSION_TTL` (seconds, 1800), `LIBSODIUM_PAYLOAD_V2_ENABLED`
@@ -20,6 +22,7 @@ final class TeobiefyConfig implements ConfigSection {
     this.legacyKeyEnabled = false,
     this.legacyKey = '',
     this.strictPayload = false,
+    this.zstdStored = false,
   });
 
   /// The settings in `TEOBIEFY_*`.
@@ -29,6 +32,7 @@ final class TeobiefyConfig implements ConfigSection {
     legacyKeyEnabled: env.boolean('LIBSODIUM_LEGACY_KEY_ENABLED', false),
     legacyKey: env.string('LIBSODIUM_LEGACY_KEY', ''),
     strictPayload: env.boolean('LIBSODIUM_STRICT_PAYLOAD', false),
+    zstdStored: zstdStoredSetting(env.maybeString('TEOBIEFY_ZSTD')) ?? false,
   );
 
   /// How long a client session lasts.
@@ -53,14 +57,31 @@ final class TeobiefyConfig implements ConfigSection {
   /// The key of the legacy format.
   final String legacyKey;
 
-  /// Warns while the legacy key is accepted; fails when it is not a key.
+  /// Responses are Zstandard frames of stored blocks
+  /// ([TeobiefyCrypto.zstdStoredFrame]), as before 1.29, instead of
+  /// compressed ones ([TeobiefyCrypto.zstdFrame]): `TEOBIEFY_ZSTD=stored`.
+  /// Off by default (`compressed`). Both are frames every zstd decoder
+  /// reads; this is a way back should a client mishandle compressed ones.
+  /// An encoder given to `withTeobiefy(zstdEncoder:)` is used whatever
+  /// this says; this then chooses only its fallback.
+  /// [TeobiefyProfilesConfig.zstdStored] reads the same variable.
+  final bool zstdStored;
+
+  /// Warns while the legacy key is accepted, and for a `TEOBIEFY_ZSTD`
+  /// that is neither `compressed` nor `stored`; fails when the legacy key
+  /// is not a key.
   static Iterable<ConfigIssue> check(Env env, ConfigRepository config) {
     final teobiefy = config.section<TeobiefyConfig>();
+    final zstd = switch (zstdSettingWarning(env.maybeString('TEOBIEFY_ZSTD'))) {
+      final String warning => ConfigIssue(ConfigIssueLevel.warning, warning),
+      null => null,
+    };
     if (!teobiefy.legacyKeyEnabled) {
-      return const [];
+      return [?zstd];
     }
     final key = TeobiefyCrypto.strictBase64(teobiefy.legacyKey);
     return [
+      ?zstd,
       if (key == null || key.length != 32)
         const ConfigIssue(
           ConfigIssueLevel.error,
@@ -86,19 +107,27 @@ final class TeobiefyConfig implements ConfigSection {
     'legacy_key_enabled': legacyKeyEnabled,
     'legacy_key': legacyKey.isEmpty ? '' : '********',
     'strict_payload': strictPayload,
+    'zstd': zstdStored ? 'stored' : 'compressed',
   };
 }
 
 /// The sessions and settings the middleware and the handshake share.
 final class TeobiefyService {
-  /// The service holding [sessions] with [config].
-  TeobiefyService(this.sessions, this.config)
-    : legacyKey = config.legacyKeyEnabled
-          ? switch (TeobiefyCrypto.strictBase64(config.legacyKey)) {
-              final Uint8List key when key.length == 32 => key,
-              _ => null,
-            }
-          : null;
+  /// The service holding [sessions] with [config]; [zstdEncoder] frames
+  /// the responses the `teobiefy` middleware seals, and without it the
+  /// writer [config] chooses ([TeobiefyConfig.zstdStored]).
+  TeobiefyService(
+    this.sessions,
+    this.config, {
+    TeobiefyZstdEncoder? zstdEncoder,
+  }) : zstdEncoder =
+           zstdEncoder ?? teobiefyBuiltInFrame(stored: config.zstdStored),
+       legacyKey = config.legacyKeyEnabled
+           ? switch (TeobiefyCrypto.strictBase64(config.legacyKey)) {
+               final Uint8List key when key.length == 32 => key,
+               _ => null,
+             }
+           : null;
 
   /// The client sessions.
   final TeobiefySessions sessions;
@@ -108,6 +137,14 @@ final class TeobiefyService {
 
   /// The static key when it is accepted, else null.
   final Uint8List? legacyKey;
+
+  /// Frames the JSON of each response's `data` before it is sealed: the
+  /// encoder `withTeobiefy(zstdEncoder:)` gave, whatever `TEOBIEFY_ZSTD`
+  /// says; else [TeobiefyCrypto.zstdFrame], or
+  /// [TeobiefyCrypto.zstdStoredFrame] with `TEOBIEFY_ZSTD=stored`. See
+  /// [TeobiefyZstdEncoder] for the contract and for what happens when it
+  /// fails: the fallback is the writer `TEOBIEFY_ZSTD` chooses.
+  final TeobiefyZstdEncoder zstdEncoder;
 }
 
 /// `withTeobiefy()` on the application builder.
@@ -128,8 +165,19 @@ extension TeobiefyApplicationBuilder on ApplicationBuilder {
   ///       Teobiefy.routeIs(request, const ['posts.show', 'comments.*']),
   /// )
   /// ```
+  ///
+  /// [zstdEncoder] frames the JSON of every response the middleware seals,
+  /// in place of the built-in writer: [TeobiefyCrypto.zstdFrame], which
+  /// compresses in pure Dart, or with `TEOBIEFY_ZSTD=stored`
+  /// [TeobiefyCrypto.zstdStoredFrame]'s stored blocks. An encoder given
+  /// here is used whatever `TEOBIEFY_ZSTD` says (libzstd through FFI, say,
+  /// for other levels or speed). It must return a complete Zstandard
+  /// frame, and one that fails falls back to the built-in writer that
+  /// `TEOBIEFY_ZSTD` chooses ([TeobiefyZstdEncoder]). It belongs to this
+  /// application: another application, a test's included, keeps its own.
   ApplicationBuilder withTeobiefy({
     bool Function(Request request)? encryptResponse,
+    TeobiefyZstdEncoder? zstdEncoder,
   }) => withConfig<TeobiefyConfig>(TeobiefyConfig.fromEnv)
       .withConfigCheck(TeobiefyConfig.check)
       .withBindings(
@@ -145,6 +193,7 @@ extension TeobiefyApplicationBuilder on ApplicationBuilder {
               ttl: config.sessionTtl,
             ),
             config,
+            zstdEncoder: zstdEncoder,
           );
         }),
       )
@@ -167,6 +216,10 @@ extension TeobiefyProfilesApplicationBuilder on ApplicationBuilder {
   /// `.env`, plus what `config/teobiefy.php` keeps in arrays: [keys] and
   /// [signingKeys] by id, and the `route_profiles` patterns (`api/v1/*`,
   /// a route name) of each direction.
+  ///
+  /// [zstdEncoder] frames the `compressed` profiles' payloads, as in
+  /// `withTeobiefy`, whatever `TEOBIEFY_ZSTD` says
+  /// ([TeobiefyProfiles.zstdEncoder]).
   ApplicationBuilder withTeobiefyProfiles({
     Map<String, String> keys = const {},
     Map<String, String> signingKeys = const {},
@@ -174,6 +227,7 @@ extension TeobiefyProfilesApplicationBuilder on ApplicationBuilder {
     Map<String, String> requestProfiles = const {},
     TeobiefyProfile defaultResponse = TeobiefyProfile.plain,
     TeobiefyProfile defaultRequest = TeobiefyProfile.plain,
+    TeobiefyZstdEncoder? zstdEncoder,
   }) => withConfig<TeobiefyProfilesConfig>(TeobiefyProfilesConfig.fromEnv)
       .withConfigCheck(TeobiefyProfilesConfig.check)
       .withBindings(
@@ -199,6 +253,7 @@ extension TeobiefyProfilesApplicationBuilder on ApplicationBuilder {
             replayStore: store.store.scope == StateScope.isolate
                 ? cache.store('process')
                 : store,
+            zstdEncoder: zstdEncoder,
           );
         }),
       )

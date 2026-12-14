@@ -23,3 +23,4 @@ export 'src/sessions.dart';
 export 'src/setup.dart';
 export 'src/zstd_decoder.dart'
     show ZstdFormatException, ZstdTooLargeException, zstdDecompress;
+export 'src/zstd_encoder.dart' show TeobiefyZstdEncoder;

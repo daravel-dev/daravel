@@ -58,9 +58,9 @@ Open <http://127.0.0.1:8000> and pick a demo candidate:
 
 | Candidate | NIK | Exam number | Try |
 | :-- | :-- | :-- | :-- |
-| Budi Santoso | `3201011203950001` | `TKA-2026-001` | The whole exam: answer, mark as doubtful, finish, see the score |
-| Siti Rahmawati | `3201015508960002` | `TKA-2026-002` | A second candidate, to see the ranking |
-| Ahmad Fauzi | `3201012211940003` | `TKA-2026-003` | The device lock: sign in here, then in another browser (or a private window) and get the conflict screen; **Reset the device lock** plays the proctor |
+| Budi Santoso | `9900000000000001` | `TKA-2026-001` | The whole exam: answer, mark as doubtful, finish, see the score |
+| Siti Rahmawati | `9900000000000002` | `TKA-2026-002` | A second candidate, to see the ranking |
+| Ahmad Fauzi | `9900000000000003` | `TKA-2026-003` | The device lock: sign in here, then in another browser (or a private window) and get the conflict screen; **Reset the device lock** plays the proctor |
 
 Refresh the page during the exam: the session resumes with the answers and
 the time left. **EN | ID** in the header switches the language; the API
@@ -71,7 +71,7 @@ The same flow from a terminal:
 ```bash
 curl -s -X POST http://127.0.0.1:8000/api/exam/verify \
   -H 'Content-Type: application/json' \
-  -d '{"nik": "3201011203950001", "exam_number": "TKA-2026-001", "device_id": "pc-1"}'
+  -d '{"nik": "9900000000000001", "exam_number": "TKA-2026-001", "device_id": "pc-1"}'
 # {"status": "created", "token": "cat_...", ...}
 
 curl -s http://127.0.0.1:8000/api/exam/questions -H 'Authorization: Bearer cat_...'

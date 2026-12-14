@@ -458,6 +458,20 @@ Future<void> f(String col) async {
       );
     });
 
+    test('reports computed column names of every whereLike form', () {
+      const source = r'''
+Future<void> f(String col) async {
+  await DB.table('users').whereLike(col, 'a%').get();
+  await DB.table('users').orWhereLike(col, 'a%').get();
+  await User.query().whereNotLike(col, 'a%').get();
+  await User.query().orWhereNotLike(col, 'a%').get();
+  await DB.table('users').whereNotLike('name', 'a%').get();
+}
+''';
+      final issues = lintSource(source, 'lib/app/a.dart', rules: rule);
+      expect([for (final i in issues) i.line], [2, 3, 4, 5]);
+    });
+
     test('accepts literals, constants, SqlIdentifier and whitelists', () {
       const source = r'''
 const sortColumn = 'name';

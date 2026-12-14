@@ -19,7 +19,7 @@ The protocol, as the Laravel application implements it:
 2. **Requests.** A body `{"data_enc": ..., "nonce": ...}` (ChaCha20-Poly1305
    IETF, base64) with the `X-Session-Id` header is decrypted and its JSON
    object merged into the request input.
-3. **Responses.** The `data` of the JSON answer is encoded, zstd-framed,
+3. **Responses.** The `data` of the JSON answer is encoded, zstd-compressed,
    sealed with the session's `tx` key and replaced by `data_enc` and
    `nonce`.
 
@@ -63,6 +63,7 @@ LIBSODIUM_PAYLOAD_V2_ENABLED=false    # true: seal the zstd bytes, enc_v: 2
 LIBSODIUM_LEGACY_KEY_ENABLED=false    # the old static key; keep it false
 LIBSODIUM_LEGACY_KEY=
 LIBSODIUM_STRICT_PAYLOAD=false        # true: only the decrypted payload reaches the handler
+TEOBIEFY_ZSTD=compressed              # stored: zstd frames of stored blocks, as up to 1.28
 ```
 
 `LIBSODIUM_STRICT_PAYLOAD=true` drops clear keys sent beside `data_enc`
@@ -128,9 +129,75 @@ application lists them.
 `enc_v: 2`; clients recognise it by zstd's magic number after decrypting.
 Enable it only once every client does, as in Laravel.
 
-Responses are zstd frames of stored blocks: every zstd decoder reads them
-(checked with the reference `zstd`), and no native library is needed, but
-they are not smaller than the JSON.
+Responses are compressed zstd frames, as the PHP side's `zstd_compress`
+writes them, from a compressor in pure Dart: no native library is needed.
+On JSON they come out about as small as `zstd -3`'s (a synthetic exam
+answer of 308 003 bytes becomes 26 977, where `zstd -3` writes 27 889
+without its 4-byte checksum), and a block that would not shrink is stored
+as it is. Every zstd decoder reads them (checked with the reference
+`zstd -t` and `zstd -d`). A frame
+of up to 1 MiB is a single segment, its window the size of the content; a
+larger one declares a 1 MiB window, so a decoder that limits its window
+(`zstd -d --memory=1MB` reads every one) needs no more than that.
+
+`TEOBIEFY_ZSTD=stored` brings back the frames of 1.28 and earlier: stored
+blocks only, as large as the JSON, for a client that cannot read
+compressed frames. Every zstd decoder reads both kinds, so the clients of
+the Laravel application need no change either way; another value warns
+in `dartisan doctor` and keeps compressing. The same setting applies to
+the `compressed` profiles below. An encoder the application gives
+(`zstdEncoder`, next) is used whatever `TEOBIEFY_ZSTD` says.
+
+### A zstd encoder
+
+`zstdEncoder` replaces the function that writes those frames, so an
+application can compress with its own encoder (libzstd through FFI, for
+example, for another level or more speed) without forking the package.
+`withTeobiefy` and `withTeobiefyProfiles` both take it. Without it each
+uses the built-in writer: `TeobiefyCrypto.zstdFrame`, or
+`TeobiefyCrypto.zstdStoredFrame` with `TEOBIEFY_ZSTD=stored`. With it,
+the encoder is used whatever `TEOBIEFY_ZSTD` says.
+
+<!-- include: packages/daravel_teobiefy/test/guide_examples_test.dart#teobiefy-zstd-encoder -->
+```dart
+// bootstrap/app.dart: Libzstd is the application's own FFI binding;
+// level 3 is what the PHP side uses.
+Uint8List compressPayload(Uint8List json) => Libzstd.compress(json, level: 3);
+
+ApplicationBuilder withCompressedPayloads(ApplicationBuilder app) => app
+    .withTeobiefy(zstdEncoder: compressPayload)
+    .withTeobiefyProfiles(zstdEncoder: compressPayload);
+```
+<!-- /include -->
+
+The encoder is a `TeobiefyZstdEncoder`, `FutureOr<Uint8List>
+Function(Uint8List data)`. It gets the bytes that the built-in writer would
+otherwise frame: on the `teobiefy` middleware the JSON of the response's
+`data`; on a `compressed` profile the JSON of `data`, or, with
+`TEOBIEFY_REPLAY_PROTECTION` and a `compressed_signed` or
+`compressed_encrypted` profile, the replay envelope (`ts`, `rnonce`,
+`payload`) that wraps it. The bytes are an unmodifiable view: an encoder that
+writes into them throws.
+
+It must return one complete Zstandard frame (RFC 8878) that any decoder reads,
+without a dictionary and with nothing before or after it. The frame is sealed,
+signed or base64-encoded as it is, so clients need no change; only its first
+four bytes are checked, against the frame's magic number `28 B5 2F FD`.
+
+It may return a `Future`, for example to compress a large body with
+`Isolate.run`. The future must complete: the response waits for it and Daravel
+sets no timeout, so an encoder that offloads its work should put its own
+timeout on it.
+
+If the encoder throws, its future fails, or its output does not start with the
+magic number (raw JSON, an empty list), that response is framed by the
+built-in writer instead, the one `TEOBIEFY_ZSTD` chooses (`zstdFrame`, or
+`zstdStoredFrame` with `stored`), so a broken native library does not take
+responses down. A warning is logged the first time, once for each of the two
+paths of an application (the `teobiefy` middleware and the profiles) and in
+each worker isolate; it names the type of the exception, not its message,
+which could quote the payload. The encoder belongs to the application it was
+given to: another one, a test's included, keeps its own.
 
 ### Answers in clear
 
@@ -341,8 +408,10 @@ the response and request profiles, as the `ResponseProfile` and
 `TEOBIEFY_SIGNING_ACTIVE_KID` and `TEOBIEFY_REPLAY_PROTECTION` keep their
 names.
 
-Responses are Zstandard frames of raw blocks: every decoder reads them, but
-they are not smaller. Requests may use any frame `ext-zstd` or a mobile library
-writes; dictionaries are refused. The decoder is pure Dart, so the server needs
-no native Zstandard library.
+Responses are compressed Zstandard frames, or frames of stored blocks with
+`TEOBIEFY_ZSTD=stored`: every decoder reads both. An encoder given to
+`withTeobiefyProfiles(zstdEncoder:)` writes them instead, whatever
+`TEOBIEFY_ZSTD` says ([A zstd encoder](#a-zstd-encoder)). Requests may use
+any frame `ext-zstd` or a mobile library writes; dictionaries are refused.
+The decoder is pure Dart, so the server needs no native Zstandard library.
 ''';

@@ -665,14 +665,14 @@ String catExamPage({
 
       <div class="demo-picks">
         <div style="font-size: 11.5px; font-weight: 700; color: var(--text-muted); text-transform: uppercase;">${l('quick_fill')}</div>
-        <button class="pick-btn" onclick="fillCandidate('3201011203950001', 'TKA-2026-001')">
-          👤 <strong>Budi Santoso</strong> &middot; NIK: 3201011203950001 (${l('demo_new')})
+        <button class="pick-btn" onclick="fillCandidate('9900000000000001', 'TKA-2026-001')">
+          👤 <strong>Budi Santoso</strong> &middot; NIK: 9900000000000001 (${l('demo_new')})
         </button>
-        <button class="pick-btn" onclick="fillCandidate('3201015508960002', 'TKA-2026-002')">
-          👤 <strong>Siti Rahmawati</strong> &middot; NIK: 3201015508960002 (${l('demo_second')})
+        <button class="pick-btn" onclick="fillCandidate('9900000000000002', 'TKA-2026-002')">
+          👤 <strong>Siti Rahmawati</strong> &middot; NIK: 9900000000000002 (${l('demo_second')})
         </button>
-        <button class="pick-btn" onclick="fillCandidate('3201012211940003', 'TKA-2026-003')">
-          👤 <strong>Ahmad Fauzi</strong> &middot; NIK: 3201012211940003 (${l('demo_conflict')})
+        <button class="pick-btn" onclick="fillCandidate('9900000000000003', 'TKA-2026-003')">
+          👤 <strong>Ahmad Fauzi</strong> &middot; NIK: 9900000000000003 (${l('demo_conflict')})
         </button>
       </div>
     </div>

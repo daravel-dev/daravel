@@ -3,6 +3,7 @@
 // `dart run tool/docs/generate.dart`: they compile and run here, so the
 // guide never shows code that does not work.
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
 import 'package:daravel/daravel.dart';
@@ -68,6 +69,23 @@ void postRoutes(Router router) {
   });
 }
 // #endregion teobiefy-encrypt-response
+
+/// Stands in for an application's own binding of libzstd (FFI), so this
+/// file runs without the native library: it uses the built-in writer.
+abstract final class Libzstd {
+  static Uint8List compress(Uint8List data, {required int level}) =>
+      TeobiefyCrypto.zstdFrame(data);
+}
+
+// #region teobiefy-zstd-encoder
+// bootstrap/app.dart: Libzstd is the application's own FFI binding;
+// level 3 is what the PHP side uses.
+Uint8List compressPayload(Uint8List json) => Libzstd.compress(json, level: 3);
+
+ApplicationBuilder withCompressedPayloads(ApplicationBuilder app) => app
+    .withTeobiefy(zstdEncoder: compressPayload)
+    .withTeobiefyProfiles(zstdEncoder: compressPayload);
+// #endregion teobiefy-zstd-encoder
 
 void main() {
   late Application app;
@@ -202,5 +220,32 @@ void main() {
         expect(response.jsonMap['data_enc'], isA<String>(), reason: path);
       }
     });
+  });
+
+  test('zstdEncoder (#776): both paths frame with the encoder', () async {
+    final compressed = withCompressedPayloads(
+      Application.configure(basePath: '.')
+          .withEnv({
+            'APP_ENV': 'testing',
+            'DB_DATABASE': ':memory:',
+            'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+          })
+          .withLogLevel(LogLevel.critical),
+    ).create();
+    await compressed.boot();
+    addTearDown(compressed.shutdown);
+    expect(
+      compressed.container.make<TeobiefyService>().zstdEncoder,
+      same(compressPayload),
+    );
+    expect(
+      compressed.container.make<TeobiefyProfiles>().zstdEncoder,
+      same(compressPayload),
+    );
+    // The application above, built without one, keeps the default.
+    expect(
+      app.container.make<TeobiefyService>().zstdEncoder,
+      same(TeobiefyCrypto.zstdFrame),
+    );
   });
 }

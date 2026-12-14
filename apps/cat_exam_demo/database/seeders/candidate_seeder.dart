@@ -9,31 +9,31 @@ final class CandidateSeeder extends Seeder {
   Future<void> run() async {
     final defaultCandidates = [
       {
-        'nik': '3201011203950001',
+        'nik': '9900000000000001',
         'exam_number': 'TKA-2026-001',
         'name': 'Budi Santoso, S.Kom.',
         'status': 'registered',
       },
       {
-        'nik': '3201015508960002',
+        'nik': '9900000000000002',
         'exam_number': 'TKA-2026-002',
         'name': 'Siti Rahmawati, S.AP.',
         'status': 'registered',
       },
       {
-        'nik': '3201012211940003',
+        'nik': '9900000000000003',
         'exam_number': 'TKA-2026-003',
         'name': 'Ahmad Fauzi, S.T.',
         'status': 'registered',
       },
       {
-        'nik': '3201014405970004',
+        'nik': '9900000000000004',
         'exam_number': 'TKA-2026-004',
         'name': 'Dewi Sartika, S.E.',
         'status': 'registered',
       },
       {
-        'nik': '3201011908930005',
+        'nik': '9900000000000005',
         'exam_number': 'TKA-2026-005',
         'name': 'Hendra Wijaya, S.H.',
         'status': 'registered',

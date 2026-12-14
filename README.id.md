@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:5598aacb1a2e -->
+<!-- source: README.md sha256:027597b67687 -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/svg/daravel-logo-horizontal-on-dark.svg">
@@ -727,7 +727,7 @@ created lib/app/http/resources/post_resource.dart
 - **Siklus hidup request.** Middleware global → routing radix-tree → route model binding →
   middleware route → handler → konversi respons otomatis, lalu fase terminate setelah respons
   ditulis. `404`, `405` (dengan `Allow`), `HEAD`, dan `OPTIONS` berperilaku persis seperti Laravel.
-- **Scope state (ADR-003).** Setiap store mendeklarasikan scope `isolate`, `process`, atau
+- **Scope state ([Arsitektur](docs/guide/id/architecture.md#konkurensi)).** Setiap store mendeklarasikan scope `isolate`, `process`, atau
   `cluster`. Rate limit default-nya `process` dan dilayani coordinator di main isolate, sehingga
   `throttle:60,1` berarti 60 per menit untuk seluruh server, bukan 60 per worker. Lock dan nilai
   cache mengikuti cache store-nya: milik tiap worker di store `memory` bawaan, milik server di
@@ -764,8 +764,10 @@ ada di [CHANGELOG.md](CHANGELOG.md).
 Desain didokumentasikan sebelum dibangun. Arsitektur, spesifikasi modul, dan rencana per
 slice ada di blueprint maintainer, dengan keputusan
 dicatat sebagai ADR yang mengikat. Komentar kode merujuknya sebagai `BLUEPRINT_V2 §…` dan
-`ADR-…`. Keputusan yang paling diandalkan runtime (state scope, supervisor beserta worker-nya, dan
-default untuk koeksistensi dengan Laravel) dituliskan di [`docs/adr`](docs/adr/README.md).
+`ADR-…`. Keputusan desain disimpan di catatan desain maintainer, yang tidak publik. Apa yang bisa
+diamati aplikasi dari keputusan itu (state scope, supervisor beserta worker-nya, default untuk
+koeksistensi dengan Laravel, perbedaan yang disengaja dari Laravel) ada di
+[panduan](docs/guide/id/index.md).
 
 ## Brand
 

@@ -74,7 +74,7 @@ void main() {
     final login = await client.post(
       '/api/exam/verify',
       json: {
-        'nik': '3201011203950001',
+        'nik': '9900000000000001',
         'exam_number': 'TKA-2026-001',
         'device_id': 'pc_lang',
       },
@@ -98,7 +98,7 @@ void main() {
     final verifyResp = await client.post(
       '/api/exam/verify',
       json: {
-        'nik': '3201011203950001',
+        'nik': '9900000000000001',
         'exam_number': 'TKA-2026-001',
         'device_id': 'pc_lab_01',
         'duration_minutes': 30,

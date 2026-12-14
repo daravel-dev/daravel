@@ -274,6 +274,24 @@ final class ModelQuery<T extends Model> {
   }) =>
       _on((b) => b.orWhereLike(column, pattern, caseSensitive: caseSensitive));
 
+  /// `column NOT LIKE pattern`, case-insensitive unless asked otherwise
+  /// ([QueryBuilder.whereLike]); a `NULL` column matches neither form.
+  ModelQuery<T> whereNotLike(
+    String column,
+    String pattern, {
+    bool caseSensitive = false,
+  }) =>
+      _on((b) => b.whereNotLike(column, pattern, caseSensitive: caseSensitive));
+
+  /// [whereNotLike] joined with `OR`.
+  ModelQuery<T> orWhereNotLike(
+    String column,
+    String pattern, {
+    bool caseSensitive = false,
+  }) => _on(
+    (b) => b.orWhereNotLike(column, pattern, caseSensitive: caseSensitive),
+  );
+
   /// Compares the date part of a datetime column.
   ModelQuery<T> whereDate(
     String column,

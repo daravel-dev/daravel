@@ -475,9 +475,12 @@ databases.
 ### Statement timeouts on MySQL and MariaDB
 
 `DB_QUERY_TIMEOUT` (30 s) bounds each statement. On MySQL and MariaDB the
-server enforces it: each pooled connection sets it once, and a statement
-past it fails with `StatementTimeoutException` (as the `previous` of the
-`QueryException`), never retried, with no second connection to the server.
+server enforces it: each pooled connection sets it once, with no second
+connection to the server. A statement the timeout stops fails with
+`StatementTimeoutException` (as the `previous` of the `QueryException`)
+and is never retried. In `server` mode with a timeout of 1.5 s or more,
+the default among them, a wait for a row lock ends before that, with
+error 1205, which is retried (see below).
 
 | `statement_timeout_mode` | How | Notes |
 | :-- | :-- | :-- |
@@ -485,14 +488,30 @@ past it fails with `StatementTimeoutException` (as the `previous` of the
 | `client` | `KILL QUERY` through a second connection, as before | For a database user that may not `SET SESSION` these variables; the driver also falls back to it, with one warning, when the server refuses |
 
 Inside a transaction only the server bounds a statement: a client timeout
-would leave the `ROLLBACK` queued behind it. MySQL stops only `SELECT`, so
-each connection also sets `innodb_lock_wait_timeout` to `DB_QUERY_TIMEOUT`
-(whole seconds, at least 1; the server's default is 50 s): a write waiting
-for a row lock ends with error 1205, which `transaction(attempts:)`
-retries after rolling the whole attempt back. A write that runs long
-without waiting for a lock is still bounded by nothing in `server` mode;
-use `client` for that. An `initCommands` entry that sets its own
-`innodb_lock_wait_timeout` wins. Set the mode in the
+would leave the `ROLLBACK` queued behind it. Each connection also sets
+`innodb_lock_wait_timeout` (the server's default is 50 s), so a statement
+waiting for a row lock, a write or a locking read (`lockForUpdate`,
+`sharedLock`), fails with error 1205, which `transaction(attempts:)`
+retries after rolling the whole attempt back, as Laravel retries "Lock
+wait timeout exceeded". In `server` mode the lock wait is
+`DB_QUERY_TIMEOUT` less half a second, rounded down (29 s for 30 s, 1 s
+for 2 s), so it ends before the statement timeout, which on MariaDB bounds
+every statement and on MySQL every `SELECT`, locking reads included.
+
+The lock wait cannot be shorter than 1 s, so for a `DB_QUERY_TIMEOUT`
+below 1.5 s it is the timeout rounded up plus one second (2 s for 1 s)
+instead, and the statement timeout ends the wait of each statement it
+bounds, not retried: every statement on MariaDB (error 1969), a `SELECT`
+on MySQL (error 3024). A write on MySQL, which `max_execution_time` does
+not bound, waits that longer lock wait and fails with 1205. In `client`
+mode, and when the driver falls back to it, the lock wait is
+`DB_QUERY_TIMEOUT` rounded up.
+
+On MySQL a write that runs long without waiting for a lock is bounded by
+nothing in `server` mode; use `client` for that. An `initCommands` entry
+that sets its own `innodb_lock_wait_timeout` wins (after a fallback to
+`client`, only a `SET` whose first assignment sets it for the session,
+such as `SET SESSION innodb_lock_wait_timeout = 7`). Set the mode in the
 connection options (`statement_timeout_mode`) or with
 `MySqlDriver(statementTimeoutMode:)`.
 
@@ -884,11 +903,11 @@ Under `strict-inference` (on in the `analysis_options.yaml` that
 These `or…` forms join their condition with `OR`, as in Laravel, on
 `DB.table(...)` and on model queries: `orWhere`, `orWhereIn`,
 `orWhereNotIn`, `orWhereNull`, `orWhereNotNull`, `orWhereBetween`,
-`orWhereNotBetween`, `orWhereColumn`, `orWhereLike`, `orWhereDate`,
-`orWhereYear`, `orWhereMonth`, `orWhereDay`, `orWhereJsonContains`,
-`orWhereJsonLength`, `orWhereAny`, `orWhereAll`, `orWhereNone`,
-`orWhereNot`, `orWhereExists`, `orWhereNotExists`, `orWhereRaw`,
-`orHaving` and `orHavingRaw`. `DB.table(...)` also has
+`orWhereNotBetween`, `orWhereColumn`, `orWhereLike`, `orWhereNotLike`,
+`orWhereDate`, `orWhereYear`, `orWhereMonth`, `orWhereDay`,
+`orWhereJsonContains`, `orWhereJsonLength`, `orWhereAny`, `orWhereAll`,
+`orWhereNone`, `orWhereNot`, `orWhereExists`, `orWhereNotExists`,
+`orWhereRaw`, `orHaving` and `orHavingRaw`. `DB.table(...)` also has
 `orWhereVectorDistanceLessThan`; model queries also have `orHas`,
 `orDoesntHave`, `orWhereHas` and `orWhereDoesntHave`. On a model query the
 global scopes and soft deletes are added after the conditions, which are
@@ -910,6 +929,76 @@ final same = await Post.query()
     .get();
 ```
 <!-- /include -->
+
+## Matching a pattern
+
+`whereLike(column, pattern)` keeps the rows whose column matches a `LIKE`
+pattern (`%` for any text, `_` for one character) and ignores letter case,
+as far as the database folds it:
+
+| Database | SQL | Letters whose case is ignored |
+| :-- | :-- | :-- |
+| PostgreSQL | `LOWER(column) LIKE LOWER(?)`, with the pattern as given | those the database's `LOWER()` folds |
+| MySQL, MariaDB | `LOWER(column) LIKE`, with the pattern in lower case | those the database's `LOWER()` folds |
+| SQLite | `LIKE`, with the pattern as given | only `A` to `Z` |
+
+On SQLite this is what Laravel 12 and 13 write. SQLite's built-in `LIKE`
+folds only ASCII letters, so `É` and `é` are different letters there: of
+the rows `'Élan'` and `'élan'`, `whereLike('name', '%LAN')` finds both,
+`'Élan'` and `'Él%'` find only `'Élan'`, and `'élan'` finds only `'élan'`.
+A value always matches a pattern equal to itself. Daravel does not fold
+other letters on SQLite: a search there that must ignore case outside
+ASCII needs a column that the application keeps in lower case, searched
+with a pattern it lowers too. A connection that sets
+`PRAGMA case_sensitive_like = ON` makes this form compare ASCII case too. Up to Daravel 1.28, SQLite compared `LOWER(column)`
+with the pattern lowered in Dart, and `LOWER()` there leaves `É` as it is,
+so a value with a capital outside ASCII never matched itself.
+PostgreSQL lowers the pattern with the same `LOWER()` as the column
+(Laravel 12 and 13 write `"column"::text ilike ?` there), so both sides
+fold the same letters, and an index on `LOWER(column)` serves the search
+as it did before. With a libc locale (the default provider), `LOWER()`
+follows the character classification (`LC_CTYPE`), not the sort order
+(`LC_COLLATE`): where `LC_CTYPE` is `C` (or `POSIX`) it folds only `A` to
+`Z`, so `É` and `é` are then different letters, as on SQLite, and a value
+still matches a pattern equal to itself. An ICU locale folds by ICU's rules
+whatever `LC_CTYPE` says. Up to Daravel 1.28 the
+pattern was lowered in Dart, so there a value with a capital outside ASCII
+did not match itself. A column with a collation of its own is lowered
+under that collation, while the pattern is lowered under the database's:
+on a `COLLATE "C"` column of a database that folds `É`,
+`whereLike('name', 'Élan')` still misses the row `'Élan'`. Give the
+pattern the column's collation in raw SQL there:
+`whereRaw('LOWER("name") LIKE LOWER(? COLLATE "C")', ['Élan'])`.
+
+`whereNotLike` keeps the other rows whose column is not `NULL`: a `NULL`
+column matches neither form (nor `GLOB`). `orWhereLike` and
+`orWhereNotLike` join with `OR`, on `DB.table(...)` and on model queries,
+as in Laravel.
+
+```dart
+// Names that start with ana, Ana, ANA...
+await DB.table('users').whereLike('name', 'ana%').get();
+// Only names that start with Ana.
+await DB.table('users').whereLike('name', 'Ana%', caseSensitive: true).get();
+await DB.table('users').whereNotLike('email', '%@example.test').get();
+```
+
+`caseSensitive: true` compares letter case, in the SQL Laravel 12 writes
+for each database:
+
+| Database | SQL | Pattern |
+| :-- | :-- | :-- |
+| PostgreSQL | `LIKE` | as given |
+| MySQL, MariaDB | `LIKE BINARY` | as given; compared byte by byte, so `_` is one byte and `é` is two |
+| SQLite | `GLOB` | `%` becomes `*`, `_` becomes `?`, and `*` and `?` match only themselves |
+
+On SQLite only those four characters change, as in Laravel's
+`prepareWhereLikeBinding`: a backslash escapes nothing (`\%` becomes `\*`,
+a backslash then any text), and `[` starts a `GLOB` character class.
+MySQL 8.4 answers with a deprecation warning (1287) for the `BINARY`
+operator; the query still runs. Up to Daravel 1.28, `caseSensitive: true`
+wrote a plain `LIKE`, which ignores case on SQLite and in MySQL's and
+MariaDB's default collations.
 
 ## Column names from input
 
@@ -1278,6 +1367,16 @@ with Laravel's sliding window and `page` numbers, `current_page_url` for
 simple pagination, and cursors encoded like Laravel's `Cursor::encode()` so
 a cursor issued by either framework works in the other. Use
 `withQueryString()` or `appends({...})` to keep extra query parameters.
+
+The keys follow `COMPAT_LARAVEL_VERSION`
+([Laravel coexistence](laravel-coexistence.md#older-laravel-versions)), as
+each Laravel major writes them; a resource's `meta` follows with them:
+
+| Key | Paginator | Written from |
+| :-- | :-- | :-- |
+| `page` in each of `links` | `paginate()` | Laravel 12 (12.23.0) |
+| `current_page_url` | `simplePaginate()` | Laravel 12 (12.15.0) |
+| `next_cursor`, `prev_cursor` | `cursorPaginate()` | Laravel 9 (9.1.0) |
 
 A `?page=` is read from the query string by the rule Laravel's paginator
 applies to its input: a whole number written in digits, without a leading

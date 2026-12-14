@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/validation.md`.
 const String pageIdValidation =
-    r'''<!-- source: validation.md sha256:c6d1e66f338d -->
+    r'''<!-- source: validation.md sha256:dc51b6fd6ab3 -->
 # Validasi
 
 Validasi request secara inline dengan string rule Laravel, atau dengan rule
@@ -489,6 +489,99 @@ final response = await client.post(
 response.assertOk();
 ```
 <!-- /include -->
+
+<a id="where-daravel-differs-from-laravel"></a>
+
+## Perbedaan Daravel dari Laravel
+
+### `ValidationException` adalah `HttpException`
+
+`ValidationException` milik Laravel meng-extend `Exception`. Milik Daravel
+meng-extend `HttpException` dengan status `422`, dan tetap begitu selama
+1.x: `catch (HttpException e)`, `e is HttpException`, serta renderer atau
+reporter yang didaftarkan untuk `HttpException` ikut menerima kegagalan
+validasi. Tanpa renderer milik Anda sendiri, jawabannya adalah body 422
+ringkas seperti di atas. Untuk menangani kegagalan validasi terpisah dari
+error HTTP lain, periksa `ValidationException` lebih dulu, atau daftarkan
+renderer-nya sebelum renderer untuk `HttpException`: renderer pertama yang
+cocok yang menjawab.
+
+### `boolean` menerima lebih banyak
+
+`boolean` biasa meloloskan `true`, `false`, `1`, `0`, `'1'`, dan `'0'`,
+seperti Laravel, dan juga `'true'`, `'false'`, `1.0`, dan `0.0`, yang
+ditolak Laravel (`1.0` di JSON di-decode menjadi double).
+`ValidatedData.boolean`, `maybeBoolean`, dan `field` membaca masing-masing
+sebagai `bool` yang sesuai.
+Karena itu payload yang divalidasi kedua framework mendapat jawaban berbeda
+untuk empat nilai tersebut: kirim `true` dan `false` JSON, atau `1` dan
+`0`. Untuk daftar persis milik Laravel pada `boolean` biasa, tulis `Rule`
+sendiri.
+
+`boolean:strict` (`Rules.boolean(strict: true)`; `bool` adalah alias dari
+`boolean`) hanya meloloskan `true` dan `false`, seperti Laravel. Hanya
+parameter pertama `strict` yang dihitung, dibandingkan persis, sehingga
+`boolean:STRICT` dan `boolean:x,strict` adalah `boolean` biasa. Parser rule
+Daravel men-trim setiap parameter, sehingga `boolean: strict` strict di
+sini dan tidak di Laravel. Nilai form, multipart, atau query selalu berupa
+string dan tidak pernah lolos `boolean:strict`; pakai `boolean` biasa
+untuk input form.
+
+### Nilai dari request ditampilkan sampai 255 karakter
+
+Bila pesan menampilkan nilai yang dikirim request, Daravel menampilkan
+paling banyak 255 karakter darinya, diikuti `...`; Laravel menampilkannya
+utuh. Nilai itu adalah `:value` pada pesan `required_if`, `accepted_if`,
+`declined_if`, `prohibited_if`, `missing_if`, dan `present_if` (input field
+lain), serta `:unexpected` pada pesan kustom `array_keys` (key yang tidak
+diizinkan rule, dibatasi sebagai satu daftar). Nilai yang 255 karakter
+atau kurang ditampilkan seperti Laravel menampilkannya. Satu field bisa
+muncul di pesan setiap atribut yang bergantung padanya (`items.*.x` dengan
+`required_if:plan,paid`), dan batas ini menjaga ukuran pesan-pesan itu
+agar tidak tumbuh seiring panjang field tersebut.
+
+Satu karakter adalah satu code point Unicode: emoji dihitung sekali dan
+tidak pernah terpotong di tengah, tetapi combining mark bisa terpisah dari
+karakter sebelumnya. `Str::limit` milik Laravel mengukur lebar tampilan,
+di mana karakter lebar (misalnya CJK) dihitung dua, dan membuang spasi di
+ujung bagian yang disimpannya; Daravel membiarkan karakter itu apa adanya.
+
+Yang ditulis developer di dalam rule ditampilkan utuh: `:values` dari
+`in`, `:min`, `:max`, `:date`, `:format`, serta `:value` dari
+`missing_unless` dan `present_unless` (nilai milik rule itu sendiri). Nama
+atribut tidak dibatasi. Batas ini tidak bisa dikonfigurasi. Untuk
+menghilangkan nilainya, tulis pesan kustom untuk rule itu tanpa `:value`
+(`'x.required_if': 'A company needs a tax number.'`).
+
+### Placeholder hanya dibaca dari template
+
+Daravel mencari placeholder sebuah pesan hanya di teks template-nya:
+`:attribute` lebih dulu, lalu setiap parameter rule sesuai urutannya. Nama
+atau nilai yang dimasukkan ke pesan ditampilkan sebagaimana tertulis,
+meskipun berisi teks seperti `:max`, dan tidak membentuk placeholder
+dengan teks di sebelahnya. Laravel mengganti langkah demi langkah di
+seluruh pesan yang sudah terbentuk, sehingga teks seperti itu di dalam
+nama atau nilai ikut diganti:
+
+```dart
+Validator(
+  {'range': 50},
+  {'range': 'integer|between:1,5'},
+  attributes: {'range': 'Range (min:max)'},
+)
+```
+
+Laravel 13 menulis `The Range (min5) field must be between 1 and 5.`, dan
+Daravel `The Range (min:max) field must be between 1 and 5.`. Ini berlaku
+untuk setiap template (pesan kustom, `lang/<locale>/validation.php`, baris
+bawaan, baris milik `COMPAT_LARAVEL_VERSION`) dan tidak bisa
+dikonfigurasi. Pesan sama dengan milik Laravel bila tidak ada nama atau
+nilai yang dimasukkan ke dalamnya yang berisi titik dua, dan template-nya
+tidak punya placeholder tepat sesudah titik dua (`::attribute`) atau
+sesudah titik dua dan teks tanpa spasi (`:val:attribute`); tidak ada baris
+bawaan yang punya. Untuk menampilkan nilai sebuah rule, tulis nilai itu di
+pesannya:
+`messages: {'range.between': 'The range (:min to :max) is not met.'}`.
 
 ## Padanan Laravel
 
