@@ -1628,7 +1628,7 @@ final class ServerEngine {
                     '${request.methodText} ${request.path}',
                     error: error,
                     stackTrace: stackTrace,
-                    context: <String, Object?>{'request_id': id},
+                    context: <String, Object?>{'request_id': request.id},
                   );
                   response = laravelErrorResponse(const <String, Object?>{
                     'message': 'Server Error',
@@ -1646,14 +1646,20 @@ final class ServerEngine {
                     raw!,
                     request,
                     response,
-                    id,
+                    request.id,
                   );
                   raw = null;
                   request.detachBody();
                   if (socket != null) {
                     release();
                     // The session terminates the request when it ends.
-                    await _session(socket, request, response, onSocket, id);
+                    await _session(
+                      socket,
+                      request,
+                      response,
+                      onSocket,
+                      request.id,
+                    );
                   } else {
                     // Answered without a socket (400): terminated
                     // once, with what was answered, as a plain request is
@@ -1703,7 +1709,7 @@ final class ServerEngine {
                   _writeFailures++;
                   onWriteFailure?.call();
                   logger.warning(
-                    'Failed to write response for request $id: '
+                    'Failed to write response for request ${request.id}: '
                     '${writeFailureText(error)}',
                   );
                   // A response that was not written whole ends its
@@ -1718,7 +1724,7 @@ final class ServerEngine {
                     '${request.methodText} ${request.path} '
                     '${response.status} '
                     '${elapsed.toStringAsFixed(2)}ms',
-                    <String, Object?>{'request_id': id},
+                    <String, Object?>{'request_id': request.id},
                   );
                 }
               } finally {
@@ -1732,7 +1738,7 @@ final class ServerEngine {
               }
             },
             onUncaughtError: (error, stackTrace) => logger.error(
-              'Uncaught asynchronous error in request $id',
+              'Uncaught asynchronous error in request ${request.id}',
               error: error,
               stackTrace: stackTrace,
             ),
@@ -1740,7 +1746,7 @@ final class ServerEngine {
           .catchError((Object error, StackTrace stackTrace) {
             release();
             logger.error(
-              'Request scope failed for $id',
+              'Request scope failed for ${request.id}',
               error: error,
               stackTrace: stackTrace,
             );

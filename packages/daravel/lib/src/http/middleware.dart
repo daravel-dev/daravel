@@ -251,8 +251,11 @@ final class MiddlewareRegistry {
 /// The id is [Request.id], which the server generates for every request
 /// with `RequestId.generate`. An `X-Request-Id` header from the client is
 /// not read: the response carries the server's id, never the client's.
-/// The kernel puts the same id in the log context as `request_id`, with or
-/// without this middleware.
+/// The one exception is opt-in: with `REQUEST_ID_TRUST_HEADER` set, a
+/// valid id that a proxy `TrustProxiesMiddleware` trusts sent in that
+/// header replaces the server's ([Request.applyForwardedId]); the response
+/// then carries the proxy's. The kernel puts the same id in the log
+/// context as `request_id`, with or without this middleware.
 final class RequestIdMiddleware implements Middleware {
   /// Creates the middleware; it holds no state.
   const RequestIdMiddleware();
