@@ -362,6 +362,11 @@ databases.
 - **Values.** `0`/`1` become booleans on PostgreSQL, JSON documents from
   PostgreSQL become text, and dates become Laravel's `Y-m-d H:i:s` on SQLite
   and MySQL.
+- **Generated columns.** The target computes its own generated columns,
+  and the copy writes nothing into them; when the source's column of that
+  name is a plain one, a note says it was not copied. A generated column
+  of the source is read like any other, so its values reach a plain column
+  of the target.
 - **Ids.** Rows keep their primary keys. PostgreSQL sequences continue after
   the highest copied id, so the next insert does not collide.
 - **Safety.** A target table that already has rows stops the transfer
@@ -423,6 +428,42 @@ Laravel's `migrations` table (`id`, `migration`, `batch`), so a Laravel app
 and a Daravel app can share one ledger. Commands: `migrate`,
 `migrate:status`, `migrate:rollback`, `migrate:reset`, `migrate:fresh`,
 `db:seed`. On SQLite, column changes rebuild the table safely.
+
+### Reading the schema
+
+`Schema.hasTable`, `Schema.hasColumn` and `Schema.getColumns` (and
+`hasColumns` on a `SchemaBuilder`) read a table as the database reports
+it. `getColumns` gives one `ColumnInfo` per column: `name`, `type`,
+`nullable`, `defaultValue`, `autoIncrement`, `primary` and `generation`.
+`generation` is the `generation` key of Laravel's `Schema::getColumns()`.
+For a generated column it is a `ColumnGeneration` with its `type`
+(`ColumnGenerationType.virtual` or `ColumnGenerationType.stored`) and its
+`expression` as the database writes it. For any other column it is null.
+
+| Database | Where the generation comes from |
+| --- | --- |
+| MySQL, MariaDB | `information_schema.columns`: `GENERATION_EXPRESSION`, and `EXTRA` for virtual or stored. MySQL writes the expression with backticks (``lower(`a`)``), and MariaDB writes `lower()` as `lcase()`. An `EXTRA` that names neither `VIRTUAL GENERATED` nor `STORED GENERATED` gives virtual; Laravel gives a null `type` there. |
+| PostgreSQL | `information_schema.columns` (`is_generated`, `generation_expression`), and `pg_attribute.attgenerated` for virtual or stored. Virtual generated columns exist from PostgreSQL 18. |
+| SQLite | `PRAGMA table_xinfo` (`hidden` 2 is virtual, 3 is stored), and the expression from the table's `CREATE TABLE` statement, as Laravel reads it. |
+
+On SQLite, these calls list generated columns since 1.29.0. Before, they
+read `PRAGMA table_info`, which leaves generated columns out, so
+`hasColumn` answered false for one. The hidden columns of a virtual table,
+such as `rank` of an fts5 table, stay out. Laravel lists them. A SQLite
+library older than 3.26 has no `table_xinfo`; there Daravel reads
+`table_info`, and there is no generated column to miss, since SQLite has
+them from 3.31. Daravel states no minimum SQLite version.
+
+When Daravel rebuilds a SQLite table for a change, a generated column
+keeps its definition, and SQLite computes it again in the new table. The
+rows are copied without it. A column renamed in the same change is renamed
+in the expressions too, as `ALTER TABLE ... RENAME COLUMN` does. Dropping
+a column that an expression uses fails, as `ALTER TABLE ... DROP COLUMN`
+does: drop the generated column in the same change, or first. A generated
+column changed with `change()` becomes a plain column and keeps the values
+it had. A generated column whose expression Daravel cannot read from the
+`CREATE TABLE` statement is left out of the rebuilt table, as every
+generated column was before 1.29.0.
 
 ## Models
 
@@ -510,6 +551,12 @@ application no longer accepts, say an accessor whose type changed, is
 repaired by syncing again.
 
 - `--check` writes nothing and exits 1 when a model is out of date (CI).
+- A generated column (`ColumnInfo.generation`) gets a getter and a `cols`
+  entry, but no setter and no `createWith`, `makeWith`, `fillWith` or
+  `updateWith` parameter: the database computes it and refuses a value
+  for it. A `NOT NULL` one also gets a warning: a model made with
+  `create()` or `createWith()` does not see its value, so the getter
+  throws until `refresh()`.
 - `--boot` reads the schema through the application instead (it must
   compile), for a connection the application configures in code.
 - `--reset-regions` empties the generated `accessors` and `relation-path`

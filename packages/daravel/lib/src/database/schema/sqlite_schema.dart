@@ -1,5 +1,6 @@
 import '../query_executor.dart';
 import 'blueprint.dart';
+import 'sqlite_generated.dart';
 
 /// SQLite DDL grammar.
 final class SqliteSchemaGrammar extends SchemaGrammar {
@@ -48,8 +49,14 @@ final class SqliteSchemaGrammar extends SchemaGrammar {
   String compileListTables() =>
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'";
 
+  /// The columns of a table, generated ones included (`hidden` 2 virtual,
+  /// 3 stored) as in Laravel's `SQLiteGrammar::compileColumns`; the hidden
+  /// columns of a virtual table (`hidden` 1) stay out. [columnInfo] reads
+  /// the generation from `hidden`; the expression is in the `CREATE TABLE`
+  /// SQL, which `Schema.getColumns` reads as well.
   @override
-  String compileColumns() => 'PRAGMA table_info(?)';
+  String compileColumns() =>
+      'select * from pragma_table_xinfo(?) where hidden <> 1 order by cid';
 
   /// Laravel 13's `SQLiteGrammar::compileForeignKeys`: one row per foreign
   /// key of `pragma_foreign_key_list`, with no name (SQLite has none to
@@ -71,6 +78,17 @@ final class SqliteSchemaGrammar extends SchemaGrammar {
     defaultValue: row['dflt_value'] as String?,
     primary: row['pk'] != 0,
     autoIncrement: row['autoincrement'] == true,
+    generation: switch (row['hidden']) {
+      2 => ColumnGeneration(
+        type: ColumnGenerationType.virtual,
+        expression: row['expression'] as String?,
+      ),
+      3 => ColumnGeneration(
+        type: ColumnGenerationType.stored,
+        expression: row['expression'] as String?,
+      ),
+      _ => null,
+    },
   );
 
   @override
@@ -145,6 +163,7 @@ final class _ExistingColumn {
     required this.defaultSql,
     required this.primaryKey,
     required this.autoIncrement,
+    this.generated,
   });
 
   String name;
@@ -153,6 +172,20 @@ final class _ExistingColumn {
   String? defaultSql;
   bool primaryKey;
   bool autoIncrement;
+
+  /// How SQLite computes the column, or null: the rebuild defines it again
+  /// and leaves it out of the copy.
+  final ColumnGeneration? generated;
+
+  _ExistingColumn withGeneration(ColumnGeneration generated) => _ExistingColumn(
+    name: name,
+    type: type,
+    notNull: notNull,
+    defaultSql: defaultSql,
+    primaryKey: primaryKey,
+    autoIncrement: autoIncrement,
+    generated: generated,
+  );
 }
 
 final class _ExistingIndex {
@@ -223,6 +256,26 @@ final class SqliteTableRebuilder {
       );
       column.name = to;
       selectSources[to] = selectSources.remove(from)!;
+      // ALTER TABLE ... RENAME COLUMN renames it in generated expressions
+      // too.
+      for (final (i, other) in columns.indexed) {
+        if (other.generated case ColumnGeneration(
+          :final type,
+          :final expression?,
+        )) {
+          columns[i] = other.withGeneration(
+            ColumnGeneration(
+              type: type,
+              expression: sqliteRenameColumnReferences(
+                expression,
+                from,
+                to,
+                grammar.wrap,
+              ),
+            ),
+          );
+        }
+      }
       for (final index in indexes) {
         _replace(index.columns, from, to);
       }
@@ -326,8 +379,10 @@ final class SqliteTableRebuilder {
         'FOREIGN KEY (${key.from.map(grammar.wrap).join(', ')}) REFERENCES ${grammar.wrap(key.table)} '
             '(${key.to.map(grammar.wrap).join(', ')}) ON DELETE ${key.onDelete} ON UPDATE ${key.onUpdate}',
     ];
+    // SQLite refuses an insert into a generated column: it computes them
+    // in the new table.
     final targetColumns = columns
-        .where((c) => selectSources.containsKey(c.name))
+        .where((c) => c.generated == null && selectSources.containsKey(c.name))
         .toList();
 
     // Dropping a referenced table increments SQLite's *deferred* foreign key
@@ -394,6 +449,17 @@ final class SqliteTableRebuilder {
       ..write(grammar.wrap(column.name))
       ..write(' ')
       ..write(column.type);
+    if (column.generated case final generated?) {
+      // A generated column has no default and is not a primary key.
+      if (column.notNull) {
+        buffer.write(' NOT NULL');
+      }
+      buffer.write(
+        ' GENERATED ALWAYS AS (${generated.expression}) '
+        '${generated.type == ColumnGenerationType.stored ? 'STORED' : 'VIRTUAL'}',
+      );
+      return buffer.toString();
+    }
     if (column.primaryKey) {
       buffer.write(' PRIMARY KEY');
       if (column.autoIncrement) {
@@ -409,10 +475,13 @@ final class SqliteTableRebuilder {
     return buffer.toString();
   }
 
+  /// The columns of [table], generated ones included (`table_xinfo`, as
+  /// `Schema.getColumns` reads them) with their expression from the
+  /// `CREATE TABLE` SQL, so the rebuilt table defines them again. One whose
+  /// expression cannot be read is left out of the rebuilt table, as every
+  /// generated column was before `table_xinfo` was read.
   Future<List<_ExistingColumn>> _columns(String table) async {
-    final rows = await _executor.select(
-      'PRAGMA table_info(${grammar.wrap(table)})',
-    );
+    final rows = await sqliteTableColumns(_executor, grammar.wrap(table));
     if (rows.isEmpty) {
       throw StateError('Table [$table] does not exist.');
     }
@@ -420,20 +489,41 @@ final class SqliteTableRebuilder {
       "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
       [table],
     );
-    final createSql = sqlRows.isEmpty
-        ? ''
-        : '${sqlRows.first['sql']}'.toUpperCase();
-    return [
-      for (final row in rows)
+    final createSql = sqlRows.isEmpty ? '' : '${sqlRows.first['sql']}';
+    final autoIncrement = createSql.toUpperCase().contains('AUTOINCREMENT');
+    final expressions = sqliteGenerationExpressions(createSql);
+    final columns = <_ExistingColumn>[];
+    for (final row in rows) {
+      final name = row['name'] as String;
+      final hidden = row['hidden'];
+      ColumnGeneration? generated;
+      if (hidden == 2 || hidden == 3) {
+        final expression = expressions[name];
+        if (expression == null) {
+          continue;
+        }
+        generated = ColumnGeneration(
+          type: hidden == 3
+              ? ColumnGenerationType.stored
+              : ColumnGenerationType.virtual,
+          expression: expression,
+        );
+      } else if (hidden == 1) {
+        continue;
+      }
+      columns.add(
         _ExistingColumn(
-          name: row['name'] as String,
+          name: name,
           type: row['type'] as String,
           notNull: row['notnull'] == 1,
           defaultSql: row['dflt_value'] as String?,
           primaryKey: row['pk'] != 0,
-          autoIncrement: row['pk'] != 0 && createSql.contains('AUTOINCREMENT'),
+          autoIncrement: row['pk'] != 0 && autoIncrement,
+          generated: generated,
         ),
-    ];
+      );
+    }
+    return columns;
   }
 
   Future<List<_ExistingIndex>> _indexes(String table) async {

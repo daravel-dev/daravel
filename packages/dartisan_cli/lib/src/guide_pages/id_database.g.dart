@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/database.md`.
 const String pageIdDatabase =
-    r"""<!-- source: database.md sha256:228f20422b53 -->
+    r"""<!-- source: database.md sha256:be3e5b1c7408 -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -380,6 +380,11 @@ database.
 - **Nilai.** `0`/`1` menjadi boolean di PostgreSQL, dokumen JSON dari
   PostgreSQL menjadi teks, dan tanggal menjadi `Y-m-d H:i:s` dari Laravel di
   SQLite dan MySQL.
+- **Kolom generated.** Target menghitung kolom generated-nya sendiri, dan
+  penyalinan tidak menulis apa pun ke kolom itu; bila kolom bernama sama
+  di sumber adalah kolom biasa, sebuah catatan menyebut kolom itu tidak
+  disalin. Kolom generated di sumber dibaca seperti kolom lain, sehingga
+  nilainya sampai ke kolom biasa di target.
 - **Id.** Baris mempertahankan primary key-nya. Sequence PostgreSQL
   dilanjutkan setelah id tertinggi yang disalin, sehingga insert berikutnya
   tidak bertabrakan.
@@ -444,6 +449,46 @@ Migrasi dicantumkan di `bootstrap/migrations.dart` dan dicatat di tabel
 Laravel dan aplikasi Daravel bisa berbagi satu catatan. Command: `migrate`,
 `migrate:status`, `migrate:rollback`, `migrate:reset`, `migrate:fresh`,
 `db:seed`. Di SQLite, perubahan kolom membangun ulang tabel dengan aman.
+
+### Membaca skema
+
+`Schema.hasTable`, `Schema.hasColumn`, dan `Schema.getColumns` (serta
+`hasColumns` pada `SchemaBuilder`) membaca tabel seperti yang dilaporkan
+database. `getColumns` memberi satu `ColumnInfo` per kolom: `name`,
+`type`, `nullable`, `defaultValue`, `autoIncrement`, `primary`, dan
+`generation`. `generation` adalah key `generation` dari
+`Schema::getColumns()` Laravel. Untuk kolom generated, isinya
+`ColumnGeneration` dengan `type`-nya (`ColumnGenerationType.virtual` atau
+`ColumnGenerationType.stored`) dan `expression`-nya seperti yang ditulis
+database. Untuk kolom lain, isinya null.
+
+| Database | Asal generation |
+| --- | --- |
+| MySQL, MariaDB | `information_schema.columns`: `GENERATION_EXPRESSION`, dan `EXTRA` untuk virtual atau stored. MySQL menulis ekspresinya dengan backtick (``lower(`a`)``), dan MariaDB menulis `lower()` sebagai `lcase()`. `EXTRA` yang tidak menyebut `VIRTUAL GENERATED` maupun `STORED GENERATED` menghasilkan virtual; Laravel memberi `type` null di situ. |
+| PostgreSQL | `information_schema.columns` (`is_generated`, `generation_expression`), dan `pg_attribute.attgenerated` untuk virtual atau stored. Kolom generated virtual ada sejak PostgreSQL 18. |
+| SQLite | `PRAGMA table_xinfo` (`hidden` 2 berarti virtual, 3 berarti stored), dan ekspresinya dari statement `CREATE TABLE` tabel itu, seperti yang dibaca Laravel. |
+
+Di SQLite, pemanggilan ini mencantumkan kolom generated sejak 1.29.0.
+Sebelumnya, pemanggilan ini membaca `PRAGMA table_info`, yang tidak
+mencantumkan kolom generated, sehingga `hasColumn` menjawab false untuk
+kolom seperti itu. Kolom tersembunyi milik virtual table, seperti `rank`
+pada tabel fts5, tetap tidak dicantumkan. Laravel mencantumkannya.
+Library SQLite yang lebih tua dari 3.26 tidak punya `table_xinfo`; di
+sana Daravel membaca `table_info`, dan tidak ada kolom generated yang
+terlewat, karena SQLite baru punya kolom generated sejak 3.31. Daravel
+tidak menyebut versi minimum SQLite.
+
+Saat Daravel membangun ulang tabel SQLite untuk suatu perubahan, kolom
+generated mempertahankan definisinya, dan SQLite menghitungnya lagi di
+tabel baru. Baris disalin tanpa kolom itu. Kolom yang di-rename dalam
+perubahan yang sama ikut di-rename di dalam ekspresi, seperti yang
+dilakukan `ALTER TABLE ... RENAME COLUMN`. Menghapus kolom yang dipakai
+sebuah ekspresi gagal, seperti `ALTER TABLE ... DROP COLUMN`: hapus kolom
+generated-nya dalam perubahan yang sama, atau lebih dulu. Kolom generated
+yang diubah dengan `change()` menjadi kolom biasa dan mempertahankan
+nilainya. Kolom generated yang ekspresinya tidak bisa dibaca Daravel dari
+statement `CREATE TABLE` tidak disertakan di tabel hasil rebuild, seperti
+semua kolom generated sebelum 1.29.0.
 
 ## Model
 
@@ -532,6 +577,13 @@ diperbaiki dengan sync ulang.
 
 - `--check` tidak menulis apa pun dan keluar dengan kode 1 bila ada model
   yang usang (CI).
+- Kolom generated (`ColumnInfo.generation`) mendapat getter dan entri
+  `cols`, tetapi tidak mendapat setter maupun parameter `createWith`,
+  `makeWith`, `fillWith`, atau `updateWith`: database yang menghitungnya
+  dan menolak nilai untuknya. Kolom generated yang `NOT NULL` juga
+  mendapat peringatan: model yang dibuat dengan `create()` atau
+  `createWith()` tidak melihat nilainya, sehingga getter-nya melempar
+  error sampai `refresh()`.
 - `--boot` membaca skema lewat aplikasi (yang harus bisa dikompilasi),
   untuk koneksi yang dikonfigurasi aplikasi di dalam kode.
 - `--reset-regions` mengosongkan region bangkitan `accessors` dan

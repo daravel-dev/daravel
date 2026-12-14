@@ -667,6 +667,7 @@ final class ColumnInfo {
     this.defaultValue,
     this.autoIncrement = false,
     this.primary = false,
+    this.generation,
   });
 
   /// The column name.
@@ -687,8 +688,59 @@ final class ColumnInfo {
   /// Whether the column is (part of) the primary key.
   final bool primary;
 
+  /// How the database computes the column, or null for a column that holds
+  /// what is written to it: the `generation` key of Laravel's
+  /// `Schema::getColumns()`.
+  ///
+  /// The database refuses a value for a generated column on insert and
+  /// update; `model:sync` gives one a getter only.
+  final ColumnGeneration? generation;
+
   @override
-  String toString() => 'ColumnInfo($name $type${nullable ? ' null' : ''})';
+  String toString() =>
+      'ColumnInfo($name $type${nullable ? ' null' : ''}'
+      '${generation == null ? '' : ' $generation'})';
+}
+
+/// Whether a generated column is computed when read or kept on disk: the
+/// `generation.type` of Laravel's `Schema::getColumns()`.
+enum ColumnGenerationType {
+  /// Computed when the row is read (`VIRTUAL`).
+  virtual,
+
+  /// Computed when the row is written and kept on disk (`STORED`, MariaDB's
+  /// `PERSISTENT`).
+  stored,
+}
+
+/// How a generated column is computed, as `Schema.getColumns` reports it in
+/// [ColumnInfo.generation]: Laravel's
+/// `['type' => 'virtual'|'stored', 'expression' => ...]`.
+final class ColumnGeneration {
+  /// A generated column of [type], computed by [expression].
+  const ColumnGeneration({required this.type, this.expression});
+
+  /// Virtual or stored.
+  final ColumnGenerationType type;
+
+  /// The expression as the database reports it (MySQL adds backticks,
+  /// PostgreSQL its own parentheses and casts; SQLite's is the text of the
+  /// `CREATE TABLE` statement), or null when it could not be read.
+  final String? expression;
+
+  @override
+  bool operator ==(Object other) =>
+      other is ColumnGeneration &&
+      other.type == type &&
+      other.expression == expression;
+
+  @override
+  int get hashCode => Object.hash(type, expression);
+
+  @override
+  String toString() =>
+      '${type.name} generated'
+      '${expression == null ? '' : ' as ($expression)'}';
 }
 
 /// A foreign key of a table, as `Schema.getForeignKeys` returns it, in the
