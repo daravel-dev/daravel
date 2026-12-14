@@ -1,0 +1,21 @@
+date:          2026-12-13T23:03:21Z
+commit:        b5d595d01a1cd8e847cc0bece41b5aa0c6c93f56 with bench/chirper and bench/chirper-run not yet committed
+runs:          smoke 2026-12-13T17:46Z-17:55Z, rounds 2026-12-13T17:55Z-23:00Z (UTC)
+machine:       x86_64 Linux, Docker 29.10.1, pinned cores
+upstream:      laravel/laravel-framework-benchmarking-2026@820bd6cde24f4b7cd7d0956874f724309ea0cb3e (files checked by bench/chirper-run/upstream.sha256)
+daravel:       daravel 1.28.2, daravel_mysql 1.28.2, dartisan_cli 1.28.2, mysql_dart 4.0.1 (pub.dev, bench/chirper/pubspec.lock)
+dart:          3.14.2, AOT (dart:3.14.2@sha256:5785392039a40391f13e9c437676e9801b2457e9345d62d262e00b4ac6c4b591)
+laravel php:   Laravel Framework 13.42.0, octane v2.24.0
+php:           PHP 8.5.13 (cli) (built: Nov 24 2026 04:22:12) (ZTS)
+frankenphp:    FrankenPHP v1.14.1 PHP 8.5.13 Caddy v2.11.9 h1:bhZtcRKQOq0fuLvEgCdPYvUxXyGn9kzjG4lh2332DTE=
+laravel go:    go.laravel.com v0.1.1 (golang:1.27.4-alpine3.23)
+laravel rust:  laravel-rust 0.1.0 (rust:1.99.1-slim-trixie)
+mysql:         /usr/sbin/mysqld  Ver 8.4.13 for Linux on x86_64 (MySQL Community Server - GPL) (mysql@sha256:32e5836cf9530d670b55a27114f647c7d6bca27efacb87b47f83b41e7362c378)
+caddy:         v2.11.9 h1:bhZtcRKQOq0fuLvEgCdPYvUxXyGn9kzjG4lh2332DTE= (caddy@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0)
+k6:            k6 v2.3.0 (commit/e088784614, go1.27.1, linux/amd64) (grafana/k6@sha256:2dd4756ec6e14e62778916e1eb850108e4b499304c02df56760fa0bdb0fba0b8)
+image daravel: sha256:ea5bef3bc14d02e2c101ce891597340473b239117a8eb7fd0ffbae28c39f5c62
+image laravel-php: sha256:4c5bbfa5215023e65def045c447289877867a3dab2597b45de0dd461d4f07fa8
+image laravel-go: sha256:bc442e5f76ef11b9505c913ed3e4e44a0791bfd5689712c00ad51a1b53348c3b
+image laravel-rust: sha256:dd7fb1780df2c6f6cd65b35cbf548333980c2cdb98c64282ecc24a0da288ae12
+limits:        app 1 core (cpuset 8), 4 GiB; MySQL 2 cores (9-10), 4 GiB, fresh per run; proxy 2 cores (11-12), 2 GiB, fresh per run; k6 2 cores (13-14), 8 GiB; nofile 65536:524288 (k6 65536)
+network:       one internal Docker network, no published ports, plain HTTP

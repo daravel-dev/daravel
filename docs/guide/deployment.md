@@ -693,11 +693,64 @@ dart run bin/dartisan.dart up
 `down` writes `storage/framework/down` in Laravel's format, and running
 servers answer `503 {"message": "Service Unavailable"}` (with `Retry-After`
 and `Refresh` when given) within a second, without a restart. The health
-routes (`/up`, `/up/ready`) and `--except=/path` stay available. Visiting
-`/<secret>` sets a `daravel_maintenance` cookie (HMAC-signed, valid for 12
-hours, as Laravel's) that lets you use the application while it is down.
-With several servers, the file must be on storage they share, or run `down`
-on each.
+routes (`/up`, `/up/ready`) and `--except=/path` stay available; an
+`except` entry matches as in Laravel's maintenance stub, without the
+slashes around it and with `*` for any text (`--except='api/docs/*'`).
+Visiting `/<secret>` sets a `daravel_maintenance` cookie (HMAC-signed,
+valid for 12 hours, as Laravel's) that lets you use the application while
+it is down. A `retry` or `refresh` that Laravel stored as text (`"15"`, or
+an HTTP date for `retry`) is sent too; any other text is not. Laravel's
+`redirect` and `template` are not applied.
+
+`down` and `up` boot the application, in the project's root even when run
+from a directory under it, to find where maintenance mode is kept; if a
+broken deploy stops the boot, delete `storage/framework/down` by hand
+(file driver).
+
+### Several servers
+
+The file is on one machine's disk. With several servers (containers,
+autoscaled instances), keep maintenance mode in a cache store they share,
+as Laravel's `APP_MAINTENANCE_DRIVER=cache` does:
+
+```dotenv
+APP_MAINTENANCE_DRIVER=cache
+APP_MAINTENANCE_STORE=redis   # unset or empty: CACHE_STORE
+```
+
+An unset `APP_MAINTENANCE_STORE` is the default store, `CACHE_STORE`,
+where Laravel's skeleton `config/app.php` falls back to `database`.
+
+`down` on any machine then stores the same payload under Laravel's key,
+`illuminate:foundation:down`, after the store's `CACHE_PREFIX`, with no
+expiry, and every server answers 503 within a second; `up` deletes the
+key. Each server isolate reads the store at most once a second; after
+its first read it reads in the background, so requests do not wait. The
+store must be one the servers share (`redis`, `database`, a `file` store
+on shared storage): `down` and `up` refuse the `memory` and `process`
+stores, which live in the command's own process, and a boot outside
+`APP_ENV=testing` logs a warning for them. An unknown store name fails the
+boot.
+
+If the store cannot be read, a server keeps the state it read last: a
+site that is down stays down and a site that is up stays up. It logs one
+error until a read succeeds again (then a notice). A server that has
+never read the store, one that starts during an outage, answers as down
+(503) until it can: only its health routes stay open, since the
+payload's `except` and secret are not known yet. Laravel's middleware
+reads the store on every request and lets the error fail that request
+instead. `down` and `up` print `Failed to enter maintenance mode: ...`
+(or `disable`) and exit 1 when the store fails, as Laravel's commands do.
+
+A Laravel application sees the same state when both use one Redis with
+the same `REDIS_PREFIX` and `CACHE_PREFIX` (Laravel's `cache.prefix`,
+`laravel-cache-` for an `APP_NAME` of Laravel), and `REDIS_SERIALIZER=php`
+so both read the payload
+([Redis](redis.md#with-laravel-on-the-same-redis)). Do not share a
+`database` cache table and prefix with Laravel for this: Daravel reads
+Laravel's `serialize()` text there as a miss, and Laravel's `unserialize`
+fails on the JSON Daravel writes, so after a Daravel `down` every Laravel
+request fails. Keep a different `CACHE_PREFIX` for each on a shared table.
 
 ## Production checklist
 

@@ -83,6 +83,8 @@ const Set<String> mcpProductionOnlyInTerminal = {
   'db:transfer',
   'db:replicate',
   'queue:flush',
+  'queue:prune-batches',
+  'queue:prune-failed',
   'queue:clear',
   'key:generate',
   'env:decrypt',

@@ -179,7 +179,7 @@ sections:
       - { php: "class UsersExport implements FromQuery, WithHeadings, WithMapping", dart: "final class UsersExport implements FromQuery, WithHeadings, WithMapping", symbol: FromQuery, note: "Laravel Excel 3.1's concerns; a query is read a chunk at a time and the file streamed." }
       - { php: "return Excel::download(new UsersExport, 'users.xlsx')", dart: "return Excel.download(UsersExport(), 'users.xlsx')", symbol: Excel.download }
       - { php: "Excel::store(new UsersExport, 'users.xlsx', 's3')", dart: "await Excel.store(UsersExport(), 'users.xlsx', disk: 's3')", symbol: Excel.store, async: true }
-      - { php: "Excel::import(new UsersImport, $request->file('file'))", dart: "await Excel.import(UsersImport(), (await request.file('file'))!)", symbol: Excel.import, async: true, note: "In one transaction; failures carry the sheet row." }
+      - { php: "Excel::import(new UsersImport, $request->file('file'))", dart: "await Excel.import(UsersImport(), (await request.file('file'))!)", symbol: Excel.import, async: true, note: "In one transaction; failures carry the sheet row. Reads .xlsx, .csv and .tsv: a .xls (BIFF8), which Laravel Excel reads, throws UnsupportedSpreadsheetFormatException." }
       - { php: "class UsersImport implements ToModel, WithHeadingRow, WithValidation", dart: "final class UsersImport with WithHeadingRow implements ToModel, WithValidation", symbol: ToModel }
       - { php: "$e->failures() (Maatwebsite\\Excel\\Validators\\ValidationException)", dart: "e.failures (ExcelValidationException)", symbol: ExcelValidationException }
       - { php: "Excel::toArray(new UsersImport, 'users.xlsx')", dart: "await Excel.toArray('users.xlsx', headingRow: true)", symbol: Excel.toArray, async: true }
@@ -461,6 +461,7 @@ sections:
       - { php: "Horizon::auth(fn ($request) => ...)", dart: "HorizonDashboard.auth((request) => ...)", symbol: HorizonDashboard.auth, note: "daravel_horizon: decides outside APP_ENV=local instead of the viewHorizon gate; a callback that throws denies, logged." }
       - { php: "(none)", dart: "await (Queue.connection() as ReclaimableQueueDriver).reclaim('default', jobId)", symbol: ReclaimableQueueDriver.reclaim, async: true, note: "Daravel-only: a reserved job of a worker known to be gone is available again at once, attempts kept, instead of after retry_after." }
       - { php: "(none)", dart: "worker.reassign(['high', 'default'])", symbol: QueueWorker.reassign, note: "Daravel-only: a running worker polls other queues from its next job on (daravel_horizon auto-scaling)." }
+      - { php: "php artisan queue:prune-batches --hours=48 --unfinished=72 --cancelled=72 / queue:prune-failed --hours=48", dart: "dartisan queue:prune-batches --hours=48 --unfinished=72 --cancelled=72 / queue:prune-failed --hours=48", symbol: DatabaseBatchRepository.prune, note: "Laravel's options, defaults (24 hours), comparisons and output lines; the rows go 1,000 at a time. The hours are whole numbers from 0 to 876000 (100 years), digits only; any other value is a usage error." }
       - { php: "php artisan queue:pause database:default / queue:continue", dart: "dartisan queue:pause database:default / queue:continue", symbol: QueueManager.pause }
       - { php: "public $maxExceptions = 3;", dart: "int? get maxExceptions => 3;", symbol: Job.maxExceptions }
       - { php: "php artisan queue:work --memory=128", dart: "dartisan queue:work --memory=128", symbol: WorkerOptions.memory }
@@ -512,6 +513,8 @@ sections:
       - { php: "(none)", dart: "Http.retry(5, backoff: Http.exponentialBackoff(), jitter: 0.2, honorRetryAfter: true)", symbol: Http.exponentialBackoff, note: "Daravel-only: exponential waits, jitter and Retry-After on 429/503." }
       - { php: "Http::fake([...]) / Http::assertSent(...)", dart: "Http.fake({...}).assertSent(...)", symbol: Http.fake }
       - { php: "php artisan down --secret / up", dart: "dartisan down --secret / up", symbol: PreventRequestsDuringMaintenance, note: "Same storage/framework/down file; bypass cookie daravel_maintenance." }
+      - { php: "APP_MAINTENANCE_DRIVER=cache, APP_MAINTENANCE_STORE=redis", dart: "APP_MAINTENANCE_DRIVER=cache, APP_MAINTENANCE_STORE=redis", symbol: CacheBasedMaintenanceMode, note: "Laravel's payload under illuminate:foundation:down, after CACHE_PREFIX, with no expiry; servers read it at most once a second, in the background after the first read, keep the last state when the store cannot be read, and answer as down before their first read." }
+      - { php: "app()->maintenanceMode()->active()", dart: "await app.maintenanceMode.active()", symbol: Application.maintenanceMode, note: "**async**; FileBasedMaintenanceMode or CacheBasedMaintenanceMode." }
       - { php: "Log::info($message, $context)", dart: "Log.info(message, context)", symbol: Log.info }
       - { php: "Log::withContext([...])", dart: "Log.withContext({...})", symbol: Log.withContext }
       - { php: "config('app.name')", dart: "Config.get<String>('app.name')", symbol: Config.get }

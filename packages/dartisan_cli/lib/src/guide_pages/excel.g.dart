@@ -157,7 +157,13 @@ final class StudentsImport
 void importRoutes(Router router) {
   router.post('/students/import', (request) async {
     final data = await request.validate({
-      'spreadsheet': Rules.required().file().mimes(['xlsx', 'csv']),
+      // mimes reads the content: csv for most comma CSVs, txt for others
+      // (semicolons, tabs, two columns, under three lines), none of these
+      // for a .xls. extensions reads the name.
+      'spreadsheet': Rules.required()
+          .file()
+          .mimes(['xlsx', 'csv', 'txt'])
+          .extensions(['xlsx', 'csv', 'tsv', 'txt']),
     });
     await Excel.import(StudentsImport(1), data.file('spreadsheet'));
     return {'message': 'Imported.'};
@@ -167,8 +173,17 @@ void importRoutes(Router router) {
 <!-- /include -->
 
 The route validates the upload before reading it, as a Laravel
-controller would with `mimes:xlsx,csv`: without a file, or with a file
-of another type, the answer is a 422 on `spreadsheet`.
+controller would: without a file, or with a file whose content or name
+is of another type, the answer is a 422 on `spreadsheet`. `mimes` reads
+the type from the content, as PHP's `finfo` does: a CSV split by commas
+is usually `csv`; one split by semicolons or tabs, or of two columns or
+of fewer than three lines, is plain text (`txt`). The exact rule is
+under [File uploads](validation.md#file-uploads). The rule lists `txt`
+beside `csv`, since `mimes:xlsx,csv` alone refuses such a CSV.
+`extensions` reads the client's file name, so text named `.md` or `.xls`
+is refused too. A `.xls` workbook is refused whatever it is called (see
+[Formats](#formats)). A text file named `.xlsx` passes both rules and
+then fails when read, with a `ZipFormatException`.
 
 `WithHeadingRow` keys each row by the first row's cells, slugged with `_`
 (`Full Name` → `full_name`); an empty heading is keyed by its column index.
@@ -224,6 +239,58 @@ it, and the delimiter is detected among `,`, `;`, tab and `|`.
 A worksheet holds at most 16 384 columns (`A` to `XFD`, `maxColumns`), as
 the format and Excel allow: a cell past `XFD` makes the read fail with a
 `FormatException` instead of padding the row up to it.
+
+### Formats
+
+| File | Read as | Chosen by |
+| :-- | :-- | :-- |
+| `.xlsx` (Excel 2007 and later) | a workbook, every sheet | the name, or `type: ExcelType.xlsx` |
+| `.csv`, `.txt` | CSV | the name, or `type: ExcelType.csv` |
+| `.tsv` | tab-separated values | the name, or `type: ExcelType.tsv` |
+| `.xls`, `.xlt` (Excel 97-2003, BIFF8) | not read | |
+| a workbook with a password to open | not read | |
+| another OLE2 file (`.doc`, `.ppt`) | not read | |
+
+The type follows the name (the upload's client name, the path on the
+disk) unless `type:` says otherwise; bytes need `type:`, and another
+name throws an `ArgumentError`. Before the name, `Excel.import` and
+`Excel.toArray` read the first bytes: an OLE2 compound file, which is
+what Excel 97-2003 saves as `.xls` and what Excel saves when a workbook
+is encrypted with a password, whatever its extension, throws
+`UnsupportedSpreadsheetFormatException`, whatever the name or `type:`
+say. Its `format` is `.xls (Excel 97-2003, BIFF8)` when the file's
+directory has a `Workbook` or `Book` stream, or cannot be read; `a
+password-protected workbook` when it has the `EncryptionInfo` and
+`EncryptedPackage` streams; `an OLE2 compound file that is not an Excel
+workbook` otherwise. A name ending in `.xls` or `.xlt` without `type:`
+throws it as well. No row is read and no transaction is opened.
+`XlsxReader.open` refuses an OLE2 file the same way.
+
+Laravel Excel reads `.xls` (PhpSpreadsheet's `Xls` reader); Daravel
+does not. The exception's `message` names the format found, the formats
+Daravel reads and what to do, for a user or a log:
+
+```text
+Cannot read "posts.xls": it is .xls (Excel 97-2003, BIFF8), which Daravel does not read. Daravel reads .xlsx (Excel 2007 and later), .csv and .tsv (.txt is read as CSV). Open it in Excel and save it as .xlsx (Excel Workbook).
+```
+
+A password-protected workbook says `it is a password-protected
+workbook` and asks to remove the password before saving it as `.xlsx`.
+`e.format` and `e.fileName` hold the parts.
+
+To answer a 422 instead, validate as the route above does:
+
+- `mimes(['xlsx', 'csv', 'txt'])` reads the content, so an OLE2 file (a
+  `.xls`, a password-protected workbook) is refused whatever it is
+  called, renamed `.xlsx` included. Daravel recognises no type in an
+  OLE2 file, so `mimes:xlsx,xls` ported from Laravel refuses a `.xls`
+  too, with the rule's message instead of the exception's.
+- `extensions(['xlsx', 'csv', 'tsv', 'txt'])` reads the client's file
+  name, and refuses text that `mimes` lets through as `txt` when its
+  name says another type: `.md`, or a `.xls` that holds text.
+
+An application that prefers the exception's message can catch it and
+throw `ValidationException.withMessages({'spreadsheet': [e.message]})`.
 
 ## Commands
 

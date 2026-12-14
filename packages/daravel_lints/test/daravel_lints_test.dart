@@ -477,6 +477,53 @@ Future<void> f(String sort) async {
       expect([for (final i in issues) i.line], [9]);
     });
 
+    // whereIn, whereNull and the like take a String, so a typed column is
+    // passed as its name: the same compile-time checked column (#707).
+    test('accepts the name of a typed column (#707)', () {
+      const source = r'''
+Future<void> f(List<int> ids) async {
+  await Post.query()
+      .whereIn(Post.cols.userId.name, ids)
+      .whereNotIn(Post.cols.userId.name, ids)
+      .orWhereIn(Post.cols.userId.name, ids)
+      .whereNull(Post.cols.deletedAt.name)
+      .whereNotNull(Post.cols.publishedAt.name)
+      .orWhereNull(Post.cols.deletedAt.name)
+      .whereIn((Post.cols.userId.name), ids)
+      .whereIn(Post.cols.name.name, ['a'])
+      .get();
+}
+''';
+      expect(lintSource(source, 'lib/app/a.dart', rules: rule), isEmpty);
+    });
+
+    test('accepts the name of a typed column inside the model (#707)', () {
+      const source = r'''
+final class Post extends Model {
+  static ModelQuery<Post> byAuthors(List<int> ids) =>
+      query().whereIn(cols.userId.name, ids).whereNull(cols.deletedAt.name);
+}
+''';
+      expect(
+        lintSource(source, 'lib/app/models/post.dart', rules: rule),
+        isEmpty,
+      );
+    });
+
+    test('still reports a name that is not a typed column (#707)', () {
+      const source = r'''
+Future<void> f(Field field, Author author, List<int> ids) async {
+  await Post.query().whereIn(field.name, ids).get();
+  await Post.query().whereNull(author.profile.name).get();
+  await Post.query().whereIn(Post.cols.userId.label, ids).get();
+  await Post.query().whereIn(Post.columns.userId.name, ids).get();
+  await Post.query().whereIn(author.name.name, ids).get();
+}
+''';
+      final issues = lintSource(source, 'lib/app/a.dart', rules: rule);
+      expect([for (final i in issues) i.line], [2, 3, 4, 5, 6]);
+    });
+
     // The `where` static make:model writes forwards its argument; the
     // rule reports the caller instead.
     test('skips the statics region dartisan writes', () {

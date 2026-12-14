@@ -217,9 +217,11 @@ String? _activeKind(String mimeType) {
 }
 
 /// Whether the content check read [mimeType] as text it cannot tell
-/// JavaScript from: plain text, JSON, or nothing.
+/// JavaScript from: plain text, CSV (`foo(a, b, c);` on three lines is CSV
+/// to it), JSON, or nothing.
 bool _isText(String mimeType) => const {
   'text/plain',
+  'text/csv',
   'application/json',
   'application/x-empty',
 }.contains(mimeType);
