@@ -5,10 +5,12 @@ import 'dart:io' show SecurityContext, stderr;
 import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
-import 'package:mysql_dart/exception.dart';
-import 'package:mysql_dart/mysql_dart.dart' as my;
 
-/// MySQL and MariaDB driver (ADR-019), on the pure Dart `mysql_dart` client.
+import 'wire/exception.dart';
+import 'wire/mysql_dart.dart' as my;
+
+/// MySQL and MariaDB driver (ADR-019), on the pure Dart `mysql_dart` client
+/// (4.0.1, vendored into this package since 1.29.0).
 ///
 /// Register it in `bootstrap/app.dart`:
 ///

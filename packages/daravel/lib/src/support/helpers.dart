@@ -13,9 +13,15 @@ import '../logging/logger.dart';
 /// The current time from [Clock] (frozen by `freezeTime()` in tests).
 DateTime now() => Clock.now();
 
-/// Today at midnight, local time ([Clock] aware).
+/// Today at midnight, local time ([Clock] aware): the process-local date
+/// of [Clock.now]'s instant, whatever zone the clock was frozen in
+/// (Laravel's `today()` reads the default zone the same way).
 DateTime today() {
-  final current = Clock.now();
+  // `toLocal()` of a `TZDateTime` (`Clock.nowIn`) would answer
+  // package:timezone's local zone, and a UTC time's fields its UTC date.
+  final current = DateTime.fromMicrosecondsSinceEpoch(
+    Clock.now().microsecondsSinceEpoch,
+  );
   return DateTime(current.year, current.month, current.day);
 }
 

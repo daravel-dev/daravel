@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/teobiefy.md`.
 const String pageIdTeobiefy =
-    r'''<!-- source: teobiefy.md sha256:d8591897f39d -->
+    r'''<!-- source: teobiefy.md sha256:ef70788f98f4 -->
 # Teobiefy
 
 `daravel_teobiefy` berbicara dengan protokol payload terenkripsi teobiefy
@@ -22,9 +22,9 @@ Protokolnya, seperti yang diimplementasikan aplikasi Laravel:
 2. **Request.** Body `{"data_enc": ..., "nonce": ...}` (ChaCha20-Poly1305
    IETF, base64) dengan header `X-Session-Id` didekripsi, lalu objek JSON-nya
    digabungkan ke input request.
-3. **Response.** Field `data` dari jawaban JSON di-encode, dibungkus frame
-   zstd, disegel dengan kunci `tx` sesi, lalu diganti dengan `data_enc` dan
-   `nonce`.
+3. **Response.** Field `data` dari jawaban JSON di-encode, dikompresi ke
+   frame zstd, disegel dengan kunci `tx` sesi, lalu diganti dengan
+   `data_enc` dan `nonce`.
 
 ```bash
 dart pub add daravel_teobiefy
@@ -66,6 +66,7 @@ LIBSODIUM_PAYLOAD_V2_ENABLED=false    # true: seal the zstd bytes, enc_v: 2
 LIBSODIUM_LEGACY_KEY_ENABLED=false    # the old static key; keep it false
 LIBSODIUM_LEGACY_KEY=
 LIBSODIUM_STRICT_PAYLOAD=false        # true: only the decrypted payload reaches the handler
+TEOBIEFY_ZSTD=compressed              # stored: zstd frames of stored blocks, as up to 1.28
 ```
 
 `LIBSODIUM_STRICT_PAYLOAD=true` membuang key polos yang dikirim di samping
@@ -135,16 +136,35 @@ menambahkan `enc_v: 2`; client mengenalinya dari magic number zstd setelah
 dekripsi. Aktifkan hanya setelah semua client mendukungnya, sama seperti di
 Laravel.
 
-Response berupa frame zstd dengan blok tersimpan (stored): semua decoder
-zstd bisa membacanya (sudah dicek dengan `zstd` referensi), dan tidak butuh
-library native, tetapi ukurannya tidak lebih kecil dari JSON-nya.
+Response berupa frame zstd terkompresi, seperti yang ditulis
+`zstd_compress` di sisi PHP, oleh kompresor murni Dart: tidak butuh library
+native. Untuk JSON hasilnya kira-kira sekecil `zstd -3` (jawaban ujian
+sintetis 308 003 byte menjadi 26 977, sedangkan `zstd -3` menulis 27 889
+tanpa checksum 4 byte-nya), dan blok yang tidak mengecil disimpan apa
+adanya. Semua decoder zstd bisa membacanya (sudah dicek dengan `zstd -t` dan
+`zstd -d` referensi). Frame
+sampai 1 MiB berupa single segment, dengan window seukuran isinya; frame
+yang lebih besar menyatakan window 1 MiB, sehingga decoder yang membatasi
+window-nya (`zstd -d --memory=1MB` membaca semuanya) tidak butuh lebih dari
+itu.
+
+`TEOBIEFY_ZSTD=stored` mengembalikan frame versi 1.28 dan sebelumnya: hanya
+blok tersimpan (stored), sebesar JSON-nya, untuk client yang tidak bisa
+membaca frame terkompresi. Semua decoder zstd membaca keduanya, jadi client
+aplikasi Laravel tidak perlu diubah; nilai lain memunculkan peringatan di
+`dartisan doctor` dan tetap mengompresi. Pengaturan yang sama berlaku untuk
+profil `compressed` di bawah. Encoder yang diberikan aplikasi (`zstdEncoder`,
+berikut ini) dipakai apa pun nilai `TEOBIEFY_ZSTD`.
 
 ### Encoder zstd
 
 `zstdEncoder` mengganti fungsi yang menulis frame tersebut, sehingga aplikasi
-bisa mengompresi dengan encoder-nya sendiri (misalnya libzstd lewat FFI) tanpa
-mem-fork package ini. `withTeobiefy` dan `withTeobiefyProfiles` sama-sama
-menerimanya; default keduanya `TeobiefyCrypto.zstdFrame`.
+bisa mengompresi dengan encoder-nya sendiri (misalnya libzstd lewat FFI, untuk
+level lain atau kecepatan lebih) tanpa mem-fork package ini. `withTeobiefy`
+dan `withTeobiefyProfiles` sama-sama menerimanya. Tanpanya keduanya memakai
+penulis bawaan: `TeobiefyCrypto.zstdFrame`, atau
+`TeobiefyCrypto.zstdStoredFrame` bila `TEOBIEFY_ZSTD=stored`. Dengannya,
+encoder itu dipakai apa pun nilai `TEOBIEFY_ZSTD`.
 
 <!-- include: packages/daravel_teobiefy/test/guide_examples_test.dart#teobiefy-zstd-encoder -->
 ```dart
@@ -160,7 +180,7 @@ ApplicationBuilder withCompressedPayloads(ApplicationBuilder app) => app
 
 Encoder-nya bertipe `TeobiefyZstdEncoder`, `FutureOr<Uint8List>
 Function(Uint8List data)`. Ia menerima byte yang sebaliknya akan di-frame oleh
-`TeobiefyCrypto.zstdFrame`: di middleware `teobiefy` berupa JSON dari `data`
+penulis bawaan: di middleware `teobiefy` berupa JSON dari `data`
 response; di profil `compressed` berupa JSON dari `data`, atau, dengan
 `TEOBIEFY_REPLAY_PROTECTION` dan profil `compressed_signed` atau
 `compressed_encrypted`, envelope replay (`ts`, `rnonce`, `payload`) yang
@@ -180,7 +200,8 @@ isolate lain sebaiknya memasang timeout sendiri.
 
 Jika encoder melempar exception, future-nya gagal, atau output-nya tidak
 diawali magic number tersebut (JSON mentah, list kosong), response tersebut
-di-frame oleh `TeobiefyCrypto.zstdFrame`, sehingga library native yang rusak
+di-frame oleh penulis bawaan, yaitu yang dipilih `TEOBIEFY_ZSTD` (`zstdFrame`,
+atau `zstdStoredFrame` bila `stored`), sehingga library native yang rusak
 tidak menjatuhkan response. Sebuah warning dicatat pada kegagalan pertama,
 sekali untuk masing-masing dari dua jalur sebuah aplikasi (middleware
 `teobiefy` dan profil) dan di setiap worker isolate; warning itu hanya
@@ -407,9 +428,11 @@ dan `RequestProfile`. Profilnya adalah `plain`, `compressed`, `encrypted`,
 `TEOBIEFY_SIGNING_ACTIVE_KID`, dan `TEOBIEFY_REPLAY_PROTECTION` tetap memakai
 nama yang sama.
 
-Response berupa frame Zstandard dengan raw block: semua decoder bisa membacanya,
-tetapi ukurannya tidak mengecil, kecuali `withTeobiefyProfiles(zstdEncoder:)`
-diberi encoder yang mengompresi ([Encoder zstd](#encoder-zstd)). Request boleh memakai frame apa pun yang ditulis
-`ext-zstd` atau library mobile; dictionary ditolak. Decoder-nya murni Dart,
-sehingga server tidak membutuhkan library Zstandard native.
+Response berupa frame Zstandard terkompresi, atau frame dengan raw block bila
+`TEOBIEFY_ZSTD=stored`: semua decoder membaca keduanya. Encoder yang diberikan
+ke `withTeobiefyProfiles(zstdEncoder:)` menulisnya sebagai gantinya, apa pun
+nilai `TEOBIEFY_ZSTD` ([Encoder zstd](#encoder-zstd)). Request boleh memakai
+frame apa pun yang ditulis `ext-zstd` atau library mobile; dictionary
+ditolak. Decoder-nya murni Dart, sehingga server tidak membutuhkan library
+Zstandard native.
 ''';

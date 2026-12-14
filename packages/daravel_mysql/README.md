@@ -5,7 +5,8 @@
 English · [Bahasa Indonesia](https://github.com/daravel-dev/daravel/blob/main/packages/daravel_mysql/README.id.md)
 
 MySQL and MariaDB driver for [Daravel](https://pub.dev/packages/daravel),
-on the pure Dart [`mysql_dart`](https://pub.dev/packages/mysql_dart) client.
+on the pure Dart wire client of [`mysql_dart`](https://pub.dev/packages/mysql_dart)
+4.0.1, which it carries in its own code since 1.29.0.
 With it, a Daravel application can share a MySQL database with a Laravel
 application: the framework tables, Sanctum tokens and query results match
 Laravel 12's.
@@ -51,7 +52,10 @@ Documentation: <https://github.com/daravel-dev/daravel/blob/main/docs/guide/data
 
 ## License and trademarks
 
-MIT. "Laravel" is a trademark of Laravel Holdings Inc.; "Dart" is a
+MIT. The wire client in `lib/src/wire/` comes from mysql_dart (MIT) and
+zim32/mysql.dart (BSD): see
+[THIRD_PARTY_NOTICES.md](https://github.com/daravel-dev/daravel/blob/main/packages/daravel_mysql/THIRD_PARTY_NOTICES.md).
+"Laravel" is a trademark of Laravel Holdings Inc.; "Dart" is a
 trademark of Google LLC; MySQL is a trademark of Oracle; MariaDB is a
 trademark of MariaDB plc. Daravel is an independent project, not affiliated
 with or endorsed by any of them.

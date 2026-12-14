@@ -3,7 +3,6 @@ library;
 
 import 'dart:io';
 
-import 'package:mysql_dart/exception.dart';
 import 'package:daravel/daravel.dart' show NulInSqlException;
 import 'package:daravel_mysql/daravel_mysql.dart';
 import 'package:test/test.dart';

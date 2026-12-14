@@ -81,6 +81,14 @@ post.createdAt.diffForHumans(locale: 'id'); // 5 menit yang lalu
   `.999999`), `daysInMonth`, `isWeekend`, `isWeekday`, `isSameDay`,
   `isSameMonth`, `isSameYear` and `isBetween(start, end, inclusive:)`.
 - Everything reads `Clock`, so `freezeTime()` and `travel()` apply.
+- `isToday` is Carbon's: a date is today when its day is today in its own
+  zone, so a UTC date is compared with today in UTC, a `Clock.nowIn(zone)`
+  time with today in that zone, and a local date with today in the
+  process's zone; `diffForHumans` reads now (or `other:`) in the date's
+  zone the same way. `today()` is midnight of the process-local date. A
+  frozen clock counts by its instant, whatever zone it was frozen in: after
+  `Clock.travelTo(Clock.nowIn('Asia/Tokyo'))`, `today()` is the same as
+  after `Clock.travelTo` the same instant in UTC.
 - `diffForHumans` is Carbon's: the largest whole calendar unit (`4 weeks
   ago`, then `1 month ago` from the same day of the previous month),
   `from now` for the future, `before`/`after` with `other:`, in English or

@@ -1,0 +1,8 @@
+### Fixed
+
+- `isToday` compares a date with today in its own zone, as Carbon's `isToday()` does: a `Clock.nowIn(zone)` time (a `TZDateTime`) was compared with today in the process's zone, so `Clock.nowIn('Asia/Tokyo').isToday` could be `false`, and while the clock was frozen at a `Clock.nowIn` time a local date was compared with today in UTC (package:timezone's local zone). `today()` is midnight of the process-local date of the clock's instant: with the clock frozen at a UTC time or a `Clock.nowIn` time it was midnight of that time's own date, a day off from the process-local date when the two differ. (#738)
+- `diffForHumans` reads now (or `other:`) in the date's own zone by its instant, as `isToday` does: with the clock frozen at a `Clock.nowIn` time, `2.hours.ago.diffForHumans()` could say `11 months ago` and a local date two hours back `6 hours ago`, and a `Clock.nowIn` time was measured against the process's wall clock, hours off. (#738)
+
+### Upgrade notes
+
+- `isToday` of a `Clock.nowIn` time (a `TZDateTime`) now compares it with today in its own zone, with a frozen clock or a live one: in a process in New York at 22:00, `Clock.nowIn('Asia/Tokyo').isToday` was `false` and is now `true`. `diffForHumans` of a `TZDateTime` likewise counts from now in its zone. With the clock frozen at a UTC time, `today()` is now midnight of the process-local date of that instant, not of its UTC date; with the clock frozen at a `Clock.nowIn` time, `today()` no longer takes that time's own date, and `isToday` and `diffForHumans` of a local date no longer read the instant in UTC (package:timezone's local zone): all three use the process-local date and wall clock of the instant. (#738)
