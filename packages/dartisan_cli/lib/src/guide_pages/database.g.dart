@@ -1264,7 +1264,8 @@ the builder, the ORM, raw SQL and migrations, with its SQL, bindings,
 duration and connection. `query.poolWait` is the time it waited for a
 connection, apart from `query.time`: a high value means the pool is too small,
 not that the database is slow. It is zero inside a transaction, which holds its
-connection, and on SQLite. For example, to log slow queries:
+connection, and on SQLite; `query.poolWaitMeasured` is true only when a pooled
+driver measured it. For example, to log slow queries:
 
 ```dart
 DB.listen((query) {

@@ -406,8 +406,10 @@ final class ServeCommand extends DaravelCommand {
       ..addOption(
         'max-queue-delay',
         help:
-            'Event-loop lag, like 200ms, above which a worker answers 503 '
-            '(default: HTTP_MAX_QUEUE_DELAY, 0 for no limit).',
+            'Queue delay, like 500ms, above which a worker answers 503: '
+            'event-loop lag, or a standing wait for a pooled database '
+            'connection (default: HTTP_MAX_QUEUE_DELAY, else 500ms in '
+            'production; 0 or off for no limit).',
       )
       ..addFlag(
         'watch',
@@ -495,12 +497,15 @@ final class ServeCommand extends DaravelCommand {
     Duration? maxQueueDelay;
     if (maxQueueDelayValue != null) {
       try {
-        maxQueueDelay = Env.fromMap({
-          'HTTP_MAX_QUEUE_DELAY': maxQueueDelayValue,
-        }).duration('HTTP_MAX_QUEUE_DELAY');
+        // `0` and `off` give Duration.zero: no limit, even in production
+        // and when the .env sets one.
+        maxQueueDelay =
+            ServeOptions.parseMaxQueueDelay(maxQueueDelayValue) ??
+            Duration.zero;
       } on EnvException {
         usageException(
-          '--max-queue-delay must be a duration like 200ms or 1s, or 0.',
+          '--max-queue-delay must be a duration like 200ms or 1s, or 0 or '
+          'off.',
         );
       }
     }

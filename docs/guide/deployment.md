@@ -400,9 +400,45 @@ once. Two per-worker limits refuse a request at once instead, with
 middleware or a request scope run. A body-less request keeps its keep-alive
 connection; one whose body was not read has it closed. The health
 probes (`/up`, `/up/ready`) are never refused, so a worker under load is not
-restarted for being busy. Both are off (`0`) by default; projects
-created by `dartisan new` set `HTTP_MAX_QUEUE_DELAY=200ms` in their
-`.env.example`.
+restarted for being busy, and neither is `/metrics` when it is served
+(`METRICS_ENABLED`), so the refusals can be scraped while they happen.
+Nor is a broadcast another server publishes through this one's Reverb API
+(`POST /apps/{id}/events` and `/batch_events`): its sender would fail with
+it.
+
+`HTTP_MAX_QUEUE_DELAY` is `500ms` in production (`APP_ENV=production`, or
+`APP_ENV` unset) when it is not set or is empty, and off elsewhere, so a
+debugger paused on a breakpoint does not shed the requests behind it.
+`HTTP_MAX_IN_FLIGHT` is off unless set. An explicit value always wins, in
+every environment: `HTTP_MAX_QUEUE_DELAY=0` or `off` (`serve
+--max-queue-delay=off`) turns the limit off, and any other duration sets it.
+Projects created by `dartisan new` leave it unset (a commented
+`# HTTP_MAX_QUEUE_DELAY=500ms` in `.env.example`), so the default applies.
+Code that builds `ServeOptions` with its constructor (tests,
+`daravel_test`) gets no limit unless it names one; the default is
+`ServeOptions.fromEnv`'s, which `serve` uses.
+
+What the default does, measured with `bench/chirper-run` (Laravel's Chirper
+API on one core with MySQL 8.4 and its pool of 10, behind the gzip proxy,
+k6 ramping from 1 to 600 requests a second over 3 minutes; two runs each
+and a third of the default with the two-interval rule, on a shared
+machine). The worker saturated at about 260 requests a second.
+Over the last 90 seconds (300 to 600 offered a second):
+
+| | no limit (`HTTP_MAX_QUEUE_DELAY=0`) | default (500 ms) | `200ms` (one run) |
+| --- | --- | --- | --- |
+| answered `200` a second | 39, 46 | 213, 219, 225 | 219 |
+| p50 / p99 of those, ms | 3 084 / 4 907, 3 015 / 4 940 | 1 246 / 1 974, 1 253 / 2 084, 1 386 / 2 187 | 630 / 1 344 |
+| other answers | k6 timeouts (5 s) and proxy `502`s | `503` only | `503` only |
+| highest memory, MiB | 352, 355 | 189, 195, 206 | 74 |
+
+Below saturation the runs did not differ (no refusal, p99 28-31 ms, 4.8-5.0
+ms of CPU a request). With bursts of 100 and of 200 requests sent at once
+every 15 seconds on top of 100 a second (the burst of 200 took about 1.3 s
+to clear), the default refused none; `200ms` refused 202 and 172 requests in
+two runs with bursts of 200. A lower limit gives faster answers under
+overload and refuses sooner in a burst: set it when that is the trade you
+want.
 
 - `HTTP_MAX_IN_FLIGHT=N` (`serve --max-in-flight=N`) caps the requests one
   worker handles at the same time. A slot is held until the response is
@@ -412,14 +448,33 @@ created by `dartisan new` set `HTTP_MAX_QUEUE_DELAY=200ms` in their
   synchronous work: a handler that only touches SQLite or the CPU finishes
   inside one event-loop turn, so a second request is never in flight next
   to it, however long the queue in front of the worker grows.
-- `HTTP_MAX_QUEUE_DELAY=200ms` (`serve --max-queue-delay=200ms`) refuses
+- `HTTP_MAX_QUEUE_DELAY=500ms` (`serve --max-queue-delay=500ms`) refuses
   requests while the worker's event loop runs more than that late. A timer
   ticks every 5 ms and measures its own delay, smoothed over a few ticks;
-  that delay is how long a request has been waiting in the socket and
-  event queues before the engine sees it, whatever the handler does. This
-  is the limit that sees CPU-bound or SQLite work, which the in-flight
-  limit cannot; measure its effect under your own load (`bench/` scenario
-  12). Under a supervisor each worker measures its own loop.
+  that delay is how long a request waits in the event queue once `dart:io`
+  has accepted its connection, whatever the handler does. Time in the
+  kernel's accept backlog is not seen: `dart:io` accepts the connections of
+  a burst a few at a time, one batch per loop turn, so a burst of new
+  connections can wait longer than the limit without any being refused, as
+  in the bursts above (the burst of 200 took about 1.3 s to clear, and the
+  default refused none). This is the limit that sees CPU-bound or SQLite
+  work, which the in-flight limit cannot. It also refuses while queries wait
+  that long for a pooled database connection (PostgreSQL, MySQL, MariaDB): a
+  worker whose handlers wait on the database keeps every request in flight
+  while it waits for one of `DB_POOL_SIZE` connections, and its event loop
+  does not fall behind, so that queue is measured where it forms. As CoDel
+  does, the waits are read over 100 ms intervals. The pool has a standing
+  queue when even the shortest wait was over the limit in two intervals in a
+  row, each with at least two waits. One query that got its connection
+  sooner means there is no such queue. So does one slow checkout alone, such
+  as a connection the pool had to open again: the wait includes the connect.
+  Only waits a pooled driver measured count; SQLite has no pool and reports
+  none. Below about 20 checkouts a second per worker the pool-wait signal is
+  not used (an interval needs at least two waits); set `HTTP_MAX_IN_FLIGHT`
+  to bound that case. Measure its effect under your own load (`bench/`
+  scenario 12). Under a supervisor each worker measures its own loop and
+  pools, and with `APP_PROCESSES` each process reads the same setting for
+  its own workers: the limit is per worker, never added up.
 
 Workers share the port with `shared: true`, so the kernel spreads
 *connections*, not requests, over them: one worker can be full while
@@ -440,9 +495,10 @@ Pick the values from a load test (scenario 12 of `bench/` runs one at a
 fixed arrival rate above capacity):
 `HTTP_MAX_QUEUE_DELAY` is the queueing delay you are willing to add to a
 response, and `HTTP_MAX_IN_FLIGHT` is about 2–4× `DB_POOL_SIZE` for a
-worker doing database work. For an application on PostgreSQL the in-flight
-limit is the one that bounds latency, since a worker waiting on the
-database does not lag; `HTTP_MAX_QUEUE_DELAY` catches CPU-bound work. Refusals
+worker doing database work. `HTTP_MAX_QUEUE_DELAY` sees both a loop that
+falls behind and queries that wait for a pooled connection, without
+tuning to the pool or the hardware; the in-flight limit also bounds
+requests that wait on something else (Redis, an HTTP API). Refusals
 are counted in `http_requests_shed_total{worker="..."}` on `/metrics` (one
 series per worker, as `http_requests_in_flight`) and logged as a
 warning at most once a second, naming the limit that was hit; a steady

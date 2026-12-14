@@ -100,6 +100,7 @@ final class QueryExecuted {
     required this.time,
     required this.connectionName,
     this.poolWait = Duration.zero,
+    this.poolWaitMeasured = false,
   });
 
   /// The SQL, with placeholders.
@@ -118,6 +119,11 @@ final class QueryExecuted {
   /// which holds its connection, and on SQLite. A high value with a low
   /// [time] means the pool is too small, not that the database is slow.
   final Duration poolWait;
+
+  /// Whether a pooled driver measured [poolWait]. False inside a
+  /// transaction and on a driver without a pool (SQLite), where [poolWait]
+  /// is zero without having waited for anything.
+  final bool poolWaitMeasured;
 
   @override
   String toString() =>
@@ -145,10 +151,15 @@ final class DbTransactionBeginning extends TransactionEvent {
     super.connectionName,
     super.depth, {
     this.poolWait = Duration.zero,
+    this.poolWaitMeasured = false,
   });
 
   /// The wait for a connection; zero for a savepoint, which has one.
   final Duration poolWait;
+
+  /// Whether a pooled driver measured [poolWait]. False for a savepoint
+  /// and on a driver without a pool (SQLite).
+  final bool poolWaitMeasured;
 }
 
 /// A transaction or savepoint committed.
@@ -185,8 +196,20 @@ final class PoolWaitProbe {
   /// The probe of the running query, if any.
   static PoolWaitProbe? get current => Zone.current[_key] as PoolWaitProbe?;
 
+  Duration _waited = Duration.zero;
+  bool _measured = false;
+
   /// The time the query waited for a pooled connection.
-  Duration waited = Duration.zero;
+  Duration get waited => _waited;
+
+  /// Set by the driver once it has the connection.
+  set waited(Duration value) {
+    _waited = value;
+    _measured = true;
+  }
+
+  /// Whether a driver set [waited]: one without a pool never does.
+  bool get measured => _measured;
 
   /// Runs [body] with this probe in its zone.
   Future<T> run<T>(Future<T> Function() body) =>
@@ -226,6 +249,7 @@ final class ListeningQueryExecutor
       time: watch.elapsed - probe.waited,
       connectionName: connectionName,
       poolWait: probe.waited,
+      poolWaitMeasured: probe.measured,
     );
     for (final listener in List.of(listeners)) {
       listener(event);

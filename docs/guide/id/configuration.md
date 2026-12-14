@@ -1,4 +1,4 @@
-<!-- source: configuration.md sha256:248acbb72b9d -->
+<!-- source: configuration.md sha256:36e2caf53a24 -->
 # Konfigurasi
 
 ## File environment
@@ -176,7 +176,7 @@ setelah boot.
 | `HTTP_MULTIPART_MAX_FIELD_BYTES` | `1048576` (1 MiB) | Nilai satu field; `413` di atasnya. `0` untuk tanpa batas |
 | `HTTP_MULTIPART_MAX_PART_HEADER_BYTES` | `16384` (16 KiB) | Blok header satu part, seperti busboy; `400` di atasnya, sebelum di-buffer. `0` untuk tanpa batas |
 | `HTTP_MULTIPART_MAX_PART_HEADERS` | `100` | Baris header satu part; `400` di atasnya. `0` untuk tanpa batas |
-| `HTTP_MAX_QUEUE_DELAY`, `HTTP_MAX_IN_FLIGHT` | mati (`200ms` di proyek baru), mati | [Load shedding](deployment.md#load-shedding): `503` selama event loop worker terlambat sebanyak ini, atau di atas sekian request sekaligus |
+| `HTTP_MAX_QUEUE_DELAY`, `HTTP_MAX_IN_FLIGHT` | `500ms` di production, mati di tempat lain (`0` atau `off` mematikannya), mati | [Load shedding](deployment.md#load-shedding): `503` selama event loop worker terlambat sebanyak ini atau query-nya terus menunggu selama ini untuk koneksi database dari pool, atau di atas sekian request sekaligus |
 | `SERVER_EMBED_QUEUE`, `SERVER_EMBED_SCHEDULER` | `false` | Queue worker dan scheduler di dalam proses server |
 
 `dartisan doctor` mengecek konfigurasi dan koneksi database;
