@@ -729,8 +729,13 @@ final class MemoryQueue
 }
 
 /// Laravel-compatible `jobs` table (scope `cluster`). Reservation is an
-/// optimistic `UPDATE … WHERE reserved_at IS NULL`, so several workers
-/// never process the same row twice.
+/// optimistic `UPDATE … WHERE reserved_at IS NULL` (or the stale
+/// `reserved_at` read) that also compares the `attempts` read and, for a
+/// waiting row, `available_at <= now`, so two workers never hold the same
+/// reservation, and a row released since the read is not claimed with
+/// stale attempts or before its delay. Laravel reads the row inside a
+/// transaction with a row lock where the database has one (`SKIP LOCKED`
+/// where supported); on SQLite the transaction alone serialises it.
 final class DatabaseQueue
     implements
         WakeableQueueDriver,
@@ -1100,11 +1105,21 @@ final class DatabaseQueue
       final previousReserved = row['reserved_at'];
       final int claimed;
       try {
+        // The claim compares what this worker read (#766): a row another
+        // worker reserved, ran and released since then (`release` keeps
+        // `attempts`, clears `reserved_at` and sets `available_at`) has
+        // other `attempts` or, at [_maxAttempts] where they no longer
+        // grow, an `available_at` not due yet when released with a delay;
+        // it is passed over as one taken first. A stale reservation read
+        // must still be the same one: its `reserved_at`, and its
+        // `attempts` for a worker whose clock is behind that reserved the
+        // row again at that same second.
         claimed = await _query()
             .where('id', id)
+            .where('attempts', attempts)
             .where((QueryBuilder q) {
               if (previousReserved == null) {
-                q.whereNull('reserved_at');
+                q.whereNull('reserved_at').where('available_at', '<=', now);
               } else {
                 q.where('reserved_at', previousReserved);
               }
