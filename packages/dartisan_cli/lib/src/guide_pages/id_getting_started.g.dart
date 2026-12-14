@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/getting-started.md`.
 const String pageIdGettingStarted =
-    r'''<!-- source: getting-started.md sha256:4ea99d97868c -->
+    r'''<!-- source: getting-started.md sha256:0e8fbca53f82 -->
 # Memulai
 
 > [!TIP]
@@ -246,12 +246,14 @@ Beberapa API untuk sekarang hanya menerima string:
   untuk `increment` dan `decrement` (`name` sebuah token adalah string-nya:
   `post.increment(Post.cols.views.name)`).
 - **Pada query model:** kolom untuk `whereIn`, `whereNotIn`, `whereNull`,
-  `whereNotNull`, `whereBetween`, `whereColumn`, `whereLike`, dan
-  `whereDate`/`whereYear`/`whereMonth`/`whereDay`. Untuk lima yang pertama,
-  berikan kondisi bertipe ke `where` sebagai gantinya: `inValues`,
-  `notInValues`, `isNull()`, `isNotNull()`, dan `between`. Kolom untuk
-  `selectVector`, `orderByVectorDistance`, dan `whereVectorSimilarTo` juga
-  berupa string.
+  `whereNotNull`, `whereBetween`, `whereNotBetween`, `whereColumn`,
+  `whereLike`, `whereDate`/`whereYear`/`whereMonth`/`whereDay`,
+  `whereJsonContains`, dan `whereJsonLength`, kolom-kolom untuk `whereAny`,
+  `whereAll`, dan `whereNone`, serta kolom bentuk `or…` dari semuanya.
+  Untuk enam yang pertama, berikan kondisi bertipe ke `where` (atau
+  `orWhere`) sebagai gantinya: `inValues`, `notInValues`, `isNull()`,
+  `isNotNull()`, `between`, dan `notBetween`. Kolom untuk `selectVector`,
+  `orderByVectorDistance`, dan `whereVectorSimilarTo` juga berupa string.
 - **Query `DB.table(...)`** tidak punya model, jadi tidak punya `cols`:
   kolomnya berupa string, seperti di Laravel.
 - **Middleware yang didaftarkan paket** (`role`, `permission`, `session`,
