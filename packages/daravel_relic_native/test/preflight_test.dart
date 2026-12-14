@@ -16,11 +16,13 @@ void main() {
     String? glibc = '2.39',
     String? cpu = x64Flags,
     Set<int> windows = const {windowsAvx, windowsArmCrypto},
+    Map<String, int> macos = const {macosAvx: 1, macosAes: 1},
   }) => relicUnavailableReason(
     abi: abi,
     glibcVersion: () => glibc,
     cpuInfo: () => cpu,
     windowsFeature: windows.contains,
+    macosFeature: (name) => macos[name],
   );
 
   test('a Linux x64 or arm64 machine with glibc 2.28 or later and the '
@@ -43,7 +45,13 @@ void main() {
     expect(reason(abi: Abi.windowsArm64, glibc: null, cpu: ''), isNull);
     expect(
       reason(abi: Abi.windowsX64, windows: const {windowsArmCrypto}),
-      startsWith('this CPU lacks AVX,'),
+      allOf(
+        startsWith('Windows reports no AVX,'),
+        contains(
+          'The AVX check needs Windows 10 2004 or later; older Windows '
+          'falls back to dart:io.',
+        ),
+      ),
     );
     expect(
       reason(abi: Abi.windowsArm64, windows: const {windowsAvx}),
@@ -51,14 +59,29 @@ void main() {
     );
   });
 
-  test('macOS: nothing to check before loading', () {
-    for (final abi in [Abi.macosArm64, Abi.macosX64]) {
-      expect(
-        reason(abi: abi, glibc: null, cpu: ''),
-        isNull,
-        reason: '$abi',
-      );
-    }
+  test('macOS on arm64: nothing to check before loading', () {
+    expect(
+      reason(abi: Abi.macosArm64, glibc: null, cpu: '', macos: const {}),
+      isNull,
+    );
+  });
+
+  test('macOS on x64 asks sysctl for AVX and, where it exists, AES, so '
+      'Rosetta 2 without AVX falls back', () {
+    expect(reason(abi: Abi.macosX64), isNull);
+    expect(reason(abi: Abi.macosX64, macos: const {macosAvx: 1}), isNull);
+    expect(
+      reason(abi: Abi.macosX64, macos: const {macosAvx: 0, macosAes: 1}),
+      startsWith('this CPU lacks AVX ('),
+    );
+    expect(
+      reason(abi: Abi.macosX64, macos: const {macosAes: 1}),
+      startsWith('this CPU lacks AVX ('),
+    );
+    expect(
+      reason(abi: Abi.macosX64, macos: const {macosAvx: 1, macosAes: 0}),
+      startsWith('this CPU lacks AES ('),
+    );
   });
 
   test('musl (no glibc) and an older glibc', () {
