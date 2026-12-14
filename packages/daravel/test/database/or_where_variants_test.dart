@@ -212,8 +212,10 @@ void orWhereVariantTests(DatabaseOpener open) {
       name: 'orWhereLike',
       table: (q) => q.orWhereLike('title', 'C%'),
       model: (q) => q.orWhereLike('title', 'C%'),
-      sql: 'LOWER("title") LIKE ?',
-      bindings: ['c%'],
+      // Plain LIKE with the pattern as given on SQLite, as Laravel 12
+      // (#755).
+      sql: '"title" LIKE ?',
+      bindings: ['C%'],
       rows: ['a', 'c', 'c-trashed'],
       live: ['a', 'c'],
     ),
@@ -231,8 +233,8 @@ void orWhereVariantTests(DatabaseOpener open) {
       name: 'orWhereNotLike',
       table: (q) => q.orWhereNotLike('title', '%B%'),
       model: (q) => q.orWhereNotLike('title', '%B%'),
-      sql: 'LOWER("title") NOT LIKE ?',
-      bindings: ['%b%'],
+      sql: '"title" NOT LIKE ?',
+      bindings: ['%B%'],
       rows: ['a', 'c', 'c-trashed'],
       live: ['a', 'c'],
     ),
