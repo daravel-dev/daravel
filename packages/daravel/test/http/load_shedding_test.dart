@@ -261,6 +261,8 @@ void main() {
     ('Chunked', ''),
     ('gzip, chunked', ''),
     // dart:io keeps the Content-Length and still reads a chunked body.
+    // A Content-Length next to chunked is refused as malformed framing
+    // (400) before it can be shed.
     ('Chunked', 'Content-Length: 0\r\n'),
   ]) {
     test('a refused request with an unfinished body sent with '
@@ -274,10 +276,16 @@ void main() {
           'POST /fast HTTP/1.1\r\nHost: x\r\n$length'
           'Transfer-Encoding: $encoding\r\n\r\n5\r\nhello\r\n';
       final (text, closed) = await onOneConnection([unfinished]);
-      expect(text, startsWith('HTTP/1.1 503'), reason: text);
-      expect(text, contains('retry-after: 1'), reason: text);
-      expect(text, contains('content-type: application/json'), reason: text);
-      expect(text, contains('cache-control: no-store'), reason: text);
+      expect(
+        text,
+        startsWith(length.isEmpty ? 'HTTP/1.1 503' : 'HTTP/1.1 400'),
+        reason: text,
+      );
+      if (length.isEmpty) {
+        expect(text, contains('retry-after: 1'), reason: text);
+        expect(text, contains('content-type: application/json'), reason: text);
+        expect(text, contains('cache-control: no-store'), reason: text);
+      }
       expect(text, contains('connection: close'), reason: text);
       await waitFor(closed); // A body still arriving is not kept.
 
@@ -298,7 +306,13 @@ void main() {
           'GET /fast HTTP/1.1\r\nHost: x\r\n$length'
           'Transfer-Encoding: Chunked\r\n\r\n5\r\nhello\r\n';
       final (text, closed) = await onOneConnection([unfinished]);
-      expect(text, startsWith('HTTP/1.1 200'), reason: text);
+      // With a Content-Length next to chunked: refused as malformed
+      // framing.
+      expect(
+        text,
+        startsWith(length.isEmpty ? 'HTTP/1.1 200' : 'HTTP/1.1 400'),
+        reason: text,
+      );
       await waitFor(closed); // A body still arriving is not kept.
       await waitFor(() => engine.inFlight == 0); // The slot is given back.
     });

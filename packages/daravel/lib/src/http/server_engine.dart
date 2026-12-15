@@ -17,6 +17,7 @@ import 'headers.dart';
 import 'http_exceptions.dart';
 import 'kernel.dart';
 import 'request.dart';
+import 'request_framing.dart';
 import 'realtime.dart';
 import 'response.dart';
 import 'websocket_guard.dart';
@@ -1133,6 +1134,9 @@ final class ServerEngine {
       options.host,
       options.port,
       shared: options.shared,
+      // Each connection's request framing is read before dart:io reads
+      // it: see _handle.
+      wrap: RequestFramingSocket.new,
     );
     _socket = socket;
     final server = HttpServer.listenOn(socket);
@@ -1702,6 +1706,20 @@ final class ServerEngine {
   }
 
   void _handle(HttpRequest httpRequest) {
+    if (RequestFraming.isRefused(httpRequest)) {
+      // Its body framing is ambiguous (a `Transfer-Encoding: chunked`
+      // next to a `Content-Length`, or `chunked` named twice) and was
+      // refused before dart:io read it ([RequestFraming]). RFC 9112 §6.1
+      // lets a server refuse a request with both headers, and forbids
+      // applying `chunked` twice. Answered 400, the connection closed,
+      // before anything else reads it.
+      _rejectMalformed(
+        httpRequest,
+        RequestId.generate(),
+        const BadRequestHttpException('Malformed request framing.'),
+      );
+      return;
+    }
     if (_mustShed(httpRequest)) {
       _shedRequest(httpRequest);
       return;
