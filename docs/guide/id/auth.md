@@ -1,4 +1,4 @@
-<!-- source: auth.md sha256:1a964f986842 -->
+<!-- source: auth.md sha256:4639881d5551 -->
 # Autentikasi dan otorisasi
 
 Guard didaftarkan di `bootstrap/app.dart`:
@@ -146,6 +146,13 @@ id yang kedaluwarsa dibuang lebih dulu, dan bila id yang masih berlaku
 harus dibuang, server mencatat peringatan satu kali. Tentukan ukurannya
 dari masa berlaku token dikali jumlah logout per detik, atau pakai
 `database` atau Redis.
+
+Di Linux, token EdDSA ditandatangani dan diverifikasi oleh `libcrypto` sistem
+(OpenSSL 3, `libcrypto.so.3`): token yang sama byte demi byte, sekitar dua
+puluh kali lebih cepat daripada implementasi Dart (sekitar 0,1 ms per token,
+bukan 2 ms). Jika library itu tidak ada (image container slim mungkin tidak
+menyertakannya), di sistem lain, atau dengan `DARAVEL_NATIVE_CRYPT=false`,
+implementasi Dart yang menandatangani dan memverifikasi.
 
 Aplikasi Laravel yang memakai tymon/jwt-auth (guard `jwt` dengan
 `lock_subject`) dapat berbagi token dengan Daravel bila keduanya memakai

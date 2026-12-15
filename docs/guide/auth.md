@@ -137,6 +137,13 @@ and if a live one must go, the server logs a warning once. Size it from
 the token lifetime times the logouts per second, or use `database` or
 Redis.
 
+On Linux, EdDSA tokens are signed and verified by the system's `libcrypto`
+(OpenSSL 3, `libcrypto.so.3`): the same tokens, byte for byte, some twenty
+times as fast as the Dart implementation (about 0.1 ms for a token instead
+of 2 ms). Where the library is missing (a slim container image may not have
+it), on other systems, or with `DARAVEL_NATIVE_CRYPT=false`, the Dart
+implementation signs and verifies.
+
 A Laravel application on tymon/jwt-auth (its `jwt` guard with
 `lock_subject`) shares its tokens with Daravel when both use the same
 secret and these settings:
