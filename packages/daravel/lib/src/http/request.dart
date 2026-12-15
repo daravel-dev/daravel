@@ -606,7 +606,9 @@ final class Request {
   /// Binds the matched route and its parameters. Called by the HTTP kernel.
   void bindRoute(RouteEntry route, Map<String, String> params) {
     _route = route;
-    _routeParams = Map.unmodifiable(params);
+    _routeParams = params.isEmpty
+        ? const <String, String>{}
+        : Map.unmodifiable(params);
   }
 
   /// First value of header [name].
