@@ -64,7 +64,6 @@ abstract class QueryGrammar {
   /// Grammars are stateless; `QueryGrammar.forDialect` picks one.
   const QueryGrammar();
 
-  static final RegExp _identifier = RegExp(r'^[A-Za-z_][A-Za-z0-9_]*$');
   static final RegExp _alias = RegExp(
     r'^(.+?)\s+as\s+(.+)$',
     caseSensitive: false,
@@ -103,12 +102,19 @@ abstract class QueryGrammar {
       return identifier.sql;
     }
     final text = '$identifier';
-    if (text.contains('->') && !_alias.hasMatch(text)) {
-      return _wrapJson(text);
+    // A bare name needs neither alias parsing nor a split and join.
+    if (text == '*') {
+      return text;
+    }
+    if (_isIdentifier(text)) {
+      return '$quoteOpen$text$quoteClose';
     }
     final alias = _alias.firstMatch(text);
     if (alias != null) {
       return '${wrap(alias.group(1)!)} AS ${_quote(alias.group(2)!.trim())}';
+    }
+    if (text.contains('->')) {
+      return _wrapJson(text);
     }
     return text
         .split('.')
@@ -193,9 +199,28 @@ abstract class QueryGrammar {
     return buffer.toString();
   }
 
+  // The same ASCII rule for bare names, aliases and qualified parts.
+  // Only the first character excludes digits.
+  static bool _isIdentifier(String text) {
+    if (text.isEmpty) {
+      return false;
+    }
+    for (var i = 0; i < text.length; i++) {
+      final unit = text.codeUnitAt(i);
+      if (unit == 0x5F || // _
+          (unit >= 0x41 && unit <= 0x5A) || // A-Z
+          (unit >= 0x61 && unit <= 0x7A) || // a-z
+          (i > 0 && unit >= 0x30 && unit <= 0x39)) {
+        continue;
+      }
+      return false;
+    }
+    return true;
+  }
+
   String _quote(String part) {
     final trimmed = part.trim();
-    if (!_identifier.hasMatch(trimmed)) {
+    if (!_isIdentifier(trimmed)) {
       throw ArgumentError.value(part, 'identifier', 'Invalid SQL identifier');
     }
     return '$quoteOpen$trimmed$quoteClose';
