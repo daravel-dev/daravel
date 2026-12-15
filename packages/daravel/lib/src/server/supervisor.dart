@@ -702,6 +702,9 @@ final class Supervisor {
       maxQueueDelay: spawn.options.maxQueueDelay,
       maxConcurrency: spawn.options.maxConcurrency,
       maxBodyBytes: spawn.options.maxBodyBytes,
+      maxHeaderBytes: spawn.options.maxHeaderBytes,
+      maxHeaderLineBytes: spawn.options.maxHeaderLineBytes,
+      maxHeaders: spawn.options.maxHeaders,
       accessLog: spawn.options.accessLog,
       drainGrace: spawn.options.drainGrace,
     );
