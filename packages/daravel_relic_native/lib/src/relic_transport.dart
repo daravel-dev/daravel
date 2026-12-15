@@ -289,7 +289,20 @@ final class _RelicExchange implements daravel.ServerTransportExchange {
     if (!_streamed) {
       return null;
     }
-    return (_incoming ??= _Incoming(_wire.body.read())).stream;
+    return _incomingBody().stream;
+  }
+
+  _Incoming _incomingBody() =>
+      _incoming ??= _Incoming(_wire.body.read(), _chunkedBody);
+
+  /// Whether the body comes in chunked framing: [headers] throws only for
+  /// a chunked body it refuses.
+  bool get _chunkedBody {
+    try {
+      return _chunkedOnce(headers.all('transfer-encoding'));
+    } on daravel.HttpException {
+      return true;
+    }
   }
 
   @override
@@ -305,24 +318,70 @@ final class _RelicExchange implements daravel.ServerTransportExchange {
     // again. A body read whole (up to [RelicTransport.inlineBody], or by
     // the application) keeps the connection, as on dart:io.
     final closesForBody = _streamed && !(_incoming?.readToEnd ?? false);
-    if (closesForBody) {
-      // relic_native closes without reading what is still arriving, and
-      // a client still sending then gets a reset that can wipe out the
-      // response. The rest of the body is read off and thrown away first,
-      // for a bounded time and size.
-      await (_incoming ??= _Incoming(
-        _wire.body.read(),
-      )).drain(_linger, RelicTransport.lingerBytes);
+    if (!closesForBody) {
+      _answer(response, closesForBody: false);
+      return _written();
+    }
+    // relic_native closes without reading what is still arriving, and a
+    // client still sending then gets a reset that can wipe out the
+    // response. So the rest of the body is read off and thrown away, for
+    // a bounded time and size ([_Incoming.drain]), and the connection
+    // closes after that: a lingering close.
+    final drained = _incomingBody().drain(_linger, RelicTransport.lingerBytes);
+    final body = response.bytes;
+    // A negative length declares none, as in [_toRelic].
+    final declared = switch (response.contentLength) {
+      final length? when length >= 0 => length,
+      _ => null,
+    };
+    if (!response.hasBody ||
+        method == 'HEAD' ||
+        (declared ?? body?.length) == 0) {
+      // No body to hold the connection open with: relic_native writes an
+      // answer without one (a 204, a HEAD answer, an empty 302 or 202)
+      // whole and closes at once, unread body or not. So the answer
+      // waits for the drain.
+      await drained;
       if (_result.isCompleted) {
         // Aborted meanwhile.
         return;
       }
+      _answer(response, closesForBody: true);
+      return _written();
     }
-    final relicResponse = _toRelic(response, closesForBody: closesForBody);
-    _result.complete(relicResponse);
+    // The answer goes at once, as a stream that ends once the drain did:
+    // relic keeps reading the request while it writes the response, and
+    // closes the connection when the stream ends.
+    _answer(
+      daravel.ServerTransportResponse(
+        status: response.status,
+        headers: response.headers,
+        stream: _thenWaitFor(
+          body == null
+              ? response.stream ?? const Stream<List<int>>.empty()
+              : Stream.value(body),
+          drained,
+        ),
+        // The length the response declares, which a body that does not
+        // hold to it fails, as it does when it is not streamed.
+        contentLength: declared ?? body?.length,
+        close: true,
+      ),
+      closesForBody: true,
+    );
+    return _written();
+  }
+
+  void _answer(
+    daravel.ServerTransportResponse response, {
+    required bool closesForBody,
+  }) => _result.complete(_toRelic(response, closesForBody: closesForBody));
+
+  /// Completes when relic wrote the streamed body, or at once for one
+  /// held in memory, which relic writes as it is handed over.
+  Future<void> _written() async {
     final outgoing = _outgoing;
     if (outgoing == null) {
-      // Held in memory: relic writes it as it is handed over.
       return;
     }
     // relic's server hands the response to the connection in the
@@ -330,6 +389,16 @@ final class _RelicExchange implements daravel.ServerTransportExchange {
     // is let go of.
     Timer.run(outgoing.unread);
     await outgoing.written;
+  }
+
+  /// [body], then nothing until [after] completed: the response is
+  /// written whole, and its end (which closes the connection) waits.
+  static Stream<List<int>> _thenWaitFor(
+    Stream<List<int>> body,
+    Future<void> after,
+  ) async* {
+    yield* body;
+    await after;
   }
 
   @override
@@ -594,12 +663,30 @@ final class _Outgoing {
 /// the engine reads off the connection and throws away before the
 /// response when the application did not read it to its end.
 final class _Incoming {
-  _Incoming(this._source) {
+  /// [_chunked] when the body comes in chunked framing.
+  _Incoming(this._source, this._chunked) {
     _controller = StreamController<List<int>>(
-      onListen: _listen,
-      onPause: () => _subscription?.pause(),
-      onResume: () => _subscription?.resume(),
+      onListen: () {
+        if (_draining) {
+          // Asked for after the response took the body off the
+          // connection (a response that streams the request's own body
+          // back): there is nothing left to give, and the source is
+          // listened to already.
+          unawaited(_controller.close());
+          return;
+        }
+        _listen();
+      },
+      // Once the drain began, the source is the drain's: what reads this
+      // stream (a response that streams it back) does not pause it.
+      onPause: () {
+        if (_forwarding) _subscription?.pause();
+      },
+      onResume: () {
+        if (_forwarding) _subscription?.resume();
+      },
       onCancel: () {
+        if (!_forwarding) return;
         // The application let go of it: the rest is left on the
         // connection, paused, until the response reads it off.
         _forwarding = false;
@@ -609,11 +696,15 @@ final class _Incoming {
   }
 
   final Stream<Uint8List> _source;
+  final bool _chunked;
   late final StreamController<List<int>> _controller;
   StreamSubscription<Uint8List>? _subscription;
 
   /// Whether what arrives goes to the application.
   bool _forwarding = true;
+
+  /// Whether [drain] began.
+  bool _draining = false;
 
   /// Whether the application read the body to its end.
   bool readToEnd = false;
@@ -640,7 +731,17 @@ final class _Incoming {
       },
       onError: (Object error, StackTrace stackTrace) {
         if (_forwarding) {
-          _controller.addError(error, stackTrace);
+          _controller.addError(
+            // relic_native reports a chunked body it cannot decode as it
+            // reports one cut short, and the chunked decoder reports a
+            // body cut short as a decoding error, without the connection
+            // failing. So a chunked body that fails is a malformed
+            // body, as dart:io reports it (a 400, and the connection
+            // closed); a client that went away in the middle of one gets
+            // that 400 too, which no one reads.
+            _chunked ? const HttpException('Malformed chunked body') : error,
+            stackTrace,
+          );
         }
         _end();
       },
@@ -657,6 +758,7 @@ final class _Incoming {
   /// Reads the rest of the body and throws it away, for at most [time]
   /// and [bytes]; completes when it ended or either ran out.
   Future<void> drain(Duration time, int bytes) {
+    _draining = true;
     _forwarding = false;
     _throwAwayLimit = bytes;
     if (_ended.isCompleted) {

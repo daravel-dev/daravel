@@ -67,6 +67,12 @@ void main() {
                   return Response.text('${(await request.bytes()).length}');
                 });
                 router.post('/ignore', (request) => Response.text('ignored'));
+                router.post('/redirect', (request) => Response.redirect('/x'));
+                router.post('/accepted', (request) => Response(status: 202));
+                router.post(
+                  '/pipe',
+                  (request) => Response(body: StreamBody(request.bodyStream())),
+                );
                 router.get(
                   '/del',
                   (request) => Response.text('x').withHeader('x-a', 'a\x7fb'),
@@ -476,6 +482,27 @@ void main() {
       expect(replies.text, contains('\r\n\r\n3HTTP/1.1 200 OK'));
     });
 
+    test('with HTTP_RELIC_CHUNKED_BODIES=true a chunked body that does not '
+        'decode is a 400, as dart:io reports it, and the connection '
+        'closes; the request after it is never served', () async {
+      final (native, _) = await serve(
+        'relic',
+        transport: RelicTransport.fromEnv(
+          Env.fromMap(const {'HTTP_RELIC_CHUNKED_BODIES': 'true'}),
+        ),
+      );
+      final reply = await _send(
+        native.port!,
+        post('Transfer-Encoding: chunked\r\n', '5\r\nhelloXX0\r\n\r\n') +
+            followUp,
+      );
+      expect(reply.status, 'HTTP/1.1 400 Bad Request');
+      expect(jsonDecode(reply.body), {'message': 'Malformed request body.'});
+      expect(reply.headers['connection'], 'close');
+      expect(reply.closed, isTrue);
+      expect(reply.raw, isNot(contains('Hello')));
+    });
+
     test('the settings come from the environment', () {
       final defaults = RelicTransport.fromEnv(Env.fromMap(const {}));
       expect(defaults.chunkedBodies, isFalse);
@@ -574,6 +601,119 @@ void main() {
       expect(jsonDecode(reply.body), containsPair('message', isA<String>()));
       expect(reply.headers['connection'], 'close');
       expect(reply.closed, isTrue);
+    });
+
+    for (final expect100 in [false, true]) {
+      test('a declared length past HTTP_MAX_BODY whose body has not '
+          'arrived${expect100 ? ', with Expect: 100-continue,' : ''}: the 413 '
+          'at once, and the connection closes when the drain ends', () async {
+        final (native, _) = await serve(
+          'relic',
+          options: const ServeOptions(
+            host: '127.0.0.1',
+            port: 0,
+            handleSignals: false,
+            engine: 'relic',
+            maxBodyBytes: 1024,
+          ),
+        );
+        final socket = await Socket.connect('127.0.0.1', native.port!);
+        addTearDown(socket.destroy);
+        final replies = _Replies(socket);
+        final stopwatch = Stopwatch()..start();
+        socket.write(
+          'POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: ${64 << 20}\r\n'
+          '${expect100 ? 'Expect: 100-continue\r\n' : ''}\r\n',
+        );
+        await replies.until('too large."\n}');
+        // Before the drain's 2 s: the answer did not wait for it.
+        expect(stopwatch.elapsed, lessThan(const Duration(seconds: 1)));
+        expect(replies.text, contains('HTTP/1.1 413 '));
+        expect(replies.text, contains('\r\nconnection: close\r\n'));
+        await replies.closed.timeout(const Duration(seconds: 5));
+        expect(stopwatch.elapsed, lessThan(const Duration(seconds: 4)));
+      });
+    }
+
+    for (final (label, path, status) in [
+      ('a redirect', '/redirect', 302),
+      ('an empty 202', '/accepted', 202),
+    ]) {
+      test('$label to a client still sending a body it leaves unread: the '
+          'answer is read, without a reset', () async {
+        final (native, _) = await serve('relic');
+        final socket = await Socket.connect('127.0.0.1', native.port!);
+        addTearDown(socket.destroy);
+        final received = BytesBuilder();
+        Object? readError;
+        final closed = Completer<void>();
+        socket.listen(
+          received.add,
+          onError: (Object error) {
+            readError = error;
+            if (!closed.isCompleted) closed.complete();
+          },
+          onDone: () {
+            if (!closed.isCompleted) closed.complete();
+          },
+        );
+        const size = 10 << 20;
+        Object? writeError;
+        try {
+          socket.write(
+            'POST $path HTTP/1.1\r\nHost: x\r\nContent-Length: $size\r\n\r\n',
+          );
+          final chunk = List<int>.filled(64 << 10, 0x61);
+          for (var sent = 0; sent < size; sent += chunk.length) {
+            socket.add(chunk);
+            await socket.flush();
+          }
+        } on SocketException catch (error) {
+          writeError = error;
+        }
+        await closed.future.timeout(const Duration(seconds: 10));
+        expect(readError, isNull, reason: 'no reset reading');
+        expect(writeError, isNull, reason: 'no reset writing');
+        expect(
+          latin1.decode(received.takeBytes()),
+          startsWith('HTTP/1.1 $status '),
+        );
+      });
+    }
+
+    test('a response that streams the request body back after the engine '
+        'took it off the connection ends within the drain, without a '
+        'reset', () async {
+      final (native, _) = await serve('relic');
+      final socket = await Socket.connect('127.0.0.1', native.port!);
+      addTearDown(socket.destroy);
+      final received = BytesBuilder();
+      Object? readError;
+      final closed = Completer<void>();
+      socket.listen(
+        received.add,
+        onError: (Object error) {
+          readError = error;
+          if (!closed.isCompleted) closed.complete();
+        },
+        onDone: () {
+          if (!closed.isCompleted) closed.complete();
+        },
+      );
+      final stopwatch = Stopwatch()..start();
+      socket.write(
+        'POST /pipe HTTP/1.1\r\nHost: x\r\nContent-Length: ${2 << 20}\r\n'
+        '\r\n${'p' * (2 << 20)}',
+      );
+      await closed.future.timeout(const Duration(seconds: 10));
+      expect(stopwatch.elapsed, lessThan(const Duration(seconds: 5)));
+      expect(readError, isNull, reason: 'no reset');
+      expect(latin1.decode(received.takeBytes()), startsWith('HTTP/1.1 200'));
+      final deadline = DateTime.now().add(const Duration(seconds: 5));
+      while (native.inFlight != 0) {
+        if (DateTime.now().isAfter(deadline)) fail('the request never ended');
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
     });
 
     test('a body under the inline limit and a streamed one are read '
