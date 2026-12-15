@@ -73,7 +73,17 @@ final class MySqlDriver
     this.dialect = SqlDialect.mysql,
     this.statementTimeoutMode = StatementTimeoutMode.server,
     this.onWarning,
-  });
+    this.statementCacheSize = defaultStatementCacheSize,
+    this.metrics,
+  }) {
+    if (statementCacheSize < 1) {
+      throw ArgumentError.value(
+        statementCacheSize,
+        'statementCacheSize',
+        'must be at least 1',
+      );
+    }
+  }
 
   /// Builds the driver from a connection of `config/database` (`DB_*`).
   ///
@@ -82,7 +92,10 @@ final class MySqlDriver
   /// client may fetch the server's RSA key, which MySQL 8's default
   /// `caching_sha2_password` needs on a first login. An unknown
   /// `DB_SSLMODE` is reported once, at boot, through [onWarning] (standard
-  /// error by default).
+  /// error by default). `statement_cache_size` (`DB_STATEMENT_CACHE_SIZE`)
+  /// sets [statementCacheSize]; a value that is not a whole number of at
+  /// least 1 throws a [ConfigException]. The counters go to the
+  /// application's metrics ([metrics]) when an application is running.
   factory MySqlDriver.fromConfig(
     String name,
     ConnectionConfig connection, {
@@ -147,7 +160,107 @@ final class MySqlDriver
             'client' => StatementTimeoutMode.client,
             _ => StatementTimeoutMode.server,
           },
+      statementCacheSize:
+          DatabaseConfig.statementCacheSizeOption(
+            connection.options['statement_cache_size'],
+            connection: name,
+          ) ??
+          defaultStatementCacheSize,
+      metrics: Container.currentOrNull?.tryMake<AppMetrics>()?.registry,
     );
+  }
+
+  /// The prepared statements each pooled connection keeps
+  /// (`DB_STATEMENT_CACHE_SIZE`, [defaultStatementCacheSize] by default).
+  ///
+  /// A query with bindings runs as a server-side prepared statement, which
+  /// the connection keeps for the next query of the same SQL text; past
+  /// this many, the least recently used one is closed, and its SQL is
+  /// prepared again when it comes back. More keeps more of a hot path
+  /// prepared, but each statement kept is held by the server, and every
+  /// connection of every process and instance shares the server's
+  /// `max_prepared_stmt_count` (16382 by default): the pool warns when it
+  /// alone could hold more than a quarter of it ([statementLimitWarning]).
+  /// A prepare the server refuses at that limit (error 1461) closes the
+  /// least recently used half of the connection's statements and is tried
+  /// once more.
+  final int statementCacheSize;
+
+  /// [statementCacheSize] when none is configured: 32, the vendored
+  /// client's own default, so connections keep what they kept before
+  /// 1.29.0. A larger default would multiply the statements the server
+  /// holds by every connection of every process.
+  static const int defaultStatementCacheSize = 32;
+
+  /// Where the pool counts its prepares, per connection [name] (`connection`
+  /// label): `db_statement_prepares_total` (every prepare sent to the
+  /// server, including those it refused with error 1461, which its
+  /// `Com_stmt_prepare` leaves out), `db_statement_cache_misses_total`
+  /// (queries whose statement was not kept and was prepared) and
+  /// `db_statement_cache_evictions_total` (statements closed to make room).
+  /// [MySqlDriver.fromConfig] uses the application's ([AppMetrics]); null
+  /// counts nothing.
+  final MetricsRegistry? metrics;
+
+  /// Reads the server's `max_prepared_stmt_count` as `m`.
+  static const String maxPreparedStatementsQuery =
+      'SELECT @@max_prepared_stmt_count AS m';
+
+  /// The warning for a pool of connection [name] whose [poolSize]
+  /// connections, keeping [cacheSize] statements each, could hold more than
+  /// a quarter of the server's [maxPreparedStatements]; null otherwise.
+  static String? statementLimitWarning(
+    String name, {
+    required int poolSize,
+    required int cacheSize,
+    required int maxPreparedStatements,
+  }) {
+    final held = poolSize * cacheSize;
+    if (held * 4 <= maxPreparedStatements) {
+      return null;
+    }
+    return 'MySQL connection [$name]: this pool can keep $held prepared '
+        'statements on the server ($poolSize connections (DB_POOL_SIZE) x '
+        '$cacheSize (DB_STATEMENT_CACHE_SIZE)), more than a quarter of the '
+        "server's max_prepared_stmt_count ($maxPreparedStatements). That "
+        'limit is shared by every connection of every process and instance '
+        'using the server; once it is reached the server refuses new '
+        'prepares (error 1461). Lower DB_STATEMENT_CACHE_SIZE or '
+        'DB_POOL_SIZE, or raise max_prepared_stmt_count on the server.';
+  }
+
+  /// Tells [onWarning] (standard error when null) the
+  /// [statementLimitWarning] for the `max_prepared_stmt_count` that [ask]
+  /// reads (a number or its text). Advice only, so it completes normally
+  /// whatever happens: when [ask] throws, does not answer within [timeout]
+  /// or answers something that is not a number, and when [onWarning]
+  /// throws, nothing is said.
+  static Future<void> warnOfStatementLimit(
+    String name, {
+    required int poolSize,
+    required int cacheSize,
+    required Future<Object?> Function() ask,
+    void Function(String message)? onWarning,
+    Duration timeout = probeGrace,
+  }) async {
+    try {
+      final max = _wholeNumber(await ask().timeout(timeout));
+      if (max == null) {
+        return;
+      }
+      final message = statementLimitWarning(
+        name,
+        poolSize: poolSize,
+        cacheSize: cacheSize,
+        maxPreparedStatements: max,
+      );
+      if (message != null) {
+        final void Function(String) warn = onWarning ?? stderr.writeln;
+        warn(message);
+      }
+    } catch (_) {
+      // Not answered, or nobody to tell: nothing to say.
+    }
   }
 
   /// The server host.
@@ -321,6 +434,10 @@ final class MySqlDriver
   static bool changesSplitting(String sql) =>
       _MySqlExecutor.changesSplitting(sql);
 
+  /// Whether the pool's first connection read `max_prepared_stmt_count`
+  /// ([warnOfStatementLimit]); reset when [connect] opens a new pool.
+  bool _statementLimitChecked = false;
+
   /// False once the server refused the session timeout variable.
   bool _serverTimeouts = true;
   bool _warned = false;
@@ -435,7 +552,11 @@ final class MySqlDriver
 
   /// The seconds in the answer of [sessionOffsetQuery] (an integer or its
   /// text, as the server's protocol gives it); null for anything else.
-  static int? sessionOffsetOf(Object? value) => switch (value) {
+  static int? sessionOffsetOf(Object? value) => _wholeNumber(value);
+
+  /// [value] as an `int`, from an integer or its text (as the server's
+  /// protocol gives it); null for anything else.
+  static int? _wholeNumber(Object? value) => switch (value) {
     final int seconds => seconds,
     final BigInt seconds when seconds.isValidInt => seconds.toInt(),
     final String text => int.tryParse(text.trim()),
@@ -606,6 +727,21 @@ final class MySqlDriver
       }
     }
     await onConnectionOpen?.call(connection);
+    if (!_statementLimitChecked) {
+      // The pool's first connection: one read of the server's limit.
+      _statementLimitChecked = true;
+      await warnOfStatementLimit(
+        name,
+        poolSize: maxConnections,
+        cacheSize: statementCacheSize,
+        ask: () async =>
+            (await connection.execute(maxPreparedStatementsQuery))
+                .rows
+                .firstOrNull
+                ?.colByName('m'),
+        onWarning: onWarning,
+      );
+    }
     final result = await connection.execute('SELECT CONNECTION_ID() AS id');
     _sessions[connection] = int.parse('${result.rows.first.colByName('id')}');
     connection.onClose(() => _sessions.remove(connection));
@@ -746,6 +882,7 @@ final class MySqlDriver
     if (_pool != null) {
       return;
     }
+    _statementLimitChecked = false;
     final pool = my.MySQLConnectionPool(
       host: host,
       port: port,
@@ -761,6 +898,7 @@ final class MySqlDriver
       allowPublicKeyRetrieval: !secure,
       timeZone: sessionTimeZone,
       onConnectionOpen: _configure,
+      autoPreparedStatementCacheCapacity: statementCacheSize,
     );
     try {
       // Fail fast on bad credentials or hosts instead of at the first query.
@@ -904,7 +1042,11 @@ final class MySqlDriver
           }
           acquired = true;
           probe?.waited = watch.elapsed;
-          return body(connection);
+          if (metrics == null) {
+            return body(connection);
+          }
+          return body(connection)
+              .whenComplete(() => _countStatements(connection));
         }),
       );
       unawaited(
@@ -926,6 +1068,48 @@ final class MySqlDriver
       return await result.future;
     } finally {
       _inFlight--;
+    }
+  }
+
+  /// What each connection's counts were when last added to [metrics].
+  final Expando<_StatementCounts> _counted = Expando<_StatementCounts>();
+
+  late final Map<String, String> _metricLabels = {'connection': name};
+
+  late final Counter? _prepares = metrics?.counter(
+    'db_statement_prepares_total',
+    'Prepared statements sent to the server, including those it refused, '
+        'by connection.',
+  );
+
+  late final Counter? _misses = metrics?.counter(
+    'db_statement_cache_misses_total',
+    'Queries whose prepared statement the connection did not keep '
+        '(DB_STATEMENT_CACHE_SIZE) and prepared, by connection.',
+  );
+
+  late final Counter? _evictions = metrics?.counter(
+    'db_statement_cache_evictions_total',
+    'Prepared statements a connection closed to make room, by connection.',
+  );
+
+  /// Adds what [connection] prepared, missed and evicted since it was last
+  /// counted to [metrics]: after each use, so a connection's setup
+  /// statements count at its first query.
+  void _countStatements(my.MySQLConnection connection) {
+    final stats = connection.autoPreparedStatementCacheStats;
+    final seen = _counted[connection] ??= _StatementCounts();
+    if (stats.prepares != seen.prepares) {
+      _prepares?.inc(_metricLabels, (stats.prepares - seen.prepares) * 1.0);
+      seen.prepares = stats.prepares;
+    }
+    if (stats.misses != seen.misses) {
+      _misses?.inc(_metricLabels, (stats.misses - seen.misses) * 1.0);
+      seen.misses = stats.misses;
+    }
+    if (stats.evictions != seen.evictions) {
+      _evictions?.inc(_metricLabels, (stats.evictions - seen.evictions) * 1.0);
+      seen.evictions = stats.evictions;
     }
   }
 
@@ -980,6 +1164,13 @@ final class MySqlDriver
     serverSide: serverSideTimeouts,
     inTransaction: inTransaction,
   );
+}
+
+/// A connection's statement counts already added to [MySqlDriver.metrics].
+final class _StatementCounts {
+  int prepares = 0;
+  int misses = 0;
+  int evictions = 0;
 }
 
 /// Runs statements on one connection (a pooled one, or a transaction's).

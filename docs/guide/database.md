@@ -511,6 +511,64 @@ such as `SET SESSION innodb_lock_wait_timeout = 7`). Set the mode in the
 connection options (`statement_timeout_mode`) or with
 `MySqlDriver(statementTimeoutMode:)`.
 
+### Prepared statements on MySQL and MariaDB
+
+A query with bindings runs as a server-side prepared statement, and each
+pooled connection keeps the statements it prepared, so the next query with
+the same SQL text runs without being prepared again. It keeps up to
+`DB_STATEMENT_CACHE_SIZE` of them (32 by default; `statement_cache_size`
+in a connection's options, or `?statement_cache_size=` in `DB_URL`).
+Past that many, the least recently used one is closed, and its SQL is
+prepared again when it comes back. The value must be a whole number of at
+least 1: anything else stops the boot for the default connection, and
+fails another connection when it is first used.
+
+A hot path that uses more distinct statements than that on one connection
+prepares them again and again, one round trip each. A larger cache saves
+those prepares, but the server holds every statement a connection keeps,
+and its `max_prepared_stmt_count` (16,382 by default on MySQL and MariaDB)
+counts the statements of every connection of every process and instance.
+The connections that can be open at once (see
+[Operations](operations.md#database-connections)) times
+`DB_STATEMENT_CACHE_SIZE` must stay below it: 80 connections × 256 =
+20,480 is already over 16,382, and the server then refuses new prepares
+with error 1461. The default stays at 32, so upgrading changes nothing.
+New projects have `# DB_STATEMENT_CACHE_SIZE=128` in `.env.example`, which
+stays under the default limit up to 127 connections.
+
+Two safeguards:
+
+- **A warning at start.** A pool's first connection reads
+  `max_prepared_stmt_count` once. When `DB_POOL_SIZE` ×
+  `DB_STATEMENT_CACHE_SIZE` of that pool alone is more than a quarter of
+  it, the driver warns once (through `onWarning`, standard error by
+  default) with the numbers. Nothing is said when the variable cannot be
+  read.
+- **A retry at the limit.** When the server refuses a prepare with error
+  1461, the connection closes the least recently used half of the
+  statements it keeps and prepares once more. A second refusal reaches the
+  query as a `QueryException`.
+
+To see what prepares cost, read the server's counters twice under
+traffic, a minute apart:
+
+```sql
+SHOW GLOBAL STATUS WHERE Variable_name IN
+  ('Com_stmt_prepare', 'Com_stmt_execute', 'Prepared_stmt_count');
+```
+
+The `Com_stmt_prepare` delta over the `Com_stmt_execute` delta is the
+share of executions that needed a fresh prepare, and `Prepared_stmt_count`
+is what the server holds now, against `max_prepared_stmt_count`. With
+`/metrics` on, each pool counts the same per connection name:
+`db_statement_prepares_total` (every prepare it sent),
+`db_statement_cache_misses_total` (queries whose statement was not kept)
+and `db_statement_cache_evictions_total` (statements closed to make room),
+with a `connection` label (`{connection="mysql"}`). A steady rate of
+misses while `Prepared_stmt_count` stays well below the limit says a
+larger cache would help. `MySqlDriver(statementCacheSize:, metrics:)` sets
+both when you build the driver yourself.
+
 ## Migrations
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#migration -->

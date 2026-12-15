@@ -1,4 +1,4 @@
-<!-- source: database.md sha256:48cd6f2911b0 -->
+<!-- source: database.md sha256:f0a007696154 -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -534,6 +534,65 @@ pertamanya memasang variabel itu untuk sesi, misalnya
 `SET SESSION innodb_lock_wait_timeout = 7`). Atur mode di opsi
 koneksi (`statement_timeout_mode`) atau dengan
 `MySqlDriver(statementTimeoutMode:)`.
+
+### Prepared statement di MySQL dan MariaDB
+
+Query dengan binding berjalan sebagai prepared statement di sisi server, dan
+setiap koneksi pool menyimpan statement yang sudah di-prepare-nya, sehingga
+query berikutnya dengan teks SQL yang sama berjalan tanpa di-prepare lagi.
+Koneksi menyimpan paling banyak `DB_STATEMENT_CACHE_SIZE` statement (default
+32; `statement_cache_size` di opsi koneksi, atau `?statement_cache_size=`
+di `DB_URL`). Lewat dari itu, statement yang paling lama tidak dipakai
+ditutup, dan SQL-nya di-prepare lagi saat muncul kembali. Nilainya harus
+bilangan bulat minimal 1: nilai lain menghentikan boot untuk koneksi
+default, dan menggagalkan koneksi lain saat pertama kali dipakai.
+
+Hot path yang memakai lebih banyak statement berbeda daripada itu di satu
+koneksi akan me-prepare-nya berulang-ulang, satu round trip setiap kali.
+Cache yang lebih besar menghemat prepare itu, tetapi server menyimpan setiap
+statement yang disimpan koneksi, dan `max_prepared_stmt_count` miliknya
+(default 16.382 di MySQL dan MariaDB) menghitung statement setiap koneksi
+dari setiap proses dan instance. Jumlah koneksi yang bisa terbuka sekaligus
+(lihat [Operasional](operations.md#koneksi-database)) dikali
+`DB_STATEMENT_CACHE_SIZE` harus tetap di bawahnya: 80 koneksi × 256 =
+20.480 sudah melewati 16.382, dan server lalu menolak prepare baru dengan
+error 1461. Default-nya tetap 32, jadi upgrade tidak mengubah apa pun.
+Proyek baru punya `# DB_STATEMENT_CACHE_SIZE=128` di `.env.example`, yang
+tetap di bawah batas default sampai 127 koneksi.
+
+Dua pengaman:
+
+- **Peringatan saat mulai.** Koneksi pertama sebuah pool membaca
+  `max_prepared_stmt_count` sekali. Bila `DB_POOL_SIZE` ×
+  `DB_STATEMENT_CACHE_SIZE` dari pool itu saja lebih dari seperempatnya,
+  driver memberi peringatan sekali (lewat `onWarning`, standard error
+  secara default) beserta angkanya. Tidak ada yang dikatakan bila variabel
+  itu tidak bisa dibaca.
+- **Ulangi saat mencapai batas.** Saat server menolak prepare dengan error
+  1461, koneksi menutup separuh statement simpanannya yang paling lama
+  tidak dipakai lalu me-prepare sekali lagi. Penolakan kedua sampai ke query
+  sebagai `QueryException`.
+
+Untuk melihat biaya prepare, baca counter server dua kali saat ada trafik,
+berjarak satu menit:
+
+```sql
+SHOW GLOBAL STATUS WHERE Variable_name IN
+  ('Com_stmt_prepare', 'Com_stmt_execute', 'Prepared_stmt_count');
+```
+
+Selisih `Com_stmt_prepare` dibagi selisih `Com_stmt_execute` adalah porsi
+eksekusi yang perlu prepare baru, dan `Prepared_stmt_count` adalah yang
+disimpan server saat ini, dibandingkan dengan `max_prepared_stmt_count`.
+Dengan `/metrics` aktif, setiap pool menghitung hal yang sama per nama
+koneksi: `db_statement_prepares_total` (setiap prepare yang dikirimnya),
+`db_statement_cache_misses_total` (query yang statement-nya tidak
+tersimpan) dan `db_statement_cache_evictions_total` (statement yang ditutup
+untuk memberi tempat), dengan label `connection` (`{connection="mysql"}`).
+Laju miss yang terus-menerus sementara `Prepared_stmt_count` jauh di bawah
+batas menandakan cache yang lebih besar akan membantu.
+`MySqlDriver(statementCacheSize:, metrics:)` mengatur keduanya bila Anda
+membuat driver sendiri.
 
 ## Migrasi
 

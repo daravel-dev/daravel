@@ -570,6 +570,12 @@ DB_DATABASE=database/database.sqlite
 # (0 for none).
 # DB_CONNECT_TIMEOUT=10
 # DB_QUERY_TIMEOUT=30
+# MySQL and MariaDB: prepared statements each pooled connection keeps (32).
+# More saves preparing a hot path's statements again, but the server holds
+# them all, and every connection of every process and instance shares its
+# max_prepared_stmt_count (16382 by default): past it the server refuses new
+# prepares. Keep connections x this well below it (128 fits 127 connections).
+# DB_STATEMENT_CACHE_SIZE=128
 
 LOG_CHANNEL=stack
 LOG_STACK=console

@@ -853,6 +853,31 @@ final class Score extends Model {
       expect(parseEnvKeys(files['.env.example']!)['APP_KEY'], '');
     });
 
+    test('both templates offer DB_STATEMENT_CACHE_SIZE=128 commented out, '
+        'with the server limit (#781)', () {
+      for (final template in ['api', 'minimal']) {
+        final example = newProjectFiles(
+          package: 'shop',
+          appName: 'Shop',
+          template: template,
+          source: const PubHostedSource(),
+        )['.env.example']!;
+        expect(
+          example,
+          allOf(
+            contains('\n# DB_STATEMENT_CACHE_SIZE=128\n'),
+            contains('max_prepared_stmt_count (16382 by default)'),
+          ),
+          reason: template,
+        );
+        expect(
+          parseEnvKeys(example).containsKey('DB_STATEMENT_CACHE_SIZE'),
+          isFalse,
+          reason: 'the default (32) applies until it is uncommented',
+        );
+      }
+    });
+
     test('minimal template and git source', () {
       final files = newProjectFiles(
         package: 'tiny',

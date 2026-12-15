@@ -51,6 +51,11 @@ them either, since their names do not end in `_test.dart`).
 Every change made to the upstream files, file by file, and the files
 Daravel added. Nothing else differs from 4.0.1.
 
+The library changes below are of three kinds: those that keep what the
+code does (headers, imports, analyzer fixes), under "Library:
+performance" those that change how the code works but not what it
+returns, and, under "Changes in behaviour", fixes made in Daravel.
+
 ### Every vendored `.dart` file
 
 - A header of seven comment lines: the origin (mysql_dart 4.0.1 and the
@@ -92,6 +97,15 @@ These change how the code works, not what it returns.
 | File | Change | Why |
 | :-- | :-- | :-- |
 | `src/mysql_protocol/mysql_column_type.dart` | `_parseBinaryDateTime` and `_parseBinaryTime` write the text of a binary DATE, DATETIME, TIMESTAMP or TIME value as ASCII code units into a `Uint8List` with the new `_putPadded`, and make the string with `String.fromCharCodes`, instead of `padLeft`, interpolation and a `StringBuffer` (#750). Each field is padded as before, and one wider than its padding (a year above 9999, a TIME of 100 hours or more) is written whole as before: `test/wire/binary_temporal_text_test.dart` compares the text with upstream's code for edge values and 12,000 random ones. | Speed: every temporal value in the rows of a prepared statement (Daravel's queries with bindings) is read through these two functions, and upstream's code built a string for each field first. |
+
+### Changes in behaviour (`lib/src/wire/`)
+
+Unlike those above, these change what the client does.
+
+| File | Change | Why |
+| :-- | :-- | :-- |
+| `src/mysql_client/connection.dart` | `prepare()` and the auto-prepared statements of `execute()` go through the new `_prepareMakingRoom`: when the server refuses the prepare with error 1461 (`ER_MAX_PREPARED_STMT_COUNT_REACHED`, the same code on MySQL and MariaDB) while the connection keeps auto-prepared statements, the least recently used half of them (rounded up) is closed, counted in `evictions`, and the statement is prepared once more; a second refusal is thrown. Upstream threw the first refusal. | #781: `max_prepared_stmt_count` is shared by every connection of the server, and a connection that keeps statements can give some back instead of failing the query. |
+| `src/mysql_client/connection.dart` | `AutoPreparedStatementCacheStats.prepares` (optional constructor parameter, 0 by default): every COM_STMT_PREPARE the connection sent, counted in `_prepare`. | #781: `daravel_mysql` counts prepares per connection name in its metrics. |
 
 ### Tests (`test/wire/`)
 

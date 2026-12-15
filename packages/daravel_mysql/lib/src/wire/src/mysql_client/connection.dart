@@ -37,6 +37,12 @@ class AutoPreparedStatementCacheStats {
   final int deferredCloses;
   final int capacity;
 
+  /// Every COM_STMT_PREPARE this connection sent: those of [misses], of
+  /// [MySQLConnection.prepare], and the retries after
+  /// `ER_MAX_PREPARED_STMT_COUNT_REACHED`. The server's `Com_stmt_prepare`
+  /// leaves out the prepares it refused with that error.
+  final int prepares;
+
   const AutoPreparedStatementCacheStats({
     required this.hits,
     required this.misses,
@@ -44,6 +50,7 @@ class AutoPreparedStatementCacheStats {
     required this.cachedStatements,
     required this.deferredCloses,
     required this.capacity,
+    this.prepares = 0,
   });
 }
 
@@ -122,6 +129,7 @@ class MySQLConnection {
   int _autoPreparedCacheHits = 0;
   int _autoPreparedCacheMisses = 0;
   int _autoPreparedCacheEvictions = 0;
+  int _preparesSent = 0;
 
   SecurityContext? _securityContext;
   bool Function(X509Certificate certificate)? _onBadCertificate;
@@ -284,6 +292,7 @@ class MySQLConnection {
         cachedStatements: _autoPreparedStmtCache.length,
         deferredCloses: _deferredStmtCloseIds.length,
         capacity: _autoPreparedStmtCacheCapacity,
+        prepares: _preparesSent,
       );
 
   /// Registers callack to be executed when this connection is closed
@@ -1587,7 +1596,7 @@ class MySQLConnection {
     }
 
     _autoPreparedCacheMisses++;
-    final stmt = await _prepare(query, iterable);
+    final stmt = await _prepareMakingRoom(query, iterable);
     _autoPreparedStmtCache[key] = stmt;
 
     if (_autoPreparedStmtCache.length > _autoPreparedStmtCacheCapacity) {
@@ -1712,7 +1721,37 @@ class MySQLConnection {
   ///
   /// Pass [iterable] true if you want to iterable result set. See [execute] for details
   Future<PreparedStmt> prepare(String query, [bool iterable = false]) =>
-      _serialized(() => _prepare(query, iterable));
+      _serialized(() => _prepareMakingRoom(query, iterable));
+
+  /// `ER_MAX_PREPARED_STMT_COUNT_REACHED` (MySQL and MariaDB): the server
+  /// holds `max_prepared_stmt_count` statements, over all its connections,
+  /// and refuses to prepare another.
+  static const int _maxPreparedStmtCountReached = 1461;
+
+  /// [_prepare], and when the server refuses it with
+  /// [_maxPreparedStmtCountReached] while this connection keeps
+  /// auto-prepared statements: closes the least recently used half of them
+  /// (rounded up) and prepares once more. The closes are sent before the
+  /// second prepare. A second refusal is thrown.
+  Future<PreparedStmt> _prepareMakingRoom(String query, bool iterable) async {
+    try {
+      return await _prepare(query, iterable);
+    } on MySQLServerException catch (error) {
+      if (error.errorCode != _maxPreparedStmtCountReached ||
+          _autoPreparedStmtCache.isEmpty) {
+        rethrow;
+      }
+      final keys = _autoPreparedStmtCache.keys
+          .take((_autoPreparedStmtCache.length + 1) ~/ 2)
+          .toList(growable: false);
+      for (final key in keys) {
+        final stmt = _autoPreparedStmtCache.remove(key)!;
+        _autoPreparedCacheEvictions++;
+        _deferPreparedStmtClose(stmt._preparedPacket.stmtID);
+      }
+      return _prepare(query, iterable);
+    }
+  }
 
   Future<PreparedStmt> _prepare(String query, bool iterable) async {
     if (!_connected) {
@@ -1736,6 +1775,7 @@ class MySQLConnection {
     _state = _MySQLConnectionState.waitingCommandResponse;
 
     final payload = MySQLPacketCommStmtPrepare(query: query);
+    _preparesSent++;
 
     final packet = MySQLPacket(
       sequenceID: 0,

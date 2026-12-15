@@ -144,6 +144,7 @@ frozen after boot.
 | `DB_SSLROOTCERT` (MySQL also `MYSQL_ATTR_SSL_CA`) | | CA file that signed the database server certificate; on MySQL and MariaDB, given without `DB_SSLMODE` it means `verify-full` |
 | `DB_SEARCH_PATH` (or `DB_SCHEMA`) | server's | PostgreSQL schemas of every connection (`billing, hr, public`), Laravel's `'search_path'` |
 | `DB_CONNECT_TIMEOUT`, `DB_QUERY_TIMEOUT` | `10`, `30` | Seconds a PostgreSQL or MySQL connection may take to open, and a statement to run (`0` for none; a stuck statement would otherwise hold its pooled connection for ever) |
+| `DB_STATEMENT_CACHE_SIZE` | `32` | Prepared statements each MySQL or MariaDB pooled connection keeps; every connection of every process shares the server's `max_prepared_stmt_count` (16,382 by default) ([Database](database.md#prepared-statements-on-mysql-and-mariadb)) |
 | `DB_IDLE_TRANSACTION_TIMEOUT` | none | Seconds a PostgreSQL or MariaDB session may stay idle inside a transaction before the server ends it and rolls back (`0` for none; MySQL has no such setting) ([Database](database.md#transactions-left-open)) |
 | `CACHE_STORE`, `CACHE_PREFIX` | `memory` | Cache store (`memory`, `process`, `file`, `database`, `redis`; Laravel's `array` is `memory`) and key prefix |
 | `CACHE_PROCESS_MAX_ENTRIES` | `10000` | Entries the `process` store keeps for the whole server; the least recently used go first, so raise it when it holds many keys that must last until they expire (per-client counters), or keep those in `database` or Redis |
