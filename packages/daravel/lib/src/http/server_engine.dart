@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -41,6 +42,7 @@ final class ServeOptions {
     this.embedWorkers = const <String>[],
     this.maxInFlight,
     this.maxQueueDelay,
+    this.maxConcurrency,
     this.maxBodyBytes = defaultMaxBodyBytes,
     this.maxHeaderBytes = defaultMaxHeaderBytes,
     this.maxHeaderLineBytes = defaultMaxHeaderLineBytes,
@@ -84,6 +86,7 @@ final class ServeOptions {
     List<String>? embedWorkers,
     int? maxInFlight,
     Duration? maxQueueDelay,
+    int? maxConcurrency,
   }) {
     final platformPort = env.has('APP_PORT') ? null : env.maybeString('PORT');
     final platform = platformPort != null && int.tryParse(platformPort) != null;
@@ -123,6 +126,9 @@ final class ServeOptions {
           : maxQueueDelay == Duration.zero
           ? null
           : maxQueueDelay,
+      maxConcurrency: maxConcurrency == null
+          ? _maxConcurrencyFromEnv(env)
+          : _maxConcurrencyOf(maxConcurrency),
       maxBodyBytes: _maxBodyFromEnv(env),
       maxHeaderBytes: _limitFromEnv(
         env,
@@ -203,6 +209,23 @@ final class ServeOptions {
           : null;
     }
     return parseMaxQueueDelay(raw);
+  }
+
+  /// `HTTP_MAX_CONCURRENCY`: unset, empty or `0` means no limit.
+  static int? _maxConcurrencyFromEnv(Env env) =>
+      _maxConcurrencyOf(env.integer('HTTP_MAX_CONCURRENCY', 0));
+
+  /// A negative number is refused wherever it is given: an argument is
+  /// passed on to the processes of `APP_PROCESSES` as the variable.
+  static int? _maxConcurrencyOf(int value) {
+    if (value < 0) {
+      throw ArgumentError.value(
+        value,
+        'HTTP_MAX_CONCURRENCY',
+        'must be a positive integer, or 0 for no limit',
+      );
+    }
+    return value == 0 ? null : value;
   }
 
   /// `HTTP_MAX_IN_FLIGHT`: unset, empty or `0` means no limit.
@@ -303,6 +326,38 @@ final class ServeOptions {
   /// [defaultMaxQueueDelay] in production when `HTTP_MAX_QUEUE_DELAY` is
   /// unset, and `HTTP_MAX_QUEUE_DELAY=0` or `off` turns it off there.
   final Duration? maxQueueDelay;
+
+  /// The most requests whose handler one worker isolate runs at once
+  /// (`HTTP_MAX_CONCURRENCY`, `serve --max-concurrency`): the middleware,
+  /// the route and the controller. A request beyond it waits its turn, in
+  /// the order the requests arrived, and holds nothing but itself while
+  /// it waits; the handler's slot is given back when the handler has
+  /// returned its response or thrown, before the response is written and
+  /// before `terminate()`, so a client that reads slowly, a streamed
+  /// response and an open WebSocket hold none.
+  ///
+  /// A worker that takes every request at once keeps what each of them has
+  /// loaded alive until its turn comes round again; with hundreds of
+  /// requests waiting on the same database that is memory the garbage
+  /// collector must trace over and over, and the worker answers fewer
+  /// requests a second than it does with a few at a time.
+  ///
+  /// A request that waits counts as in flight ([maxInFlight] bounds how
+  /// many may wait), and the time the first in line has waited counts as
+  /// queue delay ([maxQueueDelay] refuses new requests above it, and does
+  /// not shorten the line that formed before). A request waits for as long
+  /// as the handlers before it take, with no deadline of its own, also
+  /// while the server drains: [requestTimeout] starts when the handler
+  /// does. A handler that timeout cuts off gives its turn back while what
+  /// it was doing goes on, so more than the limit can be at work behind a
+  /// service that does not answer. A request body is read by the handler:
+  /// a client that sends its body slowly holds a turn until the body has
+  /// arrived or the timeout ends the handler.
+  ///
+  /// The health probes, `/metrics` and a broadcast being published never
+  /// wait. `null` (the default), or a number below 1, sets no limit. Under
+  /// a supervisor the limit is per worker.
+  final int? maxConcurrency;
 
   /// The body limit every request starts with (`HTTP_MAX_BODY`, 50 MiB):
   /// a declared `Content-Length` above it is refused with `413` before
@@ -630,6 +685,10 @@ final class ServerEngine {
   int _headerRefusals = 0;
   int _lastHeaderLogMs = -1;
   late final Set<String> _neverShed = _healthPaths();
+  late final _HandlerGate? _gate = switch (options.maxConcurrency) {
+    final int limit when limit > 0 => _HandlerGate(limit),
+    _ => null,
+  };
   Timer? _lagTimer;
   final Stopwatch _lagClock = Stopwatch();
   int _lagExpectedUs = 0;
@@ -670,6 +729,10 @@ final class ServerEngine {
   /// counted once upgraded; see [openWebSockets]).
   int get inFlight => _inFlight;
 
+  /// Requests waiting for a handler ([ServeOptions.maxConcurrency]). They
+  /// are counted in [inFlight] too.
+  int get waitingRequests => _gate?.waiting ?? 0;
+
   /// Requests refused with 503 because [ServeOptions.maxInFlight] or
   /// [ServeOptions.maxQueueDelay] was reached.
   int get shedRequests => _shed;
@@ -693,18 +756,29 @@ final class ServerEngine {
 
   /// The event loop's current lag: how late the last lag tick ran, smoothed
   /// over the last few ticks, or how overdue the next tick already is when
-  /// that is more. Zero without [ServeOptions.maxQueueDelay], and zero while
-  /// the lag timer is stopped (it runs only while requests are being handled
-  /// and for [lagIdleStop] after the last one; see [lagTick]).
+  /// that is more. Zero without [ServeOptions.maxQueueDelay], and the lag is
+  /// zero while the lag timer is stopped (it runs only while requests are
+  /// being handled and for [lagIdleStop] after the last one; see [lagTick]).
   ///
   /// It is also the standing wait for a pooled database connection when
-  /// that is more (see [recordPoolWait]).
+  /// that is more (see [recordPoolWait]), and how long the first request in
+  /// line for a handler has waited ([ServeOptions.maxConcurrency]) when
+  /// that is more still, whether the lag timer runs or not.
   Duration get queueDelay => Duration(microseconds: _queueDelayUs());
 
   int _queueDelayUs() {
     final lag = _currentLagUs();
-    return _poolStandingUs > lag && _lagTimer != null ? _poolStandingUs : lag;
+    final delay = _poolStandingUs > lag && _lagTimer != null
+        ? _poolStandingUs
+        : lag;
+    final waited = _handlerWaitUs();
+    return waited > delay ? waited : delay;
   }
+
+  /// How long the first request in line for a handler has waited. Zero
+  /// without [ServeOptions.maxQueueDelay], as the rest of [queueDelay].
+  int _handlerWaitUs() =>
+      options.maxQueueDelay == null ? 0 : _gate?.waitedUs ?? 0;
 
   /// Requests queued behind synchronous work reach [_handle] before the late
   /// tick has run and updated the average, so a tick overdue right now
@@ -1012,7 +1086,14 @@ final class ServerEngine {
       } else {
         String ms(int us) => (us / 1000).toStringAsFixed(0);
         final lag = _currentLagUs();
-        final cause = _poolStandingUs > lag
+        final waited = _handlerWaitUs();
+        // As [_queueDelayUs] reads it: not a wait left from before the
+        // lag timer stopped.
+        final pooled = _lagTimer == null ? 0 : _poolStandingUs;
+        final cause = waited > lag && waited > pooled
+            ? 'a request has waited ${ms(waited)}ms for a handler '
+                  '(HTTP_MAX_CONCURRENCY=${options.maxConcurrency})'
+            : _poolStandingUs > lag
             ? 'queries waited ${ms(_poolStandingUs)}ms for a database '
                   'connection'
             : 'event loop ${ms(lag)}ms behind';
@@ -1770,6 +1851,10 @@ final class ServerEngine {
       // becomes a WebSocket and receives the session's goingAway close.
       httpRequest.response.persistentConnection = false;
     }
+    // The health probes, `/metrics` and a broadcast being published never
+    // wait for a handler, as they are never refused.
+    final path = httpRequest.uri.path;
+    final gate = _neverShed.contains(path) || _isPublish(path) ? null : _gate;
     // The closure below lives as long as a WebSocket does: it lets go of
     // the HTTP request once the socket has taken over.
     HttpRequest? raw = httpRequest;
@@ -1783,7 +1868,17 @@ final class ServerEngine {
               try {
                 scope.put<Request>(request);
                 Response response;
+                // Held from here until the handler has answered or
+                // thrown: not while the response is written.
+                var holdsHandler = false;
                 try {
+                  if (gate != null) {
+                    final turn = gate.enter();
+                    if (turn != null) {
+                      await turn;
+                    }
+                    holdsHandler = true;
+                  }
                   await prepare?.call(request);
                   response = await kernel.handle(request);
                   _warnUntrustedForwarding(request);
@@ -1798,6 +1893,10 @@ final class ServerEngine {
                   response = laravelErrorResponse(const <String, Object?>{
                     'message': 'Server Error',
                   }, status: 500);
+                } finally {
+                  if (holdsHandler) {
+                    gate?.leave();
+                  }
                 }
                 if (response.webSocket != null &&
                     _upgradeAsk(raw!, request) == _UpgradeAsk.none) {
@@ -1917,6 +2016,54 @@ final class ServerEngine {
             );
           }),
     );
+  }
+}
+
+/// [ServeOptions.maxConcurrency]: the handlers of at most [limit] requests
+/// run at once, and the others wait in the order they came.
+final class _HandlerGate {
+  _HandlerGate(this.limit);
+
+  /// The most handlers running at once.
+  final int limit;
+
+  int _running = 0;
+
+  /// When each waiting request joined the line, by [_clock], and what it
+  /// waits for.
+  final ListQueue<(int, Completer<void>)> _line =
+      ListQueue<(int, Completer<void>)>();
+  final Stopwatch _clock = Stopwatch()..start();
+
+  /// Requests in line.
+  int get waiting => _line.length;
+
+  /// How long the first in line has waited, in microseconds: zero with no
+  /// line.
+  int get waitedUs =>
+      _line.isEmpty ? 0 : _clock.elapsedMicroseconds - _line.first.$1;
+
+  /// Takes a handler for the caller: `null` when one was free, otherwise
+  /// the caller's turn, which completes when a handler is its own. The
+  /// caller calls [leave] once, after either.
+  Future<void>? enter() {
+    if (_running < limit) {
+      _running++;
+      return null;
+    }
+    final turn = Completer<void>();
+    _line.add((_clock.elapsedMicroseconds, turn));
+    return turn.future;
+  }
+
+  /// Gives the caller's handler to the first in line, which then holds it
+  /// without it ever having been free, or frees it.
+  void leave() {
+    if (_line.isEmpty) {
+      _running--;
+    } else {
+      _line.removeFirst().$2.complete();
+    }
   }
 }
 

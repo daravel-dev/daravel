@@ -404,6 +404,13 @@ final class ServeCommand extends DaravelCommand {
             '(default: HTTP_MAX_IN_FLIGHT, 0 for no limit).',
       )
       ..addOption(
+        'max-concurrency',
+        help:
+            'Requests whose handler one worker runs at once; the others '
+            'wait their turn (default: HTTP_MAX_CONCURRENCY, 0 for no '
+            'limit).',
+      )
+      ..addOption(
         'max-queue-delay',
         help:
             'Queue delay, like 500ms, above which a worker answers 503: '
@@ -493,6 +500,14 @@ final class ServeCommand extends DaravelCommand {
     if (maxInFlightValue != null && (maxInFlight == null || maxInFlight < 0)) {
       usageException('--max-in-flight must be a positive integer, or 0.');
     }
+    final maxConcurrencyValue = results['max-concurrency'] as String?;
+    final maxConcurrency = maxConcurrencyValue == null
+        ? null
+        : int.tryParse(maxConcurrencyValue);
+    if (maxConcurrencyValue != null &&
+        (maxConcurrency == null || maxConcurrency < 0)) {
+      usageException('--max-concurrency must be a positive integer, or 0.');
+    }
     final maxQueueDelayValue = results['max-queue-delay'] as String?;
     Duration? maxQueueDelay;
     if (maxQueueDelayValue != null) {
@@ -520,6 +535,7 @@ final class ServeCommand extends DaravelCommand {
           if (port != null) 'APP_PORT': '$port',
           if (maxInFlight != null) 'HTTP_MAX_IN_FLIGHT': '$maxInFlight',
           'HTTP_MAX_QUEUE_DELAY': ?maxQueueDelayValue,
+          if (maxConcurrency != null) 'HTTP_MAX_CONCURRENCY': '$maxConcurrency',
         },
       );
       await server.start();
@@ -544,6 +560,7 @@ final class ServeCommand extends DaravelCommand {
       // 0 on the command line means "no limit" even when the .env sets one.
       maxInFlight: maxInFlight,
       maxQueueDelay: maxQueueDelay,
+      maxConcurrency: maxConcurrency,
       commandRunner: dartisan is DartisanRunner ? dartisan.runNamed : null,
       processes: processes,
       // Each child runs `serve` again with the same options, minus those

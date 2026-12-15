@@ -1,0 +1,614 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:daravel/daravel.dart';
+import 'package:test/test.dart';
+
+/// `HTTP_MAX_CONCURRENCY`: a worker runs the handlers of at most that many
+/// requests at once. The others wait their turn in arrival order, holding
+/// nothing but the request, and count as in flight while they wait.
+void main() {
+  late Application app;
+  late ServerEngine engine;
+  late HttpClient client;
+  late MemoryHandler log;
+
+  /// The names of the `/hold/{name}` requests whose handler has started,
+  /// in that order, and what each of them waits for.
+  late List<String> started;
+  late Map<String, Completer<void>> holds;
+  late StreamController<List<int>> body;
+
+  Future<HttpClientResponse> get(String path) async {
+    final request = await client.getUrl(
+      Uri.parse('http://127.0.0.1:${engine.port}$path'),
+    );
+    return request.close();
+  }
+
+  Future<void> waitFor(bool Function() condition) async {
+    final deadline = DateTime.now().add(const Duration(seconds: 5));
+    while (!condition()) {
+      if (DateTime.now().isAfter(deadline)) {
+        fail('condition not met within 5s');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+  }
+
+  void release(String name) => holds[name]!.complete();
+
+  Future<void> serve(
+    ServeOptions options, {
+    FutureOr<void> Function(Request request)? prepare,
+  }) async {
+    engine = ServerEngine(
+      app,
+      options,
+      kernel: app.kernel,
+      prepare: prepare,
+      logger: Logger(handlers: [log = MemoryHandler()]),
+    );
+    await engine.start();
+    addTearDown(() {
+      for (final hold in holds.values) {
+        if (!hold.isCompleted) {
+          hold.complete();
+        }
+      }
+      if (!body.isClosed) {
+        unawaited(body.close());
+      }
+      return engine.stop();
+    });
+  }
+
+  setUp(() async {
+    started = <String>[];
+    holds = <String, Completer<void>>{};
+    body = StreamController<List<int>>();
+    app = Application.configure(basePath: Directory.systemTemp.path)
+        .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+        .withLogLevel(LogLevel.critical)
+        .withRouting(
+          apiPrefix: '',
+          health: '/up',
+          api: (router) {
+            router.get('/hold/{name}', (request) async {
+              final name = request.routeParams['name']!;
+              started.add(name);
+              await (holds[name] = Completer<void>()).future;
+              return name;
+            });
+            router.get('/fast', (request) => 'ok');
+            router.get('/fail', (request) => throw StateError('broken'));
+            router.get(
+              '/stream',
+              (request) =>
+                  Response.stream(body.stream, contentType: 'text/plain'),
+            );
+            router.ws('/socket', (socket, request) async {
+              await socket.first;
+              await socket.close();
+            });
+          },
+        )
+        .create();
+    await app.boot();
+    addTearDown(app.shutdown);
+    client = HttpClient();
+    addTearDown(() => client.close(force: true));
+  });
+
+  const two = ServeOptions(
+    host: '127.0.0.1',
+    port: 0,
+    handleSignals: false,
+    maxConcurrency: 2,
+  );
+  const one = ServeOptions(
+    host: '127.0.0.1',
+    port: 0,
+    handleSignals: false,
+    maxConcurrency: 1,
+  );
+
+  test('runs the handlers of at most the limit at once, and the next one '
+      'when a handler ends', () async {
+    await serve(two);
+    final a = get('/hold/a');
+    final b = get('/hold/b');
+    await waitFor(() => started.length == 2);
+    final c = get('/hold/c');
+    await waitFor(() => engine.inFlight == 3);
+
+    expect(started, unorderedEquals(['a', 'b']));
+    expect(engine.waitingRequests, 1);
+    // Not started after a while either: it waits for a handler to end.
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(started, hasLength(2));
+
+    release('a');
+    await waitFor(() => started.length == 3);
+    expect(started.last, 'c');
+    expect(engine.waitingRequests, 0);
+
+    release('b');
+    release('c');
+    final answers = await Future.wait([a, b, c]);
+    expect([for (final answer in answers) answer.statusCode], [200, 200, 200]);
+    expect(await utf8.decodeStream(answers[2]), 'c');
+    await answers[0].drain<void>();
+    await answers[1].drain<void>();
+    await waitFor(() => engine.inFlight == 0);
+  });
+
+  test('the limit holds after a turn was handed over', () async {
+    await serve(two);
+    final a = get('/hold/a');
+    final b = get('/hold/b');
+    await waitFor(() => started.length == 2);
+    final c = get('/hold/c');
+    await waitFor(() => engine.waitingRequests == 1);
+    release('a');
+    await waitFor(() => started.length == 3);
+
+    final d = get('/hold/d');
+    await waitFor(() => engine.waitingRequests == 1);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(started, hasLength(3), reason: 'b and c hold the two turns');
+
+    release('b');
+    await waitFor(() => started.length == 4);
+    release('c');
+    release('d');
+    for (final answer in await Future.wait([a, b, c, d])) {
+      expect(answer.statusCode, 200);
+      await answer.drain<void>();
+    }
+    await waitFor(() => engine.inFlight == 0);
+  });
+
+  test('a request the engine itself answers with 500 gives its turn back, '
+      'at once or after it waited', () async {
+    var breaks = true;
+    await serve(
+      one,
+      prepare: (request) {
+        if (breaks && request.path == '/fast') {
+          throw StateError('prepare broke');
+        }
+      },
+    );
+    final direct = await get('/fast');
+    expect(direct.statusCode, 500);
+    await direct.drain<void>();
+
+    final held = get('/hold/a');
+    await waitFor(() => started.length == 1);
+    final waited = get('/fast');
+    await waitFor(() => engine.waitingRequests == 1);
+    release('a');
+    final answer = await waited;
+    expect(answer.statusCode, 500);
+    await answer.drain<void>();
+    await (await held).drain<void>();
+
+    breaks = false;
+    final after = await get('/fast');
+    expect(after.statusCode, 200);
+    await after.drain<void>();
+    await waitFor(() => engine.inFlight == 0);
+    expect(engine.waitingRequests, 0);
+  });
+
+  test('a handler the request timeout cut off gives its turn back, while '
+      'what it was doing goes on', () async {
+    await serve(
+      const ServeOptions(
+        host: '127.0.0.1',
+        port: 0,
+        handleSignals: false,
+        maxConcurrency: 1,
+        requestTimeout: Duration(milliseconds: 200),
+      ),
+    );
+    final cut = await get('/hold/a');
+    expect(cut.statusCode, isNot(200));
+    await cut.drain<void>();
+    expect(holds['a']!.isCompleted, isFalse, reason: 'still waiting');
+
+    final next = await get('/fast');
+    expect(next.statusCode, 200);
+    await next.drain<void>();
+  });
+
+  test('the queue delay is the wait of the first in line', () async {
+    await serve(
+      const ServeOptions(
+        host: '127.0.0.1',
+        port: 0,
+        handleSignals: false,
+        maxConcurrency: 1,
+        maxQueueDelay: Duration(seconds: 30),
+      ),
+    );
+    final held = get('/hold/a');
+    await waitFor(() => started.length == 1);
+    final first = get('/fast');
+    await waitFor(() => engine.waitingRequests == 1);
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    final second = get('/fast');
+    await waitFor(() => engine.waitingRequests == 2);
+    expect(
+      engine.queueDelay,
+      greaterThanOrEqualTo(const Duration(milliseconds: 300)),
+    );
+
+    release('a');
+    for (final answer in await Future.wait([held, first, second])) {
+      await answer.drain<void>();
+    }
+  });
+
+  test('the requests that wait start in the order they arrived', () async {
+    await serve(one);
+    final answers = <Future<HttpClientResponse>>[get('/hold/a')];
+    await waitFor(() => started.length == 1);
+    for (final (index, name) in ['b', 'c', 'd'].indexed) {
+      answers.add(get('/hold/$name'));
+      await waitFor(() => engine.waitingRequests == index + 1);
+    }
+
+    for (final name in ['a', 'b', 'c', 'd']) {
+      await waitFor(() => holds.containsKey(name));
+      release(name);
+    }
+    for (final answer in await Future.wait(answers)) {
+      expect(answer.statusCode, 200);
+      await answer.drain<void>();
+    }
+    expect(started, ['a', 'b', 'c', 'd']);
+  });
+
+  test('a handler that throws gives its slot to the next request', () async {
+    await serve(one);
+    final held = get('/hold/a');
+    await waitFor(() => started.length == 1);
+    final failing = get('/fail');
+    final after = get('/fast');
+    await waitFor(() => engine.waitingRequests == 2);
+
+    release('a');
+    expect((await failing).statusCode, 500);
+    expect((await after).statusCode, 200);
+    await (await held).drain<void>();
+    await waitFor(() => engine.inFlight == 0);
+    expect(engine.waitingRequests, 0);
+  });
+
+  test('the health probes do not wait', () async {
+    await serve(one);
+    final held = get('/hold/a');
+    await waitFor(() => started.length == 1);
+    final waiting = get('/fast');
+    await waitFor(() => engine.waitingRequests == 1);
+
+    final probe = await get('/up');
+    expect(probe.statusCode, 200);
+    await probe.drain<void>();
+    expect(engine.waitingRequests, 1, reason: 'the handler is still held');
+
+    release('a');
+    await (await held).drain<void>();
+    await (await waiting).drain<void>();
+  });
+
+  test('/metrics and the readiness probe do not wait', () async {
+    final hold = Completer<void>();
+    final metered = Application.configure(basePath: Directory.systemTemp.path)
+        .withEnv(const {
+          'APP_ENV': 'testing',
+          'DB_DATABASE': ':memory:',
+          'METRICS_ENABLED': 'true',
+          'METRICS_PATH': '/internal/metrics',
+        })
+        .withLogLevel(LogLevel.critical)
+        .withRouting(
+          apiPrefix: '',
+          api: (router) {
+            router.get('/block', (request) async {
+              await hold.future;
+              return 'released';
+            });
+            router.get('/fast', (request) => 'ok');
+          },
+        )
+        .create();
+    await metered.boot();
+    addTearDown(metered.shutdown);
+    final limited = ServerEngine(
+      metered,
+      one,
+      kernel: metered.kernel,
+      logger: Logger(handlers: [MemoryHandler()]),
+    );
+    await limited.start();
+    addTearDown(limited.stop);
+    Future<HttpClientResponse> getLimited(String path) async =>
+        (await client.getUrl(
+          Uri.parse('http://127.0.0.1:${limited.port}$path'),
+        )).close();
+
+    final held = getLimited('/block');
+    await waitFor(() => limited.inFlight == 1);
+    final waiting = getLimited('/fast');
+    await waitFor(() => limited.waitingRequests == 1);
+    for (final path in ['/internal/metrics', '/up', '/up/ready']) {
+      final response = await getLimited(path);
+      expect(response.statusCode, 200, reason: path);
+      await response.drain<void>();
+    }
+    expect(limited.waitingRequests, 1);
+
+    hold.complete();
+    await (await held).drain<void>();
+    await (await waiting).drain<void>();
+  });
+
+  test('a broadcast being published does not wait', () async {
+    const appId = '1001';
+    const key = 'gate-key';
+    const secret = 'gate-secret';
+    final hold = Completer<void>();
+    final reverb = Application.configure(basePath: Directory.systemTemp.path)
+        .withEnv(const {
+          'APP_ENV': 'testing',
+          'DB_DATABASE': ':memory:',
+          'REVERB_APP_ID': appId,
+          'REVERB_APP_KEY': key,
+          'REVERB_APP_SECRET': secret,
+        })
+        .withLogLevel(LogLevel.critical)
+        .withBroadcasting()
+        .withRouting(
+          apiPrefix: '',
+          api: (router) {
+            router.get('/block', (request) async {
+              await hold.future;
+              return 'released';
+            });
+            router.get('/fast', (request) => 'ok');
+          },
+        )
+        .create();
+    await reverb.boot();
+    addTearDown(reverb.shutdown);
+    final limited = ServerEngine(
+      reverb,
+      one,
+      kernel: reverb.kernel,
+      logger: Logger(handlers: [MemoryHandler()]),
+    );
+    await limited.start();
+    addTearDown(limited.stop);
+
+    final held = (await client.getUrl(
+      Uri.parse('http://127.0.0.1:${limited.port}/block'),
+    )).close();
+    await waitFor(() => limited.inFlight == 1);
+    final waiting = (await client.getUrl(
+      Uri.parse('http://127.0.0.1:${limited.port}/fast'),
+    )).close();
+    await waitFor(() => limited.waitingRequests == 1);
+
+    // A signed `POST`, as another server's `BroadcastManager` sends it.
+    const path = '/apps/$appId/events';
+    final body = jsonEncode({
+      'name': 'shipped',
+      'data': '{}',
+      'channels': ['orders'],
+    });
+    final request = await client.postUrl(
+      Uri(
+        scheme: 'http',
+        host: '127.0.0.1',
+        port: limited.port,
+        path: path,
+        queryParameters: PusherSignature.signRequest(
+          key: key,
+          secret: secret,
+          method: 'POST',
+          path: path,
+          body: body,
+        ),
+      ),
+    );
+    request.headers.contentType = ContentType.json;
+    request.write(body);
+    final published = await request.close();
+    expect(published.statusCode, 200);
+    await published.drain<void>();
+    expect(limited.waitingRequests, 1);
+
+    hold.complete();
+    await (await held).drain<void>();
+    await (await waiting).drain<void>();
+  });
+
+  test('an open WebSocket holds a socket, not a handler', () async {
+    await serve(one);
+    final socket = await WebSocket.connect(
+      'ws://127.0.0.1:${engine.port}/socket',
+    );
+    addTearDown(() => socket.close());
+    await waitFor(() => engine.openWebSockets == 1);
+
+    final answer = await get('/fast');
+    expect(answer.statusCode, 200);
+    await answer.drain<void>();
+
+    socket.add('bye');
+    await socket.drain<void>();
+    await waitFor(() => engine.openWebSockets == 0);
+  });
+
+  test('a response still being written holds no handler', () async {
+    await serve(one);
+    // The headers of a streamed response leave with its first bytes.
+    body.add(utf8.encode('start, '));
+    final streamed = await get('/stream');
+    expect(streamed.statusCode, 200);
+
+    final answer = await get('/fast');
+    expect(answer.statusCode, 200);
+    await answer.drain<void>();
+
+    body.add(utf8.encode('end'));
+    await body.close();
+    expect(await utf8.decodeStream(streamed), 'start, end');
+  });
+
+  test('a request that waits counts as in flight: HTTP_MAX_IN_FLIGHT '
+      'refuses the ones beyond it', () async {
+    await serve(
+      const ServeOptions(
+        host: '127.0.0.1',
+        port: 0,
+        handleSignals: false,
+        maxConcurrency: 1,
+        maxInFlight: 2,
+      ),
+    );
+    final held = get('/hold/a');
+    await waitFor(() => started.length == 1);
+    final waiting = get('/fast');
+    await waitFor(() => engine.waitingRequests == 1);
+    expect(engine.inFlight, 2);
+
+    final refused = await get('/fast');
+    expect(refused.statusCode, 503);
+    await refused.drain<void>();
+    expect(engine.shedRequests, 1);
+
+    release('a');
+    await (await held).drain<void>();
+    expect((await waiting).statusCode, 200);
+  });
+
+  test('requests are refused once the first in line has waited longer than '
+      'HTTP_MAX_QUEUE_DELAY, and taken again when the line is gone', () async {
+    await serve(
+      const ServeOptions(
+        host: '127.0.0.1',
+        port: 0,
+        handleSignals: false,
+        maxConcurrency: 1,
+        maxQueueDelay: Duration(milliseconds: 200),
+      ),
+    );
+    final held = get('/hold/a');
+    await waitFor(() => started.length == 1);
+    final waiting = get('/fast');
+    await waitFor(() => engine.waitingRequests == 1);
+
+    // Within the delay a second request joins the line.
+    final second = get('/fast');
+    await waitFor(() => engine.waitingRequests == 2);
+
+    await Future<void>.delayed(const Duration(milliseconds: 450));
+    expect(engine.queueDelay, greaterThan(const Duration(milliseconds: 200)));
+    final refused = await get('/fast');
+    expect(refused.statusCode, 503);
+    await refused.drain<void>();
+    final warning = log.records.lastWhere(
+      (r) => r.message.contains('Load shedding'),
+    );
+    expect(warning.message, contains('for a handler'));
+    expect(warning.message, contains('HTTP_MAX_CONCURRENCY=1'));
+    expect(warning.message, contains('HTTP_MAX_QUEUE_DELAY=200ms'));
+
+    release('a');
+    await (await held).drain<void>();
+    expect((await waiting).statusCode, 200);
+    expect((await second).statusCode, 200);
+    await waitFor(() => engine.inFlight == 0);
+    expect(engine.queueDelay, lessThan(const Duration(milliseconds: 200)));
+    final again = await get('/fast');
+    expect(again.statusCode, 200);
+    await again.drain<void>();
+  });
+
+  test('without a limit every handler starts at once', () async {
+    await serve(
+      const ServeOptions(host: '127.0.0.1', port: 0, handleSignals: false),
+    );
+    final answers = [get('/hold/a'), get('/hold/b'), get('/hold/c')];
+    await waitFor(() => started.length == 3);
+    expect(engine.waitingRequests, 0);
+    for (final name in ['a', 'b', 'c']) {
+      release(name);
+    }
+    for (final answer in await Future.wait(answers)) {
+      await answer.drain<void>();
+    }
+  });
+
+  test('a limit of 0 given to the constructor is no limit', () async {
+    await serve(
+      const ServeOptions(
+        host: '127.0.0.1',
+        port: 0,
+        handleSignals: false,
+        maxConcurrency: 0,
+      ),
+    );
+    final answers = [get('/hold/a'), get('/hold/b')];
+    await waitFor(() => started.length == 2);
+    expect(engine.waitingRequests, 0);
+    release('a');
+    release('b');
+    for (final answer in await Future.wait(answers)) {
+      await answer.drain<void>();
+    }
+  });
+
+  group('ServeOptions.fromEnv', () {
+    ServeOptions from(Map<String, String> values) =>
+        ServeOptions.fromEnv(Env.fromMap(values));
+
+    test('reads HTTP_MAX_CONCURRENCY, 0 or unset meaning no limit', () {
+      expect(from(const {}).maxConcurrency, isNull);
+      expect(from(const {'HTTP_MAX_CONCURRENCY': '0'}).maxConcurrency, isNull);
+      expect(from(const {'HTTP_MAX_CONCURRENCY': '16'}).maxConcurrency, 16);
+    });
+
+    test('no default in production', () {
+      expect(from(const {'APP_ENV': 'production'}).maxConcurrency, isNull);
+    });
+
+    test('refuses a negative HTTP_MAX_CONCURRENCY', () {
+      expect(
+        () => from(const {'HTTP_MAX_CONCURRENCY': '-1'}),
+        throwsArgumentError,
+      );
+    });
+
+    test('refuses a negative argument', () {
+      expect(
+        () => ServeOptions.fromEnv(Env.fromMap(const {}), maxConcurrency: -1),
+        throwsArgumentError,
+      );
+    });
+
+    test('an explicit argument wins over the environment, 0 for no limit', () {
+      final env = Env.fromMap(const {'HTTP_MAX_CONCURRENCY': '16'});
+      expect(ServeOptions.fromEnv(env, maxConcurrency: 4).maxConcurrency, 4);
+      expect(
+        ServeOptions.fromEnv(env, maxConcurrency: 0).maxConcurrency,
+        isNull,
+      );
+    });
+  });
+}

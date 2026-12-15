@@ -1725,6 +1725,7 @@ final class Application {
     List<String>? embedWorkers,
     int? maxInFlight,
     Duration? maxQueueDelay,
+    int? maxConcurrency,
     ScheduleCommandRunner? commandRunner,
     int? processes,
     List<String> childArguments = const <String>[],
@@ -1778,6 +1779,7 @@ final class Application {
           if (maxInFlight != null) 'HTTP_MAX_IN_FLIGHT': '$maxInFlight',
           if (maxQueueDelay != null)
             'HTTP_MAX_QUEUE_DELAY': '${maxQueueDelay.inMilliseconds}ms',
+          if (maxConcurrency != null) 'HTTP_MAX_CONCURRENCY': '$maxConcurrency',
         },
       ).run();
     }
@@ -1798,6 +1800,7 @@ final class Application {
       embedWorkers: embedWorkers,
       maxInFlight: maxInFlight,
       maxQueueDelay: maxQueueDelay,
+      maxConcurrency: maxConcurrency,
     );
     probe._ensureServeable(options);
     probe._ensureEmbeddedWorkers(options.embedWorkers);

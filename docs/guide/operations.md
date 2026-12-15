@@ -135,6 +135,12 @@ time out together. Two per-worker limits refuse the excess with `503` and
 - `HTTP_MAX_IN_FLIGHT` caps requests awaiting I/O at once; about 2–4×
   `DB_POOL_SIZE` for a worker doing database work.
 
+`HTTP_MAX_CONCURRENCY` refuses nothing: one worker runs the handlers of at
+most that many requests at once and the others wait their turn, which
+keeps a worker with many connections fast. Try 16 for a worker that mostly
+waits on its own database
+([Handler concurrency](deployment.md#handler-concurrency)).
+
 A steady stream of refusals (`http_requests_shed_total`) means the server
 needs more isolates or instances, not a higher limit.
 
