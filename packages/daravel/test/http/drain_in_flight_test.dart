@@ -45,6 +45,14 @@ void main() {
                 await serving!.stop();
                 return 'stopping';
               });
+              // As a job run inline (the sync queue) that asks for it.
+              router.get('/stop-in-job', (request) async {
+                await Container.current.runScoped<void>(
+                  'job',
+                  (Scope _) => serving!.stop(),
+                );
+                return 'stopping';
+              });
             },
           )
           .create();
@@ -80,7 +88,10 @@ void main() {
     }
   }
 
-  Future<ServerEngine> serve({required Duration shutdownTimeout}) async {
+  Future<ServerEngine> serve({
+    required Duration shutdownTimeout,
+    Duration drainGrace = const Duration(milliseconds: 250),
+  }) async {
     final app = build();
     await app.boot();
     await seed();
@@ -92,6 +103,7 @@ void main() {
         port: 0,
         handleSignals: false,
         shutdownTimeout: shutdownTimeout,
+        drainGrace: drainGrace,
       ),
       kernel: app.kernel,
       logger: Logger(handlers: [log = MemoryHandler()]),
@@ -146,10 +158,14 @@ void main() {
 
     var stopped = false;
     final stopping = engine.stop().then((_) => stopped = true);
+    // Past the drain grace (250 ms): the drain now waits for a and b.
+    await Future<void>.delayed(const Duration(milliseconds: 700));
+    expect(stopped, isFalse, reason: 'a and b are in flight');
     holds['a']!.complete();
     final first = await a;
     expect(first.statusCode, 200);
     await first.drain<void>();
+    await waitFor(() => engine.inFlight == 1);
     await Future<void>.delayed(const Duration(milliseconds: 500));
     expect(stopped, isFalse, reason: 'b is still in flight');
 
@@ -157,7 +173,36 @@ void main() {
     final second = await b;
     expect(second.statusCode, 200);
     await second.drain<void>();
-    await stopping;
+    await stopping.timeout(const Duration(seconds: 10));
+    expect(log.matching(LogLevel.warning, 'Shutdown timeout'), isEmpty);
+  });
+
+  test('a request that arrives within the drain grace, on a connection '
+      'accepted before, is waited for', () async {
+    final engine = await serve(
+      shutdownTimeout: const Duration(seconds: 20),
+      drainGrace: const Duration(seconds: 2),
+    );
+    final before = await get(engine.port!, '/fast');
+    expect(before.statusCode, 200);
+    await before.drain<void>();
+    await waitFor(() => engine.inFlight == 0);
+
+    var stopped = false;
+    final stopping = engine.stop().then((_) => stopped = true);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    // The client's kept connection: no new one is accepted any more.
+    final held = get(engine.port!, '/hold/a');
+    await waitFor(() => started.length == 1);
+    await Future<void>.delayed(const Duration(milliseconds: 2500));
+    expect(stopped, isFalse, reason: 'a is in flight, the grace is over');
+
+    holds['a']!.complete();
+    final response = await held;
+    expect(response.statusCode, 200);
+    await response.drain<void>();
+    await stopping.timeout(const Duration(seconds: 10));
+    expect(log.matching(LogLevel.warning, 'Shutdown timeout'), isEmpty);
   });
 
   test('at the shutdown timeout the connections left are closed, the '
@@ -251,6 +296,44 @@ void main() {
     await engine.stop(force: true).timeout(const Duration(seconds: 5));
     await draining.timeout(const Duration(seconds: 5));
     expect(await outcome, isA<HttpException>());
+    expect(log.matching(LogLevel.warning, 'Shutdown timeout'), isEmpty);
+  });
+
+  test('stop(force: true) asked within the drain grace ends the '
+      'grace', () async {
+    final engine = await serve(
+      shutdownTimeout: const Duration(seconds: 20),
+      drainGrace: const Duration(seconds: 10),
+    );
+    final answer = get(engine.port!, '/hold/a');
+    final outcome = answer.then<Object>(
+      (r) => r.statusCode,
+      onError: (Object e) => e,
+    );
+    await waitFor(() => started.length == 1);
+
+    final draining = engine.stop();
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    final watch = Stopwatch()..start();
+    await engine.stop(force: true).timeout(const Duration(seconds: 5));
+    await draining.timeout(const Duration(seconds: 5));
+    expect(watch.elapsed, lessThan(const Duration(seconds: 3)));
+    expect(await outcome, isA<HttpException>());
+    expect(log.matching(LogLevel.warning, 'Shutdown timeout'), isEmpty);
+  });
+
+  test('a request that asks for the stop from a scope opened within it (a '
+      'job run inline) gets its answer too', () async {
+    final engine = await serve(shutdownTimeout: const Duration(seconds: 20));
+
+    final watch = Stopwatch()..start();
+    final response = await get(engine.port!, '/stop-in-job');
+    expect(response.statusCode, 200);
+    expect(await utf8.decodeStream(response), 'stopping');
+    expect(watch.elapsed, lessThan(const Duration(seconds: 10)));
+
+    await engine.done.timeout(const Duration(seconds: 10));
+    expect(engine.inFlight, 0);
     expect(log.matching(LogLevel.warning, 'Shutdown timeout'), isEmpty);
   });
 

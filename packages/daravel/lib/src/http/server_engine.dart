@@ -682,6 +682,15 @@ final class ServerEngine {
   /// Whether a stop with `force` was asked while a drain was under way.
   bool _forced = false;
 
+  /// What the drain waits on during its grace: completed when the grace is
+  /// over, or by a forced stop.
+  Completer<void>? _grace;
+
+  /// The zones of the requests in flight: a stop asked from one of them,
+  /// or from a scope opened within it, comes from a request this server is
+  /// handling.
+  final Set<Zone> _requestZones = Set<Zone>.identity();
+
   /// Completed when a stop has closed the listener: what a request that
   /// asked for the stop waits for.
   final Completer<void> _closed = Completer<void>();
@@ -1572,12 +1581,14 @@ final class ServerEngine {
   /// responses written, `terminate()` run), up to
   /// [ServeOptions.shutdownTimeout], then closes the connections that are
   /// left and completes [done]. With [force] nothing is waited for, also
-  /// when it is asked while an earlier stop still waits.
+  /// when it is asked while an earlier stop still waits, in its grace or
+  /// for the requests.
   ///
   /// The future ends with [done]. A request that asks for the stop (a route
   /// calling `Application.restart`) is in flight itself: inside a request
-  /// the future ends earlier, once the listener is closed, and [done]
-  /// waits for that request as for the others. A step that fails is
+  /// this server is handling, also in a scope opened within it (a job run
+  /// inline), the future ends earlier, once the listener is closed, and
+  /// [done] waits for that request as for the others. A step that fails is
   /// logged, and [done] completes all the same.
   Future<void> stop({bool force = false}) {
     if (!_stopping) {
@@ -1586,12 +1597,25 @@ final class ServerEngine {
     } else if (force) {
       // The drain under way stops waiting, and closes what is left.
       _forced = true;
+      _grace?.complete();
+      _grace = null;
       _idle?.complete();
       _idle = null;
     }
-    return app.container.currentScope?.name == 'request'
-        ? _closed.future
-        : done;
+    return _askedFromRequest() ? _closed.future : done;
+  }
+
+  /// Whether the code running now belongs to a request in flight here.
+  bool _askedFromRequest() {
+    if (_requestZones.isEmpty) {
+      return false;
+    }
+    for (Zone? zone = Zone.current; zone != null; zone = zone.parent) {
+      if (_requestZones.contains(zone)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   Future<void> _drain(bool force) async {
@@ -1626,8 +1650,16 @@ final class ServerEngine {
           final grace = options.drainGrace < options.shutdownTimeout
               ? options.drainGrace
               : options.shutdownTimeout;
-          if (grace > Duration.zero) {
-            await Future<void>.delayed(grace);
+          if (grace > Duration.zero && !_forced) {
+            final waited = _grace = Completer<void>();
+            final timer = Timer(grace, () {
+              if (identical(_grace, waited)) {
+                _grace = null;
+                waited.complete();
+              }
+            });
+            await waited.future;
+            timer.cancel();
           }
           await socket.finish();
         }
@@ -1883,9 +1915,11 @@ final class ServerEngine {
     _startLagTimer();
     _markLagBusy();
     var released = false;
+    Zone? zone;
     void release() {
       if (!released) {
         released = true;
+        _requestZones.remove(zone);
         _inFlight--;
         _markLagBusy();
         if (_inFlight == 0) {
@@ -1935,6 +1969,9 @@ final class ServerEngine {
             'request',
             (scope) async {
               var bodyDetached = false;
+              if (!released) {
+                _requestZones.add(zone = Zone.current);
+              }
               try {
                 scope.put<Request>(request);
                 Response response;

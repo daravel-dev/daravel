@@ -558,7 +558,13 @@ final class _SocketHarness {
   Future<void> _start() async {
     final engine = ServerEngine(
       app,
-      const ServeOptions(host: '127.0.0.1', port: 0, handleSignals: false),
+      // The stop waits for the requests a test left in flight: not long.
+      const ServeOptions(
+        host: '127.0.0.1',
+        port: 0,
+        handleSignals: false,
+        shutdownTimeout: Duration(seconds: 2),
+      ),
       kernel: app.kernel,
       logger: Logger(minimumLevel: LogLevel.critical),
       prepare: (request) {

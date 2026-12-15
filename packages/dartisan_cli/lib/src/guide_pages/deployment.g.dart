@@ -598,6 +598,11 @@ drains in this order:
    are told the server is going away (spread over `REVERB_DRAIN_SPREAD`
    for the Pusher server).
 
+The process ends when the last request in progress has been answered, so
+a deploy can wait up to `SHUTDOWN_TIMEOUT` for one slow request: keep the
+platform's stop timeout above it (see
+[Operations](operations.md#graceful-shutdown)).
+
 A connection that is still in the kernel's accept queue when step 2
 begins is refused: point the load balancer's health check at `/up/ready`
 and give it time to take the server out of rotation before the signal

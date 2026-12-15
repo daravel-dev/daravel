@@ -234,10 +234,15 @@ final class HorizonCommand extends DaravelCommand {
       for (final s in subscriptions) {
         await s.cancel();
       }
-      await server?.stop();
+      // The dashboard drains while the master stops, and does not hold
+      // it: a request of the dashboard still in flight when the master
+      // has stopped is closed.
+      final dashboard = server?.stop();
       await master.stop(
         timeout: code == 75 ? config.killGrace : config.shutdownTimeout,
       );
+      await server?.stop(force: true);
+      await dashboard;
       stdout.writeln(
         code == 75
             ? 'Horizon stopped after a kill that left database locks; exiting 75 '
