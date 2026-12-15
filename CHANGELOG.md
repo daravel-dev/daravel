@@ -13,6 +13,12 @@ match Laravel more closely.
 
 ## Unreleased
 
+The second release candidate of 1.29.0. To try it, name the version in `pubspec.yaml`: `^1.29.0-rc.2` for `daravel` and for every other Daravel package the application uses. These are the changes since `1.29.0-rc.1`; the rest of the notes of 1.29.0 are under that version, below.
+
+Since the first candidate, graceful shutdown waits for the requests in flight, the header limits are applied with more than one isolate, and `HTTP_MAX_CONCURRENCY` bounds how many requests one worker handles at once.
+
+Before upgrading an application, read [Upgrading to 1.29](docs/guide/upgrading.md#upgrading-to-129). For this candidate: keep the grace period of whatever stops the server above `SHUTDOWN_TIMEOUT`.
+
 ### Added
 
 ### Changed
