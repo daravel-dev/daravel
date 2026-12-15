@@ -231,7 +231,9 @@ final class RouteEntry {
   Map<String, RegExp> get constraints => Map.unmodifiable(_wheres);
 
   /// Default values for optional parameters.
-  Map<String, Object?> get defaultValues => Map.unmodifiable(_defaults);
+  Map<String, Object?> get defaultValues => _defaults.isEmpty
+      ? const <String, Object?>{}
+      : Map.unmodifiable(_defaults);
 
   /// Per-route handler timeout (overrides the server default).
   Duration? get timeoutDuration => _timeout;

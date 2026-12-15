@@ -239,11 +239,17 @@ final class HttpKernel {
         );
       }
       final route = match.value;
-      request.bindRoute(route, <String, String>{
-        for (final entry in route.defaultValues.entries)
-          if (entry.value != null) entry.key: '${entry.value}',
-        ...match.params,
-      });
+      final defaults = route.defaultValues;
+      request.bindRoute(
+        route,
+        defaults.isEmpty
+            ? match.params
+            : <String, String>{
+                for (final entry in defaults.entries)
+                  if (entry.value != null) entry.key: '${entry.value}',
+                ...match.params,
+              },
+      );
       final limit = route.bodyLimitBytes;
       if (limit != null) {
         request.maxBodyBytes = limit;
@@ -259,11 +265,8 @@ final class HttpKernel {
       // for its `_method`) was read under the limits then; it must fit the
       // route's too.
       request.enforceLimitOnBodyRead();
-      // Without binders the route's list is used as it is: no extra layer.
       Future<Response> run() => MiddlewarePipeline.run(
-        router.hasBindings
-            ? route.middlewareWithBindings(_bindings)
-            : route.resolvedMiddleware,
+        _routeMiddleware(route, request),
         request,
         (req) async {
           if (route.formRequest != null || route.declaredRules != null) {
@@ -286,6 +289,19 @@ final class HttpKernel {
     } catch (error, stackTrace) {
       return exceptions.handle(error, stackTrace, request);
     }
+  }
+
+  List<Middleware> _routeMiddleware(RouteEntry route, Request request) {
+    if (!router.hasBindings) {
+      return route.resolvedMiddleware;
+    }
+    final layers = route.middlewareWithBindings(_bindings);
+    // An earlier middleware may supply parameters before binding runs.
+    // Skip the layer only when it would run first with nothing to bind.
+    if (request.routeParams.isEmpty && identical(layers.first, _bindings)) {
+      return route.resolvedMiddleware;
+    }
+    return layers;
   }
 
   /// Runs the validation declared with `.validates()` / `.rules()` and keeps
