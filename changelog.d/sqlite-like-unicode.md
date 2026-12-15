@@ -1,8 +1,0 @@
-### Upgrade notes
-
-- On SQLite, the default, case-insensitive `whereLike(column, pattern)` (and `orWhereLike`, `whereNotLike`, `orWhereNotLike` without `caseSensitive: true`, on `DB.table(...)` and on model queries) now writes `column LIKE ?` with the pattern as given, as Laravel 12's and 13's `SQLiteGrammar` write it, instead of `LOWER(column) LIKE ?` with the pattern lowered in Dart. Case is still ignored for `A` to `Z`, but a pattern with a capital outside ASCII no longer matches the same word in lower case: `whereLike('name', 'Élan')` now finds `Élan` and no longer `élan`, and `whereNotLike('name', 'Élan')` now keeps `élan` and leaves out `Élan`. A connection that sets `PRAGMA case_sensitive_like = ON` now gets an ASCII-case-sensitive match from this form. PostgreSQL, MySQL and MariaDB are unchanged (#755).
-- `QueryGrammar` has two new instance members, `caseInsensitiveLikeColumn` and `caseInsensitiveLikePattern`, annotated `@internal`: the analyzer warns on a use outside `package:daravel`, and Daravel's query builder calls them only on its own grammars. A class outside Daravel that extends `QueryGrammar` inherits them; one that already declares a member of either name now overrides it, and no longer compiles if that member is not a `String Function(String)` (#755).
-
-### Fixed
-
-- On SQLite, the default, case-insensitive `whereLike` did not match a value with a capital outside ASCII against itself: `whereLike('name', 'Élan')` missed the row `Élan`, because the pattern was lowered in Dart (`É` to `é`) while SQLite's `LOWER()` folds only ASCII letters. A value now always matches a pattern equal to itself; non-ASCII letters are compared exactly on SQLite, as the database guide now says (#755).
