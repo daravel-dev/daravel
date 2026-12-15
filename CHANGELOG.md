@@ -13,6 +13,16 @@ match Laravel more closely.
 
 ## Unreleased
 
+### Added
+
+### Changed
+
+**Upgrading can change what an application sees:**
+
+### Fixed
+
+## 1.29.0-rc.2
+
 The second release candidate of 1.29.0. To try it, name the version in `pubspec.yaml`: `^1.29.0-rc.2` for `daravel` and for every other Daravel package the application uses. These are the changes since `1.29.0-rc.1`; the rest of the notes of 1.29.0 are under that version, below.
 
 Since the first candidate, graceful shutdown waits for the requests in flight, the header limits are applied with more than one isolate, and `HTTP_MAX_CONCURRENCY` bounds how many requests one worker handles at once.
@@ -21,11 +31,22 @@ Before upgrading an application, read [Upgrading to 1.29](docs/guide/upgrading.m
 
 ### Added
 
+- `HTTP_MAX_CONCURRENCY` (`serve --max-concurrency`, `ServeOptions.maxConcurrency`): one worker runs the handlers of at most that many requests at once and the others wait their turn in the order they arrived, so a worker with many connections no longer keeps the data of every request alive at once. In the Chirper read test on one core, a worker with 400 connections answered 2 058 to 2 066 requests a second with `16`, against 1 321 to 1 328 without, with a p99 of 207 to 209 ms against 362 to 365 ms (Deployment guide, "Handler concurrency"). Off unless set.
+
 ### Changed
+
+- A drain lasts as long as the slowest request in flight, up to `SHUTDOWN_TIMEOUT` (30 s by default), where it used to end after `drainGrace` whatever was in flight: keep the orchestrator's grace period above `SHUTDOWN_TIMEOUT` (Kubernetes' default of 30 s equals the default timeout, and `docker stop` waits 10 s; see Graceful shutdown in the Operations guide). Embedded workers (`serve --embed-queue`, `--embed-scheduler`, `--embed-worker`) stop after the HTTP server has, within `SHUTDOWN_TIMEOUT` of their own. `ServerEngine.stop(force: true)` asked while a drain waits, in its grace or for the requests, ends the wait. A request that itself asks for the stop (a route that calls `Application.restart`) still gets its answer: inside a request the server is handling, also in a scope opened within it (a job run inline), the future of `stop` ends once the listener is closed, and `ServerEngine.done` waits for that request as for the others. A step of the stop that fails is logged, and `done` completes all the same.
+- `horizon` stops its dashboard server and the master together, where the dashboard was stopped first: a dashboard request in flight does not delay the master, and is closed once the master has stopped.
+- `daravel_test`: the server of a `TestClient` over a socket waits at most 2 s, at the end of a test, for the requests the test left in flight.
 
 **Upgrading can change what an application sees:**
 
+- New public names: `ServeOptions.maxConcurrency` (also an argument of `ServeOptions.fromEnv` and `Application.serveWith`) and `ServerEngine.waitingRequests`. Nothing changes for an application that does not set `HTTP_MAX_CONCURRENCY`. With it, `ServerEngine.queueDelay` also counts how long the first request in line has waited for a handler, so `HTTP_MAX_QUEUE_DELAY` refuses new requests while that is over its limit.
+
 ### Fixed
+
+- Graceful shutdown waits for the requests in flight, as the guide says it does. `ServerEngine.stop` ended, and `Application.serve` released the database and the other resources, as soon as the listener was closed, 250 ms (`drainGrace`) after the signal, while requests were still being handled; `SHUTDOWN_TIMEOUT` was never reached, because `HttpServer.close` does not wait for the connections whose requests are in progress. The server now waits until every request in flight has been answered and its `terminate()` has run, up to `SHUTDOWN_TIMEOUT`, then logs `Shutdown timeout reached` and closes the connections that are left.
+- With more than one isolate (`APP_ISOLATES`, `serve --isolates`) the workers applied the default header limits, whatever `HTTP_MAX_HEADER_BYTES`, `HTTP_MAX_HEADER_LINE_BYTES` and `HTTP_MAX_HEADERS` (`ServeOptions.maxHeaderBytes`, `maxHeaderLineBytes` and `maxHeaders`) said: a stricter limit was not applied, and with a wider one, or `0` for none, a request over the default was still refused with `431`. Each worker builds its options from the supervisor's, and these three were left out. With one isolate the limits were applied. So since 1.28.0, which added the limits.
 
 ## 1.29.0-rc.1
 
