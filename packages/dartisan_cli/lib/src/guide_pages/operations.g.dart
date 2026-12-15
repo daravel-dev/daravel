@@ -328,8 +328,9 @@ supervisor two seconds on top:
   `SHUTDOWN_TIMEOUT=8s` there.
 - With systemd, keep `TimeoutStopSec` above it.
 
-The workers of `serve --embed-queue` stop after the HTTP server has, each
-within `SHUTDOWN_TIMEOUT` again: allow twice the timeout there.
+Embedded workers (`serve --embed-queue`, `--embed-scheduler`,
+`--embed-worker`) stop after the HTTP server has, each within
+`SHUTDOWN_TIMEOUT` again: allow twice the timeout there.
 
 ## Laravel equivalents
 

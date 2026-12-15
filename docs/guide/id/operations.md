@@ -1,4 +1,4 @@
-<!-- source: operations.md sha256:7acd3e6c1965 -->
+<!-- source: operations.md sha256:f475211272ce -->
 # Operasional
 
 Menjalankan Daravel di bawah trafik nyata: berapa isolate, berapa koneksi
@@ -343,9 +343,9 @@ tambah dua detik:
   `SHUTDOWN_TIMEOUT=8s` di sana.
 - Dengan systemd, jaga `TimeoutStopSec` tetap di atasnya.
 
-Worker dari `serve --embed-queue` berhenti setelah server HTTP berhenti,
-masing-masing dalam `SHUTDOWN_TIMEOUT` lagi: sediakan dua kali timeout di
-sana.
+Embedded worker (`serve --embed-queue`, `--embed-scheduler`,
+`--embed-worker`) berhenti setelah server HTTP berhenti, masing-masing
+dalam `SHUTDOWN_TIMEOUT` lagi: sediakan dua kali timeout di sana.
 
 ## Padanan Laravel
 

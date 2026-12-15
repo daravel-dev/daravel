@@ -22,6 +22,13 @@ void main() {
   /// The engine the `/stop` route stops.
   ServerEngine? serving;
 
+  /// Whether the stop `/stop-later` asked for, after its answer, has ended.
+  var laterEnded = false;
+
+  /// What a client gets whose connection the server closed under its
+  /// request: which of the two depends on the platform.
+  final closedByServer = anyOf(isA<HttpException>(), isA<SocketException>());
+
   Application build() =>
       Application.configure(basePath: Directory.systemTemp.path)
           .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
@@ -44,6 +51,13 @@ void main() {
               router.get('/stop', (request) async {
                 await serving!.stop();
                 return 'stopping';
+              });
+              // A timer of the request that fires after its answer.
+              router.get('/stop-later', (request) {
+                Timer(const Duration(milliseconds: 100), () {
+                  unawaited(serving!.stop().then((_) => laterEnded = true));
+                });
+                return 'later';
               });
               // As a job run inline (the sync queue) that asks for it.
               router.get('/stop-in-job', (request) async {
@@ -117,6 +131,7 @@ void main() {
   }
 
   setUp(() {
+    laterEnded = false;
     started = <String>[];
     holds = <String, Completer<void>>{};
     client = HttpClient();
@@ -224,7 +239,7 @@ void main() {
     );
     expect(watch.elapsed, lessThan(const Duration(seconds: 10)));
     expect(log.matching(LogLevel.warning, 'Shutdown timeout'), hasLength(1));
-    expect(await outcome, isA<HttpException>());
+    expect(await outcome, closedByServer);
   });
 
   test('stop(force: true) does not wait for a request in flight', () async {
@@ -239,7 +254,7 @@ void main() {
     final watch = Stopwatch()..start();
     await engine.stop(force: true);
     expect(watch.elapsed, lessThan(const Duration(seconds: 5)));
-    expect(await outcome, isA<HttpException>());
+    expect(await outcome, closedByServer);
   });
 
   test('a request that asks for the stop gets its answer: its future ends '
@@ -295,7 +310,7 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 500));
     await engine.stop(force: true).timeout(const Duration(seconds: 5));
     await draining.timeout(const Duration(seconds: 5));
-    expect(await outcome, isA<HttpException>());
+    expect(await outcome, closedByServer);
     expect(log.matching(LogLevel.warning, 'Shutdown timeout'), isEmpty);
   });
 
@@ -318,8 +333,51 @@ void main() {
     await engine.stop(force: true).timeout(const Duration(seconds: 5));
     await draining.timeout(const Duration(seconds: 5));
     expect(watch.elapsed, lessThan(const Duration(seconds: 3)));
-    expect(await outcome, isA<HttpException>());
+    expect(await outcome, closedByServer);
     expect(log.matching(LogLevel.warning, 'Shutdown timeout'), isEmpty);
+  });
+
+  test('stop(force: true) asked before the grace of an earlier stop has '
+      'begun leaves the grace out', () async {
+    final engine = await serve(
+      shutdownTimeout: const Duration(seconds: 20),
+      drainGrace: const Duration(seconds: 10),
+    );
+    final answer = get(engine.port!, '/hold/a');
+    final outcome = answer.then<Object>(
+      (r) => r.statusCode,
+      onError: (Object e) => e,
+    );
+    await waitFor(() => started.length == 1);
+
+    final draining = engine.stop();
+    // In the same turn: the drain has not reached its grace yet.
+    final forced = engine.stop(force: true);
+    await forced.timeout(const Duration(seconds: 5));
+    await draining.timeout(const Duration(seconds: 5));
+    expect(await outcome, closedByServer);
+  });
+
+  test('a stop asked by a timer of a request already answered is not asked '
+      'from a request: its future waits for the requests in '
+      'flight', () async {
+    final engine = await serve(shutdownTimeout: const Duration(seconds: 20));
+    final held = get(engine.port!, '/hold/a');
+    await waitFor(() => started.length == 1);
+
+    final response = await get(engine.port!, '/stop-later');
+    expect(response.statusCode, 200);
+    await response.drain<void>();
+    // Past the timer (100 ms) and the drain grace (250 ms).
+    await Future<void>.delayed(const Duration(milliseconds: 1000));
+    expect(laterEnded, isFalse, reason: 'a is still in flight');
+
+    holds['a']!.complete();
+    final other = await held;
+    expect(other.statusCode, 200);
+    await other.drain<void>();
+    await engine.done.timeout(const Duration(seconds: 10));
+    await waitFor(() => laterEnded);
   });
 
   test('a request that asks for the stop from a scope opened within it (a '

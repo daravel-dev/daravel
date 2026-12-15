@@ -1588,8 +1588,11 @@ final class ServerEngine {
   /// calling `Application.restart`) is in flight itself: inside a request
   /// this server is handling, also in a scope opened within it (a job run
   /// inline), the future ends earlier, once the listener is closed, and
-  /// [done] waits for that request as for the others. A step that fails is
-  /// logged, and [done] completes all the same.
+  /// [done] waits for that request as for the others. Code that a request
+  /// only waits for (a listener subscribed at boot or by an earlier
+  /// request) is not in it and gets [done]: a request that awaits such a
+  /// stop waits for itself, until the timeout. A step that fails is logged,
+  /// and [done] completes all the same.
   Future<void> stop({bool force = false}) {
     if (!_stopping) {
       _stopping = true;
