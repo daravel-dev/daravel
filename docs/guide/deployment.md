@@ -410,29 +410,29 @@ slowly, a streamed or SSE response and an open WebSocket hold none. A
 request body is read by the handler, so a client that *sends* slowly does
 hold a turn, until its body has arrived or `HTTP_REQUEST_TIMEOUT` ends the
 handler: put a proxy that buffers request bodies in front of a server that
-takes uploads from the internet (nginx does by default). The
-health probes, `/metrics` and a broadcast published through the Reverb API
-never wait. The limit is off unless set, and per worker, as the
+takes uploads from the internet (nginx does by default). The health
+probes, `/metrics` and a broadcast published through the Reverb API never
+wait. The limit is off unless set, and per worker, as the
 [load shedding](#load-shedding) limits are.
 
 Measured with the Chirper API of `bench/chirper` (one worker on one core,
 MySQL 8.4 with its pool of 10, k6 in a closed loop for 15 seconds on its
-reads: 80% pages of the index, 20% single chirps; load shedding off, two
+reads: 80% pages of the index, 20% single chirps; load shedding off, three
 runs without a limit and with 16, on a shared machine), in requests
 answered a second:
 
 | connections | no limit | `HTTP_MAX_CONCURRENCY=16` | `8` | `32` |
 | --- | --- | --- | --- | --- |
-| 64 | 2 186, 2 156 | 2 360, 2 324 | 2 384 | 2 246 |
-| 128 | 1 492, 1 510 | 2 256, 2 170 | 2 257 | 2 132 |
-| 400 | 1 334, 1 314 | 2 086, 2 052 | 2 109 | 2 017 |
+| 64 | 2 186, 2 179, 2 185 | 2 349, 2 346, 2 345 | 2 366 | 2 283 |
+| 128 | 1 511, 1 520, 1 525 | 2 206, 2 214, 2 214 | 2 241 | 2 162 |
+| 400 | 1 328, 1 324, 1 321 | 2 058, 2 061, 2 066 | 2 104 | 2 016 |
 
-At 400 connections the p99 went from 366 and 367 ms to 205 and 206 ms, and
-the worker's memory from 79 and 83 MiB to 49 MiB. A larger young generation
-of the Dart VM instead of the limit
-(`DART_VM_OPTIONS=--new_gen_semi_max_size=64`) gave 2 356, 2 114 and 1 394
-for 16 to 38 MiB more memory, and added nothing to the limit (2 337, 2 225,
-2 095): the limit is the setting to reach for.
+At 400 connections the p99 went from 362 to 365 ms down to 207 to 209 ms,
+and the worker's memory from 62 to 78 MiB down to 48 and 49 MiB. A larger
+young generation of the Dart VM instead of the limit
+(`DART_VM_OPTIONS=--new_gen_semi_max_size=64`) gave 2 296, 2 086 and 1 393
+for 32 to 56 MiB more memory, and added 1% to the limit (2 369, 2 249,
+2 089) for 24 to 32 MiB: the limit is the setting to reach for.
 
 Choosing N: between 8 and 32 the result barely moved in that test, and 16
 is a reasonable start for a worker whose handlers mostly wait on its own
@@ -449,11 +449,11 @@ production) refuses new requests once the line moves that slowly; the
 warning then names `HTTP_MAX_CONCURRENCY`. The requests already in line
 stay there: only `HTTP_MAX_IN_FLIGHT` bounds its length, and outside
 production, where neither is set by default, nothing does but the open
-connections. `HTTP_REQUEST_TIMEOUT` starts
-when the handler does, and a request waits for as long as the handlers
-before it take, also while the server drains. A handler the timeout cuts
-off gives its turn back while what it was doing goes on, so behind a
-service that does not answer more than N can be at work. A client that gives up while its request waits is
+connections. `HTTP_REQUEST_TIMEOUT` starts when the handler does, and a
+request waits for as long as the handlers before it take, also while the
+server drains. A handler the timeout cuts off gives its turn back while
+what it was doing goes on, so behind a service that does not answer more
+than N can be at work. A client that gives up while its request waits is
 not noticed: the handler still runs when its turn comes, as it would have
 without the limit. On `/metrics`, `http_requests_in_flight` and
 `http_request_duration_seconds` count and time the handlers that run:

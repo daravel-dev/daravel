@@ -1,4 +1,4 @@
-<!-- source: deployment.md sha256:ef15e80cb5b1 -->
+<!-- source: deployment.md sha256:7b369c9e4e85 -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -443,21 +443,22 @@ kecuali diset, dan berlaku per worker, seperti batas
 
 Diukur dengan API Chirper dari `bench/chirper` (satu worker di satu core,
 MySQL 8.4 dengan pool 10, k6 closed loop selama 15 detik pada endpoint
-baca: 80% halaman index, 20% satu chirp; load shedding mati, dua run tanpa
+baca: 80% halaman index, 20% satu chirp; load shedding mati, tiga run tanpa
 batas dan dengan 16, di mesin bersama), dalam request terjawab per detik:
 
 | koneksi | tanpa batas | `HTTP_MAX_CONCURRENCY=16` | `8` | `32` |
 | --- | --- | --- | --- | --- |
-| 64 | 2 186, 2 156 | 2 360, 2 324 | 2 384 | 2 246 |
-| 128 | 1 492, 1 510 | 2 256, 2 170 | 2 257 | 2 132 |
-| 400 | 1 334, 1 314 | 2 086, 2 052 | 2 109 | 2 017 |
+| 64 | 2 186, 2 179, 2 185 | 2 349, 2 346, 2 345 | 2 366 | 2 283 |
+| 128 | 1 511, 1 520, 1 525 | 2 206, 2 214, 2 214 | 2 241 | 2 162 |
+| 400 | 1 328, 1 324, 1 321 | 2 058, 2 061, 2 066 | 2 104 | 2 016 |
 
-Pada 400 koneksi p99 turun dari 366 dan 367 ms ke 205 dan 206 ms, dan
-memori worker dari 79 dan 83 MiB ke 49 MiB. Young generation Dart VM yang
-lebih besar sebagai pengganti batas ini
-(`DART_VM_OPTIONS=--new_gen_semi_max_size=64`) memberi 2 356, 2 114, dan
-1 394 dengan tambahan memori 16 sampai 38 MiB, dan tidak menambah apa pun
-di atas batas ini (2 337, 2 225, 2 095): batas inilah setelan yang dipakai.
+Pada 400 koneksi p99 turun dari 362 sampai 365 ms ke 207 sampai 209 ms,
+dan memori worker dari 62 sampai 78 MiB ke 48 dan 49 MiB. Young generation
+Dart VM yang lebih besar sebagai pengganti batas ini
+(`DART_VM_OPTIONS=--new_gen_semi_max_size=64`) memberi 2 296, 2 086, dan
+1 393 dengan tambahan memori 32 sampai 56 MiB, dan menambah 1% di atas
+batas ini (2 369, 2 249, 2 089) dengan tambahan 24 sampai 32 MiB: batas
+inilah setelan yang dipakai.
 
 Memilih N: antara 8 dan 32 hasil pengujian itu hampir tidak berubah, dan 16
 adalah titik awal yang wajar untuk worker yang handler-nya kebanyakan
