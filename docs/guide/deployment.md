@@ -527,9 +527,15 @@ that says why, when:
   caught;
 - the CPU lacks what the library is compiled for: on Linux, checked from
   `/proc/cpuinfo`, x86-64-v2 with AES, PCLMUL and AVX on x64, AES and SHA2
-  on arm64; on Windows, AVX on x64 and the ARMv8 crypto extension on arm64
-  (`IsProcessorFeaturePresent`, which has no feature for AES or PCLMUL on
-  x64).
+  on arm64; on macOS x64, `hw.optional.avx1_0` and `hw.optional.aes`
+  (`sysctlbyname`), so an x64 build under Rosetta 2 without AVX falls back;
+  on Windows, AVX on x64 and the ARMv8 crypto extension on arm64
+  (`IsProcessorFeaturePresent`). The AVX check needs Windows 10 2004 or
+  later; older Windows (Windows Server 2016 and 2019 among them) falls back
+  to `dart:io`. Windows has no feature for AES or PCLMUL, so a CPU with AVX
+  but without AES-NI (some Core i3 of the Sandy Bridge and Ivy Bridge
+  generations) passes the check, and the library then stops the process
+  with an illegal instruction: on such a CPU, set `DARAVEL_ENGINE=io`.
 
 `APP_ISOLATES` isolates share one relic_native server on the port; the
 engine asks for a slot for each of them, past relic_native's default of
@@ -589,9 +595,12 @@ and probes of both engines found them:
     relic_native streams (over 1 MiB) the next request is lost instead,
     and the connection closes when `HTTP_REQUEST_TIMEOUT` passes.
 - **`Expect`.** `Expect: 100-continue` is answered `100 Continue` by
-  relic_native before the route runs; `dart:io` sends none, and the client
-  sends its body after a short wait. Any other `Expect` gets relic_native's
-  `417` and the connection closes, where `dart:io` routes the request.
+  relic_native before the route runs, so also when the route then refuses
+  the body (a `404`, a `413` for a length declared over `HTTP_MAX_BODY`):
+  the client starts sending it, and gets the answer while it does.
+  `dart:io` sends none, and the client sends its body after a short wait.
+  Any other `Expect` gets relic_native's `417` and the connection closes,
+  where `dart:io` routes the request.
 - **Request bodies.** A body up to 1 MiB (`HTTP_RELIC_INLINE_BODY`, or
   `HTTP_MAX_BODY` when lower) is read whole before the request reaches the
   route; `dart:io` hands the request over at once. While it arrives no
@@ -603,20 +612,31 @@ and probes of both engines found them:
   bounds that (nginx `client_body_timeout`, and its buffering of the
   body). A larger body streams to the route, and `HTTP_MAX_BODY` refuses
   it with `413` as on `dart:io`. A body declared over `HTTP_MAX_BODY` is
-  refused at once with `413` and the connection closes.
+  refused with `413` when the route reads it, before a byte of it is read,
+  and the connection closes after the lingering close below.
 - **A body left unread or refused.** When the route leaves a streamed body
-  unread (a `401`, a `404`) or `HTTP_MAX_BODY` refuses it, the engine reads
-  the rest and throws it away before the response goes, for up to 2
-  seconds (`HTTP_REQUEST_TIMEOUT`, when shorter) and 64 MiB, then answers
-  and closes the connection. `dart:io` answers first and reads on for up
-  to a second after. So the answer waits until the body has arrived, and
-  a client still sending past those bounds may get a reset instead of the
-  answer. relic_native 2.0.1 can read and drop such a body itself and keep
-  the connection, but a request sent right after the response was then
-  sometimes lost, so the engine closes instead.
-- **A chunked body that does not parse** (with `HTTP_RELIC_CHUNKED_BODIES`
-  on) is not reported by relic_native: the route's read waits for
-  `HTTP_REQUEST_TIMEOUT` and ends as a client that went away (`499`).
+  unread (a `401`, a `404`), or it is refused (`HTTP_MAX_BODY`, framing
+  refused before routing), the engine reads the rest of the body and
+  throws it away, for up to 2 seconds (`HTTP_REQUEST_TIMEOUT`, when
+  shorter) and 64 MiB, and then closes the connection, so a client still
+  sending reads the answer instead of a reset. An answer with a body goes
+  at once, before that read; a client that sends nothing more keeps its
+  connection for those 2 seconds after it. An answer without a body waits
+  for the read, up to those 2 seconds, since relic_native closes the
+  connection as soon as it has written one: a `204` or a `304`, the answer
+  to a `HEAD` request, and an empty answer (a redirect, a `202` with no
+  body). `dart:io` answers first and reads on for up to a second. A
+  client still sending past those bounds may get a reset after the
+  answer. relic_native 2.0.1 can read and drop such a body itself and
+  keep the connection, but a request sent right after the response was
+  then sometimes lost, so the engine closes instead.
+- **A chunked body that does not decode** (with
+  `HTTP_RELIC_CHUNKED_BODIES` on) fails the route's read as on `dart:io`:
+  a `400` (`Malformed request body.`), and the connection closes. That
+  `400` reaches the client, where `dart:io` closes the connection without
+  an answer. relic_native reports a client that goes away in the middle
+  of a chunked body the same way, so it is logged with that `400` too,
+  where `dart:io` logs `499`.
 - **Responses.** relic_native adds a `Date` field, writes the fields in an
   order of its own and uses its own reason phrases (`418` has none,
   `dart:io` writes `Status 418`). It answers an HTTP/1.0 request with
