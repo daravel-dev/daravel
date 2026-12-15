@@ -1,4 +1,4 @@
-<!-- source: releases.md sha256:b9425d3f986d -->
+<!-- source: releases.md sha256:df6835ff6902 -->
 # Rilis dan versioning
 
 Daravel `1.x` adalah lini rilis stabil. Paket-paketnya (didaftar
@@ -10,6 +10,7 @@ terverifikasi `framework.daravel.dev`.
 
 | Versi | Sorotan |
 | :-- | :-- |
+| `1.29.0-rc.2` | Kandidat rilis kedua 1.29.0. Graceful shutdown menunggu request yang sedang berjalan, batas header diterapkan dengan lebih dari satu isolate, HTTP_MAX_CONCURRENCY membatasi request yang ditangani satu worker sekaligus |
 | `1.29.0-rc.1` | Kandidat rilis 1.29.0. Load shedding aktif secara default di produksi, group middleware web dan api di setiap route file-nya, mode maintenance di cache store bersama, W3C Trace Context, upload langsung ke S3 dan temporary URL di media library, client MySQL dan MariaDB disertakan di dalam daravel_mysql, response daravel_teobiefy terkompresi Zstandard, token EdDSA ditandatangani dan diverifikasi oleh libcrypto sistem di Linux, dan perbaikan keamanan untuk secret JWT HS256 yang seluruhnya byte nol |
 | `1.28.2` | Perbaikan keamanan: media library menolak file yang nama dan isinya tidak sepakat sebagai halaman atau XML, misalnya gambar bernama .html |
 | `1.28.1` | Start dengan beberapa isolate yang gagal sebagian kini menghentikan worker yang sudah berjalan; dartisan new menulis proyek yang lolos langkah format CI-nya sendiri dan menyimpan pustaka SQLite CI; client:flutter memvalidasi field file sebagai file |

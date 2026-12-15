@@ -9,6 +9,7 @@ publisher `framework.daravel.dev`.
 
 | Version | Highlights |
 | :-- | :-- |
+| `1.29.0-rc.2` | Second release candidate of 1.29.0. Graceful shutdown waits for the requests in flight, the header limits are applied with more than one isolate, HTTP_MAX_CONCURRENCY bounds the requests one worker handles at once |
 | `1.29.0-rc.1` | Release candidate of 1.29.0. Load shedding on by default in production, the web and api middleware groups on every route of their file, maintenance mode in a shared cache store, W3C Trace Context, direct uploads to S3 and temporary URLs in the media library, the MySQL and MariaDB client vendored into daravel_mysql, Zstandard-compressed daravel_teobiefy responses, EdDSA tokens signed and verified by the system's libcrypto on Linux, and a security fix for HS256 JWT secrets of zero bytes |
 | `1.28.2` | Security fix: the media library refuses a file whose name and content disagree as a page or XML, such as an image named .html |
 | `1.28.1` | A partly failed start of several isolates stops the workers that did start; dartisan new writes a project that passes its own CI format step and keeps the CI's SQLite library; client:flutter validates file fields as files |

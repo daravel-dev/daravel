@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/upgrading.md`.
 const String pageIdUpgrading =
-    r'''<!-- source: upgrading.md sha256:31888d104033 -->
+    r'''<!-- source: upgrading.md sha256:89306947796a -->
 # Upgrade ke 1.29
 
 Halaman ini untuk aplikasi yang berjalan di Daravel 1.28.x dan akan pindah
@@ -441,6 +441,20 @@ an application sees" ([Versioning](releases.md#versioning)).
 - `dartisan test:stress` mengukur redirect, tidak mengikutinya, dan
   `dartisan new` yang dijalankan dari source checkout tanpa `--path-deps`,
   `--path`, atau `--source` keluar dengan kode 1, tidak membuat proyek.
+- Server yang diminta berhenti sekarang menunggu request yang sedang
+  berjalan, paling lama `SHUTDOWN_TIMEOUT` (30 detik secara default); dulu
+  server berakhir 250 ms setelah sinyal, apa pun yang sedang ditangani.
+  Jaga agar grace period dari yang menghentikan server lebih panjang dari
+  timeout itu, atau turunkan timeout-nya: `docker stop` dan Docker Compose
+  menunggu 10 detik, Kubernetes 30 detik. Dengan embedded worker
+  (`serve --embed-queue`, `--embed-scheduler`, `--embed-worker`) sediakan
+  dua kali timeout itu
+  ([Graceful shutdown](operations.md#graceful-shutdown)).
+- Dengan lebih dari satu isolate, `HTTP_MAX_HEADER_BYTES`,
+  `HTTP_MAX_HEADER_LINE_BYTES`, dan `HTTP_MAX_HEADERS` sekarang diterapkan;
+  dulu worker memakai batas default, apa pun isi ketiganya. Server yang
+  memasang batas lebih ketat mulai menjawab `431` untuk request yang
+  melewatinya.
 
 ## Upgrade ke 1.28
 
