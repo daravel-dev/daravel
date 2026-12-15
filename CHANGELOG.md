@@ -13,6 +13,12 @@ match Laravel more closely.
 
 ## Unreleased
 
+A release candidate of 1.29.0, for trying it before the release. To try it, name the version in `pubspec.yaml`: `^1.29.0-rc.1` for `daravel` and for every other Daravel package the application uses. These are the notes of 1.29.0 as they stand.
+
+1.29 turns load shedding on by default in production, runs the `web` and `api` middleware groups on every route of their file as Laravel does, can keep maintenance mode in a cache store that several servers share, reads W3C Trace Context, gives the media library direct uploads to S3 and temporary URLs, vendors the MySQL and MariaDB client into `daravel_mysql`, compresses `daravel_teobiefy` responses with Zstandard and, on Linux, signs and verifies EdDSA tokens with the system's `libcrypto`.
+
+The security fix comes first. Before upgrading an application, read "Upgrading can change what an application sees" under Changed, and [Upgrading to 1.29](docs/guide/upgrading.md#upgrading-to-129): a production server now needs an `APP_KEY`, and an HS256 JWT secret of zero bytes stops the boot.
+
 ### Added
 
 ### Changed
