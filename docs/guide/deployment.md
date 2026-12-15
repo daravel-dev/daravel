@@ -410,9 +410,11 @@ slowly, a streamed or SSE response and an open WebSocket hold none. A
 request body is read by the handler, so a client that *sends* slowly does
 hold a turn, until its body has arrived or `HTTP_REQUEST_TIMEOUT` ends the
 handler: put a proxy that buffers request bodies in front of a server that
-takes uploads from the internet (nginx does by default). The health
-probes, `/metrics` and a broadcast published through the Reverb API never
-wait. The limit is off unless set, and per worker, as the
+takes uploads from the internet (nginx does by default). The timeout
+covers the route's middleware and its controller: a global middleware of
+your own that reads the body, or waits on anything else, holds a turn with
+no timeout. The health probes, `/metrics` and a broadcast published through
+the Reverb API never wait. The limit is off unless set, and per worker, as the
 [load shedding](#load-shedding) limits are.
 
 Measured with the Chirper API of `bench/chirper` (one worker on one core,
@@ -431,8 +433,8 @@ At 400 connections the p99 went from 362 to 365 ms down to 207 to 209 ms,
 and the worker's memory from 62 to 78 MiB down to 48 and 49 MiB. A larger
 young generation of the Dart VM instead of the limit
 (`DART_VM_OPTIONS=--new_gen_semi_max_size=64`) gave 2 296, 2 086 and 1 393
-for 32 to 56 MiB more memory, and added 1% to the limit (2 369, 2 249,
-2 089) for 24 to 32 MiB: the limit is the setting to reach for.
+for 32 to 56 MiB more memory, and added 1 to 2% to the limit (2 369,
+2 249, 2 089) for 24 to 32 MiB: the limit is the setting to reach for.
 
 Choosing N: between 8 and 32 the result barely moved in that test, and 16
 is a reasonable start for a worker whose handlers mostly wait on its own
@@ -447,9 +449,9 @@ A request that waits for its turn counts as in flight, so
 line has waited counts as queue delay, so `HTTP_MAX_QUEUE_DELAY` (500 ms in
 production) refuses new requests once the line moves that slowly; the
 warning then names `HTTP_MAX_CONCURRENCY`. The requests already in line
-stay there: only `HTTP_MAX_IN_FLIGHT` bounds its length, and outside
-production, where neither is set by default, nothing does but the open
-connections. `HTTP_REQUEST_TIMEOUT` starts when the handler does, and a
+stay there: only `HTTP_MAX_IN_FLIGHT` bounds its length, and that limit is
+off unless set: without it nothing does but the open connections, and
+outside production the delay limit is off as well. `HTTP_REQUEST_TIMEOUT` starts when the handler does, and a
 request waits for as long as the handlers before it take, also while the
 server drains. A handler the timeout cuts off gives its turn back while
 what it was doing goes on, so behind a service that does not answer more

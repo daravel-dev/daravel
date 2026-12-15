@@ -214,10 +214,10 @@ void main() {
         requestTimeout: Duration(milliseconds: 200),
       ),
     );
+    // Its handler still waits for `holds['a']`, which nothing completes.
     final cut = await get('/hold/a');
-    expect(cut.statusCode, isNot(200));
+    expect(cut.statusCode, 503);
     await cut.drain<void>();
-    expect(holds['a']!.isCompleted, isFalse, reason: 'still waiting');
 
     final next = await get('/fast');
     expect(next.statusCode, 200);
@@ -250,6 +250,149 @@ void main() {
     for (final answer in await Future.wait([held, first, second])) {
       await answer.drain<void>();
     }
+  });
+
+  test('after the first in line got its turn the queue delay is the wait of '
+      'the next, not the age of the line', () async {
+    await serve(
+      const ServeOptions(
+        host: '127.0.0.1',
+        port: 0,
+        handleSignals: false,
+        maxConcurrency: 1,
+        maxQueueDelay: Duration(seconds: 30),
+      ),
+    );
+    final a = get('/hold/a');
+    await waitFor(() => started.length == 1);
+    final b = get('/hold/b');
+    await waitFor(() => engine.waitingRequests == 1);
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+    final c = get('/hold/c');
+    await waitFor(() => engine.waitingRequests == 2);
+    expect(
+      engine.queueDelay,
+      greaterThanOrEqualTo(const Duration(milliseconds: 600)),
+    );
+
+    release('a');
+    await waitFor(() => started.length == 2);
+    expect(engine.queueDelay, lessThan(const Duration(milliseconds: 600)));
+
+    release('b');
+    await waitFor(() => started.length == 3);
+    release('c');
+    for (final answer in await Future.wait([a, b, c])) {
+      await answer.drain<void>();
+    }
+  });
+
+  test('without HTTP_MAX_QUEUE_DELAY the queue delay stays zero with a '
+      'line', () async {
+    await serve(one);
+    final a = get('/hold/a');
+    await waitFor(() => started.length == 1);
+    final b = get('/fast');
+    await waitFor(() => engine.waitingRequests == 1);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(engine.queueDelay, Duration.zero);
+
+    release('a');
+    await (await a).drain<void>();
+    await (await b).drain<void>();
+  });
+
+  test('a negative limit given to the constructor is no limit', () async {
+    await serve(
+      const ServeOptions(
+        host: '127.0.0.1',
+        port: 0,
+        handleSignals: false,
+        maxConcurrency: -1,
+      ),
+    );
+    final answers = [get('/hold/a'), get('/hold/b')];
+    await waitFor(() => started.length == 2);
+    expect(engine.waitingRequests, 0);
+    release('a');
+    release('b');
+    for (final answer in await Future.wait(answers)) {
+      await answer.drain<void>();
+    }
+  });
+
+  test('during a drain a wait for the database left from before is not '
+      'named as the cause', () async {
+    await serve(
+      const ServeOptions(
+        host: '127.0.0.1',
+        port: 0,
+        handleSignals: false,
+        maxConcurrency: 1,
+        maxQueueDelay: Duration(milliseconds: 150),
+        drainGrace: Duration(seconds: 3),
+        shutdownTimeout: Duration(seconds: 10),
+      ),
+    );
+    // A connection kept alive, for the requests sent during the drain.
+    final spare = HttpClient();
+    addTearDown(() => spare.close(force: true));
+    Future<HttpClientResponse> spared(String path) async {
+      final request = await spare.getUrl(
+        Uri.parse('http://127.0.0.1:${engine.port}$path'),
+      );
+      return request.close();
+    }
+
+    final warm = await spared('/fast');
+    expect(warm.statusCode, 200);
+    await warm.drain<void>();
+
+    final a = get('/hold/a');
+    await waitFor(() => started.length == 1);
+    final b = get('/fast');
+    await waitFor(() => engine.waitingRequests == 1);
+
+    // A standing wait for a connection of 5 s, kept up past the second in
+    // which the warning is written once: larger than any wait for a handler
+    // here.
+    Future<void> poolWaits(Duration during) async {
+      final watch = Stopwatch()..start();
+      while (watch.elapsed < during) {
+        engine
+          ..recordPoolWait(const Duration(seconds: 5))
+          ..recordPoolWait(const Duration(seconds: 5));
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+    }
+
+    await poolWaits(const Duration(milliseconds: 300));
+    expect(engine.queueDelay, greaterThanOrEqualTo(const Duration(seconds: 5)));
+    final first = await spared('/fast');
+    expect(first.statusCode, 503);
+    await first.drain<void>();
+    expect(
+      log.records.lastWhere((r) => r.message.contains('Load shedding')).message,
+      contains('for a database connection'),
+    );
+
+    await poolWaits(const Duration(milliseconds: 1100));
+    final stopped = engine.stop();
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(engine.queueDelay, lessThan(const Duration(seconds: 5)));
+    expect(engine.queueDelay, greaterThan(const Duration(milliseconds: 150)));
+    final second = await spared('/fast');
+    expect(second.statusCode, 503);
+    await second.drain<void>();
+    expect(
+      log.records.lastWhere((r) => r.message.contains('Load shedding')).message,
+      contains('for a handler'),
+    );
+
+    release('a');
+    await (await a).drain<void>();
+    await (await b).drain<void>();
+    await stopped;
   });
 
   test('the requests that wait start in the order they arrived', () async {
@@ -571,6 +714,22 @@ void main() {
     release('b');
     for (final answer in await Future.wait(answers)) {
       await answer.drain<void>();
+    }
+  });
+
+  group('Application.serveWith', () {
+    for (final processes in [null, 2]) {
+      test('refuses a negative maxConcurrency before the application is '
+          'built, processes: $processes', () {
+        expect(
+          () => Application.serveWith(
+            () => throw StateError('built'),
+            maxConcurrency: -1,
+            processes: processes,
+          ),
+          throwsArgumentError,
+        );
+      });
     }
   });
 

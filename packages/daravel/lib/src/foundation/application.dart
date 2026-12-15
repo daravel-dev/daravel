@@ -1730,6 +1730,16 @@ final class Application {
     int? processes,
     List<String> childArguments = const <String>[],
   }) async {
+    // Before anything starts: the processes of APP_PROCESSES are handed the
+    // argument as HTTP_MAX_CONCURRENCY, and each would refuse it only after
+    // its boot, at every restart.
+    if (maxConcurrency != null && maxConcurrency < 0) {
+      throw ArgumentError.value(
+        maxConcurrency,
+        'maxConcurrency',
+        'must be a positive integer, or 0 for no limit',
+      );
+    }
     final probe = factory();
     // Command-line flags: the config checks at boot see the embedded
     // workers too, not only the environment's, and the default of

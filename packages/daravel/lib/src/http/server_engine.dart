@@ -128,7 +128,7 @@ final class ServeOptions {
           : maxQueueDelay,
       maxConcurrency: maxConcurrency == null
           ? _maxConcurrencyFromEnv(env)
-          : _maxConcurrencyOf(maxConcurrency),
+          : _maxConcurrencyOf(maxConcurrency, 'maxConcurrency'),
       maxBodyBytes: _maxBodyFromEnv(env),
       maxHeaderBytes: _limitFromEnv(
         env,
@@ -212,16 +212,19 @@ final class ServeOptions {
   }
 
   /// `HTTP_MAX_CONCURRENCY`: unset, empty or `0` means no limit.
-  static int? _maxConcurrencyFromEnv(Env env) =>
-      _maxConcurrencyOf(env.integer('HTTP_MAX_CONCURRENCY', 0));
+  static int? _maxConcurrencyFromEnv(Env env) => _maxConcurrencyOf(
+    env.integer('HTTP_MAX_CONCURRENCY', 0),
+    'HTTP_MAX_CONCURRENCY',
+  );
 
-  /// A negative number is refused wherever it is given: an argument is
-  /// passed on to the processes of `APP_PROCESSES` as the variable.
-  static int? _maxConcurrencyOf(int value) {
+  /// A negative number is refused from the environment and as an argument
+  /// of [fromEnv] ([name] says which). The constructor takes it as no
+  /// limit, and `Application.serveWith` refuses it before anything starts.
+  static int? _maxConcurrencyOf(int value, String name) {
     if (value < 0) {
       throw ArgumentError.value(
         value,
-        'HTTP_MAX_CONCURRENCY',
+        name,
         'must be a positive integer, or 0 for no limit',
       );
     }
@@ -352,7 +355,9 @@ final class ServeOptions {
   /// it was doing goes on, so more than the limit can be at work behind a
   /// service that does not answer. A request body is read by the handler:
   /// a client that sends its body slowly holds a turn until the body has
-  /// arrived or the timeout ends the handler.
+  /// arrived or the timeout ends the handler. The timeout covers the
+  /// route's middleware and its controller: the application's global
+  /// middleware runs with the turn held and no timeout.
   ///
   /// The health probes, `/metrics` and a broadcast being published never
   /// wait. `null` (the default), or a number below 1, sets no limit. Under
@@ -761,9 +766,10 @@ final class ServerEngine {
   /// being handled and for [lagIdleStop] after the last one; see [lagTick]).
   ///
   /// It is also the standing wait for a pooled database connection when
-  /// that is more (see [recordPoolWait]), and how long the first request in
-  /// line for a handler has waited ([ServeOptions.maxConcurrency]) when
-  /// that is more still, whether the lag timer runs or not.
+  /// that is more and the lag timer runs (see [recordPoolWait]), and how
+  /// long the first request in line for a handler has waited
+  /// ([ServeOptions.maxConcurrency]) when that is more still, whether the
+  /// lag timer runs or not.
   Duration get queueDelay => Duration(microseconds: _queueDelayUs());
 
   int _queueDelayUs() {

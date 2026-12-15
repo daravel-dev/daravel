@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/deployment.md`.
 const String pageIdDeployment =
-    r'''<!-- source: deployment.md sha256:7b369c9e4e85 -->
+    r'''<!-- source: deployment.md sha256:af57afad1979 -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -441,7 +441,9 @@ menahan giliran. Body request dibaca oleh handler, sehingga klien yang
 *mengirim* dengan lambat tetap menahan giliran, sampai body-nya tiba atau
 `HTTP_REQUEST_TIMEOUT` mengakhiri handler: pasang proxy yang mem-buffer
 body request di depan server yang menerima upload dari internet (nginx
-melakukannya secara default). Health probe, `/metrics`, dan broadcast yang
+melakukannya secara default). Timeout itu mencakup middleware route dan
+controller-nya: global middleware buatan Anda yang membaca body, atau
+menunggu hal lain, menahan giliran tanpa timeout. Health probe, `/metrics`, dan broadcast yang
 dipublikasikan lewat API Reverb tidak pernah menunggu. Batas ini mati
 kecuali diset, dan berlaku per worker, seperti batas
 [load shedding](#load-shedding).
@@ -461,8 +463,8 @@ Pada 400 koneksi p99 turun dari 362 sampai 365 ms ke 207 sampai 209 ms,
 dan memori worker dari 62 sampai 78 MiB ke 48 dan 49 MiB. Young generation
 Dart VM yang lebih besar sebagai pengganti batas ini
 (`DART_VM_OPTIONS=--new_gen_semi_max_size=64`) memberi 2 296, 2 086, dan
-1 393 dengan tambahan memori 32 sampai 56 MiB, dan menambah 1% di atas
-batas ini (2 369, 2 249, 2 089) dengan tambahan 24 sampai 32 MiB: batas
+1 393 dengan tambahan memori 32 sampai 56 MiB, dan menambah 1 sampai 2%
+di atas batas ini (2 369, 2 249, 2 089) dengan tambahan 24 sampai 32 MiB: batas
 inilah setelan yang dipakai.
 
 Memilih N: antara 8 dan 32 hasil pengujian itu hampir tidak berubah, dan 16
@@ -479,9 +481,9 @@ tunggu request terdepan dihitung sebagai queue delay, sehingga
 `HTTP_MAX_QUEUE_DELAY` (500 ms di production) menolak request baru begitu
 antrean bergerak selambat itu; peringatannya lalu menyebut
 `HTTP_MAX_CONCURRENCY`. Request yang sudah berada di antrean tetap di
-sana: hanya `HTTP_MAX_IN_FLIGHT` yang membatasi panjangnya, dan di luar
-production, tempat keduanya tidak diset secara default, tidak ada yang
-membatasinya selain koneksi yang terbuka. `HTTP_REQUEST_TIMEOUT` mulai
+sana: hanya `HTTP_MAX_IN_FLIGHT` yang membatasi panjangnya, dan batas itu
+mati kecuali diset: tanpanya tidak ada yang membatasinya selain koneksi
+yang terbuka, dan di luar production batas delay pun mati. `HTTP_REQUEST_TIMEOUT` mulai
 dihitung ketika handler mulai, dan sebuah request menunggu selama handler
 di depannya berjalan, juga selagi server melakukan drain. Handler yang
 dihentikan timeout mengembalikan gilirannya sementara pekerjaannya masih
