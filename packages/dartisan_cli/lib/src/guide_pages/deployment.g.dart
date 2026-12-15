@@ -395,6 +395,77 @@ them the environment of the replicas. `dartisan doctor` reports what
 would fail `doctor --production`. Laravel has no such check (its default
 `CACHE_STORE` is `database`): it is a Daravel addition.
 
+## Handler concurrency
+
+A worker starts the handler of every request as soon as `dart:io` hands it
+over. When the handlers wait on the same database, hundreds of them are
+then in progress together, and each keeps what it has loaded (rows, models,
+the response it is building) alive until its turn at the database comes
+round. The garbage collector goes over that memory again and again, and the
+worker answers fewer requests a second the more connections it serves.
+
+`HTTP_MAX_CONCURRENCY=N` (`serve --max-concurrency=N`) lets one worker run
+the handlers of at most N requests at once: the middleware, the route and
+the controller. A request beyond that waits its turn, in the order the
+requests arrived, before its handler has loaded anything. The turn is given
+back when the handler has returned its response or thrown, before the
+response is written and before `terminate()` runs, so a client that reads
+slowly, a streamed or SSE response and an open WebSocket hold none. A
+request body is read by the handler, so a client that *sends* slowly does
+hold a turn, until its body has arrived or `HTTP_REQUEST_TIMEOUT` ends the
+handler: put a proxy that buffers request bodies in front of a server that
+takes uploads from the internet (nginx does by default). The timeout
+covers the route's middleware and its controller: a global middleware of
+your own that reads the body, or waits on anything else, holds a turn with
+no timeout. The health probes, `/metrics` and a broadcast published through
+the Reverb API never wait. The limit is off unless set, and per worker, as the
+[load shedding](#load-shedding) limits are.
+
+Measured with the Chirper API of `bench/chirper` (one worker on one core,
+MySQL 8.4 with its pool of 10, k6 in a closed loop for 15 seconds on its
+reads: 80% pages of the index, 20% single chirps; load shedding off, three
+runs without a limit and with 16, on a shared machine), in requests
+answered a second:
+
+| connections | no limit | `HTTP_MAX_CONCURRENCY=16` | `8` | `32` |
+| --- | --- | --- | --- | --- |
+| 64 | 2 186, 2 179, 2 185 | 2 349, 2 346, 2 345 | 2 366 | 2 283 |
+| 128 | 1 511, 1 520, 1 525 | 2 206, 2 214, 2 214 | 2 241 | 2 162 |
+| 400 | 1 328, 1 324, 1 321 | 2 058, 2 061, 2 066 | 2 104 | 2 016 |
+
+At 400 connections the p99 went from 362 to 365 ms down to 207 to 209 ms,
+and the worker's memory from 62 to 78 MiB down to 48 and 49 MiB. A larger
+young generation of the Dart VM instead of the limit
+(`DART_VM_OPTIONS=--new_gen_semi_max_size=64`) gave 2 296, 2 086 and 1 393
+for 32 to 56 MiB more memory, and added 1 to 2% to the limit (2 369,
+2 249, 2 089) for 24 to 32 MiB: the limit is the setting to reach for.
+
+Choosing N: between 8 and 32 the result barely moved in that test, and 16
+is a reasonable start for a worker whose handlers mostly wait on its own
+database. A handler that waits long on something outside the worker (a slow
+HTTP API, long polling) holds its turn while it waits, so an application
+with such routes sets the limit to the number of those waits it wants at
+once, or leaves it off: that is why there is no default. Measure with your
+own load.
+
+A request that waits for its turn counts as in flight, so
+`HTTP_MAX_IN_FLIGHT` bounds how many may wait, and the time the first in
+line has waited counts as queue delay, so `HTTP_MAX_QUEUE_DELAY` (500 ms in
+production) refuses new requests once the line moves that slowly; the
+warning then names `HTTP_MAX_CONCURRENCY`. The requests already in line
+stay there: only `HTTP_MAX_IN_FLIGHT` bounds its length, and that limit is
+off unless set: without it nothing does but the open connections, and
+outside production the delay limit is off as well. `HTTP_REQUEST_TIMEOUT`
+starts when the handler does, and a request waits for as long as the
+handlers before it take, also while the server drains. A handler the timeout cuts off gives its turn back while
+what it was doing goes on, so behind a service that does not answer more
+than N can be at work. A client that gives up while its request waits is
+not noticed: the handler still runs when its turn comes, as it would have
+without the limit. On `/metrics`, `http_requests_in_flight` and
+`http_request_duration_seconds` count and time the handlers that run:
+requests that wait are in neither, and the access log's time includes the
+wait.
+
 ## Load shedding
 
 Without a limit, an overloaded worker accepts every connection `dart:io`

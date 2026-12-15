@@ -1,4 +1,4 @@
-<!-- source: deployment.md sha256:b0aa8108f7a5 -->
+<!-- source: deployment.md sha256:6e2f3556cce5 -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -414,6 +414,82 @@ sama dengan replika. `dartisan doctor` melaporkan apa yang ditolak
 karena akan menggagalkan `doctor --production`. Laravel tidak punya
 pemeriksaan seperti ini (`CACHE_STORE` default-nya `database`): ini
 tambahan Daravel.
+
+## Konkurensi handler
+
+Worker memulai handler setiap request begitu `dart:io` menyerahkannya.
+Ketika handler-handler itu menunggu database yang sama, ratusan di
+antaranya berjalan bersamaan, dan masing-masing menahan apa yang sudah
+dimuatnya (baris, model, respons yang sedang disusun) sampai gilirannya di
+database tiba. Garbage collector menelusuri memori itu berulang-ulang, dan
+worker menjawab makin sedikit request per detik seiring makin banyak
+koneksi yang dilayaninya.
+
+`HTTP_MAX_CONCURRENCY=N` (`serve --max-concurrency=N`) membuat satu worker
+menjalankan handler paling banyak N request sekaligus: middleware, route,
+dan controller. Request di atas itu menunggu giliran, menurut urutan
+kedatangan, sebelum handler-nya memuat apa pun. Giliran dikembalikan ketika
+handler sudah mengembalikan respons atau melempar error, sebelum respons
+ditulis dan sebelum `terminate()` berjalan, sehingga klien yang membaca
+lambat, respons streaming atau SSE, dan WebSocket yang terbuka tidak
+menahan giliran. Body request dibaca oleh handler, sehingga klien yang
+*mengirim* dengan lambat tetap menahan giliran, sampai body-nya tiba atau
+`HTTP_REQUEST_TIMEOUT` mengakhiri handler: pasang proxy yang mem-buffer
+body request di depan server yang menerima upload dari internet (nginx
+melakukannya secara default). Timeout itu mencakup middleware route dan
+controller-nya: global middleware buatan Anda yang membaca body, atau
+menunggu hal lain, menahan giliran tanpa timeout. Health probe,
+`/metrics`, dan broadcast yang dipublikasikan lewat API Reverb tidak
+pernah menunggu. Batas ini mati
+kecuali diset, dan berlaku per worker, seperti batas
+[load shedding](#load-shedding).
+
+Diukur dengan API Chirper dari `bench/chirper` (satu worker di satu core,
+MySQL 8.4 dengan pool 10, k6 closed loop selama 15 detik pada endpoint
+baca: 80% halaman index, 20% satu chirp; load shedding mati, tiga run tanpa
+batas dan dengan 16, di mesin bersama), dalam request terjawab per detik:
+
+| koneksi | tanpa batas | `HTTP_MAX_CONCURRENCY=16` | `8` | `32` |
+| --- | --- | --- | --- | --- |
+| 64 | 2 186, 2 179, 2 185 | 2 349, 2 346, 2 345 | 2 366 | 2 283 |
+| 128 | 1 511, 1 520, 1 525 | 2 206, 2 214, 2 214 | 2 241 | 2 162 |
+| 400 | 1 328, 1 324, 1 321 | 2 058, 2 061, 2 066 | 2 104 | 2 016 |
+
+Pada 400 koneksi p99 turun dari 362 sampai 365 ms ke 207 sampai 209 ms,
+dan memori worker dari 62 sampai 78 MiB ke 48 dan 49 MiB. Young generation
+Dart VM yang lebih besar sebagai pengganti batas ini
+(`DART_VM_OPTIONS=--new_gen_semi_max_size=64`) memberi 2 296, 2 086, dan
+1 393 dengan tambahan memori 32 sampai 56 MiB, dan menambah 1 sampai 2%
+di atas batas ini (2 369, 2 249, 2 089) dengan tambahan 24 sampai 32 MiB: batas
+inilah setelan yang dipakai.
+
+Memilih N: antara 8 dan 32 hasil pengujian itu hampir tidak berubah, dan 16
+adalah titik awal yang wajar untuk worker yang handler-nya kebanyakan
+menunggu database-nya sendiri. Handler yang lama menunggu sesuatu di luar
+worker (API HTTP yang lambat, long polling) menahan gilirannya selama
+menunggu, sehingga aplikasi dengan route seperti itu mengeset batas ke
+jumlah penantian semacam itu yang diinginkan sekaligus, atau membiarkannya
+mati: itu sebabnya tidak ada default. Ukur dengan beban Anda sendiri.
+
+Request yang menunggu giliran dihitung sebagai in-flight, sehingga
+`HTTP_MAX_IN_FLIGHT` membatasi berapa banyak yang boleh menunggu, dan lama
+tunggu request terdepan dihitung sebagai queue delay, sehingga
+`HTTP_MAX_QUEUE_DELAY` (500 ms di production) menolak request baru begitu
+antrean bergerak selambat itu; peringatannya lalu menyebut
+`HTTP_MAX_CONCURRENCY`. Request yang sudah berada di antrean tetap di
+sana: hanya `HTTP_MAX_IN_FLIGHT` yang membatasi panjangnya, dan batas itu
+mati kecuali diset: tanpanya tidak ada yang membatasinya selain koneksi
+yang terbuka, dan di luar production batas delay pun mati.
+`HTTP_REQUEST_TIMEOUT` mulai dihitung ketika handler mulai, dan sebuah request menunggu selama handler
+di depannya berjalan, juga selagi server melakukan drain. Handler yang
+dihentikan timeout mengembalikan gilirannya sementara pekerjaannya masih
+berlanjut, sehingga di belakang layanan yang tidak menjawab, lebih dari N
+bisa sedang bekerja. Klien yang menyerah selagi request-nya menunggu tidak
+terdeteksi: handler tetap berjalan ketika gilirannya tiba, sama seperti
+tanpa batas ini. Di `/metrics`, `http_requests_in_flight` dan
+`http_request_duration_seconds` menghitung dan mengukur handler yang
+berjalan: request yang menunggu tidak termasuk di keduanya, sedangkan
+waktu di access log memuat waktu tunggu itu.
 
 ## Load shedding
 

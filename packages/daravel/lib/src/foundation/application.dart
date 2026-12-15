@@ -1703,6 +1703,10 @@ final class Application {
   /// child serves on the host and the port of its own that the supervisor
   /// gives it, whatever [host] and [port] it passes here.
   ///
+  /// [maxConcurrency] (`serve --max-concurrency`, `HTTP_MAX_CONCURRENCY`) is
+  /// [ServeOptions.maxConcurrency]; a negative number is an [ArgumentError],
+  /// thrown before [factory] is called.
+  ///
   /// Before it serves, it checks that `CACHE_STORE`, `CACHE_LIMITER` and
   /// `QUEUE_UNIQUE_LOCK_STORE` are shared where several instances serve:
   /// with [processes] above 1, a `memory` or `process` store is a
@@ -1725,10 +1729,21 @@ final class Application {
     List<String>? embedWorkers,
     int? maxInFlight,
     Duration? maxQueueDelay,
+    int? maxConcurrency,
     ScheduleCommandRunner? commandRunner,
     int? processes,
     List<String> childArguments = const <String>[],
   }) async {
+    // Before anything starts: the processes of APP_PROCESSES are handed the
+    // argument as HTTP_MAX_CONCURRENCY, and each would refuse it only after
+    // its boot, at every restart.
+    if (maxConcurrency != null && maxConcurrency < 0) {
+      throw ArgumentError.value(
+        maxConcurrency,
+        'maxConcurrency',
+        'must be a positive integer, or 0 for no limit',
+      );
+    }
     final probe = factory();
     // Command-line flags: the config checks at boot see the embedded
     // workers too, not only the environment's, and the default of
@@ -1778,6 +1793,7 @@ final class Application {
           if (maxInFlight != null) 'HTTP_MAX_IN_FLIGHT': '$maxInFlight',
           if (maxQueueDelay != null)
             'HTTP_MAX_QUEUE_DELAY': '${maxQueueDelay.inMilliseconds}ms',
+          if (maxConcurrency != null) 'HTTP_MAX_CONCURRENCY': '$maxConcurrency',
         },
       ).run();
     }
@@ -1798,6 +1814,7 @@ final class Application {
       embedWorkers: embedWorkers,
       maxInFlight: maxInFlight,
       maxQueueDelay: maxQueueDelay,
+      maxConcurrency: maxConcurrency,
     );
     probe._ensureServeable(options);
     probe._ensureEmbeddedWorkers(options.embedWorkers);

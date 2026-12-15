@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/operations.md`.
 const String pageIdOperations =
-    r'''<!-- source: operations.md sha256:c3013ab66229 -->
+    r'''<!-- source: operations.md sha256:8cc0e0ba21a2 -->
 # Operasional
 
 Menjalankan Daravel di bawah trafik nyata: berapa isolate, berapa koneksi
@@ -149,6 +149,12 @@ semuanya timeout bersamaan. Dua batas per worker menolak kelebihannya dengan
   ke sebuah respons, lalu ukur.
 - `HTTP_MAX_IN_FLIGHT` membatasi request yang menunggu I/O sekaligus; sekitar
   2–4× `DB_POOL_SIZE` untuk worker yang mengakses database.
+
+`HTTP_MAX_CONCURRENCY` tidak menolak apa pun: satu worker menjalankan
+handler paling banyak sekian request sekaligus dan sisanya menunggu
+giliran, sehingga worker dengan banyak koneksi tetap cepat. Coba 16 untuk
+worker yang kebanyakan menunggu database-nya sendiri
+([Konkurensi handler](deployment.md#konkurensi-handler)).
 
 Penolakan yang terus-menerus (`http_requests_shed_total`) berarti server
 butuh lebih banyak isolate atau instance, bukan batas yang lebih tinggi.

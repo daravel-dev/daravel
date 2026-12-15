@@ -700,6 +700,7 @@ final class Supervisor {
       readyTimeout: spawn.options.readyTimeout,
       maxInFlight: spawn.options.maxInFlight,
       maxQueueDelay: spawn.options.maxQueueDelay,
+      maxConcurrency: spawn.options.maxConcurrency,
       maxBodyBytes: spawn.options.maxBodyBytes,
       accessLog: spawn.options.accessLog,
       drainGrace: spawn.options.drainGrace,

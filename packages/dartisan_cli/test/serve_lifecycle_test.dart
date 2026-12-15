@@ -64,6 +64,30 @@ void main() {
     });
   });
 
+  group('serve --max-concurrency', () {
+    test('refuses a value that is not a positive integer or 0', () async {
+      for (final value in ['many', '-1', '1.5']) {
+        final runner = CommandRunner<int>('dartisan', 'test')
+          ..addCommand(
+            ServeCommand(
+              () => fail('a refused option must not create the application'),
+            ),
+          );
+        await expectLater(
+          runner.run(['serve', '--max-concurrency=$value']),
+          throwsA(
+            isA<UsageException>().having(
+              (e) => e.message,
+              'message',
+              '--max-concurrency must be a positive integer, or 0.',
+            ),
+          ),
+          reason: value,
+        );
+      }
+    });
+  });
+
   group('serve --processes', () {
     test('a child is not given the host and port of its supervisor', () {
       expect(
