@@ -466,19 +466,25 @@ void _requireBinaryBytes(int startOffset, int count, int limit) {
   // Zero-padded like the text protocol: an unpadded year (999) failed
   // DateTime.parse, and unpadded microseconds (5000 -> ".5000") read
   // as half a second.
-  final result = StringBuffer()
-    ..write('${year.toString().padLeft(4, '0')}-')
-    ..write('${month.toString().padLeft(2, '0')}-')
-    ..write('${day.toString().padLeft(2, '0')} ')
-    ..write('${hour.toString().padLeft(2, '0')}:')
-    ..write('${minute.toString().padLeft(2, '0')}:')
-    ..write(second.toString().padLeft(2, '0'));
+  final out = Uint8List(_temporalTextRoom);
+  var at = _putPadded(out, 0, year, 4, 10000);
+  out[at++] = _dash;
+  at = _putPadded(out, at, month, 2, 100);
+  out[at++] = _dash;
+  at = _putPadded(out, at, day, 2, 100);
+  out[at++] = _space;
+  at = _putPadded(out, at, hour, 2, 100);
+  out[at++] = _colon;
+  at = _putPadded(out, at, minute, 2, 100);
+  out[at++] = _colon;
+  at = _putPadded(out, at, second, 2, 100);
 
   if (numOfBytes == 11) {
-    result.write('.${microSecond.toString().padLeft(6, '0')}');
+    out[at++] = _dot;
+    at = _putPadded(out, at, microSecond, 6, 1000000);
   }
 
-  return (result.toString(), 1 + numOfBytes);
+  return (String.fromCharCodes(out, 0, at), 1 + numOfBytes);
 }
 
 (String, int) _parseBinaryTime(
@@ -505,18 +511,57 @@ void _requireBinaryBytes(int startOffset, int count, int limit) {
   final minutes = data.getUint8(offset + 6);
   final seconds = data.getUint8(offset + 7);
 
-  final timeResult = StringBuffer();
+  final out = Uint8List(_temporalTextRoom);
+  var at = 0;
   if (isNegative) {
-    timeResult.write('-');
+    out[at++] = _minus;
   }
-  timeResult.write('${hours.toString().padLeft(2, '0')}:');
-  timeResult.write('${minutes.toString().padLeft(2, '0')}:');
-  timeResult.write(seconds.toString().padLeft(2, '0'));
+  at = _putPadded(out, at, hours, 2, 100);
+  out[at++] = _colon;
+  at = _putPadded(out, at, minutes, 2, 100);
+  out[at++] = _colon;
+  at = _putPadded(out, at, seconds, 2, 100);
 
   if (numOfBytes == 12) {
     final microSecond = data.getUint32(offset + 8, Endian.little);
-    timeResult.write('.${microSecond.toString().padLeft(6, '0')}');
+    out[at++] = _dot;
+    at = _putPadded(out, at, microSecond, 6, 1000000);
   }
 
-  return (timeResult.toString(), 1 + numOfBytes);
+  return (String.fromCharCodes(out, 0, at), 1 + numOfBytes);
+}
+
+// Daravel (#750): the text of a binary DATE, DATETIME, TIMESTAMP or TIME
+// value is written as ASCII code units and copied into a string once,
+// rather than built with padLeft, interpolation and a StringBuffer. The
+// text is the same as before: each field is padded with zeros to its
+// width, and one with more digits (a year above 9999, a TIME of 100 hours
+// or more, a byte out of range) is written whole.
+
+/// Room for the longest text: a DATETIME of 5 + 3 + 3 + 3 + 3 + 3 digits,
+/// 5 separators and a fraction of '.' and 10 digits (36), or a TIME of a
+/// sign, 12 digits of hours (2^32 - 1 days and 255 hours), 3 + 3 digits,
+/// 2 separators and the same fraction (32).
+const _temporalTextRoom = 40;
+
+const _zero = 0x30, _dash = 0x2d, _space = 0x20, _colon = 0x3a, _dot = 0x2e;
+const _minus = 0x2d;
+
+/// Writes [value] (not negative) at [at] of [out], padded with zeros to
+/// [width] digits as `value.toString().padLeft(width, '0')` would be, and
+/// returns the index after it. [limit] is 10 to the power of [width].
+@pragma('vm:prefer-inline')
+int _putPadded(Uint8List out, int at, int value, int width, int limit) {
+  var digits = width;
+  if (value >= limit) {
+    for (var rest = value ~/ limit; rest > 0; rest ~/= 10) {
+      digits++;
+    }
+  }
+  final end = at + digits;
+  for (var i = end - 1; i >= at; i--) {
+    out[i] = _zero + value % 10;
+    value ~/= 10;
+  }
+  return end;
 }

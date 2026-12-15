@@ -506,7 +506,12 @@ final class DatabaseManager {
         if (watched) {
           begun = true;
           _notifyTransaction(
-            DbTransactionBeginning(connectionName, 1, poolWait: probe.waited),
+            DbTransactionBeginning(
+              connectionName,
+              1,
+              poolWait: probe.waited,
+              poolWaitMeasured: probe.measured,
+            ),
           );
           watch.start();
         }

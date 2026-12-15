@@ -165,10 +165,43 @@ final class ServeOptions {
     return value == 0 ? null : value;
   }
 
-  /// `HTTP_MAX_QUEUE_DELAY`: unset, empty or `0` means no limit.
+  /// The [maxQueueDelay] of `ServeOptions.fromEnv` in production
+  /// (`APP_ENV=production`, or `APP_ENV` unset) when `HTTP_MAX_QUEUE_DELAY`
+  /// is unset or empty: 500 ms. A worker then refuses requests only while
+  /// its event loop is half a second behind, or while its queries wait half
+  /// a second for a pooled database connection, which a healthy worker
+  /// never does: a garbage collection is not refused, and in a load test
+  /// neither were bursts of 200 requests sent at once that the worker took
+  /// about 1.3 s to clear (Deployment guide, "Load shedding"). Outside
+  /// production there is no default, so a paused debugger does not shed
+  /// the requests behind it.
+  static const Duration defaultMaxQueueDelay = Duration(milliseconds: 500);
+
+  /// Reads [value] as `HTTP_MAX_QUEUE_DELAY` and `serve --max-queue-delay`
+  /// take it: a duration (`500ms`, `1s`, a bare number of seconds), or `0`
+  /// or `off` (in any case) for no limit, which returns `null`. Throws
+  /// [EnvException] for anything else, an empty [value] included.
+  static Duration? parseMaxQueueDelay(String value) {
+    final trimmed = value.trim();
+    if (trimmed.toLowerCase() == 'off') {
+      return null;
+    }
+    final parsed = Env.fromMap({'HTTP_MAX_QUEUE_DELAY': trimmed})
+        .duration('HTTP_MAX_QUEUE_DELAY');
+    return parsed <= Duration.zero ? null : parsed;
+  }
+
+  /// `HTTP_MAX_QUEUE_DELAY`: `0` or `off` means no limit; unset or empty
+  /// means [defaultMaxQueueDelay] in production and no limit elsewhere.
+  /// `APP_ENV` is read as `AppConfig` reads it (unset is production).
   static Duration? _maxQueueDelayFromEnv(Env env) {
-    final value = env.duration('HTTP_MAX_QUEUE_DELAY', Duration.zero);
-    return value <= Duration.zero ? null : value;
+    final raw = env.maybeString('HTTP_MAX_QUEUE_DELAY');
+    if (raw == null || raw.trim().isEmpty) {
+      return env.string('APP_ENV', 'production') == 'production'
+          ? defaultMaxQueueDelay
+          : null;
+    }
+    return parseMaxQueueDelay(raw);
   }
 
   /// `HTTP_MAX_IN_FLIGHT`: unset, empty or `0` means no limit.
@@ -254,15 +287,20 @@ final class ServeOptions {
   /// takes up to `APP_ISOLATES × HTTP_MAX_IN_FLIGHT` requests at once.
   final int? maxInFlight;
 
-  /// Load shedding by event-loop lag (`HTTP_MAX_QUEUE_DELAY`,
-  /// `serve --max-queue-delay`): a timer measures how late the worker's
-  /// event loop runs it, which is how long a request has been waiting in
-  /// the socket and event queues before the engine even sees it. Above this
-  /// delay requests are refused with `503` like [maxInFlight]. This is the
-  /// limit that catches synchronous work: a handler that only touches
-  /// SQLite or the CPU finishes within one event-loop turn, so it never
-  /// counts as in flight, and the queue in front of it is invisible to
-  /// [maxInFlight]. `null` (the default) turns it off.
+  /// Load shedding by queue delay (`HTTP_MAX_QUEUE_DELAY`,
+  /// `serve --max-queue-delay`): above this delay requests are refused with
+  /// `503` like [maxInFlight]. Two queues are measured. A timer measures
+  /// how late the worker's event loop runs it, which is how long a request
+  /// has been waiting in the socket and event queues before the engine
+  /// even sees it. This catches synchronous work: a handler that only
+  /// touches SQLite or the CPU finishes within one event-loop turn, so it
+  /// never counts as in flight, and the queue in front of it is invisible
+  /// to [maxInFlight]. And requests are refused while queries keep waiting
+  /// longer than this for a pooled database connection
+  /// (`ServerEngine.recordPoolWait`). `null` turns it off. It is the
+  /// constructor's default; `ServeOptions.fromEnv` gives
+  /// [defaultMaxQueueDelay] in production when `HTTP_MAX_QUEUE_DELAY` is
+  /// unset, and `HTTP_MAX_QUEUE_DELAY=0` or `off` turns it off there.
   final Duration? maxQueueDelay;
 
   /// The body limit every request starts with (`HTTP_MAX_BODY`, 50 MiB):
@@ -596,6 +634,15 @@ final class ServerEngine {
   int _lagExpectedUs = 0;
   int _lagUs = 0;
   int _lagBusyUs = 0;
+  int _poolWindowStartUs = 0;
+  int _poolWindowMinUs = -1;
+  int _poolWindowWaits = 0;
+  int _poolPreviousUs = 0;
+  int _poolStandingUs = 0;
+
+  /// The interval over which [recordPoolWait] reads the waits for a pooled
+  /// connection: CoDel's 100 ms.
+  static const Duration poolWaitInterval = Duration(milliseconds: 100);
 
   /// How often the lag timer runs; the measured lag is at least this
   /// coarse, so the smallest useful [ServeOptions.maxQueueDelay] is a few
@@ -648,7 +695,15 @@ final class ServerEngine {
   /// that is more. Zero without [ServeOptions.maxQueueDelay], and zero while
   /// the lag timer is stopped (it runs only while requests are being handled
   /// and for [lagIdleStop] after the last one; see [lagTick]).
-  Duration get queueDelay => Duration(microseconds: _currentLagUs());
+  ///
+  /// It is also the standing wait for a pooled database connection when
+  /// that is more (see [recordPoolWait]).
+  Duration get queueDelay => Duration(microseconds: _queueDelayUs());
+
+  int _queueDelayUs() {
+    final lag = _currentLagUs();
+    return _poolStandingUs > lag && _lagTimer != null ? _poolStandingUs : lag;
+  }
 
   /// Requests queued behind synchronous work reach [_handle] before the late
   /// tick has run and updated the average, so a tick overdue right now
@@ -673,6 +728,11 @@ final class ServerEngine {
     _lagUs = 0;
     _lagExpectedUs = start + lagTick.inMicroseconds;
     _lagBusyUs = start;
+    _poolWindowStartUs = start;
+    _poolWindowMinUs = -1;
+    _poolWindowWaits = 0;
+    _poolPreviousUs = 0;
+    _poolStandingUs = 0;
     final limitUs = options.maxQueueDelay!.inMicroseconds;
     _lagTimer = Timer.periodic(lagTick, (timer) {
       final now = _lagClock.elapsedMicroseconds;
@@ -681,6 +741,7 @@ final class ServerEngine {
       // shed, a saturated loop does within a few ticks.
       _lagUs = (_lagUs * 3 + late) ~/ 4;
       _lagExpectedUs = now + lagTick.inMicroseconds;
+      _rollPoolWindow(now);
       if (_inFlight == 0 &&
           now - _lagBusyUs >= lagIdleStop.inMicroseconds &&
           _lagUs <= limitUs) {
@@ -690,6 +751,54 @@ final class ServerEngine {
         _lagTimer = null;
       }
     });
+  }
+
+  /// Reports that a query waited [waited] for a pooled database
+  /// connection. `Application.serve` calls it for every query and every
+  /// transaction of the isolate whose driver measured the wait (a pooled
+  /// driver; SQLite measures none), while [ServeOptions.maxQueueDelay] is
+  /// set. Nothing else needs to.
+  ///
+  /// A worker whose handlers wait on a database holds every request in
+  /// flight while it waits for one of the pool's connections, and its event
+  /// loop does not fall behind: that queue is invisible to the lag timer.
+  /// As CoDel does with packets, the waits are read over intervals of
+  /// [poolWaitInterval]. The pool has a standing queue when even the
+  /// shortest wait was over [ServeOptions.maxQueueDelay] in two intervals
+  /// in a row, each with at least two waits. Requests are then refused, as
+  /// they are while the loop is behind ([queueDelay] is the larger of the
+  /// two). One query that got its connection sooner means there is no such
+  /// queue. So does one slow checkout alone, such as a connection the pool
+  /// had to open again: it waits for the connect, not behind other queries.
+  /// Ignored without [ServeOptions.maxQueueDelay] and while the lag timer
+  /// is stopped (no request in flight).
+  @internal
+  void recordPoolWait(Duration waited) {
+    if (_lagTimer == null) {
+      return;
+    }
+    _rollPoolWindow(_lagClock.elapsedMicroseconds);
+    final us = waited.inMicroseconds;
+    if (_poolWindowMinUs < 0 || us < _poolWindowMinUs) {
+      _poolWindowMinUs = us;
+    }
+    _poolWindowWaits++;
+  }
+
+  /// Closes the interval of pool waits once [poolWaitInterval] has passed
+  /// (the lag timer's ticks call it too). Its shortest wait counts when it
+  /// had two waits or more, and zero otherwise; the standing wait is the
+  /// smaller of the last two intervals' (CoDel's `first_above_time`).
+  void _rollPoolWindow(int nowUs) {
+    if (nowUs - _poolWindowStartUs < poolWaitInterval.inMicroseconds) {
+      return;
+    }
+    final shortest = _poolWindowWaits >= 2 ? _poolWindowMinUs : 0;
+    _poolStandingUs = min(shortest, _poolPreviousUs);
+    _poolPreviousUs = shortest;
+    _poolWindowMinUs = -1;
+    _poolWindowWaits = 0;
+    _poolWindowStartUs = nowUs;
   }
 
   /// A request took or gave back its slot: [lagIdleStop] counts from the
@@ -704,24 +813,52 @@ final class ServerEngine {
   /// Completes once the server has stopped.
   Future<void> get done => _done.future;
 
+  /// The paths load shedding never refuses: the health probes, and
+  /// `/metrics` when it is served, so the refusals can still be scraped
+  /// while they happen.
   Set<String> _healthPaths() {
     final health = app.healthPath;
-    if (health == null) {
-      return const <String>{};
-    }
-    return <String>{health, '${health == '/' ? '' : health}/ready'};
+    // MetricsConfig's projection: http does not import observability.
+    final config = app.config;
+    final metrics = config.get<bool>('metrics.enabled', false)
+        ? config.get<String>('metrics.path', '/metrics')
+        : null;
+    return <String>{
+      if (health != null) ...[health, '${health == '/' ? '' : health}/ready'],
+      ?metrics,
+    };
   }
 
   /// Whether [httpRequest] must be refused: the limit is reached and the
   /// path is not a health probe (a liveness probe that fails under load
-  /// would get the worker restarted, which is the opposite of help).
+  /// would get the worker restarted, which is the opposite of help) or
+  /// `/metrics`.
   bool _mustShed(HttpRequest httpRequest) {
     final limit = options.maxInFlight;
     final delay = options.maxQueueDelay;
     final overloaded =
         (limit != null && _inFlight >= limit) ||
-        (delay != null && _currentLagUs() > delay.inMicroseconds);
-    return overloaded && !_neverShed.contains(httpRequest.uri.path);
+        (delay != null && _queueDelayUs() > delay.inMicroseconds);
+    final path = httpRequest.uri.path;
+    return overloaded && !_neverShed.contains(path) && !_isPublish(path);
+  }
+
+  /// A broadcast another server is publishing through this one
+  /// (`POST <prefix>/apps/{id}/events` or `.../batch_events`): its sender
+  /// throws on a 503, and a request of that server fails with it.
+  bool _isPublish(String path) {
+    for (final prefix in app.broadcastPublishPrefixes) {
+      if (!path.startsWith('$prefix/apps/')) {
+        continue;
+      }
+      final rest = path.substring(prefix.length + 6).split('/');
+      if (rest.length == 2 &&
+          rest[0].isNotEmpty &&
+          (rest[1] == 'events' || rest[1] == 'batch_events')) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /// The largest unread request body the server waits for, and throws
@@ -868,10 +1005,20 @@ final class ServerEngine {
     if (now - _lastShedLogMs >= 1000) {
       _lastShedLogMs = now;
       final limit = options.maxInFlight;
-      final reason = limit != null && _inFlight >= limit
-          ? '$limit requests in flight'
-          : 'event loop '
-                '${(_currentLagUs() / 1000).toStringAsFixed(0)}ms behind';
+      final String reason;
+      if (limit != null && _inFlight >= limit) {
+        reason = '$limit requests in flight (HTTP_MAX_IN_FLIGHT=$limit)';
+      } else {
+        String ms(int us) => (us / 1000).toStringAsFixed(0);
+        final lag = _currentLagUs();
+        final cause = _poolStandingUs > lag
+            ? 'queries waited ${ms(_poolStandingUs)}ms for a database '
+                  'connection'
+            : 'event loop ${ms(lag)}ms behind';
+        reason =
+            '$cause (HTTP_MAX_QUEUE_DELAY='
+            '${options.maxQueueDelay!.inMilliseconds}ms)';
+      }
       logger.warning(
         'Load shedding: $reason; refused '
         '${Request.methodTextOf(httpRequest.method)} '

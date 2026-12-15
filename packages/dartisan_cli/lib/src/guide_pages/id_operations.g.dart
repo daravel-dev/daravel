@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/operations.md`.
 const String pageIdOperations =
-    r'''<!-- source: operations.md sha256:4152b703108d -->
+    r'''<!-- source: operations.md sha256:c3013ab66229 -->
 # Operasional
 
 Menjalankan Daravel di bawah trafik nyata: berapa isolate, berapa koneksi
@@ -140,11 +140,13 @@ semuanya timeout bersamaan. Dua batas per worker menolak kelebihannya dengan
 `503` dan `Retry-After: 1` sebagai gantinya
 ([Load shedding](deployment.md#load-shedding)):
 
-- `HTTP_MAX_QUEUE_DELAY` (proyek baru men-set `200ms`) menolak selama event
-  loop worker terlambat sebanyak itu. Inilah batas yang bisa melihat
-  pekerjaan yang berat di CPU atau SQLite, yang tidak terlihat oleh batas
-  in-flight; set ke penundaan antrean yang bersedia Anda tambahkan ke sebuah
-  respons, lalu ukur.
+- `HTTP_MAX_QUEUE_DELAY` (`500ms` di production bila tidak di-set, `0`
+  atau `off` mematikannya) menolak selama event loop worker terlambat
+  sebanyak itu, atau selama query-nya terus menunggu selama itu untuk
+  koneksi database dari pool. Ia melihat pekerjaan yang
+  berat di CPU atau SQLite dan pool yang terlalu kecil untuk bebannya,
+  tanpa penyesuaian; set ke penundaan antrean yang bersedia Anda tambahkan
+  ke sebuah respons, lalu ukur.
 - `HTTP_MAX_IN_FLIGHT` membatasi request yang menunggu I/O sekaligus; sekitar
   2–4× `DB_POOL_SIZE` untuk worker yang mengakses database.
 

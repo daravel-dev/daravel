@@ -42,6 +42,28 @@ final class _Captured implements Stdout {
 }
 
 void main() {
+  group('serve --max-queue-delay', () {
+    test('refuses a value that is not a duration, 0 or off', () async {
+      final runner = CommandRunner<int>('dartisan', 'test')
+        ..addCommand(
+          ServeCommand(
+            () => fail('a refused option must not create the application'),
+          ),
+        );
+      await expectLater(
+        runner.run(['serve', '--max-queue-delay=fast']),
+        throwsA(
+          isA<UsageException>().having(
+            (e) => e.message,
+            'message',
+            '--max-queue-delay must be a duration like 200ms or 1s, or 0 or '
+                'off.',
+          ),
+        ),
+      );
+    });
+  });
+
   group('serve --processes', () {
     test('a child is not given the host and port of its supervisor', () {
       expect(
