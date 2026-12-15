@@ -674,6 +674,26 @@ final class ServerEngine {
       <StreamSubscription<ProcessSignal>>[];
   bool _stopping = false;
   int _inFlight = 0;
+
+  /// What the drain of [stop] waits on while requests are in flight:
+  /// completed when the last of them is released, or by a forced stop.
+  Completer<void>? _idle;
+
+  /// Whether a stop with `force` was asked while a drain was under way.
+  bool _forced = false;
+
+  /// What the drain waits on during its grace: completed when the grace is
+  /// over, or by a forced stop.
+  Completer<void>? _grace;
+
+  /// The zones of the requests in flight: a stop asked from one of them,
+  /// or from a scope opened within it, comes from a request this server is
+  /// handling.
+  final Set<Zone> _requestZones = Set<Zone>.identity();
+
+  /// Completed when a stop has closed the listener: what a request that
+  /// asked for the stop waits for.
+  final Completer<void> _closed = Completer<void>();
   int _shed = 0;
   int _lastShedLogMs = -1;
   int _writeFailures = 0;
@@ -1253,8 +1273,11 @@ final class ServerEngine {
         error: error,
         stackTrace: stackTrace,
       ),
+      // The listener ended. During a stop that is its first step, with
+      // requests still in flight: [stop] completes [done] when they have
+      // ended.
       onDone: () {
-        if (!_done.isCompleted) {
+        if (!_stopping && !_done.isCompleted) {
           _done.complete();
         }
       },
@@ -1554,76 +1577,148 @@ final class ServerEngine {
   /// The most characters of an error's text a failed write is logged with.
   static const int writeFailureTextLength = 200;
 
-  /// Stops accepting connections, lets in-flight requests finish (up to
-  /// [ServeOptions.shutdownTimeout]) and completes [done].
-  Future<void> stop({bool force = false}) async {
-    if (_stopping) {
-      return done;
+  /// Stops accepting connections, waits for the requests in flight (their
+  /// responses written, `terminate()` run), up to
+  /// [ServeOptions.shutdownTimeout], then closes the connections that are
+  /// left and completes [done]. With [force] nothing is waited for, also
+  /// when it is asked while an earlier stop still waits, in its grace or
+  /// for the requests.
+  ///
+  /// The future ends with [done]. A request that asks for the stop (a route
+  /// calling `Application.restart`) is in flight itself: inside a request
+  /// this server is handling, also in a scope opened within it (a job run
+  /// inline), the future ends earlier, once the listener is closed, and
+  /// [done] waits for that request as for the others. Code that a request
+  /// only waits for (a listener subscribed at boot or by an earlier
+  /// request) is not in it and gets [done]: a request that awaits such a
+  /// stop waits for itself, until the timeout. A step that fails is logged,
+  /// and [done] completes all the same.
+  Future<void> stop({bool force = false}) {
+    if (!_stopping) {
+      _stopping = true;
+      unawaited(_drain(force));
+    } else if (force) {
+      // The drain under way stops waiting, and closes what is left.
+      _forced = true;
+      _grace?.complete();
+      _grace = null;
+      _idle?.complete();
+      _idle = null;
     }
-    _stopping = true;
-    app.markDraining();
-    _lagTimer?.cancel();
-    _lagTimer = null;
-    for (final subscription in _signals) {
-      await subscription.cancel();
+    return _askedFromRequest() ? _closed.future : done;
+  }
+
+  /// Whether the code running now belongs to a request in flight here.
+  bool _askedFromRequest() {
+    if (_requestZones.isEmpty) {
+      return false;
     }
-    _signals.clear();
-    // Open WebSockets would hold the shutdown until its timeout: tell
-    // clients the server is going away so they reconnect elsewhere. Those
-    // of a route with a drain spread (the Pusher server) close at random
-    // moments within it, so their clients do not all reconnect at once.
-    for (final MapEntry(key: socket, value: spread)
-        in _sockets.entries.toList()) {
-      _closeGoingAway(socket, spread);
-    }
-    final server = _server;
-    if (server != null) {
-      // Readiness already fails (markDraining above). Accept no new
-      // connection; keep the ones accepted just before for drainGrace, so
-      // their requests are read and answered (with `Connection: close`)
-      // instead of the connection closing on them; then the idle ones go.
-      final socket = _socket;
-      final drainWatch = Stopwatch()..start();
-      if (socket != null && !force) {
-        await socket.stopAccepting();
-        final grace = options.drainGrace < options.shutdownTimeout
-            ? options.drainGrace
-            : options.shutdownTimeout;
-        if (grace > Duration.zero) {
-          await Future<void>.delayed(grace);
-        }
-        await socket.finish();
+    for (Zone? zone = Zone.current; zone != null; zone = zone.parent) {
+      if (_requestZones.contains(zone)) {
+        return true;
       }
-      // What is left of the shutdown timeout once the grace was spent, so
-      // the whole drain stays within it.
-      final left = options.shutdownTimeout - drainWatch.elapsed;
-      try {
+    }
+    return false;
+  }
+
+  Future<void> _drain(bool force) async {
+    // [done] is completed here and nowhere else once a stop has begun (the
+    // listener's end no longer does it), so also when a step below throws.
+    try {
+      app.markDraining();
+      _lagTimer?.cancel();
+      _lagTimer = null;
+      for (final subscription in _signals) {
+        await subscription.cancel();
+      }
+      _signals.clear();
+      // Open WebSockets would hold the shutdown until its timeout: tell
+      // clients the server is going away so they reconnect elsewhere. Those
+      // of a route with a drain spread (the Pusher server) close at random
+      // moments within it, so their clients do not all reconnect at once.
+      for (final MapEntry(key: socket, value: spread)
+          in _sockets.entries.toList()) {
+        _closeGoingAway(socket, spread);
+      }
+      final server = _server;
+      if (server != null) {
+        // Readiness already fails (markDraining above). Accept no new
+        // connection; keep the ones accepted just before for drainGrace, so
+        // their requests are read and answered (with `Connection: close`)
+        // instead of the connection closing on them; then the idle ones go.
+        final socket = _socket;
+        final drainWatch = Stopwatch()..start();
+        if (socket != null && !force) {
+          await socket.stopAccepting();
+          final grace = options.drainGrace < options.shutdownTimeout
+              ? options.drainGrace
+              : options.shutdownTimeout;
+          if (grace > Duration.zero && !_forced) {
+            final waited = _grace = Completer<void>();
+            final timer = Timer(grace, () {
+              if (identical(_grace, waited)) {
+                _grace = null;
+                waited.complete();
+              }
+            });
+            await waited.future;
+            timer.cancel();
+          }
+          await socket.finish();
+        }
+        // What is left of the shutdown timeout once the grace was spent, so
+        // the whole drain stays within it.
+        final left = options.shutdownTimeout - drainWatch.elapsed;
         try {
-          await Future<void>(() async {
-            await server.close(force: force);
-          }).timeout(left.isNegative ? Duration.zero : left);
-        } on TimeoutException {
-          logger.warning(
-            'Shutdown timeout reached; closing remaining connections.',
+          try {
+            await Future<void>(() async {
+              await server.close(force: force);
+              if (!_closed.isCompleted) {
+                _closed.complete();
+              }
+              // HttpServer.close ends with the listener and the idle
+              // connections. The connections whose requests are being
+              // handled stay open, and nothing of dart:io waits for them.
+              if (!force && !_forced && _inFlight > 0) {
+                await (_idle ??= Completer<void>()).future;
+              }
+            }).timeout(left.isNegative ? Duration.zero : left);
+            if (_forced && !force) {
+              await server.close(force: true);
+            }
+          } on TimeoutException {
+            logger.warning(
+              'Shutdown timeout reached; closing remaining connections.',
+            );
+            await server.close(force: true);
+          }
+        } catch (error, stackTrace) {
+          logger.error(
+            'Error while closing server',
+            error: error,
+            stackTrace: stackTrace,
           );
-          await server.close(force: true);
+        } finally {
+          // HttpServer.close does not close a socket given to listenOn (it
+          // stays the caller's): without this a forced stop, or a close that
+          // threw, left the port bound and accepting connections nobody
+          // served. Idempotent after the drain above.
+          await socket?.finish();
         }
-      } catch (error, stackTrace) {
-        logger.error(
-          'Error while closing server',
-          error: error,
-          stackTrace: stackTrace,
-        );
-      } finally {
-        // HttpServer.close does not close a socket given to listenOn (it
-        // stays the caller's): without this a forced stop, or a close that
-        // threw, left the port bound and accepting connections nobody
-        // served. Idempotent after the drain above.
-        await socket?.finish();
       }
-    }
-    if (!_done.isCompleted) {
-      _done.complete();
+    } catch (error, stackTrace) {
+      logger.error(
+        'Error while stopping the server',
+        error: error,
+        stackTrace: stackTrace,
+      );
+    } finally {
+      if (!_closed.isCompleted) {
+        _closed.complete();
+      }
+      if (!_done.isCompleted) {
+        _done.complete();
+      }
     }
   }
 
@@ -1823,11 +1918,17 @@ final class ServerEngine {
     _startLagTimer();
     _markLagBusy();
     var released = false;
+    Zone? zone;
     void release() {
       if (!released) {
         released = true;
+        _requestZones.remove(zone);
         _inFlight--;
         _markLagBusy();
+        if (_inFlight == 0) {
+          _idle?.complete();
+          _idle = null;
+        }
       }
     }
 
@@ -1871,6 +1972,9 @@ final class ServerEngine {
             'request',
             (scope) async {
               var bodyDetached = false;
+              if (!released) {
+                _requestZones.add(zone = Zone.current);
+              }
               try {
                 scope.put<Request>(request);
                 Response response;

@@ -315,9 +315,22 @@ requests finish within `SHUTDOWN_TIMEOUT` (30 s by default). Under a
 supervisor every worker drains, and a worker still running two seconds
 after that is killed.
 
-Give the orchestrator's grace period more than `SHUTDOWN_TIMEOUT`: Cloud
-Run kills a container 10 s after `SIGTERM`, so use `SHUTDOWN_TIMEOUT=8s`
-there; with systemd, keep `TimeoutStopSec` above it.
+The process ends when the last request in flight has been answered. That
+can take all of `SHUTDOWN_TIMEOUT`, whatever `HTTP_REQUEST_TIMEOUT` says:
+one client that does not read its response is enough. Give the
+orchestrator's grace period more than `SHUTDOWN_TIMEOUT`, and under a
+supervisor two seconds on top:
+
+- Kubernetes waits 30 s by default (`terminationGracePeriodSeconds`), the
+  same as the default timeout: raise it, or lower `SHUTDOWN_TIMEOUT`.
+- `docker stop` and Compose wait 10 s by default (`stop_grace_period`).
+- Cloud Run kills a container 10 s after `SIGTERM`, so use
+  `SHUTDOWN_TIMEOUT=8s` there.
+- With systemd, keep `TimeoutStopSec` above it.
+
+Embedded workers (`serve --embed-queue`, `--embed-scheduler`,
+`--embed-worker`) stop after the HTTP server has, each within
+`SHUTDOWN_TIMEOUT` again: allow twice the timeout there.
 
 ## Laravel equivalents
 

@@ -1,4 +1,4 @@
-<!-- source: deployment.md sha256:6e2f3556cce5 -->
+<!-- source: deployment.md sha256:b2496a8067fe -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -629,6 +629,11 @@ server menguras koneksinya dengan urutan berikut:
 4. Request yang sedang berjalan diselesaikan dalam `SHUTDOWN_TIMEOUT`;
    WebSocket yang terbuka diberi tahu bahwa server akan berhenti (untuk
    server Pusher, tersebar dalam `REVERB_DRAIN_SPREAD`).
+
+Proses berakhir setelah request terakhir yang sedang berjalan dijawab,
+jadi sebuah deploy bisa menunggu sampai `SHUTDOWN_TIMEOUT` untuk satu
+request yang lambat: jaga stop timeout platform tetap di atasnya (lihat
+[Operasional](operations.md#graceful-shutdown)).
 
 Koneksi yang masih berada di antrean accept kernel saat langkah 2 dimulai
 ditolak. Karena itu arahkan health check load balancer ke `/up/ready` dan

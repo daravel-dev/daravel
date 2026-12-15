@@ -533,6 +533,11 @@ const Map<String, String> _knownFutureFields = {
       'shared read of the maintenance state, detached; never fails',
   'http/multipart.dart:_changed': 'per request body, one zone',
   'http/server_engine.dart:_done': 'completed with no error',
+  'http/server_engine.dart:_closed': 'completed with no error',
+  'http/server_engine.dart:_idle':
+      'completed with no error; awaited by the drain of stop() only',
+  'http/server_engine.dart:_grace':
+      'completed with no error; awaited by the drain of stop() only',
   'http/server_engine.dart:_arrival': 'completed with no error',
   'logging/logger.dart:_idle': 'completed with no error',
   'mail/smtp.dart:_waiting': 'per connection, one owner',

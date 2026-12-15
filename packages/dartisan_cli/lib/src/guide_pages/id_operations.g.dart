@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/operations.md`.
 const String pageIdOperations =
-    r'''<!-- source: operations.md sha256:8cc0e0ba21a2 -->
+    r'''<!-- source: operations.md sha256:f475211272ce -->
 # Operasional
 
 Menjalankan Daravel di bawah trafik nyata: berapa isolate, berapa koneksi
@@ -333,10 +333,24 @@ ulang ke tempat lain, dan request yang sedang berjalan selesai dalam
 melakukan drain, dan worker yang masih berjalan dua detik setelah itu
 dihentikan paksa.
 
-Beri masa tenggang orchestrator lebih lama daripada `SHUTDOWN_TIMEOUT`:
-Cloud Run menghentikan container 10 detik setelah `SIGTERM`, jadi pakai
-`SHUTDOWN_TIMEOUT=8s` di sana; dengan systemd, jaga `TimeoutStopSec` tetap
-di atasnya.
+Proses berakhir setelah request terakhir yang sedang berjalan dijawab. Itu
+bisa memakan seluruh `SHUTDOWN_TIMEOUT`, berapa pun `HTTP_REQUEST_TIMEOUT`:
+satu client yang tidak membaca responsnya sudah cukup. Beri masa tenggang
+orchestrator lebih lama daripada `SHUTDOWN_TIMEOUT`, dan di bawah supervisor
+tambah dua detik:
+
+- Kubernetes menunggu 30 detik secara default
+  (`terminationGracePeriodSeconds`), sama dengan timeout default: naikkan,
+  atau turunkan `SHUTDOWN_TIMEOUT`.
+- `docker stop` dan Compose menunggu 10 detik secara default
+  (`stop_grace_period`).
+- Cloud Run menghentikan container 10 detik setelah `SIGTERM`, jadi pakai
+  `SHUTDOWN_TIMEOUT=8s` di sana.
+- Dengan systemd, jaga `TimeoutStopSec` tetap di atasnya.
+
+Embedded worker (`serve --embed-queue`, `--embed-scheduler`,
+`--embed-worker`) berhenti setelah server HTTP berhenti, masing-masing
+dalam `SHUTDOWN_TIMEOUT` lagi: sediakan dua kali timeout di sana.
 
 ## Padanan Laravel
 
