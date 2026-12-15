@@ -1703,6 +1703,10 @@ final class Application {
   /// child serves on the host and the port of its own that the supervisor
   /// gives it, whatever [host] and [port] it passes here.
   ///
+  /// [maxConcurrency] (`serve --max-concurrency`, `HTTP_MAX_CONCURRENCY`) is
+  /// [ServeOptions.maxConcurrency]; a negative number is an [ArgumentError],
+  /// thrown before [factory] is called.
+  ///
   /// Before it serves, it checks that `CACHE_STORE`, `CACHE_LIMITER` and
   /// `QUEUE_UNIQUE_LOCK_STORE` are shared where several instances serve:
   /// with [processes] above 1, a `memory` or `process` store is a

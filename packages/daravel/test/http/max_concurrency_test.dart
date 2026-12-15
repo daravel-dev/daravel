@@ -275,9 +275,17 @@ void main() {
       greaterThanOrEqualTo(const Duration(milliseconds: 600)),
     );
 
+    // c has waited 300 ms and b, which gets the turn, 900 ms: the delay is
+    // c's wait, neither the age of the line nor the time since the turn
+    // was handed over.
+    await Future<void>.delayed(const Duration(milliseconds: 300));
     release('a');
     await waitFor(() => started.length == 2);
-    expect(engine.queueDelay, lessThan(const Duration(milliseconds: 600)));
+    expect(
+      engine.queueDelay,
+      greaterThanOrEqualTo(const Duration(milliseconds: 300)),
+    );
+    expect(engine.queueDelay, lessThan(const Duration(milliseconds: 800)));
 
     release('b');
     await waitFor(() => started.length == 3);
@@ -366,7 +374,13 @@ void main() {
       }
     }
 
-    await poolWaits(const Duration(milliseconds: 300));
+    // Until the standing wait shows: two intervals in a row that held
+    // waits, however late a tick runs.
+    final trying = Stopwatch()..start();
+    while (engine.queueDelay < const Duration(seconds: 5) &&
+        trying.elapsed < const Duration(seconds: 3)) {
+      await poolWaits(const Duration(milliseconds: 20));
+    }
     expect(engine.queueDelay, greaterThanOrEqualTo(const Duration(seconds: 5)));
     final first = await spared('/fast');
     expect(first.statusCode, 503);
@@ -727,7 +741,13 @@ void main() {
             maxConcurrency: -1,
             processes: processes,
           ),
-          throwsArgumentError,
+          throwsA(
+            isA<ArgumentError>().having(
+              (e) => e.name,
+              'name',
+              'maxConcurrency',
+            ),
+          ),
         );
       });
     }
@@ -757,7 +777,9 @@ void main() {
     test('refuses a negative argument', () {
       expect(
         () => ServeOptions.fromEnv(Env.fromMap(const {}), maxConcurrency: -1),
-        throwsArgumentError,
+        throwsA(
+          isA<ArgumentError>().having((e) => e.name, 'name', 'maxConcurrency'),
+        ),
       );
     });
 

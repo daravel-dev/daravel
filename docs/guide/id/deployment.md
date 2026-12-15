@@ -1,4 +1,4 @@
-<!-- source: deployment.md sha256:af57afad1979 -->
+<!-- source: deployment.md sha256:6e2f3556cce5 -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -438,8 +438,9 @@ menahan giliran. Body request dibaca oleh handler, sehingga klien yang
 body request di depan server yang menerima upload dari internet (nginx
 melakukannya secara default). Timeout itu mencakup middleware route dan
 controller-nya: global middleware buatan Anda yang membaca body, atau
-menunggu hal lain, menahan giliran tanpa timeout. Health probe, `/metrics`, dan broadcast yang
-dipublikasikan lewat API Reverb tidak pernah menunggu. Batas ini mati
+menunggu hal lain, menahan giliran tanpa timeout. Health probe,
+`/metrics`, dan broadcast yang dipublikasikan lewat API Reverb tidak
+pernah menunggu. Batas ini mati
 kecuali diset, dan berlaku per worker, seperti batas
 [load shedding](#load-shedding).
 
@@ -478,8 +479,8 @@ antrean bergerak selambat itu; peringatannya lalu menyebut
 `HTTP_MAX_CONCURRENCY`. Request yang sudah berada di antrean tetap di
 sana: hanya `HTTP_MAX_IN_FLIGHT` yang membatasi panjangnya, dan batas itu
 mati kecuali diset: tanpanya tidak ada yang membatasinya selain koneksi
-yang terbuka, dan di luar production batas delay pun mati. `HTTP_REQUEST_TIMEOUT` mulai
-dihitung ketika handler mulai, dan sebuah request menunggu selama handler
+yang terbuka, dan di luar production batas delay pun mati.
+`HTTP_REQUEST_TIMEOUT` mulai dihitung ketika handler mulai, dan sebuah request menunggu selama handler
 di depannya berjalan, juga selagi server melakukan drain. Handler yang
 dihentikan timeout mengembalikan gilirannya sementara pekerjaannya masih
 berlanjut, sehingga di belakang layanan yang tidak menjawab, lebih dari N
