@@ -91,9 +91,9 @@ final class HmacJwtKey extends JwtKey {
 }
 
 /// Ed25519 key for EdDSA. Verification only needs [publicKey]; signing also
-/// needs the 32-byte [seed]. The key pair is derived from the seed at the
-/// key's first signature and used again by the later ones, for as long as
-/// the seed holds the same bytes.
+/// needs the 32-byte [seed]. Where the Dart implementation signs, the key
+/// pair is derived from the seed at the key's first signature and used
+/// again by the later ones, for as long as the seed holds the same bytes.
 final class Ed25519JwtKey extends JwtKey {
   /// An EdDSA key: [publicKey] verifies; [seed] (the private key) signs.
   const Ed25519JwtKey({required this.publicKey, this.seed, super.kid});
@@ -431,8 +431,8 @@ final class JwtCodec {
             'This Ed25519 key has no private seed and cannot sign.',
           );
         }
-        // The key pair is derived from the seed at the first signature of
-        // the key, not for every token.
+        // With the Dart implementation the key pair is derived from the
+        // seed at the first signature of the key, not for every token.
         return signEd25519(key, seed, input);
     }
   }
@@ -449,16 +449,7 @@ final class JwtCodec {
         if (signature.length != 64) {
           return Future<bool>.value(false);
         }
-        return cg.Ed25519().verify(
-          input,
-          signature: cg.Signature(
-            signature,
-            publicKey: cg.SimplePublicKey(
-              key.publicKey,
-              type: cg.KeyPairType.ed25519,
-            ),
-          ),
-        );
+        return verifyEd25519(key.publicKey, input, signature);
     }
   }
 

@@ -3,6 +3,13 @@ import 'dart:typed_data';
 import 'package:cryptography/cryptography.dart' as cg;
 import 'package:meta/meta.dart';
 
+import 'native_ed25519.dart';
+
+/// Whether [signEd25519] and [verifyEd25519] may use [NativeEd25519].
+/// Tests of the Dart implementation turn it off.
+@visibleForTesting
+bool ed25519UseNative = true;
+
 /// What was derived for each signing key, kept beside the key: an
 /// `Ed25519JwtKey` is `const` and has no field to hold it. An [Expando]
 /// does not keep its keys alive, so the pair goes when the key does, and
@@ -40,10 +47,16 @@ final class _Derived {
 /// The Ed25519 signature of [message] by [seed], the private seed of
 /// [key] (the key object: what was derived is kept beside it).
 ///
+/// Where [NativeEd25519] is available it signs, from the 32 bytes [seed]
+/// holds when the signature is asked for (each element read as its low
+/// eight bits): no key pair is kept then. The signature is the same as
+/// the Dart implementation's, Ed25519 being deterministic. A seed that is
+/// not 32 bytes, a message it will not take and any failure the library
+/// reports go to the Dart implementation, which the rest describes.
+///
 /// Deriving the key pair from the seed is a scalar multiplication of its
 /// own, so it is done at the first signature of [key] and the pair is used
-/// again by the later ones. The signature is the same either way: Ed25519
-/// is deterministic.
+/// again by the later ones. The signature is the same either way.
 ///
 /// - The pair is used again only while [seed] still holds the bytes it was
 ///   derived from. The seed of a key is a list: one changed in place is
@@ -64,8 +77,52 @@ Future<List<int>> signEd25519(
   List<int> seed,
   List<int> message,
 ) async {
+  if (ed25519UseNative && NativeEd25519.available && seed.length == 32) {
+    // A copy, so that the caller's list is never touched; it is zeroed
+    // once the library has read it.
+    final bytes = Uint8List.fromList(seed);
+    final Uint8List? signature;
+    try {
+      signature = NativeEd25519.sign(bytes, message);
+    } finally {
+      bytes.fillRange(0, bytes.length, 0);
+    }
+    if (signature != null) {
+      return signature;
+    }
+  }
   final pair = await _keyPair(key, seed);
   return (await cg.Ed25519().sign(message, keyPair: pair)).bytes;
+}
+
+/// Whether [signature] is the Ed25519 signature of [message] by
+/// [publicKey].
+///
+/// [NativeEd25519] answers where it is available, except for a public key
+/// that [ed25519KeyIsDegenerate] tells (none a key pair has): there, and
+/// where the library cannot answer, the Dart implementation does, as
+/// before. A [publicKey] that is not 32 bytes fails with [ArgumentError],
+/// as before.
+Future<bool> verifyEd25519(
+  List<int> publicKey,
+  List<int> message,
+  List<int> signature,
+) async {
+  if (ed25519UseNative &&
+      NativeEd25519.available &&
+      !ed25519KeyIsDegenerate(publicKey)) {
+    final valid = NativeEd25519.verify(publicKey, message, signature);
+    if (valid != null) {
+      return valid;
+    }
+  }
+  return cg.Ed25519().verify(
+    message,
+    signature: cg.Signature(
+      signature,
+      publicKey: cg.SimplePublicKey(publicKey, type: cg.KeyPairType.ed25519),
+    ),
+  );
 }
 
 Future<cg.SimpleKeyPair> _keyPair(Object key, List<int> seed) async {
@@ -86,7 +143,8 @@ Future<cg.SimpleKeyPair> _keyPair(Object key, List<int> seed) async {
   return pair;
 }
 
-/// How many times a key pair was derived for [key], failed derivations
-/// included.
+/// How many times a key pair was derived for [key] by the Dart
+/// implementation, failed derivations included. [NativeEd25519] derives
+/// none.
 @visibleForTesting
 int ed25519DerivationsOf(Object key) => _derived[key]?.derivations ?? 0;
