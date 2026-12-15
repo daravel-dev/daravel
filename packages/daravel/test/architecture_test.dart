@@ -446,6 +446,10 @@ const Map<String, (int, String)> _knownLongLived = {
   'http/client.dart': (1, 'per response body'),
   'http/graceful_server_socket.dart': (1, 'the server socket, at start'),
   'http/multipart.dart': (2, 'per request body'),
+  'http/request_framing.dart': (
+    1,
+    'per connection: dart:io reads it through the framing check',
+  ),
   'http/realtime.dart': (
     2,
     'per SSE response: its events and its keep-alive (beat), which end '

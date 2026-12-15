@@ -1,4 +1,4 @@
-<!-- source: security.md sha256:bd7f3e83f494 -->
+<!-- source: security.md sha256:d0fedba0d8fe -->
 # Keamanan Sistem (Security Guide)
 
 Pelaporan kerentanan keamanan secara privat dijelaskan pada berkas
@@ -59,6 +59,12 @@ middleware.use([
 Request dari alamat di luar `proxies` tetap membawa header `X-Forwarded-*`-nya, tetapi header itu diabaikan: `request.ip`, skema, dan host tetap milik koneksinya, sehingga kuota *rate limiter* dan catatan audit tetap akurat.
 
 Pemeriksaan yang sama menentukan apakah request id dari proxy diambil: dengan `REQUEST_ID_TRUST_HEADER` diisi, hanya id dari peer tepercaya di header itu yang menggantikan id server, dan hanya 8 sampai 128 karakter `A-Za-z0-9._-` ([Operasional](operations.md#request-id-dan-trace-context)).
+
+---
+
+## Framing Request
+
+Sejak 1.29, engine bawaan `dart:io` menolak dengan `400` request yang framing body-nya ambigu, lalu menutup koneksinya: request yang membawa `Transfer-Encoding: chunked` bersama `Content-Length`, atau yang menyebut `chunked` lebih dari sekali, sebagaimana diizinkan RFC 9112. Untuk transfer coding yang tidak diakhiri `chunked`, `dart:io` sudah menutup koneksinya tanpa respons.
 
 ---
 

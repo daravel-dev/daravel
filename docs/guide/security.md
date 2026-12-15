@@ -61,6 +61,12 @@ The same check decides whether a proxy's request id is taken: with `REQUEST_ID_T
 
 ---
 
+## Request Framing
+
+Since 1.29, the default `dart:io` engine refuses with `400`, and closes the connection, a request with ambiguous body framing: one that carries `Transfer-Encoding: chunked` together with `Content-Length`, or names `chunked` more than once, as RFC 9112 allows. On a transfer coding that does not end in `chunked`, `dart:io` already closes the connection without a response.
+
+---
+
 ## Response Headers & dart:io Isolation (v1.4.1)
 
 In standard `dart:io`, `HttpServer` initializes responses with shared default header lists (`server.defaultResponseHeaders`). Calling `response.headers.add()` in typical servers appends values to this shared server list across requests, which previously led to duplicated headers (`nosniff, nosniff, ...`).
