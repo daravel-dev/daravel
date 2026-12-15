@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:meta/meta.dart';
 import 'package:sqlite3/sqlite3.dart';
 
+import 'column_rows.dart';
 import 'database_config.dart';
 import 'orm/casts.dart' show formatDateTime;
 import 'query_executor.dart';
@@ -22,6 +24,7 @@ import 'query_executor.dart';
 final class SqliteDriver
     implements
         DatabaseDriver,
+        ColumnSelect,
         QueryErrors,
         RetryableErrors,
         UnpreparedExecutor {
@@ -246,6 +249,27 @@ final class SqliteDriver
     return <Map<String, Object?>>[
       for (final row in result) Map<String, Object?>.of(row),
     ];
+  }
+
+  @internal
+  @override
+  Future<List<Map<String, Object?>>> selectColumns(
+    String sql,
+    List<Object?> bindings,
+  ) async {
+    if (_mustWait) {
+      await _waitTurn();
+    }
+    final result = _oneStatement(
+      sql,
+      () => _database.select(sql, _normalize(bindings)),
+    );
+    final names = result.columnNames;
+    // For duplicate labels keep normal map semantics: last value wins.
+    if (names.toSet().length != names.length) {
+      return [for (final row in result) Map<String, Object?>.of(row)];
+    }
+    return ColumnRows(names, result.rows);
   }
 
   @override

@@ -5,9 +5,11 @@ import 'dart:async';
 import 'package:meta/meta.dart';
 
 import '../../foundation/clock.dart';
+import '../../http/response.dart' show Response;
 import '../../http/http_exceptions.dart';
 import '../../http/json_stream.dart';
 import '../database_manager.dart';
+import '../column_rows.dart';
 import '../query_executor.dart';
 import 'paginator.dart';
 import 'query_ast.dart';
@@ -1150,11 +1152,15 @@ final class QueryBuilder {
   // ---------------------------------------------------------------------------
 
   /// Runs the query and returns its rows as maps of column to value.
-  Future<List<Map<String, Object?>>> get() async {
+  Future<List<Map<String, Object?>>> get() => _get(positional: false);
+
+  Future<List<Map<String, Object?>>> _get({required bool positional}) async {
     final executor = await _db.executor(_connection);
     final compiled = QueryGrammar.forDialect(executor.dialect)
         .compileSelect(_ast);
-    return executor.select(compiled.sql, compiled.bindings);
+    return positional
+        ? ColumnSelect.run(executor, compiled.sql, compiled.bindings)
+        : executor.select(compiled.sql, compiled.bindings);
   }
 
   /// The first row, or null.
@@ -1294,6 +1300,46 @@ final class QueryBuilder {
     String? path,
     String pageName = 'page',
     Map<String, String> query = const {},
+  }) => _page(page, perPage, path, pageName, query, positional: false);
+
+  /// A JSON response for a page of explicitly selected database columns.
+  /// Like [select] followed by [paginate], on a copy of this query.
+  /// Supply a non-empty list of plain column names chosen by the application.
+  /// Unions have independent select lists and are refused.
+  /// These are raw database values. No model visibility rules, casts,
+  /// accessors or relations apply.
+  Future<Response> paginateJson({
+    required List<String> columns,
+    int? page,
+    int perPage = 15,
+    String? path,
+    String pageName = 'page',
+    Map<String, String> query = const {},
+  }) async {
+    final selected = List<String>.of(columns);
+    if (selected.isEmpty || !selected.every(SqlIdentifier.isValid)) {
+      throw ArgumentError.value(
+        columns,
+        'columns',
+        'Expected plain column names',
+      );
+    }
+    if (_ast.unions.isNotEmpty) {
+      throw StateError('paginateJson cannot replace the columns of a union.');
+    }
+    final result = await clone()
+        .select(selected)
+        ._page(page, perPage, path, pageName, query, positional: true);
+    return Response.json(result.toJson());
+  }
+
+  Future<LengthAwarePaginator<Map<String, Object?>>> _page(
+    int? page,
+    int perPage,
+    String? path,
+    String pageName,
+    Map<String, String> query, {
+    required bool positional,
   }) async {
     final current = Pagination.pageNumber(page, pageName);
     final size = Pagination.pageSize(perPage);
@@ -1301,7 +1347,7 @@ final class QueryBuilder {
     final total = await count();
     final items = total == 0
         ? <Map<String, Object?>>[]
-        : await clone().forPage(current, size).get();
+        : await clone().forPage(current, size)._get(positional: positional);
     return LengthAwarePaginator(
       items: items,
       total: total,

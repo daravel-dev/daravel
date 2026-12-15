@@ -1,5 +1,9 @@
 import 'dart:async';
 
+import 'package:meta/meta.dart';
+
+import 'column_rows.dart';
+
 /// SQL dialects known to the framework.
 enum SqlDialect {
   /// SQLite, through `package:sqlite3`.
@@ -218,8 +222,7 @@ final class PoolWaitProbe {
 
 /// Wraps an executor to report every query to [listeners]. Only used while
 /// listeners are registered, so queries cost nothing extra otherwise.
-final class ListeningQueryExecutor
-    implements QueryExecutor, UnpreparedExecutor {
+final class ListeningQueryExecutor implements ColumnSelect, UnpreparedExecutor {
   /// Reports the queries of [inner] on [connectionName] to [listeners].
   ListeningQueryExecutor(this.inner, this.connectionName, this.listeners);
 
@@ -262,6 +265,13 @@ final class ListeningQueryExecutor
     String sql, [
     List<Object?> bindings = const <Object?>[],
   ]) => _timed(sql, bindings, () => inner.select(sql, bindings));
+
+  @internal
+  @override
+  Future<List<Map<String, Object?>>> selectColumns(
+    String sql,
+    List<Object?> bindings,
+  ) => _timed(sql, bindings, () => ColumnSelect.run(inner, sql, bindings));
 
   @override
   Future<int> execute(
@@ -462,8 +472,7 @@ final class PoolExhaustedException extends QueryException {
 /// Laravel's `runQueryCallback` does. The exception is thrown with the
 /// driver's stack trace, or, when the driver failed without one, with the
 /// trace of the call that ran the query.
-final class QueryExceptionExecutor
-    implements QueryExecutor, UnpreparedExecutor {
+final class QueryExceptionExecutor implements ColumnSelect, UnpreparedExecutor {
   /// Wraps [inner], recognising unique violations through [errors].
   QueryExceptionExecutor(this.inner, this.connectionName, this.errors);
 
@@ -518,6 +527,13 @@ final class QueryExceptionExecutor
     String sql, [
     List<Object?> bindings = const <Object?>[],
   ]) => _guarded(sql, bindings, () => inner.select(sql, bindings));
+
+  @internal
+  @override
+  Future<List<Map<String, Object?>>> selectColumns(
+    String sql,
+    List<Object?> bindings,
+  ) => _guarded(sql, bindings, () => ColumnSelect.run(inner, sql, bindings));
 
   @override
   Future<int> execute(
