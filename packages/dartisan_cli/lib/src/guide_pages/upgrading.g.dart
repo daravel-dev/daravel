@@ -403,6 +403,18 @@ application sees" ([Versioning](releases.md#versioning)).
 - `dartisan test:stress` measures a redirect instead of following it, and
   `dartisan new` run from a source checkout without `--path-deps`, `--path`
   or `--source` exits with code 1 instead of creating a project.
+- A server told to stop now waits for the requests in flight, up to
+  `SHUTDOWN_TIMEOUT` (30 s by default); before, it ended 250 ms after the
+  signal, whatever was being handled. Keep the grace period of whatever
+  stops the server above that timeout, or lower the timeout: `docker stop`
+  and Docker Compose wait 10 s, Kubernetes 30 s. With embedded workers
+  (`serve --embed-queue`, `--embed-scheduler`, `--embed-worker`) allow
+  twice the timeout
+  ([Graceful shutdown](operations.md#graceful-shutdown)).
+- With more than one isolate, `HTTP_MAX_HEADER_BYTES`,
+  `HTTP_MAX_HEADER_LINE_BYTES` and `HTTP_MAX_HEADERS` are now applied; the
+  workers used the default limits, whatever these said. A server that set
+  a stricter limit starts answering `431` to the requests over it.
 
 ## Upgrading to 1.28
 
