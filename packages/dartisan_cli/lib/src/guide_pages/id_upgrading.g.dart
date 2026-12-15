@@ -3,20 +3,453 @@
 
 /// `docs/guide/id/upgrading.md`.
 const String pageIdUpgrading =
-    r'''<!-- source: upgrading.md sha256:3ed3aa600c78 -->
-# Upgrade ke 1.28
+    r'''<!-- source: upgrading.md sha256:31888d104033 -->
+# Upgrade ke 1.29
 
-Halaman ini untuk aplikasi yang berjalan di Daravel 1.27.x dan akan pindah
-ke 1.28. Isinya perubahan yang paling mungkin menghentikan aplikasi seperti
+Halaman ini untuk aplikasi yang berjalan di Daravel 1.28.x dan akan pindah
+ke 1.29. Isinya perubahan yang paling mungkin menghentikan aplikasi seperti
 itu atau mengubah perilakunya, dari yang paling berat, beserta apa yang
 perlu dilakukan untuk masing-masing. Ini bukan daftar lengkap: daftar
 lengkapnya ada di
 [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
 `dartisan upgrade` memindahkan paket-paketnya
-([dartisan](dartisan.md#upgrade)); baca butir 1 dan 2 sebelum
-menjalankannya, karena keduanya perlu ditangani lebih dulu.
+([dartisan](dartisan.md#upgrade)); baca butir 1 dan 2 sebelum deploy,
+karena server yang tidak memenuhinya tidak lagi bisa start. 1.29
+mensyaratkan Dart 3.14 atau lebih baru, sama seperti 1.28. Aplikasi yang
+masih di 1.27 mengerjakan [Upgrade ke 1.28](#upgrade-ke-128) di bawah
+lebih dulu.
 
 ## Daftar periksa
+
+### 1. Server produksi wajib punya `APP_KEY`
+
+Yang terdampak: server yang berjalan dengan `APP_ENV=production`, yang juga
+menjadi default bila `APP_ENV` tidak di-set, dan yang `APP_KEY`-nya kosong
+atau tidak ada. Server seperti itu tidak lagi bisa start: server gagal,
+sebelum mem-bind port-nya, dengan `ConfigException` yang menyebut
+`APP_KEY`. Begitu juga `horizon --dashboard` dan `reverb:start` dengan
+`REVERB_SERVER_AUTH=local`. Set `APP_KEY` sebelum upgrade, dengan
+`dartisan key:generate` atau di environment container. Ini termasuk smoke
+test, health check, dan job CI yang menjalankan build produksi
+(`bin/server` dengan `APP_ENV=production` atau tanpa `APP_ENV`): beri
+semuanya key untuk test. Command yang tidak melayani request tidak
+terdampak.
+
+Key yang seluruhnya byte nol (`base64:AAAA...A=`, sebuah placeholder) juga
+bukan key: dengan key itu aplikasi sekarang menolak setiap signed URL,
+termasuk yang dibuatnya sendiri, dan menulis peringatan saat boot. Ganti
+dengan key yang sebenarnya (`dartisan key:generate --force`, karena
+placeholder itu terhitung sebagai key yang sudah di-set), dan simpan key
+lama di `APP_PREVIOUS_KEYS` selama `Crypt` masih harus mendekripsi apa yang
+dulu dienkripsinya. Signed URL melewati key itu di sana, dan setiap boot
+menulis peringatan untuk entri itu sampai Anda menghapusnya.
+
+### 2. Secret JWT HS256: tidak boleh placeholder byte nol
+
+Yang terdampak: aplikasi dengan guard JWT HS256 yang secret-nya
+(`JWT_SECRET`, atau `APP_KEY` bila itu tidak ada) seluruhnya byte nol, atau
+tersisa kurang dari 16 byte setelah byte nol di ujungnya dibuang. Aplikasi
+seperti itu tidak lagi bisa boot: pendaftaran guard melempar
+`ConfigException` yang mengatakannya, dan tidak ada pengaturan untuk
+mematikan pemeriksaan ini, karena siapa pun bisa menandatangani token yang
+diterima guard seperti itu. Set secret yang sebenarnya: bila guard
+menandatangani dengan `APP_KEY`, jalankan `dartisan key:generate --force`,
+yang mengganti placeholder itu; bila dengan `JWT_SECRET`, set nilai baru
+([JWT](auth.md#jwt)). Token yang ditandatangani dengan secret lama ditolak.
+Ini termasuk test suite yang boot dengan placeholder byte nol sebagai
+`APP_KEY` dan mendaftarkan guard JWT: beri test itu key hasil generate
+(`dartisan key:generate --show` mencetaknya tanpa menulisnya).
+
+Saat merotasi `APP_KEY` yang dipakai guard JWT untuk menandatangani,
+cantumkan key lama di `JWT_PREVIOUS_SECRETS` yang baru, selain di
+`APP_PREVIOUS_KEYS`: `APP_PREVIOUS_KEYS` tidak dibaca untuk JWT, jadi tanpa
+itu setiap JWT yang ditandatangani sebelumnya ditolak, seperti di 1.28.
+Lihat [Merotasi secret HS256](auth.md#merotasi-secret-hs256).
+
+### 3. Load shedding aktif di produksi
+
+Yang terdampak: server produksi yang tidak men-set `HTTP_MAX_QUEUE_DELAY`.
+Server itu sekarang menjawab `503` dengan `Retry-After: 1` selama event
+loop sebuah worker tertinggal lebih dari 500 ms, atau selama query-nya
+terus menunggu lebih dari 500 ms untuk koneksi database dari pool; dulu
+server menerima setiap request dan menjawabnya makin lama makin lambat.
+Worker yang berada di bawah batas itu berperilaku seperti sebelumnya. Untuk
+mempertahankan perilaku lama, set `HTTP_MAX_QUEUE_DELAY=0` (atau `off`,
+atau `serve --max-queue-delay=0`); untuk memilih batas lain, set nilainya.
+
+Aplikasi yang sudah men-set `HTTP_MAX_QUEUE_DELAY` sekarang juga menolak
+request selama query-nya terus menunggu lebih lama dari nilai itu untuk
+koneksi dari pool. Itu termasuk `200ms`, yang ditulis `dartisan new` ke
+`.env.example` sampai rilis ini dan yang, pada lonjakan beban sebuah
+benchmark, menolak request sementara nilai default tidak menolak satu pun:
+set `500ms`, atau hapus barisnya untuk mendapat nilai default.
+`HTTP_MAX_QUEUE_DELAY=` (kosong) di produksi sekarang berarti default
+500 ms; dulu berarti tanpa batas. `/metrics` tidak pernah ditolak selama
+`METRICS_ENABLED` aktif. Lihat
+[Load shedding](deployment.md#load-shedding).
+
+### 4. Group `web` dan `api` berjalan di setiap route file-nya
+
+`withRouting(web:)` sekarang memasang route web di dalam group middleware
+`web` bila aplikasi sudah mendaftarkannya, seperti yang dilakukan
+`withSession()` dari `daravel_session`. Route di bawah `web:` yang tidak
+menyebut group itu sekarang menjalankannya: route itu mendapat session dan
+cookie-nya, cookie `XSRF-TOKEN`, enkripsi cookie (cookie yang di-set route
+dienkripsi, dan cookie request yang tidak bisa didekripsi dibuang), dan
+pemeriksaan CSRF, sehingga `POST`, `PUT`, `PATCH`, atau `DELETE` tanpa
+token session dijawab `419`. Route yang dipanggil tanpa session, misalnya
+webhook di bawah `web:`, tetap berfungsi dengan
+`.withoutMiddleware(['csrf'])` pada route itu, dengan
+`withSession(csrfExcept: ['webhooks/*'])`, dengan memindahkannya ke `api:`
+atau `then:`, atau dengan `withRouting(webMiddleware: const [])`, yang
+mengeluarkan setiap route web dari group itu. Selain itu:
+
+- `VerifyCsrfTokenMiddleware(except: [...])` yang dipasang sendiri pada
+  sebuah route tidak lagi mengecualikannya, karena pemeriksaan dari group
+  berjalan lebih dulu: pakai salah satu cara di atas.
+- `StartSessionMiddleware` atau `EncryptCookiesMiddleware` yang dipasang
+  sendiri pada sebuah route sekarang berjalan di dalam yang dari group dan
+  hanya memanggil lapisan berikutnya: session dan cookie berfungsi seperti
+  sebelumnya, tetapi opsi dari yang di dalam (`lottery` GC-nya, `except`
+  cookie-nya) tidak berlaku. Cookie yang harus tetap tidak terenkripsi
+  ditulis di `withSession(cookiesExcept: [...])`.
+- Group menjadi middleware terluar dari route-routenya, dan sebuah
+  middleware berjalan di tempat pertama kali disebut: middleware yang
+  ditulis sebelum `'web'` di
+  `router.group(routes, middleware: ['x', 'web'])` sekarang berjalan
+  setelah session dibaca dan CSRF diperiksa, seperti di Laravel. Agar
+  tetap pertama, tulis di `webMiddleware: ['x', 'web']`.
+- Route WebSocket (`router.ws`) di bawah `web:` juga menjalankan group
+  itu. Route untuk client tanpa session tempatnya di `then:`, atau
+  mengeluarkan group itu dengan `.withoutMiddleware(['web'])`.
+
+Aplikasi yang mendaftarkan group `api`
+(`middleware.group('api', [...])`) sekarang menjalankannya di setiap route
+`withRouting(api:)`, juga di route yang tidak menyebutnya: `throttle` atau
+`auth` di dalam group itu sekarang berlaku untuk setiap route api, dan
+`dartisan route:list`, `dartisan openapi:generate`, serta
+`dartisan client:flutter` membaca group itu pada tiap route tersebut. Route
+yang tidak boleh menjalankan group itu mengeluarkannya dengan
+`.withoutMiddleware(['api'])` atau pindah ke `then:`;
+`withRouting(apiMiddleware: const [])` mengeluarkan setiap route api dari
+group itu. Starter mendaftarkan group `api` yang kosong, jadi route-nya
+menjalankan apa yang dijalankannya sebelumnya.
+
+Pada route mana pun, middleware yang disebut dua kali (di group luar dan
+sekali lagi di route, atau di dua group) dulu berjalan dua kali dan
+sekarang sekali: `'throttle:60,1'` yang disebut dua kali menghitung sebuah
+request satu kali terhadap batasnya.
+
+Di test, `POST` ke route web tanpa token CSRF sekarang mendapat `419`:
+pakai `client.browser()` dari `daravel_test` dan `GET` sebuah halaman lebih
+dulu, atau kirim `_token` atau `X-CSRF-TOKEN`
+([Route web](testing.md#route-web-cookie-session-dan-csrf)). `testEnv()`
+dan `bootTestApp` sekarang men-set `SESSION_DRIVER=array`. Dengan
+`withSession()` dan driver session database, yang merupakan default, test
+route web yang boot tanpa `testEnv()` atau `bootTestApp` dan tanpa tabel
+`sessions` gagal dengan `no such table: sessions`: set
+`SESSION_DRIVER=array` di environment test itu, atau jalankan migration
+`CreateSessionsTable`.
+
+### 5. `SESSION_SECURE_COOKIE` dengan `APP_URL` `https`
+
+Yang terdampak: aplikasi dengan `withSession()` dan `APP_URL` `https` yang
+`SESSION_SECURE_COOKIE`-nya bukan `true`; `dartisan install session`
+menulis `SESSION_SECURE_COOKIE=false`. Aplikasi itu sekarang mendapat
+peringatan saat boot di produksi, dan `dartisan doctor --production`, yang
+dijalankan deployment sebagai gerbang, keluar dengan kode 1 karenanya. Set
+`SESSION_SECURE_COOKIE=true` sebelum upgrade.
+
+### 6. `Config.get('app')` memuat key aplikasi
+
+`Config.get('app.key')`, `Config.get('app.previous_keys')`,
+`Config.get('app')`, dan `AppConfig.toMap()` sekarang memuat key aplikasi
+apa adanya; dulu `app.key` tidak ada. Kode yang me-log, mengembalikan, atau
+menserialisasi `Config.get('app')` atau `AppConfig.toMap()` sekarang
+menuliskan key itu, dan `LOG_REDACT` default tidak cocok dengan `key`
+maupun `previous_keys`: keluarkan key dari keluaran tersebut. Kode yang
+membaca `Config.get('app.key', fallback)` dulu selalu mendapat fallback dan
+sekarang mendapat key yang sebenarnya, jadi apa yang dulu dihitungnya
+dengan fallback, misalnya sebuah HMAC, sekarang hasilnya berbeda.
+
+### 7. Signed URL selama rolling deploy
+
+`signature` dari signed URL baru berbeda dengan yang dihitung 1.28 untuk
+URL yang sama. URL yang ditandatangani 1.28 tetap terverifikasi di 1.29,
+tetapi server yang masih di 1.28, selama rolling deploy atau setelah
+rollback, menjawab `403` untuk URL yang ditandatangani 1.29: set
+`SIGNED_URL_DECODED_KEY=true` sampai setiap server menjalankan 1.29, lalu
+hapus. Test yang membandingkan signed URL dengan string tetap perlu nilai
+barunya.
+
+URL yang ditandatangani dengan key yang sekarang tercantum di
+`APP_PREVIOUS_KEYS` terverifikasi lagi; dulu dijawab `403`. Untuk mencabut
+semua signed URL yang beredar dengan merotasi `APP_KEY`, jangan cantumkan
+key lama di `APP_PREVIOUS_KEYS`, yang juga membuat `Crypt` berhenti
+mendekripsi dengan key itu. Lihat [Signed URL](routing.md#signed-url).
+
+### 8. Request dengan dua cara framing dijawab `400`
+
+Client yang mengirim `Transfer-Encoding: chunked` bersama `Content-Length`,
+atau menyebut `chunked` dua kali, sekarang mendapat `400` dan koneksinya
+ditutup; dulu request-nya dilayani. Request dengan satu cara framing
+dilayani seperti sebelumnya.
+
+### 9. MySQL dan MariaDB
+
+`daravel_mysql` tidak lagi bergantung pada `mysql_dart`: client wire
+protocol-nya, mysql_dart 4.0.1, disertakan (vendored) di dalam paket,
+sehingga dipelihara dan dirilis bersama Daravel. Penyertaan itu tidak
+mengubah apa yang dikerjakan client tersebut. Yang bisa terlihat oleh
+aplikasi darinya:
+
+- `previous` dari `QueryException` sekarang adalah `MySQLException`,
+  `MySQLServerException`, `MySQLClientException`, atau
+  `MySQLProtocolException` dari `package:daravel_mysql`. Pemeriksaan
+  seperti `e.previous is MySQLServerException` dengan class yang di-import
+  dari `package:mysql_dart/exception.dart` tidak lagi cocok: import
+  class itu dari `package:daravel_mysql/daravel_mysql.dart`. File yang
+  meng-import kedua library dan menyebut salah satu dari empat class itu
+  mendapat error ambiguous import sampai salah satunya disembunyikan.
+- Aplikasi yang meng-import `mysql_dart` secara langsung harus
+  mencantumkannya di `pubspec.yaml` sendiri: paket itu tidak lagi ikut
+  bersama `daravel_mysql`.
+- Callback `MySqlDriver(onConnectionOpen:)` yang parameternya bertipe
+  `MySQLConnection` dari mysql_dart tidak lagi bisa dikompilasi: hapus
+  tipenya.
+
+Dua perubahan lain di database ini:
+
+- `DB_STATEMENT_CACHE_SIZE` yang di-set dan bukan bilangan bulat minimal 1
+  sekarang menghentikan boot (koneksi default) atau menggagalkan
+  koneksinya; dulu diabaikan
+  ([Prepared statement](database.md#prepared-statement-di-mysql-dan-mariadb)).
+- Dengan statement timeout di mode `server`, yang merupakan default, dan
+  `DB_QUERY_TIMEOUT` 1,5 detik atau lebih (default-nya 30 detik), menunggu
+  row lock sekarang gagal setengah detik atau lebih sebelum timeout, dengan
+  error 1205, yang dicoba lagi oleh `transaction(attempts:)`
+  ([Statement timeout](database.md#statement-timeout-di-mysql-dan-mariadb)).
+
+### 10. Tanggal yang dibaca dari teks
+
+Ada dua perubahan. Yang pertama untuk server yang zona waktunya (`TZ`, atau
+zona sistem bila `TZ` tidak di-set) bukan UTC; yang kedua berlaku di setiap
+zona.
+
+Teks tanpa zona yang dibaca `parseDateTime` dan cast tanggal tidak lagi
+bergantung pada zona mesin: di zona yang punya daylight saving time, waktu
+jam dinding pada jam yang dilompati sekarang terbaca seperti tertulis,
+dalam UTC, sedangkan dulu terbaca satu jam lebih lambat, dan
+`DatabaseNotification.createdAt` serta `readAt` membaca teks ISO-8601 tanpa
+zona sebagai UTC, bukan dalam zona mesin. Untuk kolom yang menyimpan jam
+dinding zona lain, 1.29 punya `Cast.dateTimeIn` dan `Cast.dateIn`, lihat
+[Berbagi database dengan aplikasi Laravel yang tidak di UTC](database.md#berbagi-database-dengan-aplikasi-laravel-yang-tidak-di-utc).
+
+`toJson` tidak lagi memanggil `getAttr` yang di-override untuk kolom
+`Cast.dateTime` atau `Cast.date` yang nilainya diberikan driver sebagai
+teks tanggal SQL (selalu di MySQL dan MariaDB, di SQLite bila disimpan
+begitu), seperti `attributesToArray` di Laravel tidak memanggil
+`getAttribute`. Model yang mengubah tanggal seperti itu di `getAttr`
+mendeklarasikan accessor untuk kolom tersebut.
+
+### 11. SQLite: migration yang membangun ulang tabel yang dirujuk
+
+Di SQLite, pembangunan ulang tabel di dalam transaksi (setiap migration
+berjalan di dalam transaksi secara default) sekarang gagal dengan
+`StateError` dan tidak mengubah apa pun bila tabel lain merujuk tabel yang
+dibangun ulang itu dengan `ON DELETE CASCADE`, `SET NULL`, atau
+`SET DEFAULT` dan punya baris yang berisi key; dulu baris-baris itu
+terhapus atau dikosongkan. Override `bool get withinTransaction => false`
+di migration seperti itu. Test `refreshDatabase` (`db.test`) juga berjalan
+di dalam transaksi: test yang membangun ulang tabel induk seperti itu
+selagi tabel anaknya punya baris sekarang mendapat `StateError`; hapus
+baris anaknya lebih dulu, atau tulis test itu dengan `test` dan
+`migrateFresh()`.
+
+### 12. `whereLike` dan huruf di luar ASCII
+
+- Di SQLite, `whereLike(column, pattern)` default, yang case-insensitive,
+  sekarang menulis `column LIKE ?`, seperti `SQLiteGrammar` di Laravel.
+  Huruf besar-kecil tetap diabaikan untuk `A` sampai `Z`, tetapi
+  `whereLike('name', 'Élan')` sekarang menemukan `Élan` dan tidak lagi
+  `élan`.
+- Di PostgreSQL sekarang ditulis `LOWER(column) LIKE LOWER(?)`, sehingga
+  barisnya mengikuti cara database mengubah huruf menjadi huruf kecil; di
+  database dengan locale libc yang `LC_CTYPE`-nya `C` atau `POSIX`, huruf
+  kapital di luar ASCII tidak lagi cocok dengan huruf kecilnya.
+- `whereLike(column, pattern, caseSensitive: true)` sekarang membedakan
+  huruf besar-kecil di SQLite, MySQL, dan MariaDB; dulu tidak: query yang
+  mengandalkan `alice` cocok untuk `Alice` mengembalikan lebih sedikit
+  baris.
+
+### 13. Upload: CSV menjadi `text/csv`
+
+Upload teks yang merupakan CSV menurut uji libmagic (kebanyakan file
+berpemisah koma dengan tiga kolom dan baris atau lebih) sekarang `text/csv`
+dan `csv` untuk `UploadedFile.mimeType`; dulu `text/plain` dan `txt`:
+`mimes:txt` tanpa `csv`, dan `mimetypes:text/plain` tanpa `text/csv`,
+sekarang menolaknya, dan `hashName()`, `store()`, serta `extension` memberi
+`.csv` untuk file itu. `mimes:csv,txt` menerimanya dalam kedua keadaan.
+Teks 8-bit (Windows-1252, ISO-8859-1) dan teks UTF-16 dengan byte order
+mark sekarang terbaca sebagai `text/plain`; dulu
+`application/octet-stream` ([Upload file](validation.md#upload-file)).
+
+### 14. `daravel_medialibrary`: konversi bergiliran
+
+- Bila 64 giliran sudah menunggu di satu isolate, upload yang konversinya
+  harus dibuat saat file ditambahkan membuat `toMediaCollection` melempar
+  `ConversionQueueFullException` sebelum apa pun darinya disimpan; request
+  menjawabnya `503`, dan client bisa mengirim upload itu lagi. Di 1.28
+  semuanya menunggu. `MEDIA_CONVERSION_MAX_QUEUE=none` mengembalikan
+  perilaku itu.
+- `MEDIA_MAX_CONCURRENT_CONVERSIONS` sekarang menghitung media yang
+  konversinya berjalan bersamaan, masing-masing men-decode gambarnya satu
+  kali untuk semua konversinya; dulu yang dihitung adalah konversi.
+- Saat sebuah file ditambahkan, `registerMediaConversions` juga dipanggil
+  dengan media yang belum disimpan, `id`-nya null, untuk memeriksa antrean
+  konversi sebelum apa pun disimpan: kode di sana yang membaca `id` harus
+  memperhitungkan hal itu.
+- File media yang merupakan CSV menurut uji di butir 13 disimpan dengan
+  `mime_type` `text/csv`: `acceptsMimeTypes(['text/plain'])` sekarang
+  menolaknya, jadi cantumkan `text/csv` juga.
+- `Disk` buatan sendiri sekarang menerima `putStream` untuk `addMedia`,
+  `addMediaFromPath`, dan `addMediaFromDisk` dari disk lain, dan `copy`
+  untuk `addMediaFromDisk` di disk media itu sendiri; dulu menerima `put`
+  dengan seluruh isi file. Disk sumber `addMediaFromDisk` menerima `size`
+  dan `readStream`; dulu menerima `getBytes`.
+- Dengan `daravel_s3`, file media sekarang punya `Content-Type` yang dibaca
+  dari isinya; dulu dari ekstensinya. Objek yang disimpan sebelumnya tetap
+  dengan tipenya.
+
+Lihat [Konversi](medialibrary.md#konversi).
+
+### 15. Test memilih database lewat `DB_CONNECTION`
+
+Test yang `env`-nya (pada `bootTestApp` atau `testEnv`) men-set
+`DB_CONNECTION` ke `mysql`, `mariadb`, atau `pgsql` bersama `DB_DATABASE`
+sekarang tersambung ke server itu; dulu test berjalan di SQLite in-memory:
+arahkan ke database test, atau tambahkan `'DB_URL': 'sqlite::memory:'` agar
+tetap di SQLite seperti di 1.28. Tanpa `DB_DATABASE`, database-nya tetap
+`:memory:`, dan membuka koneksi itu melempar `ConfigException` sebelum ada
+koneksi yang dibuat; begitu juga test yang memakai koneksi bawaan bernama
+`pgsql`, `mysql`, atau `mariadb` lewat namanya, yang dulu berjalan di
+SQLite in-memory. Test yang hanya men-set `DB_DATABASE` sekarang memakai
+file SQLite itu. `testEnv()` sekarang berisi
+`DB_DATABASE=:memory:` dan `DB_URL` kosong, bukan lagi
+`DB_URL=sqlite::memory:`, jadi test yang membandingkan `testEnv()` dengan
+sebuah map melihat nilai baru. Di luar test pun, koneksi PostgreSQL, MySQL,
+atau MariaDB yang dikonfigurasi dengan database `:memory:` sekarang
+melempar `ConfigException` saat dibuka.
+
+### 16. Nama publik baru bisa bentrok dengan nama Anda
+
+1.29 menambah nama publik ke `package:daravel` dan paket lainnya. Di antara
+nama top-level-nya ada `MaintenanceModeDriver`, `FileBasedMaintenanceMode`,
+`CacheBasedMaintenanceMode`, `DiskWriteOptions`, `WriteOptionsDisk`,
+`TemporaryUrlDisk`, `TemporaryUploadDisk`, `PresignedRequest`,
+`PresignedPost`, `TraceContext`, `ColumnGeneration`,
+`ColumnGenerationType`, `DatabaseBatchRepository`, dan
+`AttemptReclaimableQueueDriver`, serta di `package:daravel_medialibrary`
+`InvalidUrl`, `MimeTypeNotAllowed`, `UnreachableUrl`,
+`ConversionQueueFullException`, `PresignedMediaUpload`, dan
+`InvalidUploadToken`. File yang meng-import class Anda dengan salah satu
+nama itu, dan meng-import paketnya tanpa prefix, tidak lagi bisa
+dikompilasi di tempat nama itu dipakai (`ambiguous_import`): sembunyikan
+nama dari paket di file itu atau ganti nama class Anda. Selain itu:
+
+- `QueryBuilder` dan `ModelQuery` punya banyak method `or…` baru,
+  `whereNested`, `whereNotLike`, dan `orWhereNotLike`, dan `ModelQuery`
+  juga `whereNot`, `whereNotBetween`, `whereExists`, `whereNotExists`,
+  `whereJsonContains`, `whereJsonLength`, `whereAll`, `whereNone`, dan
+  `havingRaw`: extension aplikasi pada salah satu tipe itu yang
+  mendeklarasikan member dengan salah satu nama tersebut sekarang tertutup
+  oleh method dari class-nya.
+- Model dengan `InteractsWithMedia` yang mendeklarasikan instance member
+  bernama `addMediaFromUrl`, `addMediaFromStream`, `addMediaFromBase64`,
+  atau `addMediaFromPresignedUpload` dengan signature lain tidak lagi bisa
+  dikompilasi.
+- `Cast` adalah sealed class dengan dua subtipe baru, `ZonedDateTimeCast`
+  dan `ZonedDateCast`: `switch` yang menyebut setiap subtipe `Cast` tanpa
+  default case tidak lagi bisa dikompilasi sampai menangani keduanya.
+- Class yang `implements Migration` sekarang juga harus
+  mengimplementasikan `withinTransaction`
+  (`bool get withinTransaction => true` mempertahankan transaksinya).
+
+Changelog mencantumkan setiap nama baru di bawah "Upgrading can change what
+an application sees" ([Versioning](releases.md#versioning)).
+
+## Yang juga perlu diketahui
+
+- `dartisan down` dan `up` sekarang mem-boot aplikasi, jadi aplikasi yang
+  tidak bisa boot tidak lagi bisa diturunkan atau dinaikkan dengan
+  keduanya: hapus `storage/framework/down` secara manual dalam keadaan itu.
+  `APP_MAINTENANCE_DRIVER` selain `file`, `cache`, atau kosong, yang dulu
+  diabaikan, sekarang menghentikan boot, dan payload `down` yang entri
+  `except`-nya tanpa garis miring di depan, dengan garis miring di
+  belakang, atau memuat `*` sekarang membiarkan lebih banyak path terbuka
+  daripada sebelumnya
+  ([Mode maintenance](deployment.md#mode-maintenance)).
+- `daravel_permission`: `PERMISSION_GUARD` yang kosong
+  (`PERMISSION_GUARD=`) dulu membuat nama guard kosong; sekarang nilainya
+  `web`, sama seperti bila tidak di-set. Role dan permission yang dibuat
+  dengan guard kosong itu tidak lagi terjangkau: pindahkan dengan
+  `UPDATE roles SET guard_name = 'web' WHERE guard_name = ''` dan hal yang
+  sama pada `permissions`, lalu `dartisan permission:cache-reset`.
+- Server produksi yang menyimpan cache, rate limit, atau lock unique job di
+  store `memory`, `array`, `process`, atau `file`, termasuk nilai
+  default-nya, menulis satu peringatan saat start, kecuali
+  `APP_CLUSTERED=false` di-set. Server tetap start.
+- Membaca key konfigurasi yang tidak didefinisikan section mana pun menulis
+  peringatan satu kali per key di tiap isolate.
+- Job yang terpotong saat Horizon berhenti sekarang langsung kembali, tidak
+  lagi setelah `QUEUE_RETRY_AFTER`. Bila tidak ada percobaan tersisa
+  (`tries` bernilai 1 secara default), worker berikutnya mencatatnya di
+  `failed_jobs` dengan `MaxAttemptsExceededException` tanpa menjalankannya.
+- String command terjadwal yang memuat opsi
+  (`schedule.command('queue:prune-batches --hours=48')`) sekarang
+  menjalankan command itu dengan opsinya; dulu seluruh string dianggap nama
+  command dan task itu gagal setiap kali dijalankan.
+- Rule tanggal membaca tanggal relatif: `after:today`, `before:tomorrow`,
+  dan `after:+1 week` sekarang dibandingkan dengan tanggal saat ini; dulu
+  setiap nilai gagal, jadi rule yang mengandalkan kegagalan itu sekarang
+  meloloskan nilai. Field bernama `today`, `tomorrow`, atau yang mirip
+  tanggal relatif lain tidak lagi dibaca oleh rule tanggal yang
+  menyebutnya.
+- Request dengan header `traceparent` yang valid punya `trace_id`,
+  `span_id`, dan `parent_span_id` di log context-nya, di samping
+  `request_id`: pipeline log melihat tiga key tambahan pada baris-baris
+  itu.
+- Response `daravel_teobiefy` membawa frame zstd terkompresi; dulu frame
+  tersimpan (stored). Setiap decoder zstd membaca keduanya, jadi client
+  tidak perlu diubah; `TEOBIEFY_ZSTD=stored` mengembalikan frame 1.28.
+- Query yang group bersarangnya kosong dulu gagal dengan syntax error SQL
+  dan sekarang berjalan tanpa kondisi itu: pencarian database
+  `daravel_scout` pada model yang `toSearchableArray()`-nya tidak menyebut
+  kolom, dan `Filter.multiLike([])` dari `daravel_teorion`, sekarang
+  mengembalikan setiap baris yang diizinkan bagian query lainnya.
+- Dengan `COMPAT_LARAVEL_VERSION` 8 sampai 11, body `simplePaginate()`
+  tidak lagi memuat `current_page_url`, dan dengan nilai 8 body
+  `cursorPaginate()` tidak lagi memuat `next_cursor` dan `prev_cursor`.
+  Nilai default, 12, menulis key yang sama seperti sebelumnya.
+- `daravel_excel`: file compound OLE2 (workbook `.xls`, workbook yang
+  dilindungi password) yang diberikan ke `Excel.import` atau
+  `Excel.toArray` sekarang melempar
+  `UnsupportedSpreadsheetFormatException`; dulu melempar error lain atau,
+  bila bernama `.csv`, terbaca sebagai baris-baris acak.
+- Request htmx untuk halaman dashboard (Pulse, Horizon, Reverb, log viewer)
+  mendapat `204` dengan `HX-Redirect`, bukan halamannya.
+- `dartisan test:stress` mengukur redirect, tidak mengikutinya, dan
+  `dartisan new` yang dijalankan dari source checkout tanpa `--path-deps`,
+  `--path`, atau `--source` keluar dengan kode 1, tidak membuat proyek.
+
+## Upgrade ke 1.28
+
+Bagian ini untuk aplikasi yang berjalan di Daravel 1.27.x, baik yang
+berhenti di 1.28 maupun yang lanjut ke 1.29. Isinya perubahan di 1.28 yang
+paling mungkin menghentikan aplikasi seperti itu atau mengubah perilakunya,
+dari yang paling berat, beserta apa yang perlu dilakukan untuk
+masing-masing. Baca butir 1 dan 2 bagian ini sebelum menjalankan
+`dartisan upgrade`, karena keduanya perlu ditangani lebih dulu.
 
 ### 1. Dart 3.14 atau lebih baru
 
@@ -198,7 +631,7 @@ sekaligus (`MEDIA_MAX_CONCURRENT_CONVERSIONS`), di worker `Concurrency`
 milik framework, yang dipakai bersama dengan task aplikasi.
 `daravel_medialibrary` membutuhkan `image` 4.13.1 atau lebih baru.
 
-## Yang juga perlu diketahui
+### Yang juga perlu diketahui untuk 1.28
 
 - Boot juga berhenti (`ConfigException`) bila `METRICS_TOKEN` di-set tetapi
   kosong, bila `BCRYPT_ROUNDS` di luar 4 sampai 31, dan bila sebuah guard

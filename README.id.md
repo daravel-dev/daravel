@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:027597b67687 -->
+<!-- source: README.md sha256:610a85121eda -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/svg/daravel-logo-horizontal-on-dark.svg">
@@ -55,7 +55,7 @@ butuh Redis, lalu beralih ke `daravel_redis` saat skala horizontal lintas server
 > `daravel_mcp`, `daravel_horizon`, `daravel_reverb`, plugin analyzer, dan lainnya, yang
 > tercantum di [roadmap](#roadmap). Untuk upgrade dari 1.27, tulis `^1.28.0` untuk `daravel` dan
 > untuk setiap paket Daravel lain yang dipakai aplikasi, dan baca dulu
-> [Upgrade ke 1.28](docs/guide/id/upgrading.md).
+> [Upgrade ke 1.28](docs/guide/id/upgrading.md#upgrade-ke-128).
 
 > [!TIP]
 > **Berikan dokumentasi Daravel ke coding agent Anda.** Panduannya adalah server MCP di

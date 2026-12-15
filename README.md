@@ -53,7 +53,7 @@ switching to `daravel_redis` when you scale horizontally across nodes.
 > This README describes `main`. 1.28.0 brought the typed columns, relations and requests,
 > `daravel_mcp`, `daravel_horizon`, `daravel_reverb`, the analyzer plugin and more, listed in the
 > [roadmap](#roadmap). To upgrade from 1.27, name `^1.28.0` for `daravel` and for every other
-> Daravel package the application uses, and read [Upgrading to 1.28](docs/guide/upgrading.md)
+> Daravel package the application uses, and read [Upgrading to 1.28](docs/guide/upgrading.md#upgrading-to-128)
 > first.
 
 > [!TIP]
