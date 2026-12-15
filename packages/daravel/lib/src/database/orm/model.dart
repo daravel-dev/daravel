@@ -999,9 +999,12 @@ abstract base class Model implements JsonSerializable, Responsable {
         text.codeUnitAt(7) != 0x2D) {
       return null;
     }
-    final year = _sqlDigits(text, 0, 4);
-    final month = _sqlDigits(text, 5, 2);
-    final day = _sqlDigits(text, 8, 2);
+    // Copy digits as we check them. Only digit positions change, and every
+    // successful call writes them all, even after a partial, rejected date.
+    final out = _sqlDateUnits;
+    final year = _copySqlDigits(text, out, 0, 4);
+    final month = _copySqlDigits(text, out, 5, 2);
+    final day = _copySqlDigits(text, out, 8, 2);
     if (year < 0 || month < 1 || month > 12 || day < 1) {
       return null;
     }
@@ -1011,18 +1014,6 @@ abstract base class Model implements JsonSerializable, Responsable {
     if (day > days) {
       return null;
     }
-    final out = _sqlDateUnits;
-    for (var at = 0; at < 10; at++) {
-      out[at] = text.codeUnitAt(at);
-    }
-    // The time of `0000-00-00T00:00:00.000000Z`, overwritten below.
-    for (var at = 11; at < 26; at++) {
-      out[at] = at == 13 || at == 16
-          ? 0x3A
-          : at == 19
-          ? 0x2E
-          : 0x30;
-    }
     if (length > 10) {
       final separator = text.codeUnitAt(10);
       if (separator != 0x20 && separator != 0x54 ||
@@ -1030,9 +1021,9 @@ abstract base class Model implements JsonSerializable, Responsable {
           text.codeUnitAt(16) != 0x3A) {
         return null;
       }
-      final hour = _sqlDigits(text, 11, 2);
-      final minute = _sqlDigits(text, 14, 2);
-      final second = _sqlDigits(text, 17, 2);
+      final hour = _copySqlDigits(text, out, 11, 2);
+      final minute = _copySqlDigits(text, out, 14, 2);
+      final second = _copySqlDigits(text, out, 17, 2);
       if (hour < 0 || hour > 23 || minute < 0 || minute > 59) {
         return null;
       }
@@ -1041,14 +1032,19 @@ abstract base class Model implements JsonSerializable, Responsable {
       }
       if (length > 19 &&
           (text.codeUnitAt(19) != 0x2E ||
-              _sqlDigits(text, 20, length - 20) < 0)) {
+              _copySqlDigits(text, out, 20, length - 20) < 0)) {
         return null;
       }
-      if (!dateOnly) {
-        for (var at = 11; at < length; at++) {
-          out[at] = text.codeUnitAt(at);
-        }
-      }
+    }
+    if (dateOnly || length == 10) {
+      out[11] = out[12] = 0x30;
+      out[14] = out[15] = 0x30;
+      out[17] = out[18] = 0x30;
+    }
+    // Right-pad the fractional seconds to six digits.
+    final padFrom = dateOnly || length <= 19 ? 20 : length;
+    for (var at = padFrom; at < 26; at++) {
+      out[at] = 0x30;
     }
     return String.fromCharCodes(out);
   }
@@ -1058,14 +1054,17 @@ abstract base class Model implements JsonSerializable, Responsable {
     '0000-00-00T00:00:00.000000Z'.codeUnits,
   );
 
-  /// The [count] ASCII digits of [text] at [start] as a number, or -1.
-  static int _sqlDigits(String text, int start, int count) {
+  /// Copies [count] ASCII digits from [text] into [out] at the same offset
+  /// and returns their value, or -1 on the first non-digit.
+  static int _copySqlDigits(String text, Uint8List out, int start, int count) {
     var value = 0;
     for (var at = start; at < start + count; at++) {
-      final digit = text.codeUnitAt(at) - 0x30;
+      final unit = text.codeUnitAt(at);
+      final digit = unit - 0x30;
       if (digit < 0 || digit > 9) {
         return -1;
       }
+      out[at] = unit;
       value = value * 10 + digit;
     }
     return value;
