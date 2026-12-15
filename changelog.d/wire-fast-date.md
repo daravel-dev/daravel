@@ -1,3 +1,0 @@
-### Changed
-
-- `daravel_mysql`'s wire client writes the text of a `DATE`, `DATETIME`, `TIMESTAMP` or `TIME` value that arrives in the binary protocol (the rows of a query with bindings, which runs as a prepared statement) digit by digit into a byte buffer, instead of building it with `padLeft`, interpolation and a `StringBuffer`: in an AOT microbenchmark of the decoding function alone, a `DATETIME` went from about 380 ns to about 56 ns, a `DATETIME(6)` from about 443 ns to about 69 ns, and a `TIME` from about 220 ns to about 38 ns. The text is the same as before, which a test checks against the previous code for edge values and 12,000 random ones; the change is listed in `packages/daravel_mysql/lib/src/wire/VENDORED.md`. (#750)

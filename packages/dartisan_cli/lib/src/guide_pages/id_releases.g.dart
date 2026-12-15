@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/releases.md`.
 const String pageIdReleases =
-    r'''<!-- source: releases.md sha256:2a14e01c0adb -->
+    r'''<!-- source: releases.md sha256:b9425d3f986d -->
 # Rilis dan versioning
 
 Daravel `1.x` adalah lini rilis stabil. Paket-paketnya (didaftar
@@ -15,6 +15,7 @@ terverifikasi `framework.daravel.dev`.
 
 | Versi | Sorotan |
 | :-- | :-- |
+| `1.29.0-rc.1` | Kandidat rilis 1.29.0. Load shedding aktif secara default di produksi, group middleware web dan api di setiap route file-nya, mode maintenance di cache store bersama, W3C Trace Context, upload langsung ke S3 dan temporary URL di media library, client MySQL dan MariaDB disertakan di dalam daravel_mysql, response daravel_teobiefy terkompresi Zstandard, token EdDSA ditandatangani dan diverifikasi oleh libcrypto sistem di Linux, dan perbaikan keamanan untuk secret JWT HS256 yang seluruhnya byte nol |
 | `1.28.2` | Perbaikan keamanan: media library menolak file yang nama dan isinya tidak sepakat sebagai halaman atau XML, misalnya gambar bernama .html |
 | `1.28.1` | Start dengan beberapa isolate yang gagal sebagian kini menghentikan worker yang sudah berjalan; dartisan new menulis proyek yang lolos langkah format CI-nya sendiri dan menyimpan pustaka SQLite CI; client:flutter memvalidasi field file sebagai file |
 | `1.28.0` | Kolom, relasi, form request, dan token middleware bertipe, semua rule validasi Laravel 13, Dart 3.14 atau lebih baru, paket baru daravel_horizon, daravel_reverb, daravel_reverb_client, daravel_mcp, dan daravel_lints_plugin, serta perbaikan keamanan untuk TLS database, SQL berisi beberapa statement, JWT tanpa exp, konversi gambar, key rate limit, dan daftar perintah yang diizinkan untuk run_command MCP di produksi |
