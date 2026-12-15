@@ -6,7 +6,7 @@ import 'package:meta/meta.dart';
 
 import '../../foundation/clock.dart';
 import '../../http/http_exceptions.dart';
-import '../../http/json_stream.dart';
+import '../../http/response.dart' show jsonArrayBytes;
 import '../database_manager.dart';
 import '../query_executor.dart';
 import 'paginator.dart';

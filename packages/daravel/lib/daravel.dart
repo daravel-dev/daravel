@@ -39,7 +39,6 @@ export 'src/http/client.dart';
 export 'src/http/exception_handler.dart';
 export 'src/http/headers.dart';
 export 'src/http/http_exceptions.dart';
-export 'src/http/json_stream.dart';
 export 'src/http/kernel.dart';
 export 'src/http/proxy/shadow_parity.dart';
 export 'src/http/proxy/upstream_proxy.dart';

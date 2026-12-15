@@ -41,6 +41,48 @@ void main() {
       expect(jsonDecode(joined), jsonDecode(Response.encodeJson(items)));
     });
 
+    test('flushes after a complete item by UTF-8 byte count', () async {
+      final chunks = await jsonArrayBytes(
+        Stream.fromIterable(['🚗', 'é', null]),
+        flushBytes: 7,
+      ).toList();
+      expect(chunks.map(utf8.decode), ['["🚗"', ',"é",null', ']']);
+    });
+
+    test('a wrapped stream keeps escapes and earlier chunks intact', () async {
+      const wrap = 'data"\\🚗';
+      final values = [
+        ...items,
+        {'long': 'é' * 70000, 'escaped': '\n\u0000\ud800'},
+        ...items,
+      ];
+      final chunks = await jsonArrayBytes(
+        Stream.fromIterable(values),
+        wrap: wrap,
+        flushBytes: 1,
+      ).toList();
+      expect([
+        for (final chunk in chunks) ...chunk,
+      ], utf8.encode(Response.encodeJson({wrap: values})));
+    });
+
+    test('an encoding failure reports only the failing row', () async {
+      final rows = [
+        {'id': 1},
+        {'id': 2, 'value': Object()},
+      ];
+      await expectLater(
+        jsonArrayBytes(Stream.fromIterable(rows), wrap: 'rows').drain<void>(),
+        throwsA(
+          isA<JsonUnsupportedObjectError>().having(
+            (e) => e.partialResult,
+            'partialResult',
+            '{"id":2,"value":',
+          ),
+        ),
+      );
+    });
+
     test('phpCompatible writes the json_encode bytes', () async {
       expect(
         await text(
