@@ -40,7 +40,9 @@ DARAVEL_ENGINE=relic build/server/bundle/bin/server
 - Linux (glibc 2.28 or newer), macOS and Windows, on x64 or arm64. On musl
   (Alpine), an older glibc, another target or a CPU without the
   instructions the library was built for, the server logs why and serves
-  with `dart:io`.
+  with `dart:io`. On Windows the CPU check needs Windows 10 2004 or later
+  (older Windows serves with `dart:io`) and cannot see AES: on a CPU with
+  AVX but without AES-NI, set `DARAVEL_ENGINE=io`.
 - WebSocket routes answer 501 on this engine: serve them with
   `DARAVEL_ENGINE=io`. Load shedding (`HTTP_MAX_IN_FLIGHT`, #753) is not
   applied yet.

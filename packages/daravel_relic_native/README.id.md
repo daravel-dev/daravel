@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:178180af3875 -->
+<!-- source: README.md sha256:63b7802ce274 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_relic_native
@@ -42,7 +42,10 @@ DARAVEL_ENGINE=relic build/server/bundle/bin/server
 - Linux (glibc 2.28 atau lebih baru), macOS, dan Windows, di x64 atau
   arm64. Di musl (Alpine), glibc yang lebih lama, target lain, atau CPU
   tanpa instruksi yang dipakai saat library di-build, server mencatat
-  alasannya dan melayani dengan `dart:io`.
+  alasannya dan melayani dengan `dart:io`. Di Windows pemeriksaan CPU
+  butuh Windows 10 2004 atau yang lebih baru (Windows yang lebih lama
+  melayani dengan `dart:io`) dan tidak bisa melihat AES: di CPU dengan AVX
+  tetapi tanpa AES-NI, set `DARAVEL_ENGINE=io`.
 - Route WebSocket dijawab 501 di engine ini: layani dengan
   `DARAVEL_ENGINE=io`. Load shedding (`HTTP_MAX_IN_FLIGHT`, #753) belum
   diterapkan.

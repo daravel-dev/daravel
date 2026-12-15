@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/deployment.md`.
 const String pageIdDeployment =
-    r'''<!-- source: deployment.md sha256:4a632c18bc53 -->
+    r'''<!-- source: deployment.md sha256:d7b59a7b78b9 -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -561,9 +561,17 @@ setelah satu peringatan yang menyebut alasannya, jika:
   dimuat, dan kegagalan itu ditangkap;
 - CPU-nya tidak punya instruksi yang dipakai saat library dikompilasi: di
   Linux diperiksa dari `/proc/cpuinfo`, x86-64-v2 dengan AES, PCLMUL, dan
-  AVX di x64, AES dan SHA2 di arm64; di Windows, AVX di x64 dan ekstensi
-  crypto ARMv8 di arm64 (`IsProcessorFeaturePresent`, yang tidak punya
-  fitur untuk AES atau PCLMUL di x64).
+  AVX di x64, AES dan SHA2 di arm64; di macOS x64, `hw.optional.avx1_0`
+  dan `hw.optional.aes` (`sysctlbyname`), sehingga build x64 di bawah
+  Rosetta 2 tanpa AVX beralih ke `dart:io`; di Windows, AVX di x64 dan
+  ekstensi crypto ARMv8 di arm64 (`IsProcessorFeaturePresent`).
+  Pemeriksaan AVX butuh Windows 10 2004 atau yang lebih baru; Windows
+  yang lebih lama (termasuk Windows Server 2016 dan 2019) beralih ke
+  `dart:io`. Windows tidak punya fitur untuk AES atau PCLMUL, sehingga CPU
+  dengan AVX tetapi tanpa AES-NI (sebagian Core i3 generasi Sandy Bridge
+  dan Ivy Bridge) lolos pemeriksaan, lalu library-nya menghentikan proses
+  dengan illegal instruction: di CPU seperti itu, set
+  `DARAVEL_ENGINE=io`.
 
 Sejumlah `APP_ISOLATES` isolate berbagi satu server relic_native di port
 itu; engine ini meminta satu slot untuk tiap isolate, melebihi bawaan
@@ -626,7 +634,10 @@ perbedaannya di jaringan, sebagaimana ditemukan oleh test di
     berikutnya justru hilang, dan koneksinya ditutup setelah
     `HTTP_REQUEST_TIMEOUT` berlalu.
 - **`Expect`.** `Expect: 100-continue` dijawab `100 Continue` oleh
-  relic_native sebelum route berjalan; `dart:io` tidak mengirimnya, dan
+  relic_native sebelum route berjalan, jadi juga ketika route lalu
+  menolak body-nya (sebuah `404`, sebuah `413` untuk panjang yang
+  dideklarasikan melebihi `HTTP_MAX_BODY`): klien mulai mengirimnya, dan
+  mendapat jawabannya selagi mengirim. `dart:io` tidak mengirimnya, dan
   klien mengirim body-nya setelah menunggu sebentar. `Expect` lainnya
   mendapat `417` dari relic_native dan koneksinya ditutup, padahal
   `dart:io` me-route request itu.
@@ -642,22 +653,34 @@ perbedaannya di jaringan, sebagaimana ditemukan oleh test di
   hal itu (`client_body_timeout` nginx, dan buffering body olehnya). Body
   yang lebih besar dialirkan ke route, dan `HTTP_MAX_BODY` menolaknya
   dengan `413` seperti di `dart:io`. Body yang dideklarasikan melebihi
-  `HTTP_MAX_BODY` langsung ditolak dengan `413` dan koneksinya ditutup.
+  `HTTP_MAX_BODY` ditolak dengan `413` ketika route membacanya, sebelum
+  satu byte pun dibaca, dan koneksinya ditutup setelah lingering close di
+  bawah.
 - **Body yang tidak dibaca atau ditolak.** Jika route tidak membaca body
-  yang dialirkan (sebuah `401`, sebuah `404`) atau `HTTP_MAX_BODY`
-  menolaknya, engine ini membaca sisanya dan membuangnya sebelum respons
-  dikirim, paling lama 2 detik (`HTTP_REQUEST_TIMEOUT`, jika lebih
-  pendek) dan 64 MiB, lalu menjawab dan menutup koneksi. `dart:io`
-  menjawab lebih dulu dan tetap membaca sampai satu detik setelahnya. Jadi
-  jawabannya menunggu sampai body selesai datang, dan klien yang masih
-  mengirim melewati batas itu bisa mendapat reset alih-alih jawaban.
-  relic_native 2.0.1 bisa membaca dan membuang body seperti itu sendiri
-  dan mempertahankan koneksinya, tetapi request yang dikirim tepat setelah
-  respons kadang hilang, jadi engine ini menutup koneksinya.
-- **Body chunked yang tidak bisa di-parse** (dengan
-  `HTTP_RELIC_CHUNKED_BODIES` menyala) tidak dilaporkan relic_native:
-  pembacaan oleh route menunggu `HTTP_REQUEST_TIMEOUT` dan berakhir sebagai
-  klien yang sudah pergi (`499`).
+  yang dialirkan (sebuah `401`, sebuah `404`), atau body itu ditolak
+  (`HTTP_MAX_BODY`, framing yang ditolak sebelum routing), engine ini
+  membaca sisa body-nya dan membuangnya, paling lama 2 detik
+  (`HTTP_REQUEST_TIMEOUT`, jika lebih pendek) dan 64 MiB, lalu menutup
+  koneksinya, sehingga klien yang masih mengirim membaca jawabannya
+  alih-alih reset. Jawaban yang punya body langsung dikirim, sebelum
+  pembacaan itu; klien yang tidak mengirim apa-apa lagi tetap memegang
+  koneksinya selama 2 detik itu setelahnya. Jawaban tanpa body menunggu
+  pembacaan itu, paling lama 2 detik tadi, karena relic_native menutup
+  koneksi begitu jawaban seperti itu ditulis: sebuah `204` atau `304`,
+  jawaban untuk request `HEAD`, dan jawaban kosong (redirect, `202` tanpa
+  body). `dart:io` menjawab lebih dulu dan tetap membaca sampai satu
+  detik. Klien yang masih mengirim melewati batas itu bisa mendapat reset
+  setelah jawabannya. relic_native 2.0.1 bisa membaca dan membuang body
+  seperti itu sendiri dan mempertahankan koneksinya, tetapi request yang
+  dikirim tepat setelah respons kadang hilang, jadi engine ini menutup
+  koneksinya.
+- **Body chunked yang tidak bisa di-decode** (dengan
+  `HTTP_RELIC_CHUNKED_BODIES` menyala) menggagalkan pembacaan oleh route
+  seperti di `dart:io`: sebuah `400` (`Malformed request body.`), dan
+  koneksinya ditutup. `400` itu sampai ke klien, padahal `dart:io`
+  menutup koneksi tanpa jawaban. relic_native melaporkan klien yang pergi
+  di tengah body chunked dengan cara yang sama, sehingga ia juga tercatat
+  dengan `400` itu, padahal `dart:io` mencatat `499`.
 - **Respons.** relic_native menambahkan field `Date`, menulis field dengan
   urutannya sendiri, dan memakai reason phrase-nya sendiri (`418` tidak
   punya, `dart:io` menulis `Status 418`). Request HTTP/1.0 dijawabnya
