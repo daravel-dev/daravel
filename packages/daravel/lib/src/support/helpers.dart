@@ -1,9 +1,9 @@
 import 'dart:async';
 
-import '../database/orm/model.dart';
 import '../foundation/clock.dart';
 import '../foundation/container.dart';
 import '../logging/logger.dart';
+import 'data_path.dart';
 
 /// Global helpers with Laravel's semantics (BLUEPRINT_V2 §7.12). `abort`,
 /// `abortIf` and `abortUnless` live with the HTTP exceptions; `env` with the
@@ -54,27 +54,7 @@ Object? dataGet(Object? target, String path, [Object? fallback]) {
   if (path.isEmpty) {
     return target ?? fallback;
   }
-  Object? current = target;
-  for (final segment in path.split('.')) {
-    switch (current) {
-      case final Map<Object?, Object?> map when map.containsKey(segment):
-        current = map[segment];
-      case final List<Object?> list:
-        final index = int.tryParse(segment);
-        if (index == null || index < 0 || index >= list.length) {
-          return fallback;
-        }
-        current = list[index];
-      case final Model model:
-        current = model.toMap()[segment];
-        if (current == null) {
-          return fallback;
-        }
-      default:
-        return fallback;
-    }
-  }
-  return current;
+  return readDataPath(target, path.split('.'), fallback);
 }
 
 /// Runs [callback] up to [times] times until it succeeds (`retry()`).
