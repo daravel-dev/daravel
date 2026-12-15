@@ -2,17 +2,415 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/upgrading.md`.
-const String pageUpgrading = r'''# Upgrading to 1.28
+const String pageUpgrading = r'''# Upgrading to 1.29
 
-This page is for an application that runs on Daravel 1.27.x and moves to
-1.28. It lists the changes most likely to stop such an application or to
+This page is for an application that runs on Daravel 1.28.x and moves to
+1.29. It lists the changes most likely to stop such an application or to
 change what it does, the most severe first, with what to do about each. It
 is not the complete list: that is the
 [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
 `dartisan upgrade` moves the packages ([dartisan](dartisan.md#upgrading));
-read items 1 and 2 before you run it, because they need action first.
+read items 1 and 2 before you deploy, because a server that does not meet
+them no longer starts. 1.29 requires Dart 3.14 or later, as 1.28 does. An
+application still on 1.27 does [Upgrading to 1.28](#upgrading-to-128)
+below first.
 
 ## Checklist
+
+### 1. A production server needs an `APP_KEY`
+
+Affected: a server that runs with `APP_ENV=production`, which is also the
+default when `APP_ENV` is not set, and whose `APP_KEY` is empty or missing.
+It no longer starts: it fails, before it binds its port, with a
+`ConfigException` that names `APP_KEY`. So do `horizon --dashboard` and
+`reverb:start` with `REVERB_SERVER_AUTH=local`. Set `APP_KEY` before
+upgrading, with `dartisan key:generate` or in the environment of the
+container. This includes smoke tests, health checks and CI jobs that start
+a production build (`bin/server` with `APP_ENV=production` or with no
+`APP_ENV`): give them a test key. Commands that do not serve are not
+affected.
+
+A key that is all zero bytes (`base64:AAAA...A=`, a placeholder) is not a
+key either: with it an application now refuses every signed URL, its own
+included, and logs a warning at boot. Replace it with a real key
+(`dartisan key:generate --force`, because the placeholder counts as a key
+that is set), and keep the old one in `APP_PREVIOUS_KEYS` while `Crypt`
+must still decrypt what it encrypted. Signed URLs skip it there, and each
+boot logs a warning for that entry until you remove it.
+
+### 2. HS256 JWT secrets: no placeholder of zero bytes
+
+Affected: an application with an HS256 JWT guard whose secret (`JWT_SECRET`,
+or `APP_KEY` without it) is all zero bytes, or keeps fewer than 16 bytes
+once its trailing zero bytes are removed. It no longer boots: registering
+the guard throws a `ConfigException` that says so, and there is no setting
+that turns the check off, because anybody could sign a token such a guard
+accepted. Set a real secret: when the guard signs with `APP_KEY`, run
+`dartisan key:generate --force`, which replaces the placeholder; when it
+signs with `JWT_SECRET`, set a new one ([JWT](auth.md#jwt)). Tokens signed
+with the old secret are refused. This includes test suites that boot with
+the all-zero placeholder as `APP_KEY` and register a JWT guard: give them a
+generated key (`dartisan key:generate --show` prints one without writing
+it).
+
+When you rotate an `APP_KEY` that a JWT guard signs with, list the old key
+in the new `JWT_PREVIOUS_SECRETS` as well as in `APP_PREVIOUS_KEYS`:
+`APP_PREVIOUS_KEYS` is not read for JWTs, so without it every JWT signed
+before is refused, as in 1.28. See
+[Rotating the HS256 secret](auth.md#rotating-the-hs256-secret).
+
+### 3. Load shedding is on in production
+
+Affected: a production server that did not set `HTTP_MAX_QUEUE_DELAY`. It
+now answers `503` with `Retry-After: 1` while a worker's event loop is more
+than 500 ms behind, or while its queries keep waiting more than 500 ms for
+a pooled database connection, where it used to accept every request and
+answer it later and later. A worker under that limit behaves as before. To
+keep the old behaviour, set `HTTP_MAX_QUEUE_DELAY=0` (or `off`, or
+`serve --max-queue-delay=0`); to pick another limit, set it.
+
+An application that did set `HTTP_MAX_QUEUE_DELAY` now also sheds while its
+queries keep waiting longer than that for a pooled connection. That
+includes `200ms`, which `dartisan new` wrote into `.env.example` until this
+release and which, in the bursts of a benchmark, refused requests where
+the default refused none: set `500ms`, or remove the line to get the
+default. `HTTP_MAX_QUEUE_DELAY=` (empty) in production now means the 500 ms
+default; it meant no limit before. `/metrics` is never refused while
+`METRICS_ENABLED` is on. See [Load shedding](deployment.md#load-shedding).
+
+### 4. The `web` and `api` groups run on every route of their file
+
+`withRouting(web:)` now mounts the web routes in the `web` middleware group
+when the application has registered one, as `withSession()` of
+`daravel_session` does. Routes under `web:` that did not name the group now
+run it: they get a session and its cookie, the `XSRF-TOKEN` cookie, cookie
+encryption (cookies the route sets are encrypted, and a request cookie that
+does not decrypt is dropped) and the CSRF check, so a `POST`, `PUT`,
+`PATCH` or `DELETE` without the session's token answers `419`. A route
+called without a session, such as a webhook under `web:`, keeps working
+with `.withoutMiddleware(['csrf'])` on the route, with
+`withSession(csrfExcept: ['webhooks/*'])`, by moving it to `api:` or
+`then:`, or with `withRouting(webMiddleware: const [])`, which keeps every
+web route out of the group. Also:
+
+- A route's own `VerifyCsrfTokenMiddleware(except: [...])` no longer
+  exempts it, because the group's check runs first: use one of the ways
+  above.
+- A route's own `StartSessionMiddleware` or `EncryptCookiesMiddleware` now
+  runs inside the group's and only calls the next layer: the session and
+  the cookies work as before, but the inner one's own options (its GC
+  `lottery`, its cookie `except`) do not apply. Cookies that must stay
+  unencrypted go in `withSession(cookiesExcept: [...])`.
+- The group is the outermost middleware of its routes, and a middleware
+  runs where it first comes: one written before `'web'` in
+  `router.group(routes, middleware: ['x', 'web'])` now runs after the
+  session is read and the CSRF check, as in Laravel. To keep it first, put
+  it in `webMiddleware: ['x', 'web']`.
+- A WebSocket route (`router.ws`) under `web:` runs the group as well. One
+  for clients without a session belongs in `then:`, or leaves the group out
+  with `.withoutMiddleware(['web'])`.
+
+An application that registers an `api` group
+(`middleware.group('api', [...])`) now runs it on every `withRouting(api:)`
+route, also where the routes did not name it: a `throttle` or `auth` in the
+group now answers for every api route, and `dartisan route:list`,
+`dartisan openapi:generate` and `dartisan client:flutter` read the group on
+each of them. A route that should not run the group leaves it out with
+`.withoutMiddleware(['api'])` or moves to `then:`;
+`withRouting(apiMiddleware: const [])` keeps every api route out of it. The
+starter registers an empty `api` group, so its routes run what they ran
+before.
+
+On any route, a middleware named twice (in an outer group and again on
+the route, or in two groups) ran twice and now runs once:
+`'throttle:60,1'` named twice counts a request once against its limit.
+
+In tests, a `POST` to a web route without the CSRF token now gets `419`:
+use `client.browser()` of `daravel_test` and `GET` a page first, or send
+`_token` or `X-CSRF-TOKEN`
+([Web routes](testing.md#web-routes-cookies-session-and-csrf)). `testEnv()`
+and `bootTestApp` now set `SESSION_DRIVER=array`. With `withSession()` and
+the database session driver, which is the default, a test of a web route
+that boots without `testEnv()` or `bootTestApp` and without the `sessions`
+table fails with `no such table: sessions`: set `SESSION_DRIVER=array` in
+its environment, or migrate `CreateSessionsTable`.
+
+### 5. `SESSION_SECURE_COOKIE` with an `https` `APP_URL`
+
+Affected: an application with `withSession()` and an `https` `APP_URL`
+whose `SESSION_SECURE_COOKIE` is not `true`; `dartisan install session`
+writes `SESSION_SECURE_COOKIE=false`. It now gets a boot warning in
+production, and `dartisan doctor --production`, which a deployment runs as
+a gate, exits 1 on it. Set `SESSION_SECURE_COOKIE=true` before upgrading.
+
+### 6. `Config.get('app')` holds the application keys
+
+`Config.get('app.key')`, `Config.get('app.previous_keys')`,
+`Config.get('app')` and `AppConfig.toMap()` now hold the application keys
+as they are, where `app.key` used to be missing. Code that logs, returns or
+serialises `Config.get('app')` or `AppConfig.toMap()` now writes the keys,
+and the default `LOG_REDACT` matches neither `key` nor `previous_keys`:
+leave the keys out there. Code that read `Config.get('app.key', fallback)`
+always got the fallback and now gets the real key, so what it computed
+with the fallback, an HMAC for example, comes out differently.
+
+### 7. Signed URLs during a rolling deploy
+
+The `signature` of a new signed URL differs from the one 1.28 computed for
+the same URL. URLs signed by 1.28 keep verifying on 1.29, but a server
+still on 1.28, during a rolling deploy or after a rollback, answers `403`
+to URLs that 1.29 signed: set `SIGNED_URL_DECODED_KEY=true` until every
+server runs 1.29, and remove it afterwards. A test that compares a signed
+URL with a fixed string needs its new value.
+
+A URL signed with a key that is now listed in `APP_PREVIOUS_KEYS` verifies
+again, where it answered `403` before. To revoke every outstanding signed
+URL by rotating `APP_KEY`, leave the old key out of `APP_PREVIOUS_KEYS`,
+which also stops `Crypt` from decrypting with it. See
+[Signed URLs](routing.md#signed-urls).
+
+### 8. A request framed in two ways gets `400`
+
+A client that sends `Transfer-Encoding: chunked` together with
+`Content-Length`, or names `chunked` twice, now gets `400` and a closed
+connection where its request was served before. A request framed in one
+way is served as it was.
+
+### 9. MySQL and MariaDB
+
+`daravel_mysql` no longer depends on `mysql_dart`: its wire-protocol
+client, mysql_dart 4.0.1, is vendored into the package, so it is maintained
+and released with Daravel. Vendoring changes nothing in what the client
+does. What an application can see of it:
+
+- The `previous` of a `QueryException` is now `MySQLException`,
+  `MySQLServerException`, `MySQLClientException` or
+  `MySQLProtocolException` of `package:daravel_mysql`. A test such as
+  `e.previous is MySQLServerException` with the class imported from
+  `package:mysql_dart/exception.dart` no longer matches: import the class
+  from `package:daravel_mysql/daravel_mysql.dart` instead. A file that
+  imports both libraries and names one of the four classes gets an
+  ambiguous-import error until it hides one.
+- An application that imports `mysql_dart` directly must list it in its own
+  `pubspec.yaml`: it no longer comes with `daravel_mysql`.
+- A `MySqlDriver(onConnectionOpen:)` callback whose parameter is typed as
+  mysql_dart's `MySQLConnection` no longer compiles: leave the type out.
+
+Two more changes on these databases:
+
+- A `DB_STATEMENT_CACHE_SIZE` that is set and is not a whole number of at
+  least 1 now stops the boot (the default connection) or fails the
+  connection; it was ignored before
+  ([Prepared statements](database.md#prepared-statements-on-mysql-and-mariadb)).
+- With the statement timeout in `server` mode, which is the default, and a
+  `DB_QUERY_TIMEOUT` of 1.5 s or more (the default is 30 s), a wait for a
+  row lock now fails half a second or more before the timeout, with error
+  1205, which `transaction(attempts:)` retries
+  ([Statement timeouts](database.md#statement-timeouts-on-mysql-and-mariadb)).
+
+### 10. Dates read from text
+
+Two changes. The first is for a server whose time zone (`TZ`, or the
+system's zone when `TZ` is not set) is not UTC; the second applies in every
+zone.
+
+Text without a zone read by `parseDateTime` and the date casts no longer
+depends on the zone of the machine: under a zone with daylight saving time,
+a wall-clock time in the hour the clocks skip now reads as written, in UTC,
+where it read an hour later, and `DatabaseNotification.createdAt` and
+`readAt` read ISO-8601 text without a zone as UTC rather than in the
+machine's zone. For a column that holds the wall clock of another zone,
+1.29 has `Cast.dateTimeIn` and `Cast.dateIn`, see
+[Sharing a database with a non-UTC Laravel app](database.md#sharing-a-database-with-a-non-utc-laravel-app).
+
+`toJson` no longer calls an overridden `getAttr` for a `Cast.dateTime` or
+`Cast.date` column whose value the driver gives as SQL date text (always on
+MySQL and MariaDB, on SQLite when stored so), as Laravel's
+`attributesToArray` does not call `getAttribute`. A model that changed such
+a date in `getAttr` declares an accessor for it instead.
+
+### 11. SQLite: a migration that rebuilds a referenced table
+
+On SQLite, a table rebuild inside a transaction (every migration runs in
+one by default) now fails with a `StateError` and changes nothing when
+another table references the rebuilt one with `ON DELETE CASCADE`,
+`SET NULL` or `SET DEFAULT` and has rows with a key; before, it deleted or
+cleared those rows. Override `bool get withinTransaction => false` in such
+a migration. A `refreshDatabase` test (`db.test`) runs inside a transaction
+too: one that rebuilds such a parent table while its children have rows now
+gets the `StateError`; delete the child rows first, or write that test with
+`test` and `migrateFresh()`.
+
+### 12. `whereLike` and letters outside ASCII
+
+- On SQLite, the default, case-insensitive `whereLike(column, pattern)` now
+  writes `column LIKE ?`, as Laravel's `SQLiteGrammar` does. Case is still
+  ignored for `A` to `Z`, but `whereLike('name', 'Élan')` now finds `Élan`
+  and no longer `élan`.
+- On PostgreSQL it now writes `LOWER(column) LIKE LOWER(?)`, so the rows
+  follow how the database folds letters; in a database with a libc locale
+  whose `LC_CTYPE` is `C` or `POSIX`, a capital outside ASCII no longer
+  matches its lower case.
+- `whereLike(column, pattern, caseSensitive: true)` now compares letter
+  case on SQLite, MySQL and MariaDB, where it ignored it: a query that
+  relied on it matching `alice` for `Alice` returns fewer rows.
+
+### 13. Uploads: a CSV is `text/csv`
+
+A text upload that is CSV by libmagic's test (most comma-separated files of
+three or more columns and lines) is now `text/csv` and `csv` for
+`UploadedFile.mimeType`, where it was `text/plain` and `txt`: `mimes:txt`
+without `csv`, and `mimetypes:text/plain` without `text/csv`, now refuse
+it, and `hashName()`, `store()` and `extension` give `.csv` for it.
+`mimes:csv,txt` takes it either way. 8-bit text (Windows-1252, ISO-8859-1)
+and UTF-16 text with a byte order mark now read as `text/plain`, where they
+were `application/octet-stream`
+([File uploads](validation.md#file-uploads)).
+
+### 14. `daravel_medialibrary`: conversions take turns
+
+- With 64 turns already waiting in one isolate, an upload with conversions
+  to make while it is added makes `toMediaCollection` throw
+  `ConversionQueueFullException` before anything of it is stored; a request
+  answers it `503`, and the client can send the upload again. In 1.28 all
+  of them waited. `MEDIA_CONVERSION_MAX_QUEUE=none` brings that back.
+- `MEDIA_MAX_CONCURRENT_CONVERSIONS` now counts media whose conversions run
+  at once, each decoding its image once for all of them, where it counted
+  conversions.
+- While a file is added, `registerMediaConversions` is also called with the
+  media not saved yet, its `id` null, to check the conversion queue before
+  anything is stored: code there that reads the `id` must allow for that.
+- A media file that is CSV by the test of item 13 is stored with the
+  `mime_type` `text/csv`: `acceptsMimeTypes(['text/plain'])` now refuses
+  it, so list `text/csv` too.
+- A custom `Disk` now receives `putStream` for `addMedia`,
+  `addMediaFromPath` and `addMediaFromDisk` from another disk, and `copy`
+  for `addMediaFromDisk` on the media's own disk, where it received `put`
+  with the whole file; the source disk of `addMediaFromDisk` receives
+  `size` and `readStream` where it received `getBytes`.
+- With `daravel_s3`, a media file now has the `Content-Type` read from its
+  content, where it had the one of its extension. Objects stored before
+  keep their type.
+
+See [Conversions](medialibrary.md#conversions).
+
+### 15. Tests choose their database by `DB_CONNECTION`
+
+A test whose `env` (of `bootTestApp` or `testEnv`) sets `DB_CONNECTION` to
+`mysql`, `mariadb` or `pgsql` together with `DB_DATABASE` now connects to
+that server, where it ran on SQLite in memory: point it at a test database,
+or add `'DB_URL': 'sqlite::memory:'` to stay on SQLite as in 1.28. Without
+`DB_DATABASE` the database stays `:memory:`, and opening the connection
+throws a `ConfigException` before any connection is made; so does a test
+that uses the built-in connection named `pgsql`, `mysql` or `mariadb` by
+name, which ran on SQLite in memory before. A test that sets `DB_DATABASE`
+alone now uses that SQLite file. `testEnv()` now holds
+`DB_DATABASE=:memory:` and an empty `DB_URL` instead of
+`DB_URL=sqlite::memory:`, so a test that compares `testEnv()` with a map
+sees the new values. Outside tests too, a PostgreSQL, MySQL or MariaDB
+connection configured with the database `:memory:` now throws a
+`ConfigException` when it opens.
+
+### 16. New public names can clash with yours
+
+1.29 adds public names to `package:daravel` and the other packages. Among
+the top-level ones are `MaintenanceModeDriver`, `FileBasedMaintenanceMode`,
+`CacheBasedMaintenanceMode`, `DiskWriteOptions`, `WriteOptionsDisk`,
+`TemporaryUrlDisk`, `TemporaryUploadDisk`, `PresignedRequest`,
+`PresignedPost`, `TraceContext`, `ColumnGeneration`,
+`ColumnGenerationType`, `DatabaseBatchRepository` and
+`AttemptReclaimableQueueDriver`, and in `package:daravel_medialibrary`
+`InvalidUrl`, `MimeTypeNotAllowed`, `UnreachableUrl`,
+`ConversionQueueFullException`, `PresignedMediaUpload` and
+`InvalidUploadToken`. A file that imports a class of yours with one of
+these names, and the package without a prefix, no longer compiles where it
+uses the name (`ambiguous_import`): hide the package's name in that file or
+rename yours. Also:
+
+- `QueryBuilder` and `ModelQuery` have many new `or…` methods,
+  `whereNested`, `whereNotLike` and `orWhereNotLike`, and `ModelQuery` also
+  `whereNot`, `whereNotBetween`, `whereExists`, `whereNotExists`,
+  `whereJsonContains`, `whereJsonLength`, `whereAll`, `whereNone` and
+  `havingRaw`: an application extension on either type that declares a
+  member of one of these names is now shadowed by the class's own method.
+- A model with `InteractsWithMedia` that declares an instance member named
+  `addMediaFromUrl`, `addMediaFromStream`, `addMediaFromBase64` or
+  `addMediaFromPresignedUpload` with another signature no longer compiles.
+- `Cast` is a sealed class with two new subtypes, `ZonedDateTimeCast` and
+  `ZonedDateCast`: a `switch` that names every `Cast` subtype without a
+  default case no longer compiles until it handles them.
+- A class that `implements Migration` must now implement
+  `withinTransaction` as well (`bool get withinTransaction => true` keeps
+  the transaction).
+
+The changelog lists each new name under "Upgrading can change what an
+application sees" ([Versioning](releases.md#versioning)).
+
+## Also worth knowing
+
+- `dartisan down` and `up` now boot the application, so an application that
+  cannot boot can no longer be taken down or brought up with them: delete
+  `storage/framework/down` by hand in that case. An `APP_MAINTENANCE_DRIVER`
+  other than `file`, `cache` or empty, which was ignored, now stops the
+  boot, and a `down` payload whose `except` entries have no leading slash,
+  a trailing slash or a `*` now keeps more paths open than before
+  ([Maintenance mode](deployment.md#maintenance-mode)).
+- `daravel_permission`: an empty `PERMISSION_GUARD` (`PERMISSION_GUARD=`)
+  made the guard an empty name; it is now `web`, as an unset one is. Roles
+  and permissions created with that empty guard are no longer reached: move
+  them with `UPDATE roles SET guard_name = 'web' WHERE guard_name = ''` and
+  the same on `permissions`, then `dartisan permission:cache-reset`.
+- A production server that keeps its cache, rate limits or unique-job locks
+  in the `memory`, `array`, `process` or `file` store, the defaults
+  included, logs one warning when it starts, unless `APP_CLUSTERED=false`
+  is set. The server still starts.
+- Reading a configuration key that no section defines logs a warning once
+  per key in each isolate.
+- A job cut short when Horizon stops now comes back at once rather than
+  after `QUEUE_RETRY_AFTER`. With no tries left (`tries` is 1 by default)
+  the next worker records it in `failed_jobs` with
+  `MaxAttemptsExceededException` without running it.
+- A scheduled command string with options
+  (`schedule.command('queue:prune-batches --hours=48')`) now runs the named
+  command with them; before, the whole string was taken as the command's
+  name and the task failed each time it ran.
+- The date rules read relative dates: `after:today`, `before:tomorrow` and
+  `after:+1 week` now compare with the current date, where every value
+  failed before, so a rule that relied on that failure passes values now. A
+  field named `today`, `tomorrow` or like another relative date is no
+  longer read by a date rule that names it.
+- A request with a valid `traceparent` header has `trace_id`, `span_id` and
+  `parent_span_id` in its log context, next to `request_id`: a log pipeline
+  sees three more keys on those lines.
+- `daravel_teobiefy` responses carry compressed zstd frames where they
+  carried stored ones. Every zstd decoder reads both, so clients need no
+  change; `TEOBIEFY_ZSTD=stored` brings back the frames of 1.28.
+- A query whose nested group is empty used to fail with an SQL syntax error
+  and now runs without that condition: a `daravel_scout` database search on
+  a model whose `toSearchableArray()` names no column, and a
+  `daravel_teorion` `Filter.multiLike([])`, now return every row the rest
+  of the query allows.
+- Under `COMPAT_LARAVEL_VERSION` 8 to 11, the body of `simplePaginate()` no
+  longer has `current_page_url`, and under 8 the body of `cursorPaginate()`
+  no longer has `next_cursor` and `prev_cursor`. The default, 12, writes
+  the same keys as before.
+- `daravel_excel`: an OLE2 compound file (a `.xls` workbook, a
+  password-protected workbook) given to `Excel.import` or `Excel.toArray`
+  now throws `UnsupportedSpreadsheetFormatException`, where it threw
+  another error or, named `.csv`, was read as rows of noise.
+- An htmx request for a dashboard page (Pulse, Horizon, Reverb, log viewer)
+  gets `204` with `HX-Redirect` instead of the page.
+- `dartisan test:stress` measures a redirect instead of following it, and
+  `dartisan new` run from a source checkout without `--path-deps`, `--path`
+  or `--source` exits with code 1 instead of creating a project.
+
+## Upgrading to 1.28
+
+This part is for an application that runs on Daravel 1.27.x, whether it
+stops at 1.28 or goes on to 1.29. It lists the changes of 1.28 most likely
+to stop such an application or to change what it does, the most severe
+first, with what to do about each. Read items 1 and 2 of this part before
+you run `dartisan upgrade`, because they need action first.
 
 ### 1. Dart 3.14 or later
 
@@ -183,7 +581,7 @@ most two conversions at once (`MEDIA_MAX_CONCURRENT_CONVERSIONS`), on the
 framework's `Concurrency` workers, which they share with the application's
 tasks. `daravel_medialibrary` needs `image` 4.13.1 or later.
 
-## Also worth knowing
+### Also worth knowing for 1.28
 
 - The boot also stops (`ConfigException`) for a `METRICS_TOKEN` that is set
   but empty, for a `BCRYPT_ROUNDS` outside 4 to 31, and for a guard

@@ -94,7 +94,7 @@ Since 1.28.0-rc.3 (under Security): `RateLimiter` gives its store the SHA-1 of e
 
 Five packages were first published with 1.28.0-rc.1 and are now released: `daravel_horizon` (queue supervisors after Laravel Horizon: worker isolates, auto-scaling, a dashboard), `daravel_reverb` (a Pusher-protocol WebSocket server of its own, after Laravel Reverb), `daravel_reverb_client` (a Pusher protocol client for Dart and Flutter, after Laravel Echo), `daravel_mcp` (Model Context Protocol servers, after `laravel/mcp`) and `daravel_lints_plugin` (the Daravel lint rules in the editor, as an analysis server plugin).
 
-The security fixes come first. Before upgrading an application, read "Upgrading can change what an application sees" under Changed, and [Upgrading to 1.28](docs/guide/upgrading.md).
+The security fixes come first. Before upgrading an application, read "Upgrading can change what an application sees" under Changed, and [Upgrading to 1.28](docs/guide/upgrading.md#upgrading-to-128).
 
 ### Security
 
