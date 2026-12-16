@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/database.md`.
 const String pageIdDatabase =
-    r"""<!-- source: database.md sha256:4df1b75da55f -->
+    r"""<!-- source: database.md sha256:4f7ef75a2b6f -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -1501,7 +1501,8 @@ Sertakan minimal satu nama kolom biasa. Nama tabel boleh ditambahkan
 sebagai awalan. Wildcard, alias, ekspresi, dan union ditolak. SQLite bisa
 menulis nilai kolom ke JSON tanpa membuat map untuk setiap baris. Di dalam
 transaksi, saat nama kolom hasil berulang, atau pada driver lain, Daravel
-tetap memakai map seperti biasa.
+tetap memakai map seperti biasa, dengan byte yang sama: test di bawah
+`refreshDatabase` berjalan di dalam transaksi, jadi membaca lewat map.
 
 Key-key itu mengikuti `COMPAT_LARAVEL_VERSION`
 ([Koeksistensi dengan Laravel](laravel-coexistence.md#versi-laravel-yang-lebih-lama)),
