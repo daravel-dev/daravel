@@ -485,6 +485,13 @@ handlers wait for a connection, and decides every 50 ms.
   was given a connection 100 times, as an export is, would keep its turn for
   long. It gives it up to the next in line, and what it waits for from then
   on no longer brings the limit down.
+- **The line refuses nobody that would be answered without it.** With a
+  number, the time in line counts as queue delay. Under a limit the worker
+  chose itself it counts how long a query would wait for a connection if
+  everybody in line had been let in, so [load shedding](#load-shedding)
+  starts about where it does without a limit: a request with many queries
+  waits longer in line than any of them would. At an upper bound of your own
+  the time in line counts, as with a number.
 
 So a worker that waits on other services, on slow queries or on a database
 that does not answer runs as it does without a limit, and so does one that
@@ -511,6 +518,8 @@ and 12 seconds a run, runs of 16 and of `auto` taken in turns:
 | the same, 400 connections, a pool of 50 | | 1 722 | 1 239 |
 | a page with 20 queries, 64 connections | 859, 878 | 855, 854 | 715, 735 |
 | the same page, 400 connections | 853, 856 | 839, 825 | 653, 642 |
+| a page with 60 queries, 400 connections | 99.9% refused | 256, 256 | 228, 226 |
+| a page with 200 queries, 64 connections | 76% refused | 84, 83 | 81, 82 |
 
 With `auto` the limit came down to 12 once (52 with the pool of 50) and
 stayed there for the rest of the run. Over 60 seconds it answered 2 037 a
@@ -523,10 +532,13 @@ Where a limit does not help, with one worker:
 
 | load | measured | `auto` | no limit | `16` |
 | --- | --- | --- | --- | --- |
-| 50 clients on a route that waits 2 seconds on another service, 200 quick requests a second | quick requests: p99 after the first 2 seconds, longest of all | 0.6 ms, 13 ms | 0.5 ms, 23 ms | 5.9 s, 6.0 s |
+| 50 clients on a route that waits 2 seconds on another service, 200 quick requests a second | quick requests: p99 after the first 2 seconds, longest of all | 0.6 ms, 13 ms | 0.5 ms, 23 ms | 5.9 s, 6.0 s, with 99.8% of all requests refused |
 | 80 requests at once that each wait 10 ms on another service | median | 17 ms | 17 ms | 34 ms |
 | two queries of 50 ms in every request, 200 connections, load shedding off | requests a second | 99 | 99 | 98 |
 | 20 clients on an export of 4 000 queries, 100 quick requests and 100 reads a second | quick requests: p99, longest | 6.5 ms, 62 ms | 1.2 ms, 19 ms | 80% refused |
+| the same, with 500 quick requests and 500 reads a second | quick requests: p99, longest | 56 ms, 110 ms | 3.1 ms, 29 ms | |
+| 20 clients on the export, 64 connections on the Chirper reads | reads a second | 1 276, 1 281 | 1 596, 1 591 | 92% refused |
+| the same, 400 connections | reads a second | 1 177, 1 187 | 1 087, 1 079 | 99% refused |
 | 100 clients on the route of 2 seconds, 400 connections on the Chirper reads | requests a second | 1 740, 1 730 | 1 250, 1 344 | |
 | 300 clients on the route of 2 seconds, 400 connections on the Chirper reads | requests a second | 1 771 to 1 845 | 1 276 to 1 307 | |
 
@@ -542,9 +554,27 @@ What to know before you use it:
   while its database is at full load, or serve them from workers of their
   own.
 - **Exports that start together hold the others back until each has run its
-  first 100 queries.** That is the 62 ms above, where 20 started at once
-  every 3.4 seconds. With 40 of them, the p99 of the quick requests was
+  first 100 queries.** Those are the 62 and the 110 ms above, where 20
+  started at once every 3.4 to 4.1 seconds. With 40 of them, the p99 of the quick requests was
   166 ms and the longest took 286 ms (1.3 and 15 ms without a limit).
+- **Exports get a larger share of the pool than without a limit.** They go
+  on without a turn and ask for connections as often as they like, while the
+  limit keeps the number of the others small. Next to 64 connections on the
+  Chirper reads, 20 exports took 8.6 seconds each, 17.2 without a limit, and
+  the reads lost a fifth. Put long exports in a queued job, whose worker has
+  a pool of its own.
+- **A page with more than about 100 queries gains little**: its handler
+  gives up its turn before it is done, so many of them are at work at once,
+  as without a limit.
+- **More requests than the worker can answer, for long, still end in
+  refusals or timeouts**, later than with a number. With 3 500 Chirper reads
+  a second arriving it answered 1 682 and 1 714 a second in 1.6 seconds (the
+  median), 1 093 and 1 097 in 1.8 to 1.9 without a limit, and 1 707 and
+  1 712 in 0.5 with 16. With 400 a second of the page of 60 queries, 155 to
+  161 a second were answered within the 10 seconds a client waited, 24 and
+  25 without a limit, and 228 and 232 with 16. Set a number, or
+  `HTTP_MAX_IN_FLIGHT`, where a quick refusal is worth more to you than a
+  late answer.
 - **Slow handlers beside a busy database make the limit move.** In the last
   two rows it came and went, because the slow handlers fill it and the line
   then has to be let in. They waited in that line too: its median

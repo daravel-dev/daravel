@@ -1,4 +1,4 @@
-<!-- source: deployment.md sha256:ca6a7bd9d491 -->
+<!-- source: deployment.md sha256:d92e6f0928b0 -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -516,6 +516,14 @@ handler yang menunggu koneksi, dan memutuskan tiap 50 ms.
   Handler yang sudah 100 kali diberi koneksi, seperti ekspor, akan memegang
   gilirannya lama. Giliran itu diserahkan ke antrean terdepan, dan sejak itu
   apa yang ditunggunya tidak lagi menurunkan batas.
+- **Antrean tidak menolak request yang tanpa batas akan dijawab.** Dengan
+  sebuah angka, lama menunggu giliran dihitung sebagai queue delay. Pada
+  batas yang dipilih worker sendiri, yang dihitung adalah berapa lama sebuah
+  query akan menunggu koneksi seandainya semua yang mengantre sudah masuk,
+  sehingga [load shedding](#load-shedding) mulai kira-kira di titik yang
+  sama seperti tanpa batas: request dengan banyak query mengantre lebih lama
+  daripada penantian satu query mana pun. Pada batas atas pilihan Anda, lama
+  menunggu giliran tetap dihitung, seperti dengan sebuah angka.
 
 Jadi worker yang menunggu layanan lain, query yang lambat, atau database
 yang tidak menjawab berjalan seperti tanpa batas, begitu juga worker yang
@@ -543,6 +551,8 @@ dan 12 detik per pengujian, pengujian `16` dan `auto` secara bergantian:
 | sama, 400 koneksi, pool 50 | | 1 722 | 1 239 |
 | halaman dengan 20 query, 64 koneksi | 859, 878 | 855, 854 | 715, 735 |
 | halaman yang sama, 400 koneksi | 853, 856 | 839, 825 | 653, 642 |
+| halaman dengan 60 query, 400 koneksi | 99,9% ditolak | 256, 256 | 228, 226 |
+| halaman dengan 200 query, 64 koneksi | 76% ditolak | 84, 83 | 81, 82 |
 
 Dengan `auto` batas turun satu kali ke 12 (52 dengan pool 50) dan bertahan
 di situ sampai pengujian selesai. Selama 60 detik hasilnya 2 037 per detik
@@ -555,10 +565,13 @@ Di tempat batas tidak membantu, dengan satu worker:
 
 | beban | yang diukur | `auto` | tanpa batas | `16` |
 | --- | --- | --- | --- | --- |
-| 50 klien pada route yang menunggu 2 detik untuk layanan lain, 200 request cepat per detik | request cepat: p99 setelah 2 detik pertama, terlama dari semuanya | 0,6 ms, 13 ms | 0,5 ms, 23 ms | 5,9 detik, 6,0 detik |
+| 50 klien pada route yang menunggu 2 detik untuk layanan lain, 200 request cepat per detik | request cepat: p99 setelah 2 detik pertama, terlama dari semuanya | 0,6 ms, 13 ms | 0,5 ms, 23 ms | 5,9 detik, 6,0 detik, dengan 99,8% dari semua request ditolak |
 | 80 request sekaligus yang masing-masing menunggu 10 ms untuk layanan lain | median | 17 ms | 17 ms | 34 ms |
 | dua query 50 ms di tiap request, 200 koneksi, load shedding mati | request per detik | 99 | 99 | 98 |
 | 20 klien pada ekspor dengan 4 000 query, 100 request cepat dan 100 bacaan per detik | request cepat: p99, terlama | 6,5 ms, 62 ms | 1,2 ms, 19 ms | 80% ditolak |
+| sama, dengan 500 request cepat dan 500 bacaan per detik | request cepat: p99, terlama | 56 ms, 110 ms | 3,1 ms, 29 ms | |
+| 20 klien pada ekspor itu, 64 koneksi pada bacaan Chirper | bacaan per detik | 1 276, 1 281 | 1 596, 1 591 | 92% ditolak |
+| sama, 400 koneksi | bacaan per detik | 1 177, 1 187 | 1 087, 1 079 | 99% ditolak |
 | 100 klien pada route 2 detik, 400 koneksi pada bacaan Chirper | request per detik | 1 740, 1 730 | 1 250, 1 344 | |
 | 300 klien pada route 2 detik, 400 koneksi pada bacaan Chirper | request per detik | 1 771 sampai 1 845 | 1 276 sampai 1 307 | |
 
@@ -574,9 +587,28 @@ Yang perlu diketahui sebelum memakainya:
   tetap cepat saat database-nya berbeban penuh, atau layani request itu dari
   worker tersendiri.
 - **Ekspor yang mulai bersamaan menahan yang lain sampai masing-masing
-  menjalankan 100 query pertamanya.** Itulah 62 ms di atas, ketika 20 ekspor
-  mulai serempak tiap 3,4 detik. Dengan 40 ekspor, p99 request cepat 166 ms
-  dan yang terlama 286 ms (1,3 dan 15 ms tanpa batas).
+  menjalankan 100 query pertamanya.** Itulah 62 dan 110 ms di atas, ketika
+  20 ekspor mulai serempak tiap 3,4 sampai 4,1 detik. Dengan 40 ekspor, p99
+  request cepat 166 ms dan yang terlama 286 ms (1,3 dan 15 ms tanpa batas).
+- **Ekspor mendapat bagian pool yang lebih besar daripada tanpa batas.**
+  Ekspor berjalan tanpa giliran dan meminta koneksi sesering yang
+  dimauinya, sedangkan batas menjaga jumlah yang lain tetap kecil. Di samping
+  64 koneksi pada bacaan Chirper, 20 ekspor selesai dalam 8,6 detik, 17,2
+  tanpa batas, dan bacaannya turun seperlima. Pindahkan ekspor yang panjang
+  ke queued job, yang worker-nya punya pool sendiri.
+- **Halaman dengan lebih dari sekitar 100 query hampir tidak mendapat
+  manfaat**: handler-nya menyerahkan giliran sebelum selesai, sehingga
+  banyak yang bekerja sekaligus, seperti tanpa batas.
+- **Request yang lama melebihi kemampuan worker tetap berakhir dengan
+  penolakan atau timeout**, lebih lambat daripada dengan sebuah angka. Dengan
+  3 500 bacaan Chirper per detik yang terus datang, worker menjawab 1 682 dan
+  1 714 per detik dalam 1,6 detik (median), 1 093 dan 1 097 dalam 1,8 sampai
+  1,9 detik tanpa batas, dan 1 707 dan 1 712 dalam 0,5 detik dengan 16.
+  Dengan 400 per detik untuk halaman 60 query, 155 sampai 161 per detik
+  terjawab dalam 10 detik yang ditunggu klien, 24 dan 25 tanpa batas, dan 228
+  dan 232 dengan 16. Pakai sebuah angka, atau `HTTP_MAX_IN_FLIGHT`, bila
+  penolakan yang cepat lebih berharga bagi Anda daripada jawaban yang
+  terlambat.
 - **Handler lambat di samping database yang sibuk membuat batas bergerak.**
   Pada dua baris terakhir batas datang dan pergi, karena handler lambat
   memenuhinya lalu antrean harus dimasukkan. Handler lambat itu pun ikut
@@ -584,8 +616,9 @@ Yang perlu diketahui sebelum memakainya:
   123 MiB, dan 64 sampai 92 MiB tanpa batas.
 - **Beban yang datang bergelombang selalu mulai tanpa batas**, bila di
   antaranya worker tidak punya pekerjaan selama sedetik. Lima gelombang
-  berisi 400 klien dengan dua request masing-masing, berselang 3 detik, punya median 103 sampai 190 ms, 87 sampai
-  173 ms dengan 16, dan 133 sampai 287 ms tanpa batas.
+  berisi 400 klien dengan dua request masing-masing, berselang 3 detik,
+  punya median 103 sampai 190 ms, 87 sampai 173 ms dengan 16, dan 133 sampai
+  287 ms tanpa batas.
 - **Driver database buatan sendiri** harus memberi tahu kapan sebuah query
   menunggu koneksi (`ConnectionWaits`), seperti driver PostgreSQL dan MySQL.
   Tanpa itu `auto` melihat worker yang tidak pernah menunggu, dan tidak
