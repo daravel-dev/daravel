@@ -6,14 +6,17 @@ import 'dart:math';
 
 import 'package:meta/meta.dart';
 
+import '../database/connection_waits.dart';
 import '../foundation/application.dart';
 import '../foundation/env.dart';
 import '../foundation/shared_result.dart';
 import '../logging/logger.dart';
 import '../support/request_id.dart';
 import 'buffered_web_socket.dart';
+import 'concurrency_controller.dart';
 import 'exception_handler.dart';
 import 'graceful_server_socket.dart';
+import 'handler_concurrency.dart';
 import 'headers.dart';
 import 'http_exceptions.dart';
 import 'kernel.dart';
@@ -43,6 +46,7 @@ final class ServeOptions {
     this.maxInFlight,
     this.maxQueueDelay,
     this.maxConcurrency,
+    this.concurrency,
     this.maxBodyBytes = defaultMaxBodyBytes,
     this.maxHeaderBytes = defaultMaxHeaderBytes,
     this.maxHeaderLineBytes = defaultMaxHeaderLineBytes,
@@ -87,7 +91,19 @@ final class ServeOptions {
     int? maxInFlight,
     Duration? maxQueueDelay,
     int? maxConcurrency,
+    HandlerConcurrency? concurrency,
   }) {
+    if (maxConcurrency != null && concurrency != null) {
+      throw ArgumentError.value(
+        concurrency,
+        'concurrency',
+        'cannot be given together with maxConcurrency',
+      );
+    }
+    concurrency?.checkBounds('concurrency');
+    final mode =
+        concurrency ??
+        (maxConcurrency == null ? _concurrencyFromEnv(env) : null);
     final platformPort = env.has('APP_PORT') ? null : env.maybeString('PORT');
     final platform = platformPort != null && int.tryParse(platformPort) != null;
     return ServeOptions(
@@ -126,9 +142,12 @@ final class ServeOptions {
           : maxQueueDelay == Duration.zero
           ? null
           : maxQueueDelay,
-      maxConcurrency: maxConcurrency == null
+      maxConcurrency: mode != null
+          ? mode.limit
+          : maxConcurrency == null
           ? _maxConcurrencyFromEnv(env)
           : _maxConcurrencyOf(maxConcurrency, 'maxConcurrency'),
+      concurrency: mode != null && mode.isAuto ? mode : null,
       maxBodyBytes: _maxBodyFromEnv(env),
       maxHeaderBytes: _limitFromEnv(
         env,
@@ -211,7 +230,17 @@ final class ServeOptions {
     return parseMaxQueueDelay(raw);
   }
 
-  /// `HTTP_MAX_CONCURRENCY`: unset, empty or `0` means no limit.
+  /// `auto`, `auto:MIN-MAX` and `off` of `HTTP_MAX_CONCURRENCY`. A number
+  /// is left to [_maxConcurrencyFromEnv], which reads it as before.
+  static HandlerConcurrency? _concurrencyFromEnv(Env env) {
+    final raw = env.maybeString('HTTP_MAX_CONCURRENCY')?.trim().toLowerCase();
+    if (raw == null || !(raw == 'off' || raw.startsWith('auto'))) {
+      return null;
+    }
+    return HandlerConcurrency.parse(raw);
+  }
+
+  /// A number of `HTTP_MAX_CONCURRENCY`: unset, empty or `0` means no limit.
   static int? _maxConcurrencyFromEnv(Env env) => _maxConcurrencyOf(
     env.integer('HTTP_MAX_CONCURRENCY', 0),
     'HTTP_MAX_CONCURRENCY',
@@ -363,6 +392,16 @@ final class ServeOptions {
   /// wait. `null` (the default), or a number below 1, sets no limit. Under
   /// a supervisor the limit is per worker.
   final int? maxConcurrency;
+
+  /// The same limit, with the choice to let the worker set it:
+  /// [HandlerConcurrency.auto] is `HTTP_MAX_CONCURRENCY=auto`. Give this
+  /// or [maxConcurrency]: with both, this one applies.
+  /// [ServeOptions.fromEnv] fills it in for `auto` only, and
+  /// [maxConcurrency] for a number.
+  ///
+  /// With `auto` the worker counts the handlers that wait for a pooled
+  /// database connection, also without [maxQueueDelay].
+  final HandlerConcurrency? concurrency;
 
   /// The body limit every request starts with (`HTTP_MAX_BODY`, 50 MiB):
   /// a declared `Content-Length` above it is refused with `413` before
@@ -604,7 +643,9 @@ final class ServerEngine {
     this.onShed,
     this.onWriteFailure,
     this.onUncaughtError,
-  });
+  }) {
+    options.concurrency?.checkBounds('options.concurrency');
+  }
 
   /// The application served.
   final Application app;
@@ -710,10 +751,27 @@ final class ServerEngine {
   int _headerRefusals = 0;
   int _lastHeaderLogMs = -1;
   late final Set<String> _neverShed = _healthPaths();
-  late final _HandlerGate? _gate = switch (options.maxConcurrency) {
-    final int limit when limit > 0 => _HandlerGate(limit),
+  late final ConcurrencyController? _controller = switch (options.concurrency) {
+    HandlerConcurrency(isAuto: true, min: final low?, max: final high?) =>
+      ConcurrencyController(min: low, max: high),
     _ => null,
   };
+  late final _HandlerGate? _gate = switch ((
+    _controller,
+    options.concurrency == null
+        ? options.maxConcurrency
+        : options.concurrency!.limit,
+  )) {
+    (final controller?, _) => _HandlerGate(
+      controller.limit,
+      most: controller.max,
+    ),
+    (_, final int limit) when limit > 0 => _HandlerGate(limit),
+    _ => null,
+  };
+  final _Pools _pools = _Pools();
+  int _loggedLimit = 0;
+  int _loggedLimitMs = 0;
   Timer? _lagTimer;
   final Stopwatch _lagClock = Stopwatch();
   int _lagExpectedUs = 0;
@@ -746,8 +804,9 @@ final class ServerEngine {
   static const Duration lagIdleStop = Duration(seconds: 1);
 
   /// Whether the lag timer is running: only with
-  /// [ServeOptions.maxQueueDelay], from the first accepted request until the
-  /// engine has been idle for [lagIdleStop].
+  /// [ServeOptions.maxQueueDelay] or [HandlerConcurrency.auto], from the
+  /// first accepted request until the engine has been idle for
+  /// [lagIdleStop].
   bool get lagTimerActive => _lagTimer != null;
 
   /// Requests this engine is handling right now (open WebSockets are not
@@ -757,6 +816,31 @@ final class ServerEngine {
   /// Requests waiting for a handler ([ServeOptions.maxConcurrency]). They
   /// are counted in [inFlight] too.
   int get waitingRequests => _gate?.waiting ?? 0;
+
+  /// The most handlers this worker runs at once right now: the number of
+  /// [ServeOptions.maxConcurrency], or what [HandlerConcurrency.auto] has
+  /// set it to: its upper bound until a busy database pool has a queue.
+  /// `null` without a limit.
+  int? get handlerLimit => _gate?.limit;
+
+  /// How often [HandlerConcurrency.auto] has lowered [handlerLimit]
+  /// because handlers waited for a database connection.
+  int get handlerLimitDecreases => _controller?.decreases ?? 0;
+
+  /// The handlers that wait for a pooled database connection right now, as
+  /// [HandlerConcurrency.auto] counts them. Zero without it.
+  @internal
+  int get handlersWaitingForConnection => _pools.waiting;
+
+  /// The handlers that have given up their turn: [HandlerConcurrency.auto]
+  /// takes it from one that runs query after query.
+  @internal
+  int get handlersWithoutTurn => _gate?.aside ?? 0;
+
+  /// The same for each database pool [HandlerConcurrency.auto] keeps count
+  /// of.
+  @internal
+  Map<Object, int> get handlersWaitingByPool => _pools.waitingByPool;
 
   /// Requests refused with 503 because [ServeOptions.maxInFlight] or
   /// [ServeOptions.maxQueueDelay] was reached.
@@ -793,6 +877,10 @@ final class ServerEngine {
   Duration get queueDelay => Duration(microseconds: _queueDelayUs());
 
   int _queueDelayUs() {
+    if (options.maxQueueDelay == null) {
+      // Measured for [HandlerConcurrency.auto] alone: nothing is refused.
+      return 0;
+    }
     final lag = _currentLagUs();
     final delay = _poolStandingUs > lag && _lagTimer != null
         ? _poolStandingUs
@@ -820,7 +908,9 @@ final class ServerEngine {
   }
 
   void _startLagTimer() {
-    if (options.maxQueueDelay == null || _lagTimer != null || _stopping) {
+    if ((options.maxQueueDelay == null && _controller == null) ||
+        _lagTimer != null ||
+        _stopping) {
       return;
     }
     _lagClock.start();
@@ -834,7 +924,8 @@ final class ServerEngine {
     _poolWindowWaits = 0;
     _poolPreviousUs = 0;
     _poolStandingUs = 0;
-    final limitUs = options.maxQueueDelay!.inMicroseconds;
+    final limitUs = options.maxQueueDelay?.inMicroseconds;
+    final controller = _controller;
     _lagTimer = Timer.periodic(lagTick, (timer) {
       final now = _lagClock.elapsedMicroseconds;
       final late = (now - _lagExpectedUs).clamp(0, 1 << 40);
@@ -843,16 +934,62 @@ final class ServerEngine {
       _lagUs = (_lagUs * 3 + late) ~/ 4;
       _lagExpectedUs = now + lagTick.inMicroseconds;
       _rollPoolWindow(now);
+      if (controller != null) {
+        _control(controller, now);
+      }
       if (_inFlight == 0 &&
           now - _lagBusyUs >= lagIdleStop.inMicroseconds &&
-          _lagUs <= limitUs) {
+          (limitUs == null || _lagUs <= limitUs)) {
         // Not while the loop is behind: work that blocked it without a
         // request in flight still sheds the requests queued behind it.
         timer.cancel();
         _lagTimer = null;
+        if (controller != null) {
+          // A quiet worker starts over: the next load may be another one.
+          _gate!.limit = controller.reset();
+          _pools.clear();
+        }
       }
     });
   }
+
+  /// Hands the worker's readings to [controller] and applies the limit it
+  /// answers with. Raising it starts the first requests in line at once.
+  void _control(ConcurrencyController controller, int nowUs) {
+    final gate = _gate!;
+    final before = gate.limit;
+    final limit = controller.sample(
+      nowUs: nowUs,
+      running: gate.running,
+      waiting: _pools.waiting,
+      line: gate.waiting,
+      pools: _pools.uses,
+    );
+    if (limit == before) {
+      return;
+    }
+    gate.limit = limit;
+    // The first change, and after that at most one line a minute, when
+    // the limit has doubled or halved since the last line.
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final logged = _loggedLimit;
+    if (logged != 0 &&
+        (nowMs - _loggedLimitMs < 60000 ||
+            (limit < logged * 2 && limit * 2 > logged))) {
+      return;
+    }
+    _loggedLimit = limit;
+    _loggedLimitMs = nowMs;
+    logger.info(
+      'This worker now runs at most $limit handlers at once '
+      '(HTTP_MAX_CONCURRENCY=${options.concurrency})',
+    );
+  }
+
+  /// `HTTP_MAX_CONCURRENCY` as a log line names it.
+  String _concurrencyLabel() => _controller == null
+      ? '${_gate?.limit}'
+      : '${options.concurrency}, now ${_gate?.limit}';
 
   /// Reports that a query waited [waited] for a pooled database
   /// connection. `Application.serve` calls it for every query and every
@@ -871,8 +1008,8 @@ final class ServerEngine {
   /// two). One query that got its connection sooner means there is no such
   /// queue. So does one slow checkout alone, such as a connection the pool
   /// had to open again: it waits for the connect, not behind other queries.
-  /// Ignored without [ServeOptions.maxQueueDelay] and while the lag timer
-  /// is stopped (no request in flight).
+  /// Without effect without [ServeOptions.maxQueueDelay], and ignored while
+  /// the lag timer is stopped (no request in flight).
   @internal
   void recordPoolWait(Duration waited) {
     if (_lagTimer == null) {
@@ -1118,7 +1255,7 @@ final class ServerEngine {
         final pooled = _lagTimer == null ? 0 : _poolStandingUs;
         final cause = waited > lag && waited > pooled
             ? 'a request has waited ${ms(waited)}ms for a handler '
-                  '(HTTP_MAX_CONCURRENCY=${options.maxConcurrency})'
+                  '(HTTP_MAX_CONCURRENCY=${_concurrencyLabel()})'
             : _poolStandingUs > lag
             ? 'queries waited ${ms(_poolStandingUs)}ms for a database '
                   'connection'
@@ -1628,6 +1765,11 @@ final class ServerEngine {
       app.markDraining();
       _lagTimer?.cancel();
       _lagTimer = null;
+      if (_controller case final controller?) {
+        // Nobody moves the limit from here on: the requests in line are
+        // the last, and all start now.
+        _gate!.limit = controller.reset();
+      }
       for (final subscription in _signals) {
         await subscription.cancel();
       }
@@ -1981,16 +2123,25 @@ final class ServerEngine {
                 // Held from here until the handler has answered or
                 // thrown: not while the response is written.
                 var holdsHandler = false;
+                _Turn? turn;
                 try {
                   if (gate != null) {
-                    final turn = gate.enter();
-                    if (turn != null) {
-                      await turn;
+                    final wait = gate.enter();
+                    if (wait != null) {
+                      await wait;
                     }
                     holdsHandler = true;
                   }
-                  await prepare?.call(request);
-                  response = await kernel.handle(request);
+                  if (gate != null && _controller != null) {
+                    turn = _Turn(_pools, gate);
+                    response = await ConnectionWaits.run(turn, () async {
+                      await prepare?.call(request);
+                      return kernel.handle(request);
+                    });
+                  } else {
+                    await prepare?.call(request);
+                    response = await kernel.handle(request);
+                  }
                   _warnUntrustedForwarding(request);
                 } catch (error, stackTrace) {
                   logger.error(
@@ -2004,7 +2155,9 @@ final class ServerEngine {
                     'message': 'Server Error',
                   }, status: 500);
                 } finally {
-                  if (holdsHandler) {
+                  if (turn != null) {
+                    turn.end();
+                  } else if (holdsHandler) {
                     gate?.leave();
                   }
                 }
@@ -2129,15 +2282,168 @@ final class ServerEngine {
   }
 }
 
+/// The database pools the handlers of a worker use, for
+/// [HandlerConcurrency.auto].
+final class _Pools {
+  final Map<Object, PoolUse> _uses = Map<Object, PoolUse>.identity();
+
+  Iterable<PoolUse> get uses => _uses.values;
+
+  Map<Object, int> get waitingByPool => {
+    for (final MapEntry(key: pool, value: use) in _uses.entries)
+      pool: use.waiting,
+  };
+
+  /// The handlers that wait for a connection of any of them: once each,
+  /// also when they wait for several.
+  int waiting = 0;
+
+  PoolUse of(Object pool, int connections) {
+    final known = _uses[pool];
+    if (known != null) {
+      return known;
+    }
+    // A worker that opens and closes pools (one per tenant) keeps only
+    // those in use.
+    _uses.removeWhere((_, use) => use.isIdle);
+    return _uses[pool] = PoolUse(connections);
+  }
+
+  /// Forgets them all: no handler is at work.
+  void clear() => _uses.clear();
+}
+
+/// A handler's turn under [HandlerConcurrency.auto], in whose zone the
+/// handler runs: what it waits for counts until it has answered, once for
+/// each pool, however many queries it has going.
+///
+/// A handler that has been given
+/// [ConcurrencyController.longHandler] connections runs query after query,
+/// as an export does. It would keep its turn for long, so it gives it up
+/// and goes on without one: the next in line starts, and what it waits for
+/// from then on is no reason to hold anyone back.
+final class _Turn implements ConnectionWaits {
+  _Turn(this._pools, this._gate);
+
+  final _Pools _pools;
+  final _HandlerGate _gate;
+  final Map<PoolUse, int> _waits = Map<PoolUse, int>.identity();
+  int _open = 0;
+  int _given = 0;
+  bool _aside = false;
+  bool _ended = false;
+
+  @override
+  void Function({required bool connected}) begin(Object pool, int connections) {
+    if (_ended) {
+      // Work the handler left behind holds no turn.
+      return _nothing;
+    }
+    final use = _pools.of(pool, connections);
+    if (!_aside) {
+      final before = _waits[use] ?? 0;
+      _waits[use] = before + 1;
+      if (before == 0) {
+        use.waiting++;
+      }
+      if (_open++ == 0) {
+        _pools.waiting++;
+      }
+    }
+    var waits = true;
+    return ({required connected}) {
+      if (!waits || _ended) {
+        return;
+      }
+      waits = false;
+      if (connected) {
+        use.handedOut++;
+      }
+      if (_aside) {
+        return;
+      }
+      final left = _waits[use]! - 1;
+      _waits[use] = left;
+      if (left == 0) {
+        use.waiting--;
+      }
+      if (--_open == 0) {
+        _pools.waiting--;
+      }
+      if (connected && ++_given == ConcurrencyController.longHandler) {
+        _aside = true;
+        _forgetWaits();
+        _gate.stepAside();
+      }
+    };
+  }
+
+  /// The handler has answered or thrown. A query it did not wait for, or
+  /// one its request timeout cut off, may still wait for a connection.
+  void end() {
+    _ended = true;
+    if (!_aside) {
+      _forgetWaits();
+    }
+    _gate.leave(aside: _aside);
+  }
+
+  void _forgetWaits() {
+    if (_open > 0) {
+      _pools.waiting--;
+    }
+    for (final MapEntry(key: use, value: left) in _waits.entries) {
+      if (left > 0) {
+        use.waiting--;
+      }
+    }
+  }
+
+  static void _nothing({required bool connected}) {}
+}
+
 /// [ServeOptions.maxConcurrency]: the handlers of at most [limit] requests
 /// run at once, and the others wait in the order they came.
 final class _HandlerGate {
-  _HandlerGate(this.limit);
+  _HandlerGate(this._limit, {this.most});
 
-  /// The most handlers running at once.
-  final int limit;
+  int _limit;
+
+  /// The most handlers at work, those that gave up their turn included;
+  /// `null` where none ever does.
+  final int? most;
 
   int _running = 0;
+  int _aside = 0;
+
+  /// The handlers that hold a turn. More than [limit] right after it came
+  /// down: nothing is cut off, the gate only lets fewer in until they are
+  /// done.
+  int get running => _running;
+
+  /// The handlers at work that gave up their turn.
+  int get aside => _aside;
+
+  /// The most handlers that hold a turn at once.
+  int get limit => _limit;
+
+  /// A higher limit starts the first in line at once, in their order.
+  set limit(int value) {
+    _limit = value;
+    _letIn();
+  }
+
+  bool get _hasTurn {
+    final most = this.most;
+    return _running < _limit && (most == null || _running + _aside < most);
+  }
+
+  void _letIn() {
+    while (_line.isNotEmpty && _hasTurn) {
+      _running++;
+      _line.removeFirst().$2.complete();
+    }
+  }
 
   /// When each waiting request joined the line, by [_clock], and what it
   /// waits for.
@@ -2157,7 +2463,7 @@ final class _HandlerGate {
   /// the caller's turn, which completes when a handler is its own. The
   /// caller calls [leave] once, after either.
   Future<void>? enter() {
-    if (_running < limit) {
+    if (_hasTurn) {
       _running++;
       return null;
     }
@@ -2166,14 +2472,23 @@ final class _HandlerGate {
     return turn.future;
   }
 
-  /// Gives the caller's handler to the first in line, which then holds it
-  /// without it ever having been free, or frees it.
-  void leave() {
-    if (_line.isEmpty) {
-      _running--;
+  /// The caller goes on without its turn, which the first in line gets.
+  void stepAside() {
+    _running--;
+    _aside++;
+    _letIn();
+  }
+
+  /// The caller is done. The first in line gets its turn at once, unless
+  /// the limit has come down below what runs. [aside] says that the caller
+  /// had given it up before.
+  void leave({bool aside = false}) {
+    if (aside) {
+      _aside--;
     } else {
-      _line.removeFirst().$2.complete();
+      _running--;
     }
+    _letIn();
   }
 }
 

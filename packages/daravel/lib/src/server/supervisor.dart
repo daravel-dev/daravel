@@ -701,6 +701,7 @@ final class Supervisor {
       maxInFlight: spawn.options.maxInFlight,
       maxQueueDelay: spawn.options.maxQueueDelay,
       maxConcurrency: spawn.options.maxConcurrency,
+      concurrency: spawn.options.concurrency,
       maxBodyBytes: spawn.options.maxBodyBytes,
       maxHeaderBytes: spawn.options.maxHeaderBytes,
       maxHeaderLineBytes: spawn.options.maxHeaderLineBytes,

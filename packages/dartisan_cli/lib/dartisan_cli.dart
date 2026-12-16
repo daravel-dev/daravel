@@ -407,8 +407,9 @@ final class ServeCommand extends DaravelCommand {
         'max-concurrency',
         help:
             'Requests whose handler one worker runs at once; the others '
-            'wait their turn (default: HTTP_MAX_CONCURRENCY, 0 for no '
-            'limit).',
+            'wait their turn: a number, 0 for no limit, or auto to let '
+            'the worker set it (auto:MIN-MAX with bounds of your own). '
+            'Default: HTTP_MAX_CONCURRENCY.',
       )
       ..addOption(
         'max-queue-delay',
@@ -504,9 +505,21 @@ final class ServeCommand extends DaravelCommand {
     final maxConcurrency = maxConcurrencyValue == null
         ? null
         : int.tryParse(maxConcurrencyValue);
-    if (maxConcurrencyValue != null &&
-        (maxConcurrency == null || maxConcurrency < 0)) {
-      usageException('--max-concurrency must be a positive integer, or 0.');
+    HandlerConcurrency? concurrency;
+    if (maxConcurrencyValue != null && maxConcurrency == null) {
+      try {
+        concurrency = HandlerConcurrency.parse(maxConcurrencyValue);
+      } on ArgumentError {
+        usageException(
+          '--max-concurrency must be a positive integer, or 0, or auto '
+          '(auto:MIN-MAX).',
+        );
+      }
+    } else if (maxConcurrency != null && maxConcurrency < 0) {
+      usageException(
+        '--max-concurrency must be a positive integer, or 0, or auto '
+        '(auto:MIN-MAX).',
+      );
     }
     final maxQueueDelayValue = results['max-queue-delay'] as String?;
     Duration? maxQueueDelay;
@@ -536,6 +549,7 @@ final class ServeCommand extends DaravelCommand {
           if (maxInFlight != null) 'HTTP_MAX_IN_FLIGHT': '$maxInFlight',
           'HTTP_MAX_QUEUE_DELAY': ?maxQueueDelayValue,
           if (maxConcurrency != null) 'HTTP_MAX_CONCURRENCY': '$maxConcurrency',
+          if (concurrency != null) 'HTTP_MAX_CONCURRENCY': '$concurrency',
         },
       );
       await server.start();
@@ -561,6 +575,7 @@ final class ServeCommand extends DaravelCommand {
       maxInFlight: maxInFlight,
       maxQueueDelay: maxQueueDelay,
       maxConcurrency: maxConcurrency,
+      concurrency: concurrency,
       commandRunner: dartisan is DartisanRunner ? dartisan.runNamed : null,
       processes: processes,
       // Each child runs `serve` again with the same options, minus those

@@ -1,0 +1,249 @@
+import 'dart:math' as math;
+
+import 'package:meta/meta.dart';
+
+/// One database pool as the handlers of a worker use it, for
+/// [ConcurrencyController].
+@internal
+final class PoolUse {
+  PoolUse(this.size);
+
+  /// How many connections the pool has.
+  final int size;
+
+  /// The handlers that wait for one of them right now.
+  int waiting = 0;
+
+  /// The connections handlers were given, since the worker first used the
+  /// pool. A wait that the pool gave up on is none: a database that
+  /// answers nobody must not look like a busy one.
+  int handedOut = 0;
+
+  // The window under way, and what the one before it started from.
+  int _readings = 0;
+  int _leastWaiting = 0;
+  int _mostWaiting = 0;
+  int _startCount = 0;
+  int _previousStartCount = 0;
+  bool _busy = false;
+
+  /// Whether no handler has used the pool for a window or more.
+  bool get isIdle => waiting == 0 && handedOut == _previousStartCount;
+
+  void _read() {
+    _leastWaiting = _readings == 0 ? waiting : math.min(_leastWaiting, waiting);
+    _mostWaiting = math.max(_mostWaiting, waiting);
+    _readings++;
+  }
+}
+
+/// The limit of `HTTP_MAX_CONCURRENCY=auto`: how many handlers one worker
+/// runs at once, moved by what the worker itself measures.
+///
+/// It knows no socket and no clock. Whoever serves requests hands [sample]
+/// its own readings every few milliseconds and applies the limit that comes
+/// back, so every way of serving shares one set of rules.
+///
+/// What a limit is for: a handler that waits for a database connection
+/// holds what it has loaded, and a worker that answers thousands of
+/// queries a second pays for that with every collection of its young
+/// memory. Nothing else is worth keeping a request in line for. So the
+/// limit is open ([max]) until that is what happens, and opens again when
+/// it no longer is.
+///
+/// The readings are judged over a [window]:
+///
+/// 1. **A busy pool has a queue**: it hands out at least [busyPool]
+///    connections a second, and more than [reserve] handlers waited for
+///    one in every reading. The limit comes down, in one step, to the most
+///    handlers that did not wait, or the size of the pool when that is
+///    more, and [reserve].
+/// 2. **No handler waited for a busy pool for [poolMemory].** The limit
+///    opens. Before that, it doubles when requests waited for a turn in
+///    every reading and a moment came when no handler waited for one.
+/// 3. Otherwise the limit stays.
+///
+/// A handler that runs query after query ([longHandler]) would keep its
+/// turn for long, and holding requests back behind it gains nothing:
+/// whoever serves takes its turn away, and leaves it out of the readings.
+///
+/// A pool that hardly hands out connections, because its queries are slow
+/// or others hold them, is like any other slow service: the handlers that
+/// wait for it cost the worker next to nothing, and count as at work.
+@internal
+final class ConcurrencyController {
+  ConcurrencyController({this.min = defaultMin, this.max = defaultMax}) {
+    if (min < 1) {
+      throw ArgumentError.value(min, 'min', 'must be at least 1');
+    }
+    if (max < min) {
+      throw ArgumentError.value(max, 'max', 'must not be less than min ($min)');
+    }
+  }
+
+  static const int defaultMin = 4;
+  static const int defaultMax = 65536;
+
+  /// The time over which readings are judged.
+  static const Duration window = Duration(milliseconds: 50);
+
+  /// The fewest readings a window has: a late timer makes it longer.
+  static const int windowSamples = 3;
+
+  /// How many handlers may wait for a connection, so that one is there
+  /// whenever a connection is given back.
+  static const int reserve = 2;
+
+  /// The connections a pool hands out a second, over the last two windows,
+  /// from which it is busy: its queue is worth keeping requests in line
+  /// for.
+  static const int busyPool = 1000;
+
+  /// A busy pool is one until it hands out fewer than this: a load near
+  /// [busyPool] would otherwise open and close the limit all the time.
+  static const int quietPool = 500;
+
+  /// How long after a busy pool last had a queue the limit only doubles.
+  static const Duration poolMemory = Duration(seconds: 1);
+
+  /// The connections a handler is given until it is a long one, which
+  /// goes on without a turn.
+  static const int longHandler = 100;
+
+  /// The limit never goes below this.
+  final int min;
+
+  /// The limit never goes above this; there, it is open.
+  final int max;
+
+  late int _limit = max;
+  int _decreases = 0;
+
+  // The window under way.
+  int _samples = 0;
+  int? _windowStartUs;
+  int _leastInLine = 0;
+  int _mostAtWork = 0;
+
+  /// Where the window before it started; `null` without one.
+  int? _previousStartUs;
+
+  /// The end of the last window in which a handler waited for a busy pool.
+  int? _queuedUs;
+
+  /// The limit as of the last [sample].
+  int get limit => _limit;
+
+  /// How often rule 1 has lowered the limit.
+  int get decreases => _decreases;
+
+  /// Forgets every reading and opens the limit: for a worker that has had
+  /// nothing to do. The pools start over as well.
+  int reset() {
+    _windowStartUs = null;
+    _previousStartUs = null;
+    return _limit = max;
+  }
+
+  /// Reads the worker's state at [nowUs] (any clock that only moves
+  /// forward) and returns the limit to apply.
+  ///
+  /// [running] handlers hold a turn, [waiting] of them wait for a
+  /// connection of any pool, and [line] requests wait for a turn.
+  /// [pools] are those the handlers have used: the same object for the
+  /// same pool, for as long as it is in use.
+  int sample({
+    required int nowUs,
+    required int running,
+    required int waiting,
+    required int line,
+    required Iterable<PoolUse> pools,
+  }) {
+    final startUs = _windowStartUs;
+    if (startUs == null) {
+      // The first reading opens the first window; it belongs to none.
+      _open(nowUs, pools);
+      return _limit;
+    }
+    for (final pool in pools) {
+      pool._read();
+    }
+    final atWork = running - waiting;
+    if (_samples == 0) {
+      _leastInLine = line;
+      _mostAtWork = atWork;
+    } else {
+      _leastInLine = math.min(_leastInLine, line);
+      _mostAtWork = math.max(_mostAtWork, atWork);
+    }
+    _samples++;
+    if (_samples < windowSamples || nowUs - startUs < window.inMicroseconds) {
+      return _limit;
+    }
+    _judge(nowUs, startUs, pools);
+    _previousStartUs = startUs;
+    _open(nowUs, pools);
+    return _limit;
+  }
+
+  void _judge(int nowUs, int startUs, Iterable<PoolUse> pools) {
+    final previousUs = _previousStartUs;
+    var atWork = _mostAtWork;
+    // The largest busy pool with a queue, and whether a handler waited for
+    // a busy one all the time.
+    var queued = 0;
+    var alwaysWaited = false;
+    for (final pool in pools) {
+      final given =
+          pool.handedOut -
+          (previousUs == null ? pool._startCount : pool._previousStartCount);
+      final perSecond = pool._busy ? quietPool : busyPool;
+      pool._busy =
+          given * Duration.microsecondsPerSecond >=
+          perSecond * (nowUs - (previousUs ?? startUs));
+      // A pool first used in this window was not read from its start.
+      final least = pool._readings < _samples ? 0 : pool._leastWaiting;
+      if (!pool._busy) {
+        atWork += pool._mostWaiting;
+        continue;
+      }
+      if (pool._mostWaiting > 0) {
+        _queuedUs = nowUs;
+      }
+      if (least > 0) {
+        alwaysWaited = true;
+      }
+      if (least > reserve) {
+        queued = math.max(queued, pool.size);
+      }
+    }
+    final queuedUs = _queuedUs;
+    if (queued > 0) {
+      final next = math.min(
+        max,
+        math.max(min, math.max(atWork, queued) + reserve),
+      );
+      if (next < _limit) {
+        _limit = next;
+        _decreases++;
+      }
+    } else if (queuedUs == null ||
+        nowUs - queuedUs >= poolMemory.inMicroseconds) {
+      _limit = max;
+    } else if (_leastInLine > 0 && !alwaysWaited) {
+      _limit = math.min(max, _limit * 2);
+    }
+  }
+
+  void _open(int nowUs, Iterable<PoolUse> pools) {
+    _windowStartUs = nowUs;
+    _samples = 0;
+    for (final pool in pools) {
+      pool
+        .._previousStartCount = pool._startCount
+        .._startCount = pool.handedOut
+        .._readings = 0
+        .._mostWaiting = 0;
+    }
+  }
+}

@@ -37,6 +37,7 @@ import '../storage/storage.dart';
 import '../events/events.dart';
 import '../http/client.dart';
 import '../http/exception_handler.dart';
+import '../http/handler_concurrency.dart';
 import '../http/headers.dart';
 import '../http/middleware/body_limits.dart';
 import '../http/proxy/shadow_parity.dart';
@@ -1705,7 +1706,9 @@ final class Application {
   ///
   /// [maxConcurrency] (`serve --max-concurrency`, `HTTP_MAX_CONCURRENCY`) is
   /// [ServeOptions.maxConcurrency]; a negative number is an [ArgumentError],
-  /// thrown before [factory] is called.
+  /// thrown before [factory] is called. [concurrency] is the same limit with
+  /// the choice to let each worker set it ([HandlerConcurrency.auto]); both
+  /// at once are an [ArgumentError] too, and so are bounds that cannot hold.
   ///
   /// Before it serves, it checks that `CACHE_STORE`, `CACHE_LIMITER` and
   /// `QUEUE_UNIQUE_LOCK_STORE` are shared where several instances serve:
@@ -1730,6 +1733,7 @@ final class Application {
     int? maxInFlight,
     Duration? maxQueueDelay,
     int? maxConcurrency,
+    HandlerConcurrency? concurrency,
     ScheduleCommandRunner? commandRunner,
     int? processes,
     List<String> childArguments = const <String>[],
@@ -1744,6 +1748,14 @@ final class Application {
         'must be a positive integer, or 0 for no limit',
       );
     }
+    if (maxConcurrency != null && concurrency != null) {
+      throw ArgumentError.value(
+        concurrency,
+        'concurrency',
+        'cannot be given together with maxConcurrency',
+      );
+    }
+    concurrency?.checkBounds('concurrency');
     final probe = factory();
     // Command-line flags: the config checks at boot see the embedded
     // workers too, not only the environment's, and the default of
@@ -1769,7 +1781,15 @@ final class Application {
     final processCount = processes ?? probe.env.integer('APP_PROCESSES', 1);
     final child = probe.env.has('DARAVEL_PROCESS_INDEX');
     if (processCount > 1 && !child) {
-      final options = ServeOptions.fromEnv(probe.env, host: host, port: port);
+      final options = ServeOptions.fromEnv(
+        probe.env,
+        host: host,
+        port: port,
+        // As the children get them: an option wins over the environment
+        // here too, also over a value there that cannot be read.
+        maxConcurrency: maxConcurrency,
+        concurrency: concurrency,
+      );
       probe
         .._ensureProcessesShareState(processCount)
         // Replicas of this supervisor, too: the file store, which its
@@ -1794,6 +1814,7 @@ final class Application {
           if (maxQueueDelay != null)
             'HTTP_MAX_QUEUE_DELAY': '${maxQueueDelay.inMilliseconds}ms',
           if (maxConcurrency != null) 'HTTP_MAX_CONCURRENCY': '$maxConcurrency',
+          if (concurrency != null) 'HTTP_MAX_CONCURRENCY': '$concurrency',
         },
       ).run();
     }
@@ -1815,6 +1836,7 @@ final class Application {
       maxInFlight: maxInFlight,
       maxQueueDelay: maxQueueDelay,
       maxConcurrency: maxConcurrency,
+      concurrency: concurrency,
     );
     probe._ensureServeable(options);
     probe._ensureEmbeddedWorkers(options.embedWorkers);

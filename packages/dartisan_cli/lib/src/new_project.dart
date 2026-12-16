@@ -543,7 +543,8 @@ APP_ISOLATES=1
 # HTTP_MAX_QUEUE_DELAY=500ms
 # HTTP_MAX_IN_FLIGHT=0
 # Handlers one worker runs at once; the requests beyond it wait their turn
-# (0 for no limit). Try 16 for an API that mostly waits on its own database
+# (0 for no limit). auto lets each worker set one while its handlers queue
+# for the connections of a busy database, and none otherwise
 # HTTP_MAX_CONCURRENCY=0
 # Request body limit in bytes (50 MiB; 0 for none), and the lower limits of
 # JSON and form bodies (1 MiB each; 0 for none of their own).

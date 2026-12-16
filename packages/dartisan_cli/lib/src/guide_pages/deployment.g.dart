@@ -446,7 +446,7 @@ database. A handler that waits long on something outside the worker (a slow
 HTTP API, long polling) holds its turn while it waits, so an application
 with such routes sets the limit to the number of those waits it wants at
 once, or leaves it off: that is why there is no default. Measure with your
-own load.
+own load, or let the worker choose (`auto`, below).
 
 A request that waits for its turn counts as in flight, so
 `HTTP_MAX_IN_FLIGHT` bounds how many may wait, and the time the first in
@@ -465,6 +465,103 @@ without the limit. On `/metrics`, `http_requests_in_flight` and
 `http_request_duration_seconds` count and time the handlers that run:
 requests that wait are in neither, and the access log's time includes the
 wait.
+
+### Letting the worker choose: `auto`
+
+`HTTP_MAX_CONCURRENCY=auto` (`serve --max-concurrency=auto`) lets each
+worker set N itself. It starts without a limit in effect, and holds requests
+back only while that is worth something: while its handlers queue for the
+connections of a busy database pool. The worker looks every 5 ms at how many
+handlers wait for a connection, and decides every 50 ms.
+
+- **The limit comes down** when a pool is busy (it hands out at least 1 000
+  connections a second, and stays busy until that falls below 500) and more
+  than two handlers waited for it at every look. The handlers that wait then
+  only hold what they loaded. In one step the limit becomes the number of
+  handlers that did not wait for that pool, or its size when that is more,
+  and two, so that a handler is ready whenever a connection is given back.
+  No handler at work is cut off: the worker lets fewer in until enough of
+  them are done.
+- **The limit goes away** when no handler has waited for a busy pool for a
+  second. Before that it doubles when requests waited for a turn at every
+  look and the pool had no queue for a moment.
+- **A handler that runs query after query goes on without a turn.** One that
+  was given a connection 100 times, as an export is, would keep its turn for
+  long. It gives it up to the next in line, and what it waits for from then
+  on no longer brings the limit down.
+
+So a worker that waits on other services, on slow queries or on a database
+that does not answer runs as it does without a limit, and so does one that
+uses SQLite or no database: a pool that hardly hands out connections is no
+reason to hold a request back. How late the event loop is plays no part.
+
+With a limit in effect it is between 4 and 65 536, and
+`HTTP_MAX_CONCURRENCY=auto:8-64` sets bounds of your own: the upper one is
+then a limit that always holds, also for the handlers that gave up their
+turn. A worker logs the first change of its
+limit at info level, and after that at most one line a minute, when the
+limit has doubled or halved. In Dart it is
+`ServeOptions(concurrency: HandlerConcurrency.auto())`.
+
+Measured as above, with load shedding at its production default of 500 ms
+and 12 seconds a run, runs of 16 and of `auto` taken in turns:
+
+| load, requests a second | `HTTP_MAX_CONCURRENCY=16` | `auto` | no limit |
+| --- | --- | --- | --- |
+| Chirper reads, 64 connections | 2 260, 2 316, 2 290 | 2 266, 2 272, 2 288 | 2 119 |
+| the same, 128 connections | 2 167, 2 160, 2 172 | 2 157, 2 151, 2 163 | 1 477 |
+| the same, 400 connections | 2 049, 2 069, 2 051 | 2 014, 2 015, 2 008 | 1 305 |
+| the same, 400 connections, two workers on two cores | 2 985, 2 993 | 3 004, 2 982 | 1 933, 1 882 |
+| the same, 400 connections, a pool of 50 | | 1 722 | 1 239 |
+| a page with 20 queries, 64 connections | 859, 878 | 855, 854 | 715, 735 |
+| the same page, 400 connections | 853, 856 | 839, 825 | 653, 642 |
+
+With `auto` the limit came down to 12 once (52 with the pool of 50) and
+stayed there for the rest of the run. Over 60 seconds it answered 2 037 a
+second at 400 connections, next to 2 051 with 16: a load starts without a
+limit, and that start weighs less in a longer run. The worker's memory at
+400 connections on the Chirper reads was 49 to 50 MiB, as with 16 (84 MiB
+without a limit).
+
+Where a limit does not help, with one worker:
+
+| load | measured | `auto` | no limit | `16` |
+| --- | --- | --- | --- | --- |
+| 50 clients on a route that waits 2 seconds on another service, 200 quick requests a second | quick requests: p99 after the first 2 seconds, longest of all | 0.6 ms, 13 ms | 0.5 ms, 23 ms | 5.9 s, 6.0 s |
+| 80 requests at once that each wait 10 ms on another service | median | 17 ms | 17 ms | 34 ms |
+| two queries of 50 ms in every request, 200 connections, load shedding off | requests a second | 99 | 99 | 98 |
+| 20 clients on an export of 4 000 queries, 100 quick requests and 100 reads a second | quick requests: p99, longest | 6.5 ms, 62 ms | 1.2 ms, 19 ms | 80% refused |
+| 100 clients on the route of 2 seconds, 400 connections on the Chirper reads | requests a second | 1 740, 1 730 | 1 250, 1 344 | |
+| 300 clients on the route of 2 seconds, 400 connections on the Chirper reads | requests a second | 1 771 to 1 845 | 1 276 to 1 307 | |
+
+What to know before you use it:
+
+- **A request that needs no database waits with the others while the pool is
+  busy and has a queue.** The line is one line, in the order of arrival: the
+  worker cannot know what a request will need before its handler runs. Next
+  to 400 connections on the Chirper reads, 200 requests a second that run no
+  query took 206 ms (the median) with `auto`, 197 ms with 16 and 2.5 ms
+  without a limit, while the reads went from 1 252 to 1 856 a second. Turn
+  the limit off for a worker whose requests without a query must be quick
+  while its database is at full load, or serve them from workers of their
+  own.
+- **Exports that start together hold the others back until each has run its
+  first 100 queries.** That is the 62 ms above, where 20 started at once
+  every 3.4 seconds. With 40 of them, the p99 of the quick requests was
+  166 ms and the longest took 286 ms (1.3 and 15 ms without a limit).
+- **Slow handlers beside a busy database make the limit move.** In the last
+  two rows it came and went, because the slow handlers fill it and the line
+  then has to be let in. They waited in that line too: its median
+  went from 2.0 to 2.2 seconds. The worker's memory was 53 to 123 MiB, and
+  64 to 92 MiB without a limit.
+- **A load in bursts starts without a limit each time**, when the worker had
+  nothing to do for a second in between. Five bursts of
+  400 clients with two requests each, 3 seconds apart, had medians of 103 to 190 ms, 87 to 173 ms with 16 and 133 to
+  287 ms without a limit.
+- **A database driver of your own** has to say when a query waits for a
+  connection (`ConnectionWaits`), as those of PostgreSQL and MySQL do.
+  Without it `auto` sees a worker that never waits, and sets no limit.
+- **Each worker finds its own limit**: under a supervisor they can differ.
 
 ## Load shedding
 
