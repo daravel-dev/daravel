@@ -251,6 +251,9 @@ void main() {
       final stop = work(24);
       await waitFor(() => engine.handlerLimit == 6);
       await stop();
+      // A client has its answer a moment before the worker is done with the
+      // request, and hold() counts the requests of the worker.
+      await waitFor(() => engine.inFlight == 0);
       if (engine.handlerLimit == 6) {
         return;
       }
@@ -910,7 +913,7 @@ void main() {
         ];
         final why = RegExp(
           r'^Load shedding: a query would wait \d+ms for a database '
-          r'connection if nobody were in line, where \d+ requests are '
+          r'connection if nobody were in line, where (\d+) requests are '
           r'\(HTTP_MAX_CONCURRENCY=auto, now 26\) '
           r'\(HTTP_MAX_QUEUE_DELAY=200ms\)',
         );
@@ -926,10 +929,11 @@ void main() {
           );
           await Future<void>.delayed(const Duration(milliseconds: 50));
         }
-        expect([
-          for (final r in log.records) r.message,
-        ], contains(matches(why)));
-        expect(engine.waitingRequests, greaterThan(50));
+        final lines = [for (final r in log.records) r.message];
+        expect(lines, contains(matches(why)));
+        // As many as the line had then: it can be empty by now.
+        final inLine = lines.map(why.firstMatch).nonNulls.first[1]!;
+        expect(int.parse(inLine), greaterThan(50));
         await finish(answers);
         expect(await Future.wait(late), contains(503));
       },
