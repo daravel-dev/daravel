@@ -13,6 +13,12 @@ match Laravel more closely.
 
 ## Unreleased
 
+The third release candidate of 1.29.0. To try it, name the version in `pubspec.yaml`: `^1.29.0-rc.3` for `daravel` and for every other Daravel package the application uses. These are the changes since `1.29.0-rc.2`; the rest of the notes of 1.29.0 are under that version and `1.29.0-rc.1`, below.
+
+Since the second candidate, each worker sets its own handler limit while its handlers queue for a busy database pool (`HTTP_MAX_CONCURRENCY` is `auto` unless it is set), and `/metrics` shows that limit and the requests that wait for a turn. `QueryBuilder.paginateJson` returns a page of selected columns as JSON, which SQLite can write without a map per row; `streamJson` writes each item as UTF-8 bytes; and the SQLite driver builds its row maps from the column values.
+
+Before upgrading an application, read [Upgrading to 1.29](docs/guide/upgrading.md#upgrading-to-129): its first part, "Before you deploy", lists what reaches a production server without a change to the code. For this candidate: a request that runs no query can wait behind those that do while the database pool is busy; `HTTP_MAX_CONCURRENCY=0` turns that off.
+
 ### Added
 
 ### Changed
