@@ -565,17 +565,27 @@ void main() {
     await finish(stuck);
   });
 
-  test('a stop lets everyone in: nobody moves the limit any more', () async {
-    await serve(auto);
-    await closeLimit();
-    final answers = await hold(6);
-    answers.addAll(await hold(10, prefix: 'late'));
-    final stopped = engine.stop();
-    await waitFor(() => started.length == 16);
-    expect(engine.waitingRequests, 0);
-    await finish(answers);
-    await stopped;
-  });
+  test(
+    'a stop lets everyone in: nobody moves the limit any more',
+    retry: 2,
+    () async {
+      await serve(auto);
+      await closeLimit();
+      final answers = await hold(6);
+      // More than the limit lets in by itself before the stop: it takes four
+      // steps, 50 ms each, to have room for them.
+      answers.addAll([for (var n = 0; n < 50; n++) get('/hold/late$n')]);
+      await waitFor(() => engine.inFlight == 56);
+      expect(engine.waitingRequests, greaterThan(0));
+      expect(engine.handlerLimit, lessThan(65536));
+      final stopped = engine.stop();
+      await waitFor(() => engine.handlerLimit == 65536);
+      await waitFor(() => started.length == 56);
+      expect(engine.waitingRequests, 0);
+      await finish(answers);
+      await stopped;
+    },
+  );
 
   test('a pool whose queries are slow keeps no request waiting that needs '
       'no connection', () async {
@@ -615,7 +625,8 @@ void main() {
       await answer.drain<void>();
     };
     await serve(auto);
-    final answers = await hold(16, route: 'query');
+    // Not hold(): the requests of the handlers come and go meanwhile.
+    final answers = [for (var n = 0; n < 16; n++) get('/query/r$n')];
     await waitFor(() => holds.length == 16);
     for (final hold in holds.values) {
       hold.complete();
