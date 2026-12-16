@@ -7,6 +7,7 @@ library;
 
 export 'src/http/client.dart';
 export 'src/http/exception_handler.dart';
+export 'src/http/handler_concurrency.dart';
 export 'src/http/headers.dart';
 export 'src/http/http_exceptions.dart';
 export 'src/http/kernel.dart';

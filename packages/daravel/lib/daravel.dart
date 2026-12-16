@@ -6,6 +6,7 @@ library;
 
 export 'src/concurrency/concurrency.dart';
 export 'src/concurrency/isolate_payload.dart';
+export 'src/database/connection_waits.dart';
 export 'src/database/database_config.dart';
 export 'src/database/database_manager.dart';
 export 'src/database/legacy_key.dart';
@@ -37,6 +38,7 @@ export 'src/foundation/version.dart';
 export 'src/foundation/xxh128.dart';
 export 'src/http/client.dart';
 export 'src/http/exception_handler.dart';
+export 'src/http/handler_concurrency.dart';
 export 'src/http/headers.dart';
 export 'src/http/http_exceptions.dart';
 export 'src/http/kernel.dart';

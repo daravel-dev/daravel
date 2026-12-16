@@ -1016,6 +1016,7 @@ final class MySqlDriver
     _inFlight++;
     try {
       final probe = PoolWaitProbe.current;
+      final ended = ConnectionWaits.current?.begin(pool, maxConnections);
       final watch = Stopwatch()..start();
       var acquired = false;
       var abandoned = false;
@@ -1025,6 +1026,7 @@ final class MySqlDriver
           return;
         }
         abandoned = true;
+        ended?.call(connected: false);
         result.completeError(
           PoolExhaustedException(
             name,
@@ -1041,6 +1043,7 @@ final class MySqlDriver
             return null;
           }
           acquired = true;
+          ended?.call(connected: true);
           probe?.waited = watch.elapsed;
           if (metrics == null) {
             return body(connection);
@@ -1059,6 +1062,7 @@ final class MySqlDriver
           },
           onError: (Object error, StackTrace stack) {
             timer.cancel();
+            ended?.call(connected: false);
             if (!result.isCompleted) {
               result.completeError(error, stack);
             }

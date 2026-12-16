@@ -1,4 +1,4 @@
-<!-- source: deployment.md sha256:b2496a8067fe -->
+<!-- source: deployment.md sha256:721dc5db20e6 -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -469,7 +469,8 @@ menunggu database-nya sendiri. Handler yang lama menunggu sesuatu di luar
 worker (API HTTP yang lambat, long polling) menahan gilirannya selama
 menunggu, sehingga aplikasi dengan route seperti itu mengeset batas ke
 jumlah penantian semacam itu yang diinginkan sekaligus, atau membiarkannya
-mati: itu sebabnya tidak ada default. Ukur dengan beban Anda sendiri.
+mati: itu sebabnya tidak ada default. Ukur dengan beban Anda sendiri, atau
+biarkan worker memilih (`auto`, di bawah).
 
 Request yang menunggu giliran dihitung sebagai in-flight, sehingga
 `HTTP_MAX_IN_FLIGHT` membatasi berapa banyak yang boleh menunggu, dan lama
@@ -490,6 +491,156 @@ tanpa batas ini. Di `/metrics`, `http_requests_in_flight` dan
 `http_request_duration_seconds` menghitung dan mengukur handler yang
 berjalan: request yang menunggu tidak termasuk di keduanya, sedangkan
 waktu di access log memuat waktu tunggu itu.
+
+### Membiarkan worker memilih: `auto`
+
+`HTTP_MAX_CONCURRENCY=auto` (`serve --max-concurrency=auto`) membuat tiap
+worker menentukan N sendiri. Worker mulai tanpa batas yang berlaku, dan
+menahan request hanya selama itu ada gunanya: selama handler-nya mengantre
+untuk koneksi pool database yang sibuk. Worker melihat tiap 5 ms berapa
+handler yang menunggu koneksi, dan memutuskan tiap 50 ms.
+
+- **Batas turun** ketika sebuah pool sibuk (menyerahkan paling sedikit 1 000
+  koneksi per detik, dan tetap dianggap sibuk sampai turun di bawah 500) dan
+  lebih dari dua handler menunggunya pada setiap pengamatan. Handler yang
+  menunggu saat itu hanya menahan apa yang sudah dimuatnya. Dalam satu
+  langkah batas menjadi jumlah handler yang tidak menunggu pool itu, atau
+  ukuran pool bila itu lebih besar, ditambah dua, agar selalu ada handler
+  yang siap ketika sebuah koneksi dikembalikan. Handler yang sedang bekerja
+  tidak dihentikan: worker hanya menerima lebih sedikit sampai cukup banyak
+  yang selesai.
+- **Batas hilang** ketika sudah sedetik tidak ada handler yang menunggu pool
+  yang sibuk. Sebelum itu batas digandakan ketika pada setiap pengamatan ada
+  request yang menunggu giliran dan pool sempat tidak punya antrean.
+- **Handler yang menjalankan query demi query berjalan terus tanpa giliran.**
+  Handler yang sudah 100 kali diberi koneksi (untuk satu query, atau untuk
+  satu transaksi utuh), seperti ekspor, akan memegang gilirannya lama. Giliran itu diserahkan ke antrean terdepan, dan sejak itu
+  apa yang ditunggunya tidak lagi menurunkan batas.
+- **Lama menunggu giliran saja tidak menolak siapa pun.** Dengan sebuah
+  angka, lama itu dihitung sebagai queue delay. Pada
+  batas yang dipilih worker sendiri, yang dihitung adalah berapa lama sebuah
+  query akan menunggu koneksi seandainya semua yang mengantre sudah masuk,
+  sehingga [load shedding](#load-shedding) mulai kira-kira di titik yang
+  sama seperti tanpa batas: request dengan banyak query mengantre lebih lama
+  daripada penantian satu query mana pun. Worker menghitung semua yang
+  mengantre seolah membutuhkan koneksi: bila banyak di antaranya tidak
+  menjalankan query, worker bisa menolak request yang tanpa batas akan
+  dijawab.
+  Pada batas atas pilihan Anda, lama menunggu giliran tetap dihitung,
+  seperti dengan sebuah angka.
+
+Jadi worker yang menunggu layanan lain, query yang lambat, atau database
+yang tidak menjawab berjalan seperti tanpa batas, begitu juga worker yang
+memakai SQLite atau tanpa database: pool yang jarang menyerahkan koneksi
+bukan alasan untuk menahan request. Handler lambat bisa menunda yang lain
+bila sebuah pool yang sibuk sudah menurunkan batasnya, atau bila handler itu
+memenuhi batas atas pilihan Anda. Keterlambatan event loop tidak ikut
+menentukan.
+
+Saat berlaku, batas berada di antara 4 dan 65 536, dan
+`HTTP_MAX_CONCURRENCY=auto:8-64` memberi batas bawah dan atas pilihan Anda:
+batas atas itu lalu selalu berlaku, juga untuk handler yang sudah
+menyerahkan gilirannya. Worker mencatat perubahan pertama
+batasnya di log pada level info, dan setelah itu paling banyak satu baris
+per menit, ketika batas sudah menjadi dua kali atau setengahnya. Di Dart:
+`ServeOptions(concurrency: HandlerConcurrency.auto())`.
+
+Diukur seperti di atas, dengan load shedding pada default production 500 ms
+dan 12 detik per pengujian, pengujian `16` dan `auto` secara bergantian.
+Halaman 60 dan 200 query dikecualikan dari keduanya (di bawah tabel), dan
+pool 50 diukur tanpa `16`:
+
+| beban, request per detik | `HTTP_MAX_CONCURRENCY=16` | `auto` | tanpa batas |
+| --- | --- | --- | --- |
+| bacaan Chirper, 64 koneksi | 2 260, 2 316, 2 290 | 2 266, 2 272, 2 288 | 2 119 |
+| sama, 128 koneksi | 2 167, 2 160, 2 172 | 2 157, 2 151, 2 163 | 1 477 |
+| sama, 400 koneksi | 2 049, 2 069, 2 051 | 2 014, 2 015, 2 008 | 1 305 |
+| sama, 400 koneksi, dua worker di dua core | 2 985, 2 993 | 3 004, 2 982 | 1 933, 1 882 |
+| sama, 400 koneksi, pool 50 | | 1 722 | 1 239 |
+| halaman dengan 20 query, 64 koneksi | 859, 878 | 855, 854 | 715, 735 |
+| halaman yang sama, 400 koneksi | 853, 856 | 839, 825 | 653, 642 |
+| halaman dengan 60 query, 400 koneksi | 99,9% ditolak | 256, 256 | 228, 226 |
+| halaman dengan 200 query, 64 koneksi | 76% ditolak | 84, 83 | 81, 82 |
+
+Halaman dengan 60 dan 200 query diukur belakangan, 15 detik per pengujian;
+angka `16` untuk keduanya dan halaman 60 query tanpa batas berasal dari build
+sebelum perubahan terakhir pada apa yang dihitung `auto` sebagai queue delay.
+Pada bacaan Chirper dan halaman 20 query,
+`auto` menurunkan batas satu kali ke 12 (52 dengan pool 50) dan batas itu
+bertahan sampai pengujian selesai. Selama 60 detik hasilnya 2 037 per detik
+pada 400 koneksi, di samping 2 051 dengan 16: beban dimulai tanpa batas, dan
+awal itu lebih ringan bobotnya pada pengujian yang lebih lama. Memori worker
+pada 400 koneksi bacaan Chirper 49 sampai 50 MiB, sama seperti dengan 16
+(84 MiB tanpa batas).
+
+Di tempat batas tidak membantu, dengan satu worker:
+
+| beban | yang diukur | `auto` | tanpa batas | `16` |
+| --- | --- | --- | --- | --- |
+| 50 klien pada route yang menunggu 2 detik untuk layanan lain, 200 request cepat per detik | request cepat: p99 setelah 2 detik pertama, terlama dari semuanya | 0,6 ms, 13 ms | 0,5 ms, 23 ms | 5,9 detik, 6,0 detik, dengan 99,8% dari semua request ditolak |
+| 80 request sekaligus yang masing-masing menunggu 10 ms untuk layanan lain | median | 17 ms | 17 ms | 34 ms |
+| dua query 50 ms di tiap request, 200 koneksi, load shedding mati | request per detik | 99 | 99 | 98 |
+| 20 klien pada ekspor dengan 4 000 query, 100 request cepat dan 100 bacaan per detik | request cepat: p99, terlama | 6,5 ms, 62 ms | 1,2 ms, 19 ms | 80% ditolak |
+| sama, dengan 500 request cepat dan 500 bacaan per detik | request cepat: p99, terlama | 56 ms, 110 ms | 3,1 ms, 29 ms | |
+| 20 klien pada ekspor itu, 64 koneksi pada bacaan Chirper | bacaan per detik | 1 276, 1 281 | 1 596, 1 591 | 92% ditolak |
+| sama, 400 koneksi | bacaan per detik | 1 177, 1 187 | 1 087, 1 079 | 99% ditolak |
+| 100 klien pada route 2 detik, 400 koneksi pada bacaan Chirper | request per detik | 1 740, 1 730 | 1 250, 1 344 | |
+| 300 klien pada route 2 detik, 400 koneksi pada bacaan Chirper | request per detik | 1 771 sampai 1 845 | 1 276 sampai 1 307 | |
+
+Yang perlu diketahui sebelum memakainya:
+
+- **Request yang tidak butuh database ikut menunggu selama pool sibuk dan
+  punya antrean.** Antreannya satu, sesuai urutan kedatangan: worker tidak
+  tahu apa yang akan dibutuhkan sebuah request sebelum handler-nya berjalan.
+  Di samping 400 koneksi pada bacaan Chirper, 200 request per detik yang
+  tidak menjalankan query butuh 206 ms (median) dengan `auto`, 197 ms dengan
+  16, dan 2,5 ms tanpa batas, sedangkan bacaannya naik dari 1 252 ke 1 856
+  per detik. Matikan batas untuk worker yang request tanpa query-nya harus
+  tetap cepat saat database-nya berbeban penuh, atau layani request itu dari
+  worker tersendiri.
+- **Ekspor yang mulai bersamaan menahan yang lain sampai masing-masing
+  mendapat 100 koneksi pertamanya**, satu untuk sebuah query atau untuk satu
+  transaksi utuh. Itulah 62 dan 110 ms di atas, ketika
+  20 ekspor mulai serempak tiap 3,4 sampai 4,1 detik. Dengan 40 ekspor, p99
+  request cepat 166 ms dan yang terlama 286 ms (1,3 dan 15 ms tanpa batas).
+  Penantian itu bertambah-tambah: di samping ekspor, handler lambat, dan
+  halaman berat sekaligus, request cepat bisa mengantre lebih lama daripada
+  di samping salah satunya saja.
+- **Ekspor mendapat bagian pool yang lebih besar daripada tanpa batas.**
+  Ekspor berjalan tanpa giliran dan meminta koneksi sesering yang
+  dimauinya, sedangkan batas menjaga jumlah yang lain tetap kecil. Di samping
+  64 koneksi pada bacaan Chirper, ekspor dari 20 klien selesai dalam 8,6 detik (median),
+  17,2 tanpa batas, dan bacaannya turun seperlima. Pindahkan ekspor yang panjang
+  ke queued job, yang worker-nya punya pool sendiri.
+- **Halaman yang memakai lebih dari sekitar 100 koneksi hampir tidak
+  mendapat manfaat**: handler-nya menyerahkan giliran sebelum selesai, sehingga
+  banyak yang bekerja sekaligus, seperti tanpa batas.
+- **Request yang lama melebihi kemampuan worker tetap berakhir dengan
+  penolakan atau timeout**, lebih lambat daripada dengan sebuah angka. Dengan
+  3 500 bacaan Chirper per detik yang terus datang, worker menjawab 1 682 dan
+  1 714 per detik dalam 1,6 detik (median), 1 093 dan 1 097 dalam 1,8 sampai
+  1,9 detik tanpa batas, dan 1 707 dan 1 712 dalam 0,5 detik dengan 16.
+  Dengan 400 per detik untuk halaman 60 query, 155 sampai 161 per detik
+  terjawab dalam 10 detik yang ditunggu klien, 24 dan 25 tanpa batas, dan 228
+  dan 232 dengan 16. Pakai sebuah angka, atau `HTTP_MAX_IN_FLIGHT`, bila
+  penolakan yang cepat lebih berharga bagi Anda daripada jawaban yang
+  terlambat.
+- **Handler lambat di samping database yang sibuk membuat batas bergerak.**
+  Pada dua baris terakhir batas datang dan pergi, karena handler lambat
+  memenuhinya lalu antrean harus dimasukkan. Handler lambat itu pun ikut
+  mengantre: median seluruh request-nya naik dari 2,0 ke 2,2 detik. Memori worker 53 sampai
+  123 MiB, dan 64 sampai 92 MiB tanpa batas.
+- **Beban yang datang bergelombang selalu mulai tanpa batas**, bila di
+  antaranya worker tidak punya pekerjaan selama sedetik. Lima gelombang
+  berisi 400 klien dengan dua request masing-masing, berselang 3 detik,
+  punya median 103 sampai 190 ms, 87 sampai 173 ms dengan 16, dan 133 sampai
+  287 ms tanpa batas.
+- **Driver database buatan sendiri** harus memberi tahu kapan sebuah query
+  menunggu koneksi (`ConnectionWaits`), seperti driver PostgreSQL dan MySQL.
+  Tanpa itu `auto` melihat worker yang tidak pernah menunggu, dan tidak
+  memasang batas.
+- **Tiap worker menemukan batasnya sendiri**: di bawah supervisor nilainya
+  bisa berbeda.
 
 ## Load shedding
 
@@ -564,10 +715,14 @@ awal saat burst: set bila itu pertukaran yang Anda inginkan.
   pun). Inilah batas yang bisa melihat pekerjaan yang berat di CPU atau
   SQLite, yang tidak terlihat oleh batas in-flight. Ia juga menolak selama
   query menunggu selama itu untuk koneksi database dari pool (PostgreSQL,
-  MySQL, MariaDB): worker yang handler-nya menunggu database menahan setiap
-  request in-flight selagi menunggu salah satu dari `DB_POOL_SIZE` koneksi,
+  MySQL, MariaDB), atau akan menunggu selama itu seandainya tidak ada yang
+  ditahan di antrean oleh
+  [`HTTP_MAX_CONCURRENCY=auto`](#membiarkan-worker-memilih-auto): worker
+  yang handler-nya menunggu database menahan setiap request in-flight selagi menunggu salah satu dari `DB_POOL_SIZE` koneksi,
   dan event loop-nya tidak tertinggal, jadi antrean itu diukur di tempat ia
-  terbentuk. Seperti CoDel, waktu tunggu dibaca per interval 100 ms. Pool
+  terbentuk. Seperti CoDel, waktu tunggu dibaca per interval 100 ms (yang
+  ditambahkan `auto` bukan waktu tunggu terukur dan punya aturan sendiri: dua
+  jendela masing-masing sedikitnya 50 ms). Pool
   punya antrean yang menetap bila waktu tunggu terpendek pun di atas batas
   pada dua interval berturut-turut, masing-masing dengan sedikitnya dua
   waktu tunggu. Satu query yang mendapat koneksinya lebih cepat berarti

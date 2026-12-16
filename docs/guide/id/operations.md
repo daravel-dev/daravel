@@ -1,4 +1,4 @@
-<!-- source: operations.md sha256:f475211272ce -->
+<!-- source: operations.md sha256:1c84ea838460 -->
 # Operasional
 
 Menjalankan Daravel di bawah trafik nyata: berapa isolate, berapa koneksi
@@ -148,7 +148,9 @@ semuanya timeout bersamaan. Dua batas per worker menolak kelebihannya dengan
 `HTTP_MAX_CONCURRENCY` tidak menolak apa pun: satu worker menjalankan
 handler paling banyak sekian request sekaligus dan sisanya menunggu
 giliran, sehingga worker dengan banyak koneksi tetap cepat. Coba 16 untuk
-worker yang kebanyakan menunggu database-nya sendiri
+worker yang kebanyakan menunggu database-nya sendiri, atau `auto`, yang
+membuat tiap worker menentukan angkanya dan tidak lagi menghitung
+handler yang sudah diberi 100 koneksi, kecuali terhadap batas atasnya
 ([Konkurensi handler](deployment.md#konkurensi-handler)).
 
 Penolakan yang terus-menerus (`http_requests_shed_total`) berarti server

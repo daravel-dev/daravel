@@ -6,6 +6,7 @@ import 'package:postgres/postgres.dart' as pg;
 
 import '../foundation/clock.dart';
 import '../foundation/exceptions.dart';
+import 'connection_waits.dart';
 import 'database_config.dart';
 import 'query_executor.dart';
 
@@ -607,8 +608,8 @@ final class PostgresDriver
     }
   }
 
-  /// Asks for the connection itself when a listener wants the wait; the
-  /// pool's own `execute` hides it.
+  /// Asks for the connection itself when a listener or the handler limit
+  /// wants the wait; the pool's own `execute` hides it.
   Future<T> _measured<T>(
     String sql,
     List<Object?> bindings,
@@ -616,22 +617,25 @@ final class PostgresDriver
   ) {
     final pool = _session;
     final probe = PoolWaitProbe.current;
-    if (probe == null) {
+    final waits = ConnectionWaits.current;
+    if (probe == null && waits == null) {
       return _acquiring(
         () => run(_PgExecutor(pool)),
         sql: sql,
         bindings: bindings,
       );
     }
+    final ended = waits?.begin(pool, maxConnections);
     final watch = Stopwatch()..start();
     return _acquiring(
       () => pool.withConnection((connection) {
-        probe.waited = watch.elapsed;
+        ended?.call(connected: true);
+        probe?.waited = watch.elapsed;
         return run(_PgExecutor(connection));
       }),
       sql: sql,
       bindings: bindings,
-    );
+    ).whenComplete(() => ended?.call(connected: false));
   }
 
   /// Runs [body] in a transaction on a pooled connection.
@@ -648,8 +652,10 @@ final class PostgresDriver
     final pool = _session;
     final probe = PoolWaitProbe.current;
     final watch = probe == null ? null : (Stopwatch()..start());
+    final ended = ConnectionWaits.current?.begin(pool, maxConnections);
     final outcome = await _acquiring(
       () => pool.withConnection((connection) async {
+        ended?.call(connected: true);
         if (probe != null) {
           probe.waited = watch!.elapsed;
         }
@@ -668,7 +674,7 @@ final class PostgresDriver
           return _TxOutcome<T>.error(error, stack);
         }
       }),
-    );
+    ).whenComplete(() => ended?.call(connected: false));
     return outcome.unwrap();
   }
 }
