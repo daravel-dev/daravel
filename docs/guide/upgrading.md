@@ -20,10 +20,13 @@ numbers are those of the checklist below.
 - `APP_KEY`: a production server without one no longer starts (item 1).
 - An HS256 JWT guard whose secret is a placeholder of zero bytes no longer
   boots (item 2).
-- Load shedding is on in production, unless `HTTP_MAX_QUEUE_DELAY` was
-  set: a worker whose event loop is more than 500 ms behind, or whose
-  queries wait that long for a database connection, answers `503` with
-  `Retry-After: 1` (item 3).
+- Load shedding is on in production: a worker whose event loop is more than
+  500 ms behind, or whose queries wait that long for a pooled database
+  connection, answers `503` with `Retry-After: 1`. If you set a
+  limit in `HTTP_MAX_QUEUE_DELAY`, as the `.env.example` of `dartisan new`
+  did (`200ms`), your limit stays, and it now counts the wait for a
+  connection too. `0` or `off` keeps it off; an empty value now means 500 ms
+  (item 3).
 - Each worker limits how many handlers it runs at once while they queue for
   the connections of a busy PostgreSQL or MySQL pool
   (`HTTP_MAX_CONCURRENCY`, new in 1.29, is `auto`). It then answers more
@@ -35,6 +38,9 @@ numbers are those of the checklist below.
 - The `web` and `api` middleware groups, when the application has
   registered them, run on every route of `withRouting(web:)` and
   `withRouting(api:)` (item 4).
+- `dartisan doctor --production` exits 1 for an application with sessions
+  and an `https` `APP_URL` whose `SESSION_SECURE_COOKIE` is not `true`
+  (item 5).
 - `whereLike(..., caseSensitive: true)` compares letter case on SQLite,
   MySQL and MariaDB, where it ignored it (item 12).
 - A test whose `env` sets `DB_CONNECTION` and `DB_DATABASE` connects to

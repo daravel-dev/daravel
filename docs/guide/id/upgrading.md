@@ -1,4 +1,4 @@
-<!-- source: upgrading.md sha256:c180301f69ef -->
+<!-- source: upgrading.md sha256:dc210ef1dcf6 -->
 # Upgrade ke 1.29
 
 Halaman ini untuk aplikasi yang berjalan di Daravel 1.28.x dan akan pindah
@@ -24,10 +24,13 @@ deploy pertama; nomornya merujuk ke butir daftar periksa di bawah.
   (butir 1).
 - Guard JWT HS256 yang secret-nya placeholder byte nol tidak lagi bisa
   boot (butir 2).
-- Load shedding aktif di produksi, kecuali `HTTP_MAX_QUEUE_DELAY` sudah
-  diatur: worker yang event loop-nya tertinggal lebih dari 500 ms, atau
-  yang query-nya menunggu koneksi database selama itu, menjawab `503`
-  dengan `Retry-After: 1` (butir 3).
+- Load shedding aktif di produksi: worker yang event loop-nya tertinggal
+  lebih dari 500 ms, atau yang query-nya menunggu koneksi database dari pool
+  selama itu, menjawab `503` dengan `Retry-After: 1`. Bila
+  Anda mengatur sebuah batas di `HTTP_MAX_QUEUE_DELAY`, seperti
+  `.env.example` dari `dartisan new` (`200ms`), batas itu tetap berlaku dan
+  sekarang juga menghitung lama menunggu koneksi. `0` atau `off` tetap
+  mematikannya; nilai kosong sekarang berarti 500 ms (butir 3).
 - Tiap worker membatasi jumlah handler yang berjalan sekaligus selama
   handler-handler itu mengantre untuk koneksi pool PostgreSQL atau MySQL
   yang sibuk (`HTTP_MAX_CONCURRENCY`, baru di 1.29, bernilai `auto`). Worker
@@ -40,6 +43,9 @@ deploy pertama; nomornya merujuk ke butir daftar periksa di bawah.
 - Group middleware `web` dan `api`, bila aplikasi mendaftarkannya,
   berjalan di setiap route `withRouting(web:)` dan `withRouting(api:)`
   (butir 4).
+- `dartisan doctor --production` keluar dengan kode 1 untuk aplikasi dengan
+  session dan `APP_URL` `https` yang `SESSION_SECURE_COOKIE`-nya bukan
+  `true` (butir 5).
 - `whereLike(..., caseSensitive: true)` sekarang membedakan huruf besar
   dan kecil di SQLite, MySQL, dan MariaDB (butir 12).
 - Test yang `env`-nya mengatur `DB_CONNECTION` dan `DB_DATABASE` sekarang
