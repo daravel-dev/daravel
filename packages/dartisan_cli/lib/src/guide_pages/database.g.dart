@@ -1438,7 +1438,9 @@ when the response depends on hidden attributes, casts or a custom `toJson()`.
 Supply at least one plain column name. Table qualifiers are allowed.
 Wildcards, aliases, expressions and unions are rejected. SQLite can encode
 the selected values without building a map for each row. Transactions,
-duplicate result labels and other drivers use the usual row maps.
+duplicate result labels and other drivers use the usual row maps, with the
+same bytes: a test under `refreshDatabase` runs inside a transaction, so it
+reads through the maps.
 
 The keys follow `COMPAT_LARAVEL_VERSION`
 ([Laravel coexistence](laravel-coexistence.md#older-laravel-versions)), as

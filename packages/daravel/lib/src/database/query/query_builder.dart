@@ -1307,7 +1307,14 @@ final class QueryBuilder {
   /// Supply a non-empty list of plain column names chosen by the application.
   /// Unions have independent select lists and are refused.
   /// These are raw database values. No model visibility rules, casts,
-  /// accessors or relations apply.
+  /// accessors or relations apply, and on the builder of a model query
+  /// (`ModelQuery.builder`) neither do its global scopes or soft deletes: a
+  /// hidden column that [columns] names is sent, and so is a trashed row.
+  /// Never pass a list of columns that comes from the request.
+  ///
+  /// Throws an [ArgumentError] when [columns] is empty or holds anything
+  /// but plain column names (a table qualifier is allowed), and a
+  /// [StateError] on a query with a union, both before a statement runs.
   Future<Response> paginateJson({
     required List<String> columns,
     int? page,
