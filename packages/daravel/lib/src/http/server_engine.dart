@@ -353,7 +353,9 @@ final class ServeOptions {
   /// never counts as in flight, and the queue in front of it is invisible
   /// to [maxInFlight]. And requests are refused while queries keep waiting
   /// longer than this for a pooled database connection
-  /// (`ServerEngine.recordPoolWait`). `null` turns it off. It is the
+  /// (`ServerEngine.recordPoolWait`), or would if
+  /// [HandlerConcurrency.auto] kept no request in line. `null` turns it
+  /// off. It is the
   /// constructor's default; `ServeOptions.fromEnv` gives
   /// [defaultMaxQueueDelay] in production when `HTTP_MAX_QUEUE_DELAY` is
   /// unset, and `HTTP_MAX_QUEUE_DELAY=0` or `off` turns it off there.
@@ -873,7 +875,10 @@ final class ServerEngine {
   /// that is more and the lag timer runs (see [recordPoolWait]), and how
   /// long the first request in line for a handler has waited
   /// ([ServeOptions.maxConcurrency]) when that is more still, whether the
-  /// lag timer runs or not.
+  /// lag timer runs or not. Under a limit [HandlerConcurrency.auto] has
+  /// set below its upper bound, the line counts as the wait for a
+  /// connection it takes the place of: how long a query would wait if
+  /// everybody in line had been let in.
   Duration get queueDelay => Duration(microseconds: _queueDelayUs());
 
   int _queueDelayUs() {
@@ -889,10 +894,24 @@ final class ServerEngine {
     return waited > delay ? waited : delay;
   }
 
-  /// How long the first request in line for a handler has waited. Zero
-  /// without [ServeOptions.maxQueueDelay], as the rest of [queueDelay].
-  int _handlerWaitUs() =>
-      options.maxQueueDelay == null ? 0 : _gate?.waitedUs ?? 0;
+  /// How long the first request in line for a handler has waited, or what
+  /// [queueDelay] counts instead. Zero without
+  /// [ServeOptions.maxQueueDelay], as the rest of [queueDelay].
+  int _handlerWaitUs() {
+    final gate = _gate;
+    if (gate == null || options.maxQueueDelay == null) {
+      return 0;
+    }
+    return _lineIsOurs(gate) ? _controller!.poolWaitUs : gate.waitedUs;
+  }
+
+  /// Whether only the limit that [HandlerConcurrency.auto] chose keeps
+  /// [gate]'s line waiting. A handler of 60 queries waits 60 times for a
+  /// connection; in line, its request waits for all of them at once, and a
+  /// worker that refused requests for that would refuse what it answers
+  /// without a limit. At the upper bound the line is the application's own
+  /// choice, as with a number.
+  bool _lineIsOurs(_HandlerGate gate) => _controller != null && !gate.isAtMost;
 
   /// Requests queued behind synchronous work reach [_handle] before the late
   /// tick has run and updated the average, so a tick overdue right now
@@ -1253,7 +1272,14 @@ final class ServerEngine {
         // As [_queueDelayUs] reads it: not a wait left from before the
         // lag timer stopped.
         final pooled = _lagTimer == null ? 0 : _poolStandingUs;
-        final cause = waited > lag && waited > pooled
+        final gate = _gate;
+        final cause =
+            waited > lag && waited > pooled && gate != null && _lineIsOurs(gate)
+            ? 'a query would wait ${ms(waited)}ms for a database connection '
+                  'if nobody were in line, where ${gate.waiting} requests '
+                  'are '
+                  '(HTTP_MAX_CONCURRENCY=${_concurrencyLabel()})'
+            : waited > lag && waited > pooled
             ? 'a request has waited ${ms(waited)}ms for a handler '
                   '(HTTP_MAX_CONCURRENCY=${_concurrencyLabel()})'
             : _poolStandingUs > lag
@@ -2433,9 +2459,12 @@ final class _HandlerGate {
     _letIn();
   }
 
-  bool get _hasTurn {
+  bool get _hasTurn => _running < _limit && !isAtMost;
+
+  /// Whether as many handlers are at work as [most] allows.
+  bool get isAtMost {
     final most = this.most;
-    return _running < _limit && (most == null || _running + _aside < most);
+    return most != null && _running + _aside >= most;
   }
 
   void _letIn() {

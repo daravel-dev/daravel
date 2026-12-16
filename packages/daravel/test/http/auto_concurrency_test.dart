@@ -817,6 +817,169 @@ void main() {
     await finish(answers);
   });
 
+  group('load shedding', () {
+    ServeOptions shedding(
+      Duration delay, {
+      HandlerConcurrency concurrency = const HandlerConcurrency.auto(),
+    }) => ServeOptions(
+      host: '127.0.0.1',
+      port: 0,
+      handleSignals: false,
+      maxQueueDelay: delay,
+      concurrency: concurrency,
+    );
+
+    /// Serves with [delay] and a limit of 26 that keeps every further
+    /// request in line: of the 30 handlers at work six wait for a pool that
+    /// the others keep busy, with 600 connections a second for three
+    /// seconds. The answers of those 30.
+    Future<List<Future<HttpClientResponse>>> held(Duration delay) async {
+      final turns = <ConnectionWaits>[];
+      engine = ServerEngine(
+        app,
+        shedding(delay),
+        kernel: app.kernel,
+        logger: Logger(handlers: [log = MemoryHandler()]),
+        prepare: (_) => turns.add(ConnectionWaits.current!),
+      );
+      await engine.start();
+      addTearDown(engine.stop);
+      final answers = await hold(30);
+      for (final turn in turns.take(6)) {
+        turn.begin(pool, 4);
+      }
+      final others = turns.sublist(6);
+      final clock = Stopwatch()..start();
+      var given = 0.0;
+      var lastMs = 0;
+      final feed = Timer.periodic(const Duration(milliseconds: 5), (_) {
+        final before = given.floor();
+        final nowMs = clock.elapsedMilliseconds;
+        given += (nowMs - lastMs) * (engine.handlerLimit == 65536 ? 1.5 : 0.6);
+        lastMs = nowMs;
+        // Below a hundred each: then it would go on without a turn.
+        for (var n = before; n < given.floor() && n < 24 * 95; n++) {
+          others[n % 24].begin(pool, 4)(connected: true);
+        }
+      });
+      addTearDown(feed.cancel);
+      await waitFor(() => engine.handlerLimit == 26);
+      return answers;
+    }
+
+    test(
+      'refuses nobody for the time in line that the limit itself '
+      'makes',
+      retry: 2,
+      () async {
+        final answers = await held(const Duration(milliseconds: 400));
+        answers.add(get('/hold/late'));
+        await waitFor(() => engine.waitingRequests == 1);
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        expect(engine.handlerLimit, 26);
+        expect(engine.waitingRequests, 1);
+        // A handler asks the pool many times; its request waits in line for
+        // all of them at once, which no query does.
+        expect(engine.queueDelay, lessThan(const Duration(milliseconds: 400)));
+        answers.add(get('/hold/later'));
+        await waitFor(() => engine.waitingRequests == 2);
+        await finish(answers);
+        expect(engine.shedRequests, 0);
+      },
+    );
+
+    test(
+      'refuses requests once a query would wait too long without the '
+      'limit, and says why',
+      retry: 2,
+      () async {
+        final answers = await held(const Duration(milliseconds: 200));
+        // 120 requests that wait are 200 ms of the pool.
+        final many = HttpClient()..maxConnectionsPerHost = 400;
+        addTearDown(() => many.close(force: true));
+        final late = [
+          for (var n = 0; n < 300; n++)
+            () async {
+              final request = await many.getUrl(
+                Uri.parse('http://127.0.0.1:${engine.port}/quick'),
+              );
+              final answer = await request.close();
+              await answer.drain<void>();
+              return answer.statusCode;
+            }(),
+        ];
+        final why = RegExp(
+          r'^Load shedding: a query would wait \d+ms for a database '
+          r'connection if nobody were in line, where \d+ requests are '
+          r'\(HTTP_MAX_CONCURRENCY=auto, now 26\) '
+          r'\(HTTP_MAX_QUEUE_DELAY=200ms\)',
+        );
+        // One line a second at most, and another queue may have had it.
+        final deadline = DateTime.now().add(const Duration(seconds: 3));
+        while (!log.records.any((r) => why.hasMatch(r.message)) &&
+            DateTime.now().isBefore(deadline)) {
+          late.add(
+            get('/quick').then((answer) async {
+              await answer.drain<void>();
+              return answer.statusCode;
+            }),
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+        expect([
+          for (final r in log.records) r.message,
+        ], contains(matches(why)));
+        expect(engine.waitingRequests, greaterThan(50));
+        await finish(answers);
+        expect(await Future.wait(late), contains(503));
+      },
+    );
+
+    test('counts the time in line at an upper bound of your own, as with '
+        'a number', () async {
+      await serve(
+        shedding(
+          const Duration(milliseconds: 100),
+          concurrency: const HandlerConcurrency.auto(min: 2, max: 4),
+        ),
+      );
+      final answers = await hold(5);
+      await waitFor(
+        () => engine.queueDelay > const Duration(milliseconds: 100),
+      );
+      final refused = await get('/quick');
+      expect(refused.statusCode, 503);
+      await refused.drain<void>();
+      await finish(answers);
+    });
+
+    test('also when handlers that gave up their turn fill it', () async {
+      final turns = <ConnectionWaits>[];
+      engine = ServerEngine(
+        app,
+        shedding(
+          const Duration(milliseconds: 100),
+          concurrency: const HandlerConcurrency.auto(min: 2, max: 6),
+        ),
+        kernel: app.kernel,
+        logger: Logger(handlers: [MemoryHandler()]),
+        prepare: (_) => turns.add(ConnectionWaits.current!),
+      );
+      await engine.start();
+      addTearDown(engine.stop);
+      final answers = await hold(6);
+      for (var n = 0; n < 100; n++) {
+        turns.first.begin(pool, 4)(connected: true);
+      }
+      expect(engine.handlersWithoutTurn, 1);
+      answers.add(get('/hold/late'));
+      await waitFor(
+        () => engine.queueDelay > const Duration(milliseconds: 100),
+      );
+      await finish(answers);
+    });
+  });
+
   test('HandlerConcurrency.fixed is that fixed limit', () async {
     await serve(
       const ServeOptions(

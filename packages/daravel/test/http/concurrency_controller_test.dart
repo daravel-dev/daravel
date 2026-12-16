@@ -336,6 +336,87 @@ void main() {
     });
   });
 
+  group('the wait for a connection without the limit', () {
+    /// 4000 requests that a pool of 8000 a second would keep waiting for
+    /// half a second.
+    void crowd({int forMs = 50, int line = 3998}) =>
+        read(running: 12, waiting: 2, line: line, forMs: forMs);
+
+    test('is what everybody who waits needs of the pool', () {
+      close();
+      crowd(line: 388, forMs: 100);
+      expect(controller.poolWaitUs, 390 * 1000000 ~/ 8000);
+      crowd(forMs: 100);
+      expect(controller.poolWaitUs, 500000);
+    });
+
+    test('is the shorter of the last two windows', () {
+      close();
+      crowd(line: 78, forMs: 100);
+      expect(controller.poolWaitUs, 10000);
+      crowd();
+      expect(controller.poolWaitUs, 10000, reason: 'a burst');
+      crowd();
+      expect(controller.poolWaitUs, 500000);
+      crowd(line: 78);
+      expect(controller.poolWaitUs, 10000);
+    });
+
+    test('counts the fewest who waited in a window', () {
+      close();
+      crowd(forMs: 100);
+      crowd(forMs: 25);
+      crowd(line: 78, forMs: 5);
+      crowd(forMs: 20);
+      expect(controller.poolWaitUs, 10000);
+      crowd();
+      read(running: 12, waiting: 0, line: 3998, forMs: 5);
+      crowd(forMs: 45);
+      expect(controller.poolWaitUs, 3998 * 125);
+    });
+
+    test('is none without a limit, which the handlers measure '
+        'themselves', () {
+      expect(controller.poolWaitUs, 0);
+      read(running: 2, waiting: 2, forMs: 200);
+      expect(controller.limit, open);
+      expect(controller.poolWaitUs, 0);
+    });
+
+    test('is none once the pool is not busy: nobody knows how long a '
+        'database that answers nobody will take', () {
+      close();
+      crowd(forMs: 100);
+      read(running: 12, waiting: 12, line: 3998, perSecond: 0, forMs: 100);
+      expect(controller.limit, 24);
+      expect(controller.poolWaitUs, 0);
+    });
+
+    test('is that of the quicker of two busy pools, as the shortest wait '
+        'of a query counts', () {
+      final other = PoolUse(10);
+      pools.add(other);
+      close();
+      for (var n = 0; n < 20; n++) {
+        other
+          ..handedOut += 80
+          ..waiting = 0;
+        read(running: 12, waiting: 2, line: 3998, forMs: 5);
+      }
+      expect(controller.poolWaitUs, 3998 * 1000000 ~/ 16000);
+    });
+
+    test('is none after a reset', () {
+      close();
+      crowd(forMs: 100);
+      controller.reset();
+      expect(controller.poolWaitUs, 0);
+      read(running: 400, waiting: 390, forMs: 55);
+      expect(controller.limit, 12);
+      expect(controller.poolWaitUs, 0, reason: 'one window');
+    });
+  });
+
   test('reset opens the limit and forgets what was read', () {
     close();
     read(running: 12, waiting: 5, forMs: 45);

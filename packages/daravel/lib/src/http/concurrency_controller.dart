@@ -131,17 +131,33 @@ final class ConcurrencyController {
   /// The end of the last window in which a handler waited for a busy pool.
   int? _queuedUs;
 
+  /// [poolWaitUs] as the last window and the one before it had it.
+  int _poolWaitUs = 0;
+  int _previousPoolWaitUs = 0;
+
   /// The limit as of the last [sample].
   int get limit => _limit;
 
   /// How often rule 1 has lowered the limit.
   int get decreases => _decreases;
 
+  /// How long a query would wait for a connection, in microseconds, if the
+  /// limit held nobody back: what everybody in line and every handler that
+  /// waits needs of the pool, at the pace it hands out connections. Of the
+  /// busy pools it is the shortest, over a window the least, and of the
+  /// last two windows the shorter, so that a burst is none.
+  ///
+  /// Zero without a limit in effect, where the handlers measure that wait
+  /// themselves, and when no pool is busy.
+  int get poolWaitUs => math.min(_poolWaitUs, _previousPoolWaitUs);
+
   /// Forgets every reading and opens the limit: for a worker that has had
   /// nothing to do. The pools start over as well.
   int reset() {
     _windowStartUs = null;
     _previousStartUs = null;
+    _poolWaitUs = 0;
+    _previousPoolWaitUs = 0;
     return _limit = max;
   }
 
@@ -193,20 +209,23 @@ final class ConcurrencyController {
     // a busy one all the time.
     var queued = 0;
     var alwaysWaited = false;
+    int? shortestWaitUs;
+    final elapsedUs = nowUs - (previousUs ?? startUs);
     for (final pool in pools) {
       final given =
           pool.handedOut -
           (previousUs == null ? pool._startCount : pool._previousStartCount);
       final perSecond = pool._busy ? quietPool : busyPool;
       pool._busy =
-          given * Duration.microsecondsPerSecond >=
-          perSecond * (nowUs - (previousUs ?? startUs));
+          given * Duration.microsecondsPerSecond >= perSecond * elapsedUs;
       // A pool first used in this window was not read from its start.
       final least = pool._readings < _samples ? 0 : pool._leastWaiting;
       if (!pool._busy) {
         atWork += pool._mostWaiting;
         continue;
       }
+      final waitUs = (_leastInLine + least) * elapsedUs ~/ given;
+      shortestWaitUs = math.min(shortestWaitUs ?? waitUs, waitUs);
       if (pool._mostWaiting > 0) {
         _queuedUs = nowUs;
       }
@@ -233,6 +252,8 @@ final class ConcurrencyController {
     } else if (_leastInLine > 0 && !alwaysWaited) {
       _limit = math.min(max, _limit * 2);
     }
+    _previousPoolWaitUs = _poolWaitUs;
+    _poolWaitUs = _limit < max ? shortestWaitUs ?? 0 : 0;
   }
 
   void _open(int nowUs, Iterable<PoolUse> pools) {
