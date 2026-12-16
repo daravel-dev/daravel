@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/upgrading.md`.
 const String pageIdUpgrading =
-    r'''<!-- source: upgrading.md sha256:89306947796a -->
+    r'''<!-- source: upgrading.md sha256:dc210ef1dcf6 -->
 # Upgrade ke 1.29
 
 Halaman ini untuk aplikasi yang berjalan di Daravel 1.28.x dan akan pindah
@@ -18,6 +18,49 @@ karena server yang tidak memenuhinya tidak lagi bisa start. 1.29
 mensyaratkan Dart 3.14 atau lebih baru, sama seperti 1.28. Aplikasi yang
 masih di 1.27 mengerjakan [Upgrade ke 1.28](#upgrade-ke-128) di bawah
 lebih dulu.
+
+## Sebelum deploy
+
+Perubahan perilaku default berikut sampai ke server produksi, atau ke
+test-nya, tanpa perubahan pada kode Anda. Periksa masing-masing sebelum
+deploy pertama; nomornya merujuk ke butir daftar periksa di bawah.
+
+- `APP_KEY`: server produksi tanpa `APP_KEY` tidak lagi bisa start
+  (butir 1).
+- Guard JWT HS256 yang secret-nya placeholder byte nol tidak lagi bisa
+  boot (butir 2).
+- Load shedding aktif di produksi: worker yang event loop-nya tertinggal
+  lebih dari 500 ms, atau yang query-nya menunggu koneksi database dari pool
+  selama itu, menjawab `503` dengan `Retry-After: 1`. Bila
+  Anda mengatur sebuah batas di `HTTP_MAX_QUEUE_DELAY`, seperti
+  `.env.example` dari `dartisan new` (`200ms`), batas itu tetap berlaku dan
+  sekarang juga menghitung lama menunggu koneksi. `0` atau `off` tetap
+  mematikannya; nilai kosong sekarang berarti 500 ms (butir 3).
+- Tiap worker membatasi jumlah handler yang berjalan sekaligus selama
+  handler-handler itu mengantre untuk koneksi pool PostgreSQL atau MySQL
+  yang sibuk (`HTTP_MAX_CONCURRENCY`, baru di 1.29, bernilai `auto`). Worker
+  lalu menjawab lebih banyak request per detik, tetapi request yang tidak
+  menjalankan query ikut menunggu di antrean yang sama, dan lama menunggu
+  itu tidak terlihat di `http_request_duration_seconds` maupun
+  `http_requests_in_flight`: periksa alert dan autoscaling yang memakai
+  keduanya. Atur ke `0` untuk mempertahankan perilaku 1.28
+  ([Yang juga perlu diketahui](#yang-juga-perlu-diketahui)).
+- Group middleware `web` dan `api`, bila aplikasi mendaftarkannya,
+  berjalan di setiap route `withRouting(web:)` dan `withRouting(api:)`
+  (butir 4).
+- `dartisan doctor --production` keluar dengan kode 1 untuk aplikasi dengan
+  session dan `APP_URL` `https` yang `SESSION_SECURE_COOKIE`-nya bukan
+  `true` (butir 5).
+- `whereLike(..., caseSensitive: true)` sekarang membedakan huruf besar
+  dan kecil di SQLite, MySQL, dan MariaDB (butir 12).
+- Test yang `env`-nya mengatur `DB_CONNECTION` dan `DB_DATABASE` sekarang
+  terhubung ke server itu, bukan lagi ke SQLite in-memory (butir 15).
+- Server yang diminta berhenti menunggu request-nya, paling lama
+  `SHUTDOWN_TIMEOUT` (30 detik): beri yang menghentikannya grace period
+  lebih panjang ([Yang juga perlu diketahui](#yang-juga-perlu-diketahui)).
+- `daravel_teobiefy` mengirim frame zstd terkompresi;
+  `TEOBIEFY_ZSTD=stored` mengembalikan frame 1.28
+  ([Yang juga perlu diketahui](#yang-juga-perlu-diketahui)).
 
 ## Daftar periksa
 
@@ -358,8 +401,9 @@ dikompilasi di tempat nama itu dipakai (`ambiguous_import`): sembunyikan
 nama dari paket di file itu atau ganti nama class Anda. Selain itu:
 
 - `QueryBuilder` dan `ModelQuery` punya banyak method `or…` baru,
-  `whereNested`, `whereNotLike`, dan `orWhereNotLike`, dan `ModelQuery`
-  juga `whereNot`, `whereNotBetween`, `whereExists`, `whereNotExists`,
+  `whereNested`, `whereNotLike`, dan `orWhereNotLike`, `QueryBuilder` juga
+  `paginateJson`, dan `ModelQuery` juga `whereNot`, `whereNotBetween`,
+  `whereExists`, `whereNotExists`,
   `whereJsonContains`, `whereJsonLength`, `whereAll`, `whereNone`, dan
   `havingRaw`: extension aplikasi pada salah satu tipe itu yang
   mendeklarasikan member dengan salah satu nama tersebut sekarang tertutup
@@ -455,6 +499,25 @@ an application sees" ([Versioning](releases.md#versioning)).
   dulu worker memakai batas default, apa pun isi ketiganya. Server yang
   memasang batas lebih ketat mulai menjawab `431` untuk request yang
   melewatinya.
+- `HTTP_MAX_CONCURRENCY` (`serve --max-concurrency`) adalah pengaturan baru,
+  dan bernilai `auto` bila tidak diatur: selama handler sebuah worker
+  mengantre untuk koneksi pool PostgreSQL atau MySQL yang sibuk, worker
+  menjalankan kira-kira sebanyak yang bisa dilayani pool itu dan request
+  lain menunggu giliran sesuai urutan datangnya. Pada bacaan Chirper dengan
+  400 koneksi, satu worker menjawab 2 008 sampai 2 015 request per detik,
+  dan 1 305 tanpanya. Kerugiannya: request yang tidak menjalankan query ikut
+  menunggu di antrean itu (206 ms di tengah beban tersebut, 2,5 ms
+  tanpanya), dan ekspor dengan ratusan query mendapat bagian pool yang lebih
+  besar daripada bacaan di sampingnya. Metrik: lama menunggu giliran tidak
+  masuk ke `http_request_duration_seconds` dan request yang mengantre tidak
+  terhitung di `http_requests_in_flight`, jadi tambahkan
+  `http_requests_waiting` ke dashboard, alert, dan autoscaling yang
+  memakainya; `HTTP_REQUEST_TIMEOUT` mulai dihitung sesudah menunggu.
+  Handler di server yang menunggu layanan lain, tidak memakai database, atau
+  memakai SQLite berjalan seperti sebelumnya. Atur ke `0` atau `off` untuk mematikannya, atau ke sebuah
+  angka untuk menetapkan batasnya; `HTTP_MAX_QUEUE_DELAY` lalu ikut
+  menghitung lama menunggu giliran
+  ([Konkurensi handler](deployment.md#konkurensi-handler)).
 
 ## Upgrade ke 1.28
 

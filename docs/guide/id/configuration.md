@@ -1,4 +1,4 @@
-<!-- source: configuration.md sha256:0287dc02cc26 -->
+<!-- source: configuration.md sha256:f8e2b871dcce -->
 # Konfigurasi
 
 ## File environment
@@ -178,7 +178,7 @@ setelah boot.
 | `HTTP_MULTIPART_MAX_PART_HEADER_BYTES` | `16384` (16 KiB) | Blok header satu part, seperti busboy; `400` di atasnya, sebelum di-buffer. `0` untuk tanpa batas |
 | `HTTP_MULTIPART_MAX_PART_HEADERS` | `100` | Baris header satu part; `400` di atasnya. `0` untuk tanpa batas |
 | `HTTP_MAX_QUEUE_DELAY`, `HTTP_MAX_IN_FLIGHT` | `500ms` di production, mati di tempat lain (`0` atau `off` mematikannya), mati | [Load shedding](deployment.md#load-shedding): `503` selama event loop worker terlambat sebanyak ini atau query-nya terus menunggu selama ini untuk koneksi database dari pool, atau di atas sekian request sekaligus |
-| `HTTP_MAX_CONCURRENCY` | mati (`0`) | [Konkurensi handler](deployment.md#konkurensi-handler): jumlah request terbanyak yang handler-nya dijalankan satu worker sekaligus; sisanya menunggu giliran. Angka, atau `auto` agar tiap worker menentukannya sendiri, yang batas pilihannya tidak lagi menghitung handler yang sudah diberi 100 koneksi (batas atasnya tetap menghitungnya) |
+| `HTTP_MAX_CONCURRENCY` | `auto` | [Konkurensi handler](deployment.md#konkurensi-handler): jumlah request terbanyak yang handler-nya dijalankan satu worker sekaligus; sisanya menunggu giliran. Dengan `auto` tiap worker menentukannya sendiri, dan batas pilihannya tidak lagi menghitung handler yang sudah diberi 100 koneksi (batas atasnya tetap menghitungnya); sebuah angka menetapkannya, `0` atau `off` mematikannya |
 | `SERVER_EMBED_QUEUE`, `SERVER_EMBED_SCHEDULER` | `false` | Queue worker dan scheduler di dalam proses server |
 
 `dartisan doctor` mengecek konfigurasi dan koneksi database;

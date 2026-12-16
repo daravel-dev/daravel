@@ -1110,13 +1110,11 @@ void main() {
       );
     });
 
-    test('a number, off and nothing leave concurrency unset', () {
+    test('a number and off leave concurrency unset', () {
       expect(options('16').concurrency, isNull);
       expect(options('16').maxConcurrency, 16);
       expect(options('off').concurrency, isNull);
       expect(options('off').maxConcurrency, isNull);
-      expect(options(null).concurrency, isNull);
-      expect(options(null).maxConcurrency, isNull);
     });
 
     test('refuses bounds that cannot hold', () {

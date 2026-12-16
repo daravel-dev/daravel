@@ -230,17 +230,21 @@ final class ServeOptions {
     return parseMaxQueueDelay(raw);
   }
 
-  /// `auto`, `auto:MIN-MAX` and `off` of `HTTP_MAX_CONCURRENCY`. A number
-  /// is left to [_maxConcurrencyFromEnv], which reads it as before.
+  /// `auto`, `auto:MIN-MAX` and `off` of `HTTP_MAX_CONCURRENCY`; unset or
+  /// empty means `auto`, in every environment. A number is left to
+  /// [_maxConcurrencyFromEnv], and anything else is refused.
   static HandlerConcurrency? _concurrencyFromEnv(Env env) {
     final raw = env.maybeString('HTTP_MAX_CONCURRENCY')?.trim().toLowerCase();
-    if (raw == null || !(raw == 'off' || raw.startsWith('auto'))) {
+    if (raw == null || raw.isEmpty) {
+      return const HandlerConcurrency.auto();
+    }
+    if (int.tryParse(raw) != null) {
       return null;
     }
     return HandlerConcurrency.parse(raw);
   }
 
-  /// A number of `HTTP_MAX_CONCURRENCY`: unset, empty or `0` means no limit.
+  /// A number of `HTTP_MAX_CONCURRENCY`: `0` means no limit.
   static int? _maxConcurrencyFromEnv(Env env) => _maxConcurrencyOf(
     env.integer('HTTP_MAX_CONCURRENCY', 0),
     'HTTP_MAX_CONCURRENCY',
@@ -391,15 +395,18 @@ final class ServeOptions {
   /// middleware runs with the turn held and no timeout.
   ///
   /// The health probes, `/metrics` and a broadcast being published never
-  /// wait. `null` (the default), or a number below 1, sets no limit. Under
-  /// a supervisor the limit is per worker.
+  /// wait. `null`, or a number below 1, sets no limit. It is the
+  /// constructor's default; `ServeOptions.fromEnv` gives
+  /// [HandlerConcurrency.auto] as [concurrency] when `HTTP_MAX_CONCURRENCY`
+  /// is unset, and `HTTP_MAX_CONCURRENCY=0` or `off` turns it off there.
+  /// Under a supervisor the limit is per worker.
   final int? maxConcurrency;
 
   /// The same limit, with the choice to let the worker set it:
   /// [HandlerConcurrency.auto] is `HTTP_MAX_CONCURRENCY=auto`. Give this
   /// or [maxConcurrency]: with both, this one applies.
-  /// [ServeOptions.fromEnv] fills it in for `auto` only, and
-  /// [maxConcurrency] for a number.
+  /// [ServeOptions.fromEnv] fills it in for `auto`, which is its default,
+  /// and [maxConcurrency] for a number.
   ///
   /// With `auto` the worker counts the handlers that wait for a pooled
   /// database connection, also without [maxQueueDelay].

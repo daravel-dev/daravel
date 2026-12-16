@@ -137,10 +137,10 @@ time out together. Two per-worker limits refuse the excess with `503` and
 
 `HTTP_MAX_CONCURRENCY` refuses nothing: one worker runs the handlers of at
 most that many requests at once and the others wait their turn, which
-keeps a worker with many connections fast. Try 16 for a worker that mostly
-waits on its own database, or `auto`, which lets each worker set the number
-and no longer counts a handler that was given 100 connections, except
-toward its upper bound
+keeps a worker with many connections fast. Unless you set it, each worker
+sets the number itself, and only while its handlers queue for the connections
+of a busy database; it no longer counts a handler that was given 100
+connections, except toward its upper bound. `0` turns that off
 ([Handler concurrency](deployment.md#handler-concurrency)).
 
 A steady stream of refusals (`http_requests_shed_total`) means the server

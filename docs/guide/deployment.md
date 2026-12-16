@@ -393,8 +393,8 @@ would fail `doctor --production`. Laravel has no such check (its default
 
 ## Handler concurrency
 
-A worker starts the handler of every request as soon as `dart:io` hands it
-over. When the handlers wait on the same database, hundreds of them are
+Without a limit, a worker starts the handler of every request as soon as
+`dart:io` hands it over. When the handlers wait on the same database, hundreds of them are
 then in progress together, and each keeps what it has loaded (rows, models,
 the response it is building) alive until its turn at the database comes
 round. The garbage collector goes over that memory again and again, and the
@@ -414,8 +414,14 @@ takes uploads from the internet (nginx does by default). The timeout
 covers the route's middleware and its controller: a global middleware of
 your own that reads the body, or waits on anything else, holds a turn with
 no timeout. The health probes, `/metrics` and a broadcast published through
-the Reverb API never wait. The limit is off unless set, and per worker, as the
+the Reverb API never wait. The limit is per worker, as the
 [load shedding](#load-shedding) limits are.
+
+Unless you set it, each worker chooses its own limit, and has none while a
+limit is not worth having ([`auto`](#letting-the-worker-choose-auto), below).
+`HTTP_MAX_CONCURRENCY=0` or `off` turns it off: every handler then starts at
+once. Code that builds `ServeOptions` with its constructor (tests,
+`daravel_test`) gets no limit unless it names one.
 
 Measured with the Chirper API of `bench/chirper` (one worker on one core,
 MySQL 8.4 with its pool of 10, k6 in a closed loop for 15 seconds on its
@@ -441,8 +447,8 @@ is a reasonable start for a worker whose handlers mostly wait on its own
 database. A handler that waits long on something outside the worker (a slow
 HTTP API, long polling) holds its turn while it waits, so an application
 with such routes sets the limit to the number of those waits it wants at
-once, or leaves it off: that is why there is no default. Measure with your
-own load, or let the worker choose (`auto`, below).
+once, or lets the worker choose: that is why the default is `auto` and not a
+number. Measure with your own load before you fix one.
 
 A request that waits for its turn counts as in flight, so
 `HTTP_MAX_IN_FLIGHT` bounds how many may wait, and the time the first in
@@ -468,8 +474,8 @@ neither series.
 
 ### Letting the worker choose: `auto`
 
-`HTTP_MAX_CONCURRENCY=auto` (`serve --max-concurrency=auto`) lets each
-worker set N itself. It starts without a limit in effect, and holds requests
+`HTTP_MAX_CONCURRENCY=auto` (`serve --max-concurrency=auto`), the default,
+lets each worker set N itself. It starts without a limit in effect, and holds requests
 back only while that is worth something: while its handlers queue for the
 connections of a busy database pool. The worker looks every 5 ms at how many
 handlers wait for a connection, and decides every 50 ms.
@@ -555,7 +561,7 @@ Where a limit does not help, with one worker:
 | 100 clients on the route of 2 seconds, 400 connections on the Chirper reads | requests a second | 1 740, 1 730 | 1 250, 1 344 | |
 | 300 clients on the route of 2 seconds, 400 connections on the Chirper reads | requests a second | 1 771 to 1 845 | 1 276 to 1 307 | |
 
-What to know before you use it:
+What to know about it:
 
 - **A request that needs no database waits with the others while the pool is
   busy and has a queue.** The line is one line, in the order of arrival: the
@@ -636,7 +642,8 @@ What the default does, measured with `bench/chirper-run` (Laravel's Chirper
 API on one core with MySQL 8.4 and its pool of 10, behind the gzip proxy,
 k6 ramping from 1 to 600 requests a second over 3 minutes; two runs each
 and a third of the default with the two-interval rule, on a shared
-machine). The worker saturated at about 260 requests a second.
+machine). The worker saturated at about 260 requests a second. It ran
+without a [handler limit](#handler-concurrency) (`HTTP_MAX_CONCURRENCY=0`).
 Over the last 90 seconds (300 to 600 offered a second):
 
 | | no limit (`HTTP_MAX_QUEUE_DELAY=0`) | default (500 ms) | `200ms` (one run) |

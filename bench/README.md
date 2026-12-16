@@ -44,7 +44,8 @@ the queue-delay limit is the one that sees that queue (see
 `docs/guide/deployment.md#load-shedding`). Every server of `bench.dart`
 runs with `HTTP_MAX_QUEUE_DELAY=0`, so the other scenarios measure it
 without load shedding, as before 1.29.0 made 500 ms the production
-default; the limited servers of scenarios 11 and 12 set their own limits.
+default, and with `HTTP_MAX_CONCURRENCY=0`, without a handler limit; the
+limited servers of scenarios 11 and 12 set their own limits.
 `--scenarios` ids match exactly (`--scenarios=1` does not select 11).
 
 Scenario 11 is a closed loop: each client sends its next request as soon as

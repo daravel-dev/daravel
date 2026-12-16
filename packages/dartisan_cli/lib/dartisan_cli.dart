@@ -409,7 +409,7 @@ final class ServeCommand extends DaravelCommand {
             'Requests whose handler one worker runs at once; the others '
             'wait their turn: a number, 0 for no limit, or auto to let '
             'the worker set it (auto:MIN-MAX with bounds of your own). '
-            'Default: HTTP_MAX_CONCURRENCY.',
+            'Default: HTTP_MAX_CONCURRENCY, or auto.',
       )
       ..addOption(
         'max-queue-delay',

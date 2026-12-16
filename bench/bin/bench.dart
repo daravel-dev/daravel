@@ -100,6 +100,8 @@ Future<void> main(List<String> args) async {
     // production: the scenarios measure the server without it, and the
     // overload scenarios (11, 12) add their limits themselves.
     'HTTP_MAX_QUEUE_DELAY': '0',
+    // Nor a handler limit, which a worker sets itself unless told not to.
+    'HTTP_MAX_CONCURRENCY': '0',
   };
   await _run(exe('server'), ['--seed'], root, environment: env);
 

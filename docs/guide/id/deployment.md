@@ -1,4 +1,4 @@
-<!-- source: deployment.md sha256:cdcfe76b724b -->
+<!-- source: deployment.md sha256:74c97bb3546e -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -417,7 +417,8 @@ tambahan Daravel.
 
 ## Konkurensi handler
 
-Worker memulai handler setiap request begitu `dart:io` menyerahkannya.
+Tanpa batas, worker memulai handler setiap request begitu `dart:io`
+menyerahkannya.
 Ketika handler-handler itu menunggu database yang sama, ratusan di
 antaranya berjalan bersamaan, dan masing-masing menahan apa yang sudah
 dimuatnya (baris, model, respons yang sedang disusun) sampai gilirannya di
@@ -440,9 +441,15 @@ melakukannya secara default). Timeout itu mencakup middleware route dan
 controller-nya: global middleware buatan Anda yang membaca body, atau
 menunggu hal lain, menahan giliran tanpa timeout. Health probe,
 `/metrics`, dan broadcast yang dipublikasikan lewat API Reverb tidak
-pernah menunggu. Batas ini mati
-kecuali diset, dan berlaku per worker, seperti batas
+pernah menunggu. Batas ini berlaku per worker, seperti batas
 [load shedding](#load-shedding).
+
+Selama tidak diset, tiap worker memilih batasnya sendiri, dan tidak memasang
+batas selama batas itu tidak ada gunanya
+([`auto`](#membiarkan-worker-memilih-auto), di bawah).
+`HTTP_MAX_CONCURRENCY=0` atau `off` mematikannya: setiap handler lalu langsung
+dimulai. Kode yang membuat `ServeOptions` lewat constructor-nya (test,
+`daravel_test`) tidak mendapat batas kecuali menyebutkannya.
 
 Diukur dengan API Chirper dari `bench/chirper` (satu worker di satu core,
 MySQL 8.4 dengan pool 10, k6 closed loop selama 15 detik pada endpoint
@@ -468,9 +475,9 @@ adalah titik awal yang wajar untuk worker yang handler-nya kebanyakan
 menunggu database-nya sendiri. Handler yang lama menunggu sesuatu di luar
 worker (API HTTP yang lambat, long polling) menahan gilirannya selama
 menunggu, sehingga aplikasi dengan route seperti itu mengeset batas ke
-jumlah penantian semacam itu yang diinginkan sekaligus, atau membiarkannya
-mati: itu sebabnya tidak ada default. Ukur dengan beban Anda sendiri, atau
-biarkan worker memilih (`auto`, di bawah).
+jumlah penantian semacam itu yang diinginkan sekaligus, atau membiarkan
+worker memilih: itu sebabnya default-nya `auto`, bukan sebuah angka. Ukur
+dengan beban Anda sendiri sebelum menetapkannya.
 
 Request yang menunggu giliran dihitung sebagai in-flight, sehingga
 `HTTP_MAX_IN_FLIGHT` membatasi berapa banyak yang boleh menunggu, dan lama
@@ -499,8 +506,8 @@ tanpa batas tidak memiliki kedua series itu.
 
 ### Membiarkan worker memilih: `auto`
 
-`HTTP_MAX_CONCURRENCY=auto` (`serve --max-concurrency=auto`) membuat tiap
-worker menentukan N sendiri. Worker mulai tanpa batas yang berlaku, dan
+`HTTP_MAX_CONCURRENCY=auto` (`serve --max-concurrency=auto`), default-nya,
+membuat tiap worker menentukan N sendiri. Worker mulai tanpa batas yang berlaku, dan
 menahan request hanya selama itu ada gunanya: selama handler-nya mengantre
 untuk koneksi pool database yang sibuk. Worker melihat tiap 5 ms berapa
 handler yang menunggu koneksi, dan memutuskan tiap 50 ms.
@@ -592,7 +599,7 @@ Di tempat batas tidak membantu, dengan satu worker:
 | 100 klien pada route 2 detik, 400 koneksi pada bacaan Chirper | request per detik | 1 740, 1 730 | 1 250, 1 344 | |
 | 300 klien pada route 2 detik, 400 koneksi pada bacaan Chirper | request per detik | 1 771 sampai 1 845 | 1 276 sampai 1 307 | |
 
-Yang perlu diketahui sebelum memakainya:
+Yang perlu diketahui tentangnya:
 
 - **Request yang tidak butuh database ikut menunggu selama pool sibuk dan
   punya antrean.** Antreannya satu, sesuai urutan kedatangan: worker tidak
@@ -680,7 +687,8 @@ Chirper dari Laravel di satu core dengan MySQL 8.4 dan pool berisi 10, di
 belakang proxy gzip, k6 menaik dari 1 ke 600 request per detik selama 3
 menit; dua run masing-masing dan run ketiga untuk default dengan aturan dua
 interval, di mesin bersama). Worker jenuh di sekitar
-260 request per detik. Selama 90 detik terakhir (300 sampai 600 yang
+260 request per detik, dan berjalan tanpa [batas
+handler](#konkurensi-handler) (`HTTP_MAX_CONCURRENCY=0`). Selama 90 detik terakhir (300 sampai 600 yang
 ditawarkan per detik):
 
 | | tanpa batas (`HTTP_MAX_QUEUE_DELAY=0`) | default (500 ms) | `200ms` (satu run) |

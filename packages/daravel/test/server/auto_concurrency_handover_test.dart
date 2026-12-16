@@ -112,6 +112,16 @@ void main() {
     test('reads it from the environment', () async {
       expect(await limitOf(env: {'HTTP_MAX_CONCURRENCY': 'auto:2-7'}), 7);
     });
+
+    test('lets the worker set it when nothing does, and 0 turns it '
+        'off', () async {
+      expect(await limitOf(), 65536);
+      expect(await limitOf(env: {'HTTP_MAX_CONCURRENCY': '0'}), isNull);
+      expect(
+        await limitOf(concurrency: const HandlerConcurrency.off()),
+        isNull,
+      );
+    });
   });
 
   test('with several processes the option wins over a value of the '

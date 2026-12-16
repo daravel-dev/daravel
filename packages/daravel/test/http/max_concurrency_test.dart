@@ -757,14 +757,54 @@ void main() {
     ServeOptions from(Map<String, String> values) =>
         ServeOptions.fromEnv(Env.fromMap(values));
 
-    test('reads HTTP_MAX_CONCURRENCY, 0 or unset meaning no limit', () {
-      expect(from(const {}).maxConcurrency, isNull);
+    test('reads a number of HTTP_MAX_CONCURRENCY, 0 meaning no limit', () {
       expect(from(const {'HTTP_MAX_CONCURRENCY': '0'}).maxConcurrency, isNull);
+      expect(from(const {'HTTP_MAX_CONCURRENCY': '0'}).concurrency, isNull);
       expect(from(const {'HTTP_MAX_CONCURRENCY': '16'}).maxConcurrency, 16);
+      expect(from(const {'HTTP_MAX_CONCURRENCY': '16'}).concurrency, isNull);
     });
 
-    test('no default in production', () {
-      expect(from(const {'APP_ENV': 'production'}).maxConcurrency, isNull);
+    test('unset or empty, the worker sets its limit, in every '
+        'environment', () {
+      for (final values in const [
+        <String, String>{},
+        {'APP_ENV': 'production'},
+        {'APP_ENV': 'local'},
+        {'HTTP_MAX_CONCURRENCY': ''},
+        {'HTTP_MAX_CONCURRENCY': '  '},
+      ]) {
+        final options = from(values);
+        expect(
+          options.concurrency,
+          const HandlerConcurrency.auto(),
+          reason: '$values',
+        );
+        expect(options.maxConcurrency, isNull, reason: '$values');
+      }
+    });
+
+    test('the constructor sets no limit', () {
+      const options = ServeOptions();
+      expect(options.concurrency, isNull);
+      expect(options.maxConcurrency, isNull);
+    });
+
+    test('names every form when it can read none', () {
+      for (final value in ['none', 'null', '16k', '1.5', 'automatic']) {
+        expect(
+          () => from({'HTTP_MAX_CONCURRENCY': value}),
+          throwsA(
+            isA<ArgumentError>()
+                .having((e) => e.name, 'name', 'HTTP_MAX_CONCURRENCY')
+                .having(
+                  (e) => '${e.message}',
+                  'message',
+                  allOf(contains('0 or off'), contains('auto:MIN-MAX')),
+                ),
+          ),
+          reason: value,
+        );
+      }
     });
 
     test('refuses a negative HTTP_MAX_CONCURRENCY', () {
@@ -790,6 +830,10 @@ void main() {
         ServeOptions.fromEnv(env, maxConcurrency: 0).maxConcurrency,
         isNull,
       );
+      final none = Env.fromMap(const {});
+      expect(ServeOptions.fromEnv(none, maxConcurrency: 4).maxConcurrency, 4);
+      expect(ServeOptions.fromEnv(none, maxConcurrency: 4).concurrency, isNull);
+      expect(ServeOptions.fromEnv(none, maxConcurrency: 0).concurrency, isNull);
     });
   });
 }
