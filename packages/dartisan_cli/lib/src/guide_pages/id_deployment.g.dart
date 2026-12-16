@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/deployment.md`.
 const String pageIdDeployment =
-    r'''<!-- source: deployment.md sha256:721dc5db20e6 -->
+    r'''<!-- source: deployment.md sha256:cdcfe76b724b -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -496,6 +496,11 @@ tanpa batas ini. Di `/metrics`, `http_requests_in_flight` dan
 `http_request_duration_seconds` menghitung dan mengukur handler yang
 berjalan: request yang menunggu tidak termasuk di keduanya, sedangkan
 waktu di access log memuat waktu tunggu itu.
+`http_requests_waiting{worker="..."}` adalah jumlah request yang sedang
+menunggu giliran saat ini, dan `http_handler_limit{worker="..."}` adalah
+batas yang diterapkan worker (dengan `auto`, batas yang dipilihnya: 65536 selama
+tidak ada yang ditahan); worker
+tanpa batas tidak memiliki kedua series itu.
 
 ### Membiarkan worker memilih: `auto`
 

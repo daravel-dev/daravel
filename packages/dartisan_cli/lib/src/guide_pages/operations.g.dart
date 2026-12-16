@@ -174,7 +174,9 @@ server {
 ```
 
 `http_requests_in_flight{worker="..."}` shows whether the workers are
-evenly loaded.
+evenly loaded. Where `HTTP_MAX_CONCURRENCY` holds them at a limit, add
+`http_requests_waiting`: workers at the same limit can have lines of
+different length.
 
 ### Request ids and trace context
 
@@ -269,11 +271,13 @@ of every worker are merged.
 
 | Metric | Watch for |
 | :-- | :-- |
-| `http_request_duration_seconds` | p99 per route (`histogram_quantile(0.99, ...)`): the latency users feel |
+| `http_request_duration_seconds` | p99 per route (`histogram_quantile(0.99, ...)`): the latency users feel, without the wait for a handler turn (`http_requests_waiting`, where `HTTP_MAX_CONCURRENCY` limits a worker) |
 | `http_requests_shed_total{worker}` | any steady rate: the server is overloaded |
 | `http_response_write_failures_total{worker}` | any steady rate: responses that could not be written whole (a stream that does not match its declared length, a source that fails), each logged as `Failed to write response` |
 | `http_server_uncaught_errors_total{worker}` | anything above zero: an error nothing in the server caught, logged at `error` as `Uncaught error in the server's zone` with its stack trace (at most one line a second, which says how many more came since the last one); the server went on serving |
 | `http_requests_in_flight{worker}` | one worker much busier than the others: connection distribution (see above) |
+| `http_requests_waiting{worker}` | a number that stays above zero: requests wait for a handler turn (`HTTP_MAX_CONCURRENCY`). Expected under load with a limit; the time they wait is in the access log's time, not in `http_request_duration_seconds`, and they are not in `http_requests_in_flight` |
+| `http_handler_limit{worker}` | the limit each worker applies. With `HTTP_MAX_CONCURRENCY=auto` it is 65536 (or the upper bound you gave) while nothing is held back, and lower while handlers queue for the connections of a busy pool: near the size of that pool, plus the handlers that wait for something else. One that stays down means the database is at its limit, or the pool is too small |
 | `http_requests_total{status}` | the share of `5xx` |
 | `process_resident_memory_bytes` | steady growth over hours or days |
 | `db_statement_cache_misses_total{connection}` | on MySQL and MariaDB, a steady rate: a hot path uses more statements than a connection keeps (`DB_STATEMENT_CACHE_SIZE`); see [Database](database.md#prepared-statements-on-mysql-and-mariadb) before raising it |

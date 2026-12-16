@@ -464,7 +464,11 @@ not noticed: the handler still runs when its turn comes, as it would have
 without the limit. On `/metrics`, `http_requests_in_flight` and
 `http_request_duration_seconds` count and time the handlers that run:
 requests that wait are in neither, and the access log's time includes the
-wait.
+wait. `http_requests_waiting{worker="..."}` is the number that wait for a
+turn right now, and `http_handler_limit{worker="..."}` the limit the worker
+applies (with `auto`, the one it chose: 65536 while it holds nobody back); a
+worker without a limit has
+neither series.
 
 ### Letting the worker choose: `auto`
 
