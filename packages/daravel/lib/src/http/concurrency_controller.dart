@@ -146,8 +146,8 @@ final class ConcurrencyController {
   /// connection, which nobody knows before the handler runs) and every
   /// handler that waits with a turn needs of the pool, at the pace it hands
   /// out connections. Of the busy pools it is the shortest, over a window
-  /// the least, and of the last two windows the shorter, so that a burst is
-  /// none.
+  /// the fewest in line and the fewest that wait (each on its own), and of
+  /// the last two windows the shorter, so that a burst is none.
   ///
   /// Zero without a limit in effect, where the handlers measure that wait
   /// themselves, and when no pool is busy.

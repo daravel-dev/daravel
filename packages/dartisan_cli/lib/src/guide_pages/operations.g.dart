@@ -143,6 +143,7 @@ time out together. Two per-worker limits refuse the excess with `503` and
 most that many requests at once and the others wait their turn, which
 keeps a worker with many connections fast. Try 16 for a worker that mostly
 waits on its own database, or `auto`, which lets each worker set the number
+and leaves out the handlers that run query after query
 ([Handler concurrency](deployment.md#handler-concurrency)).
 
 A steady stream of refusals (`http_requests_shed_total`) means the server

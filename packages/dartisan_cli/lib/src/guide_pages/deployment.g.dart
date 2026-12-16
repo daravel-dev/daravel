@@ -486,22 +486,24 @@ handlers wait for a connection, and decides every 50 ms.
   second. Before that it doubles when requests waited for a turn at every
   look and the pool had no queue for a moment.
 - **A handler that runs query after query goes on without a turn.** One that
-  was given a connection 100 times, as an export is, would keep its turn for
-  long. It gives it up to the next in line, and what it waits for from then
+  was given a connection 100 times (for a query, or for a whole
+  transaction), as an export is, would keep its turn for long. It gives it up to the next in line, and what it waits for from then
   on no longer brings the limit down.
-- **The line by itself is no reason to refuse a request.** With a number, the time in line counts as queue delay. Under a limit the worker
-  chose itself it counts how long a query would wait for a connection if
-  everybody in line had been let in, so [load shedding](#load-shedding)
-  starts about where it does without a limit: a request with many queries
-  waits longer in line than any of them would. The worker counts everybody
-  in line as if they wanted a connection: where many of them run no query,
-  it refuses requests that would be answered without a limit. At an upper
-  bound of your own the time in line counts, as with a number.
+- **The time in line alone refuses nobody.** With a number, it counts as
+  queue delay. Under a limit the worker chose itself, what counts is how
+  long a query would wait for a connection if everybody in line had been let
+  in, so [load shedding](#load-shedding) starts about where it does without
+  a limit: a request with many queries waits longer in line than any of them
+  would. The worker counts everybody in line as if they wanted a connection:
+  where many of them run no query, it can refuse requests that would be
+  answered without a limit. At an upper bound of your own the time in line
+  counts, as with a number.
 
 So a worker that waits on other services, on slow queries or on a database
 that does not answer runs as it does without a limit, and so does one that
 uses SQLite or no database: a pool that hardly hands out connections is no
-reason to hold a request back. How late the event loop is plays no part.
+reason to hold a request back. Slow handlers can delay others only where a
+busy pool has brought the limit down already. How late the event loop is plays no part.
 
 With a limit in effect it is between 4 and 65 536, and
 `HTTP_MAX_CONCURRENCY=auto:8-64` sets bounds of your own: the upper one is
@@ -526,8 +528,9 @@ and 12 seconds a run, runs of 16 and of `auto` taken in turns:
 | a page with 60 queries, 400 connections | 99.9% refused | 256, 256 | 228, 226 |
 | a page with 200 queries, 64 connections | 76% refused | 84, 83 | 81, 82 |
 
-The pages of 60 and 200 queries were measured later, in runs of 15 seconds
-that were not taken in turns. On the Chirper reads and the page of 20
+The pages of 60 and 200 queries were measured later, in runs of 15 seconds;
+the 16 of both and the page of 60 without a limit come from a build before
+the last change to what `auto` counts as queue delay. On the Chirper reads and the page of 20
 queries `auto` brought the limit down to 12 once (52 with the pool of 50)
 and it stayed there for the rest of the run. Over 60 seconds it answered 2 037 a
 second at 400 connections, next to 2 051 with 16: a load starts without a
@@ -570,8 +573,8 @@ What to know before you use it:
 - **Exports get a larger share of the pool than without a limit.** They go
   on without a turn and ask for connections as often as they like, while the
   limit keeps the number of the others small. Next to 64 connections on the
-  Chirper reads, 20 exports took 8.6 seconds each, 17.2 without a limit, and
-  the reads lost a fifth. Put long exports in a queued job, whose worker has
+  Chirper reads, 20 exports took 8.6 seconds (the median), 17.2 without a
+  limit, and the reads lost a fifth. Put long exports in a queued job, whose worker has
   a pool of its own.
 - **A page with more than about 100 queries gains little**: its handler
   gives up its turn before it is done, so many of them are at work at once,
@@ -587,13 +590,13 @@ What to know before you use it:
   late answer.
 - **Slow handlers beside a busy database make the limit move.** In the last
   two rows it came and went, because the slow handlers fill it and the line
-  then has to be let in. They waited in that line too: its median
-  went from 2.0 to 2.2 seconds. The worker's memory was 53 to 123 MiB, and
+  then has to be let in. They waited in that line too: the median of the
+  whole request went from 2.0 to 2.2 seconds. The worker's memory was 53 to 123 MiB, and
   64 to 92 MiB without a limit.
 - **A load in bursts starts without a limit each time**, when the worker had
-  nothing to do for a second in between. Five bursts of
-  400 clients with two requests each, 3 seconds apart, had medians of 103 to 190 ms, 87 to 173 ms with 16 and 133 to
-  287 ms without a limit.
+  nothing to do for a second in between. Five bursts of 400 clients with two
+  requests each, 3 seconds apart, had medians of 103 to 190 ms, 87 to 173 ms
+  with 16 and 133 to 287 ms without a limit.
 - **A database driver of your own** has to say when a query waits for a
   connection (`ConnectionWaits`), as those of PostgreSQL and MySQL do.
   Without it `auto` sees a worker that never waits, and sets no limit.
@@ -673,7 +676,8 @@ want.
   worker whose handlers wait on the database keeps every request in flight
   while it waits for one of `DB_POOL_SIZE` connections, and its event loop
   does not fall behind, so that queue is measured where it forms. As CoDel
-  does, the waits are read over 100 ms intervals. The pool has a standing
+  does, the waits are read over 100 ms intervals (what `auto` adds, over two
+  windows of 50 ms). The pool has a standing
   queue when even the shortest wait was over the limit in two intervals in a
   row, each with at least two waits. One query that got its connection
   sooner means there is no such queue. So does one slow checkout alone, such
