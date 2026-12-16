@@ -1,4 +1,4 @@
-<!-- source: deployment.md sha256:274d722f0b05 -->
+<!-- source: deployment.md sha256:58a95a6a51f9 -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -533,7 +533,8 @@ Jadi worker yang menunggu layanan lain, query yang lambat, atau database
 yang tidak menjawab berjalan seperti tanpa batas, begitu juga worker yang
 memakai SQLite atau tanpa database: pool yang jarang menyerahkan koneksi
 bukan alasan untuk menahan request. Handler lambat bisa menunda yang lain
-hanya bila sebuah pool yang sibuk sudah menurunkan batasnya. Keterlambatan event loop tidak ikut
+bila sebuah pool yang sibuk sudah menurunkan batasnya, atau bila handler itu
+memenuhi batas atas pilihan Anda. Keterlambatan event loop tidak ikut
 menentukan.
 
 Saat berlaku, batas berada di antara 4 dan 65 536, dan
@@ -545,7 +546,8 @@ per menit, ketika batas sudah menjadi dua kali atau setengahnya. Di Dart:
 `ServeOptions(concurrency: HandlerConcurrency.auto())`.
 
 Diukur seperti di atas, dengan load shedding pada default production 500 ms
-dan 12 detik per pengujian, pengujian `16` dan `auto` secara bergantian:
+dan, selain halaman 60 dan 200 query, 12 detik per pengujian, pengujian `16`
+dan `auto` secara bergantian:
 
 | beban, request per detik | `HTTP_MAX_CONCURRENCY=16` | `auto` | tanpa batas |
 | --- | --- | --- | --- |
@@ -596,7 +598,7 @@ Yang perlu diketahui sebelum memakainya:
   tetap cepat saat database-nya berbeban penuh, atau layani request itu dari
   worker tersendiri.
 - **Ekspor yang mulai bersamaan menahan yang lain sampai masing-masing
-  menjalankan 100 query pertamanya.** Itulah 62 dan 110 ms di atas, ketika
+  menjalankan 100 query pertamanya** (tepatnya: diberi 100 koneksi). Itulah 62 dan 110 ms di atas, ketika
   20 ekspor mulai serempak tiap 3,4 sampai 4,1 detik. Dengan 40 ekspor, p99
   request cepat 166 ms dan yang terlama 286 ms (1,3 dan 15 ms tanpa batas).
   Penantian itu bertambah-tambah: di samping ekspor, handler lambat, dan
@@ -605,11 +607,11 @@ Yang perlu diketahui sebelum memakainya:
 - **Ekspor mendapat bagian pool yang lebih besar daripada tanpa batas.**
   Ekspor berjalan tanpa giliran dan meminta koneksi sesering yang
   dimauinya, sedangkan batas menjaga jumlah yang lain tetap kecil. Di samping
-  64 koneksi pada bacaan Chirper, 20 ekspor selesai dalam 8,6 detik (median),
+  64 koneksi pada bacaan Chirper, ekspor dari 20 klien selesai dalam 8,6 detik (median),
   17,2 tanpa batas, dan bacaannya turun seperlima. Pindahkan ekspor yang panjang
   ke queued job, yang worker-nya punya pool sendiri.
-- **Halaman dengan lebih dari sekitar 100 query hampir tidak mendapat
-  manfaat**: handler-nya menyerahkan giliran sebelum selesai, sehingga
+- **Halaman yang memakai lebih dari sekitar 100 koneksi hampir tidak
+  mendapat manfaat**: handler-nya menyerahkan giliran sebelum selesai, sehingga
   banyak yang bekerja sekaligus, seperti tanpa batas.
 - **Request yang lama melebihi kemampuan worker tetap berakhir dengan
   penolakan atau timeout**, lebih lambat daripada dengan sebuah angka. Dengan
@@ -717,7 +719,8 @@ awal saat burst: set bila itu pertukaran yang Anda inginkan.
   yang handler-nya menunggu database menahan setiap request in-flight selagi menunggu salah satu dari `DB_POOL_SIZE` koneksi,
   dan event loop-nya tidak tertinggal, jadi antrean itu diukur di tempat ia
   terbentuk. Seperti CoDel, waktu tunggu dibaca per interval 100 ms (yang
-  ditambahkan `auto`, dalam dua jendela 50 ms). Pool
+  ditambahkan `auto` bukan waktu tunggu terukur dan punya aturan sendiri: dua
+  jendela masing-masing sedikitnya 50 ms). Pool
   punya antrean yang menetap bila waktu tunggu terpendek pun di atas batas
   pada dua interval berturut-turut, masing-masing dengan sedikitnya dua
   waktu tunggu. Satu query yang mendapat koneksinya lebih cepat berarti

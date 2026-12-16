@@ -498,8 +498,9 @@ handlers wait for a connection, and decides every 50 ms.
 So a worker that waits on other services, on slow queries or on a database
 that does not answer runs as it does without a limit, and so does one that
 uses SQLite or no database: a pool that hardly hands out connections is no
-reason to hold a request back. Slow handlers can delay others only where a
-busy pool has brought the limit down already. How late the event loop is plays no part.
+reason to hold a request back. Slow handlers can delay others where a busy
+pool has brought the limit down already, or where they fill an upper bound
+of your own. How late the event loop is plays no part.
 
 With a limit in effect it is between 4 and 65 536, and
 `HTTP_MAX_CONCURRENCY=auto:8-64` sets bounds of your own: the upper one is
@@ -510,7 +511,8 @@ limit has doubled or halved. In Dart it is
 `ServeOptions(concurrency: HandlerConcurrency.auto())`.
 
 Measured as above, with load shedding at its production default of 500 ms
-and 12 seconds a run, runs of 16 and of `auto` taken in turns:
+and, but for the pages of 60 and 200 queries, 12 seconds a run, runs of 16
+and of `auto` taken in turns:
 
 | load, requests a second | `HTTP_MAX_CONCURRENCY=16` | `auto` | no limit |
 | --- | --- | --- | --- |
@@ -560,7 +562,7 @@ What to know before you use it:
   while its database is at full load, or serve them from workers of their
   own.
 - **Exports that start together hold the others back until each has run its
-  first 100 queries.** Those are the 62 and the 110 ms above, where 20
+  first 100 queries** (connections given, to be exact). Those are the 62 and the 110 ms above, where 20
   started at once every 3.4 to 4.1 seconds. With 40 of them, the p99 of the
   quick requests was 166 ms and the longest took 286 ms (1.3 and 15 ms
   without a limit). The waits add up: beside exports, slow handlers and
@@ -569,11 +571,11 @@ What to know before you use it:
 - **Exports get a larger share of the pool than without a limit.** They go
   on without a turn and ask for connections as often as they like, while the
   limit keeps the number of the others small. Next to 64 connections on the
-  Chirper reads, 20 exports took 8.6 seconds (the median), 17.2 without a
+  Chirper reads, the exports of 20 clients took 8.6 seconds (the median), 17.2 without a
   limit, and the reads lost a fifth. Put long exports in a queued job, whose worker has
   a pool of its own.
-- **A page with more than about 100 queries gains little**: its handler
-  gives up its turn before it is done, so many of them are at work at once,
+- **A page that takes more than about 100 connections gains little**: its
+  handler gives up its turn before it is done, so many of them are at work at once,
   as without a limit.
 - **More requests than the worker can answer, for long, still end in
   refusals or timeouts**, later than with a number. With 3 500 Chirper reads
@@ -672,8 +674,8 @@ want.
   worker whose handlers wait on the database keeps every request in flight
   while it waits for one of `DB_POOL_SIZE` connections, and its event loop
   does not fall behind, so that queue is measured where it forms. As CoDel
-  does, the waits are read over 100 ms intervals (what `auto` adds, over two
-  windows of 50 ms). The pool has a standing
+  does, the waits are read over 100 ms intervals (what `auto` adds is no
+  measured wait and has rules of its own: two windows of 50 ms or more). The pool has a standing
   queue when even the shortest wait was over the limit in two intervals in a
   row, each with at least two waits. One query that got its connection
   sooner means there is no such queue. So does one slow checkout alone, such
