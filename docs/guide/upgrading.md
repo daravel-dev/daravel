@@ -11,6 +11,40 @@ them no longer starts. 1.29 requires Dart 3.14 or later, as 1.28 does. An
 application still on 1.27 does [Upgrading to 1.28](#upgrading-to-128)
 below first.
 
+## Before you deploy
+
+These changes of default behaviour reach a production server, or its tests,
+without a change to your code. Check each before the first deploy; the
+numbers are those of the checklist below.
+
+- `APP_KEY`: a production server without one no longer starts (item 1).
+- An HS256 JWT guard whose secret is a placeholder of zero bytes no longer
+  boots (item 2).
+- Load shedding is on in production, unless `HTTP_MAX_QUEUE_DELAY` was
+  set: a worker whose event loop is more than 500 ms behind, or whose
+  queries wait that long for a database connection, answers `503` with
+  `Retry-After: 1` (item 3).
+- Each worker limits how many handlers it runs at once while they queue for
+  the connections of a busy PostgreSQL or MySQL pool
+  (`HTTP_MAX_CONCURRENCY`, new in 1.29, is `auto`). It then answers more
+  requests a second, but one that runs no query waits in the same line, and
+  the time in line is in neither `http_request_duration_seconds` nor
+  `http_requests_in_flight`: look at alerts and autoscaling built on those.
+  Set it to `0` to keep what 1.28 did
+  ([Also worth knowing](#also-worth-knowing)).
+- The `web` and `api` middleware groups, when the application has
+  registered them, run on every route of `withRouting(web:)` and
+  `withRouting(api:)` (item 4).
+- `whereLike(..., caseSensitive: true)` compares letter case on SQLite,
+  MySQL and MariaDB, where it ignored it (item 12).
+- A test whose `env` sets `DB_CONNECTION` and `DB_DATABASE` connects to
+  that server, where it ran on SQLite in memory (item 15).
+- A server told to stop waits for its requests, up to `SHUTDOWN_TIMEOUT`
+  (30 s): give whatever stops it a longer grace period
+  ([Also worth knowing](#also-worth-knowing)).
+- `daravel_teobiefy` sends compressed zstd frames; `TEOBIEFY_ZSTD=stored`
+  brings back those of 1.28 ([Also worth knowing](#also-worth-knowing)).
+
 ## Checklist
 
 ### 1. A production server needs an `APP_KEY`
@@ -324,11 +358,12 @@ uses the name (`ambiguous_import`): hide the package's name in that file or
 rename yours. Also:
 
 - `QueryBuilder` and `ModelQuery` have many new `or…` methods,
-  `whereNested`, `whereNotLike` and `orWhereNotLike`, and `ModelQuery` also
-  `whereNot`, `whereNotBetween`, `whereExists`, `whereNotExists`,
-  `whereJsonContains`, `whereJsonLength`, `whereAll`, `whereNone` and
-  `havingRaw`: an application extension on either type that declares a
-  member of one of these names is now shadowed by the class's own method.
+  `whereNested`, `whereNotLike` and `orWhereNotLike`, `QueryBuilder` also
+  `paginateJson`, and `ModelQuery` also `whereNot`, `whereNotBetween`,
+  `whereExists`, `whereNotExists`, `whereJsonContains`, `whereJsonLength`,
+  `whereAll`, `whereNone` and `havingRaw`: an application extension on
+  either type that declares a member of one of these names is now shadowed
+  by the class's own method.
 - A model with `InteractsWithMedia` that declares an instance member named
   `addMediaFromUrl`, `addMediaFromStream`, `addMediaFromBase64` or
   `addMediaFromPresignedUpload` with another signature no longer compiles.
@@ -411,6 +446,24 @@ application sees" ([Versioning](releases.md#versioning)).
   `HTTP_MAX_HEADER_LINE_BYTES` and `HTTP_MAX_HEADERS` are now applied; the
   workers used the default limits, whatever these said. A server that set
   a stricter limit starts answering `431` to the requests over it.
+- `HTTP_MAX_CONCURRENCY` (`serve --max-concurrency`) is new, and `auto`
+  when it is not set: while the handlers of a worker queue for the
+  connections of a busy PostgreSQL or MySQL pool, it runs about as many as
+  the pool can serve and the other requests wait their turn in the order
+  they arrived. In the Chirper reads with 400 connections a worker answered
+  2 008 to 2 015 requests a second, and 1 305 without it. What it costs: a
+  request that runs no query waits in that line too (206 ms in the middle
+  of that load, 2.5 ms without), and exports of hundreds of queries get a
+  larger share of the pool than the reads beside them. Metrics: the time in
+  line is not in `http_request_duration_seconds` and the requests in line
+  are not in `http_requests_in_flight`, so add `http_requests_waiting` to
+  the dashboards, alerts and autoscaling that use them;
+  `HTTP_REQUEST_TIMEOUT` starts after the wait. The handlers of a server
+  that waits on other services, has no database or uses SQLite run as
+  before. Set
+  `0` or `off` to turn it off, or a number to fix the limit;
+  `HTTP_MAX_QUEUE_DELAY` then counts the time in line as well
+  ([Handler concurrency](deployment.md#handler-concurrency)).
 
 ## Upgrading to 1.28
 
