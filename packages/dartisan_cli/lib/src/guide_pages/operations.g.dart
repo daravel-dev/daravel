@@ -144,7 +144,7 @@ most that many requests at once and the others wait their turn, which
 keeps a worker with many connections fast. Try 16 for a worker that mostly
 waits on its own database, or `auto`, which lets each worker set the number
 and no longer counts a handler that was given 100 connections, except
-toward an upper bound of your own
+toward its upper bound
 ([Handler concurrency](deployment.md#handler-concurrency)).
 
 A steady stream of refusals (`http_requests_shed_total`) means the server

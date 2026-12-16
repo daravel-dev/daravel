@@ -1,4 +1,4 @@
-<!-- source: deployment.md sha256:8e9ac673bd46 -->
+<!-- source: deployment.md sha256:721dc5db20e6 -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -547,7 +547,8 @@ per menit, ketika batas sudah menjadi dua kali atau setengahnya. Di Dart:
 
 Diukur seperti di atas, dengan load shedding pada default production 500 ms
 dan 12 detik per pengujian, pengujian `16` dan `auto` secara bergantian.
-Halaman 60 dan 200 query dikecualikan dari keduanya (di bawah tabel):
+Halaman 60 dan 200 query dikecualikan dari keduanya (di bawah tabel), dan
+pool 50 diukur tanpa `16`:
 
 | beban, request per detik | `HTTP_MAX_CONCURRENCY=16` | `auto` | tanpa batas |
 | --- | --- | --- | --- |
