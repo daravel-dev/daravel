@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/deployment.md`.
 const String pageIdDeployment =
-    r'''<!-- source: deployment.md sha256:d92e6f0928b0 -->
+    r'''<!-- source: deployment.md sha256:b8d4272cfe04 -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -521,14 +521,17 @@ handler yang menunggu koneksi, dan memutuskan tiap 50 ms.
   Handler yang sudah 100 kali diberi koneksi, seperti ekspor, akan memegang
   gilirannya lama. Giliran itu diserahkan ke antrean terdepan, dan sejak itu
   apa yang ditunggunya tidak lagi menurunkan batas.
-- **Antrean tidak menolak request yang tanpa batas akan dijawab.** Dengan
+- **Antrean itu sendiri bukan alasan untuk menolak request.** Dengan
   sebuah angka, lama menunggu giliran dihitung sebagai queue delay. Pada
   batas yang dipilih worker sendiri, yang dihitung adalah berapa lama sebuah
   query akan menunggu koneksi seandainya semua yang mengantre sudah masuk,
   sehingga [load shedding](#load-shedding) mulai kira-kira di titik yang
   sama seperti tanpa batas: request dengan banyak query mengantre lebih lama
-  daripada penantian satu query mana pun. Pada batas atas pilihan Anda, lama
-  menunggu giliran tetap dihitung, seperti dengan sebuah angka.
+  daripada penantian satu query mana pun. Worker menghitung semua yang
+  mengantre seolah membutuhkan koneksi: bila banyak di antaranya tidak
+  menjalankan query, worker menolak request yang tanpa batas akan dijawab.
+  Pada batas atas pilihan Anda, lama menunggu giliran tetap dihitung,
+  seperti dengan sebuah angka.
 
 Jadi worker yang menunggu layanan lain, query yang lambat, atau database
 yang tidak menjawab berjalan seperti tanpa batas, begitu juga worker yang
@@ -559,8 +562,10 @@ dan 12 detik per pengujian, pengujian `16` dan `auto` secara bergantian:
 | halaman dengan 60 query, 400 koneksi | 99,9% ditolak | 256, 256 | 228, 226 |
 | halaman dengan 200 query, 64 koneksi | 76% ditolak | 84, 83 | 81, 82 |
 
-Dengan `auto` batas turun satu kali ke 12 (52 dengan pool 50) dan bertahan
-di situ sampai pengujian selesai. Selama 60 detik hasilnya 2 037 per detik
+Halaman dengan 60 dan 200 query diukur belakangan, 15 detik per pengujian
+dan tidak secara bergantian. Pada bacaan Chirper dan halaman 20 query,
+`auto` menurunkan batas satu kali ke 12 (52 dengan pool 50) dan batas itu
+bertahan sampai pengujian selesai. Selama 60 detik hasilnya 2 037 per detik
 pada 400 koneksi, di samping 2 051 dengan 16: beban dimulai tanpa batas, dan
 awal itu lebih ringan bobotnya pada pengujian yang lebih lama. Memori worker
 pada 400 koneksi bacaan Chirper 49 sampai 50 MiB, sama seperti dengan 16
@@ -595,6 +600,9 @@ Yang perlu diketahui sebelum memakainya:
   menjalankan 100 query pertamanya.** Itulah 62 dan 110 ms di atas, ketika
   20 ekspor mulai serempak tiap 3,4 sampai 4,1 detik. Dengan 40 ekspor, p99
   request cepat 166 ms dan yang terlama 286 ms (1,3 dan 15 ms tanpa batas).
+  Penantian itu bertambah-tambah: di samping ekspor, handler lambat, dan
+  halaman berat sekaligus, request cepat bisa mengantre lebih lama daripada
+  di samping salah satunya saja.
 - **Ekspor mendapat bagian pool yang lebih besar daripada tanpa batas.**
   Ekspor berjalan tanpa giliran dan meminta koneksi sesering yang
   dimauinya, sedangkan batas menjaga jumlah yang lain tetap kecil. Di samping
@@ -704,7 +712,9 @@ awal saat burst: set bila itu pertukaran yang Anda inginkan.
   pun). Inilah batas yang bisa melihat pekerjaan yang berat di CPU atau
   SQLite, yang tidak terlihat oleh batas in-flight. Ia juga menolak selama
   query menunggu selama itu untuk koneksi database dari pool (PostgreSQL,
-  MySQL, MariaDB): worker yang handler-nya menunggu database menahan setiap
+  MySQL, MariaDB), atau akan menunggu selama itu seandainya tidak ada yang
+  ditahan di antrean oleh
+  [`HTTP_MAX_CONCURRENCY=auto`](#membiarkan-worker-memilih-auto): worker yang handler-nya menunggu database menahan setiap
   request in-flight selagi menunggu salah satu dari `DB_POOL_SIZE` koneksi,
   dan event loop-nya tidak tertinggal, jadi antrean itu diukur di tempat ia
   terbentuk. Seperti CoDel, waktu tunggu dibaca per interval 100 ms. Pool

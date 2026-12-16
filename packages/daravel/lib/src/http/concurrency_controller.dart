@@ -142,10 +142,12 @@ final class ConcurrencyController {
   int get decreases => _decreases;
 
   /// How long a query would wait for a connection, in microseconds, if the
-  /// limit held nobody back: what everybody in line and every handler that
-  /// waits needs of the pool, at the pace it hands out connections. Of the
-  /// busy pools it is the shortest, over a window the least, and of the
-  /// last two windows the shorter, so that a burst is none.
+  /// limit held nobody back: what everybody in line (also who needs no
+  /// connection, which nobody knows before the handler runs) and every
+  /// handler that waits with a turn needs of the pool, at the pace it hands
+  /// out connections. Of the busy pools it is the shortest, over a window
+  /// the least, and of the last two windows the shorter, so that a burst is
+  /// none.
   ///
   /// Zero without a limit in effect, where the handlers measure that wait
   /// themselves, and when no pool is busy.

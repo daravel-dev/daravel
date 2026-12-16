@@ -485,13 +485,14 @@ handlers wait for a connection, and decides every 50 ms.
   was given a connection 100 times, as an export is, would keep its turn for
   long. It gives it up to the next in line, and what it waits for from then
   on no longer brings the limit down.
-- **The line refuses nobody that would be answered without it.** With a
-  number, the time in line counts as queue delay. Under a limit the worker
+- **The line by itself is no reason to refuse a request.** With a number, the time in line counts as queue delay. Under a limit the worker
   chose itself it counts how long a query would wait for a connection if
   everybody in line had been let in, so [load shedding](#load-shedding)
   starts about where it does without a limit: a request with many queries
-  waits longer in line than any of them would. At an upper bound of your own
-  the time in line counts, as with a number.
+  waits longer in line than any of them would. The worker counts everybody
+  in line as if they wanted a connection: where many of them run no query,
+  it refuses requests that would be answered without a limit. At an upper
+  bound of your own the time in line counts, as with a number.
 
 So a worker that waits on other services, on slow queries or on a database
 that does not answer runs as it does without a limit, and so does one that
@@ -521,8 +522,10 @@ and 12 seconds a run, runs of 16 and of `auto` taken in turns:
 | a page with 60 queries, 400 connections | 99.9% refused | 256, 256 | 228, 226 |
 | a page with 200 queries, 64 connections | 76% refused | 84, 83 | 81, 82 |
 
-With `auto` the limit came down to 12 once (52 with the pool of 50) and
-stayed there for the rest of the run. Over 60 seconds it answered 2 037 a
+The pages of 60 and 200 queries were measured later, in runs of 15 seconds
+that were not taken in turns. On the Chirper reads and the page of 20
+queries `auto` brought the limit down to 12 once (52 with the pool of 50)
+and it stayed there for the rest of the run. Over 60 seconds it answered 2 037 a
 second at 400 connections, next to 2 051 with 16: a load starts without a
 limit, and that start weighs less in a longer run. The worker's memory at
 400 connections on the Chirper reads was 49 to 50 MiB, as with 16 (84 MiB
@@ -555,8 +558,11 @@ What to know before you use it:
   own.
 - **Exports that start together hold the others back until each has run its
   first 100 queries.** Those are the 62 and the 110 ms above, where 20
-  started at once every 3.4 to 4.1 seconds. With 40 of them, the p99 of the quick requests was
-  166 ms and the longest took 286 ms (1.3 and 15 ms without a limit).
+  started at once every 3.4 to 4.1 seconds. With 40 of them, the p99 of the
+  quick requests was 166 ms and the longest took 286 ms (1.3 and 15 ms
+  without a limit). The waits add up: beside exports, slow handlers and
+  heavy pages at once, a quick request can be in line for longer than any
+  of them alone would keep it there.
 - **Exports get a larger share of the pool than without a limit.** They go
   on without a turn and ask for connections as often as they like, while the
   limit keeps the number of the others small. Next to 64 connections on the
@@ -657,7 +663,9 @@ want.
   in the bursts above (the burst of 200 took about 1.3 s to clear, and the
   default refused none). This is the limit that sees CPU-bound or SQLite
   work, which the in-flight limit cannot. It also refuses while queries wait
-  that long for a pooled database connection (PostgreSQL, MySQL, MariaDB): a
+  that long for a pooled database connection (PostgreSQL, MySQL, MariaDB),
+  or would if nobody were kept in line by
+  [`HTTP_MAX_CONCURRENCY=auto`](#letting-the-worker-choose-auto): a
   worker whose handlers wait on the database keeps every request in flight
   while it waits for one of `DB_POOL_SIZE` connections, and its event loop
   does not fall behind, so that queue is measured where it forms. As CoDel
