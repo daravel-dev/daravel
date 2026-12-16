@@ -693,6 +693,18 @@ final class AppMetrics {
       'Requests refused with 503 by load shedding '
           '(HTTP_MAX_IN_FLIGHT, HTTP_MAX_QUEUE_DELAY), by worker isolate.',
     );
+    handlerLimit = registry.gauge(
+      'http_handler_limit',
+      'The limit on the handlers a worker runs at once '
+          '(HTTP_MAX_CONCURRENCY), by worker isolate. With auto, handlers '
+          'that were given 100 database connections are not counted. No '
+          'series without a limit.',
+    );
+    waiting = registry.gauge(
+      'http_requests_waiting',
+      'Requests waiting for a handler turn (HTTP_MAX_CONCURRENCY), by '
+          'worker isolate. No series without a limit.',
+    );
     writeFailures = registry.counter(
       'http_response_write_failures_total',
       'Responses that could not be written whole (a body that did not '
@@ -863,6 +875,12 @@ final class AppMetrics {
   /// Requests shed under load.
   late final Counter shed;
 
+  /// The handler limit of each worker that has one.
+  late final Gauge handlerLimit;
+
+  /// Requests waiting for a handler turn, by worker.
+  late final Gauge waiting;
+
   /// Responses that could not be written whole.
   late final Counter writeFailures;
 
@@ -948,6 +966,15 @@ final class AppMetrics {
 
   /// Counts one request refused by load shedding on this worker.
   void recordShed() => shed._incKey(_workerKey);
+
+  /// Shows [limit] as the handler limit this worker applies.
+  void recordHandlerLimit(int limit) =>
+      handlerLimit.set(limit.toDouble(), {'worker': _worker});
+
+  /// Adds [change] to the requests of this worker that wait for a
+  /// handler turn (0 shows the series before the first one waits).
+  void recordWaiting(int change) =>
+      waiting._incKey(_workerKey, change.toDouble());
 
   /// Counts one response this worker could not write whole.
   void recordWriteFailure() => writeFailures._incKey(_workerKey);

@@ -1,4 +1,4 @@
-<!-- source: operations.md sha256:1c84ea838460 -->
+<!-- source: operations.md sha256:25d339c23e5f -->
 # Operasional
 
 Menjalankan Daravel di bawah trafik nyata: berapa isolate, berapa koneksi
@@ -180,7 +180,9 @@ server {
 ```
 
 `http_requests_in_flight{worker="..."}` menunjukkan apakah beban para worker
-merata.
+merata. Bila `HTTP_MAX_CONCURRENCY` menahan mereka di sebuah batas, tambahkan
+`http_requests_waiting`: worker dengan batas yang sama bisa punya antrean yang
+berbeda panjangnya.
 
 ### Request id dan trace context
 
@@ -279,11 +281,13 @@ setiap worker digabungkan.
 
 | Metrik | Perhatikan |
 | :-- | :-- |
-| `http_request_duration_seconds` | p99 per route (`histogram_quantile(0.99, ...)`): latensi yang dirasakan user |
+| `http_request_duration_seconds` | p99 per route (`histogram_quantile(0.99, ...)`): latensi yang dirasakan user, tanpa waktu menunggu giliran handler (`http_requests_waiting`, bila `HTTP_MAX_CONCURRENCY` membatasi worker) |
 | `http_requests_shed_total{worker}` | laju yang terus-menerus: server kelebihan beban |
 | `http_response_write_failures_total{worker}` | laju yang terus-menerus: response yang tidak dapat ditulis utuh (stream yang tidak sesuai dengan panjang yang dideklarasikannya, sumber yang gagal), masing-masing dicatat sebagai `Failed to write response` |
 | `http_server_uncaught_errors_total{worker}` | nilai apa pun di atas nol: error yang tidak ditangkap oleh apa pun di dalam server, dicatat pada level `error` sebagai `Uncaught error in the server's zone` beserta stack trace-nya (paling banyak satu baris per detik, yang menyebutkan berapa banyak lagi yang datang sejak baris terakhir); server tetap melayani |
 | `http_requests_in_flight{worker}` | satu worker jauh lebih sibuk daripada yang lain: distribusi koneksi (lihat di atas) |
+| `http_requests_waiting{worker}` | nilai yang terus di atas nol: request menunggu giliran handler (`HTTP_MAX_CONCURRENCY`). Wajar saat beban tinggi dengan batas; waktu tunggunya masuk ke waktu di access log, bukan ke `http_request_duration_seconds`, dan request itu tidak terhitung di `http_requests_in_flight` |
+| `http_handler_limit{worker}` | batas yang diterapkan tiap worker. Dengan `HTTP_MAX_CONCURRENCY=auto` nilainya 65536 (atau batas atas yang Anda berikan) selama tidak ada yang ditahan, dan lebih rendah selama handler mengantre untuk koneksi pool yang sibuk: mendekati ukuran pool itu, ditambah handler yang menunggu hal lain. Nilai yang bertahan rendah berarti database sudah di batasnya, atau pool terlalu kecil |
 | `http_requests_total{status}` | porsi `5xx` |
 | `process_resident_memory_bytes` | pertumbuhan terus-menerus selama berjam-jam atau berhari-hari |
 | `db_statement_cache_misses_total{connection}` | di MySQL dan MariaDB, laju yang terus-menerus: hot path memakai lebih banyak statement daripada yang disimpan koneksi (`DB_STATEMENT_CACHE_SIZE`); baca [Database](database.md#prepared-statement-di-mysql-dan-mariadb) sebelum menaikkannya |

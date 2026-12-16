@@ -2069,6 +2069,8 @@ final class Application {
       kernel: kernel,
       logger: logger,
       onShed: metrics.recordShed,
+      onHandlerLimit: metrics.recordHandlerLimit,
+      onWaiting: metrics.recordWaiting,
       onWriteFailure: metrics.recordWriteFailure,
       onUncaughtError: metrics.recordUncaughtError,
     );

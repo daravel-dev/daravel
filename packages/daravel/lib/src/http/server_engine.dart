@@ -645,6 +645,8 @@ final class ServerEngine {
     this.onShed,
     this.onWriteFailure,
     this.onUncaughtError,
+    this.onHandlerLimit,
+    this.onWaiting,
   }) {
     options.concurrency?.checkBounds('options.concurrency');
   }
@@ -669,6 +671,17 @@ final class ServerEngine {
   /// Called for every request refused by load shedding (the application
   /// counts them in `http_requests_shed_total`).
   final void Function()? onShed;
+
+  /// Called with the handler limit this worker applies, once it listens
+  /// and whenever [HandlerConcurrency.auto] changes it (the application
+  /// shows it as `http_handler_limit`). Never called without a limit.
+  final void Function(int limit)? onHandlerLimit;
+
+  /// Called with 1 for every request that starts to wait for a handler
+  /// turn and with -1 when it gets one, and once with 0 when a worker
+  /// with a limit listens (the application shows the sum as
+  /// `http_requests_waiting`). Never called without a limit.
+  final void Function(int change)? onWaiting;
 
   /// Called for every response that could not be written whole (the
   /// application counts them in `http_response_write_failures_total`).
@@ -767,8 +780,12 @@ final class ServerEngine {
     (final controller?, _) => _HandlerGate(
       controller.limit,
       most: controller.max,
+      onWaiting: onWaiting,
     ),
-    (_, final int limit) when limit > 0 => _HandlerGate(limit),
+    (_, final int limit) when limit > 0 => _HandlerGate(
+      limit,
+      onWaiting: onWaiting,
+    ),
     _ => null,
   };
   final _Pools _pools = _Pools();
@@ -965,7 +982,7 @@ final class ServerEngine {
         _lagTimer = null;
         if (controller != null) {
           // A quiet worker starts over: the next load may be another one.
-          _gate!.limit = controller.reset();
+          _applyLimit(controller.reset());
           _pools.clear();
         }
       }
@@ -987,7 +1004,7 @@ final class ServerEngine {
     if (limit == before) {
       return;
     }
-    gate.limit = limit;
+    _applyLimit(limit);
     // The first change, and after that at most one line a minute, when
     // the limit has doubled or halved since the last line.
     final nowMs = DateTime.now().millisecondsSinceEpoch;
@@ -1003,6 +1020,12 @@ final class ServerEngine {
       'This worker now runs at most $limit handlers at once '
       '(HTTP_MAX_CONCURRENCY=${options.concurrency})',
     );
+  }
+
+  /// Sets the limit of [HandlerConcurrency.auto].
+  void _applyLimit(int limit) {
+    _gate!.limit = limit;
+    onHandlerLimit?.call(limit);
   }
 
   /// `HTTP_MAX_CONCURRENCY` as a log line names it.
@@ -1418,6 +1441,11 @@ final class ServerEngine {
     server.defaultResponseHeaders.clear();
     kernel.defaultTimeout = options.requestTimeout;
     _server = server;
+    final handlerGate = _gate;
+    if (handlerGate != null) {
+      onHandlerLimit?.call(handlerGate.limit);
+      onWaiting?.call(0);
+    }
     final address = server.address;
     _listenerAuthority = address.type == InternetAddressType.IPv6
         ? '[${address.host}]:${server.port}'
@@ -1794,7 +1822,7 @@ final class ServerEngine {
       if (_controller case final controller?) {
         // Nobody moves the limit from here on: the requests in line are
         // the last, and all start now.
-        _gate!.limit = controller.reset();
+        _applyLimit(controller.reset());
       }
       for (final subscription in _signals) {
         await subscription.cancel();
@@ -2431,7 +2459,10 @@ final class _Turn implements ConnectionWaits {
 /// [ServeOptions.maxConcurrency]: the handlers of at most [limit] requests
 /// run at once, and the others wait in the order they came.
 final class _HandlerGate {
-  _HandlerGate(this._limit, {this.most});
+  _HandlerGate(this._limit, {this.most, this.onWaiting});
+
+  /// Told of every request that joins the line (1) or leaves it (-1).
+  final void Function(int change)? onWaiting;
 
   int _limit;
 
@@ -2471,6 +2502,7 @@ final class _HandlerGate {
     while (_line.isNotEmpty && _hasTurn) {
       _running++;
       _line.removeFirst().$2.complete();
+      onWaiting?.call(-1);
     }
   }
 
@@ -2498,6 +2530,7 @@ final class _HandlerGate {
     }
     final turn = Completer<void>();
     _line.add((_clock.elapsedMicroseconds, turn));
+    onWaiting?.call(1);
     return turn.future;
   }
 
