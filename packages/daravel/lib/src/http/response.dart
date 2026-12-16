@@ -12,10 +12,11 @@ import '../foundation/shared_result.dart';
 import 'cookies.dart';
 import 'file_response.dart';
 import 'headers.dart';
-import 'json_stream.dart';
 import 'json_utf8_writer.dart';
 import 'realtime.dart';
 import 'request.dart';
+
+part 'json_stream.dart';
 
 /// Objects that know how to turn themselves into a [Response].
 abstract interface class Responsable {
