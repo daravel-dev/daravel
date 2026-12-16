@@ -1,4 +1,4 @@
-<!-- source: database.md sha256:f0a007696154 -->
+<!-- source: database.md sha256:4df1b75da55f -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -1482,6 +1482,21 @@ seperti `Cursor::encode()` dari Laravel, sehingga cursor yang diterbitkan
 salah satu framework bekerja di framework lainnya. Pakai
 `withQueryString()` atau `appends({...})` untuk mempertahankan parameter
 query tambahan.
+
+Untuk endpoint baca yang menyajikan kolom mentah, kembalikan
+`DB.table('users').orderBy('id').paginateJson(columns: ['id', 'name'])`.
+Respons JSON memuat data dan tautan yang sama dengan
+`select(...).paginate()` untuk kolom tersebut. Metode ini mengganti pilihan
+kolom pada salinan query dan mempertahankan filternya. Tentukan kolom yang
+boleh dibaca di kode aplikasi. Jangan meneruskan daftar kolom dari request
+secara langsung. Gunakan paginasi model bila respons bergantung pada
+atribut tersembunyi, cast, atau `toJson()` khusus.
+
+Sertakan minimal satu nama kolom biasa. Nama tabel boleh ditambahkan
+sebagai awalan. Wildcard, alias, ekspresi, dan union ditolak. SQLite bisa
+menulis nilai kolom ke JSON tanpa membuat map untuk setiap baris. Di dalam
+transaksi, saat nama kolom hasil berulang, atau pada driver lain, Daravel
+tetap memakai map seperti biasa.
 
 Key-key itu mengikuti `COMPAT_LARAVEL_VERSION`
 ([Koeksistensi dengan Laravel](laravel-coexistence.md#versi-laravel-yang-lebih-lama)),

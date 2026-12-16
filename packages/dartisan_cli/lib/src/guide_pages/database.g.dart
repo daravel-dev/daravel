@@ -1427,6 +1427,19 @@ simple pagination, and cursors encoded like Laravel's `Cursor::encode()` so
 a cursor issued by either framework works in the other. Use
 `withQueryString()` or `appends({...})` to keep extra query parameters.
 
+For a read endpoint that serves raw columns, return
+`DB.table('users').orderBy('id').paginateJson(columns: ['id', 'name'])`.
+This returns a JSON response with the same data and links as a matching
+`select(...).paginate()`. It replaces the selection on a copy of the query
+and keeps the filters. Choose the allowed columns in application code.
+Never pass the request's field list through directly. Use model pagination
+when the response depends on hidden attributes, casts or a custom `toJson()`.
+
+Supply at least one plain column name. Table qualifiers are allowed.
+Wildcards, aliases, expressions and unions are rejected. SQLite can encode
+the selected values without building a map for each row. Transactions,
+duplicate result labels and other drivers use the usual row maps.
+
 The keys follow `COMPAT_LARAVEL_VERSION`
 ([Laravel coexistence](laravel-coexistence.md#older-laravel-versions)), as
 each Laravel major writes them; a resource's `meta` follows with them:
