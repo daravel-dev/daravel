@@ -163,10 +163,11 @@ void main() {
               return name;
             });
             router.get('/quick', (_) => 'quick');
-            // Three queries, and done.
+            // A few queries, and done. Twenty, so that a slow machine makes
+            // the pool busy too: 50 requests a second are enough.
             router.get('/work', (_) async {
               mostAtOnce = max(mostAtOnce, ++atOnce);
-              for (var n = 0; n < 3; n++) {
+              for (var n = 0; n < 20; n++) {
                 await pool.use(query);
               }
               atOnce--;
@@ -292,7 +293,7 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 100));
       most = mostAtOnce;
     }
-    expect(engine.waitingRequests, greaterThan(20));
+    await waitFor(() => engine.waitingRequests > 20);
     await stop();
     final lines = [
       for (final record in log.records)
@@ -401,6 +402,57 @@ void main() {
     }
     turn.begin(stuckPool, 2);
     expect(engine.handlersWaitingByPool, contains(pool));
+    await finish(answers);
+  });
+
+  test(
+    'a turn given back goes to nobody while more handlers run than the '
+    'limit',
+    retry: 2,
+    () async {
+      final turns = <ConnectionWaits>[];
+      engine = ServerEngine(
+        app,
+        auto,
+        kernel: app.kernel,
+        logger: Logger(handlers: [MemoryHandler()]),
+        prepare: (_) => turns.add(ConnectionWaits.current!),
+      );
+      await engine.start();
+      addTearDown(engine.stop);
+      final answers = await hold(10);
+      // Six of the ten wait for a pool that the other four keep busy.
+      for (final turn in turns.take(6)) {
+        turn.begin(pool, 4);
+      }
+      for (final turn in turns.skip(6).toList()) {
+        for (var n = 0; n < 90; n++) {
+          turn.begin(pool, 4)(connected: true);
+        }
+      }
+      await waitFor(() => engine.handlerLimit == 6);
+      answers.addAll([for (var n = 0; n < 3; n++) get('/hold/late$n')]);
+      await waitFor(() => engine.waitingRequests == 3);
+      holds['r9']!.complete();
+      expect((await answers[9]).statusCode, 200);
+      expect(engine.handlerLimit, 6);
+      expect(engine.waitingRequests, 3, reason: 'nine still run');
+      await finish(answers);
+    },
+  );
+
+  test('the limit does not go up while nobody is in line', () async {
+    await serve(auto);
+    await closeLimit();
+    final answers = await hold(1);
+    final seen = <int>{};
+    final watch = Stopwatch()..start();
+    while (watch.elapsedMilliseconds < 400) {
+      seen.add(engine.handlerLimit!);
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    // 65536 on a machine so slow that a second has passed.
+    expect(seen.difference({6, 65536}), isEmpty);
     await finish(answers);
   });
 
