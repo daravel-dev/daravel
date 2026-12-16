@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/operations.md`.
 const String pageIdOperations =
-    r'''<!-- source: operations.md sha256:de456ed75977 -->
+    r'''<!-- source: operations.md sha256:5ea3acf0f7f9 -->
 # Operasional
 
 Menjalankan Daravel di bawah trafik nyata: berapa isolate, berapa koneksi
@@ -155,7 +155,8 @@ handler paling banyak sekian request sekaligus dan sisanya menunggu
 giliran, sehingga worker dengan banyak koneksi tetap cepat. Coba 16 untuk
 worker yang kebanyakan menunggu database-nya sendiri, atau `auto`, yang
 membuat tiap worker menentukan angkanya dan tidak lagi menghitung
-handler yang sudah diberi 100 koneksi
+handler yang sudah diberi 100 koneksi, kecuali terhadap batas atas pilihan
+Anda
 ([Konkurensi handler](deployment.md#konkurensi-handler)).
 
 Penolakan yang terus-menerus (`http_requests_shed_total`) berarti server

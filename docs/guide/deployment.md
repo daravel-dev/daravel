@@ -511,8 +511,8 @@ limit has doubled or halved. In Dart it is
 `ServeOptions(concurrency: HandlerConcurrency.auto())`.
 
 Measured as above, with load shedding at its production default of 500 ms
-and, but for the pages of 60 and 200 queries, 12 seconds a run, runs of 16
-and of `auto` taken in turns:
+and 12 seconds a run, runs of 16 and of `auto` taken in turns. The pages of
+60 and 200 queries are the exception to both (below the table):
 
 | load, requests a second | `HTTP_MAX_CONCURRENCY=16` | `auto` | no limit |
 | --- | --- | --- | --- |
@@ -562,7 +562,7 @@ What to know before you use it:
   while its database is at full load, or serve them from workers of their
   own.
 - **Exports that start together hold the others back until each has run its
-  first 100 queries** (connections given, to be exact). Those are the 62 and the 110 ms above, where 20
+  first 100 connections**, one for a query or for a whole transaction. Those are the 62 and the 110 ms above, where 20
   started at once every 3.4 to 4.1 seconds. With 40 of them, the p99 of the
   quick requests was 166 ms and the longest took 286 ms (1.3 and 15 ms
   without a limit). The waits add up: beside exports, slow handlers and

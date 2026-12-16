@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/deployment.md`.
 const String pageIdDeployment =
-    r'''<!-- source: deployment.md sha256:58a95a6a51f9 -->
+    r'''<!-- source: deployment.md sha256:8e9ac673bd46 -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -551,8 +551,8 @@ per menit, ketika batas sudah menjadi dua kali atau setengahnya. Di Dart:
 `ServeOptions(concurrency: HandlerConcurrency.auto())`.
 
 Diukur seperti di atas, dengan load shedding pada default production 500 ms
-dan, selain halaman 60 dan 200 query, 12 detik per pengujian, pengujian `16`
-dan `auto` secara bergantian:
+dan 12 detik per pengujian, pengujian `16` dan `auto` secara bergantian.
+Halaman 60 dan 200 query dikecualikan dari keduanya (di bawah tabel):
 
 | beban, request per detik | `HTTP_MAX_CONCURRENCY=16` | `auto` | tanpa batas |
 | --- | --- | --- | --- |
@@ -603,7 +603,8 @@ Yang perlu diketahui sebelum memakainya:
   tetap cepat saat database-nya berbeban penuh, atau layani request itu dari
   worker tersendiri.
 - **Ekspor yang mulai bersamaan menahan yang lain sampai masing-masing
-  menjalankan 100 query pertamanya** (tepatnya: diberi 100 koneksi). Itulah 62 dan 110 ms di atas, ketika
+  mendapat 100 koneksi pertamanya**, satu untuk sebuah query atau untuk satu
+  transaksi utuh. Itulah 62 dan 110 ms di atas, ketika
   20 ekspor mulai serempak tiap 3,4 sampai 4,1 detik. Dengan 40 ekspor, p99
   request cepat 166 ms dan yang terlama 286 ms (1,3 dan 15 ms tanpa batas).
   Penantian itu bertambah-tambah: di samping ekspor, handler lambat, dan
