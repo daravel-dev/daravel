@@ -565,28 +565,6 @@ void main() {
     await finish(stuck);
   });
 
-  test(
-    'a stop lets everyone in: nobody moves the limit any more',
-    retry: 2,
-    () async {
-      await serve(auto);
-      await closeLimit();
-      final answers = await hold(6);
-      // More than the limit lets in by itself before the stop: it takes four
-      // steps, 50 ms each, to have room for them.
-      answers.addAll([for (var n = 0; n < 50; n++) get('/hold/late$n')]);
-      await waitFor(() => engine.inFlight == 56);
-      expect(engine.waitingRequests, greaterThan(0));
-      expect(engine.handlerLimit, lessThan(65536));
-      final stopped = engine.stop();
-      await waitFor(() => engine.handlerLimit == 65536);
-      await waitFor(() => started.length == 56);
-      expect(engine.waitingRequests, 0);
-      await finish(answers);
-      await stopped;
-    },
-  );
-
   test('a pool whose queries are slow keeps no request waiting that needs '
       'no connection', () async {
     final slow = Completer<void>();
@@ -831,7 +809,7 @@ void main() {
     await finish(answers);
   });
 
-  group('load shedding', () {
+  group('a limit that a busy pool holds', () {
     ServeOptions shedding(
       Duration delay, {
       HandlerConcurrency concurrency = const HandlerConcurrency.auto(),
@@ -880,6 +858,21 @@ void main() {
       await waitFor(() => engine.handlerLimit == 26);
       return answers;
     }
+
+    test('a stop lets everyone in: nobody moves the limit any more', () async {
+      // The pool that the others keep busy holds the limit: nothing but the
+      // stop opens it.
+      final answers = await held(const Duration(seconds: 30));
+      answers.add(get('/hold/late'));
+      await waitFor(() => engine.waitingRequests == 1);
+      expect(engine.handlerLimit, 26);
+      final stopped = engine.stop();
+      expect(engine.handlerLimit, 65536, reason: 'at once');
+      await waitFor(() => started.contains('late'));
+      expect(engine.waitingRequests, 0);
+      await finish(answers);
+      await stopped;
+    });
 
     test(
       'refuses nobody for the time in line that the limit itself '
