@@ -2453,13 +2453,20 @@ final class Application {
     // Each store once, as its scope says; one that cannot be built is the
     // configuration's to refuse, and says nothing here.
     final built = <String, CacheRepository?>{};
-    CacheRepository? repository(String name) => built.putIfAbsent(name, () {
-      try {
-        return manager.store(name);
-      } on Object {
-        return null;
-      }
-    });
+    // `array` is the memory store unless a store has that name.
+    String resolved(String name) =>
+        name == CacheManager.arrayStore &&
+            !manager.storeNames.contains(CacheManager.arrayStore)
+        ? 'memory'
+        : name;
+    CacheRepository? repository(String name) =>
+        built.putIfAbsent(resolved(name), () {
+          try {
+            return manager.store(name);
+          } on Object {
+            return null;
+          }
+        });
     StateScope? scope(String name, {bool locks = false}) {
       final found = repository(name);
       return (locks ? found?.lockStore ?? found?.store : found?.store)?.scope;

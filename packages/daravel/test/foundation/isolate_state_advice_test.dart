@@ -154,4 +154,17 @@ void main() {
       expect(built, 1);
     },
   );
+
+  test('array, when it is the memory store, is built as that store', () async {
+    var built = 0;
+    final app = await booted(
+      const {'CACHE_STORE': 'memory', 'CACHE_LIMITER': 'array'},
+      configure: (builder) => builder.withCacheStore('memory', (c) {
+        built++;
+        throw StateError('down');
+      }),
+    );
+    expect(app.isolateLocalState(2), isEmpty);
+    expect(built, 1);
+  });
 }
