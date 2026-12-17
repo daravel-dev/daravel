@@ -69,6 +69,59 @@ isolate leaves the other cores idle.
   express, `TransferableTypedData` for large binary data, a map only for
   small arguments.
 
+### `APP_ISOLATES=auto`
+
+`APP_ISOLATES=auto` lets the server choose the number when it starts: one
+HTTP isolate for each usable processor, shared by the processes of
+`APP_PROCESSES`, and held to
+
+- 1 with SQLite (one isolate writes),
+- the memory limit of the container, counting 256 MiB for each isolate (a
+  rule of thumb, not a promise that they fit),
+- the isolates the Dart VM runs at a time (the flags of `DART_VM_OPTIONS`,
+  such as `--new_gen_semi_max_size`, change it),
+- 8, and the `MAX` of `auto:MAX`.
+
+There is no minimum: write a number to get more. The default stays `1`.
+The server logs what it chose and why, and `dartisan doctor` shows the same
+line:
+
+```text
+APP_ISOLATES=auto: 4 HTTP isolates (8 usable processors; held to 4 by the 1 GiB memory limit). Database pool: 10 each, 40 connections at most.
+```
+
+`auto` reads the environment only, after `.env` is expanded: `DB_*`,
+`HASH_CONCURRENCY`, `SERVER_EMBED_*` and the options of `serve`,
+`APP_PROCESSES`, the processors and memory of the container, and the VM
+flags. A server with `auto` runs as one with the numbers of that line
+written in its environment, with the same warnings. What your code does is
+not seen: a `HashConfig` given with `withConfig` takes `serverIsolates` and
+`embeddedIsolates` from the environment, as with a number, and a connection
+of `withDatabaseConnection` that sets its own pool keeps it.
+
+What it changes, measured on 8 processors:
+
+- Work held by the server's processors gets faster: plain text 5.6×, large
+  JSON 3×.
+- Work held by the database does not: heavy PostgreSQL queries on 7
+  isolates of 5 connections reached 65% of 4 isolates of 4. For fast
+  queries that load the database, use `APP_ISOLATES=auto:4` with
+  `DB_POOL_SIZE=4`. For queries that mostly wait (slow I/O, services reached
+  through the database), set a larger `DB_POOL_SIZE` and count
+  `max_connections` and rolling deploys ([Database
+  connections](#database-connections)).
+- Logins are not faster: password hashing runs in isolates of its own
+  (`HASH_CONCURRENCY`).
+- Memory grows with the isolates, which is why the memory limit of the
+  container holds the number.
+- State kept in each isolate is split between them. With the `memory`
+  cache store (the default) or a `CACHE_LIMITER` in memory, a server with
+  several isolates warns when it starts and `dartisan doctor` notes it: a
+  value cached in one isolate is not seen by another, two of them can hold
+  the same `Cache.lock()`, and a rate limit counted in each lets a client
+  make up to N times its limit. Use `CACHE_STORE=process` on one machine, the `database`
+  or Redis store for several, and leave `CACHE_LIMITER` unset.
+
 ### Embedded workers and coordinator services
 
 Packages (and applications) can add an isolate of their own beside the
@@ -119,6 +172,16 @@ server's `max_connections` (100 by default on PostgreSQL, 151 on MySQL and
 MariaDB). `dartisan doctor` computes one instance's product for
 PostgreSQL, MySQL and MariaDB, compares it with the server's
 `max_connections` and warns above 80%.
+
+With `APP_ISOLATES=auto`, an unset `DB_POOL_SIZE` is sized for those
+isolates (unless the default connection is SQLite): about 40 connections
+shared by every isolate that holds a pool, 5 to 10 each, so more than 40
+from 9 such isolates, which the start line and `dartisan doctor` say.
+`DB_POOL_SIZE=auto` asks for that size with a number of isolates too. A
+number in `DB_POOL_SIZE` and `pool=` in `DB_URL` always win. Console
+commands read `auto` as 10, and so do the queue workers Horizon starts in a
+single process. Not counted are other named connections (each has a pool of
+its own), separate queue workers and other servers.
 
 When the product is too large, lower `DB_POOL_SIZE` first: a worker rarely
 needs more connections than it has requests waiting on the database at

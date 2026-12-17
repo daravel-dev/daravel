@@ -137,6 +137,21 @@ void main() {
     },
   );
 
+  test('says what a server would start with, as its start line', () async {
+    DoctorCheck? sizing(List<DoctorCheck> checks) => [
+      for (final c in checks)
+        if (c.title == 'What a server starts with') c,
+    ].firstOrNull;
+    final check = sizing(await diagnose({'APP_ISOLATES': 'auto'}));
+    expect(check?.status, CheckStatus.notice);
+    expect(
+      check?.detail,
+      'APP_ISOLATES=auto: 1 HTTP isolate (SQLite: one isolate writes).',
+    );
+    // Numbers given: nothing was sized.
+    expect(sizing(await diagnose({'APP_ISOLATES': '2'})), isNull);
+  });
+
   test('DB_POOL_SIZE=auto: the pool the server sizes', () async {
     final checks = await diagnose({
       'DB_CONNECTION': 'pgsql',

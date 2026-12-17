@@ -773,6 +773,12 @@ final class DoctorCommand extends DaravelCommand {
         ),
       );
     }
+    // What auto chose and why: the line the server logs when it starts.
+    if (app.describeServerSizing() case final sized?) {
+      checks.add(
+        DoctorCheck(CheckStatus.notice, 'What a server starts with', sized),
+      );
+    }
     for (final kept in app.isolateLocalState(serve.isolates)) {
       checks.add(
         DoctorCheck(

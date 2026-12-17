@@ -72,12 +72,11 @@ const DriverPackage _postgres = DriverPackage(
     'DB_USERNAME=app',
     'DB_PASSWORD=',
     'DB_SSLMODE=disable',
-    'DB_POOL_SIZE=10',
-    // HTTP_MAX_QUEUE_DELAY sees queries waiting for a pooled connection
-    // (since 1.29.0); the in-flight limit also bounds requests waiting on
-    // anything else, sized to the pool (bench scenario 12).
-    'Load shedding: about 4 x DB_POOL_SIZE requests at once per worker',
-    'HTTP_MAX_IN_FLIGHT=40',
+    // Not a number: copied, DB_POOL_SIZE=10 turned off the pool sizing of
+    // APP_ISOLATES=auto, and HTTP_MAX_QUEUE_DELAY (on by default since
+    // 1.29.0) sheds load without an in-flight limit sized to the pool.
+    'DB_POOL_SIZE unset: 10 connections for each isolate, or sized for the '
+        'isolates of APP_ISOLATES=auto',
   ],
 );
 
