@@ -121,6 +121,8 @@ final class ServerSizing {
       return null;
     }
     final total = connections;
+    // DB_POOL_SIZE=auto next to a pool in DB_URL: what it stands for.
+    final kept = 'DB_POOL_SIZE=auto: $pool, as the pool in DB_URL wins.';
     final past = total != null && total > 40
         ? "; check the database's max_connections"
         : '';
@@ -134,7 +136,7 @@ final class ServerSizing {
     final isolates = this.isolates;
     if (isolates == null) {
       if (!poolSized) {
-        return own.isEmpty ? null : own.trim();
+        return pool == null ? (own.isEmpty ? null : own.trim()) : '$kept$own';
       }
       final beside = embedded == 0
           ? ''
@@ -157,7 +159,7 @@ final class ServerSizing {
         '$usable; held to $isolates by ${value.trim().toLowerCase()}',
     };
     final pools = !poolSized
-        ? ''
+        ? (pool == null ? '' : ' $kept')
         : ' Database pool: $pool each, $total connections at most$past.';
     return 'APP_ISOLATES=${value.trim().toLowerCase()}: $isolates HTTP '
         '$noun$each ($why).$pools$own';

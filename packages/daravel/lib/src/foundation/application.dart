@@ -295,17 +295,17 @@ final class Application {
   /// application that runs none need not register: the queue workers of
   /// Horizon).
   static final Map<String, RegExp> _handedFormats = {
-    'APP_ISOLATES': RegExp(r'^[0-9]{1,6}$'),
-    'DB_POOL_SIZE': RegExp(r'^[1-9][0-9]{0,5}$'),
+    'APP_ISOLATES': RegExp(r'^[0-9]{1,18}$'),
+    'DB_POOL_SIZE': RegExp(r'^[1-9][0-9]{0,17}$'),
     'SERVER_EMBED_QUEUE': RegExp(r'^(true|false)$'),
     'SERVER_EMBED_SCHEDULER': RegExp(r'^(true|false)$'),
     'SERVER_EMBED_WORKERS': RegExp(
       r'^([a-z0-9][a-z0-9_-]*(,[a-z0-9][a-z0-9_-]*)*)?$',
     ),
-    'HTTP_MAX_IN_FLIGHT': RegExp(r'^[0-9]{1,9}$'),
-    'HTTP_MAX_QUEUE_DELAY': RegExp(r'^[0-9]{1,12}ms$'),
+    'HTTP_MAX_IN_FLIGHT': RegExp(r'^[0-9]{1,18}$'),
+    'HTTP_MAX_QUEUE_DELAY': RegExp(r'^[0-9]{1,18}ms$'),
     'HTTP_MAX_CONCURRENCY': RegExp(
-      r'^(off|[0-9]{1,9}|auto(:[0-9]{1,9}-[0-9]{1,9})?)$',
+      r'^(off|[0-9]{1,18}|auto(:[0-9]{1,18}-[0-9]{1,18})?)$',
     ),
   };
 
@@ -339,6 +339,22 @@ final class Application {
 
   /// The environment a parent of `APP_PROCESSES` hands its children, as
   /// JSON (`DARAVEL_PROCESS_OVERRIDES`).
+  /// [children] as JSON for `DARAVEL_PROCESS_OVERRIDES`, once it reads
+  /// as a child reads it: refused here rather than by every child, which
+  /// the supervisor would start again and again.
+  String _handedToChildren(Map<String, String> children) {
+    final json = jsonEncode(children);
+    try {
+      _handedByParent(json);
+    } on ConfigException catch (error) {
+      throw ConfigException(
+        'The processes of APP_PROCESSES cannot be started with these '
+        'options: ${error.message}',
+      );
+    }
+    return json;
+  }
+
   Map<String, String> _handedByParent(String? json) {
     if (json == null || json.isEmpty) {
       return const <String, String>{};
@@ -2001,7 +2017,13 @@ final class Application {
       embedWorkers = null;
     }
     final sized = probe.serverSizing;
-    final handed = sized?.environment ?? const <String, String>{};
+    // And a pool, sized or set, as one number: every isolate and process
+    // runs with the pool of this one, as with a number set for all.
+    final pool = int.tryParse(probe.env.maybeString('DB_POOL_SIZE') ?? '');
+    final handed = <String, String>{
+      ...?sized?.environment,
+      if (pool != null && pool >= 1) 'DB_POOL_SIZE': '$pool',
+    };
     if (probe.describeServerSizing() case final line?) {
       probe.logger.info(line);
     }
@@ -2022,11 +2044,10 @@ final class Application {
       );
       // What this process sized and runs, also for a child started again
       // after .env changed: its pool was sized for these isolates.
-      // A pool, sized or set, goes with them: as the parent runs.
-      final pool = probe.env.maybeString('DB_POOL_SIZE')?.trim() ?? '';
       final children = <String, String>{
-        if ((int.tryParse(pool) ?? 0) >= 1) 'DB_POOL_SIZE': pool,
-        'APP_ISOLATES': '${options.isolates}',
+        ...handed,
+        // 1 or less serves in the process.
+        'APP_ISOLATES': '${options.isolates < 1 ? 1 : options.isolates}',
         'SERVER_EMBED_QUEUE': '${options.embedQueue}',
         'SERVER_EMBED_SCHEDULER': '${options.embedScheduler}',
         'SERVER_EMBED_WORKERS': options.embedWorkers.join(','),
@@ -2052,8 +2073,8 @@ final class Application {
         environment: <String, String>{
           ...children,
           // Read by the child over its withEnv, which wins over the
-          // environment given here.
-          'DARAVEL_PROCESS_OVERRIDES': jsonEncode(children),
+          // environment given here; checked here as the child reads it.
+          'DARAVEL_PROCESS_OVERRIDES': probe._handedToChildren(children),
         },
       ).run();
     }

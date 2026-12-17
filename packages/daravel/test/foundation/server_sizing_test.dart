@@ -173,18 +173,19 @@ void main() {
       expect(plan(sqlite: true).environment, {'APP_ISOLATES': '1'});
     });
 
-    test('the pool of DB_URL wins: not sized, nothing said of it', () {
+    test('the pool of DB_URL wins: not sized; DB_POOL_SIZE=auto said as '
+        'the 10 it stands for', () {
       expect(plan(urlPool: true).pool, isNull);
       expect(plan(urlPool: true).describe(), isNot(contains('pool')));
       // Read as 10 rather than refused; DB_URL's pool is what opens.
       expect(plan(pool: 'auto', urlPool: true).pool, 10);
       expect(
         plan(pool: 'auto', urlPool: true).describe(),
-        isNot(contains('pool')),
+        endsWith(' DB_POOL_SIZE=auto: 10, as the pool in DB_URL wins.'),
       );
       expect(
         plan(isolates: '6', pool: 'auto', urlPool: true).describe(),
-        isNull,
+        'DB_POOL_SIZE=auto: 10, as the pool in DB_URL wins.',
       );
     });
 
@@ -305,6 +306,22 @@ void main() {
       expect(
         plan(processors: 4).describe(defaultPool: 10),
         plan(processors: 4).describe(),
+      );
+    });
+
+    test('a pool in DB_URL: what DB_POOL_SIZE=auto stands for, and what '
+        'the default connection opens', () {
+      expect(
+        planServerSizing(
+          isolates: '6',
+          pool: 'auto',
+          server: true,
+          processors: 8,
+          budget: 16,
+          urlPool: true,
+        ).describe(defaultPool: 3),
+        'DB_POOL_SIZE=auto: 10, as the pool in DB_URL wins. The default '
+        'connection opens 3 each (its own pool), 18 connections at most.',
       );
     });
 

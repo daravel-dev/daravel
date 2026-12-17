@@ -698,11 +698,13 @@ final class DoctorCommand extends DaravelCommand {
       // clients (a Laravel app on the same database).
       final processes = env.integer('APP_PROCESSES', 1);
       final embedded = serve.embeddedIsolates;
-      final total = pool * (serve.isolates + embedded) * processes;
+      // APP_ISOLATES=0 serves in the process: one isolate.
+      final serving = serve.isolates < 1 ? 1 : serve.isolates;
+      final total = pool * (serving + embedded) * processes;
       final formula = [
         '$pool × ',
         if (embedded > 0) '(',
-        '${serve.isolates} isolates',
+        '$serving isolates',
         if (embedded > 0) ' + $embedded embedded)',
         if (processes > 1) ' × $processes processes',
         ' = $total',

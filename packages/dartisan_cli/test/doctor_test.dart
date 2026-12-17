@@ -231,6 +231,26 @@ void main() {
     );
   });
 
+  test(
+    'APP_ISOLATES=0 serves in the process: one isolate holds a pool',
+    () async {
+      final checks = await diagnose({
+        'DB_CONNECTION': 'pgsql',
+        'DB_HOST': '127.0.0.1',
+        'DB_PORT': '1',
+        'DB_POOL_SIZE': '5',
+        'APP_ISOLATES': '0',
+      });
+      expect(
+        notices(checks),
+        contains(
+          'Connection pool: 5 × 1 isolates = 5 per instance '
+          '(max_connections check skipped)',
+        ),
+      );
+    },
+  );
+
   test('the pool formula counts the custom embedded workers', () async {
     final checks = await diagnose({
       'DB_CONNECTION': 'pgsql',

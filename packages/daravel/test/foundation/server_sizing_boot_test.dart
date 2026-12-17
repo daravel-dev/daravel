@@ -247,6 +247,19 @@ void main() {
         expect(app.env.maybeString('SERVER_EMBED_WORKERS'), 'horizon,ticker');
       });
 
+      test('large concurrency bounds a parent can write are read', () async {
+        startedWith({
+          'DARAVEL_PROCESS_INDEX': '1',
+          'DARAVEL_PROCESS_OVERRIDES':
+              '{"HTTP_MAX_CONCURRENCY":"auto:1-1000000000"}',
+        });
+        final app = await booted(const {});
+        expect(
+          app.env.maybeString('HTTP_MAX_CONCURRENCY'),
+          'auto:1-1000000000',
+        );
+      });
+
       test('concurrency bounds a parent never writes are refused without '
           'them', () async {
         startedWith({

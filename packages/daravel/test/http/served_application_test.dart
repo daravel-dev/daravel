@@ -76,6 +76,26 @@ List<String> workerLines(ServerProcess server) => [
       '${record['message']}'.replaceAll(RegExp(r' on port \d+$'), ''),
 ]..sort();
 
+/// A port whose next one is free too, below every ephemeral range, for
+/// the two processes of APP_PROCESSES.
+Future<int> _freePair() async {
+  final random = Random();
+  while (true) {
+    final port = 20000 + random.nextInt(12000);
+    ServerSocket? first;
+    try {
+      first = await ServerSocket.bind('127.0.0.1', port);
+      final second = await ServerSocket.bind('127.0.0.1', port + 1);
+      await second.close();
+      return port;
+    } on SocketException {
+      // Taken: try another pair.
+    } finally {
+      await first?.close();
+    }
+  }
+}
+
 void main() {
   group('one isolate:', () {
     ServerProcess? process;
@@ -562,6 +582,7 @@ void main() {
       server = process = await ServerProcess.start(
         script: script,
         givenPort: true,
+        onPort: await _freePair(),
         arguments: ['env'],
         environment: {
           'SERVED_DB_CONNECTION': 'pgsql',
@@ -657,13 +678,16 @@ void main() {
       server = process = await ServerProcess.start(
         script: script,
         givenPort: true,
+        onPort: await _freePair(),
         arguments: ['env'],
         environment: {
           'SERVED_DB_CONNECTION': 'pgsql',
           'SERVED_PROCESSES': '2',
           'SERVED_CHILD_CONFLICT': 'true',
           'APP_ISOLATES': '2',
-          'DB_POOL_SIZE': '6',
+          // As .env may write it: handed as 6.
+          'DB_POOL_SIZE': '06',
+          'SERVED_WORKER_CONFLICT': 'true',
           'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'true',
         },
       );
@@ -671,31 +695,77 @@ void main() {
 
     tearDownAll(() async => process?.dispose());
 
-    test(
-      'a child runs its parent\'s, as with auto, over its own withEnv',
-      () async {
-        for (final port in [server.port, server.port + 1]) {
-          final deadline = DateTime.now().add(ceiling);
-          while (true) {
-            try {
-              final answer = await exchange(port, 'GET /topology');
-              if (answer.status == 200) {
-                expect(utf8.decode(answer.body).split('|').first, '2 6 false ');
-                break;
-              }
-            } on TestFailure {
-              rethrow;
-            } on Object {
-              // A child that is starting.
+    test('a child runs its parent\'s, as with auto, over its own withEnv, '
+        'and so do its HTTP workers', () async {
+      for (final port in [server.port, server.port + 1]) {
+        final serving = <String>{};
+        final deadline = DateTime.now().add(ceiling);
+        while (serving.length < 2) {
+          try {
+            final answer = await exchange(port, 'GET /topology');
+            if (answer.status == 200) {
+              final [numbers, _, isolate] = utf8.decode(answer.body).split('|');
+              expect(numbers, '2 6 false ');
+              serving.add(isolate);
             }
-            if (DateTime.now().isAfter(deadline)) {
-              fail('the process on port $port did not answer');
-            }
-            await Future<void>.delayed(const Duration(milliseconds: 50));
+          } on TestFailure {
+            rethrow;
+          } on Object {
+            // A child that is starting.
+          }
+          if (DateTime.now().isAfter(deadline)) {
+            fail('on port $port, only $serving answered');
           }
         }
-      },
-    );
+        expect(serving, {'daravel-worker-0', 'daravel-worker-1'});
+      }
+    });
+  });
+
+  group('isolates: -1 for two processes:', () {
+    ServerProcess? process;
+    late ServerProcess server;
+
+    setUpAll(() async {
+      server = process = await ServerProcess.start(
+        script: script,
+        givenPort: true,
+        onPort: await _freePair(),
+        arguments: ['-1'],
+        environment: {
+          'SERVED_DB_CONNECTION': 'pgsql',
+          'SERVED_PROCESSES': '2',
+          'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'true',
+        },
+      );
+    });
+
+    tearDownAll(() async => process?.dispose());
+
+    test('each child serves in its process', () async {
+      for (final port in [server.port, server.port + 1]) {
+        final deadline = DateTime.now().add(ceiling);
+        while (true) {
+          try {
+            final answer = await exchange(port, 'GET /topology');
+            if (answer.status == 200) {
+              final [numbers, _, isolate] = utf8.decode(answer.body).split('|');
+              expect(numbers, startsWith('1 10 '));
+              expect(isolate, 'main');
+              break;
+            }
+          } on TestFailure {
+            rethrow;
+          } on Object {
+            // A child that is starting.
+          }
+          if (DateTime.now().isAfter(deadline)) {
+            fail('the process on port $port did not answer');
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+      }
+    });
   });
 
   group('an embedded worker with --isolates over APP_ISOLATES=auto:1:', () {
