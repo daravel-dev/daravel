@@ -21,6 +21,8 @@ match Laravel more closely.
 
 ### Fixed
 
+- The `docker-compose.yml` that `dartisan new` writes gives the server 35 s to stop (`stop_grace_period`) and sets `SHUTDOWN_TIMEOUT: 30s`: Compose killed the container after 10 s, cutting requests the server would have finished (#806).
+
 ## 1.29.0-rc.3
 
 The third release candidate of 1.29.0. To try it, name the version in `pubspec.yaml`: `^1.29.0-rc.3` for `daravel` and for every other Daravel package the application uses. These are the changes since `1.29.0-rc.2`; the rest of the notes of 1.29.0 are under that version and `1.29.0-rc.1`, below.

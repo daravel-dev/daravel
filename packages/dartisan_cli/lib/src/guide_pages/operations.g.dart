@@ -329,7 +329,8 @@ supervisor two seconds on top:
 
 - Kubernetes waits 30 s by default (`terminationGracePeriodSeconds`), the
   same as the default timeout: raise it, or lower `SHUTDOWN_TIMEOUT`.
-- `docker stop` and Compose wait 10 s by default (`stop_grace_period`).
+- `docker stop` and Compose wait 10 s by default (`stop_grace_period`);
+  the `docker-compose.yml` of `dartisan new` sets 35 s.
 - Cloud Run kills a container 10 s after `SIGTERM`, so use
   `SHUTDOWN_TIMEOUT=8s` there.
 - With systemd, keep `TimeoutStopSec` above it.
