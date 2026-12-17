@@ -115,7 +115,18 @@ What it changes, measured on 8 processors:
   `max_connections` and rolling deploys ([Database
   connections](#database-connections)).
 - Logins are not faster: password hashing runs in isolates of its own
-  (`HASH_CONCURRENCY`).
+  (`HASH_CONCURRENCY`), which use every processor with one HTTP isolate
+  already. With several, each HTTP isolate gets 2 hashing isolates where the
+  VM allows it, and logins kept pace on 2 and 4 processors (99–100% of one
+  HTTP isolate). On 8 processors the isolates the VM runs at a time leave 1
+  each, and logins reached 91%. `DART_VM_OPTIONS=--new_gen_semi_max_size=128`
+  gives the VM room for more: 106%, with 8 HTTP isolates instead of 7, but
+  an endpoint that allocates a lot went from 1.98 GB to 3.56 GB, which is
+  why it is not the default.
+- While logins keep every processor busy, other requests wait for one.
+  During a flood of logins the p99 of `/up` went from about 4 ms with one
+  HTTP isolate to 7–8 ms with `auto` on 2 and 4 processors (on 8, about 5 ms
+  either way; with the flag above, 10 ms).
 - Memory grows with the isolates, which is why the memory limit of the
   container holds the number.
 - State kept in each isolate is split between them. With the `memory`
