@@ -280,7 +280,8 @@ are counted: at most one per processor, and at least 1. With the default
 flags and four `Concurrency` workers that is 11 for one HTTP isolate (on
 eleven processors or more), 2 for each of two, and 1 for each of three or
 more; with `DART_VM_OPTIONS=--new_gen_semi_max_size=64` (32 at a time),
-27, 10 and 5. Before 1.28.0 the default was one per processor: from 16
+27 for one, 10 for each of two and 5 for each of three, on that many
+processors or more. Before 1.28.0 the default was one per processor: from 16
 processors on, the hashes of one HTTP isolate alone could fill the
 number, and in a burst of logins the HTTP isolates and the main isolate
 stopped answering until one of the hashes ended, while cores were idle.
@@ -293,7 +294,7 @@ HTTP isolate, one per processor (48) answered `/up` with a p99 of 123 to
 125 ms and 80 logins a second; the default (11), 0.5 ms and 56 logins a
 second. With two HTTP isolates, 126 ms and 81 logins a second; the default
 (2 each), 0.3 to 0.4 ms and 20 logins a second. With
-`DART_VM_OPTIONS=--new_gen_semi_max_size=64` the default (27; 10 each)
+`DART_VM_OPTIONS=--new_gen_semi_max_size=64` the default then (27; 10 each)
 gave, in one run, 4.0 and 3.7 ms and 78 and 76 logins a second: more
 hashes at once, with the HTTP isolates still answering, take a larger
 number or processes. With two HTTP isolates or more, the default leaves
@@ -302,7 +303,8 @@ room for the `Concurrency` workers of each, for an application that calls
 `--new_gen_semi_max_size` in `DART_VM_OPTIONS` (64 gave it back for two
 HTTP isolates on 16 cores; more HTTP isolates or cores need more) is the
 way to get the login throughput back without the stalls, rather than a
-higher `HASH_CONCURRENCY`.
+higher `HASH_CONCURRENCY`. (The first of those defaults is 16 now: at most
+one per processor the server may use, and it was pinned to 16.)
 
 To stay within the number:
 

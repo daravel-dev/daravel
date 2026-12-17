@@ -6,7 +6,7 @@ import 'dart:math' as math;
 
 import 'package:args/args.dart';
 import 'package:args/command_runner.dart';
-import 'package:daravel/daravel.dart' show daravelVersion;
+import 'package:daravel/daravel.dart' show daravelVersion, usableProcessors;
 
 /// One kind of request `test:stress` sends, and the statuses it expects.
 final class StressScenario {
@@ -761,7 +761,7 @@ Map<String, Object?> publicStressReport(
   'date': (date ?? DateTime.now().toUtc()).toIso8601String().substring(0, 10),
   'environment': {
     'os': Platform.operatingSystem,
-    'cpus': Platform.numberOfProcessors,
+    'cpus': usableProcessors,
     'dart': Platform.version.split(' ').first,
     'daravel': daravelVersion,
   },
@@ -831,8 +831,7 @@ final class TestStressCommand extends Command<int> {
       ..addOption('concurrency', defaultsTo: '25', help: 'Open connections.')
       ..addOption(
         'isolates',
-        defaultsTo:
-            '${math.max(1, math.min(4, Platform.numberOfProcessors ~/ 2))}',
+        defaultsTo: '${math.max(1, math.min(4, usableProcessors ~/ 2))}',
         help: 'Client isolates the connections are spread over.',
       )
       ..addOption(

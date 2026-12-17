@@ -22,6 +22,7 @@ export 'src/foundation/url_redaction.dart';
 export 'src/foundation/detached.dart';
 export 'src/foundation/shared_result.dart';
 export 'src/foundation/php.dart';
+export 'src/foundation/processors.dart' show usableProcessors;
 export 'src/foundation/php_serialize.dart';
 export 'src/foundation/version.dart';
 export 'src/foundation/xxh128.dart';

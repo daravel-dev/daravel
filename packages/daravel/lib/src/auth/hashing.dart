@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show Platform;
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -15,6 +14,7 @@ import '../foundation/config_validator.dart';
 import 'bcrypt.dart';
 import '../foundation/env.dart';
 import '../foundation/exceptions.dart';
+import '../foundation/processors.dart';
 import '../http/http_exceptions.dart';
 import '../http/server_engine.dart';
 
@@ -188,7 +188,7 @@ final class HashConfig implements ConfigSection {
   final int embeddedIsolates;
 
   /// [concurrency], or [defaultConcurrency] for this process: its
-  /// processors, the number of isolates its VM runs at a time
+  /// processors ([usableProcessors]), the number of isolates its VM runs at a time
   /// ([isolateRunBudget]), [serverIsolates], [embeddedIsolates] and
   /// `Concurrency.maxWorkers`.
   int get effectiveConcurrency => effectiveConcurrencyFor();
@@ -200,7 +200,7 @@ final class HashConfig implements ConfigSection {
   int effectiveConcurrencyFor([List<String>? vmArguments]) =>
       concurrency ??
       defaultConcurrency(
-        processors: Platform.numberOfProcessors,
+        processors: usableProcessors,
         budget: isolateRunBudget(vmArguments),
         isolates: serverIsolates,
         concurrency: Concurrency.maxWorkers,

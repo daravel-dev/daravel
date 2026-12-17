@@ -1,4 +1,4 @@
-<!-- source: operations.md sha256:27ffb71c0724 -->
+<!-- source: operations.md sha256:b9bb078ae9cc -->
 # Operasional
 
 Menjalankan Daravel di bawah trafik nyata: berapa isolate, berapa koneksi
@@ -17,7 +17,16 @@ banyak satu core; satu isolate membiarkan core lainnya menganggur.
   server, lalu ukur. `dartisan doctor` mencatat
   `APP_ISOLATES=1: you are using 1 of N cores`.
 - Di platform container, jumlah core adalah batas CPU container, bukan
-  jumlah core host: dua vCPU berarti `APP_ISOLATES=2`.
+  jumlah core host: dua vCPU berarti `APP_ISOLATES=2`. Di Linux, nilai
+  bawaan yang bergantung pada prosesor (`HASH_CONCURRENCY`,
+  `Concurrency.maxWorkers`, `REVERB_SERVER_ISOLATES`) dan
+  `dartisan doctor` mengikuti batas itu: kuota CPU cgroup v2
+  (`docker run --cpus`, CPU limit Kubernetes, `CPUQuota=` systemd) dan
+  prosesor yang boleh dipakai proses (`--cpuset-cpus`, `taskset`). Pecahan
+  prosesor tidak dihitung: 1,5 menjadi 1. `usableProcessors` adalah angka
+  itu untuk kode Anda sendiri. Yang tidak terbaca: kuota yang hanya
+  dipasang di pod dan tidak terlihat dari container, CPU request tanpa
+  limit, dan kuota cgroup v1. Di sana, atur sendiri nilai-nilai itu.
 - Isolate yang lebih banyak daripada core hanya menambah context switch,
   bukan throughput.
 - Endpoint yang banyak melakukan alokasi per request (seribu baris lebar

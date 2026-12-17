@@ -9,6 +9,7 @@ import 'package:meta/meta.dart';
 import '../database/connection_waits.dart';
 import '../foundation/application.dart';
 import '../foundation/env.dart';
+import '../foundation/processors.dart';
 import '../foundation/shared_result.dart';
 import '../logging/logger.dart';
 import '../support/request_id.dart';
@@ -464,7 +465,7 @@ String? isolateSizingAdvice({
   required int isolates,
   int? processors,
 }) {
-  final cores = processors ?? Platform.numberOfProcessors;
+  final cores = processors ?? usableProcessors;
   if (!production || isolates != 1 || cores <= 1) {
     return null;
   }

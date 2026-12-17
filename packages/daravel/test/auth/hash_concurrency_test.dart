@@ -1,4 +1,3 @@
-import 'dart:io' show Platform;
 import 'dart:math';
 
 import 'package:daravel/daravel.dart';
@@ -148,7 +147,7 @@ void main() {
 
     HashConfig config(Map<String, String> env) =>
         HashConfig.fromEnv(Env.fromMap(env));
-    final processors = Platform.numberOfProcessors;
+    final processors = usableProcessors;
 
     test('unset or 0: the default, for the isolates the server runs', () {
       for (final unset in [

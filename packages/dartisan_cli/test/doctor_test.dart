@@ -60,12 +60,12 @@ void main() {
 
   test('notes one isolate on a machine with more cores', () async {
     final titles = notices(await diagnose({'APP_ISOLATES': '1'}));
-    if (Platform.numberOfProcessors > 1) {
+    if (usableProcessors > 1) {
       expect(
         titles,
         contains(
           'APP_ISOLATES=1: you are using 1 of '
-          '${Platform.numberOfProcessors} cores',
+          '$usableProcessors cores',
         ),
       );
     } else {
@@ -280,7 +280,7 @@ void main() {
       (c) => c.title == 'APP_ISOLATES=4 in one process',
     );
     expect(advice.status, CheckStatus.notice);
-    final half = Platform.numberOfProcessors ~/ 2;
+    final half = usableProcessors ~/ 2;
     expect(
       advice.detail,
       contains('try APP_PROCESSES=${half < 1 ? 1 : half} with APP_ISOLATES=2'),

@@ -48,7 +48,7 @@ final List<CommandFactory> commands = [...reverbCommands];
 | :-- | :-- | :-- |
 | `REVERB_SERVER_HOST`, `REVERB_SERVER_PORT`, `REVERB_SERVER_PATH` | `0.0.0.0`, `8080`, empty | Where `reverb:start` listens; the path prefixes the Pusher routes (`/ws`). |
 | `REVERB_HOST` | | The public host name `reverb:start` prints. |
-| `REVERB_SERVER_ISOLATES` | the processors | Worker isolates of `reverb:start`. |
+| `REVERB_SERVER_ISOLATES` | the processors it may use, at least 2 | Worker isolates of `reverb:start`. |
 | `REVERB_SERVER_AUTH` | `app` | `app`: the HTTP application answers `/broadcasting/auth`; `local`: `reverb:start` does too, with the same guards. |
 | `REVERB_APPS` | empty | A JSON list of applications, entries as in Reverb's `config/reverb.php`: `app_id`, `key`, `secret`, `allowed_origins`, `max_connections`, `max_message_size`, `activity_timeout`, `rate_limiting` (`enabled`, `max_attempts`, `decay_seconds`, `terminate_on_limit`), plus `encryption_master_key` (base64). The application of `REVERB_APP_*` is served beside them. |
 | `REVERB_APPS_PROVIDER` | `config` | `config` (`REVERB_APPS`) or `database` (the `reverb_apps` table of `CreateReverbAppsTable`). |

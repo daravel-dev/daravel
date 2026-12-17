@@ -15,7 +15,16 @@ isolate leaves the other cores idle.
 - Start with one isolate per core (or vCPU) the server may use, and measure.
   `dartisan doctor` notes `APP_ISOLATES=1: you are using 1 of N cores`.
 - On a container platform the number of cores is the container's CPU
-  limit, not the host's: two vCPUs means `APP_ISOLATES=2`.
+  limit, not the host's: two vCPUs means `APP_ISOLATES=2`. On Linux the
+  defaults that depend on the processors (`HASH_CONCURRENCY`,
+  `Concurrency.maxWorkers`, `REVERB_SERVER_ISOLATES`) and
+  `dartisan doctor` go by that limit: the CPU quota of cgroup v2
+  (`docker run --cpus`, a Kubernetes CPU limit, systemd's `CPUQuota=`) and
+  the processors the process may run on (`--cpuset-cpus`, `taskset`). Part
+  of a processor does not count: 1.5 is 1. `usableProcessors` is that
+  number for your own code. Not seen are a quota that is set on the pod
+  only and that the container cannot see, a CPU request without a limit,
+  and a quota of cgroup v1: set those values yourself there.
 - More isolates than cores adds context switches, not throughput.
 - Endpoints that allocate a lot per request (a thousand wide rows decoded
   and encoded as JSON) scale poorly across the isolates of one process:

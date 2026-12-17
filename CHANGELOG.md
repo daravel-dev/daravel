@@ -15,11 +15,21 @@ match Laravel more closely.
 
 ### Added
 
+- `usableProcessors`: the processors this process may use. On Linux it is fewer than `Platform.numberOfProcessors` when the process is held to less, by a CPU quota (cgroup v2) or by the processors it may run on.
+
 ### Changed
 
 **Upgrading can change what an application sees:**
 
+- **A server held to fewer processors than its machine has starts fewer isolates** (see Fixed). Only defaults change: a number you set stays. In a container with 2 of 48 processors, `HASH_CONCURRENCY` goes from 11 to 2 with one HTTP isolate, `Concurrency.maxWorkers` from 4 to 2 and `REVERB_SERVER_ISOLATES` from 48 to 2.
+- With fewer hashing isolates, a burst of logins waits longer, and a small `HASH_QUEUE` fills up sooner: past it a login gets a `503`. An application that sets `Concurrency.maxQueue` reaches that sooner too. With fewer `Concurrency` workers the default of `HASH_CONCURRENCY` can also be higher than it was: 3 instead of 2 for each of two HTTP isolates on 3 processors, and argon2id takes 64 MiB for each.
+- `reverb:start` runs at least two isolates unless `REVERB_SERVER_ISOLATES` or `--isolates` says otherwise, also on a machine with one processor, where it ran one: a worker that crashes is then replaced, and `reverb:restart` replaces them one at a time instead of ending the server. With SQLite in memory, `QUEUE_CONNECTION=memory` or `QUEUE_UNIQUE_LOCK_STORE=memory`, which several isolates cannot share, it then refuses to start, as it did before on a machine with more processors: start it with `--isolates=1`.
+- `dartisan test:stress` starts, unless `--isolates` is given, half as many client isolates as there are processors it may use, at least 1 and at most 4, and never more than `--concurrency`; `--export-public` reports those processors as `cpus`.
+- `usableProcessors` is a new public name of `package:daravel/daravel.dart` and `package:daravel/foundation.dart`: a file that imports one of them and another library with that name has to hide one of the two.
+
 ### Fixed
+
+- The defaults of `HASH_CONCURRENCY`, `Concurrency.maxWorkers` and `REVERB_SERVER_ISOLATES`, and the advice of `serve` and `dartisan doctor` about the number of isolates, counted the processors of the machine in a container with a CPU limit: Dart 3.14 reports those. They now go by the limit, on Linux with cgroup v2.
 
 ## 1.29.0-rc.3
 

@@ -1,9 +1,10 @@
 import 'dart:async';
-import 'dart:io' show Platform, stderr;
+import 'dart:io' show stderr;
 import 'dart:math' as math;
 import 'dart:typed_data';
 
 import '../foundation/container.dart';
+import '../foundation/processors.dart';
 import '../http/request.dart';
 import '../logging/logger.dart';
 import 'compute_pool.dart';
@@ -49,7 +50,7 @@ final class ConcurrencyFake {
 /// ]);
 /// ```
 abstract final class Concurrency {
-  /// Workers per isolate. With `serve --isolates=N` each has its own pool.
+  /// Workers per isolate: [usableProcessors], at most 4. With `serve --isolates=N` each has its own pool.
   static int get maxWorkers => _maxWorkers;
 
   /// Sets the most isolates `Concurrency.run` uses at once.
@@ -60,7 +61,7 @@ abstract final class Concurrency {
     _maxWorkers = value;
   }
 
-  static int _maxWorkers = math.min(Platform.numberOfProcessors, 4);
+  static int _maxWorkers = math.min(usableProcessors, 4);
 
   /// The most tasks waiting for a busy worker, across every caller of this
   /// isolate; `null` (the default) sets no limit. Past it a task fails at

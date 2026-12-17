@@ -755,7 +755,7 @@ final class DoctorCommand extends DaravelCommand {
         ),
       );
     }
-    final cores = Platform.numberOfProcessors;
+    final cores = usableProcessors;
     if (serve.isolates == 1 && cores > 1) {
       checks.add(
         DoctorCheck(

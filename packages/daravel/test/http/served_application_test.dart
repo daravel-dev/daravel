@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
-import 'package:daravel/daravel.dart' show HashConfig;
+import 'package:daravel/daravel.dart' show HashConfig, usableProcessors;
 import 'package:test/test.dart';
 
 import 'support/raw_exchange.dart';
@@ -261,7 +261,7 @@ void main() {
       expect(await answering(server), hasLength(2));
       // What the default is here: Concurrency.maxWorkers is the smaller of
       // the processors and 4, and the VM runs 16 at a time.
-      final processors = Platform.numberOfProcessors;
+      final processors = usableProcessors;
       final hashing = HashConfig.defaultConcurrency(
         processors: processors,
         budget: 16,
@@ -307,7 +307,7 @@ void main() {
     test(
       'the workers the environment names are not counted: none runs',
       () async {
-        final processors = Platform.numberOfProcessors;
+        final processors = usableProcessors;
         final hashing = HashConfig.defaultConcurrency(
           processors: processors,
           budget: 16,
