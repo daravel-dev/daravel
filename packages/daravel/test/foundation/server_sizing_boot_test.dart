@@ -184,26 +184,28 @@ void main() {
       );
     });
 
-    test('a default connection of SQLite that only the configuration '
-        'shows is refused rather than run by several isolates', () async {
-      await expectLater(
-        booted(
-          {'APP_ISOLATES': 'auto', 'DB_CONNECTION': 'local'},
-          server: true,
-          configure: (builder) => builder.withDatabaseConnection(
-            'local',
-            (env) => const ConnectionConfig(driver: 'sqlite', database: 'x.db'),
-          ),
-        ),
-        throwsA(
-          isA<ConfigException>().having(
-            (error) => error.message,
-            'message',
-            contains('APP_ISOLATES'),
-          ),
+    test('a default connection of SQLite that only the configuration shows '
+        'is not seen: the isolates are those of the environment', () async {
+      final app = await booted(
+        {'APP_ISOLATES': 'auto', 'DB_CONNECTION': 'local'},
+        server: true,
+        configure: (builder) => builder.withDatabaseConnection(
+          'local',
+          (env) => const ConnectionConfig(driver: 'sqlite', database: 'x.db'),
         ),
       );
-    }, skip: expected().isolates == 1 ? 'one isolate here anyway' : false);
+      expect(
+        app.env.integer('APP_ISOLATES'),
+        planServerSizing(
+          isolates: 'auto',
+          pool: null,
+          server: true,
+          processors: usableProcessors,
+          memory: usableMemory,
+          budget: isolateRunBudget(),
+        ).isolates,
+      );
+    });
 
     group('a child of the processes:', () {
       /// The environment of the process, as its parent starts it.
@@ -230,6 +232,43 @@ void main() {
         expect(app.serverSizing, isNull);
       });
 
+      test('a parent hands what its own options hold', () async {
+        startedWith({
+          'DARAVEL_PROCESS_INDEX': '1',
+          'DARAVEL_PROCESS_OVERRIDES':
+              '{"APP_ISOLATES":"0",'
+              '"HTTP_MAX_CONCURRENCY":"auto:2-64",'
+              '"SERVER_EMBED_WORKERS":"horizon,ticker"}',
+        });
+        // A queue worker of Horizon in a child boots an application that
+        // registers no embedded workers: it runs none.
+        final app = await booted(const {});
+        expect(app.env.integer('APP_ISOLATES'), 0);
+        expect(app.env.maybeString('SERVER_EMBED_WORKERS'), 'horizon,ticker');
+      });
+
+      test('concurrency bounds a parent never writes are refused without '
+          'them', () async {
+        startedWith({
+          'DARAVEL_PROCESS_INDEX': '1',
+          'DARAVEL_PROCESS_OVERRIDES':
+              '{"HTTP_MAX_CONCURRENCY":"auto:123456-1"}',
+        });
+        await expectLater(
+          booted(const {}),
+          throwsA(
+            isA<ConfigException>().having(
+              (error) => error.message,
+              'message',
+              allOf(
+                contains('HTTP_MAX_CONCURRENCY'),
+                isNot(contains('123456')),
+              ),
+            ),
+          ),
+        );
+      });
+
       test('what withEnv or .env names is not what a parent handed', () async {
         final app = await booted({
           'APP_ISOLATES': '2',
@@ -252,7 +291,8 @@ void main() {
         '{"APP_ENV":"testing","DB_PASSWORD":"secret"}',
         '{"DB_POOL_SIZE":"secret"}',
         '{"APP_ISOLATES":"auto:secret"}',
-        '{"SERVER_EMBED_WORKERS":"secret"}',
+        '{"SERVER_EMBED_WORKERS":"Secret Worker"}',
+        '{"HTTP_MAX_CONCURRENCY":"auto:0-10"}',
         '{"SERVER_EMBED_QUEUE":"secret"}',
       ]) {
         test('$json is refused, without its values', () async {
@@ -287,41 +327,41 @@ void main() {
       expect(app.env.integer('APP_ISOLATES'), 1);
     });
 
-    test('a default connection with a pool where DB_* named SQLite is '
-        'refused: its pool was not sized', () async {
-      await expectLater(
-        booted(
-          {
-            'DB_CONNECTION': 'sqlite',
-            'APP_ISOLATES': 'auto:1',
-            'APP_PROCESSES': '6',
-          },
-          server: true,
-          configure: (builder) => builder.withConfig<DatabaseConfig>(
-            (env) => DatabaseConfig(
-              defaultConnection: 'reporting',
-              connections: {
-                'reporting': ConnectionConfig(
-                  driver: 'pgsql',
-                  database: 'reports',
-                  options: {'pool': env.integer('DB_POOL_SIZE', 10)},
-                ),
-              },
-            ),
+    test('a default connection with a pool where DB_* named SQLite: one '
+        'isolate, its pool, and the start line says what it opens', () async {
+      final app = await booted(
+        {
+          'DB_CONNECTION': 'sqlite',
+          'APP_ISOLATES': 'auto',
+          'APP_PROCESSES': '6',
+        },
+        server: true,
+        configure: (builder) => builder.withConfig<DatabaseConfig>(
+          (env) => DatabaseConfig(
+            defaultConnection: 'reporting',
+            connections: {
+              'reporting': ConnectionConfig(
+                driver: 'pgsql',
+                database: 'reports',
+                options: {'pool': env.integer('DB_POOL_SIZE', 10)},
+              ),
+            },
           ),
         ),
-        throwsA(
-          isA<ConfigException>().having(
-            (error) => error.message,
-            'message',
-            contains('DB_POOL_SIZE'),
-          ),
+      );
+      expect(app.env.integer('APP_ISOLATES'), 1);
+      expect(poolOf(app, 'reporting'), 10);
+      expect(
+        app.describeServerSizing(),
+        endsWith(
+          'The default connection opens 10 each (its own pool), 60 '
+          "connections at most; check the database's max_connections.",
         ),
       );
     });
 
-    test('a pool in DB_URL does not count for a database configuration of '
-        'withConfig', () async {
+    test('a pool in DB_URL holds DB_POOL_SIZE=auto at 10, whatever builds the '
+        'default connection', () async {
       final app = await booted(
         {
           'DB_CONNECTION': 'pgsql',
@@ -343,121 +383,11 @@ void main() {
           ),
         ),
       );
-      expect(poolOf(app, 'reporting'), 6);
+      expect(poolOf(app, 'reporting'), 10);
+      expect(app.serverSizing!.poolSized, isFalse);
     });
 
-    group('a hashing configuration of withConfig:', () {
-      final env = {
-        'DB_CONNECTION': 'pgsql',
-        'APP_ISOLATES': 'auto',
-        'SERVER_EMBED_QUEUE': 'true',
-        'SERVER_EMBED_SCHEDULER': 'true',
-      };
-      final skip = usableProcessors < 4 ? 'needs 4 usable processors' : null;
-
-      test('that counts one HTTP isolate is refused: each would hash '
-          'with the whole budget', () async {
-        await expectLater(
-          booted(
-            env,
-            server: true,
-            configure: (builder) => builder.withConfig<HashConfig>(
-              (env) => const HashConfig(bcryptRounds: 11),
-            ),
-          ),
-          throwsA(
-            isA<ConfigException>().having(
-              (error) => error.message,
-              'message',
-              contains('serverIsolates'),
-            ),
-          ),
-        );
-      }, skip: skip);
-
-      test('that counts the isolates is kept', () async {
-        final app = await booted(
-          env,
-          server: true,
-          configure: (builder) => builder.withConfig<HashConfig>(
-            (env) => HashConfig(
-              bcryptRounds: 11,
-              serverIsolates: env.integer('APP_ISOLATES'),
-              embeddedIsolates: 2,
-            ),
-          ),
-        );
-        expect(app.config.section<HashConfig>().bcryptRounds, 11);
-      });
-    });
-
-    test('a builder connection of SQLite with one isolate anyway is not '
-        'refused', () async {
-      final app = await booted(
-        {'APP_ISOLATES': 'auto:1', 'DB_CONNECTION': 'local'},
-        server: true,
-        configure: (builder) => builder.withDatabaseConnection(
-          'local',
-          (env) => const ConnectionConfig(driver: 'sqlite', database: 'x.db'),
-        ),
-      );
-      expect(app.env.integer('APP_ISOLATES'), 1);
-    });
-
-    test('a hashing configuration of withConfig that changes nothing the '
-        'plan reads is not refused: the embedded isolates are the '
-        'server\'s', () async {
-      // Two embedded isolates hold auto to (16 - 1 - 2) ~/ 2 = 6 with 7
-      // usable processors or more; the HashConfig counts none.
-      final app = await booted(
-        {
-          'APP_ISOLATES': 'auto',
-          'SERVER_EMBED_SCHEDULER': 'true',
-          'SERVER_EMBED_QUEUE': 'true',
-          'HASH_CONCURRENCY': '1',
-        },
-        server: true,
-        configure: (builder) => builder.withConfig<HashConfig>(
-          (env) => const HashConfig(concurrency: 1),
-        ),
-      );
-      expect(
-        app.env.integer('APP_ISOLATES'),
-        planServerSizing(
-          isolates: 'auto',
-          pool: null,
-          server: true,
-          embedded: 2,
-          processors: usableProcessors,
-          memory: usableMemory,
-          budget: isolateRunBudget(),
-        ).isolates,
-      );
-    }, skip: usableProcessors < 7 ? 'needs 7 usable processors' : null);
-
-    test('the start line has the pool the default connection opens', () async {
-      final app = await booted(
-        {'APP_ISOLATES': '6', 'DB_POOL_SIZE': 'auto'},
-        server: true,
-        configure: (builder) => builder.withDatabaseConnection(
-          'pgsql',
-          (env) => const ConnectionConfig(
-            driver: 'pgsql',
-            database: 'app',
-            options: {'pool': 20},
-          ),
-        ),
-      );
-      expect(
-        app.describeServerSizing(),
-        'DB_POOL_SIZE=auto: 20 each (the default connection\'s own) for 6 '
-        'HTTP isolates, 120 connections at most; check the database\'s '
-        'max_connections.',
-      );
-    });
-
-    test('a pool in DB_URL does not count for a default connection of '
-        'withDatabaseConnection', () async {
+    test('so does a connection of withDatabaseConnection', () async {
       final app = await booted(
         {
           'DB_CONNECTION': 'reporting',
@@ -475,7 +405,63 @@ void main() {
           ),
         ),
       );
-      expect(poolOf(app, 'reporting'), 6);
+      expect(poolOf(app, 'reporting'), 10);
+    });
+
+    test('a hashing configuration of withConfig is not seen: the isolates are '
+        'those of the environment', () async {
+      final app = await booted(
+        {'DB_CONNECTION': 'pgsql', 'APP_ISOLATES': 'auto'},
+        server: true,
+        configure: (builder) => builder.withConfig<HashConfig>(
+          (env) => const HashConfig(concurrency: 8),
+        ),
+      );
+      expect(
+        app.env.integer('APP_ISOLATES'),
+        planServerSizing(
+          isolates: 'auto',
+          pool: null,
+          server: true,
+          processors: usableProcessors,
+          memory: usableMemory,
+          budget: isolateRunBudget(),
+        ).isolates,
+      );
+    });
+
+    test('a builder connection of SQLite with one isolate anyway is not '
+        'refused', () async {
+      final app = await booted(
+        {'APP_ISOLATES': 'auto:1', 'DB_CONNECTION': 'local'},
+        server: true,
+        configure: (builder) => builder.withDatabaseConnection(
+          'local',
+          (env) => const ConnectionConfig(driver: 'sqlite', database: 'x.db'),
+        ),
+      );
+      expect(app.env.integer('APP_ISOLATES'), 1);
+    });
+
+    test('the start line has the pool the default connection opens', () async {
+      final app = await booted(
+        {'APP_ISOLATES': '6', 'DB_POOL_SIZE': 'auto'},
+        server: true,
+        configure: (builder) => builder.withDatabaseConnection(
+          'pgsql',
+          (env) => const ConnectionConfig(
+            driver: 'pgsql',
+            database: 'app',
+            options: {'pool': 20},
+          ),
+        ),
+      );
+      expect(
+        app.describeServerSizing(),
+        'DB_POOL_SIZE=auto: 6 each for 6 HTTP isolates, 36 connections at '
+        'most. The default connection opens 20 each (its own pool), 120 '
+        "connections at most; check the database's max_connections.",
+      );
     });
 
     test('DB_URL of another driver gets no pool', () async {
@@ -502,8 +488,7 @@ void main() {
       addTearDown(app.shutdown);
       // (4 - 1) ~/ 2
       expect(app.env.integer('APP_ISOLATES'), 1);
-      expect(app.serverSizing!.heldBy, SizingLimit.vm);
-    }, skip: usableProcessors < 2 ? 'needs 2 usable processors' : null);
+    }, skip: _envIsolates() == 1 ? 'one isolate without the flags too' : null);
 
     test('nothing auto: no plan', () async {
       final app = await booted({'APP_ISOLATES': '3'}, server: true);
@@ -659,21 +644,6 @@ void main() {
     }
   });
 
-  test(
-    'a command does not check what the configuration made of the plan',
-    () async {
-      final app = await booted(
-        {'APP_ISOLATES': 'auto', 'DB_CONNECTION': 'local'},
-        configure: (builder) => builder.withDatabaseConnection(
-          'local',
-          (env) => const ConnectionConfig(driver: 'sqlite', database: 'x.db'),
-        ),
-      );
-      expect(app.env.integer('APP_ISOLATES'), greaterThan(1));
-    },
-    skip: usableProcessors < 2 ? 'needs 2 usable processors' : null,
-  );
-
   test('DB_POOL_SIZE=0 is refused at boot', () async {
     await expectLater(
       booted({'DB_POOL_SIZE': '0'}),
@@ -686,3 +656,15 @@ void main() {
     expect(app.sizeForServing, throwsStateError);
   });
 }
+
+/// The HTTP isolates of `APP_ISOLATES=auto` here, with the VM flags of
+/// this process and the environment's defaults.
+int? _envIsolates() => planServerSizing(
+  isolates: 'auto',
+  pool: null,
+  server: true,
+  hashing: 1,
+  processors: usableProcessors,
+  memory: usableMemory,
+  budget: isolateRunBudget(),
+).isolates;

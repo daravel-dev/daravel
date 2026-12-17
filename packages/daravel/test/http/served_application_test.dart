@@ -649,6 +649,55 @@ void main() {
     });
   });
 
+  group('numbers given to two processes:', () {
+    ServerProcess? process;
+    late ServerProcess server;
+
+    setUpAll(() async {
+      server = process = await ServerProcess.start(
+        script: script,
+        givenPort: true,
+        arguments: ['env'],
+        environment: {
+          'SERVED_DB_CONNECTION': 'pgsql',
+          'SERVED_PROCESSES': '2',
+          'SERVED_CHILD_CONFLICT': 'true',
+          'APP_ISOLATES': '2',
+          'DB_POOL_SIZE': '6',
+          'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'true',
+        },
+      );
+    });
+
+    tearDownAll(() async => process?.dispose());
+
+    test(
+      'a child runs its parent\'s, as with auto, over its own withEnv',
+      () async {
+        for (final port in [server.port, server.port + 1]) {
+          final deadline = DateTime.now().add(ceiling);
+          while (true) {
+            try {
+              final answer = await exchange(port, 'GET /topology');
+              if (answer.status == 200) {
+                expect(utf8.decode(answer.body).split('|').first, '2 6 false ');
+                break;
+              }
+            } on TestFailure {
+              rethrow;
+            } on Object {
+              // A child that is starting.
+            }
+            if (DateTime.now().isAfter(deadline)) {
+              fail('the process on port $port did not answer');
+            }
+            await Future<void>.delayed(const Duration(milliseconds: 50));
+          }
+        }
+      },
+    );
+  });
+
   group('an embedded worker with --isolates over APP_ISOLATES=auto:1:', () {
     ServerProcess? process;
     late ServerProcess server;

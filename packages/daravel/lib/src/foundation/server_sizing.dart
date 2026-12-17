@@ -115,30 +115,33 @@ final class ServerSizing {
   /// The line a server logs when it starts; null when nothing was sized.
   /// [defaultPool] is the pool the default connection opens, when it is
   /// known: one its configuration sets wins over [pool], and the line says
-  /// so.
+  /// what it opens.
   String? describe({int? defaultPool}) {
     if (!server) {
       return null;
     }
-    final own = poolSized && defaultPool != null && defaultPool != this.pool;
-    final pool = own ? defaultPool : this.pool;
-    final note = own ? " (the default connection's own)" : '';
-    final total = poolSized && pool != null ? pool * owners : null;
+    final total = connections;
     final past = total != null && total > 40
         ? "; check the database's max_connections"
+        : '';
+    // A pool the default connection sets itself: what it opens.
+    final own = defaultPool != null && (!poolSized || defaultPool != pool)
+        ? ' The default connection opens $defaultPool each (its own pool), '
+              '${defaultPool * owners} connections at most'
+              "${defaultPool * owners > 40 ? "; check the database's max_connections" : ''}."
         : '';
     final each = processes > 1 ? ' in each of $processes processes' : '';
     final isolates = this.isolates;
     if (isolates == null) {
       if (!poolSized) {
-        return null;
+        return own.isEmpty ? null : own.trim();
       }
       final beside = embedded == 0
           ? ''
           : ' and $embedded embedded ${embedded == 1 ? 'isolate' : 'isolates'}';
-      return 'DB_POOL_SIZE=auto: $pool each$note for $serving HTTP '
+      return 'DB_POOL_SIZE=auto: $pool each for $serving HTTP '
           '${serving == 1 ? 'isolate' : 'isolates'}$beside$each, $total '
-          'connections at most$past.';
+          'connections at most$past.$own';
     }
     final noun = isolates == 1 ? 'isolate' : 'isolates';
     final usable =
@@ -155,9 +158,9 @@ final class ServerSizing {
     };
     final pools = !poolSized
         ? ''
-        : ' Database pool: $pool each$note, $total connections at most$past.';
+        : ' Database pool: $pool each, $total connections at most$past.';
     return 'APP_ISOLATES=${value.trim().toLowerCase()}: $isolates HTTP '
-        '$noun$each ($why).$pools';
+        '$noun$each ($why).$pools$own';
   }
 
   static String _size(int bytes) {

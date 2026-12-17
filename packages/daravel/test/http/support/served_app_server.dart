@@ -62,6 +62,7 @@ Application createApp() {
           'APP_ISOLATES': '1',
           'SERVER_EMBED_SCHEDULER': 'false',
           'SERVER_EMBED_WORKERS': '',
+          'DB_POOL_SIZE': '1',
         },
         if (Platform.environment['SERVED_EMPTY_POOL'] == 'true') ...{
           'DB_POOL_SIZE': '',

@@ -136,29 +136,45 @@ void main() {
     );
   });
 
-  test('APP_ISOLATES=auto is sized for the VM flags of the server', () async {
-    final checks = await inProject(
-      () => DoctorCommand(
-        appWith({
-          'DB_CONNECTION': 'pgsql',
-          'DB_HOST': '127.0.0.1',
-          'DB_PORT': '1',
-          'DB_POOL_SIZE': '5',
-          'APP_ISOLATES': 'auto',
-          'HASH_CONCURRENCY': '1',
-        }),
-        dartVmOptions: '--new_gen_semi_max_size=8',
-      ).diagnose(),
-    );
-    // (4 - 1) ~/ 2
-    expect(
-      notices(checks),
-      contains(
-        'Connection pool: 5 × 1 isolates = 5 per instance '
-        '(max_connections check skipped)',
-      ),
-    );
-  });
+  test(
+    'APP_ISOLATES=auto is sized for the VM flags of the server',
+    () async {
+      final checks = await inProject(
+        () => DoctorCommand(
+          appWith({
+            'DB_CONNECTION': 'pgsql',
+            'DB_HOST': '127.0.0.1',
+            'DB_PORT': '1',
+            'DB_POOL_SIZE': '5',
+            'APP_ISOLATES': 'auto',
+            'HASH_CONCURRENCY': '1',
+          }),
+          dartVmOptions: '--new_gen_semi_max_size=8',
+        ).diagnose(),
+      );
+      // (4 - 1) ~/ 2
+      expect(
+        notices(checks),
+        contains(
+          'Connection pool: 5 × 1 isolates = 5 per instance '
+          '(max_connections check skipped)',
+        ),
+      );
+    },
+    skip:
+        planServerSizing(
+              isolates: 'auto',
+              pool: null,
+              server: true,
+              hashing: 1,
+              processors: usableProcessors,
+              memory: usableMemory,
+              budget: isolateRunBudget(),
+            ).isolates ==
+            1
+        ? 'one isolate without the flags too'
+        : null,
+  );
 
   AppFactory appWithConnection(
     Map<String, String> env,

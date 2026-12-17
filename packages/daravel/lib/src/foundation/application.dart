@@ -265,6 +265,20 @@ final class Application {
   bool _sizesServer = false;
   List<String>? _sizingVmArguments;
 
+  /// Whether `HTTP_MAX_CONCURRENCY` reads [value]: bounds as the parent
+  /// checks them.
+  static bool _concurrencyReads(String value) {
+    if (int.tryParse(value) != null) {
+      return true;
+    }
+    try {
+      HandlerConcurrency.parse(value).checkBounds('HTTP_MAX_CONCURRENCY');
+      return true;
+    } on Object {
+      return false;
+    }
+  }
+
   /// What the parent of this child of `APP_PROCESSES` handed it.
   Map<String, String> _handed = const <String, String>{};
 
@@ -275,14 +289,19 @@ final class Application {
       Platform.environment;
 
   /// What a parent of `APP_PROCESSES` hands its children, as it writes
-  /// it: what it sized, and what it was given on the command line. The
-  /// names of `SERVER_EMBED_WORKERS` must also be registered.
+  /// it: what it sized, and what it was given on the command line
+  /// (`APP_ISOLATES=0` serves in the process, as 1 does; embedded workers
+  /// by the names [ApplicationBuilder.withEmbeddedWorker] takes, which an
+  /// application that runs none need not register: the queue workers of
+  /// Horizon).
   static final Map<String, RegExp> _handedFormats = {
-    'APP_ISOLATES': RegExp(r'^[1-9][0-9]{0,5}$'),
+    'APP_ISOLATES': RegExp(r'^[0-9]{1,6}$'),
     'DB_POOL_SIZE': RegExp(r'^[1-9][0-9]{0,5}$'),
     'SERVER_EMBED_QUEUE': RegExp(r'^(true|false)$'),
     'SERVER_EMBED_SCHEDULER': RegExp(r'^(true|false)$'),
-    'SERVER_EMBED_WORKERS': RegExp(r'^[^,]*(,[^,]+)*$'),
+    'SERVER_EMBED_WORKERS': RegExp(
+      r'^([a-z0-9][a-z0-9_-]*(,[a-z0-9][a-z0-9_-]*)*)?$',
+    ),
     'HTTP_MAX_IN_FLIGHT': RegExp(r'^[0-9]{1,9}$'),
     'HTTP_MAX_QUEUE_DELAY': RegExp(r'^[0-9]{1,12}ms$'),
     'HTTP_MAX_CONCURRENCY': RegExp(
@@ -350,11 +369,8 @@ final class Application {
     }
     final handed = decoded.cast<String, String>();
     for (final MapEntry(:key, :value) in handed.entries) {
-      final workers = key == 'SERVER_EMBED_WORKERS' && value.isNotEmpty
-          ? value.split(',')
-          : const <String>[];
       if (!_handedFormats[key]!.hasMatch(value) ||
-          workers.any((name) => !_builder._embeddedWorkers.containsKey(name))) {
+          (key == 'HTTP_MAX_CONCURRENCY' && !_concurrencyReads(value))) {
         throw ConfigException(
           'DARAVEL_PROCESS_OVERRIDES has a value of $key that the parent of '
           'APP_PROCESSES does not write.',
@@ -370,17 +386,15 @@ final class Application {
   ServerSizing? get serverSizing => _serverSizing;
   ServerSizing? _serverSizing;
 
-  /// [planServerSizing] for [env], before the configuration is built: the
-  /// processes, the embedded isolates and `HASH_CONCURRENCY` read from it,
-  /// and the driver of the default connection as `DB_*` configure it (a
-  /// connection of [ApplicationBuilder.withDatabaseConnection] is not
-  /// built twice: [_checkSizing] looks at it once it is). A value that
-  /// cannot be read counts as 1; the configuration refuses it after this.
-  ServerSizing? _planSizing(
-    Env env, {
-    DatabaseConfig? database,
-    HashConfig? hashing,
-  }) {
+  /// [planServerSizing] for [env], before the configuration is built,
+  /// from the environment alone: the processes, the embedded isolates and
+  /// `HASH_CONCURRENCY` read from it, the driver of the default connection
+  /// and a pool in `DB_URL` as `DB_*` configure them. What
+  /// [ApplicationBuilder.withConfig], [ApplicationBuilder.withDatabaseConnection]
+  /// or a provider make of them is not seen: a server with `auto` runs as
+  /// one with the numbers it logs in its environment. A value that cannot
+  /// be read counts as 1; the configuration refuses it after this.
+  ServerSizing? _planSizing(Env env) {
     bool auto(String? value) =>
         value?.trim().toLowerCase().startsWith('auto') ?? false;
     final isolates = env.maybeString('APP_ISOLATES');
@@ -393,14 +407,9 @@ final class Application {
       'APP_ISOLATES': '1',
       'DB_POOL_SIZE': '10',
     });
-    final db = database ?? DatabaseConfig.fromEnv(read, basePath: basePath);
+    final db = DatabaseConfig.fromEnv(read, basePath: basePath);
     final hash = HashConfig.fromEnv(read);
     final url = read.maybeString('DB_URL') ?? '';
-    // A pool in DB_URL is the default connection's only when DB_URL
-    // builds it: not when withDatabaseConnection or withConfig does.
-    final fromUrl =
-        !_builder._configTypes.contains(DatabaseConfig) &&
-        !_builder._databaseConnections.containsKey(db.defaultConnection);
     int number(String key) =>
         int.tryParse(read.maybeString(key)?.trim() ?? '') ?? 1;
     return planServerSizing(
@@ -412,78 +421,16 @@ final class Application {
       processes: read.has('DARAVEL_PROCESS_INDEX')
           ? number('DARAVEL_PROCESS_COUNT')
           : number('APP_PROCESSES'),
-      // What the server runs; a HashConfig of withConfig does not change
-      // it.
       embedded: hash.embeddedIsolates,
-      hashing: (hashing ?? hash).concurrency ?? 1,
+      hashing: hash.concurrency ?? 1,
       processors: usableProcessors,
       memory: usableMemory,
       budget: isolateRunBudget(_sizingVmArguments),
       sqlite: db.connections[db.defaultConnection]?.driver == 'sqlite',
       urlPool:
-          fromUrl &&
           url.isNotEmpty &&
           (Uri.tryParse(url)?.queryParameters.containsKey('pool') ?? false),
     );
-  }
-
-  /// A server sized before its configuration was built, from `DB_*` and
-  /// `HASH_*`: what [ApplicationBuilder.withDatabaseConnection] and
-  /// [ApplicationBuilder.withConfig] made of the default connection and of
-  /// hashing must not change what was sized. The isolates of
-  /// `APP_ISOLATES=auto` must stay (a default connection of SQLite that
-  /// only they show would be served by several isolates); so must the
-  /// sizing of `DB_POOL_SIZE` when the default connection opens a pool
-  /// (one that `DB_*` named SQLite was not sized); and the hashing
-  /// isolates of each HTTP isolate must stay within what the chosen
-  /// isolates leave. A pool the default connection sets itself is its
-  /// own, and [describeServerSizing] says it.
-  void _checkSizing(Env loaded) {
-    final sizing = _serverSizing;
-    if (sizing == null || !_sizesServer) {
-      return;
-    }
-    final database = config.section<DatabaseConfig>();
-    final hashing = config.section<HashConfig>();
-    final again = _planSizing(loaded, database: database, hashing: hashing);
-    if (again == null) {
-      return;
-    }
-    final isolates = sizing.isolates;
-    if (isolates != null && again.isolates != isolates) {
-      throw ConfigException(
-        'APP_ISOLATES=${sizing.value.trim()} chose $isolates HTTP isolates '
-        'from DB_* and HASH_CONCURRENCY, but the configuration of '
-        'withDatabaseConnection or withConfig gives ${again.isolates} (a '
-        'default connection of SQLite has one). Set APP_ISOLATES to a '
-        'number.',
-      );
-    }
-    final driver = database.connections[database.defaultConnection]?.driver;
-    if (DatabaseConfig.pooledDrivers.contains(driver) &&
-        (again.poolSized != sizing.poolSized || again.pool != sizing.pool)) {
-      throw ConfigException(
-        'DB_POOL_SIZE was ${sizing.poolSized ? 'sized' : 'not sized'} from '
-        'DB_*, but the default connection of withDatabaseConnection or '
-        'withConfig (${database.defaultConnection}, $driver) needs it '
-        '${again.poolSized ? 'sized' : 'left as it is'}. Set DB_POOL_SIZE '
-        'to auto or to a number.',
-      );
-    }
-    if (isolates != null) {
-      final allowed = HashConfig.fromEnv(env)
-          .effectiveConcurrencyFor(_sizingVmArguments);
-      final given = hashing.effectiveConcurrencyFor(_sizingVmArguments);
-      if (given > allowed) {
-        throw ConfigException(
-          'APP_ISOLATES=${sizing.value.trim()} chose $isolates HTTP isolates, '
-          'which leave $allowed hashing isolates to each, but the HashConfig '
-          'of withConfig gives each $given. Pass serverIsolates and '
-          'embeddedIsolates from the environment (APP_ISOLATES, '
-          'SERVER_EMBED_*), or set HASH_CONCURRENCY.',
-        );
-      }
-    }
   }
 
   ({String path, bool auth, bool debug})? _broadcastingOnly;
@@ -642,7 +589,6 @@ final class Application {
     for (final register in _builder._configFactories) {
       register(env, config);
     }
-    _checkSizing(sized);
     final appConfig = config.section<AppConfig>();
     exceptions.debug = appConfig.debug;
 
@@ -2076,8 +2022,10 @@ final class Application {
       );
       // What this process sized and runs, also for a child started again
       // after .env changed: its pool was sized for these isolates.
+      // A pool, sized or set, goes with them: as the parent runs.
+      final pool = probe.env.maybeString('DB_POOL_SIZE')?.trim() ?? '';
       final children = <String, String>{
-        ...handed,
+        if ((int.tryParse(pool) ?? 0) >= 1) 'DB_POOL_SIZE': pool,
         'APP_ISOLATES': '${options.isolates}',
         'SERVER_EMBED_QUEUE': '${options.embedQueue}',
         'SERVER_EMBED_SCHEDULER': '${options.embedScheduler}',
@@ -2891,9 +2839,6 @@ final class ApplicationBuilder {
 
   /// Each registers its section under its own type, so `section<T>()`
   /// finds it.
-  /// The sections [withConfig] registers.
-  final Set<Type> _configTypes = {};
-
   final List<void Function(Env env, ConfigRepository config)> _configFactories =
       [];
   final List<ConfigCheck> _configChecks = <ConfigCheck>[];
@@ -3255,7 +3200,6 @@ final class ApplicationBuilder {
     T Function(Env env) factory,
   ) {
     _configFactories.add((env, config) => config.register<T>(factory(env)));
-    _configTypes.add(T);
     return this;
   }
 

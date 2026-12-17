@@ -298,8 +298,9 @@ void main() {
       expect(
         plan(processors: 4).describe(defaultPool: 20),
         'APP_ISOLATES=auto: 4 HTTP isolates (4 usable processors). '
-        "Database pool: 20 each (the default connection's own), 80 "
-        "connections at most; check the database's max_connections.",
+        'Database pool: 10 each, 40 connections at most. The default '
+        'connection opens 20 each (its own pool), 80 connections at most; '
+        "check the database's max_connections.",
       );
       expect(
         plan(processors: 4).describe(defaultPool: 10),
