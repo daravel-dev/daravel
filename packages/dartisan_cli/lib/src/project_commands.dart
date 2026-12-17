@@ -83,7 +83,7 @@ final class KeyGenerateCommand extends Command<int> {
 }
 
 /// Oldest Dart SDK Daravel supports (keep in sync with every pubspec).
-const (int, int) minimumDartSdk = (3, 13);
+const (int, int) minimumDartSdk = (3, 14);
 
 /// One `doctor` finding.
 ///
