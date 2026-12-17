@@ -1,4 +1,4 @@
-<!-- source: operations.md sha256:5058613ba42d -->
+<!-- source: operations.md sha256:8bf96fb46299 -->
 # Operasional
 
 Menjalankan Daravel di bawah trafik nyata: berapa isolate, berapa koneksi
@@ -88,7 +88,9 @@ proses `APP_PROCESSES`, dan ditahan pada
   `DART_VM_OPTIONS`, seperti `--new_gen_semi_max_size`, mengubahnya),
 - 8, dan `MAX` dari `auto:MAX`.
 
-`auto` tidak pernah menjalankan lebih dari itu (`auto:MAX` hanya
+Setiap proses tetap mendapat paling sedikit satu isolate HTTP, juga bila
+prosesnya lebih banyak daripada prosesor atau batas memorinya kecil. Selain
+itu, `auto` tidak pernah menjalankan lebih dari itu (`auto:MAX` hanya
 menurunkannya): tulis angka bila Anda ingin lebih. Default tetap `1`.
 Server mencatat pilihannya beserta alasannya; `dartisan doctor`
 menampilkan baris yang sama untuk environment dan `DART_VM_OPTIONS` yang

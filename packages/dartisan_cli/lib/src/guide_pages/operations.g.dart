@@ -86,8 +86,10 @@ HTTP isolate for each usable processor, shared by the processes of
   such as `--new_gen_semi_max_size`, change it),
 - 8, and the `MAX` of `auto:MAX`.
 
-`auto` never starts more than that (`auto:MAX` only lowers it): write a
-number to get more. The default stays `1`. The server logs what it chose
+Each process still gets at least one HTTP isolate, even with more
+processes than processors or a small memory limit. Otherwise `auto` never
+starts more than that (`auto:MAX` only lowers it): write a number to get
+more. The default stays `1`. The server logs what it chose
 and why; `dartisan doctor` shows the same line for its environment and
 `DART_VM_OPTIONS`, without the options given to `serve`:
 
