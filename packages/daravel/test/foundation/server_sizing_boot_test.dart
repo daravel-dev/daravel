@@ -203,36 +203,182 @@ void main() {
       );
     }, skip: expected().isolates == 1 ? 'one isolate here anyway' : false);
 
-    test('a child of the processes takes what its parent handed, over '
-        'withEnv', () async {
-      final app = await booted({
-        'APP_ISOLATES': 'auto',
-        'DB_POOL_SIZE': '',
-        'DARAVEL_PROCESS_INDEX': '1',
-        'DARAVEL_PROCESS_COUNT': '2',
-        'DARAVEL_PROCESS_OVERRIDES': '{"APP_ISOLATES":"3","DB_POOL_SIZE":"7"}',
-      }, server: true);
-      expect(app.env.integer('APP_ISOLATES'), 3);
-      expect(poolOf(app), 7);
-      expect(app.serverSizing, isNull);
-    });
+    group('a child of the processes:', () {
+      /// The environment of the process, as its parent starts it.
+      void startedWith(Map<String, String> environment) {
+        Application.processEnvironment = () => environment;
+        addTearDown(
+          () => Application.processEnvironment = () => Platform.environment,
+        );
+      }
 
-    test('what a parent hands is not read outside a child', () async {
-      final app = await booted({
-        'APP_ISOLATES': '2',
-        'DARAVEL_PROCESS_OVERRIDES': '{"APP_ISOLATES":"3"}',
-      }, server: true);
-      expect(app.env.integer('APP_ISOLATES'), 2);
-    });
+      test('takes what its parent handed, over withEnv', () async {
+        startedWith({
+          'DARAVEL_PROCESS_INDEX': '1',
+          'DARAVEL_PROCESS_OVERRIDES':
+              '{"APP_ISOLATES":"3","DB_POOL_SIZE":"7"}',
+        });
+        final app = await booted({
+          'APP_ISOLATES': 'auto',
+          'DB_POOL_SIZE': '',
+          'DARAVEL_PROCESS_OVERRIDES': '',
+        }, server: true);
+        expect(app.env.integer('APP_ISOLATES'), 3);
+        expect(poolOf(app), 7);
+        expect(app.serverSizing, isNull);
+      });
 
-    test('a parent\'s values that cannot be read are refused', () async {
-      await expectLater(
-        booted({
+      test('what withEnv or .env names is not what a parent handed', () async {
+        final app = await booted({
+          'APP_ISOLATES': '2',
           'DARAVEL_PROCESS_INDEX': '0',
-          'DARAVEL_PROCESS_OVERRIDES': '{"APP_ISOLATES":3}',
-        }, server: true),
-        throwsA(isA<ConfigException>()),
+          'DARAVEL_PROCESS_OVERRIDES': '{"APP_ISOLATES":"3"}',
+        }, server: true);
+        expect(app.env.integer('APP_ISOLATES'), 2);
+      });
+
+      test('what a parent hands is not read outside a child', () async {
+        startedWith({'DARAVEL_PROCESS_OVERRIDES': '{"APP_ISOLATES":"3"}'});
+        final app = await booted({'APP_ISOLATES': '2'}, server: true);
+        expect(app.env.integer('APP_ISOLATES'), 2);
+      });
+
+      for (final json in [
+        '{"APP_ISOLATES":3}',
+        '[1]',
+        '{"APP_ISOLATES":',
+        '{"APP_ENV":"testing","DB_PASSWORD":"secret"}',
+      ]) {
+        test('$json is refused, without its values', () async {
+          startedWith({
+            'DARAVEL_PROCESS_INDEX': '0',
+            'DARAVEL_PROCESS_OVERRIDES': json,
+          });
+          await expectLater(
+            booted(const {}, server: true),
+            throwsA(
+              isA<ConfigException>().having(
+                (error) => error.message,
+                'message',
+                allOf(isNot(contains('secret')), isNot(contains('testing'))),
+              ),
+            ),
+          );
+        });
+      }
+    });
+
+    test('a builder connection of SQLite with one isolate anyway is not '
+        'refused', () async {
+      final app = await booted(
+        {'APP_ISOLATES': 'auto:1', 'DB_CONNECTION': 'local'},
+        server: true,
+        configure: (builder) => builder.withDatabaseConnection(
+          'local',
+          (env) => const ConnectionConfig(driver: 'sqlite', database: 'x.db'),
+        ),
       );
+      expect(app.env.integer('APP_ISOLATES'), 1);
+    });
+
+    test('a hashing configuration of withConfig that changes nothing the '
+        'plan reads is not refused: the embedded isolates are the '
+        'server\'s', () async {
+      // Two embedded isolates hold auto to (16 - 1 - 2) ~/ 2 = 6 with 7
+      // usable processors or more; the HashConfig counts none.
+      final app = await booted(
+        {
+          'APP_ISOLATES': 'auto',
+          'SERVER_EMBED_SCHEDULER': 'true',
+          'SERVER_EMBED_QUEUE': 'true',
+          'HASH_CONCURRENCY': '1',
+        },
+        server: true,
+        configure: (builder) => builder.withConfig<HashConfig>(
+          (env) => const HashConfig(concurrency: 1),
+        ),
+      );
+      expect(
+        app.env.integer('APP_ISOLATES'),
+        planServerSizing(
+          isolates: 'auto',
+          pool: null,
+          server: true,
+          embedded: 2,
+          processors: usableProcessors,
+          memory: usableMemory,
+          budget: isolateRunBudget(),
+        ).isolates,
+      );
+    });
+
+    test('the start line has the pool the default connection opens', () async {
+      final app = await booted(
+        {'APP_ISOLATES': '6', 'DB_POOL_SIZE': 'auto'},
+        server: true,
+        configure: (builder) => builder.withDatabaseConnection(
+          'pgsql',
+          (env) => const ConnectionConfig(
+            driver: 'pgsql',
+            database: 'app',
+            options: {'pool': 20},
+          ),
+        ),
+      );
+      expect(
+        app.describeServerSizing(),
+        'DB_POOL_SIZE=auto: 20 each (the default connection\'s own) for 6 '
+        'HTTP isolates, 120 connections at most; check the database\'s '
+        'max_connections.',
+      );
+    });
+
+    test('a pool in DB_URL does not count for a default connection of '
+        'withDatabaseConnection', () async {
+      final app = await booted(
+        {
+          'DB_CONNECTION': 'reporting',
+          'DB_URL': 'postgres://u@db/main?pool=3',
+          'APP_ISOLATES': '6',
+          'DB_POOL_SIZE': 'auto',
+        },
+        server: true,
+        configure: (builder) => builder.withDatabaseConnection(
+          'reporting',
+          (env) => ConnectionConfig(
+            driver: 'pgsql',
+            database: 'reports',
+            options: {'pool': env.integer('DB_POOL_SIZE', 10)},
+          ),
+        ),
+      );
+      expect(poolOf(app, 'reporting'), 6);
+    });
+
+    test('DB_URL of another driver gets no pool', () async {
+      final app = await booted({
+        'DB_CONNECTION': 'sqlite',
+        'DB_URL': 'custom://host/app',
+      });
+      expect(
+        app.config.section<DatabaseConfig>().connections['sqlite']!.options,
+        isNot(contains('pool')),
+      );
+    });
+
+    test('the VM flags of the server it sizes for', () async {
+      final app =
+          Application.configure(basePath: Directory.systemTemp.path).withEnv({
+              'APP_ENV': 'testing',
+              'DB_CONNECTION': 'pgsql',
+              'APP_ISOLATES': 'auto',
+              'HASH_CONCURRENCY': '1',
+            }).create()
+            ..sizeForServing(vmArguments: const ['--new_gen_semi_max_size=8']);
+      await app.boot();
+      addTearDown(app.shutdown);
+      // (4 - 1) ~/ 2
+      expect(app.env.integer('APP_ISOLATES'), 1);
     });
 
     test('nothing auto: no plan', () async {
@@ -318,6 +464,36 @@ void main() {
         reason: '$value',
       );
     }
+  });
+
+  test('a PostgreSQL default connection under another name of the driver '
+      'is checked', () async {
+    await expectLater(
+      booted(
+        {'DB_CONNECTION': 'alias'},
+        configure: (builder) => builder.withDatabaseConnection(
+          'alias',
+          (env) => const ConnectionConfig(
+            driver: 'postgresql',
+            database: 'x',
+            options: {'pool': 0},
+          ),
+        ),
+      ),
+      throwsA(isA<ConfigException>()),
+    );
+  });
+
+  test('a pool that is not a number is kept, to be refused', () async {
+    await expectLater(
+      booted({'DB_URL': 'postgres://app@db:5432/app?pool=null'}),
+      throwsA(isA<ConfigException>()),
+    );
+    expect(
+      ConnectionConfig.fromUrl('postgres://u@db/app?pool=abc').options['pool'],
+      'abc',
+    );
+    expect(ConnectionConfig.fromUrl('postgres://u@db/app').options['pool'], 10);
   });
 
   test('DB_POOL_SIZE=0 is refused at boot', () async {

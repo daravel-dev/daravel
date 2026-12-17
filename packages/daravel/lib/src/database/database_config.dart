@@ -63,11 +63,15 @@ final class ConnectionConfig {
       options: <String, Object?>{
         // A connection that was SQLite (the default one, `sqlite`) has no
         // pool: DB_POOL_SIZE is the one of the server the URL names.
-        if (pool != null && driver != 'sqlite' && !options.containsKey('pool'))
+        if (pool != null &&
+            DatabaseConfig.pooledDrivers.contains(driver) &&
+            !options.containsKey('pool'))
           'pool': pool,
         ...options,
         for (final MapEntry(:key, :value) in uri.queryParameters.entries)
-          key: _native(value),
+          // Kept as text when it is not a number, to be refused rather
+          // than read as no pool (`pool=null`).
+          key: key == 'pool' ? int.tryParse(value) ?? value : _native(value),
       },
     );
   }
@@ -158,7 +162,10 @@ final class ConnectionConfig {
           ? _decode(user.sublist(1).join(':'), url)
           : null,
       options: <String, Object?>{
-        'pool': int.tryParse(query['pool'] ?? '') ?? 10,
+        // Kept as text when it is not a number: the driver refuses it.
+        'pool': query.containsKey('pool')
+            ? int.tryParse(query['pool']!) ?? query['pool']
+            : 10,
         'sslmode': query['sslmode'] ?? 'disable',
         // The CA, and a client certificate with its key (PEM paths).
         'sslrootcert': ?query['sslrootcert'],
@@ -270,7 +277,13 @@ final class DatabaseConfig implements ConfigSection {
   }
 
   /// The drivers that read the `pool` option ([poolSizeOption]).
-  static const Set<String> pooledDrivers = {'pgsql', 'mysql', 'mariadb'};
+  static const Set<String> pooledDrivers = {
+    'pgsql',
+    'postgres',
+    'postgresql',
+    'mysql',
+    'mariadb',
+  };
 
   /// The `pool` option of a PostgreSQL, MySQL or MariaDB connection
   /// (`DB_POOL_SIZE`, or `pool` in `DB_URL`): the connections its pool

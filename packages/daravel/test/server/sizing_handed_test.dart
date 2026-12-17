@@ -43,7 +43,12 @@ Application sizedApp() =>
           apiPrefix: '',
           api: (router) => router
             ..get('/sizing', (_) => sizingOf(App.make<Application>()))
-            ..get('/who', (_) => '${Isolate.current.hashCode}')
+            ..get(
+              '/both',
+              (_) =>
+                  '${Isolate.current.hashCode}|'
+                  '${sizingOf(App.make<Application>())}',
+            )
             ..get('/restart', (_) {
               final app = App.make<Application>();
               Timer(const Duration(milliseconds: 50), () {
@@ -94,31 +99,35 @@ void main() {
       }
     }
 
-    for (var i = 0; i < 4; i++) {
-      expect(await get('/sizing'), '2 7');
+    // Both workers, each with the numbers.
+    final workers = <String>{};
+    final deadline = DateTime.now().add(const Duration(seconds: 20));
+    while (workers.length < 2) {
+      final answer = await get('/both');
+      if (answer != null) {
+        final [who, sizing] = answer.split('|');
+        expect(sizing, '2 7');
+        workers.add(who);
+      }
+      if (DateTime.now().isAfter(deadline)) {
+        fail('two workers did not answer: $workers');
+      }
     }
-    // A worker started again is handed the same numbers.
-    final before = <String>{};
-    for (var i = 0; i < 8; i++) {
-      before.add((await get('/who'))!);
-    }
+    // One started again is handed the same numbers.
     expect(await get('/restart'), 'restarting');
-    final deadline = DateTime.now().add(const Duration(seconds: 60));
     while (true) {
-      final who = await get('/who');
-      if (who != null && !before.contains(who)) {
-        break;
+      final answer = await get('/both');
+      if (answer != null) {
+        final [who, sizing] = answer.split('|');
+        expect(sizing, '2 7');
+        if (!workers.contains(who)) {
+          break;
+        }
       }
       if (DateTime.now().isAfter(deadline)) {
         fail('no worker was started again');
       }
       await Future<void>.delayed(const Duration(milliseconds: 20));
-    }
-    for (var i = 0; i < 8; i++) {
-      final answer = await get('/sizing');
-      if (answer != null) {
-        expect(answer, '2 7');
-      }
     }
   });
 

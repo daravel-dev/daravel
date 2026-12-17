@@ -520,7 +520,7 @@ final class DoctorCommand extends DaravelCommand {
       );
     }
     // The pool of DB_POOL_SIZE=auto is the one the server sizes.
-    app.sizeForServing();
+    app.sizeForServing(vmArguments: vmOptions(dartVmOptions));
     try {
       await app.boot();
     } catch (error) {
@@ -633,9 +633,22 @@ final class DoctorCommand extends DaravelCommand {
     }
     final serve = ServeOptions.fromEnv(env);
     final connection = db.connections[db.defaultConnection];
-    // The pool the driver really opens: DB_POOL_SIZE, or `pool=` in DB_URL.
-    final pool =
-        connection?.options['pool'] as int? ?? env.integer('DB_POOL_SIZE', 10);
+    // The pool the driver really opens: DB_POOL_SIZE, `pool=` in DB_URL,
+    // or the connection's own; the driver's 10 without one. Another
+    // driver's pool is its own.
+    var pool = 10;
+    if (DatabaseConfig.pooledDrivers.contains(connection?.driver)) {
+      try {
+        pool =
+            DatabaseConfig.poolSizeOption(
+              connection?.options['pool'],
+              connection: db.defaultConnection,
+            ) ??
+            10;
+      } on ConfigException {
+        // The boot refused it, and said so.
+      }
+    }
     final appZone = env.string('APP_TIMEZONE', 'UTC');
     if (appZone.toUpperCase() != 'UTC' &&
         env.string('SCHEDULE_TIMEZONE', '').isEmpty &&
@@ -678,14 +691,13 @@ final class DoctorCommand extends DaravelCommand {
         ),
       );
     }
-    if (driver == 'pgsql' || driver == 'mysql' || driver == 'mariadb') {
+    if (DatabaseConfig.pooledDrivers.contains(driver)) {
       // Every isolate opens a pool of its own: the HTTP workers, the
       // embedded queue worker and scheduler, in each of APP_PROCESSES
       // processes. Leave room for separate workers, migrations and other
       // clients (a Laravel app on the same database).
       final processes = env.integer('APP_PROCESSES', 1);
-      final embedded =
-          (serve.embedQueue ? 1 : 0) + (serve.embedScheduler ? 1 : 0);
+      final embedded = serve.embeddedIsolates;
       final total = pool * (serve.isolates + embedded) * processes;
       final formula = [
         '$pool × ',

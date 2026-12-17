@@ -56,8 +56,11 @@ Application createApp() {
           'SERVER_EMBED_WORKERS': 'probe',
         // Wins over what a parent of APP_PROCESSES puts in the environment
         // of its children.
-        if (Platform.environment['SERVED_EMPTY_POOL'] == 'true')
+        if (Platform.environment['SERVED_EMPTY_POOL'] == 'true') ...{
           'DB_POOL_SIZE': '',
+          // Nor can withEnv hide what the parent hands.
+          'DARAVEL_PROCESS_OVERRIDES': '',
+        },
       })
       // Logs APP_ISOLATES and the pool of the default connection of its
       // application.

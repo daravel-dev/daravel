@@ -205,6 +205,10 @@ void main() {
     });
   });
 
+  test('a plan made by hand counts no connections it was not given', () {
+    expect(const ServerSizing(poolSized: true).connections, isNull);
+  });
+
   test('the environment a server hands its isolates and processes', () {
     expect(plan(processors: 4).environment, {
       'APP_ISOLATES': '4',
@@ -287,6 +291,19 @@ void main() {
         plan(isolates: '2', pool: 'auto', embedded: 2, processes: 2).describe(),
         'DB_POOL_SIZE=auto: 5 each for 2 HTTP isolates and 2 embedded '
         'isolates in each of 2 processes, 40 connections at most.',
+      );
+    });
+
+    test('the pool the default connection opens', () {
+      expect(
+        plan(processors: 4).describe(defaultPool: 20),
+        'APP_ISOLATES=auto: 4 HTTP isolates (4 usable processors). '
+        "Database pool: 20 each (the default connection's own), 80 "
+        "connections at most; check the database's max_connections.",
+      );
+      expect(
+        plan(processors: 4).describe(defaultPool: 10),
+        plan(processors: 4).describe(),
       );
     });
 

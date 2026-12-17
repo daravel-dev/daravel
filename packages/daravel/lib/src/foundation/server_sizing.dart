@@ -101,7 +101,7 @@ final class ServerSizing {
   /// least 5 each). Not counted: a pool of another connection, and the
   /// workers an embedded isolate starts (the queue workers of Horizon,
   /// which read `DB_POOL_SIZE` as a command does).
-  int? get connections => poolSized ? pool! * owners : null;
+  int? get connections => poolSized && pool != null ? pool! * owners : null;
 
   /// The values that stand for `auto`, to put in the environment of the
   /// application, of its HTTP isolates, embedded isolates and processes.
@@ -111,11 +111,17 @@ final class ServerSizing {
   };
 
   /// The line a server logs when it starts; null when nothing was sized.
-  String? describe() {
+  /// [defaultPool] is the pool the default connection opens, when it is
+  /// known: one its configuration sets wins over [pool], and the line says
+  /// so.
+  String? describe({int? defaultPool}) {
     if (!server) {
       return null;
     }
-    final total = connections;
+    final own = poolSized && defaultPool != null && defaultPool != this.pool;
+    final pool = own ? defaultPool : this.pool;
+    final note = own ? " (the default connection's own)" : '';
+    final total = poolSized && pool != null ? pool * owners : null;
     final past = total != null && total > 40
         ? "; check the database's max_connections"
         : '';
@@ -128,7 +134,7 @@ final class ServerSizing {
       final beside = embedded == 0
           ? ''
           : ' and $embedded embedded ${embedded == 1 ? 'isolate' : 'isolates'}';
-      return 'DB_POOL_SIZE=auto: $pool each for $serving HTTP '
+      return 'DB_POOL_SIZE=auto: $pool each$note for $serving HTTP '
           '${serving == 1 ? 'isolate' : 'isolates'}$beside$each, $total '
           'connections at most$past.';
     }
@@ -147,7 +153,7 @@ final class ServerSizing {
     };
     final pools = !poolSized
         ? ''
-        : ' Database pool: $pool each, $total connections at most$past.';
+        : ' Database pool: $pool each$note, $total connections at most$past.';
     return 'APP_ISOLATES=${value.trim().toLowerCase()}: $isolates HTTP '
         '$noun$each ($why).$pools';
   }

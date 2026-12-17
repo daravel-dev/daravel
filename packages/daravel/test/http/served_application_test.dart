@@ -568,6 +568,10 @@ void main() {
           'SERVED_HASH_CONCURRENCY': '0',
           'SERVED_PROCESSES': '2',
           'SERVED_EMPTY_POOL': 'true',
+          // Two embedded isolates in each process: a pool below 10 on any
+          // number of processors.
+          'SERVED_EMBED_PROBE': 'true',
+          'SERVED_EMBED_SCHEDULER': 'true',
           'APP_ISOLATES': 'auto',
           // The memory cache of each process is its own; nothing here
           // shares state.
@@ -585,6 +589,7 @@ void main() {
         pool: null,
         server: true,
         processes: 2,
+        embedded: 2,
         processors: usableProcessors,
         memory: usableMemory,
         budget: 16,
