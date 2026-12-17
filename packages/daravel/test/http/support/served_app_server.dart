@@ -58,10 +58,12 @@ Application createApp() {
         // of its children.
         // SERVED_CHILD_CONFLICT: a child of APP_PROCESSES is given other
         // numbers of its own, which what its parent hands must win over.
-        // SERVED_WORKER_CONFLICT: an HTTP worker isolate is given a pool of
-        // its own, which what its server hands must win over.
+        // SERVED_WORKER_CONFLICT: an HTTP worker isolate and the embedded
+        // probe are given a pool of their own, which what their server
+        // hands must win over.
         if (Platform.environment['SERVED_WORKER_CONFLICT'] == 'true' &&
-            _isolate.startsWith('daravel-worker-'))
+            (_isolate.startsWith('daravel-worker-') ||
+                _isolate == 'daravel-probe'))
           'DB_POOL_SIZE': '1',
         if (_conflict) ...{
           'APP_ISOLATES': '1',

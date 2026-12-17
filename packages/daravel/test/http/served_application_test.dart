@@ -687,7 +687,6 @@ void main() {
           'APP_ISOLATES': '2',
           // As .env may write it: handed as 6.
           'DB_POOL_SIZE': '06',
-          'SERVED_WORKER_CONFLICT': 'true',
           'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'true',
         },
       );
@@ -719,6 +718,57 @@ void main() {
         }
         expect(serving, {'daravel-worker-0', 'daravel-worker-1'});
       }
+    });
+  });
+
+  group('numbers given to one process:', () {
+    ServerProcess? process;
+    late ServerProcess server;
+
+    setUpAll(() async {
+      server = process = await ServerProcess.start(
+        script: script,
+        givenPort: true,
+        arguments: ['env'],
+        environment: {
+          'SERVED_DB_CONNECTION': 'pgsql',
+          'SERVED_WORKER_CONFLICT': 'true',
+          'SERVED_EMBED_PROBE': 'true',
+          'APP_ISOLATES': '2',
+          // As .env may write it: handed as 6.
+          'DB_POOL_SIZE': '06',
+        },
+      );
+    });
+
+    tearDownAll(() async => process?.dispose());
+
+    test('its HTTP workers and embedded isolates run its pool, over their '
+        'own withEnv', () async {
+      await logged(
+        server,
+        (record) => record['message'] == 'embedded sizing 2 6',
+      );
+      final serving = <String>{};
+      final deadline = DateTime.now().add(ceiling);
+      while (serving.length < 2) {
+        try {
+          final answer = await exchange(server.port, 'GET /topology');
+          if (answer.status == 200) {
+            final [numbers, _, isolate] = utf8.decode(answer.body).split('|');
+            expect(numbers, startsWith('2 6 '));
+            serving.add(isolate);
+          }
+        } on TestFailure {
+          rethrow;
+        } on Object {
+          // Starting.
+        }
+        if (DateTime.now().isAfter(deadline)) {
+          fail('only $serving answered');
+        }
+      }
+      expect(serving, {'daravel-worker-0', 'daravel-worker-1'});
     });
   });
 

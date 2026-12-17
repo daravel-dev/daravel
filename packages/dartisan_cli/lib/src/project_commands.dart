@@ -696,7 +696,9 @@ final class DoctorCommand extends DaravelCommand {
       // embedded queue worker and scheduler, in each of APP_PROCESSES
       // processes. Leave room for separate workers, migrations and other
       // clients (a Laravel app on the same database).
-      final processes = env.integer('APP_PROCESSES', 1);
+      // 1 or less is one process, as the server and the planner count it.
+      final given = env.integer('APP_PROCESSES', 1);
+      final processes = given < 1 ? 1 : given;
       final embedded = serve.embeddedIsolates;
       // APP_ISOLATES=0 serves in the process: one isolate.
       final serving = serve.isolates < 1 ? 1 : serve.isolates;
