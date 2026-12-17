@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/operations.md`.
 const String pageIdOperations =
-    r'''<!-- source: operations.md sha256:27ffb71c0724 -->
+    r'''<!-- source: operations.md sha256:f723ad9b9ceb -->
 # Operasional
 
 Menjalankan Daravel di bawah trafik nyata: berapa isolate, berapa koneksi
@@ -349,7 +349,8 @@ tambah dua detik:
   (`terminationGracePeriodSeconds`), sama dengan timeout default: naikkan,
   atau turunkan `SHUTDOWN_TIMEOUT`.
 - `docker stop` dan Compose menunggu 10 detik secara default
-  (`stop_grace_period`).
+  (`stop_grace_period`); `docker-compose.yml` dari `dartisan new` memakai
+  35 detik.
 - Cloud Run menghentikan container 10 detik setelah `SIGTERM`, jadi pakai
   `SHUTDOWN_TIMEOUT=8s` di sana.
 - Dengan systemd, jaga `TimeoutStopSec` tetap di atasnya.
