@@ -212,14 +212,18 @@ final class HashConfig implements ConfigSection {
   /// a time once the [isolates] that serve HTTP, the main isolate next to
   /// several of them, the [embedded] isolates and the [concurrency] workers
   /// of each HTTP isolate are counted, shared out between the HTTP
-  /// isolates; at most each one's share of the [processors] and at least 1,
-  /// so that all of them together are no more than the processors unless
-  /// there are more HTTP isolates than processors (then one each).
+  /// isolates; at most each one's share of the [processors], but 2 for
+  /// each of several HTTP isolates when the share is less (never more than
+  /// the processors), and at least 1. The hashing isolates of one HTTP
+  /// isolate do not take another's logins, and connections do not spread
+  /// evenly between them, so with 1 each logins wait in one while
+  /// another's hashing isolate is idle: measured on 2 processors, two HTTP
+  /// isolates of 1 hashed 87% of what one HTTP isolate did, of 2 each 100%.
   ///
   /// With the default flags (a budget of 16) and four `Concurrency`
   /// workers (their default from four processors on), that is 11 for one
   /// HTTP isolate on eleven processors or more, 2 for each of two HTTP
-  /// isolates on four or more, and 1 for each of three or more. Within it, the count of
+  /// isolates on two or more, and 1 for each of three or more. Within it, the count of
   /// `isolateBudgetAdvice` stays within the budget, so the HTTP isolates
   /// and the main isolate keep running while every hashing isolate is
   /// busy. Only 1 for each of many HTTP isolates goes past it, and the
@@ -234,7 +238,10 @@ final class HashConfig implements ConfigSection {
     final serving = isolates < 1 ? 1 : isolates;
     final others =
         (serving > 1 ? 1 : 0) + serving * (1 + concurrency) + embedded;
-    return max(1, min(processors ~/ serving, (budget - others) ~/ serving));
+    final share = serving > 1
+        ? min(processors, max(2, processors ~/ serving))
+        : processors;
+    return max(1, min(share, (budget - others) ~/ serving));
   }
 
   /// What keeps [driver] (the configured one when null) from hashing with
