@@ -47,6 +47,23 @@ void main() {
     expect(notices(checks), contains('SQLite file shared by 4 isolates'));
   });
 
+  test('warns of a memory store split between HTTP isolates', () async {
+    final checks = await diagnose({
+      'APP_ISOLATES': '4',
+      'CACHE_STORE': 'memory',
+    });
+    final check = checks.singleWhere(
+      (c) => c.title == 'CACHE_STORE=memory kept in each of 4 isolates',
+    );
+    expect(check.status, CheckStatus.warning);
+    expect(check.detail, contains('CACHE_STORE=process'));
+    expect(
+      (await diagnose({'APP_ISOLATES': '4', 'CACHE_STORE': 'process'}))
+          .where((c) => c.title.contains('kept in each')),
+      isEmpty,
+    );
+  });
+
   test('notes a log level below warning, not warning itself', () async {
     expect(
       notices(await diagnose({'LOG_LEVEL': 'info'})),
@@ -426,6 +443,8 @@ void main() {
       'QUEUE_CONNECTION': 'database',
       'APP_ISOLATES': '4',
       'LOG_LEVEL': 'debug',
+      // Shared by the isolates: a memory store would be a warning.
+      'CACHE_STORE': 'process',
       // Notes under production, never failures.
       'APP_URL': 'http://api.example.test',
       'HASH_DRIVER': 'pbkdf2',
@@ -818,6 +837,8 @@ void main() {
         'QUEUE_CONNECTION': 'database',
         'APP_ISOLATES': '2',
         'HASH_CONCURRENCY': '8',
+        // Shared by the isolates: a memory store would be a warning.
+        'CACHE_STORE': 'process',
         'LOG_LEVEL': 'warning',
       };
       final checks = await diagnoseWith(env, production: true);

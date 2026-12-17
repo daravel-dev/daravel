@@ -749,6 +749,16 @@ void main() {
         server,
         (record) => record['message'] == 'embedded sizing 2 6',
       );
+      // The cache of the harness is the memory store.
+      await logged(
+        server,
+        (record) =>
+            record['level'] == 'warning' &&
+            (record['message'] as String).startsWith(
+              'With 2 HTTP isolates, each keeps its own state in '
+              'CACHE_STORE=memory',
+            ),
+      );
       final serving = <String>{};
       final deadline = DateTime.now().add(ceiling);
       while (serving.length < 2) {

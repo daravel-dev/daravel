@@ -773,6 +773,19 @@ final class DoctorCommand extends DaravelCommand {
         ),
       );
     }
+    if (app.isolateLocalStateAdvice(serve.isolates) case final kept?) {
+      final stores = kept.substring(
+        kept.indexOf(' in ') + 4,
+        kept.indexOf(': '),
+      );
+      checks.add(
+        DoctorCheck(
+          CheckStatus.warning,
+          '$stores kept in each of ${serve.isolates} isolates',
+          kept,
+        ),
+      );
+    }
     final cores = usableProcessors;
     if (serve.isolates == 1 && cores > 1) {
       checks.add(

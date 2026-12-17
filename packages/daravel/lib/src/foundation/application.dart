@@ -2112,6 +2112,9 @@ final class Application {
         '"Concurrency").',
       );
     }
+    if (probe.isolateLocalStateAdvice(options.isolates) case final kept?) {
+      probe.logger.warning(kept);
+    }
     final sizing = isolateSizingAdvice(
       production: probe.config.section<AppConfig>().isProduction,
       isolates: options.isolates,
@@ -2428,6 +2431,40 @@ final class Application {
         'caches, rate limits and locks.',
       );
     }
+  }
+
+  /// What a server with [isolates] HTTP isolates is told when a store it
+  /// counts on is kept in each isolate (`memory`, or `array`):
+  /// `CACHE_STORE`, a `CACHE_LIMITER` set to one (unset, rate limits are
+  /// the coordinator's, shared by the isolates), `QUEUE_UNIQUE_LOCK_STORE`.
+  /// Each isolate then has entries and locks of its own, so two of them
+  /// can hold the same `Cache.lock()`. Null for one isolate or when every
+  /// such store is shared. A warning, not a refusal: the start log and
+  /// `dartisan doctor` say it, as for a number of isolates as for
+  /// `APP_ISOLATES=auto`.
+  String? isolateLocalStateAdvice(int isolates) {
+    if (isolates <= 1) {
+      return null;
+    }
+    const local = {'memory', CacheManager.arrayStore};
+    final cache = config.section<CacheConfig>();
+    final queue = config.section<QueueConfig>();
+    final kept = <String>[
+      if (local.contains(cache.defaultStore))
+        'CACHE_STORE=${cache.defaultStore}',
+      if (cache.limiter case final limiter? when local.contains(limiter))
+        'CACHE_LIMITER=$limiter',
+      if (local.contains(queue.uniqueLockStore))
+        'QUEUE_UNIQUE_LOCK_STORE=${queue.uniqueLockStore}',
+    ];
+    if (kept.isEmpty) {
+      return null;
+    }
+    return 'With $isolates HTTP isolates, each keeps its own state in '
+        '${kept.join(', ')}: a value cached in one is not seen by another, '
+        'and two of them can hold the same Cache.lock(). Use the process '
+        'store (CACHE_STORE=process) on one machine, or database or redis '
+        'for several.';
   }
 
   /// The settings among `CACHE_STORE`, `CACHE_LIMITER` and
