@@ -27,9 +27,26 @@ int readUsableProcessors({int? processors, String root = '', bool? linux}) {
   }
   return math.max(
     1,
-    [machine, ?_affinity(root), ?_quota(root)].reduce(math.min),
+    [
+      machine,
+      ?_affinity(root),
+      ?_tightest(root, 'cpu.max', _limit),
+    ].reduce(math.min),
   );
 }
+
+/// The memory this process may use in bytes: the tightest `memory.max` of
+/// its cgroup (v2) and of the groups around it on Linux (`docker run
+/// --memory`, a Kubernetes memory limit, systemd's `MemoryMax=`); null
+/// without one, on other systems, and when nothing can be read. A limit
+/// the container cannot see itself is not seen, as for
+/// [usableProcessors]. Read once per isolate.
+final int? usableMemory = readMemoryLimit();
+
+/// Reads [usableMemory]; the arguments are for tests. A file that is
+/// missing or has another form than expected limits nothing.
+int? readMemoryLimit({String root = '', bool? linux}) =>
+    (linux ?? Platform.isLinux) ? _tightest(root, 'memory.max', _bytes) : null;
 
 /// How many processors `Cpus_allowed_list` names, such as `0-1,4`.
 int? _affinity(String root) {
@@ -67,9 +84,9 @@ int? _count(String list) {
 
 final RegExp _range = RegExp(r'^([0-9]{1,9})(?:-([0-9]{1,9}))?$');
 
-/// The whole processors of the tightest `cpu.max` of the process's group
-/// and of the groups around it, as far as they are mounted.
-int? _quota(String root) {
+/// The smallest value [read] finds in the file [name] of the process's
+/// group and of the groups around it, as far as they are mounted.
+int? _tightest(String root, String name, int? Function(String path) read) {
   String? group;
   for (final line in _lines('$root/proc/self/cgroup')) {
     if (line.startsWith('0::/')) {
@@ -91,7 +108,7 @@ int? _quota(String root) {
       continue;
     }
     for (final path in _upwards(below)) {
-      final limit = _limit('$root${_unescape(fields[4])}$path/cpu.max');
+      final limit = read('$root${_unescape(fields[4])}$path/$name');
       if (limit != null) {
         tightest = math.min(tightest ?? limit, limit);
       }
@@ -148,6 +165,12 @@ int? _limit(String path) {
     return null;
   }
   return used ~/ period;
+}
+
+/// A `memory.max` in bytes; `max` is none.
+int? _bytes(String path) {
+  final bytes = int.tryParse(_lines(path).firstOrNull?.trim() ?? '');
+  return bytes == null || bytes <= 0 ? null : bytes;
 }
 
 /// `mountinfo` writes a space in a path as `\040`.

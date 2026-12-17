@@ -37,7 +37,13 @@ final class EmbeddedWorkers {
     this.commandRunner,
     this.coordinator,
     this.crashDelay = defaultCrashDelay,
+    this.environment = const <String, String>{},
   });
+
+  /// Put in the environment of every embedded application before it boots,
+  /// over its own values: the numbers `APP_ISOLATES=auto` and
+  /// `DB_POOL_SIZE=auto` stand for in the server ([Application.serverSizing]).
+  final Map<String, String> environment;
 
   /// Builds each role's application.
   final ApplicationFactory factory;
@@ -115,6 +121,7 @@ final class EmbeddedWorkers {
           control.sendPort,
           commandRunner,
           coordinator,
+          environment,
         ),
         onExit: control.sendPort,
         debugName: 'daravel-$name',
@@ -277,6 +284,7 @@ final class _EmbeddedStart {
     this.control,
     this.commands,
     this.coordinator,
+    this.environment,
   );
 
   final ApplicationFactory factory;
@@ -285,6 +293,7 @@ final class _EmbeddedStart {
   final SendPort control;
   final ScheduleCommandRunner? commands;
   final SendPort? coordinator;
+  final Map<String, String> environment;
 }
 
 Future<void> _embeddedMain(_EmbeddedStart start) async {
@@ -294,6 +303,9 @@ Future<void> _embeddedMain(_EmbeddedStart start) async {
   Application? app;
   try {
     app = start.factory();
+    if (start.environment.isNotEmpty) {
+      app.overrideEnv(start.environment);
+    }
     if (start.coordinator case final port?) {
       app.coordinator = RemoteCoordinatorChannel(port, worker: start.name);
     }

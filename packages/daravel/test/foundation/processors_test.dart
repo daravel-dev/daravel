@@ -244,6 +244,82 @@ void main() {
     });
   });
 
+  group('the memory limit', () {
+    int? memory({bool linux = true}) =>
+        readMemoryLimit(root: root.path, linux: linux);
+
+    /// A process in [group], with [limits] as the `memory.max` of each.
+    void limited(
+      String group,
+      Map<String, String> limits, {
+      String? mountinfo,
+    }) {
+      process(group, const {}, mountinfo: mountinfo ?? mount);
+      for (final MapEntry(:key, :value) in limits.entries) {
+        write('/sys/fs/cgroup$key/memory.max', '$value\n');
+      }
+    }
+
+    test('in bytes', () {
+      limited('/', {'': '1073741824'});
+      expect(memory(), 1073741824);
+    });
+
+    for (final value in [
+      'max',
+      '',
+      'x',
+      '0',
+      '-1',
+      '1.5',
+      '99999999999999999999',
+    ]) {
+      test('"$value" limits nothing', () {
+        limited('/', {'': value});
+        expect(memory(), isNull);
+      });
+    }
+
+    test('nothing to read limits nothing', () {
+      expect(memory(), isNull);
+    });
+
+    test('the tightest of the group and its parents counts', () {
+      limited('/a/b/c', {
+        '/a': '2147483648',
+        '/a/b': 'max',
+        '/a/b/c': '4294967296',
+      });
+      expect(memory(), 2147483648);
+    });
+
+    test('a mount of another group limits nothing', () {
+      limited(
+        '/docker/id/app',
+        {'': '536870912'},
+        mountinfo:
+            '36 25 0:31 /docker/other /sys/fs/cgroup ro - cgroup2 cgroup rw\n',
+      );
+      expect(memory(), isNull);
+    });
+
+    test('the CPU quota does not count, nor the memory for the processors', () {
+      process('/', {'': '200000 100000'});
+      write('/sys/fs/cgroup/memory.max', '536870912\n');
+      expect(memory(), 536870912);
+      expect(read(), 2);
+    });
+
+    test('other systems: none', () {
+      limited('/', {'': '1073741824'});
+      expect(memory(linux: false), isNull);
+    });
+
+    test('this process: none, or at least a byte', () {
+      expect(usableMemory, anyOf(isNull, greaterThan(0)));
+    });
+  });
+
   test('a process name that is not UTF-8 hides nothing', () {
     File('${root.path}/proc/self/status')
       ..parent.createSync(recursive: true)

@@ -8,7 +8,7 @@ import 'package:daravel/daravel.dart';
 /// An application served as a project serves it, by
 /// `Application.serveWith` from `main`, for served_application_test.dart.
 ///
-///     served_app_server <port> [<isolates>]
+///     served_app_server <port> [<isolates> | env]
 ///
 /// Its directory is the environment's `SERVED_DIRECTORY`. It logs as JSON
 /// lines on its output and answers `/metrics`. `GET /__stop` shuts the
@@ -34,7 +34,9 @@ Application createApp() {
         'APP_ENV': Platform.environment['SERVED_ENV'] ?? 'production',
         'APP_DEBUG': 'false',
         'APP_KEY': 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
-        'DB_CONNECTION': 'sqlite',
+        // SERVED_DB_CONNECTION=pgsql: configured, never connected to.
+        'DB_CONNECTION':
+            Platform.environment['SERVED_DB_CONNECTION'] ?? 'sqlite',
         'DB_DATABASE': '$directory${Platform.pathSeparator}db.sqlite',
         'LOG_CHANNEL': 'json',
         'METRICS_ENABLED': 'true',
@@ -55,6 +57,13 @@ Application createApp() {
         apiPrefix: '',
         api: (router) => router
           ..get('/ok', (_) => 'ok $_isolate')
+          // APP_ISOLATES and the pool of the default connection here.
+          ..get('/sizing', (_) {
+            final db = _served!.config.section<DatabaseConfig>();
+            return '${_served!.env.maybeString('APP_ISOLATES')} '
+                '${db.connections[db.defaultConnection]!.options['pool']} '
+                '$_isolate';
+          })
           // The hashing isolates of this isolate's pool, and the HTTP
           // isolates it counted them for.
           ..get(
@@ -114,9 +123,23 @@ Future<void> main(List<String> arguments) async {
     createApp,
     host: '127.0.0.1',
     port: int.parse(arguments[0]),
-    isolates: arguments.length > 1 ? int.parse(arguments[1]) : 1,
+    // `env`: none given, APP_ISOLATES of the environment counts.
+    isolates: switch (arguments.elementAtOrNull(1)) {
+      null => 1,
+      'env' => null,
+      final isolates => int.parse(isolates),
+    },
     embedWorkers: Platform.environment['SERVED_NO_EMBED_WORKERS'] == 'true'
         ? const []
         : null,
+    // SERVED_PROCESSES: as `serve --processes`; the children serve on the
+    // port and the ones after it.
+    processes: int.tryParse(Platform.environment['SERVED_PROCESSES'] ?? ''),
+    // The test runs this compiled to a .dill, which selfArguments does
+    // not repeat as it repeats a .dart script.
+    childArguments: [
+      if (Platform.script.path.endsWith('.dill')) Platform.script.toFilePath(),
+      ...arguments,
+    ],
   );
 }

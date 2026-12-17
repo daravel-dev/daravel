@@ -92,6 +92,8 @@ import 'locale.dart';
 import 'env.dart';
 import 'ids.dart';
 import 'exceptions.dart';
+import 'processors.dart';
+import 'server_sizing.dart';
 import 'service_provider.dart';
 import 'url_redaction.dart';
 
@@ -235,6 +237,74 @@ final class Application {
   }
 
   Map<String, String> _envOverrides = const <String, String>{};
+
+  /// Sizes `APP_ISOLATES=auto` and `DB_POOL_SIZE=auto` as a server does
+  /// when it boots ([planServerSizing] with `server: true`): the pool is
+  /// sized for the isolates, also when `DB_POOL_SIZE` is unset and
+  /// `APP_ISOLATES=auto`. Without it, as for a console command, the pool
+  /// of `DB_POOL_SIZE=auto` is 10. [serveWith] calls it, and so can a
+  /// command that reports on the server (`dartisan doctor`). Throws a
+  /// [StateError] once [boot] was called.
+  void sizeForServing() {
+    if (_booting != null) {
+      throw StateError(
+        'sizeForServing() must be called before boot(): the environment is '
+        'read once, when the application boots.',
+      );
+    }
+    _sizesServer = true;
+  }
+
+  bool _sizesServer = false;
+
+  /// What `APP_ISOLATES=auto` and `DB_POOL_SIZE=auto` stood for at boot;
+  /// null when neither was `auto`, and before [boot]. Its
+  /// [ServerSizing.environment] is in [env] in their place.
+  ServerSizing? get serverSizing => _serverSizing;
+  ServerSizing? _serverSizing;
+
+  /// [planServerSizing] for [env]: the processes, the embedded isolates,
+  /// `HASH_CONCURRENCY` and the driver of the default connection as the
+  /// configuration reads them, a value that cannot be read as 1 (the
+  /// configuration refuses it after this, where it reads it).
+  ServerSizing? _planSizing(Env env) {
+    bool auto(String? value) =>
+        value?.trim().toLowerCase().startsWith('auto') ?? false;
+    final isolates = env.maybeString('APP_ISOLATES');
+    final pool = env.maybeString('DB_POOL_SIZE');
+    if (!auto(isolates) && !auto(pool)) {
+      return null;
+    }
+    // The pool does not change the driver; `auto` would not be read.
+    final read = env.overriddenBy(const {'DB_POOL_SIZE': '10'});
+    final database = DatabaseConfig.fromEnv(read, basePath: basePath)
+        .withConnections({
+          for (final MapEntry(:key, :value)
+              in _builder._databaseConnections.entries)
+            key: value(read),
+        });
+    final hashing = HashConfig.fromEnv(read);
+    int number(String key) =>
+        int.tryParse(read.maybeString(key)?.trim() ?? '') ?? 1;
+    return planServerSizing(
+      isolates: isolates,
+      pool: pool,
+      server: _sizesServer,
+      // A child of APP_PROCESSES runs with APP_PROCESSES=1: its share is
+      // its parent's.
+      processes: read.has('DARAVEL_PROCESS_INDEX')
+          ? number('DARAVEL_PROCESS_COUNT')
+          : number('APP_PROCESSES'),
+      embedded: hashing.embeddedIsolates,
+      hashing: hashing.concurrency ?? 1,
+      processors: usableProcessors,
+      memory: usableMemory,
+      budget: isolateRunBudget(),
+      sqlite:
+          database.connections[database.defaultConnection]?.driver == 'sqlite',
+    );
+  }
+
   ({String path, bool auth, bool debug})? _broadcastingOnly;
   bool _restartRequested = false;
 
@@ -334,11 +404,14 @@ final class Application {
   }
 
   Future<void> _boot() async {
-    env = await Env.load(
+    final loaded = await Env.load(
       basePath: basePath,
       overrides: <String, String>{..._builder._envOverrides, ..._envOverrides},
       decrypt: (contents, key) => EnvironmentEncrypter(key).decrypt(contents),
     );
+    // Before anything reads them: every reader sees numbers.
+    final sizing = _serverSizing = _planSizing(loaded);
+    env = sizing == null ? loaded : loaded.overriddenBy(sizing.environment);
     final loggingConfig = LoggingConfig.fromEnv(env);
     logger = Logger.fromConfig(
       loggingConfig,
@@ -1764,6 +1837,8 @@ final class Application {
     // processes).
     final flags = {
       if (isolates != null) 'APP_ISOLATES': '$isolates',
+      // APP_ISOLATES=auto shares the processors between them.
+      if (processes != null) 'APP_PROCESSES': '$processes',
       if (embedQueue != null) 'SERVER_EMBED_QUEUE': '$embedQueue',
       if (embedScheduler != null) 'SERVER_EMBED_SCHEDULER': '$embedScheduler',
       // An empty list (`reverb:start`) runs none, whatever the environment
@@ -1773,8 +1848,18 @@ final class Application {
     if (flags.isNotEmpty) {
       probe.overrideEnv(flags);
     }
+    probe.sizeForServing();
     await probe.boot();
     probe.ensureAppKey();
+    // The numbers APP_ISOLATES=auto and DB_POOL_SIZE=auto stand for: every
+    // isolate and process of the server is handed them, rather than
+    // sizing them again (a worker would not know that its parent's pool
+    // was sized).
+    final sized = probe.serverSizing;
+    final handed = sized?.environment ?? const <String, String>{};
+    if (sized?.describe() case final line?) {
+      probe.logger.info(line);
+    }
     // ADR-027: several processes on consecutive ports behind a proxy. A
     // child (DARAVEL_PROCESS_INDEX set) serves normally, whatever
     // [processes] says.
@@ -1804,6 +1889,7 @@ final class Application {
         processes: processCount,
         logger: logger,
         environment: <String, String>{
+          ...handed,
           if (isolates != null) 'APP_ISOLATES': '$isolates',
           if (embedQueue != null) 'SERVER_EMBED_QUEUE': '$embedQueue',
           if (embedScheduler != null)
@@ -1910,6 +1996,7 @@ final class Application {
             logger: probe.logger,
             commandRunner: commandRunner,
             coordinator: coordinator?.listen(),
+            environment: handed,
           );
     await embedded?.start();
     // A child of APP_PROCESSES: drain and stop when the parent goes away.
@@ -1938,6 +2025,7 @@ final class Application {
         options,
         logger: logger,
         coordinator: coordinator,
+        environment: handed,
       );
       if (hooks.isEmpty) {
         return await started.run();

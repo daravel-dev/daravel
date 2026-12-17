@@ -16,6 +16,8 @@ match Laravel more closely.
 ### Added
 
 - `usableProcessors`: the processors this process may use. On Linux it is fewer than `Platform.numberOfProcessors` when the process is held to less, by a CPU quota (cgroup v2) or by the processors it may run on.
+- `APP_ISOLATES=auto` (or `auto:MAX`): a server chooses its number of HTTP isolates when it starts, one for each usable processor, shared by the processes of `APP_PROCESSES`, and held to 1 with SQLite, to 256 MiB for each in a container with a memory limit, to the isolates the VM runs at a time, to 8 and to `MAX`. With it, an unset `DB_POOL_SIZE` is sized for those isolates: 40 connections shared by every isolate that holds a pool, 5 to 10 each. `DB_POOL_SIZE=auto` asks for that size with any `APP_ISOLATES`; a console command reads it as 10. The server logs what it chose and why, and hands the numbers to its HTTP isolates, embedded isolates and processes. A number you set stays; `pool` in `DB_URL` still wins. The default stays 1.
+- `usableMemory`: the memory limit of this process in bytes (cgroup v2 on Linux), or null. `planServerSizing`, `ServerSizing` and `SizingLimit` describe what `auto` stands for; `Application.serverSizing` is the plan a booted application used, and `Application.sizeForServing()` sizes as a server does (`serveWith` calls it). `Env.overriddenBy` returns an environment with values put over it.
 
 ### Changed
 
@@ -25,7 +27,9 @@ match Laravel more closely.
 - With fewer hashing isolates, a burst of logins waits longer, and a small `HASH_QUEUE` fills up sooner: past it a login gets a `503`. An application that sets `Concurrency.maxQueue` reaches that sooner too. With several HTTP isolates, each now takes at most its share of the processors for hashing (at least 1, so more HTTP isolates than processors still have one each), where each could take one per processor before: on 2 processors, 1 for each of two HTTP isolates instead of 2 (two hashing isolates in all instead of four), and 2 for each of four on 8 processors with `--new_gen_semi_max_size=128` instead of 8.
 - `reverb:start` runs at least two isolates unless `REVERB_SERVER_ISOLATES` or `--isolates` says otherwise, also on a machine with one processor, where it ran one: a worker that crashes is then replaced, and `reverb:restart` replaces them one at a time instead of ending the server. With SQLite in memory, `QUEUE_CONNECTION=memory` or `QUEUE_UNIQUE_LOCK_STORE=memory`, which several isolates cannot share, it then refuses to start, as it did before on a machine with more processors: start it with `--isolates=1`.
 - `dartisan test:stress` starts, unless `--isolates` is given, half as many client isolates as there are processors it may use, at least 1 and at most 4, and never more than `--concurrency`; `--export-public` reports those processors as `cpus`.
-- `usableProcessors` is a new public name of `package:daravel/daravel.dart` and `package:daravel/foundation.dart`: a file that imports one of them and another library with that name has to hide one of the two.
+- `usableProcessors`, `usableMemory`, `planServerSizing`, `ServerSizing`, `SizingLimit`, `autoIsolateMemory` and `autoIsolateCeiling` are new public names of `package:daravel/daravel.dart` and `package:daravel/foundation.dart`: a file that imports one of them and another library with one of those names has to hide one of the two.
+- A pool of the default connection that is not a whole number of 1 or more is refused at boot: `DB_POOL_SIZE=0`, and `pool` in `DB_URL` that is not a number (`?pool=abc` reached the driver as text and failed when it connected, `?pool=0` gave a pool that never opened a connection).
+- `APP_ISOLATES` and `DB_POOL_SIZE` beginning with `auto` are no longer refused as not a number; a value such as `auto:0` or `autox` is refused at boot.
 
 ### Fixed
 

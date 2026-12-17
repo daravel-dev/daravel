@@ -139,6 +139,7 @@ final class _WorkerSpawn {
     required this.options,
     required this.coordinator,
     required this.supervisor,
+    required this.environment,
   });
 
   final int index;
@@ -146,6 +147,7 @@ final class _WorkerSpawn {
   final ServeOptions options;
   final SendPort coordinator;
   final SendPort supervisor;
+  final Map<String, String> environment;
 }
 
 final class _Worker {
@@ -179,6 +181,7 @@ final class Supervisor {
     Logger? logger,
     Coordinator? coordinator,
     this.maxCrashesPerMinute = 5,
+    this.environment = const <String, String>{},
   }) : logger = logger ?? Logger(),
        coordinator = coordinator ?? createStandardCoordinator();
 
@@ -193,6 +196,12 @@ final class Supervisor {
 
   /// Shares process-wide state between workers.
   final Coordinator coordinator;
+
+  /// Put in the environment of every worker before it boots, over its own
+  /// values: the numbers `APP_ISOLATES=auto` and `DB_POOL_SIZE=auto` stand
+  /// for in the application of the main isolate
+  /// (`Application.serverSizing`).
+  final Map<String, String> environment;
 
   /// Crash-loop threshold: when this many workers have exited unexpectedly
   /// within a minute (the fifth exit by default), the supervisor shuts
@@ -290,6 +299,7 @@ final class Supervisor {
         options: options,
         coordinator: _coordinatorPort,
         supervisor: _inbox.sendPort,
+        environment: environment,
       ),
       debugName: 'daravel-worker-${worker.index}',
       onExit: exitPort.sendPort,
@@ -677,6 +687,7 @@ final class Supervisor {
         // What the server runs, also when `serve` flags rather than the
         // environment said it: the default of HASH_CONCURRENCY counts it.
         ..overrideEnv({
+          ...spawn.environment,
           'APP_ISOLATES': '${options.isolates}',
           'SERVER_EMBED_QUEUE': '${options.embedQueue}',
           'SERVER_EMBED_SCHEDULER': '${options.embedScheduler}',

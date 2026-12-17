@@ -221,6 +221,21 @@ final class DatabaseConfig implements ConfigSection {
     }
     final db = config.section<DatabaseConfig>();
     final connection = db.connections[db.defaultConnection];
+    if (connection != null &&
+        connection.driver != 'sqlite' &&
+        connection.options.containsKey('pool')) {
+      final pool = connection.options['pool'];
+      if (pool is! int || pool < 1) {
+        return [
+          ConfigIssue(
+            ConfigIssueLevel.error,
+            'The pool of the ${db.defaultConnection} connection '
+            '(DB_POOL_SIZE, or pool in DB_URL) must be a whole number of 1 '
+            'or more, or DB_POOL_SIZE=auto; got "$pool".',
+          ),
+        ];
+      }
+    }
     if (connection == null) {
       return [
         ConfigIssue(

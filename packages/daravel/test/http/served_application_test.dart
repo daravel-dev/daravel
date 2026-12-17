@@ -2,7 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
-import 'package:daravel/daravel.dart' show HashConfig, usableProcessors;
+import 'package:daravel/daravel.dart'
+    show HashConfig, planServerSizing, usableMemory, usableProcessors;
 import 'package:test/test.dart';
 
 import 'support/raw_exchange.dart';
@@ -471,5 +472,144 @@ void main() {
         ),
       ),
     );
+  });
+
+  group('DB_POOL_SIZE=auto with five isolates on PostgreSQL:', () {
+    ServerProcess? process;
+    late ServerProcess server;
+
+    setUpAll(() async {
+      server = process = await ServerProcess.start(
+        script: script,
+        givenPort: true,
+        arguments: ['5'],
+        environment: {'SERVED_DB_CONNECTION': 'pgsql', 'DB_POOL_SIZE': 'auto'},
+      );
+    });
+
+    tearDownAll(() async => process?.dispose());
+
+    test('every worker has the pool its server sized, and the server says '
+        'so', () async {
+      final said = <String>{};
+      final deadline = DateTime.now().add(ceiling);
+      while (said.length < 2 && DateTime.now().isBefore(deadline)) {
+        final answer = await exchange(server.port, 'GET /sizing');
+        expect(answer.status, 200, reason: '$answer');
+        said.add(utf8.decode(answer.body));
+      }
+      expect(said, hasLength(2));
+      for (final answer in said) {
+        expect(answer, matches(RegExp(r'^5 8 daravel-worker-[0-4]$')));
+      }
+      await logged(
+        server,
+        (record) =>
+            record['message'] ==
+            'DB_POOL_SIZE=auto: 8 each for 5 HTTP isolates, 40 connections '
+                'at most.',
+      );
+    });
+  });
+
+  group('APP_ISOLATES=auto:2 in the environment:', () {
+    ServerProcess? process;
+    late ServerProcess server;
+
+    setUpAll(() async {
+      server = process = await ServerProcess.start(
+        script: script,
+        givenPort: true,
+        arguments: ['env'],
+        environment: {
+          'SERVED_DB_CONNECTION': 'pgsql',
+          'SERVED_HASH_CONCURRENCY': '0',
+          'APP_ISOLATES': 'auto:2',
+        },
+      );
+    });
+
+    tearDownAll(() async => process?.dispose());
+
+    test('the server runs the isolates of its plan', () async {
+      final plan = planServerSizing(
+        isolates: 'auto:2',
+        pool: null,
+        server: true,
+        processors: usableProcessors,
+        memory: usableMemory,
+        budget: 16,
+      );
+      final isolates = plan.isolates!;
+      final said = <String>{};
+      final deadline = DateTime.now().add(ceiling);
+      while (said.length < isolates && DateTime.now().isBefore(deadline)) {
+        final answer = await exchange(server.port, 'GET /sizing');
+        expect(answer.status, 200, reason: '$answer');
+        said.add(utf8.decode(answer.body));
+      }
+      expect(said, {
+        for (var i = 0; i < isolates; i++)
+          '$isolates ${plan.pool} '
+              '${isolates == 1 ? 'main' : 'daravel-worker-$i'}',
+      });
+      await logged(server, (record) => record['message'] == plan.describe());
+    });
+  });
+
+  group('APP_ISOLATES=auto with two processes given by serveWith:', () {
+    ServerProcess? process;
+    late ServerProcess server;
+
+    setUpAll(() async {
+      server = process = await ServerProcess.start(
+        script: script,
+        givenPort: true,
+        arguments: ['env'],
+        environment: {
+          'SERVED_DB_CONNECTION': 'pgsql',
+          'SERVED_HASH_CONCURRENCY': '0',
+          'SERVED_PROCESSES': '2',
+          'APP_ISOLATES': 'auto',
+          // The memory cache of each process is its own; nothing here
+          // shares state.
+          'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'true',
+        },
+      );
+    });
+
+    tearDownAll(() async => process?.dispose());
+
+    test('the processes share the processors, and a child is handed the '
+        'numbers', () async {
+      final plan = planServerSizing(
+        isolates: 'auto',
+        pool: null,
+        server: true,
+        processes: 2,
+        processors: usableProcessors,
+        memory: usableMemory,
+        budget: 16,
+      );
+      await logged(server, (record) => record['message'] == plan.describe());
+      final deadline = DateTime.now().add(ceiling);
+      while (true) {
+        try {
+          final answer = await exchange(server.port, 'GET /sizing');
+          if (answer.status == 200) {
+            expect(
+              utf8.decode(answer.body),
+              startsWith('${plan.isolates} ${plan.pool} '),
+            );
+            break;
+          }
+        } on Object catch (error) {
+          if (error is TestFailure || DateTime.now().isAfter(deadline)) {
+            rethrow;
+          }
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+    });
   });
 }
