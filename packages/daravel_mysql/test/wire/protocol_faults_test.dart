@@ -14,10 +14,11 @@
 // or the bytes arrive one at a time or in a single write.
 //
 // Whatever the server does, the caller's future must complete before a
-// deadline, with a result, a MySQLException or the TimeoutException of
-// connect(timeoutMs:); an ERR before the end of an exchange must fail the
-// call; no error may escape uncaught; and close() must complete. A fault that
-// leaves the caller waiting forever is what a server crash or a dropped
+// deadline, with a result, a MySQLException, the TimeoutException of
+// connect(timeoutMs:) or, once the server dropped the connection, the
+// system's report of a reset; an ERR before the end of an exchange must fail
+// the call; no error may escape uncaught; and close() must complete. A fault
+// that leaves the caller waiting forever is what a server crash or a dropped
 // connection turns into a hang.
 import 'dart:async';
 import 'dart:convert';
@@ -241,6 +242,10 @@ Uint8List _packet(_Injected kind, int seq) => _frame(
       _Injected.empty => <int>[],
     });
 
+/// The system's codes for a connection the other side dropped: EPIPE,
+/// ECONNRESET (macOS, Linux), WSAECONNABORTED and WSAECONNRESET.
+const _resets = {32, 54, 104, 10053, 10054};
+
 /// Runs [scenario] with [fault] and returns what went wrong, or null.
 Future<String?> _run(_Scenario scenario, _Fault? fault) async {
   final server = await _ReplayServer.start(scenario, fault);
@@ -270,6 +275,13 @@ Future<String?> _run(_Scenario scenario, _Fault? fault) async {
       // happens when the script and the client part ways (an OK where the
       // script expected more of the handshake).
       outcome.complete(null);
+    } on SocketException catch (e) {
+      // The server dropped the connection, and the system reported a reset
+      // rather than the end of the stream: it can when the server had not
+      // read all the client sent (connection_reset_test.dart asks for one).
+      outcome.complete(server.dropped && _resets.contains(e.osError?.errorCode)
+          ? null
+          : 'threw ${e.runtimeType}: $e');
     } catch (e) {
       outcome.complete('threw ${e.runtimeType}: $e');
     }
@@ -302,6 +314,9 @@ class _ReplayServer {
   final _Scenario _scenario;
   final _Fault? _fault;
   final _clients = <Socket>[];
+
+  /// Whether the fault dropped the connection.
+  bool dropped = false;
 
   int get port => _server.port;
 
@@ -377,7 +392,10 @@ class _ReplayServer {
       }
     }
     await client.flush();
-    if (plan.drop) client.destroy();
+    if (plan.drop) {
+      dropped = true;
+      client.destroy();
+    }
   }
 }
 

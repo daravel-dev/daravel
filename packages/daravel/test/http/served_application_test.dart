@@ -20,7 +20,14 @@ const String script = 'test/http/support/served_app_server.dart';
 
 /// The records the server logged (JSON lines on its output).
 List<Map<String, Object?>> records(ServerProcess server) => [
-  for (final line in server.output)
+  for (final line in linesWritten(
+    server.output,
+    // The argument is the number of isolates, one without it.
+    repeats:
+        Platform.isWindows &&
+        Platform.version.startsWith('3.14.') &&
+        server.arguments.isNotEmpty,
+  ))
     if (line.startsWith('{')) jsonDecode(line) as Map<String, Object?>,
 ];
 
@@ -76,6 +83,15 @@ List<String> workerLines(ServerProcess server) => [
 ]..sort();
 
 void main() {
+  test('a log line that arrives twice counts once where a write can repeat, '
+      'and twice elsewhere', () {
+    const first = '{"time":"2026-12-16T16:11:03.187593Z","message":"a"}';
+    const second = '{"time":"2026-12-16T16:11:03.187594Z","message":"a"}';
+    const lines = ['text', first, second, first, 'text'];
+    expect(linesWritten(lines, repeats: true), ['text', first, second, 'text']);
+    expect(linesWritten(lines, repeats: false), lines);
+  });
+
   group('one isolate:', () {
     ServerProcess? process;
     late ServerProcess server;
