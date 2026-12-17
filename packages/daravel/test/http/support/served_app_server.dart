@@ -52,6 +52,23 @@ Application createApp() {
         // `reverb:start` does: none of these runs.
         if (Platform.environment['SERVED_NO_EMBED_WORKERS'] == 'true')
           'SERVER_EMBED_WORKERS': 'horizon,ticker',
+        if (Platform.environment['SERVED_EMBED_PROBE'] == 'true')
+          'SERVER_EMBED_WORKERS': 'probe',
+        // Wins over what a parent of APP_PROCESSES puts in the environment
+        // of its children.
+        if (Platform.environment['SERVED_EMPTY_POOL'] == 'true')
+          'DB_POOL_SIZE': '',
+      })
+      // Logs APP_ISOLATES and the pool of the default connection of its
+      // application.
+      .withEmbeddedWorker('probe', (app, control) async {
+        final db = app.config.section<DatabaseConfig>();
+        app.logger.info(
+          'embedded sizing ${app.env.maybeString('APP_ISOLATES')} '
+          '${db.connections[db.defaultConnection]!.options['pool']}',
+        );
+        await control.stopping;
+        return 0;
       })
       .withRouting(
         apiPrefix: '',

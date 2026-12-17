@@ -493,15 +493,12 @@ void main() {
         'so', () async {
       final said = <String>{};
       final deadline = DateTime.now().add(ceiling);
-      while (said.length < 2 && DateTime.now().isBefore(deadline)) {
+      while (said.length < 5 && DateTime.now().isBefore(deadline)) {
         final answer = await exchange(server.port, 'GET /sizing');
         expect(answer.status, 200, reason: '$answer');
         said.add(utf8.decode(answer.body));
       }
-      expect(said, hasLength(2));
-      for (final answer in said) {
-        expect(answer, matches(RegExp(r'^5 8 daravel-worker-[0-4]$')));
-      }
+      expect(said, {for (var i = 0; i < 5; i++) '5 8 daravel-worker-$i'});
       await logged(
         server,
         (record) =>
@@ -570,6 +567,7 @@ void main() {
           'SERVED_DB_CONNECTION': 'pgsql',
           'SERVED_HASH_CONCURRENCY': '0',
           'SERVED_PROCESSES': '2',
+          'SERVED_EMPTY_POOL': 'true',
           'APP_ISOLATES': 'auto',
           // The memory cache of each process is its own; nothing here
           // shares state.
@@ -592,24 +590,60 @@ void main() {
         budget: 16,
       );
       await logged(server, (record) => record['message'] == plan.describe());
-      final deadline = DateTime.now().add(ceiling);
-      while (true) {
-        try {
-          final answer = await exchange(server.port, 'GET /sizing');
-          if (answer.status == 200) {
-            expect(
-              utf8.decode(answer.body),
-              startsWith('${plan.isolates} ${plan.pool} '),
-            );
-            break;
-          }
-        } on Object catch (error) {
-          if (error is TestFailure || DateTime.now().isAfter(deadline)) {
+      // Each child, on its own port: with DB_POOL_SIZE= in withEnv, which
+      // wins over the environment its parent gives it, a child that sized
+      // itself again would have the default pool.
+      for (final port in [server.port, server.port + 1]) {
+        final deadline = DateTime.now().add(ceiling);
+        while (true) {
+          try {
+            final answer = await exchange(port, 'GET /sizing');
+            if (answer.status == 200) {
+              expect(
+                utf8.decode(answer.body),
+                startsWith('${plan.isolates} ${plan.pool} '),
+              );
+              break;
+            }
+          } on TestFailure {
             rethrow;
+          } on Object {
+            // A child that is starting.
           }
+          if (DateTime.now().isAfter(deadline)) {
+            fail('the process on port $port did not answer');
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 50));
         }
-        await Future<void>.delayed(const Duration(milliseconds: 50));
       }
+    });
+  });
+
+  group('an embedded worker with --isolates over APP_ISOLATES=auto:1:', () {
+    ServerProcess? process;
+    late ServerProcess server;
+
+    setUpAll(() async {
+      server = process = await ServerProcess.start(
+        script: script,
+        givenPort: true,
+        arguments: ['5'],
+        environment: {
+          'SERVED_DB_CONNECTION': 'pgsql',
+          'SERVED_EMBED_PROBE': 'true',
+          'APP_ISOLATES': 'auto:1',
+          'DB_POOL_SIZE': 'auto',
+        },
+      );
+    });
+
+    tearDownAll(() async => process?.dispose());
+
+    test('is handed the isolates the server runs and their pool', () async {
+      await logged(
+        server,
+        (record) => record['message'] == 'embedded sizing 5 6',
+      );
     });
   });
 }

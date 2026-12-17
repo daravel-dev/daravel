@@ -265,15 +265,12 @@ void main() {
       expect(memory(), 1073741824);
     });
 
-    for (final value in [
-      'max',
-      '',
-      'x',
-      '0',
-      '-1',
-      '1.5',
-      '99999999999999999999',
-    ]) {
+    test('0 is a limit', () {
+      limited('/', {'': '0'});
+      expect(memory(), 0);
+    });
+
+    for (final value in ['max', '', 'x', '-1', '1.5', '99999999999999999999']) {
       test('"$value" limits nothing', () {
         limited('/', {'': value});
         expect(memory(), isNull);

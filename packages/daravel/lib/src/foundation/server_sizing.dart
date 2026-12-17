@@ -3,10 +3,11 @@ import 'dart:math' as math;
 import 'exceptions.dart';
 
 /// The memory `APP_ISOLATES=auto` counts for each HTTP isolate when the
-/// process has a memory limit: 256 MiB. Not what an isolate uses, which
-/// depends on the application (from under 100 MiB to several GiB for one
-/// process in the measurements of Blueprint #177), but a bound that keeps a
-/// small container from running more isolates than it can hold.
+/// process has a memory limit: 256 MiB. A rule of thumb, not what an
+/// isolate uses, which depends on the application (from under 100 MiB to
+/// several GiB for one process in the measurements of Blueprint #177): it
+/// keeps a small container from starting many isolates, and cannot promise
+/// that they fit.
 const int autoIsolateMemory = 256 * 1024 * 1024;
 
 /// The most HTTP isolates `APP_ISOLATES=auto` chooses, whatever the
@@ -46,6 +47,9 @@ final class ServerSizing {
     this.heldBy,
     this.sqlite = false,
     this.owners = 1,
+    this.serving = 1,
+    this.embedded = 0,
+    this.poolSized = false,
   });
 
   /// The HTTP isolates of each process `APP_ISOLATES=auto` chose; null
@@ -82,8 +86,22 @@ final class ServerSizing {
   /// embedded ones, in every process.
   final int owners;
 
-  /// The connections all pools can open together; null when [pool] is.
-  int? get connections => pool == null ? null : pool! * owners;
+  /// The HTTP isolates of each process, chosen or given.
+  final int serving;
+
+  /// The embedded isolates of each process.
+  final int embedded;
+
+  /// Whether [pool] was sized for the isolates, rather than standing for
+  /// `auto` in a command, or next to a pool in `DB_URL`, which wins.
+  final bool poolSized;
+
+  /// The connections the pools of `DB_POOL_SIZE` can open together, when
+  /// [pool] was sized: about 40, more from 9 isolates that hold a pool (at
+  /// least 5 each). Not counted: a pool of another connection, and the
+  /// workers an embedded isolate starts (the queue workers of Horizon,
+  /// which read `DB_POOL_SIZE` as a command does).
+  int? get connections => poolSized ? pool! * owners : null;
 
   /// The values that stand for `auto`, to put in the environment of the
   /// application, of its HTTP isolates, embedded isolates and processes.
@@ -101,18 +119,20 @@ final class ServerSizing {
     final past = total != null && total > 40
         ? "; check the database's max_connections"
         : '';
+    final each = processes > 1 ? ' in each of $processes processes' : '';
     final isolates = this.isolates;
     if (isolates == null) {
-      if (pool == null) {
+      if (!poolSized) {
         return null;
       }
-      final serving = owners ~/ processes;
+      final beside = embedded == 0
+          ? ''
+          : ' and $embedded embedded ${embedded == 1 ? 'isolate' : 'isolates'}';
       return 'DB_POOL_SIZE=auto: $pool each for $serving HTTP '
-          '${serving == 1 ? 'isolate' : 'isolates'}, $total connections at '
-          'most$past.';
+          '${serving == 1 ? 'isolate' : 'isolates'}$beside$each, $total '
+          'connections at most$past.';
     }
     final noun = isolates == 1 ? 'isolate' : 'isolates';
-    final each = processes > 1 ? ' in each of $processes processes' : '';
     final usable =
         '$processors usable ${processors == 1 ? 'processor' : 'processors'}';
     final why = switch (heldBy) {
@@ -125,7 +145,7 @@ final class ServerSizing {
       SizingLimit.maximum =>
         '$usable; held to $isolates by ${value.trim().toLowerCase()}',
     };
-    final pools = pool == null || sqlite
+    final pools = !poolSized
         ? ''
         : ' Database pool: $pool each, $total connections at most$past.';
     return 'APP_ISOLATES=${value.trim().toLowerCase()}: $isolates HTTP '
@@ -153,9 +173,11 @@ final class ServerSizing {
 /// with [sqlite]; at least 1.
 ///
 /// A [server] sizes `DB_POOL_SIZE` when it is `auto`, or unset with
-/// `APP_ISOLATES=auto`: 40 connections shared by the isolates that hold a
-/// pool (the HTTP and [embedded] isolates of every process), 5 to 10 each.
-/// A command reads `DB_POOL_SIZE=auto` as 10. A number is left as it is.
+/// `APP_ISOLATES=auto` and a default connection other than [sqlite]: about
+/// 40 connections shared by the isolates that hold a pool (the HTTP and
+/// [embedded] isolates of every process), 5 to 10 each. A command reads
+/// `DB_POOL_SIZE=auto` as 10, and so does a server whose `DB_URL` has a
+/// pool of its own ([urlPool]), which wins. A number is left as it is.
 ///
 /// A value of `APP_ISOLATES` that begins with `auto` and is not `auto` or
 /// `auto:` and a whole number of 1 or more is an [EnvException].
@@ -170,6 +192,7 @@ ServerSizing planServerSizing({
   int? memory,
   required int budget,
   bool sqlite = false,
+  bool urlPool = false,
 }) {
   final auto = _auto(isolates);
   final perProcess = math.max(1, processes);
@@ -200,14 +223,13 @@ ServerSizing planServerSizing({
   final serving = chosen ?? int.tryParse(isolates?.trim() ?? '') ?? 1;
   final owners =
       perProcess * (math.max<int>(1, serving) + math.max<int>(0, embedded));
-  int? sized;
-  if (poolAuto && (!server || sqlite)) {
-    sized = 10;
-  } else if (server &&
-      !sqlite &&
-      (poolAuto || (poolValue.isEmpty && auto != null))) {
-    sized = math.max(5, math.min(10, 40 ~/ owners));
-  }
+  final sizes =
+      server &&
+      !urlPool &&
+      (poolAuto || (poolValue.isEmpty && auto != null && !sqlite));
+  final sized = sizes
+      ? math.max(5, math.min(10, 40 ~/ owners))
+      : (poolAuto ? 10 : null);
   return ServerSizing(
     isolates: chosen,
     pool: sized,
@@ -219,6 +241,9 @@ ServerSizing planServerSizing({
     heldBy: heldBy,
     sqlite: sqlite,
     owners: owners,
+    serving: math.max(1, serving),
+    embedded: math.max(0, embedded),
+    poolSized: sizes,
   );
 }
 

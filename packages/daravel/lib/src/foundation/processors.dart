@@ -167,10 +167,10 @@ int? _limit(String path) {
   return used ~/ period;
 }
 
-/// A `memory.max` in bytes; `max` is none.
+/// A `memory.max` in bytes (0 is a limit too); `max` is none.
 int? _bytes(String path) {
   final bytes = int.tryParse(_lines(path).firstOrNull?.trim() ?? '');
-  return bytes == null || bytes <= 0 ? null : bytes;
+  return bytes == null || bytes < 0 ? null : bytes;
 }
 
 /// `mountinfo` writes a space in a path as `\040`.

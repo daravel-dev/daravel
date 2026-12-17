@@ -519,6 +519,8 @@ final class DoctorCommand extends DaravelCommand {
         ),
       );
     }
+    // The pool of DB_POOL_SIZE=auto is the one the server sizes.
+    app.sizeForServing();
     try {
       await app.boot();
     } catch (error) {

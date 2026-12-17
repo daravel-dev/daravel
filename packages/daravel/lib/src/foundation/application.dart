@@ -257,17 +257,44 @@ final class Application {
 
   bool _sizesServer = false;
 
+  /// The environment a parent of `APP_PROCESSES` hands its children, as
+  /// JSON (`DARAVEL_PROCESS_OVERRIDES`).
+  static Map<String, String> _handedByParent(String? json) {
+    if (json == null || json.isEmpty) {
+      return const <String, String>{};
+    }
+    try {
+      final decoded = jsonDecode(json);
+      if (decoded is Map<String, Object?> &&
+          decoded.values.every((value) => value is String)) {
+        return decoded.cast<String, String>();
+      }
+    } on FormatException {
+      // Refused below.
+    }
+    throw ConfigException(
+      'DARAVEL_PROCESS_OVERRIDES must be a JSON object of strings, as the '
+      'parent of APP_PROCESSES writes it; got $json.',
+    );
+  }
+
   /// What `APP_ISOLATES=auto` and `DB_POOL_SIZE=auto` stood for at boot;
   /// null when neither was `auto`, and before [boot]. Its
   /// [ServerSizing.environment] is in [env] in their place.
   ServerSizing? get serverSizing => _serverSizing;
   ServerSizing? _serverSizing;
 
-  /// [planServerSizing] for [env]: the processes, the embedded isolates,
-  /// `HASH_CONCURRENCY` and the driver of the default connection as the
-  /// configuration reads them, a value that cannot be read as 1 (the
-  /// configuration refuses it after this, where it reads it).
-  ServerSizing? _planSizing(Env env) {
+  /// [planServerSizing] for [env], before the configuration is built: the
+  /// processes, the embedded isolates and `HASH_CONCURRENCY` read from it,
+  /// and the driver of the default connection as `DB_*` configure it (a
+  /// connection of [ApplicationBuilder.withDatabaseConnection] is not
+  /// built twice: [_checkSizing] looks at it once it is). A value that
+  /// cannot be read counts as 1; the configuration refuses it after this.
+  ServerSizing? _planSizing(
+    Env env, {
+    DatabaseConfig? database,
+    HashConfig? hashing,
+  }) {
     bool auto(String? value) =>
         value?.trim().toLowerCase().startsWith('auto') ?? false;
     final isolates = env.maybeString('APP_ISOLATES');
@@ -275,15 +302,14 @@ final class Application {
     if (!auto(isolates) && !auto(pool)) {
       return null;
     }
-    // The pool does not change the driver; `auto` would not be read.
-    final read = env.overriddenBy(const {'DB_POOL_SIZE': '10'});
-    final database = DatabaseConfig.fromEnv(read, basePath: basePath)
-        .withConnections({
-          for (final MapEntry(:key, :value)
-              in _builder._databaseConnections.entries)
-            key: value(read),
-        });
-    final hashing = HashConfig.fromEnv(read);
+    // Neither reads a number from `auto`.
+    final read = env.overriddenBy(const {
+      'APP_ISOLATES': '1',
+      'DB_POOL_SIZE': '10',
+    });
+    final db = database ?? DatabaseConfig.fromEnv(read, basePath: basePath);
+    final hash = hashing ?? HashConfig.fromEnv(read);
+    final url = read.maybeString('DB_URL') ?? '';
     int number(String key) =>
         int.tryParse(read.maybeString(key)?.trim() ?? '') ?? 1;
     return planServerSizing(
@@ -295,15 +321,50 @@ final class Application {
       processes: read.has('DARAVEL_PROCESS_INDEX')
           ? number('DARAVEL_PROCESS_COUNT')
           : number('APP_PROCESSES'),
-      embedded: hashing.embeddedIsolates,
-      hashing: hashing.concurrency ?? 1,
+      embedded: hash.embeddedIsolates,
+      hashing: hash.concurrency ?? 1,
       processors: usableProcessors,
       memory: usableMemory,
       budget: isolateRunBudget(),
-      sqlite:
-          database.connections[database.defaultConnection]?.driver == 'sqlite',
+      sqlite: db.connections[db.defaultConnection]?.driver == 'sqlite',
+      urlPool:
+          url.isNotEmpty &&
+          (Uri.tryParse(url)?.queryParameters.containsKey('pool') ?? false),
     );
   }
+
+  /// A server sized before its configuration was built: what
+  /// [ApplicationBuilder.withDatabaseConnection] and
+  /// [ApplicationBuilder.withConfig] made of the default connection and of
+  /// hashing must not change the plan (a default connection of SQLite that
+  /// only they show would be served by several isolates).
+  void _checkSizing(Env loaded) {
+    final sizing = _serverSizing;
+    if (sizing == null || !_sizesServer) {
+      return;
+    }
+    final again = _planSizing(
+      loaded,
+      database: config.section<DatabaseConfig>(),
+      hashing: config.section<HashConfig>(),
+    );
+    final before = sizing.environment;
+    final after = again?.environment ?? const <String, String>{};
+    if (before.length != after.length ||
+        before.entries.any((entry) => after[entry.key] != entry.value)) {
+      throw ConfigException(
+        'APP_ISOLATES=auto and DB_POOL_SIZE=auto were sized from DB_* and '
+        'HASH_* (${_describeSizing(before)}), but the configuration of '
+        'withDatabaseConnection or withConfig gives '
+        '${_describeSizing(after)}. Set APP_ISOLATES and DB_POOL_SIZE to '
+        'numbers.',
+      );
+    }
+  }
+
+  static String _describeSizing(Map<String, String> values) =>
+      [for (final MapEntry(:key, :value) in values.entries) '$key=$value']
+          .join(', ');
 
   ({String path, bool auth, bool debug})? _broadcastingOnly;
   bool _restartRequested = false;
@@ -409,9 +470,16 @@ final class Application {
       overrides: <String, String>{..._builder._envOverrides, ..._envOverrides},
       decrypt: (contents, key) => EnvironmentEncrypter(key).decrypt(contents),
     );
+    // A child of APP_PROCESSES: what its parent sized and was given on the
+    // command line wins, also over withEnv (which wins over the
+    // environment the parent gives it).
+    final handed = loaded.has('DARAVEL_PROCESS_INDEX')
+        ? _handedByParent(loaded.maybeString('DARAVEL_PROCESS_OVERRIDES'))
+        : const <String, String>{};
+    final sized = loaded.overriddenBy(handed);
     // Before anything reads them: every reader sees numbers.
-    final sizing = _serverSizing = _planSizing(loaded);
-    env = sizing == null ? loaded : loaded.overriddenBy(sizing.environment);
+    final sizing = _serverSizing = _planSizing(sized);
+    env = sizing == null ? sized : sized.overriddenBy(sizing.environment);
     final loggingConfig = LoggingConfig.fromEnv(env);
     logger = Logger.fromConfig(
       loggingConfig,
@@ -452,6 +520,7 @@ final class Application {
     for (final register in _builder._configFactories) {
       register(env, config);
     }
+    _checkSizing(sized);
     final appConfig = config.section<AppConfig>();
     exceptions.debug = appConfig.debug;
 
@@ -1866,6 +1935,19 @@ final class Application {
     final processCount = processes ?? probe.env.integer('APP_PROCESSES', 1);
     final child = probe.env.has('DARAVEL_PROCESS_INDEX');
     if (processCount > 1 && !child) {
+      final children = <String, String>{
+        ...handed,
+        if (isolates != null) 'APP_ISOLATES': '$isolates',
+        if (embedQueue != null) 'SERVER_EMBED_QUEUE': '$embedQueue',
+        if (embedScheduler != null) 'SERVER_EMBED_SCHEDULER': '$embedScheduler',
+        if (embedWorkers != null)
+          'SERVER_EMBED_WORKERS': embedWorkers.join(','),
+        if (maxInFlight != null) 'HTTP_MAX_IN_FLIGHT': '$maxInFlight',
+        if (maxQueueDelay != null)
+          'HTTP_MAX_QUEUE_DELAY': '${maxQueueDelay.inMilliseconds}ms',
+        if (maxConcurrency != null) 'HTTP_MAX_CONCURRENCY': '$maxConcurrency',
+        if (concurrency != null) 'HTTP_MAX_CONCURRENCY': '$concurrency',
+      };
       final options = ServeOptions.fromEnv(
         probe.env,
         host: host,
@@ -1889,18 +1971,10 @@ final class Application {
         processes: processCount,
         logger: logger,
         environment: <String, String>{
-          ...handed,
-          if (isolates != null) 'APP_ISOLATES': '$isolates',
-          if (embedQueue != null) 'SERVER_EMBED_QUEUE': '$embedQueue',
-          if (embedScheduler != null)
-            'SERVER_EMBED_SCHEDULER': '$embedScheduler',
-          if (embedWorkers != null)
-            'SERVER_EMBED_WORKERS': embedWorkers.join(','),
-          if (maxInFlight != null) 'HTTP_MAX_IN_FLIGHT': '$maxInFlight',
-          if (maxQueueDelay != null)
-            'HTTP_MAX_QUEUE_DELAY': '${maxQueueDelay.inMilliseconds}ms',
-          if (maxConcurrency != null) 'HTTP_MAX_CONCURRENCY': '$maxConcurrency',
-          if (concurrency != null) 'HTTP_MAX_CONCURRENCY': '$concurrency',
+          ...children,
+          // Read by the child over its withEnv, which wins over the
+          // environment given here.
+          'DARAVEL_PROCESS_OVERRIDES': jsonEncode(children),
         },
       ).run();
     }
@@ -1996,7 +2070,15 @@ final class Application {
             logger: probe.logger,
             commandRunner: commandRunner,
             coordinator: coordinator?.listen(),
-            environment: handed,
+            // As the HTTP workers get them: what the server runs, also
+            // when `serve` flags rather than the environment said it.
+            environment: {
+              ...handed,
+              'APP_ISOLATES': '${options.isolates}',
+              'SERVER_EMBED_QUEUE': '${options.embedQueue}',
+              'SERVER_EMBED_SCHEDULER': '${options.embedScheduler}',
+              'SERVER_EMBED_WORKERS': options.embedWorkers.join(','),
+            },
           );
     await embedded?.start();
     // A child of APP_PROCESSES: drain and stop when the parent goes away.

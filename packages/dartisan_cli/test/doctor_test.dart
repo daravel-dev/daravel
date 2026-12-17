@@ -119,6 +119,23 @@ void main() {
     },
   );
 
+  test('DB_POOL_SIZE=auto: the pool the server sizes', () async {
+    final checks = await diagnose({
+      'DB_CONNECTION': 'pgsql',
+      'DB_HOST': '127.0.0.1',
+      'DB_PORT': '1',
+      'DB_POOL_SIZE': 'auto',
+      'APP_ISOLATES': '6',
+    });
+    expect(
+      notices(checks),
+      contains(
+        'Connection pool: 6 × 6 isolates = 36 per instance '
+        '(max_connections check skipped)',
+      ),
+    );
+  });
+
   test('the pool check covers MySQL and MariaDB too', () async {
     for (final driver in ['mysql', 'mariadb']) {
       final checks = await diagnose({

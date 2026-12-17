@@ -3,6 +3,7 @@
 // them again (where a worker would not know its server's pool was sized).
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
@@ -40,8 +41,16 @@ Application sizedApp() =>
         .withEmbeddedWorker('probe', _probe)
         .withRouting(
           apiPrefix: '',
-          api: (router) =>
-              router.get('/sizing', (_) => sizingOf(App.make<Application>())),
+          api: (router) => router
+            ..get('/sizing', (_) => sizingOf(App.make<Application>()))
+            ..get('/who', (_) => '${Isolate.current.hashCode}')
+            ..get('/restart', (_) {
+              final app = App.make<Application>();
+              Timer(const Duration(milliseconds: 50), () {
+                unawaited(app.restart());
+              });
+              return 'restarting';
+            }),
         )
         .create();
 
@@ -59,21 +68,57 @@ void main() {
         readyTimeout: const Duration(seconds: 60),
       ),
       logger: Logger(minimumLevel: LogLevel.critical),
-      environment: const {'APP_ISOLATES': '2', 'DB_POOL_SIZE': '7'},
+      // The number of the server's options wins over the one handed.
+      environment: const {'APP_ISOLATES': '3', 'DB_POOL_SIZE': '7'},
     );
     await supervisor.start();
     addTearDown(supervisor.stop);
     final client = HttpClient();
     addTearDown(() => client.close(force: true));
+    Future<String?> get(String path) async {
+      try {
+        final request = await client.getUrl(
+          Uri.parse('http://127.0.0.1:$port$path'),
+        );
+        // A new connection each time: the kernel hands each to a worker,
+        // a kept one stays with the worker that took it.
+        request.persistentConnection = false;
+        final response = await request.close();
+        if (response.statusCode != 200) {
+          await response.drain<void>();
+          return null;
+        }
+        return await response.transform(const SystemEncoding().decoder).join();
+      } on IOException {
+        return null;
+      }
+    }
+
     for (var i = 0; i < 4; i++) {
-      final request = await client.getUrl(
-        Uri.parse('http://127.0.0.1:$port/sizing'),
-      );
-      final response = await request.close();
-      expect(
-        await response.transform(const SystemEncoding().decoder).join(),
-        '2 7',
-      );
+      expect(await get('/sizing'), '2 7');
+    }
+    // A worker started again is handed the same numbers.
+    final before = <String>{};
+    for (var i = 0; i < 8; i++) {
+      before.add((await get('/who'))!);
+    }
+    expect(await get('/restart'), 'restarting');
+    final deadline = DateTime.now().add(const Duration(seconds: 60));
+    while (true) {
+      final who = await get('/who');
+      if (who != null && !before.contains(who)) {
+        break;
+      }
+      if (DateTime.now().isAfter(deadline)) {
+        fail('no worker was started again');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    for (var i = 0; i < 8; i++) {
+      final answer = await get('/sizing');
+      if (answer != null) {
+        expect(answer, '2 7');
+      }
     }
   });
 

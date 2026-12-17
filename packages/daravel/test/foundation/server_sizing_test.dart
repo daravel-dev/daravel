@@ -16,6 +16,7 @@ ServerSizing plan({
   int? memory,
   int budget = 16,
   bool sqlite = false,
+  bool urlPool = false,
 }) => planServerSizing(
   isolates: isolates,
   pool: pool,
@@ -27,6 +28,7 @@ ServerSizing plan({
   memory: memory,
   budget: budget,
   sqlite: sqlite,
+  urlPool: urlPool,
 );
 
 void main() {
@@ -69,6 +71,11 @@ void main() {
           expect(plan(memory: memory).isolates, expected);
         });
       }
+
+      test('a limit of 0: one', () {
+        expect(plan(memory: 0).isolates, 1);
+        expect(plan(memory: 0).heldBy, SizingLimit.memory);
+      });
 
       test('shared by the processes', () {
         expect(plan(memory: gib, processes: 2).isolates, 2);
@@ -156,6 +163,31 @@ void main() {
       expect(plan(pool: '4').environment, {'APP_ISOLATES': '7'});
     });
 
+    test('DB_POOL_SIZE=auto with SQLite: sized, for the other '
+        'connections', () {
+      expect(plan(isolates: '6', pool: 'auto', sqlite: true).pool, 6);
+    });
+
+    test('unset with SQLite: not sized, nothing said of it', () {
+      expect(plan(sqlite: true).pool, isNull);
+      expect(plan(sqlite: true).environment, {'APP_ISOLATES': '1'});
+    });
+
+    test('the pool of DB_URL wins: not sized, nothing said of it', () {
+      expect(plan(urlPool: true).pool, isNull);
+      expect(plan(urlPool: true).describe(), isNot(contains('pool')));
+      // Read as 10 rather than refused; DB_URL's pool is what opens.
+      expect(plan(pool: 'auto', urlPool: true).pool, 10);
+      expect(
+        plan(pool: 'auto', urlPool: true).describe(),
+        isNot(contains('pool')),
+      );
+      expect(
+        plan(isolates: '6', pool: 'auto', urlPool: true).describe(),
+        isNull,
+      );
+    });
+
     test('unset with a number of isolates: the default stays', () {
       expect(plan(isolates: '4').pool, isNull);
       expect(plan(isolates: null).pool, isNull);
@@ -237,6 +269,24 @@ void main() {
         plan(isolates: '9', pool: 'auto', processors: 48).describe(),
         'DB_POOL_SIZE=auto: 5 each for 9 HTTP isolates, 45 connections at '
         'most; check the database\'s max_connections.',
+      );
+    });
+
+    test('the embedded isolates are not counted as HTTP isolates', () {
+      expect(
+        plan(
+          isolates: '5',
+          pool: 'auto',
+          embedded: 1,
+          processors: 48,
+        ).describe(),
+        'DB_POOL_SIZE=auto: 6 each for 5 HTTP isolates and 1 embedded '
+        'isolate, 36 connections at most.',
+      );
+      expect(
+        plan(isolates: '2', pool: 'auto', embedded: 2, processes: 2).describe(),
+        'DB_POOL_SIZE=auto: 5 each for 2 HTTP isolates and 2 embedded '
+        'isolates in each of 2 processes, 40 connections at most.',
       );
     });
 
