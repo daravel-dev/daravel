@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/auth.md`.
-const String pageIdAuth = r'''<!-- source: auth.md sha256:1c5e934705d8 -->
+const String pageIdAuth = r'''<!-- source: auth.md sha256:cd9740f98f7b -->
 # Autentikasi dan otorisasi
 
 Guard didaftarkan di `bootstrap/app.dart`:
@@ -262,8 +262,8 @@ yang baru.
 
 Paling banyak `HASH_CONCURRENCY` hash berjalan bersamaan (bawaannya: sisa
 dari isolate yang dijalankan VM pada saat yang sama untuk setiap isolate
-HTTP, paling banyak bagian prosesor untuk isolate itu, atau 2 bila ada
-beberapa isolate HTTP dan bagian itu lebih kecil:
+HTTP, paling banyak bagian prosesor untuk isolate itu, atau 2 bila ada beberapa isolate HTTP, bagian itu lebih kecil, dan
+jumlah prosesor serta batas itu memungkinkan:
 [Deployment](deployment.md#isolate-yang-berjalan-pada-saat-yang-sama)),
 masing-masing di isolate hangat yang dipakai ulang, sehingga
 lonjakan login menunggu giliran alih-alih menjalankan satu isolate per
