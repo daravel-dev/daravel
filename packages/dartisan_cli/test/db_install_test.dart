@@ -164,8 +164,10 @@ dev_dependencies:
         addEnvExample('', driverPackages['pgsql']!),
         contains(
           '# DB_SSLMODE=disable\n'
-          '# DB_POOL_SIZE unset: 10 connections for each isolate, or sized '
-          'for the isolates of APP_ISOLATES=auto\n',
+          // A note, still one once its line is uncommented: a line without
+          // a value would stop the boot.
+          '# # DB_POOL_SIZE unset: 10 connections for each isolate, or sized '
+          'for the isolates of APP_ISOLATES auto\n',
         ),
       );
       for (final driver in driverPackages.values) {

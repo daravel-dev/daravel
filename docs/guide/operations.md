@@ -82,9 +82,10 @@ HTTP isolate for each usable processor, shared by the processes of
   such as `--new_gen_semi_max_size`, change it),
 - 8, and the `MAX` of `auto:MAX`.
 
-There is no minimum: write a number to get more. The default stays `1`.
-The server logs what it chose and why, and `dartisan doctor` shows the same
-line:
+`auto` never starts more than that (`auto:MAX` only lowers it): write a
+number to get more. The default stays `1`. The server logs what it chose
+and why; `dartisan doctor` shows the same line for its environment and
+`DART_VM_OPTIONS`, without the options given to `serve`:
 
 ```text
 APP_ISOLATES=auto: 4 HTTP isolates (8 usable processors; held to 4 by the 1 GiB memory limit). Database pool: 10 each, 40 connections at most.
@@ -95,8 +96,9 @@ APP_ISOLATES=auto: 4 HTTP isolates (8 usable processors; held to 4 by the 1 GiB 
 `APP_PROCESSES`, the processors and memory of the container, and the VM
 flags. A server with `auto` runs as one with the numbers of that line
 written in its environment, with the same warnings. What your code does is
-not seen: a `HashConfig` given with `withConfig` takes `serverIsolates` and
-`embeddedIsolates` from the environment, as with a number, and a connection
+not seen: a `HashConfig` given with `withConfig` has to set
+`serverIsolates` and `embeddedIsolates` from the environment itself, as
+with a number (they are 1 and 0 otherwise), and a connection
 of `withDatabaseConnection` that sets its own pool keeps it.
 
 What it changes, measured on 8 processors:
@@ -119,8 +121,10 @@ What it changes, measured on 8 processors:
   several isolates warns when it starts and `dartisan doctor` notes it: a
   value cached in one isolate is not seen by another, two of them can hold
   the same `Cache.lock()`, and a rate limit counted in each lets a client
-  make up to N times its limit. Use `CACHE_STORE=process` on one machine, the `database`
-  or Redis store for several, and leave `CACHE_LIMITER` unset.
+  make up to N times its limit. In one process, use `CACHE_STORE=process` and leave
+  `CACHE_LIMITER` unset (the coordinator counts for every isolate); with
+  several processes or machines, use the `database` or Redis store for
+  both.
 
 ### Embedded workers and coordinator services
 
@@ -178,9 +182,10 @@ isolates (unless the default connection is SQLite): about 40 connections
 shared by every isolate that holds a pool, 5 to 10 each, so more than 40
 from 9 such isolates, which the start line and `dartisan doctor` say.
 `DB_POOL_SIZE=auto` asks for that size with a number of isolates too. A
-number in `DB_POOL_SIZE` and `pool=` in `DB_URL` always win. Console
-commands read `auto` as 10, and so do the queue workers Horizon starts in a
-single process. Not counted are other named connections (each has a pool of
+number in `DB_POOL_SIZE` always wins, and `pool=` in `DB_URL` wins over
+it. Console commands read `auto` as 10, and so do the queue workers
+Horizon starts in a single process; in a process of `APP_PROCESSES` they
+take its numbers. Not counted are other named connections (each has a pool of
 its own), separate queue workers and other servers.
 
 When the product is too large, lower `DB_POOL_SIZE` first: a worker rarely

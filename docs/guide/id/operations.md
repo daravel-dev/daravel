@@ -1,4 +1,4 @@
-<!-- source: operations.md sha256:10d3133ac89b -->
+<!-- source: operations.md sha256:5058613ba42d -->
 # Operasional
 
 Menjalankan Daravel di bawah trafik nyata: berapa isolate, berapa koneksi
@@ -88,9 +88,11 @@ proses `APP_PROCESSES`, dan ditahan pada
   `DART_VM_OPTIONS`, seperti `--new_gen_semi_max_size`, mengubahnya),
 - 8, dan `MAX` dari `auto:MAX`.
 
-Tidak ada batas bawah: tulis angka bila Anda ingin lebih. Default tetap
-`1`. Server mencatat pilihannya beserta alasannya, dan `dartisan doctor`
-menampilkan baris yang sama:
+`auto` tidak pernah menjalankan lebih dari itu (`auto:MAX` hanya
+menurunkannya): tulis angka bila Anda ingin lebih. Default tetap `1`.
+Server mencatat pilihannya beserta alasannya; `dartisan doctor`
+menampilkan baris yang sama untuk environment dan `DART_VM_OPTIONS` yang
+dibacanya, tanpa opsi yang diberikan ke `serve`:
 
 ```text
 APP_ISOLATES=auto: 4 HTTP isolates (8 usable processors; held to 4 by the 1 GiB memory limit). Database pool: 10 each, 40 connections at most.
@@ -101,9 +103,9 @@ APP_ISOLATES=auto: 4 HTTP isolates (8 usable processors; held to 4 by the 1 GiB 
 prosesor dan memori container, serta flag VM. Server dengan `auto` berjalan
 sama seperti server yang angka-angka di baris itu ditulis ke
 environment-nya, dengan peringatan yang sama. Apa yang dilakukan kode Anda
-tidak terlihat: `HashConfig` yang diberikan lewat `withConfig` mengambil
-`serverIsolates` dan `embeddedIsolates` dari environment, sama seperti
-dengan angka, dan koneksi `withDatabaseConnection` yang menetapkan pool
+tidak terlihat: `HashConfig` yang diberikan lewat `withConfig` harus mengisi
+sendiri `serverIsolates` dan `embeddedIsolates` dari environment, sama
+seperti dengan angka (tanpa itu nilainya 1 dan 0), dan koneksi `withDatabaseConnection` yang menetapkan pool
 sendiri tetap memakai pool itu.
 
 Yang berubah, diukur di 8 prosesor:
@@ -127,8 +129,10 @@ Yang berubah, diukur di 8 prosesor:
   `dartisan doctor` mencatatnya: nilai yang di-cache di satu isolate tidak
   terlihat oleh isolate lain, dua isolate bisa memegang `Cache.lock()` yang
   sama, dan rate limit yang dihitung di setiap isolate meloloskan klien
-  sampai N kali batasnya. Pakai `CACHE_STORE=process` di satu mesin, penyimpanan `database`
-  atau Redis untuk beberapa mesin, dan biarkan `CACHE_LIMITER` kosong.
+  sampai N kali batasnya. Dalam satu proses, pakai `CACHE_STORE=process` dan biarkan
+  `CACHE_LIMITER` kosong (coordinator menghitung untuk semua isolate);
+  dengan beberapa proses atau mesin, pakai penyimpanan `database` atau
+  Redis untuk keduanya.
 
 ### Embedded worker dan coordinator service
 
@@ -187,9 +191,11 @@ isolate-isolate itu (kecuali koneksi default adalah SQLite): sekitar 40
 koneksi dibagi oleh setiap isolate yang memegang pool, 5 sampai 10 per
 isolate, jadi lebih dari 40 mulai 9 isolate seperti itu, yang disebutkan
 oleh baris start dan `dartisan doctor`. `DB_POOL_SIZE=auto` meminta ukuran
-itu juga dengan jumlah isolate berupa angka. Angka di `DB_POOL_SIZE` dan
-`pool=` di `DB_URL` selalu menang. Command konsol membaca `auto` sebagai 10,
-begitu pula queue worker yang dijalankan Horizon dalam satu proses. Yang
+itu juga dengan jumlah isolate berupa angka. Angka di `DB_POOL_SIZE` selalu
+menang, dan `pool=` di `DB_URL` menang atas angka itu. Command konsol
+membaca `auto` sebagai 10, begitu pula queue worker yang dijalankan Horizon
+dalam satu proses; dalam proses `APP_PROCESSES`, worker itu mengambil
+angka proses tersebut. Yang
 tidak dihitung: koneksi bernama lainnya (masing-masing punya pool sendiri),
 queue worker terpisah, dan server lain.
 
