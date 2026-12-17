@@ -707,7 +707,7 @@ final class DoctorCommand extends DaravelCommand {
         if (processes > 1) ' × $processes processes',
         ' = $total',
       ].join();
-      final isPostgres = driver == 'pgsql';
+      final isPostgres = DatabaseConfig.postgresDrivers.contains(driver);
       int? limit;
       if (reachable) {
         try {

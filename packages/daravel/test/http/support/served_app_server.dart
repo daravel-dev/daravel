@@ -56,6 +56,13 @@ Application createApp() {
           'SERVER_EMBED_WORKERS': 'probe',
         // Wins over what a parent of APP_PROCESSES puts in the environment
         // of its children.
+        // SERVED_CHILD_CONFLICT: a child of APP_PROCESSES is given other
+        // numbers of its own, which what its parent hands must win over.
+        if (_conflict) ...{
+          'APP_ISOLATES': '1',
+          'SERVER_EMBED_SCHEDULER': 'false',
+          'SERVER_EMBED_WORKERS': '',
+        },
         if (Platform.environment['SERVED_EMPTY_POOL'] == 'true') ...{
           'DB_POOL_SIZE': '',
           // Nor can withEnv hide what the parent hands.
@@ -78,6 +85,19 @@ Application createApp() {
         api: (router) => router
           ..get('/ok', (_) => 'ok $_isolate')
           // APP_ISOLATES and the pool of the default connection here.
+          // What this process runs, and which process it is.
+          ..get('/topology', (_) {
+            final db = _served!.config.section<DatabaseConfig>();
+            final env = _served!.env;
+            return '${env.maybeString('APP_ISOLATES')} '
+                '${db.connections[db.defaultConnection]!.options['pool']} '
+                '${env.maybeString('SERVER_EMBED_SCHEDULER')} '
+                '${env.maybeString('SERVER_EMBED_WORKERS')}|$pid|$_isolate';
+          })
+          ..get('/exit-process', (_) {
+            Timer(const Duration(milliseconds: 50), () => exit(3));
+            return 'exiting';
+          })
           ..get('/sizing', (_) {
             final db = _served!.config.section<DatabaseConfig>();
             return '${_served!.env.maybeString('APP_ISOLATES')} '
@@ -138,17 +158,26 @@ Application createApp() {
   return app;
 }
 
+/// A child of APP_PROCESSES with SERVED_CHILD_CONFLICT.
+final bool _conflict =
+    Platform.environment['SERVED_CHILD_CONFLICT'] == 'true' &&
+    Platform.environment.containsKey('DARAVEL_PROCESS_INDEX');
+
 Future<void> main(List<String> arguments) async {
   exitCode = await Application.serveWith(
     createApp,
     host: '127.0.0.1',
     port: int.parse(arguments[0]),
     // `env`: none given, APP_ISOLATES of the environment counts.
-    isolates: switch (arguments.elementAtOrNull(1)) {
-      null => 1,
-      'env' => null,
-      final isolates => int.parse(isolates),
-    },
+    // A child of SERVED_CHILD_CONFLICT is given arguments of its own too.
+    isolates: _conflict
+        ? 1
+        : switch (arguments.elementAtOrNull(1)) {
+            null => 1,
+            'env' => null,
+            final isolates => int.parse(isolates),
+          },
+    embedScheduler: _conflict ? false : null,
     embedWorkers: Platform.environment['SERVED_NO_EMBED_WORKERS'] == 'true'
         ? const []
         : null,

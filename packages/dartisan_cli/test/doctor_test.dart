@@ -136,6 +136,85 @@ void main() {
     );
   });
 
+  test('APP_ISOLATES=auto is sized for the VM flags of the server', () async {
+    final checks = await inProject(
+      () => DoctorCommand(
+        appWith({
+          'DB_CONNECTION': 'pgsql',
+          'DB_HOST': '127.0.0.1',
+          'DB_PORT': '1',
+          'DB_POOL_SIZE': '5',
+          'APP_ISOLATES': 'auto',
+          'HASH_CONCURRENCY': '1',
+        }),
+        dartVmOptions: '--new_gen_semi_max_size=8',
+      ).diagnose(),
+    );
+    // (4 - 1) ~/ 2
+    expect(
+      notices(checks),
+      contains(
+        'Connection pool: 5 × 1 isolates = 5 per instance '
+        '(max_connections check skipped)',
+      ),
+    );
+  });
+
+  AppFactory appWithConnection(
+    Map<String, String> env,
+    ConnectionConfig connection,
+  ) =>
+      () => Application.configure(basePath: root.path)
+          .withEnv({
+            'APP_ENV': 'local',
+            'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+            'APP_PORT': '0',
+            'DB_CONNECTION': 'main',
+            ...env,
+          })
+          .withDatabaseConnection('main', (env) => connection)
+          .create();
+
+  test('a pool the driver reads its own way is not counted', () async {
+    final checks = await inProject(
+      () => DoctorCommand(
+        appWithConnection(
+          const {},
+          ConnectionConfig(
+            driver: 'sqlite',
+            database: p.join(root.path, 'database.sqlite'),
+            options: const {'pool': false},
+          ),
+        ),
+      ).diagnose(),
+    );
+    expect(notices(checks), isNot(contains(startsWith('Connection pool'))));
+  });
+
+  test('a connection without a pool opens the driver\'s 10', () async {
+    final checks = await inProject(
+      () => DoctorCommand(
+        appWithConnection(
+          const {'DB_POOL_SIZE': '6', 'APP_ISOLATES': '3'},
+          const ConnectionConfig(
+            driver: 'pgsql',
+            host: '127.0.0.1',
+            port: 1,
+            database: 'x',
+            options: {'pool': null},
+          ),
+        ),
+      ).diagnose(),
+    );
+    expect(
+      notices(checks),
+      contains(
+        'Connection pool: 10 × 3 isolates = 30 per instance '
+        '(max_connections check skipped)',
+      ),
+    );
+  });
+
   test('the pool formula counts the custom embedded workers', () async {
     final checks = await diagnose({
       'DB_CONNECTION': 'pgsql',

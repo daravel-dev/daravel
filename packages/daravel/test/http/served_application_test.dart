@@ -572,6 +572,7 @@ void main() {
           // number of processors.
           'SERVED_EMBED_PROBE': 'true',
           'SERVED_EMBED_SCHEDULER': 'true',
+          'SERVED_CHILD_CONFLICT': 'true',
           'APP_ISOLATES': 'auto',
           // The memory cache of each process is its own; nothing here
           // shares state.
@@ -595,20 +596,22 @@ void main() {
         budget: 16,
       );
       await logged(server, (record) => record['message'] == plan.describe());
-      // Each child, on its own port: with DB_POOL_SIZE= in withEnv, which
-      // wins over the environment its parent gives it, a child that sized
-      // itself again would have the default pool.
-      for (final port in [server.port, server.port + 1]) {
+      // Each child, on its own port, runs what its parent sized: its own
+      // withEnv and arguments name other numbers (SERVED_CHILD_CONFLICT),
+      // and DB_POOL_SIZE= in its withEnv hides what its parent's
+      // environment says. So does one started again.
+      final expected = '${plan.isolates} ${plan.pool} true probe';
+      Future<String> topology(int port, {String? not}) async {
         final deadline = DateTime.now().add(ceiling);
         while (true) {
           try {
-            final answer = await exchange(port, 'GET /sizing');
+            final answer = await exchange(port, 'GET /topology');
             if (answer.status == 200) {
-              expect(
-                utf8.decode(answer.body),
-                startsWith('${plan.isolates} ${plan.pool} '),
-              );
-              break;
+              final [numbers, pid, _] = utf8.decode(answer.body).split('|');
+              expect(numbers, expected);
+              if (pid != not) {
+                return pid;
+              }
             }
           } on TestFailure {
             rethrow;
@@ -621,6 +624,28 @@ void main() {
           await Future<void>.delayed(const Duration(milliseconds: 50));
         }
       }
+
+      final first = await topology(server.port);
+      await topology(server.port + 1);
+      // As many HTTP isolates serve as were sized, not as its arguments
+      // name.
+      final serving = <String>{};
+      final deadline = DateTime.now().add(ceiling);
+      while (serving.length < plan.isolates!) {
+        try {
+          final answer = await exchange(server.port, 'GET /topology');
+          if (answer.status == 200) {
+            serving.add(utf8.decode(answer.body).split('|').last);
+          }
+        } on Object {
+          // A connection the server dropped: ask again.
+        }
+        if (DateTime.now().isAfter(deadline)) {
+          fail('${serving.length} of ${plan.isolates} isolates answered');
+        }
+      }
+      await exchange(server.port, 'GET /exit-process');
+      await topology(server.port, not: first);
     });
   });
 

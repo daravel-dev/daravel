@@ -57,8 +57,9 @@ final class ServerSizing {
   final int? isolates;
 
   /// The connections of each pool that `DB_POOL_SIZE` stands for: sized
-  /// for a server when it is `auto`, or unset with `APP_ISOLATES=auto`; 10
-  /// for a command when it is `auto`; null when it is left as it is.
+  /// for a server when it is `auto`, or unset with `APP_ISOLATES=auto` and
+  /// a default connection that is not SQLite; 10 for a command when it is
+  /// `auto`; null when it is left as it is.
   final int? pool;
 
   /// Whether this is the plan of a server.
@@ -99,8 +100,9 @@ final class ServerSizing {
   /// The connections the pools of `DB_POOL_SIZE` can open together, when
   /// [pool] was sized: about 40, more from 9 isolates that hold a pool (at
   /// least 5 each). Not counted: a pool of another connection, and the
-  /// workers an embedded isolate starts (the queue workers of Horizon,
-  /// which read `DB_POOL_SIZE` as a command does).
+  /// workers an embedded isolate starts (the queue workers of Horizon read
+  /// `DB_POOL_SIZE` as a command does, or take the numbers of their
+  /// process of `APP_PROCESSES`).
   int? get connections => poolSized && pool != null ? pool! * owners : null;
 
   /// The values that stand for `auto`, to put in the environment of the

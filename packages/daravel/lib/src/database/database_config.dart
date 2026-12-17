@@ -69,9 +69,11 @@ final class ConnectionConfig {
           'pool': pool,
         ...options,
         for (final MapEntry(:key, :value) in uri.queryParameters.entries)
-          // Kept as text when it is not a number, to be refused rather
-          // than read as no pool (`pool=null`).
-          key: key == 'pool' ? int.tryParse(value) ?? value : _native(value),
+          // Kept as text for a driver with a pool when it is not a
+          // number, to be refused rather than read as none (`pool=null`).
+          key: key == 'pool' && DatabaseConfig.pooledDrivers.contains(driver)
+              ? int.tryParse(value) ?? value
+              : _native(value),
       },
     );
   }
@@ -278,11 +280,16 @@ final class DatabaseConfig implements ConfigSection {
 
   /// The drivers that read the `pool` option ([poolSizeOption]).
   static const Set<String> pooledDrivers = {
+    ...postgresDrivers,
+    'mysql',
+    'mariadb',
+  };
+
+  /// The driver names of PostgreSQL.
+  static const Set<String> postgresDrivers = {
     'pgsql',
     'postgres',
     'postgresql',
-    'mysql',
-    'mariadb',
   };
 
   /// The `pool` option of a PostgreSQL, MySQL or MariaDB connection

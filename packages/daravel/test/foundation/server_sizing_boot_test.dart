@@ -108,6 +108,8 @@ void main() {
         'DB_URL': 'postgres://app@db:5432/app?pool=3',
       }, server: true);
       expect(poolOf(app), 3);
+      expect(app.serverSizing!.poolSized, isFalse);
+      expect(app.env.maybeString('DB_POOL_SIZE'), isNull);
     });
 
     test('SQLite, also from DB_URL: one isolate', () async {
@@ -248,6 +250,10 @@ void main() {
         '[1]',
         '{"APP_ISOLATES":',
         '{"APP_ENV":"testing","DB_PASSWORD":"secret"}',
+        '{"DB_POOL_SIZE":"secret"}',
+        '{"APP_ISOLATES":"auto:secret"}',
+        '{"SERVER_EMBED_WORKERS":"secret"}',
+        '{"SERVER_EMBED_QUEUE":"secret"}',
       ]) {
         test('$json is refused, without its values', () async {
           startedWith({
@@ -266,6 +272,123 @@ void main() {
           );
         });
       }
+    });
+
+    test('SQLite that withDatabaseConnection only sets up otherwise: one '
+        'isolate, not refused', () async {
+      final app = await booted(
+        {'DB_CONNECTION': 'sqlite', 'APP_ISOLATES': 'auto'},
+        server: true,
+        configure: (builder) => builder.withDatabaseConnection(
+          'sqlite',
+          (env) => const ConnectionConfig(driver: 'sqlite', database: 'x.db'),
+        ),
+      );
+      expect(app.env.integer('APP_ISOLATES'), 1);
+    });
+
+    test('a default connection with a pool where DB_* named SQLite is '
+        'refused: its pool was not sized', () async {
+      await expectLater(
+        booted(
+          {
+            'DB_CONNECTION': 'sqlite',
+            'APP_ISOLATES': 'auto:1',
+            'APP_PROCESSES': '6',
+          },
+          server: true,
+          configure: (builder) => builder.withConfig<DatabaseConfig>(
+            (env) => DatabaseConfig(
+              defaultConnection: 'reporting',
+              connections: {
+                'reporting': ConnectionConfig(
+                  driver: 'pgsql',
+                  database: 'reports',
+                  options: {'pool': env.integer('DB_POOL_SIZE', 10)},
+                ),
+              },
+            ),
+          ),
+        ),
+        throwsA(
+          isA<ConfigException>().having(
+            (error) => error.message,
+            'message',
+            contains('DB_POOL_SIZE'),
+          ),
+        ),
+      );
+    });
+
+    test('a pool in DB_URL does not count for a database configuration of '
+        'withConfig', () async {
+      final app = await booted(
+        {
+          'DB_CONNECTION': 'pgsql',
+          'DB_URL': 'postgres://u@db/main?pool=3',
+          'APP_ISOLATES': '6',
+          'DB_POOL_SIZE': 'auto',
+        },
+        server: true,
+        configure: (builder) => builder.withConfig<DatabaseConfig>(
+          (env) => DatabaseConfig(
+            defaultConnection: 'reporting',
+            connections: {
+              'reporting': ConnectionConfig(
+                driver: 'pgsql',
+                database: 'reports',
+                options: {'pool': env.integer('DB_POOL_SIZE', 10)},
+              ),
+            },
+          ),
+        ),
+      );
+      expect(poolOf(app, 'reporting'), 6);
+    });
+
+    group('a hashing configuration of withConfig:', () {
+      final env = {
+        'DB_CONNECTION': 'pgsql',
+        'APP_ISOLATES': 'auto',
+        'SERVER_EMBED_QUEUE': 'true',
+        'SERVER_EMBED_SCHEDULER': 'true',
+      };
+      final skip = usableProcessors < 4 ? 'needs 4 usable processors' : null;
+
+      test('that counts one HTTP isolate is refused: each would hash '
+          'with the whole budget', () async {
+        await expectLater(
+          booted(
+            env,
+            server: true,
+            configure: (builder) => builder.withConfig<HashConfig>(
+              (env) => const HashConfig(bcryptRounds: 11),
+            ),
+          ),
+          throwsA(
+            isA<ConfigException>().having(
+              (error) => error.message,
+              'message',
+              contains('serverIsolates'),
+            ),
+          ),
+        );
+      }, skip: skip);
+
+      test('that counts the isolates is kept', () async {
+        final app = await booted(
+          env,
+          server: true,
+          configure: (builder) => builder.withConfig<HashConfig>(
+            (env) => HashConfig(
+              bcryptRounds: 11,
+              serverIsolates: env.integer('APP_ISOLATES'),
+              embeddedIsolates: 2,
+            ),
+          ),
+        );
+        expect(app.config.section<HashConfig>().bcryptRounds, 11);
+      });
     });
 
     test('a builder connection of SQLite with one isolate anyway is not '
@@ -310,7 +433,7 @@ void main() {
           budget: isolateRunBudget(),
         ).isolates,
       );
-    });
+    }, skip: usableProcessors < 7 ? 'needs 7 usable processors' : null);
 
     test('the start line has the pool the default connection opens', () async {
       final app = await booted(
@@ -379,7 +502,8 @@ void main() {
       addTearDown(app.shutdown);
       // (4 - 1) ~/ 2
       expect(app.env.integer('APP_ISOLATES'), 1);
-    });
+      expect(app.serverSizing!.heldBy, SizingLimit.vm);
+    }, skip: usableProcessors < 2 ? 'needs 2 usable processors' : null);
 
     test('nothing auto: no plan', () async {
       final app = await booted({'APP_ISOLATES': '3'}, server: true);
@@ -495,6 +619,60 @@ void main() {
     );
     expect(ConnectionConfig.fromUrl('postgres://u@db/app').options['pool'], 10);
   });
+
+  for (final driver in ['postgres', 'postgresql']) {
+    test('the driver name $driver is PostgreSQL\'s', () {
+      expect(DatabaseConfig.pooledDrivers, contains(driver));
+      expect(DatabaseConfig.postgresDrivers, contains(driver));
+    });
+  }
+
+  test('a pool of a custom driver in a URL keeps its type', () {
+    final custom = const ConnectionConfig(
+      driver: 'sqlite',
+      database: 'x',
+    ).withUrl('custom://host/app?pool=false&n=1.5');
+    expect(custom.options['pool'], isFalse);
+    expect(custom.options['n'], 1.5);
+    expect(
+      const ConnectionConfig(
+        driver: 'sqlite',
+        database: 'x',
+      ).withUrl('postgres://u@db/app?pool=false').options['pool'],
+      'false',
+    );
+  });
+
+  test('the PostgreSQL driver refuses a pool that is not a number', () {
+    for (final pool in <Object>['abc', 0, false]) {
+      expect(
+        () => PostgresDriver.fromConfig(
+          'reporting',
+          ConnectionConfig(
+            driver: 'pgsql',
+            database: 'x',
+            options: {'pool': pool},
+          ),
+        ),
+        throwsA(isA<ConfigException>()),
+      );
+    }
+  });
+
+  test(
+    'a command does not check what the configuration made of the plan',
+    () async {
+      final app = await booted(
+        {'APP_ISOLATES': 'auto', 'DB_CONNECTION': 'local'},
+        configure: (builder) => builder.withDatabaseConnection(
+          'local',
+          (env) => const ConnectionConfig(driver: 'sqlite', database: 'x.db'),
+        ),
+      );
+      expect(app.env.integer('APP_ISOLATES'), greaterThan(1));
+    },
+    skip: usableProcessors < 2 ? 'needs 2 usable processors' : null,
+  );
 
   test('DB_POOL_SIZE=0 is refused at boot', () async {
     await expectLater(
