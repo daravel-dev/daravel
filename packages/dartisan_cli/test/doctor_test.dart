@@ -1403,6 +1403,24 @@ void main() {
     final checks = await diagnose(const {});
     expect(titled(checks, CheckStatus.error), contains('Project root'));
   });
+
+  test('minimumDartSdk matches pubspec.yaml sdk constraint', () {
+    final local = File('pubspec.yaml');
+    final pubspec =
+        local.existsSync() &&
+            local.readAsStringSync().contains('name: dartisan_cli')
+        ? local
+        : File(p.join('packages', 'dartisan_cli', 'pubspec.yaml'));
+    final match = RegExp(
+      r'^\s*sdk:\s*\^(\d+)\.(\d+)\.',
+      multiLine: true,
+    ).firstMatch(pubspec.readAsStringSync());
+    expect(match, isNotNull, reason: 'sdk constraint in ${pubspec.path}');
+    expect(minimumDartSdk, (
+      int.parse(match!.group(1)!),
+      int.parse(match.group(2)!),
+    ));
+  });
 }
 
 /// A standard stream that writes to [_buffer].
