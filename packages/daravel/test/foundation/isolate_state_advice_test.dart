@@ -128,4 +128,30 @@ void main() {
       );
     }
   });
+
+  test('CACHE_LIMITER=process is the coordinator\'s, whatever store has '
+      'that name', () async {
+    final app = await booted(
+      const {'CACHE_STORE': 'file', 'CACHE_LIMITER': 'process'},
+      configure: (builder) =>
+          builder.withCacheStore('process', (c) => MemoryStore()),
+    );
+    expect(app.isolateLocalState(2), isEmpty);
+  });
+
+  test(
+    'a store that cannot be built is built once, and nothing is said',
+    () async {
+      var built = 0;
+      final app = await booted(
+        const {'CACHE_STORE': 'broken', 'CACHE_LIMITER': 'broken'},
+        configure: (builder) => builder.withCacheStore('broken', (c) {
+          built++;
+          throw StateError('down');
+        }),
+      );
+      expect(app.isolateLocalState(2), isEmpty);
+      expect(built, 1);
+    },
+  );
 }

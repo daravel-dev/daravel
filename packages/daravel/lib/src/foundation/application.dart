@@ -2450,18 +2450,19 @@ final class Application {
     }
     final cache = config.section<CacheConfig>();
     final manager = container.make<CacheManager>();
-    // What a store keeps, as its scope says; a store that cannot be built
-    // here is the configuration's to refuse.
-    StateScope? scope(String name, {bool locks = false}) {
+    // Each store once, as its scope says; one that cannot be built is the
+    // configuration's to refuse, and says nothing here.
+    final built = <String, CacheRepository?>{};
+    CacheRepository? repository(String name) => built.putIfAbsent(name, () {
       try {
-        final repository = manager.store(name);
-        return (locks
-                ? repository.lockStore ?? repository.store
-                : repository.store)
-            .scope;
+        return manager.store(name);
       } on Object {
         return null;
       }
+    });
+    StateScope? scope(String name, {bool locks = false}) {
+      final found = repository(name);
+      return (locks ? found?.lockStore ?? found?.store : found?.store)?.scope;
     }
 
     final store = cache.defaultStore;
@@ -2478,7 +2479,10 @@ final class Application {
               '${[if (entries) 'a value cached in one is not seen by another', if (locks) 'two of them can hold the same Cache.lock()'].join(', and ')}. Use CACHE_STORE=process on one machine, or '
               'database or redis for several.',
         ),
-      if (limiter != null && scope(limiter) == StateScope.isolate)
+      // `process` is the coordinator's, whatever store has that name.
+      if (limiter != null &&
+          limiter != 'process' &&
+          scope(limiter) == StateScope.isolate)
         (
           setting: 'CACHE_LIMITER=$limiter',
           advice:
