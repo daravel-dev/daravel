@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/operations.md`.
 const String pageIdOperations =
-    r'''<!-- source: operations.md sha256:1ef161b80f62 -->
+    r'''<!-- source: operations.md sha256:d45cddcfcfce -->
 # Operasional
 
 Menjalankan Daravel di bawah trafik nyata: berapa isolate, berapa koneksi
@@ -126,20 +126,21 @@ Yang berubah, diukur di 8 prosesor:
   kebanyakan menunggu (I/O lambat, layanan yang dijangkau lewat database),
   isi `DB_POOL_SIZE` yang lebih besar dan hitung `max_connections` serta
   deploy bergiliran ([Koneksi database](#koneksi-database)).
-- Login tidak menjadi lebih cepat: hashing password berjalan di isolate
-  tersendiri (`HASH_CONCURRENCY`), yang dengan satu isolate HTTP pun sudah
-  memakai semua prosesor. Dengan beberapa isolate HTTP, setiap isolate
-  mendapat 2 isolate hashing bila VM memungkinkan, dan login tetap
-  sebanding di 2 dan 4 prosesor (99–100% dari satu isolate HTTP). Di 8
-  prosesor, isolate yang dijalankan VM pada saat yang sama hanya menyisakan
-  1 per isolate, dan login mencapai 91%.
-  `DART_VM_OPTIONS=--new_gen_semi_max_size=128` memberi VM ruang lebih:
-  106%, dengan 8 isolate HTTP alih-alih 7, tetapi endpoint yang banyak
+- Dengan flag VM bawaan, login tidak menjadi lebih cepat: hashing password
+  berjalan di isolate tersendiri (`HASH_CONCURRENCY`), yang dengan satu
+  isolate HTTP pun sudah memakai semua prosesor. Dengan beberapa isolate
+  HTTP, setiap isolate mendapat 2 isolate hashing bila prosesor dan VM
+  memungkinkan (di 2 prosesor; di 4 dan 8 prosesor, isolate yang dijalankan
+  VM pada saat yang sama hanya menyisakan 1 per isolate). Login tetap
+  sebanding di 2 dan 4 prosesor (99–100% dari satu isolate HTTP) dan
+  mencapai 91% di 8 prosesor, dengan 7 isolate hashing untuk 8 prosesor.
+  `DART_VM_OPTIONS=--new_gen_semi_max_size=128` memberi VM ruang lebih: 2 isolate hashing per isolate dan 106%, dengan 8
+isolate HTTP alih-alih 7, tetapi endpoint yang banyak
   melakukan alokasi naik dari 1,98 GB ke 3,56 GB, karena itulah flag ini
   bukan default.
 - Selama login membuat semua prosesor sibuk, request lain menunggu giliran.
   Saat banjir login, p99 `/up` naik dari sekitar 4 ms dengan satu isolate
-  HTTP menjadi 7–8 ms dengan `auto` di 2 dan 4 prosesor (di 8 prosesor
+  HTTP menjadi sekitar 7–8 ms dengan `auto` di 2 dan 4 prosesor (di 8 prosesor
   sekitar 5 ms pada keduanya; dengan flag di atas, 10 ms).
 - Memori bertambah bersama jumlah isolate, karena itulah batas memori
   container ikut menahan jumlahnya.
