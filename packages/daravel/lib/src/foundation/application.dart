@@ -2112,8 +2112,8 @@ final class Application {
         '"Concurrency").',
       );
     }
-    if (probe.isolateLocalStateAdvice(options.isolates) case final kept?) {
-      probe.logger.warning(kept);
+    for (final kept in probe.isolateLocalState(options.isolates)) {
+      probe.logger.warning(kept.advice);
     }
     final sizing = isolateSizingAdvice(
       production: probe.config.section<AppConfig>().isProduction,
@@ -2433,38 +2433,61 @@ final class Application {
     }
   }
 
-  /// What a server with [isolates] HTTP isolates is told when a store it
-  /// counts on is kept in each isolate (`memory`, or `array`):
-  /// `CACHE_STORE`, a `CACHE_LIMITER` set to one (unset, rate limits are
-  /// the coordinator's, shared by the isolates), `QUEUE_UNIQUE_LOCK_STORE`.
-  /// Each isolate then has entries and locks of its own, so two of them
-  /// can hold the same `Cache.lock()`. Null for one isolate or when every
-  /// such store is shared. A warning, not a refusal: the start log and
-  /// `dartisan doctor` say it, as for a number of isolates as for
-  /// `APP_ISOLATES=auto`.
-  String? isolateLocalStateAdvice(int isolates) {
+  /// What a server with [isolates] HTTP isolates is told of a cache store
+  /// it counts on that keeps its state in each isolate, as the store's
+  /// [StateScope] says (the `memory` and `array` stores, or one of
+  /// [ApplicationBuilder.withCacheStore] that is): `CACHE_STORE`, whose
+  /// entries, or locks, then differ from isolate to isolate, and a
+  /// `CACHE_LIMITER` that is set (unset, the coordinator counts for every
+  /// isolate). Advice, not a refusal: the server logs it as a warning when
+  /// it starts and `dartisan doctor` notes it, for a number of isolates as
+  /// for `APP_ISOLATES=auto`. Empty for one isolate. A
+  /// `QUEUE_UNIQUE_LOCK_STORE` of one isolate is refused when the server
+  /// starts, so it is not here.
+  List<({String setting, String advice})> isolateLocalState(int isolates) {
     if (isolates <= 1) {
-      return null;
+      return const [];
     }
-    const local = {'memory', CacheManager.arrayStore};
     final cache = config.section<CacheConfig>();
-    final queue = config.section<QueueConfig>();
-    final kept = <String>[
-      if (local.contains(cache.defaultStore))
-        'CACHE_STORE=${cache.defaultStore}',
-      if (cache.limiter case final limiter? when local.contains(limiter))
-        'CACHE_LIMITER=$limiter',
-      if (local.contains(queue.uniqueLockStore))
-        'QUEUE_UNIQUE_LOCK_STORE=${queue.uniqueLockStore}',
-    ];
-    if (kept.isEmpty) {
-      return null;
+    final manager = container.make<CacheManager>();
+    // What a store keeps, as its scope says; a store that cannot be built
+    // here is the configuration's to refuse.
+    StateScope? scope(String name, {bool locks = false}) {
+      try {
+        final repository = manager.store(name);
+        return (locks
+                ? repository.lockStore ?? repository.store
+                : repository.store)
+            .scope;
+      } on Object {
+        return null;
+      }
     }
-    return 'With $isolates HTTP isolates, each keeps its own state in '
-        '${kept.join(', ')}: a value cached in one is not seen by another, '
-        'and two of them can hold the same Cache.lock(). Use the process '
-        'store (CACHE_STORE=process) on one machine, or database or redis '
-        'for several.';
+
+    final store = cache.defaultStore;
+    final entries = scope(store) == StateScope.isolate;
+    final locks = scope(store, locks: true) == StateScope.isolate;
+    final limiter = cache.limiter;
+    return [
+      if (entries || locks)
+        (
+          setting: 'CACHE_STORE=$store',
+          advice:
+              'With $isolates HTTP isolates, CACHE_STORE=$store '
+              '${entries ? 'is' : 'locks are'} kept in each: '
+              '${[if (entries) 'a value cached in one is not seen by another', if (locks) 'two of them can hold the same Cache.lock()'].join(', and ')}. Use CACHE_STORE=process on one machine, or '
+              'database or redis for several.',
+        ),
+      if (limiter != null && scope(limiter) == StateScope.isolate)
+        (
+          setting: 'CACHE_LIMITER=$limiter',
+          advice:
+              'With $isolates HTTP isolates, CACHE_LIMITER=$limiter counts '
+              'rate limits in each, so a client can get up to $isolates '
+              'times its limit. Leave CACHE_LIMITER unset (the coordinator '
+              'counts for every isolate) or set it to process.',
+        ),
+    ];
   }
 
   /// The settings among `CACHE_STORE`, `CACHE_LIMITER` and

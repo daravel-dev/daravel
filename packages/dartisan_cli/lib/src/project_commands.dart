@@ -773,16 +773,12 @@ final class DoctorCommand extends DaravelCommand {
         ),
       );
     }
-    if (app.isolateLocalStateAdvice(serve.isolates) case final kept?) {
-      final stores = kept.substring(
-        kept.indexOf(' in ') + 4,
-        kept.indexOf(': '),
-      );
+    for (final kept in app.isolateLocalState(serve.isolates)) {
       checks.add(
         DoctorCheck(
-          CheckStatus.warning,
-          '$stores kept in each of ${serve.isolates} isolates',
-          kept,
+          CheckStatus.notice,
+          '${kept.setting} kept in each of ${serve.isolates} isolates',
+          kept.advice,
         ),
       );
     }

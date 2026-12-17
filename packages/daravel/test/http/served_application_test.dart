@@ -755,8 +755,7 @@ void main() {
         (record) =>
             record['level'] == 'warning' &&
             (record['message'] as String).startsWith(
-              'With 2 HTTP isolates, each keeps its own state in '
-              'CACHE_STORE=memory',
+              'With 2 HTTP isolates, CACHE_STORE=memory is kept in each',
             ),
       );
       final serving = <String>{};

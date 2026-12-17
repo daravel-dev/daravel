@@ -55,7 +55,8 @@ void main() {
     final check = checks.singleWhere(
       (c) => c.title == 'CACHE_STORE=memory kept in each of 4 isolates',
     );
-    expect(check.status, CheckStatus.warning);
+    // Advice: doctor --production still passes.
+    expect(check.status, CheckStatus.notice);
     expect(check.detail, contains('CACHE_STORE=process'));
     expect(
       (await diagnose({'APP_ISOLATES': '4', 'CACHE_STORE': 'process'}))
@@ -443,8 +444,6 @@ void main() {
       'QUEUE_CONNECTION': 'database',
       'APP_ISOLATES': '4',
       'LOG_LEVEL': 'debug',
-      // Shared by the isolates: a memory store would be a warning.
-      'CACHE_STORE': 'process',
       // Notes under production, never failures.
       'APP_URL': 'http://api.example.test',
       'HASH_DRIVER': 'pbkdf2',
@@ -837,8 +836,6 @@ void main() {
         'QUEUE_CONNECTION': 'database',
         'APP_ISOLATES': '2',
         'HASH_CONCURRENCY': '8',
-        // Shared by the isolates: a memory store would be a warning.
-        'CACHE_STORE': 'process',
         'LOG_LEVEL': 'warning',
       };
       final checks = await diagnoseWith(env, production: true);
