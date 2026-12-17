@@ -41,8 +41,12 @@ void main() {
         'isolate and their workers', () {
       // (16 - 1 - 2 * (1 + 4)) ~/ 2 = 2.
       expect(byDefault(isolates: 2), 2);
-      // (16 - 1 - 2 * (1 + 2)) ~/ 2 = 4, bound by the 2 processors.
-      expect(byDefault(isolates: 2, processors: 2, concurrency: 2), 2);
+      // (16 - 1 - 2 * (1 + 2)) ~/ 2 = 4, bound by each one's share of the
+      // 2 processors: 2 ~/ 2 = 1 (two hashing isolates in all, not four).
+      expect(byDefault(isolates: 2, processors: 2, concurrency: 2), 1);
+      // 3 ~/ 2 = 1; 4 ~/ 2 = 2.
+      expect(byDefault(isolates: 2, processors: 3, concurrency: 3), 1);
+      expect(byDefault(isolates: 2, processors: 4), 2);
       // (16 - 1 - 2 * (1 + 1)) ~/ 2 = 5.
       expect(byDefault(isolates: 2, concurrency: 1), 5);
       // 16 - 1 - 3 * (1 + 4) = 0: at least 1.
@@ -67,12 +71,16 @@ void main() {
       expect(byDefault(budget: 32, isolates: 2), 10);
       // (64 - 1 - 4 * (1 + 4)) ~/ 4 = 10.
       expect(byDefault(budget: 64, isolates: 4), 10);
+      // On 8 processors each of the four takes its share: 8 ~/ 4 = 2.
+      expect(byDefault(budget: 64, isolates: 4, processors: 8), 2);
       // A flag that lowers it: 4 - 1 - 4 < 1.
       expect(byDefault(budget: 4), 1);
       expect(byDefault(budget: 1), 1);
     });
 
-    test('at least 1 and at most one per processor, and within the budget '
+    test('at least 1 and at most the share of the processors of each HTTP '
+        'isolate, and '
+        'within the budget '
         'isolateBudgetAdvice counts unless one each is already more', () {
       for (final budget in [1, 4, 8, 16, 32, 64]) {
         final flags = ['--new_gen_semi_max_size=${budget * 2}'];
@@ -90,7 +98,15 @@ void main() {
               final reason =
                   'budget $budget, $processors processors, $isolates HTTP '
                   'isolates, $embedded embedded: $hashing';
-              expect(hashing, inInclusiveRange(1, processors), reason: reason);
+              final share = max(1, processors ~/ isolates);
+              expect(hashing, inInclusiveRange(1, share), reason: reason);
+              // All the hashing isolates together: no more than the
+              // processors, unless one for each HTTP isolate already is.
+              expect(
+                isolates * hashing,
+                lessThanOrEqualTo(max(isolates, processors)),
+                reason: reason,
+              );
               final atOne = isolateBudgetAdvice(
                 isolates: isolates,
                 hashing: 1,
@@ -110,20 +126,20 @@ void main() {
               } else {
                 expect(hashing, 1, reason: reason);
               }
-              // One per processor, the default before, stays wherever
-              // isolateBudgetAdvice had nothing to say of it, and is lower
-              // wherever it had (but never below 1).
+              // Each one's share of the processors stays wherever
+              // isolateBudgetAdvice has nothing to say of it, and is lower
+              // wherever it has (but never below 1).
               final before = isolateBudgetAdvice(
                 isolates: isolates,
-                hashing: processors,
+                hashing: share,
                 concurrency: concurrency,
                 embedded: embedded,
                 vmArguments: flags,
               );
               if (before == null) {
-                expect(hashing, processors, reason: reason);
-              } else if (processors > 1) {
-                expect(hashing, lessThan(processors), reason: reason);
+                expect(hashing, share, reason: reason);
+              } else if (share > 1) {
+                expect(hashing, lessThan(share), reason: reason);
               }
               // Hashing alone never takes the whole budget, unless the
               // HTTP isolates alone are as many.
@@ -178,16 +194,18 @@ void main() {
       expect(served.embeddedIsolates, 4);
       // The flags of a compiled server's DART_VM_OPTIONS, as doctor passes
       // them: (16 - 1 - 2 * (1 + 4) - 4) ~/ 2 < 1, and
-      // (64 - 1 - 2 * (1 + 4) - 4) ~/ 2 = 24.
+      // (64 - 1 - 2 * (1 + 4) - 4) ~/ 2 = 24, at most each HTTP isolate's
+      // share of the processors.
+      final share = max(1, processors ~/ 2);
       expect(served.effectiveConcurrencyFor(const []), 1);
       expect(
         served.effectiveConcurrencyFor(const ['--new_gen_semi_max_size=128']),
-        min(processors, 24),
+        min(share, 24),
       );
       // Concurrency.maxWorkers is read when the number is asked for.
       Concurrency.maxWorkers = 1;
       // (16 - 1 - 2 * (1 + 1) - 4) ~/ 2 = 3.
-      expect(served.effectiveConcurrencyFor(const []), min(processors, 3));
+      expect(served.effectiveConcurrencyFor(const []), min(share, 3));
     });
 
     test('a value serve refuses counts as unset: every other command still '

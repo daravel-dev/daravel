@@ -1,4 +1,4 @@
-<!-- source: deployment.md sha256:0c197eab02c0 -->
+<!-- source: deployment.md sha256:8478c7c1db19 -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -282,13 +282,15 @@ oleh isolate yang di-embed atau oleh aplikasi.
 Bila tidak diatur atau `0`, `HASH_CONCURRENCY` adalah sisa batas itu untuk
 setiap isolate HTTP sesudah isolate HTTP, isolate utama di samping
 beberapa isolate HTTP, isolate yang di-embed, dan worker `Concurrency`
-setiap isolate HTTP dihitung: paling banyak satu per prosesor, dan paling
-sedikit 1. Dengan flag bawaan dan empat worker `Concurrency`, hasilnya 11
-untuk satu isolate HTTP (di sebelas prosesor atau lebih), 2 untuk setiap
-isolate dari dua, dan 1 untuk setiap isolate dari tiga atau lebih; dengan
-`DART_VM_OPTIONS=--new_gen_semi_max_size=64` (32 sekaligus), 27
-untuk satu, 10 untuk setiap isolate dari dua, dan 5 untuk setiap isolate
-dari tiga, bila prosesornya sebanyak itu atau lebih. Sebelum 1.28.0 bawaannya satu per prosesor: mulai 16 prosesor, hash
+setiap isolate HTTP dihitung: paling banyak bagian prosesor untuk isolate
+itu, dan paling sedikit 1 (jadi semuanya bersama tidak lebih dari jumlah
+prosesor, kecuali bila isolate HTTP lebih banyak dari prosesor: satu untuk
+masing-masing). Dengan flag bawaan dan empat worker `Concurrency`, hasilnya 11 untuk satu
+isolate HTTP (di sebelas prosesor atau lebih), 2 untuk setiap isolate dari
+dua (di empat prosesor atau lebih), dan 1 untuk setiap isolate dari tiga
+atau lebih; dengan `DART_VM_OPTIONS=--new_gen_semi_max_size=64` (32
+sekaligus), 27 untuk satu, 10 untuk setiap isolate dari dua, dan 5 untuk
+setiap isolate dari tiga, di 27, 20, dan 15 prosesor atau lebih. Sebelum 1.28.0 bawaannya satu per prosesor: mulai 16 prosesor, hash
 dari satu isolate HTTP saja bisa memenuhi batas itu, dan saat lonjakan
 login, isolate HTTP dan isolate utama berhenti menjawab sampai salah satu hash
 selesai, sementara core menganggur. `HASH_CONCURRENCY=<jumlah prosesor>`

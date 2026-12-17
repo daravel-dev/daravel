@@ -272,12 +272,14 @@ an embedded isolate or the application starts itself.
 Unset or `0`, `HASH_CONCURRENCY` is what the number leaves for each HTTP
 isolate once the HTTP isolates, the main isolate next to several of them,
 the embedded isolates and the `Concurrency` workers of each HTTP isolate
-are counted: at most one per processor, and at least 1. With the default
+are counted: at most each one's share of the processors, and at least 1
+(so all of them together are no more than the processors, unless there are
+more HTTP isolates than processors: then one each). With the default
 flags and four `Concurrency` workers that is 11 for one HTTP isolate (on
-eleven processors or more), 2 for each of two, and 1 for each of three or
-more; with `DART_VM_OPTIONS=--new_gen_semi_max_size=64` (32 at a time),
-27 for one, 10 for each of two and 5 for each of three, on that many
-processors or more. Before 1.28.0 the default was one per processor: from 16
+eleven processors or more), 2 for each of two (on four or more), and 1 for
+each of three or more; with `DART_VM_OPTIONS=--new_gen_semi_max_size=64`
+(32 at a time), 27 for one, 10 for each of two and 5 for each of three, on
+27, 20 and 15 processors or more. Before 1.28.0 the default was one per processor: from 16
 processors on, the hashes of one HTTP isolate alone could fill the
 number, and in a burst of logins the HTTP isolates and the main isolate
 stopped answering until one of the hashes ended, while cores were idle.

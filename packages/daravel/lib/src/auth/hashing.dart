@@ -212,12 +212,14 @@ final class HashConfig implements ConfigSection {
   /// a time once the [isolates] that serve HTTP, the main isolate next to
   /// several of them, the [embedded] isolates and the [concurrency] workers
   /// of each HTTP isolate are counted, shared out between the HTTP
-  /// isolates; at most one per processor ([processors]) and at least 1.
+  /// isolates; at most each one's share of the [processors] and at least 1,
+  /// so that all of them together are no more than the processors unless
+  /// there are more HTTP isolates than processors (then one each).
   ///
   /// With the default flags (a budget of 16) and four `Concurrency`
   /// workers (their default from four processors on), that is 11 for one
   /// HTTP isolate on eleven processors or more, 2 for each of two HTTP
-  /// isolates, and 1 for each of three or more. Within it, the count of
+  /// isolates on four or more, and 1 for each of three or more. Within it, the count of
   /// `isolateBudgetAdvice` stays within the budget, so the HTTP isolates
   /// and the main isolate keep running while every hashing isolate is
   /// busy. Only 1 for each of many HTTP isolates goes past it, and the
@@ -232,7 +234,7 @@ final class HashConfig implements ConfigSection {
     final serving = isolates < 1 ? 1 : isolates;
     final others =
         (serving > 1 ? 1 : 0) + serving * (1 + concurrency) + embedded;
-    return max(1, min(processors, (budget - others) ~/ serving));
+    return max(1, min(processors ~/ serving, (budget - others) ~/ serving));
   }
 
   /// What keeps [driver] (the configured one when null) from hashing with
