@@ -9,6 +9,7 @@ publisher `framework.daravel.dev`.
 
 | Version | Highlights |
 | :-- | :-- |
+| `1.29.0-rc.4` | Fourth release candidate of 1.29.0. Web routes that run a middleware of the web group choose per route group again, embedded workers stop within one SHUTDOWN_TIMEOUT, a stop signal during start leaves nothing serving, dartisan upgrade sets every Daravel package and says what an upgrade needs checked |
 | `1.29.0-rc.3` | Third release candidate of 1.29.0. Each worker sets its own handler limit while its handlers queue for a busy database pool (HTTP_MAX_CONCURRENCY is auto unless it is set), /metrics shows that limit and the requests in line, paginateJson returns a page of columns as JSON |
 | `1.29.0-rc.2` | Second release candidate of 1.29.0. Graceful shutdown waits for the requests in flight, the header limits are applied with more than one isolate, HTTP_MAX_CONCURRENCY bounds the requests one worker handles at once |
 | `1.29.0-rc.1` | Release candidate of 1.29.0. Load shedding on by default in production, the web and api middleware groups on every route of their file, maintenance mode in a shared cache store, W3C Trace Context, direct uploads to S3 and temporary URLs in the media library, the MySQL and MariaDB client vendored into daravel_mysql, Zstandard-compressed daravel_teobiefy responses, EdDSA tokens signed and verified by the system's libcrypto on Linux, and a security fix for HS256 JWT secrets of zero bytes |
