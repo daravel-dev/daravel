@@ -13,6 +13,12 @@ match Laravel more closely.
 
 ## Unreleased
 
+The fourth release candidate of 1.29.0. To try it, name the version in `pubspec.yaml`: `^1.29.0-rc.4` for `daravel` and for every other Daravel package the application uses, or run `dartisan self-update --to=1.29.0-rc.4` and then `dartisan upgrade --to=1.29.0-rc.4` in the project (without `--to`, both take the latest stable version). These are the changes since `1.29.0-rc.3`; the rest of the notes of 1.29.0 are under that version and the earlier candidates, below.
+
+This candidate comes from upgrading four applications to rc.3. When web routes run a middleware of the `web` group themselves, the group is no longer put around every other web route: they choose per route group, as on 1.28 (an application upgraded to rc.3 that relies on the group around every route reads the upgrade note below). Embedded workers stop within the server's one `SHUTDOWN_TIMEOUT`; a stop signal that comes while the server starts leaves nothing serving; `dartisan upgrade` sets the constraints of every Daravel package, `daravel_session` included; and `dartisan upgrade` and `dartisan doctor` say what an upgrade to 1.29 needs checked before a deploy (an `HTTP_MAX_QUEUE_DELAY` below 500ms, a test that pins the version).
+
+Before upgrading an application, read [Upgrading to 1.29](docs/guide/upgrading.md).
+
 ### Added
 
 ### Changed
