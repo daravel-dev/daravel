@@ -879,13 +879,9 @@ final class Application {
     }
     _registerRoutes();
     _registerStatic(appConfig);
-    try {
-      _mountWebRoutes();
-    } on Object {
-      // A route decided before the failure keeps nothing for a retry.
-      router.forgetExpansions();
-      rethrow;
-    }
+    // Decided as the routes compile, and again by a compile after one that
+    // failed.
+    router.beforeCompile = _mountWebRoutes;
     router.compile(middleware);
     final only = _broadcastingOnly;
     final Router served;
@@ -1324,13 +1320,13 @@ final class Application {
   /// them (JSON APIs, responses a CDN caches): its routes then run what
   /// they name, and boot says so once. Runs right before the routes
   /// compile.
-  void _mountWebRoutes() {
+  void _mountWebRoutes(MiddlewareRegistry registry) {
     final pending = _webRoutes;
     if (pending == null) {
       return;
     }
-    _webRoutes = null;
-    if (!middleware.groups.contains('web')) {
+    if (!registry.groups.contains('web')) {
+      _webRoutes = null;
       return;
     }
     final fallback = pending.fallback;
@@ -1340,25 +1336,50 @@ final class Application {
       if (fallback != null && identical(router.fallbackRoute, fallback))
         fallback,
     ];
-    // Middleware factories run here: a route they change is refused.
+    final web = Set<RouteEntry>.identity()..addAll(mounted);
+    final order = router.compileOrder;
+    // Every middleware factory runs here, once, in the order the routes
+    // compile: a route they change is refused, and the compile keeps what
+    // they made.
     final (
       named: decided,
       :route,
-    ) = RouteEntry.whileDeciding<({Object? named, RouteEntry? route})>(() {
-      for (final route in mounted) {
-        if (route.methods.isEmpty) {
-          continue;
+    ) = RouteEntry.whileDeciding<({Object? named, RouteEntry? route})>(
+      router,
+      order,
+      () {
+        ({Object? named, RouteEntry? route}) first = (named: null, route: null);
+        // Web routes without methods, which never run and do not count,
+        // wait for the decision: resolved once a route names the group,
+        // or by the compile when the routes are mounted.
+        final waiting = <RouteEntry>[];
+        for (final route in order) {
+          // Once one names the group, none is mounted: the others are
+          // resolved as they are.
+          if (!web.contains(route) || first.named != null) {
+            route.resolveForCompile(registry);
+            continue;
+          }
+          if (route.methods.isEmpty) {
+            waiting.add(route);
+            continue;
+          }
+          if (route.entryRunningGroup(registry, 'web') case final entry?) {
+            first = (named: entry, route: route);
+            for (final skipped in waiting) {
+              skipped.resolveForCompile(registry);
+            }
+          }
         }
-        if (route.entryRunningGroup(middleware, 'web') case final entry?) {
-          return (named: entry, route: route);
-        }
-      }
-      return (named: null, route: null);
-    });
+        return first;
+      },
+    );
+    // Made: a compile that fails after it does not make it again.
+    _webRoutes = null;
     if ((decided, route) case (final entry?, final route?)) {
       // A group by its whole name; an alias without its parameters.
       final named = entry is String
-          ? (middleware.groups.contains(entry) ? entry : _aliasName(entry))
+          ? (registry.groups.contains(entry) ? entry : _aliasName(entry))
           : entry.runtimeType.toString();
       logger.notice(
         "The web routes name the 'web' middleware group or its "
@@ -1374,6 +1395,16 @@ final class Application {
     for (final route in mounted) {
       route.mountIn(const <Object>['web']);
     }
+    // Web routes without methods were left for now: resolved mounted, last,
+    // and under the same guard, so their factories cannot change a route
+    // already resolved either.
+    RouteEntry.whileDeciding(router, order, () {
+      for (final route in mounted) {
+        if (route.methods.isEmpty) {
+          route.resolveForCompile(registry);
+        }
+      }
+    });
   }
 
   static String _aliasName(String entry) {

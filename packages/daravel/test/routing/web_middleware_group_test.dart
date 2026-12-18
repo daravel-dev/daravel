@@ -111,6 +111,16 @@ void main() {
   RouteEntry route(String path) =>
       app.router.routes.singleWhere((route) => route.path == path);
 
+  /// The tags of what [path] runs.
+  List<String> tags(String path) => [
+    for (final middleware in route(path).resolvedMiddleware)
+      switch (middleware) {
+        Counted(:final tag) || Other(:final tag) => tag,
+        Terminated() => 'terminated',
+        _ => '$middleware',
+      },
+  ];
+
   group('withRouting(web:)', () {
     test('mounts the web routes in the web group when one is '
         'registered', () async {
@@ -253,6 +263,15 @@ void main() {
 
     bool noticed() => spy.hasLogged(LogLevel.notice, "'web' middleware group");
 
+    /// A route changed by a factory while the web routes are decided.
+    Matcher changedWhileDeciding(String path) => throwsA(
+      isA<StateError>().having(
+        (e) => e.message,
+        'message',
+        allOf(contains(path), contains('must not change routes')),
+      ),
+    );
+
     test('are not mounted in it, as on 1.28, and boot says so', () async {
       await bootSpied((r) {
         r.group((r) {
@@ -312,8 +331,8 @@ void main() {
       expect(await run('/flip'), ['a', 'b', 'other']);
     });
 
-    test('an api route whose factory changes an alias as the routes '
-        'compile does not change a decided web route', () async {
+    test('an api route whose factory changes an alias before a web route '
+        'is decided changes what the route is decided on', () async {
       await bootSpied(
         api: (r) => r.get('/swap', (_) => 's').middleware(const ['swap']),
         (r) => r.get('/flip', (_) => 'f').middleware(const ['flip']),
@@ -326,31 +345,34 @@ void main() {
             }),
         ),
       );
-      expect(noticed(), isFalse);
-      expect(await run('/flip'), ['a', 'b', 'other']);
+      // The api route compiles first: /flip names a member of the group
+      // by then, as it runs.
+      expect(noticed(), isTrue);
+      expect(await run('/flip'), ['a']);
     });
 
-    test('middleware a factory adds to a decided route as the routes '
-        'compile runs, and what it leaves out does not', () async {
+    test('an api factory that adds middleware to a web route while the web '
+        'routes are decided is refused', () async {
       late RouteEntry bare;
-      await bootSpied(
-        api: (r) => r.get('/late', (_) => 'l').middleware(const ['late']),
-        // /bare is decided before /named ends the decision.
-        (r) {
-          bare = r.get('/bare', (_) => 'b').middleware(const ['other']);
-          r.get('/named', (_) => 'n').middleware(const ['web']);
-        },
-        more: (b) => b.withMiddleware(
-          (m) => m.aliasFactory('late', (_) {
-            bare.middleware([Counted('late', calls)]).withoutMiddleware(const [
-              'other',
-            ]);
-            return Other('api', calls);
-          }),
+      await expectLater(
+        bootSpied(
+          api: (r) => r.get('/late', (_) => 'l').middleware(const ['late']),
+          // /bare is decided before /named ends the decision.
+          (r) {
+            bare = r.get('/bare', (_) => 'b').middleware(const ['other']);
+            r.get('/named', (_) => 'n').middleware(const ['web']);
+          },
+          more: (b) => b.withMiddleware(
+            (m) => m.aliasFactory('late', (_) {
+              bare.middleware([Counted('late', calls)]).withoutMiddleware(
+                const ['other'],
+              );
+              return Other('api', calls);
+            }),
+          ),
         ),
+        changedWhileDeciding('/bare'),
       );
-      expect(noticed(), isTrue);
-      expect(await run('/bare'), ['late']);
     });
 
     test('an alias a route leaves out is asked once, for the decision and '
@@ -374,15 +396,6 @@ void main() {
       expect(noticed(), isTrue);
       expect(await run('/x'), ['a']);
     });
-
-    /// A route changed by a factory while the web routes are decided.
-    Matcher changedWhileDeciding(String path) => throwsA(
-      isA<StateError>().having(
-        (e) => e.message,
-        'message',
-        allOf(contains(path), contains('must not change routes')),
-      ),
-    );
 
     test('a factory that adds middleware to its route while the web '
         'routes are decided is refused', () async {
@@ -467,8 +480,8 @@ void main() {
       );
     });
 
-    test('a factory that adds its own alias to its route as the routes '
-        'compile fails, as before', () async {
+    test('an api factory that adds its own alias to its route while the '
+        'web routes are decided is refused', () async {
       late RouteEntry looped;
       var added = false;
       await expectLater(
@@ -486,12 +499,12 @@ void main() {
             }),
           ),
         ),
-        throwsA(isA<ConcurrentModificationError>()),
+        changedWhileDeciding('/api/loop'),
       );
     });
 
     test('a factory that leaves more out of its route as the routes '
-        'compile fails, as before', () async {
+        'compile, with nothing decided, fails as before', () async {
       late RouteEntry looped;
       var added = false;
       await expectLater(
@@ -501,6 +514,7 @@ void main() {
               .middleware(const ['a'])
               .withoutMiddleware(const ['loop']),
           (r) => r.get('/w', (_) => 'w'),
+          webMiddleware: const ['web'],
           more: (b) => b.withMiddleware(
             (m) => m.aliasFactory('loop', (_) {
               if (!added) {
@@ -532,8 +546,8 @@ void main() {
       expect(await run('/f'), ['flip']);
     });
 
-    test('an empty web group the routes were decided on stays empty for '
-        'them', () async {
+    test('a web group a factory fills while the routes are decided runs for '
+        'each route as it was decided, as the routes compile', () async {
       await bootSpied(
         (r) {
           r.get('/b', (_) => 'b').middleware(const ['fill']);
@@ -548,7 +562,8 @@ void main() {
             }),
         ),
       );
-      expect(await run('/a'), isEmpty);
+      expect(await run('/b'), ['fill']);
+      expect(await run('/a'), ['a']);
     });
 
     test('a member of the web group is built once for a route mounted in '
@@ -570,7 +585,309 @@ void main() {
       expect(await run('/x'), ['a', 'once']);
     });
 
-    test('a decision that fails leaves nothing for the next compile', () async {
+    test('middleware factories run in the order the routes compile: the '
+        'api routes before the web ones', () async {
+      var made = 0;
+      await bootSpied(
+        api: (r) => r.get('/x', (_) => 'x').middleware(const ['count']),
+        (r) => r.get('/w', (_) => 'w').middleware(const ['count']),
+        more: (b) => b.withMiddleware(
+          (m) => m.aliasFactory('count', (_) => Other('n${++made}', calls)),
+        ),
+      );
+      expect(tags('/api/x'), ['n1']);
+      expect(tags('/w'), ['a', 'b', 'n2']);
+    });
+
+    test('an api factory that changes a web route while the web routes are '
+        'decided is refused', () async {
+      late RouteEntry named;
+      await expectLater(
+        bootSpied(
+          api: (r) => r.get('/x', (_) => 'x').middleware(const ['change']),
+          (r) {
+            named = r.get('/named', (_) => 'n').middleware(const ['a']);
+            r.get('/bare', (_) => 'b');
+          },
+          more: (b) => b.withMiddleware(
+            (m) => m.aliasFactory('change', (_) {
+              named.withoutMiddleware(const ['a']);
+              return Other('change', calls);
+            }),
+          ),
+        ),
+        changedWhileDeciding('/named'),
+      );
+    });
+
+    test('a factory may register routes on another router while the web '
+        'routes are decided', () async {
+      await bootSpied(
+        (r) => r.get('/w', (_) => 'w').middleware(const ['inner']),
+        more: (b) => b.withMiddleware(
+          (m) => m.aliasFactory('inner', (_) {
+            Router()
+              ..get('/inner', (_) => 'i').middleware(const ['a'])
+              ..fallback((_) => 'f');
+            return Other('inner', calls);
+          }),
+        ),
+      );
+      expect(await run('/w'), ['a', 'b', 'inner']);
+    });
+
+    test('a web route resolved before the routes compile is still mounted '
+        'in the group', () async {
+      late RouteEntry early;
+      await bootSpied(
+        (r) => early = r.get('/w', (_) => 'w'),
+        then: [(_) => early.resolveMiddleware(MiddlewareRegistry())],
+      );
+      expect(await run('/w'), ['a', 'b']);
+    });
+
+    test('a factory that resolves another route while the web routes are '
+        'decided is refused', () async {
+      late RouteEntry web;
+      await expectLater(
+        bootSpied(
+          api: (r) => r.get('/x', (_) => 'x').middleware(const ['peek']),
+          (r) => web = r.get('/w', (_) => 'w'),
+          more: (b) => b.withMiddleware(
+            (m) => m.aliasFactory('peek', (_) {
+              web.resolveMiddleware(m);
+              return Other('peek', calls);
+            }),
+          ),
+        ),
+        changedWhileDeciding('/w'),
+      );
+    });
+
+    test(
+      'a decision inside a factory keeps the outer routes guarded',
+      () async {
+        late RouteEntry first;
+        await expectLater(
+          bootSpied(
+            (r) {
+              first = r.get('/first', (_) => 'f');
+              r.get('/second', (_) => 's').middleware(const ['nest']);
+            },
+            more: (b) => b.withMiddleware(
+              (m) => m.aliasFactory('nest', (_) {
+                RouteEntry.whileDeciding(Router(), const <RouteEntry>[], () {
+                  first.middleware(const ['b']);
+                });
+                return Other('nest', calls);
+              }),
+            ),
+          ),
+          changedWhileDeciding('/first'),
+        );
+      },
+    );
+
+    test('a factory that compiles the router while it compiles is '
+        'refused', () async {
+      late Router router;
+      await expectLater(
+        bootSpied(
+          (r) {
+            router = r;
+            r.get('/w', (_) => 'w').middleware(const ['again']);
+          },
+          more: (b) => b.withMiddleware(
+            (m) => m.aliasFactory('again', (_) {
+              router.compile(m);
+              return Other('again', calls);
+            }),
+          ),
+        ),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('while it compiles'),
+          ),
+        ),
+      );
+    });
+
+    test('a compile after a failed decision decides with the registry it is '
+        'given', () async {
+      await expectLater(
+        bootSpied(
+          api: (r) => r.get('/x', (_) => 'x').middleware(const ['missing']),
+          (r) => r.get('/w', (_) => 'w').middleware(const ['missing']),
+        ),
+        throwsA(anything),
+      );
+      final fixed = MiddlewareRegistry()
+        ..alias('a', Counted('a', calls))
+        ..alias('b', Counted('b', calls))
+        ..alias('missing', Other('fixed', calls))
+        ..group('web', const <Object>['a', 'b']);
+      app.router.compile(fixed);
+      expect(tags('/api/x'), ['fixed']);
+      expect(tags('/w'), ['a', 'b', 'fixed']);
+    });
+
+    test('a group that reached the empty web group as the route was decided '
+        'counts, though a factory changes it then', () async {
+      await bootSpied(
+        (r) {
+          r.get('/x', (_) => 'x').middleware(const ['browser']);
+          r.get('/bare', (_) => 'b');
+        },
+        more: (b) => b.withMiddleware(
+          (m) => m
+            ..group('web', const <Object>[])
+            ..aliasFactory('swap', (_) {
+              m
+                ..group('browser', const <Object>[])
+                ..group('web', const <Object>['a']);
+              return Other('swap', calls);
+            })
+            ..group('browser', const <Object>['web', 'swap']),
+        ),
+      );
+      expect(noticed(), isTrue);
+      expect(await run('/bare'), isEmpty);
+    });
+
+    test('an api factory that moves a web route to a domain while the web '
+        'routes are decided is refused', () async {
+      late RouteEntry web;
+      await expectLater(
+        bootSpied(
+          api: (r) => r.get('/x', (_) => 'x').middleware(const ['move']),
+          (r) => web = r.get('/w', (_) => 'w'),
+          more: (b) => b.withMiddleware(
+            (m) => m.aliasFactory('move', (_) {
+              web.domain('example.com');
+              return Other('move', calls);
+            }),
+          ),
+        ),
+        changedWhileDeciding('/w'),
+      );
+    });
+
+    test('an api route runs in the priority there was at its turn, as it '
+        'compiled before', () async {
+      await bootSpied(
+        api: (r) {
+          r.get('/one', (_) => '1').middleware(const ['a', 'other']);
+          r.get('/two', (_) => '2').middleware(const ['prio']);
+        },
+        (r) => r.get('/w', (_) => 'w'),
+        more: (b) => b.withMiddleware(
+          (m) => m.aliasFactory('prio', (_) {
+            m.priority(const [Other, Counted]);
+            return Other('prio', calls);
+          }),
+        ),
+      );
+      expect(tags('/api/one'), ['a', 'other']);
+    });
+
+    test('once a web route names the group, the routes after it do not '
+        'build the group to decide on', () async {
+      var made = 0;
+      await bootSpied(
+        (r) {
+          r.get('/named', (_) => 'n').middleware(const ['a']);
+          r.get('/bare', (_) => 'b');
+          r.get('/last', (_) => 'l').middleware(const ['web']);
+        },
+        more: (b) => b.withMiddleware(
+          (m) => m
+            ..aliasFactory('gen', (_) => Other('g${++made}', calls))
+            ..group('web', const <Object>['a', 'gen']),
+        ),
+      );
+      expect(noticed(), isTrue);
+      expect(tags('/last'), ['a', 'g2']);
+    });
+
+    test('a web route runs in the priority there was at its turn, as it '
+        'compiled before', () async {
+      await bootSpied(
+        (r) => r.get('/w', (_) => 'w').middleware(<Object>[
+          'other',
+          Terminated(calls),
+        ]),
+        then: [
+          (r) => r.get('/t', (_) => 't').middleware(const ['prio']),
+        ],
+        more: (b) => b.withMiddleware(
+          (m) => m.aliasFactory('prio', (_) {
+            m.priority(const [Terminated, Other]);
+            return Other('prio', calls);
+          }),
+        ),
+      );
+      expect(tags('/w'), ['a', 'b', 'other', 'terminated']);
+    });
+
+    test('a web route runs in the priority its own factories set, as it '
+        'compiled before', () async {
+      await bootSpied(
+        (r) => r.get('/w', (_) => 'w').middleware(const ['setp']),
+        more: (b) => b.withMiddleware(
+          (m) => m.aliasFactory('setp', (_) {
+            m.priority(const [Other, Counted]);
+            return Other('setp', calls);
+          }),
+        ),
+      );
+      expect(tags('/w'), ['setp', 'a', 'b']);
+    });
+
+    test('a web route without methods does not build the group to decide '
+        'on', () async {
+      var made = 0;
+      await bootSpied(
+        (r) {
+          r.match(const [], '/none', (_) => 'n').middleware(const ['web']);
+          r.get('/named', (_) => 'n').middleware(const ['web']);
+          r.get('/last', (_) => 'l').middleware(const ['web']);
+        },
+        more: (b) => b.withMiddleware(
+          (m) => m
+            ..aliasFactory('gen', (_) => Other('g${++made}', calls))
+            ..group('web', const <Object>['a', 'gen']),
+        ),
+      );
+      expect(noticed(), isTrue);
+      // As the routes compiled before: /none builds g3 after /named.
+      expect(tags('/named'), ['a', 'g2']);
+      expect(tags('/last'), ['a', 'g4']);
+    });
+
+    test('a factory of a web route without methods may not change another '
+        'route when the routes are mounted', () async {
+      late RouteEntry last;
+      await expectLater(
+        bootSpied(
+          (r) {
+            r.get('/real', (_) => 'r');
+            r.match(const [], '/none', (_) => 'n').middleware(const ['add']);
+          },
+          then: [(r) => last = r.get('/last', (_) => 'l')],
+          more: (b) => b.withMiddleware(
+            (m) => m.aliasFactory('add', (_) {
+              last.middleware(const ['other']);
+              return Other('add', calls);
+            }),
+          ),
+        ),
+        changedWhileDeciding('/last'),
+      );
+    });
+
+    test('a decision that fails is made again by the next compile', () async {
       await expectLater(
         bootSpied(
           (r) {
@@ -586,13 +903,9 @@ void main() {
         ..alias('missing', Other('fixed', calls))
         ..alias('flip', Other('new', calls));
       app.router.compile(app.middleware);
-      expect(
-        [
-          for (final middleware in route('/flip').resolvedMiddleware)
-            (middleware as Other).tag,
-        ],
-        ['new'],
-      );
+      // No route names the group: every web route is mounted in it.
+      expect(tags('/flip'), ['a', 'b', 'new']);
+      expect(route('/flip').activeMiddlewareEntries, ['web', 'flip']);
     });
 
     test('a second compile expands the routes again', () async {
