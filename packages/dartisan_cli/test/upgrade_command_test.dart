@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:args/command_runner.dart';
@@ -153,7 +154,13 @@ void main() {
           'dev_dependencies: *deps\n';
       final result = rewriteConstraints(pubspec, '1.29.0');
       expect(result.updated, ['daravel_test']);
-      expect(result.local, ['daravel', 'daravel_mysql', 'daravel_pulse']);
+      // The shared dev_dependencies are named too, though left as they are.
+      expect(result.local, [
+        'daravel',
+        'daravel_mysql',
+        'daravel_pulse',
+        'daravel_scout',
+      ]);
       expect(
         result.pubspec,
         pubspec.replaceFirst(
@@ -164,9 +171,12 @@ void main() {
     });
 
     test('keeps a byte order mark', () {
-      const pubspec = '﻿name: app\ndependencies:\n  daravel: ^1.28.1\n';
+      const pubspec = '\uFEFFname: app\ndependencies:\n  daravel: ^1.28.1\n';
       final result = rewriteConstraints(pubspec, '1.29.0');
-      expect(result.pubspec, '﻿name: app\ndependencies:\n  daravel: ^1.29.0\n');
+      expect(
+        result.pubspec,
+        '\uFEFFname: app\ndependencies:\n  daravel: ^1.29.0\n',
+      );
     });
 
     test('leaves a pubspec without Daravel packages as it is', () {
@@ -297,6 +307,8 @@ packages:
     // pubspec.lock is not UTF-8 after `pub upgrade`.
     var badLock = false;
     var activateExit = 0;
+    // `dart pub upgrade` cannot start.
+    var pubUpgradeThrows = false;
     // What the command printed.
     late StringBuffer out;
 
@@ -310,6 +322,9 @@ packages:
             latest: () async => '1.9.0',
             dart: (args, {workingDirectory}) async {
               calls.add((args, workingDirectory));
+              if (args.join(' ') == 'pub upgrade' && pubUpgradeThrows) {
+                throw const ProcessException('dart', ['pub', 'upgrade']);
+              }
               if (args.join(' ') == 'pub upgrade' && badLock) {
                 File(p.join(project.path, 'pubspec.lock'))
                     .writeAsBytesSync([0xff, 0xfe]);
@@ -364,6 +379,7 @@ packages:
       resolved = null;
       badLock = false;
       activateExit = 0;
+      pubUpgradeThrows = false;
       out = StringBuffer();
       project = Directory.systemTemp.createTempSync('upgrade_test');
       File(p.join(project.path, 'pubspec.yaml')).writeAsStringSync(_pubspec);
@@ -454,6 +470,25 @@ packages:
       expect(pubspec(), _pubspec);
       expect(lock(), lockBefore);
       expect(calls.map((c) => c.$1.join(' ')), ['pub upgrade']);
+    });
+
+    test('a pub upgrade that cannot start puts pubspec.yaml back', () async {
+      pubUpgradeThrows = true;
+      await expectLater(run(['upgrade']), throwsA(isA<ProcessException>()));
+      expect(pubspec(), _pubspec);
+    });
+
+    test('keeps the byte order mark of pubspec.yaml', () async {
+      final file = File(p.join(project.path, 'pubspec.yaml'));
+      file.writeAsBytesSync([0xEF, 0xBB, 0xBF, ...utf8.encode(_pubspec)]);
+      expect(await run(['upgrade']), 0);
+      final bytes = file.readAsBytesSync();
+      expect(bytes.take(3), [0xEF, 0xBB, 0xBF]);
+      expect(
+        utf8.decode(bytes.skip(3).toList()),
+        contains('  daravel: ^1.9.0'),
+      );
+      expect(utf8.decode(bytes.skip(3).toList()), isNot(startsWith('\uFEFF')));
     });
 
     test('--no-global does not ask for dartisan_cli', () async {

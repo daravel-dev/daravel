@@ -139,7 +139,7 @@ ConstraintRewrite rewriteConstraints(String pubspec, String version) {
   final updated = <String>[];
   final local = <String>[];
   // A byte order mark is not part of the YAML: spans count from after it.
-  final bom = pubspec.startsWith('﻿') ? 1 : 0;
+  final bom = pubspec.startsWith('\uFEFF') ? 1 : 0;
   final YamlNode root;
   try {
     root = loadYamlNode(pubspec.substring(bom));
@@ -170,7 +170,16 @@ ConstraintRewrite rewriteConstraints(String pubspec, String version) {
   if (root is YamlMap) {
     for (final section in const ['dependencies', 'dev_dependencies']) {
       final dependencies = root.nodes[section];
-      if (dependencies is! YamlMap || shared.contains(dependencies)) {
+      if (dependencies is! YamlMap) {
+        continue;
+      }
+      if (shared.contains(dependencies)) {
+        // Shared with another section through an alias: named, not changed.
+        for (final key in dependencies.keys) {
+          if (key is String && daravelPackages.contains(key)) {
+            local.add(key);
+          }
+        }
         continue;
       }
       for (final MapEntry(:key, :value) in dependencies.nodes.entries) {
@@ -293,7 +302,15 @@ final class UpgradeCommand extends Command<int> {
 
     // The bytes as they were, to put back exactly if pub fails.
     final originalBytes = pubspecFile.readAsBytesSync();
-    final original = utf8.decode(originalBytes);
+    // utf8.decode drops a byte order mark: keep it in the text, so the
+    // file written back has it too.
+    final bom =
+        originalBytes.length >= 3 &&
+        originalBytes[0] == 0xEF &&
+        originalBytes[1] == 0xBB &&
+        originalBytes[2] == 0xBF;
+    final original =
+        '${bom ? '\uFEFF' : ''}${utf8.decode(bom ? originalBytes.sublist(3) : originalBytes)}';
     final rewrite = rewriteConstraints(original, target);
     if (rewrite.local.isNotEmpty) {
       stdout.writeln(
@@ -352,9 +369,8 @@ final class UpgradeCommand extends Command<int> {
       stdout.writeln('pubspec.yaml: ${rewrite.updated.join(', ')} → ^$target');
     }
     if (argResults!['get'] as bool) {
-      final code = await _dart(['pub', 'upgrade'], workingDirectory: root);
-      if (code != 0) {
-        // Leave the project as it was, not half moved.
+      // Leave the project as it was, not half moved.
+      void restore() {
         pubspecFile.writeAsBytesSync(originalBytes);
         if (lock != null && lockText != null) {
           lock.writeAsStringSync(lockText);
@@ -363,6 +379,17 @@ final class UpgradeCommand extends Command<int> {
           '`dart pub upgrade` failed; pubspec.yaml'
           '${lock != null ? ' and pubspec.lock' : ''} restored.',
         );
+      }
+
+      final int code;
+      try {
+        code = await _dart(['pub', 'upgrade'], workingDirectory: root);
+      } catch (_) {
+        restore();
+        rethrow;
+      }
+      if (code != 0) {
+        restore();
         return code;
       }
     }
