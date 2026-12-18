@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/upgrading.md`.
 const String pageIdUpgrading =
-    r'''<!-- source: upgrading.md sha256:0f37b6e48a9b -->
+    r'''<!-- source: upgrading.md sha256:09166d7afa19 -->
 # Upgrade ke 1.29
 
 Halaman ini untuk aplikasi yang berjalan di Daravel 1.28.x dan akan pindah
@@ -188,11 +188,11 @@ middleware session dari group itu, yang menyimpan session di akhir setiap
 request, seperti `StartSession` di Laravel. Poll yang membaca session
 sebelum logout lalu menyimpannya sesudahnya bisa menghidupkan lagi session
 lama: bila browser menerima cookie session dari poll sesudah cookie dari
-logout, pengguna login lagi. Keluarkan session dari group itu pada route
-`GET` seperti itu dengan `.withoutMiddleware(['session', 'csrf'])`
-(cookie-nya tetap dienkripsi; mengeluarkan `'session'` saja membuat
-pemeriksaan CSRF gagal), atau pasang route itu di `then:` dengan
-middleware yang disebutnya.
+logout, pengguna bisa login lagi. Keluarkan session dari group itu pada
+route `GET` seperti itu dengan `.withoutMiddleware(['session', 'csrf'])`
+(cookie-nya tetap dienkripsi; bila hanya `'session'` yang dikeluarkan,
+`VerifyCsrfTokenMiddleware` melempar `StateError`, bahkan pada `GET`),
+atau pasang route itu di `then:` dengan middleware yang disebutnya.
 
 Dengan `webMiddleware: ['web']`, route yang juga menyebut group itu atau
 middleware-nya menjalankan masing-masing sekali:
