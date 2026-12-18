@@ -78,6 +78,7 @@ final class RouteEntry {
   /// Serves this route on [pattern] only: `admin.example.com`, or
   /// `{tenant}.example.com` with the parameter in `request.routeParams`.
   RouteEntry domain(String pattern) {
+    _ensureNotDeciding();
     _domain = DomainPattern(pattern);
     return this;
   }
@@ -277,12 +278,9 @@ final class RouteEntry {
 
   /// Puts [entries] before the middleware the route names, as a group
   /// around it would: `withRouting(web:)` mounts the web routes in the
-  /// `web` group once they are registered. Not after `Router.compile`.
+  /// `web` group once they are registered, as `Router.compile` starts.
   @internal
   void mountIn(List<Object> entries) {
-    if (_active != null) {
-      throw StateError('The routes are compiled: $path cannot change now.');
-    }
     _ensureNotDeciding();
     // The group the decision expanded for this route is what it runs: its
     // factories are not asked again.
@@ -300,37 +298,51 @@ final class RouteEntry {
     ]);
   }
 
-  /// How many `withRouting(web:)` decisions run now (see [whileDeciding]).
-  static int _deciding = 0;
+  /// The routers whose routes `withRouting(web:)` decides on now, and
+  /// those routes (see [whileDeciding]); more than one when a factory
+  /// compiles another application's routes.
+  static final _decisions = <({Object router, Set<RouteEntry> routes})>[];
 
-  /// Runs [decide], the decision of `withRouting(web:)` on its routes,
-  /// during which a route that changes ([middleware], [withoutMiddleware],
-  /// [mountIn]) throws: what was decided on must be what runs. Middleware
-  /// factories run then, and must not change routes.
+  /// Runs [decide], the decision of `withRouting(web:)` on the [routes] of
+  /// [router], during which one of them that changes ([middleware],
+  /// [withoutMiddleware], [mountIn]) throws, and so does a route
+  /// registered on [router]: what was decided on must be what runs.
+  /// Middleware factories run then, and must not change those routes;
+  /// another router is theirs to change.
   @internal
-  static T whileDeciding<T>(T Function() decide) {
-    _deciding++;
+  static T whileDeciding<T>(
+    Object router,
+    Iterable<RouteEntry> routes,
+    T Function() decide,
+  ) {
+    _decisions.add((router: router, routes: Set.identity()..addAll(routes)));
     try {
       return decide();
     } finally {
-      _deciding--;
+      _decisions.removeLast();
     }
   }
 
-  void _ensureNotDeciding() => refuseWhileDeciding('The route $path changed');
+  void _ensureNotDeciding([String? what]) {
+    if (_decisions.any((decision) => decision.routes.contains(this))) {
+      _refuse(what ?? 'The route $path changed');
+    }
+  }
 
-  /// Throws, saying that [what] happened, while [whileDeciding] runs; for
-  /// the router too, whose routes are what is decided on.
+  /// Throws, saying that [what] happened, while [whileDeciding] runs on
+  /// the routes of [router].
   @internal
-  static void refuseWhileDeciding(String what) {
-    if (_deciding > 0) {
-      throw StateError(
-        '$what while withRouting(web:) decided whether to mount the web '
-        "routes in the 'web' group: a middleware factory runs then, and "
-        'middleware factories must not change routes.',
-      );
+  static void refuseWhileDeciding(Object router, String what) {
+    if (_decisions.any((decision) => identical(decision.router, router))) {
+      _refuse(what);
     }
   }
+
+  static Never _refuse(String what) => throw StateError(
+    '$what while withRouting(web:) decided whether to mount the web '
+    "routes in the 'web' group: a middleware factory runs then, and "
+    'middleware factories must not change routes.',
+  );
 
   /// Appends route middleware (instances, aliases or groups).
   ///
@@ -541,6 +553,36 @@ final class RouteEntry {
   /// leaves out, each middleware once (see [middleware]). Called by
   /// `Router.compile`.
   void resolveMiddleware(MiddlewareRegistry registry) {
+    _ensureNotDeciding('The route $path was resolved');
+    _resolveMiddleware(registry);
+  }
+
+  /// The middleware priority when [entryRunningGroup] decided on the
+  /// route, which the compile applies: a later factory's does not.
+  List<Type>? _priorityAtTurn;
+
+  /// Whether [resolveForCompile] resolved the route for the next compile.
+  bool _resolvedEarly = false;
+
+  /// Resolves the route now, at its turn in the compile's order, for the
+  /// next `Router.compile` to keep: `withRouting(web:)` resolves the
+  /// routes it does not mount while it decides, as the compile would.
+  @internal
+  void resolveForCompile(MiddlewareRegistry registry) {
+    _resolveMiddleware(registry);
+    _resolvedEarly = true;
+  }
+
+  /// Whether [resolveForCompile] resolved the route for this compile; the
+  /// next one resolves it again.
+  @internal
+  bool takeEarlyResolution() {
+    final early = _resolvedEarly;
+    _resolvedEarly = false;
+    return early;
+  }
+
+  void _resolveMiddleware(MiddlewareRegistry registry) {
     final running = <Middleware>[];
     final entries = <Object>[];
     final leaves = <Object>[];
@@ -560,7 +602,13 @@ final class RouteEntry {
         entries.addAll(kept.map((member) => member.entry));
       }
     }
-    _resolved = List.unmodifiable(registry.applyPriority(running));
+    final priority = _priorityAtTurn;
+    _priorityAtTurn = null;
+    _resolved = List.unmodifiable(
+      priority == null
+          ? registry.applyPriority(running)
+          : registry.applyPriorityOrder(priority, running),
+    );
     _active = List.unmodifiable(entries);
     _running = List.unmodifiable(leaves);
     _withBindings = null;
@@ -578,6 +626,8 @@ final class RouteEntry {
   /// `Router.compile` failed, and the next compile expands the route again.
   @internal
   void forgetExpansion() {
+    _resolvedEarly = false;
+    _priorityAtTurn = null;
     _expanded = null;
     _excludedExpanded = null;
     _candidate = null;
@@ -669,11 +719,6 @@ final class RouteEntry {
     _excludedExpanded = List<List<_Member>?>.of(excluded);
     _candidate = (group: group, members: members);
     if (members.isEmpty) {
-      _expanded = List<List<_Member>?>.filled(
-        _middleware.length,
-        null,
-        growable: true,
-      );
       bool reaches(Object entry, Set<String> visited) =>
           entry is String &&
           registry.groups.contains(entry) &&
@@ -682,18 +727,23 @@ final class RouteEntry {
               registry
                   .groupEntries(entry)
                   .any((inner) => reaches(inner, visited)));
-      for (final entry in _middleware) {
-        if (reaches(entry, <String>{})) {
-          return entry;
-        }
-      }
-      return null;
+      // Read before the route's factories run, as its entries expand.
+      final named = _middleware
+          .where((entry) => reaches(entry, <String>{}))
+          .firstOrNull;
+      final candidate = _candidate;
+      _expanded = List<List<_Member>?>.of(_expand(registry));
+      _candidate = candidate;
+      // After the route's own factories, as the compile applies it.
+      _priorityAtTurn = registry.priorityOrder;
+      return named;
     }
     final candidate = _candidate;
     final expanded = _expand(registry);
     final resolved = _resolve(expanded, _Excluded(_excluded, excluded));
     _expanded = List<List<_Member>?>.of(expanded);
     _candidate = candidate;
+    _priorityAtTurn = registry.priorityOrder;
     for (final (:declared, members: _, :kept) in resolved) {
       if (kept.any(
         (member) => members.any((other) => _sameMiddleware(member, other)),
