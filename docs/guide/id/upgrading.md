@@ -1,4 +1,4 @@
-<!-- source: upgrading.md sha256:d7b213e13a78 -->
+<!-- source: upgrading.md sha256:7fcd204c64a6 -->
 # Upgrade ke 1.29
 
 Halaman ini untuk aplikasi yang berjalan di Daravel 1.28.x dan akan pindah
@@ -8,7 +8,12 @@ perlu dilakukan untuk masing-masing. Ini bukan daftar lengkap: daftar
 lengkapnya ada di
 [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
 `dartisan upgrade` memindahkan paket-paketnya
-([dartisan](dartisan.md#upgrade)); baca butir 1 dan 2 sebelum deploy,
+([dartisan](dartisan.md#upgrade)) dan menyebut apa yang ditemukannya untuk
+diperiksa sebelum deploy (batas antrean di bawah 500 ms, test yang
+mengunci versi lama). Perintah itu dijalankan oleh CLI global sendiri, dan
+CLI dari 1.28 tidak menyebut pemeriksaan tersebut: jalankan dulu
+`dartisan self-update` (`--to=<versi>` untuk prerelease). Baca butir 1
+dan 2 sebelum deploy,
 karena server yang tidak memenuhinya tidak lagi bisa start. 1.29
 mensyaratkan Dart 3.14 atau lebih baru, sama seperti 1.28. Aplikasi yang
 masih di 1.27 mengerjakan [Upgrade ke 1.28](#upgrade-ke-128) di bawah
@@ -122,6 +127,8 @@ koneksi dari pool. Itu termasuk `200ms`, yang ditulis `dartisan new` ke
 `.env.example` sampai rilis ini dan yang, pada lonjakan beban sebuah
 benchmark, menolak request sementara nilai default tidak menolak satu pun:
 set `500ms`, atau hapus barisnya untuk mendapat nilai default.
+`dartisan upgrade` menyebut setiap file `.env` yang men-set kurang dari
+500 ms, dan `dartisan doctor` mencatatnya di produksi.
 `HTTP_MAX_QUEUE_DELAY=` (kosong) di produksi sekarang berarti default
 500 ms; dulu berarti tanpa batas. `/metrics` tidak pernah ditolak selama
 `METRICS_ENABLED` aktif. Lihat

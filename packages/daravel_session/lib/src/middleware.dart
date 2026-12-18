@@ -171,7 +171,19 @@ final class EncryptCookiesMiddleware implements RunsBeforeBindings {
       return next(request);
     }
     request.attributes[_decrypted] = true;
-    final encrypter = Crypt.encrypter;
+    final Encrypter encrypter;
+    try {
+      encrypter = Crypt.encrypter;
+    } on ConfigException catch (error) {
+      // Say who needed the key: a route may run the web group without
+      // naming it (withRouting(web:)). The route's pattern, not the path
+      // sent: a path can carry a token, and the message reaches logs.
+      throw ConfigException(
+        'EncryptCookiesMiddleware (encrypt_cookies, in the '
+        "'web' middleware group) on ${request.methodText} "
+        "${request.route?.path ?? '(no route)'}: ${error.message}",
+      );
+    }
     await _decrypt(request, encrypter);
     final response = await next(request);
     return _encrypt(response, encrypter);

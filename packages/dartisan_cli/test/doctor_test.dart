@@ -42,6 +42,97 @@ void main() {
       if (c.status == CheckStatus.notice) c.title,
   ];
 
+  group('HTTP_MAX_QUEUE_DELAY in production', () {
+    Future<List<String>> noticesWith(String? delay) async => notices(
+      await diagnose({'APP_ENV': 'production', 'HTTP_MAX_QUEUE_DELAY': ?delay}),
+    ).where((title) => title.startsWith('HTTP_MAX_QUEUE_DELAY')).toList();
+
+    test('a value below the 500ms default is noted', () async {
+      expect(await noticesWith('200ms'), [
+        'HTTP_MAX_QUEUE_DELAY=200ms is below the 500ms default',
+      ]);
+      expect(await noticesWith(' 250ms'), [
+        'HTTP_MAX_QUEUE_DELAY=250ms is below the 500ms default',
+      ]);
+    });
+
+    test('the default, more, off and unset are not', () async {
+      for (final delay in ['500ms', '1s', 'off', '0', null]) {
+        expect(await noticesWith(delay), isEmpty, reason: '$delay');
+      }
+    });
+
+    test('a value serve cannot read is not a note, and the rest is '
+        'checked', () async {
+      for (final delay in ['99999999999999999999999ms', 'soon']) {
+        expect(await noticesWith(delay), isEmpty, reason: delay);
+        final checks = await diagnose({
+          'APP_ENV': 'production',
+          'HTTP_MAX_QUEUE_DELAY': delay,
+        });
+        expect(
+          [
+            for (final c in checks)
+              if (c.status == CheckStatus.error) c.title,
+          ],
+          contains('The server settings are refused'),
+          reason: delay,
+        );
+      }
+    });
+
+    test('settings serve refuses are an error, and the checks that do not '
+        'need them still run', () async {
+      List<String> errors(List<DoctorCheck> checks) => [
+        for (final c in checks)
+          if (c.status == CheckStatus.error) c.title,
+      ];
+      for (final env in [
+        {'HTTP_MAX_BODY': '-1'},
+        {'HTTP_MAX_CONCURRENCY': 'auto:8-4'},
+        {'HTTP_MAX_QUEUE_DELAY': 'soon'},
+      ]) {
+        final checks = await diagnose({
+          'APP_ENV': 'production',
+          'LOG_LEVEL': 'debug',
+          ...env,
+        });
+        expect(
+          errors(checks),
+          contains('The server settings are refused'),
+          reason: '$env',
+        );
+        expect(
+          notices(checks),
+          contains('LOG_LEVEL=debug is below warning'),
+          reason: '$env',
+        );
+      }
+    });
+
+    test('a process count that cannot be read is an error in every '
+        'environment, also beside a database pool', () async {
+      final checks = await diagnose({
+        'DB_CONNECTION': 'pgsql',
+        'DB_HOST': '127.0.0.1',
+        'DB_PORT': '1',
+        'APP_PROCESSES': 'oops',
+      });
+      expect([
+        for (final c in checks)
+          if (c.status == CheckStatus.error) c.title,
+      ], contains('The process settings are refused'));
+    });
+
+    test('outside production nothing is said', () async {
+      final checks = await diagnose({'HTTP_MAX_QUEUE_DELAY': '200ms'});
+      expect(
+        notices(checks).where((t) => t.startsWith('HTTP_MAX_QUEUE_DELAY')),
+        isEmpty,
+      );
+    });
+  });
+
   test('notes a SQLite file shared by several isolates', () async {
     final checks = await diagnose({'APP_ISOLATES': '4'});
     expect(notices(checks), contains('SQLite file shared by 4 isolates'));
@@ -319,6 +410,42 @@ void main() {
         'CACHE_LIMITER=process, QUEUE_UNIQUE_LOCK_STORE=process',
       ),
     );
+    // Still an error when the server settings are refused as well.
+    final refusedToo = await diagnoseProduction({
+      'APP_ISOLATES': '2',
+      'APP_PROCESSES': '2',
+      'HTTP_MAX_BODY': '-1',
+    });
+    expect(
+      titled(refusedToo, CheckStatus.error),
+      containsAll([
+        'The server settings are refused',
+        'APP_PROCESSES=2 with per-process state: CACHE_STORE=memory, '
+            'CACHE_LIMITER=process, QUEUE_UNIQUE_LOCK_STORE=process',
+      ]),
+    );
+    // A process count or an opt-out that cannot be read is an error too,
+    // beside the refused server settings.
+    for (final unreadable in [
+      {'APP_PROCESSES': 'oops'},
+      {'APP_PROCESSES': '2', 'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'perhaps'},
+    ]) {
+      final checks = await diagnoseProduction({
+        'HTTP_MAX_BODY': '-1',
+        ...unreadable,
+      });
+      final errors = titled(checks, CheckStatus.error);
+      expect(errors, contains('The server settings are refused'));
+      expect(
+        errors,
+        contains('The process settings are refused'),
+        reason: '$unreadable',
+      );
+    }
+    final why = refusedToo.firstWhere(
+      (c) => c.title == 'The server settings are refused',
+    );
+    expect(why.detail, allOf(contains('HTTP_MAX_BODY'), contains('-1')));
     final accepted = await diagnoseProduction({
       'APP_ISOLATES': '2',
       'APP_PROCESSES': '2',

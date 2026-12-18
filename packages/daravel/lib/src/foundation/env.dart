@@ -335,7 +335,21 @@ final class Env {
         'or 500ms, got "$raw".',
       );
     }
-    final amount = int.parse(match.group(1)!);
+    // Microseconds per unit: a Duration holds at most 2^63 - 1 of them.
+    final perUnit = switch (match.group(2)) {
+      'ms' => Duration.microsecondsPerMillisecond,
+      'm' => Duration.microsecondsPerMinute,
+      'h' => Duration.microsecondsPerHour,
+      'd' => Duration.microsecondsPerDay,
+      _ => Duration.microsecondsPerSecond,
+    };
+    final amount = int.tryParse(match.group(1)!);
+    if (amount == null || amount > 0x7fffffffffffffff ~/ perUnit) {
+      throw EnvException(
+        'Environment variable [$key] is too large for a duration, got '
+        '"$raw".',
+      );
+    }
     return switch (match.group(2)) {
       'ms' => Duration(milliseconds: amount),
       'm' => Duration(minutes: amount),

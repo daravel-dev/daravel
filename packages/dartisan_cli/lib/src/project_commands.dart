@@ -104,6 +104,19 @@ enum CheckStatus {
   error,
 }
 
+/// What `serve` reads from [env], or why it refuses it (an [EnvException]
+/// or an [ArgumentError] from [ServeOptions.fromEnv]).
+(ServeOptions?, String?) _serveOptionsOf(Env env) {
+  try {
+    return (ServeOptions.fromEnv(env), null);
+  } on EnvException catch (error) {
+    return (null, error.message);
+  } on ArgumentError catch (error) {
+    // Its toString names the variable and the value refused.
+    return (null, '$error');
+  }
+}
+
 /// One check of `dartisan doctor`.
 final class DoctorCheck {
   /// A check with [status], [title] and an optional [detail].
@@ -629,7 +642,32 @@ final class DoctorCommand extends DaravelCommand {
         ),
       );
     }
-    final serve = ServeOptions.fromEnv(env);
+    // `serve` would refuse to start: an error, and the checks that need
+    // what it reads are left out.
+    final (serve, refused) = _serveOptionsOf(env);
+    if (refused != null) {
+      checks.add(
+        DoctorCheck(
+          CheckStatus.error,
+          'The server settings are refused',
+          refused,
+        ),
+      );
+    }
+    // APP_PROCESSES that serve cannot read: an error in every environment,
+    // and the checks that count processes are left out.
+    int? processes;
+    try {
+      processes = env.integer('APP_PROCESSES', 1);
+    } on EnvException catch (error) {
+      checks.add(
+        DoctorCheck(
+          CheckStatus.error,
+          'The process settings are refused',
+          error.message,
+        ),
+      );
+    }
     final connection = db.connections[db.defaultConnection];
     // The pool the driver really opens: DB_POOL_SIZE, or `pool=` in DB_URL.
     final pool =
@@ -676,12 +714,13 @@ final class DoctorCommand extends DaravelCommand {
         ),
       );
     }
-    if (driver == 'pgsql' || driver == 'mysql' || driver == 'mariadb') {
+    if (serve != null &&
+        processes != null &&
+        (driver == 'pgsql' || driver == 'mysql' || driver == 'mariadb')) {
       // Every isolate opens a pool of its own: the HTTP workers, the
       // embedded queue worker and scheduler, in each of APP_PROCESSES
       // processes. Leave room for separate workers, migrations and other
       // clients (a Laravel app on the same database).
-      final processes = env.integer('APP_PROCESSES', 1);
       final embedded =
           (serve.embedQueue ? 1 : 0) + (serve.embedScheduler ? 1 : 0);
       final total = pool * (serve.isolates + embedded) * processes;
@@ -743,7 +782,7 @@ final class DoctorCommand extends DaravelCommand {
     if (idleTransactionTimeoutCheck(connection) case final check?) {
       checks.add(check);
     }
-    if (db.sharesSqliteFile(serve.isolates)) {
+    if (serve != null && db.sharesSqliteFile(serve.isolates)) {
       checks.add(
         DoctorCheck(
           CheckStatus.notice,
@@ -756,7 +795,7 @@ final class DoctorCommand extends DaravelCommand {
       );
     }
     final cores = Platform.numberOfProcessors;
-    if (serve.isolates == 1 && cores > 1) {
+    if (serve != null && serve.isolates == 1 && cores > 1) {
       checks.add(
         DoctorCheck(
           CheckStatus.notice,
@@ -770,15 +809,17 @@ final class DoctorCommand extends DaravelCommand {
         ),
       );
     }
-    final budget = isolateBudgetAdvice(
-      isolates: serve.isolates,
-      hashing: app.config.section<HashConfig>().effectiveConcurrencyFor(
-        vmOptions(dartVmOptions),
-      ),
-      concurrency: Concurrency.maxWorkers,
-      embedded: serve.embeddedIsolates,
-      vmArguments: vmOptions(dartVmOptions),
-    );
+    final budget = serve == null
+        ? null
+        : isolateBudgetAdvice(
+            isolates: serve.isolates,
+            hashing: app.config.section<HashConfig>().effectiveConcurrencyFor(
+              vmOptions(dartVmOptions),
+            ),
+            concurrency: Concurrency.maxWorkers,
+            embedded: serve.embeddedIsolates,
+            vmArguments: vmOptions(dartVmOptions),
+          );
     if (budget != null) {
       checks.add(
         DoctorCheck(
@@ -791,8 +832,19 @@ final class DoctorCommand extends DaravelCommand {
       );
     }
     checks.addAll(_clusterChecks(app));
-    if (production) {
-      checks.addAll(_topologyChecks(app, serve.isolates, cores));
+    if (production && processes != null) {
+      try {
+        checks.addAll(_topologyChecks(app, serve?.isolates, processes, cores));
+      } on EnvException catch (error) {
+        // Its opt-out cannot be read: serve refuses it.
+        checks.add(
+          DoctorCheck(
+            CheckStatus.error,
+            'The process settings are refused',
+            error.message,
+          ),
+        );
+      }
     }
     final logLevel = LogLevel.parse(env.string('LOG_LEVEL', 'debug'));
     if (logLevel.index < LogLevel.warning.index) {
@@ -808,6 +860,7 @@ final class DoctorCommand extends DaravelCommand {
     }
     if (connection?.driver == 'sqlite' &&
         connection?.database == ':memory:' &&
+        serve != null &&
         serve.isolates > 1) {
       checks.add(
         const DoctorCheck(
@@ -818,22 +871,27 @@ final class DoctorCommand extends DaravelCommand {
       );
     }
 
-    try {
-      final socket = await ServerSocket.bind(serve.host, serve.port);
-      await socket.close();
-      checks.add(
-        DoctorCheck(CheckStatus.ok, 'Port ${serve.host}:${serve.port} is free'),
-      );
-    } on SocketException catch (e) {
-      checks.add(
-        DoctorCheck(
-          CheckStatus.warning,
-          'Port ${serve.host}:${serve.port} is in use',
-          e.message,
-        ),
-      );
+    if (serve != null) {
+      try {
+        final socket = await ServerSocket.bind(serve.host, serve.port);
+        await socket.close();
+        checks.add(
+          DoctorCheck(
+            CheckStatus.ok,
+            'Port ${serve.host}:${serve.port} is free',
+          ),
+        );
+      } on SocketException catch (e) {
+        checks.add(
+          DoctorCheck(
+            CheckStatus.warning,
+            'Port ${serve.host}:${serve.port} is in use',
+            e.message,
+          ),
+        );
+      }
+      checks.add(bodyLimitsCheck(app, serve));
     }
-    checks.add(bodyLimitsCheck(app, serve));
 
     if (root != null) {
       final storage = Directory(p.join(root, 'storage'));
@@ -957,11 +1015,18 @@ final class DoctorCommand extends DaravelCommand {
   /// processes, and the VM option for allocation-heavy endpoints. The
   /// advice is a notice; stores that `serve` refuses under
   /// `APP_PROCESSES > 1` (ADR-027) are an error, as they are there.
-  List<DoctorCheck> _topologyChecks(Application app, int isolates, int cores) {
+  ///
+  /// [isolates] is null when `serve` refuses its settings: only the store
+  /// check, which does not need it, runs then.
+  List<DoctorCheck> _topologyChecks(
+    Application app,
+    int? isolates,
+    int processes,
+    int cores,
+  ) {
     final env = app.env;
-    final processes = env.integer('APP_PROCESSES', 1);
     final checks = <DoctorCheck>[];
-    if (processes <= 1 && isolates >= 4) {
+    if (isolates != null && processes <= 1 && isolates >= 4) {
       final suggested = cores ~/ 2 < 1 ? 1 : cores ~/ 2;
       checks.add(
         DoctorCheck(
@@ -991,7 +1056,7 @@ final class DoctorCommand extends DaravelCommand {
         );
       }
     }
-    if (isolates > 1 || processes > 1) {
+    if (isolates != null && (isolates > 1 || processes > 1)) {
       checks.add(
         const DoctorCheck(
           CheckStatus.notice,
@@ -1020,6 +1085,32 @@ final class DoctorCommand extends DaravelCommand {
       return const [];
     }
     final checks = <DoctorCheck>[];
+    // Since 1.29 load shedding also counts the time queries wait for a
+    // pooled database connection: a threshold chosen for the event loop
+    // alone (200ms was the .env.example value before) refuses requests in
+    // short bursts.
+    final rawDelay = app.env.maybeString('HTTP_MAX_QUEUE_DELAY')?.trim();
+    if (rawDelay != null && rawDelay.isNotEmpty) {
+      Duration? delay;
+      try {
+        delay = ServeOptions.parseMaxQueueDelay(rawDelay);
+      } on Exception {
+        // Refused at serve (an EnvException; a number too large for a
+        // duration, a FormatException); not a note.
+      }
+      if (delay != null && delay < ServeOptions.defaultMaxQueueDelay) {
+        checks.add(
+          DoctorCheck(
+            CheckStatus.notice,
+            'HTTP_MAX_QUEUE_DELAY=$rawDelay is below the 500ms default',
+            'Since 1.29 it also counts the time queries wait for a pooled '
+                'database connection, so a short burst can answer 503 '
+                '(200ms was the .env.example value before 1.29). Remove it '
+                'for the default, or keep it if you measured it.',
+          ),
+        );
+      }
+    }
     final key = app.env.maybeString('APP_KEY') ?? '';
     if (key.isEmpty) {
       checks.add(
@@ -1100,8 +1191,9 @@ final class DoctorCommand extends DaravelCommand {
         ),
       );
     }
-    final serve = ServeOptions.fromEnv(app.env);
-    if (serve.maxBodyBytes == null) {
+    // Settings serve refuses are reported with the other app checks.
+    final (serve, _) = _serveOptionsOf(app.env);
+    if (serve != null && serve.maxBodyBytes == null) {
       checks.add(
         const DoctorCheck(
           CheckStatus.warning,
@@ -1132,9 +1224,11 @@ final class DoctorCommand extends DaravelCommand {
       );
     }
     final headerLimitsOff = [
-      if (serve.maxHeaderBytes == null) 'HTTP_MAX_HEADER_BYTES',
-      if (serve.maxHeaderLineBytes == null) 'HTTP_MAX_HEADER_LINE_BYTES',
-      if (serve.maxHeaders == null) 'HTTP_MAX_HEADERS',
+      if (serve != null && serve.maxHeaderBytes == null)
+        'HTTP_MAX_HEADER_BYTES',
+      if (serve != null && serve.maxHeaderLineBytes == null)
+        'HTTP_MAX_HEADER_LINE_BYTES',
+      if (serve != null && serve.maxHeaders == null) 'HTTP_MAX_HEADERS',
     ];
     if (headerLimitsOff.isNotEmpty) {
       checks.add(
