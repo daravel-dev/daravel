@@ -37,7 +37,8 @@ runs them in Laravel's order:
 | `csrf` | `VerifyCsrfTokenMiddleware` | `VerifyCsrfToken` |
 
 `withRouting(web:)` routes run the group, as Laravel's `routes/web.php`
-runs its `web` group: a session, the CSRF check on every method but `GET`,
+runs its `web` group, unless they name it or its middleware themselves
+(below): a session, the CSRF check on every method but `GET`,
 `HEAD` and `OPTIONS`, and encrypted cookies. Other routes (`api:`, `then:`) name
 it where they need a session: `router.group(routes, middleware: ['web'])`.
 API routes with bearer tokens or JWTs do not need it, and do not pay for
@@ -45,21 +46,29 @@ it. `withRouting(web: ..., webMiddleware: const [])` keeps the web routes
 out of it, and `webMiddleware: ['web', 'auth']` runs a list of your own
 there instead.
 
-Since 1.29 a route runs each middleware once, so web routes that still
-name the group (`middleware: ['web']`, or `encrypt_cookies`, `session` and
-`csrf` one by one) run each of the three once, where it first comes. Before
-1.29, web routes ran it only where they named it. The group comes first:
-a middleware written before `'web'` in a group of web routes now runs after
-the session and the CSRF check ([Routing](routing.md#middleware)).
+Web routes that name the group or one of its entries themselves
+(`middleware: ['web']`, or `['encrypt_cookies', 'session', 'csrf']`) are
+not mounted in it: as before 1.29, each runs what it names, and boot logs a
+notice ([Upgrading](upgrading.md) says what counts as naming it). `csrf`
+needs a session: named without `session` before it, the route answers
+`500`. With `webMiddleware: ['web']` they are,
+and since 1.29 a route runs each middleware once, where it first comes: the
+group comes first, so a middleware written before `'web'` in a group of
+web routes runs after the session and the CSRF check (unless a middleware
+priority orders them otherwise).
 
-WebSocket routes (`router.ws`) under `web:` run the group too: the session
+WebSocket routes (`router.ws`) under `web:` run the group too when the web
+routes are mounted in it: the session
 is read and saved before the upgrade, the `101` sets no cookie, and what
 the socket handler puts in the session is not saved. A WebSocket route for
 clients without a session belongs in `then:`, or leaves the group out with
 `.withoutMiddleware(['web'])`.
 
-A request has one session, as in Laravel: a `StartSessionMiddleware` of a
-web route's own (listed directly or under another alias) inside the
+With `webMiddleware: ['web']`, a request has one session, as in Laravel
+(left to decide, a web route that names `session` keeps the web routes out
+of the group, as does one that lists the `const StartSessionMiddleware()`
+it registers; one with a distinct `StartSessionMiddleware(...)` of its own
+does not): a `StartSessionMiddleware` of a web route's own (listed directly or under another alias) inside the
 group's uses the session the group started and only calls the next layer,
 so its own options, such as its GC `lottery`, do not apply. An
 `EncryptCookiesMiddleware` of its own likewise leaves the cookies to the
@@ -291,5 +300,5 @@ More of Laravel that this works with, and the API to look up on pub.dev.
 
 | Laravel | Daravel | API | Note |
 | :-- | :-- | :-- | :-- |
-| `Route::middleware('web')` | `withRouting(web: routes), or .group(routes, middleware: ['web'])` | `SessionApplicationBuilder` | withSession() registers encrypt_cookies, session and csrf, and the web group that runs them in Laravel's order; withRouting(web:) routes run it, as routes/web.php does. |
+| `Route::middleware('web')` | `withRouting(web: routes), or .group(routes, middleware: ['web'])` | `SessionApplicationBuilder` | withSession() registers encrypt_cookies, session and csrf, and the web group that runs them in Laravel's order; withRouting(web:) routes run it, as routes/web.php does, unless they name it or its middleware themselves. |
 | `SESSION_DRIVER=file\|database` | `SESSION_DRIVER=file\|database (array for tests)` | `SessionManager.extend` | Laravel's sessions table (payload base64(serialize()) or base64(json_encode()), last_activity) and file format; extend() adds a driver. |

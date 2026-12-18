@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/routing.md`.
-const String pageIdRouting = r'''<!-- source: routing.md sha256:efb801daf754 -->
+const String pageIdRouting = r'''<!-- source: routing.md sha256:fe9bb2a818a2 -->
 # Routing
 
 Route didaftarkan di `routes/api.dart` (di-mount di bawah `/api`) dan
@@ -223,8 +223,16 @@ Route `withRouting(web:)` menjalankan middleware group `web`, seperti
 `routes/web.php` di Laravel, bila aplikasi sudah mendaftarkannya saat route
 dipasang (`withSession()` dari `daravel_session` mendaftarkannya, lihat
 [Session](sessions.md)); tanpa group itu, route web tidak menjalankan group
-apa pun. `webMiddleware:` menyebut apa yang dijalankan sebagai gantinya:
-`const []` untuk tidak ada, `['web', 'auth']` untuk daftar Anda sendiri.
+apa pun. Bila `webMiddleware:` tidak diberikan dan sebuah route web
+menjalankan sendiri middleware dari group itu (route menyebut group itu
+atau salah satu middleware-nya dan tidak mengecualikannya dengan
+`withoutMiddleware`; untuk group tanpa middleware, route menyebut group
+itu), aplikasi memilih per group route apa yang dijalankan, seperti
+sebelum 1.29: tidak ada route web yang dipasang di group itu, dan boot
+mencatat notice (lihat [Upgrade ke 1.29](upgrading.md)). `webMiddleware:`
+menyebut apa yang dijalankan sebagai gantinya, dan tidak ada yang
+diputuskan dalam hal itu: `const []` untuk tidak ada, `['web', 'auth']`
+untuk daftar Anda sendiri.
 
 Route `withRouting(api:)` menjalankan middleware group `api` dengan cara
 yang sama, seperti `routes/api.php` di Laravel
@@ -254,10 +262,15 @@ setelah di-trim, sehingga `'throttle:60, 1'` sama dengan `'throttle:60,1'`
 middleware kecuali keduanya memberikan instance yang sama (Laravel
 menyisakan satu).
 
-Karena group `web` adalah middleware terluar route web, middleware yang
-ditulis sebuah group sebelumnya (`middleware: ['x', 'web']`) berjalan
-sesudahnya, sama seperti di Laravel; `webMiddleware: ['x', 'web']`
-menaruhnya di depan. Group `api` juga menjadi middleware terluar route api
+Bila route web dipasang di group `web`, group itu menjadi middleware
+terluarnya: dengan `webMiddleware: ['web']`, middleware yang ditulis sebuah
+group sebelumnya (`middleware: ['x', 'web']`) berjalan sesudahnya, sama
+seperti di Laravel, kecuali prioritas middleware mengurutkannya lain;
+`webMiddleware: ['x', 'web']` menaruhnya di depan, kecuali di situ pun
+prioritas mengurutkannya lain. Bila
+dibiarkan memutuskan sendiri, route seperti itu menyebut group tersebut,
+sehingga tidak ada yang dipasang dan `x` berjalan lebih dulu, seperti di
+1.28, kecuali prioritas middleware mengurutkannya lain. Group `api` juga menjadi middleware terluar route api
 dengan cara yang sama, dan `apiMiddleware: ['x', 'api']` menaruh `x` di
 depan.
 
