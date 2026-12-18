@@ -58,6 +58,48 @@ void main() {
       expect(result.updated, isEmpty);
       expect(result.pubspec, plain);
     });
+
+    test('knows every package the workspace publishes', () {
+      // The packages released together are the published members of the
+      // workspace: an application pinning one the list misses keeps its
+      // old constraint, and `pub upgrade` cannot resolve the new core.
+      final root = p.normalize(p.join(Directory.current.path, '..', '..'));
+      final published = <String>{};
+      for (final entry in Directory(p.join(root, 'packages')).listSync()) {
+        final pubspec = File(p.join(entry.path, 'pubspec.yaml'));
+        if (entry is! Directory || !pubspec.existsSync()) {
+          continue;
+        }
+        final text = pubspec.readAsStringSync();
+        if (RegExp(r'^publish_to:\s*none', multiLine: true).hasMatch(text)) {
+          continue;
+        }
+        published.add(
+          RegExp(r'^name:\s*(\S+)', multiLine: true).firstMatch(text)![1]!,
+        );
+      }
+      expect(published, hasLength(greaterThan(20)));
+      expect(daravelPackages.toSet(), published);
+      expect(daravelPackages, hasLength(published.length));
+    });
+
+    test('sets every released package, also the newer ones', () {
+      const pubspec =
+          'name: app\ndependencies:\n'
+          '  daravel: ^1.28.1\n'
+          '  daravel_session: 1.29.0-rc.3\n'
+          '  daravel_horizon: ^1.28.0\n'
+          '  daravel_reverb_client: ^1.28.0\n';
+      final result = rewriteConstraints(pubspec, '1.29.0');
+      expect(result.updated, [
+        'daravel',
+        'daravel_session',
+        'daravel_horizon',
+        'daravel_reverb_client',
+      ]);
+      expect(result.pubspec, contains('  daravel_session: ^1.29.0\n'));
+      expect(result.pubspec, contains('  daravel_reverb_client: ^1.29.0\n'));
+    });
   });
 
   test('lockedVersion reads daravel from pubspec.lock', () {

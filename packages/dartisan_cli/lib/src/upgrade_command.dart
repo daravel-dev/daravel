@@ -11,12 +11,19 @@ import 'package:path/path.dart' as p;
 
 import 'project_commands.dart' show dartExecutable;
 
-/// The packages released together under one version.
+/// The packages released together under one version: every published
+/// member of the workspace (a test keeps the two equal).
 const List<String> daravelPackages = [
   'daravel',
   'dartisan_cli',
   'daravel_test',
   'daravel_lints',
+  'daravel_lints_plugin',
+  'daravel_session',
+  'daravel_horizon',
+  'daravel_reverb',
+  'daravel_reverb_client',
+  'daravel_mcp',
   'daravel_mysql',
   'daravel_sqlite',
   'daravel_postgres',
