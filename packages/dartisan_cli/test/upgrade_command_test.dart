@@ -474,8 +474,13 @@ packages:
 
     test('a pub upgrade that cannot start puts pubspec.yaml back', () async {
       pubUpgradeThrows = true;
+      final lockFile = File(p.join(project.path, 'pubspec.lock'));
+      final lockBytes = [0xEF, 0xBB, 0xBF, ...lockFile.readAsBytesSync()];
+      lockFile.writeAsBytesSync(lockBytes);
       await expectLater(run(['upgrade']), throwsA(isA<ProcessException>()));
       expect(pubspec(), _pubspec);
+      // Byte for byte, a byte order mark included.
+      expect(lockFile.readAsBytesSync(), lockBytes);
     });
 
     test('keeps the byte order mark of pubspec.yaml', () async {

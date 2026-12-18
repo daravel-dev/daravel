@@ -363,7 +363,7 @@ final class UpgradeCommand extends Command<int> {
       );
       return 1;
     }
-    final lockText = lock?.readAsStringSync();
+    final lockBytes = lock?.readAsBytesSync();
     if (rewrite.updated.isNotEmpty) {
       pubspecFile.writeAsStringSync(rewrite.pubspec);
       stdout.writeln('pubspec.yaml: ${rewrite.updated.join(', ')} → ^$target');
@@ -372,8 +372,8 @@ final class UpgradeCommand extends Command<int> {
       // Leave the project as it was, not half moved.
       void restore() {
         pubspecFile.writeAsBytesSync(originalBytes);
-        if (lock != null && lockText != null) {
-          lock.writeAsStringSync(lockText);
+        if (lock != null && lockBytes != null) {
+          lock.writeAsBytesSync(lockBytes);
         }
         stderr.writeln(
           '`dart pub upgrade` failed; pubspec.yaml'
