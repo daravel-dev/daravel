@@ -478,7 +478,12 @@ List<String> upgradeNotes(
       for (final entry in entries) {
         if (entry is Directory) {
           directories.add(entry);
-        } else if (entry is File && entry.path.endsWith('.dart')) {
+        } else if (entry is File &&
+            entry.path.endsWith('.dart') &&
+            // Listed as a File too, a named pipe or a socket would block
+            // the read below.
+            FileSystemEntity.typeSync(entry.path, followLinks: false) ==
+                FileSystemEntityType.file) {
           files.add(entry);
         }
       }

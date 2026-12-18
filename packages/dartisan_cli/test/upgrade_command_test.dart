@@ -513,6 +513,24 @@ packages:
       ]);
     });
 
+    test('a named pipe among the tests is not read', () async {
+      write(
+        'test/feature/version_test.dart',
+        "expect(daravelVersion, '1.28.1');\n",
+      );
+      final fifo = p.join(project.path, 'test', 'pipe_test.dart');
+      final made = await Process.run('mkfifo', [fifo]);
+      if (made.exitCode != 0) {
+        markTestSkipped('mkfifo is not available: ${made.stderr}');
+        return;
+      }
+      expect(upgradeNotes(project.path, from: '1.28.1', to: '1.29.0'), [
+        startsWith(
+          '${p.join('test', 'feature', 'version_test.dart')}: names 1.28.1',
+        ),
+      ]);
+    }, testOn: '!windows');
+
     test('a test that pins the version it leaves', () {
       write(
         'test/feature/version_test.dart',
