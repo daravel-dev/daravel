@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/upgrading.md`.
 const String pageIdUpgrading =
-    r'''<!-- source: upgrading.md sha256:d95cc9f91879 -->
+    r'''<!-- source: upgrading.md sha256:0f37b6e48a9b -->
 # Upgrade ke 1.29
 
 Halaman ini untuk aplikasi yang berjalan di Daravel 1.28.x dan akan pindah
@@ -181,6 +181,18 @@ memindahkannya ke `api:` atau `then:`. Route WebSocket (`router.ws`) yang
 dipasang di group itu juga menjalankannya; route untuk client tanpa session
 tempatnya di `then:`, atau mengeluarkan group itu dengan
 `.withoutMiddleware(['web'])`.
+
+Route yang membaca session tanpa menyimpannya, misalnya poll lewat
+middleware session read-only milik aplikasi, sekarang juga menjalankan
+middleware session dari group itu, yang menyimpan session di akhir setiap
+request, seperti `StartSession` di Laravel. Poll yang membaca session
+sebelum logout lalu menyimpannya sesudahnya bisa menghidupkan lagi session
+lama: bila browser menerima cookie session dari poll sesudah cookie dari
+logout, pengguna login lagi. Keluarkan session dari group itu pada route
+`GET` seperti itu dengan `.withoutMiddleware(['session', 'csrf'])`
+(cookie-nya tetap dienkripsi; mengeluarkan `'session'` saja membuat
+pemeriksaan CSRF gagal), atau pasang route itu di `then:` dengan
+middleware yang disebutnya.
 
 Dengan `webMiddleware: ['web']`, route yang juga menyebut group itu atau
 middleware-nya menjalankan masing-masing sekali:
