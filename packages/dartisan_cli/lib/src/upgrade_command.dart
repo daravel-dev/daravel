@@ -8,6 +8,7 @@ import 'package:daravel/daravel.dart' show Env, ServeOptions;
 import 'generator.dart' show ProjectPaths;
 
 import 'package:path/path.dart' as p;
+import 'package:yaml/yaml.dart';
 
 import 'project_commands.dart' show dartExecutable;
 
@@ -125,83 +126,68 @@ typedef ConstraintRewrite = ({
 });
 
 /// Sets the hosted constraint of every Daravel package in `dependencies`
-/// and `dev_dependencies` to `^version`, on one line or in a map (also
-/// an inline one). Packages from `git:` or `path:` are listed in `local`
-/// and left alone, and so is `dependency_overrides`.
+/// and `dev_dependencies` to `^version`, whether it is written on one line
+/// or as a map with `version:` (inline or over several lines). It reads
+/// the YAML and replaces only the text of each constraint, so comments,
+/// quoting elsewhere and line endings stay as they were. A package from
+/// `git:`, `path:` or an SDK, or one given through an alias, is listed in
+/// `local` and left alone, and so is `dependency_overrides`. A pubspec
+/// that is not valid YAML comes back as it was.
 ConstraintRewrite rewriteConstraints(String pubspec, String version) {
-  final lines = const LineSplitter().convert(pubspec);
   final updated = <String>[];
   final local = <String>[];
-  String? section;
-  final entry = RegExp(r'^(\s+)([a-z_][a-z0-9_]*):\s*(.*?)\s*$');
-  for (var i = 0; i < lines.length; i++) {
-    final line = lines[i];
-    if (line.isNotEmpty && !line.startsWith(' ') && !line.startsWith('#')) {
-      section = line.split(':').first.trim();
-      continue;
-    }
-    if (section != 'dependencies' && section != 'dev_dependencies') {
-      continue;
-    }
-    final match = entry.firstMatch(line);
-    if (match == null || !daravelPackages.contains(match[2])) {
-      continue;
-    }
-    final indent = match[1]!;
-    // A comment after the key starts a map on the next lines.
-    final value = match[3]!.startsWith('#') ? '' : match[3]!;
-    if (value.startsWith('{')) {
-      // An inline map: `{path: ...}` or `{git: ...}` is a local copy,
-      // `{version: ...}` gets the new constraint.
-      if (RegExp(r'[{,]\s*(path|git)\s*:').hasMatch(value)) {
-        local.add(match[2]!);
+  final YamlNode root;
+  try {
+    root = loadYamlNode(pubspec);
+  } on YamlException {
+    return (pubspec: pubspec, updated: updated, local: local);
+  }
+  final edits = <({int start, int end})>[];
+  if (root is YamlMap) {
+    for (final section in const ['dependencies', 'dev_dependencies']) {
+      final dependencies = root.nodes[section];
+      if (dependencies is! YamlMap) {
         continue;
       }
-      final inlineVersion = RegExp(r'(version\s*:\s*)("[^"]*"|[^,}]*)');
-      if (inlineVersion.hasMatch(value)) {
-        lines[i] =
-            '$indent${match[2]}: '
-            '${value.replaceFirstMapped(inlineVersion, (m) => '${m[1]}^$version')}';
-        updated.add(match[2]!);
+      for (final MapEntry(:key, :value) in dependencies.nodes.entries) {
+        final name = (key as YamlNode).value;
+        if (name is! String || !daravelPackages.contains(name)) {
+          continue;
+        }
+        // An alias gives the node written at its anchor, before the key:
+        // replacing its text would change the anchor.
+        if (value.span.start.offset < key.span.end.offset) {
+          local.add(name);
+          continue;
+        }
+        YamlNode? constraint;
+        if (value is YamlScalar) {
+          constraint = value.value == null ? null : value;
+        } else if (value is YamlMap) {
+          if (value.containsKey('path') ||
+              value.containsKey('git') ||
+              value.containsKey('sdk')) {
+            local.add(name);
+            continue;
+          }
+          constraint = value.nodes['version'];
+        }
+        if (constraint is YamlScalar) {
+          edits.add((
+            start: constraint.span.start.offset,
+            end: constraint.span.end.offset,
+          ));
+          updated.add(name);
+        }
       }
-      continue;
-    }
-    if (value.isNotEmpty) {
-      lines[i] = '$indent${match[2]}: ^$version';
-      updated.add(match[2]!);
-      continue;
-    }
-    // A map: `version:` is rewritten, `git:` or `path:` is a local copy.
-    var j = i + 1;
-    int? versionLine;
-    var isLocal = false;
-    while (j < lines.length &&
-        (lines[j].trim().isEmpty ||
-            lines[j].length - lines[j].trimLeft().length > indent.length)) {
-      final key = lines[j].trim().split(':').first;
-      if (key == 'git' || key == 'path') {
-        isLocal = true;
-      } else if (key == 'version') {
-        versionLine = j;
-      }
-      j++;
-    }
-    if (isLocal) {
-      local.add(match[2]!);
-    } else if (versionLine != null) {
-      final own = lines[versionLine];
-      lines[versionLine] =
-          '${own.substring(0, own.length - own.trimLeft().length)}'
-          'version: ^$version';
-      updated.add(match[2]!);
     }
   }
-  final ending = pubspec.endsWith('\n') ? '\n' : '';
-  return (
-    pubspec: '${lines.join('\n')}$ending',
-    updated: updated,
-    local: local,
-  );
+  edits.sort((a, b) => b.start.compareTo(a.start));
+  var result = pubspec;
+  for (final edit in edits) {
+    result = result.replaceRange(edit.start, edit.end, '^$version');
+  }
+  return (pubspec: result, updated: updated, local: local);
 }
 
 /// The `daravel` version in `pubspec.lock`, or null.
@@ -285,7 +271,8 @@ final class UpgradeCommand extends Command<int> {
     final rewrite = rewriteConstraints(original, target);
     if (rewrite.local.isNotEmpty) {
       stdout.writeln(
-        'From git or a path, not changed: ${rewrite.local.join(', ')}.',
+        'From git, a path or an alias, not changed: '
+        '${rewrite.local.join(', ')}.',
       );
     }
     // Every package a release moves comes out one after the other: until

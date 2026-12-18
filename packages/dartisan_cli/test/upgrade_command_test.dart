@@ -52,6 +52,88 @@ void main() {
       );
     });
 
+    test('reads the YAML: quoted keys, maps over lines, aliases, comments', () {
+      const pubspec =
+          'name: app\n'
+          'x-session: &session\n'
+          '  path: ../session\n'
+          'x-pin: &pin 1.28.0\n'
+          'dependencies:\n'
+          "  'daravel': 1.28.1 # pinned for the demo\n"
+          '  daravel_mysql: {"version": "1.28.0"}\n'
+          '  daravel_redis: { "path": ../redis, version: 1.28.0 }\n'
+          '  daravel_pulse: {version: 1.28.0,\n'
+          '    path: ../pulse}\n'
+          '  daravel_excel: {hosted: https://pub.dev,\n'
+          '    version: 1.28.0}\n'
+          '  daravel_session: *session\n'
+          '  daravel_test: *pin\n'
+          '  daravel_scout: {version: 1.28.0} # local: {path: ../scout}\n'
+          '  daravel_s3: ">=1.28.0\n'
+          '    <2.0.0"\n';
+      final result = rewriteConstraints(pubspec, '1.29.0');
+      expect(result.updated, [
+        'daravel',
+        'daravel_mysql',
+        'daravel_excel',
+        'daravel_scout',
+        'daravel_s3',
+      ]);
+      expect(result.local, [
+        'daravel_redis',
+        'daravel_pulse',
+        'daravel_session',
+        'daravel_test',
+      ]);
+      // The anchor of an alias is not changed through it.
+      expect(result.pubspec, contains('x-pin: &pin 1.28.0\n'));
+      expect(
+        result.pubspec,
+        contains("  'daravel': ^1.29.0 # pinned for the demo\n"),
+      );
+      expect(
+        result.pubspec,
+        contains('  daravel_mysql: {"version": ^1.29.0}\n'),
+      );
+      expect(
+        result.pubspec,
+        contains('  daravel_redis: { "path": ../redis, version: 1.28.0 }\n'),
+      );
+      expect(result.pubspec, contains('  daravel_pulse: {version: 1.28.0,\n'));
+      expect(result.pubspec, contains('    version: ^1.29.0}\n'));
+      expect(result.pubspec, contains('  daravel_session: *session\n'));
+      expect(
+        result.pubspec,
+        contains('x-session: &session\n  path: ../session\n'),
+      );
+      expect(
+        result.pubspec,
+        contains(
+          '  daravel_scout: {version: ^1.29.0} # local: {path: ../scout}\n',
+        ),
+      );
+      expect(result.pubspec, endsWith('  daravel_s3: ^1.29.0\n'));
+    });
+
+    test('keeps the line endings of the file', () {
+      const pubspec =
+          'name: app\r\ndependencies:\r\n  daravel: ^1.28.1\r\n'
+          '  http: ^1.2.0\r\n';
+      final result = rewriteConstraints(pubspec, '1.29.0');
+      expect(
+        result.pubspec,
+        'name: app\r\ndependencies:\r\n  daravel: ^1.29.0\r\n'
+        '  http: ^1.2.0\r\n',
+      );
+    });
+
+    test('leaves a pubspec it cannot read as it is', () {
+      const broken = 'dependencies:\n  daravel: [\n';
+      final result = rewriteConstraints(broken, '1.29.0');
+      expect(result.pubspec, broken);
+      expect(result.updated, isEmpty);
+    });
+
     test('leaves a pubspec without Daravel packages as it is', () {
       const plain = 'name: x\ndependencies:\n  http: ^1.2.0\n';
       final result = rewriteConstraints(plain, '1.9.0');
