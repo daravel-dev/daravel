@@ -134,6 +134,41 @@ void main() {
       expect(result.updated, isEmpty);
     });
 
+    test('leaves what it cannot change safely: shared nodes, block scalars, '
+        'no constraint', () {
+      const pubspec =
+          'name: app\n'
+          'dependency_overrides: &deps\n'
+          '  daravel_scout: 1.28.0\n'
+          'dependencies:\n'
+          '  daravel: &pin 1.28.0\n'
+          '  daravel_mysql: *pin\n'
+          '  daravel_redis:\n'
+          '    version:\n'
+          '  daravel_pulse: >- # pinned for compatibility\n'
+          '    1.28.0\n'
+          '  daravel_excel:\n'
+          '  daravel_s3: ~\n'
+          '  daravel_test: 1.28.0\n'
+          'dev_dependencies: *deps\n';
+      final result = rewriteConstraints(pubspec, '1.29.0');
+      expect(result.updated, ['daravel_test']);
+      expect(result.local, ['daravel', 'daravel_mysql', 'daravel_pulse']);
+      expect(
+        result.pubspec,
+        pubspec.replaceFirst(
+          '  daravel_test: 1.28.0',
+          '  daravel_test: ^1.29.0',
+        ),
+      );
+    });
+
+    test('keeps a byte order mark', () {
+      const pubspec = '﻿name: app\ndependencies:\n  daravel: ^1.28.1\n';
+      final result = rewriteConstraints(pubspec, '1.29.0');
+      expect(result.pubspec, '﻿name: app\ndependencies:\n  daravel: ^1.29.0\n');
+    });
+
     test('leaves a pubspec without Daravel packages as it is', () {
       const plain = 'name: x\ndependencies:\n  http: ^1.2.0\n';
       final result = rewriteConstraints(plain, '1.9.0');

@@ -129,24 +129,48 @@ typedef ConstraintRewrite = ({
 /// and `dev_dependencies` to `^version`, whether it is written on one line
 /// or as a map with `version:` (inline or over several lines). It reads
 /// the YAML and replaces only the text of each constraint, so comments,
-/// quoting elsewhere and line endings stay as they were. A package from
-/// `git:`, `path:` or an SDK, or one given through an alias, is listed in
-/// `local` and left alone, and so is `dependency_overrides`. A pubspec
-/// that is not valid YAML comes back as it was.
+/// quoting elsewhere and line endings stay as they were. What it cannot
+/// change safely is listed in `local` and left alone: a package from
+/// `git:`, `path:` or an SDK, a node shared through an anchor and an
+/// alias, a block scalar, and `dependency_overrides`. A package without a
+/// constraint (`daravel:`) keeps none, and a pubspec that is not valid
+/// YAML comes back as it was.
 ConstraintRewrite rewriteConstraints(String pubspec, String version) {
   final updated = <String>[];
   final local = <String>[];
+  // A byte order mark is not part of the YAML: spans count from after it.
+  final bom = pubspec.startsWith('﻿') ? 1 : 0;
   final YamlNode root;
   try {
-    root = loadYamlNode(pubspec);
+    root = loadYamlNode(pubspec.substring(bom));
   } on YamlException {
     return (pubspec: pubspec, updated: updated, local: local);
   }
+  // A node reached twice is written once and shared through an alias:
+  // changing its text would change every place that uses it.
+  final seen = Set<YamlNode>.identity();
+  final shared = Set<YamlNode>.identity();
+  void walk(YamlNode node) {
+    if (!seen.add(node)) {
+      shared.add(node);
+      return;
+    }
+    if (node is YamlMap) {
+      for (final MapEntry(:key, :value) in node.nodes.entries) {
+        walk(key as YamlNode);
+        walk(value);
+      }
+    } else if (node is YamlList) {
+      node.nodes.forEach(walk);
+    }
+  }
+
+  walk(root);
   final edits = <({int start, int end})>[];
   if (root is YamlMap) {
     for (final section in const ['dependencies', 'dev_dependencies']) {
       final dependencies = root.nodes[section];
-      if (dependencies is! YamlMap) {
+      if (dependencies is! YamlMap || shared.contains(dependencies)) {
         continue;
       }
       for (final MapEntry(:key, :value) in dependencies.nodes.entries) {
@@ -154,17 +178,10 @@ ConstraintRewrite rewriteConstraints(String pubspec, String version) {
         if (name is! String || !daravelPackages.contains(name)) {
           continue;
         }
-        // An alias gives the node written at its anchor, before the key:
-        // replacing its text would change the anchor.
-        if (value.span.start.offset < key.span.end.offset) {
-          local.add(name);
-          continue;
-        }
-        YamlNode? constraint;
-        if (value is YamlScalar) {
-          constraint = value.value == null ? null : value;
-        } else if (value is YamlMap) {
-          if (value.containsKey('path') ||
+        YamlNode? constraint = value;
+        if (value is YamlMap) {
+          if (shared.contains(value) ||
+              value.containsKey('path') ||
               value.containsKey('git') ||
               value.containsKey('sdk')) {
             local.add(name);
@@ -172,13 +189,20 @@ ConstraintRewrite rewriteConstraints(String pubspec, String version) {
           }
           constraint = value.nodes['version'];
         }
-        if (constraint is YamlScalar) {
-          edits.add((
-            start: constraint.span.start.offset,
-            end: constraint.span.end.offset,
-          ));
-          updated.add(name);
+        if (constraint is! YamlScalar || constraint.value == null) {
+          continue;
         }
+        if (shared.contains(constraint) ||
+            constraint.style == ScalarStyle.LITERAL ||
+            constraint.style == ScalarStyle.FOLDED) {
+          local.add(name);
+          continue;
+        }
+        edits.add((
+          start: bom + constraint.span.start.offset,
+          end: bom + constraint.span.end.offset,
+        ));
+        updated.add(name);
       }
     }
   }
@@ -267,11 +291,13 @@ final class UpgradeCommand extends Command<int> {
       return 0;
     }
 
-    final original = pubspecFile.readAsStringSync();
+    // The bytes as they were, to put back exactly if pub fails.
+    final originalBytes = pubspecFile.readAsBytesSync();
+    final original = utf8.decode(originalBytes);
     final rewrite = rewriteConstraints(original, target);
     if (rewrite.local.isNotEmpty) {
       stdout.writeln(
-        'From git, a path or an alias, not changed: '
+        'Not changed (git, a path, an alias or a block scalar): '
         '${rewrite.local.join(', ')}.',
       );
     }
@@ -329,7 +355,7 @@ final class UpgradeCommand extends Command<int> {
       final code = await _dart(['pub', 'upgrade'], workingDirectory: root);
       if (code != 0) {
         // Leave the project as it was, not half moved.
-        pubspecFile.writeAsStringSync(original);
+        pubspecFile.writeAsBytesSync(originalBytes);
         if (lock != null && lockText != null) {
           lock.writeAsStringSync(lockText);
         }

@@ -9,7 +9,7 @@
 
 ### Fixed
 
-- `Env.duration` refuses a number too large for a duration with an `EnvException` naming the variable (it threw a bare `FormatException`, or overflowed into a wrong duration), and `dartisan doctor` reports server settings and an `APP_PROCESSES` that do not parse as an error instead of stopping (the other process settings with `--production`), and still runs the checks that do not need them.
+- `Env.duration` refuses a number too large for a duration with an `EnvException` naming the variable (it threw a bare `FormatException`, or overflowed into a wrong duration), and `dartisan doctor` reports server and process settings that `serve` cannot parse as an error, where it checks them, instead of stopping, and still runs the checks that do not need them.
 
 ### Upgrade notes
 
