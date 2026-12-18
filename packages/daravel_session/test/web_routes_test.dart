@@ -64,7 +64,20 @@ void main() {
   late TestClient client;
   final runs = <String, int>{};
 
-  void routes(Router router) {
+  /// Routes that name nothing of the web group: left to decide, they are
+  /// mounted in it.
+  void unnamed(Router router) {
+    router.get('/bare', (request) => {'id': request.session.id});
+    router.post('/bare', (_) => {'ok': true});
+    router.post('/hooks/pay', (_) => {'ok': true}).withoutMiddleware(const [
+      'csrf',
+    ]);
+    router.ws('/live-web', (socket, request) {});
+    router.ws('/live', (socket, request) {}).withoutMiddleware(const ['web']);
+  }
+
+  /// Routes that name the group or its middleware themselves.
+  void named(Router router) {
     // A session middleware of the route's own, inside the group's.
     router.get('/own/direct', _visit).middleware([
       StartSessionMiddleware(lottery: Random(1)),
@@ -84,17 +97,10 @@ void main() {
     router.post('/own/hook', (_) => {'ok': true}).middleware([
       VerifyCsrfTokenMiddleware(except: const ['own/hook']),
     ]);
-    router.get('/bare', (request) => {'id': request.session.id});
-    router.post('/bare', (_) => {'ok': true});
-    router.post('/hooks/pay', (_) => {'ok': true}).withoutMiddleware(const [
-      'csrf',
-    ]);
     router.group((r) {
       r.get('/wrapped', (request) => {'id': request.session.id});
       r.post('/wrapped', (_) => {'ok': true});
     }, middleware: const ['web']);
-    router.ws('/live-web', (socket, request) {});
-    router.ws('/live', (socket, request) {}).withoutMiddleware(const ['web']);
     router.post('/members', (_) => {'ok': true}).middleware(const [
       'encrypt_cookies',
       'session',
@@ -102,7 +108,14 @@ void main() {
     ]);
   }
 
-  Future<void> boot({List<Object>? webMiddleware, bool count = false}) async {
+  /// Boots the application with the [unnamed] routes, and the [named] ones
+  /// unless [onlyUnnamed]. [webMiddleware] is the group by default, as the
+  /// named routes name it themselves; `null` lets withRouting decide.
+  Future<void> boot({
+    List<Object>? webMiddleware = const ['web'],
+    bool count = false,
+    bool onlyUnnamed = false,
+  }) async {
     var builder = Application.configure(basePath: base.path)
         .withEnv({
           'APP_ENV': 'testing',
@@ -138,7 +151,15 @@ void main() {
       );
     }
     app = builder
-        .withRouting(web: routes, webMiddleware: webMiddleware)
+        .withRouting(
+          web: (router) {
+            unnamed(router);
+            if (!onlyUnnamed) {
+              named(router);
+            }
+          },
+          webMiddleware: webMiddleware,
+        )
         .create();
     await app.boot();
     client = TestClient(app);
@@ -175,7 +196,7 @@ void main() {
 
   group('withRouting(web:) with withSession()', () {
     test('a web route has the session without naming the group', () async {
-      await boot();
+      await boot(webMiddleware: null, onlyUnnamed: true);
       final response = await client.get('/bare');
       response.assertOk();
       expect(Session.isValidId(response.jsonMap['id'] as String), isTrue);
@@ -184,7 +205,7 @@ void main() {
     });
 
     test('a POST without the token is refused, with it passes', () async {
-      await boot();
+      await boot(webMiddleware: null, onlyUnnamed: true);
       final (cookie, token) = await page('/bare');
       final refused = await client.post(
         '/bare',
@@ -203,7 +224,7 @@ void main() {
     test(
       'withoutMiddleware([csrf]) takes a webhook out of the check',
       () async {
-        await boot();
+        await boot(webMiddleware: null, onlyUnnamed: true);
         (await client.post('/hooks/pay', json: {})).assertOk();
       },
     );
@@ -259,7 +280,7 @@ void main() {
 
     test('a browser() client posts once a GET gave it the XSRF-TOKEN '
         'cookie', () async {
-      await boot();
+      await boot(webMiddleware: null, onlyUnnamed: true);
       final browser = client.browser();
       expect((await browser.post('/bare', json: {})).status, 419);
       (await browser.get('/bare')).assertOk();
@@ -267,7 +288,7 @@ void main() {
     });
 
     test('a WebSocket route runs the group unless it leaves it out', () async {
-      await boot();
+      await boot(webMiddleware: null, onlyUnnamed: true);
       // A request that is no upgrade answers 426 after the middleware.
       final inGroup = await client.get('/live-web');
       expect(inGroup.status, 426);
@@ -312,6 +333,16 @@ void main() {
         'group\'s checks first', () async {
       await boot();
       expect((await client.post('/own/hook', json: {})).status, 419);
+    });
+
+    test('left to decide, routes that name the group or its middleware '
+        'themselves keep it to those routes, as on 1.28', () async {
+      await boot(webMiddleware: null);
+      final post = await client.post('/bare', json: {});
+      post.assertOk();
+      expect(post.headers.all('set-cookie'), isEmpty);
+      expect((await client.post('/wrapped', json: {})).status, 419);
+      expect((await client.post('/members', json: {})).status, 419);
     });
 
     test('webMiddleware: const [] keeps web routes out of it', () async {

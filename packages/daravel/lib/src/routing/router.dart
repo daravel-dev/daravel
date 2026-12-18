@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:meta/meta.dart' show internal;
+
 import '../database/column_values.dart';
 import '../database/database_manager.dart';
 import '../database/orm/model.dart';
@@ -224,6 +226,7 @@ final class Router {
   /// Registers [handler] for the given [methods].
   RouteEntry match(List<String> methods, String path, Handler handler) {
     _ensureNotCompiled();
+    RouteEntry.refuseWhileDeciding('A route was registered');
     final attributes = _current;
     final entry = RouteEntry(
       methods: methods
@@ -252,6 +255,7 @@ final class Router {
   /// Registers the route used when nothing else matches a `GET` request.
   RouteEntry fallback(Handler handler) {
     _ensureNotCompiled();
+    RouteEntry.refuseWhileDeciding('A fallback route was registered');
     final entry = RouteEntry(
       methods: const <String>['GET', 'HEAD'],
       path: '/{fallbackPlaceholder*}',
@@ -572,6 +576,26 @@ final class Router {
   /// route names are unique. Optional parameters are expanded into one tree
   /// entry per prefix (`/posts/{id?}` → `/posts` and `/posts/{id}`).
   void compile(MiddlewareRegistry registry) {
+    try {
+      _compile(registry);
+    } on Object {
+      // The routes it did not reach keep nothing of this attempt (what
+      // withRouting(web:) expanded) for the next.
+      forgetExpansions();
+      rethrow;
+    }
+  }
+
+  /// Drops what `withRouting(web:)` expanded on every route for its
+  /// decision: the decision or the compile failed.
+  @internal
+  void forgetExpansions() {
+    for (final route in [..._routes, ?_fallback]) {
+      route.forgetExpansion();
+    }
+  }
+
+  void _compile(MiddlewareRegistry registry) {
     _trees.clear();
     final names = <String>{};
     // A leaf tries its routes in order: the more specific goes first, as a
