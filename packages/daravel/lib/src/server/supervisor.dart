@@ -151,6 +151,10 @@ final class _WorkerSpawn {
 final class _Worker {
   _Worker(this.index);
 
+  /// Between `Isolate.spawn` and its answer: no isolate yet, and stop()
+  /// waits for it.
+  bool spawning = false;
+
   final int index;
   Isolate? isolate;
   SendPort? control;
@@ -179,6 +183,8 @@ final class Supervisor {
     Logger? logger,
     Coordinator? coordinator,
     this.maxCrashesPerMinute = 5,
+    this.ownsCoordinator = true,
+    this.onStopping,
   }) : logger = logger ?? Logger(),
        coordinator = coordinator ?? createStandardCoordinator();
 
@@ -193,6 +199,16 @@ final class Supervisor {
 
   /// Shares process-wide state between workers.
   final Coordinator coordinator;
+
+  /// Whether [done] closes [coordinator]. `false` when its creator still
+  /// needs it once the workers are gone, and closes it itself
+  /// (`Application.serveWith`, whose embedded workers use it until they
+  /// have stopped).
+  final bool ownsCoordinator;
+
+  /// Called once, when [stop] starts (a signal, a crash loop, a failed
+  /// start, a caller), before the workers are asked to drain.
+  final void Function()? onStopping;
 
   /// Crash-loop threshold: when this many workers have exited unexpectedly
   /// within a minute (the fifth exit by default), the supervisor shuts
@@ -258,6 +274,9 @@ final class Supervisor {
       final (error, stackTrace) = failures.first;
       Error.throwWithStackTrace(error, stackTrace);
     }
+    if (_stopping) {
+      return;
+    }
     logger.info(
       'Daravel supervisor: ${options.isolates} workers listening on '
       'http://${options.host}:${ports.isEmpty ? options.port : ports.first}',
@@ -282,20 +301,51 @@ final class Supervisor {
     final errorPort = ReceivePort();
     worker.exitPort = exitPort;
     worker.errorPort = errorPort;
-    final isolate = await Isolate.spawn<_WorkerSpawn>(
-      _workerMain,
-      _WorkerSpawn(
-        index: worker.index,
-        factory: factory,
-        options: options,
-        coordinator: _coordinatorPort,
-        supervisor: _inbox.sendPort,
-      ),
-      debugName: 'daravel-worker-${worker.index}',
-      onExit: exitPort.sendPort,
-      onError: errorPort.sendPort,
-      errorsAreFatal: true,
-    );
+    // Paused until it is tracked: a stop() while it is being spawned
+    // kills it before it runs, as nothing would drain it.
+    worker.spawning = true;
+    final Isolate isolate;
+    try {
+      isolate = await Isolate.spawn<_WorkerSpawn>(
+        _workerMain,
+        _WorkerSpawn(
+          index: worker.index,
+          factory: factory,
+          options: options,
+          coordinator: _coordinatorPort,
+          supervisor: _inbox.sendPort,
+        ),
+        debugName: 'daravel-worker-${worker.index}',
+        onExit: exitPort.sendPort,
+        onError: errorPort.sendPort,
+        errorsAreFatal: true,
+        paused: true,
+      );
+    } on Object {
+      worker.spawning = false;
+      exitPort.close();
+      errorPort.close();
+      if (_stopping) {
+        _checkAllStopped();
+      }
+      rethrow;
+    }
+    worker.spawning = false;
+    if (_stopping) {
+      _ready.remove(worker.index);
+      exitPort.close();
+      errorPort.close();
+      worker.exitPort = null;
+      worker.errorPort = null;
+      isolate.kill(priority: Isolate.immediate);
+      worker.replaced?.complete(false);
+      worker.replaced = null;
+      logger.debug(
+        'Worker ${worker.index} spawned after the stop; killed before it ran.',
+      );
+      _checkAllStopped();
+      return;
+    }
     worker.isolate = isolate;
     errorPort.listen((Object? message) {
       if (message is List<Object?> && message.length == 2) {
@@ -309,6 +359,7 @@ final class Supervisor {
       }
     });
     exitPort.listen((_) => _onWorkerExit(worker));
+    isolate.resume(isolate.pauseCapability!);
     try {
       await ready.future.timeout(options.readyTimeout);
     } on Object catch (error) {
@@ -326,6 +377,10 @@ final class Supervisor {
       worker.errorPort = null;
       worker.isolate = null;
       isolate.kill(priority: Isolate.immediate);
+      if (_stopping) {
+        // Its exit is not reported: the stop must not wait for it.
+        _checkAllStopped();
+      }
       if (error is TimeoutException) {
         throw StateError(
           'Worker ${worker.index} did not become ready within '
@@ -399,6 +454,9 @@ final class Supervisor {
       StateError('Worker ${worker.index} exited before it was ready.'),
     );
     if (_stopping) {
+      // No replacement comes: a rolling restart waiting for one ends.
+      worker.replaced?.complete(false);
+      worker.replaced = null;
       _checkAllStopped();
       return;
     }
@@ -597,12 +655,21 @@ final class Supervisor {
     return result;
   }
 
+  /// Whether a stop has begun (also one that came while [start] ran).
+  @internal
+  bool get stopping => _stopping;
+
   /// Drains every worker (graceful) and completes [done].
   Future<void> stop() async {
     if (_stopping) {
       return done;
     }
     _stopping = true;
+    try {
+      onStopping?.call();
+    } on Object catch (error, stackTrace) {
+      logger.error('onStopping failed', error: error, stackTrace: stackTrace);
+    }
     for (final subscription in _signals) {
       await subscription.cancel();
     }
@@ -631,7 +698,7 @@ final class Supervisor {
   }
 
   void _checkAllStopped() {
-    if (_workers.every((w) => w.isolate == null)) {
+    if (_workers.every((w) => w.isolate == null && !w.spawning)) {
       _finish();
     }
   }
@@ -641,7 +708,9 @@ final class Supervisor {
       return;
     }
     _inbox.close();
-    coordinator.close();
+    if (ownsCoordinator) {
+      coordinator.close();
+    }
     _done.complete();
   }
 

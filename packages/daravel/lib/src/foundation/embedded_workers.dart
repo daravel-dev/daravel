@@ -31,13 +31,28 @@ final class EmbeddedWorkers {
   /// server.
   EmbeddedWorkers(
     this.factory, {
-    required this.roles,
-    this.custom = const <String>[],
+    required List<EmbeddedRole> roles,
+    List<String> custom = const <String>[],
     required this.logger,
     this.commandRunner,
     this.coordinator,
     this.crashDelay = defaultCrashDelay,
-  });
+  }) : roles = List.unmodifiable(roles),
+       custom = List.unmodifiable(custom) {
+    // Each isolate is known by its name: a second one would be neither
+    // stopped nor waited for.
+    final names = <String>{};
+    for (final role in roles) {
+      if (!names.add(role.name)) {
+        throw ArgumentError.value(role, 'roles', 'is listed twice');
+      }
+    }
+    for (final name in custom) {
+      if (!names.add(name)) {
+        throw ArgumentError.value(name, 'custom', 'is listed twice');
+      }
+    }
+  }
 
   /// Builds each role's application.
   final ApplicationFactory factory;
@@ -68,7 +83,29 @@ final class EmbeddedWorkers {
 
   final Map<String, _EmbeddedIsolate> _running = {};
   final Map<String, List<DateTime>> _crashes = {};
+  // Isolates being spawned (settled futures, made in the spawning zone, so
+  // a stop from another zone hears of them too), and respawns waiting for
+  // their delay: stop() waits for the first, within its timeout, and
+  // cancels the second.
+  final Map<String, Future<void>> _spawning = {};
+
+  /// For tests: awaited once an isolate is spawned, before it is known or
+  /// runs, so a test can end a spawn after [stop] gave up waiting.
+  @internal
+  Future<void> Function(String name)? spawned;
+  final Set<Timer> _respawns = {};
   bool _stopping = false;
+  // Once stop() has taken its list, an isolate whose spawn ends is killed
+  // at once: nothing would stop or wait for it.
+  bool _late = false;
+  // stop()'s clock and timeout: an isolate whose spawn ends past it is
+  // killed, also before the timeout's timer has run.
+  Stopwatch? _stopClock;
+  Duration _stopBudget = Duration.zero;
+  bool get _pastDeadline => switch (_stopClock) {
+    final clock? => clock.elapsed >= _stopBudget,
+    null => false,
+  };
 
   /// Crashes in a minute beyond which a role is started only once a minute.
   static const int maxCrashesPerMinute = 5;
@@ -100,7 +137,24 @@ final class EmbeddedWorkers {
     }
   }
 
-  Future<void> _spawn(String name, EmbeddedRole? role) async {
+  Future<void> _spawn(String name, EmbeddedRole? role) {
+    if (_stopping) {
+      return Future.value();
+    }
+    final spawning = _spawnIsolate(name, role);
+    final settled = spawning.then<void>((_) {}, onError: (Object _) {});
+    _spawning[name] = settled;
+    unawaited(
+      settled.whenComplete(() {
+        if (identical(_spawning[name], settled)) {
+          _spawning.remove(name);
+        }
+      }),
+    );
+    return spawning;
+  }
+
+  Future<void> _spawnIsolate(String name, EmbeddedRole? role) async {
     // One port for the isolate's messages and its exit: they arrive in the
     // order they were sent, so the outcome is known when the exit is.
     final control = ReceivePort();
@@ -118,10 +172,13 @@ final class EmbeddedWorkers {
         ),
         onExit: control.sendPort,
         debugName: 'daravel-$name',
+        // Runs once it is known, or never: one whose spawn ends after a
+        // stop gave up waiting is killed before it runs any code.
+        paused: true,
       );
-    } on ArgumentError catch (error) {
-      if (commandRunner == null) {
-        control.close();
+    } on Object catch (error) {
+      control.close();
+      if (error is! ArgumentError || commandRunner == null) {
         rethrow;
       }
       // The CLI's command runner could not be sent to the isolate.
@@ -130,9 +187,21 @@ final class EmbeddedWorkers {
         '$error',
       );
       commandRunner = null;
-      control.close();
-      return _spawn(name, role);
+      if (_stopping) {
+        return;
+      }
+      return _spawnIsolate(name, role);
     }
+    await spawned?.call(name);
+    if (_late || _pastDeadline) {
+      isolate.kill(priority: Isolate.immediate);
+      control.close();
+      logger.debug(
+        'Embedded $name isolate spawned after the stop; killed before it ran.',
+      );
+      return;
+    }
+    final resume = isolate.pauseCapability!;
     final inbox = Completer<SendPort>();
     // Until the isolate says otherwise (it ended on its own), an exit is a
     // crash: an isolate killed by an error sends nothing.
@@ -155,6 +224,7 @@ final class EmbeddedWorkers {
       }
     });
     _running[name] = _EmbeddedIsolate(isolate, inbox.future, done.future);
+    isolate.resume(resume);
     logger.info('Embedded $name isolate started.');
   }
 
@@ -184,27 +254,78 @@ final class EmbeddedWorkers {
           : 'Embedded $name isolate crashed; starting it again in '
                 '${delay.inSeconds}s.',
     );
-    Timer(delay, () {
-      if (!_stopping) {
-        unawaited(_spawn(name, role));
-      }
+    late final Timer respawn;
+    respawn = Timer(delay, () {
+      _respawns.remove(respawn);
+      unawaited(_spawn(name, role));
     });
+    _respawns.add(respawn);
   }
 
   /// Asks every isolate to stop after its current job or tick (the
-  /// scheduler waits up to three quarters of [timeout] for its running
-  /// tasks); kills the ones still running after [timeout].
-  Future<void> stop({Duration timeout = const Duration(seconds: 30)}) async {
+  /// scheduler waits up to three quarters of the time left for its running
+  /// tasks), and kills the ones still running [timeout] after the call: one
+  /// budget, also for an isolate still being spawned.
+  ///
+  /// A second call waits for the first one's stop, with its timeout; a
+  /// failure reaches the first caller only.
+  Future<void> stop({Duration timeout = const Duration(seconds: 30)}) {
+    if (_stopped case final stopping?) {
+      return stopping;
+    }
+    final first = _stop(timeout);
+    // Never completes with an error: a caller in another error zone would
+    // not hear of it and wait forever.
+    _stopped = first.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    return first;
+  }
+
+  Future<void>? _stopped;
+
+  Future<void> _stop(Duration timeout) async {
     _stopping = true;
-    final running = _running.values.toList();
-    for (final embedded in running) {
+    for (final respawn in _respawns) {
+      respawn.cancel();
+    }
+    _respawns.clear();
+    final clock = _stopClock = Stopwatch()..start();
+    _stopBudget = timeout;
+    Duration left() {
+      final rest = timeout - clock.elapsed;
+      return rest.isNegative ? Duration.zero : rest;
+    }
+
+    Future<void> stopOne(_EmbeddedIsolate embedded) async {
+      // One that ended before it sent its port needs no message.
+      final inbox = await Future.any<SendPort?>([
+        embedded.inbox,
+        embedded.done.then((_) => null),
+      ]);
       // Three quarters of the time left, for the scheduler to wait on the
       // tasks under way and release their locks before it is killed.
-      (await embedded.inbox).send(timeout.inMilliseconds * 3 ~/ 4);
+      inbox?.send(left().inMilliseconds * 3 ~/ 4);
+      await embedded.done;
     }
-    await Future.wait(running.map((e) => e.done)).timeout(
-      timeout,
+
+    // The running ones are asked at once; one still being spawned as soon
+    // as it runs, within the same timeout.
+    // A spawn that has just ended can still be listed as spawning: it is
+    // asked once, as a running one.
+    final running = Map.of(_running);
+    final spawning = Map.of(_spawning);
+    await Future.wait<void>([
+      for (final embedded in running.values) stopOne(embedded),
+      for (final MapEntry(key: name, value: spawn) in spawning.entries)
+        if (!running.containsKey(name))
+          spawn.then<void>((_) async {
+            if (_running[name] case final embedded?) {
+              await stopOne(embedded);
+            }
+          }),
+    ]).timeout(
+      left(),
       onTimeout: () {
+        _late = true;
         for (final embedded in _running.values) {
           logger.warning('Embedded isolate did not stop in time; killing it.');
           embedded.isolate.kill(priority: Isolate.immediate);
@@ -212,6 +333,7 @@ final class EmbeddedWorkers {
         return const <void>[];
       },
     );
+    _late = true;
   }
 }
 

@@ -1,4 +1,4 @@
-<!-- source: upgrading.md sha256:dc210ef1dcf6 -->
+<!-- source: upgrading.md sha256:33b38c2eeef7 -->
 # Upgrade ke 1.29
 
 Halaman ini untuk aplikasi yang berjalan di Daravel 1.28.x dan akan pindah
@@ -485,9 +485,9 @@ an application sees" ([Versioning](releases.md#versioning)).
   server berakhir 250 ms setelah sinyal, apa pun yang sedang ditangani.
   Jaga agar grace period dari yang menghentikan server lebih panjang dari
   timeout itu, atau turunkan timeout-nya: `docker stop` dan Docker Compose
-  menunggu 10 detik, Kubernetes 30 detik. Dengan embedded worker
-  (`serve --embed-queue`, `--embed-scheduler`, `--embed-worker`) sediakan
-  dua kali timeout itu
+  menunggu 10 detik, Kubernetes 30 detik. Embedded worker
+  (`serve --embed-queue`, `--embed-scheduler`, `--embed-worker`) berhenti
+  dalam waktu yang sama, selagi request diselesaikan
   ([Graceful shutdown](operations.md#graceful-shutdown)).
 - Dengan lebih dari satu isolate, `HTTP_MAX_HEADER_BYTES`,
   `HTTP_MAX_HEADER_LINE_BYTES`, dan `HTTP_MAX_HEADERS` sekarang diterapkan;

@@ -97,6 +97,12 @@ tests, the supervisor's with several), so workers call it with
 `WorkerAwareService` hears when a worker isolate exits, and
 `dartisan coordinator:stats` lists it.
 
+A `Supervisor` built by hand closes its coordinator once its workers have
+stopped. `ownsCoordinator: false` leaves that to whoever created it and
+still needs it (`serveWith` closes it after the embedded workers), and
+`onStopping` is called once when a stop begins (a signal, a crash loop, a
+failed start or a caller).
+
 ## Database connections
 
 Every isolate opens its own pool of `DB_POOL_SIZE` connections (10 by
@@ -321,8 +327,9 @@ requests finish within `SHUTDOWN_TIMEOUT` (30 s by default). Under a
 supervisor every worker drains, and a worker still running two seconds
 after that is killed.
 
-The process ends when the last request in flight has been answered. That
-can take all of `SHUTDOWN_TIMEOUT`, whatever `HTTP_REQUEST_TIMEOUT` says:
+The HTTP server stops when the last request in flight has been answered,
+and the process ends once the embedded workers (below) have stopped too.
+That can take all of `SHUTDOWN_TIMEOUT`, whatever `HTTP_REQUEST_TIMEOUT` says:
 one client that does not read its response is enough. Give the
 orchestrator's grace period more than `SHUTDOWN_TIMEOUT`, and under a
 supervisor two seconds on top:
@@ -336,8 +343,18 @@ supervisor two seconds on top:
 - With systemd, keep `TimeoutStopSec` above it.
 
 Embedded workers (`serve --embed-queue`, `--embed-scheduler`,
-`--embed-worker`) stop after the HTTP server has, each within
-`SHUTDOWN_TIMEOUT` again: allow twice the timeout there.
+`--embed-worker`) are asked to stop when the server starts draining (on
+the signal, on a stop the application asks for, or when a supervisor
+gives up after a crash loop), while it answers the requests in flight,
+and get the same `SHUTDOWN_TIMEOUT`: a queue worker finishes the job it
+runs, and one still running when the timeout ends is killed. The process
+ends once both are done, which can be after the last response, so the
+grace period above `SHUTDOWN_TIMEOUT` covers them too. A job that a
+request dispatches while the server drains may stay in the queue until a
+worker takes it (another process's, or this one's once it runs again).
+Under a supervisor, `Application.restart` replaces the HTTP worker that
+asked and leaves the embedded workers running. On Windows, a parent started with
+`APP_PROCESSES` ends its child processes at once, without this drain.
 
 ## Laravel equivalents
 

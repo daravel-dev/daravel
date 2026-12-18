@@ -1438,6 +1438,12 @@ final class ServerEngine {
       // it: see _handle.
       wrap: RequestFramingSocket.new,
     );
+    if (_stopping) {
+      // stop() came while the port was being bound and has drained what
+      // there was: nothing listens.
+      await socket.close();
+      return;
+    }
     _socket = socket;
     final server = HttpServer.listenOn(socket);
     server.idleTimeout = options.idleTimeout;
@@ -1823,7 +1829,7 @@ final class ServerEngine {
     // [done] is completed here and nowhere else once a stop has begun (the
     // listener's end no longer does it), so also when a step below throws.
     try {
-      app.markDraining();
+      app.serverStopping();
       _lagTimer?.cancel();
       _lagTimer = null;
       if (_controller case final controller?) {

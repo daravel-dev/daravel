@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/operations.md`.
 const String pageIdOperations =
-    r'''<!-- source: operations.md sha256:f723ad9b9ceb -->
+    r'''<!-- source: operations.md sha256:9906f6567cb4 -->
 # Operasional
 
 Menjalankan Daravel di bawah trafik nyata: berapa isolate, berapa koneksi
@@ -104,6 +104,12 @@ sehingga worker memanggilnya dengan
 `App.make<CoordinatorChannel>().call(name, op, args)`; sebuah
 `WorkerAwareService` diberi tahu saat worker isolate keluar, dan
 `dartisan coordinator:stats` menampilkannya.
+
+`Supervisor` yang dibuat sendiri menutup coordinator-nya setelah
+worker-workernya berhenti. `ownsCoordinator: false` menyerahkannya kepada
+pembuatnya yang masih membutuhkannya (`serveWith` menutupnya setelah
+embedded worker), dan `onStopping` dipanggil sekali saat stop dimulai
+(sinyal, crash loop, start yang gagal, atau pemanggil).
 
 ## Koneksi database
 
@@ -339,7 +345,8 @@ ulang ke tempat lain, dan request yang sedang berjalan selesai dalam
 melakukan drain, dan worker yang masih berjalan dua detik setelah itu
 dihentikan paksa.
 
-Proses berakhir setelah request terakhir yang sedang berjalan dijawab. Itu
+Server HTTP berhenti setelah request terakhir yang sedang berjalan dijawab,
+dan proses berakhir setelah embedded worker (di bawah) juga berhenti. Itu
 bisa memakan seluruh `SHUTDOWN_TIMEOUT`, berapa pun `HTTP_REQUEST_TIMEOUT`:
 satu client yang tidak membaca responsnya sudah cukup. Beri masa tenggang
 orchestrator lebih lama daripada `SHUTDOWN_TIMEOUT`, dan di bawah supervisor
@@ -356,8 +363,20 @@ tambah dua detik:
 - Dengan systemd, jaga `TimeoutStopSec` tetap di atasnya.
 
 Embedded worker (`serve --embed-queue`, `--embed-scheduler`,
-`--embed-worker`) berhenti setelah server HTTP berhenti, masing-masing
-dalam `SHUTDOWN_TIMEOUT` lagi: sediakan dua kali timeout di sana.
+`--embed-worker`) diminta berhenti begitu server mulai drain (saat sinyal
+datang, saat aplikasi meminta berhenti, atau saat supervisor menyerah
+setelah crash loop), selagi server menjawab request yang sedang berjalan,
+dan mendapat `SHUTDOWN_TIMEOUT` yang sama: queue worker menyelesaikan job
+yang sedang berjalan, dan worker yang masih berjalan saat timeout habis
+dimatikan. Proses berakhir setelah keduanya selesai, yang bisa terjadi
+setelah respons terakhir, jadi grace period di atas `SHUTDOWN_TIMEOUT` juga
+mencakup mereka. Job yang di-dispatch sebuah request selama server drain
+bisa tetap di queue sampai diambil worker (milik proses lain, atau milik
+proses ini begitu berjalan lagi). Di bawah supervisor, `Application.restart`
+mengganti worker HTTP yang memintanya dan membiarkan embedded worker tetap
+berjalan. Di Windows, parent
+yang dijalankan dengan `APP_PROCESSES` langsung mengakhiri child
+process-nya, tanpa drain ini.
 
 ## Padanan Laravel
 

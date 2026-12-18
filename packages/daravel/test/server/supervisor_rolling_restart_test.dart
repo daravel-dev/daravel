@@ -131,6 +131,21 @@ void main() {
     return supervisor;
   }
 
+  test('a stop during a rolling restart ends the restart with it', () async {
+    final supervisor = await supervised(2);
+    supervisor.debugBeforeDrain = (index) {
+      if (index == 0) {
+        unawaited(supervisor.stop());
+      }
+    };
+    // Not the 60 s ready timeout of a replacement that never comes.
+    final result = await supervisor.rollingRestart().timeout(
+      const Duration(seconds: 20),
+    );
+    expect(result.completed, isFalse);
+    await supervisor.done;
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
   test(
     'workers restart one at a time: every request on the way is answered',
     () async {

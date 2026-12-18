@@ -1901,56 +1901,112 @@ final class Application {
         ),
       );
     }
-    final embedded = roles.isEmpty && options.embedWorkers.isEmpty
-        ? null
-        : EmbeddedWorkers(
-            factory,
-            roles: roles,
-            custom: options.embedWorkers,
-            logger: probe.logger,
-            commandRunner: commandRunner,
-            coordinator: coordinator?.listen(),
-          );
-    await embedded?.start();
-    // A child of APP_PROCESSES: drain and stop when the parent goes away.
+    // The embedded workers stop when the server starts draining (a stop
+    // signal, a stop the application asks for, the parent of an
+    // APP_PROCESSES child going away, a supervisor's crash loop), in the
+    // same SHUTDOWN_TIMEOUT as the requests in flight, so a process
+    // manager's grace period above the timeout is enough. Once asked, the
+    // same stop is awaited again when serving has ended.
+    EmbeddedWorkers? embedded;
+    Future<void>? embeddedStopped;
+    Future<void> stopEmbedded() => embeddedStopped ??=
+        embedded?.stop(timeout: options.shutdownTimeout) ?? Future.value();
     Supervisor? supervisor;
-    final stopWatchingParent = watchSupervisorParent(
-      Platform.environment,
-      () async {
-        probe.logger.warning('Parent process is gone; stopping.');
-        await (supervisor?.stop() ?? probe._engine?.stop() ?? Future.value())
-            .timeout(options.shutdownTimeout, onTimeout: () {});
-        exit(0);
-      },
-    );
+    Future<void> Function()? stopWatchingParent;
+    // The probe is shut down once, whichever way serving ends; serve()
+    // closes it itself.
+    Future<void>? probeShutDown;
+    Future<void> shutDownProbe() => probeShutDown ??= probe.shutdown();
+    // Set at once when the parent of an APP_PROCESSES child is gone: the
+    // start goes no further.
+    var parentGone = false;
+    // Completes when serveWith has released everything, for the
+    // parent-gone path to exit only then.
+    final released = Completer<void>();
     try {
+      if (roles.isNotEmpty || options.embedWorkers.isNotEmpty) {
+        final workers = embedded = EmbeddedWorkers(
+          factory,
+          roles: roles,
+          custom: options.embedWorkers,
+          logger: probe.logger,
+          commandRunner: commandRunner,
+          coordinator: coordinator?.listen(),
+        );
+        if (options.isolates <= 1) {
+          // The server's stop, not a drain marked on its own
+          // (Application.markDraining changes readiness only).
+          probe._onServerStopping = () => unawaited(stopEmbedded());
+        }
+        await workers.start();
+      }
+      // A child of APP_PROCESSES: drain and stop when the parent goes away.
+      stopWatchingParent = watchSupervisorParent(
+        Platform.environment,
+        () async {
+          parentGone = true;
+          probe.logger.warning('Parent process is gone; stopping.');
+          // One SHUTDOWN_TIMEOUT for all of it: the server and the workers,
+          // then what serveWith releases; exit at its end in any case, so
+          // an orphan never lingers.
+          final clock = Stopwatch()..start();
+          Duration left() {
+            final rest = options.shutdownTimeout - clock.elapsed;
+            return rest.isNegative ? Duration.zero : rest;
+          }
+
+          await Future.wait<void>([
+            supervisor?.stop() ?? probe._engine?.stop() ?? Future<void>.value(),
+            stopEmbedded(),
+          ]).timeout(left(), onTimeout: () => const <void>[]);
+          await released.future.timeout(left(), onTimeout: () {});
+          exit(0);
+        },
+      );
+      if (parentGone) {
+        return 0;
+      }
       if (options.isolates <= 1) {
+        probeShutDown = Future<void>.value();
         await probe.serve(options: options);
         return 0;
       }
       final logger = probe.logger;
       final hooks = probe._builder._supervisorHooks;
       if (hooks.isEmpty) {
-        await probe.shutdown();
+        await shutDownProbe();
+      }
+      if (parentGone) {
+        return 0;
       }
       final started = supervisor = Supervisor(
         factory,
         options,
         logger: logger,
         coordinator: coordinator,
+        // The embedded workers still use it until they have stopped:
+        // closed below.
+        ownsCoordinator: false,
+        onStopping: embedded == null ? null : () => unawaited(stopEmbedded()),
       );
       if (hooks.isEmpty) {
         return await started.run();
       }
       try {
         await started.start();
+        if (started.stopping) {
+          // Stopped while it started (the parent went away): no hook.
+          await shutDownProbe();
+          await started.done;
+          return started.exitCode;
+        }
       } on Object {
         // The workers are gone already (start() stops them); the hooks'
         // application would otherwise stay booted, and a timer it holds
         // would keep the process running after the failure (#442). A
         // failing shutdown is logged: the start failure is what is thrown.
         try {
-          await probe.shutdown();
+          await shutDownProbe();
         } on Object catch (error, stackTrace) {
           logger.error(
             'Shutdown after the failed supervisor start failed',
@@ -1968,7 +2024,7 @@ final class Application {
       );
       if (stops.isEmpty) {
         // No hook kept anything running: no pool held for nothing.
-        await probe.shutdown();
+        await shutDownProbe();
         await started.done;
         return started.exitCode;
       }
@@ -1996,17 +2052,57 @@ final class Application {
           );
         }
       }
-      await probe.shutdown();
+      await shutDownProbe();
       return started.exitCode;
     } finally {
       // Serving has ended: the lifeline is not needed any more, and its
-      // stdin would keep this process running after the stop.
-      await stopWatchingParent();
-      await embedded?.stop(timeout: options.shutdownTimeout);
-      // With one isolate the embedded workers listened on the application's
-      // own coordinator; its port would keep the main isolate alive after
-      // the server stopped. (The supervisor closes its own coordinator.)
+      // stdin would keep this process running after the stop. Each step
+      // runs even when the one before it fails.
+      try {
+        await stopWatchingParent?.call();
+      } on Object catch (error, stackTrace) {
+        probe.logger.error(
+          'Stopping the parent process watch failed',
+          error: error,
+          stackTrace: stackTrace,
+        );
+      }
+      probe._onServerStopping = null;
+      // A supervisor still serving (a hook's cleanup failed above) stops
+      // before the coordinator it uses closes.
+      try {
+        await supervisor?.stop();
+      } on Object catch (error, stackTrace) {
+        probe.logger.error(
+          'Stopping the supervisor failed',
+          error: error,
+          stackTrace: stackTrace,
+        );
+      }
+      try {
+        await stopEmbedded();
+      } on Object catch (error, stackTrace) {
+        probe.logger.error(
+          'Stopping the embedded workers failed',
+          error: error,
+          stackTrace: stackTrace,
+        );
+      }
+      // A start that failed left the probe booted.
+      try {
+        await shutDownProbe();
+      } on Object catch (error, stackTrace) {
+        probe.logger.error(
+          'Shutting down the application failed',
+          error: error,
+          stackTrace: stackTrace,
+        );
+      }
+      // The embedded workers listened on it (the application's own with
+      // one isolate, whose port would keep the main isolate alive after the
+      // server stopped; the supervisor's, which leaves it open for them).
       coordinator?.close();
+      released.complete();
     }
   }
 
@@ -2080,11 +2176,39 @@ final class Application {
         : _reportPoolWaits(engine);
     try {
       await engine.start();
-      onStarted?.call(engine);
+      // Not when a stop came while the port was being bound: nothing
+      // listens, and a worker must not report itself ready.
+      if (engine.port != null) {
+        onStarted?.call(engine);
+      }
       await engine.done;
-    } finally {
+    } on Object {
+      // A start that fails (the port is taken) closes what boot opened, as
+      // a stop does; the failure is what is thrown. One that fails once
+      // bound (onStarted threw) stops the listener first.
       stopWatchingPools?.call();
+      try {
+        await engine.stop(force: true);
+      } on Object catch (error, stackTrace) {
+        logger.error(
+          'Stopping the server after a failed serve failed',
+          error: error,
+          stackTrace: stackTrace,
+        );
+      }
+      _engine = null;
+      try {
+        await _closeResources();
+      } on Object catch (error, stackTrace) {
+        logger.error(
+          'Closing the application after a failed serve failed',
+          error: error,
+          stackTrace: stackTrace,
+        );
+      }
+      rethrow;
     }
+    stopWatchingPools?.call();
     _engine = null;
     await _closeResources();
   }
@@ -2331,6 +2455,18 @@ final class Application {
     } else {
       await _closeResources();
     }
+  }
+
+  /// Called once a server serving this application starts to stop, after
+  /// [markDraining] (serveWith stops the embedded workers there).
+  void Function()? _onServerStopping;
+
+  /// Tells this application its server has started to stop: marks it
+  /// draining, then calls what serveWith registered. For the server.
+  @internal
+  void serverStopping() {
+    markDraining();
+    _onServerStopping?.call();
   }
 
   /// Marks the application as draining; `/up` answers `503` from now on.

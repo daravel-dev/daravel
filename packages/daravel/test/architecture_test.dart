@@ -511,6 +511,12 @@ const Map<String, String> _knownFutureFields = {
   'database/sqlite_driver.dart:_transactionQueue': 'a chain that never fails',
   'database/sqlite_driver.dart:_activeDone': 'completed with no error',
   'foundation/application.dart:_booting': 'boot, in one zone',
+  'foundation/embedded_workers.dart:_stopped':
+      'the first stop, completing without an error for later callers',
+  'foundation/embedded_workers.dart:_spawning':
+      'isolates being spawned: futures settled in the spawning zone, which '
+      'never fail, so stop() in another zone hears of them; each removed '
+      'when its spawn ends',
   'foundation/drain.dart:_completer': 'completed with no error',
   'foundation/embedded_workers.dart:inbox': 'per worker, one owner',
   'foundation/embedded_workers.dart:done': 'per worker, one owner',
