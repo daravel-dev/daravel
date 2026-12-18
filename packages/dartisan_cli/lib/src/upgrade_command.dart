@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:args/command_runner.dart';
+import 'package:daravel/daravel.dart' show Env, ServeOptions;
 
 import 'generator.dart' show ProjectPaths;
 
@@ -182,7 +183,7 @@ ConstraintRewrite rewriteConstraints(String pubspec, String version) {
 String? lockedVersion(String lock) => RegExp(
   r'^  daravel:\n(?:    .*\n)*?    version: "([^"]+)"',
   multiLine: true,
-).firstMatch(lock)?[1];
+).firstMatch(lock.replaceAll('\r\n', '\n'))?[1];
 
 /// `dartisan upgrade`: moves a project, and the global CLI, to a Daravel
 /// release (BLUEPRINT #12).
@@ -327,6 +328,28 @@ final class UpgradeCommand extends Command<int> {
         return code;
       }
     }
+    // The project is upgraded: what to check before a deploy is said even
+    // when the global CLI fails below. What pub resolved: ^target may
+    // take a later patch than target.
+    String? resolved;
+    final after = _lockFile(root);
+    if (argResults!['get'] as bool && after != null) {
+      try {
+        resolved = lockedVersion(after.readAsStringSync());
+      } on Exception {
+        // The target, then.
+      }
+    }
+    final notes = upgradeNotes(root, from: current, to: resolved ?? target);
+    void printNotes() {
+      if (notes.isNotEmpty) {
+        stdout.writeln('Before you deploy (see the upgrade guide):');
+        for (final note in notes) {
+          stdout.writeln('  - $note');
+        }
+      }
+    }
+
     if (argResults!['global'] as bool) {
       final code = await _dart([
         'pub',
@@ -340,6 +363,7 @@ final class UpgradeCommand extends Command<int> {
           'The project is upgraded; the global dartisan is not '
           '(dart pub global activate dartisan_cli $target).',
         );
+        printNotes();
         return code;
       }
     }
@@ -347,8 +371,137 @@ final class UpgradeCommand extends Command<int> {
       'Upgraded to Daravel $target. See the changelog: '
       'https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md',
     );
+    printNotes();
     return 0;
   }
+}
+
+/// What the move from [from] to [to] may need in the project at [root]
+/// besides its constraints, one line each: an `HTTP_MAX_QUEUE_DELAY`
+/// below the 500ms default in an `.env` or `.env.*` file (from 1.29 on it
+/// also counts queries waiting for a pooled connection), and a test under
+/// `test/` that names [from] beside `daravelVersion` (it may pin it) when
+/// [to] is another version.
+///
+/// The notes are advice after an upgrade that is done: a file it cannot
+/// read or parse is left out, and links are not followed into `test/`.
+/// An `.env` that is a link (a deploy often shares one) is read.
+///
+/// The `${VAR}` of an .env file are expanded as `Env.load` expands them:
+/// [environment] (the process's, unless given) before what `.env` defines
+/// for `.env`, over it for the other files.
+List<String> upgradeNotes(
+  String root, {
+  String? from,
+  required String to,
+  Map<String, String>? environment,
+}) {
+  final platform = environment ?? Platform.environment;
+  final notes = <String>[];
+  final target = RegExp(r'^(\d+)\.(\d+)\.').firstMatch(to);
+  // A number too large for an int is a version past 1.29 too.
+  final major = int.tryParse(target?.group(1) ?? '0');
+  final minor = int.tryParse(target?.group(2) ?? '0');
+  if (major == null ||
+      major > 1 ||
+      (major == 1 && (minor == null || minor >= 29))) {
+    final envFiles = <File>[];
+    try {
+      for (final entry in Directory(root).listSync(followLinks: false)) {
+        final name = p.basename(entry.path);
+        if ((name == '.env' || name.startsWith('.env.')) &&
+            !name.endsWith('.encrypted') &&
+            FileSystemEntity.isFileSync(entry.path)) {
+          envFiles.add(File(entry.path));
+        }
+      }
+    } on FileSystemException {
+      // No .env notes then.
+    }
+    envFiles.sort((a, b) => a.path.compareTo(b.path));
+    // An .env.* file is read over .env, as Env.load reads .env.<APP_ENV>:
+    // its ${VAR} can name what .env defines, and what the process sets
+    // wins over that.
+    var base = const <String, String>{};
+    for (final file in envFiles) {
+      if (p.basename(file.path) == '.env') {
+        try {
+          base = Env.parse(file.readAsStringSync(), context: platform);
+        } on Exception {
+          // Read without it.
+        }
+      }
+    }
+    for (final file in envFiles) {
+      final String? raw;
+      final Duration? delay;
+      try {
+        // As the application reads it: the last assignment counts.
+        raw = Env.parse(
+          file.readAsStringSync(),
+          context: p.basename(file.path) == '.env'
+              ? platform
+              : {...base, ...platform},
+        )['HTTP_MAX_QUEUE_DELAY']?.trim();
+        delay = raw == null || raw.isEmpty
+            ? null
+            : ServeOptions.parseMaxQueueDelay(raw);
+      } on Exception {
+        // Unreadable, not UTF-8, or not a dotenv file the application
+        // could start with.
+        continue;
+      }
+      if (delay != null && delay < ServeOptions.defaultMaxQueueDelay) {
+        notes.add(
+          '${p.basename(file.path)}: HTTP_MAX_QUEUE_DELAY=$raw is below '
+          'the 500ms default; it now also counts queries waiting for a '
+          'pooled database connection, so bursts can answer 503.',
+        );
+      }
+    }
+  }
+  final testsPath = p.join(root, 'test');
+  if (from != null &&
+      from != to &&
+      FileSystemEntity.isDirectorySync(testsPath) &&
+      !FileSystemEntity.isLinkSync(testsPath)) {
+    // Directory by directory, so one it cannot list leaves the others.
+    final files = <File>[];
+    final directories = [Directory(testsPath)];
+    while (directories.isNotEmpty) {
+      final List<FileSystemEntity> entries;
+      try {
+        entries = directories.removeLast().listSync(followLinks: false);
+      } on FileSystemException {
+        continue;
+      }
+      for (final entry in entries) {
+        if (entry is Directory) {
+          directories.add(entry);
+        } else if (entry is File && entry.path.endsWith('.dart')) {
+          files.add(entry);
+        }
+      }
+    }
+    files.sort((a, b) => a.path.compareTo(b.path));
+    for (final file in files) {
+      final String text;
+      try {
+        text = file.readAsStringSync();
+      } on Exception {
+        continue;
+      }
+      if (text.contains('daravelVersion') &&
+          (text.contains("'$from'") || text.contains('"$from"'))) {
+        notes.add(
+          '${p.relative(file.path, from: root)}: names $from beside '
+          'daravelVersion; check that it does not pin the version you '
+          'leave.',
+        );
+      }
+    }
+  }
+  return notes;
 }
 
 /// The project's `pubspec.lock`, or its pub workspace's.
