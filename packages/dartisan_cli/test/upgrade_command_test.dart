@@ -100,6 +100,42 @@ void main() {
       expect(result.pubspec, contains('  daravel_session: ^1.29.0\n'));
       expect(result.pubspec, contains('  daravel_reverb_client: ^1.29.0\n'));
     });
+
+    test('leaves inline path and git maps alone, sets an inline version', () {
+      const pubspec =
+          'name: app\ndependencies:\n'
+          '  daravel: ^1.28.1\n'
+          '  daravel_session: {path: ../session}\n'
+          '  daravel_horizon: { git: https://example.com/h.git }\n'
+          '  daravel_mcp: {version: 1.28.0, hosted: https://pub.dev}\n'
+          '  daravel_reverb: # the next lines say where from\n'
+          '    path: ../reverb\n';
+      final result = rewriteConstraints(pubspec, '1.29.0');
+      expect(result.updated, ['daravel', 'daravel_mcp']);
+      expect(result.local, [
+        'daravel_session',
+        'daravel_horizon',
+        'daravel_reverb',
+      ]);
+      expect(
+        result.pubspec,
+        contains('  daravel_session: {path: ../session}\n'),
+      );
+      expect(
+        result.pubspec,
+        contains('  daravel_horizon: { git: https://example.com/h.git }\n'),
+      );
+      expect(
+        result.pubspec,
+        contains(
+          '  daravel_mcp: {version: ^1.29.0, hosted: https://pub.dev}\n',
+        ),
+      );
+      expect(
+        result.pubspec,
+        contains('  daravel_reverb: # the next lines say where from\n'),
+      );
+    });
   });
 
   test('lockedVersion reads daravel from pubspec.lock', () {

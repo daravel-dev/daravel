@@ -125,8 +125,9 @@ typedef ConstraintRewrite = ({
 });
 
 /// Sets the hosted constraint of every Daravel package in `dependencies`
-/// and `dev_dependencies` to `^version`. Packages from `git:` or `path:`
-/// are listed in `local` and left alone, and so is `dependency_overrides`.
+/// and `dev_dependencies` to `^version`, on one line or in a map (also
+/// an inline one). Packages from `git:` or `path:` are listed in `local`
+/// and left alone, and so is `dependency_overrides`.
 ConstraintRewrite rewriteConstraints(String pubspec, String version) {
   final lines = const LineSplitter().convert(pubspec);
   final updated = <String>[];
@@ -147,7 +148,24 @@ ConstraintRewrite rewriteConstraints(String pubspec, String version) {
       continue;
     }
     final indent = match[1]!;
-    final value = match[3]!;
+    // A comment after the key starts a map on the next lines.
+    final value = match[3]!.startsWith('#') ? '' : match[3]!;
+    if (value.startsWith('{')) {
+      // An inline map: `{path: ...}` or `{git: ...}` is a local copy,
+      // `{version: ...}` gets the new constraint.
+      if (RegExp(r'[{,]\s*(path|git)\s*:').hasMatch(value)) {
+        local.add(match[2]!);
+        continue;
+      }
+      final inlineVersion = RegExp(r'(version\s*:\s*)("[^"]*"|[^,}]*)');
+      if (inlineVersion.hasMatch(value)) {
+        lines[i] =
+            '$indent${match[2]}: '
+            '${value.replaceFirstMapped(inlineVersion, (m) => '${m[1]}^$version')}';
+        updated.add(match[2]!);
+      }
+      continue;
+    }
     if (value.isNotEmpty) {
       lines[i] = '$indent${match[2]}: ^$version';
       updated.add(match[2]!);

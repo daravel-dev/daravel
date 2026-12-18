@@ -9,9 +9,9 @@
 
 ### Fixed
 
-- `Env.duration` refuses a number too large for a duration with an `EnvException` naming the variable (it threw a bare `FormatException`, or overflowed into a wrong duration), and `dartisan doctor` reports server and process settings that do not parse as an error instead of stopping, and still runs the checks that do not need them.
+- `Env.duration` refuses a number too large for a duration with an `EnvException` naming the variable (it threw a bare `FormatException`, or overflowed into a wrong duration), and `dartisan doctor` reports server settings that do not parse (and, with `--production`, process settings) as an error instead of stopping, and still runs the checks that do not need them.
 
 ### Upgrade notes
 
-- `package:dartisan_cli/dartisan_cli.dart` exports `upgradeNotes`: a library importing it beside another with that name needs a prefix or `hide upgradeNotes`.
+- `package:dartisan_cli/dartisan_cli.dart` exports `upgradeNotes`: a library that imports it beside another library with that name and uses the name needs a prefix or `hide upgradeNotes`.
 - Four applications upgraded to 1.29.0-rc.3 set `HTTP_MAX_QUEUE_DELAY=200ms`; remove it for the 500ms default, or keep it if you measured it under load with the pool waits counted.
