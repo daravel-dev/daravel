@@ -12,6 +12,7 @@
 - Under a supervisor (`APP_ISOLATES` above 1), `serveWith` closed the coordinator when the HTTP isolates had stopped, while the embedded workers could still need the process cache, rate limits and locks: it now closes it after them, and stops a supervisor still serving first. A start that fails now shuts the application down, and a child process whose parent is gone asks its embedded workers to stop and releases what it holds before it exits.
 - `Application.serve` that cannot start (its port is taken) closes what boot opened, as a stop does, before it throws, and one whose `onStarted` throws stops the listener it bound first.
 - A stop that comes while the server is still starting leaves nothing serving: `ServerEngine` closes a port whose bind ends after the stop instead of listening on it, and a `Supervisor` waits for workers still being spawned and kills them before they run (they could listen until their ready timeout). `Application.serve` calls `onStarted` only once the server listens, a supervisor stopped while starting gets no hooks, a rolling restart ends when a stop comes, a worker that fails to boot during a stop no longer holds the stop until its deadline, and a second `EmbeddedWorkers.stop` returns the first one's stop.
+- An embedded worker whose restart fails to spawn is logged and started again after the crash delay; it was lost until the process restarted.
 
 ### Upgrade notes
 

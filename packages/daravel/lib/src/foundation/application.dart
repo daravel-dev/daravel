@@ -1909,8 +1909,19 @@ final class Application {
     // same stop is awaited again when serving has ended.
     EmbeddedWorkers? embedded;
     Future<void>? embeddedStopped;
+    // Never fails: it is awaited again from other zones, where a failure
+    // would not arrive. A failure is logged where the stop runs.
     Future<void> stopEmbedded() => embeddedStopped ??=
-        embedded?.stop(timeout: options.shutdownTimeout) ?? Future.value();
+        (embedded?.stop(timeout: options.shutdownTimeout) ?? Future.value())
+            .then<void>(
+              (_) {},
+              onError: (Object error, StackTrace stackTrace) =>
+                  probe.logger.error(
+                    'Stopping the embedded workers failed',
+                    error: error,
+                    stackTrace: stackTrace,
+                  ),
+            );
     Supervisor? supervisor;
     Future<void> Function()? stopWatchingParent;
     // The probe is shut down once, whichever way serving ends; serve()

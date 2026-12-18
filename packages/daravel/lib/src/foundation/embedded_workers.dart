@@ -192,7 +192,14 @@ final class EmbeddedWorkers {
       }
       return _spawnIsolate(name, role);
     }
-    await spawned?.call(name);
+    try {
+      await spawned?.call(name);
+    } on Object {
+      // The paused isolate would keep the process alive.
+      isolate.kill(priority: Isolate.immediate);
+      control.close();
+      rethrow;
+    }
     if (_late || _pastDeadline) {
       isolate.kill(priority: Isolate.immediate);
       control.close();
@@ -233,7 +240,7 @@ final class EmbeddedWorkers {
       // A restart the worker asked for (queue:restart, a timed-out job):
       // not a crash, and not counted against the role.
       logger.info('Embedded $name isolate ended; starting it again.');
-      unawaited(_spawn(name, role));
+      _respawn(name, role);
       return;
     }
     final now = DateTime.now();
@@ -257,9 +264,29 @@ final class EmbeddedWorkers {
     late final Timer respawn;
     respawn = Timer(delay, () {
       _respawns.remove(respawn);
-      unawaited(_spawn(name, role));
+      _respawn(name, role);
     });
     _respawns.add(respawn);
+  }
+
+  /// Starts [name] again; a spawn that fails is logged and counts as a
+  /// crash, so it is tried again after the crash delay.
+  void _respawn(String name, EmbeddedRole? role) {
+    unawaited(
+      _spawn(name, role).then<void>(
+        (_) {},
+        onError: (Object error, StackTrace stackTrace) {
+          logger.error(
+            'Embedded $name isolate could not be started again',
+            error: error,
+            stackTrace: stackTrace,
+          );
+          if (!_stopping) {
+            _exited(name, role, _EmbeddedOutcome.crashed);
+          }
+        },
+      ),
+    );
   }
 
   /// Asks every isolate to stop after its current job or tick (the

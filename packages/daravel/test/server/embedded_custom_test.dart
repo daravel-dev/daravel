@@ -103,6 +103,13 @@ Future<int> _stopCounter(Application app, EmbeddedControl control) async {
   return 0;
 }
 
+/// Returns at once: a restart the worker asks for.
+Future<int> _quitter(Application app, EmbeddedControl control) async => 0;
+
+/// With the `quitter` worker too.
+Application quitterApp() =>
+    _base().withEmbeddedWorker('quitter', _quitter).create();
+
 /// With the `stops` worker too.
 Application stopCounterApp() =>
     _base().withEmbeddedWorker('stops', _stopCounter).create();
@@ -487,6 +494,41 @@ void main() {
       expect(stopping, isNotNull);
       await stopping;
       expect(tally.counts['stops'], 1);
+    },
+  );
+
+  test(
+    'a restart whose spawn fails is logged and tried again',
+    timeout: const Timeout(Duration(minutes: 2)),
+    () async {
+      final tally = TallyService();
+      final coordinator = createStandardCoordinator()..register(tally);
+      addTearDown(coordinator.close);
+      final log = StringBuffer();
+      var spawns = 0;
+      final third = Completer<void>();
+      final embedded =
+          EmbeddedWorkers(
+              quitterApp,
+              roles: const [],
+              custom: const ['quitter'],
+              logger: Logger(out: log, err: log),
+              coordinator: coordinator.listen(),
+              crashDelay: (_) => const Duration(milliseconds: 100),
+            )
+            ..spawned = (_) async {
+              spawns++;
+              if (spawns == 2) {
+                throw StateError('no isolate this time');
+              }
+              if (spawns == 3 && !third.isCompleted) {
+                third.complete();
+              }
+            };
+      await embedded.start();
+      await third.future.timeout(const Duration(seconds: 30));
+      await embedded.stop(timeout: const Duration(seconds: 10));
+      expect(log.toString(), contains('could not be started again'));
     },
   );
 
