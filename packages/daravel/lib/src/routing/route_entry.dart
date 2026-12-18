@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:meta/meta.dart';
+
 import '../http/middleware.dart';
 import '../http/request.dart';
 import '../validation/form_request.dart';
@@ -273,6 +275,63 @@ final class RouteEntry {
     return this;
   }
 
+  /// Puts [entries] before the middleware the route names, as a group
+  /// around it would: `withRouting(web:)` mounts the web routes in the
+  /// `web` group once they are registered. Not after `Router.compile`.
+  @internal
+  void mountIn(List<Object> entries) {
+    if (_active != null) {
+      throw StateError('The routes are compiled: $path cannot change now.');
+    }
+    _ensureNotDeciding();
+    // The group the decision expanded for this route is what it runs: its
+    // factories are not asked again.
+    final candidate = _candidate;
+    _candidate = null;
+    final known =
+        candidate != null &&
+            entries.length == 1 &&
+            entries.single == candidate.group
+        ? candidate.members
+        : null;
+    _middleware.insertAll(0, entries);
+    _expanded?.insertAll(0, [
+      if (known != null) known else for (final _ in entries) null,
+    ]);
+  }
+
+  /// How many `withRouting(web:)` decisions run now (see [whileDeciding]).
+  static int _deciding = 0;
+
+  /// Runs [decide], the decision of `withRouting(web:)` on its routes,
+  /// during which a route that changes ([middleware], [withoutMiddleware],
+  /// [mountIn]) throws: what was decided on must be what runs. Middleware
+  /// factories run then, and must not change routes.
+  @internal
+  static T whileDeciding<T>(T Function() decide) {
+    _deciding++;
+    try {
+      return decide();
+    } finally {
+      _deciding--;
+    }
+  }
+
+  void _ensureNotDeciding() => refuseWhileDeciding('The route $path changed');
+
+  /// Throws, saying that [what] happened, while [whileDeciding] runs; for
+  /// the router too, whose routes are what is decided on.
+  @internal
+  static void refuseWhileDeciding(String what) {
+    if (_deciding > 0) {
+      throw StateError(
+        '$what while withRouting(web:) decided whether to mount the web '
+        "routes in the 'web' group: a middleware factory runs then, and "
+        'middleware factories must not change routes.',
+      );
+    }
+  }
+
   /// Appends route middleware (instances, aliases or groups).
   ///
   /// A route runs each middleware once, where it first comes (an outer
@@ -292,7 +351,9 @@ final class RouteEntry {
   /// unless they hand out the same instance (Laravel resolves both to the
   /// class and keeps one).
   RouteEntry middleware(List<Object> entries) {
+    _ensureNotDeciding();
     _middleware.addAll(entries);
+    _expanded?.addAll([for (final _ in entries) null]);
     return this;
   }
 
@@ -333,6 +394,7 @@ final class RouteEntry {
   RouteEntry withoutMiddleware<T extends Middleware>([
     List<Object> excluded = const <Object>[],
   ]) {
+    _ensureNotDeciding();
     if (T != Middleware) {
       _excluded.add(T);
     }
@@ -479,22 +541,16 @@ final class RouteEntry {
   /// leaves out, each middleware once (see [middleware]). Called by
   /// `Router.compile`.
   void resolveMiddleware(MiddlewareRegistry registry) {
-    final without = _Excluded(registry, _excluded, this);
     final running = <Middleware>[];
     final entries = <Object>[];
     final leaves = <Object>[];
-    final seen = <_Member>[];
-    for (final declared in _middleware) {
-      final members = registry.expand(declared);
-      final kept = <_Member>[];
-      for (final member in members) {
-        if (without.names(member.middleware, member.parameters) ||
-            seen.any((earlier) => _sameMiddleware(earlier, member))) {
-          continue;
-        }
-        seen.add(member);
-        kept.add(member);
-      }
+    // What entryRunningGroup expanded is what runs: a factory is not
+    // asked again, and may not answer otherwise. What withoutMiddleware
+    // leaves out is decided here, on all the route names now.
+    final excluded = _expandExcluded(registry);
+    final expanded = _expand(registry);
+    final resolved = _resolve(expanded, _Excluded(_excluded, excluded));
+    for (final (:declared, :members, :kept) in resolved) {
       running.addAll(kept.map((member) => member.middleware));
       leaves.addAll(kept.map((member) => member.entry));
       // A group that loses an entry is written out as the ones it keeps.
@@ -508,6 +564,144 @@ final class RouteEntry {
     _active = List.unmodifiable(entries);
     _running = List.unmodifiable(leaves);
     _withBindings = null;
+  }
+
+  /// The members each entry of [_middleware] stands for, as
+  /// [entryRunningGroup] expanded them, for the next [resolveMiddleware];
+  /// `null` for an entry added since ([mountIn], [middleware]).
+  List<List<_Member>?>? _expanded;
+
+  /// The same for the entries of [withoutMiddleware].
+  List<List<_Member>?>? _excludedExpanded;
+
+  /// Drops what [entryRunningGroup] expanded: the decision or
+  /// `Router.compile` failed, and the next compile expands the route again.
+  @internal
+  void forgetExpansion() {
+    _expanded = null;
+    _excludedExpanded = null;
+    _candidate = null;
+  }
+
+  /// The group [entryRunningGroup] expanded to decide on this route, and
+  /// its members, for [mountIn] to keep.
+  ({String group, List<_Member> members})? _candidate;
+
+  /// The members each entry the route names stands for: those
+  /// [entryRunningGroup] expanded, the others expanded now. Takes them, so
+  /// the next call expands again.
+  List<List<_Member>> _expand(MiddlewareRegistry registry) {
+    final known = _expanded;
+    _expanded = null;
+    _candidate = null;
+    final expanded = <List<_Member>>[];
+    // A factory that changes the route fails the iteration, as it always
+    // did.
+    for (final entry in _middleware) {
+      final i = expanded.length;
+      expanded.add(
+        (known != null && i < known.length ? known[i] : null) ??
+            registry.expand(entry),
+      );
+    }
+    return expanded;
+  }
+
+  /// What each entry of [withoutMiddleware] stands for, as [_expand] does
+  /// for the entries; a type stands for nothing to expand. Expanded before
+  /// the entries, so a factory of one that adds middleware to the route
+  /// adds it before the route is expanded.
+  List<List<_Member>> _expandExcluded(MiddlewareRegistry registry) {
+    final known = _excludedExpanded;
+    _excludedExpanded = null;
+    final expanded = <List<_Member>>[];
+    for (final entry in _excluded) {
+      final i = expanded.length;
+      expanded.add(
+        (known != null && i < known.length ? known[i] : null) ??
+            switch (entry) {
+              Type() => const <_Member>[],
+              _ => _Excluded._expand(registry, entry, this),
+            },
+      );
+    }
+    return expanded;
+  }
+
+  /// Each entry the route names, with the members it stands for
+  /// ([expanded], in order) and the ones that run: not left out by
+  /// [withoutMiddleware], and not one an earlier entry runs already.
+  List<_Resolved> _resolve(List<List<_Member>> expanded, _Excluded without) {
+    final seen = <_Member>[];
+    return [
+      for (var i = 0; i < expanded.length; i++)
+        () {
+          final declared = _middleware[i];
+          final members = expanded[i];
+          final kept = <_Member>[];
+          for (final member in members) {
+            if (without.names(member.middleware, member.parameters) ||
+                seen.any((earlier) => _sameMiddleware(earlier, member))) {
+              continue;
+            }
+            seen.add(member);
+            kept.add(member);
+          }
+          return (declared: declared, members: members, kept: kept);
+        }(),
+    ];
+  }
+
+  /// The first entry of this route that would run a middleware of the
+  /// [group] itself, as the route runs it ([resolveMiddleware]: what
+  /// [withoutMiddleware] leaves out does not count, and one middleware is
+  /// the same instance, one equal to it, or the same alias with the same
+  /// parameters); for an empty group, the entry that names it (directly or
+  /// through groups). `null` when there is none. For
+  /// `withRouting(web:)`, before the routes compile.
+  @internal
+  Object? entryRunningGroup(MiddlewareRegistry registry, String group) {
+    // In the compile's order: what the route leaves out, then the group it
+    // would be mounted in, then its own entries.
+    final excluded = _expandExcluded(registry);
+    final members = registry.expand(group);
+    // Kept for the compile: what is decided on is what runs.
+    _excludedExpanded = List<List<_Member>?>.of(excluded);
+    _candidate = (group: group, members: members);
+    if (members.isEmpty) {
+      _expanded = List<List<_Member>?>.filled(
+        _middleware.length,
+        null,
+        growable: true,
+      );
+      bool reaches(Object entry, Set<String> visited) =>
+          entry is String &&
+          registry.groups.contains(entry) &&
+          visited.add(entry) &&
+          (entry == group ||
+              registry
+                  .groupEntries(entry)
+                  .any((inner) => reaches(inner, visited)));
+      for (final entry in _middleware) {
+        if (reaches(entry, <String>{})) {
+          return entry;
+        }
+      }
+      return null;
+    }
+    final candidate = _candidate;
+    final expanded = _expand(registry);
+    final resolved = _resolve(expanded, _Excluded(_excluded, excluded));
+    _expanded = List<List<_Member>?>.of(expanded);
+    _candidate = candidate;
+    for (final (:declared, members: _, :kept) in resolved) {
+      if (kept.any(
+        (member) => members.any((other) => _sameMiddleware(member, other)),
+      )) {
+        return declared;
+      }
+    }
+    return null;
   }
 
   /// Whether [a] and [b] stand for one middleware, which a route runs
@@ -554,23 +748,29 @@ final class RouteEntry {
 }
 
 /// One middleware a route's entry stands for ([MiddlewareRegistry.expand]).
+/// An entry a route names, the members it stands for, and those it runs.
+typedef _Resolved = ({
+  Object declared,
+  List<_Member> members,
+  List<_Member> kept,
+});
+
 typedef _Member = ({Object entry, Middleware middleware, String? parameters});
 
 /// What the entries of [RouteEntry.withoutMiddleware] name, as Laravel's
 /// `Router::resolveMiddleware` compares them: a class with its parameters,
 /// a class whatever its parameters, or an instance.
 final class _Excluded {
-  _Excluded(
-    MiddlewareRegistry registry,
-    List<Object> entries,
-    RouteEntry route,
-  ) {
-    for (final entry in entries) {
+  /// What [entries] leave out, each standing for the members of
+  /// [expanded] at its index (one entry added since is not counted).
+  _Excluded(List<Object> entries, List<List<_Member>> expanded) {
+    for (var i = 0; i < expanded.length; i++) {
+      final entry = entries[i];
       if (entry is Type) {
         _classes.add(entry);
         continue;
       }
-      for (final named in _expand(registry, entry, route)) {
+      for (final named in expanded[i]) {
         final middleware = named.middleware;
         if (named.parameters case final parameters?) {
           _parameterised.add((middleware, parameters));

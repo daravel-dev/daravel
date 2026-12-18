@@ -41,7 +41,8 @@ numbers are those of the checklist below.
   ([Also worth knowing](#also-worth-knowing)).
 - The `web` and `api` middleware groups, when the application has
   registered them, run on every route of `withRouting(web:)` and
-  `withRouting(api:)` (item 4).
+  `withRouting(api:)`, unless the web routes name the `web` group or its
+  middleware themselves (item 4).
 - `dartisan doctor --production` exits 1 for an application with sessions
   and an `https` `APP_URL` whose `SESSION_SECURE_COOKIE` is not `true`
   (item 5).
@@ -119,37 +120,63 @@ default. `dartisan upgrade` names each `.env` file that sets less than
 default; it meant no limit before. `/metrics` is never refused while
 `METRICS_ENABLED` is on. See [Load shedding](deployment.md#load-shedding).
 
-### 4. The `web` and `api` groups run on every route of their file
+### 4. The `web` and `api` groups run on the routes of their file
 
-`withRouting(web:)` now mounts the web routes in the `web` middleware group
-when the application has registered one, as `withSession()` of
-`daravel_session` does. Routes under `web:` that did not name the group now
-run it: they get a session and its cookie, the `XSRF-TOKEN` cookie, cookie
-encryption (cookies the route sets are encrypted, and a request cookie that
-does not decrypt is dropped) and the CSRF check, so a `POST`, `PUT`,
-`PATCH` or `DELETE` without the session's token answers `419`. A route
-called without a session, such as a webhook under `web:`, keeps working
-with `.withoutMiddleware(['csrf'])` on the route, with
-`withSession(csrfExcept: ['webhooks/*'])`, by moving it to `api:` or
-`then:`, or with `withRouting(webMiddleware: const [])`, which keeps every
-web route out of the group. Also:
+`withRouting(web:)` now decides whether the web routes run the `web`
+middleware group, when the application has registered one, as
+`withSession()` of `daravel_session` does. When `webMiddleware:` is not
+given, it decides once every route is registered:
+
+- When no web route runs a middleware of the group itself, every web
+  route is mounted in the group, as Laravel's `routes/web.php` runs it. A
+  route runs one when it names `'web'`, a group of the application's that
+  holds it, an alias of the group with the same parameters (`'session'`;
+  `'throttle:60,1'` but not `'throttle:30,1'`), or the instance the group
+  runs or one equal to it (the `const StartSessionMiddleware()` that
+  `withSession()` registers, written again, is the same instance; a
+  `StartSessionMiddleware(lottery: ...)` of its own is not), and does not
+  leave it out with `withoutMiddleware`: the same rules by which a route
+  runs each middleware once. A `web` group without middleware counts when
+  a route names it, directly or through its groups. A route without
+  methods, which never runs, does not count.
+- When one does, the application already picks per route group what runs,
+  as before 1.29: no web route is mounted in the group (one route that
+  names it decides for all), each runs what it names, and boot logs a
+  notice that names one such route. `webMiddleware: const []` keeps that
+  without the notice.
+- `webMiddleware:` decides instead: `const []` mounts none, and `['web']`
+  mounts every web route in the group whatever they name, as 1.29.0-rc.1
+  to rc.3 did.
+
+Routes mounted in the group that did not name it now run it: they get a
+session and its cookie, the `XSRF-TOKEN` cookie, cookie encryption
+(cookies the route sets are encrypted, and a request cookie that does not
+decrypt is dropped) and the CSRF check, so a `POST`, `PUT`, `PATCH` or
+`DELETE` without the session's token answers `419`. A route called without
+a session, such as a webhook under `web:`, keeps working with
+`.withoutMiddleware(['csrf'])` on the route, with
+`withSession(csrfExcept: ['webhooks/*'])`, or by moving it to `api:` or
+`then:`. A WebSocket route (`router.ws`) mounted in the group runs it as
+well; one for clients without a session belongs in `then:`, or leaves the
+group out with `.withoutMiddleware(['web'])`.
+
+With `webMiddleware: ['web']`, routes that also name the group or its
+middleware run each of them once:
 
 - A route's own `VerifyCsrfTokenMiddleware(except: [...])` no longer
   exempts it, because the group's check runs first: use one of the ways
   above.
-- A route's own `StartSessionMiddleware` or `EncryptCookiesMiddleware` now
+- A route's own `StartSessionMiddleware` or `EncryptCookiesMiddleware`
   runs inside the group's and only calls the next layer: the session and
   the cookies work as before, but the inner one's own options (its GC
   `lottery`, its cookie `except`) do not apply. Cookies that must stay
   unencrypted go in `withSession(cookiesExcept: [...])`.
 - The group is the outermost middleware of its routes, and a middleware
   runs where it first comes: one written before `'web'` in
-  `router.group(routes, middleware: ['x', 'web'])` now runs after the
-  session is read and the CSRF check, as in Laravel. To keep it first, put
-  it in `webMiddleware: ['x', 'web']`.
-- A WebSocket route (`router.ws`) under `web:` runs the group as well. One
-  for clients without a session belongs in `then:`, or leaves the group out
-  with `.withoutMiddleware(['web'])`.
+  `router.group(routes, middleware: ['x', 'web'])` runs after the session
+  is read and the CSRF check, as in Laravel, unless a middleware priority
+  orders them otherwise. To keep it first, put it in
+  `webMiddleware: ['x', 'web']` (here too, a priority comes first).
 
 An application that registers an `api` group
 (`middleware.group('api', [...])`) now runs it on every `withRouting(api:)`
@@ -166,7 +193,8 @@ On any route, a middleware named twice (in an outer group and again on
 the route, or in two groups) ran twice and now runs once:
 `'throttle:60,1'` named twice counts a request once against its limit.
 
-In tests, a `POST` to a web route without the CSRF token now gets `419`:
+In tests, a `POST` without the CSRF token to a web route mounted in the
+group now gets `419`:
 use `client.browser()` of `daravel_test` and `GET` a page first, or send
 `_token` or `X-CSRF-TOKEN`
 ([Web routes](testing.md#web-routes-cookies-session-and-csrf)). `testEnv()`
