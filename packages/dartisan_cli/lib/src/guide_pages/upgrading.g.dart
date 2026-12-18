@@ -481,9 +481,9 @@ application sees" ([Versioning](releases.md#versioning)).
   `SHUTDOWN_TIMEOUT` (30 s by default); before, it ended 250 ms after the
   signal, whatever was being handled. Keep the grace period of whatever
   stops the server above that timeout, or lower the timeout: `docker stop`
-  and Docker Compose wait 10 s, Kubernetes 30 s. With embedded workers
-  (`serve --embed-queue`, `--embed-scheduler`, `--embed-worker`) allow
-  twice the timeout
+  and Docker Compose wait 10 s, Kubernetes 30 s. Embedded workers
+  (`serve --embed-queue`, `--embed-scheduler`, `--embed-worker`) stop in
+  the same time, while the requests finish
   ([Graceful shutdown](operations.md#graceful-shutdown)).
 - With more than one isolate, `HTTP_MAX_HEADER_BYTES`,
   `HTTP_MAX_HEADER_LINE_BYTES` and `HTTP_MAX_HEADERS` are now applied; the

@@ -751,8 +751,11 @@ drains in this order:
    are told the server is going away (spread over `REVERB_DRAIN_SPREAD`
    for the Pusher server).
 
-The process ends when the last request in progress has been answered, so
-a deploy can wait up to `SHUTDOWN_TIMEOUT` for one slow request: keep the
+On `SIGTERM` the process ends when the last request in progress has been
+answered and the embedded workers have stopped, both within
+`SHUTDOWN_TIMEOUT`, so a deploy can wait up to that long for one slow
+request or job (under a supervisor, `Application.restart` replaces only
+the HTTP worker that asked): keep the
 platform's stop timeout above it (see
 [Operations](operations.md#graceful-shutdown)).
 

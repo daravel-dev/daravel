@@ -2,6 +2,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
@@ -57,6 +58,14 @@ Future<int> _ticker(Application app, EmbeddedControl control) async {
   return 0;
 }
 
+/// Counts its start and its end.
+Future<int> _counter(Application app, EmbeddedControl control) async {
+  await _hit(app, 'entered');
+  await control.stopping;
+  await _hit(app, 'left');
+  return 0;
+}
+
 ApplicationBuilder _base() =>
     Application.configure(basePath: Directory.systemTemp.path)
         .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
@@ -73,6 +82,68 @@ ApplicationBuilder _base() =>
 
 /// Top-level, so it can be sent to isolates.
 Application tickerApp() => _base().create();
+
+/// With the `counter` worker too.
+Application counterApp() =>
+    _base().withEmbeddedWorker('counter', _counter).create();
+
+/// Counts the stop requests it is sent.
+Future<int> _stopCounter(Application app, EmbeddedControl control) async {
+  final counted = <Future<int>>[];
+  final listening = control.messages.listen((message) {
+    if (message == 'stop') {
+      counted.add(_hit(app, 'stops'));
+    }
+  });
+  await control.stopping;
+  // Time for a second request to arrive.
+  await Future<void>.delayed(const Duration(milliseconds: 500));
+  await listening.cancel();
+  await Future.wait(counted);
+  return 0;
+}
+
+/// Returns at once: a restart the worker asks for.
+Future<int> _quitter(Application app, EmbeddedControl control) async => 0;
+
+/// With the `quitter` worker too.
+Application quitterApp() =>
+    _base().withEmbeddedWorker('quitter', _quitter).create();
+
+/// With the `stops` worker too.
+Application stopCounterApp() =>
+    _base().withEmbeddedWorker('stops', _stopCounter).create();
+
+/// A log sink that calls [onLine] when a line holding [text] is written.
+final class _OnLine implements StringSink {
+  _OnLine(this.text, this.onLine);
+
+  final String text;
+  final void Function() onLine;
+  final StringBuffer _buffer = StringBuffer();
+
+  @override
+  void write(Object? object) {
+    final written = '$object';
+    _buffer.write(written);
+    if (written.contains(text)) {
+      onLine();
+    }
+  }
+
+  @override
+  void writeln([Object? object = '']) {
+    write(object);
+    _buffer.writeln();
+  }
+
+  @override
+  void writeAll(Iterable<Object?> objects, [String separator = '']) =>
+      write(objects.join(separator));
+
+  @override
+  void writeCharCode(int charCode) => _buffer.writeCharCode(charCode);
+}
 
 Future<void> until(Future<bool> Function() done, String what) async {
   final deadline = DateTime.now().add(const Duration(seconds: 60));
@@ -212,6 +283,424 @@ void main() {
       }
       expect(tally.counts['http'], 4);
       expect(tally.forgotten.toSet(), {'daravel-worker-0', 'daravel-worker-1'});
+    },
+  );
+
+  test(
+    'stop cancels a respawn waiting for its delay, which would keep the '
+    'process alive',
+    timeout: const Timeout(Duration(minutes: 2)),
+    () async {
+      const delay = Duration(minutes: 5);
+      final respawns = <Timer>[];
+      final coordinator = createStandardCoordinator()..register(TallyService());
+      addTearDown(coordinator.close);
+      await runZoned(
+        () async {
+          final embedded = EmbeddedWorkers(
+            tickerApp,
+            roles: const [],
+            custom: const ['ticker'],
+            logger: Logger(minimumLevel: LogLevel.critical),
+            coordinator: coordinator.listen(),
+            crashDelay: (_) => delay,
+          );
+          await embedded.start();
+          // Its first start crashes: a respawn waits five minutes.
+          await until(() async => respawns.isNotEmpty, 'the respawn timer');
+          await embedded.stop(timeout: const Duration(seconds: 10));
+        },
+        zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, duration, callback) {
+            final timer = parent.createTimer(zone, duration, callback);
+            if (duration == delay) {
+              respawns.add(timer);
+            }
+            return timer;
+          },
+        ),
+      );
+      expect(respawns.single.isActive, isFalse);
+    },
+  );
+
+  test(
+    'a supervisor calls onStopping once, and leaves open a coordinator it '
+    'does not own',
+    timeout: const Timeout(Duration(minutes: 2)),
+    () async {
+      final coordinator = createStandardCoordinator()..register(TallyService());
+      addTearDown(coordinator.close);
+      final outside = RemoteCoordinatorChannel(
+        coordinator.listen(),
+        worker: 'outside',
+      );
+      addTearDown(outside.close);
+      var stopping = 0;
+      final supervisor = Supervisor(
+        tickerApp,
+        ServeOptions(
+          host: '127.0.0.1',
+          port: 0,
+          isolates: 2,
+          handleSignals: false,
+          shutdownTimeout: const Duration(seconds: 10),
+          readyTimeout: const Duration(seconds: 60),
+        ),
+        logger: Logger(minimumLevel: LogLevel.critical),
+        coordinator: coordinator,
+        ownsCoordinator: false,
+        onStopping: () => stopping++,
+      );
+      await supervisor.start();
+      await Future.wait([supervisor.stop(), supervisor.stop()]);
+      expect(stopping, 1);
+      expect(
+        await outside
+            .call('tally', 'hit', {'key': 'after'})
+            .timeout(const Duration(seconds: 10)),
+        1,
+      );
+    },
+  );
+
+  test(
+    'an embedded worker asked to start once stopped is not started',
+    () async {
+      final tally = TallyService();
+      final coordinator = createStandardCoordinator()..register(tally);
+      addTearDown(coordinator.close);
+      final embedded = EmbeddedWorkers(
+        tickerApp,
+        roles: const [],
+        custom: const ['ticker'],
+        logger: Logger(minimumLevel: LogLevel.critical),
+        coordinator: coordinator.listen(),
+      );
+      await embedded.stop(timeout: const Duration(seconds: 10));
+      await embedded.start();
+      await Future<void>.delayed(const Duration(seconds: 2));
+      expect(tally.counts['started'], isNull);
+    },
+  );
+
+  test('a role or custom worker listed twice is refused', () {
+    for (final (roles, custom) in <(List<EmbeddedRole>, List<String>)>[
+      (const [], const ['ticker', 'ticker']),
+      (const [EmbeddedRole.queue, EmbeddedRole.queue], const []),
+      (const [EmbeddedRole.queue], const ['queue']),
+    ]) {
+      expect(
+        () => EmbeddedWorkers(
+          tickerApp,
+          roles: roles,
+          custom: custom,
+          logger: Logger(minimumLevel: LogLevel.critical),
+        ),
+        throwsArgumentError,
+        reason: '$roles $custom',
+      );
+    }
+  });
+
+  test(
+    'an isolate whose spawn ends after stop() gave up never runs',
+    timeout: const Timeout(Duration(minutes: 2)),
+    () async {
+      final tally = TallyService();
+      final coordinator = createStandardCoordinator()..register(tally);
+      addTearDown(coordinator.close);
+      final log = StringBuffer();
+      final spawned = Completer<void>();
+      final embedded = EmbeddedWorkers(
+        counterApp,
+        roles: const [],
+        custom: const ['counter'],
+        logger: Logger(out: log, err: log),
+        coordinator: coordinator.listen(),
+      )..spawned = (_) => spawned.future;
+      // The spawn ends only after stop() gave up waiting for it.
+      final starting = embedded.start();
+      await embedded.stop(timeout: const Duration(milliseconds: 200));
+      spawned.complete();
+      await starting;
+      expect(log.toString(), contains('spawned after the stop; killed'));
+      // Had it run, the worker would have counted its start.
+      await Future<void>.delayed(const Duration(seconds: 2));
+      expect(tally.counts['entered'], isNull);
+    },
+  );
+
+  test(
+    'an isolate whose spawn ends past a zero timeout, before the timer, '
+    'never runs',
+    timeout: const Timeout(Duration(minutes: 2)),
+    () async {
+      final tally = TallyService();
+      final coordinator = createStandardCoordinator()..register(tally);
+      addTearDown(coordinator.close);
+      final log = StringBuffer();
+      final spawned = Completer<void>();
+      final reached = Completer<void>();
+      final embedded =
+          EmbeddedWorkers(
+              counterApp,
+              roles: const [],
+              custom: const ['counter'],
+              logger: Logger(out: log, err: log),
+              coordinator: coordinator.listen(),
+            )
+            ..spawned = (_) {
+              reached.complete();
+              return spawned.future;
+            };
+      final starting = embedded.start();
+      // Isolate.spawn has returned: the spawn ends in a microtask, before
+      // the timeout's timer runs.
+      await reached.future;
+      final stopping = embedded.stop(timeout: Duration.zero);
+      spawned.complete();
+      await stopping;
+      await starting;
+      expect(log.toString(), contains('spawned after the stop; killed'));
+      await Future<void>.delayed(const Duration(seconds: 2));
+      expect(tally.counts['entered'], isNull);
+    },
+  );
+
+  test(
+    'a stop as an isolate starts asks it to stop once',
+    timeout: const Timeout(Duration(minutes: 2)),
+    () async {
+      final tally = TallyService();
+      final coordinator = createStandardCoordinator()..register(tally);
+      addTearDown(coordinator.close);
+      late EmbeddedWorkers embedded;
+      Future<void>? stopping;
+      // Called as the start is logged: the isolate runs, and its spawn has
+      // not ended yet.
+      final sink = _OnLine(
+        'isolate started',
+        () => stopping ??= embedded.stop(timeout: const Duration(seconds: 10)),
+      );
+      embedded = EmbeddedWorkers(
+        stopCounterApp,
+        roles: const [],
+        custom: const ['stops'],
+        logger: Logger(out: sink, err: sink),
+        coordinator: coordinator.listen(),
+      );
+      await embedded.start();
+      expect(stopping, isNotNull);
+      await stopping;
+      expect(tally.counts['stops'], 1);
+    },
+  );
+
+  test(
+    'a restart whose spawn fails is logged and tried again',
+    timeout: const Timeout(Duration(minutes: 2)),
+    () async {
+      final tally = TallyService();
+      final coordinator = createStandardCoordinator()..register(tally);
+      addTearDown(coordinator.close);
+      final log = StringBuffer();
+      var spawns = 0;
+      final third = Completer<void>();
+      final embedded =
+          EmbeddedWorkers(
+              quitterApp,
+              roles: const [],
+              custom: const ['quitter'],
+              logger: Logger(out: log, err: log),
+              coordinator: coordinator.listen(),
+              crashDelay: (_) => const Duration(milliseconds: 100),
+            )
+            ..spawned = (_) async {
+              spawns++;
+              if (spawns == 2) {
+                throw StateError('no isolate this time');
+              }
+              if (spawns == 3 && !third.isCompleted) {
+                third.complete();
+              }
+            };
+      await embedded.start();
+      await third.future.timeout(const Duration(seconds: 30));
+      await embedded.stop(timeout: const Duration(seconds: 10));
+      expect(log.toString(), contains('could not be started again'));
+    },
+  );
+
+  test(
+    'a second stop() keeps the first one\'s deadline',
+    timeout: const Timeout(Duration(minutes: 2)),
+    () async {
+      final tally = TallyService();
+      final coordinator = createStandardCoordinator()..register(tally);
+      addTearDown(coordinator.close);
+      final log = StringBuffer();
+      final spawned = Completer<void>();
+      final reached = Completer<void>();
+      final embedded =
+          EmbeddedWorkers(
+              counterApp,
+              roles: const [],
+              custom: const ['counter'],
+              logger: Logger(out: log, err: log),
+              coordinator: coordinator.listen(),
+            )
+            ..spawned = (_) {
+              reached.complete();
+              return spawned.future;
+            };
+      final starting = embedded.start();
+      await reached.future;
+      final first = embedded.stop(timeout: Duration.zero);
+      final second = embedded.stop(timeout: const Duration(seconds: 10));
+      spawned.complete();
+      await Future.wait([first, second]);
+      await starting;
+      expect(log.toString(), contains('spawned after the stop; killed'));
+      await Future<void>.delayed(const Duration(seconds: 2));
+      expect(tally.counts['entered'], isNull);
+    },
+  );
+
+  test(
+    'a stop while the port is being bound leaves nothing listening',
+    timeout: const Timeout(Duration(minutes: 2)),
+    () async {
+      final port = await freePort();
+      final app = tickerApp();
+      await app.boot();
+      addTearDown(app.shutdown);
+      final engine = ServerEngine(
+        app,
+        ServeOptions(host: '127.0.0.1', port: port, handleSignals: false),
+        kernel: app.kernel,
+        logger: Logger(minimumLevel: LogLevel.critical),
+      );
+      final started = engine.start();
+      await engine.stop();
+      await started;
+      expect(engine.port, isNull);
+      final again = await ServerSocket.bind('127.0.0.1', port);
+      await again.close();
+    },
+  );
+
+  test(
+    'a stop while the workers are being spawned leaves none serving',
+    timeout: const Timeout(Duration(minutes: 2)),
+    () async {
+      final port = await freePort();
+      final log = StringBuffer();
+      final supervisor = Supervisor(
+        tickerApp,
+        ServeOptions(
+          host: '127.0.0.1',
+          port: port,
+          isolates: 2,
+          handleSignals: false,
+          shutdownTimeout: const Duration(seconds: 10),
+          readyTimeout: const Duration(seconds: 30),
+        ),
+        logger: Logger(out: log, err: log),
+        coordinator: createStandardCoordinator(),
+      );
+      final starting = supervisor.start();
+      await supervisor.stop();
+      // stop() is done once no worker is left or still being spawned, and
+      // those spawned after it were killed before they ran.
+      expect(
+        'killed before it ran'.allMatches(log.toString()),
+        hasLength(2),
+        reason: '$log',
+      );
+      // A worker spawned after the stop would boot and listen within these
+      // seconds, and serve until its ready timeout.
+      for (var i = 0; i < 10; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        final socket = await Socket.connect(
+          '127.0.0.1',
+          port,
+        ).then<Socket?>((socket) => socket, onError: (Object _) => null);
+        if (socket != null) {
+          socket.destroy();
+          fail('a worker listens on $port after stop()');
+        }
+      }
+      await starting.timeout(const Duration(seconds: 5));
+    },
+  );
+
+  test(
+    'an isolate still being spawned takes no time from a running one',
+    timeout: const Timeout(Duration(minutes: 2)),
+    () async {
+      final tally = TallyService();
+      final coordinator = createStandardCoordinator()..register(tally);
+      addTearDown(coordinator.close);
+      final ticker = Completer<void>();
+      addTearDown(() {
+        if (!ticker.isCompleted) {
+          ticker.complete();
+        }
+      });
+      final embedded = EmbeddedWorkers(
+        counterApp,
+        roles: const [],
+        custom: const ['counter', 'ticker'],
+        logger: Logger(minimumLevel: LogLevel.critical),
+        coordinator: coordinator.listen(),
+      )..spawned = (name) => name == 'ticker' ? ticker.future : Future.value();
+      final starting = embedded.start();
+      await until(
+        () async => tally.counts['entered'] == 1,
+        'the counter to start',
+      );
+      // The ticker's spawn outlasts the stop; the counter is asked at once
+      // and ends on its own.
+      await embedded.stop(timeout: const Duration(seconds: 3));
+      expect(tally.counts['left'], 1);
+      ticker.complete();
+      await starting;
+    },
+  );
+
+  test(
+    'a spawn that fails holds up no stop, also from another zone',
+    timeout: const Timeout(Duration(minutes: 2)),
+    () async {
+      final port = ReceivePort();
+      addTearDown(port.close);
+      // A port cannot be sent to an isolate: the spawn fails.
+      final embedded = EmbeddedWorkers(
+        () {
+          port.sendPort;
+          return tickerApp();
+        },
+        roles: const [],
+        custom: const ['ticker'],
+        logger: Logger(minimumLevel: LogLevel.critical),
+      );
+      final errors = <Object>[];
+      final stopped = Completer<Duration>();
+      unawaited(
+        runZonedGuarded(
+          () => embedded.start(),
+          (error, _) => errors.add(error),
+        ),
+      );
+      // ignore: unawaited_futures, the zone's future is read through stopped.
+      runZonedGuarded(() async {
+        final clock = Stopwatch()..start();
+        await embedded.stop(timeout: const Duration(seconds: 20));
+        stopped.complete(clock.elapsed);
+      }, (error, _) => errors.add(error));
+      expect(await stopped.future, lessThan(const Duration(seconds: 5)));
+      expect(errors, [isA<ArgumentError>()]);
     },
   );
 }

@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/deployment.md`.
 const String pageIdDeployment =
-    r'''<!-- source: deployment.md sha256:74c97bb3546e -->
+    r'''<!-- source: deployment.md sha256:23a12e33acba -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -803,9 +803,11 @@ server menguras koneksinya dengan urutan berikut:
    WebSocket yang terbuka diberi tahu bahwa server akan berhenti (untuk
    server Pusher, tersebar dalam `REVERB_DRAIN_SPREAD`).
 
-Proses berakhir setelah request terakhir yang sedang berjalan dijawab,
-jadi sebuah deploy bisa menunggu sampai `SHUTDOWN_TIMEOUT` untuk satu
-request yang lambat: jaga stop timeout platform tetap di atasnya (lihat
+Saat `SIGTERM`, proses berakhir setelah request terakhir yang sedang
+berjalan dijawab dan embedded worker berhenti, keduanya dalam
+`SHUTDOWN_TIMEOUT`, jadi sebuah deploy bisa menunggu selama itu untuk satu
+request atau job yang lambat (di bawah supervisor, `Application.restart`
+hanya mengganti worker HTTP yang memintanya): jaga stop timeout platform tetap di atasnya (lihat
 [Operasional](operations.md#graceful-shutdown)).
 
 Koneksi yang masih berada di antrean accept kernel saat langkah 2 dimulai

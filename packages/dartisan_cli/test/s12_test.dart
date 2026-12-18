@@ -1354,8 +1354,8 @@ final class Score extends Model {
     // #806: on SIGTERM the server waits up to SHUTDOWN_TIMEOUT for the
     // requests in flight; Compose kills the container after
     // stop_grace_period, 10 s unless set. The grace period must outlast the
-    // timeout, with two seconds for a supervisor and twice the timeout for
-    // embedded workers (Operations guide, "Graceful shutdown").
+    // timeout, with two seconds for a supervisor; embedded workers stop
+    // within the same timeout (Operations guide, "Graceful shutdown").
     test('Compose gives the server longer than it drains', () {
       final compose = newProjectFiles(
         package: 'shop',
@@ -1373,10 +1373,7 @@ final class Score extends Model {
 
       final grace = seconds(app['stop_grace_period']);
       final timeout = seconds(environment['SHUTDOWN_TIMEOUT']);
-      final embedded = environment.keys.any(
-        (Object? key) => '$key'.startsWith('SERVER_EMBED_'),
-      );
-      expect(grace, greaterThan((embedded ? 2 : 1) * timeout + 2));
+      expect(grace, greaterThan(timeout + 2));
     });
 
     // #534: package:sqlite3's build hook downloads SQLite on the first run
