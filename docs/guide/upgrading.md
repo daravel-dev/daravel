@@ -5,8 +5,12 @@ This page is for an application that runs on Daravel 1.28.x and moves to
 change what it does, the most severe first, with what to do about each. It
 is not the complete list: that is the
 [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
-`dartisan upgrade` moves the packages ([dartisan](dartisan.md#upgrading));
-read items 1 and 2 before you deploy, because a server that does not meet
+`dartisan upgrade` moves the packages ([dartisan](dartisan.md#upgrading))
+and lists what it finds to check before you deploy (a queue delay below
+500 ms, a test that pins the old version). The global CLI runs that
+command itself, and one from 1.28 does not list those checks: run
+`dartisan self-update` first (`--to=<version>` for a prerelease). Read
+items 1 and 2 before you deploy, because a server that does not meet
 them no longer starts. 1.29 requires Dart 3.14 or later, as 1.28 does. An
 application still on 1.27 does [Upgrading to 1.28](#upgrading-to-128)
 below first.
@@ -111,7 +115,8 @@ queries keep waiting longer than that for a pooled connection. That
 includes `200ms`, which `dartisan new` wrote into `.env.example` until this
 release and which, in the bursts of a benchmark, refused requests where
 the default refused none: set `500ms`, or remove the line to get the
-default. `HTTP_MAX_QUEUE_DELAY=` (empty) in production now means the 500 ms
+default. `dartisan upgrade` names each `.env` file that sets less than
+500 ms, and `dartisan doctor` notes it in production. `HTTP_MAX_QUEUE_DELAY=` (empty) in production now means the 500 ms
 default; it meant no limit before. `/metrics` is never refused while
 `METRICS_ENABLED` is on. See [Load shedding](deployment.md#load-shedding).
 
