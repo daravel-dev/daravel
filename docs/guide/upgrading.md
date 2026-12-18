@@ -160,6 +160,18 @@ a session, such as a webhook under `web:`, keeps working with
 well; one for clients without a session belongs in `then:`, or leaves the
 group out with `.withoutMiddleware(['web'])`.
 
+A route that reads the session without saving it, such as a poll through a
+read-only session middleware of the application, now runs the group's
+session middleware too, which saves the session at the end of each
+request, as Laravel's `StartSession` does. A poll that reads the session
+before a logout and saves it afterwards can bring the old session back: if
+the browser receives the poll's session cookie after the logout's, the
+user can be signed in again. Leave the group's session out of such a `GET`
+route with `.withoutMiddleware(['session', 'csrf'])` (its cookies stay
+encrypted; with only `'session'` left out, `VerifyCsrfTokenMiddleware`
+throws a `StateError`, even on `GET`), or mount it in `then:` with the
+middleware it names.
+
 With `webMiddleware: ['web']`, routes that also name the group or its
 middleware run each of them once:
 

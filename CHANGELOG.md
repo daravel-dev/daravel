@@ -21,6 +21,20 @@ match Laravel more closely.
 
 ### Fixed
 
+## 1.29.0
+
+These are the changes since `1.29.0-rc.4`. The notes of 1.29.0 are these together with those of its four release candidates, below (`1.29.0-rc.4`, `1.29.0-rc.3`, `1.29.0-rc.2` and `1.29.0-rc.1`). To upgrade, name `^1.29.0` in `pubspec.yaml` for `daravel` and for every other Daravel package the application uses, or run `dartisan self-update` and then `dartisan upgrade` in the project. 1.29 requires Dart 3.14 or later, as 1.28 does.
+
+1.29 turns load shedding on by default in production; makes a server that is told to stop wait for the requests in flight and stop its embedded workers within the same `SHUTDOWN_TIMEOUT`; lets each worker set its own handler limit while its handlers queue for a busy database pool (`HTTP_MAX_CONCURRENCY` is `auto` unless it is set); runs the registered `api` middleware group on every API route and the `web` group on every web route, unless a web route already runs one of its middleware; can keep maintenance mode in a cache store that several servers share; reads W3C Trace Context; gives the media library direct uploads to S3 and temporary URLs; vendors the MySQL and MariaDB client into `daravel_mysql`; compresses `daravel_teobiefy` responses with Zstandard; writes JSON straight to UTF-8 bytes (`paginateJson`, `streamJson`); and, on Linux, signs and verifies EdDSA tokens with the system's `libcrypto`.
+
+Since the fourth candidate the code is the same. Item 4 of [Upgrading to 1.29](docs/guide/upgrading.md#upgrading-to-129) adds one warning: a poll mounted in the `web` group that reads the session through a middleware of its own now also saves the session, and can undo a logout.
+
+Before upgrading an application, read [Upgrading to 1.29](docs/guide/upgrading.md#upgrading-to-129). Its first part, "Before you deploy", lists what reaches a production server without a change to the code. A production application server now needs an `APP_KEY`, an HS256 JWT secret of zero bytes stops the boot, and a request that runs no query can wait behind those that do while the database pool is busy (`HTTP_MAX_CONCURRENCY=0` turns that off).
+
+### Changed
+
+- `docs/guide/upgrading.md`: item 4 of "Upgrading to 1.29" warns that a route mounted in the `web` group that reads the session through a middleware of the application, such as a poll, also runs the group's session middleware, which saves the session after each request, so a poll that ends after a logout can bring the old session back; it names `.withoutMiddleware(['session', 'csrf'])` on the `GET` route and `then:` as the ways out, in English and Indonesian.
+
 ## 1.29.0-rc.4
 
 The fourth release candidate of 1.29.0. To try it, name the version in `pubspec.yaml`: `^1.29.0-rc.4` for `daravel` and for every other Daravel package the application uses, or run `dartisan self-update --to=1.29.0-rc.4` and then `dartisan upgrade --to=1.29.0-rc.4` in the project (without `--to`, both take the latest stable version). These are the changes since `1.29.0-rc.3`; the rest of the notes of 1.29.0 are under that version and the earlier candidates, below.

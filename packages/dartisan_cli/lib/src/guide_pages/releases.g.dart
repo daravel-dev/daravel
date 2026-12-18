@@ -13,6 +13,7 @@ publisher `framework.daravel.dev`.
 
 | Version | Highlights |
 | :-- | :-- |
+| `1.29.0` | Daravel 1.29.0. Load shedding on by default in production, a stop that waits for the requests in flight and stops embedded workers within one SHUTDOWN_TIMEOUT, a handler limit per worker while the database pool is busy, the api and web middleware groups on the routes of their file, maintenance mode in a shared cache store, W3C Trace Context, direct S3 uploads in the media library, and EdDSA through libcrypto on Linux |
 | `1.29.0-rc.4` | Fourth release candidate of 1.29.0. Web routes that run a middleware of the web group choose per route group again, embedded workers stop within one SHUTDOWN_TIMEOUT, a stop signal during start leaves nothing serving, dartisan upgrade sets every Daravel package and says what an upgrade needs checked |
 | `1.29.0-rc.3` | Third release candidate of 1.29.0. Each worker sets its own handler limit while its handlers queue for a busy database pool (HTTP_MAX_CONCURRENCY is auto unless it is set), /metrics shows that limit and the requests in line, paginateJson returns a page of columns as JSON |
 | `1.29.0-rc.2` | Second release candidate of 1.29.0. Graceful shutdown waits for the requests in flight, the header limits are applied with more than one isolate, HTTP_MAX_CONCURRENCY bounds the requests one worker handles at once |

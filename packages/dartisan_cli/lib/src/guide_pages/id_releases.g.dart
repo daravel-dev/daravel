@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/releases.md`.
 const String pageIdReleases =
-    r'''<!-- source: releases.md sha256:de03d0ad8869 -->
+    r'''<!-- source: releases.md sha256:79f5532874bf -->
 # Rilis dan versioning
 
 Daravel `1.x` adalah lini rilis stabil. Paket-paketnya (didaftar
@@ -15,6 +15,7 @@ terverifikasi `framework.daravel.dev`.
 
 | Versi | Sorotan |
 | :-- | :-- |
+| `1.29.0` | Daravel 1.29.0. Load shedding aktif secara default di produksi, stop yang menunggu request yang sedang berjalan dan menghentikan embedded worker dalam satu SHUTDOWN_TIMEOUT, batas handler per worker saat pool database sibuk, group middleware api dan web di route file-nya, mode maintenance di cache store bersama, W3C Trace Context, upload langsung ke S3 di media library, dan EdDSA lewat libcrypto di Linux |
 | `1.29.0-rc.4` | Kandidat rilis keempat 1.29.0. Route web yang menjalankan middleware grup web sendiri kembali memilih per grup route, embedded worker berhenti dalam satu SHUTDOWN_TIMEOUT, sinyal stop saat start tidak menyisakan server yang melayani, dartisan upgrade mengatur semua paket Daravel dan menyebut apa yang perlu dicek |
 | `1.29.0-rc.3` | Kandidat rilis ketiga 1.29.0. Tiap worker menentukan batas handler-nya sendiri selama handler-nya mengantre untuk pool database yang sibuk (HTTP_MAX_CONCURRENCY bernilai auto bila tidak diatur), /metrics menampilkan batas itu dan request yang mengantre, paginateJson mengembalikan satu halaman kolom sebagai JSON |
 | `1.29.0-rc.2` | Kandidat rilis kedua 1.29.0. Graceful shutdown menunggu request yang sedang berjalan, batas header diterapkan dengan lebih dari satu isolate, HTTP_MAX_CONCURRENCY membatasi request yang ditangani satu worker sekaligus |
