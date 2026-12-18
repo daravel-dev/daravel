@@ -8,15 +8,23 @@ import 'package:daravel/daravel.dart' show Env, ServeOptions;
 import 'generator.dart' show ProjectPaths;
 
 import 'package:path/path.dart' as p;
+import 'package:yaml/yaml.dart';
 
 import 'project_commands.dart' show dartExecutable;
 
-/// The packages released together under one version.
+/// The packages released together under one version: every published
+/// member of the workspace (a test keeps the two equal).
 const List<String> daravelPackages = [
   'daravel',
   'dartisan_cli',
   'daravel_test',
   'daravel_lints',
+  'daravel_lints_plugin',
+  'daravel_session',
+  'daravel_horizon',
+  'daravel_reverb',
+  'daravel_reverb_client',
+  'daravel_mcp',
   'daravel_mysql',
   'daravel_sqlite',
   'daravel_postgres',
@@ -118,65 +126,101 @@ typedef ConstraintRewrite = ({
 });
 
 /// Sets the hosted constraint of every Daravel package in `dependencies`
-/// and `dev_dependencies` to `^version`. Packages from `git:` or `path:`
-/// are listed in `local` and left alone, and so is `dependency_overrides`.
+/// and `dev_dependencies` to `^version`, whether it is written on one line
+/// or as a map with `version:` (inline or over several lines). It reads
+/// the YAML and replaces only the text of each constraint, so comments,
+/// quoting elsewhere and line endings stay as they were. What it cannot
+/// change safely is listed in `local` and left alone: a package from
+/// `git:`, `path:` or an SDK, a node shared through an anchor and an
+/// alias, a block scalar, and `dependency_overrides`. A package without a
+/// constraint (`daravel:`) keeps none, and a pubspec that is not valid
+/// YAML comes back as it was.
 ConstraintRewrite rewriteConstraints(String pubspec, String version) {
-  final lines = const LineSplitter().convert(pubspec);
   final updated = <String>[];
   final local = <String>[];
-  String? section;
-  final entry = RegExp(r'^(\s+)([a-z_][a-z0-9_]*):\s*(.*?)\s*$');
-  for (var i = 0; i < lines.length; i++) {
-    final line = lines[i];
-    if (line.isNotEmpty && !line.startsWith(' ') && !line.startsWith('#')) {
-      section = line.split(':').first.trim();
-      continue;
+  // A byte order mark is not part of the YAML: spans count from after it.
+  final bom = pubspec.startsWith('\uFEFF') ? 1 : 0;
+  final YamlNode root;
+  try {
+    root = loadYamlNode(pubspec.substring(bom));
+  } on YamlException {
+    return (pubspec: pubspec, updated: updated, local: local);
+  }
+  // A node reached twice is written once and shared through an alias:
+  // changing its text would change every place that uses it.
+  final seen = Set<YamlNode>.identity();
+  final shared = Set<YamlNode>.identity();
+  void walk(YamlNode node) {
+    if (!seen.add(node)) {
+      shared.add(node);
+      return;
     }
-    if (section != 'dependencies' && section != 'dev_dependencies') {
-      continue;
-    }
-    final match = entry.firstMatch(line);
-    if (match == null || !daravelPackages.contains(match[2])) {
-      continue;
-    }
-    final indent = match[1]!;
-    final value = match[3]!;
-    if (value.isNotEmpty) {
-      lines[i] = '$indent${match[2]}: ^$version';
-      updated.add(match[2]!);
-      continue;
-    }
-    // A map: `version:` is rewritten, `git:` or `path:` is a local copy.
-    var j = i + 1;
-    int? versionLine;
-    var isLocal = false;
-    while (j < lines.length &&
-        (lines[j].trim().isEmpty ||
-            lines[j].length - lines[j].trimLeft().length > indent.length)) {
-      final key = lines[j].trim().split(':').first;
-      if (key == 'git' || key == 'path') {
-        isLocal = true;
-      } else if (key == 'version') {
-        versionLine = j;
+    if (node is YamlMap) {
+      for (final MapEntry(:key, :value) in node.nodes.entries) {
+        walk(key as YamlNode);
+        walk(value);
       }
-      j++;
-    }
-    if (isLocal) {
-      local.add(match[2]!);
-    } else if (versionLine != null) {
-      final own = lines[versionLine];
-      lines[versionLine] =
-          '${own.substring(0, own.length - own.trimLeft().length)}'
-          'version: ^$version';
-      updated.add(match[2]!);
+    } else if (node is YamlList) {
+      node.nodes.forEach(walk);
     }
   }
-  final ending = pubspec.endsWith('\n') ? '\n' : '';
-  return (
-    pubspec: '${lines.join('\n')}$ending',
-    updated: updated,
-    local: local,
-  );
+
+  walk(root);
+  final edits = <({int start, int end})>[];
+  if (root is YamlMap) {
+    for (final section in const ['dependencies', 'dev_dependencies']) {
+      final dependencies = root.nodes[section];
+      if (dependencies is! YamlMap) {
+        continue;
+      }
+      if (shared.contains(dependencies)) {
+        // Shared with another section through an alias: named, not changed.
+        for (final key in dependencies.keys) {
+          if (key is String && daravelPackages.contains(key)) {
+            local.add(key);
+          }
+        }
+        continue;
+      }
+      for (final MapEntry(:key, :value) in dependencies.nodes.entries) {
+        final name = (key as YamlNode).value;
+        if (name is! String || !daravelPackages.contains(name)) {
+          continue;
+        }
+        YamlNode? constraint = value;
+        if (value is YamlMap) {
+          if (shared.contains(value) ||
+              value.containsKey('path') ||
+              value.containsKey('git') ||
+              value.containsKey('sdk')) {
+            local.add(name);
+            continue;
+          }
+          constraint = value.nodes['version'];
+        }
+        if (constraint is! YamlScalar || constraint.value == null) {
+          continue;
+        }
+        if (shared.contains(constraint) ||
+            constraint.style == ScalarStyle.LITERAL ||
+            constraint.style == ScalarStyle.FOLDED) {
+          local.add(name);
+          continue;
+        }
+        edits.add((
+          start: bom + constraint.span.start.offset,
+          end: bom + constraint.span.end.offset,
+        ));
+        updated.add(name);
+      }
+    }
+  }
+  edits.sort((a, b) => b.start.compareTo(a.start));
+  var result = pubspec;
+  for (final edit in edits) {
+    result = result.replaceRange(edit.start, edit.end, '^$version');
+  }
+  return (pubspec: result, updated: updated, local: local);
 }
 
 /// The `daravel` version in `pubspec.lock`, or null.
@@ -256,11 +300,22 @@ final class UpgradeCommand extends Command<int> {
       return 0;
     }
 
-    final original = pubspecFile.readAsStringSync();
+    // The bytes as they were, to put back exactly if pub fails.
+    final originalBytes = pubspecFile.readAsBytesSync();
+    // utf8.decode drops a byte order mark: keep it in the text, so the
+    // file written back has it too.
+    final bom =
+        originalBytes.length >= 3 &&
+        originalBytes[0] == 0xEF &&
+        originalBytes[1] == 0xBB &&
+        originalBytes[2] == 0xBF;
+    final original =
+        '${bom ? '\uFEFF' : ''}${utf8.decode(bom ? originalBytes.sublist(3) : originalBytes)}';
     final rewrite = rewriteConstraints(original, target);
     if (rewrite.local.isNotEmpty) {
       stdout.writeln(
-        'From git or a path, not changed: ${rewrite.local.join(', ')}.',
+        'Not changed (git, a path, an alias or a block scalar): '
+        '${rewrite.local.join(', ')}.',
       );
     }
     // Every package a release moves comes out one after the other: until
@@ -308,23 +363,33 @@ final class UpgradeCommand extends Command<int> {
       );
       return 1;
     }
-    final lockText = lock?.readAsStringSync();
+    final lockBytes = lock?.readAsBytesSync();
     if (rewrite.updated.isNotEmpty) {
       pubspecFile.writeAsStringSync(rewrite.pubspec);
       stdout.writeln('pubspec.yaml: ${rewrite.updated.join(', ')} → ^$target');
     }
     if (argResults!['get'] as bool) {
-      final code = await _dart(['pub', 'upgrade'], workingDirectory: root);
-      if (code != 0) {
-        // Leave the project as it was, not half moved.
-        pubspecFile.writeAsStringSync(original);
-        if (lock != null && lockText != null) {
-          lock.writeAsStringSync(lockText);
+      // Leave the project as it was, not half moved.
+      void restore() {
+        pubspecFile.writeAsBytesSync(originalBytes);
+        if (lock != null && lockBytes != null) {
+          lock.writeAsBytesSync(lockBytes);
         }
         stderr.writeln(
           '`dart pub upgrade` failed; pubspec.yaml'
           '${lock != null ? ' and pubspec.lock' : ''} restored.',
         );
+      }
+
+      final int code;
+      try {
+        code = await _dart(['pub', 'upgrade'], workingDirectory: root);
+      } catch (_) {
+        restore();
+        rethrow;
+      }
+      if (code != 0) {
+        restore();
         return code;
       }
     }
