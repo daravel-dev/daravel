@@ -112,7 +112,8 @@ extension SessionApplicationBuilder on ApplicationBuilder {
   /// - `request.session` and `Session.current` inside those routes.
   ///
   /// `withRouting(web:)` routes run the `web` group (unless its
-  /// `webMiddleware:` says otherwise); other routes that need a session
+  /// `webMiddleware:` says otherwise, or the web routes name the group or
+  /// its middleware themselves: then each runs what it names); other routes that need a session
   /// name it: `router.group((r) {...}, middleware: ['web'])`. With the
   /// `database` driver, add [CreateSessionsTable] to the migrations.
   ///

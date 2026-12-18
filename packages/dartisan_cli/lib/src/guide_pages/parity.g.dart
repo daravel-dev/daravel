@@ -20,7 +20,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `Route::redirect($from, $to)` | `router.redirect(from, to)` |  |
 | `Route::fallback(...)` | `router.fallback(handler)` |  |
 | `Route::middleware(...)->prefix(...)->group(...)` | `router.group((r) {...}, prefix:, middleware:)` |  |
-| `Route::middleware('api')->prefix('api')->group(base_path('routes/api.php'))` | `withRouting(api: apiRoutes)` | api: routes are mounted under apiPrefix ('/api') and run the api middleware group when the application registers one, as withRouting's buildRoutingCallback does; apiMiddleware: names another list (const [] for none). web: routes run the web group the same way, with webMiddleware:. |
+| `Route::middleware('api')->prefix('api')->group(base_path('routes/api.php'))` | `withRouting(api: apiRoutes)` | api: routes are mounted under apiPrefix ('/api') and run the api middleware group when the application registers one, as withRouting's buildRoutingCallback does; apiMiddleware: names another list (const [] for none). web: routes run the web group the same way, with webMiddleware:, unless they name the group or its middleware themselves (then none is mounted, as before 1.29). |
 | `Route::apiResource('photos', PhotoController::class)` | `router.apiResource('photos', PhotoController())` |  |
 | `Route::resource(...)` | `router.resource(name, controller)` |  |
 | `->name('users.show')` | `.name('users.show')` |  |
@@ -160,7 +160,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 
 | Laravel | Daravel | Notes |
 | :-- | :-- | :-- |
-| `Route::middleware('web')` | `withRouting(web: routes), or .group(routes, middleware: ['web'])` | withSession() registers encrypt_cookies, session and csrf, and the web group that runs them in Laravel's order; withRouting(web:) routes run it, as routes/web.php does. |
+| `Route::middleware('web')` | `withRouting(web: routes), or .group(routes, middleware: ['web'])` | withSession() registers encrypt_cookies, session and csrf, and the web group that runs them in Laravel's order; withRouting(web:) routes run it, as routes/web.php does, unless they name it or its middleware themselves. |
 | `$request->session() / session()` | `request.session / Session.current` |  |
 | `session()->get('key', $default) / put / has / forget` | `session.get<T>('key', fallback) / put / has / forget` | Dot keys nest as in Laravel; stored as PHP serialize() or JSON (SESSION_SERIALIZATION) with Laravel's _token, _flash and _previous keys. Both are read, and a stored session keeps its format. |
 | `session()->flash('status', 'Saved') / reflash / keep / now` | `session.flash('status', 'Saved') / reflash / keep / now` |  |

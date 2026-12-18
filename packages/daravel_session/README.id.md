@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:e4c59f002bd5 -->
+<!-- source: README.md sha256:2b4b060842e5 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_session
@@ -35,7 +35,9 @@ Application createApp() =>
 `csrf` serta grup `web` yang menjalankannya dalam urutan Laravel
 (`EncryptCookies`, `StartSession`, `VerifyCsrfToken`). Route
 `withRouting(web:)` menjalankan grup ini, seperti `routes/web.php` di
-Laravel; route lain menyebutnya: `router.group(routes, middleware: ['web'])`.
+Laravel, kecuali route itu sendiri menyebut grup ini atau salah satu
+entrinya (maka setiap route menjalankan apa yang disebutnya, seperti sebelum
+1.29); route lain menyebutnya: `router.group(routes, middleware: ['web'])`.
 
 ```dart
 final session = request.session;   // atau Session.current

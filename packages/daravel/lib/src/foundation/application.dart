@@ -68,6 +68,7 @@ import '../queue/drivers.dart';
 import '../queue/job.dart';
 import '../queue/queue_manager.dart';
 import '../routing/openapi.dart';
+import '../routing/route_entry.dart';
 import '../routing/router.dart';
 import '../routing/url_signer.dart';
 import '../schedule/schedule.dart';
@@ -878,6 +879,13 @@ final class Application {
     }
     _registerRoutes();
     _registerStatic(appConfig);
+    try {
+      _mountWebRoutes();
+    } on Object {
+      // A route decided before the failure keeps nothing for a retry.
+      router.forgetExpansions();
+      rethrow;
+    }
     router.compile(middleware);
     final only = _broadcastingOnly;
     final Router served;
@@ -1277,11 +1285,100 @@ final class Application {
     }
     final web = routing.web;
     if (web != null) {
-      router.group(web, middleware: groupOf('web', routing.webMiddleware));
+      final given = routing.webMiddleware;
+      if (given != null) {
+        router.group(web, middleware: given);
+      } else {
+        // Decided once every route is registered (_mountWebRoutes): a
+        // then: callback may still change a web route, or register the
+        // group.
+        final first = router.routes.length;
+        final fallback = router.fallbackRoute;
+        router.group(web);
+        final last = router.fallbackRoute;
+        _webRoutes = (
+          routes: router.routes.skip(first).toList(),
+          fallback: identical(last, fallback) ? null : last,
+        );
+      }
     }
     for (final extra in routing.then) {
       extra(router);
     }
+  }
+
+  /// The routes `withRouting(web:)` registered when [_mountWebRoutes]
+  /// decides whether they run the `web` group; `null` otherwise.
+  ({List<RouteEntry> routes, RouteEntry? fallback})? _webRoutes;
+
+  /// Mounts the web routes in the `web` middleware group, unless one of
+  /// them runs a middleware of the group itself: names `'web'`, a group
+  /// that holds it, an alias entry of it with the same parameters, or the
+  /// same instance (or one equal to it), and does not leave it out with
+  /// withoutMiddleware; a route without methods, which never runs, does
+  /// not count. The route compiler decides what is the same middleware
+  /// (RouteEntry.entryRunningGroup), so this is what the group would run
+  /// twice. Such an application chooses per route group what runs, as it
+  /// had to before 1.29, and the group around every route would give
+  /// cookies, a session and the CSRF check to routes it keeps without
+  /// them (JSON APIs, responses a CDN caches): its routes then run what
+  /// they name, and boot says so once. Runs right before the routes
+  /// compile.
+  void _mountWebRoutes() {
+    final pending = _webRoutes;
+    if (pending == null) {
+      return;
+    }
+    _webRoutes = null;
+    if (!middleware.groups.contains('web')) {
+      return;
+    }
+    final fallback = pending.fallback;
+    final mounted = <RouteEntry>[
+      ...pending.routes,
+      // Only while it is still the fallback: then: may have replaced it.
+      if (fallback != null && identical(router.fallbackRoute, fallback))
+        fallback,
+    ];
+    // Middleware factories run here: a route they change is refused.
+    final (
+      named: decided,
+      :route,
+    ) = RouteEntry.whileDeciding<({Object? named, RouteEntry? route})>(() {
+      for (final route in mounted) {
+        if (route.methods.isEmpty) {
+          continue;
+        }
+        if (route.entryRunningGroup(middleware, 'web') case final entry?) {
+          return (named: entry, route: route);
+        }
+      }
+      return (named: null, route: null);
+    });
+    if ((decided, route) case (final entry?, final route?)) {
+      // A group by its whole name; an alias without its parameters.
+      final named = entry is String
+          ? (middleware.groups.contains(entry) ? entry : _aliasName(entry))
+          : entry.runtimeType.toString();
+      logger.notice(
+        "The web routes name the 'web' middleware group or its "
+        "middleware themselves (${route.methods.first} ${route.path} "
+        "names '$named'), so withRouting(web:) does not mount them in the "
+        'group, as before Daravel 1.29: each runs what it names. Pass '
+        'webMiddleware: const [] to keep this without this notice, or '
+        "webMiddleware: const ['web'] to mount every web route in the "
+        'group.',
+      );
+      return;
+    }
+    for (final route in mounted) {
+      route.mountIn(const <Object>['web']);
+    }
+  }
+
+  static String _aliasName(String entry) {
+    final separator = entry.indexOf(':');
+    return separator == -1 ? entry : entry.substring(0, separator);
   }
 
   /// The broadcast channels `withBroadcasting(channels:)` registers, for
@@ -2636,7 +2733,9 @@ final class ApplicationBuilder {
   /// mounted at boot (in [withMiddleware], or in a service provider's
   /// `register` or `boot`; `withSession()` of `daravel_session` does:
   /// cookie encryption, the session and CSRF verification on unsafe
-  /// methods), and nothing otherwise. `const []`
+  /// methods), and nothing otherwise. When one of the web routes names
+  /// the group or one of its middleware itself, none is mounted in it: each
+  /// runs what it names, as before 1.29, and boot logs a notice. `const []`
   /// runs none; a list runs what it names instead (aliases, groups,
   /// instances). A route that names the group or one of its middleware
   /// again runs each middleware once (see [RouteEntry.middleware]); leave
