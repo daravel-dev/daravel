@@ -499,7 +499,9 @@ away ends the session at once. A client's close is answered with its code
 before the connection ends, also when its end of stream comes with it.
 
 When the server closes the socket (`close()`), messages the handler has
-not read yet are dropped, even if it resumes after, and `closeCode` stays
+not read yet are dropped once the close ended the session (its `done`
+completed), even if the handler resumes after (one that resumes before,
+in the same turn as its `close()`, still gets them), and `closeCode` stays
 null unless the client's own close was read before; the connection ending
 afterwards does not make it `1006`. Once a session has ended (its `done`
 completed), however it ended, nothing it held stays held, and its

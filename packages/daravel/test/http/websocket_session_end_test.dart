@@ -640,7 +640,14 @@ void main() {
             final (bytes, close) = await drain(client);
             expect(bytes, 12 * (64 << 10), reason: 'everything queued');
             expect(close, 1000);
-            expect(readSinceDone() - before, lessThanOrEqualTo(bound));
+            // Sent at once with `go`, the first read (4 MiB at once on
+            // Linux) may hold most of it before the server starts closing,
+            // not counted: only the upper bound holds. Sent once the close
+            // is queued, all of it is read while closing, to the bound.
+            expect(
+              readSinceDone() - before,
+              waitFirst ? bound : lessThanOrEqualTo(bound),
+            );
             client.socket.destroy();
           } finally {
             await engine.stop();

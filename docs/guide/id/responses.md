@@ -1,4 +1,4 @@
-<!-- source: responses.md sha256:58d951420711 -->
+<!-- source: responses.md sha256:f4926ef4da53 -->
 # Respons dan resource
 
 Handler bisa mengembalikan `Response.json(data, status: 201)`,
@@ -515,7 +515,10 @@ dengan kodenya sebelum koneksi berakhir, juga bila akhir stream-nya datang
 bersamaan.
 
 Bila server menutup socket (`close()`), pesan yang belum dibaca handler
-dibuang, juga bila handler melanjutkan pembacaan sesudahnya, dan
+dibuang begitu close itu mengakhiri sesi (`done`-nya selesai), juga bila
+handler melanjutkan pembacaan sesudahnya (handler yang melanjutkan
+sebelum itu, pada giliran yang sama dengan `close()`-nya, masih
+menerimanya), dan
 `closeCode` tetap null kecuali close dari client sudah terbaca sebelumnya;
 koneksi yang berakhir sesudah itu tidak mengubahnya menjadi `1006`. Begitu
 sesi berakhir (`done`-nya selesai), apa pun caranya, tidak ada yang tetap
