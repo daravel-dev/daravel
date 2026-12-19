@@ -1,4 +1,4 @@
-<!-- source: horizon.md sha256:cd202523731a -->
+<!-- source: horizon.md sha256:4be028a93682 -->
 # Horizon (daravel_horizon)
 
 `daravel_horizon` menjalankan queue worker di bawah supervisor, seperti
@@ -431,7 +431,11 @@ void consoleRoutes(Schedule schedule) {
 `workload`, `pending`, `completed`, `silenced`, `failed`), dan JSON API-nya
 di bawah `/horizon/api`. `dartisan horizon --dashboard=[host]:port`
 menyajikan route ini, dan hanya route ini, dari proses yang menjalankan
-Horizon; host-nya `127.0.0.1` bila tidak ditulis. Dengan
+Horizon; host-nya `127.0.0.1` bila tidak ditulis. Server itu menerapkan
+batas request dan timeout yang dibaca `serve` dari environment
+(`HTTP_MAX_HEADERS`, `HTTP_MAX_QUEUE_DELAY`, `HTTP_REQUEST_TIMEOUT` dan yang
+lain di [Konfigurasi](configuration.md#variabel-umum)), dan nilai yang
+ditolak `serve` menghentikan command sebelum supervisor-nya mulai. Dengan
 `HORIZON_ENABLED=false` setiap route menjawab 404.
 
 ### Siapa yang boleh membukanya
