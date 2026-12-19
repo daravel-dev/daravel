@@ -100,6 +100,13 @@ const Set<String> mcpProductionOnlyInTerminal = {
 /// test` leaves it out of the `dart test` process it starts.
 const String mcpRunCommandVariable = 'DARTISAN_MCP_RUN_COMMAND';
 
+/// Set by the [dartisanMcpLauncher] launcher in the environment of the
+/// `mcp:serve` it starts: the lock file of the build that server runs from.
+/// `mcp:serve` holds a shared lock on it for as long as it runs, so a later
+/// build keeps that build even when the launcher was ended first (the
+/// launcher's own lock ends with it).
+const String mcpBuildLockVariable = 'DARTISAN_MCP_BUILD_LOCK';
+
 /// Why `run_command` refuses the command [name] (canonical, with
 /// [command] its parsed options) when `APP_ENV=production`, or null: the
 /// commands in [mcpProductionOnlyInTerminal], and `migrate --seed`. The
@@ -1561,6 +1568,7 @@ final class McpServeCommand extends DaravelCommand {
       '[mcp] Waiting for AI client messages (Cursor, Claude, Antigravity)...',
     );
     stderr.writeln('[mcp] (Press Ctrl+C to stop)');
+    final buildLock = _holdBuildLock();
     return IOOverrides.runZoned(
       () => withApp((app) async {
         await McpServer(
@@ -1573,7 +1581,40 @@ final class McpServeCommand extends DaravelCommand {
         return 0;
       }),
       stdout: () => stderr,
-    );
+    ).whenComplete(() => _release(buildLock));
+  }
+
+  /// A shared lock on the build lock file the launcher names in
+  /// [mcpBuildLockVariable], held while the server runs, so a later build
+  /// keeps the build this server runs from even when the launcher has
+  /// ended. Null without the variable or when the lock cannot be taken:
+  /// the server starts all the same.
+  RandomAccessFile? _holdBuildLock() {
+    final runner = this.runner;
+    final environment = runner is DartisanRunner
+        ? runner.environment
+        : Platform.environment;
+    final path = environment[mcpBuildLockVariable];
+    if (path == null || path.isEmpty) {
+      return null;
+    }
+    RandomAccessFile? lock;
+    try {
+      lock = File(path).openSync();
+      lock.lockSync(FileLock.shared);
+      return lock;
+    } on FileSystemException {
+      _release(lock);
+      return null;
+    }
+  }
+
+  void _release(RandomAccessFile? lock) {
+    try {
+      lock?.closeSync();
+    } on FileSystemException {
+      // Released when the process ends.
+    }
   }
 }
 
@@ -1872,6 +1913,11 @@ const String completeMarker = '.complete';
 /// build removes an older one only when it gets an exclusive lock.
 const String lockName = '.lock';
 
+/// Names [lockName] of the build to the server, which holds a shared lock
+/// on it too: the build stays while the server runs, even when this
+/// launcher was ended without a chance to pass a signal on.
+const String lockVariable = 'DARTISAN_MCP_BUILD_LOCK';
+
 /// A complete build held by this launcher: its executable, when it
 /// started, and its [lockName] file, locked shared until it is closed (or
 /// the launcher ends).
@@ -1905,6 +1951,7 @@ Future<void> main(List<String> args) async {
     latest.binary.path,
     serveArgs,
     workingDirectory: root,
+    environment: {lockVariable: latest.lock.path},
     mode: ProcessStartMode.inheritStdio,
   );
   forwardSignals(process);
@@ -2040,9 +2087,11 @@ DateTime? startedAt(String output) {
     }
     final marker = File('$output/$completeMarker').readAsStringSync();
     final started = int.tryParse(marker.trim());
-    return started == null
-        ? null
-        : DateTime.fromMillisecondsSinceEpoch(started);
+    // Past what a DateTime holds: not a marker a build wrote.
+    if (started == null || started.abs() > 8640000000000000) {
+      return null;
+    }
+    return DateTime.fromMillisecondsSinceEpoch(started);
   } on FileSystemException {
     return null;
   }
@@ -2058,27 +2107,32 @@ File executableIn(String output) =>
 
 /// Whether pubspec.yaml, pubspec.lock or a Dart file of [sources] changed
 /// since a build that started at [started]: a file saved while it ran
-/// counts too.
+/// counts too. False when the files cannot be read (a directory removed
+/// while it is scanned): the build in hand serves.
 bool isStale(String root, DateTime started) {
   bool changed(File file) => !file.lastModifiedSync().isBefore(started);
-  for (final name in ['pubspec.lock', 'pubspec.yaml']) {
-    final file = File('$root/$name');
-    if (file.existsSync() && changed(file)) {
-      return true;
+  try {
+    for (final name in ['pubspec.lock', 'pubspec.yaml']) {
+      final file = File('$root/$name');
+      if (file.existsSync() && changed(file)) {
+        return true;
+      }
     }
-  }
-  for (final name in sources) {
-    final dir = Directory('$root/$name');
-    if (!dir.existsSync()) {
-      continue;
+    for (final name in sources) {
+      final dir = Directory('$root/$name');
+      if (!dir.existsSync()) {
+        continue;
+      }
+      final found = dir
+          .listSync(recursive: true, followLinks: false)
+          .whereType<File>()
+          .any((file) => file.path.endsWith('.dart') && changed(file));
+      if (found) {
+        return true;
+      }
     }
-    final found = dir
-        .listSync(recursive: true, followLinks: false)
-        .whereType<File>()
-        .any((file) => file.path.endsWith('.dart') && changed(file));
-    if (found) {
-      return true;
-    }
+  } on FileSystemException {
+    return false;
   }
   return false;
 }
