@@ -93,6 +93,7 @@ import 'locale.dart';
 import 'env.dart';
 import 'ids.dart';
 import 'exceptions.dart';
+import 'serve_guard.dart';
 import 'service_provider.dart';
 import 'url_redaction.dart';
 
@@ -306,7 +307,14 @@ final class Application {
   /// Boots the application exactly once (safe to call concurrently). Boot
   /// runs with this container as [Container.current], so facades work in
   /// providers, bindings and routing callbacks.
-  Future<void> boot() => _booting ??= container.runBound<Future<void>>(_boot);
+  Future<void> boot() => _booting ??= _bootBound();
+
+  Future<void> _bootBound() => container.runBound<Future<void>>(_boot);
+
+  /// [boot], in [guard]'s zone when this call is the one that starts it:
+  /// what providers start at boot is then guarded once serving.
+  Future<void> _bootGuarded(ServeGuard guard) =>
+      _booting ??= guard.run(_bootBound);
 
   bool _inspecting = false;
 
@@ -1884,7 +1892,8 @@ final class Application {
       );
     }
     concurrency?.checkBounds('concurrency');
-    final probe = factory();
+    final guard = ServeGuard();
+    final probe = guard.create(factory);
     // Command-line flags: the config checks at boot see the embedded
     // workers too, not only the environment's, and the default of
     // HASH_CONCURRENCY counts the isolates the server runs (the Supervisor
@@ -1901,7 +1910,7 @@ final class Application {
     if (flags.isNotEmpty) {
       probe.overrideEnv(flags);
     }
-    await probe.boot();
+    await probe._bootGuarded(guard);
     probe.ensureAppKey();
     // ADR-027: several processes on consecutive ports behind a proxy. A
     // child (DARAVEL_PROCESS_INDEX set) serves normally, whatever
@@ -2293,7 +2302,8 @@ final class Application {
     ServeOptions? options,
     void Function(ServerEngine engine)? onStarted,
   }) async {
-    await boot();
+    final guard = ServeGuard()..app = this;
+    await _bootGuarded(guard);
     ensureAppKey();
     final resolved = options ?? ServeOptions.fromEnv(env);
     _ensureServeable(resolved);
@@ -2317,8 +2327,8 @@ final class Application {
       await engine.start();
       // Not when a stop came while the port was being bound: nothing
       // listens, and a worker must not report itself ready.
-      if (engine.port != null) {
-        onStarted?.call(engine);
+      if (engine.port != null && onStarted != null) {
+        guard.zone.run(() => onStarted(engine));
       }
       await engine.done;
     } on Object {

@@ -1391,6 +1391,15 @@ final class ServerEngine {
     return started.future;
   }
 
+  /// Reports [error], an application's error that reached no zone of the
+  /// server's (a timer a provider started at boot), as one of its own:
+  /// logged, rate-limited as those are, and counted in [uncaughtErrors].
+  /// Not for an [OutOfMemoryError] or a [StackOverflowError], which the
+  /// server's zone would throw on.
+  @internal
+  void reportUncaught(Object error, StackTrace stackTrace) =>
+      _uncaught(error, stackTrace);
+
   void _uncaught(Object error, StackTrace stackTrace) {
     _uncaughtErrors++;
     final fatal = error is OutOfMemoryError || error is StackOverflowError;
