@@ -211,7 +211,9 @@ Future<void> assertModelMissing(Model model) async {
   if (modelOrTable is Model) {
     return (
       modelOrTable.table,
-      {modelOrTable.modelDefinition.primaryKey: modelOrTable.key},
+      // The row the model was read or last saved as, which its own
+      // writes and deletes go by.
+      {modelOrTable.modelDefinition.primaryKey: modelOrTable.keyForSaveQuery},
     );
   }
   return (modelOrTable as String, data);

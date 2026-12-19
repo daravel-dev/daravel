@@ -68,6 +68,7 @@ import '../queue/drivers.dart';
 import '../queue/job.dart';
 import '../queue/queue_manager.dart';
 import '../routing/openapi.dart';
+import '../routing/route_entry.dart';
 import '../routing/router.dart';
 import '../routing/url_signer.dart';
 import '../schedule/schedule.dart';
@@ -93,6 +94,7 @@ import 'env.dart';
 import 'ids.dart';
 import 'exceptions.dart';
 import 'processors.dart';
+import 'serve_guard.dart';
 import 'server_sizing.dart';
 import 'service_provider.dart';
 import 'url_redaction.dart';
@@ -519,7 +521,14 @@ final class Application {
   /// Boots the application exactly once (safe to call concurrently). Boot
   /// runs with this container as [Container.current], so facades work in
   /// providers, bindings and routing callbacks.
-  Future<void> boot() => _booting ??= container.runBound<Future<void>>(_boot);
+  Future<void> boot() => _booting ??= _bootBound();
+
+  Future<void> _bootBound() => container.runBound<Future<void>>(_boot);
+
+  /// [boot], in [guard]'s zone when this call is the one that starts it:
+  /// what providers start at boot is then guarded once serving.
+  Future<void> _bootGuarded(ServeGuard guard) =>
+      _booting ??= guard.run(_bootBound);
 
   bool _inspecting = false;
 
@@ -1104,6 +1113,9 @@ final class Application {
     }
     _registerRoutes();
     _registerStatic(appConfig);
+    // Decided as the routes compile, and again by a compile after one that
+    // failed.
+    router.beforeCompile = _mountWebRoutes;
     router.compile(middleware);
     final only = _broadcastingOnly;
     final Router served;
@@ -1503,11 +1515,135 @@ final class Application {
     }
     final web = routing.web;
     if (web != null) {
-      router.group(web, middleware: groupOf('web', routing.webMiddleware));
+      final given = routing.webMiddleware;
+      if (given != null) {
+        router.group(web, middleware: given);
+      } else {
+        // Decided once every route is registered (_mountWebRoutes): a
+        // then: callback may still change a web route, or register the
+        // group.
+        final first = router.routes.length;
+        final fallback = router.fallbackRoute;
+        router.group(web);
+        final last = router.fallbackRoute;
+        _webRoutes = (
+          routes: router.routes.skip(first).toList(),
+          fallback: identical(last, fallback) ? null : last,
+        );
+      }
     }
     for (final extra in routing.then) {
       extra(router);
     }
+  }
+
+  /// The routes `withRouting(web:)` registered when [_mountWebRoutes]
+  /// decides whether they run the `web` group; `null` otherwise.
+  ({List<RouteEntry> routes, RouteEntry? fallback})? _webRoutes;
+
+  /// Mounts the web routes in the `web` middleware group, unless one of
+  /// them runs a middleware of the group itself: names `'web'`, a group
+  /// that holds it, an alias entry of it with the same parameters, or the
+  /// same instance (or one equal to it), and does not leave it out with
+  /// withoutMiddleware; a route without methods, which never runs, does
+  /// not count. The route compiler decides what is the same middleware
+  /// (RouteEntry.entryRunningGroup), so this is what the group would run
+  /// twice. Such an application chooses per route group what runs, as it
+  /// had to before 1.29, and the group around every route would give
+  /// cookies, a session and the CSRF check to routes it keeps without
+  /// them (JSON APIs, responses a CDN caches): its routes then run what
+  /// they name, and boot says so once. Runs right before the routes
+  /// compile.
+  void _mountWebRoutes(MiddlewareRegistry registry) {
+    final pending = _webRoutes;
+    if (pending == null) {
+      return;
+    }
+    if (!registry.groups.contains('web')) {
+      _webRoutes = null;
+      return;
+    }
+    final fallback = pending.fallback;
+    final mounted = <RouteEntry>[
+      ...pending.routes,
+      // Only while it is still the fallback: then: may have replaced it.
+      if (fallback != null && identical(router.fallbackRoute, fallback))
+        fallback,
+    ];
+    final web = Set<RouteEntry>.identity()..addAll(mounted);
+    final order = router.compileOrder;
+    // Every middleware factory runs here, once, in the order the routes
+    // compile: a route they change is refused, and the compile keeps what
+    // they made.
+    final (
+      named: decided,
+      :route,
+    ) = RouteEntry.whileDeciding<({Object? named, RouteEntry? route})>(
+      router,
+      order,
+      () {
+        ({Object? named, RouteEntry? route}) first = (named: null, route: null);
+        // Web routes without methods, which never run and do not count,
+        // wait for the decision: resolved once a route names the group,
+        // or by the compile when the routes are mounted.
+        final waiting = <RouteEntry>[];
+        for (final route in order) {
+          // Once one names the group, none is mounted: the others are
+          // resolved as they are.
+          if (!web.contains(route) || first.named != null) {
+            route.resolveForCompile(registry);
+            continue;
+          }
+          if (route.methods.isEmpty) {
+            waiting.add(route);
+            continue;
+          }
+          if (route.entryRunningGroup(registry, 'web') case final entry?) {
+            first = (named: entry, route: route);
+            for (final skipped in waiting) {
+              skipped.resolveForCompile(registry);
+            }
+          }
+        }
+        return first;
+      },
+    );
+    // Made: a compile that fails after it does not make it again.
+    _webRoutes = null;
+    if ((decided, route) case (final entry?, final route?)) {
+      // A group by its whole name; an alias without its parameters.
+      final named = entry is String
+          ? (registry.groups.contains(entry) ? entry : _aliasName(entry))
+          : entry.runtimeType.toString();
+      logger.notice(
+        "The web routes name the 'web' middleware group or its "
+        "middleware themselves (${route.methods.first} ${route.path} "
+        "names '$named'), so withRouting(web:) does not mount them in the "
+        'group, as before Daravel 1.29: each runs what it names. Pass '
+        'webMiddleware: const [] to keep this without this notice, or '
+        "webMiddleware: const ['web'] to mount every web route in the "
+        'group.',
+      );
+      return;
+    }
+    for (final route in mounted) {
+      route.mountIn(const <Object>['web']);
+    }
+    // Web routes without methods were left for now: resolved mounted, last,
+    // and under the same guard, so their factories cannot change a route
+    // already resolved either.
+    RouteEntry.whileDeciding(router, order, () {
+      for (final route in mounted) {
+        if (route.methods.isEmpty) {
+          route.resolveForCompile(registry);
+        }
+      }
+    });
+  }
+
+  static String _aliasName(String entry) {
+    final separator = entry.indexOf(':');
+    return separator == -1 ? entry : entry.substring(0, separator);
   }
 
   /// The broadcast channels `withBroadcasting(channels:)` registers, for
@@ -1982,7 +2118,8 @@ final class Application {
       );
     }
     concurrency?.checkBounds('concurrency');
-    final probe = factory();
+    final guard = ServeGuard();
+    final probe = guard.create(factory);
     // Command-line flags: the config checks at boot see the embedded
     // workers too, not only the environment's, and the default of
     // HASH_CONCURRENCY counts the isolates the server runs (the Supervisor
@@ -2002,7 +2139,7 @@ final class Application {
       probe.overrideEnv(flags);
     }
     probe.sizeForServing();
-    await probe.boot();
+    await probe._bootGuarded(guard);
     probe.ensureAppKey();
     // The numbers APP_ISOLATES=auto and DB_POOL_SIZE=auto stand for: every
     // isolate and process of the server is handed them, rather than
@@ -2164,46 +2301,103 @@ final class Application {
         ),
       );
     }
-    final embedded = roles.isEmpty && options.embedWorkers.isEmpty
-        ? null
-        : EmbeddedWorkers(
-            factory,
-            roles: roles,
-            custom: options.embedWorkers,
-            logger: probe.logger,
-            commandRunner: commandRunner,
-            coordinator: coordinator?.listen(),
-            // As the HTTP workers get them: what the server runs, also
-            // when `serve` flags rather than the environment said it.
-            environment: {
-              ...handed,
-              'APP_ISOLATES': '${options.isolates}',
-              'SERVER_EMBED_QUEUE': '${options.embedQueue}',
-              'SERVER_EMBED_SCHEDULER': '${options.embedScheduler}',
-              'SERVER_EMBED_WORKERS': options.embedWorkers.join(','),
-            },
-          );
-    await embedded?.start();
-    // A child of APP_PROCESSES: drain and stop when the parent goes away.
+    // The embedded workers stop when the server starts draining (a stop
+    // signal, a stop the application asks for, the parent of an
+    // APP_PROCESSES child going away, a supervisor's crash loop), in the
+    // same SHUTDOWN_TIMEOUT as the requests in flight, so a process
+    // manager's grace period above the timeout is enough. Once asked, the
+    // same stop is awaited again when serving has ended.
+    EmbeddedWorkers? embedded;
+    Future<void>? embeddedStopped;
+    // Never fails: it is awaited again from other zones, where a failure
+    // would not arrive. A failure is logged where the stop runs.
+    Future<void> stopEmbedded() => embeddedStopped ??=
+        (embedded?.stop(timeout: options.shutdownTimeout) ?? Future.value())
+            .then<void>(
+              (_) {},
+              onError: (Object error, StackTrace stackTrace) =>
+                  probe.logger.error(
+                    'Stopping the embedded workers failed',
+                    error: error,
+                    stackTrace: stackTrace,
+                  ),
+            );
     Supervisor? supervisor;
-    final stopWatchingParent = watchSupervisorParent(
-      Platform.environment,
-      () async {
-        probe.logger.warning('Parent process is gone; stopping.');
-        await (supervisor?.stop() ?? probe._engine?.stop() ?? Future.value())
-            .timeout(options.shutdownTimeout, onTimeout: () {});
-        exit(0);
-      },
-    );
+    Future<void> Function()? stopWatchingParent;
+    // The probe is shut down once, whichever way serving ends; serve()
+    // closes it itself.
+    Future<void>? probeShutDown;
+    Future<void> shutDownProbe() => probeShutDown ??= probe.shutdown();
+    // Set at once when the parent of an APP_PROCESSES child is gone: the
+    // start goes no further.
+    var parentGone = false;
+    // Completes when serveWith has released everything, for the
+    // parent-gone path to exit only then.
+    final released = Completer<void>();
     try {
+      if (roles.isNotEmpty || options.embedWorkers.isNotEmpty) {
+        final workers = embedded = EmbeddedWorkers(
+          factory,
+          roles: roles,
+          custom: options.embedWorkers,
+          logger: probe.logger,
+          commandRunner: commandRunner,
+          coordinator: coordinator?.listen(),
+          // As the HTTP workers get them: what the server runs, also
+          // when `serve` flags rather than the environment said it.
+          environment: {
+            ...handed,
+            'APP_ISOLATES': '${options.isolates}',
+            'SERVER_EMBED_QUEUE': '${options.embedQueue}',
+            'SERVER_EMBED_SCHEDULER': '${options.embedScheduler}',
+            'SERVER_EMBED_WORKERS': options.embedWorkers.join(','),
+          },
+        );
+        if (options.isolates <= 1) {
+          // The server's stop, not a drain marked on its own
+          // (Application.markDraining changes readiness only).
+          probe._onServerStopping = () => unawaited(stopEmbedded());
+        }
+        await workers.start();
+      }
+      // A child of APP_PROCESSES: drain and stop when the parent goes away.
+      stopWatchingParent = watchSupervisorParent(
+        Platform.environment,
+        () async {
+          parentGone = true;
+          probe.logger.warning('Parent process is gone; stopping.');
+          // One SHUTDOWN_TIMEOUT for all of it: the server and the workers,
+          // then what serveWith releases; exit at its end in any case, so
+          // an orphan never lingers.
+          final clock = Stopwatch()..start();
+          Duration left() {
+            final rest = options.shutdownTimeout - clock.elapsed;
+            return rest.isNegative ? Duration.zero : rest;
+          }
+
+          await Future.wait<void>([
+            supervisor?.stop() ?? probe._engine?.stop() ?? Future<void>.value(),
+            stopEmbedded(),
+          ]).timeout(left(), onTimeout: () => const <void>[]);
+          await released.future.timeout(left(), onTimeout: () {});
+          exit(0);
+        },
+      );
+      if (parentGone) {
+        return 0;
+      }
       if (options.isolates <= 1) {
+        probeShutDown = Future<void>.value();
         await probe.serve(options: options);
         return 0;
       }
       final logger = probe.logger;
       final hooks = probe._builder._supervisorHooks;
       if (hooks.isEmpty) {
-        await probe.shutdown();
+        await shutDownProbe();
+      }
+      if (parentGone) {
+        return 0;
       }
       final started = supervisor = Supervisor(
         factory,
@@ -2211,19 +2405,29 @@ final class Application {
         logger: logger,
         coordinator: coordinator,
         environment: handed,
+        // The embedded workers still use it until they have stopped:
+        // closed below.
+        ownsCoordinator: false,
+        onStopping: embedded == null ? null : () => unawaited(stopEmbedded()),
       );
       if (hooks.isEmpty) {
         return await started.run();
       }
       try {
         await started.start();
+        if (started.stopping) {
+          // Stopped while it started (the parent went away): no hook.
+          await shutDownProbe();
+          await started.done;
+          return started.exitCode;
+        }
       } on Object {
         // The workers are gone already (start() stops them); the hooks'
         // application would otherwise stay booted, and a timer it holds
         // would keep the process running after the failure (#442). A
         // failing shutdown is logged: the start failure is what is thrown.
         try {
-          await probe.shutdown();
+          await shutDownProbe();
         } on Object catch (error, stackTrace) {
           logger.error(
             'Shutdown after the failed supervisor start failed',
@@ -2241,7 +2445,7 @@ final class Application {
       );
       if (stops.isEmpty) {
         // No hook kept anything running: no pool held for nothing.
-        await probe.shutdown();
+        await shutDownProbe();
         await started.done;
         return started.exitCode;
       }
@@ -2269,17 +2473,57 @@ final class Application {
           );
         }
       }
-      await probe.shutdown();
+      await shutDownProbe();
       return started.exitCode;
     } finally {
       // Serving has ended: the lifeline is not needed any more, and its
-      // stdin would keep this process running after the stop.
-      await stopWatchingParent();
-      await embedded?.stop(timeout: options.shutdownTimeout);
-      // With one isolate the embedded workers listened on the application's
-      // own coordinator; its port would keep the main isolate alive after
-      // the server stopped. (The supervisor closes its own coordinator.)
+      // stdin would keep this process running after the stop. Each step
+      // runs even when the one before it fails.
+      try {
+        await stopWatchingParent?.call();
+      } on Object catch (error, stackTrace) {
+        probe.logger.error(
+          'Stopping the parent process watch failed',
+          error: error,
+          stackTrace: stackTrace,
+        );
+      }
+      probe._onServerStopping = null;
+      // A supervisor still serving (a hook's cleanup failed above) stops
+      // before the coordinator it uses closes.
+      try {
+        await supervisor?.stop();
+      } on Object catch (error, stackTrace) {
+        probe.logger.error(
+          'Stopping the supervisor failed',
+          error: error,
+          stackTrace: stackTrace,
+        );
+      }
+      try {
+        await stopEmbedded();
+      } on Object catch (error, stackTrace) {
+        probe.logger.error(
+          'Stopping the embedded workers failed',
+          error: error,
+          stackTrace: stackTrace,
+        );
+      }
+      // A start that failed left the probe booted.
+      try {
+        await shutDownProbe();
+      } on Object catch (error, stackTrace) {
+        probe.logger.error(
+          'Shutting down the application failed',
+          error: error,
+          stackTrace: stackTrace,
+        );
+      }
+      // The embedded workers listened on it (the application's own with
+      // one isolate, whose port would keep the main isolate alive after the
+      // server stopped; the supervisor's, which leaves it open for them).
       coordinator?.close();
+      released.complete();
     }
   }
 
@@ -2331,7 +2575,8 @@ final class Application {
     ServeOptions? options,
     void Function(ServerEngine engine)? onStarted,
   }) async {
-    await boot();
+    final guard = ServeGuard()..app = this;
+    await _bootGuarded(guard);
     ensureAppKey();
     final resolved = options ?? ServeOptions.fromEnv(env);
     _ensureServeable(resolved);
@@ -2353,11 +2598,39 @@ final class Application {
         : _reportPoolWaits(engine);
     try {
       await engine.start();
-      onStarted?.call(engine);
+      // Not when a stop came while the port was being bound: nothing
+      // listens, and a worker must not report itself ready.
+      if (engine.port != null && onStarted != null) {
+        guard.zone.run(() => onStarted(engine));
+      }
       await engine.done;
-    } finally {
+    } on Object {
+      // A start that fails (the port is taken) closes what boot opened, as
+      // a stop does; the failure is what is thrown. One that fails once
+      // bound (onStarted threw) stops the listener first.
       stopWatchingPools?.call();
+      try {
+        await engine.stop(force: true);
+      } on Object catch (error, stackTrace) {
+        logger.error(
+          'Stopping the server after a failed serve failed',
+          error: error,
+          stackTrace: stackTrace,
+        );
+      }
+      _engine = null;
+      try {
+        await _closeResources();
+      } on Object catch (error, stackTrace) {
+        logger.error(
+          'Closing the application after a failed serve failed',
+          error: error,
+          stackTrace: stackTrace,
+        );
+      }
+      rethrow;
     }
+    stopWatchingPools?.call();
     _engine = null;
     await _closeResources();
   }
@@ -2674,6 +2947,18 @@ final class Application {
     }
   }
 
+  /// Called once a server serving this application starts to stop, after
+  /// [markDraining] (serveWith stops the embedded workers there).
+  void Function()? _onServerStopping;
+
+  /// Tells this application its server has started to stop: marks it
+  /// draining, then calls what serveWith registered. For the server.
+  @internal
+  void serverStopping() {
+    markDraining();
+    _onServerStopping?.call();
+  }
+
   /// Marks the application as draining; `/up` answers `503` from now on.
   void markDraining() {
     _draining = true;
@@ -2977,7 +3262,9 @@ final class ApplicationBuilder {
   /// mounted at boot (in [withMiddleware], or in a service provider's
   /// `register` or `boot`; `withSession()` of `daravel_session` does:
   /// cookie encryption, the session and CSRF verification on unsafe
-  /// methods), and nothing otherwise. `const []`
+  /// methods), and nothing otherwise. When one of the web routes names
+  /// the group or one of its middleware itself, none is mounted in it: each
+  /// runs what it names, as before 1.29, and boot logs a notice. `const []`
   /// runs none; a list runs what it names instead (aliases, groups,
   /// instances). A route that names the group or one of its middleware
   /// again runs each middleware once (see [RouteEntry.middleware]); leave

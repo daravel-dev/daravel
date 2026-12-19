@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/operations.md`.
 const String pageIdOperations =
-    r'''<!-- source: operations.md sha256:d45cddcfcfce -->
+    r'''<!-- source: operations.md sha256:735a15c18e01 -->
 # Operasional
 
 Menjalankan Daravel di bawah trafik nyata: berapa isolate, berapa koneksi
@@ -188,6 +188,12 @@ sehingga worker memanggilnya dengan
 `App.make<CoordinatorChannel>().call(name, op, args)`; sebuah
 `WorkerAwareService` diberi tahu saat worker isolate keluar, dan
 `dartisan coordinator:stats` menampilkannya.
+
+`Supervisor` yang dibuat sendiri menutup coordinator-nya setelah
+worker-workernya berhenti. `ownsCoordinator: false` menyerahkannya kepada
+pembuatnya yang masih membutuhkannya (`serveWith` menutupnya setelah
+embedded worker), dan `onStopping` dipanggil sekali saat stop dimulai
+(sinyal, crash loop, start yang gagal, atau pemanggil).
 
 ## Koneksi database
 
@@ -386,7 +392,7 @@ setiap worker digabungkan.
 | `http_request_duration_seconds` | p99 per route (`histogram_quantile(0.99, ...)`): latensi yang dirasakan user, tanpa waktu menunggu giliran handler (`http_requests_waiting`, bila `HTTP_MAX_CONCURRENCY` membatasi worker) |
 | `http_requests_shed_total{worker}` | laju yang terus-menerus: server kelebihan beban |
 | `http_response_write_failures_total{worker}` | laju yang terus-menerus: response yang tidak dapat ditulis utuh (stream yang tidak sesuai dengan panjang yang dideklarasikannya, sumber yang gagal), masing-masing dicatat sebagai `Failed to write response` |
-| `http_server_uncaught_errors_total{worker}` | nilai apa pun di atas nol: error yang tidak ditangkap oleh apa pun di dalam server, dicatat pada level `error` sebagai `Uncaught error in the server's zone` beserta stack trace-nya (paling banyak satu baris per detik, yang menyebutkan berapa banyak lagi yang datang sejak baris terakhir); server tetap melayani |
+| `http_server_uncaught_errors_total{worker}` | nilai apa pun di atas nol: error yang tidak ditangkap oleh apa pun di dalam server, dicatat pada level `error` sebagai `Uncaught error in the server's zone` beserta stack trace-nya (paling banyak satu baris per detik, yang menyebutkan berapa banyak lagi yang datang sejak baris terakhir); server tetap melayani. Termasuk error dari timer atau subscription stream yang dimulai provider saat server mem-boot aplikasi; error selagi boot masih berjalan justru menggagalkan start, dan `OutOfMemoryError` atau `StackOverflowError` mengakhiri worker |
 | `http_requests_in_flight{worker}` | satu worker jauh lebih sibuk daripada yang lain: distribusi koneksi (lihat di atas) |
 | `http_requests_waiting{worker}` | nilai yang terus di atas nol: request menunggu giliran handler (`HTTP_MAX_CONCURRENCY`). Wajar saat beban tinggi dengan batas; waktu tunggunya masuk ke waktu di access log, bukan ke `http_request_duration_seconds`, dan request itu tidak terhitung di `http_requests_in_flight` |
 | `http_handler_limit{worker}` | batas yang diterapkan tiap worker. Dengan `HTTP_MAX_CONCURRENCY=auto` nilainya 65536 (atau batas atas yang Anda berikan) selama tidak ada yang ditahan, dan lebih rendah selama handler mengantre untuk koneksi pool yang sibuk: mendekati ukuran pool itu, ditambah handler yang menunggu hal lain. Nilai yang bertahan rendah berarti database sudah di batasnya, atau pool terlalu kecil |
@@ -436,7 +442,8 @@ ulang ke tempat lain, dan request yang sedang berjalan selesai dalam
 melakukan drain, dan worker yang masih berjalan dua detik setelah itu
 dihentikan paksa.
 
-Proses berakhir setelah request terakhir yang sedang berjalan dijawab. Itu
+Server HTTP berhenti setelah request terakhir yang sedang berjalan dijawab,
+dan proses berakhir setelah embedded worker (di bawah) juga berhenti. Itu
 bisa memakan seluruh `SHUTDOWN_TIMEOUT`, berapa pun `HTTP_REQUEST_TIMEOUT`:
 satu client yang tidak membaca responsnya sudah cukup. Beri masa tenggang
 orchestrator lebih lama daripada `SHUTDOWN_TIMEOUT`, dan di bawah supervisor
@@ -446,14 +453,27 @@ tambah dua detik:
   (`terminationGracePeriodSeconds`), sama dengan timeout default: naikkan,
   atau turunkan `SHUTDOWN_TIMEOUT`.
 - `docker stop` dan Compose menunggu 10 detik secara default
-  (`stop_grace_period`).
+  (`stop_grace_period`); `docker-compose.yml` dari `dartisan new` memakai
+  35 detik.
 - Cloud Run menghentikan container 10 detik setelah `SIGTERM`, jadi pakai
   `SHUTDOWN_TIMEOUT=8s` di sana.
 - Dengan systemd, jaga `TimeoutStopSec` tetap di atasnya.
 
 Embedded worker (`serve --embed-queue`, `--embed-scheduler`,
-`--embed-worker`) berhenti setelah server HTTP berhenti, masing-masing
-dalam `SHUTDOWN_TIMEOUT` lagi: sediakan dua kali timeout di sana.
+`--embed-worker`) diminta berhenti begitu server mulai drain (saat sinyal
+datang, saat aplikasi meminta berhenti, atau saat supervisor menyerah
+setelah crash loop), selagi server menjawab request yang sedang berjalan,
+dan mendapat `SHUTDOWN_TIMEOUT` yang sama: queue worker menyelesaikan job
+yang sedang berjalan, dan worker yang masih berjalan saat timeout habis
+dimatikan. Proses berakhir setelah keduanya selesai, yang bisa terjadi
+setelah respons terakhir, jadi grace period di atas `SHUTDOWN_TIMEOUT` juga
+mencakup mereka. Job yang di-dispatch sebuah request selama server drain
+bisa tetap di queue sampai diambil worker (milik proses lain, atau milik
+proses ini begitu berjalan lagi). Di bawah supervisor, `Application.restart`
+mengganti worker HTTP yang memintanya dan membiarkan embedded worker tetap
+berjalan. Di Windows, parent
+yang dijalankan dengan `APP_PROCESSES` langsung mengakhiri child
+process-nya, tanpa drain ini.
 
 ## Padanan Laravel
 

@@ -1,4 +1,4 @@
-<!-- source: deployment.md sha256:b1c594a2bbd7 -->
+<!-- source: deployment.md sha256:36ef5e0f8199 -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -806,9 +806,11 @@ server menguras koneksinya dengan urutan berikut:
    WebSocket yang terbuka diberi tahu bahwa server akan berhenti (untuk
    server Pusher, tersebar dalam `REVERB_DRAIN_SPREAD`).
 
-Proses berakhir setelah request terakhir yang sedang berjalan dijawab,
-jadi sebuah deploy bisa menunggu sampai `SHUTDOWN_TIMEOUT` untuk satu
-request yang lambat: jaga stop timeout platform tetap di atasnya (lihat
+Saat `SIGTERM`, proses berakhir setelah request terakhir yang sedang
+berjalan dijawab dan embedded worker berhenti, keduanya dalam
+`SHUTDOWN_TIMEOUT`, jadi sebuah deploy bisa menunggu selama itu untuk satu
+request atau job yang lambat (di bawah supervisor, `Application.restart`
+hanya mengganti worker HTTP yang memintanya): jaga stop timeout platform tetap di atasnya (lihat
 [Operasional](operations.md#graceful-shutdown)).
 
 Koneksi yang masih berada di antrean accept kernel saat langkah 2 dimulai
@@ -900,6 +902,20 @@ atau PostgreSQL (database SQLite in-memory ditolak) dan queue selain
 menolaknya, seperti dengan `APP_ISOLATES` di atas 1). Untuk beberapa instance,
 pertahankan satu scheduler tertanam (atau jalankan `schedule:work`
 terpisah) dan skalakan queue worker secara terpisah.
+
+Queue worker tertanam adalah satu worker: ia menjalankan satu job pada satu
+waktu, dari queue yang disebut `SERVER_EMBED_QUEUES`
+(`high,default,emails`), queue pertama lebih dulu, atau hanya dari
+`QUEUE_DEFAULT` bila variabel itu tidak disetel. Pada queue yang menyimpan
+job (`database`, `redis`), job yang dikirim ke queue di luar daftar itu
+(`.onQueue('reports')`) menunggu sampai ada worker yang mengambil job dari
+queue itu, tanpa peringatan apa pun: sebut setiap queue yang dipakai
+aplikasi. Untuk menjalankan beberapa job sekaligus, atau satu worker per
+queue, tanamkan Horizon (`serve --embed-worker=horizon`) dengan plan
+supervisor yang menyebut queue-queue itu dan mengizinkan lebih dari satu
+worker secara keseluruhan (`maxProcesses` menentukan jumlah maksimum worker
+per plan dan default-nya 1, lihat [Horizon](horizon.md)), atau jalankan
+proses worker sendiri (`queue:work --queue=reports`).
 
 ## Google Cloud Run
 

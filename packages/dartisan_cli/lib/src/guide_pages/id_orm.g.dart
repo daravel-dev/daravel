@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/orm.md`.
-const String pageIdOrm = r'''<!-- source: orm.md sha256:0cd9746aebc2 -->
+const String pageIdOrm = r'''<!-- source: orm.md sha256:6b982e62cd84 -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -536,10 +536,50 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   `withoutGlobalScope('SoftDeletingScope')` tidak mengubah apa pun,
   sedangkan `withoutGlobalScope(SoftDeletingScope::class)` di Laravel sama
   dengan `withTrashed()`: panggil `withTrashed()`.
+- Model yang sudah ada mencari barisnya berdasarkan key saat model dibaca
+  atau terakhir disimpan, seperti `getKeyForSaveQuery()` dan
+  `getKeyForSelectQuery()` di Laravel: `save()`, `delete()` (termasuk soft
+  delete), `forceDelete()`, `refresh()`, dan `fresh()` (model yang tidak
+  menyimpan key tersebut memakai key yang sekarang). Key yang diubah pada
+  model dan belum disimpan ditulis ke baris itu oleh `save()`, tidak
+  dipakai untuk mencari barisnya. Seperti di Laravel, save menandai model
+  tersimpan tanpa menghitung baris yang diubah: bila query lain sudah
+  menghapus baris itu lebih dulu, model tetap mengambil key yang baru.
+  Soft delete menulis
+  `deleted_at` (dan `updated_at` bila timestamps aktif) dan hanya
+  menandai kolom itu tersimpan, seperti di Laravel: perubahan lain yang
+  belum disimpan tetap dirty, dan `restore()`, yang menyimpan lewat
+  `save()`, menuliskannya saat itu. `model.keyForSaveQuery` adalah key
+  tersebut, untuk kode yang membersihkan data sesudah delete: paket
+  permission, media library, dan activity log memakainya untuk menyebut
+  barisnya saat membersihkan data sesudah delete-nya atau mencatatnya,
+  `makeSearchable()` Scout menulis embedding ke baris itu, assertion
+  model di `daravel_test` (`assertModelExists`, `assertModelMissing`,
+  `assertSoftDeleted`, `assertNotSoftDeleted`) memeriksanya, dan
+  `model:sync` tidak menulis accessor dengan nama itu. Relasi dan query
+  tentang model (`media()`, `activities()`, `hasMany`) membaca dengan key
+  yang dipegangnya sekarang, seperti di Laravel.
 - Observer (`observers:`) menerima `creating`, `created`, `updating`,
   `updated`, `saving`, `saved`, `deleting`, `deleted`, `restoring`,
   `restored`, dan event force-delete; mengembalikan `false` dari hook
-  `*ing` membatalkan operasinya.
+  `*ing` membatalkan operasinya. Pada model yang sudah ada,
+  `model.increment()` dan `decrement()` memicu `updating` dan `updated`
+  (bukan `saving` dan `saved`), seperti di Laravel, dan menulis baris
+  berdasarkan key saat model dibaca atau terakhir disimpan (key yang
+  sekarang bila model dibaca tanpa key), tanpa global scope; model yang
+  belum ada ditulis tanpa event.
+  `model.withoutEvents(() => model.increment('views'))` membuatnya senyap.
+  Observer `updating` atau `updated` yang meng-increment model yang
+  diamatinya perlu bentuk itu, karena tanpa itu ia berjalan lagi untuk
+  tulisannya sendiri. Seperti di Laravel, database sendiri yang menaikkan
+  kolomnya (`hits = hits + 1`), sehingga nilai yang diset observer
+  `updating` untuk kolom itu bukan yang ditulis (berikan di `extra` untuk
+  menulisnya), kolom `NULL` tetap `NULL`, dan nilai `extra` lainnya
+  (kecuali `updated_at`) tetap dirty sesudah penulisan. Pada model yang
+  sudah ada, increment atas primary key, atau menulisnya lewat `extra`
+  (dengan namanya, huruf besar atau kecil kecuali di PostgreSQL, dengan
+  nama tabel model, atau sebagai path JSON ke dalamnya), melempar error;
+  SQL lain yang mencapainya, seperti `rowid` di SQLite, tidak terlihat.
 
 ## Padanan Laravel
 

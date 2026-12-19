@@ -207,9 +207,15 @@ group → route, sorted by the middleware priority list.
 `withRouting(web:)` routes run the `web` middleware group, as Laravel's
 `routes/web.php` does, when the application registers one by the time the
 routes are mounted (`withSession()` of `daravel_session` registers it, see
-[Sessions](sessions.md)); without one, they run no group.
-`webMiddleware:` names what they run instead: `const []` for nothing,
-`['web', 'auth']` for a list of your own.
+[Sessions](sessions.md)); without one, they run no group. When
+`webMiddleware:` is not given and a web route runs a middleware of the
+group itself (it names the group or one of its middleware and does not
+leave that out with `withoutMiddleware`; for a group without middleware,
+it names the group), the application picks per route group what runs, as
+before 1.29: no web route is mounted in the group, and boot logs a notice
+(see [Upgrading to 1.29](upgrading.md)).
+`webMiddleware:` names what they run instead, and nothing is decided
+then: `const []` for nothing, `['web', 'auth']` for a list of your own.
 
 `withRouting(api:)` routes run the `api` middleware group the same way, as
 Laravel's `routes/api.php` does (`Route::middleware('api')`), when the
@@ -235,9 +241,14 @@ the same object does), and parameters are compared trimmed, so
 of one class are two middleware unless they hand out the same instance
 (Laravel keeps one).
 
-Since the `web` group is the outermost middleware of web routes, a
-middleware a group writes before it (`middleware: ['x', 'web']`) runs after
-it, where Laravel runs it too; `webMiddleware: ['x', 'web']` puts it first.
+Where the web routes are mounted in the `web` group, it is their outermost
+middleware: with `webMiddleware: ['web']`, a middleware a group writes
+before it (`middleware: ['x', 'web']`) runs after it, where Laravel runs it
+too, unless a middleware priority orders them otherwise;
+`webMiddleware: ['x', 'web']` puts it first, unless a priority orders
+them otherwise there too. Left to decide, such a
+route names the group, so none is mounted and `x` runs first, as on 1.28,
+unless a middleware priority orders them otherwise.
 The `api` group of api routes is outermost the same way, and
 `apiMiddleware: ['x', 'api']` puts `x` first.
 

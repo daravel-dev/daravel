@@ -141,6 +141,10 @@ Unlike those above, these change what the client does.
   `package:daravel_mysql/src/wire/` (was `package:mysql_dart/`); the JSON
   exchanges are read through `.cast<Map<String, dynamic>>()`
   (`avoid_dynamic_calls`).
+- `protocol_faults_test.dart`: once a fault dropped the connection, the call
+  may also fail with the system's `SocketException` for a reset: closing a
+  connection can reset it when the server had not read all the client sent.
+  `connection_reset_test.dart` (Daravel's own) asks for a reset.
 - `strict-casts`, `strict-inference` and `strict-raw-types` (Daravel's
   analyzer modes): `as String` / `as String?` on `colAt`/`colByName`
   values (`dynamic`) in `concurrency`, `integrations`, `multi_statement`,

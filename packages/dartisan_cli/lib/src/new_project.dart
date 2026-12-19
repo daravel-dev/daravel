@@ -1542,8 +1542,15 @@ services:
     build: .
     ports:
       - "8080:8080"
+    # Stopped, the server answers the requests in flight for up to
+    # SHUTDOWN_TIMEOUT; Compose kills it after stop_grace_period (10 s
+    # unless set). Keep the grace period above the timeout, two seconds
+    # more with APP_ISOLATES above 1; embedded workers stop within the
+    # same timeout.
+    stop_grace_period: 35s
     environment:
       APP_KEY: "${APP_KEY:?set APP_KEY (dartisan key:generate)}"
+      SHUTDOWN_TIMEOUT: 30s
       DB_CONNECTION: pgsql
       DB_HOST: db
       DB_PORT: "5432"

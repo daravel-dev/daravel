@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:meta/meta.dart';
+
 import 'request.dart';
 import 'response.dart';
 
@@ -228,13 +230,26 @@ final class MiddlewareRegistry {
   }
 
   /// Stable-sorts [middleware] so prioritised types come first.
-  List<Middleware> applyPriority(List<Middleware> middleware) {
-    if (_priority.isEmpty) {
+  List<Middleware> applyPriority(List<Middleware> middleware) =>
+      applyPriorityOrder(_priority, middleware);
+
+  /// The order [priority] set last; a later call sets another list, so
+  /// this one stays as it is.
+  @internal
+  List<Type> get priorityOrder => _priority;
+
+  /// [applyPriority] with [order], a [priorityOrder] taken earlier.
+  @internal
+  List<Middleware> applyPriorityOrder(
+    List<Type> order,
+    List<Middleware> middleware,
+  ) {
+    if (order.isEmpty) {
       return middleware;
     }
     int rank(Middleware m) {
-      final index = _priority.indexOf(m.runtimeType);
-      return index == -1 ? _priority.length : index;
+      final index = order.indexOf(m.runtimeType);
+      return index == -1 ? order.length : index;
     }
 
     final indexed = middleware.indexed.toList()

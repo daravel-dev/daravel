@@ -11,6 +11,7 @@ import '../../http/request.dart';
 import '../../http/response.dart';
 import '../database_manager.dart';
 import '../query/query_ast.dart';
+import '../query_executor.dart';
 import 'casts.dart';
 import 'keys.dart';
 import 'model_collection.dart';
@@ -423,13 +424,17 @@ abstract base class Model implements JsonSerializable, Responsable {
 
   Map<String, Object?> _changes = const {};
 
-  /// Attributes changed by the last `save()`.
+  /// Attributes changed by the last `save()`, `increment()` or
+  /// `decrement()`.
   bool wasChanged([String? key]) =>
       key == null ? _changes.isNotEmpty : _changes.containsKey(key);
 
-  /// The attributes the last `save()` wrote (Laravel's `getChanges()`):
-  /// what an `updated` or `created` observer sees changed, since by then
-  /// [original] already matches [attributes].
+  /// The attributes the last `save()`, `increment()` or `decrement()`
+  /// wrote (Laravel's `getChanges()`): what an `updated` or `created`
+  /// observer sees changed. After `save()` [original] already matches
+  /// [attributes] when they run; after an increment it still holds the
+  /// incremented column's value from before, as in Laravel, and the
+  /// `updated_at` the call wrote.
   Map<String, Object?> getChanges() => Map.unmodifiable(_changes);
 
   /// Marks the current attributes as the persisted state.
@@ -444,7 +449,21 @@ abstract base class Model implements JsonSerializable, Responsable {
 
   ModelQuery<Model> _query() => modelDefinition.query(db: _db);
 
+  /// The key a model that exists finds its row by (Laravel's
+  /// `getKeyForSaveQuery()` and `getKeyForSelectQuery()`): the one it was
+  /// read or last saved with, or its current [key] when it holds none.
+  ///
+  /// [save], [delete], [forceDelete], [refresh], [fresh] and [increment]
+  /// go by it, so a key changed on the model and not yet saved is written
+  /// to that row, never used to pick another one. Code that cleans up
+  /// after a delete (pivot rows, files, logs) should name the row by it.
+  Object? get keyForSaveQuery => _original[modelDefinition.primaryKey] ?? key;
+
   /// Inserts or updates the model. Returns `false` when an observer cancels.
+  ///
+  /// A model that [exists] updates the row it was read or last saved as,
+  /// as Laravel does: a key changed on the model is written to that row,
+  /// not used to pick another one.
   Future<bool> save() async {
     if (!await _fire(ModelEvent.saving)) {
       return false;
@@ -462,7 +481,7 @@ abstract base class Model implements JsonSerializable, Responsable {
         setAttr(modelDefinition.updatedAt, _now());
       }
       final changes = getDirty();
-      await _query().whereKey(key).builder.update(changes);
+      await _query().whereKey(keyForSaveQuery).builder.update(changes);
       _changes = changes;
       syncOriginal();
       await _fire(ModelEvent.updated);
@@ -537,7 +556,12 @@ abstract base class Model implements JsonSerializable, Responsable {
     return save();
   }
 
-  /// Deletes (soft deletes when configured).
+  /// Deletes (soft deletes when configured) the row the model was read or
+  /// last saved as, as Laravel does, whatever key it holds now.
+  ///
+  /// A soft delete writes `deleted_at` (and `updated_at` with timestamps)
+  /// and marks only those saved, as Laravel's `runSoftDelete`: other
+  /// unsaved changes stay dirty and are not written.
   Future<bool> delete() async {
     if (!exists) {
       return false;
@@ -550,21 +574,27 @@ abstract base class Model implements JsonSerializable, Responsable {
       if (modelDefinition.timestamps) {
         setAttr(modelDefinition.updatedAt, _now());
       }
-      await _query().withTrashed().whereKey(key).builder.update({
+      final written = {
         modelDefinition.deletedAt: _attributes[modelDefinition.deletedAt],
         if (modelDefinition.timestamps)
           modelDefinition.updatedAt: _attributes[modelDefinition.updatedAt],
-      });
-      syncOriginal();
+      };
+      await _query()
+          .withTrashed()
+          .whereKey(keyForSaveQuery)
+          .builder
+          .update(written);
+      _original = {..._original, ...written};
     } else {
-      await _query().whereKey(key).builder.delete();
+      await _query().whereKey(keyForSaveQuery).builder.delete();
       exists = false;
     }
     await _fire(ModelEvent.deleted);
     return true;
   }
 
-  /// Permanently deletes a soft-deletable model.
+  /// Permanently deletes a soft-deletable model: the row it was read or
+  /// last saved as.
   Future<bool> forceDelete() async {
     if (!exists) {
       return false;
@@ -572,7 +602,7 @@ abstract base class Model implements JsonSerializable, Responsable {
     if (!await _fire(ModelEvent.forceDeleting)) {
       return false;
     }
-    await _query().withTrashed().whereKey(key).builder.delete();
+    await _query().withTrashed().whereKey(keyForSaveQuery).builder.delete();
     exists = false;
     await _fire(ModelEvent.forceDeleted);
     return true;
@@ -597,8 +627,10 @@ abstract base class Model implements JsonSerializable, Responsable {
       modelDefinition.softDeletes &&
       _attributes[modelDefinition.deletedAt] != null;
 
-  /// Reloads attributes (and drops loaded relations) from the database.
+  /// Reloads attributes (and drops loaded relations) from the database:
+  /// the row the model was read or last saved as.
   Future<Model> refresh() async {
+    final key = keyForSaveQuery;
     final fresh = await _query().withTrashed().whereKey(key).first();
     if (fresh == null) {
       throw ModelNotFoundException(modelDefinition.morphClass, [key]);
@@ -610,8 +642,10 @@ abstract base class Model implements JsonSerializable, Responsable {
     return this;
   }
 
-  /// A fresh copy from the database (or `null` when gone).
-  Future<Model?> fresh() => _query().withTrashed().whereKey(key).first();
+  /// A fresh copy from the database (or `null` when gone) of the row the
+  /// model was read or last saved as.
+  Future<Model?> fresh() =>
+      _query().withTrashed().whereKey(keyForSaveQuery).first();
 
   /// Updates the `updated_at` timestamp.
   Future<bool> touch() async {
@@ -623,16 +657,220 @@ abstract base class Model implements JsonSerializable, Responsable {
   }
 
   /// Atomically increments [column] in the database and locally.
+  ///
+  /// On a model that [exists], as Laravel's `increment()`: the model takes
+  /// the new value of [column] and [extra] first, then `updating` fires
+  /// (`false` cancels the write: this returns 0 and the model keeps the
+  /// values unsaved), and the row is updated by the key the model was read
+  /// or last saved with (its current key when it was read without one),
+  /// without global scopes. The database raises [column] itself
+  /// (`hits = hits + 1`): a value an `updating` observer sets for [column]
+  /// is not written, a `NULL` column stays `NULL`, and a value [extra]
+  /// gives for [column] is written instead, as in the query builder.
+  /// [extra] is written as the model held it before `updating` (after its
+  /// casts and mutators). `updated` fires next, with [column] still dirty;
+  /// then [column] is marked saved with the value the model holds then, as
+  /// Laravel's `syncOriginalAttribute`. The rest of [extra] stays dirty,
+  /// as in Laravel. `saving` and `saved` do not fire; [withoutEvents] runs it
+  /// without events.
+  ///
+  /// Beyond Laravel: `updated_at` is set on the model as [save] sets it
+  /// (unless [extra] gives one or an `updating` observer made it dirty)
+  /// and marked saved with the value written before `updated` fires, the
+  /// one [extra] gives included; [getChanges] names the
+  /// columns this call wrote that the model held as changed, not its
+  /// other unsaved changes; when the write or an `updating` observer
+  /// throws, the model's attributes and saved state are put back (values
+  /// changed in place, such as a list's contents, are not), and when an
+  /// `updated` observer throws, its saved state is, leaving the new values
+  /// unsaved; and raising the column named as the primary key, or writing
+  /// it through [extra], throws an [ArgumentError]. [column] must read as a number; the sum keeps the
+  /// type the model holds (an int stays an int when the sum is whole), and
+  /// when the model holds no value for it, it takes [amount] as is. A model increments one
+  /// call at a time: two concurrent calls on one instance can put back
+  /// each other's values.
+  ///
+  /// On a model that does not exist, [column] and [extra] are written by
+  /// its current key and the model takes them, without events.
   Future<int> increment(
     String column, [
     num amount = 1,
     Map<String, Object?> extra = const {},
   ]) async {
+    if (!exists) {
+      return _incrementByCurrentKey(column, amount, extra);
+    }
+    final definition = modelDefinition;
+    final primaryKey = definition.primaryKey;
+    // [extra] as given: a cast or mutator that adds to the caller's map
+    // changes neither what is checked here nor what is written.
+    final given = Map<String, Object?>.of(extra);
+    final dialect = database.dialectOf(definition.connection);
+    // Column names are compared as the database reads them: trimmed, as
+    // the grammar writes them, and without case except on PostgreSQL,
+    // whose quoted identifiers keep it. A JSON path into the key
+    // (`id->field`) and the key with the model's table (`counters.id`,
+    // with or without its schema, `app.counters.id`) name it too; another
+    // prefix (a PostgreSQL composite field) does not. Other SQL that
+    // reaches the key, such as SQLite's `rowid`, is not seen: a column may
+    // have that name.
+    bool same(String a, String b) => dialect == SqlDialect.postgres
+        ? a == b
+        : a.toLowerCase() == b.toLowerCase();
+    bool namesKey(String name) {
+      var target = name.trim();
+      final arrow = target.indexOf('->');
+      if (arrow >= 0) {
+        target = target.substring(0, arrow).trim();
+      }
+      final parts = [for (final part in target.split('.')) part.trim()];
+      final table = [
+        for (final part in definition.table.split('.')) part.trim(),
+      ];
+      final prefix = parts.sublist(0, parts.length - 1);
+      // The table's names and the prefix's agree from the right: `notes`,
+      // `app.notes` and `notes` with the table `app.notes`.
+      for (var i = 1; i <= prefix.length && i <= table.length; i++) {
+        if (!same(prefix[prefix.length - i], table[table.length - i])) {
+          return false;
+        }
+      }
+      return same(parts.last, primaryKey);
+    }
+
+    if (namesKey(column)) {
+      throw ArgumentError.value(
+        column,
+        'column',
+        'increment() of the primary key: the model could not tell which '
+            'row it is',
+      );
+    }
+    // Laravel marks only the column saved, so a key written through
+    // [extra] would leave the model naming a row that no longer has it.
+    if (given.keys.any(namesKey)) {
+      throw ArgumentError.value(
+        given,
+        'extra',
+        'increment() that writes the primary key: the model could not '
+            'tell which row it is',
+      );
+    }
+    // The row as it was read or last saved, as Laravel's
+    // getKeyForSaveQuery: neither [extra], an observer nor an unsaved
+    // change of the key moves the write to another row.
+    final key = keyForSaveQuery;
+    // Both maps are replaced, never changed in place, so these references
+    // are the state to go back to; the attributes are copied.
+    final originalBefore = _original;
+    final changesBefore = _changes;
+    final before = Map<String, Object?>.of(_attributes);
+    final recentlyCreated = wasRecentlyCreated;
+    void restoreSaved() {
+      _original = originalBefore;
+      _changes = changesBefore;
+      exists = true;
+      wasRecentlyCreated = recentlyCreated;
+    }
+
+    final written = {column, ...given.keys};
+    // Whether this call set the updated_at it writes, and its value: not
+    // when timestamps are off, even for a column of that name.
+    var stamped = false;
+    Object? stamp;
+    final int affected;
+    try {
+      // Read before the map is made writable: a cast or accessor that
+      // reads [attributes] must not see it change afterwards.
+      final current = _attributes.containsKey(column)
+          ? getAttr<num?>(column)
+          : null;
+      if (current == null) {
+        // Nothing held to convert: the model takes the amount as is.
+        _writableAttributes[column] = amount;
+      } else {
+        // An int stays an int when the sum is whole (a double sum stays a
+        // double: int + double is a double in Dart).
+        var next = current + amount;
+        if (current is int && next is double && next == next.truncate()) {
+          next = next.toInt();
+        }
+        setAttr(column, next);
+      }
+      given.forEach(setAttr);
+      // What [extra] writes: the model's values before observers run, read
+      // once, so neither an observer nor a change to the caller's map
+      // moves them.
+      final extraValues = {
+        for (final name in given.keys) name: _attributes[name],
+      };
+      if (!await _fire(ModelEvent.updating)) {
+        return 0;
+      }
+      if (definition.timestamps) {
+        // The updated_at written: the one [extra] gives, as given, or the
+        // model's, set now unless an observer made it dirty. Either is
+        // saved with the column, so the next call sets a fresh one.
+        if (extraValues.containsKey(definition.updatedAt)) {
+          stamp = extraValues[definition.updatedAt];
+        } else {
+          if (!isDirty(definition.updatedAt)) {
+            setAttr(definition.updatedAt, _now());
+          }
+          written.add(definition.updatedAt);
+          stamp = _attributes[definition.updatedAt];
+        }
+        stamped = true;
+      }
+      affected = await _query().whereKey(key).builder.increment(
+        column,
+        amount,
+        {...extraValues, if (stamped) definition.updatedAt: stamp},
+      );
+    } on Object {
+      _attributes = before;
+      _attributesShared = false;
+      restoreSaved();
+      rethrow;
+    }
+    try {
+      final dirty = getDirty();
+      _changes = {
+        for (final name in written)
+          if (dirty.containsKey(name)) name: dirty[name],
+      };
+      // The updated_at written is saved before `updated` runs, so a later
+      // write an observer makes saves its own over it.
+      if (stamped) {
+        _original = {..._original, definition.updatedAt: stamp};
+      }
+      await _fire(ModelEvent.updated);
+    } on Object {
+      restoreSaved();
+      rethrow;
+    }
+    // [column] as the model holds it now, as Laravel's
+    // syncOriginalAttribute (a quiet increment an `updated` observer ran
+    // is kept).
+    _original = {..._original, column: _attributes[column]};
+    return affected;
+  }
+
+  /// [increment] on a model that does not exist: by its current key, with
+  /// no event, and the model takes the values.
+  Future<int> _incrementByCurrentKey(
+    String column,
+    num amount,
+    Map<String, Object?> extra,
+  ) async {
+    // As given: what the caller's map holds once the write is awaited may
+    // differ from what was written.
+    final given = Map<String, Object?>.of(extra);
     final affected = await _query().whereKey(key).builder.increment(
       column,
       amount,
       {
-        ...extra,
+        ...given,
         if (modelDefinition.timestamps)
           modelDefinition.updatedAt:
               switch (modelDefinition.casts[modelDefinition.updatedAt]) {
@@ -644,7 +882,7 @@ abstract base class Model implements JsonSerializable, Responsable {
     );
     final current = getAttr<num?>(column) ?? 0;
     _writableAttributes[column] = current + amount;
-    extra.forEach(setAttr);
+    given.forEach(setAttr);
     syncOriginal();
     return affected;
   }

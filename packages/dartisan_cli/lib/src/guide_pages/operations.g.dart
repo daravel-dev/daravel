@@ -178,6 +178,12 @@ tests, the supervisor's with several), so workers call it with
 `WorkerAwareService` hears when a worker isolate exits, and
 `dartisan coordinator:stats` lists it.
 
+A `Supervisor` built by hand closes its coordinator once its workers have
+stopped. `ownsCoordinator: false` leaves that to whoever created it and
+still needs it (`serveWith` closes it after the embedded workers), and
+`onStopping` is called once when a stop begins (a signal, a crash loop, a
+failed start or a caller).
+
 ## Database connections
 
 Every isolate opens its own pool of `DB_POOL_SIZE` connections (10 by
@@ -366,7 +372,7 @@ of every worker are merged.
 | `http_request_duration_seconds` | p99 per route (`histogram_quantile(0.99, ...)`): the latency users feel, without the wait for a handler turn (`http_requests_waiting`, where `HTTP_MAX_CONCURRENCY` limits a worker) |
 | `http_requests_shed_total{worker}` | any steady rate: the server is overloaded |
 | `http_response_write_failures_total{worker}` | any steady rate: responses that could not be written whole (a stream that does not match its declared length, a source that fails), each logged as `Failed to write response` |
-| `http_server_uncaught_errors_total{worker}` | anything above zero: an error nothing in the server caught, logged at `error` as `Uncaught error in the server's zone` with its stack trace (at most one line a second, which says how many more came since the last one); the server went on serving |
+| `http_server_uncaught_errors_total{worker}` | anything above zero: an error nothing in the server caught, logged at `error` as `Uncaught error in the server's zone` with its stack trace (at most one line a second, which says how many more came since the last one); the server went on serving. That includes an error of a timer or stream subscription that a provider started while the server booted the application; one while boot still runs fails the start instead, and an `OutOfMemoryError` or a `StackOverflowError` ends the worker |
 | `http_requests_in_flight{worker}` | one worker much busier than the others: connection distribution (see above) |
 | `http_requests_waiting{worker}` | a number that stays above zero: requests wait for a handler turn (`HTTP_MAX_CONCURRENCY`). Expected under load with a limit; the time they wait is in the access log's time, not in `http_request_duration_seconds`, and they are not in `http_requests_in_flight` |
 | `http_handler_limit{worker}` | the limit each worker applies. With `HTTP_MAX_CONCURRENCY=auto` it is 65536 (or the upper bound you gave) while nothing is held back, and lower while handlers queue for the connections of a busy pool: near the size of that pool, plus the handlers that wait for something else. One that stays down means the database is at its limit, or the pool is too small |
@@ -413,22 +419,34 @@ requests finish within `SHUTDOWN_TIMEOUT` (30 s by default). Under a
 supervisor every worker drains, and a worker still running two seconds
 after that is killed.
 
-The process ends when the last request in flight has been answered. That
-can take all of `SHUTDOWN_TIMEOUT`, whatever `HTTP_REQUEST_TIMEOUT` says:
+The HTTP server stops when the last request in flight has been answered,
+and the process ends once the embedded workers (below) have stopped too.
+That can take all of `SHUTDOWN_TIMEOUT`, whatever `HTTP_REQUEST_TIMEOUT` says:
 one client that does not read its response is enough. Give the
 orchestrator's grace period more than `SHUTDOWN_TIMEOUT`, and under a
 supervisor two seconds on top:
 
 - Kubernetes waits 30 s by default (`terminationGracePeriodSeconds`), the
   same as the default timeout: raise it, or lower `SHUTDOWN_TIMEOUT`.
-- `docker stop` and Compose wait 10 s by default (`stop_grace_period`).
+- `docker stop` and Compose wait 10 s by default (`stop_grace_period`);
+  the `docker-compose.yml` of `dartisan new` sets 35 s.
 - Cloud Run kills a container 10 s after `SIGTERM`, so use
   `SHUTDOWN_TIMEOUT=8s` there.
 - With systemd, keep `TimeoutStopSec` above it.
 
 Embedded workers (`serve --embed-queue`, `--embed-scheduler`,
-`--embed-worker`) stop after the HTTP server has, each within
-`SHUTDOWN_TIMEOUT` again: allow twice the timeout there.
+`--embed-worker`) are asked to stop when the server starts draining (on
+the signal, on a stop the application asks for, or when a supervisor
+gives up after a crash loop), while it answers the requests in flight,
+and get the same `SHUTDOWN_TIMEOUT`: a queue worker finishes the job it
+runs, and one still running when the timeout ends is killed. The process
+ends once both are done, which can be after the last response, so the
+grace period above `SHUTDOWN_TIMEOUT` covers them too. A job that a
+request dispatches while the server drains may stay in the queue until a
+worker takes it (another process's, or this one's once it runs again).
+Under a supervisor, `Application.restart` replaces the HTTP worker that
+asked and leaves the embedded workers running. On Windows, a parent started with
+`APP_PROCESSES` ends its child processes at once, without this drain.
 
 ## Laravel equivalents
 

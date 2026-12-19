@@ -1351,6 +1351,31 @@ final class Score extends Model {
       expect(minimal.keys, isNot(contains('docker-compose.yml')));
     });
 
+    // #806: on SIGTERM the server waits up to SHUTDOWN_TIMEOUT for the
+    // requests in flight; Compose kills the container after
+    // stop_grace_period, 10 s unless set. The grace period must outlast the
+    // timeout, with two seconds for a supervisor; embedded workers stop
+    // within the same timeout (Operations guide, "Graceful shutdown").
+    test('Compose gives the server longer than it drains', () {
+      final compose = newProjectFiles(
+        package: 'shop',
+        appName: 'Shop',
+        source: const GitSource(),
+      )['docker-compose.yml']!;
+      final services = (loadYaml(compose) as YamlMap)['services'] as YamlMap;
+      final app = services['app'] as YamlMap;
+      final environment = app['environment'] as YamlMap;
+      int seconds(Object? value) {
+        final match = RegExp(r'^(\d+)s$').firstMatch('$value');
+        expect(match, isNotNull, reason: '$value');
+        return int.parse(match!.group(1)!);
+      }
+
+      final grace = seconds(app['stop_grace_period']);
+      final timeout = seconds(environment['SHUTDOWN_TIMEOUT']);
+      expect(grace, greaterThan(timeout + 2));
+    });
+
     // #534: package:sqlite3's build hook downloads SQLite on the first run
     // of a fresh checkout, once, with no retry; a failed download failed
     // the CI run. The workflow keeps the library between runs and runs the

@@ -152,7 +152,10 @@ const List<PackageManifest> officialPackages = [
     ],
     next: [
       'dartisan migrate   # creates the sessions table (SESSION_DRIVER=database)',
-      'withRouting(web:) routes run the web group (session, CSRF)',
+      'withRouting(web:) without webMiddleware runs the web group '
+          '(session, CSRF) on its routes, unless a web route runs a '
+          'middleware of the group itself (see the upgrade guide); '
+          'webMiddleware names what they run instead',
       "request.session.put('key', value); request.session.token",
     ],
   ),

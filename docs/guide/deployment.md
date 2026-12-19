@@ -755,8 +755,11 @@ drains in this order:
    are told the server is going away (spread over `REVERB_DRAIN_SPREAD`
    for the Pusher server).
 
-The process ends when the last request in progress has been answered, so
-a deploy can wait up to `SHUTDOWN_TIMEOUT` for one slow request: keep the
+On `SIGTERM` the process ends when the last request in progress has been
+answered and the embedded workers have stopped, both within
+`SHUTDOWN_TIMEOUT`, so a deploy can wait up to that long for one slow
+request or job (under a supervisor, `Application.restart` replaces only
+the HTTP worker that asked): keep the
 platform's stop timeout above it (see
 [Operations](operations.md#graceful-shutdown)).
 
@@ -841,6 +844,18 @@ queue other than `memory`, whose jobs stay in the isolate that dispatched
 them (`serve` refuses it, as it does with `APP_ISOLATES` above 1). For
 several instances, keep one embedded scheduler (or run `schedule:work`
 separately) and scale queue workers on their own.
+
+The embedded queue worker is one worker: it runs one job at a time, from
+the queues `SERVER_EMBED_QUEUES` lists (`high,default,emails`), first queue
+first, or from `QUEUE_DEFAULT` alone when it is not set. On a queue that
+holds jobs (`database`, `redis`), a job sent to a queue outside that list
+(`.onQueue('reports')`) waits until some worker takes that queue, and
+nothing warns about it: list every queue the application dispatches to.
+For several jobs at once, or a worker per queue, embed Horizon
+(`serve --embed-worker=horizon`) with supervisor plans that name those
+queues and allow more than one worker in all (`maxProcesses` caps a plan's
+worker count and defaults to 1, see [Horizon](horizon.md)), or run worker
+processes of their own (`queue:work --queue=reports`).
 
 ## Google Cloud Run
 

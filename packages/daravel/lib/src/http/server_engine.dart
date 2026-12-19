@@ -1392,6 +1392,15 @@ final class ServerEngine {
     return started.future;
   }
 
+  /// Reports [error], an application's error that reached no zone of the
+  /// server's (a timer a provider started at boot), as one of its own:
+  /// logged, rate-limited as those are, and counted in [uncaughtErrors].
+  /// Not for an [OutOfMemoryError] or a [StackOverflowError], which the
+  /// server's zone would throw on.
+  @internal
+  void reportUncaught(Object error, StackTrace stackTrace) =>
+      _uncaught(error, stackTrace);
+
   void _uncaught(Object error, StackTrace stackTrace) {
     _uncaughtErrors++;
     final fatal = error is OutOfMemoryError || error is StackOverflowError;
@@ -1439,6 +1448,12 @@ final class ServerEngine {
       // it: see _handle.
       wrap: RequestFramingSocket.new,
     );
+    if (_stopping) {
+      // stop() came while the port was being bound and has drained what
+      // there was: nothing listens.
+      await socket.close();
+      return;
+    }
     _socket = socket;
     final server = HttpServer.listenOn(socket);
     server.idleTimeout = options.idleTimeout;
@@ -1824,7 +1839,7 @@ final class ServerEngine {
     // [done] is completed here and nowhere else once a stop has begun (the
     // listener's end no longer does it), so also when a step below throws.
     try {
-      app.markDraining();
+      app.serverStopping();
       _lagTimer?.cancel();
       _lagTimer = null;
       if (_controller case final controller?) {

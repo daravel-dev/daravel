@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/upgrading.md`.
 const String pageIdUpgrading =
-    r'''<!-- source: upgrading.md sha256:dc210ef1dcf6 -->
+    r'''<!-- source: upgrading.md sha256:09166d7afa19 -->
 # Upgrade ke 1.29
 
 Halaman ini untuk aplikasi yang berjalan di Daravel 1.28.x dan akan pindah
@@ -13,7 +13,12 @@ perlu dilakukan untuk masing-masing. Ini bukan daftar lengkap: daftar
 lengkapnya ada di
 [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
 `dartisan upgrade` memindahkan paket-paketnya
-([dartisan](dartisan.md#upgrade)); baca butir 1 dan 2 sebelum deploy,
+([dartisan](dartisan.md#upgrade)) dan menyebut apa yang ditemukannya untuk
+diperiksa sebelum deploy (batas antrean di bawah 500 ms, test yang
+mengunci versi lama). Perintah itu dijalankan oleh CLI global sendiri, dan
+CLI dari 1.28 tidak menyebut pemeriksaan tersebut: jalankan dulu
+`dartisan self-update` (`--to=<versi>` untuk prerelease). Baca butir 1
+dan 2 sebelum deploy,
 karena server yang tidak memenuhinya tidak lagi bisa start. 1.29
 mensyaratkan Dart 3.14 atau lebih baru, sama seperti 1.28. Aplikasi yang
 masih di 1.27 mengerjakan [Upgrade ke 1.28](#upgrade-ke-128) di bawah
@@ -46,7 +51,8 @@ deploy pertama; nomornya merujuk ke butir daftar periksa di bawah.
   keduanya. Atur ke `0` untuk mempertahankan perilaku 1.28
   ([Yang juga perlu diketahui](#yang-juga-perlu-diketahui)).
 - Group middleware `web` dan `api`, bila aplikasi mendaftarkannya,
-  berjalan di setiap route `withRouting(web:)` dan `withRouting(api:)`
+  berjalan di setiap route `withRouting(web:)` dan `withRouting(api:)`,
+  kecuali route web sudah menyebut group `web` atau middleware-nya sendiri
   (butir 4).
 - `dartisan doctor --production` keluar dengan kode 1 untuk aplikasi dengan
   session dan `APP_URL` `https` yang `SESSION_SECURE_COOKIE`-nya bukan
@@ -126,45 +132,87 @@ koneksi dari pool. Itu termasuk `200ms`, yang ditulis `dartisan new` ke
 `.env.example` sampai rilis ini dan yang, pada lonjakan beban sebuah
 benchmark, menolak request sementara nilai default tidak menolak satu pun:
 set `500ms`, atau hapus barisnya untuk mendapat nilai default.
+`dartisan upgrade` menyebut setiap file `.env` yang men-set kurang dari
+500 ms, dan `dartisan doctor` mencatatnya di produksi.
 `HTTP_MAX_QUEUE_DELAY=` (kosong) di produksi sekarang berarti default
 500 ms; dulu berarti tanpa batas. `/metrics` tidak pernah ditolak selama
 `METRICS_ENABLED` aktif. Lihat
 [Load shedding](deployment.md#load-shedding).
 
-### 4. Group `web` dan `api` berjalan di setiap route file-nya
+### 4. Group `web` dan `api` berjalan di route file-nya
 
-`withRouting(web:)` sekarang memasang route web di dalam group middleware
-`web` bila aplikasi sudah mendaftarkannya, seperti yang dilakukan
-`withSession()` dari `daravel_session`. Route di bawah `web:` yang tidak
-menyebut group itu sekarang menjalankannya: route itu mendapat session dan
-cookie-nya, cookie `XSRF-TOKEN`, enkripsi cookie (cookie yang di-set route
-dienkripsi, dan cookie request yang tidak bisa didekripsi dibuang), dan
-pemeriksaan CSRF, sehingga `POST`, `PUT`, `PATCH`, atau `DELETE` tanpa
-token session dijawab `419`. Route yang dipanggil tanpa session, misalnya
-webhook di bawah `web:`, tetap berfungsi dengan
-`.withoutMiddleware(['csrf'])` pada route itu, dengan
-`withSession(csrfExcept: ['webhooks/*'])`, dengan memindahkannya ke `api:`
-atau `then:`, atau dengan `withRouting(webMiddleware: const [])`, yang
-mengeluarkan setiap route web dari group itu. Selain itu:
+`withRouting(web:)` sekarang memutuskan apakah route web menjalankan group
+middleware `web`, bila aplikasi sudah mendaftarkannya, seperti yang
+dilakukan `withSession()` dari `daravel_session`. Bila `webMiddleware:`
+tidak diberikan, keputusannya diambil setelah semua route terdaftar:
+
+- Bila tidak ada route web yang menjalankan sendiri middleware dari group
+  itu, setiap route web dipasang di group itu, seperti `routes/web.php` di
+  Laravel. Sebuah route menjalankannya bila menyebut `'web'`, group milik
+  aplikasi yang memuatnya, alias dari group itu dengan parameter yang sama
+  (`'session'`; `'throttle:60,1'`, bukan `'throttle:30,1'`), atau instance
+  yang dijalankan group itu atau yang sama dengannya (`const
+  StartSessionMiddleware()` yang didaftarkan `withSession()`, bila ditulis
+  lagi, adalah instance yang sama; `StartSessionMiddleware(lottery: ...)`
+  miliknya sendiri bukan), dan tidak mengeluarkannya dengan
+  `withoutMiddleware`: aturan yang sama dengan yang membuat sebuah route
+  menjalankan setiap middleware sekali. Group `web` tanpa middleware
+  dihitung bila sebuah route menyebutnya, langsung atau lewat group-nya.
+  Route tanpa method, yang tidak pernah berjalan, tidak dihitung.
+- Bila ada, aplikasi itu sudah memilih per group route apa yang dijalankan,
+  seperti sebelum 1.29: tidak ada route web yang dipasang di group itu
+  (satu route yang menyebutnya memutuskan untuk semua), setiap route
+  menjalankan apa yang disebutnya, dan boot mencatat notice yang menyebut
+  salah satu route tersebut. `webMiddleware: const []` mempertahankannya
+  tanpa notice.
+- `webMiddleware:` yang memutuskan sebagai gantinya: `const []` tidak
+  memasang satu pun, dan `['web']` memasang setiap route web di group itu
+  apa pun yang disebutnya, seperti 1.29.0-rc.1 sampai rc.3.
+
+Route yang dipasang di group itu dan tidak menyebutnya sekarang
+menjalankannya: route itu mendapat session dan cookie-nya, cookie
+`XSRF-TOKEN`, enkripsi cookie (cookie yang di-set route dienkripsi, dan
+cookie request yang tidak bisa didekripsi dibuang), dan pemeriksaan CSRF,
+sehingga `POST`, `PUT`, `PATCH`, atau `DELETE` tanpa token session dijawab
+`419`. Route yang dipanggil tanpa session, misalnya webhook di bawah
+`web:`, tetap berfungsi dengan `.withoutMiddleware(['csrf'])` pada route
+itu, dengan `withSession(csrfExcept: ['webhooks/*'])`, atau dengan
+memindahkannya ke `api:` atau `then:`. Route WebSocket (`router.ws`) yang
+dipasang di group itu juga menjalankannya; route untuk client tanpa session
+tempatnya di `then:`, atau mengeluarkan group itu dengan
+`.withoutMiddleware(['web'])`.
+
+Route yang membaca session tanpa menyimpannya, misalnya poll lewat
+middleware session read-only milik aplikasi, sekarang juga menjalankan
+middleware session dari group itu, yang menyimpan session di akhir setiap
+request, seperti `StartSession` di Laravel. Poll yang membaca session
+sebelum logout lalu menyimpannya sesudahnya bisa menghidupkan lagi session
+lama: bila browser menerima cookie session dari poll sesudah cookie dari
+logout, pengguna bisa login lagi. Keluarkan session dari group itu pada
+route `GET` seperti itu dengan `.withoutMiddleware(['session', 'csrf'])`
+(cookie-nya tetap dienkripsi; bila hanya `'session'` yang dikeluarkan,
+`VerifyCsrfTokenMiddleware` melempar `StateError`, bahkan pada `GET`),
+atau pasang route itu di `then:` dengan middleware yang disebutnya.
+
+Dengan `webMiddleware: ['web']`, route yang juga menyebut group itu atau
+middleware-nya menjalankan masing-masing sekali:
 
 - `VerifyCsrfTokenMiddleware(except: [...])` yang dipasang sendiri pada
   sebuah route tidak lagi mengecualikannya, karena pemeriksaan dari group
   berjalan lebih dulu: pakai salah satu cara di atas.
 - `StartSessionMiddleware` atau `EncryptCookiesMiddleware` yang dipasang
-  sendiri pada sebuah route sekarang berjalan di dalam yang dari group dan
-  hanya memanggil lapisan berikutnya: session dan cookie berfungsi seperti
+  sendiri pada sebuah route berjalan di dalam yang dari group dan hanya
+  memanggil lapisan berikutnya: session dan cookie berfungsi seperti
   sebelumnya, tetapi opsi dari yang di dalam (`lottery` GC-nya, `except`
   cookie-nya) tidak berlaku. Cookie yang harus tetap tidak terenkripsi
   ditulis di `withSession(cookiesExcept: [...])`.
 - Group menjadi middleware terluar dari route-routenya, dan sebuah
   middleware berjalan di tempat pertama kali disebut: middleware yang
   ditulis sebelum `'web'` di
-  `router.group(routes, middleware: ['x', 'web'])` sekarang berjalan
-  setelah session dibaca dan CSRF diperiksa, seperti di Laravel. Agar
-  tetap pertama, tulis di `webMiddleware: ['x', 'web']`.
-- Route WebSocket (`router.ws`) di bawah `web:` juga menjalankan group
-  itu. Route untuk client tanpa session tempatnya di `then:`, atau
-  mengeluarkan group itu dengan `.withoutMiddleware(['web'])`.
+  `router.group(routes, middleware: ['x', 'web'])` berjalan setelah session
+  dibaca dan CSRF diperiksa, seperti di Laravel, kecuali prioritas
+  middleware mengurutkannya lain. Agar tetap pertama, tulis di
+  `webMiddleware: ['x', 'web']` (di sini pun prioritas didahulukan).
 
 Aplikasi yang mendaftarkan group `api`
 (`middleware.group('api', [...])`) sekarang menjalankannya di setiap route
@@ -183,7 +231,8 @@ sekali lagi di route, atau di dua group) dulu berjalan dua kali dan
 sekarang sekali: `'throttle:60,1'` yang disebut dua kali menghitung sebuah
 request satu kali terhadap batasnya.
 
-Di test, `POST` ke route web tanpa token CSRF sekarang mendapat `419`:
+Di test, `POST` tanpa token CSRF ke route web yang dipasang di group itu
+sekarang mendapat `419`:
 pakai `client.browser()` dari `daravel_test` dan `GET` sebuah halaman lebih
 dulu, atau kirim `_token` atau `X-CSRF-TOKEN`
 ([Route web](testing.md#route-web-cookie-session-dan-csrf)). `testEnv()`
@@ -490,9 +539,9 @@ an application sees" ([Versioning](releases.md#versioning)).
   server berakhir 250 ms setelah sinyal, apa pun yang sedang ditangani.
   Jaga agar grace period dari yang menghentikan server lebih panjang dari
   timeout itu, atau turunkan timeout-nya: `docker stop` dan Docker Compose
-  menunggu 10 detik, Kubernetes 30 detik. Dengan embedded worker
-  (`serve --embed-queue`, `--embed-scheduler`, `--embed-worker`) sediakan
-  dua kali timeout itu
+  menunggu 10 detik, Kubernetes 30 detik. Embedded worker
+  (`serve --embed-queue`, `--embed-scheduler`, `--embed-worker`) berhenti
+  dalam waktu yang sama, selagi request diselesaikan
   ([Graceful shutdown](operations.md#graceful-shutdown)).
 - Dengan lebih dari satu isolate, `HTTP_MAX_HEADER_BYTES`,
   `HTTP_MAX_HEADER_LINE_BYTES`, dan `HTTP_MAX_HEADERS` sekarang diterapkan;
