@@ -56,6 +56,13 @@ final class HorizonSnapshotCommand extends _SignalCommand {
   String get done => 'Sent snapshot to Horizon.';
 }
 
+/// The options of the dashboard server: the request limits and timeouts
+/// `serve` reads from the environment (`HTTP_MAX_*`, `HTTP_*_TIMEOUT`,
+/// `SHUTDOWN_TIMEOUT`, ...) on [host] and [port], leaving the signals to the
+/// command. Throws for a value `serve` refuses.
+ServeOptions _dashboardOptions(Application app, String host, int port) =>
+    ServeOptions.fromEnv(app.env, host: host, port: port, handleSignals: false);
+
 String _name(Application app) =>
     app.config.section<HorizonConfig>().name ?? 'horizon';
 
@@ -91,7 +98,8 @@ final class HorizonCommand extends DaravelCommand {
   }
 
   /// A server answering only the dashboard's routes of [app], on [host]
-  /// and [port], with the application's middleware and error pages. Under
+  /// and [port], with the application's middleware and error pages and the
+  /// request limits and timeouts `serve` reads from the environment. Under
   /// `APP_ENV=production` without `APP_KEY` it throws a [ConfigException]
   /// before binding ([Application.ensureAppKey]), as `serve` does.
   static Future<ServerEngine> serveDashboard(
@@ -110,7 +118,7 @@ final class HorizonCommand extends DaravelCommand {
     router.compile(app.kernel.middleware);
     final engine = ServerEngine(
       app,
-      ServeOptions(host: host, port: port, handleSignals: false),
+      _dashboardOptions(app, host, port),
       kernel: HttpKernel(
         router: router,
         middleware: app.kernel.middleware,
@@ -142,9 +150,11 @@ final class HorizonCommand extends DaravelCommand {
     if (dashboard != null && address == null) {
       usageException('--dashboard takes [host]:port, such as :8090.');
     }
-    if (address != null) {
-      // Before the supervisors start: the dashboard is an HTTP server.
+    if (address case (final host, final port)) {
+      // Before the supervisors start: the dashboard is an HTTP server, and
+      // a limit `serve` would refuse stops it here too.
       app.ensureAppKey();
+      _dashboardOptions(app, host, port);
     }
     final queues = app.container.make<QueueManager>();
     final channel = app.container.make<CoordinatorChannel>();
