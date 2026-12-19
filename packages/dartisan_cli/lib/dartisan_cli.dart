@@ -5,6 +5,7 @@
 library;
 
 import 'dart:async';
+import 'dart:collection' show UnmodifiableMapView;
 import 'dart:convert';
 import 'dart:ffi' show Abi;
 import 'dart:io';
@@ -97,7 +98,7 @@ final class DartisanRunner extends CommandRunner<int> with DartisanConsole {
   /// application [createApp] builds. [console] replaces the one detected
   /// from the terminal and the `--no-color` and `--ansi` flags (tests).
   /// [environment] replaces the process's own (`Platform.environment`) where
-  /// the runner and its commands read [mcpRunCommandVariable] and
+  /// the runner reads [mcpRunCommandVariable] and `mcp:serve` reads
   /// [mcpBuildLockVariable] (tests).
   DartisanRunner(
     AppFactory createApp, {
@@ -220,9 +221,14 @@ final class DartisanRunner extends CommandRunner<int> with DartisanConsole {
   final AppFactory _createApp;
   final Map<String, String>? _environment;
 
-  /// The environment the runner and its commands read: the one given to
-  /// the constructor, else the process's own.
-  Map<String, String> get environment => _environment ?? Platform.environment;
+  /// Where the runner reads [mcpRunCommandVariable] and `mcp:serve` reads
+  /// [mcpBuildLockVariable]: a read-only view of the environment given to
+  /// the constructor, else the process's own. Other settings come from the
+  /// process's environment.
+  Map<String, String> get environment => switch (_environment) {
+    final given? => UnmodifiableMapView(given),
+    null => Platform.environment,
+  };
 
   /// Started by `run_command`: why this command is refused under the
   /// configuration this process boots, or null. Only a command the server

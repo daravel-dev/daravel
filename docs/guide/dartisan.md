@@ -232,7 +232,9 @@ file under `bin`, `bootstrap`, `config`, `database`, `lib` or `routes`
 changed since the last build started, then starts `mcp:serve` from that
 binary: about a second when nothing changed. A path dependency outside the
 project is not watched: after changing one, run
-`dart tool/dartisan_mcp.dart --build`. `mcp:install` compiles it once
+`dart tool/dartisan_mcp.dart --build`. A folder the launcher cannot read
+is named on stderr, and changes inside it do not trigger a build; the
+other folders still do. `mcp:install` compiles it once
 right away and exits with 1 when that build fails (`--no-build` leaves the
 build to the first start). A build counts only once it is complete; a
 failed one is removed, and the launcher serves from the last complete

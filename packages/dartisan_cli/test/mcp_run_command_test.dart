@@ -468,15 +468,27 @@ void main() {
       expect((await child(['migrate:fresh'])).$1, 0);
     });
 
-    test('dartisan test starts dart test without the variable', () {
+    test('dartisan test starts dart test without the MCP variables', () {
       expect(
         TestCommand.testEnvironment({
           'PATH': '/bin',
           mcpRunCommandVariable: '1',
+          mcpBuildLockVariable: '/app/.dart_tool/dartisan_mcp/build-1/.lock',
           'APP_ENV': 'local',
         }),
         {'PATH': '/bin', 'APP_ENV': 'local'},
       );
+    });
+
+    test('the runner offers the environment it was given, read-only', () {
+      final given = {mcpRunCommandVariable: '1'};
+      final environment = DartisanRunner(
+        () => project(),
+        environment: given,
+      ).environment;
+      expect(environment, given);
+      expect(() => environment['X'] = 'y', throwsUnsupportedError);
+      expect(given, {mcpRunCommandVariable: '1'});
     });
   });
 
@@ -501,15 +513,17 @@ void main() {
   });
 
   group('mcp:serve under the launcher', () {
-    /// Whether a separate process could take an exclusive lock on [path]
-    /// (on POSIX a process does not conflict with its own locks), or a
-    /// shared one when [shared].
-    Future<bool> unlocked(String path, {bool shared = false}) async {
-      final probe = File(p.join(root.path, 'lock_probe.dart'))
-        ..writeAsStringSync('''
+    /// A script that takes a lock on the file `args[0]` in a separate
+    /// process (on POSIX a process does not conflict with its own locks):
+    /// `shared`, `exclusive`, or `hold` (exclusive, kept until its stdin
+    /// closes). It says `locked` or `busy`.
+    String probe() {
+      final probe = File(p.join(root.path, 'lock_probe.dart'));
+      if (!probe.existsSync()) {
+        probe.writeAsStringSync('''
 import 'dart:io';
 
-void main(List<String> args) {
+Future<void> main(List<String> args) async {
   final shared = args[1] == 'shared';
   final file = File(
     args[0],
@@ -520,10 +534,22 @@ void main(List<String> args) {
   } on FileSystemException {
     stdout.write('busy');
   }
+  await stdout.flush();
+  if (args[1] == 'hold') {
+    await stdin.drain<void>();
+  }
+  file.closeSync();
 }
 ''');
+      }
+      return probe.path;
+    }
+
+    /// Whether a separate process could take an exclusive lock on [path],
+    /// or a shared one when [shared].
+    Future<bool> unlocked(String path, {bool shared = false}) async {
       final run = await Process.run(Platform.resolvedExecutable, [
-        probe.path,
+        probe(),
         path,
         if (shared) 'shared' else 'exclusive',
       ]);
@@ -560,29 +586,68 @@ void main(List<String> args) {
       expect('${output.buffer}', contains('"id":1'));
     }
 
-    test(
-      'holds the build lock file the launcher names while it serves, '
-      'shared: beside the launcher\'s own lock, never against it',
-      skip: Platform.isWindows ? 'the lock probe relies on POSIX' : false,
-      () async {
-        final lock = File(p.join(root.path, '.lock'))..createSync();
-        final input = StreamController<List<int>>();
-        final output = _Protocol();
-        final served = serve(
-          {mcpBuildLockVariable: lock.path},
-          input.stream,
-          output,
-        );
-        await ping(input, output);
-        // Only a shared lock lets the launcher, which already holds one,
-        // and the server hold the build together.
-        expect(await unlocked(lock.path, shared: true), isTrue);
-        expect(await unlocked(lock.path), isFalse);
-        await input.close();
-        expect(await served, 0);
-        expect(await unlocked(lock.path), isTrue);
-      },
-    );
+    test('holds the build lock file the launcher names while it serves, '
+        'shared: beside the launcher\'s own lock, never against it', () async {
+      final lock = File(p.join(root.path, '.lock'))..createSync();
+      final input = StreamController<List<int>>();
+      final output = _Protocol();
+      final served = serve(
+        {mcpBuildLockVariable: lock.path},
+        input.stream,
+        output,
+      );
+      await ping(input, output);
+      // Only a shared lock lets the launcher, which already holds one,
+      // and the server hold the build together.
+      expect(await unlocked(lock.path, shared: true), isTrue);
+      expect(await unlocked(lock.path), isFalse);
+      await input.close();
+      expect(await served, 0);
+      expect(await unlocked(lock.path), isTrue);
+    });
+
+    /// Whether this process has [path] open (Linux, where /proc/self/fd
+    /// lists the open files).
+    bool openHere(String path) {
+      final target = File(path).resolveSymbolicLinksSync();
+      // Not followed: an entry can be a directory open for a moment.
+      return Directory('/proc/self/fd').listSync(followLinks: false).any((fd) {
+        try {
+          return Link(fd.path).targetSync() == target;
+        } on FileSystemException {
+          return false;
+        }
+      });
+    }
+
+    test('starts all the same when another process holds that file '
+        'exclusively, and keeps it neither open nor locked', () async {
+      final lock = File(p.join(root.path, '.lock'))..createSync();
+      final holder = await Process.start(Platform.resolvedExecutable, [
+        probe(),
+        lock.path,
+        'hold',
+      ]);
+      addTearDown(holder.kill);
+      unawaited(holder.stderr.drain<void>());
+      expect(await holder.stdout.transform(utf8.decoder).first, 'locked');
+      final input = StreamController<List<int>>();
+      final output = _Protocol();
+      final served = serve(
+        {mcpBuildLockVariable: lock.path},
+        input.stream,
+        output,
+      );
+      await ping(input, output);
+      await holder.stdin.close();
+      expect(await holder.exitCode, 0);
+      if (Platform.isLinux) {
+        expect(openHere(lock.path), isFalse, reason: 'its handle is closed');
+      }
+      expect(await unlocked(lock.path), isTrue, reason: 'it holds no lock');
+      await input.close();
+      expect(await served, 0);
+    });
 
     test('starts all the same when that file cannot be opened', () async {
       final input = StreamController<List<int>>();

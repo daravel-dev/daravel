@@ -1910,8 +1910,9 @@ const List<String> sources = [
 const String completeMarker = '.complete';
 
 /// Written into a build's directory before [completeMarker]. A launcher
-/// serving the build holds a shared lock on it while its server runs; a
-/// build removes an older one only when it gets an exclusive lock.
+/// serving the build and its server each hold a shared lock on it while
+/// the server runs; a build removes an older one only when it gets an
+/// exclusive lock.
 const String lockName = '.lock';
 
 /// Names [lockName] of the build to the server, which holds a shared lock
@@ -2090,7 +2091,9 @@ DateTime? startedAt(String output) {
     final marker = File('$output/$completeMarker').readAsStringSync();
     final started = int.tryParse(marker.trim());
     // Past what a DateTime holds: not a marker a build wrote.
-    if (started == null || started.abs() > 8640000000000000) {
+    if (started == null ||
+        started < -8640000000000000 ||
+        started > 8640000000000000) {
       return null;
     }
     return DateTime.fromMillisecondsSinceEpoch(started);
@@ -2109,34 +2112,59 @@ File executableIn(String output) =>
 
 /// Whether pubspec.yaml, pubspec.lock or a Dart file of [sources] changed
 /// since a build that started at [started]: a file saved while it ran
-/// counts too. False when the files cannot be read (a directory removed
-/// while it is scanned): the build in hand serves.
+/// counts too. Each directory is listed on its own, and all of them are,
+/// so that every one that cannot be read (or that goes while it is
+/// scanned) is named on stderr ([unscanned]), and the others still count.
 bool isStale(String root, DateTime started) {
+  var stale = false;
   bool changed(File file) => !file.lastModifiedSync().isBefore(started);
-  try {
-    for (final name in ['pubspec.lock', 'pubspec.yaml']) {
-      final file = File('$root/$name');
+  for (final name in ['pubspec.lock', 'pubspec.yaml']) {
+    final file = File('$root/$name');
+    try {
       if (file.existsSync() && changed(file)) {
-        return true;
+        stale = true;
       }
+    } on FileSystemException catch (error) {
+      unscanned(file.path, error);
     }
-    for (final name in sources) {
-      final dir = Directory('$root/$name');
+  }
+  final pending = [for (final name in sources) Directory('$root/$name')];
+  while (pending.isNotEmpty) {
+    final dir = pending.removeLast();
+    final List<FileSystemEntity> entries;
+    try {
       if (!dir.existsSync()) {
         continue;
       }
-      final found = dir
-          .listSync(recursive: true, followLinks: false)
-          .whereType<File>()
-          .any((file) => file.path.endsWith('.dart') && changed(file));
-      if (found) {
-        return true;
+      entries = dir.listSync(followLinks: false);
+    } on FileSystemException catch (error) {
+      unscanned(dir.path, error);
+      continue;
+    }
+    for (final entry in entries) {
+      if (entry is Directory) {
+        pending.add(entry);
+      } else if (entry is File && entry.path.endsWith('.dart')) {
+        try {
+          if (!stale && changed(entry)) {
+            stale = true;
+          }
+        } on FileSystemException catch (error) {
+          unscanned(entry.path, error);
+        }
       }
     }
-  } on FileSystemException {
-    return false;
   }
-  return false;
+  return stale;
+}
+
+/// Says on stderr that [path] could not be looked at for changes.
+void unscanned(String path, FileSystemException error) {
+  final reason = error.osError?.message ?? error.message;
+  stderr.writeln(
+    '[dartisan_mcp] cannot scan $path: $reason; '
+    'changes there do not trigger a rebuild',
+  );
 }
 
 /// Builds bin/dartisan.dart into a new directory of [builds] and returns it
@@ -2226,8 +2254,8 @@ void removeOlder(Directory builds, String own, DateTime started) {
 }
 
 /// Removes the complete build [dir] when an exclusive lock on its
-/// [lockName] file can be taken, that is when no launcher serves it; throws
-/// a [FileSystemException] otherwise. Its marker goes first, so no launcher
+/// [lockName] file can be taken, that is when no launcher or server holds
+/// it; throws a [FileSystemException] otherwise. Its marker goes first, so no launcher
 /// picks it while the rest is removed.
 void removeUnused(Directory dir) {
   final lock = File('${dir.path}/$lockName').openSync(mode: FileMode.append);

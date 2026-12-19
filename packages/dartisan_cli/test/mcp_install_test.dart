@@ -517,11 +517,24 @@ void main(List<String> args) {
         'build-0000000000000004-0000000001',
         marker: utf8.encode('9000000000000000000'),
       );
+      // Below it, down to the smallest int, whose abs() stays negative.
+      final belowRange = fakeBuild(
+        builds,
+        'build-0000000000000005-0000000001',
+        marker: utf8.encode('-8640000000000001'),
+      );
+      final smallest = fakeBuild(
+        builds,
+        'build-0000000000000006-0000000001',
+        marker: utf8.encode('-9223372036854775808'),
+      );
       for (final (dir, says) in [
         (good, 'complete'),
         (cut, 'cut short'),
         (unreadable, 'unreadable'),
         (outOfRange, 'out of range'),
+        (belowRange, 'below range'),
+        (smallest, 'smallest'),
       ]) {
         final binary = p.join(dir.path, 'bundle', 'bin', 'dartisan');
         File(binary).writeAsStringSync('#!/bin/sh\necho "$says \$1"\n');
@@ -577,9 +590,46 @@ void main(List<String> args) {
     },
   );
 
+  /// Nests directories under lib/ until a path is too long to list, so
+  /// listing that part of lib throws, as it does for a directory the user
+  /// cannot read or one removed while it is scanned. The path of its top.
+  Future<String> unlistableTree() async {
+    Directory(p.join(root.path, 'lib')).createSync(recursive: true);
+    final top = 'd${'0' * 200}';
+    final nest = await Process.run('sh', [
+      '-c',
+      'cd lib && for i in \$(seq 1 40); do mkdir $top && cd $top || break; '
+          'done',
+    ], workingDirectory: root.path);
+    // The tree outgrows what a recursive delete in Dart can remove.
+    addTearDown(
+      () => Process.run('rm', [
+        '-rf',
+        p.join('lib', top),
+      ], workingDirectory: root.path),
+    );
+    expect(
+      () =>
+          Directory(p.join(root.path, 'lib'))
+              .listSync(recursive: true, followLinks: false),
+      throwsA(isA<FileSystemException>()),
+      reason: '${nest.stderr}',
+    );
+    return p.join(root.path, 'lib', top);
+  }
+
+  /// The line the launcher writes for a part of the sources under [path]
+  /// it cannot scan.
+  Matcher cannotScan(String path) => matches(
+    RegExp(
+      '\\[dartisan_mcp\\] cannot scan ${RegExp.escape(path)}[^\\n]*: '
+      '[^\\n]*; changes there do not trigger a rebuild\\n',
+    ),
+  );
+
   test(
     'a source tree that cannot be scanned does not stop the launcher: the '
-    'build it holds serves',
+    'build it holds serves, and stderr names what was not scanned',
     timeout: const Timeout(Duration(minutes: 2)),
     skip: Platform.isWindows ? 'the fake build is a shell script' : false,
     () async {
@@ -594,25 +644,7 @@ void main(List<String> args) {
       final binary = p.join(build.path, 'bundle', 'bin', 'dartisan');
       File(binary).writeAsStringSync('#!/bin/sh\necho "served \$1"\n');
       expect((await Process.run('chmod', ['+x', binary])).exitCode, 0);
-      // Nested until its path is too long to list: listing lib throws, as
-      // it does when a directory goes while it is scanned.
-      Directory(p.join(root.path, 'lib')).createSync();
-      final nest = await Process.run('sh', [
-        '-c',
-        'cd lib && n=d\$(printf %0200d 0) && '
-            'for i in \$(seq 1 40); do mkdir \$n && cd \$n || break; done',
-      ], workingDirectory: root.path);
-      // The tree outgrows what a recursive delete in Dart can remove.
-      addTearDown(
-        () => Process.run('rm', ['-rf', 'lib'], workingDirectory: root.path),
-      );
-      expect(
-        () =>
-            Directory(p.join(root.path, 'lib'))
-                .listSync(recursive: true, followLinks: false),
-        throwsA(isA<FileSystemException>()),
-        reason: '${nest.stderr}',
-      );
+      final top = await unlistableTree();
       final run = await Process.run(Platform.resolvedExecutable, [
         mcpLauncherPath,
       ], workingDirectory: root.path);
@@ -623,6 +655,42 @@ void main(List<String> args) {
         isNot(contains('dart build cli')),
         reason: 'not stale',
       );
+      expect(run.stderr, cannotScan(top));
+    },
+  );
+
+  test(
+    'a part of the sources that cannot be scanned does not hide a change '
+    'beside it',
+    timeout: const Timeout(Duration(minutes: 2)),
+    skip: Platform.isWindows ? 'the fake build is a shell script' : false,
+    () async {
+      file('pubspec.yaml').writeAsStringSync('name: launcher_scan\n');
+      installMcp(root.path);
+      final builds = p.join(root.path, '.dart_tool', 'dartisan_mcp');
+      final now = DateTime.now();
+      final build = fakeBuild(
+        builds,
+        'build-0000000000000001-0000000001',
+        started: now.subtract(const Duration(minutes: 1)),
+      );
+      final binary = p.join(build.path, 'bundle', 'bin', 'dartisan');
+      File(binary).writeAsStringSync('#!/bin/sh\necho "served \$1"\n');
+      expect((await Process.run('chmod', ['+x', binary])).exitCode, 0);
+      file('pubspec.yaml')
+          .setLastModifiedSync(now.subtract(const Duration(minutes: 2)));
+      final top = await unlistableTree();
+      // Changed since that build, in a directory beside the tree.
+      file('lib/zz/changed.dart')
+        ..createSync(recursive: true)
+        ..writeAsStringSync('// changed\n');
+      final run = await Process.run(Platform.resolvedExecutable, [
+        mcpLauncherPath,
+      ], workingDirectory: root.path);
+      // The build fails here (no bin/dartisan.dart): the last one serves.
+      expect(run.stderr, contains('dart build cli'));
+      expect(run.stdout, 'served mcp:serve\n');
+      expect(run.stderr, cannotScan(top));
     },
   );
 

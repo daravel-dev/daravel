@@ -1,4 +1,4 @@
-<!-- source: dartisan.md sha256:c15a65782d9e -->
+<!-- source: dartisan.md sha256:3b396a020c4e -->
 # dartisan
 
 `dartisan` adalah `artisan`-nya Daravel. Pasang sekali, lalu pakai di proyek
@@ -238,7 +238,9 @@ mengimpor `dart:io`. Launcher mem-build `bin/dartisan.dart` dengan
 `lib` atau `routes` berubah sejak build terakhir dimulai, lalu menjalankan
 `mcp:serve` dari binary itu: sekitar satu detik bila tidak ada perubahan.
 Dependency path di luar proyek tidak dipantau: setelah mengubahnya,
-jalankan `dart tool/dartisan_mcp.dart --build`. `mcp:install` langsung
+jalankan `dart tool/dartisan_mcp.dart --build`. Folder yang tidak bisa
+dibaca launcher disebutkan di stderr, dan perubahan di dalamnya tidak
+memicu build; folder lain tetap memicunya. `mcp:install` langsung
 mengompilasinya sekali dan keluar dengan kode 1 bila build itu gagal
 (`--no-build` menyerahkan build ke start pertama). Build baru dihitung
 setelah lengkap; build yang gagal dihapus, dan launcher melayani dari
