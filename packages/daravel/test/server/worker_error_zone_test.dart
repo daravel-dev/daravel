@@ -133,12 +133,14 @@ Supervisor _supervisor(ApplicationFactory factory, int port) => Supervisor(
 Future<(int, String)> _get(int port, String path) async {
   final client = HttpClient();
   try {
-    final request = await client.getUrl(
-      Uri.parse('http://127.0.0.1:$port$path'),
-    );
-    request.persistentConnection = false;
-    final response = await request.close().timeout(_limit);
-    return (response.statusCode, await utf8.decodeStream(response));
+    return await () async {
+      final request = await client.getUrl(
+        Uri.parse('http://127.0.0.1:$port$path'),
+      );
+      request.persistentConnection = false;
+      final response = await request.close();
+      return (response.statusCode, await utf8.decodeStream(response));
+    }().timeout(_limit);
   } finally {
     client.close(force: true);
   }
@@ -273,13 +275,18 @@ void main() {
   });
 
   group('with no server running (a probe, or one that has stopped)', () {
-    /// Throws [error] from a timer in [guard]'s zone, made inside a zone
-    /// that collects what is handed on to it.
-    Future<List<Object>> handedOn(ServeGuard guard, Object error) async {
+    /// Throws [errors], one timer each, in [guard]'s zone, made (the zone
+    /// is made on first use) inside a zone that collects what is handed on
+    /// to it. One call per guard.
+    Future<List<Object>> handedOn(ServeGuard guard, List<Object> errors) async {
       final seen = <Object>[];
       final done = Completer<void>();
       runZonedGuarded(() {
-        guard.zone.run(() => Timer.run(() => throw error));
+        guard.zone.run(() {
+          for (final error in errors) {
+            Timer.run(() => throw error);
+          }
+        });
         Timer(const Duration(milliseconds: 50), done.complete);
       }, (Object e, StackTrace _) => seen.add(e));
       await done.future;
@@ -293,7 +300,7 @@ void main() {
       final logs = MemoryHandler();
       app.logger.addHandler(logs);
       final guard = ServeGuard()..app = app;
-      expect(await handedOn(guard, StateError('probe-443')), isEmpty);
+      expect(await handedOn(guard, [StateError('probe-443')]), isEmpty);
       logs.assertLogged(LogLevel.error, 'Uncaught error in the application');
     });
 
@@ -304,9 +311,10 @@ void main() {
       final logs = MemoryHandler();
       app.logger.addHandler(logs);
       final guard = ServeGuard()..app = app;
-      for (var i = 0; i < 3; i++) {
-        expect(await handedOn(guard, StateError('probe-443')), isEmpty);
-      }
+      expect(
+        await handedOn(guard, [for (var i = 0; i < 3; i++) StateError('$i')]),
+        isEmpty,
+      );
       expect(logs.matching(LogLevel.error, 'Uncaught error'), hasLength(1));
     });
 
@@ -319,7 +327,7 @@ void main() {
         addTearDown(app.shutdown);
         await app.boot();
         final guard = ServeGuard()..app = app;
-        expect(await handedOn(guard, error), [same(error)]);
+        expect(await handedOn(guard, [error]), [same(error)]);
       });
     }
   });
