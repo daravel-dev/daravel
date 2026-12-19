@@ -7,6 +7,7 @@
 
 - HTTP client, S3, configuration, upstream, and metrics-command messages display URLs through the shared redactor. Request objects and `ResponseTooLargeException.url` retain their values for application code.
 - `Http.retryOnConnectionOr5xx` and `Http.retryOnConnectionOnly` retry connection failures after possible delivery only for idempotent methods. Failures before connection opening remain retryable. Selecting `retryOnConnectionOr5xx` opts into retrying responses with status 429 or 5xx for every method.
+- `RoomServiceClient` (daravel_livekit) no longer sends a Twirp call again after a connection failure the server may have received (`ConnectionException.mayHaveBeenSent`); a failure before the call went out is still tried again.
 - Broadcast error summaries are limited to 120 characters. Sub-second timeout messages use milliseconds.
 - Redis URL configuration preserves complete user-info passwords for standalone, Sentinel, and Cluster connections.
 - Log handlers render values that cannot be converted to text as `[UNLOGGABLE: <type>]`, escape console channel names, and redact every URL in readiness messages.
