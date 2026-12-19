@@ -469,6 +469,29 @@ void main() {
     expect((await stored(model))['id'], 1);
   });
 
+  test('on PostgreSQL a column differing from the key only in case is '
+      'not the key', () async {
+    // Nothing connects: the updating observer cancels before the write.
+    final pg = DatabaseManager(
+      const DatabaseConfig(
+        defaultConnection: 'pgsql',
+        connections: {
+          'pgsql': ConnectionConfig(driver: 'pgsql', database: 'none'),
+        },
+      ),
+    );
+    final model = Counter()
+      ..setAttr('id', 1)
+      ..setAttr('hits', 3)
+      ..setAttr('ID', 5)
+      ..syncOriginal()
+      ..exists = true
+      ..attachDatabase(pg);
+    CounterObserver.cancel = true;
+    expect(await model.increment('ID'), 0);
+    await expectLater(model.increment('id'), throwsArgumentError);
+  });
+
   test('extra is read as given, before observers run', () async {
     final model = await counter();
     final extra = <String, Object?>{'hits': 99, 'label': 'x'};

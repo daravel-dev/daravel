@@ -11,6 +11,7 @@ import '../../http/request.dart';
 import '../../http/response.dart';
 import '../database_manager.dart';
 import '../query/query_ast.dart';
+import '../query_executor.dart';
 import 'casts.dart';
 import 'keys.dart';
 import 'model_collection.dart';
@@ -432,7 +433,8 @@ abstract base class Model implements JsonSerializable, Responsable {
   /// wrote (Laravel's `getChanges()`): what an `updated` or `created`
   /// observer sees changed. After `save()` [original] already matches
   /// [attributes] when they run; after an increment it still holds the
-  /// values from before, as in Laravel.
+  /// incremented column's value from before, as in Laravel, and the
+  /// `updated_at` the call wrote.
   Map<String, Object?> getChanges() => Map.unmodifiable(_changes);
 
   /// Marks the current attributes as the persisted state.
@@ -670,9 +672,15 @@ abstract base class Model implements JsonSerializable, Responsable {
     }
     final definition = modelDefinition;
     final primaryKey = definition.primaryKey;
-    // Column names are compared as the grammar writes them: trimmed, and
-    // without case.
-    if (column.trim().toLowerCase() == primaryKey.toLowerCase()) {
+    // Column names are compared as the database reads them: trimmed, as
+    // the grammar writes them, and without case except on PostgreSQL,
+    // whose quoted identifiers keep it.
+    final name = column.trim();
+    final isKey =
+        database.dialectOf(definition.connection) == SqlDialect.postgres
+        ? name == primaryKey
+        : name.toLowerCase() == primaryKey.toLowerCase();
+    if (isKey) {
       throw ArgumentError.value(
         column,
         'column',
