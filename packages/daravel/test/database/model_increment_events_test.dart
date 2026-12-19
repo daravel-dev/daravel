@@ -103,6 +103,19 @@ final class Counter extends Model {
   ModelDefinition<Counter> get modelDefinition => Counter.definition;
 }
 
+/// Timestamps off, and a plain counter that happens to be named updated_at.
+final class Tally extends Model {
+  static final ModelDefinition<Tally> definition = ModelDefinition<Tally>(
+    table: 'tallies',
+    factory: Tally.new,
+    guarded: [],
+    timestamps: false,
+  );
+
+  @override
+  ModelDefinition<Tally> get modelDefinition => Tally.definition;
+}
+
 void main() {
   late DatabaseManager db;
   ModelQuery<Counter> counters() => Counter.definition.query(db: db);
@@ -138,6 +151,10 @@ void main() {
       t.integer('visits').nullable();
       t.float('ratio').nullable();
       t.timestamps();
+    });
+    await SchemaBuilder(await db.executor()).create('tallies', (t) {
+      t.id();
+      t.integer('updated_at');
     });
     CounterObserver.events.clear();
     CounterObserver.cancel = false;
@@ -486,6 +503,10 @@ void main() {
       startsWith('2026-01-02 03:04:05'),
     );
     expect(model.isDirty('updated_at'), isTrue);
+    expect(
+      '${model.original['updated_at']}',
+      startsWith('2026-01-02 03:04:05'),
+    );
   });
 
   test('a column the model does not hold takes the amount as is', () async {
@@ -494,6 +515,41 @@ void main() {
     expect(model.attributes.containsKey('ratio'), isFalse);
     await model.increment('ratio');
     expect((await stored(model))['ratio'], 3.0);
+    expect(model.attributes['ratio'], 1);
+    expect(model.original['ratio'], 1);
+  });
+
+  test('with timestamps off, a column named updated_at is raised by the '
+      'database like any other', () async {
+    final tally = await Tally.definition.query(db: db).create({
+      'updated_at': 10,
+    });
+    await db.table('tallies').where('id', tally.key).update({'updated_at': 20});
+    await tally.increment('updated_at');
+    expect(
+      (await db.table('tallies').where('id', tally.key).first())!['updated_at'],
+      21,
+    );
+  });
+
+  test('the sum keeps the type the model holds', () async {
+    final model = await counter();
+    await model.increment('hits', 1.0);
+    expect((await stored(model))['hits'], 4);
+    expect(model.attributes['hits'], 4);
+
+    final created = await counter(code: 'r');
+    final held = (await counters().whereKey(created.key).first())!;
+    expect(held.attributes['ratio'], isNull);
+    await held.increment('ratio');
+    // NULL + 1 is NULL in the database, as in Laravel; the model holds 1.
+    expect((await stored(held))['ratio'], isNull);
+    expect(held.attributes['ratio'], 1);
+    await db.table('counters').where('id', held.key).update({'ratio': 2.5});
+    final half = (await counters().whereKey(held.key).first())!;
+    await half.increment('ratio', 1);
+    expect(half.attributes['ratio'], 3.5);
+    expect((await stored(half))['ratio'], 3.5);
   });
 
   test('a mutator that throws leaves the model as it was', () async {
@@ -577,9 +633,12 @@ void main() {
 
   test('an updating observer that deletes and throws leaves the model '
       'existing', () async {
-    final model = await counter();
+    final created = await counter();
+    final model = (await counters().whereKey(created.key).first())!;
     CounterObserver.onUpdatingAsync = (m) async {
       await m.withoutEvents(m.delete);
+      // Saved again: inserted, so recently created.
+      await m.withoutEvents(m.save);
       throw StateError('observer');
     };
     await expectLater(
@@ -588,6 +647,7 @@ void main() {
     );
     CounterObserver.onUpdatingAsync = null;
     expect(model.exists, isTrue);
+    expect(model.wasRecentlyCreated, isFalse);
     CounterObserver.events.clear();
     await model.increment('hits');
     expect(CounterObserver.events.first, startsWith('updating:'));

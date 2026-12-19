@@ -636,8 +636,8 @@ abstract base class Model implements JsonSerializable, Responsable {
   /// [extra] is written as the model held it before `updating` (after its
   /// casts and mutators). `updated` fires next, with [column] still dirty;
   /// then [column] is marked saved with the value the model holds then, as
-  /// Laravel's `syncOriginalAttribute`. [extra] stays dirty, as in
-  /// Laravel. `saving` and `saved` do not fire; [withoutEvents] runs it
+  /// Laravel's `syncOriginalAttribute`. The rest of [extra] stays dirty,
+  /// as in Laravel. `saving` and `saved` do not fire; [withoutEvents] runs it
   /// without events.
   ///
   /// Beyond Laravel: `updated_at` is set on the model as [save] sets it
@@ -649,8 +649,9 @@ abstract base class Model implements JsonSerializable, Responsable {
   /// changed in place, such as a list's contents, are not), and when an
   /// `updated` observer throws, its saved state is, leaving the new values
   /// unsaved; and raising the column named as the primary key throws an
-  /// [ArgumentError]. [column] must read as a number; when the model does
-  /// not hold it at all, it takes [amount] as is. A model increments one
+  /// [ArgumentError]. [column] must read as a number; the sum keeps the
+  /// type the model holds (an int stays an int when the sum is whole), and
+  /// when the model holds no value for it, it takes [amount] as is. A model increments one
   /// call at a time: two concurrent calls on one instance can put back
   /// each other's values.
   ///
@@ -685,24 +686,37 @@ abstract base class Model implements JsonSerializable, Responsable {
     final originalBefore = _original;
     final changesBefore = _changes;
     final before = Map<String, Object?>.of(_attributes);
+    final recentlyCreated = wasRecentlyCreated;
     void restoreSaved() {
       _original = originalBefore;
       _changes = changesBefore;
       exists = true;
+      wasRecentlyCreated = recentlyCreated;
     }
 
     final written = {column, ...extra.keys};
-    final saved = {column};
+    // Whether this call set the updated_at it writes, and its value: not
+    // when timestamps are off, even for a column of that name.
+    var stamped = false;
     Object? stamp;
     final int affected;
     try {
       // Read before the map is made writable: a cast or accessor that
       // reads [attributes] must not see it change afterwards.
-      if (_attributes.containsKey(column)) {
-        setAttr(column, (getAttr<num?>(column) ?? 0) + amount);
-      } else {
-        // Nothing to convert: the model knows only the amount.
+      final current = _attributes.containsKey(column)
+          ? getAttr<num?>(column)
+          : null;
+      if (current == null) {
+        // Nothing held to convert: the model takes the amount as is.
         _writableAttributes[column] = amount;
+      } else {
+        // An int stays an int when the sum is whole (a double sum stays a
+        // double: int + double is a double in Dart).
+        var next = current + amount;
+        if (current is int && next is double && next == next.truncate()) {
+          next = next.toInt();
+        }
+        setAttr(column, next);
       }
       extra.forEach(setAttr);
       // What [extra] writes: the model's values before observers run, read
@@ -720,18 +734,13 @@ abstract base class Model implements JsonSerializable, Responsable {
           setAttr(definition.updatedAt, _now());
         }
         written.add(definition.updatedAt);
-        saved.add(definition.updatedAt);
-      }
-      if (saved.contains(definition.updatedAt)) {
+        stamped = true;
         stamp = _attributes[definition.updatedAt];
       }
       affected = await _query().whereKey(key).builder.increment(
         column,
         amount,
-        {
-          ...extraValues,
-          if (saved.contains(definition.updatedAt)) definition.updatedAt: stamp,
-        },
+        {...extraValues, if (stamped) definition.updatedAt: stamp},
       );
     } on Object {
       _attributes = before;
@@ -756,7 +765,7 @@ abstract base class Model implements JsonSerializable, Responsable {
     _original = {
       ..._original,
       column: _attributes[column],
-      if (saved.contains(definition.updatedAt)) definition.updatedAt: stamp,
+      if (stamped) definition.updatedAt: stamp,
     };
     return affected;
   }
