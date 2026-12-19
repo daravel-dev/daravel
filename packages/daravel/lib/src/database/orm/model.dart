@@ -11,6 +11,7 @@ import '../../http/request.dart';
 import '../../http/response.dart';
 import '../database_manager.dart';
 import '../query/query_ast.dart';
+import '../query_executor.dart';
 import 'casts.dart';
 import 'keys.dart';
 import 'model_collection.dart';
@@ -423,13 +424,17 @@ abstract base class Model implements JsonSerializable, Responsable {
 
   Map<String, Object?> _changes = const {};
 
-  /// Attributes changed by the last `save()`.
+  /// Attributes changed by the last `save()`, `increment()` or
+  /// `decrement()`.
   bool wasChanged([String? key]) =>
       key == null ? _changes.isNotEmpty : _changes.containsKey(key);
 
-  /// The attributes the last `save()` wrote (Laravel's `getChanges()`):
-  /// what an `updated` or `created` observer sees changed, since by then
-  /// [original] already matches [attributes].
+  /// The attributes the last `save()`, `increment()` or `decrement()`
+  /// wrote (Laravel's `getChanges()`): what an `updated` or `created`
+  /// observer sees changed. After `save()` [original] already matches
+  /// [attributes] when they run; after an increment it still holds the
+  /// incremented column's value from before, as in Laravel, and the
+  /// `updated_at` the call wrote.
   Map<String, Object?> getChanges() => Map.unmodifiable(_changes);
 
   /// Marks the current attributes as the persisted state.
@@ -623,11 +628,174 @@ abstract base class Model implements JsonSerializable, Responsable {
   }
 
   /// Atomically increments [column] in the database and locally.
+  ///
+  /// On a model that [exists], as Laravel's `increment()`: the model takes
+  /// the new value of [column] and [extra] first, then `updating` fires
+  /// (`false` cancels the write: this returns 0 and the model keeps the
+  /// values unsaved), and the row is updated by the key the model was read
+  /// or last saved with (its current key when it was read without one),
+  /// without global scopes. The database raises [column] itself
+  /// (`hits = hits + 1`): a value an `updating` observer sets for [column]
+  /// is not written, a `NULL` column stays `NULL`, and a value [extra]
+  /// gives for [column] is written instead, as in the query builder.
+  /// [extra] is written as the model held it before `updating` (after its
+  /// casts and mutators). `updated` fires next, with [column] still dirty;
+  /// then [column] is marked saved with the value the model holds then, as
+  /// Laravel's `syncOriginalAttribute`. The rest of [extra] stays dirty,
+  /// as in Laravel. `saving` and `saved` do not fire; [withoutEvents] runs it
+  /// without events.
+  ///
+  /// Beyond Laravel: `updated_at` is set on the model as [save] sets it
+  /// (unless [extra] gives one or an `updating` observer made it dirty)
+  /// and marked saved with the value written before `updated` fires, the
+  /// one [extra] gives included; [getChanges] names the
+  /// columns this call wrote that the model held as changed, not its
+  /// other unsaved changes; when the write or an `updating` observer
+  /// throws, the model's attributes and saved state are put back (values
+  /// changed in place, such as a list's contents, are not), and when an
+  /// `updated` observer throws, its saved state is, leaving the new values
+  /// unsaved; and raising the column named as the primary key throws an
+  /// [ArgumentError]. [column] must read as a number; the sum keeps the
+  /// type the model holds (an int stays an int when the sum is whole), and
+  /// when the model holds no value for it, it takes [amount] as is. A model increments one
+  /// call at a time: two concurrent calls on one instance can put back
+  /// each other's values.
+  ///
+  /// On a model that does not exist, [column] and [extra] are written by
+  /// its current key and the model takes them, without events.
   Future<int> increment(
     String column, [
     num amount = 1,
     Map<String, Object?> extra = const {},
   ]) async {
+    if (!exists) {
+      return _incrementByCurrentKey(column, amount, extra);
+    }
+    final definition = modelDefinition;
+    final primaryKey = definition.primaryKey;
+    // Column names are compared as the database reads them: trimmed, as
+    // the grammar writes them, and without case except on PostgreSQL,
+    // whose quoted identifiers keep it.
+    final name = column.trim();
+    final isKey =
+        database.dialectOf(definition.connection) == SqlDialect.postgres
+        ? name == primaryKey
+        : name.toLowerCase() == primaryKey.toLowerCase();
+    if (isKey) {
+      throw ArgumentError.value(
+        column,
+        'column',
+        'increment() of the primary key: the model could not tell which '
+            'row it is',
+      );
+    }
+    // The row as it was read or last saved, as Laravel's
+    // getKeyForSaveQuery: neither [extra], an observer nor an unsaved
+    // change of the key moves the write to another row.
+    final key = _original[primaryKey] ?? this.key;
+    // Both maps are replaced, never changed in place, so these references
+    // are the state to go back to; the attributes are copied.
+    final originalBefore = _original;
+    final changesBefore = _changes;
+    final before = Map<String, Object?>.of(_attributes);
+    final recentlyCreated = wasRecentlyCreated;
+    void restoreSaved() {
+      _original = originalBefore;
+      _changes = changesBefore;
+      exists = true;
+      wasRecentlyCreated = recentlyCreated;
+    }
+
+    final written = {column, ...extra.keys};
+    // Whether this call set the updated_at it writes, and its value: not
+    // when timestamps are off, even for a column of that name.
+    var stamped = false;
+    Object? stamp;
+    final int affected;
+    try {
+      // Read before the map is made writable: a cast or accessor that
+      // reads [attributes] must not see it change afterwards.
+      final current = _attributes.containsKey(column)
+          ? getAttr<num?>(column)
+          : null;
+      if (current == null) {
+        // Nothing held to convert: the model takes the amount as is.
+        _writableAttributes[column] = amount;
+      } else {
+        // An int stays an int when the sum is whole (a double sum stays a
+        // double: int + double is a double in Dart).
+        var next = current + amount;
+        if (current is int && next is double && next == next.truncate()) {
+          next = next.toInt();
+        }
+        setAttr(column, next);
+      }
+      extra.forEach(setAttr);
+      // What [extra] writes: the model's values before observers run, read
+      // once, so neither an observer nor a change to the caller's map
+      // moves them.
+      final extraValues = {
+        for (final name in extra.keys) name: _attributes[name],
+      };
+      if (!await _fire(ModelEvent.updating)) {
+        return 0;
+      }
+      if (definition.timestamps) {
+        // The updated_at written: the one [extra] gives, as given, or the
+        // model's, set now unless an observer made it dirty. Either is
+        // saved with the column, so the next call sets a fresh one.
+        if (extraValues.containsKey(definition.updatedAt)) {
+          stamp = extraValues[definition.updatedAt];
+        } else {
+          if (!isDirty(definition.updatedAt)) {
+            setAttr(definition.updatedAt, _now());
+          }
+          written.add(definition.updatedAt);
+          stamp = _attributes[definition.updatedAt];
+        }
+        stamped = true;
+      }
+      affected = await _query().whereKey(key).builder.increment(
+        column,
+        amount,
+        {...extraValues, if (stamped) definition.updatedAt: stamp},
+      );
+    } on Object {
+      _attributes = before;
+      _attributesShared = false;
+      restoreSaved();
+      rethrow;
+    }
+    try {
+      final dirty = getDirty();
+      _changes = {
+        for (final name in written)
+          if (dirty.containsKey(name)) name: dirty[name],
+      };
+      // The updated_at written is saved before `updated` runs, so a later
+      // write an observer makes saves its own over it.
+      if (stamped) {
+        _original = {..._original, definition.updatedAt: stamp};
+      }
+      await _fire(ModelEvent.updated);
+    } on Object {
+      restoreSaved();
+      rethrow;
+    }
+    // [column] as the model holds it now, as Laravel's
+    // syncOriginalAttribute (a quiet increment an `updated` observer ran
+    // is kept).
+    _original = {..._original, column: _attributes[column]};
+    return affected;
+  }
+
+  /// [increment] on a model that does not exist: by its current key, with
+  /// no event, and the model takes the values.
+  Future<int> _incrementByCurrentKey(
+    String column,
+    num amount,
+    Map<String, Object?> extra,
+  ) async {
     final affected = await _query().whereKey(key).builder.increment(
       column,
       amount,

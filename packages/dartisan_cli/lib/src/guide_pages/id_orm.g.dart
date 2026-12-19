@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/orm.md`.
-const String pageIdOrm = r'''<!-- source: orm.md sha256:0cd9746aebc2 -->
+const String pageIdOrm = r'''<!-- source: orm.md sha256:2ab1d1d3091a -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -539,7 +539,20 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
 - Observer (`observers:`) menerima `creating`, `created`, `updating`,
   `updated`, `saving`, `saved`, `deleting`, `deleted`, `restoring`,
   `restored`, dan event force-delete; mengembalikan `false` dari hook
-  `*ing` membatalkan operasinya.
+  `*ing` membatalkan operasinya. Pada model yang sudah ada,
+  `model.increment()` dan `decrement()` memicu `updating` dan `updated`
+  (bukan `saving` dan `saved`), seperti di Laravel, dan menulis baris
+  berdasarkan key saat model dibaca atau terakhir disimpan (key yang
+  sekarang bila model dibaca tanpa key), tanpa global scope; model yang
+  belum ada ditulis tanpa event.
+  `model.withoutEvents(() => model.increment('views'))` membuatnya senyap.
+  Observer `updating` atau `updated` yang meng-increment model yang
+  diamatinya perlu bentuk itu, karena tanpa itu ia berjalan lagi untuk
+  tulisannya sendiri. Seperti di Laravel, database sendiri yang menaikkan
+  kolomnya (`hits = hits + 1`), sehingga nilai yang diset observer
+  `updating` untuk kolom itu bukan yang ditulis (berikan di `extra` untuk
+  menulisnya), kolom `NULL` tetap `NULL`, dan nilai `extra` lainnya
+  (kecuali `updated_at`) tetap dirty sesudah penulisan. Increment atas primary key melempar error.
 
 ## Padanan Laravel
 
