@@ -1,0 +1,293 @@
+ctor CalendarEvent.fromJson generative
+ctor CalendarEvent.fromJson(0) required Map<String, Object?>
+ctor CalendarEvent.new generative
+ctor CalendarEvent.new(attendees:) optional List<EventAttendee>?
+ctor CalendarEvent.new(description:) optional String?
+ctor CalendarEvent.new(end:) optional EventTime?
+ctor CalendarEvent.new(location:) optional String?
+ctor CalendarEvent.new(meet:) optional bool = false
+ctor CalendarEvent.new(start:) optional EventTime?
+ctor CalendarEvent.new(summary:) optional String?
+ctor EventAttendee.fromJson factory
+ctor EventAttendee.fromJson(0) required Map<String, Object?>
+ctor EventAttendee.new const generative
+ctor EventAttendee.new(0) required String
+ctor EventAttendee.new(displayName:) optional String?
+ctor EventAttendee.new(optional:) optional bool = false
+ctor EventAttendee.new(responseStatus:) optional String?
+ctor EventTime.date const generative
+ctor EventTime.date(0) required DateTime
+ctor EventTime.fromJson factory
+ctor EventTime.fromJson(0) required Map<String, Object?>
+ctor EventTime.new const generative
+ctor EventTime.new(0) required DateTime
+ctor EventTime.new(timeZone:) optional String?
+ctor Google.new generative
+ctor GoogleCalendar.new generative
+ctor GoogleCalendar.new(0) required GoogleCredentials
+ctor GoogleCalendar.new(calendarId:) optional String = 'primary'
+ctor GoogleCalendar.new(http:) optional HttpClientFactory?
+ctor GoogleCalendar.new(timeZone:) optional String = 'UTC'
+ctor GoogleCalendar.new(timeout:) optional Duration = const Duration(seconds: 10)
+ctor GoogleConfig.fromEnv factory
+ctor GoogleConfig.fromEnv(0) required Env
+ctor GoogleConfig.new const generative
+ctor GoogleConfig.new(calendarId:) optional String = 'primary'
+ctor GoogleConfig.new(clientId:) optional String = ''
+ctor GoogleConfig.new(clientSecret:) optional String = ''
+ctor GoogleConfig.new(credentials:) optional String?
+ctor GoogleConfig.new(impersonate:) optional String?
+ctor GoogleConfig.new(redirectUri:) optional String?
+ctor GoogleConfig.new(timeZone:) optional String = 'UTC'
+ctor GoogleCredentials.token const factory
+ctor GoogleCredentials.token(0) required String
+ctor GoogleException.from factory
+ctor GoogleException.from(0) required String
+ctor GoogleException.from(1) required ClientResponse
+ctor GoogleException.new const generative
+ctor GoogleException.new(0) required String
+ctor GoogleException.new(reason:) optional String?
+ctor GoogleException.new(status:) required int
+ctor GoogleOAuth.new generative
+ctor GoogleOAuth.new(clientId:) required String
+ctor GoogleOAuth.new(clientSecret:) required String
+ctor GoogleOAuth.new(http:) optional HttpClientFactory?
+ctor GoogleOAuth.new(redirectUri:) optional String?
+ctor GoogleOAuth.new(timeout:) optional Duration = const Duration(seconds: 10)
+ctor GoogleScopes.new generative
+ctor GoogleServiceAccount.fromFile factory
+ctor GoogleServiceAccount.fromFile(0) required String
+ctor GoogleServiceAccount.fromFile(http:) optional HttpClientFactory?
+ctor GoogleServiceAccount.fromJson factory
+ctor GoogleServiceAccount.fromJson(0) required Map<String, Object?>
+ctor GoogleServiceAccount.fromJson(http:) optional HttpClientFactory?
+ctor GoogleServiceAccount.new generative
+ctor GoogleServiceAccount.new(clientEmail:) required String
+ctor GoogleServiceAccount.new(http:) optional HttpClientFactory?
+ctor GoogleServiceAccount.new(privateKey:) required RSAPrivateKey
+ctor GoogleServiceAccount.new(privateKeyId:) optional String?
+ctor GoogleServiceAccount.new(projectId:) optional String?
+ctor GoogleServiceAccount.new(timeout:) optional Duration = const Duration(seconds: 10)
+ctor GoogleServiceAccount.new(tokenUri:) optional String = defaultTokenUri
+ctor GoogleToken.fromJson factory
+ctor GoogleToken.fromJson(0) required Map<String, Object?>
+ctor GoogleToken.fromResponse factory
+ctor GoogleToken.fromResponse(0) required Map<String, Object?>
+ctor GoogleToken.new const generative
+ctor GoogleToken.new(accessToken:) required String
+ctor GoogleToken.new(created:) required DateTime
+ctor GoogleToken.new(expiresIn:) required Duration
+ctor GoogleToken.new(idToken:) optional String?
+ctor GoogleToken.new(refreshToken:) optional String?
+ctor GoogleToken.new(scopes:) optional List<String> = const []
+ctor GoogleToken.new(tokenType:) optional String = 'Bearer'
+ctor GoogleToken.parse factory
+ctor GoogleToken.parse(0) required String
+ctor ServiceAccountCredentials.new generative
+ctor ServiceAccountCredentials.new(0) required GoogleServiceAccount
+ctor ServiceAccountCredentials.new(scopes:) required List<String>
+ctor ServiceAccountCredentials.new(subject:) optional String?
+ctor ServiceAccountCredentialsCache.new generative
+ctor ServiceAccountCredentialsCache.new(0) required GoogleServiceAccount
+ctor UserCredentials.new generative
+ctor UserCredentials.new(0) required GoogleToken
+ctor UserCredentials.new(oauth:) required GoogleOAuth
+ctor UserCredentials.new(onRefresh:) optional FutureOr<void> Function(GoogleToken)?
+lib daravel_google.dart CalendarEvent
+lib daravel_google.dart EventAttendee
+lib daravel_google.dart EventTime
+lib daravel_google.dart Google
+lib daravel_google.dart GoogleApplicationBuilder
+lib daravel_google.dart GoogleCalendar
+lib daravel_google.dart GoogleConfig
+lib daravel_google.dart GoogleCredentials
+lib daravel_google.dart GoogleException
+lib daravel_google.dart GoogleOAuth
+lib daravel_google.dart GoogleScopes
+lib daravel_google.dart GoogleServiceAccount
+lib daravel_google.dart GoogleToken
+lib daravel_google.dart SendUpdates
+lib daravel_google.dart ServiceAccountCredentials
+lib daravel_google.dart ServiceAccountCredentialsCache
+lib daravel_google.dart UserCredentials
+member CalendarEvent.attendees field final List<EventAttendee>?
+member CalendarEvent.conferenceStatus getter -> String?
+member CalendarEvent.description field final String?
+member CalendarEvent.end field final EventTime?
+member CalendarEvent.htmlLink getter -> String?
+member CalendarEvent.id field final String?
+member CalendarEvent.json field final Map<String, Object?>
+member CalendarEvent.location field final String?
+member CalendarEvent.meet field final bool
+member CalendarEvent.meetUrl getter -> String?
+member CalendarEvent.start field final EventTime?
+member CalendarEvent.status getter -> String?
+member CalendarEvent.summary field final String?
+member CalendarEvent.toJson method -> Map<String, Object?>
+member CalendarEvent.toJson(0) required String
+member EventAttendee.displayName field final String?
+member EventAttendee.email field final String
+member EventAttendee.optional field final bool
+member EventAttendee.responseStatus field final String?
+member EventAttendee.toJson method -> Map<String, Object?>
+member EventTime.allDay field final bool
+member EventTime.dateTime field final DateTime
+member EventTime.timeZone field final String?
+member EventTime.toJson method -> Map<String, Object?>
+member EventTime.toJson(0) required String
+member Google.calendar static method -> GoogleCalendar
+member Google.calendar(0) required GoogleCredentials
+member Google.calendar(calendarId:) optional String?
+member Google.calendarFor static method -> GoogleCalendar
+member Google.calendarFor(0) required GoogleToken
+member Google.calendarFor(calendarId:) optional String = 'primary'
+member Google.calendarFor(onRefresh:) optional FutureOr<void> Function(GoogleToken)?
+member Google.config static getter -> GoogleConfig
+member Google.oauth static getter -> GoogleOAuth
+member Google.serviceAccount static getter -> GoogleServiceAccount
+member Google.serviceCalendar static method -> GoogleCalendar
+member Google.serviceCalendar(calendarId:) optional String?
+member Google.serviceCalendar(subject:) optional String?
+member Google.serviceCredentials static method -> ServiceAccountCredentials
+member Google.serviceCredentials(scopes:) required List<String>
+member Google.serviceCredentials(subject:) optional String?
+member GoogleApplicationBuilder.withGoogle method -> ApplicationBuilder
+member GoogleCalendar.baseUrl field static const String
+member GoogleCalendar.calendarId field final String
+member GoogleCalendar.create method -> Future<CalendarEvent>
+member GoogleCalendar.create(0) required CalendarEvent
+member GoogleCalendar.create(sendUpdates:) optional SendUpdates = SendUpdates.all
+member GoogleCalendar.credentials field final GoogleCredentials
+member GoogleCalendar.delete method -> Future<void>
+member GoogleCalendar.delete(0) required String
+member GoogleCalendar.delete(sendUpdates:) optional SendUpdates = SendUpdates.all
+member GoogleCalendar.get method -> Future<CalendarEvent>
+member GoogleCalendar.get(0) required String
+member GoogleCalendar.list method -> Future<List<CalendarEvent>>
+member GoogleCalendar.list(from:) optional DateTime?
+member GoogleCalendar.list(max:) optional int = 250
+member GoogleCalendar.list(query:) optional String?
+member GoogleCalendar.list(to:) optional DateTime?
+member GoogleCalendar.patch method -> Future<CalendarEvent>
+member GoogleCalendar.patch(0) required String
+member GoogleCalendar.patch(1) required CalendarEvent
+member GoogleCalendar.patch(sendUpdates:) optional SendUpdates = SendUpdates.all
+member GoogleCalendar.replace method -> Future<CalendarEvent>
+member GoogleCalendar.replace(0) required String
+member GoogleCalendar.replace(1) required CalendarEvent
+member GoogleCalendar.replace(sendUpdates:) optional SendUpdates = SendUpdates.all
+member GoogleCalendar.timeZone field final String
+member GoogleCalendar.timeout field final Duration
+member GoogleConfig.calendarId field final String
+member GoogleConfig.check static method -> Iterable<ConfigIssue>
+member GoogleConfig.check(0) required Env
+member GoogleConfig.check(1) required ConfigRepository
+member GoogleConfig.clientId field final String
+member GoogleConfig.clientSecret field final String
+member GoogleConfig.credentials field final String?
+member GoogleConfig.impersonate field final String?
+member GoogleConfig.key getter -> String
+member GoogleConfig.redirectUri field final String?
+member GoogleConfig.timeZone field final String
+member GoogleConfig.toMap method -> Map<String, Object?>
+member GoogleCredentials.accessToken abstract method -> Future<String>
+member GoogleException.reason field final String?
+member GoogleException.status field final int
+member GoogleOAuth.authorizationEndpoint field static const String
+member GoogleOAuth.authorizationUrl method -> Uri
+member GoogleOAuth.authorizationUrl(codeChallenge:) optional String?
+member GoogleOAuth.authorizationUrl(includeGrantedScopes:) optional bool = true
+member GoogleOAuth.authorizationUrl(loginHint:) optional String?
+member GoogleOAuth.authorizationUrl(offline:) optional bool = true
+member GoogleOAuth.authorizationUrl(prompt:) optional String? = 'consent'
+member GoogleOAuth.authorizationUrl(scopes:) required List<String>
+member GoogleOAuth.authorizationUrl(state:) optional String?
+member GoogleOAuth.clientId field final String
+member GoogleOAuth.clientSecret field final String
+member GoogleOAuth.exchangeCode method -> Future<GoogleToken>
+member GoogleOAuth.exchangeCode(0) required String
+member GoogleOAuth.exchangeCode(codeVerifier:) optional String?
+member GoogleOAuth.isRevoked method -> bool
+member GoogleOAuth.isRevoked(0) required GoogleToken
+member GoogleOAuth.maxRevoked field static const int
+member GoogleOAuth.redirectUri field final String?
+member GoogleOAuth.refresh method -> Future<GoogleToken>
+member GoogleOAuth.refresh(0) required GoogleToken
+member GoogleOAuth.revocationEndpoint field static const String
+member GoogleOAuth.revoke method -> Future<void>
+member GoogleOAuth.revoke(0) required GoogleToken
+member GoogleOAuth.timeout field final Duration
+member GoogleOAuth.tokenEndpoint field static const String
+member GoogleScopes.calendar field static const String
+member GoogleScopes.calendarEvents field static const String
+member GoogleScopes.calendarReadonly field static const String
+member GoogleScopes.email field static const String
+member GoogleScopes.openid field static const String
+member GoogleScopes.profile field static const String
+member GoogleServiceAccount.assertion method -> String
+member GoogleServiceAccount.assertion(scopes:) required List<String>
+member GoogleServiceAccount.assertion(subject:) optional String?
+member GoogleServiceAccount.clientEmail field final String
+member GoogleServiceAccount.defaultTokenUri field static const String
+member GoogleServiceAccount.grantType field static const String
+member GoogleServiceAccount.parsePrivateKey static method -> RSAPrivateKey
+member GoogleServiceAccount.parsePrivateKey(0) required String
+member GoogleServiceAccount.privateKeyId field final String?
+member GoogleServiceAccount.projectId field final String?
+member GoogleServiceAccount.timeout field final Duration
+member GoogleServiceAccount.token method -> Future<GoogleToken>
+member GoogleServiceAccount.token(scopes:) required List<String>
+member GoogleServiceAccount.token(subject:) optional String?
+member GoogleServiceAccount.tokenUri field final String
+member GoogleToken.accessToken field final String
+member GoogleToken.created field final DateTime
+member GoogleToken.encode method -> String
+member GoogleToken.expired method -> bool
+member GoogleToken.expired(leeway:) optional Duration = const Duration(minutes: 1)
+member GoogleToken.expiresAt getter -> DateTime
+member GoogleToken.expiresIn field final Duration
+member GoogleToken.hasScope method -> bool
+member GoogleToken.hasScope(0) required String
+member GoogleToken.idToken field final String?
+member GoogleToken.refreshToken field final String?
+member GoogleToken.renewedBy method -> GoogleToken
+member GoogleToken.renewedBy(0) required GoogleToken
+member GoogleToken.scopes field final List<String>
+member GoogleToken.toJson method -> Map<String, Object?>
+member GoogleToken.tokenType field final String
+member SendUpdates.all value
+member SendUpdates.externalOnly value
+member SendUpdates.none value
+member ServiceAccountCredentials.accessToken method -> Future<String>
+member ServiceAccountCredentials.account field final GoogleServiceAccount
+member ServiceAccountCredentials.scopes field final List<String>
+member ServiceAccountCredentials.subject field final String?
+member ServiceAccountCredentialsCache.account field final GoogleServiceAccount
+member ServiceAccountCredentialsCache.of method -> ServiceAccountCredentials
+member ServiceAccountCredentialsCache.of(scopes:) required List<String>
+member ServiceAccountCredentialsCache.of(subject:) optional String?
+member ServiceAccountCredentialsCache.size getter -> int
+member UserCredentials.accessToken method -> Future<String>
+member UserCredentials.oauth field final GoogleOAuth
+member UserCredentials.onRefresh field final FutureOr<void> Function(GoogleToken)?
+member UserCredentials.replace method -> void
+member UserCredentials.replace(0) required GoogleToken
+member UserCredentials.revoked getter -> GoogleException?
+member UserCredentials.token getter -> GoogleToken
+type CalendarEvent final class
+type EventAttendee final class
+type EventTime final class
+type Google abstract final class
+type GoogleApplicationBuilder extension on ApplicationBuilder
+type GoogleCalendar final class
+type GoogleConfig final class implements ConfigSection
+type GoogleCredentials abstract interface class
+type GoogleException final class extends DaravelException
+type GoogleOAuth final class
+type GoogleScopes abstract final class
+type GoogleServiceAccount final class
+type GoogleToken final class
+type SendUpdates enum
+type ServiceAccountCredentials final class implements GoogleCredentials
+type ServiceAccountCredentialsCache final class
+type UserCredentials final class implements GoogleCredentials
