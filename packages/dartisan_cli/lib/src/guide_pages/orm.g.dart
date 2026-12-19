@@ -512,6 +512,28 @@ listed types, where Laravel reads the distinct types from the table.
   scope name, so `withoutGlobalScope('SoftDeletingScope')` changes nothing,
   where Laravel's `withoutGlobalScope(SoftDeletingScope::class)` is
   `withTrashed()`: call `withTrashed()` instead.
+- A model that exists finds its row by the key it was read or last saved
+  with, as Laravel's `getKeyForSaveQuery()` and `getKeyForSelectQuery()`
+  do: `save()`, `delete()` (a soft delete too), `forceDelete()`,
+  `refresh()` and `fresh()` (a model that holds no such key goes by its
+  current one). A key changed on the model and not saved is written to
+  that row by `save()`, not used to find the row. As in Laravel, a save
+  marks the model saved without counting the rows it changed: when another
+  query removed the row first, the model takes the new key all the same.
+  A soft delete writes
+  `deleted_at` (and `updated_at` with timestamps) and marks only those
+  saved, as Laravel does: the model's other unsaved changes stay dirty,
+  and `restore()`, which saves through `save()`, writes them then.
+  `model.keyForSaveQuery` is that key, for code that cleans up after a
+  delete: the permission, media library and activity log packages name
+  the row by it when they clean up after its delete or log it, Scout's
+  `makeSearchable()` writes the embedding to that row,
+  `daravel_test`'s model assertions (`assertModelExists`,
+  `assertModelMissing`, `assertSoftDeleted`, `assertNotSoftDeleted`)
+  check it, and `model:sync`
+  writes no accessor of that name. Relations and queries about the model
+  (`media()`, `activities()`, a `hasMany`) read by the key it holds, as in
+  Laravel.
 - Observers (`observers:`) receive `creating`, `created`, `updating`,
   `updated`, `saving`, `saved`, `deleting`, `deleted`, `restoring`,
   `restored` and the force-delete events; returning `false` from a `*ing`
@@ -527,8 +549,11 @@ listed types, where Laravel reads the distinct types from the table.
   database raises the column itself (`hits = hits + 1`), so a value an
   `updating` observer sets for it is not what is written (give it in
   `extra` to write it), a `NULL` column stays `NULL`, and the other values
-  of `extra` (but `updated_at`) stay dirty after the write. Incrementing the primary key
-  throws.
+  of `extra` (but `updated_at`) stay dirty after the write. On a model that
+  exists, incrementing the primary key, or writing it through `extra` (by
+  its name, in any case except on PostgreSQL, with the model's table or as
+  a JSON path into it), throws; other SQL that reaches it, such as
+  SQLite's `rowid`, is not seen.
 
 ## Laravel equivalents
 

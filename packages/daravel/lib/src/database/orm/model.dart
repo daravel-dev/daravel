@@ -449,7 +449,21 @@ abstract base class Model implements JsonSerializable, Responsable {
 
   ModelQuery<Model> _query() => modelDefinition.query(db: _db);
 
+  /// The key a model that exists finds its row by (Laravel's
+  /// `getKeyForSaveQuery()` and `getKeyForSelectQuery()`): the one it was
+  /// read or last saved with, or its current [key] when it holds none.
+  ///
+  /// [save], [delete], [forceDelete], [refresh], [fresh] and [increment]
+  /// go by it, so a key changed on the model and not yet saved is written
+  /// to that row, never used to pick another one. Code that cleans up
+  /// after a delete (pivot rows, files, logs) should name the row by it.
+  Object? get keyForSaveQuery => _original[modelDefinition.primaryKey] ?? key;
+
   /// Inserts or updates the model. Returns `false` when an observer cancels.
+  ///
+  /// A model that [exists] updates the row it was read or last saved as,
+  /// as Laravel does: a key changed on the model is written to that row,
+  /// not used to pick another one.
   Future<bool> save() async {
     if (!await _fire(ModelEvent.saving)) {
       return false;
@@ -467,7 +481,7 @@ abstract base class Model implements JsonSerializable, Responsable {
         setAttr(modelDefinition.updatedAt, _now());
       }
       final changes = getDirty();
-      await _query().whereKey(key).builder.update(changes);
+      await _query().whereKey(keyForSaveQuery).builder.update(changes);
       _changes = changes;
       syncOriginal();
       await _fire(ModelEvent.updated);
@@ -542,7 +556,12 @@ abstract base class Model implements JsonSerializable, Responsable {
     return save();
   }
 
-  /// Deletes (soft deletes when configured).
+  /// Deletes (soft deletes when configured) the row the model was read or
+  /// last saved as, as Laravel does, whatever key it holds now.
+  ///
+  /// A soft delete writes `deleted_at` (and `updated_at` with timestamps)
+  /// and marks only those saved, as Laravel's `runSoftDelete`: other
+  /// unsaved changes stay dirty and are not written.
   Future<bool> delete() async {
     if (!exists) {
       return false;
@@ -555,21 +574,27 @@ abstract base class Model implements JsonSerializable, Responsable {
       if (modelDefinition.timestamps) {
         setAttr(modelDefinition.updatedAt, _now());
       }
-      await _query().withTrashed().whereKey(key).builder.update({
+      final written = {
         modelDefinition.deletedAt: _attributes[modelDefinition.deletedAt],
         if (modelDefinition.timestamps)
           modelDefinition.updatedAt: _attributes[modelDefinition.updatedAt],
-      });
-      syncOriginal();
+      };
+      await _query()
+          .withTrashed()
+          .whereKey(keyForSaveQuery)
+          .builder
+          .update(written);
+      _original = {..._original, ...written};
     } else {
-      await _query().whereKey(key).builder.delete();
+      await _query().whereKey(keyForSaveQuery).builder.delete();
       exists = false;
     }
     await _fire(ModelEvent.deleted);
     return true;
   }
 
-  /// Permanently deletes a soft-deletable model.
+  /// Permanently deletes a soft-deletable model: the row it was read or
+  /// last saved as.
   Future<bool> forceDelete() async {
     if (!exists) {
       return false;
@@ -577,7 +602,7 @@ abstract base class Model implements JsonSerializable, Responsable {
     if (!await _fire(ModelEvent.forceDeleting)) {
       return false;
     }
-    await _query().withTrashed().whereKey(key).builder.delete();
+    await _query().withTrashed().whereKey(keyForSaveQuery).builder.delete();
     exists = false;
     await _fire(ModelEvent.forceDeleted);
     return true;
@@ -602,8 +627,10 @@ abstract base class Model implements JsonSerializable, Responsable {
       modelDefinition.softDeletes &&
       _attributes[modelDefinition.deletedAt] != null;
 
-  /// Reloads attributes (and drops loaded relations) from the database.
+  /// Reloads attributes (and drops loaded relations) from the database:
+  /// the row the model was read or last saved as.
   Future<Model> refresh() async {
+    final key = keyForSaveQuery;
     final fresh = await _query().withTrashed().whereKey(key).first();
     if (fresh == null) {
       throw ModelNotFoundException(modelDefinition.morphClass, [key]);
@@ -615,8 +642,10 @@ abstract base class Model implements JsonSerializable, Responsable {
     return this;
   }
 
-  /// A fresh copy from the database (or `null` when gone).
-  Future<Model?> fresh() => _query().withTrashed().whereKey(key).first();
+  /// A fresh copy from the database (or `null` when gone) of the row the
+  /// model was read or last saved as.
+  Future<Model?> fresh() =>
+      _query().withTrashed().whereKey(keyForSaveQuery).first();
 
   /// Updates the `updated_at` timestamp.
   Future<bool> touch() async {
@@ -654,8 +683,8 @@ abstract base class Model implements JsonSerializable, Responsable {
   /// throws, the model's attributes and saved state are put back (values
   /// changed in place, such as a list's contents, are not), and when an
   /// `updated` observer throws, its saved state is, leaving the new values
-  /// unsaved; and raising the column named as the primary key throws an
-  /// [ArgumentError]. [column] must read as a number; the sum keeps the
+  /// unsaved; and raising the column named as the primary key, or writing
+  /// it through [extra], throws an [ArgumentError]. [column] must read as a number; the sum keeps the
   /// type the model holds (an int stays an int when the sum is whole), and
   /// when the model holds no value for it, it takes [amount] as is. A model increments one
   /// call at a time: two concurrent calls on one instance can put back
@@ -673,15 +702,43 @@ abstract base class Model implements JsonSerializable, Responsable {
     }
     final definition = modelDefinition;
     final primaryKey = definition.primaryKey;
+    // [extra] as given: a cast or mutator that adds to the caller's map
+    // changes neither what is checked here nor what is written.
+    final given = Map<String, Object?>.of(extra);
+    final dialect = database.dialectOf(definition.connection);
     // Column names are compared as the database reads them: trimmed, as
     // the grammar writes them, and without case except on PostgreSQL,
-    // whose quoted identifiers keep it.
-    final name = column.trim();
-    final isKey =
-        database.dialectOf(definition.connection) == SqlDialect.postgres
-        ? name == primaryKey
-        : name.toLowerCase() == primaryKey.toLowerCase();
-    if (isKey) {
+    // whose quoted identifiers keep it. A JSON path into the key
+    // (`id->field`) and the key with the model's table (`counters.id`,
+    // with or without its schema, `app.counters.id`) name it too; another
+    // prefix (a PostgreSQL composite field) does not. Other SQL that
+    // reaches the key, such as SQLite's `rowid`, is not seen: a column may
+    // have that name.
+    bool same(String a, String b) => dialect == SqlDialect.postgres
+        ? a == b
+        : a.toLowerCase() == b.toLowerCase();
+    bool namesKey(String name) {
+      var target = name.trim();
+      final arrow = target.indexOf('->');
+      if (arrow >= 0) {
+        target = target.substring(0, arrow).trim();
+      }
+      final parts = [for (final part in target.split('.')) part.trim()];
+      final table = [
+        for (final part in definition.table.split('.')) part.trim(),
+      ];
+      final prefix = parts.sublist(0, parts.length - 1);
+      // The table's names and the prefix's agree from the right: `notes`,
+      // `app.notes` and `notes` with the table `app.notes`.
+      for (var i = 1; i <= prefix.length && i <= table.length; i++) {
+        if (!same(prefix[prefix.length - i], table[table.length - i])) {
+          return false;
+        }
+      }
+      return same(parts.last, primaryKey);
+    }
+
+    if (namesKey(column)) {
       throw ArgumentError.value(
         column,
         'column',
@@ -689,10 +746,20 @@ abstract base class Model implements JsonSerializable, Responsable {
             'row it is',
       );
     }
+    // Laravel marks only the column saved, so a key written through
+    // [extra] would leave the model naming a row that no longer has it.
+    if (given.keys.any(namesKey)) {
+      throw ArgumentError.value(
+        given,
+        'extra',
+        'increment() that writes the primary key: the model could not '
+            'tell which row it is',
+      );
+    }
     // The row as it was read or last saved, as Laravel's
     // getKeyForSaveQuery: neither [extra], an observer nor an unsaved
     // change of the key moves the write to another row.
-    final key = _original[primaryKey] ?? this.key;
+    final key = keyForSaveQuery;
     // Both maps are replaced, never changed in place, so these references
     // are the state to go back to; the attributes are copied.
     final originalBefore = _original;
@@ -706,7 +773,7 @@ abstract base class Model implements JsonSerializable, Responsable {
       wasRecentlyCreated = recentlyCreated;
     }
 
-    final written = {column, ...extra.keys};
+    final written = {column, ...given.keys};
     // Whether this call set the updated_at it writes, and its value: not
     // when timestamps are off, even for a column of that name.
     var stamped = false;
@@ -730,12 +797,12 @@ abstract base class Model implements JsonSerializable, Responsable {
         }
         setAttr(column, next);
       }
-      extra.forEach(setAttr);
+      given.forEach(setAttr);
       // What [extra] writes: the model's values before observers run, read
       // once, so neither an observer nor a change to the caller's map
       // moves them.
       final extraValues = {
-        for (final name in extra.keys) name: _attributes[name],
+        for (final name in given.keys) name: _attributes[name],
       };
       if (!await _fire(ModelEvent.updating)) {
         return 0;
@@ -796,11 +863,14 @@ abstract base class Model implements JsonSerializable, Responsable {
     num amount,
     Map<String, Object?> extra,
   ) async {
+    // As given: what the caller's map holds once the write is awaited may
+    // differ from what was written.
+    final given = Map<String, Object?>.of(extra);
     final affected = await _query().whereKey(key).builder.increment(
       column,
       amount,
       {
-        ...extra,
+        ...given,
         if (modelDefinition.timestamps)
           modelDefinition.updatedAt:
               switch (modelDefinition.casts[modelDefinition.updatedAt]) {
@@ -812,7 +882,7 @@ abstract base class Model implements JsonSerializable, Responsable {
     );
     final current = getAttr<num?>(column) ?? 0;
     _writableAttributes[column] = current + amount;
-    extra.forEach(setAttr);
+    given.forEach(setAttr);
     syncOriginal();
     return affected;
   }

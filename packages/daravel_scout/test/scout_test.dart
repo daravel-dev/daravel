@@ -238,6 +238,22 @@ void main() {
     );
   });
 
+  test('makeSearchable writes a model whose key was changed and not saved '
+      'to the row it was read as', () async {
+    Scout.embedder = (texts) async => [
+      for (final t in texts) [t.length.toDouble(), 1.0],
+    ];
+    await app.run(() async {
+      final first = (await Post.definition.query().find(1))!;
+      first.setAttr('id', 2);
+      await Scout.makeSearchable([first]);
+      final written = await DB.table('posts').where('id', 1).first();
+      final other = await DB.table('posts').where('id', 2).first();
+      expect(written!['embedding'], isNotNull);
+      expect(other!['embedding'], isNull);
+    });
+  });
+
   test('makeSearchable writes the vectors', () async {
     Scout.embedder = (texts) async => [
       for (final t in texts) [t.length.toDouble(), 1.0],
