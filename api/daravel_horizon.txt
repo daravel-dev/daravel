@@ -1,3 +1,224 @@
+ctor Assign.new const generative
+ctor Assign.new(0) required String
+ctor BufferedHorizonStore.new generative
+ctor CreateHorizonTables.new const generative
+ctor DatabaseHorizonStore.new generative
+ctor DatabaseHorizonStore.new(0) required DatabaseManager
+ctor DatabaseHorizonStore.new(appMetrics:) optional AppMetrics?
+ctor DatabaseHorizonStore.new(batchSize:) optional int = 100
+ctor DatabaseHorizonStore.new(connection:) optional String?
+ctor DatabaseHorizonStore.new(failedRetention:) optional Duration = const Duration(days: 7)
+ctor DatabaseHorizonStore.new(flushEvery:) optional Duration = const Duration(milliseconds: 250)
+ctor DatabaseHorizonStore.new(logger:) optional Logger?
+ctor DatabaseHorizonStore.new(maxBuffered:) optional int = 10000
+ctor DatabaseHorizonStore.new(maxSnapshots:) optional int = HorizonService.maxSnapshots
+ctor DatabaseHorizonStore.new(monitoredRetention:) optional Duration = const Duration(days: 7)
+ctor DatabaseHorizonStore.new(retention:) optional Duration = const Duration(minutes: 60)
+ctor DatabaseHorizonStore.new(trimBatch:) optional int = 100
+ctor DatabaseHorizonStore.new(trimEvery:) optional Duration = const Duration(seconds: 1)
+ctor Exited.new const generative
+ctor Exited.new(0) required String
+ctor Exited.new(1) required int
+ctor Heartbeat.new const generative
+ctor Heartbeat.new(0) required String
+ctor Heartbeat.new(attempt:) optional int?
+ctor Heartbeat.new(jobFailsOnTimeout:) optional bool?
+ctor Heartbeat.new(jobId:) optional String?
+ctor Heartbeat.new(jobMaxExceptions:) optional int?
+ctor Heartbeat.new(jobMaxTries:) optional int?
+ctor Heartbeat.new(jobName:) optional String?
+ctor Heartbeat.new(jobReservedAtMs:) optional int?
+ctor Heartbeat.new(jobReservedUntilMs:) optional int?
+ctor Heartbeat.new(jobRetryAfterMs:) optional int?
+ctor Heartbeat.new(jobRetryUntil:) optional int?
+ctor Heartbeat.new(jobTimeoutMs:) optional int?
+ctor Heartbeat.new(jobUuid:) optional String?
+ctor Heartbeat.new(processed:) required int
+ctor Heartbeat.new(queue:) optional String?
+ctor Heartbeat.new(sessions:) optional String = ''
+ctor HorizonClearCommand.new generative
+ctor HorizonClearCommand.new(0) required Application Function()
+ctor HorizonCommand.new generative
+ctor HorizonCommand.new(0) required Application Function()
+ctor HorizonConfig.fromEnv factory
+ctor HorizonConfig.fromEnv(0) required Env
+ctor HorizonConfig.fromEnv(defaults:) optional List<SupervisorPlan> = const [SupervisorPlan(name: SupervisorName('supervisor-1'))]
+ctor HorizonConfig.fromEnv(environments:) optional Map<String, List<SupervisorPlan>> = const {}
+ctor HorizonConfig.fromEnv(waits:) optional Map<String, Duration>?
+ctor HorizonConfig.new const generative
+ctor HorizonConfig.new(allowSqlite:) optional bool = false
+ctor HorizonConfig.new(enabled:) optional bool = true
+ctor HorizonConfig.new(ewmaAlpha:) optional double = 0.3
+ctor HorizonConfig.new(fastTermination:) optional bool = false
+ctor HorizonConfig.new(heartbeat:) optional Duration = const Duration(seconds: 1)
+ctor HorizonConfig.new(idleTxTimeout:) optional Duration?
+ctor HorizonConfig.new(jobsPerProcess:) optional int = 100
+ctor HorizonConfig.new(killGrace:) optional Duration = const Duration(seconds: 10)
+ctor HorizonConfig.new(memoryLimit:) optional int = 0
+ctor HorizonConfig.new(name:) optional String?
+ctor HorizonConfig.new(path:) optional String = '/horizon'
+ctor HorizonConfig.new(plans:) optional List<SupervisorPlan> = const [SupervisorPlan(name: SupervisorName('supervisor-1'))]
+ctor HorizonConfig.new(quarantineAfter:) optional int = 2
+ctor HorizonConfig.new(shutdownTimeout:) optional Duration = const Duration(seconds: 30)
+ctor HorizonConfig.new(silenced:) optional List<String> = const <String>[]
+ctor HorizonConfig.new(silencedTags:) optional List<String> = const <String>[]
+ctor HorizonConfig.new(store:) optional String = 'process'
+ctor HorizonConfig.new(storeConnection:) optional String?
+ctor HorizonConfig.new(storeMaxPerStatus:) optional int = 10000
+ctor HorizonConfig.new(trim:) optional HorizonTrim = const HorizonTrim()
+ctor HorizonConfig.new(waits:) optional Map<String, Duration> = const {'database:default' : Duration(seconds: 60)}
+ctor HorizonContinueCommand.new generative
+ctor HorizonContinueCommand.new(0) required Application Function()
+ctor HorizonContinueSupervisorCommand.new generative
+ctor HorizonContinueSupervisorCommand.new(0) required Application Function()
+ctor HorizonDashboard.new generative
+ctor HorizonForgetCommand.new generative
+ctor HorizonForgetCommand.new(0) required Application Function()
+ctor HorizonListCommand.new generative
+ctor HorizonListCommand.new(0) required Application Function()
+ctor HorizonMaster.new generative
+ctor HorizonMaster.new(0) required Application Function()
+ctor HorizonMaster.new(1) required HorizonConfig
+ctor HorizonMaster.new(coordinator:) optional SendPort?
+ctor HorizonMaster.new(crashDelay:) optional Duration Function(int)?
+ctor HorizonMaster.new(driver:) required QueueDriver Function(String?)
+ctor HorizonMaster.new(failedJobs:) optional FailedJobProvider?
+ctor HorizonMaster.new(failsAfterTimeout:) optional Future<bool> Function(JobPayload, int, {int? tries})?
+ctor HorizonMaster.new(horizonStore:) optional HorizonStore?
+ctor HorizonMaster.new(idleLease:) optional Duration?
+ctor HorizonMaster.new(logger:) required Logger
+ctor HorizonMaster.new(name:) optional String = 'horizon'
+ctor HorizonMaster.new(onEvent:) optional void Function(String, Map<String, Object?>)?
+ctor HorizonMaster.new(onRestartNeeded:) optional void Function()?
+ctor HorizonMaster.new(onTerminate:) optional void Function()?
+ctor HorizonMaster.new(restartAfterKill:) optional String?
+ctor HorizonMaster.new(signals:) optional CacheRepository?
+ctor HorizonMaster.new(store:) optional CoordinatorChannel?
+ctor HorizonMaster.new(terminateSession:) optional Future<bool> Function(String, String)?
+ctor HorizonMaster.new(workerIdleTransactionTimeout:) optional Duration?
+ctor HorizonPauseCommand.new generative
+ctor HorizonPauseCommand.new(0) required Application Function()
+ctor HorizonPauseSupervisorCommand.new generative
+ctor HorizonPauseSupervisorCommand.new(0) required Application Function()
+ctor HorizonPruneCommand.new generative
+ctor HorizonPruneCommand.new(0) required Application Function()
+ctor HorizonRoutes.new const generative
+ctor HorizonRoutes.new(middleware:) optional List<Object> = const []
+ctor HorizonRoutes.new(path:) required String
+ctor HorizonService.new generative
+ctor HorizonService.new(clock:) optional DateTime Function()?
+ctor HorizonService.new(failedRetention:) optional Duration = const Duration(days: 7)
+ctor HorizonService.new(maxPerStatus:) optional int = 1000
+ctor HorizonService.new(retention:) optional Duration = const Duration(minutes: 60)
+ctor HorizonSignals.new generative
+ctor HorizonSnapshotCommand.new generative
+ctor HorizonSnapshotCommand.new(0) required Application Function()
+ctor HorizonStatusCommand.new generative
+ctor HorizonStatusCommand.new(0) required Application Function()
+ctor HorizonStore.new generative
+ctor HorizonStoreDrivers.new generative
+ctor HorizonSupervisorsCommand.new generative
+ctor HorizonSupervisorsCommand.new(0) required Application Function()
+ctor HorizonTags.new generative
+ctor HorizonTerminateCommand.new generative
+ctor HorizonTerminateCommand.new(0) required Application Function()
+ctor HorizonTrim.new const generative
+ctor HorizonTrim.new(completed:) optional Duration = const Duration(minutes: 60)
+ctor HorizonTrim.new(failed:) optional Duration = const Duration(days: 7)
+ctor HorizonTrim.new(monitored:) optional Duration = const Duration(days: 7)
+ctor HorizonTrim.new(pending:) optional Duration = const Duration(minutes: 60)
+ctor HorizonTrim.new(recent:) optional Duration = const Duration(minutes: 60)
+ctor HorizonTrim.new(recentFailed:) optional Duration = const Duration(days: 7)
+ctor HorizonWorkerStart.new const generative
+ctor HorizonWorkerStart.new(backoffSeconds:) optional List<int>?
+ctor HorizonWorkerStart.new(connection:) optional String?
+ctor HorizonWorkerStart.new(coordinator:) optional SendPort?
+ctor HorizonWorkerStart.new(factory:) required Application Function()
+ctor HorizonWorkerStart.new(heartbeat:) required Duration
+ctor HorizonWorkerStart.new(idleTransactionTimeout:) optional Duration?
+ctor HorizonWorkerStart.new(master:) required SendPort
+ctor HorizonWorkerStart.new(maxJobs:) optional int?
+ctor HorizonWorkerStart.new(maxTime:) optional Duration?
+ctor HorizonWorkerStart.new(name:) required String
+ctor HorizonWorkerStart.new(queues:) required String
+ctor HorizonWorkerStart.new(sleep:) optional Duration = const Duration(seconds: 3)
+ctor HorizonWorkerStart.new(timeout:) optional Duration?
+ctor HorizonWorkerStart.new(tries:) optional int?
+ctor JobQuarantinedException.new const generative
+ctor JobQuarantinedException.new(0) required String
+ctor JobQuarantinedException.new(1) required int
+ctor LongWaitDetected.new const generative
+ctor LongWaitDetected.new(connection:) required String
+ctor LongWaitDetected.new(queue:) required String
+ctor LongWaitDetected.new(threshold:) required Duration
+ctor LongWaitDetected.new(wait:) required Duration
+ctor Pause.new const generative
+ctor ProcessHorizonStore.new generative
+ctor ProcessHorizonStore.new(0) required CoordinatorChannel Function()
+ctor QueueLoad.new const generative
+ctor QueueLoad.new(arrivalRate:) optional double?
+ctor QueueLoad.new(oldestWait:) optional Duration?
+ctor QueueLoad.new(queue:) required QueueName
+ctor QueueLoad.new(serviceTime:) optional Duration?
+ctor QueueLoad.new(size:) required int
+ctor QueueLoad.new(targetWait:) optional Duration = const Duration(seconds: 60)
+ctor QueueName.new const generative
+ctor QueueName.new(0) required String
+ctor Ready.new const generative
+ctor Ready.new(0) required String
+ctor Ready.new(sessions:) optional String = ''
+ctor RecordedJob.fromJson factory
+ctor RecordedJob.fromJson(0) required Map<String, Object?>
+ctor RecordedJob.new const generative
+ctor RecordedJob.new(at:) required int
+ctor RecordedJob.new(durationMs:) optional int?
+ctor RecordedJob.new(error:) optional String?
+ctor RecordedJob.new(name:) required String
+ctor RecordedJob.new(queue:) required String
+ctor RecordedJob.new(status:) required String
+ctor RecordedJob.new(tags:) optional List<String> = const []
+ctor RecordedJob.new(uuid:) required String
+ctor RecordedJob.new(worker:) optional String?
+ctor Resume.new const generative
+ctor ScalingDecision.new const generative
+ctor ScalingDecision.new(perQueue:) required Map<String, int>
+ctor ScalingDecision.new(reason:) required String
+ctor ScalingDecision.new(shared:) required int
+ctor ScalingDecision.new(state:) required ScalingState
+ctor ScalingDecision.new(total:) required int
+ctor ScalingInput.new const generative
+ctor ScalingInput.new(alpha:) optional double = 0.3
+ctor ScalingInput.new(jobsPerProcess:) optional int = 100
+ctor ScalingInput.new(plan:) required SupervisorPlan
+ctor ScalingInput.new(queues:) required List<QueueLoad>
+ctor ScalingState.new const generative
+ctor ScalingState.new(arrival:) optional Map<String, double> = const {}
+ctor ScalingState.new(calm:) optional int = 0
+ctor ScalingState.new(service:) optional Map<String, double> = const {}
+ctor ScalingState.new(workers:) optional int = 0
+ctor Stop.new const generative
+ctor Stop.new(graceful:) optional bool = true
+ctor SupervisorName.new const generative
+ctor SupervisorName.new(0) required String
+ctor SupervisorPlan.new const generative
+ctor SupervisorPlan.new(autoScalingStrategy:) optional AutoScalingStrategy = AutoScalingStrategy.time
+ctor SupervisorPlan.new(backoff:) optional List<Duration>?
+ctor SupervisorPlan.new(balance:) optional BalanceStrategy = BalanceStrategy.auto
+ctor SupervisorPlan.new(balanceCooldown:) optional Duration = const Duration(seconds: 3)
+ctor SupervisorPlan.new(balanceMaxShift:) optional int = 1
+ctor SupervisorPlan.new(connection:) optional String?
+ctor SupervisorPlan.new(maxJobs:) optional int?
+ctor SupervisorPlan.new(maxProcesses:) optional int = 1
+ctor SupervisorPlan.new(maxTime:) optional Duration?
+ctor SupervisorPlan.new(minProcesses:) optional int = 1
+ctor SupervisorPlan.new(name:) required SupervisorName
+ctor SupervisorPlan.new(nice:) optional int = 0
+ctor SupervisorPlan.new(queues:) optional List<QueueName> = const [QueueName('default')]
+ctor SupervisorPlan.new(sleep:) optional Duration = const Duration(seconds: 3)
+ctor SupervisorPlan.new(timeout:) optional Duration?
+ctor SupervisorPlan.new(tries:) optional int?
+ctor WorkerCommand.new generative
+ctor WorkerReport.new generative
 lib commands.dart HorizonClearCommand
 lib commands.dart HorizonCommand
 lib commands.dart HorizonContinueCommand
@@ -68,51 +289,59 @@ lib daravel_horizon.dart horizonTabs
 lib daravel_horizon.dart horizonWorkerMain
 lib daravel_horizon.dart runHorizon
 member Assign.list getter -> List<String>
-member Assign.new const constructor (String queues)
 member Assign.queues field final String
 member AutoScalingStrategy.size value
 member AutoScalingStrategy.time value
 member BalanceStrategy.auto value
 member BalanceStrategy.off value
 member BalanceStrategy.simple value
-member BufferedHorizonStore.close abstract method () -> Future<void>
-member BufferedHorizonStore.new constructor ()
-member CreateHorizonTables.down method (SchemaBuilder schema) -> Future<void>
+member BufferedHorizonStore.close abstract method -> Future<void>
+member CreateHorizonTables.down method -> Future<void>
+member CreateHorizonTables.down(0) required SchemaBuilder
 member CreateHorizonTables.name getter -> String
-member CreateHorizonTables.new const constructor ()
-member CreateHorizonTables.up method (SchemaBuilder schema) -> Future<void>
+member CreateHorizonTables.up method -> Future<void>
+member CreateHorizonTables.up(0) required SchemaBuilder
 member DatabaseHorizonStore.appMetrics field final AppMetrics?
 member DatabaseHorizonStore.batchSize field final int
-member DatabaseHorizonStore.close method () -> Future<void>
+member DatabaseHorizonStore.close method -> Future<void>
 member DatabaseHorizonStore.columnWidth field static const int
 member DatabaseHorizonStore.connection field final String?
 member DatabaseHorizonStore.database field final DatabaseManager
 member DatabaseHorizonStore.failedRetention field final Duration
-member DatabaseHorizonStore.fit static method (String value) -> String
-member DatabaseHorizonStore.flush method () -> Future<void>
+member DatabaseHorizonStore.fit static method -> String
+member DatabaseHorizonStore.fit(0) required String
+member DatabaseHorizonStore.flush method -> Future<void>
 member DatabaseHorizonStore.flushEvery field final Duration
-member DatabaseHorizonStore.job method (String uuid) -> Future<RecordedJob?>
+member DatabaseHorizonStore.job method -> Future<RecordedJob?>
+member DatabaseHorizonStore.job(0) required String
 member DatabaseHorizonStore.logger field final Logger?
 member DatabaseHorizonStore.maxBuffered field final int
 member DatabaseHorizonStore.maxSnapshots field final int
-member DatabaseHorizonStore.metrics method () -> Future<Map<String, Object?>>
-member DatabaseHorizonStore.monitor method (String tag) -> Future<void>
-member DatabaseHorizonStore.monitored method () -> Future<List<Map<String, Object?>>>
+member DatabaseHorizonStore.metrics method -> Future<Map<String, Object?>>
+member DatabaseHorizonStore.monitor method -> Future<void>
+member DatabaseHorizonStore.monitor(0) required String
+member DatabaseHorizonStore.monitored method -> Future<List<Map<String, Object?>>>
 member DatabaseHorizonStore.monitoredRetention field final Duration
-member DatabaseHorizonStore.new constructor (DatabaseManager database, {String? connection, Duration retention = const Duration(minutes: 60), Duration failedRetention = const Duration(days: 7), Duration monitoredRetention = const Duration(days: 7), Duration flushEvery = const Duration(milliseconds: 250), int batchSize = 100, int maxBuffered = 10000, int trimBatch = 100, Duration trimEvery = const Duration(seconds: 1), int maxSnapshots = HorizonService.maxSnapshots, AppMetrics? appMetrics, Logger? logger})
-member DatabaseHorizonStore.prune method () -> Future<int>
-member DatabaseHorizonStore.rates method (String queue) -> Future<Map<String, Object?>>
-member DatabaseHorizonStore.recent method (String status, {int limit = 50, int offset = 0}) -> Future<List<RecordedJob>>
-member DatabaseHorizonStore.record method (RecordedJob job) -> Future<void>
+member DatabaseHorizonStore.prune method -> Future<int>
+member DatabaseHorizonStore.rates method -> Future<Map<String, Object?>>
+member DatabaseHorizonStore.rates(0) required String
+member DatabaseHorizonStore.recent method -> Future<List<RecordedJob>>
+member DatabaseHorizonStore.recent(0) required String
+member DatabaseHorizonStore.recent(limit:) optional int = 50
+member DatabaseHorizonStore.recent(offset:) optional int = 0
+member DatabaseHorizonStore.record method -> Future<void>
+member DatabaseHorizonStore.record(0) required RecordedJob
 member DatabaseHorizonStore.retention field final Duration
-member DatabaseHorizonStore.snapshot method () -> Future<void>
-member DatabaseHorizonStore.summary method () -> Future<Map<String, Object?>>
-member DatabaseHorizonStore.tagged method (String tag, {int limit = 50}) -> Future<List<RecordedJob>>
+member DatabaseHorizonStore.snapshot method -> Future<void>
+member DatabaseHorizonStore.summary method -> Future<Map<String, Object?>>
+member DatabaseHorizonStore.tagged method -> Future<List<RecordedJob>>
+member DatabaseHorizonStore.tagged(0) required String
+member DatabaseHorizonStore.tagged(limit:) optional int = 50
 member DatabaseHorizonStore.trimBatch field final int
 member DatabaseHorizonStore.trimEvery field final Duration
-member DatabaseHorizonStore.unmonitor method (String tag) -> Future<void>
+member DatabaseHorizonStore.unmonitor method -> Future<void>
+member DatabaseHorizonStore.unmonitor(0) required String
 member Exited.code field final int
-member Exited.new const constructor (String worker, int code)
 member Exited.worker field final String
 member Heartbeat.attempt field final int?
 member Heartbeat.jobFailsOnTimeout field final bool?
@@ -126,99 +355,128 @@ member Heartbeat.jobRetryAfterMs field final int?
 member Heartbeat.jobRetryUntil field final int?
 member Heartbeat.jobTimeoutMs field final int?
 member Heartbeat.jobUuid field final String?
-member Heartbeat.new const constructor (String worker, {required int processed, String? jobId, String? jobUuid, String? queue, int? jobReservedAtMs, int? jobReservedUntilMs, int? jobRetryAfterMs, int? jobTimeoutMs, String? jobName, int? attempt, int? jobMaxTries, int? jobRetryUntil, int? jobMaxExceptions, bool? jobFailsOnTimeout, String sessions = ''})
 member Heartbeat.processed field final int
 member Heartbeat.queue field final String?
 member Heartbeat.sessions field final String
 member Heartbeat.worker field final String
-member HorizonApplicationBuilder.withHorizon method ({required Application Function() createApp, List<SupervisorPlan> plans = const [SupervisorPlan(name: SupervisorName('supervisor-1'))], Map<String, List<SupervisorPlan>> environments = const {}, Map<String, Duration>? waits, List<Object>? middleware}) -> ApplicationBuilder
+member HorizonApplicationBuilder.withHorizon method -> ApplicationBuilder
+member HorizonApplicationBuilder.withHorizon(createApp:) required Application Function()
+member HorizonApplicationBuilder.withHorizon(environments:) optional Map<String, List<SupervisorPlan>> = const {}
+member HorizonApplicationBuilder.withHorizon(middleware:) optional List<Object>?
+member HorizonApplicationBuilder.withHorizon(plans:) optional List<SupervisorPlan> = const [SupervisorPlan(name: SupervisorName('supervisor-1'))]
+member HorizonApplicationBuilder.withHorizon(waits:) optional Map<String, Duration>?
 member HorizonClearCommand.description getter -> String
 member HorizonClearCommand.name getter -> String
-member HorizonClearCommand.new constructor (Application Function() createApp)
-member HorizonClearCommand.run method () -> Future<int>
+member HorizonClearCommand.run method -> Future<int>
 member HorizonCommand.description getter -> String
 member HorizonCommand.name getter -> String
-member HorizonCommand.new constructor (Application Function() createApp)
-member HorizonCommand.parseAddress static method (String value) -> (String, int)?
-member HorizonCommand.run method () -> Future<int>
-member HorizonCommand.serveDashboard static method (Application app, {required String host, required int port}) -> Future<ServerEngine>
+member HorizonCommand.parseAddress static method -> (String, int)?
+member HorizonCommand.parseAddress(0) required String
+member HorizonCommand.run method -> Future<int>
+member HorizonCommand.serveDashboard static method -> Future<ServerEngine>
+member HorizonCommand.serveDashboard(0) required Application
+member HorizonCommand.serveDashboard(host:) required String
+member HorizonCommand.serveDashboard(port:) required int
 member HorizonConfig.allowSqlite field final bool
-member HorizonConfig.check static method (Env env, ConfigRepository config) -> Iterable<ConfigIssue>
-member HorizonConfig.deferLeaseRound static method ({required Duration late, required int deferred, required Duration heartbeat}) -> bool
-member HorizonConfig.embedRefused static method (ConfigRepository config) -> bool
+member HorizonConfig.check static method -> Iterable<ConfigIssue>
+member HorizonConfig.check(0) required Env
+member HorizonConfig.check(1) required ConfigRepository
+member HorizonConfig.deferLeaseRound static method -> bool
+member HorizonConfig.deferLeaseRound(deferred:) required int
+member HorizonConfig.deferLeaseRound(heartbeat:) required Duration
+member HorizonConfig.deferLeaseRound(late:) required Duration
+member HorizonConfig.embedRefused static method -> bool
+member HorizonConfig.embedRefused(0) required ConfigRepository
 member HorizonConfig.embedSqliteMessage field static const String
 member HorizonConfig.enabled field final bool
 member HorizonConfig.ewmaAlpha field final double
 member HorizonConfig.fastTermination field final bool
-member HorizonConfig.fromEnv factory constructor (Env env, {List<SupervisorPlan> defaults = const [SupervisorPlan(name: SupervisorName('supervisor-1'))], Map<String, List<SupervisorPlan>> environments = const {}, Map<String, Duration>? waits})
 member HorizonConfig.heartbeat field final Duration
-member HorizonConfig.idleLease static method (Duration heartbeat, {Duration? sqliteBusyTimeout}) -> Duration
+member HorizonConfig.idleLease static method -> Duration
+member HorizonConfig.idleLease(0) required Duration
+member HorizonConfig.idleLease(sqliteBusyTimeout:) optional Duration?
 member HorizonConfig.idleTxTimeout field final Duration?
 member HorizonConfig.jobsPerProcess field final int
 member HorizonConfig.key getter -> String
 member HorizonConfig.killGrace field final Duration
-member HorizonConfig.lateness static method (Duration heartbeat) -> Duration
+member HorizonConfig.lateness static method -> Duration
+member HorizonConfig.lateness(0) required Duration
 member HorizonConfig.leastHeartbeat field static const Duration
-member HorizonConfig.marginFor static method (Duration heartbeat) -> Duration
+member HorizonConfig.marginFor static method -> Duration
+member HorizonConfig.marginFor(0) required Duration
 member HorizonConfig.maxDeferredLeaseRounds field static const int
 member HorizonConfig.maxSqliteLease field static const Duration
 member HorizonConfig.memoryLimit field final int
 member HorizonConfig.minimumHeartbeat field static const Duration
 member HorizonConfig.minimumLateness field static const Duration
 member HorizonConfig.name field final String?
-member HorizonConfig.new const constructor ({bool enabled = true, String? name, String path = '/horizon', String store = 'process', String? storeConnection, int storeMaxPerStatus = 10000, List<SupervisorPlan> plans = const [SupervisorPlan(name: SupervisorName('supervisor-1'))], Map<String, Duration> waits = const {'database:default' : Duration(seconds: 60)}, HorizonTrim trim = const HorizonTrim(), List<String> silenced = const <String>[], List<String> silencedTags = const <String>[], bool fastTermination = false, int memoryLimit = 0, Duration killGrace = const Duration(seconds: 10), Duration shutdownTimeout = const Duration(seconds: 30), Duration heartbeat = const Duration(seconds: 1), double ewmaAlpha = 0.3, int jobsPerProcess = 100, int quarantineAfter = 2, bool allowSqlite = false, Duration? idleTxTimeout})
-member HorizonConfig.onSqliteFile static method (ConfigRepository config) -> bool
+member HorizonConfig.onSqliteFile static method -> bool
+member HorizonConfig.onSqliteFile(0) required ConfigRepository
 member HorizonConfig.path field final String
 member HorizonConfig.plans field final List<SupervisorPlan>
 member HorizonConfig.quarantineAfter field final int
 member HorizonConfig.reclaimMargin getter -> Duration
-member HorizonConfig.resolvePlans static method (List<SupervisorPlan> defaults, List<SupervisorPlan> overrides) -> List<SupervisorPlan>
-member HorizonConfig.retryAfterIssues static method (ConfigRepository config) -> List<ConfigIssue>
-member HorizonConfig.shortestReservation static method (String connection, Duration retryAfter) -> Duration?
+member HorizonConfig.resolvePlans static method -> List<SupervisorPlan>
+member HorizonConfig.resolvePlans(0) required List<SupervisorPlan>
+member HorizonConfig.resolvePlans(1) required List<SupervisorPlan>
+member HorizonConfig.retryAfterIssues static method -> List<ConfigIssue>
+member HorizonConfig.retryAfterIssues(0) required ConfigRepository
+member HorizonConfig.shortestReservation static method -> Duration?
+member HorizonConfig.shortestReservation(0) required String
+member HorizonConfig.shortestReservation(1) required Duration
 member HorizonConfig.shutdownTimeout field final Duration
 member HorizonConfig.silenced field final List<String>
 member HorizonConfig.silencedTags field final List<String>
-member HorizonConfig.sqliteBusyTimeout static method (ConfigRepository config) -> Duration?
-member HorizonConfig.sqliteLeaseNote static method (Duration heartbeat, Duration busyTimeout) -> String
+member HorizonConfig.sqliteBusyTimeout static method -> Duration?
+member HorizonConfig.sqliteBusyTimeout(0) required ConfigRepository
+member HorizonConfig.sqliteLeaseNote static method -> String
+member HorizonConfig.sqliteLeaseNote(0) required Duration
+member HorizonConfig.sqliteLeaseNote(1) required Duration
 member HorizonConfig.sqliteWarning field static const String
 member HorizonConfig.store field final String
 member HorizonConfig.storeConnection field final String?
 member HorizonConfig.storeMaxPerStatus field final int
 member HorizonConfig.storeProcessWarning field static const String
-member HorizonConfig.toMap method () -> Map<String, Object?>
+member HorizonConfig.toMap method -> Map<String, Object?>
 member HorizonConfig.trim field final HorizonTrim
-member HorizonConfig.waitFor method (String connection, String queue) -> Duration
+member HorizonConfig.waitFor method -> Duration
+member HorizonConfig.waitFor(0) required String
+member HorizonConfig.waitFor(1) required String
 member HorizonConfig.waits field final Map<String, Duration>
 member HorizonConfig.workerIdleTransactionTimeout getter -> Duration?
-member HorizonContinueCommand.after method (Application app, CacheRepository? store) -> Future<int>
+member HorizonContinueCommand.after method -> Future<int>
+member HorizonContinueCommand.after(0) required Application
+member HorizonContinueCommand.after(1) required CacheRepository?
 member HorizonContinueCommand.command getter -> String
 member HorizonContinueCommand.description getter -> String
 member HorizonContinueCommand.done getter -> String
 member HorizonContinueCommand.name getter -> String
-member HorizonContinueCommand.new constructor (Application Function() createApp)
-member HorizonContinueCommand.run method () -> Future<int>
+member HorizonContinueCommand.run method -> Future<int>
 member HorizonContinueSupervisorCommand.description getter -> String
 member HorizonContinueSupervisorCommand.name getter -> String
-member HorizonContinueSupervisorCommand.new constructor (Application Function() createApp)
-member HorizonContinueSupervisorCommand.run method () -> Future<int>
-member HorizonDashboard.auth static method (FutureOr<bool> Function(Request)? callback) -> void
+member HorizonContinueSupervisorCommand.run method -> Future<int>
+member HorizonDashboard.auth static method -> void
+member HorizonDashboard.auth(0) required FutureOr<bool> Function(Request)?
 member HorizonDashboard.maxOffset field static const int
-member HorizonDashboard.new constructor ()
 member HorizonDashboard.retryAllBudget field static const Duration
 member HorizonDashboard.retryAllLimit field static const int
-member HorizonDashboard.routes static method (Router router, {required String path, List<Object> middleware = const []}) -> void
+member HorizonDashboard.routes static method -> void
+member HorizonDashboard.routes(0) required Router
+member HorizonDashboard.routes(middleware:) optional List<Object> = const []
+member HorizonDashboard.routes(path:) required String
 member HorizonForgetCommand.description getter -> String
 member HorizonForgetCommand.name getter -> String
-member HorizonForgetCommand.new constructor (Application Function() createApp)
-member HorizonForgetCommand.run method () -> Future<int>
+member HorizonForgetCommand.run method -> Future<int>
 member HorizonListCommand.description getter -> String
 member HorizonListCommand.name getter -> String
-member HorizonListCommand.new constructor (Application Function() createApp)
-member HorizonListCommand.run method () -> Future<int>
-member HorizonMaster.balance method (SupervisorPlan plan) -> Future<ScalingDecision>
+member HorizonListCommand.run method -> Future<int>
+member HorizonMaster.balance method -> Future<ScalingDecision>
+member HorizonMaster.balance(0) required SupervisorPlan
 member HorizonMaster.config field final HorizonConfig
 member HorizonMaster.coordinator field final SendPort?
-member HorizonMaster.detectLongWaits method (String connection, List<QueueLoad> loads) -> void
+member HorizonMaster.detectLongWaits method -> void
+member HorizonMaster.detectLongWaits(0) required String
+member HorizonMaster.detectLongWaits(1) required List<QueueLoad>
 member HorizonMaster.driver field final QueueDriver Function(String?)
 member HorizonMaster.factory field final Application Function()
 member HorizonMaster.failedJobs field final FailedJobProvider?
@@ -229,125 +487,163 @@ member HorizonMaster.logger field final Logger
 member HorizonMaster.longWaitEvery field static const Duration
 member HorizonMaster.memoryCheck field static const Duration
 member HorizonMaster.name field final String
-member HorizonMaster.new constructor (Application Function() factory, HorizonConfig config, {required QueueDriver Function(String?) driver, required Logger logger, SendPort? coordinator, CoordinatorChannel? store, HorizonStore? horizonStore, FailedJobProvider? failedJobs, CacheRepository? signals, String name = 'horizon', void Function()? onTerminate, String? restartAfterKill, void Function()? onRestartNeeded, Future<bool> Function(String, String)? terminateSession, Duration? workerIdleTransactionTimeout, Duration? idleLease, void Function(String, Map<String, Object?>)? onEvent, Future<bool> Function(JobPayload, int, {int? tries})? failsAfterTimeout, Duration Function(int)? crashDelay})
 member HorizonMaster.onEvent field final void Function(String, Map<String, Object?>)?
 member HorizonMaster.onRestartNeeded field final void Function()?
 member HorizonMaster.onTerminate field final void Function()?
-member HorizonMaster.pause method () -> void
-member HorizonMaster.pauseSupervisor method (String plan) -> void
+member HorizonMaster.pause method -> void
+member HorizonMaster.pauseSupervisor method -> void
+member HorizonMaster.pauseSupervisor(0) required String
 member HorizonMaster.restartAfterKill field final String?
-member HorizonMaster.resume method () -> void
-member HorizonMaster.resumeSupervisor method (String plan) -> void
+member HorizonMaster.resume method -> void
+member HorizonMaster.resumeSupervisor method -> void
+member HorizonMaster.resumeSupervisor(0) required String
 member HorizonMaster.rssReader field var int Function()
 member HorizonMaster.signals field final CacheRepository?
-member HorizonMaster.snapshot method () -> Future<void>
-member HorizonMaster.start method () -> Future<void>
-member HorizonMaster.state method (String plan) -> ScalingState?
-member HorizonMaster.status method () -> Map<String, Object?>
-member HorizonMaster.stop method ({Duration timeout = const Duration(seconds: 30)}) -> Future<void>
+member HorizonMaster.snapshot method -> Future<void>
+member HorizonMaster.start method -> Future<void>
+member HorizonMaster.state method -> ScalingState?
+member HorizonMaster.state(0) required String
+member HorizonMaster.status method -> Map<String, Object?>
+member HorizonMaster.stop method -> Future<void>
+member HorizonMaster.stop(timeout:) optional Duration = const Duration(seconds: 30)
 member HorizonMaster.store field final CoordinatorChannel?
 member HorizonMaster.terminateSession field final Future<bool> Function(String, String)?
 member HorizonMaster.timedOutMarkTtl field static const Duration
 member HorizonMaster.workerIdleTransactionTimeout field final Duration?
-member HorizonMaster.workers method (String plan) -> List<HorizonWorker>
-member HorizonPauseCommand.after method (Application app, CacheRepository? store) -> Future<int>
+member HorizonMaster.workers method -> List<HorizonWorker>
+member HorizonMaster.workers(0) required String
+member HorizonPauseCommand.after method -> Future<int>
+member HorizonPauseCommand.after(0) required Application
+member HorizonPauseCommand.after(1) required CacheRepository?
 member HorizonPauseCommand.command getter -> String
 member HorizonPauseCommand.description getter -> String
 member HorizonPauseCommand.done getter -> String
 member HorizonPauseCommand.name getter -> String
-member HorizonPauseCommand.new constructor (Application Function() createApp)
-member HorizonPauseCommand.run method () -> Future<int>
+member HorizonPauseCommand.run method -> Future<int>
 member HorizonPauseSupervisorCommand.description getter -> String
 member HorizonPauseSupervisorCommand.name getter -> String
-member HorizonPauseSupervisorCommand.new constructor (Application Function() createApp)
-member HorizonPauseSupervisorCommand.run method () -> Future<int>
+member HorizonPauseSupervisorCommand.run method -> Future<int>
 member HorizonPruneCommand.description getter -> String
 member HorizonPruneCommand.name getter -> String
-member HorizonPruneCommand.new constructor (Application Function() createApp)
-member HorizonPruneCommand.run method () -> Future<int>
+member HorizonPruneCommand.run method -> Future<int>
 member HorizonRoutes.middleware field final List<Object>
-member HorizonRoutes.new const constructor ({required String path, List<Object> middleware = const []})
 member HorizonRoutes.path field final String
 member HorizonService.bulkOperations getter -> Set<String>
 member HorizonService.failedRetention field final Duration
-member HorizonService.forgetWorker method (String worker) -> void
-member HorizonService.handle method (String op, Map<String, Object?> args) -> Object?
+member HorizonService.forgetWorker method -> void
+member HorizonService.forgetWorker(0) required String
+member HorizonService.handle method -> Object?
+member HorizonService.handle(0) required String
+member HorizonService.handle(1) required Map<String, Object?>
 member HorizonService.indexedJobs getter -> int
-member HorizonService.job method (String uuid) -> RecordedJob?
+member HorizonService.job method -> RecordedJob?
+member HorizonService.job(0) required String
 member HorizonService.maxPerStatus field final int
 member HorizonService.maxSnapshots field static const int
 member HorizonService.name getter -> String
-member HorizonService.new constructor ({int maxPerStatus = 1000, Duration retention = const Duration(minutes: 60), Duration failedRetention = const Duration(days: 7), DateTime Function()? clock})
 member HorizonService.priority getter -> CoordinatorPriority
-member HorizonService.rates method (String queue) -> Map<String, Object?>
+member HorizonService.rates method -> Map<String, Object?>
+member HorizonService.rates(0) required String
 member HorizonService.retention field final Duration
 member HorizonService.serviceName field static const String
-member HorizonService.snapshot method () -> void
-member HorizonService.stats method () -> Map<String, Object?>
-member HorizonService.summary method () -> Map<String, Object?>
-member HorizonSignals.key static method (String name) -> String
-member HorizonSignals.markTimedOut static method (CacheRepository store, String uuid, {required int attempt, required Duration? limit, required Duration ttl}) -> Future<void>
-member HorizonSignals.new constructor ()
-member HorizonSignals.publishStatus static method (CacheRepository? store, String name, Map<String, Object?> state) -> Future<void>
-member HorizonSignals.read static method (CacheRepository? store, String name) -> Future<(String, int)?>
-member HorizonSignals.send static method (CacheRepository? store, String name, String command) -> Future<bool>
-member HorizonSignals.status static method (CacheRepository? store, String name) -> Future<Map<String, Object?>>
+member HorizonService.snapshot method -> void
+member HorizonService.stats method -> Map<String, Object?>
+member HorizonService.summary method -> Map<String, Object?>
+member HorizonSignals.key static method -> String
+member HorizonSignals.key(0) required String
+member HorizonSignals.markTimedOut static method -> Future<void>
+member HorizonSignals.markTimedOut(0) required CacheRepository
+member HorizonSignals.markTimedOut(1) required String
+member HorizonSignals.markTimedOut(attempt:) required int
+member HorizonSignals.markTimedOut(limit:) required Duration?
+member HorizonSignals.markTimedOut(ttl:) required Duration
+member HorizonSignals.publishStatus static method -> Future<void>
+member HorizonSignals.publishStatus(0) required CacheRepository?
+member HorizonSignals.publishStatus(1) required String
+member HorizonSignals.publishStatus(2) required Map<String, Object?>
+member HorizonSignals.read static method -> Future<(String, int)?>
+member HorizonSignals.read(0) required CacheRepository?
+member HorizonSignals.read(1) required String
+member HorizonSignals.send static method -> Future<bool>
+member HorizonSignals.send(0) required CacheRepository?
+member HorizonSignals.send(1) required String
+member HorizonSignals.send(2) required String
+member HorizonSignals.status static method -> Future<Map<String, Object?>>
+member HorizonSignals.status(0) required CacheRepository?
+member HorizonSignals.status(1) required String
 member HorizonSignals.statusEvery field static const Duration
-member HorizonSignals.statusKey static method (String name) -> String
-member HorizonSignals.timedOutError static method (CacheRepository store, QueuedJob job) -> Future<TimeoutExceededException?>
-member HorizonSignals.timedOutKey static method (String uuid) -> String
-member HorizonSignals.unmarkTimedOut static method (CacheRepository store, String uuid) -> Future<bool>
-member HorizonSnapshotCommand.after method (Application app, CacheRepository? store) -> Future<int>
+member HorizonSignals.statusKey static method -> String
+member HorizonSignals.statusKey(0) required String
+member HorizonSignals.timedOutError static method -> Future<TimeoutExceededException?>
+member HorizonSignals.timedOutError(0) required CacheRepository
+member HorizonSignals.timedOutError(1) required QueuedJob
+member HorizonSignals.timedOutKey static method -> String
+member HorizonSignals.timedOutKey(0) required String
+member HorizonSignals.unmarkTimedOut static method -> Future<bool>
+member HorizonSignals.unmarkTimedOut(0) required CacheRepository
+member HorizonSignals.unmarkTimedOut(1) required String
+member HorizonSnapshotCommand.after method -> Future<int>
+member HorizonSnapshotCommand.after(0) required Application
+member HorizonSnapshotCommand.after(1) required CacheRepository?
 member HorizonSnapshotCommand.command getter -> String
 member HorizonSnapshotCommand.description getter -> String
 member HorizonSnapshotCommand.done getter -> String
 member HorizonSnapshotCommand.name getter -> String
-member HorizonSnapshotCommand.new constructor (Application Function() createApp)
-member HorizonSnapshotCommand.run method () -> Future<int>
+member HorizonSnapshotCommand.run method -> Future<int>
 member HorizonStatusCommand.description getter -> String
 member HorizonStatusCommand.name getter -> String
-member HorizonStatusCommand.new constructor (Application Function() createApp)
-member HorizonStatusCommand.run method () -> Future<int>
-member HorizonStore.job abstract method (String uuid) -> Future<RecordedJob?>
-member HorizonStore.metrics abstract method () -> Future<Map<String, Object?>>
-member HorizonStore.monitor abstract method (String tag) -> Future<void>
-member HorizonStore.monitored abstract method () -> Future<List<Map<String, Object?>>>
-member HorizonStore.new constructor ()
-member HorizonStore.rates abstract method (String queue) -> Future<Map<String, Object?>>
-member HorizonStore.recent abstract method (String status, {int limit = 50, int offset = 0}) -> Future<List<RecordedJob>>
-member HorizonStore.record abstract method (RecordedJob job) -> Future<void>
-member HorizonStore.snapshot abstract method () -> Future<void>
-member HorizonStore.summary abstract method () -> Future<Map<String, Object?>>
-member HorizonStore.tagged abstract method (String tag, {int limit = 50}) -> Future<List<RecordedJob>>
-member HorizonStore.unmonitor abstract method (String tag) -> Future<void>
-member HorizonStoreDrivers.extend method (String name, HorizonStore Function(Container) factory) -> void
-member HorizonStoreDrivers.make method (String name, Container c) -> HorizonStore?
+member HorizonStatusCommand.run method -> Future<int>
+member HorizonStore.job abstract method -> Future<RecordedJob?>
+member HorizonStore.job(0) required String
+member HorizonStore.metrics abstract method -> Future<Map<String, Object?>>
+member HorizonStore.monitor abstract method -> Future<void>
+member HorizonStore.monitor(0) required String
+member HorizonStore.monitored abstract method -> Future<List<Map<String, Object?>>>
+member HorizonStore.rates abstract method -> Future<Map<String, Object?>>
+member HorizonStore.rates(0) required String
+member HorizonStore.recent abstract method -> Future<List<RecordedJob>>
+member HorizonStore.recent(0) required String
+member HorizonStore.recent(limit:) optional int = 50
+member HorizonStore.recent(offset:) optional int = 0
+member HorizonStore.record abstract method -> Future<void>
+member HorizonStore.record(0) required RecordedJob
+member HorizonStore.snapshot abstract method -> Future<void>
+member HorizonStore.summary abstract method -> Future<Map<String, Object?>>
+member HorizonStore.tagged abstract method -> Future<List<RecordedJob>>
+member HorizonStore.tagged(0) required String
+member HorizonStore.tagged(limit:) optional int = 50
+member HorizonStore.unmonitor abstract method -> Future<void>
+member HorizonStore.unmonitor(0) required String
+member HorizonStoreDrivers.extend method -> void
+member HorizonStoreDrivers.extend(0) required String
+member HorizonStoreDrivers.extend(1) required HorizonStore Function(Container)
+member HorizonStoreDrivers.make method -> HorizonStore?
+member HorizonStoreDrivers.make(0) required String
+member HorizonStoreDrivers.make(1) required Container
 member HorizonStoreDrivers.names getter -> Iterable<String>
-member HorizonStoreDrivers.new constructor ()
 member HorizonStoreDrop.closed value
 member HorizonStoreDrop.error value
 member HorizonStoreDrop.overflow value
 member HorizonSupervisorsCommand.description getter -> String
 member HorizonSupervisorsCommand.name getter -> String
-member HorizonSupervisorsCommand.new constructor (Application Function() createApp)
-member HorizonSupervisorsCommand.run method () -> Future<int>
-member HorizonTags.model static method (Object modelOrRef) -> String
-member HorizonTags.new constructor ()
-member HorizonTerminateCommand.after method (Application app, CacheRepository? store) -> Future<int>
+member HorizonSupervisorsCommand.run method -> Future<int>
+member HorizonTags.model static method -> String
+member HorizonTags.model(0) required Object
+member HorizonTerminateCommand.after method -> Future<int>
+member HorizonTerminateCommand.after(0) required Application
+member HorizonTerminateCommand.after(1) required CacheRepository?
 member HorizonTerminateCommand.command getter -> String
 member HorizonTerminateCommand.description getter -> String
 member HorizonTerminateCommand.done getter -> String
 member HorizonTerminateCommand.name getter -> String
-member HorizonTerminateCommand.new constructor (Application Function() createApp)
-member HorizonTerminateCommand.run method () -> Future<int>
+member HorizonTerminateCommand.run method -> Future<int>
 member HorizonTrim.completed field final Duration
 member HorizonTrim.failed field final Duration
 member HorizonTrim.monitored field final Duration
-member HorizonTrim.new const constructor ({Duration recent = const Duration(minutes: 60), Duration pending = const Duration(minutes: 60), Duration completed = const Duration(minutes: 60), Duration recentFailed = const Duration(days: 7), Duration failed = const Duration(days: 7), Duration monitored = const Duration(days: 7)})
 member HorizonTrim.pending field final Duration
 member HorizonTrim.recent field final Duration
 member HorizonTrim.recentFailed field final Duration
-member HorizonTrim.toMap method () -> Map<String, Object?>
+member HorizonTrim.toMap method -> Map<String, Object?>
 member HorizonWorker.busy getter -> bool
 member HorizonWorker.exited getter -> Future<void>
 member HorizonWorker.last field var Heartbeat?
@@ -370,59 +666,57 @@ member HorizonWorkerStart.master field final SendPort
 member HorizonWorkerStart.maxJobs field final int?
 member HorizonWorkerStart.maxTime field final Duration?
 member HorizonWorkerStart.name field final String
-member HorizonWorkerStart.new const constructor ({required Application Function() factory, required String name, required String queues, required SendPort master, required Duration heartbeat, SendPort? coordinator, String? connection, int? tries, List<int>? backoffSeconds, Duration? timeout, Duration sleep = const Duration(seconds: 3), int? maxJobs, Duration? maxTime, Duration? idleTransactionTimeout})
 member HorizonWorkerStart.queues field final String
 member HorizonWorkerStart.sleep field final Duration
 member HorizonWorkerStart.timeout field final Duration?
 member HorizonWorkerStart.tries field final int?
 member JobQuarantinedException.crashes field final int
-member JobQuarantinedException.new const constructor (String uuid, int crashes)
-member JobQuarantinedException.toString method () -> String
+member JobQuarantinedException.toString method -> String
 member JobQuarantinedException.uuid field final String
 member LongWaitDetected.connection field final String
-member LongWaitDetected.new const constructor ({required String connection, required String queue, required Duration wait, required Duration threshold})
 member LongWaitDetected.queue field final String
 member LongWaitDetected.threshold field final Duration
 member LongWaitDetected.wait field final Duration
-member Pause.new const constructor ()
-member ProcessHorizonStore.job method (String uuid) -> Future<RecordedJob?>
-member ProcessHorizonStore.metrics method () -> Future<Map<String, Object?>>
-member ProcessHorizonStore.monitor method (String tag) -> Future<void>
-member ProcessHorizonStore.monitored method () -> Future<List<Map<String, Object?>>>
-member ProcessHorizonStore.new constructor (CoordinatorChannel Function() _channel)
-member ProcessHorizonStore.rates method (String queue) -> Future<Map<String, Object?>>
-member ProcessHorizonStore.recent method (String status, {int limit = 50, int offset = 0}) -> Future<List<RecordedJob>>
-member ProcessHorizonStore.record method (RecordedJob job) -> Future<void>
-member ProcessHorizonStore.snapshot method () -> Future<void>
-member ProcessHorizonStore.summary method () -> Future<Map<String, Object?>>
-member ProcessHorizonStore.tagged method (String tag, {int limit = 50}) -> Future<List<RecordedJob>>
-member ProcessHorizonStore.unmonitor method (String tag) -> Future<void>
+member ProcessHorizonStore.job method -> Future<RecordedJob?>
+member ProcessHorizonStore.job(0) required String
+member ProcessHorizonStore.metrics method -> Future<Map<String, Object?>>
+member ProcessHorizonStore.monitor method -> Future<void>
+member ProcessHorizonStore.monitor(0) required String
+member ProcessHorizonStore.monitored method -> Future<List<Map<String, Object?>>>
+member ProcessHorizonStore.rates method -> Future<Map<String, Object?>>
+member ProcessHorizonStore.rates(0) required String
+member ProcessHorizonStore.recent method -> Future<List<RecordedJob>>
+member ProcessHorizonStore.recent(0) required String
+member ProcessHorizonStore.recent(limit:) optional int = 50
+member ProcessHorizonStore.recent(offset:) optional int = 0
+member ProcessHorizonStore.record method -> Future<void>
+member ProcessHorizonStore.record(0) required RecordedJob
+member ProcessHorizonStore.snapshot method -> Future<void>
+member ProcessHorizonStore.summary method -> Future<Map<String, Object?>>
+member ProcessHorizonStore.tagged method -> Future<List<RecordedJob>>
+member ProcessHorizonStore.tagged(0) required String
+member ProcessHorizonStore.tagged(limit:) optional int = 50
+member ProcessHorizonStore.unmonitor method -> Future<void>
+member ProcessHorizonStore.unmonitor(0) required String
 member QueueLoad.arrivalRate field final double?
-member QueueLoad.new const constructor ({required QueueName queue, required int size, Duration? oldestWait, double? arrivalRate, Duration? serviceTime, Duration targetWait = const Duration(seconds: 60)})
 member QueueLoad.oldestWait field final Duration?
 member QueueLoad.queue field final QueueName
 member QueueLoad.serviceTime field final Duration?
 member QueueLoad.size field final int
 member QueueLoad.targetWait field final Duration
-member QueueName.new const constructor (String value)
 member QueueName.value field final String
-member Ready.new const constructor (String worker, {String sessions = ''})
 member Ready.sessions field final String
 member Ready.worker field final String
 member RecordedJob.at field final int
 member RecordedJob.durationMs field final int?
 member RecordedJob.error field final String?
-member RecordedJob.fromJson factory constructor (Map<String, Object?> json)
 member RecordedJob.name field final String
-member RecordedJob.new const constructor ({required String uuid, required String name, required String queue, required String status, required int at, List<String> tags = const [], int? durationMs, String? worker, String? error})
 member RecordedJob.queue field final String
 member RecordedJob.status field final String
 member RecordedJob.tags field final List<String>
-member RecordedJob.toJson method () -> Map<String, Object?>
+member RecordedJob.toJson method -> Map<String, Object?>
 member RecordedJob.uuid field final String
 member RecordedJob.worker field final String?
-member Resume.new const constructor ()
-member ScalingDecision.new const constructor ({required int total, required Map<String, int> perQueue, required int shared, required String reason, required ScalingState state})
 member ScalingDecision.perQueue field final Map<String, int>
 member ScalingDecision.reason field final String
 member ScalingDecision.shared field final int
@@ -430,17 +724,13 @@ member ScalingDecision.state field final ScalingState
 member ScalingDecision.total field final int
 member ScalingInput.alpha field final double
 member ScalingInput.jobsPerProcess field final int
-member ScalingInput.new const constructor ({required SupervisorPlan plan, required List<QueueLoad> queues, double alpha = 0.3, int jobsPerProcess = 100})
 member ScalingInput.plan field final SupervisorPlan
 member ScalingInput.queues field final List<QueueLoad>
 member ScalingState.arrival field final Map<String, double>
 member ScalingState.calm field final int
-member ScalingState.new const constructor ({int workers = 0, Map<String, double> arrival = const {}, Map<String, double> service = const {}, int calm = 0})
 member ScalingState.service field final Map<String, double>
 member ScalingState.workers field final int
 member Stop.graceful field final bool
-member Stop.new const constructor ({bool graceful = true})
-member SupervisorName.new const constructor (String value)
 member SupervisorName.value field final String
 member SupervisorPlan.autoScalingStrategy field final AutoScalingStrategy
 member SupervisorPlan.backoff field final List<Duration>?
@@ -453,30 +743,48 @@ member SupervisorPlan.maxProcesses field final int
 member SupervisorPlan.maxTime field final Duration?
 member SupervisorPlan.minProcesses field final int
 member SupervisorPlan.name field final SupervisorName
-member SupervisorPlan.new const constructor ({required SupervisorName name, String? connection, List<QueueName> queues = const [QueueName('default')], BalanceStrategy balance = BalanceStrategy.auto, AutoScalingStrategy autoScalingStrategy = AutoScalingStrategy.time, int minProcesses = 1, int maxProcesses = 1, int balanceMaxShift = 1, Duration balanceCooldown = const Duration(seconds: 3), Duration? maxTime, int? maxJobs, int? tries, List<Duration>? backoff, Duration? timeout, Duration sleep = const Duration(seconds: 3), int nice = 0})
 member SupervisorPlan.nice field final int
 member SupervisorPlan.queues field final List<QueueName>
 member SupervisorPlan.sleep field final Duration
 member SupervisorPlan.timeout field final Duration?
-member SupervisorPlan.toMap method () -> Map<String, Object?>
+member SupervisorPlan.toMap method -> Map<String, Object?>
 member SupervisorPlan.tries field final int?
-member WorkerCommand.new constructor ()
-member WorkerReport.new constructor ()
-top decide function (ScalingInput input, ScalingState previous) -> ScalingDecision
-top decodeSessions function (String sessions) -> Map<String, List<String>>
-top encodeSessions function (Map<String, List<String>> sessions) -> String
-top ewma function (double? previous, double sample, double alpha) -> double
+top decide function -> ScalingDecision
+top decide(0) required ScalingInput
+top decide(1) required ScalingState
+top decodeSessions function -> Map<String, List<String>>
+top decodeSessions(0) required String
+top encodeSessions function -> String
+top encodeSessions(0) required Map<String, List<String>>
+top ewma function -> double
+top ewma(0) required double?
+top ewma(1) required double
+top ewma(2) required double
 top horizonCommands const List<Command<int> Function(Application Function())>
-top horizonEvents function (Application app) -> void Function(String, Map<String, Object?>)
-top horizonKillPolicy function (Application app) -> Future<({Duration? idleTransactionTimeout, String? restartAfterKill, Future<bool> Function(String, String)? terminate})>
-top horizonPage function ({required String base, required String nonce, String tab = 'dashboard'}) -> HtmlDocument
-top horizonStoreOf function (Container container) -> HorizonStore
+top horizonEvents function -> void Function(String, Map<String, Object?>)
+top horizonEvents(0) required Application
+top horizonKillPolicy function -> Future<({Duration? idleTransactionTimeout, String? restartAfterKill, Future<bool> Function(String, String)? terminate})>
+top horizonKillPolicy(0) required Application
+top horizonPage function -> HtmlDocument
+top horizonPage(base:) required String
+top horizonPage(nonce:) required String
+top horizonPage(tab:) optional String = 'dashboard'
+top horizonStoreOf function -> HorizonStore
+top horizonStoreOf(0) required Container
 top horizonTabs const List<String>
-top horizonWorkerLines function (Map<String, Object?> state) -> List<String>
-top horizonWorkerMain function (HorizonWorkerStart start) -> Future<void>
-top jsonDecodeList function (String text) -> List<Map<String, Object?>>
-top recentJobs function (Application app, String status) -> Future<List<RecordedJob>>
-top runHorizon function (Application app, EmbeddedControl control, Application Function() createApp) -> Future<int>
+top horizonWorkerLines function -> List<String>
+top horizonWorkerLines(0) required Map<String, Object?>
+top horizonWorkerMain function -> Future<void>
+top horizonWorkerMain(0) required HorizonWorkerStart
+top jsonDecodeList function -> List<Map<String, Object?>>
+top jsonDecodeList(0) required String
+top recentJobs function -> Future<List<RecordedJob>>
+top recentJobs(0) required Application
+top recentJobs(1) required String
+top runHorizon function -> Future<int>
+top runHorizon(0) required Application
+top runHorizon(1) required EmbeddedControl
+top runHorizon(2) required Application Function()
 type Assign final class implements WorkerCommand
 type AutoScalingStrategy enum
 type BalanceStrategy enum
@@ -489,7 +797,7 @@ type HorizonApplicationBuilder extension on ApplicationBuilder
 type HorizonClearCommand final class extends DaravelCommand
 type HorizonCommand final class extends DaravelCommand
 type HorizonConfig final class implements ConfigSection
-type HorizonContinueCommand final class extends _SignalCommand
+type HorizonContinueCommand final class extends DaravelCommand
 type HorizonContinueSupervisorCommand final class extends DaravelCommand
 type HorizonDashboard abstract final class
 type HorizonEventSink typedef void Function(String, Map<String, Object?>)
@@ -497,20 +805,20 @@ type HorizonForgetCommand final class extends DaravelCommand
 type HorizonKillPolicy typedef ({Duration? idleTransactionTimeout, String? restartAfterKill, Future<bool> Function(String, String)? terminate})
 type HorizonListCommand final class extends DaravelCommand
 type HorizonMaster final class
-type HorizonPauseCommand final class extends _SignalCommand
+type HorizonPauseCommand final class extends DaravelCommand
 type HorizonPauseSupervisorCommand final class extends DaravelCommand
 type HorizonPruneCommand final class extends DaravelCommand
 type HorizonRoutes final class
 type HorizonService final class with PrioritizedService implements CoordinatorService, WorkerAwareService
 type HorizonSignals abstract final class
-type HorizonSnapshotCommand final class extends _SignalCommand
+type HorizonSnapshotCommand final class extends DaravelCommand
 type HorizonStatusCommand final class extends DaravelCommand
 type HorizonStore abstract interface class
 type HorizonStoreDrivers final class
 type HorizonStoreDrop enum
 type HorizonSupervisorsCommand final class extends DaravelCommand
 type HorizonTags abstract final class
-type HorizonTerminateCommand final class extends _SignalCommand
+type HorizonTerminateCommand final class extends DaravelCommand
 type HorizonTrim final class
 type HorizonWorker final class
 type HorizonWorkerStart final class
@@ -519,7 +827,7 @@ type LongWaitDetected final class
 type Pause final class implements WorkerCommand
 type ProcessHorizonStore final class implements HorizonStore
 type QueueLoad final class
-type QueueName extension type const (String value) implements String
+type QueueName extension type (String) implements String
 type Ready final class implements WorkerReport
 type RecordedJob final class
 type Resume final class implements WorkerCommand
@@ -527,7 +835,7 @@ type ScalingDecision final class
 type ScalingInput final class
 type ScalingState final class
 type Stop final class implements WorkerCommand
-type SupervisorName extension type const (String value) implements String
+type SupervisorName extension type (String) implements String
 type SupervisorPlan final class
 type WorkerCommand sealed class
 type WorkerReport sealed class

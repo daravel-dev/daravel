@@ -1,3 +1,33 @@
+ctor Echo.reverb generative
+ctor Echo.reverb(activityTimeout:) optional Duration?
+ctor Echo.reverb(auth:) optional EchoAuth?
+ctor Echo.reverb(autoConnect:) optional bool = true
+ctor Echo.reverb(connector:) optional WebSocketChannel Function(Uri)?
+ctor Echo.reverb(host:) required String
+ctor Echo.reverb(key:) required String
+ctor Echo.reverb(namespace:) optional String? = 'App.Events'
+ctor Echo.reverb(path:) optional String = ''
+ctor Echo.reverb(pongTimeout:) optional Duration = const Duration(seconds: 30)
+ctor Echo.reverb(random:) optional Random?
+ctor Echo.reverb(reconnectBase:) optional Duration = const Duration(seconds: 1)
+ctor Echo.reverb(reconnectMax:) optional Duration = const Duration(seconds: 30)
+ctor EchoAuth.bearer factory
+ctor EchoAuth.bearer(0) required FutureOr<String?> Function()
+ctor EchoAuth.bearer(client:) optional Client?
+ctor EchoAuth.bearer(endpoint:) required String
+ctor EchoAuth.bearer(headers:) optional Map<String, String>
+ctor EchoAuth.bearer(timeout:) optional Duration
+ctor EchoAuth.custom factory
+ctor EchoAuth.custom(0) required FutureOr<Map<String, Object?>> Function(String, String)
+ctor EchoAuth.endpoint factory
+ctor EchoAuth.endpoint(0) required String
+ctor EchoAuth.endpoint(client:) optional Client?
+ctor EchoAuth.endpoint(headers:) optional Map<String, String>
+ctor EchoAuth.endpoint(timeout:) optional Duration
+ctor EchoAuthException.new const generative
+ctor EchoAuthException.new(0) required String
+ctor EchoAuthException.new(1) required int
+ctor EchoAuthException.new(2) optional String = ''
 lib daravel_reverb_client.dart Echo
 lib daravel_reverb_client.dart EchoAuth
 lib daravel_reverb_client.dart EchoAuthException
@@ -11,57 +41,78 @@ lib daravel_reverb_client.dart EchoPresenceChannel
 lib daravel_reverb_client.dart EchoPrivateChannel
 lib daravel_reverb_client.dart reverbClientVersion
 member Echo.auth field final EchoAuth?
-member Echo.channel method (String name) -> EchoChannel
+member Echo.channel method -> EchoChannel
+member Echo.channel(0) required String
 member Echo.channels getter -> Map<String, EchoChannel>
-member Echo.connect method () -> void
+member Echo.connect method -> void
 member Echo.connectionState getter -> EchoConnectionState
-member Echo.disconnect method () -> Future<void>
-member Echo.encryptedPrivate method (String name) -> EchoEncryptedChannel
-member Echo.formatEvent method (String event) -> String
-member Echo.join method (String name) -> EchoPresenceChannel
+member Echo.disconnect method -> Future<void>
+member Echo.encryptedPrivate method -> EchoEncryptedChannel
+member Echo.encryptedPrivate(0) required String
+member Echo.formatEvent method -> String
+member Echo.formatEvent(0) required String
+member Echo.join method -> EchoPresenceChannel
+member Echo.join(0) required String
 member Echo.key field final String
-member Echo.leave method (String name) -> void
-member Echo.leaveAll method () -> void
-member Echo.leaveChannel method (String name) -> void
+member Echo.leave method -> void
+member Echo.leave(0) required String
+member Echo.leaveAll method -> void
+member Echo.leaveChannel method -> void
+member Echo.leaveChannel(0) required String
 member Echo.namespace field final String?
 member Echo.onConnectionStateChange getter -> Stream<EchoConnectionState>
 member Echo.onError getter -> Stream<Map<String, Object?>>
 member Echo.pongTimeout field final Duration
-member Echo.private method (String name) -> EchoPrivateChannel
+member Echo.private method -> EchoPrivateChannel
+member Echo.private(0) required String
 member Echo.reconnectBase field final Duration
 member Echo.reconnectMax field final Duration
-member Echo.reverb constructor ({required String key, required String host, String path = '', EchoAuth? auth, String? namespace = 'App.Events', WebSocketChannel Function(Uri)? connector, Duration reconnectBase = const Duration(seconds: 1), Duration reconnectMax = const Duration(seconds: 30), Duration pongTimeout = const Duration(seconds: 30), Duration? activityTimeout, Random? random, bool autoConnect = true})
 member Echo.socketId getter -> String?
 member Echo.uri field final Uri
-member EchoAuth.authorize abstract method (String socketId, String channel) -> Future<Map<String, Object?>>
-member EchoAuth.bearer factory constructor (FutureOr<String?> Function() token, {required String endpoint, Map<String, String> headers, Client? client, Duration timeout})
-member EchoAuth.custom factory constructor (FutureOr<Map<String, Object?>> Function(String, String) authorize)
-member EchoAuth.endpoint factory constructor (String endpoint, {Map<String, String> headers, Client? client, Duration timeout})
+member EchoAuth.authorize abstract method -> Future<Map<String, Object?>>
+member EchoAuth.authorize(0) required String
+member EchoAuth.authorize(1) required String
 member EchoAuthException.channel field final String
 member EchoAuthException.message field final String
-member EchoAuthException.new const constructor (String channel, int status, [String message = ''])
 member EchoAuthException.status field final int
-member EchoAuthException.toString method () -> String
-member EchoChannel.error method (void Function(Object) callback) -> EchoChannel
-member EchoChannel.listen method (String event, void Function(Map<String, Object?>) callback) -> EchoChannel
-member EchoChannel.listenToAll method (void Function(String, Map<String, Object?>) callback) -> EchoChannel
+member EchoAuthException.toString method -> String
+member EchoChannel.error method -> EchoChannel
+member EchoChannel.error(0) required void Function(Object)
+member EchoChannel.listen method -> EchoChannel
+member EchoChannel.listen(0) required String
+member EchoChannel.listen(1) required void Function(Map<String, Object?>)
+member EchoChannel.listenToAll method -> EchoChannel
+member EchoChannel.listenToAll(0) required void Function(String, Map<String, Object?>)
 member EchoChannel.name field final String
-member EchoChannel.stopListening method (String event, [void Function(Map<String, Object?>)? callback]) -> EchoChannel
+member EchoChannel.stopListening method -> EchoChannel
+member EchoChannel.stopListening(0) required String
+member EchoChannel.stopListening(1) optional void Function(Map<String, Object?>)?
 member EchoChannel.subscribed getter -> bool
-member EchoChannel.subscribedTo method (void Function() callback) -> EchoChannel
+member EchoChannel.subscribedTo method -> EchoChannel
+member EchoChannel.subscribedTo(0) required void Function()
 member EchoConnectionState.connected value
 member EchoConnectionState.connecting value
 member EchoConnectionState.disconnected value
 member EchoConnectionState.initialized value
 member EchoConnectionState.unavailable value
-member EchoEncryptedChannel.whisper method (String event, Map<String, Object?> data) -> EchoPrivateChannel
-member EchoPresenceChannel.here method (void Function(List<Map<String, Object?>>) callback) -> EchoPresenceChannel
-member EchoPresenceChannel.joining method (void Function(Map<String, Object?>) callback) -> EchoPresenceChannel
-member EchoPresenceChannel.leaving method (void Function(Map<String, Object?>) callback) -> EchoPresenceChannel
+member EchoEncryptedChannel.whisper method -> EchoPrivateChannel
+member EchoEncryptedChannel.whisper(0) required String
+member EchoEncryptedChannel.whisper(1) required Map<String, Object?>
+member EchoPresenceChannel.here method -> EchoPresenceChannel
+member EchoPresenceChannel.here(0) required void Function(List<Map<String, Object?>>)
+member EchoPresenceChannel.joining method -> EchoPresenceChannel
+member EchoPresenceChannel.joining(0) required void Function(Map<String, Object?>)
+member EchoPresenceChannel.leaving method -> EchoPresenceChannel
+member EchoPresenceChannel.leaving(0) required void Function(Map<String, Object?>)
 member EchoPresenceChannel.members getter -> List<Map<String, Object?>>
-member EchoPrivateChannel.listenForWhisper method (String event, void Function(Map<String, Object?>) callback) -> EchoPrivateChannel
-member EchoPrivateChannel.notification method (void Function(Map<String, Object?>) callback) -> EchoPrivateChannel
-member EchoPrivateChannel.whisper method (String event, Map<String, Object?> data) -> EchoPrivateChannel
+member EchoPrivateChannel.listenForWhisper method -> EchoPrivateChannel
+member EchoPrivateChannel.listenForWhisper(0) required String
+member EchoPrivateChannel.listenForWhisper(1) required void Function(Map<String, Object?>)
+member EchoPrivateChannel.notification method -> EchoPrivateChannel
+member EchoPrivateChannel.notification(0) required void Function(Map<String, Object?>)
+member EchoPrivateChannel.whisper method -> EchoPrivateChannel
+member EchoPrivateChannel.whisper(0) required String
+member EchoPrivateChannel.whisper(1) required Map<String, Object?>
 top reverbClientVersion const String
 type Echo final class
 type EchoAuth abstract interface class

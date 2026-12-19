@@ -1,37 +1,63 @@
+ctor Scout.new generative
+ctor ScoutException.new const generative
+ctor ScoutException.new(0) required String
 lib daravel_scout.dart Scout
 lib daravel_scout.dart ScoutBuilder
 lib daravel_scout.dart ScoutEmbedder
 lib daravel_scout.dart ScoutException
 lib daravel_scout.dart Searchable
 member Scout.embedder field static var Future<List<List<double>>> Function(List<String>)?
-member Scout.fuse static method <M extends Model>(List<M> text, List<M> semantic, {num textWeight = 1, num semanticWeight = 1}) -> List<M>
-member Scout.makeSearchable static method (Iterable<Model> models) -> Future<void>
-member Scout.new constructor ()
-member Scout.search static method <T extends Model>(ModelDefinition<T> definition, [String query = '']) -> ScoutBuilder<T>
-member ScoutBuilder.constrain method (void Function(ModelQuery<T>) callback) -> ScoutBuilder<T>
+member Scout.fuse static method <M extends Model> -> List<M>
+member Scout.fuse(0) required List<M>
+member Scout.fuse(1) required List<M>
+member Scout.fuse(semanticWeight:) optional num = 1
+member Scout.fuse(textWeight:) optional num = 1
+member Scout.makeSearchable static method -> Future<void>
+member Scout.makeSearchable(0) required Iterable<Model>
+member Scout.search static method <T extends Model> -> ScoutBuilder<T>
+member Scout.search(0) required ModelDefinition<T>
+member Scout.search(1) optional String = ''
+member ScoutBuilder.constrain method -> ScoutBuilder<T>
+member ScoutBuilder.constrain(0) required void Function(ModelQuery<T>)
 member ScoutBuilder.definition field final ModelDefinition<T>
-member ScoutBuilder.first method () -> Future<T?>
-member ScoutBuilder.get method () -> Future<ModelCollection<T>>
-member ScoutBuilder.hybrid method ({num textWeight = 1, num semanticWeight = 1, double? minSimilarity, bool rerank = false}) -> ScoutBuilder<T>
-member ScoutBuilder.keys method () -> Future<List<Object?>>
-member ScoutBuilder.orderBy method (String column, [String direction = 'asc']) -> ScoutBuilder<T>
-member ScoutBuilder.orderByDesc method (String column) -> ScoutBuilder<T>
-member ScoutBuilder.paginate method ({int perPage = 15, int page = 1}) -> Future<LengthAwarePaginator<T>>
+member ScoutBuilder.first method -> Future<T?>
+member ScoutBuilder.get method -> Future<ModelCollection<T>>
+member ScoutBuilder.hybrid method -> ScoutBuilder<T>
+member ScoutBuilder.hybrid(minSimilarity:) optional double?
+member ScoutBuilder.hybrid(rerank:) optional bool = false
+member ScoutBuilder.hybrid(semanticWeight:) optional num = 1
+member ScoutBuilder.hybrid(textWeight:) optional num = 1
+member ScoutBuilder.keys method -> Future<List<Object?>>
+member ScoutBuilder.orderBy method -> ScoutBuilder<T>
+member ScoutBuilder.orderBy(0) required String
+member ScoutBuilder.orderBy(1) optional String = 'asc'
+member ScoutBuilder.orderByDesc method -> ScoutBuilder<T>
+member ScoutBuilder.orderByDesc(0) required String
+member ScoutBuilder.paginate method -> Future<LengthAwarePaginator<T>>
+member ScoutBuilder.paginate(page:) optional int = 1
+member ScoutBuilder.paginate(perPage:) optional int = 15
 member ScoutBuilder.query field final String
-member ScoutBuilder.semantic method ([double? minSimilarity]) -> ScoutBuilder<T>
-member ScoutBuilder.take method (int limit) -> ScoutBuilder<T>
-member ScoutBuilder.where method (String field, Object? value) -> ScoutBuilder<T>
-member ScoutBuilder.whereIn method (String field, List<Object?> values) -> ScoutBuilder<T>
-member ScoutBuilder.whereNotIn method (String field, List<Object?> values) -> ScoutBuilder<T>
+member ScoutBuilder.semantic method -> ScoutBuilder<T>
+member ScoutBuilder.semantic(0) optional double?
+member ScoutBuilder.take method -> ScoutBuilder<T>
+member ScoutBuilder.take(0) required int
+member ScoutBuilder.where method -> ScoutBuilder<T>
+member ScoutBuilder.where(0) required String
+member ScoutBuilder.where(1) required Object?
+member ScoutBuilder.whereIn method -> ScoutBuilder<T>
+member ScoutBuilder.whereIn(0) required String
+member ScoutBuilder.whereIn(1) required List<Object?>
+member ScoutBuilder.whereNotIn method -> ScoutBuilder<T>
+member ScoutBuilder.whereNotIn(0) required String
+member ScoutBuilder.whereNotIn(1) required List<Object?>
 member ScoutException.message field final String
-member ScoutException.new const constructor (String message)
-member ScoutException.toString method () -> String
+member ScoutException.toString method -> String
 member Searchable.fullTextOptions getter -> Map<String, String>
 member Searchable.searchUsingFullText getter -> List<String>
 member Searchable.searchUsingPrefix getter -> List<String>
 member Searchable.searchableEmbeddingColumn getter -> String?
-member Searchable.toSearchableArray method () -> Map<String, Object?>
-member Searchable.toSearchableEmbedding method () -> Object?
+member Searchable.toSearchableArray method -> Map<String, Object?>
+member Searchable.toSearchableEmbedding method -> Object?
 type Scout abstract final class
 type ScoutBuilder <T extends Model> final class
 type ScoutEmbedder typedef Future<List<List<double>>> Function(List<String>)

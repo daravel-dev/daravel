@@ -1,3 +1,47 @@
+ctor InvalidTimezone.new const generative
+ctor InvalidValidationRule.new const generative
+ctor LintConfig.new generative
+ctor LintConfig.new(disabled:) optional Iterable<String> = const []
+ctor LintConfig.new(enabled:) optional Iterable<String> = const []
+ctor LintConfig.new(source:) optional String?
+ctor LintConfig.new(warnings:) optional List<String> = const []
+ctor LintEdit.new const generative
+ctor LintEdit.new(0) required int
+ctor LintEdit.new(1) required int
+ctor LintEdit.new(2) required String
+ctor LintFix.new const generative
+ctor LintFix.new(0) required String
+ctor LintFix.new(1) required List<LintEdit>
+ctor LintFixMerger.new generative
+ctor LintIssue.new const generative
+ctor LintIssue.new(column:) required int
+ctor LintIssue.new(line:) required int
+ctor LintIssue.new(message:) required String
+ctor LintIssue.new(path:) required String
+ctor LintIssue.new(rule:) required String
+ctor LintRule.new const generative
+ctor ModelColumnIndex.merge factory
+ctor ModelColumnIndex.merge(0) required Iterable<ModelColumnIndex>
+ctor ModelColumnIndex.new generative
+ctor ModelColumnIndex.new(0) required Map<String, Map<String, String>>
+ctor ModelColumnIndex.new(superclasses:) optional Map<String, String> = const {}
+ctor ModelColumnIndex.ofSource factory
+ctor ModelColumnIndex.ofSource(0) required String
+ctor ModelColumnIndex.ofSources factory
+ctor ModelColumnIndex.ofSources(0) required Iterable<String>
+ctor ModelColumnIndex.scan factory
+ctor ModelColumnIndex.scan(0) required String
+ctor NoDartMirrors.new const generative
+ctor NoInlineJsInterpolation.new const generative
+ctor NoMutableStaticInApp.new const generative
+ctor NoPrintInApp.new const generative
+ctor NoSqlStringInterpolation.new const generative
+ctor PreferSqlIdentifier.new const generative
+ctor PreferSqlIdentifier.new(modelClasses:) optional Set<String> = const {}
+ctor StringColumnName.new generative
+ctor StringColumnName.new(0) required ModelColumnIndex
+ctor StringValidationRule.new const generative
+ctor UnawaitedInDbTransaction.new const generative
 lib daravel_lints.dart InvalidTimezone
 lib daravel_lints.dart InvalidValidationRule
 lib daravel_lints.dart LintConfig
@@ -32,150 +76,211 @@ lib daravel_lints.dart registryConventions
 lib daravel_lints.dart registryRuleName
 lib daravel_lints.dart ruleChainSource
 lib daravel_lints.dart rulesWith
-member InvalidTimezone.appliesTo method (String relativePath) -> bool
-member InvalidTimezone.check method (CompilationUnit unit, void Function(AstNode, String) report) -> void
+member InvalidTimezone.appliesTo method -> bool
+member InvalidTimezone.appliesTo(0) required String
+member InvalidTimezone.check method -> void
+member InvalidTimezone.check(0) required CompilationUnit
+member InvalidTimezone.check(1) required void Function(AstNode, String)
 member InvalidTimezone.description getter -> String
 member InvalidTimezone.name getter -> String
-member InvalidTimezone.new const constructor ()
-member InvalidTimezone.problemIn static method (String zone) -> String?
+member InvalidTimezone.problemIn static method -> String?
+member InvalidTimezone.problemIn(0) required String
 member InvalidTimezone.zones static getter -> Map<String, String>
-member InvalidValidationRule.appliesTo method (String relativePath) -> bool
-member InvalidValidationRule.check method (CompilationUnit unit, void Function(AstNode, String) report) -> void
+member InvalidValidationRule.appliesTo method -> bool
+member InvalidValidationRule.appliesTo(0) required String
+member InvalidValidationRule.check method -> void
+member InvalidValidationRule.check(0) required CompilationUnit
+member InvalidValidationRule.check(1) required void Function(AstNode, String)
 member InvalidValidationRule.description getter -> String
 member InvalidValidationRule.emailModes field static const Set<String>
-member InvalidValidationRule.forEachRuleString static method (CompilationUnit unit, void Function(Expression, String) found) -> void
+member InvalidValidationRule.forEachRuleString static method -> void
+member InvalidValidationRule.forEachRuleString(0) required CompilationUnit
+member InvalidValidationRule.forEachRuleString(1) required void Function(Expression, String)
 member InvalidValidationRule.integerArguments field static const Set<String>
 member InvalidValidationRule.knownRules field static const Set<String>
 member InvalidValidationRule.name getter -> String
-member InvalidValidationRule.new const constructor ()
 member InvalidValidationRule.numericArguments field static const Set<String>
-member InvalidValidationRule.problemIn static method (String dsl) -> String?
+member InvalidValidationRule.problemIn static method -> String?
+member InvalidValidationRule.problemIn(0) required String
 member InvalidValidationRule.requiredArguments field static const Map<String, int>
 member InvalidValidationRule.supportedEncodings field static const Set<String>
 member LintConfig.disabled field final Set<String>
 member LintConfig.enabled field final Set<String>
 member LintConfig.knownNames static getter -> Set<String>
-member LintConfig.new constructor ({Iterable<String> enabled = const [], Iterable<String> disabled = const [], String? source, List<String> warnings = const []})
 member LintConfig.registries getter -> bool
 member LintConfig.rules getter -> List<LintRule>
-member LintConfig.rulesIn method (String root, {void Function(String)? warn}) -> List<LintRule>
+member LintConfig.rulesIn method -> List<LintRule>
+member LintConfig.rulesIn(0) required String
+member LintConfig.rulesIn(warn:) optional void Function(String)?
 member LintConfig.source field final String?
 member LintConfig.warnings field final List<String>
-member LintConfig.withOverrides method ({Iterable<String> enable = const [], Iterable<String> disable = const []}) -> LintConfig
-member LintEdit.== operator (Object other) -> bool
+member LintConfig.withOverrides method -> LintConfig
+member LintConfig.withOverrides(disable:) optional Iterable<String> = const []
+member LintConfig.withOverrides(enable:) optional Iterable<String> = const []
+member LintEdit.== operator -> bool
+member LintEdit.==(0) required Object
 member LintEdit.hashCode getter -> int
 member LintEdit.length field final int
-member LintEdit.new const constructor (int offset, int length, String replacement)
 member LintEdit.offset field final int
 member LintEdit.replacement field final String
-member LintEdit.toString method () -> String
-member LintFix.apply method (String source) -> String
+member LintEdit.toString method -> String
+member LintFix.apply method -> String
+member LintFix.apply(0) required String
 member LintFix.edits field final List<LintEdit>
 member LintFix.message field final String
-member LintFix.new const constructor (String message, List<LintEdit> edits)
-member LintFixMerger.add method (LintFix fix) -> List<LintEdit>?
+member LintFixMerger.add method -> List<LintEdit>?
+member LintFixMerger.add(0) required LintFix
 member LintFixMerger.edits getter -> List<LintEdit>
-member LintFixMerger.new constructor ()
 member LintIssue.column field final int
 member LintIssue.line field final int
 member LintIssue.message field final String
-member LintIssue.new const constructor ({required String rule, required String message, required String path, required int line, required int column})
 member LintIssue.path field final String
 member LintIssue.rule field final String
-member LintIssue.toString method () -> String
-member LintRule.appliesTo method (String relativePath) -> bool
-member LintRule.check abstract method (CompilationUnit unit, void Function(AstNode, String) report) -> void
-member LintRule.checkAt method (CompilationUnit unit, void Function(int, String) report) -> void
+member LintIssue.toString method -> String
+member LintRule.appliesTo method -> bool
+member LintRule.appliesTo(0) required String
+member LintRule.check abstract method -> void
+member LintRule.check(0) required CompilationUnit
+member LintRule.check(1) required void Function(AstNode, String)
+member LintRule.checkAt method -> void
+member LintRule.checkAt(0) required CompilationUnit
+member LintRule.checkAt(1) required void Function(int, String)
 member LintRule.description abstract getter -> String
-member LintRule.fixFor method (CompilationUnit unit, AstNode node) -> LintFix?
-member LintRule.fixesIn method (CompilationUnit unit) -> List<LintFix>
+member LintRule.fixFor method -> LintFix?
+member LintRule.fixFor(0) required CompilationUnit
+member LintRule.fixFor(1) required AstNode
+member LintRule.fixesIn method -> List<LintFix>
+member LintRule.fixesIn(0) required CompilationUnit
 member LintRule.name abstract getter -> String
-member LintRule.new const constructor ()
-member ModelColumnIndex.fieldOf method (String model, String column) -> String?
-member ModelColumnIndex.merge factory constructor (Iterable<ModelColumnIndex> indexes)
+member ModelColumnIndex.fieldOf method -> String?
+member ModelColumnIndex.fieldOf(0) required String
+member ModelColumnIndex.fieldOf(1) required String
 member ModelColumnIndex.modelClasses getter -> Set<String>
 member ModelColumnIndex.models getter -> Iterable<String>
-member ModelColumnIndex.new constructor (Map<String, Map<String, String>> fields, {Map<String, String> superclasses = const {}})
-member ModelColumnIndex.ofSource factory constructor (String source)
-member ModelColumnIndex.ofSources factory constructor (Iterable<String> sources)
-member ModelColumnIndex.scan factory constructor (String root)
-member NoDartMirrors.check method (CompilationUnit unit, void Function(AstNode, String) report) -> void
+member NoDartMirrors.check method -> void
+member NoDartMirrors.check(0) required CompilationUnit
+member NoDartMirrors.check(1) required void Function(AstNode, String)
 member NoDartMirrors.description getter -> String
 member NoDartMirrors.name getter -> String
-member NoDartMirrors.new const constructor ()
-member NoInlineJsInterpolation.appliesTo method (String relativePath) -> bool
-member NoInlineJsInterpolation.check method (CompilationUnit unit, void Function(AstNode, String) report) -> void
-member NoInlineJsInterpolation.checkAt method (CompilationUnit unit, void Function(int, String) report) -> void
+member NoInlineJsInterpolation.appliesTo method -> bool
+member NoInlineJsInterpolation.appliesTo(0) required String
+member NoInlineJsInterpolation.check method -> void
+member NoInlineJsInterpolation.check(0) required CompilationUnit
+member NoInlineJsInterpolation.check(1) required void Function(AstNode, String)
+member NoInlineJsInterpolation.checkAt method -> void
+member NoInlineJsInterpolation.checkAt(0) required CompilationUnit
+member NoInlineJsInterpolation.checkAt(1) required void Function(int, String)
 member NoInlineJsInterpolation.description getter -> String
-member NoInlineJsInterpolation.findIn static method (String value) -> Iterable<int>
+member NoInlineJsInterpolation.findIn static method -> Iterable<int>
+member NoInlineJsInterpolation.findIn(0) required String
 member NoInlineJsInterpolation.message field static const String
 member NoInlineJsInterpolation.name getter -> String
-member NoInlineJsInterpolation.new const constructor ()
-member NoMutableStaticInApp.appliesTo method (String relativePath) -> bool
-member NoMutableStaticInApp.check method (CompilationUnit unit, void Function(AstNode, String) report) -> void
+member NoMutableStaticInApp.appliesTo method -> bool
+member NoMutableStaticInApp.appliesTo(0) required String
+member NoMutableStaticInApp.check method -> void
+member NoMutableStaticInApp.check(0) required CompilationUnit
+member NoMutableStaticInApp.check(1) required void Function(AstNode, String)
 member NoMutableStaticInApp.description getter -> String
 member NoMutableStaticInApp.name getter -> String
-member NoMutableStaticInApp.new const constructor ()
 member NoMutableStaticInApp.replacement field static const String
-member NoPrintInApp.appliesTo method (String relativePath) -> bool
-member NoPrintInApp.check method (CompilationUnit unit, void Function(AstNode, String) report) -> void
+member NoPrintInApp.appliesTo method -> bool
+member NoPrintInApp.appliesTo(0) required String
+member NoPrintInApp.check method -> void
+member NoPrintInApp.check(0) required CompilationUnit
+member NoPrintInApp.check(1) required void Function(AstNode, String)
 member NoPrintInApp.description getter -> String
 member NoPrintInApp.name getter -> String
-member NoPrintInApp.new const constructor ()
-member NoSqlStringInterpolation.appliesTo method (String relativePath) -> bool
-member NoSqlStringInterpolation.check method (CompilationUnit unit, void Function(AstNode, String) report) -> void
+member NoSqlStringInterpolation.appliesTo method -> bool
+member NoSqlStringInterpolation.appliesTo(0) required String
+member NoSqlStringInterpolation.check method -> void
+member NoSqlStringInterpolation.check(0) required CompilationUnit
+member NoSqlStringInterpolation.check(1) required void Function(AstNode, String)
 member NoSqlStringInterpolation.description getter -> String
 member NoSqlStringInterpolation.genericSqlMethods field static const Set<String>
 member NoSqlStringInterpolation.name getter -> String
-member NoSqlStringInterpolation.new const constructor ()
 member NoSqlStringInterpolation.sqlMethods field static const Set<String>
-member PreferSqlIdentifier.appliesTo method (String relativePath) -> bool
-member PreferSqlIdentifier.check method (CompilationUnit unit, void Function(AstNode, String) report) -> void
+member PreferSqlIdentifier.appliesTo method -> bool
+member PreferSqlIdentifier.appliesTo(0) required String
+member PreferSqlIdentifier.check method -> void
+member PreferSqlIdentifier.check(0) required CompilationUnit
+member PreferSqlIdentifier.check(1) required void Function(AstNode, String)
 member PreferSqlIdentifier.columnArguments field static const Map<String, List<int>>
 member PreferSqlIdentifier.description getter -> String
 member PreferSqlIdentifier.modelClasses field final Set<String>
 member PreferSqlIdentifier.name getter -> String
-member PreferSqlIdentifier.new const constructor ({Set<String> modelClasses = const {}})
-member StringColumnName.appliesTo method (String relativePath) -> bool
-member StringColumnName.check method (CompilationUnit unit, void Function(AstNode, String) report) -> void
+member StringColumnName.appliesTo method -> bool
+member StringColumnName.appliesTo(0) required String
+member StringColumnName.check method -> void
+member StringColumnName.check(0) required CompilationUnit
+member StringColumnName.check(1) required void Function(AstNode, String)
 member StringColumnName.description getter -> String
 member StringColumnName.firstArgument field static const Set<String>
-member StringColumnName.fixFor method (CompilationUnit unit, AstNode node) -> LintFix?
-member StringColumnName.forProject static method (String root) -> (StringColumnName, String?)
+member StringColumnName.fixFor method -> LintFix?
+member StringColumnName.fixFor(0) required CompilationUnit
+member StringColumnName.fixFor(1) required AstNode
+member StringColumnName.forProject static method -> (StringColumnName, String?)
+member StringColumnName.forProject(0) required String
 member StringColumnName.index field final ModelColumnIndex
 member StringColumnName.listArgument field static const Set<String>
 member StringColumnName.name getter -> String
-member StringColumnName.new constructor (ModelColumnIndex index)
-member StringValidationRule.appliesTo method (String relativePath) -> bool
-member StringValidationRule.check method (CompilationUnit unit, void Function(AstNode, String) report) -> void
+member StringValidationRule.appliesTo method -> bool
+member StringValidationRule.appliesTo(0) required String
+member StringValidationRule.check method -> void
+member StringValidationRule.check(0) required CompilationUnit
+member StringValidationRule.check(1) required void Function(AstNode, String)
 member StringValidationRule.description getter -> String
-member StringValidationRule.fixFor method (CompilationUnit unit, AstNode node) -> LintFix?
+member StringValidationRule.fixFor method -> LintFix?
+member StringValidationRule.fixFor(0) required CompilationUnit
+member StringValidationRule.fixFor(1) required AstNode
 member StringValidationRule.name getter -> String
-member StringValidationRule.new const constructor ()
-member UnawaitedInDbTransaction.appliesTo method (String relativePath) -> bool
+member UnawaitedInDbTransaction.appliesTo method -> bool
+member UnawaitedInDbTransaction.appliesTo(0) required String
 member UnawaitedInDbTransaction.chainMethods field static const Set<String>
-member UnawaitedInDbTransaction.check method (CompilationUnit unit, void Function(AstNode, String) report) -> void
+member UnawaitedInDbTransaction.check method -> void
+member UnawaitedInDbTransaction.check(0) required CompilationUnit
+member UnawaitedInDbTransaction.check(1) required void Function(AstNode, String)
 member UnawaitedInDbTransaction.description getter -> String
-member UnawaitedInDbTransaction.isQuery static method (Expression expression) -> bool
+member UnawaitedInDbTransaction.isQuery static method -> bool
+member UnawaitedInDbTransaction.isQuery(0) required Expression
 member UnawaitedInDbTransaction.name getter -> String
-member UnawaitedInDbTransaction.new const constructor ()
 member UnawaitedInDbTransaction.queryMethods field static const Set<String>
-top checkRegistries function (String root, {Map<String, String> conventions = registryConventions, Map<String, String> optional = optionalRegistryConventions, Set<String> calledThrough = const {'database/seeders'}}) -> List<LintIssue>
-top daravelName function (CompilationUnit unit, String name) -> ({LintEdit? addImport, String prefix})?
+top checkRegistries function -> List<LintIssue>
+top checkRegistries(0) required String
+top checkRegistries(calledThrough:) optional Set<String> = const {'database/seeders'}
+top checkRegistries(conventions:) optional Map<String, String> = registryConventions
+top checkRegistries(optional:) optional Map<String, String> = optionalRegistryConventions
+top daravelName function -> ({LintEdit? addImport, String prefix})?
+top daravelName(0) required CompilationUnit
+top daravelName(1) required String
 top defaultRules const List<LintRule>
-top fixSource function (String source, String relativePath, {List<LintRule> rules = defaultRules, int passes = 5}) -> ({List<String> messages, String source})?
-top leaveConstantContext function (Expression expression) -> List<LintEdit>?
-top lintConfig function (String root) -> LintConfig
+top fixSource function -> ({List<String> messages, String source})?
+top fixSource(0) required String
+top fixSource(1) required String
+top fixSource(passes:) optional int = 5
+top fixSource(rules:) optional List<LintRule> = defaultRules
+top leaveConstantContext function -> List<LintEdit>?
+top leaveConstantContext(0) required Expression
+top lintConfig function -> LintConfig
+top lintConfig(0) required String
 top lintDirectories const List<String>
-top lintProject function (String root, {List<String> directories = lintDirectories, List<LintRule> rules = defaultRules, bool registries = true}) -> List<LintIssue>
-top lintSource function (String source, String relativePath, {List<LintRule> rules = defaultRules}) -> List<LintIssue>
+top lintProject function -> List<LintIssue>
+top lintProject(0) required String
+top lintProject(directories:) optional List<String> = lintDirectories
+top lintProject(registries:) optional bool = true
+top lintProject(rules:) optional List<LintRule> = defaultRules
+top lintSource function -> List<LintIssue>
+top lintSource(0) required String
+top lintSource(1) required String
+top lintSource(rules:) optional List<LintRule> = defaultRules
 top optionalRegistryConventions const Map<String, String>
 top optionalRules const List<LintRule>
 top projectRuleNames const Set<String>
 top registryConventions const Map<String, String>
 top registryRuleName const String
-top ruleChainSource function (String dsl) -> String?
-top rulesWith function (Iterable<String> enable) -> List<LintRule>
+top ruleChainSource function -> String?
+top ruleChainSource(0) required String
+top rulesWith function -> List<LintRule>
+top rulesWith(0) required Iterable<String>
 type InvalidTimezone final class extends LintRule
 type InvalidValidationRule final class extends LintRule
 type LintConfig final class

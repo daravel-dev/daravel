@@ -1,3 +1,68 @@
+ctor CsvSettings.new const generative
+ctor CsvSettings.new(delimiter:) optional String?
+ctor CsvSettings.new(enclosure:) optional String = '"'
+ctor CsvSettings.new(escapeFormulas:) optional bool = false
+ctor CsvSettings.new(inputEncoding:) optional String = 'UTF-8'
+ctor CsvSettings.new(lineEnding:) optional String = '\n'
+ctor CsvSettings.new(useBom:) optional bool = false
+ctor Excel.new generative
+ctor ExcelDate.new generative
+ctor ExcelRow.new const generative
+ctor ExcelRow.new(0) required int
+ctor ExcelRow.new(1) required Map<String, Object?>
+ctor ExcelValidationException.new generative
+ctor ExcelValidationException.new(0) required List<Failure>
+ctor Failure.new const generative
+ctor Failure.new(0) required int
+ctor Failure.new(1) required String
+ctor Failure.new(2) required List<String>
+ctor Failure.new(3) optional Map<String, Object?> = const {}
+ctor FromCollection.new generative
+ctor FromGenerator.new generative
+ctor FromQuery.new generative
+ctor MakeExportCommand.new generative
+ctor MakeExportCommand.new(0) required Application Function()
+ctor MakeImportCommand.new generative
+ctor MakeImportCommand.new(0) required Application Function()
+ctor NumberFormat.new generative
+ctor OnEachRow.new generative
+ctor RandomAccessSource.bytes factory
+ctor RandomAccessSource.bytes(0) required List<int>
+ctor SheetInfo.new const generative
+ctor SheetInfo.new(0) required String
+ctor SheetInfo.new(1) required String
+ctor SheetRow.new const generative
+ctor SheetRow.new(0) required int
+ctor SheetRow.new(1) required List<Object?>
+ctor SkipsEmptyRows.new generative
+ctor SkipsOnFailure.new generative
+ctor ToCollection.new generative
+ctor ToModel.new generative
+ctor UnsupportedSpreadsheetFormatException.new const generative
+ctor UnsupportedSpreadsheetFormatException.new(0) required String
+ctor UnsupportedSpreadsheetFormatException.new(advice:) optional String = resaveAdvice
+ctor UnsupportedSpreadsheetFormatException.new(fileName:) optional String?
+ctor WithBatchInserts.new generative
+ctor WithChunkReading.new generative
+ctor WithColumnFormatting.new generative
+ctor WithColumnWidths.new generative
+ctor WithCustomChunkSize.new generative
+ctor WithCustomCsvSettings.new generative
+ctor WithCustomValidationAttributes.new generative
+ctor WithCustomValidationMessages.new generative
+ctor WithHeadingRow.new generative
+ctor WithHeadings.new generative
+ctor WithLimit.new generative
+ctor WithMapping.new generative
+ctor WithMultipleSheetImports.new generative
+ctor WithMultipleSheets.new generative
+ctor WithSheetSelection.new generative
+ctor WithStartRow.new generative
+ctor WithTitle.new generative
+ctor WithValidation.new generative
+ctor XlsxWriter.new generative
+ctor ZipFormatException.new const generative
+ctor ZipFormatException.new(0) required String
 lib commands.dart MakeExportCommand
 lib commands.dart MakeImportCommand
 lib commands.dart excelCommands
@@ -52,56 +117,76 @@ member CsvSettings.enclosure field final String
 member CsvSettings.escapeFormulas field final bool
 member CsvSettings.inputEncoding field final String
 member CsvSettings.lineEnding field final String
-member CsvSettings.new const constructor ({String? delimiter, String enclosure = '"', String lineEnding = '\n', bool useBom = false, String inputEncoding = 'UTF-8', bool escapeFormulas = false})
 member CsvSettings.tsv field static const CsvSettings
 member CsvSettings.useBom field final bool
-member Excel.download static method (Object export, String fileName, {ExcelType? type, Map<String, String> headers = const {}}) -> Response
-member Excel.import static method (Object import, Object source, {String? disk, ExcelType? type, bool transaction = true}) -> Future<void>
-member Excel.new constructor ()
-member Excel.raw static method (Object export, ExcelType type) -> Future<Uint8List>
-member Excel.store static method (Object export, String path, {String? disk, ExcelType? type}) -> Future<void>
-member Excel.stream static method (Object export, ExcelType type) -> Stream<List<int>>
-member Excel.toArray static method (Object source, {bool headingRow = false, String? disk, ExcelType? type}) -> Future<List<List<Map<String, Object?>>>>
-member ExcelDate.fromDateTime static method (DateTime value) -> double
-member ExcelDate.new constructor ()
-member ExcelDate.toDateTime static method (num value) -> DateTime
-member ExcelRow.[] operator (String key) -> Object?
+member Excel.download static method -> Response
+member Excel.download(0) required Object
+member Excel.download(1) required String
+member Excel.download(headers:) optional Map<String, String> = const {}
+member Excel.download(type:) optional ExcelType?
+member Excel.import static method -> Future<void>
+member Excel.import(0) required Object
+member Excel.import(1) required Object
+member Excel.import(disk:) optional String?
+member Excel.import(transaction:) optional bool = true
+member Excel.import(type:) optional ExcelType?
+member Excel.raw static method -> Future<Uint8List>
+member Excel.raw(0) required Object
+member Excel.raw(1) required ExcelType
+member Excel.store static method -> Future<void>
+member Excel.store(0) required Object
+member Excel.store(1) required String
+member Excel.store(disk:) optional String?
+member Excel.store(type:) optional ExcelType?
+member Excel.stream static method -> Stream<List<int>>
+member Excel.stream(0) required Object
+member Excel.stream(1) required ExcelType
+member Excel.toArray static method -> Future<List<List<Map<String, Object?>>>>
+member Excel.toArray(0) required Object
+member Excel.toArray(disk:) optional String?
+member Excel.toArray(headingRow:) optional bool = false
+member Excel.toArray(type:) optional ExcelType?
+member ExcelDate.fromDateTime static method -> double
+member ExcelDate.fromDateTime(0) required DateTime
+member ExcelDate.toDateTime static method -> DateTime
+member ExcelDate.toDateTime(0) required num
+member ExcelRow.[] operator -> Object?
+member ExcelRow.[](0) required String
 member ExcelRow.index field final int
-member ExcelRow.new const constructor (int index, Map<String, Object?> values)
 member ExcelRow.values field final Map<String, Object?>
 member ExcelType.contentType field final String
 member ExcelType.csv value
-member ExcelType.fromFileName static method (String fileName) -> ExcelType?
+member ExcelType.fromFileName static method -> ExcelType?
+member ExcelType.fromFileName(0) required String
 member ExcelType.label field final String
 member ExcelType.tsv value
 member ExcelType.xlsx value
 member ExcelValidationException.failures field final List<Failure>
-member ExcelValidationException.new constructor (List<Failure> failures)
 member Failure.attribute field final String
 member Failure.errors field final List<String>
-member Failure.new const constructor (int row, String attribute, List<String> errors, [Map<String, Object?> values = const {}])
 member Failure.row field final int
-member Failure.toJson method () -> Map<String, Object?>
-member Failure.toList method () -> List<String>
+member Failure.toJson method -> Map<String, Object?>
+member Failure.toList method -> List<String>
 member Failure.values field final Map<String, Object?>
-member FromCollection.collection abstract method () -> FutureOr<Iterable<Object?>>
-member FromCollection.new constructor ()
-member FromGenerator.generator abstract method () -> Stream<Object?>
-member FromGenerator.new constructor ()
-member FromQuery.new constructor ()
-member FromQuery.query abstract method () -> Object
+member FromCollection.collection abstract method -> FutureOr<Iterable<Object?>>
+member FromGenerator.generator abstract method -> Stream<Object?>
+member FromQuery.query abstract method -> Object
 member MakeExportCommand.description getter -> String
 member MakeExportCommand.folder getter -> String
 member MakeExportCommand.name getter -> String
-member MakeExportCommand.new constructor (Application Function() _)
-member MakeExportCommand.run method () -> Future<int>
-member MakeExportCommand.source method (String className, String package, String? model) -> String
+member MakeExportCommand.run method -> Future<int>
+member MakeExportCommand.source method -> String
+member MakeExportCommand.source(0) required String
+member MakeExportCommand.source(1) required String
+member MakeExportCommand.source(2) required String?
 member MakeImportCommand.description getter -> String
 member MakeImportCommand.folder getter -> String
 member MakeImportCommand.name getter -> String
-member MakeImportCommand.new constructor (Application Function() _)
-member MakeImportCommand.run method () -> Future<int>
-member MakeImportCommand.source method (String className, String package, String? model) -> String
+member MakeImportCommand.run method -> Future<int>
+member MakeImportCommand.source method -> String
+member MakeImportCommand.source(0) required String
+member MakeImportCommand.source(1) required String
+member MakeImportCommand.source(2) required String?
 member NumberFormat.currencyEur field static const String
 member NumberFormat.currencyIdr field static const String
 member NumberFormat.currencyUsd field static const String
@@ -110,7 +195,6 @@ member NumberFormat.dateDdmmyyyy field static const String
 member NumberFormat.dateTime3 field static const String
 member NumberFormat.dateYyyymmdd field static const String
 member NumberFormat.general field static const String
-member NumberFormat.new constructor ()
 member NumberFormat.number field static const String
 member NumberFormat.number00 field static const String
 member NumberFormat.numberCommaSeparated1 field static const String
@@ -118,88 +202,77 @@ member NumberFormat.numberCommaSeparated2 field static const String
 member NumberFormat.percentage field static const String
 member NumberFormat.percentage00 field static const String
 member NumberFormat.text field static const String
-member OnEachRow.new constructor ()
-member OnEachRow.onRow abstract method (ExcelRow row) -> FutureOr<void>
-member RandomAccessSource.bytes factory constructor (List<int> bytes)
-member RandomAccessSource.close abstract method () -> Future<void>
-member RandomAccessSource.file static method (String path) -> Future<RandomAccessSource>
-member RandomAccessSource.length abstract method () -> Future<int>
-member RandomAccessSource.read abstract method (int offset, int length) -> Future<Uint8List>
+member OnEachRow.onRow abstract method -> FutureOr<void>
+member OnEachRow.onRow(0) required ExcelRow
+member RandomAccessSource.close abstract method -> Future<void>
+member RandomAccessSource.file static method -> Future<RandomAccessSource>
+member RandomAccessSource.file(0) required String
+member RandomAccessSource.length abstract method -> Future<int>
+member RandomAccessSource.read abstract method -> Future<Uint8List>
+member RandomAccessSource.read(0) required int
+member RandomAccessSource.read(1) required int
 member SheetInfo.name field final String
-member SheetInfo.new const constructor (String name, String _path)
 member SheetRow.cells field final List<Object?>
-member SheetRow.new const constructor (int number, List<Object?> cells)
 member SheetRow.number field final int
-member SkipsEmptyRows.new constructor ()
-member SkipsFailures.failures method () -> List<Failure>
-member SkipsFailures.onFailure method (List<Failure> failures) -> void
-member SkipsOnFailure.new constructor ()
-member SkipsOnFailure.onFailure abstract method (List<Failure> failures) -> void
-member ToCollection.collection abstract method (List<Map<String, Object?>> rows) -> FutureOr<void>
-member ToCollection.new constructor ()
-member ToModel.model abstract method (Map<String, Object?> row) -> FutureOr<Model?>
-member ToModel.new constructor ()
+member SkipsFailures.failures method -> List<Failure>
+member SkipsFailures.onFailure method -> void
+member SkipsFailures.onFailure(0) required List<Failure>
+member SkipsOnFailure.onFailure abstract method -> void
+member SkipsOnFailure.onFailure(0) required List<Failure>
+member ToCollection.collection abstract method -> FutureOr<void>
+member ToCollection.collection(0) required List<Map<String, Object?>>
+member ToModel.model abstract method -> FutureOr<Model?>
+member ToModel.model(0) required Map<String, Object?>
 member UnsupportedSpreadsheetFormatException.advice field final String
 member UnsupportedSpreadsheetFormatException.fileName field final String?
 member UnsupportedSpreadsheetFormatException.format field final String
 member UnsupportedSpreadsheetFormatException.message getter -> String
-member UnsupportedSpreadsheetFormatException.new const constructor (String format, {String? fileName, String advice = resaveAdvice})
 member UnsupportedSpreadsheetFormatException.readableFormats field static const String
 member UnsupportedSpreadsheetFormatException.resaveAdvice field static const String
-member UnsupportedSpreadsheetFormatException.toString method () -> String
+member UnsupportedSpreadsheetFormatException.toString method -> String
 member WithBatchInserts.batchSize abstract getter -> int
-member WithBatchInserts.new constructor ()
 member WithChunkReading.chunkSize abstract getter -> int
-member WithChunkReading.new constructor ()
-member WithColumnFormatting.columnFormats abstract method () -> Map<String, String>
-member WithColumnFormatting.new constructor ()
-member WithColumnWidths.columnWidths abstract method () -> Map<String, double>
-member WithColumnWidths.new constructor ()
+member WithColumnFormatting.columnFormats abstract method -> Map<String, String>
+member WithColumnWidths.columnWidths abstract method -> Map<String, double>
 member WithCustomChunkSize.chunkSize abstract getter -> int
-member WithCustomChunkSize.new constructor ()
-member WithCustomCsvSettings.getCsvSettings abstract method () -> CsvSettings
-member WithCustomCsvSettings.new constructor ()
-member WithCustomValidationAttributes.customValidationAttributes abstract method () -> Map<String, String>
-member WithCustomValidationAttributes.new constructor ()
-member WithCustomValidationMessages.customValidationMessages abstract method () -> Map<String, String>
-member WithCustomValidationMessages.new constructor ()
-member WithHeadingRow.headingRow method () -> int
-member WithHeadingRow.new constructor ()
-member WithHeadings.headings abstract method () -> List<Object?>
-member WithHeadings.new constructor ()
-member WithLimit.limit abstract method () -> int
-member WithLimit.new constructor ()
-member WithMapping.map abstract method (Object? row) -> FutureOr<List<Object?>>
-member WithMapping.new constructor ()
-member WithMultipleSheetImports.new constructor ()
-member WithMultipleSheetImports.sheets abstract method () -> Map<Object, Object>
-member WithMultipleSheets.new constructor ()
-member WithMultipleSheets.sheets abstract method () -> List<Object>
-member WithSheetSelection.new constructor ()
+member WithCustomCsvSettings.getCsvSettings abstract method -> CsvSettings
+member WithCustomValidationAttributes.customValidationAttributes abstract method -> Map<String, String>
+member WithCustomValidationMessages.customValidationMessages abstract method -> Map<String, String>
+member WithHeadingRow.headingRow method -> int
+member WithHeadings.headings abstract method -> List<Object?>
+member WithLimit.limit abstract method -> int
+member WithMapping.map abstract method -> FutureOr<List<Object?>>
+member WithMapping.map(0) required Object?
+member WithMultipleSheetImports.sheets abstract method -> Map<Object, Object>
+member WithMultipleSheets.sheets abstract method -> List<Object>
 member WithSheetSelection.sheet abstract getter -> Object
-member WithStartRow.new constructor ()
-member WithStartRow.startRow abstract method () -> int
-member WithTitle.new constructor ()
-member WithTitle.title abstract method () -> String
-member WithValidation.new constructor ()
-member WithValidation.rules abstract method () -> Map<String, Object>
-member XlsxReader.close method () -> Future<void>
+member WithStartRow.startRow abstract method -> int
+member WithTitle.title abstract method -> String
+member WithValidation.rules abstract method -> Map<String, Object>
+member XlsxReader.close method -> Future<void>
 member XlsxReader.maxPartBytes field static const int
-member XlsxReader.open static method (RandomAccessSource source) -> Future<XlsxReader>
-member XlsxReader.rows method (SheetInfo sheet) -> Stream<SheetRow>
+member XlsxReader.open static method -> Future<XlsxReader>
+member XlsxReader.open(0) required RandomAccessSource
+member XlsxReader.rows method -> Stream<SheetRow>
+member XlsxReader.rows(0) required SheetInfo
 member XlsxReader.sheets field final List<SheetInfo>
-member XlsxWriter.addRow method (List<Object?> cells) -> void
-member XlsxWriter.endSheet method () -> void
-member XlsxWriter.finish method () -> void
-member XlsxWriter.new constructor ()
-member XlsxWriter.startSheet method (String title, {Map<int, String> formats = const {}, Map<int, double> widths = const {}}) -> void
-member XlsxWriter.take method () -> List<List<int>>
+member XlsxWriter.addRow method -> void
+member XlsxWriter.addRow(0) required List<Object?>
+member XlsxWriter.endSheet method -> void
+member XlsxWriter.finish method -> void
+member XlsxWriter.startSheet method -> void
+member XlsxWriter.startSheet(0) required String
+member XlsxWriter.startSheet(formats:) optional Map<int, String> = const {}
+member XlsxWriter.startSheet(widths:) optional Map<int, double> = const {}
+member XlsxWriter.take method -> List<List<int>>
 member ZipFormatException.message field final String
-member ZipFormatException.new const constructor (String message)
-member ZipFormatException.toString method () -> String
-top columnIndex function (String letters) -> int
-top columnLetter function (int index) -> String
-top escapeCsvFormula function (String text) -> String
+member ZipFormatException.toString method -> String
+top columnIndex function -> int
+top columnIndex(0) required String
+top columnLetter function -> String
+top columnLetter(0) required int
+top escapeCsvFormula function -> String
+top escapeCsvFormula(0) required String
 top excelCommands const List<Command<int> Function(Application Function())>
 top maxColumns const int
 type CsvSettings final class
@@ -212,8 +285,8 @@ type Failure final class
 type FromCollection abstract interface class
 type FromGenerator abstract interface class
 type FromQuery abstract interface class
-type MakeExportCommand final class extends _MakeExcelCommand
-type MakeImportCommand final class extends _MakeExcelCommand
+type MakeExportCommand final class extends Command<int>
+type MakeImportCommand final class extends Command<int>
 type NumberFormat abstract final class
 type OnEachRow abstract interface class
 type RandomAccessSource abstract interface class

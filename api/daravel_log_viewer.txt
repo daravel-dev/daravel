@@ -1,3 +1,46 @@
+ctor LogEntry.new const generative
+ctor LogEntry.new(channel:) optional String?
+ctor LogEntry.new(context:) optional Object?
+ctor LogEntry.new(error:) optional String?
+ctor LogEntry.new(length:) required int
+ctor LogEntry.new(level:) required String
+ctor LogEntry.new(message:) required String
+ctor LogEntry.new(offset:) required int
+ctor LogEntry.new(raw:) required String
+ctor LogEntry.new(time:) optional String?
+ctor LogEntry.new(trace:) optional String?
+ctor LogEntry.parse factory
+ctor LogEntry.parse(0) required String
+ctor LogEntry.parse(1) required int
+ctor LogEntry.parse(2) required int
+ctor LogFileRefused.new const generative
+ctor LogFileRefused.new(0) required String
+ctor LogFilter.new const generative
+ctor LogFilter.new(levels:) optional Set<String> = const {}
+ctor LogFilter.new(search:) optional String?
+ctor LogPage.new const generative
+ctor LogPage.new(0) required List<LogEntry>
+ctor LogPage.new(1) required int?
+ctor LogPage.new(2) required int
+ctor LogViewer.new generative
+ctor LogViewerConfig.fromEnv factory
+ctor LogViewerConfig.fromEnv(0) required Env
+ctor LogViewerConfig.new const generative
+ctor LogViewerConfig.new(allowDelete:) optional bool = false
+ctor LogViewerConfig.new(allowDownload:) optional bool = true
+ctor LogViewerConfig.new(directory:) optional String?
+ctor LogViewerConfig.new(enabled:) optional bool = true
+ctor LogViewerConfig.new(maskKeys:) optional List<String> = defaultMaskKeys
+ctor LogViewerConfig.new(maxScanBytes:) optional int = 64 * 1024 * 1024
+ctor LogViewerConfig.new(path:) optional String = '/log-viewer'
+ctor LogViewerConfig.new(perPage:) optional int = 50
+ctor Masker.new generative
+ctor Masker.new(0) required List<String>
+ctor PathGuard.new generative
+ctor PathGuard.new(0) required String
+ctor ReverseLogReader.new generative
+ctor ReverseLogReader.new(0) required String
+ctor ReverseLogReader.new(blockSize:) optional int = 64 * 1024
 lib daravel_log_viewer.dart LogEntry
 lib daravel_log_viewer.dart LogFileRefused
 lib daravel_log_viewer.dart LogFilter
@@ -15,59 +58,67 @@ member LogEntry.length field final int
 member LogEntry.level field final String
 member LogEntry.message field final String
 member LogEntry.monologHeader field static final RegExp
-member LogEntry.new const constructor ({required int offset, required int length, required String level, required String message, String? time, String? channel, Object? context, String? error, String? trace, required String raw})
 member LogEntry.offset field final int
-member LogEntry.parse factory constructor (String text, int offset, int length)
 member LogEntry.raw field final String
-member LogEntry.startsEntry static method (String line) -> bool
+member LogEntry.startsEntry static method -> bool
+member LogEntry.startsEntry(0) required String
 member LogEntry.time field final String?
-member LogEntry.toJson method () -> Map<String, Object?>
+member LogEntry.toJson method -> Map<String, Object?>
 member LogEntry.trace field final String?
 member LogFileRefused.name field final String
-member LogFileRefused.new const constructor (String name)
-member LogFileRefused.toString method () -> String
+member LogFileRefused.toString method -> String
 member LogFilter.levels field final Set<String>
-member LogFilter.matches method (LogEntry entry) -> bool
-member LogFilter.mayMatch method (String text) -> bool
-member LogFilter.new const constructor ({Set<String> levels = const {}, String? search})
+member LogFilter.matches method -> bool
+member LogFilter.matches(0) required LogEntry
+member LogFilter.mayMatch method -> bool
+member LogFilter.mayMatch(0) required String
 member LogFilter.search field final String?
 member LogPage.entries field final List<LogEntry>
-member LogPage.new const constructor (List<LogEntry> entries, int? next, int scannedBytes)
 member LogPage.next field final int?
 member LogPage.scannedBytes field final int
-member LogViewer.auth static method (FutureOr<bool> Function(Request)? callback) -> void
+member LogViewer.auth static method -> void
+member LogViewer.auth(0) required FutureOr<bool> Function(Request)?
 member LogViewer.directory static getter -> String
-member LogViewer.new constructor ()
-member LogViewer.routes static method (Router router, {String path = '/log-viewer', List<Object> middleware = const []}) -> void
-member LogViewerApplicationBuilder.withLogViewer method ({String? path, List<Object>? middleware}) -> ApplicationBuilder
+member LogViewer.routes static method -> void
+member LogViewer.routes(0) required Router
+member LogViewer.routes(middleware:) optional List<Object> = const []
+member LogViewer.routes(path:) optional String = '/log-viewer'
+member LogViewerApplicationBuilder.withLogViewer method -> ApplicationBuilder
+member LogViewerApplicationBuilder.withLogViewer(middleware:) optional List<Object>?
+member LogViewerApplicationBuilder.withLogViewer(path:) optional String?
 member LogViewerConfig.allowDelete field final bool
 member LogViewerConfig.allowDownload field final bool
 member LogViewerConfig.defaultMaskKeys field static const List<String>
 member LogViewerConfig.directory field final String?
 member LogViewerConfig.enabled field final bool
-member LogViewerConfig.fromEnv factory constructor (Env env)
 member LogViewerConfig.key getter -> String
 member LogViewerConfig.maskKeys field final List<String>
 member LogViewerConfig.maxScanBytes field final int
-member LogViewerConfig.new const constructor ({bool enabled = true, String path = '/log-viewer', String? directory, int perPage = 50, bool allowDownload = true, bool allowDelete = false, List<String> maskKeys = defaultMaskKeys, int maxScanBytes = 64 * 1024 * 1024})
 member LogViewerConfig.path field final String
 member LogViewerConfig.perPage field final int
-member LogViewerConfig.toMap method () -> Map<String, Object?>
-member Masker.json method (Object? value) -> Object?
+member LogViewerConfig.toMap method -> Map<String, Object?>
+member Masker.json method -> Object?
+member Masker.json(0) required Object?
 member Masker.mask field static const String
-member Masker.new constructor (List<String> keys)
-member Masker.text method (String text) -> String
+member Masker.text method -> String
+member Masker.text(0) required String
 member PathGuard.directory field final String
-member PathGuard.files method () -> List<File>
-member PathGuard.new constructor (String directory)
-member PathGuard.resolve method (String name) -> File
-member PathGuard.validName static method (String name) -> bool
+member PathGuard.files method -> List<File>
+member PathGuard.resolve method -> File
+member PathGuard.resolve(0) required String
+member PathGuard.validName static method -> bool
+member PathGuard.validName(0) required String
 member ReverseLogReader.blockSize field final int
 member ReverseLogReader.maxLineBytes field static const int
-member ReverseLogReader.new constructor (String path, {int blockSize = 64 * 1024})
-member ReverseLogReader.page method ({int? before, int limit = 50, LogFilter filter = const LogFilter(), int maxScanBytes = 64 * 1024 * 1024}) -> Future<LogPage>
+member ReverseLogReader.page method -> Future<LogPage>
+member ReverseLogReader.page(before:) optional int?
+member ReverseLogReader.page(filter:) optional LogFilter = const LogFilter()
+member ReverseLogReader.page(limit:) optional int = 50
+member ReverseLogReader.page(maxScanBytes:) optional int = 64 * 1024 * 1024
 member ReverseLogReader.path field final String
-member ReverseLogReader.tail method ({required int from, Duration interval = const Duration(seconds: 1)}) -> Stream<LogEntry>
+member ReverseLogReader.tail method -> Stream<LogEntry>
+member ReverseLogReader.tail(from:) required int
+member ReverseLogReader.tail(interval:) optional Duration = const Duration(seconds: 1)
 type LogEntry final class
 type LogFileRefused final class implements Exception
 type LogFilter final class

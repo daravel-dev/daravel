@@ -1,5 +1,5 @@
 lib daravel_postgres.dart PostgresApplication
 lib daravel_postgres.dart PostgresDriver (from daravel)
 lib daravel_postgres.dart PostgresSslMode (from daravel)
-member PostgresApplication.withPostgres method () -> ApplicationBuilder
+member PostgresApplication.withPostgres method -> ApplicationBuilder
 type PostgresApplication extension on ApplicationBuilder

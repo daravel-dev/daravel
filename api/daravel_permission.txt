@@ -1,3 +1,76 @@
+ctor CreatePermissionTables.new const generative
+ctor GuardDoesNotMatch.new generative
+ctor GuardDoesNotMatch.new(0) required String
+ctor GuardDoesNotMatch.new(1) required String
+ctor Permission.new generative
+ctor PermissionAlreadyExists.new generative
+ctor PermissionAlreadyExists.new(0) required String
+ctor PermissionAlreadyExists.new(1) required String
+ctor PermissionAssignCommand.new generative
+ctor PermissionAssignCommand.new(0) required Application Function()
+ctor PermissionCacheResetCommand.new generative
+ctor PermissionCacheResetCommand.new(0) required Application Function()
+ctor PermissionConfig.fromEnv factory
+ctor PermissionConfig.fromEnv(0) required Env
+ctor PermissionConfig.new const generative
+ctor PermissionConfig.new(cacheTtl:) optional Duration = const Duration(minutes: 5)
+ctor PermissionConfig.new(displayPermissionInException:) optional bool = false
+ctor PermissionConfig.new(displayRoleInException:) optional bool = false
+ctor PermissionConfig.new(guard:) optional String = 'web'
+ctor PermissionConfig.new(guardCheck:) optional bool = true
+ctor PermissionConfig.new(superAdminRole:) optional String?
+ctor PermissionConfig.new(wildcard:) optional bool = false
+ctor PermissionCreatePermissionCommand.new generative
+ctor PermissionCreatePermissionCommand.new(0) required Application Function()
+ctor PermissionCreateRoleCommand.new generative
+ctor PermissionCreateRoleCommand.new(0) required Application Function()
+ctor PermissionDoesNotExist.named generative
+ctor PermissionDoesNotExist.named(0) required String
+ctor PermissionDoesNotExist.named(1) required String
+ctor PermissionDoesNotExist.withId generative
+ctor PermissionDoesNotExist.withId(0) required Object
+ctor PermissionDoesNotExist.withId(1) required String
+ctor PermissionMiddleware.new generative
+ctor PermissionMiddleware.new(0) required List<String>
+ctor PermissionRegistrar.new generative
+ctor PermissionRegistrar.new(0) required PermissionConfig
+ctor PermissionRegistrar.new(1) required CacheRepository Function()
+ctor PermissionRegistrar.new(versionCheck:) optional Duration = const Duration(seconds: 1)
+ctor PermissionRegistrar.new(wallClock:) optional DateTime Function()?
+ctor PermissionRevokeCommand.new generative
+ctor PermissionRevokeCommand.new(0) required Application Function()
+ctor PermissionShowCommand.new generative
+ctor PermissionShowCommand.new(0) required Application Function()
+ctor Role.new generative
+ctor RoleAlreadyExists.new generative
+ctor RoleAlreadyExists.new(0) required String
+ctor RoleAlreadyExists.new(1) required String
+ctor RoleDoesNotExist.named generative
+ctor RoleDoesNotExist.named(0) required String
+ctor RoleDoesNotExist.named(1) required String
+ctor RoleDoesNotExist.withId generative
+ctor RoleDoesNotExist.withId(0) required Object
+ctor RoleDoesNotExist.withId(1) required String
+ctor RoleMiddleware.new generative
+ctor RoleMiddleware.new(0) required List<String>
+ctor RoleOrPermissionMiddleware.new generative
+ctor RoleOrPermissionMiddleware.new(0) required List<String>
+ctor UnauthorizedException.forPermissions factory
+ctor UnauthorizedException.forPermissions(0) required List<String>
+ctor UnauthorizedException.forPermissions(display:) optional bool = false
+ctor UnauthorizedException.forRoles factory
+ctor UnauthorizedException.forRoles(0) required List<String>
+ctor UnauthorizedException.forRoles(display:) optional bool = false
+ctor UnauthorizedException.forRolesOrPermissions factory
+ctor UnauthorizedException.forRolesOrPermissions(0) required List<String>
+ctor UnauthorizedException.forRolesOrPermissions(display:) optional bool = false
+ctor UnauthorizedException.missingTraitHasRoles factory
+ctor UnauthorizedException.missingTraitHasRoles(0) required Object
+ctor UnauthorizedException.new const generative
+ctor UnauthorizedException.new(0) required String
+ctor UnauthorizedException.new(requiredPermissions:) optional List<String> = const []
+ctor UnauthorizedException.new(requiredRoles:) optional List<String> = const []
+ctor UnauthorizedException.notLoggedIn factory
 lib commands.dart PermissionAssignCommand
 lib commands.dart PermissionCacheResetCommand
 lib commands.dart PermissionCreatePermissionCommand
@@ -24,136 +97,179 @@ lib daravel_permission.dart RoleOrPermissionMiddleware
 lib daravel_permission.dart UnauthorizedException
 lib daravel_permission.dart permissionGateHook
 lib daravel_permission.dart wildcardImplies
-member CreatePermissionTables.down method (SchemaBuilder schema) -> Future<void>
+member CreatePermissionTables.down method -> Future<void>
+member CreatePermissionTables.down(0) required SchemaBuilder
 member CreatePermissionTables.name getter -> String
-member CreatePermissionTables.new const constructor ()
-member CreatePermissionTables.up method (SchemaBuilder schema) -> Future<void>
-member GuardDoesNotMatch.new constructor (String given, String expected)
-member HasRoles.assignRole method (Object roles) -> Future<void>
-member HasRoles.checkPermissionTo method (String permission, {String? guard}) -> Future<bool>
-member HasRoles.getAllPermissions method ({String? guard}) -> Future<List<String>>
-member HasRoles.getPermissionNames method ({String? guard}) -> Future<List<String>>
-member HasRoles.getRoleNames method ({String? guard}) -> Future<List<String>>
-member HasRoles.givePermissionTo method (Object permissions) -> Future<void>
+member CreatePermissionTables.up method -> Future<void>
+member CreatePermissionTables.up(0) required SchemaBuilder
+member HasRoles.assignRole method -> Future<void>
+member HasRoles.assignRole(0) required Object
+member HasRoles.checkPermissionTo method -> Future<bool>
+member HasRoles.checkPermissionTo(0) required String
+member HasRoles.checkPermissionTo(guard:) optional String?
+member HasRoles.getAllPermissions method -> Future<List<String>>
+member HasRoles.getAllPermissions(guard:) optional String?
+member HasRoles.getPermissionNames method -> Future<List<String>>
+member HasRoles.getPermissionNames(guard:) optional String?
+member HasRoles.getRoleNames method -> Future<List<String>>
+member HasRoles.getRoleNames(guard:) optional String?
+member HasRoles.givePermissionTo method -> Future<void>
+member HasRoles.givePermissionTo(0) required Object
 member HasRoles.guardName getter -> String
-member HasRoles.hasAllPermissions method (List<String> permissions) -> Future<bool>
-member HasRoles.hasAllRoles method (Object roles, {String? guard}) -> Future<bool>
-member HasRoles.hasAnyPermission method (List<String> permissions) -> Future<bool>
-member HasRoles.hasAnyRole method (Object roles, {String? guard}) -> Future<bool>
-member HasRoles.hasDirectPermission method (String permission) -> Future<bool>
-member HasRoles.hasExactRoles method (Object roles, {String? guard}) -> Future<bool>
-member HasRoles.hasPermissionTo method (String permission, {String? guard}) -> Future<bool>
-member HasRoles.hasRole method (Object roles, {String? guard}) -> Future<bool>
-member HasRoles.removeRole method (Object roles) -> Future<void>
-member HasRoles.revokePermissionTo method (Object permissions) -> Future<void>
-member HasRoles.syncPermissions method (Object permissions) -> Future<void>
-member HasRoles.syncRoles method (Object roles) -> Future<void>
-member Permission.create static method (String name, {String? guard}) -> Future<Permission>
+member HasRoles.hasAllPermissions method -> Future<bool>
+member HasRoles.hasAllPermissions(0) required List<String>
+member HasRoles.hasAllRoles method -> Future<bool>
+member HasRoles.hasAllRoles(0) required Object
+member HasRoles.hasAllRoles(guard:) optional String?
+member HasRoles.hasAnyPermission method -> Future<bool>
+member HasRoles.hasAnyPermission(0) required List<String>
+member HasRoles.hasAnyRole method -> Future<bool>
+member HasRoles.hasAnyRole(0) required Object
+member HasRoles.hasAnyRole(guard:) optional String?
+member HasRoles.hasDirectPermission method -> Future<bool>
+member HasRoles.hasDirectPermission(0) required String
+member HasRoles.hasExactRoles method -> Future<bool>
+member HasRoles.hasExactRoles(0) required Object
+member HasRoles.hasExactRoles(guard:) optional String?
+member HasRoles.hasPermissionTo method -> Future<bool>
+member HasRoles.hasPermissionTo(0) required String
+member HasRoles.hasPermissionTo(guard:) optional String?
+member HasRoles.hasRole method -> Future<bool>
+member HasRoles.hasRole(0) required Object
+member HasRoles.hasRole(guard:) optional String?
+member HasRoles.removeRole method -> Future<void>
+member HasRoles.removeRole(0) required Object
+member HasRoles.revokePermissionTo method -> Future<void>
+member HasRoles.revokePermissionTo(0) required Object
+member HasRoles.syncPermissions method -> Future<void>
+member HasRoles.syncPermissions(0) required Object
+member HasRoles.syncRoles method -> Future<void>
+member HasRoles.syncRoles(0) required Object
+member Permission.create static method -> Future<Permission>
+member Permission.create(0) required String
+member Permission.create(guard:) optional String?
 member Permission.definition field static final ModelDefinition<Permission>
-member Permission.delete method () -> Future<bool>
-member Permission.findByName static method (String name, {String? guard}) -> Future<Permission>
-member Permission.findOrCreate static method (String name, {String? guard}) -> Future<Permission>
+member Permission.delete method -> Future<bool>
+member Permission.findByName static method -> Future<Permission>
+member Permission.findByName(0) required String
+member Permission.findByName(guard:) optional String?
+member Permission.findOrCreate static method -> Future<Permission>
+member Permission.findOrCreate(0) required String
+member Permission.findOrCreate(guard:) optional String?
 member Permission.guardName getter -> String
 member Permission.id getter -> int
 member Permission.modelDefinition getter -> ModelDefinition<Permission>
 member Permission.name getter -> String
-member Permission.new constructor ()
-member Permission.query static method () -> ModelQuery<Permission>
-member Permission.resolve static method (Object permissions, String guard) -> Future<List<Permission>>
-member PermissionAlreadyExists.new constructor (String name, String guard)
-member PermissionApplicationBuilder.withPermissions method () -> ApplicationBuilder
-member PermissionAssignCommand.apply method (String type, Object id, Role role) -> Future<void>
+member Permission.query static method -> ModelQuery<Permission>
+member Permission.resolve static method -> Future<List<Permission>>
+member Permission.resolve(0) required Object
+member Permission.resolve(1) required String
+member PermissionApplicationBuilder.withPermissions method -> ApplicationBuilder
+member PermissionAssignCommand.apply method -> Future<void>
+member PermissionAssignCommand.apply(0) required String
+member PermissionAssignCommand.apply(1) required Object
+member PermissionAssignCommand.apply(2) required Role
 member PermissionAssignCommand.description getter -> String
 member PermissionAssignCommand.name getter -> String
-member PermissionAssignCommand.new constructor (Application Function() createApp)
-member PermissionAssignCommand.run method () -> Future<int>
+member PermissionAssignCommand.run method -> Future<int>
 member PermissionCacheResetCommand.description getter -> String
 member PermissionCacheResetCommand.name getter -> String
-member PermissionCacheResetCommand.new constructor (Application Function() createApp)
-member PermissionCacheResetCommand.run method () -> Future<int>
+member PermissionCacheResetCommand.run method -> Future<int>
 member PermissionConfig.cacheTtl field final Duration
 member PermissionConfig.displayPermissionInException field final bool
 member PermissionConfig.displayRoleInException field final bool
-member PermissionConfig.fromEnv factory constructor (Env env)
 member PermissionConfig.guard field final String
 member PermissionConfig.guardCheck field final bool
 member PermissionConfig.key getter -> String
-member PermissionConfig.new const constructor ({String guard = 'web', Duration cacheTtl = const Duration(minutes: 5), bool wildcard = false, String? superAdminRole, bool displayRoleInException = false, bool displayPermissionInException = false, bool guardCheck = true})
 member PermissionConfig.superAdminRole field final String?
-member PermissionConfig.toMap method () -> Map<String, Object?>
+member PermissionConfig.toMap method -> Map<String, Object?>
 member PermissionConfig.wildcard field final bool
 member PermissionCreatePermissionCommand.description getter -> String
 member PermissionCreatePermissionCommand.name getter -> String
-member PermissionCreatePermissionCommand.new constructor (Application Function() createApp)
-member PermissionCreatePermissionCommand.run method () -> Future<int>
+member PermissionCreatePermissionCommand.run method -> Future<int>
 member PermissionCreateRoleCommand.description getter -> String
 member PermissionCreateRoleCommand.name getter -> String
-member PermissionCreateRoleCommand.new constructor (Application Function() createApp)
-member PermissionCreateRoleCommand.run method () -> Future<int>
-member PermissionDoesNotExist.named constructor (String name, String guard)
-member PermissionDoesNotExist.withId constructor (Object id, String guard)
-member PermissionMiddleware.handle method (Request request, Future<Response> Function(Request) next) -> Future<Response>
-member PermissionMiddleware.new constructor (List<String> params)
-member PermissionRegistrar.accessOf method (String type, Object id, String guard) -> Future<({Set<String> permissions, Set<String> roles})>
+member PermissionCreateRoleCommand.run method -> Future<int>
+member PermissionMiddleware.handle method -> Future<Response>
+member PermissionMiddleware.handle(0) required Request
+member PermissionMiddleware.handle(1) required Future<Response> Function(Request)
+member PermissionRegistrar.accessOf method -> Future<({Set<String> permissions, Set<String> roles})>
+member PermissionRegistrar.accessOf(0) required String
+member PermissionRegistrar.accessOf(1) required Object
+member PermissionRegistrar.accessOf(2) required String
 member PermissionRegistrar.cachedModels getter -> int
-member PermissionRegistrar.checkGuard method () -> Future<void>
-member PermissionRegistrar.close method () -> Future<void>
+member PermissionRegistrar.checkGuard method -> Future<void>
+member PermissionRegistrar.close method -> Future<void>
 member PermissionRegistrar.config field final PermissionConfig
 member PermissionRegistrar.current static getter -> PermissionRegistrar
-member PermissionRegistrar.forgetCachedPermissions method () -> Future<void>
-member PermissionRegistrar.implies static method (Iterable<String> granted, String permission) -> bool
+member PermissionRegistrar.forgetCachedPermissions method -> Future<void>
+member PermissionRegistrar.implies static method -> bool
+member PermissionRegistrar.implies(0) required Iterable<String>
+member PermissionRegistrar.implies(1) required String
 member PermissionRegistrar.invalidationChannel field static const String
-member PermissionRegistrar.listen method (Broadcaster broadcaster) -> Future<void>
+member PermissionRegistrar.listen method -> Future<void>
+member PermissionRegistrar.listen(0) required Broadcaster
 member PermissionRegistrar.maxCachedModels field static const int
 member PermissionRegistrar.maxGuardsNamed field static const int
-member PermissionRegistrar.new constructor (PermissionConfig config, CacheRepository Function() _shared, {Duration versionCheck = const Duration(seconds: 1), DateTime Function()? wallClock})
-member PermissionRegistrar.permissionNames method (String guard) -> Future<Set<String>>
-member PermissionRegistrar.startGuardCheck method (String guard) -> void
+member PermissionRegistrar.permissionNames method -> Future<Set<String>>
+member PermissionRegistrar.permissionNames(0) required String
+member PermissionRegistrar.startGuardCheck method -> void
+member PermissionRegistrar.startGuardCheck(0) required String
 member PermissionRegistrar.versionCheck field final Duration
-member PermissionRevokeCommand.apply method (String type, Object id, Role role) -> Future<void>
+member PermissionRevokeCommand.apply method -> Future<void>
+member PermissionRevokeCommand.apply(0) required String
+member PermissionRevokeCommand.apply(1) required Object
+member PermissionRevokeCommand.apply(2) required Role
 member PermissionRevokeCommand.description getter -> String
 member PermissionRevokeCommand.name getter -> String
-member PermissionRevokeCommand.new constructor (Application Function() createApp)
-member PermissionRevokeCommand.run method () -> Future<int>
+member PermissionRevokeCommand.run method -> Future<int>
 member PermissionShowCommand.description getter -> String
 member PermissionShowCommand.name getter -> String
-member PermissionShowCommand.new constructor (Application Function() createApp)
-member PermissionShowCommand.run method () -> Future<int>
-member Role.create static method (String name, {String? guard}) -> Future<Role>
+member PermissionShowCommand.run method -> Future<int>
+member Role.create static method -> Future<Role>
+member Role.create(0) required String
+member Role.create(guard:) optional String?
 member Role.definition field static final ModelDefinition<Role>
-member Role.delete method () -> Future<bool>
-member Role.findById static method (int id, {String? guard}) -> Future<Role>
-member Role.findByName static method (String name, {String? guard}) -> Future<Role>
-member Role.findOrCreate static method (String name, {String? guard}) -> Future<Role>
-member Role.givePermissionTo method (Object permissions) -> Future<void>
+member Role.delete method -> Future<bool>
+member Role.findById static method -> Future<Role>
+member Role.findById(0) required int
+member Role.findById(guard:) optional String?
+member Role.findByName static method -> Future<Role>
+member Role.findByName(0) required String
+member Role.findByName(guard:) optional String?
+member Role.findOrCreate static method -> Future<Role>
+member Role.findOrCreate(0) required String
+member Role.findOrCreate(guard:) optional String?
+member Role.givePermissionTo method -> Future<void>
+member Role.givePermissionTo(0) required Object
 member Role.guardName getter -> String
-member Role.hasPermissionTo method (String permission) -> Future<bool>
+member Role.hasPermissionTo method -> Future<bool>
+member Role.hasPermissionTo(0) required String
 member Role.id getter -> int
 member Role.modelDefinition getter -> ModelDefinition<Role>
 member Role.name getter -> String
-member Role.new constructor ()
-member Role.permissionNames method () -> Future<List<String>>
-member Role.query static method () -> ModelQuery<Role>
-member Role.revokePermissionTo method (Object permissions) -> Future<void>
-member Role.syncPermissions method (Object permissions) -> Future<void>
-member RoleAlreadyExists.new constructor (String name, String guard)
-member RoleDoesNotExist.named constructor (String name, String guard)
-member RoleDoesNotExist.withId constructor (Object id, String guard)
-member RoleMiddleware.handle method (Request request, Future<Response> Function(Request) next) -> Future<Response>
-member RoleMiddleware.new constructor (List<String> params)
-member RoleOrPermissionMiddleware.handle method (Request request, Future<Response> Function(Request) next) -> Future<Response>
-member RoleOrPermissionMiddleware.new constructor (List<String> params)
-member UnauthorizedException.forPermissions factory constructor (List<String> permissions, {bool display = false})
-member UnauthorizedException.forRoles factory constructor (List<String> roles, {bool display = false})
-member UnauthorizedException.forRolesOrPermissions factory constructor (List<String> rolesOrPermissions, {bool display = false})
-member UnauthorizedException.missingTraitHasRoles factory constructor (Object user)
-member UnauthorizedException.new const constructor (String message, {List<String> requiredRoles = const [], List<String> requiredPermissions = const []})
-member UnauthorizedException.notLoggedIn factory constructor ()
+member Role.permissionNames method -> Future<List<String>>
+member Role.query static method -> ModelQuery<Role>
+member Role.revokePermissionTo method -> Future<void>
+member Role.revokePermissionTo(0) required Object
+member Role.syncPermissions method -> Future<void>
+member Role.syncPermissions(0) required Object
+member RoleMiddleware.handle method -> Future<Response>
+member RoleMiddleware.handle(0) required Request
+member RoleMiddleware.handle(1) required Future<Response> Function(Request)
+member RoleOrPermissionMiddleware.handle method -> Future<Response>
+member RoleOrPermissionMiddleware.handle(0) required Request
+member RoleOrPermissionMiddleware.handle(1) required Future<Response> Function(Request)
 member UnauthorizedException.requiredPermissions field final List<String>
 member UnauthorizedException.requiredRoles field final List<String>
 top permissionCommands const List<Command<int> Function(Application Function())>
-top permissionGateHook function (Authenticatable? user, String ability, List<Object?> args) -> Future<Object?>
-top wildcardImplies function (Iterable<String> granted, String required) -> bool
+top permissionGateHook function -> Future<Object?>
+top permissionGateHook(0) required Authenticatable?
+top permissionGateHook(1) required String
+top permissionGateHook(2) required List<Object?>
+top wildcardImplies function -> bool
+top wildcardImplies(0) required Iterable<String>
+top wildcardImplies(1) required String
 type Access typedef ({Set<String> permissions, Set<String> roles})
 type CreatePermissionTables final class extends Migration
 type GuardDoesNotMatch final class extends DaravelException
@@ -161,7 +277,7 @@ type HasRoles base mixin on Model
 type Permission final class extends Model
 type PermissionAlreadyExists final class extends DaravelException
 type PermissionApplicationBuilder extension on ApplicationBuilder
-type PermissionAssignCommand final class extends _AssignmentCommand
+type PermissionAssignCommand final class extends DaravelCommand
 type PermissionCacheResetCommand final class extends DaravelCommand
 type PermissionConfig final class implements ConfigSection
 type PermissionCreatePermissionCommand final class extends DaravelCommand
@@ -169,7 +285,7 @@ type PermissionCreateRoleCommand final class extends DaravelCommand
 type PermissionDoesNotExist final class extends DaravelException
 type PermissionMiddleware final class implements Middleware
 type PermissionRegistrar final class
-type PermissionRevokeCommand final class extends _AssignmentCommand
+type PermissionRevokeCommand final class extends DaravelCommand
 type PermissionShowCommand final class extends DaravelCommand
 type Role final class extends Model
 type RoleAlreadyExists final class extends DaravelException
