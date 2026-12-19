@@ -1,4 +1,4 @@
-<!-- source: deployment.md sha256:a50cd6213460 -->
+<!-- source: deployment.md sha256:46d123887201 -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -903,11 +903,11 @@ job (`database`, `redis`), job yang dikirim ke queue di luar daftar itu
 (`.onQueue('reports')`) menunggu sampai ada worker yang mengambil job dari
 queue itu, tanpa peringatan apa pun: sebut setiap queue yang dipakai
 aplikasi. Untuk menjalankan beberapa job sekaligus, atau satu worker per
-queue, tanamkan Horizon (`serve --embed-worker=horizon`) dengan rencana
-supervisor yang menyebut queue-queue itu dan menjalankan lebih dari satu
-worker secara keseluruhan (`maxProcesses` menghitung worker sebuah rencana
-dan default-nya 1, lihat [Horizon](horizon.md)), atau jalankan proses
-`queue:work` sendiri.
+queue, tanamkan Horizon (`serve --embed-worker=horizon`) dengan plan
+supervisor yang menyebut queue-queue itu dan mengizinkan lebih dari satu
+worker secara keseluruhan (`maxProcesses` menentukan jumlah maksimum worker
+per plan dan default-nya 1, lihat [Horizon](horizon.md)), atau jalankan
+proses worker sendiri (`queue:work --queue=reports`).
 
 ## Google Cloud Run
 

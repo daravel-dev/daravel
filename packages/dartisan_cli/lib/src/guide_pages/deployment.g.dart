@@ -849,9 +849,9 @@ holds jobs (`database`, `redis`), a job sent to a queue outside that list
 nothing warns about it: list every queue the application dispatches to.
 For several jobs at once, or a worker per queue, embed Horizon
 (`serve --embed-worker=horizon`) with supervisor plans that name those
-queues and run more than one worker in all (`maxProcesses` counts a plan's
-workers and defaults to 1, see [Horizon](horizon.md)), or run `queue:work`
-processes of their own.
+queues and allow more than one worker in all (`maxProcesses` caps a plan's
+worker count and defaults to 1, see [Horizon](horizon.md)), or run worker
+processes of their own (`queue:work --queue=reports`).
 
 ## Google Cloud Run
 
