@@ -62,18 +62,24 @@ packages (`db:install`, `redis:install`) too.
 ### Upgrading
 
 `dartisan upgrade` moves a project to the latest release on pub.dev: it
-sets every Daravel package in `pubspec.yaml` (`daravel`, `dartisan_cli`,
-`daravel_test`, `daravel_lints` and the driver packages) to `^<version>`,
+moves every Daravel package in `pubspec.yaml` (`daravel`, `dartisan_cli`,
+`daravel_test`, `daravel_lints` and the driver packages) to that version,
 runs `dart pub upgrade`, and activates the same version of the global
-`dartisan`. Packages from git or a path, and `dependency_overrides`, are
-left as they are.
+`dartisan`. A caret or a range becomes `^<version>`; a package pinned to
+an exact version (`daravel: 1.28.2`) stays pinned, to `<version>`, so a
+project that keeps `pubspec.lock` out of git deploys the version it
+tested. Packages from git or a path and constraints shared through a YAML
+alias or written as a block scalar are left as they are and named; a
+package without a constraint and `dependency_overrides` are left as they
+are.
 
 A release reaches pub.dev package by package. Before it writes anything,
 `upgrade` asks pub.dev for each package it would move (and `dartisan_cli`
 unless `--no-global`) at the target version; when one is not there yet, it
-names it and changes nothing, so try again a little later (or take only the
-core with `dart pub upgrade daravel`). When `dart pub upgrade` fails,
-`pubspec.yaml` and `pubspec.lock` are put back as they were.
+names it and changes nothing, so try again a little later (or take what
+pub.dev has now, within the project's constraints, with
+`dart pub upgrade daravel`). When `dart pub upgrade` fails, `pubspec.yaml`
+and `pubspec.lock` are put back as they were.
 
 ```bash
 dartisan upgrade --check        # installed and latest version, nothing changes
