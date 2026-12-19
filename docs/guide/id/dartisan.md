@@ -1,4 +1,4 @@
-<!-- source: dartisan.md sha256:b3c760e0bef8 -->
+<!-- source: dartisan.md sha256:a308e0ce6c6e -->
 # dartisan
 
 `dartisan` adalah `artisan`-nya Daravel. Pasang sekali, lalu pakai di proyek
@@ -238,11 +238,13 @@ dart build cli -t bin/dartisan.dart -o build/mcp
 claude mcp add daravel --scope local -- "<project>/build/mcp/bundle/bin/dartisan.exe" mcp:serve
 ```
 
-Binary menjawab apa yang dikompilasi ke dalamnya: bangun ulang setelah
-dependency, route, atau model berubah. `dart build cli` menghapus folder
-keluarannya lebih dulu, yang ditolak Windows selama client masih
-menjalankan binary itu, jadi hentikan client-nya dulu (atau bangun ke
-folder baru dan daftarkan folder itu).
+Binary melaporkan route dan model yang ada saat ia di-build: build ulang
+setelah dependency, route, atau model berubah. `dart build cli` menghapus
+folder keluarannya lebih dulu, yang ditolak Windows selama client masih
+menjalankan binary itu, jadi hentikan client-nya dulu, atau build ke folder
+baru dan daftarkan binary di folder itu. Satu nama hanya bisa didaftarkan
+sekali: jalankan `claude mcp remove daravel --scope local` sebelum
+mendaftarkannya lagi.
 
 Entri `.mcp.json`, yang juga dibaca client MCP lain:
 

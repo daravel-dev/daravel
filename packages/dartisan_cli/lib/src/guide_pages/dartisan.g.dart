@@ -235,10 +235,12 @@ dart build cli -t bin/dartisan.dart -o build/mcp
 claude mcp add daravel --scope local -- "<project>/build/mcp/bundle/bin/dartisan.exe" mcp:serve
 ```
 
-The binary answers what was compiled into it: build it again after a
-dependency, route or model changes. `dart build cli` deletes its output
-folder first, which Windows refuses while a client still runs the binary,
-so stop the clients (or build into a new folder and register that) first.
+The binary reports the routes and models it was built with: build it again
+after a dependency, route or model changes. `dart build cli` deletes its
+output folder first, which Windows refuses while a client still runs the
+binary, so stop the clients first, or build into a new folder and register
+the binary there. A name can be registered once: run
+`claude mcp remove daravel --scope local` before registering it again.
 
 The `.mcp.json` entry, which other MCP clients read too:
 

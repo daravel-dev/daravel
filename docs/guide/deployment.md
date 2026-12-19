@@ -839,12 +839,14 @@ separately) and scale queue workers on their own.
 
 The embedded queue worker is one worker: it runs one job at a time, from
 the queues `SERVER_EMBED_QUEUES` lists (`high,default,emails`), first queue
-first. A job sent to a queue that is not in that list (`.onQueue('emails')`
-with `SERVER_EMBED_QUEUES` unset) stays in the `jobs` table until some
-worker takes that queue, and nothing warns about it: list every queue the
-application dispatches to. For jobs side by side, or a worker per queue,
-embed Horizon instead (`serve --embed-worker=horizon`, see
-[Horizon](horizon.md)) or run `queue:work` processes of their own.
+first, or from the connection's default queue alone when it is unset. A
+job sent to a queue outside that list (`.onQueue('emails')`) stays queued
+until some worker takes that queue, and nothing warns about it: list every
+queue the application dispatches to. For jobs side by side, or a worker per
+queue, embed Horizon (`serve --embed-worker=horizon`) with supervisors that
+name those queues and allow more than one process (a `SupervisorPlan`
+defaults to the `default` queue and one process, see
+[Horizon](horizon.md)), or run `queue:work` processes of their own.
 
 ## Google Cloud Run
 
