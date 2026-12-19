@@ -13,8 +13,6 @@ match Laravel more closely.
 
 ## Unreleased
 
-A patch: fixes only, and no new public name. Upgrade an application whose service providers start a timer or a stream subscription at boot: an uncaught error from one ended the worker that served (an isolate of `APP_ISOLATES`, a process of `APP_PROCESSES`, or the single one), with its requests in flight, and counted against the crash limit; it is now logged and counted in `http_server_uncaught_errors_total`, and the worker goes on serving. An error while boot still runs still fails the start. `dartisan upgrade` keeps an exact pin exact again (`daravel: 1.28.2` becomes `daravel: 1.29.1`, not `^1.29.1`); a project that pins exactly and was upgraded with the `dartisan upgrade` of 1.29.0 has a caret in `pubspec.yaml` now, so check it. The deployment guide says which queues the embedded queue worker takes, and the dartisan guide how to serve `mcp:serve` on Windows without the slow start of `dart run`.
-
 ### Added
 
 ### Changed
@@ -22,6 +20,18 @@ A patch: fixes only, and no new public name. Upgrade an application whose servic
 **Upgrading can change what an application sees:**
 
 ### Fixed
+
+## 1.29.1
+
+A patch: fixes only, and no new public name. Upgrade an application whose service providers start a timer or a stream subscription at boot: an uncaught error from one ended the worker that served (an isolate of `APP_ISOLATES`, a process of `APP_PROCESSES`, or the single one), with its requests in flight, and counted against the crash limit; it is now logged and counted in `http_server_uncaught_errors_total`, and the worker goes on serving. An error while boot still runs still fails the start. `dartisan upgrade` keeps an exact pin exact again (`daravel: 1.28.2` becomes `daravel: 1.29.1`, not `^1.29.1`); a project that pins exactly and was upgraded with the `dartisan upgrade` of 1.29.0 has a caret in `pubspec.yaml` now, so check it. The deployment guide says which queues the embedded queue worker takes, and the dartisan guide how to serve `mcp:serve` on Windows without the slow start of `dart run`.
+
+### Fixed
+
+- Deployment guide: the embedded queue worker runs one job at a time from the queues `SERVER_EMBED_QUEUES` lists, first queue first (`QUEUE_DEFAULT` alone when it is not set), and on the database and Redis queues a job sent to another queue waits without a warning; embedded Horizon with plans that name those queues and run more than one worker, or `queue:work` processes, run several jobs at once (#453, #493).
+- dartisan guide: on Windows, register a CLI built once with `dart build cli` for `mcp:serve`, since `dart run` can take longer to start than MCP clients wait (#455).
+- `dartisan upgrade` keeps an exact pin exact: a constraint that pub reads as one version (`daravel: 1.28.2`, also `>=1.28.2 <=1.28.2`) becomes `daravel: 1.29.0`, not `^1.29.0`, so a project that keeps `pubspec.lock` out of git still deploys the version it tested; a caret or a range still becomes `^<version>`, the output names the pinned packages apart, and what it cannot change (git, a path, an alias, a block scalar) is still left as it is and named (#829).
+- `dartisan upgrade` writes a quoted constraint back inside its quotes, so text right after the closing quote (`"1.28.2"#pin`) no longer becomes part of the version.
+- An uncaught error of a timer or stream subscription that a service provider started at boot no longer ends the worker that serves (an isolate of `APP_ISOLATES`, a process of `APP_PROCESSES`, or the single one): it is logged and counted in `http_server_uncaught_errors_total` as the server's own uncaught errors are, and the worker goes on serving. One while boot still runs still fails the start, and an `OutOfMemoryError` or a `StackOverflowError` still ends the worker (#443).
 
 ## 1.29.0
 
