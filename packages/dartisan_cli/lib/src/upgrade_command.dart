@@ -8,6 +8,7 @@ import 'package:daravel/daravel.dart' show Env, ServeOptions;
 import 'generator.dart' show ProjectPaths;
 
 import 'package:path/path.dart' as p;
+import 'package:pub_semver/pub_semver.dart';
 import 'package:yaml/yaml.dart';
 
 import 'project_commands.dart' show dartExecutable;
@@ -126,25 +127,40 @@ typedef ConstraintRewrite = ({
 });
 
 /// Sets the hosted constraint of every Daravel package in `dependencies`
-/// and `dev_dependencies` to `^version`, whether it is written on one line
-/// or as a map with `version:` (inline or over several lines). It reads
-/// the YAML and replaces only the text of each constraint, so comments,
-/// quoting elsewhere and line endings stay as they were. What it cannot
+/// and `dev_dependencies` to [version], whether it is written on one line
+/// or as a map with `version:` (inline or over several lines). It keeps
+/// the kind of constraint: one that pub reads as a single version
+/// (`1.28.1`, also `>=1.28.1 <=1.28.1`) becomes `version`, anything else
+/// (a caret, a range, `any`) becomes `^version`. It reads the YAML and replaces only
+/// the text of each constraint, inside its quotes when it has them, so
+/// comments, quoting and line endings stay as they were. What it cannot
 /// change safely is listed in `local` and left alone: a package from
 /// `git:`, `path:` or an SDK, a node shared through an anchor and an
 /// alias, a block scalar, and `dependency_overrides`. A package without a
 /// constraint (`daravel:`) keeps none, and a pubspec that is not valid
 /// YAML comes back as it was.
-ConstraintRewrite rewriteConstraints(String pubspec, String version) {
+ConstraintRewrite rewriteConstraints(String pubspec, String version) =>
+    _rewriteConstraints(pubspec, version).rewrite;
+
+/// [rewriteConstraints], with, for each entry of `updated`, whether pub
+/// reads its constraint as one version, so that it stays pinned.
+({ConstraintRewrite rewrite, List<bool> pinned}) _rewriteConstraints(
+  String pubspec,
+  String version,
+) {
   final updated = <String>[];
   final local = <String>[];
+  final pinned = <bool>[];
   // A byte order mark is not part of the YAML: spans count from after it.
   final bom = pubspec.startsWith('\uFEFF') ? 1 : 0;
   final YamlNode root;
   try {
     root = loadYamlNode(pubspec.substring(bom));
   } on YamlException {
-    return (pubspec: pubspec, updated: updated, local: local);
+    return (
+      rewrite: (pubspec: pubspec, updated: updated, local: local),
+      pinned: pinned,
+    );
   }
   // A node reached twice is written once and shared through an alias:
   // changing its text would change every place that uses it.
@@ -166,7 +182,7 @@ ConstraintRewrite rewriteConstraints(String pubspec, String version) {
   }
 
   walk(root);
-  final edits = <({int start, int end})>[];
+  final edits = <({int start, int end, String text})>[];
   if (root is YamlMap) {
     for (final section in const ['dependencies', 'dev_dependencies']) {
       final dependencies = root.nodes[section];
@@ -207,20 +223,48 @@ ConstraintRewrite rewriteConstraints(String pubspec, String version) {
           local.add(name);
           continue;
         }
+        // An exact pin stays exact: an application that keeps pubspec.lock
+        // out of git relies on it to deploy the version it tested.
+        final exact = _isExactVersion('${constraint.value}');
+        // Inside the quotes: text right after a closing quote (`"1.2.3"#x`)
+        // stays outside the scalar.
+        final quote = switch (constraint.style) {
+          ScalarStyle.SINGLE_QUOTED => "'",
+          ScalarStyle.DOUBLE_QUOTED => '"',
+          _ => '',
+        };
         edits.add((
           start: bom + constraint.span.start.offset,
           end: bom + constraint.span.end.offset,
+          text: '$quote${exact ? version : '^$version'}$quote',
         ));
         updated.add(name);
+        pinned.add(exact);
       }
     }
   }
   edits.sort((a, b) => b.start.compareTo(a.start));
   var result = pubspec;
   for (final edit in edits) {
-    result = result.replaceRange(edit.start, edit.end, '^$version');
+    result = result.replaceRange(edit.start, edit.end, edit.text);
   }
-  return (pubspec: result, updated: updated, local: local);
+  return (
+    rewrite: (pubspec: result, updated: updated, local: local),
+    pinned: pinned,
+  );
+}
+
+/// Whether [constraint] allows one version only, as pub reads it
+/// (`1.28.1`, `1.29.0-rc.3`, `>=1.28.1 <=1.28.1`).
+bool _isExactVersion(String constraint) {
+  try {
+    return VersionConstraint.parse(constraint.trim()) is Version;
+  } on FormatException {
+    return false;
+  } on ArgumentError {
+    // A part too large to step past (`^9223372036854775807.0.0`).
+    return false;
+  }
 }
 
 /// The `daravel` version in `pubspec.lock`, or null.
@@ -311,7 +355,16 @@ final class UpgradeCommand extends Command<int> {
         originalBytes[2] == 0xBF;
     final original =
         '${bom ? '\uFEFF' : ''}${utf8.decode(bom ? originalBytes.sublist(3) : originalBytes)}';
-    final rewrite = rewriteConstraints(original, target);
+    final (:rewrite, :pinned) = _rewriteConstraints(original, target);
+    // A package can be in both sections: each name is said once a line.
+    final carets = {
+      for (var i = 0; i < pinned.length; i++)
+        if (!pinned[i]) rewrite.updated[i],
+    };
+    final exact = {
+      for (var i = 0; i < pinned.length; i++)
+        if (pinned[i]) rewrite.updated[i],
+    };
     if (rewrite.local.isNotEmpty) {
       stdout.writeln(
         'Not changed (git, a path, an alias or a block scalar): '
@@ -359,14 +412,23 @@ final class UpgradeCommand extends Command<int> {
       stderr.writeln(
         'Not on pub.dev at $target yet: ${missing.join(', ')}. A release '
         'reaches pub.dev package by package; try again later. Nothing '
-        'changed. `dart pub upgrade daravel` takes what is there now.',
+        'changed. `dart pub upgrade daravel` takes what is there now, within '
+        "the project's constraints.",
       );
       return 1;
     }
     final lockBytes = lock?.readAsBytesSync();
     if (rewrite.updated.isNotEmpty) {
       pubspecFile.writeAsStringSync(rewrite.pubspec);
-      stdout.writeln('pubspec.yaml: ${rewrite.updated.join(', ')} → ^$target');
+      if (carets.isNotEmpty) {
+        stdout.writeln('pubspec.yaml: ${carets.join(', ')} → ^$target');
+      }
+      if (exact.isNotEmpty) {
+        stdout.writeln(
+          'pubspec.yaml: ${exact.join(', ')} → $target '
+          '(pinned exactly, as before)',
+        );
+      }
     }
     if (argResults!['get'] as bool) {
       // Leave the project as it was, not half moved.
