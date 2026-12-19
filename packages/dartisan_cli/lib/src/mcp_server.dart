@@ -1595,6 +1595,17 @@ const Map<String, Object?> mcpDartRunServerEntry = {
 /// Where `mcp:install` writes [dartisanMcpLauncher] in a project.
 const String mcpLauncherPath = 'tool/dartisan_mcp.dart';
 
+/// Whether the `.mcp.json` entry [entry] is [known], whatever the order of
+/// its keys: compared as JSON, the form it has in the file.
+bool _sameEntry(Object? entry, Map<String, Object?> known) =>
+    entry is Map &&
+    entry.length == known.length &&
+    known.entries.every(
+      (e) =>
+          entry.containsKey(e.key) &&
+          jsonEncode(entry[e.key]) == jsonEncode(e.value),
+    );
+
 /// The entry for a DDEV project: its packages are resolved inside the web
 /// container, so the server runs there (`ddev dartisan`).
 const Map<String, Object?> mcpDdevServerEntry = {
@@ -1686,7 +1697,7 @@ List<String> installMcp(
   final outdated = [
     mcpDartRunServerEntry,
     if (ddev) mcpServerEntry,
-  ].any((old) => jsonEncode(existing) == jsonEncode(old));
+  ].any((old) => _sameEntry(existing, old));
   if (force || existing == null || outdated) {
     servers['daravel'] = entry;
     json['mcpServers'] = servers;
@@ -1809,6 +1820,7 @@ final class McpInstallCommand extends Command<int> {
           'The build failed; the launcher builds again on its first start '
           'and serves with `dart run` until a build succeeds.',
         );
+        return 1;
       }
     }
     return 0;
@@ -1828,9 +1840,11 @@ const String dartisanMcpLauncher = r"""
 // `dart run bin/dartisan.dart` compiles the whole CLI and runs the build
 // hooks on every start, which can take minutes (on Windows above all), past
 // an MCP client's connect timeout. This script builds bin/dartisan.dart with
-// `dart build cli` into .dart_tool/dartisan_mcp/ when the application's code
-// or pubspec.lock is newer than the last build, then starts that binary. It
-// imports dart:io only, so `dart` starts it in about a second.
+// `dart build cli` into .dart_tool/dartisan_mcp/ when pubspec.yaml,
+// pubspec.lock or a Dart file of the application changed since the last
+// build started, then starts that binary. It imports dart:io only, so `dart`
+// starts it in about a second. A path dependency outside the project is not
+// watched: after changing one, run `dart tool/dartisan_mcp.dart --build`.
 //
 //   dart tool/dartisan_mcp.dart            serve (build first when stale)
 //   dart tool/dartisan_mcp.dart --build    build only
@@ -1848,47 +1862,112 @@ const List<String> sources = [
   'routes',
 ];
 
+/// Written last into a build's directory, holding the time the build
+/// started (milliseconds since the epoch): a directory without it is a
+/// build that failed, was cut short or is still being written.
+const String completeMarker = '.complete';
+
+/// A complete build: its executable and when it started.
+typedef Build = ({File binary, DateTime started});
+
 Future<void> main(List<String> args) async {
   final root = File.fromUri(Platform.script).parent.parent.path;
   final builds = Directory('$root/.dart_tool/dartisan_mcp');
   final buildOnly = args.contains('--build');
-  var binary = latestBuild(builds);
-  if (buildOnly || binary == null || isStale(root, binary)) {
+  var latest = latestBuild(builds);
+  if (buildOnly || latest == null || isStale(root, latest.started)) {
     final built = await build(root, builds);
     if (buildOnly) {
       exit(built == null ? 1 : 0);
     }
     // Looked for again: a launcher that built meanwhile may have removed
     // the one seen before.
-    binary = built ?? latestBuild(builds);
-    if (built == null && binary != null) {
+    latest = built ?? latestBuild(builds);
+    if (built == null && latest != null) {
       stderr.writeln('[dartisan_mcp] build failed; serving the last build.');
     }
   }
   final serveArgs = ['mcp:serve', ...args.where((a) => a != '--build')];
-  final process = binary != null
-      ? await Process.start(
-          binary.path,
-          serveArgs,
-          workingDirectory: root,
-          mode: ProcessStartMode.inheritStdio,
-        )
-      : await Process.start(
-          Platform.resolvedExecutable,
-          ['run', 'bin/dartisan.dart', ...serveArgs],
-          workingDirectory: root,
-          mode: ProcessStartMode.inheritStdio,
-        );
-  if (!Platform.isWindows) {
-    for (final signal in [ProcessSignal.sigint, ProcessSignal.sigterm]) {
-      signal.watch().listen((_) => process.kill(signal));
-    }
+  if (latest == null) {
+    exit(await serveWithDartRun(root, serveArgs));
   }
+  final process = await Process.start(
+    latest.binary.path,
+    serveArgs,
+    workingDirectory: root,
+    mode: ProcessStartMode.inheritStdio,
+  );
+  forwardSignals(process);
   exit(await process.exitCode);
 }
 
-/// The executable of the newest complete build in [builds], if any.
-File? latestBuild(Directory builds) {
+/// Passes Ctrl+C (and on POSIX `SIGTERM`) on to the server. On Windows the
+/// server also ends when its client closes stdin.
+void forwardSignals(Process process) {
+  final signals = Platform.isWindows
+      ? [ProcessSignal.sigint]
+      : [ProcessSignal.sigint, ProcessSignal.sigterm];
+  for (final signal in signals) {
+    signal.watch().listen((_) => process.kill(signal));
+  }
+}
+
+/// Serves with `dart run` when no build ever succeeded. `dart run` writes
+/// its own progress to stdout before the server starts: until the first
+/// line that is a JSON-RPC message, stdout lines go to stderr.
+Future<int> serveWithDartRun(String root, List<String> serveArgs) async {
+  final process = await Process.start(Platform.resolvedExecutable, [
+    'run',
+    'bin/dartisan.dart',
+    ...serveArgs,
+  ], workingDirectory: root);
+  forwardSignals(process);
+  stdin.listen(process.stdin.add, onDone: process.stdin.close);
+  process.stderr.listen(stderr.add);
+  var passing = false;
+  final pending = <int>[];
+  final copied = process.stdout.forEach((chunk) {
+    if (passing) {
+      stdout.add(chunk);
+      return;
+    }
+    pending.addAll(chunk);
+    var end = pending.indexOf(10);
+    while (!passing && end >= 0) {
+      final line = pending.sublist(0, end + 1);
+      if (startsMessage(line)) {
+        passing = true;
+        stdout.add(pending);
+        pending.clear();
+      } else {
+        stderr.add(line);
+        pending.removeRange(0, end + 1);
+        end = pending.indexOf(10);
+      }
+    }
+  });
+  final code = await process.exitCode;
+  await copied;
+  if (pending.isNotEmpty) {
+    (passing ? stdout : stderr).add(pending);
+  }
+  await stdout.flush();
+  return code;
+}
+
+/// Whether [line] starts with `{` after white space: a JSON-RPC message.
+bool startsMessage(List<int> line) {
+  for (final byte in line) {
+    if (byte == 0x20 || byte == 0x09 || byte == 0x0d || byte == 0x0a) {
+      continue;
+    }
+    return byte == 0x7b;
+  }
+  return false;
+}
+
+/// The newest complete build in [builds], if any.
+Build? latestBuild(Directory builds) {
   if (!builds.existsSync()) {
     return null;
   }
@@ -1897,12 +1976,30 @@ File? latestBuild(Directory builds) {
       if (nameOf(dir).startsWith('build-')) nameOf(dir),
   ]..sort();
   for (final name in names.reversed) {
-    final binary = executableIn('${builds.path}/$name');
-    if (binary.existsSync()) {
-      return binary;
+    final found = completeBuild('${builds.path}/$name');
+    if (found != null) {
+      return found;
     }
   }
   return null;
+}
+
+/// The build in [output] when it is complete: its marker, written last,
+/// and its executable are there.
+Build? completeBuild(String output) {
+  final marker = File('$output/$completeMarker');
+  final binary = executableIn(output);
+  if (!marker.existsSync() || !binary.existsSync()) {
+    return null;
+  }
+  final started = int.tryParse(marker.readAsStringSync().trim());
+  if (started == null) {
+    return null;
+  }
+  return (
+    binary: binary,
+    started: DateTime.fromMillisecondsSinceEpoch(started),
+  );
 }
 
 /// The last segment of [dir]'s path, whatever its separators.
@@ -1913,13 +2010,14 @@ String nameOf(Directory dir) =>
 File executableIn(String output) =>
     File('$output/bundle/bin/dartisan${Platform.isWindows ? '.exe' : ''}');
 
-/// Whether a Dart source or pubspec.lock is newer than [binary].
-bool isStale(String root, File binary) {
-  final built = binary.lastModifiedSync();
-  bool newer(File file) => file.lastModifiedSync().isAfter(built);
+/// Whether pubspec.yaml, pubspec.lock or a Dart file of [sources] changed
+/// since a build that started at [started]: a file saved while it ran
+/// counts too.
+bool isStale(String root, DateTime started) {
+  bool changed(File file) => !file.lastModifiedSync().isBefore(started);
   for (final name in ['pubspec.lock', 'pubspec.yaml']) {
     final file = File('$root/$name');
-    if (file.existsSync() && newer(file)) {
+    if (file.existsSync() && changed(file)) {
       return true;
     }
   }
@@ -1928,28 +2026,29 @@ bool isStale(String root, File binary) {
     if (!dir.existsSync()) {
       continue;
     }
-    final changed = dir
+    final found = dir
         .listSync(recursive: true, followLinks: false)
         .whereType<File>()
-        .any((file) => file.path.endsWith('.dart') && newer(file));
-    if (changed) {
+        .any((file) => file.path.endsWith('.dart') && changed(file));
+    if (found) {
       return true;
     }
   }
   return false;
 }
 
-/// Builds bin/dartisan.dart into a new directory of [builds] and removes
-/// the older builds a running server does not hold; null when it fails.
-/// A newer one is left alone: another launcher may still be writing it.
-Future<File?> build(String root, Directory builds) async {
-  // The time first, so names sort as the builds started; the process
-  // after it, so two launchers in the same millisecond do not share one.
-  final time = DateTime.now().millisecondsSinceEpoch.toString().padLeft(
-    16,
-    '0',
-  );
-  final own = 'build-$time-$pid';
+/// Builds bin/dartisan.dart into a new directory of [builds]; null when it
+/// fails, and the directory is removed. A complete build removes the older
+/// complete builds a running server does not hold. An older directory
+/// without the marker is removed only once it is an hour old (a build that
+/// was cut short), and a newer one never: another launcher may still be
+/// writing it.
+Future<Build?> build(String root, Directory builds) async {
+  final started = DateTime.now();
+  // The time first, so names sort as the builds started; the process after
+  // it, so two launchers in the same millisecond do not share a directory.
+  final time = started.millisecondsSinceEpoch.toString().padLeft(16, '0');
+  final own = 'build-$time-${pid.toString().padLeft(10, '0')}';
   final output = '${builds.path}/$own';
   stderr.writeln('[dartisan_mcp] dart build cli -t bin/dartisan.dart ...');
   final process = await Process.start(Platform.resolvedExecutable, [
@@ -1964,20 +2063,36 @@ Future<File?> build(String root, Directory builds) async {
     process.stdout.forEach(stderr.add),
     process.stderr.forEach(stderr.add),
   ]);
-  final binary = executableIn(output);
-  if (await process.exitCode != 0 || !binary.existsSync()) {
+  final ok = await process.exitCode == 0 && executableIn(output).existsSync();
+  if (!ok) {
+    removeQuietly(Directory(output));
     return null;
   }
+  File('$output/$completeMarker')
+      .writeAsStringSync('${started.millisecondsSinceEpoch}');
+  final abandoned = started.subtract(const Duration(hours: 1));
   for (final dir in builds.listSync().whereType<Directory>()) {
     final name = nameOf(dir);
-    if (name.startsWith('build-') && name.compareTo(own) < 0) {
-      try {
-        dir.deleteSync(recursive: true);
-      } on FileSystemException {
-        // In use by a server that is still running; removed next time.
-      }
+    if (!name.startsWith('build-') || name.compareTo(own) >= 0) {
+      continue;
+    }
+    if (completeBuild(dir.path) != null ||
+        dir.statSync().modified.isBefore(abandoned)) {
+      removeQuietly(dir);
     }
   }
-  return binary;
+  return completeBuild(output);
+}
+
+/// Removes [dir], or leaves it for next time when it cannot: a running
+/// server holds its executable on Windows.
+void removeQuietly(Directory dir) {
+  try {
+    if (dir.existsSync()) {
+      dir.deleteSync(recursive: true);
+    }
+  } on FileSystemException {
+    // Removed by a later build.
+  }
 }
 """;

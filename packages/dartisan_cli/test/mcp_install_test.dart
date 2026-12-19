@@ -108,58 +108,224 @@ void main() {
     },
   );
 
+  /// A project whose bin/dartisan.dart is [main], resolved offline, with
+  /// the launcher; the directory of its builds.
+  Future<String> launcherProject(String main) async {
+    file(
+      'pubspec.yaml',
+    ).writeAsStringSync('name: launcher_build\nenvironment:\n  sdk: ^3.13.0\n');
+    file('bin/dartisan.dart')
+      ..parent.createSync(recursive: true)
+      ..writeAsStringSync(main);
+    installMcp(root.path);
+    final get = await Process.run(Platform.resolvedExecutable, [
+      'pub',
+      'get',
+      '--offline',
+    ], workingDirectory: root.path);
+    expect(get.exitCode, 0, reason: '${get.stdout}${get.stderr}');
+    return p.join(root.path, '.dart_tool', 'dartisan_mcp');
+  }
+
+  /// A build directory [name] under [builds] with an executable, and the
+  /// completion marker holding [started] when it is given.
+  Directory fakeBuild(String builds, String name, {DateTime? started}) {
+    final dir = Directory(p.join(builds, name));
+    File(
+        p.join(
+          dir.path,
+          'bundle',
+          'bin',
+          Platform.isWindows ? 'dartisan.exe' : 'dartisan',
+        ),
+      )
+      ..createSync(recursive: true)
+      ..writeAsStringSync('');
+    if (started != null) {
+      File(p.join(dir.path, '.complete'))
+          .writeAsStringSync('${started.millisecondsSinceEpoch}');
+    }
+    return dir;
+  }
+
+  const e2e = 'set DARAVEL_E2E=1 to run (dart build cli of a small script)';
+
   test(
-    'a build removes the older builds and keeps a newer one, which another '
-    'launcher may still be writing',
+    'a build marks itself complete; it removes the older complete builds '
+    'and cut-short ones an hour old, and keeps one still being written',
     timeout: const Timeout(Duration(minutes: 5)),
-    skip: Platform.environment['DARAVEL_E2E'] == '1'
-        ? false
-        : 'set DARAVEL_E2E=1 to run (dart build cli of a small script)',
+    skip: Platform.environment['DARAVEL_E2E'] == '1' ? false : e2e,
     () async {
-      file('pubspec.yaml').writeAsStringSync(
-        'name: launcher_build\nenvironment:\n  sdk: ^3.13.0\n',
+      final builds = await launcherProject('void main() {}\n');
+      final complete = fakeBuild(
+        builds,
+        'build-0000000000000001-0000000001',
+        started: DateTime(2020),
       );
-      file('bin/dartisan.dart')
-        ..parent.createSync(recursive: true)
-        ..writeAsStringSync('void main() {}\n');
-      installMcp(root.path);
-      final get = await Process.run(Platform.resolvedExecutable, [
-        'pub',
-        'get',
-        '--offline',
-      ], workingDirectory: root.path);
-      expect(get.exitCode, 0, reason: '${get.stdout}${get.stderr}');
-      final builds = p.join(root.path, '.dart_tool', 'dartisan_mcp');
-      final older = Directory(p.join(builds, 'build-0000000000000001'))
-        ..createSync(recursive: true);
-      // Named after every stamp of this one: a build a launcher started
-      // later, still being written.
+      // Older and without the marker: a build another launcher started
+      // earlier and still writes.
+      final writing = fakeBuild(builds, 'build-0000000000000002-0000000001');
+      final cutShort = fakeBuild(builds, 'build-0000000000000003-0000000001');
+      if (!Platform.isWindows) {
+        final touch = await Process.run('touch', [
+          '-d',
+          '2 hours ago',
+          cutShort.path,
+        ]);
+        expect(touch.exitCode, 0, reason: '${touch.stderr}');
+      }
+      // Named after every stamp of this one: started later.
       final newer = Directory(p.join(builds, 'build-9999999999999999'))
         ..createSync(recursive: true);
+      final before = DateTime.now();
       final run = await Process.run(Platform.resolvedExecutable, [
         mcpLauncherPath,
         '--build',
       ], workingDirectory: root.path);
       expect(run.exitCode, 0, reason: '${run.stdout}${run.stderr}');
-      expect(older.existsSync(), isFalse);
+      expect(run.stdout, isEmpty, reason: 'stdout is the JSON-RPC channel');
+      expect(complete.existsSync(), isFalse);
+      expect(writing.existsSync(), isTrue);
+      if (!Platform.isWindows) {
+        expect(cutShort.existsSync(), isFalse);
+      }
       expect(newer.existsSync(), isTrue);
       final made = [
         for (final dir in Directory(builds).listSync().whereType<Directory>())
-          if (dir.path != newer.path) p.basename(dir.path),
+          if (![writing.path, cutShort.path, newer.path].contains(dir.path))
+            dir.path,
       ];
       expect(made, hasLength(1));
-      final binary = File(
-        p.join(
-          builds,
-          made.single,
-          'bundle',
-          'bin',
-          Platform.isWindows ? 'dartisan.exe' : 'dartisan',
-        ),
+      final marker = File(p.join(made.single, '.complete'));
+      expect(marker.existsSync(), isTrue);
+      final started = DateTime.fromMillisecondsSinceEpoch(
+        int.parse(marker.readAsStringSync()),
       );
-      expect(binary.existsSync(), isTrue);
+      expect(
+        started.isBefore(before.subtract(const Duration(seconds: 1))),
+        isFalse,
+      );
+      expect(
+        File(
+          p.join(
+            made.single,
+            'bundle',
+            'bin',
+            Platform.isWindows ? 'dartisan.exe' : 'dartisan',
+          ),
+        ).existsSync(),
+        isTrue,
+      );
     },
   );
+
+  test(
+    'a failed build exits 1, leaves no directory and keeps the last build',
+    timeout: const Timeout(Duration(minutes: 5)),
+    skip: Platform.environment['DARAVEL_E2E'] == '1' ? false : e2e,
+    () async {
+      final builds = await launcherProject('void main() { nope }\n');
+      final last = fakeBuild(
+        builds,
+        'build-0000000000000001-0000000001',
+        started: DateTime(2020),
+      );
+      final run = await Process.run(Platform.resolvedExecutable, [
+        mcpLauncherPath,
+        '--build',
+      ], workingDirectory: root.path);
+      expect(run.exitCode, 1, reason: '${run.stdout}${run.stderr}');
+      expect(run.stdout, isEmpty);
+      expect(Directory(builds).listSync().map((e) => e.path), [last.path]);
+    },
+  );
+
+  test(
+    'the launcher serves the newest complete build, not a newer directory '
+    'without the marker',
+    timeout: const Timeout(Duration(minutes: 2)),
+    skip: Platform.isWindows ? 'the fake builds are shell scripts' : false,
+    () async {
+      file('pubspec.yaml').writeAsStringSync('name: launcher_serve\n');
+      installMcp(root.path);
+      final builds = p.join(root.path, '.dart_tool', 'dartisan_mcp');
+      // Started after every file here, so nothing is stale.
+      final later = DateTime.now().add(const Duration(minutes: 1));
+      final good = fakeBuild(
+        builds,
+        'build-0000000000000001-0000000001',
+        started: later,
+      );
+      final cut = fakeBuild(builds, 'build-0000000000000002-0000000001');
+      for (final (dir, says) in [(good, 'complete'), (cut, 'cut short')]) {
+        final binary = p.join(dir.path, 'bundle', 'bin', 'dartisan');
+        File(binary).writeAsStringSync('#!/bin/sh\necho "$says \$1"\n');
+        expect((await Process.run('chmod', ['+x', binary])).exitCode, 0);
+      }
+      final run = await Process.run(Platform.resolvedExecutable, [
+        mcpLauncherPath,
+      ], workingDirectory: root.path);
+      expect(run.exitCode, 0, reason: '${run.stderr}');
+      expect(run.stdout, 'complete mcp:serve\n');
+      expect(run.stderr, isNot(contains('dart build cli')));
+    },
+  );
+
+  test(
+    'a file saved while the last build ran makes the launcher build again',
+    timeout: const Timeout(Duration(minutes: 2)),
+    skip: Platform.isWindows ? 'the fake build is a shell script' : false,
+    () async {
+      file('pubspec.yaml').writeAsStringSync('name: launcher_stale\n');
+      installMcp(root.path);
+      final builds = p.join(root.path, '.dart_tool', 'dartisan_mcp');
+      final now = DateTime.now();
+      // Started a minute ago; its executable is written now.
+      final last = fakeBuild(
+        builds,
+        'build-0000000000000001-0000000001',
+        started: now.subtract(const Duration(minutes: 1)),
+      );
+      final binary = p.join(last.path, 'bundle', 'bin', 'dartisan');
+      File(binary).writeAsStringSync('#!/bin/sh\necho "last \$1"\n');
+      expect((await Process.run('chmod', ['+x', binary])).exitCode, 0);
+      // Saved while that build ran: older than its executable.
+      for (final name in ['pubspec.yaml', mcpLauncherPath]) {
+        file(name)
+            .setLastModifiedSync(now.subtract(const Duration(minutes: 2)));
+      }
+      file('lib/saved.dart')
+        ..createSync(recursive: true)
+        ..writeAsStringSync('// saved\n')
+        ..setLastModifiedSync(now.subtract(const Duration(seconds: 30)));
+      final run = await Process.run(Platform.resolvedExecutable, [
+        mcpLauncherPath,
+      ], workingDirectory: root.path);
+      // The build fails here (no bin/dartisan.dart): the last one serves.
+      expect(run.stderr, contains('dart build cli'));
+      expect(run.stdout, 'last mcp:serve\n');
+    },
+  );
+
+  test('an earlier `dart run` entry with its keys in another order is '
+      'replaced', () {
+    file('.mcp.json').writeAsStringSync(
+      jsonEncode({
+        'mcpServers': {
+          'daravel': {
+            'args': mcpDartRunServerEntry['args'],
+            'command': mcpDartRunServerEntry['command'],
+          },
+        },
+      }),
+    );
+    installMcp(root.path);
+    final json = jsonDecode(
+      file('.mcp.json').readAsStringSync(),
+    ) as Map<String, Object?>;
+    final servers = json['mcpServers'] as Map<String, Object?>;
+    expect(jsonEncode(servers['daravel']), jsonEncode(mcpServerEntry));
+  });
 
   group('in a DDEV project', () {
     setUp(() {
