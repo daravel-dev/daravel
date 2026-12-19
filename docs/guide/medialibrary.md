@@ -500,7 +500,12 @@ and a queued one fails its job at once, without being tried again. So does
 any other `ImageConversionException`, a damaged file among them: the same
 file fails the same way on every try. An `Error` that `package:image`
 throws on a file is one too (`ImageLibraryException`, logged as a warning
-with the error's type); running out of memory or stack is not. A full
+with the error's type), also when its decoder has wrapped the error in an
+`ImageException` of `Invalid image data: ...`; running out of memory or
+stack is not, wrapped so or not, and the job is tried again. What
+`package:image` refuses past its own pixel limits, which only decoding
+reaches (more than four samples a pixel in a TIFF, for one), is an
+`ImageTooLargeException` too. A full
 queue of turns (`ConversionQueueFullException`) or a conversion past
 `MEDIA_CONVERSION_TIMEOUT` is tried again as the job's tries allow.
 
@@ -579,7 +584,11 @@ pixels scanned (counted in whole 8 x 8 blocks: 16 scans at 40 MP, 64 at
 10 MP), is refused before it is decoded. The scans are counted from the
 first one on; what the segments before it carry (an EXIF thumbnail, a
 comment) is passed over. The progressive JPEGs of cameras and encoders
-have 5 to 12 scans.
+have 5 to 12 scans. A JPEG-compressed TIFF holds a JPEG stream in each of
+its tiles or strips, which `package:image` decodes with up to 100 scans
+each: their scans are counted the same way and share that one budget for
+the whole file, and tiles whose bytes come to more than the file holds
+(tiles that share their bytes) are refused before they are counted.
 
 Conversions keep the metadata `package:image` writes: a JPEG conversion
 the original's EXIF, its GPS position among it, and ICC profile, a TIFF

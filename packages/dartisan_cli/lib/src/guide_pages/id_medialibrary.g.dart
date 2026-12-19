@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/medialibrary.md`.
 const String pageIdMedialibrary =
-    r'''<!-- source: medialibrary.md sha256:bbe39e1d1fd5 -->
+    r'''<!-- source: medialibrary.md sha256:60efab03b4c2 -->
 # Media library
 
 `daravel_medialibrary` melekatkan file ke model, seperti
@@ -525,8 +525,13 @@ di queue langsung menggagalkan job-nya, tanpa dicoba lagi. Begitu pula
 `ImageConversionException` lain, termasuk file yang rusak: file yang sama
 gagal dengan cara yang sama di setiap percobaan. `Error` yang dilempar
 `package:image` pada sebuah file juga termasuk (`ImageLibraryException`,
-dicatat sebagai warning beserta tipe error-nya); kehabisan memori atau
-stack tidak. Antrean giliran yang penuh (`ConversionQueueFullException`)
+dicatat sebagai warning beserta tipe error-nya), juga ketika decoder-nya
+telah membungkus error itu dalam `ImageException` berisi `Invalid image
+data: ...`; kehabisan memori atau stack tidak, terbungkus begitu atau
+tidak, dan job-nya dicoba lagi. Penolakan `package:image` karena batas
+pikselnya sendiri, yang baru tercapai saat decode (misalnya lebih dari
+empat sampel per piksel pada TIFF), juga menjadi `ImageTooLargeException`.
+Antrean giliran yang penuh (`ConversionQueueFullException`)
 atau konversi yang melewati `MEDIA_CONVERSION_TIMEOUT` dicoba lagi sesuai
 jumlah percobaan job-nya.
 
@@ -608,7 +613,12 @@ lebih banyak daripada yang diizinkan ukurannya, paling banyak 16 kali
 utuh: 16 scan pada 40 MP, 64 pada 10 MP), ditolak sebelum di-decode.
 Scan dihitung mulai dari scan pertama; isi segmen sebelumnya (thumbnail
 EXIF, komentar) dilewati. JPEG progresif dari kamera dan encoder memiliki
-5 sampai 12 scan.
+5 sampai 12 scan. TIFF berkompresi JPEG menyimpan satu stream JPEG di
+setiap tile atau strip-nya, yang di-decode `package:image` dengan paling
+banyak 100 scan masing-masing: scan-nya dihitung dengan cara yang sama dan
+berbagi satu anggaran itu untuk seluruh file, dan tile yang byte-nya
+berjumlah lebih dari isi file (tile yang berbagi byte) ditolak sebelum
+dihitung.
 
 Konversi menyimpan metadata yang ditulis `package:image`: konversi JPEG
 menyimpan EXIF file asli, termasuk posisi GPS-nya, dan profil ICC-nya,

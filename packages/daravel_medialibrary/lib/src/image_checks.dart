@@ -178,6 +178,8 @@ img.Decoder checkedImageDecoder(
   }
   if (format == img.ImageFormat.jpg) {
     _checkJpegScans(bytes, info.width, info.height, maxPixels);
+  } else if (format == img.ImageFormat.tiff) {
+    _checkTiffJpegScans(bytes, pages, maxPixels);
   }
   return decoder;
 }
@@ -701,5 +703,71 @@ void _checkJpegScans(Uint8List bytes, int width, int height, int maxPixels) {
       'The JPEG holds up to $scans scans of $frameWidth x $frameHeight '
       'pixels, more than its size allows; it was not converted.',
     );
+  }
+}
+
+/// For a TIFF whose pages are JPEG-compressed (`Compression` 7, or 6 for
+/// old-style JPEG), the scans of every tile or strip, each a JPEG stream
+/// that `package:image` decodes on its own (allowing it up to 100 scans),
+/// held to one budget for the whole file: the same `16 x maxPixels`
+/// scanned pixels, in whole 8 x 8 blocks, as a JPEG file
+/// ([_checkJpegScans]), counted in each stream as [jpegScanBound] counts a
+/// JPEG file, from the tile's size up. Each stream is walked once, in the
+/// order the decoder reads them; tiles whose bytes, inside the file, come
+/// to more than the file holds share them, and are refused, so the walk
+/// reads no more than the file.
+void _checkTiffJpegScans(
+  Uint8List bytes,
+  List<img.TiffImage> pages,
+  int maxPixels,
+) {
+  final budget = maxPixels * 16.0;
+  var scanned = 0.0;
+  var walked = 0;
+  for (final page in pages) {
+    if (page.compression != img.TiffCompression.jpeg &&
+        page.compression != img.TiffCompression.oldJpeg) {
+      continue;
+    }
+    final offsets = page.tileOffsets ?? const <int>[];
+    final counts = page.tileByteCounts ?? const <int>[];
+    if (page.tileWidth < 1 || page.tileHeight < 1) {
+      continue;
+    }
+    final tiles =
+        ((page.width + page.tileWidth - 1) ~/ page.tileWidth) *
+        ((page.height + page.tileHeight - 1) ~/ page.tileHeight);
+    final streams = math.min(tiles, math.min(offsets.length, counts.length));
+    for (var i = 0; i < streams; i++) {
+      final start = offsets[i];
+      if (start < 0 || start >= bytes.length || counts[i] < 1) {
+        continue;
+      }
+      final end = math.min(bytes.length, start + counts[i]);
+      walked += end - start;
+      if (walked > bytes.length) {
+        throw const ImageTooLargeException(
+          'The JPEG tiles of the TIFF share their bytes; it was not '
+          'converted.',
+        );
+      }
+      final (scans, width, height) = jpegScanBound(
+        Uint8List.sublistView(bytes, start, end),
+        page.tileWidth,
+        page.tileHeight,
+        maxPixels,
+      );
+      scanned +=
+          scans *
+          ((width + 7) ~/ 8 * 8).toDouble() *
+          math.max(8, (height + 7) ~/ 8 * 8);
+      if (scanned > budget) {
+        throw ImageTooLargeException(
+          'The JPEG tiles of the TIFF hold more scans than its size allows '
+          '(up to $scans scans of $width x $height pixels in one); it was '
+          'not converted.',
+        );
+      }
+    }
   }
 }

@@ -276,6 +276,81 @@ void main() {
       expect(decoderReadAll, greaterThan(100));
     });
 
+    test('the tiles of a JPEG-compressed TIFF share one budget of scans', () {
+      // A 64 x 48 tile at a limit of its pixels allows 16 scans: the
+      // decoder of a tile allows 100.
+      for (final compression in [7, 6]) {
+        expect(
+          convert(
+            _jpegTiff(64, 48, [
+              _progressiveJpeg(64, 48, 16),
+            ], compression: compression),
+            {},
+            maxPixels: 64 * 48,
+          ),
+          converted,
+          reason: 'compression $compression',
+        );
+        expect(
+          convert(
+            _jpegTiff(64, 48, [
+              _progressiveJpeg(64, 48, 17),
+            ], compression: compression),
+            {},
+            maxPixels: 64 * 48,
+          ),
+          isA<ImageTooLargeException>().having(
+            (e) => e.message,
+            'message',
+            contains('scans'),
+          ),
+          reason: 'compression $compression',
+        );
+      }
+      // Two tiles: 17 and 15 scans are the budget of the page, 17 and 17
+      // past it, though each tile alone is within it.
+      expect(
+        convert(
+          _jpegTiff(128, 48, [
+            _progressiveJpeg(64, 48, 17),
+            _progressiveJpeg(64, 48, 15),
+          ]),
+          {},
+          maxPixels: 128 * 48,
+        ),
+        converted,
+      );
+      expect(
+        convert(
+          _jpegTiff(128, 48, [
+            _progressiveJpeg(64, 48, 17),
+            _progressiveJpeg(64, 48, 17),
+          ]),
+          {},
+          maxPixels: 128 * 48,
+        ),
+        isA<ImageTooLargeException>().having(
+          (e) => e.message,
+          'message',
+          contains('scans'),
+        ),
+      );
+    });
+
+    test('JPEG tiles of a TIFF that share their bytes are refused before '
+        'they are walked', () {
+      final tile = _progressiveJpeg(64, 48, 2);
+      expect(convert(_jpegTiff(128, 96, [tile]), {}), converted);
+      expect(
+        convert(_jpegTiff(128, 96, [tile], shared: true), {}),
+        isA<ImageTooLargeException>().having(
+          (e) => e.message,
+          'message',
+          contains('share their bytes'),
+        ),
+      );
+    });
+
     test('an EXIF thumbnail (a JPEG inside APP1) is not counted with the '
         'image', () {
       // 16 scans is what 8 000 x 5 000 allows; the thumbnail has 16 more.
@@ -379,3 +454,81 @@ Uint8List _scansOnly(
   ],
   0xFF, 0xD9,
 ]);
+
+/// A little-endian grey TIFF of [width] x [height] in tiles of 64 x 48,
+/// each of [tiles] a JPEG stream ([compression] 7, or 6 for old-style
+/// JPEG); a tile not given repeats the first. [shared] tiles all point at
+/// the bytes of the first, written once.
+Uint8List _jpegTiff(
+  int width,
+  int height,
+  List<Uint8List> tiles, {
+  int compression = 7,
+  bool shared = false,
+}) {
+  final count = ((width + 63) ~/ 64) * ((height + 47) ~/ 48);
+  final streams = [for (var i = 0; i < count; i++) tiles[i % tiles.length]];
+  final tags = <int, List<int>>{
+    256: [width], // ImageWidth
+    257: [height], // ImageLength
+    258: [8], // BitsPerSample
+    259: [compression], // Compression
+    262: [1], // PhotometricInterpretation: BlackIsZero
+    277: [1], // SamplesPerPixel
+    322: [64], // TileWidth
+    323: [48], // TileLength
+    324: List.filled(count, 0), // TileOffsets, set below
+    325: [for (final stream in streams) stream.length], // TileByteCounts
+  };
+  final ifdSize = 2 + tags.length * 12 + 4;
+  // Arrays of more than one LONG follow the directory, then the tiles.
+  var at = 8 + ifdSize;
+  final arrays = <int, int>{};
+  for (final MapEntry(:key, :value) in tags.entries) {
+    if (value.length > 1) {
+      arrays[key] = at;
+      at += value.length * 4;
+    }
+  }
+  final offsets = <int>[];
+  for (final stream in streams) {
+    offsets.add(at);
+    if (!shared) {
+      at += stream.length;
+    }
+  }
+  tags[324] = offsets;
+  final out = BytesBuilder()..add(const [0x49, 0x49, 42, 0, 8, 0, 0, 0]);
+  final ifd = ByteData(ifdSize)..setUint16(0, tags.length, Endian.little);
+  var entry = 2;
+  for (final key in tags.keys.toList()..sort()) {
+    final value = tags[key]!;
+    ifd
+      ..setUint16(entry, key, Endian.little)
+      ..setUint16(entry + 2, 4, Endian.little) // LONG
+      ..setUint32(entry + 4, value.length, Endian.little)
+      ..setUint32(
+        entry + 8,
+        value.length > 1 ? arrays[key]! : value.single,
+        Endian.little,
+      );
+    entry += 12;
+  }
+  out.add(ifd.buffer.asUint8List());
+  for (final key in tags.keys.toList()..sort()) {
+    final value = tags[key]!;
+    if (value.length > 1) {
+      final array = ByteData(value.length * 4);
+      for (final (i, v) in value.indexed) {
+        array.setUint32(i * 4, v, Endian.little);
+      }
+      out.add(array.buffer.asUint8List());
+    }
+  }
+  if (shared) {
+    out.add(streams.first);
+  } else {
+    streams.forEach(out.add);
+  }
+  return out.takeBytes();
+}
