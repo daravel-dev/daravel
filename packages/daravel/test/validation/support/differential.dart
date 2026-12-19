@@ -22,6 +22,58 @@ import 'rule_catalog.dart';
 /// an `after` hook is shown and adds with `addError`, and a full probe at
 /// the end of every rule list.
 
+/// [value] with each `.` of a map's key replaced by `·` and each `*` by
+/// `∗`, in order and at every depth. A map or list that holds no such key
+/// is itself; one that does is copied, once however often it is held.
+Object? plainKeys(Object? value, [Map<Object, Object?>? done]) {
+  final copies = done ?? Map<Object, Object?>.identity();
+  switch (value) {
+    case final Map<Object?, Object?> map:
+      if (copies.containsKey(map)) {
+        return copies[map];
+      }
+      final entries = [
+        for (final MapEntry(:key, value: held) in map.entries)
+          (
+            key is String && (key.contains('.') || key.contains('*'))
+                ? key.replaceAll('.', '\u00b7').replaceAll('*', '\u2217')
+                : key,
+            plainKeys(held, copies),
+          ),
+      ];
+      var same = true;
+      var i = 0;
+      for (final MapEntry(:key, value: held) in map.entries) {
+        final (newKey, newHeld) = entries[i++];
+        if (!identical(newKey, key) || !identical(newHeld, held)) {
+          same = false;
+        }
+      }
+      final Object result = same
+          ? map
+          : map is Map<String, Object?>
+          ? <String, Object?>{
+              for (final (key, held) in entries) key! as String: held,
+            }
+          : <Object?, Object?>{for (final (key, held) in entries) key: held};
+      return copies[map] = result;
+    case final List<Object?> list:
+      if (copies.containsKey(list)) {
+        return copies[list];
+      }
+      final items = [for (final item in list) plainKeys(item, copies)];
+      var same = true;
+      for (var i = 0; i < list.length; i++) {
+        if (!identical(items[i], list[i])) {
+          same = false;
+        }
+      }
+      return copies[list] = same ? list : (List.of(list)..setAll(0, items));
+    default:
+      return value;
+  }
+}
+
 /// [value] as text that tells a list from a map, an int from a double and
 /// one key order from another; with [types], the type of each list and map
 /// too. An object that is none of those is itself, by identity.
@@ -532,6 +584,18 @@ final class DiffCase {
   /// costs a few plain ones, so the generator makes one in four of them.
   final bool deep;
 
+  /// This case on [data] instead.
+  DiffCase withData(Map<String, Object?> data) => DiffCase(
+    kind: kind,
+    data: data,
+    rules: rules,
+    messages: messages,
+    attributes: attributes,
+    stopOnFirstFailure: stopOnFirstFailure,
+    features: features,
+    deep: deep,
+  );
+
   /// This case compared [deep], with a full [Probe] at the end of every
   /// rule list, the lists that `forEach`, `forEachNested`, `when` and
   /// `unless` give included: what every attribute is shown is written
@@ -874,10 +938,16 @@ final class Differential {
   }
 
   /// Runs [c] on both; where they differ, null when they do not.
+  ///
+  /// A key of the data that holds a dot or an asterisk is compared with
+  /// them replaced ([plainKeys]): the frozen copy reads such a key under a
+  /// wildcard as several levels, which #832 fixed, so it is no reference
+  /// there (`wildcard_dotted_keys_test.dart` tests those keys).
   Future<String?> compare(DiffCase c, [DiffStats? stats]) async {
-    final now = await today(c);
-    final then = await before(c);
-    stats?.count(c, then);
+    final plain = c.withData(plainKeys(c.data) as Map<String, Object?>);
+    final now = await today(plain);
+    final then = await before(plain);
+    stats?.count(plain, then);
     return now.differsFrom(then);
   }
 

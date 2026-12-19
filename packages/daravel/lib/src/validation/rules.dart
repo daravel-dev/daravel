@@ -1807,11 +1807,11 @@ final class InRule extends Rule {
 /// nested deep, or one that contains itself, costs nothing more. An object
 /// (an uploaded file) equals itself only, the same instance.
 ///
-/// One input has a whole list or map compared, with itself: a key written
-/// with a dot that gives a leaf the field's own dotted key
-/// (`{"a.b": 5, "a": {"b": [1]}}` under `a.b`). [phpIdentical] and
-/// [phpLooseEquals] make that comparison on a stack of their own, so a
-/// value nested deep, or one that contains itself, is compared to an end.
+/// A key that holds a dot is one key, which a `*` matches whole, as
+/// Laravel's placeholders make it (`{"a.b": 5}` under `*`), and never the
+/// field its dotted form reads like (`a.b`, the key `b` of `a`).
+/// [phpIdentical] and [phpLooseEquals] compare on a stack of their own, so
+/// a value nested deep, or one that contains itself, is compared to an end.
 final class DistinctRule extends Rule {
   /// The distinct rule; use [Rules.distinct].
   const DistinctRule({this.strict = false, this.ignoreCase = false});
@@ -1843,7 +1843,7 @@ final class DistinctRule extends Rule {
     // item took time quadratic in their number.
     final (:keys, :index) = _valuesOf(c);
     final value = c.value;
-    final self = keys.contains(c.attribute);
+    final self = keys.contains(c.inputPath);
     final int others;
     if (ignoreCase && value is String && _wellFormed(value)) {
       others = index.caseInsensitive(value) - (self ? 1 : 0);
@@ -1857,9 +1857,9 @@ final class DistinctRule extends Rule {
     return others > 0 ? name : null;
   }
 
-  ({Set<String> keys, PhpValueIndex index}) _valuesOf(ValidationContext c) {
-    ({Set<String> keys, PhpValueIndex index}) build() {
-      final leaves = _leavesMatching(c.data, c.rulePattern, crossDots: false);
+  ({Set<InputPath> keys, PhpValueIndex index}) _valuesOf(ValidationContext c) {
+    ({Set<InputPath> keys, PhpValueIndex index}) build() {
+      final leaves = _distinctLeaves(c.data, c.rulePattern);
       return (keys: leaves.keys.toSet(), index: PhpValueIndex(leaves.values));
     }
 
@@ -1868,7 +1868,7 @@ final class DistinctRule extends Rule {
       return build();
     }
     return memo.putIfAbsent(('distinct', c.data, c.pattern), build)!
-        as ({Set<String> keys, PhpValueIndex index});
+        as ({Set<InputPath> keys, PhpValueIndex index});
   }
 
   // mb_check_encoding($value, 'UTF-8'): no lone surrogate.
@@ -1890,26 +1890,82 @@ final class DistinctRule extends Rule {
   }
 }
 
+/// The leaves of Laravel's `Arr::dot` of [data] (a list or map that is
+/// not empty is walked; any other value, an empty list or map too, is a
+/// leaf) whose keys match [pattern], for `distinct`: each part of
+/// [pattern] matches one key, a `*` one key or part of one
+/// (`getDistinctValues`, [KeyPattern]). A key that holds a dot is one key,
+/// as Laravel's placeholders make it, so the leaves are keyed by path.
+///
+/// Nothing below the pattern's last part can match, and the walk stops
+/// there: its depth follows the pattern, which the application writes,
+/// not the input.
+Map<InputPath, Object?> _distinctLeaves(
+  Map<String, Object?> data,
+  PathPattern pattern,
+) {
+  final keys = KeyPattern.of(pattern, crossDots: false);
+  final leaves = <InputPath, Object?>{};
+  if (data.isEmpty) {
+    // `Arr::dot` of nothing: the one leaf is the empty input, at ``.
+    if (keys.matches('')) {
+      leaves[InputPath([PathSegment('')])] = data;
+    }
+    return leaves;
+  }
+  final deepest = pattern.parts.length;
+  final stack = <PathSegment>[];
+  void walk(Object? node) {
+    void visit(Object? key, Object? value) {
+      stack.add(PathSegment('$key'));
+      final empty = switch (value) {
+        Map<Object?, Object?>() => value.isEmpty,
+        List<Object?>() => value.isEmpty,
+        _ => null,
+      };
+      if (empty ?? true) {
+        if (keys.matchesKeys(stack)) {
+          leaves[InputPath(stack)] = value;
+        }
+      } else if (stack.length < deepest) {
+        walk(value);
+      }
+      stack.removeLast();
+    }
+
+    if (node is List<Object?>) {
+      for (var i = 0; i < node.length; i++) {
+        visit(i, node[i]);
+      }
+    } else if (node is Map<Object?, Object?>) {
+      for (final MapEntry(:key, :value) in node.entries) {
+        visit(key, value);
+      }
+    }
+  }
+
+  walk(data);
+  return leaves;
+}
+
 /// Laravel's `Arr::dot` of [data] (a non-empty list or map is walked; any
-/// other value, an empty list or map too, is a leaf), the leaves whose key
-/// matches [pattern]: each `*` is one key (`[^.]+`, `getDistinctValues`),
-/// or with [crossDots] any text, dots and line breaks included (`Str::is`
-/// with `su`, `in_array`'s parameter).
+/// other value, an empty list or map too, is a leaf), the leaves whose
+/// dotted key matches [pattern], each `*` any text, dots and line breaks
+/// included (`Str::is` with `su`, `in_array`'s parameter).
 ///
 /// The walk keeps its own stack, so its depth is not the call stack's: a
 /// value nested tens of thousands of levels deep is read like any other.
-/// With [crossDots] every level is read, and a list or map met again
-/// inside itself is not walked again and gives no value (a PHP array
-/// cannot contain itself, so Laravel has no answer there); one met twice
-/// side by side is walked twice.
+/// Every level is read, and a list or map met again inside itself is not
+/// walked again and gives no value (a PHP array cannot contain itself, so
+/// Laravel has no answer there); one met twice side by side is walked
+/// twice.
 Map<String, Object?> _leavesMatching(
   Map<String, Object?> data,
-  PathPattern pattern, {
-  required bool crossDots,
-}) {
+  PathPattern pattern,
+) {
   // Not a RegExp: one with two `*` and a literal tail backtracks
   // quadratically on a long key, which the client writes ([KeyPattern]).
-  final keys = KeyPattern.of(pattern, crossDots: crossDots);
+  final keys = KeyPattern.of(pattern, crossDots: true);
   final leaves = <String, Object?>{};
   if (data.isEmpty) {
     // `Arr::dot` of nothing: the one leaf is the empty input, at ``.
@@ -1918,17 +1974,10 @@ Map<String, Object?> _leavesMatching(
     }
     return leaves;
   }
-  // Without [crossDots] a `*` never takes a dot, so a matching key has as
-  // many parts as the pattern, and a value some keys below the root has at
-  // least that many parts: nothing below the pattern's last part can
-  // match, and the walk stops there. Its depth and the length of a path
-  // then follow the pattern, which the application writes, not the input.
-  final deepest = crossDots ? null : pattern.parts.length;
   // The lists and maps being walked, the root first: one frame each.
   final stack = <_WalkFrame>[_WalkFrame(data, null)..hasPath = true];
-  // The same ones by instance, to know one met again inside itself. Only
-  // where the walk has no other end: with [deepest] it ends there.
-  final walking = deepest == null ? (Set<Object>.identity()..add(data)) : null;
+  // The same ones by instance, to know one met again inside itself.
+  final walking = Set<Object>.identity()..add(data);
 
   // The dotted key of the frame at [index], null for the root: an empty
   // key is joined like any other (`$prefix.$key`, `Arr.php` 12.x
@@ -1973,14 +2022,11 @@ Map<String, Object?> _leavesMatching(
     return frame.path;
   }
 
-  // Whether [value] is a list or map to walk into: one that is not empty,
-  // not below the pattern's last part, and not met again inside itself.
-  // The value is [stack.length] keys below the root.
+  // Whether [value] is a list or map to walk into: one that is not empty
+  // and not met again inside itself.
   bool enters(Object? value) => switch (value) {
-    Map<Object?, Object?>() when value.isNotEmpty =>
-      walking != null ? walking.add(value) : stack.length < deepest!,
-    List<Object?>() when value.isNotEmpty =>
-      walking != null ? walking.add(value) : stack.length < deepest!,
+    Map<Object?, Object?>() when value.isNotEmpty => walking.add(value),
+    List<Object?>() when value.isNotEmpty => walking.add(value),
     _ => false,
   };
 
@@ -2025,7 +2071,7 @@ Map<String, Object?> _leavesMatching(
         }
       }
     }
-    walking?.remove(frame.node);
+    walking.remove(frame.node);
     stack.removeLast();
   }
   return leaves;
@@ -2066,9 +2112,7 @@ final class ConfirmedRule extends Rule {
   String? passes(ValidationContext c) {
     // 13.x validateConfirmed calls validateSame: `===`.
     final field = this.field;
-    final confirming = field == null
-        ? c.rootOfRendered('${c.attribute}_confirmation')
-        : c.root(field);
+    final confirming = field == null ? c.confirmation : c.root(field);
     return _phpIdentical(c.value, confirming) ? null : 'confirmed';
   }
 }
@@ -4068,9 +4112,8 @@ final class InArrayRule extends Rule {
     // included), and `in_array($value, $others, true)`: strict, so `1` is
     // not `1.0` or `'1'`. Gathered once per run (in the memo): walking the
     // input for every item took time quadratic in its size.
-    PhpValueIndex build() => PhpValueIndex(
-      _leavesMatching(c.data, PathPattern.parse(other), crossDots: true).values,
-    );
+    PhpValueIndex build() =>
+        PhpValueIndex(_leavesMatching(c.data, PathPattern.parse(other)).values);
     final memo = c.memo;
     final index = memo == null
         ? build()

@@ -67,6 +67,23 @@ final class KeyPattern {
     return true;
   }
 
+  /// Whether [keys], one for each part, match the parts, each key whole: a
+  /// key that holds a dot is one key, as Laravel's placeholders make it.
+  /// Only without [crossDots].
+  bool matchesKeys(List<PathSegment> keys) {
+    assert(!crossDots, 'in_array matches the dotted key as one text.');
+    if (keys.length != _segments.length) {
+      return false;
+    }
+    for (var i = 0; i < keys.length; i++) {
+      final key = keys[i].key;
+      if (!_match(key, 0, key.length, _segments[i])) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   // Wildcard matching of key[from, to) against [tokens]: on a mismatch,
   // the last star takes one more character and matching resumes after it;
   // earlier stars never need to change.

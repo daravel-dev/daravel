@@ -15,7 +15,9 @@ import 'support/rule_catalog.dart';
 /// `ValidatedData.get`/`has`, do the same on a second run, show their
 /// rules and hooks the same, and throw the same exception where one
 /// throws. `support/differential.dart` says what is generated and what is
-/// compared.
+/// compared. A key of the input that holds a dot or an asterisk is
+/// compared with those characters replaced: the frozen copy read such a
+/// key under a wildcard as several levels, which #832 fixed.
 ///
 /// The cases are the same on every run: [_seed] and the number of the
 /// chunk seed each chunk. A failure names its chunk and case, and prints
@@ -177,6 +179,8 @@ void main() {
     for (final name in catalog.keys) {
       expect(stats.byKind[name] ?? 0, greaterThan(run ~/ 1500), reason: name);
     }
+    // The data keys with a dot or an asterisk are generated, and compared
+    // with those characters replaced ([Differential.compare]).
     const reached = [
       'data key with a dot',
       'data key with an asterisk',
@@ -224,11 +228,13 @@ void main() {
   });
 }
 
-/// Inputs in which an attribute, written out as its dotted form, is read
+/// Inputs in which an attribute, written out as its dotted form, was read
 /// back as another place than the one it was found at: a key that is an
-/// asterisk or holds one, a key that holds a dot. Each one as it is. The
-/// last ones name no column for `unique` and `exists`, which then read the
-/// last part of the rule key, a wildcard.
+/// asterisk or holds one, a key that holds a dot. [Differential.compare]
+/// replaces those characters in the keys, since the frozen copy is no
+/// reference for them any more (#832, `wildcard_dotted_keys_test.dart`).
+/// Some name no column for `unique` and `exists`, which then read the last
+/// part of the rule key, a wildcard.
 List<DiffCase> _readBackCases() => [
   DiffCase(
     kind: 'seed',

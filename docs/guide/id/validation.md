@@ -1,4 +1,4 @@
-<!-- source: validation.md sha256:dc51b6fd6ab3 -->
+<!-- source: validation.md sha256:e9c2e2dcc035 -->
 # Validasi
 
 Validasi request secara inline dengan string rule Laravel, atau dengan rule
@@ -80,7 +80,9 @@ Sebuah pesan menampilkan nama pertama yang ditemukan untuk field-nya:
 
 Untuk field dari rule ber-wildcard, keduanya membaca entri pada key item-nya
 (`items.0.price`) dan, bila tidak ada, entri pada key rule-nya
-(`items.*.price`). Nama yang kosong atau `'0'` dianggap tidak diberikan,
+(`items.*.price`), kecuali bila key item-nya memuat titik: Laravel
+mencocokkan `*` pada key rule dengan teks tanpa titik, sehingga
+`items.*.price` tidak menamai `items.a.b.price`. Nama yang kosong atau `'0'` dianggap tidak diberikan,
 seperti di Laravel. Field lain yang disebut sebuah rule (`:other` pada
 `same`, `:values` pada `required_with`, `:date` pada `after`) ditampilkan
 dengan cara yang sama. Lihat [Lokalisasi](localization.md) untuk cara
@@ -118,7 +120,12 @@ yang berbeda dari pesan server.
 - `bail` berhenti pada kegagalan pertama sebuah field.
 - Data bersarang memakai path bertitik dan wildcard `*`. `*` juga cocok
   dengan key kosong, yang dilaporkan sebagai segmen kosong (`.role` untuk
-  `{"": {"role": …}}`).
+  `{"": {"role": …}}`), dan dengan key yang memuat titik atau asterisk
+  sebagai satu key, yang dilaporkan dengan titiknya apa adanya
+  (`items.a.b.role` untuk `{"items": {"a.b": {"role": …}}}`); `validated()`
+  menyimpannya seperti yang dikirim. Pesan kustom untuk key rule
+  (`items.*.role.in`) tidak berlaku untuk key seperti itu, seperti di
+  Laravel; pesan untuk field-nya (`items.a.b.role.in`) berlaku.
 - `validated()` mempertahankan bentuk tiap tingkat seperti yang dikirim:
   objek JSON tetap map dengan key-nya (juga bila key-nya angka), list
   tetap list. Di bawah rule `array`, `list()` membaca map dengan key
