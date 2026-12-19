@@ -40,7 +40,7 @@ final class ReverbStartCommand extends DaravelCommand {
       )
       ..addOption(
         'isolates',
-        help: 'Worker isolates (REVERB_SERVER_ISOLATES, the processors).',
+        help: 'Worker isolates (REVERB_SERVER_ISOLATES, the processors it may use, at least 2).',
       )
       ..addFlag(
         'debug',

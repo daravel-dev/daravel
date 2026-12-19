@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:8695a48c36ed -->
+<!-- source: README.md sha256:22ad27d3faac -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_reverb
@@ -50,7 +50,7 @@ final List<CommandFactory> commands = [...reverbCommands];
 | :-- | :-- | :-- |
 | `REVERB_SERVER_HOST`, `REVERB_SERVER_PORT`, `REVERB_SERVER_PATH` | `0.0.0.0`, `8080`, kosong | Alamat `reverb:start`; path menjadi prefix rute Pusher (`/ws`). |
 | `REVERB_HOST` | | Nama host publik yang dicetak `reverb:start`. |
-| `REVERB_SERVER_ISOLATES` | jumlah prosesor | Worker isolate `reverb:start`. |
+| `REVERB_SERVER_ISOLATES` | jumlah prosesor yang boleh dipakai, paling sedikit 2 | Worker isolate `reverb:start`. |
 | `REVERB_SERVER_AUTH` | `app` | `app`: aplikasi HTTP yang menjawab `/broadcasting/auth`; `local`: `reverb:start` juga menjawabnya, dengan guard yang sama. |
 | `REVERB_APPS` | kosong | Daftar aplikasi dalam JSON, entri seperti di `config/reverb.php` Reverb: `app_id`, `key`, `secret`, `allowed_origins`, `max_connections`, `max_message_size`, `activity_timeout`, `rate_limiting` (`enabled`, `max_attempts`, `decay_seconds`, `terminate_on_limit`), ditambah `encryption_master_key` (base64). Aplikasi dari `REVERB_APP_*` dilayani di sampingnya. |
 | `REVERB_APPS_PROVIDER` | `config` | `config` (`REVERB_APPS`) atau `database` (tabel `reverb_apps` dari `CreateReverbAppsTable`). |

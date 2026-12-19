@@ -238,6 +238,12 @@ final class Env {
   // Typed accessors
   // ---------------------------------------------------------------------------
 
+  /// This environment with [values] over it (the numbers that
+  /// `APP_ISOLATES=auto` and `DB_POOL_SIZE=auto` stand for); itself when
+  /// [values] is empty.
+  Env overriddenBy(Map<String, String> values) =>
+      values.isEmpty ? this : Env._(<String, String>{..._values, ...values});
+
   /// Whether [key] is defined (possibly with an empty value).
   bool has(String key) => _values.containsKey(key);
 

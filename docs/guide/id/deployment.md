@@ -1,4 +1,4 @@
-<!-- source: deployment.md sha256:46d123887201 -->
+<!-- source: deployment.md sha256:36ef5e0f8199 -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -282,12 +282,19 @@ oleh isolate yang di-embed atau oleh aplikasi.
 Bila tidak diatur atau `0`, `HASH_CONCURRENCY` adalah sisa batas itu untuk
 setiap isolate HTTP sesudah isolate HTTP, isolate utama di samping
 beberapa isolate HTTP, isolate yang di-embed, dan worker `Concurrency`
-setiap isolate HTTP dihitung: paling banyak satu per prosesor, dan paling
-sedikit 1. Dengan flag bawaan dan empat worker `Concurrency`, hasilnya 11
-untuk satu isolate HTTP (di sebelas prosesor atau lebih), 2 untuk setiap
-isolate dari dua, dan 1 untuk setiap isolate dari tiga atau lebih; dengan
-`DART_VM_OPTIONS=--new_gen_semi_max_size=64` (32 sekaligus), 27, 10, dan
-5. Sebelum 1.28.0 bawaannya satu per prosesor: mulai 16 prosesor, hash
+setiap isolate HTTP dihitung: paling banyak bagian prosesor untuk isolate
+itu, tetapi 2 untuk setiap isolate dari beberapa isolate HTTP bila bagian
+itu lebih kecil (tidak pernah lebih dari jumlah prosesor), dan paling
+sedikit 1. Isolate hashing milik satu isolate HTTP tidak mengambil login
+isolate HTTP lain, dan koneksi tidak terbagi rata di antara isolate HTTP,
+sehingga dengan 1 per isolate login menunggu di satu isolate sementara
+isolate hashing isolate lain menganggur (diukur di 2 prosesor: 87% dari
+login satu isolate HTTP, 100% dengan 2 per isolate). Dengan flag bawaan dan empat worker `Concurrency`, hasilnya 11 untuk satu
+isolate HTTP (di sebelas prosesor atau lebih), 2 untuk setiap isolate dari
+dua (di dua prosesor atau lebih), dan 1 untuk setiap isolate dari tiga
+atau lebih; dengan `DART_VM_OPTIONS=--new_gen_semi_max_size=64` (32
+sekaligus), 27 untuk satu, 10 untuk setiap isolate dari dua, dan 5 untuk
+setiap isolate dari tiga, di 27, 20, dan 15 prosesor atau lebih. Sebelum 1.28.0 bawaannya satu per prosesor: mulai 16 prosesor, hash
 dari satu isolate HTTP saja bisa memenuhi batas itu, dan saat lonjakan
 login, isolate HTTP dan isolate utama berhenti menjawab sampai salah satu hash
 selesai, sementara core menganggur. `HASH_CONCURRENCY=<jumlah prosesor>`
@@ -301,7 +308,7 @@ satu per prosesor (48) menjawab `/up` dengan p99 123 sampai 125 ms dan 80
 login per detik; bawaan baru (11), 0,5 ms dan 56 login per detik. Dengan
 dua isolate HTTP, 126 ms dan 81 login per detik; bawaan baru (2 per
 isolate), 0,3 sampai 0,4 ms dan 20 login per detik. Dengan
-`DART_VM_OPTIONS=--new_gen_semi_max_size=64`, bawaan baru (27; 10 per
+`DART_VM_OPTIONS=--new_gen_semi_max_size=64`, bawaan saat itu (27; 10 per
 isolate) memberi, dalam satu kali jalan, 4,0 dan 3,7 ms serta 78 dan 76
 login per detik: lebih banyak hash sekaligus, dengan isolate HTTP tetap
 menjawab, membutuhkan batas yang lebih besar atau beberapa proses. Dengan
@@ -312,7 +319,8 @@ dua isolate HTTP atau lebih, bawaan ini menyisakan tempat untuk worker
 mengembalikannya untuk dua isolate HTTP di 16 core; lebih banyak isolate
 HTTP atau core membutuhkan lebih besar lagi) adalah cara mendapatkan
 kembali throughput login tanpa macet, bukan `HASH_CONCURRENCY` yang lebih
-tinggi.
+tinggi. (Bawaan yang pertama kini 16: paling banyak satu per prosesor yang
+boleh dipakai server, dan server itu dipatok ke 16.)
 
 Agar tetap dalam batas itu:
 

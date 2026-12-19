@@ -352,11 +352,12 @@ signature and `channel_data` masked. The application's `SERVER_EMBED_*`
 and `APP_PROCESSES` are for `serve`, not this server.
 
 `reverb:restart` writes a time to the queue's signal store
-(`QUEUE_SIGNAL_STORE`, as `queue:restart`); each isolate of `reverb:start`
-reads it every second, waits a random moment within `REVERB_DRAIN_SPREAD`,
-closes its connections over that spread and is spawned again at once
-(not counted as a crash). Clients reconnect with their own backoff. A
-server of one isolate ends instead, for its process manager to start it
+(`QUEUE_SIGNAL_STORE`, as `queue:restart`); the main isolate of `reverb:start`
+reads it every second, waits a random moment within `REVERB_DRAIN_SPREAD`
+and restarts the workers one at a time: each closes its connections over
+that spread, and the next one follows once the previous one is ready (not
+counted as a crash). Clients reconnect with their own backoff. A server
+started with `--isolates=1` ends instead, for its process manager to start it
 again, as Laravel's does. The signal reaches only the servers that read
 the same store: the default `file` store (with the database queue) covers
 one machine, so Reverb servers on several machines need a store they all

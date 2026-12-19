@@ -1016,9 +1016,7 @@ final class DatabaseManager {
       // and package:daravel_postgres and are registered like MySQL.
       case 'sqlite':
         return SqliteDriver.fromConfig(name, connection);
-      case 'pgsql':
-      case 'postgres':
-      case 'postgresql':
+      case final driver when DatabaseConfig.postgresDrivers.contains(driver):
         return PostgresDriver.fromConfig(name, connection);
       case 'mysql' || 'mariadb':
         throw UnsupportedError(

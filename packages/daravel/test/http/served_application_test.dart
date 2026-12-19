@@ -2,7 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
-import 'package:daravel/daravel.dart' show HashConfig;
+import 'package:daravel/daravel.dart'
+    show HashConfig, planServerSizing, usableMemory, usableProcessors;
 import 'package:test/test.dart';
 
 import 'support/raw_exchange.dart';
@@ -81,6 +82,26 @@ List<String> workerLines(ServerProcess server) => [
     if ('${record['message']}'.startsWith('Worker '))
       '${record['message']}'.replaceAll(RegExp(r' on port \d+$'), ''),
 ]..sort();
+
+/// A port whose next one is free too, below every ephemeral range, for
+/// the two processes of APP_PROCESSES.
+Future<int> _freePair() async {
+  final random = Random();
+  while (true) {
+    final port = 20000 + random.nextInt(12000);
+    ServerSocket? first;
+    try {
+      first = await ServerSocket.bind('127.0.0.1', port);
+      final second = await ServerSocket.bind('127.0.0.1', port + 1);
+      await second.close();
+      return port;
+    } on SocketException {
+      // Taken: try another pair.
+    } finally {
+      await first?.close();
+    }
+  }
+}
 
 void main() {
   test('a log line that arrives twice counts once where a write can repeat, '
@@ -277,7 +298,7 @@ void main() {
       expect(await answering(server), hasLength(2));
       // What the default is here: Concurrency.maxWorkers is the smaller of
       // the processors and 4, and the VM runs 16 at a time.
-      final processors = Platform.numberOfProcessors;
+      final processors = usableProcessors;
       final hashing = HashConfig.defaultConcurrency(
         processors: processors,
         budget: 16,
@@ -323,7 +344,7 @@ void main() {
     test(
       'the workers the environment names are not counted: none runs',
       () async {
-        final processors = Platform.numberOfProcessors;
+        final processors = usableProcessors;
         final hashing = HashConfig.defaultConcurrency(
           processors: processors,
           budget: 16,
@@ -487,5 +508,366 @@ void main() {
         ),
       ),
     );
+  });
+
+  group('DB_POOL_SIZE=auto with five isolates on PostgreSQL:', () {
+    ServerProcess? process;
+    late ServerProcess server;
+
+    setUpAll(() async {
+      server = process = await ServerProcess.start(
+        script: script,
+        givenPort: true,
+        arguments: ['5'],
+        environment: {'SERVED_DB_CONNECTION': 'pgsql', 'DB_POOL_SIZE': 'auto'},
+      );
+    });
+
+    tearDownAll(() async => process?.dispose());
+
+    test('every worker has the pool its server sized, and the server says '
+        'so', () async {
+      final said = <String>{};
+      final deadline = DateTime.now().add(ceiling);
+      while (said.length < 5 && DateTime.now().isBefore(deadline)) {
+        final answer = await exchange(server.port, 'GET /sizing');
+        expect(answer.status, 200, reason: '$answer');
+        said.add(utf8.decode(answer.body));
+      }
+      expect(said, {for (var i = 0; i < 5; i++) '5 8 daravel-worker-$i'});
+      await logged(
+        server,
+        (record) =>
+            record['message'] ==
+            'DB_POOL_SIZE=auto: 8 each for 5 HTTP isolates, 40 connections '
+                'at most.',
+      );
+    });
+  });
+
+  group('APP_ISOLATES=auto:2 in the environment:', () {
+    ServerProcess? process;
+    late ServerProcess server;
+
+    setUpAll(() async {
+      server = process = await ServerProcess.start(
+        script: script,
+        givenPort: true,
+        arguments: ['env'],
+        environment: {
+          'SERVED_DB_CONNECTION': 'pgsql',
+          'SERVED_HASH_CONCURRENCY': '0',
+          'APP_ISOLATES': 'auto:2',
+        },
+      );
+    });
+
+    tearDownAll(() async => process?.dispose());
+
+    test('the server runs the isolates of its plan', () async {
+      final plan = planServerSizing(
+        isolates: 'auto:2',
+        pool: null,
+        server: true,
+        processors: usableProcessors,
+        memory: usableMemory,
+        budget: 16,
+      );
+      final isolates = plan.isolates!;
+      final said = <String>{};
+      final deadline = DateTime.now().add(ceiling);
+      while (said.length < isolates && DateTime.now().isBefore(deadline)) {
+        final answer = await exchange(server.port, 'GET /sizing');
+        expect(answer.status, 200, reason: '$answer');
+        said.add(utf8.decode(answer.body));
+      }
+      expect(said, {
+        for (var i = 0; i < isolates; i++)
+          '$isolates ${plan.pool} '
+              '${isolates == 1 ? 'main' : 'daravel-worker-$i'}',
+      });
+      await logged(server, (record) => record['message'] == plan.describe());
+    });
+  });
+
+  group('APP_ISOLATES=auto with two processes given by serveWith:', () {
+    ServerProcess? process;
+    late ServerProcess server;
+
+    setUpAll(() async {
+      server = process = await ServerProcess.start(
+        script: script,
+        givenPort: true,
+        onPort: await _freePair(),
+        arguments: ['env'],
+        environment: {
+          'SERVED_DB_CONNECTION': 'pgsql',
+          'SERVED_HASH_CONCURRENCY': '0',
+          'SERVED_PROCESSES': '2',
+          'SERVED_EMPTY_POOL': 'true',
+          // Two embedded isolates in each process: a pool below 10 on any
+          // number of processors.
+          'SERVED_EMBED_PROBE': 'true',
+          'SERVED_EMBED_SCHEDULER': 'true',
+          'SERVED_CHILD_CONFLICT': 'true',
+          'APP_ISOLATES': 'auto',
+          // The memory cache of each process is its own; nothing here
+          // shares state.
+          'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'true',
+        },
+      );
+    });
+
+    tearDownAll(() async => process?.dispose());
+
+    test('the processes share the processors, and a child is handed the '
+        'numbers', () async {
+      final plan = planServerSizing(
+        isolates: 'auto',
+        pool: null,
+        server: true,
+        processes: 2,
+        embedded: 2,
+        processors: usableProcessors,
+        memory: usableMemory,
+        budget: 16,
+      );
+      await logged(server, (record) => record['message'] == plan.describe());
+      // Each child, on its own port, runs what its parent sized: its own
+      // withEnv and arguments name other numbers (SERVED_CHILD_CONFLICT),
+      // and DB_POOL_SIZE= in its withEnv hides what its parent's
+      // environment says. So does one started again.
+      final expected = '${plan.isolates} ${plan.pool} true probe';
+      Future<String> topology(int port, {String? not}) async {
+        final deadline = DateTime.now().add(ceiling);
+        while (true) {
+          try {
+            final answer = await exchange(port, 'GET /topology');
+            if (answer.status == 200) {
+              final [numbers, pid, _] = utf8.decode(answer.body).split('|');
+              expect(numbers, expected);
+              if (pid != not) {
+                return pid;
+              }
+            }
+          } on TestFailure {
+            rethrow;
+          } on Object {
+            // A child that is starting.
+          }
+          if (DateTime.now().isAfter(deadline)) {
+            fail('the process on port $port did not answer');
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+      }
+
+      final first = await topology(server.port);
+      await topology(server.port + 1);
+      // As many HTTP isolates serve as were sized, not as its arguments
+      // name.
+      final serving = <String>{};
+      final deadline = DateTime.now().add(ceiling);
+      while (serving.length < plan.isolates!) {
+        try {
+          final answer = await exchange(server.port, 'GET /topology');
+          if (answer.status == 200) {
+            serving.add(utf8.decode(answer.body).split('|').last);
+          }
+        } on Object {
+          // A connection the server dropped: ask again.
+        }
+        if (DateTime.now().isAfter(deadline)) {
+          fail('${serving.length} of ${plan.isolates} isolates answered');
+        }
+      }
+      await exchange(server.port, 'GET /exit-process');
+      await topology(server.port, not: first);
+    });
+  });
+
+  group('numbers given to two processes:', () {
+    ServerProcess? process;
+    late ServerProcess server;
+
+    setUpAll(() async {
+      server = process = await ServerProcess.start(
+        script: script,
+        givenPort: true,
+        onPort: await _freePair(),
+        arguments: ['env'],
+        environment: {
+          'SERVED_DB_CONNECTION': 'pgsql',
+          'SERVED_PROCESSES': '2',
+          'SERVED_CHILD_CONFLICT': 'true',
+          'APP_ISOLATES': '2',
+          // As .env may write it: handed as 6.
+          'DB_POOL_SIZE': '06',
+          'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'true',
+        },
+      );
+    });
+
+    tearDownAll(() async => process?.dispose());
+
+    test('a child runs its parent\'s, as with auto, over its own withEnv, '
+        'and so do its HTTP workers', () async {
+      for (final port in [server.port, server.port + 1]) {
+        final serving = <String>{};
+        final deadline = DateTime.now().add(ceiling);
+        while (serving.length < 2) {
+          try {
+            final answer = await exchange(port, 'GET /topology');
+            if (answer.status == 200) {
+              final [numbers, _, isolate] = utf8.decode(answer.body).split('|');
+              expect(numbers, '2 6 false ');
+              serving.add(isolate);
+            }
+          } on TestFailure {
+            rethrow;
+          } on Object {
+            // A child that is starting.
+          }
+          if (DateTime.now().isAfter(deadline)) {
+            fail('on port $port, only $serving answered');
+          }
+        }
+        expect(serving, {'daravel-worker-0', 'daravel-worker-1'});
+      }
+    });
+  });
+
+  group('numbers given to one process:', () {
+    ServerProcess? process;
+    late ServerProcess server;
+
+    setUpAll(() async {
+      server = process = await ServerProcess.start(
+        script: script,
+        givenPort: true,
+        arguments: ['env'],
+        environment: {
+          'SERVED_DB_CONNECTION': 'pgsql',
+          'SERVED_WORKER_CONFLICT': 'true',
+          'SERVED_EMBED_PROBE': 'true',
+          'APP_ISOLATES': '2',
+          // As .env may write it: handed as 6.
+          'DB_POOL_SIZE': '06',
+        },
+      );
+    });
+
+    tearDownAll(() async => process?.dispose());
+
+    test('its HTTP workers and embedded isolates run its pool, over their '
+        'own withEnv', () async {
+      await logged(
+        server,
+        (record) => record['message'] == 'embedded sizing 2 6',
+      );
+      // The cache of the harness is the memory store.
+      await logged(
+        server,
+        (record) =>
+            record['level'] == 'warning' &&
+            (record['message'] as String).startsWith(
+              'With 2 HTTP isolates, CACHE_STORE=memory is kept in each',
+            ),
+      );
+      final serving = <String>{};
+      final deadline = DateTime.now().add(ceiling);
+      while (serving.length < 2) {
+        try {
+          final answer = await exchange(server.port, 'GET /topology');
+          if (answer.status == 200) {
+            final [numbers, _, isolate] = utf8.decode(answer.body).split('|');
+            expect(numbers, startsWith('2 6 '));
+            serving.add(isolate);
+          }
+        } on TestFailure {
+          rethrow;
+        } on Object {
+          // Starting.
+        }
+        if (DateTime.now().isAfter(deadline)) {
+          fail('only $serving answered');
+        }
+      }
+      expect(serving, {'daravel-worker-0', 'daravel-worker-1'});
+    });
+  });
+
+  group('isolates: -1 for two processes:', () {
+    ServerProcess? process;
+    late ServerProcess server;
+
+    setUpAll(() async {
+      server = process = await ServerProcess.start(
+        script: script,
+        givenPort: true,
+        onPort: await _freePair(),
+        arguments: ['-1'],
+        environment: {
+          'SERVED_DB_CONNECTION': 'pgsql',
+          'SERVED_PROCESSES': '2',
+          'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'true',
+        },
+      );
+    });
+
+    tearDownAll(() async => process?.dispose());
+
+    test('each child serves in its process', () async {
+      for (final port in [server.port, server.port + 1]) {
+        final deadline = DateTime.now().add(ceiling);
+        while (true) {
+          try {
+            final answer = await exchange(port, 'GET /topology');
+            if (answer.status == 200) {
+              final [numbers, _, isolate] = utf8.decode(answer.body).split('|');
+              expect(numbers, startsWith('1 10 '));
+              expect(isolate, 'main');
+              break;
+            }
+          } on TestFailure {
+            rethrow;
+          } on Object {
+            // A child that is starting.
+          }
+          if (DateTime.now().isAfter(deadline)) {
+            fail('the process on port $port did not answer');
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+      }
+    });
+  });
+
+  group('an embedded worker with --isolates over APP_ISOLATES=auto:1:', () {
+    ServerProcess? process;
+    late ServerProcess server;
+
+    setUpAll(() async {
+      server = process = await ServerProcess.start(
+        script: script,
+        givenPort: true,
+        arguments: ['5'],
+        environment: {
+          'SERVED_DB_CONNECTION': 'pgsql',
+          'SERVED_EMBED_PROBE': 'true',
+          'APP_ISOLATES': 'auto:1',
+          'DB_POOL_SIZE': 'auto',
+        },
+      );
+    });
+
+    tearDownAll(() async => process?.dispose());
+
+    test('is handed the isolates the server runs and their pool', () async {
+      await logged(
+        server,
+        (record) => record['message'] == 'embedded sizing 5 6',
+      );
+    });
   });
 }
