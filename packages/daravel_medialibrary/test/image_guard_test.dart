@@ -148,6 +148,31 @@ void main() {
     );
   });
 
+  test('given the limit, a limit message naming another number is a '
+      'damaged file, not one too large', () {
+    const message = 'JPEG dimensions 128x96 exceed the maximum of 3072 pixels';
+    expect(
+      () => guardImageCall<void>(
+        () => throw img.ImageException(message),
+        maxPixels: 40000000,
+      ),
+      throwsA(
+        isA<ImageConversionException>().having(
+          (e) => e,
+          'type',
+          isNot(isA<ImageTooLargeException>()),
+        ),
+      ),
+    );
+    expect(
+      () => guardImageCall<void>(
+        () => throw img.ImageException(message),
+        maxPixels: 3072,
+      ),
+      throwsA(isA<ImageTooLargeException>()),
+    );
+  });
+
   test("the library's own exceptions keep their meaning", () {
     expect(
       () => guardImageCall<void>(

@@ -505,11 +505,15 @@ any other `ImageConversionException`, a damaged file among them: the same
 file fails the same way on every try. An `Error` that `package:image`
 throws on a file is one too (`ImageLibraryException`, logged as a warning
 with the error's type), also when its decoder has wrapped the error in an
-`ImageException` of `Invalid image data: ...`; running out of memory or
-stack is not, wrapped so or not, and the job is tried again. What
-`package:image` refuses past its own pixel limits, which only decoding
-reaches (more than four samples a pixel in a TIFF, for one), is an
-`ImageTooLargeException` too. A full
+`ImageException` of `Invalid image data: ...`. Running out of memory or
+stack is not, wrapped so or not, and the job is tried again, when the
+error reaches the conversion: `package:image` catches some errors itself
+(reading a TIFF's directories, a GIF, EXIF or a compressed TIFF strip),
+and those fail as a damaged file does. What `package:image` refuses past
+its own pixel limits, which only decoding reaches (more than four samples
+a pixel in a TIFF, for one), is an `ImageTooLargeException` too; a limit
+it names that is not `MEDIA_MAX_IMAGE_PIXELS` (a TIFF tile's JPEG frame
+larger than its tile) makes a damaged file. A full
 queue of turns (`ConversionQueueFullException`) or a conversion past
 `MEDIA_CONVERSION_TIMEOUT` is tried again as the job's tries allow.
 
@@ -584,15 +588,20 @@ a conversion would make it (`ImageTooLargeException`, before it is
 decoded or made). A progressive JPEG goes over its frame once for each
 scan, so a small file of many scans takes long to decode: a JPEG with more
 scans than its size allows, at most 16 times `MEDIA_MAX_IMAGE_PIXELS`
-pixels scanned (counted in whole 8 x 8 blocks: 16 scans at 40 MP, 64 at
-10 MP), is refused before it is decoded. The scans are counted from the
+pixels scanned, is refused before it is decoded. Each scan counts the
+8 x 8 blocks of the components its header names, each padded to whole
+MCUs as the decoder lays them out, and at least the blocks of the image:
+16 scans of a grey 40 MP image, 64 of a 10 MP one; a scan of all three
+components of a 4:2:0 photo counts one and a half times its pixels. The scans are counted from the
 first one on; what the segments before it carry (an EXIF thumbnail, a
 comment) is passed over. The progressive JPEGs of cameras and encoders
 have 5 to 12 scans. A JPEG-compressed TIFF holds a JPEG stream in each of
 its tiles or strips, which `package:image` decodes with up to 100 scans
-each: their scans are counted the same way and share that one budget for
-the whole file, and tiles whose bytes come to more than the file holds
-(tiles that share their bytes) are refused before they are counted.
+each: their scans are counted the same way, each on its own frame (of at
+most the tile's pixels, which the decoder holds it to), and share that one
+budget for the whole file. A tile that lies outside the bytes given, and
+tiles whose bytes come to more than the file holds (tiles that share their
+bytes), are refused before they are counted.
 
 Conversions keep the metadata `package:image` writes: a JPEG conversion
 the original's EXIF, its GPS position among it, and ICC profile, a TIFF

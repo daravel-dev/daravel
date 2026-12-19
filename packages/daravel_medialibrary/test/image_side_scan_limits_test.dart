@@ -249,7 +249,7 @@ void main() {
         if (readAll) {
           decoderReadAll++;
           final pieces = header.map((b) => b.toRadixString(16)).join(' ');
-          final (scans, _, _) = jpegScanBound(bytes, 8, 8, 40000000);
+          final scans = jpegScanBound(bytes, 8, 8, 40000000).scans;
           expect(scans, greaterThanOrEqualTo(1001), reason: pieces);
           // And so the conversion refuses it before decoding: at a limit
           // of 1 000 pixels an 8 x 8 frame allows 250 scans (or the
@@ -351,6 +351,156 @@ void main() {
       );
     });
 
+    test("a tile's scans count the blocks of its own frame, not its size", () {
+      // A 256 x 256 tile at a limit of its pixels allows 16 scans of its
+      // size. A frame of 1 x 65 535 fits its pixels, but every scan of it
+      // goes over 8 192 blocks where the tile has 1 024.
+      expect(
+        convert(
+          _jpegTiff(
+            256,
+            256,
+            [_progressiveJpeg(256, 256, 16)],
+            tileWidth: 256,
+            tileHeight: 256,
+          ),
+          {},
+          maxPixels: 256 * 256,
+        ),
+        converted,
+      );
+      expect(
+        convert(
+          _jpegTiff(
+            256,
+            256,
+            [_progressiveJpeg(1, 65535, 16)],
+            tileWidth: 256,
+            tileHeight: 256,
+          ),
+          {},
+          maxPixels: 256 * 256,
+        ),
+        isA<ImageTooLargeException>().having(
+          (e) => e.message,
+          'message',
+          contains('scans'),
+        ),
+      );
+    });
+
+    test('a frame header in a tile larger than the tile does not raise its '
+        'budget', () {
+      // 100 tiles of 64 x 48 in 16 scans each are the budget of the page.
+      // A frame header of 65 535 x 1 in a comment past the first scan of
+      // one of them (counted from there on, as every `FF Cn`) is no frame
+      // its decoder takes (past the tile's pixels), though it is within the
+      // page's.
+      final stream = _progressiveJpeg(64, 48, 16);
+      final header = _frameHeader(65535, 1);
+      final fenced = Uint8List.fromList([
+        ...stream.sublist(0, stream.length - 2),
+        0xFF, 0xFE, ..._be16(2 + header.length), ...header, //
+        0xFF, 0xD9,
+      ]);
+      expect(
+        convert(
+          _jpegTiff(640, 480, [fenced, for (var i = 1; i < 100; i++) stream]),
+          {},
+          maxPixels: 640 * 480,
+        ),
+        converted,
+      );
+    });
+
+    test(
+      'with a second frame header, every scan counts all of the largest',
+      () {
+        // 64 x 48 in a frame of its own allows 21 scans at a limit of 4 096
+        // pixels (65 536 scanned); with a header of 64 x 64 in a comment
+        // past the first scan (which the decoder skips) every scan counts
+        // 4 096: 16.
+        final header = _frameHeader(64, 64);
+        final comment = [0xFF, 0xFE, ..._be16(2 + header.length), ...header];
+        Object? scans(int count) => convert(
+          _scansOnly(64, 48, count, afterFirstScan: comment),
+          {},
+          maxPixels: 64 * 64,
+        );
+        final scansRefused = isA<ImageTooLargeException>().having(
+          (e) => e.message,
+          'message',
+          contains('scans'),
+        );
+        expect(scans(16), isNot(scansRefused));
+        expect(scans(17), scansRefused);
+      },
+    );
+
+    test('subsampled components count their blocks rounded to the MCU', () {
+      // 64 x 48 with Y sampled 4 x 4: an MCU of 32 x 32, Y padded to
+      // 64 x 64, Cb and Cr to 16 x 16 each: 4 608 pixels a scan of all
+      // three, against 3 072 for the frame. The budget is 16 x 3 072.
+      const subsampled = [(1, 0x44), (2, 0x11), (3, 0x11)];
+      Object? scans(int count, List<int> selectors) => convert(
+        _scansOnly(64, 48, count, components: subsampled, selectors: selectors),
+        {},
+        maxPixels: 64 * 48,
+      );
+      final scansRefused = isA<ImageTooLargeException>().having(
+        (e) => e.message,
+        'message',
+        contains('scans'),
+      );
+      // Interleaved: 10 x 4 608 is within 49 152, 11 is past it.
+      expect(scans(10, [1, 2, 3]), isNot(scansRefused));
+      expect(scans(11, [1, 2, 3]), scansRefused);
+      // Y alone: 64 x 64, 12 scans.
+      expect(scans(12, [1]), isNot(scansRefused));
+      expect(scans(13, [1]), scansRefused);
+      // A chroma scan counts at least the frame: 16 scans.
+      expect(scans(16, [2]), isNot(scansRefused));
+      expect(scans(17, [2]), scansRefused);
+      // A component the frame does not have counts all of them.
+      expect(scans(11, [9]), scansRefused);
+    });
+
+    test('a JPEG tile outside the bytes given is refused, not read from '
+        'the buffer behind them', () {
+      final full = _jpegTiff(64, 48, [_progressiveJpeg(64, 48, 100)]);
+      final directory = full.length - _progressiveJpeg(64, 48, 100).length;
+      // The bytes given end before the tile; the buffer goes on.
+      final view = Uint8List.sublistView(full, 0, directory);
+      expect(
+        convert(view, {}, maxPixels: 64 * 48),
+        isA<ImageConversionException>()
+            .having((e) => e, 'type', isNot(isA<ImageTooLargeException>()))
+            .having((e) => e.message, 'message', contains('outside')),
+      );
+      // A tile that starts inside and ends past them too.
+      final cut = Uint8List.sublistView(full, 0, full.length - 1);
+      expect(
+        convert(cut, {}, maxPixels: 64 * 48),
+        isA<ImageConversionException>().having(
+          (e) => e.message,
+          'message',
+          contains('outside'),
+        ),
+      );
+    });
+
+    test('a JPEG tile whose frame is larger than the tile is a damaged '
+        'file, not one too large', () {
+      expect(
+        convert(_jpegTiff(64, 48, [_progressiveJpeg(128, 96, 1)]), {}),
+        isA<ImageConversionException>().having(
+          (e) => e,
+          'type',
+          isNot(isA<ImageTooLargeException>()),
+        ),
+      );
+    });
+
     test('an EXIF thumbnail (a JPEG inside APP1) is not counted with the '
         'image', () {
       // 16 scans is what 8 000 x 5 000 allows; the thumbnail has 16 more.
@@ -436,11 +586,15 @@ Uint8List _scansOnly(
   (int, List<int>)? segment,
   List<int> beforeScans = const [],
   List<int> afterFirstScan = const [],
+  List<(int, int)> components = const [(1, 0x11)],
+  List<int> selectors = const [1],
 }) => Uint8List.fromList([
   0xFF, 0xD8, //
   ...afterStart,
   0xFF, 0xDB, ..._be16(67), 0, ...List.filled(64, 1),
-  ..._frameHeader(width, height),
+  0xFF, 0xC2, ..._be16(8 + 3 * components.length), 8, //
+  ..._be16(height), ..._be16(width), components.length,
+  for (final (id, sampling) in components) ...[id, sampling, 0],
   if (segment case (final marker, final content)) ...[
     0xFF,
     marker,
@@ -449,15 +603,18 @@ Uint8List _scansOnly(
   ],
   ...beforeScans,
   for (var i = 0; i < scans; i++) ...[
-    0xFF, 0xDA, ..._be16(8), 1, 1, 0x00, 0, 0, 0x00, //
+    0xFF, 0xDA, ..._be16(6 + 2 * selectors.length), selectors.length, //
+    for (final id in selectors) ...[id, 0x00],
+    0, 0, 0x00,
     if (i == 0) ...afterFirstScan,
   ],
   0xFF, 0xD9,
 ]);
 
-/// A little-endian grey TIFF of [width] x [height] in tiles of 64 x 48,
-/// each of [tiles] a JPEG stream ([compression] 7, or 6 for old-style
-/// JPEG); a tile not given repeats the first. [shared] tiles all point at
+/// A little-endian grey TIFF of [width] x [height] in tiles of
+/// [tileWidth] x [tileHeight], each of [tiles] a JPEG stream
+/// ([compression] 7, or 6 for old-style JPEG); a tile not given repeats
+/// the first. [shared] tiles all point at
 /// the bytes of the first, written once.
 Uint8List _jpegTiff(
   int width,
@@ -465,8 +622,12 @@ Uint8List _jpegTiff(
   List<Uint8List> tiles, {
   int compression = 7,
   bool shared = false,
+  int tileWidth = 64,
+  int tileHeight = 48,
 }) {
-  final count = ((width + 63) ~/ 64) * ((height + 47) ~/ 48);
+  final count =
+      ((width + tileWidth - 1) ~/ tileWidth) *
+      ((height + tileHeight - 1) ~/ tileHeight);
   final streams = [for (var i = 0; i < count; i++) tiles[i % tiles.length]];
   final tags = <int, List<int>>{
     256: [width], // ImageWidth
@@ -475,8 +636,8 @@ Uint8List _jpegTiff(
     259: [compression], // Compression
     262: [1], // PhotometricInterpretation: BlackIsZero
     277: [1], // SamplesPerPixel
-    322: [64], // TileWidth
-    323: [48], // TileLength
+    322: [tileWidth], // TileWidth
+    323: [tileHeight], // TileLength
     324: List.filled(count, 0), // TileOffsets, set below
     325: [for (final stream in streams) stream.length], // TileByteCounts
   };

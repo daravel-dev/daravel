@@ -671,37 +671,26 @@ void _checkJpeg(Uint8List bytes) {
 ///   frame type, a length below 2, no start of image) makes every `FF DA`
 ///   of the whole file count, from its first byte: counting more can only
 ///   refuse.
-/// - The frame is the largest of [width] x [height] (read from the file's
-///   header) and of every frame header candidate the walk reads or the
-///   counting passes: each `FF Cn` ([isJpegFrame]) whose 16-bit height
-///   and width, at their fixed place after it, are at least 1 with a
-///   product of at most [maxPixels]. Decoding is held to [maxPixels], so a
-///   larger frame is refused when it is read. A candidate in other data
-///   (camera maker notes hold some) only tightens the budget, and since no
-///   candidate passes [maxPixels], a file of 16 `FF DA` or fewer is never
-///   refused by one.
-/// - At most `16 x maxPixels` scanned pixels, counted in whole 8 x 8 blocks
-///   of that frame: 16 scans for 40 MP, 64 for 10 MP. Measured, the worst
-///   file at the limit took about 3.4 s whatever its size; real
-///   progressive JPEGs (5 to 12 `FF DA`) stayed under a third of it.
+/// - Each scan counts the pixels of the 8 x 8 blocks it goes over
+///   ([jpegScanBound]): those of the components its header names, each
+///   padded to whole MCUs as `package:image` lays them out, and at least
+///   the blocks of [width] x [height] (read from the file's header). The
+///   frame is the one header the walk reads, or, with more frame header
+///   candidates (each `FF Cn`, [isJpegFrame], of at least 1 x 1 and at
+///   most [maxPixels] pixels, the limit decoding is held to), all the
+///   components of the largest of them for every scan: a candidate in
+///   other data (camera maker notes hold some) only tightens the budget.
+/// - At most `16 x maxPixels` scanned pixels: 16 scans of a grey 40 MP
+///   frame, 64 of a 10 MP one. Measured, the worst file at the limit took
+///   about 3.4 s whatever its size; real progressive JPEGs (5 to 12 `FF DA`)
+///   stayed under a third of it.
 void _checkJpegScans(Uint8List bytes, int width, int height, int maxPixels) {
-  final (scans, frameWidth, frameHeight) = jpegScanBound(
-    bytes,
-    width,
-    height,
-    maxPixels,
-  );
-  if (scans == 0) {
-    return;
-  }
-  final blockWidth = (frameWidth + 7) ~/ 8 * 8;
-  final blockHeight = math.max(8, (frameHeight + 7) ~/ 8 * 8);
-  // 16 x maxPixels without overflowing for any configured limit.
-  final budget = maxPixels > (1 << 58) ? (1 << 62) : maxPixels * 16;
-  if (blockWidth > budget ~/ scans ~/ blockHeight) {
+  final counted = jpegScanBound(bytes, width, height, maxPixels);
+  if (counted.cost > maxPixels * 16.0) {
     throw ImageTooLargeException(
-      'The JPEG holds up to $scans scans of $frameWidth x $frameHeight '
-      'pixels, more than its size allows; it was not converted.',
+      'The JPEG holds up to ${counted.scans} scans of ${counted.width} x '
+      '${counted.height} pixels, more than its size allows; it was not '
+      'converted.',
     );
   }
 }
@@ -710,12 +699,16 @@ void _checkJpegScans(Uint8List bytes, int width, int height, int maxPixels) {
 /// old-style JPEG), the scans of every tile or strip, each a JPEG stream
 /// that `package:image` decodes on its own (allowing it up to 100 scans),
 /// held to one budget for the whole file: the same `16 x maxPixels`
-/// scanned pixels, in whole 8 x 8 blocks, as a JPEG file
-/// ([_checkJpegScans]), counted in each stream as [jpegScanBound] counts a
-/// JPEG file, from the tile's size up. Each stream is walked once, in the
-/// order the decoder reads them; tiles whose bytes, inside the file, come
-/// to more than the file holds share them, and are refused, so the walk
-/// reads no more than the file.
+/// scanned pixels as a JPEG file ([_checkJpegScans]). Each stream counts
+/// as [jpegScanBound] counts a JPEG file, on its own frame: at least the
+/// tile's size, and the frame headers of at most the tile's pixels, the
+/// limit its decoder holds a frame to.
+///
+/// A tile is refused, before any is decoded, when its bytes lie outside
+/// [bytes] (the decoder would read them from the buffer behind a view),
+/// and when the tiles' bytes come to more than [bytes] holds (they share
+/// them): the walk then reads no more than the file. Each stream is walked
+/// once, in the order the decoder reads them.
 void _checkTiffJpegScans(
   Uint8List bytes,
   List<img.TiffImage> pages,
@@ -740,32 +733,35 @@ void _checkTiffJpegScans(
     final streams = math.min(tiles, math.min(offsets.length, counts.length));
     for (var i = 0; i < streams; i++) {
       final start = offsets[i];
-      if (start < 0 || start >= bytes.length || counts[i] < 1) {
+      final count = counts[i];
+      if (count < 1) {
         continue;
       }
-      final end = math.min(bytes.length, start + counts[i]);
-      walked += end - start;
+      if (start < 0 || start + count > bytes.length) {
+        throw ImageConversionException(
+          'A JPEG tile of the TIFF lies outside the file (bytes $start to '
+          '${start + count} of ${bytes.length}); it was not converted.',
+        );
+      }
+      walked += count;
       if (walked > bytes.length) {
         throw const ImageTooLargeException(
           'The JPEG tiles of the TIFF share their bytes; it was not '
           'converted.',
         );
       }
-      final (scans, width, height) = jpegScanBound(
-        Uint8List.sublistView(bytes, start, end),
+      final counted = jpegScanBound(
+        Uint8List.sublistView(bytes, start, start + count),
         page.tileWidth,
         page.tileHeight,
-        maxPixels,
+        page.tileWidth * page.tileHeight,
       );
-      scanned +=
-          scans *
-          ((width + 7) ~/ 8 * 8).toDouble() *
-          math.max(8, (height + 7) ~/ 8 * 8);
+      scanned += counted.cost;
       if (scanned > budget) {
         throw ImageTooLargeException(
           'The JPEG tiles of the TIFF hold more scans than its size allows '
-          '(up to $scans scans of $width x $height pixels in one); it was '
-          'not converted.',
+          '(up to ${counted.scans} scans of ${counted.width} x '
+          '${counted.height} pixels in one); it was not converted.',
         );
       }
     }

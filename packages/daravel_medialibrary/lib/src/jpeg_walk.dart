@@ -2,6 +2,7 @@
 /// its checks. Not exported: the conversion's own, tested by its own tests.
 library;
 
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 /// The next marker from [at]: every byte up to an `FF` is passed over,
@@ -86,17 +87,33 @@ bool isJpegFrame(int marker) =>
     marker != 0xC8 &&
     marker != 0xCC;
 
-/// The scans the conversion counts in [bytes] before decoding them, and the
-/// frame it holds them to (see its check for the rules).
-(int scans, int width, int height) jpegScanBound(
-  Uint8List bytes,
-  int width,
-  int height,
-  int maxPixels,
-) {
+/// What [jpegScanBound] counts in a JPEG: its [scans], what decoding them
+/// goes over ([cost], in pixels of whole 8 x 8 blocks), and the largest
+/// frame it counted them on ([width] x [height]), for messages.
+typedef JpegScans = ({int scans, double cost, int width, int height});
+
+/// The scans the conversion counts in [bytes] before decoding them, and
+/// what decoding them goes over, as `package:image` lays out the blocks of
+/// a frame (`JpegFrame.prepare`): each component padded to whole MCUs of
+/// 8 x the largest sampling factors, its blocks those of its own sampling.
+///
+/// The frame is [width] x [height] (read from the header, or a TIFF tile's
+/// size: the least the decoder may go over), and every frame header the
+/// walk reads or the counting passes whose size is at least 1 x 1 and at
+/// most [maxPixels] pixels, the limit its decoder holds a frame to: one
+/// past it is refused when it is read, and is no frame of this stream.
+///
+/// A scan goes over the blocks of the components its header names, at
+/// least the blocks of [width] x [height]. With more than one frame header
+/// counted (a second frame, or bytes that look like one), or a scan whose
+/// header names a component the frame does not have, every scan counts
+/// all the components of the largest frame.
+JpegScans jpegScanBound(Uint8List bytes, int width, int height, int maxPixels) {
   final n = bytes.length;
-  var frameWidth = width;
-  var frameHeight = height;
+  final least = _Frame(width, height, null);
+  final frames = <_Frame>[];
+  // The components a scan names (null for one whose header cannot be read).
+  final scans = <List<int>?>[];
 
   void frameAt(int ff) {
     if (ff + 8 >= n) {
@@ -105,18 +122,38 @@ bool isJpegFrame(int marker) =>
     final h = (bytes[ff + 5] << 8) | bytes[ff + 6];
     final w = (bytes[ff + 7] << 8) | bytes[ff + 8];
     // Both at most 65 535: the products fit.
-    if (w >= 1 &&
-        h >= 1 &&
-        w <= maxPixels ~/ h &&
-        w * h > frameWidth * frameHeight) {
-      frameWidth = w;
-      frameHeight = h;
+    if (w < 1 || h < 1 || w > maxPixels ~/ h) {
+      return;
     }
+    List<(int, int, int)>? components;
+    final count = ff + 9 < n ? bytes[ff + 9] : 0;
+    if (count >= 1 && count <= 4 && ff + 9 + 3 * count < n) {
+      components = [
+        for (var k = 0; k < count; k++)
+          (
+            bytes[ff + 10 + 3 * k],
+            bytes[ff + 11 + 3 * k] >> 4,
+            bytes[ff + 11 + 3 * k] & 0x0F,
+          ),
+      ];
+      if (components.any((c) => c.$2 < 1 || c.$2 > 4 || c.$3 < 1 || c.$3 > 4)) {
+        components = null;
+      }
+    }
+    frames.add(_Frame(w, h, components));
+  }
+
+  void scanAt(int ff) {
+    final count = ff + 4 < n ? bytes[ff + 4] : 0;
+    scans.add(
+      count >= 1 && count <= 4 && ff + 4 + 2 * count < n
+          ? [for (var k = 0; k < count; k++) bytes[ff + 5 + 2 * k]]
+          : null,
+    );
   }
 
   // Where every `FF DA` starts to count: after the first scan's header, or
   // from the first byte for any marker the walk does not follow.
-  var scans = 0;
   var countFrom = -1;
   final start = jpegMarker(bytes, 0);
   if (start == null || start.marker != 0xD8) {
@@ -141,7 +178,7 @@ bool isJpegFrame(int marker) =>
         case 0xC0 || 0xC1 || 0xC2: // the frame types converted
           frameAt(at - 1);
         case 0xDA:
-          scans = 1;
+          scanAt(at - 1);
           countFrom = next;
           break walk;
         default:
@@ -151,7 +188,7 @@ bool isJpegFrame(int marker) =>
     }
   }
   if (countFrom == 0) {
-    scans = 0;
+    scans.clear();
   }
   if (countFrom >= 0) {
     for (var i = countFrom; i + 1 < n; i++) {
@@ -160,13 +197,64 @@ bool isJpegFrame(int marker) =>
       }
       final marker = bytes[i + 1];
       if (marker == 0xDA) {
-        scans++;
+        scanAt(i);
       } else if (isJpegFrame(marker)) {
-        // A fence: only tightens the budget (in entropy-coded data `FF` is
+        // A fence: only raises the count (in entropy-coded data `FF` is
         // followed by `00`).
         frameAt(i);
       }
     }
   }
-  return (scans, frameWidth, frameHeight);
+  var largest = least;
+  for (final frame in frames) {
+    if (frame.all > largest.all) {
+      largest = frame;
+    }
+  }
+  var cost = 0.0;
+  for (final named in scans) {
+    cost += math.max(
+      least.all,
+      frames.length == 1 ? frames.single.named(named) : largest.all,
+    );
+  }
+  return (
+    scans: scans.length,
+    cost: cost,
+    width: largest.width,
+    height: largest.height,
+  );
+}
+
+/// A frame of [width] x [height] with [components] (id, horizontal and
+/// vertical sampling), one of 1 x 1 when null.
+final class _Frame {
+  _Frame(this.width, this.height, List<(int, int, int)>? components)
+    : components = components ?? const [(-1, 1, 1)] {
+    final maxH = this.components.fold(1, (m, c) => math.max(m, c.$2));
+    final maxV = this.components.fold(1, (m, c) => math.max(m, c.$3));
+    final mcusX = (math.max(1, width) + 8 * maxH - 1) ~/ (8 * maxH);
+    final mcusY = (math.max(1, height) + 8 * maxV - 1) ~/ (8 * maxV);
+    for (final (id, h, v) in this.components) {
+      _pixels[id] = (_pixels[id] ?? 0) + mcusX * h * 8.0 * mcusY * v * 8;
+    }
+    all = _pixels.values.fold(0.0, (sum, p) => sum + p);
+  }
+
+  final int width;
+  final int height;
+  final List<(int, int, int)> components;
+  final Map<int, double> _pixels = {};
+
+  /// The pixels of the blocks of every component.
+  late final double all;
+
+  /// The pixels of the blocks of the components [ids] names: all of them
+  /// for null, or for an id the frame does not have.
+  double named(List<int>? ids) {
+    if (ids == null || ids.any((id) => !_pixels.containsKey(id))) {
+      return all;
+    }
+    return ids.toSet().fold(0.0, (sum, id) => sum + _pixels[id]!);
+  }
 }

@@ -28,14 +28,21 @@ import 'conversion.dart';
 /// Our own checks run first, on what the header read reports; the
 /// package's own limits still cover what only decoding reaches. Should
 /// those messages change, such a file becomes an [ImageConversionException]:
-/// still refused, only named differently.
-T guardImageCall<T>(T Function() body) {
+/// still refused, only named differently. With [maxPixels], the limit the
+/// call was given, a limit message naming another number is an
+/// [ImageConversionException]: a part of the file past the limit
+/// `package:image` gives it (a TIFF tile's JPEG frame larger than its
+/// tile) is a damaged file, not one too large.
+T guardImageCall<T>(T Function() body, {int? maxPixels}) {
   try {
     return body();
   } on img.ImageException catch (error, stackTrace) {
     final message = error.message;
-    if (_pixelLimit.hasMatch(message)) {
-      throw ImageTooLargeException('$message; it was not converted.');
+    final limit = _pixelLimit.firstMatch(message);
+    if (limit != null) {
+      throw maxPixels != null && limit.group(1) != '$maxPixels'
+          ? ImageConversionException(message)
+          : ImageTooLargeException('$message; it was not converted.');
     }
     if (message.startsWith(_wrapped)) {
       final wrapped = message.substring(_wrapped.length);
@@ -66,7 +73,7 @@ T guardImageCall<T>(T Function() body) {
 /// What `guardDecode` of `package:image` puts before what it wraps.
 const String _wrapped = 'Invalid image data: ';
 
-final RegExp _pixelLimit = RegExp(r'exceeds? the maximum of \d+ pixels$');
+final RegExp _pixelLimit = RegExp(r'exceeds? the maximum of (\d+) pixels$');
 
 /// The type of an error from its `toString()`: the name it starts with
 /// (`RangeError (index): ...`, `LateInitializationError: ...`), or the type

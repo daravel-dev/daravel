@@ -569,7 +569,7 @@ img.Image _decode(Uint8List bytes, int maxPixels, int maxFrames) {
       maxFrames: maxFrames,
     );
     _imageDecodes++;
-    decoded = guardImageCall(() => decoder.decode(bytes));
+    decoded = guardImageCall(() => decoder.decode(bytes), maxPixels: maxPixels);
   } on img.ImageException catch (error) {
     // Bad data, or a size past the decoder's own limit that the header
     // does not tell (a TIFF tile, samples beyond four a pixel).

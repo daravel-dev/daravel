@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/medialibrary.md`.
 const String pageIdMedialibrary =
-    r'''<!-- source: medialibrary.md sha256:60efab03b4c2 -->
+    r'''<!-- source: medialibrary.md sha256:eecd760e9d75 -->
 # Media library
 
 `daravel_medialibrary` melekatkan file ke model, seperti
@@ -527,10 +527,15 @@ gagal dengan cara yang sama di setiap percobaan. `Error` yang dilempar
 `package:image` pada sebuah file juga termasuk (`ImageLibraryException`,
 dicatat sebagai warning beserta tipe error-nya), juga ketika decoder-nya
 telah membungkus error itu dalam `ImageException` berisi `Invalid image
-data: ...`; kehabisan memori atau stack tidak, terbungkus begitu atau
-tidak, dan job-nya dicoba lagi. Penolakan `package:image` karena batas
-pikselnya sendiri, yang baru tercapai saat decode (misalnya lebih dari
-empat sampel per piksel pada TIFF), juga menjadi `ImageTooLargeException`.
+data: ...`. Kehabisan memori atau stack tidak, terbungkus begitu atau
+tidak, dan job-nya dicoba lagi, bila error itu sampai ke konversi:
+`package:image` menangkap sebagian error sendiri (saat membaca direktori
+TIFF, GIF, EXIF, atau strip TIFF terkompresi), dan yang itu gagal seperti
+file rusak. Penolakan `package:image` karena batas pikselnya sendiri, yang
+baru tercapai saat decode (misalnya lebih dari empat sampel per piksel pada
+TIFF), juga menjadi `ImageTooLargeException`; batas yang disebutnya selain
+`MEDIA_MAX_IMAGE_PIXELS` (frame JPEG sebuah tile TIFF yang lebih besar
+daripada tile-nya) berarti file rusak.
 Antrean giliran yang penuh (`ConversionQueueFullException`)
 atau konversi yang melewati `MEDIA_CONVERSION_TIMEOUT` dicoba lagi sesuai
 jumlah percobaan job-nya.
@@ -609,16 +614,22 @@ dibuat konversi (`ImageTooLargeException`, sebelum gambar itu di-decode
 atau dibuat). JPEG progresif melewati frame-nya sekali untuk setiap scan,
 sehingga file kecil dengan banyak scan lama di-decode: JPEG dengan scan
 lebih banyak daripada yang diizinkan ukurannya, paling banyak 16 kali
-`MEDIA_MAX_IMAGE_PIXELS` piksel yang di-scan (dihitung per blok 8 x 8
-utuh: 16 scan pada 40 MP, 64 pada 10 MP), ditolak sebelum di-decode.
+`MEDIA_MAX_IMAGE_PIXELS` piksel yang di-scan, ditolak sebelum di-decode.
+Setiap scan menghitung blok 8 x 8 dari komponen yang disebut header-nya,
+masing-masing dibulatkan ke MCU utuh seperti susunan decoder, dan paling
+sedikit blok gambar itu: 16 scan untuk gambar abu-abu 40 MP, 64 untuk
+10 MP; scan atas ketiga komponen foto 4:2:0 dihitung satu setengah kali
+pikselnya.
 Scan dihitung mulai dari scan pertama; isi segmen sebelumnya (thumbnail
 EXIF, komentar) dilewati. JPEG progresif dari kamera dan encoder memiliki
 5 sampai 12 scan. TIFF berkompresi JPEG menyimpan satu stream JPEG di
 setiap tile atau strip-nya, yang di-decode `package:image` dengan paling
-banyak 100 scan masing-masing: scan-nya dihitung dengan cara yang sama dan
-berbagi satu anggaran itu untuk seluruh file, dan tile yang byte-nya
-berjumlah lebih dari isi file (tile yang berbagi byte) ditolak sebelum
-dihitung.
+banyak 100 scan masing-masing: scan-nya dihitung dengan cara yang sama,
+masing-masing pada frame-nya sendiri (paling banyak sebanyak piksel tile,
+batas yang dipakai decoder-nya), dan berbagi satu anggaran itu untuk
+seluruh file. Tile yang terletak di luar byte yang diberikan, dan tile yang
+byte-nya berjumlah lebih dari isi file (tile yang berbagi byte), ditolak
+sebelum dihitung.
 
 Konversi menyimpan metadata yang ditulis `package:image`: konversi JPEG
 menyimpan EXIF file asli, termasuk posisi GPS-nya, dan profil ICC-nya,
