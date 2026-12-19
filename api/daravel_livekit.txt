@@ -1,0 +1,167 @@
+lib daravel_livekit.dart DataPacketKind
+lib daravel_livekit.dart Livekit
+lib daravel_livekit.dart LivekitApplicationBuilder
+lib daravel_livekit.dart LivekitClaims
+lib daravel_livekit.dart LivekitConfig
+lib daravel_livekit.dart LivekitException
+lib daravel_livekit.dart LivekitParticipant
+lib daravel_livekit.dart LivekitRoom
+lib daravel_livekit.dart LivekitToken
+lib daravel_livekit.dart LivekitWebhookEvent
+lib daravel_livekit.dart LivekitWebhookException
+lib daravel_livekit.dart LivekitWebhookReceiver
+lib daravel_livekit.dart ParticipantPermission
+lib daravel_livekit.dart RoomServiceClient
+lib daravel_livekit.dart VideoGrant
+member DataPacketKind.lossy value
+member DataPacketKind.reliable value
+member Livekit.config static getter -> LivekitConfig
+member Livekit.new constructor ()
+member Livekit.rooms static getter -> RoomServiceClient
+member Livekit.token static method ({String? identity, String? name, String? metadata, Map<String, String>? attributes, Duration ttl = const Duration(hours: 4), VideoGrant? video}) -> LivekitToken
+member Livekit.webhook static method (Request request, {Duration? maxAge = const Duration(minutes: 5)}) -> Future<LivekitWebhookEvent>
+member LivekitApplicationBuilder.withLivekit method () -> ApplicationBuilder
+member LivekitClaims.attributes getter -> Map<String, String>
+member LivekitClaims.claims field final Map<String, Object?>
+member LivekitClaims.expiresAt getter -> DateTime?
+member LivekitClaims.identity getter -> String?
+member LivekitClaims.issuer getter -> String?
+member LivekitClaims.metadata getter -> String?
+member LivekitClaims.name getter -> String?
+member LivekitClaims.new const constructor (Map<String, Object?> claims)
+member LivekitClaims.sha256 getter -> String?
+member LivekitClaims.video getter -> VideoGrant?
+member LivekitConfig.apiKey field final String
+member LivekitConfig.apiSecret field final String
+member LivekitConfig.check static method (Env env, ConfigRepository config) -> Iterable<ConfigIssue>
+member LivekitConfig.fromEnv factory constructor (Env env)
+member LivekitConfig.key getter -> String
+member LivekitConfig.new const constructor ({String url = 'http://127.0.0.1:7880', String apiKey = '', String apiSecret = ''})
+member LivekitConfig.toMap method () -> Map<String, Object?>
+member LivekitConfig.url field final String
+member LivekitException.code field final String?
+member LivekitException.new const constructor (String message, {required int status, String? code})
+member LivekitException.status field final int
+member LivekitParticipant.attributes getter -> Map<String, String>
+member LivekitParticipant.identity getter -> String
+member LivekitParticipant.isPublisher getter -> bool
+member LivekitParticipant.joinedAt getter -> DateTime?
+member LivekitParticipant.json field final Map<String, Object?>
+member LivekitParticipant.metadata getter -> String
+member LivekitParticipant.name getter -> String
+member LivekitParticipant.new constructor (Map<String, Object?> json)
+member LivekitParticipant.sid getter -> String
+member LivekitParticipant.state getter -> String
+member LivekitParticipant.toString method () -> String
+member LivekitParticipant.tracks getter -> List<Map<String, Object?>>
+member LivekitRoom.activeRecording getter -> bool
+member LivekitRoom.createdAt getter -> DateTime?
+member LivekitRoom.departureTimeout getter -> Duration
+member LivekitRoom.emptyTimeout getter -> Duration
+member LivekitRoom.json field final Map<String, Object?>
+member LivekitRoom.maxParticipants getter -> int
+member LivekitRoom.metadata getter -> String
+member LivekitRoom.name getter -> String
+member LivekitRoom.new constructor (Map<String, Object?> json)
+member LivekitRoom.numParticipants getter -> int
+member LivekitRoom.numPublishers getter -> int
+member LivekitRoom.sid getter -> String
+member LivekitRoom.toString method () -> String
+member LivekitToken.apiKey field final String
+member LivekitToken.apiSecret field final String
+member LivekitToken.attributes field final Map<String, String>?
+member LivekitToken.claims getter -> Map<String, Object?>
+member LivekitToken.identity field final String?
+member LivekitToken.metadata field final String?
+member LivekitToken.name field final String?
+member LivekitToken.new const constructor ({required String apiKey, required String apiSecret, String? identity, String? name, String? metadata, Map<String, String>? attributes, Duration ttl = const Duration(hours: 4), VideoGrant? video, String? sha256})
+member LivekitToken.requireKey static method (String apiKey) -> void
+member LivekitToken.requireSecret static method (String apiSecret) -> void
+member LivekitToken.sha256 field final String?
+member LivekitToken.toJwt method () -> Future<String>
+member LivekitToken.ttl field final Duration
+member LivekitToken.verify static method (String jwt, {required String apiKey, required String apiSecret}) -> Future<LivekitClaims>
+member LivekitToken.video field final VideoGrant?
+member LivekitToken.withGrant method (VideoGrant grant) -> LivekitToken
+member LivekitWebhookEvent.createdAt getter -> DateTime?
+member LivekitWebhookEvent.egressInfo getter -> Map<String, Object?>?
+member LivekitWebhookEvent.event getter -> String
+member LivekitWebhookEvent.id getter -> String
+member LivekitWebhookEvent.ingressInfo getter -> Map<String, Object?>?
+member LivekitWebhookEvent.json field final Map<String, Object?>
+member LivekitWebhookEvent.new constructor (Map<String, Object?> json)
+member LivekitWebhookEvent.participant getter -> LivekitParticipant?
+member LivekitWebhookEvent.room getter -> LivekitRoom?
+member LivekitWebhookEvent.toString method () -> String
+member LivekitWebhookEvent.track getter -> Map<String, Object?>?
+member LivekitWebhookException.new const constructor (String message)
+member LivekitWebhookReceiver.acceptance static method (Duration maxAge) -> Duration
+member LivekitWebhookReceiver.apiKey field final String
+member LivekitWebhookReceiver.apiSecret field final String
+member LivekitWebhookReceiver.fromRequest method (Request request) -> Future<LivekitWebhookEvent>
+member LivekitWebhookReceiver.maxAge field final Duration?
+member LivekitWebhookReceiver.new const constructor ({required String apiKey, required String apiSecret, Duration? maxAge = const Duration(minutes: 5)})
+member LivekitWebhookReceiver.receive method (List<int> body, String? authorization) -> Future<LivekitWebhookEvent>
+member LivekitWebhookReceiver.skew field static const Duration
+member ParticipantPermission.canPublish field final bool?
+member ParticipantPermission.canPublishData field final bool?
+member ParticipantPermission.canPublishSources field final List<String>?
+member ParticipantPermission.canSubscribe field final bool?
+member ParticipantPermission.canUpdateMetadata field final bool?
+member ParticipantPermission.hidden field final bool?
+member ParticipantPermission.new const constructor ({bool? canSubscribe, bool? canPublish, bool? canPublishData, List<String>? canPublishSources, bool? hidden, bool? canUpdateMetadata})
+member ParticipantPermission.toJson method () -> Map<String, Object?>
+member RoomServiceClient.apiKey field final String
+member RoomServiceClient.apiSecret field final String
+member RoomServiceClient.backoff method (int attempt) -> Duration
+member RoomServiceClient.createRoom method (String name, {Duration? emptyTimeout, Duration? departureTimeout, int? maxParticipants, String? metadata, String? nodeId}) -> Future<LivekitRoom>
+member RoomServiceClient.deleteRoom method (String room) -> Future<void>
+member RoomServiceClient.getParticipant method (String room, String identity) -> Future<LivekitParticipant>
+member RoomServiceClient.httpUrl static method (String url) -> String
+member RoomServiceClient.listParticipants method (String room) -> Future<List<LivekitParticipant>>
+member RoomServiceClient.listRooms method ([List<String> names = const []]) -> Future<List<LivekitRoom>>
+member RoomServiceClient.mutePublishedTrack method (String room, String identity, String trackSid, {required bool muted}) -> Future<void>
+member RoomServiceClient.new constructor (String url, {required String apiKey, required String apiSecret, HttpClientFactory? http, Duration timeout = const Duration(seconds: 10), int retries = 2, Duration retryDelay = const Duration(milliseconds: 200)})
+member RoomServiceClient.removeParticipant method (String room, String identity) -> Future<void>
+member RoomServiceClient.retries field final int
+member RoomServiceClient.retryDelay field final Duration
+member RoomServiceClient.sendData method (String room, List<int> data, {DataPacketKind kind = DataPacketKind.reliable, List<String> destinationIdentities = const [], String? topic}) -> Future<void>
+member RoomServiceClient.timeout field final Duration
+member RoomServiceClient.updateParticipant method (String room, String identity, {String? metadata, String? name, Map<String, String>? attributes, ParticipantPermission? permission}) -> Future<LivekitParticipant>
+member RoomServiceClient.updateRoomMetadata method (String room, String metadata) -> Future<LivekitRoom>
+member RoomServiceClient.url field final String
+member VideoGrant.canPublish field final bool?
+member VideoGrant.canPublishData field final bool?
+member VideoGrant.canPublishSources field final List<String>?
+member VideoGrant.canSubscribe field final bool?
+member VideoGrant.canSubscribeMetrics field final bool?
+member VideoGrant.canUpdateOwnMetadata field final bool?
+member VideoGrant.destinationRoom field final String?
+member VideoGrant.fromJson factory constructor (Map<String, Object?> json)
+member VideoGrant.hidden field final bool?
+member VideoGrant.ingressAdmin field final bool?
+member VideoGrant.merge method (VideoGrant other) -> VideoGrant
+member VideoGrant.new const constructor ({bool? roomJoin, String? room, bool? roomCreate, bool? roomList, bool? roomRecord, bool? roomAdmin, bool? ingressAdmin, bool? canPublish, bool? canSubscribe, bool? canPublishData, List<String>? canPublishSources, bool? canUpdateOwnMetadata, bool? hidden, bool? recorder, bool? canSubscribeMetrics, String? destinationRoom})
+member VideoGrant.recorder field final bool?
+member VideoGrant.room field final String?
+member VideoGrant.roomAdmin field final bool?
+member VideoGrant.roomCreate field final bool?
+member VideoGrant.roomJoin field final bool?
+member VideoGrant.roomList field final bool?
+member VideoGrant.roomRecord field final bool?
+member VideoGrant.toJson method () -> Map<String, Object?>
+type DataPacketKind enum
+type Livekit abstract final class
+type LivekitApplicationBuilder extension on ApplicationBuilder
+type LivekitClaims final class
+type LivekitConfig final class implements ConfigSection
+type LivekitException final class extends DaravelException
+type LivekitParticipant final class
+type LivekitRoom final class
+type LivekitToken final class
+type LivekitWebhookEvent final class
+type LivekitWebhookException final class extends HttpException
+type LivekitWebhookReceiver final class
+type ParticipantPermission final class
+type RoomServiceClient final class
+type VideoGrant final class

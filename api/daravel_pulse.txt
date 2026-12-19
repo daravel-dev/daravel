@@ -1,0 +1,74 @@
+lib daravel_pulse.dart Pulse
+lib daravel_pulse.dart PulseApplicationBuilder
+lib daravel_pulse.dart PulseConfig
+lib daravel_pulse.dart PulseMiddleware
+lib daravel_pulse.dart PulseRecorder
+lib daravel_pulse.dart PulseSnapshot
+lib daravel_pulse.dart QueryTally
+member Pulse.auth static method (FutureOr<bool> Function(Request)? callback) -> void
+member Pulse.horizonPath static method (Router router) -> String?
+member Pulse.new constructor ()
+member Pulse.reports static method (Container container) -> Future<List<Map<String, Object?>>>
+member Pulse.reverb static method (Container container) -> Future<List<Map<String, Object?>>>
+member Pulse.reverbPath static method (Router router) -> String?
+member Pulse.routes static method (Router router, {String path = '/pulse', List<Object> middleware = const []}) -> void
+member Pulse.topic field static const String
+member PulseApplicationBuilder.withPulse method ({String? path, List<Object>? middleware}) -> ApplicationBuilder
+member PulseConfig.enabled field final bool
+member PulseConfig.fromEnv factory constructor (Env env)
+member PulseConfig.key getter -> String
+member PulseConfig.nPlusOneThreshold field final int
+member PulseConfig.new const constructor ({bool enabled = true, String path = '/pulse', Duration slowRequestThreshold = const Duration(seconds: 1), Duration slowQueryThreshold = const Duration(seconds: 1), Duration slowJobThreshold = const Duration(seconds: 1), List<String> queues = const ['default'], Duration publishEvery = const Duration(seconds: 5), int nPlusOneThreshold = 5, int queryStormThreshold = 25, Duration poolWaitThreshold = const Duration(milliseconds: 20), int parityDriftThreshold = 5})
+member PulseConfig.parityDriftThreshold field final int
+member PulseConfig.path field final String
+member PulseConfig.poolWaitThreshold field final Duration
+member PulseConfig.publishEvery field final Duration
+member PulseConfig.queryStormThreshold field final int
+member PulseConfig.queues field final List<String>
+member PulseConfig.slowJobThreshold field final Duration
+member PulseConfig.slowQueryThreshold field final Duration
+member PulseConfig.slowRequestThreshold field final Duration
+member PulseConfig.toMap method () -> Map<String, Object?>
+member PulseMiddleware.config field final PulseConfig
+member PulseMiddleware.except field final String
+member PulseMiddleware.handle method (Request request, Future<Response> Function(Request) next) -> Future<Response>
+member PulseMiddleware.new const constructor (PulseRecorder recorder, PulseConfig config, {required String except})
+member PulseMiddleware.recorder field final PulseRecorder
+member PulseRecorder.bucket field static const Duration
+member PulseRecorder.inFlight getter -> int
+member PulseRecorder.kinds field static const List<String>
+member PulseRecorder.maxGroups field final int
+member PulseRecorder.new constructor ({int maxGroups = 50, String? worker})
+member PulseRecorder.onRecord field var void Function()?
+member PulseRecorder.recordException method (Object error, StackTrace stack) -> void
+member PulseRecorder.recordJob method (String name, String queue, Duration duration, {bool failed = false}) -> void
+member PulseRecorder.recordParityDrift method (ShadowParityDrift drift) -> void
+member PulseRecorder.recordPoolWait method (String connection, Duration waited) -> void
+member PulseRecorder.recordQuery method (String sql, String connection, Duration duration) -> void
+member PulseRecorder.recordRequest method ({required String method, required String route, required int status, required Duration duration, required bool slow}) -> void
+member PulseRecorder.recordStorm method ({required String method, required String route, required String statement, required int count, required int total, required Duration duration}) -> void
+member PulseRecorder.report method () -> Map<String, Object?>
+member PulseRecorder.requestStarted method () -> void
+member PulseRecorder.requestsTotal getter -> int
+member PulseRecorder.retention field static const Duration
+member PulseRecorder.startedAt field final DateTime
+member PulseRecorder.worker field final String
+member PulseSnapshot.build static method (Iterable<Map<String, Object?>> reports, {required Duration window, required DateTime now, int limit = 10}) -> Map<String, Object?>
+member PulseSnapshot.new constructor ()
+member PulseSnapshot.windows field static const Map<String, Duration>
+member QueryTally.add method (String sql, Duration duration) -> void
+member QueryTally.current static getter -> QueryTally?
+member QueryTally.fingerprint static method (String sql) -> String
+member QueryTally.fingerprintCacheSize field static const int
+member QueryTally.new constructor ()
+member QueryTally.run method <T>(Future<T> Function() body) -> Future<T>
+member QueryTally.time field var Duration
+member QueryTally.total field var int
+member QueryTally.worst getter -> (String, int)?
+type Pulse abstract final class
+type PulseApplicationBuilder extension on ApplicationBuilder
+type PulseConfig final class implements ConfigSection
+type PulseMiddleware final class implements Middleware
+type PulseRecorder final class
+type PulseSnapshot abstract final class
+type QueryTally final class

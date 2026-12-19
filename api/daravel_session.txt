@@ -1,0 +1,196 @@
+lib daravel_session.dart ArraySessionHandler
+lib daravel_session.dart CacheSessionHandler
+lib daravel_session.dart CookieValuePrefix
+lib daravel_session.dart CreateSessionsTable
+lib daravel_session.dart DatabaseSessionHandler
+lib daravel_session.dart EncryptCookiesMiddleware
+lib daravel_session.dart FileSessionHandler
+lib daravel_session.dart RequestSession
+lib daravel_session.dart Session
+lib daravel_session.dart SessionApplicationBuilder
+lib daravel_session.dart SessionAuthManager
+lib daravel_session.dart SessionConfig
+lib daravel_session.dart SessionGarbageCollector
+lib daravel_session.dart SessionGuard
+lib daravel_session.dart SessionHandler
+lib daravel_session.dart SessionManager
+lib daravel_session.dart StartSessionMiddleware
+lib daravel_session.dart SweepsInRounds
+lib daravel_session.dart TokenMismatchException
+lib daravel_session.dart VerifyCsrfTokenMiddleware
+lib daravel_session.dart defaultDontFlash
+lib daravel_session.dart flashableInput
+lib daravel_session.dart redirectInvalidRequest
+member ArraySessionHandler.destroy method (String id) -> Future<void>
+member ArraySessionHandler.gc method (Duration lifetime) -> Future<void>
+member ArraySessionHandler.lifetime field final Duration
+member ArraySessionHandler.new constructor ({required Duration lifetime})
+member ArraySessionHandler.payloads getter -> Map<String, String>
+member ArraySessionHandler.read method (String id) -> Future<String?>
+member ArraySessionHandler.write method (String id, String payload, {Request? request}) -> Future<void>
+member CacheSessionHandler.cache field final CacheRepository
+member CacheSessionHandler.destroy method (String id) -> Future<void>
+member CacheSessionHandler.gc method (Duration lifetime) -> Future<void>
+member CacheSessionHandler.lifetime field final Duration
+member CacheSessionHandler.new constructor (CacheRepository cache, {required Duration lifetime})
+member CacheSessionHandler.read method (String id) -> Future<String?>
+member CacheSessionHandler.write method (String id, String payload, {Request? request}) -> Future<void>
+member CookieValuePrefix.create static method (String cookieName, List<int> key) -> String
+member CookieValuePrefix.new constructor ()
+member CookieValuePrefix.remove static method (String value) -> String
+member CookieValuePrefix.validate static method (String cookieName, String value, Iterable<List<int>> keys) -> String?
+member CreateSessionsTable.down method (SchemaBuilder schema) -> Future<void>
+member CreateSessionsTable.name getter -> String
+member CreateSessionsTable.new const constructor ()
+member CreateSessionsTable.up method (SchemaBuilder schema) -> Future<void>
+member DatabaseSessionHandler.connection field final String?
+member DatabaseSessionHandler.destroy method (String id) -> Future<void>
+member DatabaseSessionHandler.gc method (Duration lifetime) -> Future<void>
+member DatabaseSessionHandler.lifetime field final Duration
+member DatabaseSessionHandler.new constructor ({String table = 'sessions', String? connection, required Duration lifetime})
+member DatabaseSessionHandler.read method (String id) -> Future<String?>
+member DatabaseSessionHandler.table field final String
+member DatabaseSessionHandler.write method (String id, String payload, {Request? request}) -> Future<void>
+member EncryptCookiesMiddleware.except field final List<String>
+member EncryptCookiesMiddleware.handle method (Request request, Future<Response> Function(Request) next) -> Future<Response>
+member EncryptCookiesMiddleware.new const constructor ({List<String> except = const <String>[]})
+member FileSessionHandler.destroy method (String id) -> Future<void>
+member FileSessionHandler.directory field final String
+member FileSessionHandler.gc method (Duration lifetime) -> Future<void>
+member FileSessionHandler.gcBatch field final int
+member FileSessionHandler.gcBudget field final Duration
+member FileSessionHandler.gcPosition getter -> int
+member FileSessionHandler.lifetime field final Duration
+member FileSessionHandler.new constructor (String directory, {required Duration lifetime, int gcBatch = 2000, Duration gcBudget = const Duration(milliseconds: 250)})
+member FileSessionHandler.read method (String id) -> Future<String?>
+member FileSessionHandler.write method (String id, String payload, {Request? request}) -> Future<void>
+member RequestSession.session getter -> Session
+member RequestSession.sessionAttribute field static const String
+member RequestSession.sessionOrNull getter -> Session?
+member Session.ageFlashData method () -> void
+member Session.all getter -> Map<String, Object?>
+member Session.current static getter -> Session?
+member Session.decrement method (String key, [int amount = 1]) -> int
+member Session.encrypter field final Encrypter?
+member Session.errors getter -> Map<String, Object?>
+member Session.exists method (String key) -> bool
+member Session.flash method (String key, [Object? value = true]) -> void
+member Session.flashErrors method (Map<String, List<String>> messages, {String bag = 'default'}) -> void
+member Session.flush method () -> void
+member Session.forget method (String key) -> void
+member Session.generateId static method () -> String
+member Session.get method <T>(String key, [T? fallback]) -> T?
+member Session.handler field final SessionHandler
+member Session.has method (String key) -> bool
+member Session.id getter -> String
+member Session.idLength field static const int
+member Session.increment method (String key, [int amount = 1]) -> int
+member Session.invalidate method () -> Future<void>
+member Session.isStarted getter -> bool
+member Session.isValidId static method (String id) -> bool
+member Session.keep method (List<String> keys) -> void
+member Session.migrate method ({bool destroy = false}) -> Future<void>
+member Session.missing method (String key) -> bool
+member Session.name field final String
+member Session.new constructor ({required String name, required SessionHandler handler, String? id, Encrypter? encrypter, String serialization = 'php'})
+member Session.now method (String key, Object? value) -> void
+member Session.old method <T>(String key, [T? fallback]) -> T?
+member Session.previousUrl getter -> String?
+member Session.previousUrl= setter (String? url)
+member Session.pull method <T>(String key, [T? fallback]) -> T?
+member Session.push method (String key, Object? value) -> void
+member Session.put method (String key, Object? value) -> void
+member Session.queuedCookies field final Map<String, (String?, Duration?)>
+member Session.reflash method () -> void
+member Session.regenerate method ({bool destroy = false}) -> Future<void>
+member Session.regenerateToken method () -> void
+member Session.remember method <T>(String key, T Function() value) -> T
+member Session.save method ({Request? request}) -> Future<void>
+member Session.serialization field final String
+member Session.start method () -> Future<void>
+member Session.token getter -> String?
+member SessionApplicationBuilder.withSession method ({List<String> csrfExcept = const <String>[], List<String> cookiesExcept = const <String>[], List<String> dontFlash = const <String>[]}) -> ApplicationBuilder
+member SessionAuthManager.session method <T extends Authenticatable>(String name, UserProvider<T> provider) -> SessionGuard<T>
+member SessionConfig.check static method (Env env, ConfigRepository config) -> Iterable<ConfigIssue>
+member SessionConfig.connection field final String?
+member SessionConfig.cookie field final String
+member SessionConfig.domain field final String?
+member SessionConfig.driver field final String
+member SessionConfig.encrypt field final bool
+member SessionConfig.expireOnClose field final bool
+member SessionConfig.files field final String
+member SessionConfig.fromEnv factory constructor (Env env)
+member SessionConfig.httpOnly field final bool
+member SessionConfig.key getter -> String
+member SessionConfig.lifetime field final Duration
+member SessionConfig.lottery field final (int, int)
+member SessionConfig.new const constructor ({String driver = 'database', Duration lifetime = const Duration(minutes: 120), bool expireOnClose = false, String files = 'storage/framework/sessions', String? connection, String? store, String table = 'sessions', String cookie = 'daravel_session', String path = '/', String? domain, bool secure = false, bool httpOnly = true, String? sameSite = 'lax', (int, int) lottery = (2, 100), bool encrypt = false, bool partitioned = false, String serialization = 'php'})
+member SessionConfig.partitioned field final bool
+member SessionConfig.path field final String
+member SessionConfig.sameSite field final String?
+member SessionConfig.secure field final bool
+member SessionConfig.serialization field final String
+member SessionConfig.slug static method (String value) -> String
+member SessionConfig.store field final String?
+member SessionConfig.table field final String
+member SessionConfig.toMap method () -> Map<String, Object?>
+member SessionGarbageCollector.lifetime field final Duration
+member SessionGarbageCollector.new constructor (SessionHandler Function() _handler, Duration lifetime)
+member SessionGarbageCollector.running getter -> Future<void>?
+member SessionGarbageCollector.trigger method () -> Future<void>?
+member SessionGuard.attempt method (Map<String, Object?> credentials, {bool remember = false}) -> Future<bool>
+member SessionGuard.hashKey field final String?
+member SessionGuard.hashPasswordForCookie method (String passwordHash) -> String
+member SessionGuard.login method (T user, {bool remember = false}) -> Future<void>
+member SessionGuard.logout method () -> Future<void>
+member SessionGuard.new constructor ({required String name, required UserProvider<T> provider, String? hashKey})
+member SessionGuard.passwordHashKey getter -> String
+member SessionGuard.recallerName getter -> String
+member SessionGuard.rememberDuration field static const Duration
+member SessionGuard.resolveUser method (Request request) -> Future<T?>
+member SessionGuard.sessionKey getter -> String
+member SessionGuard.viaRemember getter -> bool
+member SessionHandler.destroy abstract method (String id) -> Future<void>
+member SessionHandler.gc abstract method (Duration lifetime) -> Future<void>
+member SessionHandler.new constructor ()
+member SessionHandler.read abstract method (String id) -> Future<String?>
+member SessionHandler.write abstract method (String id, String payload, {Request? request}) -> Future<void>
+member SessionManager.basePath field final String
+member SessionManager.config field final SessionConfig
+member SessionManager.extend method (String driver, SessionHandler Function(SessionConfig) factory) -> void
+member SessionManager.garbageCollector field late final SessionGarbageCollector
+member SessionManager.handler getter -> SessionHandler
+member SessionManager.new constructor (SessionConfig config, {required String basePath})
+member SessionManager.session method ([String? id]) -> Session
+member StartSessionMiddleware.handle method (Request request, Future<Response> Function(Request) next) -> Future<Response>
+member StartSessionMiddleware.lottery field final Random?
+member StartSessionMiddleware.new const constructor ({Random? lottery})
+member SweepsInRounds.new constructor ()
+member TokenMismatchException.new const constructor ()
+member VerifyCsrfTokenMiddleware.addHttpCookie field final bool
+member VerifyCsrfTokenMiddleware.except field final List<String>
+member VerifyCsrfTokenMiddleware.handle method (Request request, Future<Response> Function(Request) next) -> Future<Response>
+member VerifyCsrfTokenMiddleware.new const constructor ({List<String> except = const <String>[], bool addHttpCookie = true})
+top defaultDontFlash const Set<String>
+top flashableInput function (Map<String, Object?> input) -> Map<String, Object?>
+top redirectInvalidRequest function (ValidationException error, Request request) -> Future<Response?>
+type ArraySessionHandler final class implements SessionHandler
+type CacheSessionHandler final class implements SessionHandler
+type CookieValuePrefix abstract final class
+type CreateSessionsTable final class extends Migration
+type DatabaseSessionHandler final class implements SessionHandler
+type EncryptCookiesMiddleware final class implements RunsBeforeBindings
+type FileSessionHandler final class implements SweepsInRounds
+type RequestSession extension on Request
+type Session final class implements SessionStore
+type SessionApplicationBuilder extension on ApplicationBuilder
+type SessionAuthManager extension on AuthManager
+type SessionConfig final class implements ConfigSection
+type SessionGarbageCollector final class
+type SessionGuard <T extends Authenticatable> final class extends RequestGuard<T> implements StatefulGuard<T>
+type SessionHandler abstract interface class
+type SessionManager final class
+type StartSessionMiddleware final class implements RunsBeforeBindings
+type SweepsInRounds abstract interface class implements SessionHandler
+type TokenMismatchException final class extends HttpException
+type VerifyCsrfTokenMiddleware final class implements RunsBeforeBindings

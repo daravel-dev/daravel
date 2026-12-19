@@ -1,0 +1,35 @@
+lib daravel_lints_plugin.dart DaravelAnalysisRule
+lib daravel_lints_plugin.dart DaravelFix
+lib daravel_lints_plugin.dart DaravelLintsPlugin
+lib daravel_lints_plugin.dart ModelIndexCache
+lib main.dart plugin
+member DaravelAnalysisRule.diagnosticCode getter -> LintCode
+member DaravelAnalysisRule.new constructor (LintRule rule, {LintRule Function(File, CompilationUnit)? ruleIn})
+member DaravelAnalysisRule.preferSqlIdentifier factory constructor ([ModelIndexCache? cache])
+member DaravelAnalysisRule.registerNodeProcessors method (RuleVisitorRegistry registry, RuleContext context) -> void
+member DaravelAnalysisRule.rule field final LintRule
+member DaravelAnalysisRule.ruleIn field final LintRule Function(File, CompilationUnit)?
+member DaravelAnalysisRule.stringColumnName factory constructor ([ModelIndexCache? cache])
+member DaravelFix.applicability getter -> CorrectionApplicability
+member DaravelFix.compute method (ChangeBuilder builder) -> Future<void>
+member DaravelFix.fixArguments getter -> List<String>
+member DaravelFix.fixKind getter -> FixKind
+member DaravelFix.multiFixKind getter -> FixKind
+member DaravelFix.new constructor (LintRule rule, {required CorrectionProducerContext context, LintRule Function(File, CompilationUnit)? ruleIn})
+member DaravelFix.rule field final LintRule
+member DaravelFix.ruleIn field final LintRule Function(File, CompilationUnit)?
+member DaravelLintsPlugin.lints field final List<LintRule>
+member DaravelLintsPlugin.name getter -> String
+member DaravelLintsPlugin.new constructor ({List<LintRule> warnings = defaultRules, List<LintRule> lints = optionalRules})
+member DaravelLintsPlugin.register method (PluginRegistry registry) -> void
+member DaravelLintsPlugin.warnings field final List<LintRule>
+member ModelIndexCache.indexFor method (File file, CompilationUnit unit) -> ModelColumnIndex
+member ModelIndexCache.indexOfFiles method (Iterable<File> files) -> ModelColumnIndex
+member ModelIndexCache.modelClassesIn method (File file, CompilationUnit unit) -> Set<String>
+member ModelIndexCache.new constructor ()
+member ModelIndexCache.parses getter -> int
+top plugin final DaravelLintsPlugin
+type DaravelAnalysisRule final class extends AnalysisRule
+type DaravelFix final class extends ResolvedCorrectionProducer
+type DaravelLintsPlugin final class extends Plugin
+type ModelIndexCache final class

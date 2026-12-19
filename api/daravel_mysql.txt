@@ -1,0 +1,100 @@
+lib daravel_mysql.dart MySQLClientException
+lib daravel_mysql.dart MySQLException
+lib daravel_mysql.dart MySQLProtocolException
+lib daravel_mysql.dart MySQLServerException
+lib daravel_mysql.dart MySqlDriver
+lib daravel_mysql.dart StatementTimeoutException
+lib daravel_mysql.dart StatementTimeoutMode
+member MySQLClientException.new const constructor (String message)
+member MySQLException.message field final String
+member MySQLException.new const constructor (String message)
+member MySQLException.toString method () -> String
+member MySQLProtocolException.new const constructor (String message)
+member MySQLServerException.errorCode field final int
+member MySQLServerException.new const constructor (String message, int errorCode)
+member MySQLServerException.toString method () -> String
+member MySqlDriver.backstopGrace field static const Duration
+member MySqlDriver.changesSplitting static method (String sql) -> bool
+member MySqlDriver.close method () -> Future<void>
+member MySqlDriver.collation field final String
+member MySqlDriver.connect method () -> Future<void>
+member MySqlDriver.connectTimeout field final Duration
+member MySqlDriver.database field final String
+member MySqlDriver.defaultSessionTimeZone field static const String
+member MySqlDriver.defaultStatementCacheSize field static const int
+member MySqlDriver.dialect field final SqlDialect
+member MySqlDriver.drainTimeout getter -> Duration
+member MySqlDriver.errorCode method (Object error) -> String?
+member MySqlDriver.execute method (String sql, [List<Object?> bindings = const []]) -> Future<int>
+member MySqlDriver.fromConfig factory constructor (String name, ConnectionConfig connection, {void Function(String)? onWarning})
+member MySqlDriver.host field final String
+member MySqlDriver.idleTransactionTimeout field final Duration?
+member MySqlDriver.inFlight getter -> int
+member MySqlDriver.initCommands field final List<String>
+member MySqlDriver.insertGetId method (String sql, [List<Object?> bindings = const []]) -> Future<Object?>
+member MySqlDriver.isConnected getter -> bool
+member MySqlDriver.isDataException method (Object error) -> bool
+member MySqlDriver.isMariaDb static method (String? version, SqlDialect dialect) -> bool
+member MySqlDriver.isRefusedValue method (Object error) -> bool
+member MySqlDriver.isRetryableError method (Object error) -> bool
+member MySqlDriver.isTimeoutCode static method (int code) -> bool
+member MySqlDriver.isUniqueConstraintError method (Object error) -> bool
+member MySqlDriver.isolationLevel field final String?
+member MySqlDriver.lockWaitStatement static method (Duration timeout, {bool serverTimeouts = false}) -> String
+member MySqlDriver.maxConnections field final int
+member MySqlDriver.maxPreparedStatementsQuery field static const String
+member MySqlDriver.metrics field final MetricsRegistry?
+member MySqlDriver.modes field final List<String>?
+member MySqlDriver.name field final String
+member MySqlDriver.new constructor ({required String host, required String database, int port = 3306, String? username, String? password, String name = 'mysql', int maxConnections = 10, bool secure = false, bool verifyServerCertificate = true, SecurityContext? securityContext, String? sslCa, String collation = 'utf8mb4_unicode_ci', String? timeZone, Duration connectTimeout = const Duration(seconds: 10), Duration? queryTimeout = const Duration(seconds: 30), bool? strict, List<String>? modes, String? isolationLevel, List<String> initCommands = const [], FutureOr<void> Function(MySQLConnection)? onConnectionOpen, Duration? idleTransactionTimeout, SqlDialect dialect = SqlDialect.mysql, StatementTimeoutMode statementTimeoutMode = StatementTimeoutMode.server, void Function(String)? onWarning, int statementCacheSize = defaultStatementCacheSize, MetricsRegistry? metrics})
+member MySqlDriver.offsetText static method (int seconds) -> String
+member MySqlDriver.onConnectionOpen field final FutureOr<void> Function(MySQLConnection)?
+member MySqlDriver.onWarning field final void Function(String)?
+member MySqlDriver.password field final String?
+member MySqlDriver.port field final int
+member MySqlDriver.probeGrace field static const Duration
+member MySqlDriver.queryTimeout field final Duration?
+member MySqlDriver.secure field final bool
+member MySqlDriver.securityContext field final SecurityContext?
+member MySqlDriver.select method (String sql, [List<Object?> bindings = const []]) -> Future<List<Map<String, Object?>>>
+member MySqlDriver.serverSideTimeouts getter -> bool
+member MySqlDriver.sessionIds method () -> List<String>
+member MySqlDriver.sessionOffsetOf static method (Object? value) -> int?
+member MySqlDriver.sessionOffsetQuery field static const String
+member MySqlDriver.sessionOffsetWarning static method (String name, int offset, {String? timeZone}) -> String?
+member MySqlDriver.sessionStatements method (String? version) -> List<String>
+member MySqlDriver.sessionTimeZone getter -> String
+member MySqlDriver.sessionTimeoutStatement static method (Duration timeout, {required String? version, SqlDialect dialect = SqlDialect.mysql}) -> String
+member MySqlDriver.singleStatementCacheSize field static const int
+member MySqlDriver.singleStatementMaxLength field static const int
+member MySqlDriver.sqlModeFor static method ({bool? strict, List<String>? modes, String? version}) -> String?
+member MySqlDriver.sslCa field final String?
+member MySqlDriver.sslOptions static method (Object? sslmode, {String? ca}) -> ({bool secure, bool verify, String? warning})
+member MySqlDriver.statementCacheSize field final int
+member MySqlDriver.statementLimitWarning static method (String name, {required int poolSize, required int cacheSize, required int maxPreparedStatements}) -> String?
+member MySqlDriver.statementTimeoutMode field final StatementTimeoutMode
+member MySqlDriver.strict field final bool?
+member MySqlDriver.terminateSession method (String id) -> Future<bool>
+member MySqlDriver.timeZone field final String?
+member MySqlDriver.timeZoneOption static method (Object? value) -> String?
+member MySqlDriver.tlsContext method () -> SecurityContext?
+member MySqlDriver.transaction method <T>(Future<T> Function(QueryExecutor) body) -> Future<T>
+member MySqlDriver.unprepared method (String sql) -> Future<void>
+member MySqlDriver.username field final String?
+member MySqlDriver.verifyServerCertificate field final bool
+member MySqlDriver.warnOfSessionOffset static method (String name, Future<Object?> Function() ask, {void Function(String)? onWarning, Duration timeout = probeGrace}) -> Future<void>
+member MySqlDriver.warnOfStatementLimit static method (String name, {required int poolSize, required int cacheSize, required Future<Object?> Function() ask, void Function(String)? onWarning, Duration timeout = probeGrace}) -> Future<void>
+member StatementTimeoutException.code field final int?
+member StatementTimeoutException.message field final String
+member StatementTimeoutException.new const constructor (String message, {int? code, Duration? timeout})
+member StatementTimeoutException.timeout field final Duration?
+member StatementTimeoutException.toString method () -> String
+member StatementTimeoutMode.client value
+member StatementTimeoutMode.server value
+type MySQLClientException class extends MySQLException
+type MySQLException abstract class implements Exception
+type MySQLProtocolException class extends MySQLClientException
+type MySQLServerException class extends MySQLException
+type MySqlDriver final class implements SessionTerminatingDriver, RetryableErrors, QueryErrors, DataExceptionErrors, RefusedValueErrors, UnpreparedExecutor
+type StatementTimeoutException final class implements Exception
+type StatementTimeoutMode enum

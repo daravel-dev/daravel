@@ -1,0 +1,133 @@
+lib daravel_teorion.dart DisallowedScopeException
+lib daravel_teorion.dart DisallowedSortException
+lib daravel_teorion.dart DisallowedVisibleException
+lib daravel_teorion.dart DisallowedWithColumnsException
+lib daravel_teorion.dart DisallowedWithException
+lib daravel_teorion.dart Filter
+lib daravel_teorion.dart FilterCallback
+lib daravel_teorion.dart FilterMacroRegistry
+lib daravel_teorion.dart Filterable
+lib daravel_teorion.dart FilterableQuery
+lib daravel_teorion.dart QueryAudited
+lib daravel_teorion.dart QueryFilter
+lib daravel_teorion.dart QueryFilterNotFoundException
+lib daravel_teorion.dart QueryFilterRegistry
+lib daravel_teorion.dart QueryFingerprint
+lib daravel_teorion.dart RequiredFilterMissingException
+lib daravel_teorion.dart ScopeMethodNotFoundException
+lib daravel_teorion.dart TeorionApplicationBuilder
+lib daravel_teorion.dart TeorionConfig
+lib daravel_teorion.dart TerminalMode
+member DisallowedScopeException.new constructor (String scope)
+member DisallowedSortException.new constructor (String column)
+member DisallowedVisibleException.new constructor (String attribute)
+member DisallowedWithColumnsException.new constructor (String relation, String column)
+member DisallowedWithException.new constructor (String relation)
+member Filter.alias method (String name) -> Filter
+member Filter.apply abstract method (ModelQuery<Model> query, Object? value, String param, Request request) -> FutureOr<void>
+member Filter.between static method ([String? column]) -> Filter
+member Filter.boolean static method ([String? column]) -> Filter
+member Filter.callback static method (FutureOr<void> Function(ModelQuery<Model>, Object?, String, Request) callback) -> Filter
+member Filter.column field final String?
+member Filter.date static method ([String? column]) -> Filter
+member Filter.dateRange static method ([String? column, String fromParam = 'start_date', String toParam = 'end_date']) -> Filter
+member Filter.defaultValue getter -> Object?
+member Filter.enum_ static method ([String? column, Iterable<Object>? values]) -> Filter
+member Filter.exact static method ([String? column]) -> Filter
+member Filter.gt static method ([String? column, bool orEqual = false]) -> Filter
+member Filter.has static method (String relation) -> Filter
+member Filter.hasDefault getter -> bool
+member Filter.in_ static method ([String? column]) -> Filter
+member Filter.isRequired getter -> bool
+member Filter.jsonContains static method ([String? column]) -> Filter
+member Filter.like static method ([String? column]) -> Filter
+member Filter.lt static method ([String? column, bool orEqual = false]) -> Filter
+member Filter.macro static method (String name) -> Filter
+member Filter.multiLike static method (List<String> columns) -> Filter
+member Filter.new constructor ([String? column])
+member Filter.null_ static method ([String? column]) -> Filter
+member Filter.presentIn method (Request request, String param) -> Future<bool>
+member Filter.range static method ([String? column]) -> Filter
+member Filter.readKey method (String declared) -> String
+member Filter.required method ([bool required = true]) -> Filter
+member Filter.resolveColumn method (String param) -> String
+member Filter.scope static method (String name) -> Filter
+member Filter.scopeValue static method (String name) -> Filter
+member Filter.validationRule getter -> String
+member Filter.withDefault method (Object? value) -> Filter
+member FilterMacroRegistry.clear static method () -> void
+member FilterMacroRegistry.get static method (String name) -> FutureOr<void> Function(ModelQuery<Model>, Object?, String, Request)
+member FilterMacroRegistry.has static method (String name) -> bool
+member FilterMacroRegistry.new constructor ()
+member FilterMacroRegistry.register static method (String name, FutureOr<void> Function(ModelQuery<Model>, Object?, String, Request) callback) -> void
+member Filterable.newQueryFilter abstract method () -> QueryFilter<T>
+member FilterableQuery.filter method (Request request, [QueryFilter<T>? filter]) -> Future<ModelQuery<T>>
+member FilterableQuery.filterAndPaginate method (Request request, [QueryFilter<T>? filter]) -> Future<Object>
+member FilterableQuery.findFiltered method (Request request, Object id, [QueryFilter<T>? filter]) -> Future<T?>
+member QueryAudited.new const constructor (Map<String, Object?> record)
+member QueryAudited.record field final Map<String, Object?>
+member QueryFilter.allowTrashedFilters getter -> bool
+member QueryFilter.allowedAggregates getter -> Map<String, Map<String, List<String>>>
+member QueryFilter.allowedScopes getter -> List<String>
+member QueryFilter.allowedSorts getter -> List<String>
+member QueryFilter.allowedVisibles getter -> List<String>
+member QueryFilter.allowedWithColumns getter -> Map<String, List<String>>
+member QueryFilter.allowedWithCounts getter -> List<String>
+member QueryFilter.allowedWiths getter -> List<String>
+member QueryFilter.apply method (ModelQuery<T> query, Request request) -> Future<ModelQuery<T>>
+member QueryFilter.baseRules field static const Map<String, String>
+member QueryFilter.customSorts getter -> Map<String, void Function(ModelQuery<T>, String)>
+member QueryFilter.defaultSort getter -> List<String>
+member QueryFilter.filters abstract getter -> Map<String, Filter>
+member QueryFilter.new const constructor ()
+member QueryFilter.openApiParameters getter -> List<Map<String, Object?>>
+member QueryFilter.sortScope getter -> String?
+member QueryFilter.validationRules getter -> Map<String, String>
+member QueryFilterNotFoundException.new constructor (Type model)
+member QueryFilterRegistry.new constructor (Map<Type, QueryFilter<Model> Function()> _factories)
+member QueryFilterRegistry.of method <T extends Model>() -> QueryFilter<T>?
+member QueryFingerprint.algorithm getter -> String
+member QueryFingerprint.hash field final String
+member QueryFingerprint.new const constructor (String hash, Map<String, Object?> payload)
+member QueryFingerprint.of static method (QueryFilter<Model> filter, ModelDefinition<Model> definition, Request request) -> Future<QueryFingerprint>
+member QueryFingerprint.payload field final Map<String, Object?>
+member RequiredFilterMissingException.new constructor (String param)
+member ScopeMethodNotFoundException.new constructor (String scope, String table)
+member TeorionApplicationBuilder.withQueryFilters method (Map<Type, QueryFilter<Model> Function()> filters) -> ApplicationBuilder
+member TeorionConfig.audit field final bool
+member TeorionConfig.auditLog field final bool
+member TeorionConfig.auditSampleRate field final double
+member TeorionConfig.cursorName field final String
+member TeorionConfig.cursorPaginationValue field final String
+member TeorionConfig.defaultPerPage field final int
+member TeorionConfig.fingerprintExcludeKeys field final List<String>
+member TeorionConfig.fromEnv factory constructor (Env env)
+member TeorionConfig.key getter -> String
+member TeorionConfig.maxPerPage field final int
+member TeorionConfig.maxResultsKey field final String
+member TeorionConfig.new const constructor ({int defaultPerPage = 10, int maxPerPage = 100, String paginateKey = 'is_paginate', String perPageKey = 'per_page', String maxResultsKey = 'max_results', String paginationModeKey = 'pagination', String cursorPaginationValue = 'cursor', String cursorName = 'cursor', bool strict = false, bool audit = false, bool auditLog = false, double auditSampleRate = 1.0, List<String> fingerprintExcludeKeys = const ['_token', '_method', 'page', 'cursor', 'signature', 'expires']})
+member TeorionConfig.paginateKey field final String
+member TeorionConfig.paginationModeKey field final String
+member TeorionConfig.perPageKey field final String
+member TeorionConfig.strict field final bool
+member TeorionConfig.toMap method () -> Map<String, Object?>
+type DisallowedScopeException final class extends HttpException
+type DisallowedSortException final class extends HttpException
+type DisallowedVisibleException final class extends HttpException
+type DisallowedWithColumnsException final class extends HttpException
+type DisallowedWithException final class extends HttpException
+type Filter abstract base class
+type FilterCallback typedef FutureOr<void> Function(ModelQuery<Model>, Object?, String, Request)
+type FilterMacroRegistry abstract final class
+type Filterable <T extends Model> base mixin on Model
+type FilterableQuery <T extends Model> extension on ModelQuery<T>
+type QueryAudited final class
+type QueryFilter <T extends Model> abstract class
+type QueryFilterNotFoundException final class extends DaravelException
+type QueryFilterRegistry final class
+type QueryFingerprint final class
+type RequiredFilterMissingException final class extends HttpException
+type ScopeMethodNotFoundException final class extends DaravelException
+type TeorionApplicationBuilder extension on ApplicationBuilder
+type TeorionConfig final class implements ConfigSection
+type TerminalMode typedef String

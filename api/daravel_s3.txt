@@ -1,0 +1,122 @@
+lib daravel_s3.dart S3ApplicationBuilder
+lib daravel_s3.dart S3Client
+lib daravel_s3.dart S3Config
+lib daravel_s3.dart S3Disk
+lib daravel_s3.dart S3Exception
+lib daravel_s3.dart S3Listing
+lib daravel_s3.dart S3ObjectInfo
+lib daravel_s3.dart S3PresignedPost
+lib daravel_s3.dart S3PresignedRequest
+lib daravel_s3.dart S3TemporaryUrls
+lib daravel_s3.dart SigV4Signer
+lib daravel_s3.dart awsUriEncode
+lib daravel_s3.dart emptyPayloadHash
+lib daravel_s3.dart payloadHash
+member S3ApplicationBuilder.withS3 method ({String disk = 's3'}) -> ApplicationBuilder
+member S3Client.abortMultipartUpload method (String key, String uploadId) -> Future<void>
+member S3Client.backoff method (int attempt) -> Duration
+member S3Client.bodyStream method (HttpClientResponse response, Uri target) -> Stream<List<int>>
+member S3Client.bucket field final String
+member S3Client.close method () -> void
+member S3Client.completeMultipartUpload method (String key, String uploadId, List<String> etags) -> Future<void>
+member S3Client.copyObject method (String from, String to, {Map<String, String> headers = const {}}) -> Future<void>
+member S3Client.createMultipartUpload method (String key, {Map<String, String> headers = const {}}) -> Future<String>
+member S3Client.deleteObject method (String key) -> Future<void>
+member S3Client.deleteObjects method (List<String> keys) -> Future<List<String>>
+member S3Client.endpoint field final Uri
+member S3Client.getObject method (String key) -> Future<HttpClientResponse?>
+member S3Client.headObject method (String key) -> Future<({String? etag, DateTime lastModified, int size})?>
+member S3Client.listObjects method (String prefix, {String? delimiter}) -> Future<({List<String> keys, List<String> prefixes})>
+member S3Client.new constructor ({required SigV4Signer signer, required String bucket, String? endpoint, bool pathStyle = false, Duration timeout = const Duration(minutes: 5), int retries = 3, Duration retryDelay = const Duration(milliseconds: 100), HttpClient Function()? httpClient})
+member S3Client.open method (String method, String key, {Map<String, String> query = const {}, Map<String, String> headers = const {}, List<int> body = const [], Set<int> accept = const {200}}) -> Future<HttpClientResponse>
+member S3Client.pathStyle field final bool
+member S3Client.putObject method (String key, List<int> bytes, {Map<String, String> headers = const {}}) -> Future<void>
+member S3Client.readBody method (HttpClientResponse response, void Function(List<int>) onChunk, Uri target) -> Future<void>
+member S3Client.retries field final int
+member S3Client.retryDelay field final Duration
+member S3Client.send method (String method, String key, {Map<String, String> query = const {}, Map<String, String> headers = const {}, List<int> body = const [], Set<int> accept = const {200}}) -> Future<({Uint8List body, HttpClientResponse response})>
+member S3Client.signer field final SigV4Signer
+member S3Client.timeout field final Duration
+member S3Client.uploadPart method (String key, String uploadId, int number, List<int> bytes) -> Future<String>
+member S3Client.uri method (String key, [Map<String, String> query = const {}]) -> Uri
+member S3Config.accessKey field final String
+member S3Config.bucket field final String
+member S3Config.check static method (Env env, ConfigRepository config) -> Iterable<ConfigIssue>
+member S3Config.endpoint field final String?
+member S3Config.fromEnv factory constructor (Env env)
+member S3Config.key getter -> String
+member S3Config.new const constructor ({String accessKey = '', String secretKey = '', String region = 'us-east-1', String bucket = '', String? url, String? endpoint, bool usePathStyleEndpoint = false, String? sessionToken, String root = '', String visibility = 'private'})
+member S3Config.region field final String
+member S3Config.root field final String
+member S3Config.secretKey field final String
+member S3Config.sessionToken field final String?
+member S3Config.toMap method () -> Map<String, Object?>
+member S3Config.url field final String?
+member S3Config.usePathStyleEndpoint field final bool
+member S3Config.visibility field final String
+member S3Disk.allFiles method ([String directory = '']) -> Future<List<String>>
+member S3Disk.append method (String path, String contents) -> Future<void>
+member S3Disk.baseUrl field final String?
+member S3Disk.client field final S3Client
+member S3Disk.copy method (String from, String to) -> Future<void>
+member S3Disk.copyWithOptions method (String from, String to, DiskWriteOptions options) -> Future<void>
+member S3Disk.delete method (Object paths) -> Future<bool>
+member S3Disk.deleteDirectory method (String path) -> Future<bool>
+member S3Disk.directories method ([String directory = '', bool recursive = false]) -> Future<List<String>>
+member S3Disk.exists method (String path) -> Future<bool>
+member S3Disk.files method ([String directory = '', bool recursive = false]) -> Future<List<String>>
+member S3Disk.fromConfig factory constructor (String name, S3Config config, {HttpClient Function()? httpClient})
+member S3Disk.get method (String path) -> Future<String>
+member S3Disk.getBytes method (String path) -> Future<Uint8List>
+member S3Disk.key method (String path) -> String
+member S3Disk.lastModified method (String path) -> Future<DateTime>
+member S3Disk.makeDirectory method (String path) -> Future<void>
+member S3Disk.missing method (String path) -> Future<bool>
+member S3Disk.move method (String from, String to) -> Future<void>
+member S3Disk.name field final String
+member S3Disk.new constructor (String name, S3Client client, {String root = '', String? baseUrl, String visibility = 'private', int partSize = 8 * 1024 * 1024})
+member S3Disk.partSize field final int
+member S3Disk.put method (String path, Object contents) -> Future<void>
+member S3Disk.putStream method (String path, Stream<List<int>> stream) -> Future<void>
+member S3Disk.putStreamWithOptions method (String path, Stream<List<int>> stream, DiskWriteOptions options) -> Future<void>
+member S3Disk.putWithOptions method (String path, Object contents, DiskWriteOptions options) -> Future<void>
+member S3Disk.readStream method (String path) -> Stream<List<int>>
+member S3Disk.size method (String path) -> Future<int>
+member S3Disk.temporaryUploadForm method (String path, {required DateTime expiration, int? maxSize, int minSize = 0, String? contentType, String? contentTypePrefix, String? visibility}) -> PresignedPost
+member S3Disk.temporaryUploadUrl method (String path, {required DateTime expiration, String? contentType, int? contentLength}) -> PresignedRequest
+member S3Disk.temporaryUrl method (String path, {required DateTime expiration, String? responseContentType, String? responseContentDisposition}) -> String
+member S3Disk.url method (String path) -> String
+member S3Disk.visibility field final String
+member S3Exception.code field final String?
+member S3Exception.new const constructor (String message, {required int status, String? code, String? requestId})
+member S3Exception.requestId field final String?
+member S3Exception.status field final int
+member S3TemporaryUrls.temporaryUploadForm method (String path, {required DateTime expiration, int? maxSize, int minSize = 0, String? contentType, String? contentTypePrefix, String? visibility}) -> PresignedPost
+member S3TemporaryUrls.temporaryUploadUrl method (String path, {required DateTime expiration, String? contentType, int? contentLength}) -> PresignedRequest
+member S3TemporaryUrls.temporaryUrl method (String path, {required DateTime expiration, String? responseContentType, String? responseContentDisposition}) -> String
+member SigV4Signer.accessKey field final String
+member SigV4Signer.canonicalQuery static method (Map<String, List<String>> query) -> String
+member SigV4Signer.canonicalRequest static method ({required String method, required Uri uri, required Map<String, String> headers, required List<String> signedHeaders, required String payload}) -> String
+member SigV4Signer.new const constructor ({required String accessKey, required String secretKey, required String region, String service = 's3', String? sessionToken})
+member SigV4Signer.presign method ({required String method, required Uri uri, required DateTime now, required Duration expires, Map<String, String> headers = const {}}) -> Uri
+member SigV4Signer.presignPost method ({required DateTime now, required Duration expires, Map<String, String> fields = const {}, List<Object> conditions = const []}) -> Map<String, String>
+member SigV4Signer.region field final String
+member SigV4Signer.secretKey field final String
+member SigV4Signer.service field final String
+member SigV4Signer.sessionToken field final String?
+member SigV4Signer.sign method ({required String method, required Uri uri, required DateTime now, Map<String, String> headers = const {}, String payload = emptyPayloadHash}) -> Map<String, String>
+member SigV4Signer.signatureOf method (DateTime now, String stringToSign) -> String
+top awsUriEncode function (String value, {bool keepSlash = false}) -> String
+top emptyPayloadHash const String
+top payloadHash function (List<int> bytes) -> String
+type S3ApplicationBuilder extension on ApplicationBuilder
+type S3Client final class
+type S3Config final class implements ConfigSection
+type S3Disk final class implements TemporaryUrlDisk, TemporaryUploadDisk, WriteOptionsDisk
+type S3Exception final class extends DaravelException
+type S3Listing typedef ({List<String> keys, List<String> prefixes})
+type S3ObjectInfo typedef ({String? etag, DateTime lastModified, int size})
+type S3PresignedPost typedef PresignedPost
+type S3PresignedRequest typedef PresignedRequest
+type S3TemporaryUrls extension on Disk
+type SigV4Signer final class

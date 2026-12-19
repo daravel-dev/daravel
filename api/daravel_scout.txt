@@ -1,0 +1,39 @@
+lib daravel_scout.dart Scout
+lib daravel_scout.dart ScoutBuilder
+lib daravel_scout.dart ScoutEmbedder
+lib daravel_scout.dart ScoutException
+lib daravel_scout.dart Searchable
+member Scout.embedder field static var Future<List<List<double>>> Function(List<String>)?
+member Scout.fuse static method <M extends Model>(List<M> text, List<M> semantic, {num textWeight = 1, num semanticWeight = 1}) -> List<M>
+member Scout.makeSearchable static method (Iterable<Model> models) -> Future<void>
+member Scout.new constructor ()
+member Scout.search static method <T extends Model>(ModelDefinition<T> definition, [String query = '']) -> ScoutBuilder<T>
+member ScoutBuilder.constrain method (void Function(ModelQuery<T>) callback) -> ScoutBuilder<T>
+member ScoutBuilder.definition field final ModelDefinition<T>
+member ScoutBuilder.first method () -> Future<T?>
+member ScoutBuilder.get method () -> Future<ModelCollection<T>>
+member ScoutBuilder.hybrid method ({num textWeight = 1, num semanticWeight = 1, double? minSimilarity, bool rerank = false}) -> ScoutBuilder<T>
+member ScoutBuilder.keys method () -> Future<List<Object?>>
+member ScoutBuilder.orderBy method (String column, [String direction = 'asc']) -> ScoutBuilder<T>
+member ScoutBuilder.orderByDesc method (String column) -> ScoutBuilder<T>
+member ScoutBuilder.paginate method ({int perPage = 15, int page = 1}) -> Future<LengthAwarePaginator<T>>
+member ScoutBuilder.query field final String
+member ScoutBuilder.semantic method ([double? minSimilarity]) -> ScoutBuilder<T>
+member ScoutBuilder.take method (int limit) -> ScoutBuilder<T>
+member ScoutBuilder.where method (String field, Object? value) -> ScoutBuilder<T>
+member ScoutBuilder.whereIn method (String field, List<Object?> values) -> ScoutBuilder<T>
+member ScoutBuilder.whereNotIn method (String field, List<Object?> values) -> ScoutBuilder<T>
+member ScoutException.message field final String
+member ScoutException.new const constructor (String message)
+member ScoutException.toString method () -> String
+member Searchable.fullTextOptions getter -> Map<String, String>
+member Searchable.searchUsingFullText getter -> List<String>
+member Searchable.searchUsingPrefix getter -> List<String>
+member Searchable.searchableEmbeddingColumn getter -> String?
+member Searchable.toSearchableArray method () -> Map<String, Object?>
+member Searchable.toSearchableEmbedding method () -> Object?
+type Scout abstract final class
+type ScoutBuilder <T extends Model> final class
+type ScoutEmbedder typedef Future<List<List<double>>> Function(List<String>)
+type ScoutException final class implements Exception
+type Searchable base mixin on Model

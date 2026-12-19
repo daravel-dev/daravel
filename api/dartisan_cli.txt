@@ -1,0 +1,1484 @@
+lib dartisan_cli.dart AboutCommand
+lib dartisan_cli.dart AccessorPlan
+lib dartisan_cli.dart AdoptCommand
+lib dartisan_cli.dart Ansi
+lib dartisan_cli.dart AppFactory
+lib dartisan_cli.dart AuditCheck
+lib dartisan_cli.dart AuditFinding
+lib dartisan_cli.dart AuditResult
+lib dartisan_cli.dart AuditSeverity
+lib dartisan_cli.dart BuildCommand
+lib dartisan_cli.dart CacheClearCommand
+lib dartisan_cli.dart CachePruneExpiredCommand
+lib dartisan_cli.dart CheckStatus
+lib dartisan_cli.dart ClientFlutterCommand
+lib dartisan_cli.dart ClientWatcher
+lib dartisan_cli.dart ColumnNames
+lib dartisan_cli.dart CommandFactory
+lib dartisan_cli.dart Console
+lib dartisan_cli.dart ConstraintRewrite
+lib dartisan_cli.dart CoordinatorReport
+lib dartisan_cli.dart CoordinatorStatsCommand
+lib dartisan_cli.dart DaragicExportCommand
+lib dartisan_cli.dart DaravelCommand
+lib dartisan_cli.dart DartRunner
+lib dartisan_cli.dart DartisanConsole
+lib dartisan_cli.dart DartisanRunner
+lib dartisan_cli.dart DartisanUserConfig
+lib dartisan_cli.dart DatabaseTransfer
+lib dartisan_cli.dart DbBackupCommand
+lib dartisan_cli.dart DbInstallCommand
+lib dartisan_cli.dart DbReplicasCommand
+lib dartisan_cli.dart DbReplicateCommand
+lib dartisan_cli.dart DbRestoreCommand
+lib dartisan_cli.dart DbSeedCommand
+lib dartisan_cli.dart DbShowCommand
+lib dartisan_cli.dart DbTableCommand
+lib dartisan_cli.dart DbTransferCommand
+lib dartisan_cli.dart DevServer
+lib dartisan_cli.dart DoctorCheck
+lib dartisan_cli.dart DoctorCommand
+lib dartisan_cli.dart DownCommand
+lib dartisan_cli.dart DriverPackage
+lib dartisan_cli.dart E2eInstallCommand
+lib dartisan_cli.dart EnvDecryptCommand
+lib dartisan_cli.dart EnvEncryptCommand
+lib dartisan_cli.dart EnvObfuscateCommand
+lib dartisan_cli.dart FrameworkSource
+lib dartisan_cli.dart GeneratedClient
+lib dartisan_cli.dart GeneratedFile
+lib dartisan_cli.dart Generator
+lib dartisan_cli.dart GitSource
+lib dartisan_cli.dart GlobalDartisanRunner
+lib dartisan_cli.dart JobModelField
+lib dartisan_cli.dart KeyGenerateCommand
+lib dartisan_cli.dart LatestVersion
+lib dartisan_cli.dart LintCommand
+lib dartisan_cli.dart LintFileFix
+lib dartisan_cli.dart MakeCommand
+lib dartisan_cli.dart MakeConsoleCommand
+lib dartisan_cli.dart MakeControllerCommand
+lib dartisan_cli.dart MakeE2eCommand
+lib dartisan_cli.dart MakeFactoryCommand
+lib dartisan_cli.dart MakeJobCommand
+lib dartisan_cli.dart MakeMiddlewareCommand
+lib dartisan_cli.dart MakeMigrationCommand
+lib dartisan_cli.dart MakeModelCommand
+lib dartisan_cli.dart MakeRequestCommand
+lib dartisan_cli.dart MakeSeederCommand
+lib dartisan_cli.dart MakeTestCommand
+lib dartisan_cli.dart McpArgumentUse
+lib dartisan_cli.dart McpCommandRunner
+lib dartisan_cli.dart McpInstallCommand
+lib dartisan_cli.dart McpServeCommand
+lib dartisan_cli.dart McpServer
+lib dartisan_cli.dart McpTool
+lib dartisan_cli.dart McpToolSource
+lib dartisan_cli.dart MigrateCommand
+lib dartisan_cli.dart MigrateFreshCommand
+lib dartisan_cli.dart MigrateResetCommand
+lib dartisan_cli.dart MigrateRollbackCommand
+lib dartisan_cli.dart MigrateStatusCommand
+lib dartisan_cli.dart ModelRelation
+lib dartisan_cli.dart ModelShowCommand
+lib dartisan_cli.dart ModelSource
+lib dartisan_cli.dart ModelSync
+lib dartisan_cli.dart ModelSyncCommand
+lib dartisan_cli.dart ModelsBarrel
+lib dartisan_cli.dart NamesSyncCommand
+lib dartisan_cli.dart Naming
+lib dartisan_cli.dart NewCommand
+lib dartisan_cli.dart Nudges
+lib dartisan_cli.dart OpenApiGenerateCommand
+lib dartisan_cli.dart PackageManifest
+lib dartisan_cli.dart PathSource
+lib dartisan_cli.dart ProbeResponse
+lib dartisan_cli.dart ProbeTransport
+lib dartisan_cli.dart ProcessStarter
+lib dartisan_cli.dart ProjectPaths
+lib dartisan_cli.dart Prompter
+lib dartisan_cli.dart PubAddCommand
+lib dartisan_cli.dart PubDevSearch
+lib dartisan_cli.dart PubHostedSource
+lib dartisan_cli.dart PubListCommand
+lib dartisan_cli.dart PubSearchCommand
+lib dartisan_cli.dart PublishedVersion
+lib dartisan_cli.dart QueueClearCommand
+lib dartisan_cli.dart QueueContinueCommand
+lib dartisan_cli.dart QueueFailedCommand
+lib dartisan_cli.dart QueueFlushCommand
+lib dartisan_cli.dart QueueForgetCommand
+lib dartisan_cli.dart QueuePauseCommand
+lib dartisan_cli.dart QueuePruneBatchesCommand
+lib dartisan_cli.dart QueuePruneFailedCommand
+lib dartisan_cli.dart QueueRestartCommand
+lib dartisan_cli.dart QueueRetryCommand
+lib dartisan_cli.dart QueueWorkCommand
+lib dartisan_cli.dart RedisInstallCommand
+lib dartisan_cli.dart RegistryPatcher
+lib dartisan_cli.dart ReloadAction
+lib dartisan_cli.dart RequestField
+lib dartisan_cli.dart RequestSource
+lib dartisan_cli.dart RequestSync
+lib dartisan_cli.dart RequestSyncCommand
+lib dartisan_cli.dart RetryAllTotals
+lib dartisan_cli.dart RouteDiff
+lib dartisan_cli.dart RouteDiffCommand
+lib dartisan_cli.dart RouteKey
+lib dartisan_cli.dart RouteListCommand
+lib dartisan_cli.dart ScheduleClearCacheCommand
+lib dartisan_cli.dart ScheduleListCommand
+lib dartisan_cli.dart ScheduleRunCommand
+lib dartisan_cli.dart ScheduleWorkCommand
+lib dartisan_cli.dart SecurityAudit
+lib dartisan_cli.dart SecurityAuditCommand
+lib dartisan_cli.dart SelectorKey
+lib dartisan_cli.dart SelectorState
+lib dartisan_cli.dart SelfUpdateCommand
+lib dartisan_cli.dart ServeCommand
+lib dartisan_cli.dart ServiceCalls
+lib dartisan_cli.dart Spinner
+lib dartisan_cli.dart SponsorCommand
+lib dartisan_cli.dart StaticHashCommand
+lib dartisan_cli.dart StorageLinkCommand
+lib dartisan_cli.dart StressResult
+lib dartisan_cli.dart StressRound
+lib dartisan_cli.dart StressScenario
+lib dartisan_cli.dart StubPublishCommand
+lib dartisan_cli.dart TerminalPrompter
+lib dartisan_cli.dart TestCommand
+lib dartisan_cli.dart TestE2eCommand
+lib dartisan_cli.dart TestStressCommand
+lib dartisan_cli.dart TinkerCommand
+lib dartisan_cli.dart TransferReport
+lib dartisan_cli.dart TypedModel
+lib dartisan_cli.dart UpCommand
+lib dartisan_cli.dart UpgradeCommand
+lib dartisan_cli.dart aboutCommunity
+lib dartisan_cli.dart aboutDaravel
+lib dartisan_cli.dart actionFor
+lib dartisan_cli.dart adaptValue
+lib dartisan_cli.dart addCliToBundle
+lib dartisan_cli.dart addDependency
+lib dartisan_cli.dart addDevDependency
+lib dartisan_cli.dart addEnvExample
+lib dartisan_cli.dart addForceFlag
+lib dartisan_cli.dart addModelImports
+lib dartisan_cli.dart addPackageEnv
+lib dartisan_cli.dart addPathDependency
+lib dartisan_cli.dart addRedisService
+lib dartisan_cli.dart adoptedEnvKeys
+lib dartisan_cli.dart agentGuidelines
+lib dartisan_cli.dart analyzeErrors
+lib dartisan_cli.dart auditJson
+lib dartisan_cli.dart auditSarif
+lib dartisan_cli.dart backupSqlite
+lib dartisan_cli.dart bodyLimitsCheck
+lib dartisan_cli.dart bootFailureHints
+lib dartisan_cli.dart buildBundleRoot
+lib dartisan_cli.dart buildCliArguments
+lib dartisan_cli.dart buildDam
+lib dartisan_cli.dart buildOpenApi (from daravel)
+lib dartisan_cli.dart buildTargetArchitectures
+lib dartisan_cli.dart buildTargetOses
+lib dartisan_cli.dart builtInStubs
+lib dartisan_cli.dart bundleExecutableName
+lib dartisan_cli.dart canonical
+lib dartisan_cli.dart ciVariables
+lib dartisan_cli.dart clientStates
+lib dartisan_cli.dart colsLines
+lib dartisan_cli.dart columnNames
+lib dartisan_cli.dart columnType
+lib dartisan_cli.dart composeFiles
+lib dartisan_cli.dart connectionFromSpec
+lib dartisan_cli.dart countAnalyzeErrors
+lib dartisan_cli.dart damLock
+lib dartisan_cli.dart damSections
+lib dartisan_cli.dart damUnsupported
+lib dartisan_cli.dart damVersion
+lib dartisan_cli.dart daravelCheckoutOf
+lib dartisan_cli.dart daravelConventions
+lib dartisan_cli.dart daravelPackages
+lib dartisan_cli.dart daravelPath
+lib dartisan_cli.dart dartExecutable
+lib dartisan_cli.dart dartTypeFor
+lib dartisan_cli.dart dartisanCheckout
+lib dartisan_cli.dart ddevDartisanCommand
+lib dartisan_cli.dart describeConnection
+lib dartisan_cli.dart describeDatabase
+lib dartisan_cli.dart describeRules
+lib dartisan_cli.dart describeTable
+lib dartisan_cli.dart discoverScenarios
+lib dartisan_cli.dart dockerfileTemplate
+lib dartisan_cli.dart dockerignoreTemplate
+lib dartisan_cli.dart driverPackages
+lib dartisan_cli.dart e2eDirectory
+lib dartisan_cli.dart e2eSpec
+lib dartisan_cli.dart e2eTemplates
+lib dartisan_cli.dart errorsInGeneratedRegions
+lib dartisan_cli.dart extraMakeCommands
+lib dartisan_cli.dart fillStatics
+lib dartisan_cli.dart foreignIdTypes
+lib dartisan_cli.dart formatLintIssue
+lib dartisan_cli.dart generateClient
+lib dartisan_cli.dart guidePages
+lib dartisan_cli.dart hasRelationPath
+lib dartisan_cli.dart hasTypedIds
+lib dartisan_cli.dart hooksPubspec
+lib dartisan_cli.dart horizonSqliteCheck
+lib dartisan_cli.dart idStubValues
+lib dartisan_cli.dart idTypeName
+lib dartisan_cli.dart idleTransactionTimeoutCheck
+lib dartisan_cli.dart inputRegion
+lib dartisan_cli.dart installMcp
+lib dartisan_cli.dart installedPackages
+lib dartisan_cli.dart isDdevProject
+lib dartisan_cli.dart laravelCompatFor
+lib dartisan_cli.dart laravelSessionSerialization
+lib dartisan_cli.dart laravelVersion
+lib dartisan_cli.dart laravelVersionAdvice
+lib dartisan_cli.dart levenshtein
+lib dartisan_cli.dart libraryFiles
+lib dartisan_cli.dart lineEdits
+lib dartisan_cli.dart lintFixDiff
+lib dartisan_cli.dart lockedVersion
+lib dartisan_cli.dart machineFields
+lib dartisan_cli.dart mcpArgumentUses
+lib dartisan_cli.dart mcpArgumentUsesOf
+lib dartisan_cli.dart mcpDdevServerEntry
+lib dartisan_cli.dart mcpNeverOffered
+lib dartisan_cli.dart mcpOfferedCommands
+lib dartisan_cli.dart mcpOfferedOutsideProduction
+lib dartisan_cli.dart mcpPositional
+lib dartisan_cli.dart mcpProductionOnlyInTerminal
+lib dartisan_cli.dart mcpProductionRefusal
+lib dartisan_cli.dart mcpProductionRefused
+lib dartisan_cli.dart mcpProjectPath
+lib dartisan_cli.dart mcpProtocolVersions
+lib dartisan_cli.dart mcpRefusedCommands
+lib dartisan_cli.dart mcpRunCommandVariable
+lib dartisan_cli.dart mcpServerEntry
+lib dartisan_cli.dart mcpServerEntryFor
+lib dartisan_cli.dart mcpToolsOf
+lib dartisan_cli.dart metricsTokenHostTrusted
+lib dartisan_cli.dart minimumDartSdk
+lib dartisan_cli.dart modelDetails
+lib dartisan_cli.dart modelSyncEntryPath
+lib dartisan_cli.dart modelSyncEntrySource
+lib dartisan_cli.dart mysqlSessionTimeZoneCheck
+lib dartisan_cli.dart newProjectFiles
+lib dartisan_cli.dart nudgeCommands
+lib dartisan_cli.dart nudgeFor
+lib dartisan_cli.dart nudgeLines
+lib dartisan_cli.dart officialPackages
+lib dartisan_cli.dart packageConfigCheck
+lib dartisan_cli.dart parseEnvKeys
+lib dartisan_cli.dart parsePicks
+lib dartisan_cli.dart parseQueueTarget
+lib dartisan_cli.dart parseStressScenarios
+lib dartisan_cli.dart planAccessors
+lib dartisan_cli.dart planLintFixes
+lib dartisan_cli.dart projectDrivers
+lib dartisan_cli.dart projectEnvValue
+lib dartisan_cli.dart pruneBackups
+lib dartisan_cli.dart pubDevHasVersion
+lib dartisan_cli.dart pubDevLatest
+lib dartisan_cli.dart publicStressReport
+lib dartisan_cli.dart readLogRecords
+lib dartisan_cli.dart readOnlySelect
+lib dartisan_cli.dart refuseInProduction
+lib dartisan_cli.dart registerDriver
+lib dartisan_cli.dart registerDriverEntries
+lib dartisan_cli.dart relationLines
+lib dartisan_cli.dart relationPathPlan
+lib dartisan_cli.dart removeBundledSqlite
+lib dartisan_cli.dart removeStaleLintFixFiles
+lib dartisan_cli.dart renderAudit
+lib dartisan_cli.dart renderStressRow
+lib dartisan_cli.dart renderStub
+lib dartisan_cli.dart renderTable
+lib dartisan_cli.dart renderTinkerScript
+lib dartisan_cli.dart replaceAccessors
+lib dartisan_cli.dart replaceIds
+lib dartisan_cli.dart replaceRelationPath
+lib dartisan_cli.dart reservedAccessors
+lib dartisan_cli.dart resetModelRegions
+lib dartisan_cli.dart resettableRegions
+lib dartisan_cli.dart resolvePackages
+lib dartisan_cli.dart rewriteConstraints
+lib dartisan_cli.dart routesUnder
+lib dartisan_cli.dart runDart
+lib dartisan_cli.dart runModelSyncEntry
+lib dartisan_cli.dart runStressRound
+lib dartisan_cli.dart searchGuide
+lib dartisan_cli.dart searchPackages
+lib dartisan_cli.dart searchPubDev
+lib dartisan_cli.dart setEnvValue
+lib dartisan_cli.dart sharedTables
+lib dartisan_cli.dart spawnModelSync
+lib dartisan_cli.dart sponsorUrl
+lib dartisan_cli.dart sqliteDownloadHint
+lib dartisan_cli.dart staticLines
+lib dartisan_cli.dart stressFailures
+lib dartisan_cli.dart syncModelSource
+lib dartisan_cli.dart syncRequestSource
+lib dartisan_cli.dart systemSqliteConfigured
+lib dartisan_cli.dart systemSqliteHooks
+lib dartisan_cli.dart typeStatics
+lib dartisan_cli.dart typedIdRepresentation
+lib dartisan_cli.dart typedWriteLines
+lib dartisan_cli.dart uncommittedFiles
+lib dartisan_cli.dart unreadRelations
+lib dartisan_cli.dart untypeStatics
+lib dartisan_cli.dart upgradeNotes
+lib dartisan_cli.dart useSystemSqlite
+lib dartisan_cli.dart watchStopSignals
+lib dartisan_cli.dart whereStaticLines
+lib dartisan_cli.dart whereStaticWarning
+lib dartisan_cli.dart writeClient
+lib dartisan_cli.dart writeFileAtomically
+member AboutCommand.description getter -> String
+member AboutCommand.name getter -> String
+member AboutCommand.new constructor (Application Function() createApp)
+member AboutCommand.run method () -> Future<int>
+member AccessorPlan.lines field final List<String>
+member AccessorPlan.new const constructor (List<String> lines, List<String> warnings)
+member AccessorPlan.warnings field final List<String>
+member AdoptCommand.description getter -> String
+member AdoptCommand.invocation getter -> String
+member AdoptCommand.name getter -> String
+member AdoptCommand.new constructor ({String? root})
+member AdoptCommand.root field final String?
+member AdoptCommand.run method () -> Future<int>
+member Ansi.code field final int
+member Ansi.cyan value
+member Ansi.gray value
+member Ansi.green value
+member Ansi.red value
+member Ansi.yellow value
+member AuditCheck.id field final String
+member AuditCheck.name field final String
+member AuditCheck.new const constructor (String id, String name, String title, String remedy)
+member AuditCheck.remedy field final String
+member AuditCheck.title field final String
+member AuditFinding.check field final AuditCheck
+member AuditFinding.message field final String
+member AuditFinding.new const constructor (AuditCheck check, AuditSeverity severity, String message, {String? path})
+member AuditFinding.path field final String?
+member AuditFinding.severity field final AuditSeverity
+member AuditResult.checks field final List<AuditCheck>
+member AuditResult.failsAt method (AuditSeverity threshold) -> bool
+member AuditResult.findings field final List<AuditFinding>
+member AuditResult.new constructor (Uri target, List<AuditCheck> checks, List<AuditFinding> findings, Map<String, String> skipped)
+member AuditResult.skipped field final Map<String, String>
+member AuditResult.target field final Uri
+member AuditSeverity.critical value
+member AuditSeverity.high value
+member AuditSeverity.info value
+member AuditSeverity.low value
+member AuditSeverity.medium value
+member AuditSeverity.sarifLevel getter -> String
+member BuildCommand.description getter -> String
+member BuildCommand.name getter -> String
+member BuildCommand.new constructor ()
+member BuildCommand.run method () -> Future<int>
+member CacheClearCommand.description getter -> String
+member CacheClearCommand.name getter -> String
+member CacheClearCommand.new constructor (Application Function() createApp)
+member CacheClearCommand.run method () -> Future<int>
+member CachePruneExpiredCommand.description getter -> String
+member CachePruneExpiredCommand.name getter -> String
+member CachePruneExpiredCommand.new constructor (Application Function() createApp)
+member CachePruneExpiredCommand.run method () -> Future<int>
+member CheckStatus.error value
+member CheckStatus.notice value
+member CheckStatus.ok value
+member CheckStatus.warning value
+member ClientFlutterCommand.description getter -> String
+member ClientFlutterCommand.name getter -> String
+member ClientFlutterCommand.new constructor (Application Function() createApp)
+member ClientFlutterCommand.run method () -> Future<int>
+member ClientWatcher.debounce field final Duration
+member ClientWatcher.done getter -> Future<void>
+member ClientWatcher.exclude field final String?
+member ClientWatcher.new constructor ({required String root, required Future<int> Function() regenerate, String? exclude, Duration debounce = const Duration(milliseconds: 300), StringSink? out})
+member ClientWatcher.regenerate field final Future<int> Function()
+member ClientWatcher.root field final String
+member ClientWatcher.start method () -> Future<void>
+member ClientWatcher.stop method () -> Future<void>
+member ClientWatcher.watched field static const List<String>
+member Console.box method (List<String> lines, {String? title}) -> void
+member Console.color field final bool
+member Console.colorFor static method ({bool noColorFlag = false, bool ansiFlag = false, required Map<String, String> environment, required bool hasTerminal, required bool supportsAnsi}) -> bool
+member Console.err field final StringSink
+member Console.error method (String text) -> void
+member Console.forFlags factory constructor ({required bool noColor, required bool ansi})
+member Console.heading method (String text) -> void
+member Console.info method (String text) -> void
+member Console.new constructor ({StringSink? out, StringSink? err, bool? color, bool? unicode, bool? terminal, int? width})
+member Console.out field final StringSink
+member Console.spinner method (String text) -> Spinner
+member Console.style method (String text, {Ansi? fg, bool bold = false, bool dim = false}) -> String
+member Console.success method (String text) -> void
+member Console.table method (List<String> header, List<List<String>> rows) -> void
+member Console.terminal field final bool
+member Console.unicode field final bool
+member Console.warn method (String text) -> void
+member Console.width field final int
+member Console.writeln method ([String text = '']) -> void
+member CoordinatorReport.advice method () -> List<String>
+member CoordinatorReport.calls field final Map<String, ServiceCalls>
+member CoordinatorReport.expired field final int
+member CoordinatorReport.inFlight field final int
+member CoordinatorReport.inFlightPeak field final int
+member CoordinatorReport.maxQueue field final int
+member CoordinatorReport.messages field final int
+member CoordinatorReport.new constructor ({required int messages, required int rejected, required int inFlight, required int inFlightPeak, required int maxQueue, required Map<String, ServiceCalls> calls, int expired = 0, Duration queueLagPeak = Duration.zero})
+member CoordinatorReport.parse factory constructor (String metrics)
+member CoordinatorReport.queueLagPeak field final Duration
+member CoordinatorReport.rejected field final int
+member CoordinatorReport.render method () -> String
+member CoordinatorReport.slowP99 field static const Duration
+member CoordinatorReport.slowQueueLag field static const Duration
+member CoordinatorStatsCommand.description getter -> String
+member CoordinatorStatsCommand.name getter -> String
+member CoordinatorStatsCommand.new constructor (Application Function() createApp)
+member CoordinatorStatsCommand.run method () -> Future<int>
+member DaragicExportCommand.description getter -> String
+member DaragicExportCommand.hidden getter -> bool
+member DaragicExportCommand.name getter -> String
+member DaragicExportCommand.new constructor (Application Function() createApp)
+member DaragicExportCommand.run method () -> Future<int>
+member DaravelCommand.createApp field final Application Function()
+member DaravelCommand.new constructor (Application Function() createApp)
+member DaravelCommand.withApp method (FutureOr<int> Function(Application) body) -> Future<int>
+member DaravelCommand.withAppForInspection method (FutureOr<int> Function(Application) body, {String? hint}) -> Future<int>
+member DartisanConsole.celebrate method () -> void
+member DartisanConsole.console getter -> Console
+member DartisanConsole.printUsage method () -> void
+member DartisanConsole.projectCommands getter -> Set<String>
+member DartisanConsole.run method (Iterable<String> args) -> Future<int?>
+member DartisanConsole.setUpConsole method ({Console? console, Set<String> project = const {}, Nudges Function(Console)? nudges}) -> void
+member DartisanConsole.usage getter -> String
+member DartisanRunner.execute method (List<String> args) -> Future<int>
+member DartisanRunner.new constructor (Application Function() createApp, {List<Command<int> Function(Application Function())> commands = const <CommandFactory>[], Console? console, Nudges Function(Console)? nudges, Map<String, String>? environment})
+member DartisanRunner.runCommand method (ArgResults topLevelResults) -> Future<int?>
+member DartisanRunner.runNamed method (String command, List<String> args) -> Future<int>
+member DartisanUserConfig.file getter -> File
+member DartisanUserConfig.home field final String
+member DartisanUserConfig.new constructor ({String? home})
+member DartisanUserConfig.nudge getter -> bool
+member DartisanUserConfig.setNudge method (bool value) -> void
+member DartisanUserConfig.userHome static method () -> String
+member DatabaseTransfer.chunk field final int
+member DatabaseTransfer.ledger field static const String
+member DatabaseTransfer.log field final void Function(String)?
+member DatabaseTransfer.migrate field final bool
+member DatabaseTransfer.migrations field final List<Migration>
+member DatabaseTransfer.new constructor ({required DatabaseManager source, required DatabaseManager target, required List<Migration> migrations, bool migrate = true, bool truncate = false, Set<String>? tables, int chunk = 500, void Function(String)? log})
+member DatabaseTransfer.run method ({bool dryRun = false}) -> Future<TransferReport>
+member DatabaseTransfer.source field final DatabaseManager
+member DatabaseTransfer.tables field final Set<String>?
+member DatabaseTransfer.target field final DatabaseManager
+member DatabaseTransfer.truncate field final bool
+member DbBackupCommand.description getter -> String
+member DbBackupCommand.name getter -> String
+member DbBackupCommand.new constructor (Application Function() createApp)
+member DbBackupCommand.run method () -> Future<int>
+member DbInstallCommand.description getter -> String
+member DbInstallCommand.invocation getter -> String
+member DbInstallCommand.name getter -> String
+member DbInstallCommand.new constructor ()
+member DbInstallCommand.run method () -> Future<int>
+member DbReplicasCommand.description getter -> String
+member DbReplicasCommand.name getter -> String
+member DbReplicasCommand.new constructor (Application Function() createApp)
+member DbReplicasCommand.run method () -> Future<int>
+member DbReplicateCommand.description getter -> String
+member DbReplicateCommand.name getter -> String
+member DbReplicateCommand.new constructor (Application Function() createApp)
+member DbReplicateCommand.run method () -> Future<int>
+member DbRestoreCommand.description getter -> String
+member DbRestoreCommand.name getter -> String
+member DbRestoreCommand.new constructor (Application Function() createApp)
+member DbRestoreCommand.run method () -> Future<int>
+member DbSeedCommand.description getter -> String
+member DbSeedCommand.name getter -> String
+member DbSeedCommand.new constructor (Application Function() createApp)
+member DbSeedCommand.run method () -> Future<int>
+member DbShowCommand.description getter -> String
+member DbShowCommand.name getter -> String
+member DbShowCommand.new constructor (Application Function() createApp)
+member DbShowCommand.run method () -> Future<int>
+member DbTableCommand.description getter -> String
+member DbTableCommand.invocation getter -> String
+member DbTableCommand.name getter -> String
+member DbTableCommand.new constructor (Application Function() createApp)
+member DbTableCommand.run method () -> Future<int>
+member DbTransferCommand.description getter -> String
+member DbTransferCommand.name getter -> String
+member DbTransferCommand.new constructor (Application Function() createApp)
+member DbTransferCommand.run method () -> Future<int>
+member DevServer.dart field final String
+member DevServer.debounce field final Duration
+member DevServer.done getter -> Future<void>
+member DevServer.environment field final Map<String, String>
+member DevServer.hotReload method () -> Future<bool>
+member DevServer.new constructor ({required String root, required String dart, Map<String, String> environment = const <String, String>{}, Duration debounce = const Duration(milliseconds: 300), StringSink? out})
+member DevServer.restart method () -> Future<void>
+member DevServer.root field final String
+member DevServer.start method () -> Future<void>
+member DevServer.stop method () -> Future<void>
+member DevServer.watched field static const List<String>
+member DoctorCheck.detail field final String?
+member DoctorCheck.new const constructor (CheckStatus status, String title, [String? detail])
+member DoctorCheck.status field final CheckStatus
+member DoctorCheck.symbol getter -> String
+member DoctorCheck.title field final String
+member DoctorCommand.dartVmOptions field final String
+member DoctorCommand.description getter -> String
+member DoctorCommand.diagnose method ({bool production = false, bool fixTooling = false}) -> Future<List<DoctorCheck>>
+member DoctorCommand.executable field final String
+member DoctorCommand.name getter -> String
+member DoctorCommand.new constructor (Application Function() createApp, {String? executable, String? dartVmOptions})
+member DoctorCommand.run method () -> Future<int>
+member DownCommand.createApp field final Application Function()?
+member DownCommand.description getter -> String
+member DownCommand.name getter -> String
+member DownCommand.new constructor ({String? root, Application Function()? createApp})
+member DownCommand.root field final String?
+member DownCommand.run method () -> Future<int>
+member DriverPackage.connection field final String
+member DriverPackage.env field final List<String>
+member DriverPackage.import getter -> String
+member DriverPackage.new const constructor ({required String package, required String title, required String connection, required List<String> registration, required List<String> env, String? note})
+member DriverPackage.note field final String?
+member DriverPackage.package field final String
+member DriverPackage.registration field final List<String>
+member DriverPackage.title field final String
+member E2eInstallCommand.description getter -> String
+member E2eInstallCommand.name getter -> String
+member E2eInstallCommand.new constructor ()
+member E2eInstallCommand.run method () -> Future<int>
+member EnvDecryptCommand.description getter -> String
+member EnvDecryptCommand.name getter -> String
+member EnvDecryptCommand.new constructor ({String? root})
+member EnvDecryptCommand.root field final String?
+member EnvDecryptCommand.run method () -> Future<int>
+member EnvEncryptCommand.description getter -> String
+member EnvEncryptCommand.name getter -> String
+member EnvEncryptCommand.new constructor ({String? root})
+member EnvEncryptCommand.root field final String?
+member EnvEncryptCommand.run method () -> Future<int>
+member EnvObfuscateCommand.description getter -> String
+member EnvObfuscateCommand.name getter -> String
+member EnvObfuscateCommand.new constructor ({String? root, Random? random})
+member EnvObfuscateCommand.renderObfuscatedEnv method (Map<String, String> values, {String className = 'ObfuscatedEnv'}) -> String
+member EnvObfuscateCommand.root field final String?
+member EnvObfuscateCommand.run method () -> Future<int>
+member FrameworkSource.dependency abstract method (String package) -> String
+member FrameworkSource.needsOverrides getter -> bool
+member FrameworkSource.new const constructor ()
+member GeneratedClient.files field final Map<String, String>
+member GeneratedClient.inputs field final int
+member GeneratedClient.models field final int
+member GeneratedClient.new constructor (Map<String, String> files, {required int operations, required int models, required int inputs, required List<String> notes})
+member GeneratedClient.notes field final List<String>
+member GeneratedClient.operations field final int
+member GeneratedFile.new const constructor (String path, {bool overwritten = false, bool skipped = false})
+member GeneratedFile.overwritten field final bool
+member GeneratedFile.path field final String
+member GeneratedFile.skipped field final bool
+member GeneratedFile.toString method () -> String
+member Generator.command method (String name, {String? signature}) -> GeneratedFile
+member Generator.controller method (String name, {bool api = false, bool resource = false, String? model}) -> GeneratedFile
+member Generator.dryRun field final bool
+member Generator.event method (String name) -> GeneratedFile
+member Generator.factory method (String name, {String? model}) -> GeneratedFile
+member Generator.force field final bool
+member Generator.hints field final List<String>
+member Generator.job method (String name, {List<JobModelField> models = const []}) -> GeneratedFile
+member Generator.listener method (String name, {String? event}) -> GeneratedFile
+member Generator.log field final List<GeneratedFile>
+member Generator.mail method (String name) -> GeneratedFile
+member Generator.middleware method (String name) -> GeneratedFile
+member Generator.migration method (String name, {String? create, String? table}) -> GeneratedFile
+member Generator.model method (String name, {String? table, bool softDeletes = false}) -> GeneratedFile
+member Generator.new constructor (ProjectPaths paths, {bool force = false, bool dryRun = false, bool updateRegistries = true, DateTime Function()? clock})
+member Generator.notification method (String name) -> GeneratedFile
+member Generator.observer method (String name, {required String model}) -> GeneratedFile
+member Generator.paths field final ProjectPaths
+member Generator.policy method (String name, {String? model}) -> GeneratedFile
+member Generator.provider method (String name) -> GeneratedFile
+member Generator.publishStubs method () -> List<GeneratedFile>
+member Generator.queryFilter method (String name, {String? model}) -> GeneratedFile
+member Generator.request method (String name) -> GeneratedFile
+member Generator.resource method (String name, {String? model}) -> GeneratedFile
+member Generator.rule method (String name) -> GeneratedFile
+member Generator.seeder method (String name) -> GeneratedFile
+member Generator.stub method (String name) -> String
+member Generator.test method (String name, {bool unit = false}) -> GeneratedFile
+member Generator.updateRegistries field final bool
+member GitSource.dependency method (String package) -> String
+member GitSource.new const constructor ({String url = 'https://github.com/daravel-dev/daravel.git', String ref = 'main'})
+member GitSource.ref field final String
+member GitSource.url field final String
+member GlobalDartisanRunner.delegates static method (List<String> args, {required bool inProject}) -> bool
+member GlobalDartisanRunner.execute method (List<String> args, {Map<String, String>? environment, String? directory}) -> Future<int>
+member GlobalDartisanRunner.inProjectPackage field static const String
+member GlobalDartisanRunner.new constructor ({Console? console, Nudges Function(Console)? nudges})
+member GlobalDartisanRunner.runCommand method (ArgResults topLevelResults) -> Future<int?>
+member GlobalDartisanRunner.runsFromSource static method (List<String> args, {required bool inProject}) -> bool
+member JobModelField.field field final String
+member JobModelField.model field final String
+member JobModelField.new const constructor (String model, String field)
+member JobModelField.tryParse static method (String spec) -> JobModelField?
+member KeyGenerateCommand.description getter -> String
+member KeyGenerateCommand.name getter -> String
+member KeyGenerateCommand.new constructor ()
+member KeyGenerateCommand.run method () -> Future<int>
+member LintCommand.analyzer field final String?
+member LintCommand.description getter -> String
+member LintCommand.name getter -> String
+member LintCommand.new constructor ({String? analyzer})
+member LintCommand.run method () -> Future<int>
+member MakeCommand.generator method () -> Generator
+member MakeCommand.nameArgument getter -> String
+member MakeCommand.new constructor ()
+member MakeCommand.report method (Generator generator) -> int
+member MakeConsoleCommand.description getter -> String
+member MakeConsoleCommand.name getter -> String
+member MakeConsoleCommand.new constructor ()
+member MakeConsoleCommand.run method () -> Future<int>
+member MakeControllerCommand.description getter -> String
+member MakeControllerCommand.name getter -> String
+member MakeControllerCommand.new constructor ()
+member MakeControllerCommand.run method () -> Future<int>
+member MakeE2eCommand.description getter -> String
+member MakeE2eCommand.invocation getter -> String
+member MakeE2eCommand.name getter -> String
+member MakeE2eCommand.new constructor ()
+member MakeE2eCommand.run method () -> Future<int>
+member MakeFactoryCommand.description getter -> String
+member MakeFactoryCommand.name getter -> String
+member MakeFactoryCommand.new constructor ()
+member MakeFactoryCommand.run method () -> Future<int>
+member MakeJobCommand.description getter -> String
+member MakeJobCommand.name getter -> String
+member MakeJobCommand.new constructor ()
+member MakeJobCommand.run method () -> Future<int>
+member MakeMiddlewareCommand.description getter -> String
+member MakeMiddlewareCommand.name getter -> String
+member MakeMiddlewareCommand.new constructor ()
+member MakeMiddlewareCommand.run method () -> Future<int>
+member MakeMigrationCommand.description getter -> String
+member MakeMigrationCommand.name getter -> String
+member MakeMigrationCommand.new constructor ()
+member MakeMigrationCommand.run method () -> Future<int>
+member MakeModelCommand.description getter -> String
+member MakeModelCommand.name getter -> String
+member MakeModelCommand.new constructor ()
+member MakeModelCommand.run method () -> Future<int>
+member MakeRequestCommand.description getter -> String
+member MakeRequestCommand.name getter -> String
+member MakeRequestCommand.new constructor ()
+member MakeRequestCommand.run method () -> Future<int>
+member MakeSeederCommand.description getter -> String
+member MakeSeederCommand.name getter -> String
+member MakeSeederCommand.new constructor ()
+member MakeSeederCommand.run method () -> Future<int>
+member MakeTestCommand.description getter -> String
+member MakeTestCommand.name getter -> String
+member MakeTestCommand.new constructor ()
+member MakeTestCommand.run method () -> Future<int>
+member McpArgumentUse.readsPath value
+member McpArgumentUse.refused value
+member McpArgumentUse.value value
+member McpArgumentUse.writesPath value
+member McpInstallCommand.description getter -> String
+member McpInstallCommand.name getter -> String
+member McpInstallCommand.new constructor ()
+member McpInstallCommand.run method () -> Future<int>
+member McpServeCommand.description getter -> String
+member McpServeCommand.name getter -> String
+member McpServeCommand.new constructor (Application Function() createApp)
+member McpServeCommand.run method () -> Future<int>
+member McpServer.allowWrite field final bool
+member McpServer.allowedCommands field final Set<String>
+member McpServer.app field final Application
+member McpServer.handle method (Object? message) -> Future<Map<String, Object?>?>
+member McpServer.new constructor (Application app, {bool allowWrite = false, Future<({int exitCode, String stderr, String stdout})> Function(String, List<String>)? runCommand, List<McpTool> tools = const [], CommandRunner<int>? runner, Set<String> allowedCommands = const {}})
+member McpServer.runner field final CommandRunner<int>?
+member McpServer.serve method (Stream<List<int>> input, IOSink output) -> Future<void>
+member McpServer.tools field final List<McpTool>
+member McpTool.description field final String
+member McpTool.name field final String
+member McpTool.new const constructor ({required String name, required String description, required Future<Object?> Function(Map<String, Object?>) run, Map<String, Object?> properties = const {}, List<String> required = const [], bool readOnly = true})
+member McpTool.properties field final Map<String, Object?>
+member McpTool.readOnly field final bool
+member McpTool.required field final List<String>
+member McpTool.run field final Future<Object?> Function(Map<String, Object?>)
+member McpToolSource.mcpTools abstract getter -> List<McpTool>
+member McpToolSource.new constructor ()
+member MigrateCommand.description getter -> String
+member MigrateCommand.name getter -> String
+member MigrateCommand.new constructor (Application Function() createApp)
+member MigrateCommand.run method () -> Future<int>
+member MigrateFreshCommand.description getter -> String
+member MigrateFreshCommand.name getter -> String
+member MigrateFreshCommand.new constructor (Application Function() createApp)
+member MigrateFreshCommand.run method () -> Future<int>
+member MigrateResetCommand.description getter -> String
+member MigrateResetCommand.name getter -> String
+member MigrateResetCommand.new constructor (Application Function() createApp)
+member MigrateResetCommand.run method () -> Future<int>
+member MigrateRollbackCommand.description getter -> String
+member MigrateRollbackCommand.name getter -> String
+member MigrateRollbackCommand.new constructor (Application Function() createApp)
+member MigrateRollbackCommand.run method () -> Future<int>
+member MigrateStatusCommand.description getter -> String
+member MigrateStatusCommand.name getter -> String
+member MigrateStatusCommand.new constructor (Application Function() createApp)
+member MigrateStatusCommand.run method () -> Future<int>
+member ModelShowCommand.description getter -> String
+member ModelShowCommand.invocation getter -> String
+member ModelShowCommand.name getter -> String
+member ModelShowCommand.new constructor (Application Function() createApp)
+member ModelShowCommand.run method () -> Future<int>
+member ModelSource.authenticatable field final bool
+member ModelSource.casts field final Map<String, String>
+member ModelSource.className field final String
+member ModelSource.defaults field final Set<String>
+member ModelSource.fillable field final List<String>
+member ModelSource.guarded field final List<String>
+member ModelSource.isFillable method (String column) -> bool
+member ModelSource.new const constructor ({required String className, required String table, required Map<String, String> casts, required String primaryKey, required bool authenticatable, Set<String> defaults = const <String>{}, List<({String kind, String name, String? related})> relations = const <ModelRelation>[], List<String> fillable = const <String>[], List<String> guarded = const <String>['*']})
+member ModelSource.parse static method (String source) -> ModelSource?
+member ModelSource.primaryKey field final String
+member ModelSource.relations field final List<({String kind, String name, String? related})>
+member ModelSource.table field final String
+member ModelSyncCommand.description getter -> String
+member ModelSyncCommand.inEntryFlag field static const String
+member ModelSyncCommand.name getter -> String
+member ModelSyncCommand.new constructor (Application Function() createApp)
+member ModelSyncCommand.run method () -> Future<int>
+member ModelsBarrel.add static method (String content, String file) -> String?
+member ModelsBarrel.end field static const String
+member ModelsBarrel.new constructor ()
+member ModelsBarrel.start field static const String
+member NamesSyncCommand.description getter -> String
+member NamesSyncCommand.name getter -> String
+member NamesSyncCommand.new constructor (Application Function() createApp)
+member NamesSyncCommand.readNames static method (Application app) -> ({List<String> abilities, List<String> connections, List<String> disks, List<String> guards, bool policies, List<String> rateLimiters, List<({List<String> methods, String name, String path})> routes})
+member NamesSyncCommand.run method () -> Future<int>
+member Naming.camel static method (String input) -> String
+member Naming.kebab static method (String input) -> String
+member Naming.new constructor ()
+member Naming.pascal static method (String input) -> String
+member Naming.plural static method (String word) -> String
+member Naming.snake static method (String input) -> String
+member Naming.table static method (String model) -> String
+member Naming.timestamp static method ([DateTime? now]) -> String
+member Naming.withSuffix static method (String name, String suffix) -> String
+member NewCommand.description getter -> String
+member NewCommand.name getter -> String
+member NewCommand.new constructor ({String? Function()? checkout})
+member NewCommand.run method () -> Future<int>
+member Nudges.afterSuccess method () -> bool
+member Nudges.config field final DartisanUserConfig
+member Nudges.console field final Console
+member Nudges.environment field final Map<String, String>
+member Nudges.hideHint field static const String
+member Nudges.new constructor (Console console, {Map<String, String>? environment, DartisanUserConfig? config, DateTime Function()? now})
+member Nudges.newProjectLine getter -> String?
+member Nudges.now field final DateTime Function()
+member Nudges.quota field static const Duration
+member Nudges.silenced getter -> bool
+member Nudges.stamp getter -> File
+member OpenApiGenerateCommand.description getter -> String
+member OpenApiGenerateCommand.name getter -> String
+member OpenApiGenerateCommand.new constructor (Application Function() createApp)
+member OpenApiGenerateCommand.run method () -> Future<int>
+member PackageManifest.aliases field final List<String>
+member PackageManifest.category field final String
+member PackageManifest.commands field final String?
+member PackageManifest.delegate field final List<String>?
+member PackageManifest.description field final String
+member PackageManifest.dev field final bool
+member PackageManifest.env field final List<String>
+member PackageManifest.envSet field final List<String>
+member PackageManifest.id getter -> String
+member PackageManifest.import getter -> String
+member PackageManifest.migrations field final List<String>
+member PackageManifest.names getter -> Iterable<String>
+member PackageManifest.new const constructor ({required String package, required String title, required String category, required String description, List<String> aliases = const [], List<String> registration = const [], List<String> migrations = const [], String? commands, List<String> env = const [], List<String> envSet = const [], List<String> next = const [], List<String>? delegate, bool dev = false})
+member PackageManifest.next field final List<String>
+member PackageManifest.package field final String
+member PackageManifest.registration field final List<String>
+member PackageManifest.title field final String
+member PathSource.dependency method (String package) -> String
+member PathSource.new const constructor (String repository)
+member PathSource.repository field final String
+member ProbeResponse.all method (String name) -> List<String>
+member ProbeResponse.body field final String
+member ProbeResponse.header method (String name) -> String?
+member ProbeResponse.headers field final Map<String, List<String>>
+member ProbeResponse.new const constructor (int status, Map<String, List<String>> headers, String body)
+member ProbeResponse.status field final int
+member ProjectPaths.commands getter -> String
+member ProjectPaths.commandsRegistry getter -> String
+member ProjectPaths.controllers getter -> String
+member ProjectPaths.events getter -> String
+member ProjectPaths.factories getter -> String
+member ProjectPaths.featureTests getter -> String
+member ProjectPaths.jobs getter -> String
+member ProjectPaths.jobsRegistry getter -> String
+member ProjectPaths.listeners getter -> String
+member ProjectPaths.listenersRegistry getter -> String
+member ProjectPaths.locate factory constructor ([String? start])
+member ProjectPaths.mail getter -> String
+member ProjectPaths.middleware getter -> String
+member ProjectPaths.migrations getter -> String
+member ProjectPaths.migrationsRegistry getter -> String
+member ProjectPaths.models getter -> String
+member ProjectPaths.modelsBarrel getter -> String
+member ProjectPaths.modelsRegistry getter -> String
+member ProjectPaths.new constructor (String root, {required String packageName})
+member ProjectPaths.notifications getter -> String
+member ProjectPaths.observers getter -> String
+member ProjectPaths.packageName field final String
+member ProjectPaths.policies getter -> String
+member ProjectPaths.policiesRegistry getter -> String
+member ProjectPaths.providers getter -> String
+member ProjectPaths.queryFilters getter -> String
+member ProjectPaths.queryFiltersRegistry getter -> String
+member ProjectPaths.requests getter -> String
+member ProjectPaths.resources getter -> String
+member ProjectPaths.root field final String
+member ProjectPaths.rules getter -> String
+member ProjectPaths.seeders getter -> String
+member ProjectPaths.seedersRegistry getter -> String
+member ProjectPaths.stubs getter -> String
+member ProjectPaths.unitTests getter -> String
+member Prompter.confirm abstract method (String question) -> Future<bool>
+member Prompter.interactive abstract getter -> bool
+member Prompter.new constructor ()
+member Prompter.pick abstract method (String title, List<String> options, {bool many}) -> Future<List<int>>
+member PubAddCommand.aliases getter -> List<String>
+member PubAddCommand.description getter -> String
+member PubAddCommand.invocation getter -> String
+member PubAddCommand.name getter -> String
+member PubAddCommand.new constructor ({Prompter? prompter, Future<int> Function(List<String>, {String? workingDirectory})? dart})
+member PubAddCommand.run method () -> Future<int>
+member PubHostedSource.dependency method (String package) -> String
+member PubHostedSource.needsOverrides getter -> bool
+member PubHostedSource.new const constructor ({String version = '^$daravelVersion'})
+member PubHostedSource.version field final String
+member PubListCommand.description getter -> String
+member PubListCommand.name getter -> String
+member PubListCommand.new constructor ()
+member PubListCommand.run method () -> Future<int>
+member PubSearchCommand.description getter -> String
+member PubSearchCommand.invocation getter -> String
+member PubSearchCommand.name getter -> String
+member PubSearchCommand.new constructor ({Future<List<({String description, String name, String version})>> Function(String)? pubDev})
+member PubSearchCommand.run method () -> Future<int>
+member QueueClearCommand.description getter -> String
+member QueueClearCommand.name getter -> String
+member QueueClearCommand.new constructor (Application Function() createApp)
+member QueueClearCommand.run method () -> Future<int>
+member QueueContinueCommand.description getter -> String
+member QueueContinueCommand.invocation getter -> String
+member QueueContinueCommand.name getter -> String
+member QueueContinueCommand.new constructor (Application Function() createApp)
+member QueueContinueCommand.run method () -> Future<int>
+member QueueFailedCommand.description getter -> String
+member QueueFailedCommand.name getter -> String
+member QueueFailedCommand.new constructor (Application Function() createApp)
+member QueueFailedCommand.run method () -> Future<int>
+member QueueFlushCommand.description getter -> String
+member QueueFlushCommand.name getter -> String
+member QueueFlushCommand.new constructor (Application Function() createApp)
+member QueueFlushCommand.run method () -> Future<int>
+member QueueForgetCommand.description getter -> String
+member QueueForgetCommand.name getter -> String
+member QueueForgetCommand.new constructor (Application Function() createApp)
+member QueueForgetCommand.run method () -> Future<int>
+member QueuePauseCommand.description getter -> String
+member QueuePauseCommand.invocation getter -> String
+member QueuePauseCommand.name getter -> String
+member QueuePauseCommand.new constructor (Application Function() createApp)
+member QueuePauseCommand.run method () -> Future<int>
+member QueuePruneBatchesCommand.description getter -> String
+member QueuePruneBatchesCommand.name getter -> String
+member QueuePruneBatchesCommand.new constructor (Application Function() createApp)
+member QueuePruneBatchesCommand.run method () -> Future<int>
+member QueuePruneFailedCommand.description getter -> String
+member QueuePruneFailedCommand.name getter -> String
+member QueuePruneFailedCommand.new constructor (Application Function() createApp)
+member QueuePruneFailedCommand.run method () -> Future<int>
+member QueueRestartCommand.description getter -> String
+member QueueRestartCommand.name getter -> String
+member QueueRestartCommand.new constructor (Application Function() createApp)
+member QueueRestartCommand.run method () -> Future<int>
+member QueueRetryCommand.description getter -> String
+member QueueRetryCommand.name getter -> String
+member QueueRetryCommand.new constructor (Application Function() createApp)
+member QueueRetryCommand.passBudget field static const Duration
+member QueueRetryCommand.retryAll static method (QueueManager manager, {String? queue, Duration passBudget = QueueRetryCommand.passBudget, void Function(FailedJob)? onRetried, void Function(FailedJob, Object)? onSkipped}) -> Future<({int retried, int skipped})>
+member QueueRetryCommand.run method () -> Future<int>
+member QueueWorkCommand.description getter -> String
+member QueueWorkCommand.name getter -> String
+member QueueWorkCommand.new constructor (Application Function() createApp)
+member QueueWorkCommand.run method () -> Future<int>
+member RedisInstallCommand.description getter -> String
+member RedisInstallCommand.name getter -> String
+member RedisInstallCommand.new constructor ()
+member RedisInstallCommand.run method () -> Future<int>
+member RegistryPatcher.entriesEnd field static const String
+member RegistryPatcher.entriesStart field static const String
+member RegistryPatcher.functionTemplate static method ({required String header, required String signature}) -> String
+member RegistryPatcher.importsEnd field static const String
+member RegistryPatcher.importsStart field static const String
+member RegistryPatcher.mapTemplate static method ({required String header, required String mapType, required String mapName, String import = "import 'package:daravel/daravel.dart';"}) -> String
+member RegistryPatcher.new constructor ()
+member RegistryPatcher.patch static method (String content, {required String importLine, required String entryLine}) -> String?
+member RegistryPatcher.template static method ({required String header, required String listType, required String listName, String import = "import 'package:daravel/daravel.dart';"}) -> String
+member ReloadAction.hotReload value
+member ReloadAction.restart value
+member RequestSource.className field final String
+member RequestSource.fields field final List<({String key, String name, String type})>
+member RequestSource.inputType field final String
+member RequestSource.new const constructor ({required String className, required String inputType, required List<({String key, String name, String type})> fields})
+member RequestSource.parse static method (String source) -> RequestSource?
+member RequestSyncCommand.description getter -> String
+member RequestSyncCommand.name getter -> String
+member RequestSyncCommand.new constructor ()
+member RequestSyncCommand.run method () -> Future<int>
+member RouteDiff.byPrefix method () -> List<({int migrated, String prefix, int total})>
+member RouteDiff.compute factory constructor (Iterable<({String method, String uri})> laravel, Iterable<({String method, String uri})> daravel)
+member RouteDiff.daravelOnly field final List<({String method, String uri})>
+member RouteDiff.fromRouter static method (Router router) -> List<({String method, String uri})>
+member RouteDiff.legacy field final List<({String method, String uri})>
+member RouteDiff.migrated field final List<({String method, String uri})>
+member RouteDiff.parseLaravel static method (String json) -> List<({String method, String uri})>
+member RouteDiff.percent getter -> double
+member RouteDiff.render method () -> String
+member RouteDiff.renderByPrefix method () -> String
+member RouteDiff.toJson method () -> Map<String, Object?>
+member RouteDiff.total getter -> int
+member RouteDiffCommand.description getter -> String
+member RouteDiffCommand.name getter -> String
+member RouteDiffCommand.new constructor (Application Function() createApp)
+member RouteDiffCommand.run method () -> Future<int>
+member RouteListCommand.description getter -> String
+member RouteListCommand.name getter -> String
+member RouteListCommand.new constructor (Application Function() createApp)
+member RouteListCommand.run method () -> Future<int>
+member ScheduleClearCacheCommand.description getter -> String
+member ScheduleClearCacheCommand.name getter -> String
+member ScheduleClearCacheCommand.new constructor (Application Function() createApp)
+member ScheduleClearCacheCommand.run method () -> Future<int>
+member ScheduleListCommand.description getter -> String
+member ScheduleListCommand.name getter -> String
+member ScheduleListCommand.new constructor (Application Function() createApp)
+member ScheduleListCommand.run method () -> Future<int>
+member ScheduleRunCommand.dartisan field final DartisanRunner
+member ScheduleRunCommand.description getter -> String
+member ScheduleRunCommand.name getter -> String
+member ScheduleRunCommand.new constructor (Application Function() createApp, DartisanRunner dartisan)
+member ScheduleRunCommand.run method () -> Future<int>
+member ScheduleWorkCommand.dartisan field final DartisanRunner
+member ScheduleWorkCommand.description getter -> String
+member ScheduleWorkCommand.name getter -> String
+member ScheduleWorkCommand.new constructor (Application Function() createApp, DartisanRunner dartisan)
+member ScheduleWorkCommand.run method () -> Future<int>
+member SecurityAudit.all field static const List<AuditCheck>
+member SecurityAudit.cookieFlags field static const AuditCheck
+member SecurityAudit.cors field static const AuditCheck
+member SecurityAudit.crlfInjection field static const AuditCheck
+member SecurityAudit.errorDetails field static const AuditCheck
+member SecurityAudit.exposedLogViewer field static const AuditCheck
+member SecurityAudit.exposedMetrics field static const AuditCheck
+member SecurityAudit.jsonDepth field static const AuditCheck
+member SecurityAudit.jsonPath field final String?
+member SecurityAudit.new constructor (Uri target, {Future<ProbeResponse> Function(String, String, {List<int>? body, Map<String, String> headers})? transport, Duration timeout = const Duration(seconds: 5), String? jsonPath})
+member SecurityAudit.pathTraversal field static const AuditCheck
+member SecurityAudit.plainHttp field static const AuditCheck
+member SecurityAudit.run method ({Set<String>? only}) -> Future<AuditResult>
+member SecurityAudit.securityHeaders field static const AuditCheck
+member SecurityAudit.sensitiveFiles field static const AuditCheck
+member SecurityAudit.serverBanner field static const AuditCheck
+member SecurityAudit.subresourceIntegrity field static const AuditCheck
+member SecurityAudit.target field final Uri
+member SecurityAudit.timeout field final Duration
+member SecurityAudit.traceMethod field static const AuditCheck
+member SecurityAuditCommand.description getter -> String
+member SecurityAuditCommand.name getter -> String
+member SecurityAuditCommand.new constructor (Application Function() createApp)
+member SecurityAuditCommand.run method () -> Future<int>
+member SelectorKey.backspace value
+member SelectorKey.cancel value
+member SelectorKey.down value
+member SelectorKey.enter value
+member SelectorKey.none value
+member SelectorKey.toggle value
+member SelectorKey.up value
+member SelectorState.cancelled field var bool
+member SelectorState.cursor field var int
+member SelectorState.done field var bool
+member SelectorState.filter field var String
+member SelectorState.key method (SelectorKey key) -> void
+member SelectorState.many field final bool
+member SelectorState.new constructor (List<String> options, {bool many = true})
+member SelectorState.options field final List<String>
+member SelectorState.render method (String title) -> List<String>
+member SelectorState.result getter -> List<int>
+member SelectorState.ticked field final Set<int>
+member SelectorState.type method (int byte) -> void
+member SelectorState.visible getter -> List<int>
+member SelfUpdateCommand.description getter -> String
+member SelfUpdateCommand.name getter -> String
+member SelfUpdateCommand.new constructor ({Future<int> Function(List<String>, {String? workingDirectory})? dart})
+member SelfUpdateCommand.run method () -> Future<int>
+member ServeCommand.childArguments static method (List<String> arguments) -> List<String>
+member ServeCommand.description getter -> String
+member ServeCommand.name getter -> String
+member ServeCommand.new constructor (Application Function() createApp)
+member ServeCommand.run method () -> Future<int>
+member ServiceCalls.buckets field final Map<double, double>
+member ServiceCalls.count field final int
+member ServiceCalls.new const constructor ({required int count, required double sumSeconds, required int timeouts, required Map<double, double> buckets})
+member ServiceCalls.quantile method (double q) -> double?
+member ServiceCalls.sumSeconds field final double
+member ServiceCalls.timeouts field final int
+member Spinner.stop method ({bool success = true, String? message}) -> void
+member SponsorCommand.description getter -> String
+member SponsorCommand.name getter -> String
+member SponsorCommand.new constructor ({Console Function()? console, DartisanUserConfig? config, Future<Process> Function(String, List<String>)? start})
+member SponsorCommand.run method () -> Future<int>
+member SponsorCommand.url field static const String
+member StaticHashCommand.description getter -> String
+member StaticHashCommand.name getter -> String
+member StaticHashCommand.new constructor (Application Function() createApp)
+member StaticHashCommand.run method () -> Future<int>
+member StorageLinkCommand.description getter -> String
+member StorageLinkCommand.name getter -> String
+member StorageLinkCommand.new constructor (Application Function() createApp)
+member StorageLinkCommand.run method () -> Future<int>
+member StressResult.connectionErrors getter -> int
+member StressResult.errors getter -> int
+member StressResult.new constructor (StressScenario scenario, List<StressRound> rounds)
+member StressResult.quantileMs method (double q) -> double
+member StressResult.requests getter -> int
+member StressResult.rounds field final List<StressRound>
+member StressResult.rpsMean getter -> double
+member StressResult.rpsStdev getter -> double
+member StressResult.scenario field final StressScenario
+member StressResult.serverErrors getter -> int
+member StressResult.statuses field late final Map<int, int>
+member StressResult.toJson method ({bool public = false}) -> Map<String, Object?>
+member StressResult.unexpected getter -> int
+member StressRound.elapsed field final Duration
+member StressRound.latenciesUs field final List<int>
+member StressRound.new constructor ({required Duration elapsed, required List<int> latenciesUs, required Map<int, int> statuses})
+member StressRound.requests getter -> int
+member StressRound.rps getter -> double
+member StressRound.statuses field final Map<int, int>
+member StressScenario.body field final String?
+member StressScenario.description field final String
+member StressScenario.expected field final Set<int>
+member StressScenario.headers field final Map<String, String>
+member StressScenario.method field final String
+member StressScenario.name field final String
+member StressScenario.new const constructor ({required String name, required String description, required String path, String method = 'GET', Map<String, String> headers = const {}, String? body, Set<int> expected = const {200}, bool public = true, String? publicDescription})
+member StressScenario.path field final String
+member StressScenario.public field final bool
+member StressScenario.publicDescription field final String?
+member StressScenario.redactedHeaders getter -> Map<String, String>
+member StubPublishCommand.description getter -> String
+member StubPublishCommand.name getter -> String
+member StubPublishCommand.nameArgument getter -> String
+member StubPublishCommand.new constructor ()
+member StubPublishCommand.run method () -> Future<int>
+member TerminalPrompter.confirm method (String question) -> Future<bool>
+member TerminalPrompter.interactive getter -> bool
+member TerminalPrompter.new const constructor ()
+member TerminalPrompter.pick method (String title, List<String> options, {bool many = false}) -> Future<List<int>>
+member TestCommand.dartArgs static method ({bool conformance = false, bool security = false, bool coverage = false, List<String> rest = const <String>[]}) -> List<String>
+member TestCommand.description getter -> String
+member TestCommand.invocation getter -> String
+member TestCommand.name getter -> String
+member TestCommand.new constructor ()
+member TestCommand.run method () -> Future<int>
+member TestCommand.testEnvironment static method (Map<String, String> environment) -> Map<String, String>
+member TestE2eCommand.description getter -> String
+member TestE2eCommand.invocation getter -> String
+member TestE2eCommand.name getter -> String
+member TestE2eCommand.new constructor ()
+member TestE2eCommand.playwrightArgs static method ({bool api = false, bool ui = false, List<String> rest = const []}) -> List<String>
+member TestE2eCommand.run method () -> Future<int>
+member TestStressCommand.description getter -> String
+member TestStressCommand.name getter -> String
+member TestStressCommand.new constructor ()
+member TestStressCommand.run method () -> Future<int>
+member TinkerCommand.description getter -> String
+member TinkerCommand.invocation getter -> String
+member TinkerCommand.name getter -> String
+member TinkerCommand.new constructor ({String? root})
+member TinkerCommand.root field final String?
+member TinkerCommand.run method () -> Future<int>
+member TransferReport.migrated field final List<String>
+member TransferReport.new constructor ()
+member TransferReport.notes field final List<String>
+member TransferReport.rows field final Map<String, int>
+member UpCommand.createApp field final Application Function()?
+member UpCommand.description getter -> String
+member UpCommand.name getter -> String
+member UpCommand.new constructor ({String? root, Application Function()? createApp})
+member UpCommand.root field final String?
+member UpCommand.run method () -> Future<int>
+member UpgradeCommand.checkBatch field static const int
+member UpgradeCommand.checkDeadline field final Duration
+member UpgradeCommand.description getter -> String
+member UpgradeCommand.name getter -> String
+member UpgradeCommand.new constructor ({Future<String> Function()? latest, Future<int> Function(List<String>, {String? workingDirectory})? dart, Future<bool> Function(String, String)? published, Duration checkDeadline = const Duration(seconds: 30)})
+member UpgradeCommand.run method () -> Future<int>
+top aboutCommunity const List<List<String>>
+top aboutDaravel function (String environment) -> List<List<String>>
+top actionFor function (Iterable<String> paths) -> ReloadAction
+top adaptValue function (Object? value, String type, SqlDialect dialect) -> Object?
+top addCliToBundle function ({required String cliBundle, required String bundle, required String executable}) -> void
+top addDependency function (String pubspec, String package, String constraint) -> String
+top addDevDependency function (String pubspec, String package, String constraint) -> String
+top addEnvExample function (String example, DriverPackage driver) -> String
+top addForceFlag function (ArgParser parser) -> void
+top addModelImports function (String source, Map<String, String> idTypes, {String? barrel}) -> ({List<String> added, String source})
+top addPackageEnv function (String example, PackageManifest manifest) -> String
+top addPathDependency function (String pubspec, String package, String daravel) -> String
+top addRedisService function (String compose, {String server = 'valkey'}) -> String
+top adoptedEnvKeys const List<String>
+top agentGuidelines function ({String server = 'dart run bin/dartisan.dart mcp:serve'}) -> String
+top analyzeErrors function (String root, List<String> paths, {String? executable}) -> Future<Map<String, int>?>
+top auditJson function (AuditResult result) -> Map<String, Object?>
+top auditSarif function (AuditResult result, {required String version}) -> Map<String, Object?>
+top backupSqlite function (DatabaseManager db, String target) -> Future<int>
+top bodyLimitsCheck function (Application app, ServeOptions serve) -> DoctorCheck
+top bootFailureHints function (String output, String root) -> List<String>
+top buildBundleRoot function (String directory) -> String?
+top buildCliArguments function ({required String target, required String output, String? targetOs, String? targetArch}) -> List<String>
+top buildDam function (Application app, {Set<String>? only, String? projectRoot}) -> Future<Map<String, Object?>> [deprecated]
+top buildTargetArchitectures const List<String>
+top buildTargetOses const List<String>
+top builtInStubs const Map<String, String>
+top bundleExecutableName function (String base, String? targetOs) -> String
+top canonical function (Object? value) -> Object?
+top ciVariables const List<String>
+top clientStates const List<String>
+top colsLines function (ModelSource model, List<({ColumnInfo column, String field, String? getter})> names, {SqlDialect dialect = SqlDialect.sqlite, String? idType, Map<String, String> foreignIds = const {}}) -> List<String>
+top columnNames function (List<ColumnInfo> columns) -> List<({ColumnInfo column, String field, String? getter})>
+top columnType function (ModelSource model, ColumnInfo column, {SqlDialect dialect = SqlDialect.sqlite, String? idType, Map<String, String> foreignIds = const {}}) -> String
+top composeFiles const List<String>
+top connectionFromSpec function (String spec, DatabaseConfig config, {required String basePath}) -> ConnectionConfig
+top countAnalyzeErrors function (String output, String root, List<String> paths, {int exitCode = 0}) -> Map<String, int>?
+top damLock function (Map<String, Object?> dam) -> Map<String, Object?> [deprecated]
+top damSections const List<String> [deprecated]
+top damUnsupported const List<String> [deprecated]
+top damVersion const String [deprecated]
+top daravelCheckoutOf function ({String? packageRoot, String? executable}) -> String?
+top daravelConventions const String
+top daravelPackages const List<String>
+top daravelPath function (String pubspec) -> String?
+top dartExecutable function () -> String
+top dartTypeFor function (ColumnInfo column, String? cast, {SqlDialect dialect = SqlDialect.sqlite}) -> ({String? hint, String type})
+top dartisanCheckout function () -> String?
+top ddevDartisanCommand const String
+top describeConnection function (ConnectionConfig c) -> String
+top describeDatabase function (DatabaseManager db) -> Future<List<List<String>>>
+top describeRules function (Object value) -> List<String>
+top describeTable function (DatabaseManager db, String table) -> Future<List<List<String>>?>
+top discoverScenarios function (Uri base, {List<String> paths = const [], DateTime? now}) -> Future<(List<StressScenario>, List<String>)>
+top dockerfileTemplate function ({bool sqlite = true, bool distroless = false}) -> String
+top dockerignoreTemplate const String
+top driverPackages const Map<String, DriverPackage>
+top e2eDirectory const String
+top e2eSpec function (String name, {required bool api}) -> (String, String)
+top e2eTemplates function ({bool auth = true}) -> Map<String, String>
+top errorsInGeneratedRegions function (String output, String root) -> List<String>
+top extraMakeCommands function () -> List<Command<int>>
+top fillStatics function (String source, String className, {String? idType, List<String>? lines}) -> String
+top foreignIdTypes function (ModelSource model, String file, List<ForeignKeyInfo> keys, Map<String, List<({String className, String file, String? idType, String primaryKey, String table})>> byTable) -> ({Map<String, String> files, List<String> notes, Map<String, String> types, int unmodelled})
+top formatLintIssue function (LintIssue issue) -> String
+top generateClient function (Iterable<RouteEntry> routes, {required String packageName, required String baseUrl, String locale = 'en', String title = 'Daravel', Set<String> states = const <String>{}}) -> GeneratedClient
+top guidePages const Map<String, String>
+top hasRelationPath function (String source, String className) -> bool
+top hasTypedIds function (String source) -> bool
+top hooksPubspec function (String root) -> File
+top horizonSqliteCheck function (Application app, {required bool production}) -> DoctorCheck?
+top idStubValues function (String className, String representation) -> Map<String, String>
+top idTypeName function (String className) -> String
+top idleTransactionTimeoutCheck function (ConnectionConfig? connection) -> DoctorCheck?
+top inputRegion function (RequestSource request, {RegionFormatter? formatter}) -> String
+top installMcp function (String root, {String guidelines = 'AGENTS.md', bool force = false}) -> List<String>
+top installedPackages function (String pubspec) -> Map<String, String>
+top isDdevProject function (String root) -> bool
+top laravelCompatFor function (String version) -> int?
+top laravelSessionSerialization function (String laravel, Map<String, String> env) -> String
+top laravelVersion function (String root) -> String?
+top laravelVersionAdvice function (String version) -> String?
+top levenshtein function (String a, String b) -> int
+top libraryFiles function (String root, String path) -> Set<String>
+top lineEdits function (List<String> a, List<String> b) -> List<(String, String)>
+top lintFixDiff function (String path, String before, String after) -> String
+top lockedVersion function (String lock) -> String?
+top machineFields function (String line) -> List<String>
+top mcpArgumentUses const Map<String, Map<String, McpArgumentUse>>
+top mcpArgumentUsesOf function (String name) -> Map<String, McpArgumentUse>?
+top mcpDdevServerEntry const Map<String, Object?>
+top mcpNeverOffered const Set<String>
+top mcpOfferedCommands const Set<String>
+top mcpOfferedOutsideProduction const Set<String>
+top mcpPositional const String
+top mcpProductionOnlyInTerminal const Set<String>
+top mcpProductionRefusal function (String name, ArgResults command) -> String?
+top mcpProductionRefused const Set<String> [deprecated]
+top mcpProjectPath function (String root, String value, {required bool write, String? writeDefault}) -> String
+top mcpProtocolVersions const List<String>
+top mcpRefusedCommands const Set<String> [deprecated]
+top mcpRunCommandVariable const String
+top mcpServerEntry const Map<String, Object?>
+top mcpServerEntryFor function (String root) -> Map<String, Object?>
+top mcpToolsOf function (CommandRunner<int>? runner) -> List<McpTool>
+top metricsTokenHostTrusted function (String url, String appUrl) -> bool
+top minimumDartSdk const (int, int)
+top modelDetails function (DatabaseManager db, ModelDefinition<Model> model) -> Future<Map<String, Object?>>
+top modelSyncEntryPath const String
+top modelSyncEntrySource function ({required bool registry, required bool mysql}) -> String
+top mysqlSessionTimeZoneCheck function (String name, Object? offset, {String? timeZone}) -> DoctorCheck
+top newProjectFiles function ({required String package, required String appName, required FrameworkSource source, String template = 'api', String? appKey}) -> Map<String, String>
+top nudgeCommands const Set<String>
+top nudgeFor function (DateTime day) -> String
+top nudgeLines const List<String>
+top officialPackages const List<PackageManifest>
+top packageConfigCheck function (String root, {required bool windows}) -> DoctorCheck?
+top parseEnvKeys function (String content) -> Map<String, String>
+top parsePicks function (String text, int count, {bool many = false}) -> List<int>
+top parseQueueTarget function (String? argument) -> (String?, String)
+top parseStressScenarios function (String text, {Map<String, String> headers = const {}}) -> List<StressScenario>
+top planAccessors function (ModelSource model, List<ColumnInfo> columns, {SqlDialect dialect = SqlDialect.sqlite, String? idType, Map<String, String> foreignIds = const {}}) -> AccessorPlan
+top planLintFixes function (String root, List<LintRule> rules) -> List<({String after, String before, List<String> messages, String path})>
+top projectDrivers function (String root) -> ({bool mysql, bool registry})
+top projectEnvValue function (String root, String key) -> String?
+top pruneBackups function (String directory, int keep) -> List<String>
+top pubDevHasVersion function (String package, String version) -> Future<bool>
+top pubDevLatest function () -> Future<String>
+top publicStressReport function (List<StressResult> results, {required Map<String, Object?> settings, DateTime? date}) -> Map<String, Object?>
+top readLogRecords function (String directory, {int count = 20, LogLevel? minLevel}) -> List<Map<String, Object?>>
+top readOnlySelect function (DatabaseManager db, String sql, {List<Object?> bindings = const [], int limit = 100, Duration timeout = const Duration(seconds: 10)}) -> Future<({List<Map<String, Object?>> rows, bool truncated})>
+top refuseInProduction function (Application app, ArgResults results, String command) -> bool
+top registerDriver function (String source, DriverPackage driver) -> String?
+top registerDriverEntries function (String registry, DriverPackage driver) -> String?
+top relationLines function (ModelSource model, Set<String> columnGetters) -> AccessorPlan
+top relationPathPlan function (ModelSource model, Set<String> columnGetters) -> AccessorPlan
+top removeBundledSqlite function (String bundle) -> void
+top removeStaleLintFixFiles function (String root, {bool dryRun = false}) -> List<String>
+top renderAudit function (AuditResult result, {bool color = false}) -> String
+top renderStressRow function (StressResult result) -> String
+top renderStub function (String template, Map<String, String> values) -> String
+top renderTable function (List<List<String>> rows) -> String
+top renderTinkerScript function (List<String> imports, String expression) -> String
+top replaceAccessors function (String source, List<String> lines) -> String?
+top replaceIds function (String source, String code) -> String
+top replaceRelationPath function (String source, String code) -> String
+top reservedAccessors const Set<String>
+top resetModelRegions function (Directory dir, {String? only, bool dryRun = false}) -> List<String>
+top resettableRegions const List<String>
+top resolvePackages function (String query) -> List<PackageManifest>
+top rewriteConstraints function (String pubspec, String version) -> ({List<String> local, String pubspec, List<String> updated})
+top routesUnder function (Iterable<RouteEntry> routes, String prefix) -> List<RouteEntry>
+top runDart function (List<String> args, {String? workingDirectory}) -> Future<int>
+top runModelSyncEntry function (List<String> args, {Map<String, DatabaseDriver Function(String, ConnectionConfig)> drivers = const <String, DatabaseDriverFactory>{}}) -> Future<int>
+top runStressRound function (Uri base, StressScenario scenario, {required int requests, required int concurrency, int isolates = 1}) -> Future<StressRound>
+top searchGuide function (String query, {int limit = 5, String locale = 'en'}) -> List<Map<String, Object?>>
+top searchPackages function (String query) -> List<PackageManifest>
+top searchPubDev function (String query) -> Future<List<({String description, String name, String version})>>
+top setEnvValue function (String content, String key, String value) -> String
+top sharedTables const List<String>
+top spawnModelSync function (String root, List<String> args) -> Future<int>
+top sponsorUrl const String
+top sqliteDownloadHint function (String output) -> String?
+top staticLines function (String className, {String? idType}) -> List<String>
+top stressFailures function (List<StressResult> results, {double? maxP95, double? minRps}) -> List<String>
+top syncModelSource function (String source, ModelSource model, List<ColumnInfo> columns, {SqlDialect dialect = SqlDialect.sqlite, String? idStub, RegionFormatter? formatter, Map<String, String> foreignIds = const {}}) -> ({AccessorPlan plan, String? source, List<String> warnings})
+top syncRequestSource function (String source, {RegionFormatter? formatter}) -> ({String? note, String? source})
+top systemSqliteConfigured function (String root) -> bool
+top systemSqliteHooks const String
+top typeStatics function (String source, String idType) -> String
+top typedIdRepresentation function (ModelSource model, List<ColumnInfo> columns, {SqlDialect dialect = SqlDialect.sqlite}) -> ({String? representation, String? warning})
+top typedWriteLines function (ModelSource model, List<({ColumnInfo column, String field, String? getter})> names, {SqlDialect dialect = SqlDialect.sqlite, String? idType, Map<String, String> foreignIds = const {}}) -> AccessorPlan
+top uncommittedFiles function (String root, List<String> paths) -> Future<List<(String, String)>?>
+top unreadRelations function (String source, ModelSource model) -> List<String>
+top untypeStatics function (String source, String idType) -> String
+top upgradeNotes function (String root, {String? from, required String to, Map<String, String>? environment}) -> List<String>
+top useSystemSqlite function (String root) -> void Function()
+top watchStopSignals function (void Function() stop) -> Future<void> Function()
+top whereStaticLines function (String className) -> List<String>
+top whereStaticWarning function (String source, String className) -> String?
+top writeClient function (GeneratedClient client, String root) -> Future<void>
+top writeFileAtomically function (String path, String content) -> void
+type AboutCommand final class extends DaravelCommand
+type AccessorPlan final class
+type AdoptCommand final class extends Command<int>
+type Ansi enum
+type AppFactory typedef Application Function()
+type AuditCheck final class
+type AuditFinding final class
+type AuditResult final class
+type AuditSeverity enum
+type BuildCommand final class extends Command<int>
+type CacheClearCommand final class extends DaravelCommand
+type CachePruneExpiredCommand final class extends DaravelCommand
+type CheckStatus enum
+type ClientFlutterCommand final class extends DaravelCommand
+type ClientWatcher final class
+type ColumnNames typedef ({ColumnInfo column, String field, String? getter})
+type CommandFactory typedef Command<int> Function(Application Function())
+type Console final class
+type ConstraintRewrite typedef ({List<String> local, String pubspec, List<String> updated})
+type CoordinatorReport final class
+type CoordinatorStatsCommand final class extends DaravelCommand
+type DaragicExportCommand final class extends DaravelCommand [deprecated]
+type DaravelCommand abstract class extends Command<int>
+type DartRunner typedef Future<int> Function(List<String>, {String? workingDirectory})
+type DartisanConsole mixin on CommandRunner<int>
+type DartisanRunner final class extends CommandRunner<int> with DartisanConsole
+type DartisanUserConfig final class
+type DatabaseTransfer final class
+type DbBackupCommand final class extends DaravelCommand
+type DbInstallCommand final class extends Command<int>
+type DbReplicasCommand final class extends DaravelCommand
+type DbReplicateCommand final class extends DaravelCommand
+type DbRestoreCommand final class extends DaravelCommand
+type DbSeedCommand final class extends DaravelCommand
+type DbShowCommand final class extends DaravelCommand
+type DbTableCommand final class extends DaravelCommand
+type DbTransferCommand final class extends DaravelCommand
+type DevServer final class
+type DoctorCheck final class
+type DoctorCommand final class extends DaravelCommand
+type DownCommand final class extends Command<int>
+type DriverPackage final class
+type E2eInstallCommand final class extends Command<int>
+type EnvDecryptCommand final class extends Command<int>
+type EnvEncryptCommand final class extends Command<int>
+type EnvObfuscateCommand final class extends Command<int>
+type FrameworkSource sealed class
+type GeneratedClient final class
+type GeneratedFile final class
+type Generator final class
+type GitSource final class extends FrameworkSource
+type GlobalDartisanRunner final class extends CommandRunner<int> with DartisanConsole
+type JobModelField final class
+type KeyGenerateCommand final class extends Command<int>
+type LatestVersion typedef Future<String> Function()
+type LintCommand final class extends Command<int>
+type LintFileFix typedef ({String after, String before, List<String> messages, String path})
+type MakeCommand abstract class extends Command<int>
+type MakeConsoleCommand final class extends MakeCommand
+type MakeControllerCommand final class extends MakeCommand
+type MakeE2eCommand final class extends Command<int>
+type MakeFactoryCommand final class extends MakeCommand
+type MakeJobCommand final class extends MakeCommand
+type MakeMiddlewareCommand final class extends MakeCommand
+type MakeMigrationCommand final class extends MakeCommand
+type MakeModelCommand final class extends MakeCommand
+type MakeRequestCommand final class extends MakeCommand
+type MakeSeederCommand final class extends MakeCommand
+type MakeTestCommand final class extends MakeCommand
+type McpArgumentUse enum
+type McpCommandRunner typedef Future<({int exitCode, String stderr, String stdout})> Function(String, List<String>)
+type McpInstallCommand final class extends Command<int>
+type McpServeCommand final class extends DaravelCommand
+type McpServer final class
+type McpTool final class
+type McpToolSource abstract interface class
+type MigrateCommand final class extends DaravelCommand
+type MigrateFreshCommand final class extends DaravelCommand
+type MigrateResetCommand final class extends DaravelCommand
+type MigrateRollbackCommand final class extends DaravelCommand
+type MigrateStatusCommand final class extends DaravelCommand
+type ModelRelation typedef ({String kind, String name, String? related})
+type ModelShowCommand final class extends DaravelCommand
+type ModelSource final class
+type ModelSync typedef ({AccessorPlan plan, String? source, List<String> warnings})
+type ModelSyncCommand final class extends DaravelCommand
+type ModelsBarrel abstract final class
+type NamesSyncCommand final class extends DaravelCommand
+type Naming abstract final class
+type NewCommand final class extends Command<int>
+type Nudges final class
+type OpenApiGenerateCommand final class extends DaravelCommand
+type PackageManifest final class
+type PathSource final class extends FrameworkSource
+type ProbeResponse final class
+type ProbeTransport typedef Future<ProbeResponse> Function(String, String, {List<int>? body, Map<String, String> headers})
+type ProcessStarter typedef Future<Process> Function(String, List<String>)
+type ProjectPaths final class
+type Prompter abstract interface class
+type PubAddCommand final class extends Command<int>
+type PubDevSearch typedef Future<List<({String description, String name, String version})>> Function(String)
+type PubHostedSource final class extends FrameworkSource
+type PubListCommand final class extends Command<int>
+type PubSearchCommand final class extends Command<int>
+type PublishedVersion typedef Future<bool> Function(String, String)
+type QueueClearCommand final class extends DaravelCommand
+type QueueContinueCommand final class extends DaravelCommand
+type QueueFailedCommand final class extends DaravelCommand
+type QueueFlushCommand final class extends DaravelCommand
+type QueueForgetCommand final class extends DaravelCommand
+type QueuePauseCommand final class extends DaravelCommand
+type QueuePruneBatchesCommand final class extends DaravelCommand
+type QueuePruneFailedCommand final class extends DaravelCommand
+type QueueRestartCommand final class extends DaravelCommand
+type QueueRetryCommand final class extends DaravelCommand
+type QueueWorkCommand final class extends DaravelCommand
+type RedisInstallCommand final class extends Command<int>
+type RegistryPatcher abstract final class
+type ReloadAction enum
+type RequestField typedef ({String key, String name, String type})
+type RequestSource final class
+type RequestSync typedef ({String? note, String? source})
+type RequestSyncCommand final class extends Command<int>
+type RetryAllTotals typedef ({int retried, int skipped})
+type RouteDiff final class
+type RouteDiffCommand final class extends DaravelCommand
+type RouteKey typedef ({String method, String uri})
+type RouteListCommand final class extends DaravelCommand
+type ScheduleClearCacheCommand final class extends DaravelCommand
+type ScheduleListCommand final class extends DaravelCommand
+type ScheduleRunCommand final class extends DaravelCommand
+type ScheduleWorkCommand final class extends DaravelCommand
+type SecurityAudit final class
+type SecurityAuditCommand final class extends DaravelCommand
+type SelectorKey enum
+type SelectorState final class
+type SelfUpdateCommand final class extends Command<int>
+type ServeCommand final class extends DaravelCommand
+type ServiceCalls final class
+type Spinner final class
+type SponsorCommand final class extends Command<int>
+type StaticHashCommand final class extends DaravelCommand
+type StorageLinkCommand final class extends DaravelCommand
+type StressResult final class
+type StressRound final class
+type StressScenario final class
+type StubPublishCommand final class extends MakeCommand
+type TerminalPrompter final class implements Prompter
+type TestCommand final class extends Command<int>
+type TestE2eCommand final class extends Command<int>
+type TestStressCommand final class extends Command<int>
+type TinkerCommand final class extends Command<int>
+type TransferReport final class
+type TypedModel typedef ({String className, String file, String? idType, String primaryKey, String table})
+type UpCommand final class extends Command<int>
+type UpgradeCommand final class extends Command<int>

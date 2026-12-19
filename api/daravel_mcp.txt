@@ -1,0 +1,393 @@
+lib commands.dart McpAppCommand
+lib commands.dart mcpAppCommands
+lib daravel_mcp.dart Mcp
+lib daravel_mcp.dart McpAnnotations
+lib daravel_mcp.dart McpApplicationBuilder
+lib daravel_mcp.dart McpAudioContent
+lib daravel_mcp.dart McpConfig
+lib daravel_mcp.dart McpContent
+lib daravel_mcp.dart McpContext
+lib daravel_mcp.dart McpEmbeddedResource
+lib daravel_mcp.dart McpError
+lib daravel_mcp.dart McpErrorCode
+lib daravel_mcp.dart McpExchange
+lib daravel_mcp.dart McpHttpEndpoint
+lib daravel_mcp.dart McpImageContent
+lib daravel_mcp.dart McpLogLevel
+lib daravel_mcp.dart McpNotificationSink
+lib daravel_mcp.dart McpPromptMessage
+lib daravel_mcp.dart McpPromptResult
+lib daravel_mcp.dart McpResourceContents
+lib daravel_mcp.dart McpResourceLink
+lib daravel_mcp.dart McpRole
+lib daravel_mcp.dart McpRouter
+lib daravel_mcp.dart McpServerDefinition
+lib daravel_mcp.dart McpServerPrompt
+lib daravel_mcp.dart McpServerResource
+lib daravel_mcp.dart McpServerResourceTemplate
+lib daravel_mcp.dart McpServerTool
+lib daravel_mcp.dart McpServers
+lib daravel_mcp.dart McpSession
+lib daravel_mcp.dart McpSessionStore
+lib daravel_mcp.dart McpStdioRunner
+lib daravel_mcp.dart McpTextContent
+lib daravel_mcp.dart McpToolAnnotations
+lib daravel_mcp.dart McpToolResult
+lib daravel_mcp.dart McpUriTemplate
+lib daravel_mcp.dart jsonNestingOf
+lib daravel_mcp.dart jsonRpcError
+lib daravel_mcp.dart jsonRpcNotification
+lib daravel_mcp.dart jsonRpcResult
+lib daravel_mcp.dart mcpAllowsBatches
+lib daravel_mcp.dart mcpFallbackProtocolVersion
+lib daravel_mcp.dart mcpMaxUriLength
+lib daravel_mcp.dart mcpProtocolAtLeast
+lib daravel_mcp.dart mcpServerProtocolVersions
+lib testing.dart McpTestClient
+lib testing.dart McpTestResponse
+member Mcp.context static getter -> McpContext
+member Mcp.isCancelled static getter -> bool
+member Mcp.log static method (McpLogLevel level, Object? data, {String? logger}) -> void
+member Mcp.maybeContext static getter -> McpContext?
+member Mcp.new constructor ()
+member Mcp.notify static method (McpServerDefinition server, String sessionId, String method, {Map<String, Object?>? params, String? store}) -> Future<int>
+member Mcp.progress static method (num progress, {num? total, String? message}) -> void
+member Mcp.servers static getter -> McpServers
+member Mcp.session static getter -> McpSession
+member McpAnnotations.audience field final List<McpRole>?
+member McpAnnotations.lastModified field final DateTime?
+member McpAnnotations.new const constructor ({List<McpRole>? audience, double? priority, DateTime? lastModified})
+member McpAnnotations.priority field final double?
+member McpAnnotations.toJson method () -> Map<String, Object?>
+member McpAppCommand.description getter -> String
+member McpAppCommand.invocation getter -> String
+member McpAppCommand.name getter -> String
+member McpAppCommand.new constructor (Application Function() createApp)
+member McpAppCommand.run method () -> Future<int>
+member McpApplicationBuilder.withMcp method ({List<McpServerDefinition> servers = const []}) -> ApplicationBuilder
+member McpAudioContent.data field final String
+member McpAudioContent.mimeType field final String
+member McpAudioContent.new const constructor (String data, {required String mimeType, McpAnnotations? annotations})
+member McpAudioContent.toJson method (String protocolVersion) -> Map<String, Object?>
+member McpConfig.allowedOrigins field final List<String>
+member McpConfig.check static method (Env env, ConfigRepository config) -> Iterable<ConfigIssue>
+member McpConfig.current static getter -> McpConfig
+member McpConfig.defaults field static const McpConfig
+member McpConfig.fromEnv factory constructor (Env env)
+member McpConfig.key getter -> String
+member McpConfig.maxBatchSize field final int
+member McpConfig.maxBodyBytes field final int
+member McpConfig.maxJsonDepth field final int
+member McpConfig.new const constructor ({List<String> allowedOrigins = const [], String sessionStore = 'process', Duration sessionTtl = const Duration(hours: 2), int maxBodyBytes = 4 << 20, int maxJsonDepth = 64, int maxBatchSize = 16, int streamReplay = 100, Duration streamPollInterval = const Duration(seconds: 1)})
+member McpConfig.sessionStore field final String
+member McpConfig.sessionTtl field final Duration
+member McpConfig.streamPollInterval field final Duration
+member McpConfig.streamReplay field final int
+member McpConfig.toMap method () -> Map<String, Object?>
+member McpContent.annotations field final McpAnnotations?
+member McpContent.audio factory constructor (List<int> bytes, {required String mimeType, McpAnnotations? annotations})
+member McpContent.image factory constructor (List<int> bytes, {required String mimeType, McpAnnotations? annotations})
+member McpContent.new const constructor ({McpAnnotations? annotations})
+member McpContent.resource const factory constructor (McpResourceContents resource, {McpAnnotations? annotations})
+member McpContent.resourceLink const factory constructor (String uri, {required String name, String? title, String? description, String? mimeType, McpAnnotations? annotations})
+member McpContent.text const factory constructor (String text, {McpAnnotations? annotations})
+member McpContent.toJson abstract method (String protocolVersion) -> Map<String, Object?>
+member McpContext.cancellation field final CancellationToken
+member McpContext.current static getter -> McpContext?
+member McpContext.isCancelled getter -> bool
+member McpContext.log method (McpLogLevel level, Object? data, {String? logger}) -> void
+member McpContext.progress method (num progress, {num? total, String? message}) -> void
+member McpContext.progressToken field final Object?
+member McpContext.protocolVersion getter -> String
+member McpContext.request field final Request?
+member McpContext.requestId field final Object?
+member McpContext.run method <R>(FutureOr<R> Function() body) -> Future<R>
+member McpContext.server field final McpServerDefinition
+member McpContext.session field final McpSession
+member McpContext.sessionId getter -> String?
+member McpContext.throwIfCancelled method () -> void
+member McpEmbeddedResource.new const constructor (McpResourceContents resource, {McpAnnotations? annotations})
+member McpEmbeddedResource.resource field final McpResourceContents
+member McpEmbeddedResource.toJson method (String protocolVersion) -> Map<String, Object?>
+member McpError.code field final int
+member McpError.data field final Object?
+member McpError.invalidParams const constructor (String message, {Object? data})
+member McpError.new const constructor (int code, String message, {Object? data})
+member McpError.resourceNotFound constructor (String uri)
+member McpError.toJson method () -> Map<String, Object?>
+member McpErrorCode.internalError field static const int
+member McpErrorCode.invalidParams field static const int
+member McpErrorCode.invalidRequest field static const int
+member McpErrorCode.methodNotFound field static const int
+member McpErrorCode.new constructor ()
+member McpErrorCode.parseError field static const int
+member McpErrorCode.resourceNotFound field static const int
+member McpErrorCode.transportError field static const int
+member McpExchange.new constructor ({required McpSession session, Request? request, void Function(Map<String, Object?>)? notify, void Function(Object?, CancellationToken)? onRequest, void Function(Object?)? onRequestDone, void Function(Object?, Object?)? onRemoteCancel})
+member McpExchange.notify field final void Function(Map<String, Object?>)?
+member McpExchange.onRemoteCancel field final void Function(Object?, Object?)?
+member McpExchange.onRequest field final void Function(Object?, CancellationToken)?
+member McpExchange.onRequestDone field final void Function(Object?)?
+member McpExchange.request field final Request?
+member McpExchange.session field final McpSession
+member McpHttpEndpoint.allowedOrigins field final List<String>?
+member McpHttpEndpoint.handle method (Request request) -> Future<Response>
+member McpHttpEndpoint.maxBatchSize field final int?
+member McpHttpEndpoint.maxBodyBytes field final int?
+member McpHttpEndpoint.new constructor (McpServerDefinition server, {bool stateless = false, bool streaming = true, List<String>? allowedOrigins, String? sessionStore, Duration? sessionTtl, int? maxBodyBytes, int? maxBatchSize})
+member McpHttpEndpoint.server field final McpServerDefinition
+member McpHttpEndpoint.sessionStore field final String?
+member McpHttpEndpoint.sessionTtl field final Duration?
+member McpHttpEndpoint.stateless field final bool
+member McpHttpEndpoint.streaming field final bool
+member McpImageContent.data field final String
+member McpImageContent.mimeType field final String
+member McpImageContent.new const constructor (String data, {required String mimeType, McpAnnotations? annotations})
+member McpImageContent.toJson method (String protocolVersion) -> Map<String, Object?>
+member McpLogLevel.alert value
+member McpLogLevel.critical value
+member McpLogLevel.debug value
+member McpLogLevel.emergency value
+member McpLogLevel.error value
+member McpLogLevel.info value
+member McpLogLevel.notice value
+member McpLogLevel.tryParse static method (Object? name) -> McpLogLevel?
+member McpLogLevel.warning value
+member McpPromptMessage.assistant constructor (String text)
+member McpPromptMessage.content field final McpContent
+member McpPromptMessage.new const constructor (McpRole role, McpContent content)
+member McpPromptMessage.role field final McpRole
+member McpPromptMessage.toJson method (String protocolVersion) -> Map<String, Object?>
+member McpPromptMessage.user constructor (String text)
+member McpPromptResult.description field final String?
+member McpPromptResult.from static method (Object? value) -> McpPromptResult
+member McpPromptResult.messages field final List<McpPromptMessage>
+member McpPromptResult.new const constructor (List<McpPromptMessage> messages, {String? description})
+member McpPromptResult.toJson method (String protocolVersion) -> Map<String, Object?>
+member McpResourceContents.blob constructor (String uri, List<int> bytes, {String? mimeType = 'application/octet-stream'})
+member McpResourceContents.blob field final String?
+member McpResourceContents.json factory constructor (String uri, Object? value)
+member McpResourceContents.mimeType field final String?
+member McpResourceContents.text const constructor (String uri, String text, {String? mimeType = 'text/plain'})
+member McpResourceContents.text field final String?
+member McpResourceContents.toJson method () -> Map<String, Object?>
+member McpResourceContents.uri field final String
+member McpResourceLink.description field final String?
+member McpResourceLink.mimeType field final String?
+member McpResourceLink.name field final String
+member McpResourceLink.new const constructor (String uri, {required String name, String? title, String? description, String? mimeType, McpAnnotations? annotations})
+member McpResourceLink.title field final String?
+member McpResourceLink.toJson method (String protocolVersion) -> Map<String, Object?>
+member McpResourceLink.uri field final String
+member McpRole.assistant value
+member McpRole.user value
+member McpRouter.mcp method (String path, {required McpServerDefinition server, bool stateless = false, bool streaming = true, List<String>? allowedOrigins, String? sessionStore, Duration? sessionTtl, int? maxBodyBytes, int? maxBatchSize}) -> RouteEntry
+member McpServerDefinition.cancelRequest method (McpSession session, Object? id, [Object? reason]) -> bool
+member McpServerDefinition.defaultLogLevel field final McpLogLevel
+member McpServerDefinition.handleMessage method (Object? payload, McpExchange exchange) -> Future<List<Map<String, Object?>>>
+member McpServerDefinition.instructions field final String?
+member McpServerDefinition.name field final String
+member McpServerDefinition.new constructor ({required String name, String version = '1.0.0', String? title, String? instructions, List<McpServerTool> tools = const [], List<McpServerResource> resources = const [], List<McpServerResourceTemplate> resourceTemplates = const [], List<McpServerPrompt> prompts = const [], int pageSize = 50, McpLogLevel defaultLogLevel = McpLogLevel.info})
+member McpServerDefinition.pageSize field final int
+member McpServerDefinition.prompts field final List<McpServerPrompt>
+member McpServerDefinition.resourceTemplates field final List<McpServerResourceTemplate>
+member McpServerDefinition.resources field final List<McpServerResource>
+member McpServerDefinition.title field final String?
+member McpServerDefinition.tools field final List<McpServerTool>
+member McpServerDefinition.version field final String
+member McpServerPrompt.argumentDescriptions getter -> Map<String, String>
+member McpServerPrompt.authorize method (McpContext context) -> FutureOr<bool>
+member McpServerPrompt.describeArguments method () -> List<Map<String, Object?>>
+member McpServerPrompt.description getter -> String?
+member McpServerPrompt.handle abstract method (ValidatedData arguments, McpContext context) -> FutureOr<Object?>
+member McpServerPrompt.name abstract getter -> String
+member McpServerPrompt.new const constructor ()
+member McpServerPrompt.rules getter -> Map<String, Object>
+member McpServerPrompt.title getter -> String?
+member McpServerResource.authorize method (McpContext context) -> FutureOr<bool>
+member McpServerResource.description getter -> String?
+member McpServerResource.from const factory constructor ({required String uri, required String name, required FutureOr<Object?> Function(McpContext) read, String? title, String? description, String? mimeType, FutureOr<bool> Function(McpContext)? authorize})
+member McpServerResource.mimeType getter -> String?
+member McpServerResource.name abstract getter -> String
+member McpServerResource.new const constructor ()
+member McpServerResource.read abstract method (McpContext context) -> FutureOr<Object?>
+member McpServerResource.title getter -> String?
+member McpServerResource.uri abstract getter -> String
+member McpServerResourceTemplate.authorize method (McpContext context) -> FutureOr<bool>
+member McpServerResourceTemplate.description getter -> String?
+member McpServerResourceTemplate.mimeType getter -> String?
+member McpServerResourceTemplate.name abstract getter -> String
+member McpServerResourceTemplate.new constructor ()
+member McpServerResourceTemplate.parsedTemplate field late final McpUriTemplate
+member McpServerResourceTemplate.read abstract method (String uri, ValidatedData params, McpContext context) -> FutureOr<Object?>
+member McpServerResourceTemplate.rules getter -> Map<String, Object>
+member McpServerResourceTemplate.title getter -> String?
+member McpServerResourceTemplate.uriTemplate abstract getter -> String
+member McpServerTool.annotations getter -> McpToolAnnotations?
+member McpServerTool.attributes getter -> Map<String, String>
+member McpServerTool.authorize method (McpContext context) -> FutureOr<bool>
+member McpServerTool.description abstract getter -> String
+member McpServerTool.from const factory constructor ({required String name, required String description, required FutureOr<Object?> Function(ValidatedData, McpContext) handle, String? title, Map<String, Object> rules, McpToolAnnotations? annotations, Map<String, Object?>? outputSchema, FutureOr<bool> Function(McpContext)? authorize})
+member McpServerTool.handle abstract method (ValidatedData input, McpContext context) -> FutureOr<Object?>
+member McpServerTool.messages getter -> Map<String, String>
+member McpServerTool.name abstract getter -> String
+member McpServerTool.new const constructor ()
+member McpServerTool.outputSchema getter -> Map<String, Object?>?
+member McpServerTool.rules getter -> Map<String, Object>
+member McpServerTool.title getter -> String?
+member McpServers.all field final List<McpServerDefinition>
+member McpServers.named method (String name) -> McpServerDefinition?
+member McpServers.new constructor (List<McpServerDefinition> servers)
+member McpSession.clientCapabilities getter -> Map<String, Object?>
+member McpSession.clientInfo getter -> Map<String, Object?>
+member McpSession.clientReady getter -> bool
+member McpSession.createdAt field final DateTime
+member McpSession.dirty getter -> bool
+member McpSession.fresh factory constructor (McpServerDefinition server, {String? id, String? principal})
+member McpSession.fromJson factory constructor (String id, Map<String, Object?> json)
+member McpSession.id field final String?
+member McpSession.initialized getter -> bool
+member McpSession.logLevel getter -> McpLogLevel
+member McpSession.markSaved method () -> void
+member McpSession.principal field final String?
+member McpSession.protocolVersion getter -> String
+member McpSession.stateless factory constructor (McpServerDefinition server, String protocolVersion)
+member McpSession.toJson method () -> Map<String, Object?>
+member McpSessionStore.cache field final CacheRepository
+member McpSessionStore.cancelFlag method (String id, Object? requestId) -> Future<String?>
+member McpSessionStore.claimStream method (String id, String owner) -> Future<void>
+member McpSessionStore.delete method (String id) -> Future<bool>
+member McpSessionStore.eventsAfter method (String id, int after, {bool skipGaps = false}) -> Future<({List<(int, String)> events, int? gap})>
+member McpSessionStore.find method (String id) -> Future<McpSession?>
+member McpSessionStore.flagCancel method (String id, Object? requestId, Object? reason) -> Future<void>
+member McpSessionStore.lastEvent method (String id) -> Future<int>
+member McpSessionStore.new constructor (McpServerDefinition server, {required CacheRepository cache, required Duration ttl, int replay = 100})
+member McpSessionStore.newId static method () -> String
+member McpSessionStore.plausibleId static method (String id) -> bool
+member McpSessionStore.push method (String id, Map<String, Object?> message) -> Future<int>
+member McpSessionStore.replay field final int
+member McpSessionStore.save method (McpSession session) -> Future<void>
+member McpSessionStore.server field final McpServerDefinition
+member McpSessionStore.streamOwner method (String id) -> Future<String?>
+member McpSessionStore.ttl field final Duration
+member McpStdioRunner.actingAs field final FutureOr<Authenticatable?> Function()?
+member McpStdioRunner.maxConcurrency field final int
+member McpStdioRunner.maxLineBytes field final int
+member McpStdioRunner.new constructor (McpServerDefinition server, {int maxLineBytes = 4 << 20, int maxConcurrency = 16, FutureOr<Authenticatable?> Function()? actingAs})
+member McpStdioRunner.serve method (Stream<List<int>> input, IOSink output) -> Future<void>
+member McpStdioRunner.server field final McpServerDefinition
+member McpTestClient.callTool method (String name, [Map<String, Object?> arguments = const {}, Object? progressToken]) -> Future<McpTestResponse>
+member McpTestClient.getPrompt method (String name, [Map<String, String> arguments = const {}]) -> Future<McpTestResponse>
+member McpTestClient.headers getter -> Map<String, String>
+member McpTestClient.http field final TestClient
+member McpTestClient.initialize method ({Map<String, Object?> clientInfo = const {'name' : 'daravel-mcp-test', 'version' : '1.0.0'}, Map<String, Object?> capabilities = const {}}) -> Future<McpTestResponse>
+member McpTestClient.jsonRpcRequest static method (Object id, String method, [Map<String, Object?>? params, Object? progressToken]) -> Map<String, Object?>
+member McpTestClient.listPrompts method () -> Future<McpTestResponse>
+member McpTestClient.listResourceTemplates method () -> Future<McpTestResponse>
+member McpTestClient.listResources method ({String? cursor}) -> Future<McpTestResponse>
+member McpTestClient.listTools method ({String? cursor}) -> Future<McpTestResponse>
+member McpTestClient.new constructor (TestClient http, {String path = '/mcp', String protocolVersion = '2025-11-25'})
+member McpTestClient.notify method (String method, [Map<String, Object?>? params]) -> Future<TestResponse>
+member McpTestClient.path field final String
+member McpTestClient.ping method () -> Future<McpTestResponse>
+member McpTestClient.post method (Object? payload, {Map<String, String>? extra}) -> Future<TestResponse>
+member McpTestClient.protocolVersion field var String
+member McpTestClient.readResource method (String uri) -> Future<McpTestResponse>
+member McpTestClient.request method (String method, [Map<String, Object?>? params, Object? progressToken]) -> Future<McpTestResponse>
+member McpTestClient.serverInfo field var Map<String, Object?>?
+member McpTestClient.sessionId field var String?
+member McpTestClient.terminate method () -> Future<TestResponse>
+member McpTestResponse.assertError method ([int? code]) -> McpTestResponse
+member McpTestResponse.assertNotified method (String method) -> McpTestResponse
+member McpTestResponse.assertStructured method (Map<String, Object?> subset) -> McpTestResponse
+member McpTestResponse.assertSuccessful method () -> McpTestResponse
+member McpTestResponse.assertTextContains method (String fragment) -> McpTestResponse
+member McpTestResponse.assertToolExists method (String name) -> McpTestResponse
+member McpTestResponse.assertToolFailed method () -> McpTestResponse
+member McpTestResponse.assertToolHidden method (String name) -> McpTestResponse
+member McpTestResponse.assertToolSucceeded method () -> McpTestResponse
+member McpTestResponse.assertToolValidationErrors method (List<String> fields, {bool exact = false}) -> McpTestResponse
+member McpTestResponse.error getter -> Map<String, Object?>?
+member McpTestResponse.http field final TestResponse
+member McpTestResponse.message field final Map<String, Object?>
+member McpTestResponse.notifications field final List<Map<String, Object?>>
+member McpTestResponse.parseSse static method (String body) -> List<Map<String, Object?>>
+member McpTestResponse.read factory constructor (TestResponse http, Object id)
+member McpTestResponse.result getter -> Map<String, Object?>?
+member McpTestResponse.status getter -> int
+member McpTestResponse.streamed field final bool
+member McpTestResponse.structured getter -> Map<String, Object?>?
+member McpTestResponse.text getter -> String
+member McpTestResponse.toolNames getter -> List<String>
+member McpTextContent.new const constructor (String text, {McpAnnotations? annotations})
+member McpTextContent.text field final String
+member McpTextContent.toJson method (String protocolVersion) -> Map<String, Object?>
+member McpToolAnnotations.destructiveHint field final bool?
+member McpToolAnnotations.idempotentHint field final bool?
+member McpToolAnnotations.new const constructor ({String? title, bool? readOnlyHint, bool? destructiveHint, bool? idempotentHint, bool? openWorldHint})
+member McpToolAnnotations.openWorldHint field final bool?
+member McpToolAnnotations.readOnlyHint field final bool?
+member McpToolAnnotations.title field final String?
+member McpToolAnnotations.toJson method () -> Map<String, Object?>
+member McpToolResult.content field final List<McpContent>
+member McpToolResult.error constructor (String message, {Map<String, Object?>? structured})
+member McpToolResult.from static method (Object? value) -> McpToolResult
+member McpToolResult.isError field final bool
+member McpToolResult.new const constructor (List<McpContent> content, {Map<String, Object?>? structured, bool isError = false})
+member McpToolResult.structured constructor (Map<String, Object?> data, {String? text})
+member McpToolResult.structured field final Map<String, Object?>?
+member McpToolResult.text constructor (String text)
+member McpToolResult.toJson method (String protocolVersion) -> Map<String, Object?>
+member McpUriTemplate.expand method (Map<String, String> values) -> String
+member McpUriTemplate.match method (String uri) -> Map<String, String>?
+member McpUriTemplate.new constructor (String template)
+member McpUriTemplate.template field final String
+member McpUriTemplate.toString method () -> String
+member McpUriTemplate.variables getter -> List<String>
+top jsonNestingOf function (List<int> bytes, {required int limit}) -> int
+top jsonRpcError function (Object? id, int code, String message, {Object? data}) -> Map<String, Object?>
+top jsonRpcNotification function (String method, [Map<String, Object?>? params]) -> Map<String, Object?>
+top jsonRpcResult function (Object? id, Object? result) -> Map<String, Object?>
+top mcpAllowsBatches function (String version) -> bool
+top mcpAppCommands const List<Command<int> Function(Application Function())>
+top mcpFallbackProtocolVersion const String
+top mcpMaxUriLength const int
+top mcpProtocolAtLeast function (String version, String minimum) -> bool
+top mcpServerProtocolVersions const List<String>
+type Mcp abstract final class
+type McpAnnotations final class
+type McpAppCommand final class extends DaravelCommand
+type McpApplicationBuilder extension on ApplicationBuilder
+type McpAudioContent final class extends McpContent
+type McpConfig final class implements ConfigSection
+type McpContent sealed class
+type McpContext final class
+type McpEmbeddedResource final class extends McpContent
+type McpError final class extends DaravelException
+type McpErrorCode abstract final class
+type McpExchange final class
+type McpHttpEndpoint final class
+type McpImageContent final class extends McpContent
+type McpLogLevel enum
+type McpNotificationSink typedef void Function(Map<String, Object?>)
+type McpPromptMessage final class
+type McpPromptResult final class
+type McpResourceContents final class
+type McpResourceLink final class extends McpContent
+type McpRole enum
+type McpRouter extension on Router
+type McpServerDefinition final class
+type McpServerPrompt abstract class
+type McpServerResource abstract class
+type McpServerResourceTemplate abstract class
+type McpServerTool abstract class
+type McpServers final class
+type McpSession final class
+type McpSessionStore final class
+type McpStdioRunner final class
+type McpTestClient final class
+type McpTestResponse final class
+type McpTextContent final class extends McpContent
+type McpToolAnnotations final class
+type McpToolResult final class
+type McpUriTemplate final class

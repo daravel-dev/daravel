@@ -1,0 +1,152 @@
+lib commands.dart ActivitylogCleanCommand
+lib commands.dart activitylogCommands
+lib daravel_activitylog.dart Activity
+lib daravel_activitylog.dart ActivityLog
+lib daravel_activitylog.dart ActivityLogApplicationBuilder
+lib daravel_activitylog.dart ActivityLogConfig
+lib daravel_activitylog.dart ActivityLogObserver
+lib daravel_activitylog.dart ActivityLogger
+lib daravel_activitylog.dart ActivityQuery
+lib daravel_activitylog.dart CausesActivity
+lib daravel_activitylog.dart CreateActivityLogTable
+lib daravel_activitylog.dart LogBatch
+lib daravel_activitylog.dart LogOptions
+lib daravel_activitylog.dart LogsActivity
+lib daravel_activitylog.dart activity
+lib daravel_activitylog.dart attributeValuesToBeLogged
+lib daravel_activitylog.dart attributesToBeLogged
+lib daravel_activitylog.dart logChanges
+member Activity.batchUuid getter -> String?
+member Activity.causer method () -> Future<Model?>
+member Activity.causerId getter -> Object?
+member Activity.causerType getter -> String?
+member Activity.changes getter -> Map<String, Object?>
+member Activity.createdAt getter -> DateTime?
+member Activity.definition static getter -> ModelDefinition<Activity>
+member Activity.description getter -> String
+member Activity.event getter -> String?
+member Activity.getExtraProperty method (String path, [Object? defaultValue]) -> Object?
+member Activity.id getter -> int
+member Activity.logName getter -> String?
+member Activity.modelDefinition getter -> ModelDefinition<Activity>
+member Activity.new constructor ()
+member Activity.properties getter -> Map<String, Object?>
+member Activity.query static method () -> ModelQuery<Activity>
+member Activity.save method () -> Future<bool>
+member Activity.subject method () -> Future<Model?>
+member Activity.subjectId getter -> Object?
+member Activity.subjectType getter -> String?
+member ActivityLog.causedBy static method <R>(Model? causer, FutureOr<R> Function() body) -> Future<R>
+member ActivityLog.config static getter -> ActivityLogConfig
+member ActivityLog.definitionFor static method (String type) -> ModelDefinition<Model>?
+member ActivityLog.disabled static getter -> bool
+member ActivityLog.knownModels static method () -> List<ModelDefinition<Model> Function()>
+member ActivityLog.new constructor ()
+member ActivityLog.resolveCauser static method () -> Future<Model?>
+member ActivityLog.withoutLogs static method <R>(FutureOr<R> Function() body) -> Future<R>
+member ActivityLogApplicationBuilder.withActivityLog method () -> ApplicationBuilder
+member ActivityLogConfig.authGuard field final String?
+member ActivityLogConfig.connection field final String?
+member ActivityLogConfig.defaultLogName field final String
+member ActivityLogConfig.deleteRecordsOlderThanDays field final int
+member ActivityLogConfig.enabled field final bool
+member ActivityLogConfig.fromEnv factory constructor (Env env)
+member ActivityLogConfig.key getter -> String
+member ActivityLogConfig.new const constructor ({bool enabled = true, String tableName = 'activity_log', String? connection, String defaultLogName = 'default', int deleteRecordsOlderThanDays = 365, String? authGuard, bool subjectReturnsSoftDeletedModels = false})
+member ActivityLogConfig.subjectReturnsSoftDeletedModels field final bool
+member ActivityLogConfig.tableName field final String
+member ActivityLogConfig.toMap method () -> Map<String, Object?>
+member ActivityLogObserver.created method (T model) -> Future<bool?>
+member ActivityLogObserver.deleted method (T model) -> Future<bool?>
+member ActivityLogObserver.doNotRecordEvents field final List<String>
+member ActivityLogObserver.eventsToBeRecorded method (Model model) -> List<String>
+member ActivityLogObserver.new const constructor ({List<String>? recordEvents, List<String> doNotRecordEvents = const []})
+member ActivityLogObserver.recordEvents field final List<String>?
+member ActivityLogObserver.restored method (T model) -> Future<bool?>
+member ActivityLogObserver.updated method (T model) -> Future<bool?>
+member ActivityLogObserver.updating method (T model) -> Future<bool?>
+member ActivityLogger.by method (Model? causer) -> ActivityLogger
+member ActivityLogger.byAnonymous method () -> ActivityLogger
+member ActivityLogger.causedBy method (Model? causer) -> ActivityLogger
+member ActivityLogger.causedByAnonymous method () -> ActivityLogger
+member ActivityLogger.createdAt method (DateTime dateTime) -> ActivityLogger
+member ActivityLogger.event method (String event) -> ActivityLogger
+member ActivityLogger.inLog method (String? logName) -> ActivityLogger
+member ActivityLogger.log method (String description) -> Future<Activity?>
+member ActivityLogger.new constructor ([String? logName])
+member ActivityLogger.on method (Model subject) -> ActivityLogger
+member ActivityLogger.performedOn method (Model subject) -> ActivityLogger
+member ActivityLogger.setEvent method (String event) -> ActivityLogger
+member ActivityLogger.tap method (void Function(Activity) callback) -> ActivityLogger
+member ActivityLogger.useLog method (String? logName) -> ActivityLogger
+member ActivityLogger.withProperties method (Map<String, Object?> properties) -> ActivityLogger
+member ActivityLogger.withProperty method (String key, Object? value) -> ActivityLogger
+member ActivityQuery.causedBy method (Model causer) -> ModelQuery<Activity>
+member ActivityQuery.forBatch method (String uuid) -> ModelQuery<Activity>
+member ActivityQuery.forEvent method (String event) -> ModelQuery<Activity>
+member ActivityQuery.forSubject method (Model subject) -> ModelQuery<Activity>
+member ActivityQuery.hasBatch method () -> ModelQuery<Activity>
+member ActivityQuery.inLog method (Object names) -> ModelQuery<Activity>
+member ActivitylogCleanCommand.description getter -> String
+member ActivitylogCleanCommand.name getter -> String
+member ActivitylogCleanCommand.new constructor (Application Function() createApp)
+member ActivitylogCleanCommand.run method () -> Future<int>
+member CausesActivity.actions method () -> ModelQuery<Activity>
+member CreateActivityLogTable.down method (SchemaBuilder schema) -> Future<void>
+member CreateActivityLogTable.name getter -> String
+member CreateActivityLogTable.new const constructor ()
+member CreateActivityLogTable.up method (SchemaBuilder schema) -> Future<void>
+member LogBatch.isOpen static getter -> bool
+member LogBatch.new constructor ()
+member LogBatch.using static method <R>(String id, FutureOr<R> Function() body) -> Future<R>
+member LogBatch.uuid static getter -> String?
+member LogBatch.within static method <R>(FutureOr<R> Function(String) body) -> Future<R>
+member LogOptions.attributes getter -> List<String>
+member LogOptions.defaults factory constructor ()
+member LogOptions.descriptionForEvent getter -> String Function(String)?
+member LogOptions.dontLogFillable method () -> LogOptions
+member LogOptions.dontLogIfAttributesChangedOnly method (List<String> attributes) -> LogOptions
+member LogOptions.dontSubmitEmptyLogs method () -> LogOptions
+member LogOptions.exceptAttributes getter -> List<String>
+member LogOptions.ignoredChanges getter -> List<String>
+member LogOptions.logAll method () -> LogOptions
+member LogOptions.logExcept method (List<String> attributes) -> LogOptions
+member LogOptions.logFillable method () -> LogOptions
+member LogOptions.logName getter -> String?
+member LogOptions.logOnly method (List<String> attributes) -> LogOptions
+member LogOptions.logOnlyDirty method () -> LogOptions
+member LogOptions.logUnguarded method () -> LogOptions
+member LogOptions.logsFillable getter -> bool
+member LogOptions.logsUnguarded getter -> bool
+member LogOptions.new constructor ()
+member LogOptions.onlyDirty getter -> bool
+member LogOptions.rawValues getter -> List<String>
+member LogOptions.setDescriptionForEvent method (String Function(String) callback) -> LogOptions
+member LogOptions.submitEmptyLogs method () -> LogOptions
+member LogOptions.submitsEmptyLogs getter -> bool
+member LogOptions.useAttributeRawValues method (List<String> attributes) -> LogOptions
+member LogOptions.useLogName method (String? logName) -> LogOptions
+member LogsActivity.activities method () -> ModelQuery<Activity>
+member LogsActivity.activitylogOptions abstract getter -> LogOptions
+member LogsActivity.disableLogging method () -> LogsActivity
+member LogsActivity.enableLogging method () -> LogsActivity
+member LogsActivity.enableLoggingModelsEvents getter -> bool
+member LogsActivity.tapActivity method (Activity activity, String eventName) -> void
+top activity function ([String? logName]) -> ActivityLogger
+top activitylogCommands const List<Command<int> Function(Application Function())>
+top attributeValuesToBeLogged function (Model model, String event, LogOptions options, {Map<String, Object?> oldAttributes = const {}, List<String> events = const ['created', 'updated', 'deleted']}) -> Future<Map<String, Object?>>
+top attributesToBeLogged function (Model model, LogOptions options) -> List<String>
+top logChanges function (Model model, LogOptions options) -> Future<Map<String, Object?>>
+type Activity final class extends Model
+type ActivityLog abstract final class
+type ActivityLogApplicationBuilder extension on ApplicationBuilder
+type ActivityLogConfig final class implements ConfigSection
+type ActivityLogObserver <T extends Model> final class extends ModelObserver<T>
+type ActivityLogger final class
+type ActivityQuery extension on ModelQuery<Activity>
+type ActivitylogCleanCommand final class extends DaravelCommand
+type CausesActivity base mixin on Model
+type CreateActivityLogTable final class extends Migration
+type LogBatch abstract final class
+type LogOptions final class
+type LogsActivity base mixin on Model

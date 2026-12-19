@@ -1,0 +1,197 @@
+lib daravel_teobiefy.dart SessionKeys
+lib daravel_teobiefy.dart Teobiefy
+lib daravel_teobiefy.dart TeobiefyAesCbc
+lib daravel_teobiefy.dart TeobiefyAesCbcApplicationBuilder
+lib daravel_teobiefy.dart TeobiefyAesCbcConfig
+lib daravel_teobiefy.dart TeobiefyAesCbcMiddleware
+lib daravel_teobiefy.dart TeobiefyApplicationBuilder
+lib daravel_teobiefy.dart TeobiefyConfig
+lib daravel_teobiefy.dart TeobiefyCrypto
+lib daravel_teobiefy.dart TeobiefyHandshake
+lib daravel_teobiefy.dart TeobiefyInvalidPayload
+lib daravel_teobiefy.dart TeobiefyInvalidSignature
+lib daravel_teobiefy.dart TeobiefyKeyRing
+lib daravel_teobiefy.dart TeobiefyMiddleware
+lib daravel_teobiefy.dart TeobiefyPayloadTooLarge
+lib daravel_teobiefy.dart TeobiefyProfile
+lib daravel_teobiefy.dart TeobiefyProfileMiddleware
+lib daravel_teobiefy.dart TeobiefyProfiles
+lib daravel_teobiefy.dart TeobiefyProfilesApplicationBuilder
+lib daravel_teobiefy.dart TeobiefyProfilesConfig
+lib daravel_teobiefy.dart TeobiefyReplayDetected
+lib daravel_teobiefy.dart TeobiefyService
+lib daravel_teobiefy.dart TeobiefySessions
+lib daravel_teobiefy.dart TeobiefyZstdEncoder
+lib daravel_teobiefy.dart ZstdFormatException
+lib daravel_teobiefy.dart ZstdTooLargeException
+lib daravel_teobiefy.dart resolveTeobiefyProfile
+lib daravel_teobiefy.dart zstdDecompress
+member Teobiefy.api static method (int status, String message, Object? data, {bool includeDataCount = true}) -> Response
+member Teobiefy.handshake static method (Request request) -> Future<Response>
+member Teobiefy.handshakeAttribute field static const String
+member Teobiefy.invalidPayload static method () -> Response
+member Teobiefy.new constructor ()
+member Teobiefy.routeIs static method (Request request, Iterable<String> patterns) -> bool
+member Teobiefy.service static getter -> TeobiefyService
+member Teobiefy.sessionKeyRequired static method () -> Response
+member TeobiefyAesCbc.current static getter -> TeobiefyAesCbc
+member TeobiefyAesCbc.decrypt method (Map<Object?, Object?> envelope) -> Future<Object?>
+member TeobiefyAesCbc.decryptBytes method (List<int> cipherText, List<int> iv) -> Future<Uint8List>
+member TeobiefyAesCbc.encrypt method (Object? json, {bool phpJson = false}) -> Future<Map<String, Object?>>
+member TeobiefyAesCbc.encryptBytes method (List<int> clear, {List<int>? iv}) -> Future<Uint8List>
+member TeobiefyAesCbc.fromKey factory constructor (String key)
+member TeobiefyAesCbc.ivLength field static const int
+member TeobiefyAesCbc.keyLength field static const int
+member TeobiefyAesCbc.new constructor (List<int> key)
+member TeobiefyAesCbc.parseKey static method (String value) -> Uint8List
+member TeobiefyAesCbc.randomIv static method () -> Uint8List
+member TeobiefyAesCbc.seal method (Map<String, Object?> envelope, {String key = 'data', bool phpJson = false}) -> Future<Map<String, Object?>>
+member TeobiefyAesCbcApplicationBuilder.withTeobiefyAesCbc method ({String variable = 'OPENSSL_KEY'}) -> ApplicationBuilder
+member TeobiefyAesCbcConfig.check static method (Env env, ConfigRepository config) -> Iterable<ConfigIssue>
+member TeobiefyAesCbcConfig.encodedKey field final String
+member TeobiefyAesCbcConfig.fromEnv factory constructor (Env env, {String variable = 'OPENSSL_KEY'})
+member TeobiefyAesCbcConfig.key getter -> String
+member TeobiefyAesCbcConfig.new const constructor ({String encodedKey = '', String variable = 'OPENSSL_KEY'})
+member TeobiefyAesCbcConfig.toMap method () -> Map<String, Object?>
+member TeobiefyAesCbcConfig.variable field final String
+member TeobiefyAesCbcMiddleware.decryptRequests field final bool
+member TeobiefyAesCbcMiddleware.fromParams factory constructor (List<String> params)
+member TeobiefyAesCbcMiddleware.handle method (Request request, Future<Response> Function(Request) next) -> Future<Response>
+member TeobiefyAesCbcMiddleware.new const constructor ({bool decryptRequests = false, bool wholeBody = false, bool phpJson = false})
+member TeobiefyAesCbcMiddleware.phpJson field final bool
+member TeobiefyAesCbcMiddleware.wholeBody field final bool
+member TeobiefyApplicationBuilder.withTeobiefy method ({bool Function(Request)? encryptResponse, FutureOr<Uint8List> Function(Uint8List)? zstdEncoder}) -> ApplicationBuilder
+member TeobiefyConfig.check static method (Env env, ConfigRepository config) -> Iterable<ConfigIssue>
+member TeobiefyConfig.fromEnv factory constructor (Env env)
+member TeobiefyConfig.key getter -> String
+member TeobiefyConfig.legacyKey field final String
+member TeobiefyConfig.legacyKeyEnabled field final bool
+member TeobiefyConfig.new const constructor ({Duration sessionTtl = const Duration(seconds: 1800), bool payloadV2 = false, bool legacyKeyEnabled = false, String legacyKey = '', bool strictPayload = false, bool zstdStored = false})
+member TeobiefyConfig.payloadV2 field final bool
+member TeobiefyConfig.sessionTtl field final Duration
+member TeobiefyConfig.strictPayload field final bool
+member TeobiefyConfig.toMap method () -> Map<String, Object?>
+member TeobiefyConfig.zstdStored field final bool
+member TeobiefyCrypto.clientSessionKeys static method (SimpleKeyPair client, List<int> serverPublicKey) -> Future<({Uint8List rx, Uint8List tx})>
+member TeobiefyCrypto.keyPairFrom static method (List<int> secretKey) -> Future<SimpleKeyPair>
+member TeobiefyCrypto.new constructor ()
+member TeobiefyCrypto.newKeyPair static method () -> Future<SimpleKeyPair>
+member TeobiefyCrypto.nonce static method () -> Uint8List
+member TeobiefyCrypto.open static method (List<int> sealed, List<int> key, List<int> nonce) -> Future<Uint8List>
+member TeobiefyCrypto.seal static method (List<int> message, List<int> key, List<int> nonce) -> Future<Uint8List>
+member TeobiefyCrypto.serverSessionKeys static method (SimpleKeyPair server, List<int> clientPublicKey) -> Future<({Uint8List rx, Uint8List tx})>
+member TeobiefyCrypto.strictBase64 static method (Object? value) -> Uint8List?
+member TeobiefyCrypto.zstdFrame static method (List<int> data) -> Uint8List
+member TeobiefyCrypto.zstdStoredFrame static method (List<int> data) -> Uint8List
+member TeobiefyInvalidPayload.message field final String
+member TeobiefyInvalidPayload.new const constructor (String message)
+member TeobiefyInvalidPayload.toString method () -> String
+member TeobiefyInvalidSignature.message field final String
+member TeobiefyInvalidSignature.new const constructor (String message)
+member TeobiefyInvalidSignature.toString method () -> String
+member TeobiefyKeyRing.active method () -> (String?, Uint8List)
+member TeobiefyKeyRing.activeKid field final String?
+member TeobiefyKeyRing.decodeMaterial static method (String material) -> Uint8List
+member TeobiefyKeyRing.new constructor ({Map<String, String> keys = const {}, String? activeKid, String? legacyKey})
+member TeobiefyKeyRing.resolve method (String? kid) -> Uint8List?
+member TeobiefyMiddleware.== operator (Object other) -> bool
+member TeobiefyMiddleware.encryptResponse field final bool Function(Request)?
+member TeobiefyMiddleware.handle method (Request request, Future<Response> Function(Request) next) -> Future<Response>
+member TeobiefyMiddleware.hashCode getter -> int
+member TeobiefyMiddleware.new const constructor ({bool Function(Request)? encryptResponse})
+member TeobiefyPayloadTooLarge.new const constructor ()
+member TeobiefyProfile.compressed value
+member TeobiefyProfile.compressedEncrypted value
+member TeobiefyProfile.compressedSigned value
+member TeobiefyProfile.compresses getter -> bool
+member TeobiefyProfile.encrypted value
+member TeobiefyProfile.encrypts getter -> bool
+member TeobiefyProfile.from static method (String name) -> TeobiefyProfile
+member TeobiefyProfile.label field final String
+member TeobiefyProfile.plain value
+member TeobiefyProfile.signed value
+member TeobiefyProfile.signs getter -> bool
+member TeobiefyProfileMiddleware.defaultRequest field final TeobiefyProfile
+member TeobiefyProfileMiddleware.defaultResponse field final TeobiefyProfile
+member TeobiefyProfileMiddleware.handle method (Request request, Future<Response> Function(Request) next) -> Future<Response>
+member TeobiefyProfileMiddleware.new const constructor ({required Map<String, String> routeResponses, required Map<String, String> routeRequests, required TeobiefyProfile defaultResponse, required TeobiefyProfile defaultRequest, TeobiefyProfile? response, TeobiefyProfile? request})
+member TeobiefyProfileMiddleware.request field final TeobiefyProfile?
+member TeobiefyProfileMiddleware.response field final TeobiefyProfile?
+member TeobiefyProfileMiddleware.routeRequests field final Map<String, String>
+member TeobiefyProfileMiddleware.routeResponses field final Map<String, String>
+member TeobiefyProfiles.config field final TeobiefyProfilesConfig
+member TeobiefyProfiles.decodeRequest method (Map<String, Object?> body, TeobiefyProfile profile) -> Future<Map<String, Object?>>
+member TeobiefyProfiles.encrypt method (List<int> payload, List<int> nonce, List<int> key) -> Future<Uint8List>
+member TeobiefyProfiles.encryption field final TeobiefyKeyRing
+member TeobiefyProfiles.metadataKeys field static const List<String>
+member TeobiefyProfiles.new constructor (TeobiefyProfilesConfig config, {required TeobiefyKeyRing encryption, required TeobiefyKeyRing signing, CacheRepository? replayStore, FutureOr<Uint8List> Function(Uint8List)? zstdEncoder})
+member TeobiefyProfiles.replayStore field final CacheRepository?
+member TeobiefyProfiles.signing field final TeobiefyKeyRing
+member TeobiefyProfiles.transformResponse method (Map<String, Object?> response, TeobiefyProfile profile) -> Future<Map<String, Object?>>
+member TeobiefyProfiles.zstdEncoder field final FutureOr<Uint8List> Function(Uint8List)
+member TeobiefyProfilesApplicationBuilder.withTeobiefyProfiles method ({Map<String, String> keys = const {}, Map<String, String> signingKeys = const {}, Map<String, String> responseProfiles = const {}, Map<String, String> requestProfiles = const {}, TeobiefyProfile defaultResponse = TeobiefyProfile.plain, TeobiefyProfile defaultRequest = TeobiefyProfile.plain, FutureOr<Uint8List> Function(Uint8List)? zstdEncoder}) -> ApplicationBuilder
+member TeobiefyProfilesConfig.check static method (Env env, ConfigRepository config) -> Iterable<ConfigIssue>
+member TeobiefyProfilesConfig.cipher field final String
+member TeobiefyProfilesConfig.encryptionKey field final String?
+member TeobiefyProfilesConfig.encryptionKid field final String?
+member TeobiefyProfilesConfig.fromEnv factory constructor (Env env)
+member TeobiefyProfilesConfig.key getter -> String
+member TeobiefyProfilesConfig.maxDecompressedBytes field final int
+member TeobiefyProfilesConfig.minCompressBytes field final int
+member TeobiefyProfilesConfig.new const constructor ({String cipher = 'xchacha20-poly1305', String? encryptionKey, String? encryptionKid, String? signingKey, String? signingKid, bool replayProtection = false, Duration replayWindow = const Duration(seconds: 300), Duration replayNonceTtl = const Duration(seconds: 600), String replayPrefix = 'teobiefy:rp:', int minCompressBytes = 1024, int maxDecompressedBytes = 10485760, bool zstdStored = false})
+member TeobiefyProfilesConfig.replayNonceTtl field final Duration
+member TeobiefyProfilesConfig.replayPrefix field final String
+member TeobiefyProfilesConfig.replayProtection field final bool
+member TeobiefyProfilesConfig.replayWindow field final Duration
+member TeobiefyProfilesConfig.signingKey field final String?
+member TeobiefyProfilesConfig.signingKid field final String?
+member TeobiefyProfilesConfig.toMap method () -> Map<String, Object?>
+member TeobiefyProfilesConfig.zstdStored field final bool
+member TeobiefyReplayDetected.message field final String
+member TeobiefyReplayDetected.new const constructor (String message)
+member TeobiefyReplayDetected.toString method () -> String
+member TeobiefyService.config field final TeobiefyConfig
+member TeobiefyService.legacyKey field final Uint8List?
+member TeobiefyService.new constructor (TeobiefySessions sessions, TeobiefyConfig config, {FutureOr<Uint8List> Function(Uint8List)? zstdEncoder})
+member TeobiefyService.sessions field final TeobiefySessions
+member TeobiefyService.zstdEncoder field final FutureOr<Uint8List> Function(Uint8List)
+member TeobiefySessions.cache field final CacheRepository
+member TeobiefySessions.establish method (String clientPublicKey) -> Future<({int expiresIn, String serverPublicKey, String sessionId})>
+member TeobiefySessions.find method (String? sessionId) -> Future<({Uint8List rx, Uint8List tx})?>
+member TeobiefySessions.header field static const String
+member TeobiefySessions.new constructor (CacheRepository cache, {Duration ttl = const Duration(seconds: 1800), String prefix = 'libsodium:session-key:'})
+member TeobiefySessions.prefix field final String
+member TeobiefySessions.ttl field final Duration
+member TeobiefySessions.useNonce method (String sessionId, List<int> nonce) -> Future<bool>
+member ZstdFormatException.message field final String
+member ZstdFormatException.new const constructor (String message)
+member ZstdFormatException.toString method () -> String
+member ZstdTooLargeException.new const constructor ()
+top resolveTeobiefyProfile function (Request request, Map<String, String> routeProfiles, TeobiefyProfile fallback) -> TeobiefyProfile
+top zstdDecompress function (Uint8List frame, {required int maxOutput}) -> Uint8List
+type SessionKeys typedef ({Uint8List rx, Uint8List tx})
+type Teobiefy abstract final class
+type TeobiefyAesCbc final class
+type TeobiefyAesCbcApplicationBuilder extension on ApplicationBuilder
+type TeobiefyAesCbcConfig final class implements ConfigSection
+type TeobiefyAesCbcMiddleware final class implements Middleware
+type TeobiefyApplicationBuilder extension on ApplicationBuilder
+type TeobiefyConfig final class implements ConfigSection
+type TeobiefyCrypto abstract final class
+type TeobiefyHandshake typedef ({int expiresIn, String serverPublicKey, String sessionId})
+type TeobiefyInvalidPayload final class implements Exception
+type TeobiefyInvalidSignature final class implements Exception
+type TeobiefyKeyRing final class
+type TeobiefyMiddleware final class implements Middleware
+type TeobiefyPayloadTooLarge final class implements Exception
+type TeobiefyProfile enum
+type TeobiefyProfileMiddleware final class implements Middleware
+type TeobiefyProfiles final class
+type TeobiefyProfilesApplicationBuilder extension on ApplicationBuilder
+type TeobiefyProfilesConfig final class implements ConfigSection
+type TeobiefyReplayDetected final class implements Exception
+type TeobiefyService final class
+type TeobiefySessions final class
+type TeobiefyZstdEncoder typedef FutureOr<Uint8List> Function(Uint8List)
+type ZstdFormatException final class implements Exception
+type ZstdTooLargeException final class implements Exception

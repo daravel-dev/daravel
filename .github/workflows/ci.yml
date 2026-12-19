@@ -128,6 +128,18 @@ jobs:
             ;;
           esac
 
+      # api/<package>.txt lists each package's public API, so that a pull
+      # request shows what it changes there (tool/api/surface.dart). Report
+      # only for now: this step becomes blocking (no continue-on-error)
+      # after 1.30.0 final. Once, on Linux with the stable SDK, the SDK the
+      # files are written with.
+      - name: API surface (report only)
+        if: runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable'
+        continue-on-error: true
+        run: |
+          dart run tool/api/surface_selftest.dart
+          dart run tool/api/surface.dart --check
+
       # The example applications are what users copy, so they pass the same
       # lint rules as a user's project (no_inline_js_interpolation included).
       # Once, on Linux: the rules read source, the same on every OS.

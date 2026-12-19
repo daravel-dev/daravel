@@ -1,0 +1,230 @@
+lib conformance.dart LaravelContract
+lib conformance.dart isLaravelErrorBody
+lib conformance.dart isLaravelLengthAwarePaginator
+lib conformance.dart isLaravelPaginatedResource
+lib conformance.dart isLaravelValidationError
+lib conformance.dart laravelValidationMessages
+lib daravel_test.dart CookieJar
+lib daravel_test.dart DatabaseTestHarness
+lib daravel_test.dart FakeDnsResolver
+lib daravel_test.dart ResponseCookie
+lib daravel_test.dart TestAppFactory
+lib daravel_test.dart TestClient
+lib daravel_test.dart TestResponse
+lib daravel_test.dart TestTransport
+lib daravel_test.dart assertDatabaseCount
+lib daravel_test.dart assertDatabaseEmpty
+lib daravel_test.dart assertDatabaseHas
+lib daravel_test.dart assertDatabaseMissing
+lib daravel_test.dart assertModelExists
+lib daravel_test.dart assertModelMissing
+lib daravel_test.dart assertNotSoftDeleted
+lib daravel_test.dart assertSoftDeleted
+lib daravel_test.dart bootTestApp
+lib daravel_test.dart encryptCookieValue
+lib daravel_test.dart expectFormRequestTyped
+lib daravel_test.dart expectLintClean
+lib daravel_test.dart expectNoImports
+lib daravel_test.dart expectNoMutableStatics
+lib daravel_test.dart expectRegistryComplete
+lib daravel_test.dart freezeTime
+lib daravel_test.dart migrateFresh
+lib daravel_test.dart refreshDatabase
+lib daravel_test.dart runDartScript
+lib daravel_test.dart testEnv
+lib daravel_test.dart travel
+lib daravel_test.dart travelBack
+lib daravel_test.dart travelTo
+member CookieJar.[] operator (String name) -> String?
+member CookieJar.all getter -> Map<String, String>
+member CookieJar.clear method () -> void
+member CookieJar.forget method (String name) -> void
+member CookieJar.new constructor ()
+member CookieJar.pairsFor method (Uri uri) -> List<String>
+member CookieJar.put method (String name, String value, {String path = '/'}) -> void
+member CookieJar.receive method (Iterable<String> lines, Uri uri) -> void
+member DatabaseTestHarness.app getter -> Application
+member DatabaseTestHarness.client getter -> TestClient
+member DatabaseTestHarness.seed field final bool
+member DatabaseTestHarness.test method (String description, FutureOr<void> Function() body, {Object? skip, Timeout? timeout}) -> void
+member DatabaseTestHarness.transaction method <T>(FutureOr<T> Function() body) -> Future<T>
+member FakeDnsResolver.hasAddress method (String host) -> Future<bool>
+member FakeDnsResolver.lookups field final List<String>
+member FakeDnsResolver.mx method (String host) -> Future<List<String>?>
+member FakeDnsResolver.mxTargets field final Map<String, List<String>>
+member FakeDnsResolver.new constructor ({Set<String> noAddress = const {}, Map<String, List<String>> mxTargets = const {}})
+member FakeDnsResolver.noAddress field final Set<String>
+member LaravelContract.apiResource static method (String name, String parameter) -> List<(String, String, String)>
+member LaravelContract.bcryptOfPassword field static const String
+member LaravelContract.cursorDirectionKey field static const String
+member LaravelContract.cursorPaginatorKeys field static const List<String>
+member LaravelContract.debouncedJobFirstDispatch static method (String jobClass, String debounceId) -> String
+member LaravelContract.debouncedJobKey static method (String jobClass, String debounceId) -> String
+member LaravelContract.emptyKeyDotPath field static const String
+member LaravelContract.emptyKeyErrorKey field static const String
+member LaravelContract.invalidData field static const String
+member LaravelContract.jobTimedOut static method (String name) -> String
+member LaravelContract.jsonDate field static final RegExp
+member LaravelContract.lengthAwarePaginatorKeys field static const List<String>
+member LaravelContract.methodNotAllowed static method (String method, String path, List<String> allowed) -> String
+member LaravelContract.modelNotFound static method (String model, [List<Object?> ids = const []]) -> String
+member LaravelContract.morphClass static method (String model) -> String
+member LaravelContract.new constructor ()
+member LaravelContract.nextLabel field static const String
+member LaravelContract.overlapLock static method (String jobClass, String key, {bool shared = false}) -> String
+member LaravelContract.postTooLarge field static const String
+member LaravelContract.previousLabel field static const String
+member LaravelContract.resourceLinksKeys field static const List<String>
+member LaravelContract.resourceMetaExcluded field static const Set<String>
+member LaravelContract.routeNotFound static method (String path) -> String
+member LaravelContract.sanctumPlainTextToken field static final RegExp
+member LaravelContract.serverError field static const String
+member LaravelContract.sharedIndexes field static const Map<String, List<String>>
+member LaravelContract.sharedMigrationNames field static const Map<String, String>
+member LaravelContract.sharedTables field static const Map<String, Map<String, bool>>
+member LaravelContract.simplePaginatorKeys field static const List<String>
+member LaravelContract.throttleHeaders field static const List<String>
+member LaravelContract.tooManyAttempts field static const String
+member LaravelContract.unauthenticated field static const String
+member LaravelContract.unauthorized field static const String
+member LaravelContract.uniqueJobLock static method (String jobClass, String uniqueId) -> String
+member LaravelContract.uniqueJobLockHashedSample field static const String
+member LaravelContract.urlWindow static method (int current, int last, {int onEachSide = 3}) -> List<int?>
+member LaravelContract.validationSummary static method (List<String> messages) -> String
+member ResponseCookie.expired getter -> bool
+member ResponseCookie.expires field final DateTime?
+member ResponseCookie.expiresAt method (DateTime now) -> DateTime?
+member ResponseCookie.maxAge field final int?
+member ResponseCookie.name field final String
+member ResponseCookie.new const constructor ({required String name, required String rawValue, String? path, int? maxAge, DateTime? expires})
+member ResponseCookie.parse static method (String line) -> ResponseCookie?
+member ResponseCookie.path field final String?
+member ResponseCookie.rawValue field final String
+member ResponseCookie.value getter -> String
+member TestClient.actingAs method (Authenticatable user, {String? guard}) -> TestClient
+member TestClient.app field final Application
+member TestClient.browser method ({bool xsrf = true}) -> TestClient
+member TestClient.browserAccept field static const String
+member TestClient.cookieJar field final CookieJar?
+member TestClient.delete method (String uri, {Object? json, Map<String, String>? headers}) -> Future<TestResponse>
+member TestClient.followRedirects field final bool
+member TestClient.followingRedirects method () -> TestClient
+member TestClient.get method (String uri, {Map<String, String>? headers}) -> Future<TestResponse>
+member TestClient.guard field final String?
+member TestClient.handleExceptions field final bool
+member TestClient.head method (String uri, {Map<String, String>? headers}) -> Future<TestResponse>
+member TestClient.json method (String method, String uri, [Object? body]) -> Future<TestResponse>
+member TestClient.maxRedirects field static const int
+member TestClient.new constructor (Application app, {Map<String, String>? defaultHeaders, Authenticatable? user, String? guard, bool handleExceptions = true, TestTransport? transport, CookieJar? cookieJar, bool followRedirects = false})
+member TestClient.options method (String uri, {Map<String, String>? headers}) -> Future<TestResponse>
+member TestClient.patch method (String uri, {Object? json, Map<String, String>? form, Map<String, Object>? files, Map<String, String>? headers}) -> Future<TestResponse>
+member TestClient.post method (String uri, {Object? json, Map<String, String>? form, Map<String, Object>? files, Map<String, String>? headers}) -> Future<TestResponse>
+member TestClient.put method (String uri, {Object? json, Map<String, String>? form, Map<String, Object>? files, Map<String, String>? headers}) -> Future<TestResponse>
+member TestClient.send method (String method, String uri, {Object? json, Map<String, String>? form, Map<String, Object>? files, String? body, Map<String, String>? headers}) -> Future<TestResponse>
+member TestClient.transport field final TestTransport
+member TestClient.user field final Authenticatable?
+member TestClient.withCookie method (String name, String value) -> TestClient
+member TestClient.withCookies method (Map<String, String> cookies) -> TestClient
+member TestClient.withHeaders method (Map<String, String> headers) -> TestClient
+member TestClient.withSession method (Map<String, Object?> data) -> TestClient
+member TestClient.withToken method (String token) -> TestClient
+member TestClient.withUnencryptedCookie method (String name, String value) -> TestClient
+member TestClient.withUnencryptedCookies method (Map<String, String> cookies) -> TestClient
+member TestClient.withoutExceptionHandling method () -> TestClient
+member TestResponse.assertAuthenticated method ({String? guard}) -> TestResponse
+member TestResponse.assertAuthenticatedAs method (Authenticatable user, {String? guard}) -> TestResponse
+member TestResponse.assertBadRequest method () -> TestResponse
+member TestResponse.assertCookie method (String name) -> TestResponse
+member TestResponse.assertCookieExpired method (String name) -> TestResponse
+member TestResponse.assertCookieMissing method (String name) -> TestResponse
+member TestResponse.assertCookieNotExpired method (String name) -> TestResponse
+member TestResponse.assertCreated method () -> TestResponse
+member TestResponse.assertDontSee method (String text) -> TestResponse
+member TestResponse.assertExactJson method (Object? expected) -> TestResponse
+member TestResponse.assertForbidden method () -> TestResponse
+member TestResponse.assertGuest method ({String? guard}) -> TestResponse
+member TestResponse.assertHeader method (String name, [String? value]) -> TestResponse
+member TestResponse.assertHeaderMissing method (String name) -> TestResponse
+member TestResponse.assertInvalid method (Object errors) -> TestResponse
+member TestResponse.assertJson method (Map<String, Object?> subset) -> TestResponse
+member TestResponse.assertJsonCount method (int count, [String? path]) -> TestResponse
+member TestResponse.assertJsonFragment method (Map<String, Object?> fragment) -> TestResponse
+member TestResponse.assertJsonMissing method (Map<String, Object?> fragment) -> TestResponse
+member TestResponse.assertJsonMissingPath method (String path) -> TestResponse
+member TestResponse.assertJsonMissingValidationErrors method ([List<String>? keys]) -> TestResponse
+member TestResponse.assertJsonPath method (String path, Object? expected) -> TestResponse
+member TestResponse.assertJsonStructure method (Object structure, [String? path]) -> TestResponse
+member TestResponse.assertJsonValidationErrors method (Object keys) -> TestResponse
+member TestResponse.assertMethodNotAllowed method () -> TestResponse
+member TestResponse.assertNoContent method () -> TestResponse
+member TestResponse.assertNotFound method () -> TestResponse
+member TestResponse.assertOk method () -> TestResponse
+member TestResponse.assertPlainCookie method (String name, [String? value]) -> TestResponse
+member TestResponse.assertRedirect method ([String? location]) -> TestResponse
+member TestResponse.assertRedirectContains method (String fragment) -> TestResponse
+member TestResponse.assertSee method (String text) -> TestResponse
+member TestResponse.assertServerError method () -> TestResponse
+member TestResponse.assertSessionDoesntHaveErrors method ([Object keys = const <String>[]]) -> TestResponse
+member TestResponse.assertSessionHas method (String key, [Object? value]) -> TestResponse
+member TestResponse.assertSessionHasAll method (Map<String, Object?> values) -> TestResponse
+member TestResponse.assertSessionHasErrors method ([Object keys = const <String>[]]) -> TestResponse
+member TestResponse.assertSessionHasInput method (String key, [Object? value]) -> TestResponse
+member TestResponse.assertSessionHasNoErrors method () -> TestResponse
+member TestResponse.assertSessionMissing method (String key, [Object? value]) -> TestResponse
+member TestResponse.assertStatus method (int expected) -> TestResponse
+member TestResponse.assertUnauthorized method () -> TestResponse
+member TestResponse.assertUnprocessable method () -> TestResponse
+member TestResponse.assertValid method ([List<String>? keys]) -> TestResponse
+member TestResponse.body getter -> String
+member TestResponse.bodyBytes field final List<int>
+member TestResponse.cookies getter -> Map<String, ResponseCookie>
+member TestResponse.defaultGuard field final String?
+member TestResponse.dump method () -> TestResponse
+member TestResponse.guards field final Map<String, Authenticatable?>?
+member TestResponse.headers field final Headers
+member TestResponse.json getter -> Object?
+member TestResponse.jsonMap getter -> Map<String, Object?>
+member TestResponse.new constructor ({required int status, required Headers headers, required List<int> bodyBytes, required Request request, SessionStore? session, Map<String, Authenticatable?>? guards, String? defaultGuard})
+member TestResponse.request field final Request
+member TestResponse.session field final SessionStore?
+member TestResponse.status field final int
+member TestTransport.fromEnvironment static getter -> TestTransport
+member TestTransport.inProcess value
+member TestTransport.socket value
+top assertDatabaseCount function (String table, int count, {String? connection}) -> Future<void>
+top assertDatabaseEmpty function (String table, {String? connection}) -> Future<void>
+top assertDatabaseHas function (String table, Map<String, Object?> data, {String? connection}) -> Future<void>
+top assertDatabaseMissing function (String table, Map<String, Object?> data, {String? connection}) -> Future<void>
+top assertModelExists function (Model model) -> Future<void>
+top assertModelMissing function (Model model) -> Future<void>
+top assertNotSoftDeleted function (Object modelOrTable, [Map<String, Object?> data = const {}, String column = 'deleted_at']) -> Future<void>
+top assertSoftDeleted function (Object modelOrTable, [Map<String, Object?> data = const {}, String column = 'deleted_at']) -> Future<void>
+top bootTestApp function (Application Function({String? basePath, Map<String, String>? env}) create, {Map<String, String> env = const <String, String>{}, String? basePath}) -> Future<Application>
+top encryptCookieValue function (String name, String value) -> Future<String>
+top expectFormRequestTyped function <D extends ValidatedData>(FormRequest<D> form, Map<String, Object?> input, {required Map<String, Object?> Function(D) read}) -> Future<D>
+top expectLintClean function ([String? root, Iterable<String> enable = const []]) -> void
+top expectNoImports function (String directory, List<Pattern> forbidden, {String? root}) -> void
+top expectNoMutableStatics function ([String? root]) -> void
+top expectRegistryComplete function ([String? root]) -> void
+top freezeTime function () -> DateTime
+top isLaravelErrorBody function (String message) -> Matcher
+top isLaravelLengthAwarePaginator function ({int? laravelCompat}) -> Matcher
+top isLaravelPaginatedResource function (Map<String, Object?> paginatorJson) -> Matcher
+top isLaravelValidationError function ([Map<String, List<String>>? errors]) -> Matcher
+top laravelValidationMessages const Map<String, String>
+top migrateFresh function () -> Future<void>
+top refreshDatabase function (Application Function() create, {bool seed = false}) -> DatabaseTestHarness
+top runDartScript function (String script, {List<String> arguments = const [], Map<String, String>? environment}) -> Future<ProcessResult>
+top testEnv function ([Map<String, String> overrides = const <String, String>{}]) -> Map<String, String>
+top travel function (Duration duration) -> DateTime
+top travelBack function () -> void
+top travelTo function (DateTime time) -> DateTime
+type CookieJar final class
+type DatabaseTestHarness final class
+type FakeDnsResolver final class implements DnsResolver
+type LaravelContract abstract final class
+type ResponseCookie final class
+type TestAppFactory typedef Application Function({String? basePath, Map<String, String>? env})
+type TestClient final class
+type TestResponse final class
+type TestTransport enum

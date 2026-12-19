@@ -1,0 +1,494 @@
+lib commands.dart CachePruneStaleTagsCommand
+lib commands.dart RedisCliCommand
+lib commands.dart RedisInspectCommand
+lib commands.dart RedisKeysAudit
+lib commands.dart RedisKeysAuditCommand
+lib commands.dart RedisPingCommand
+lib commands.dart RedisStatsCommand
+lib commands.dart auditRedisKeys
+lib commands.dart formatRedisReply
+lib commands.dart inspectRedisKey
+lib commands.dart isReadOnlyRedisCommand
+lib commands.dart parseRedisCommandLine
+lib commands.dart parseRedisInfo
+lib commands.dart redisCommands
+lib commands.dart redisReadCommands
+lib daravel_redis.dart LimiterTimeoutException
+lib daravel_redis.dart PhpSerializer
+lib daravel_redis.dart Redis
+lib daravel_redis.dart RedisApplicationBuilder
+lib daravel_redis.dart RedisBroadcastRelay
+lib daravel_redis.dart RedisChannelState
+lib daravel_redis.dart RedisClient
+lib daravel_redis.dart RedisClusterClient
+lib daravel_redis.dart RedisCommandException
+lib daravel_redis.dart RedisConcurrencyLimiter
+lib daravel_redis.dart RedisConfig
+lib daravel_redis.dart RedisConnection
+lib daravel_redis.dart RedisConnectionConfig
+lib daravel_redis.dart RedisConnectionException
+lib daravel_redis.dart RedisDurationLimiter
+lib daravel_redis.dart RedisEventStream
+lib daravel_redis.dart RedisFunnelBuilder
+lib daravel_redis.dart RedisHorizonStore
+lib daravel_redis.dart RedisInvalidations
+lib daravel_redis.dart RedisManager
+lib daravel_redis.dart RedisMessage
+lib daravel_redis.dart RedisMode
+lib daravel_redis.dart RedisNode
+lib daravel_redis.dart RedisNodeClient
+lib daravel_redis.dart RedisOverloadedException
+lib daravel_redis.dart RedisQueue
+lib daravel_redis.dart RedisQueueEngine
+lib daravel_redis.dart RedisScript
+lib daravel_redis.dart RedisSerializer
+lib daravel_redis.dart RedisStore
+lib daravel_redis.dart RedisSubscription
+lib daravel_redis.dart RedisTaggedCacheStore
+lib daravel_redis.dart RedisThrottleBuilder
+lib daravel_redis.dart RedisUndo
+lib daravel_redis.dart RespDecoder
+lib daravel_redis.dart RespError
+lib daravel_redis.dart RespPush
+lib daravel_redis.dart TieredStore
+lib daravel_redis.dart encodeCommand
+lib daravel_redis.dart redisHashSlot
+lib daravel_redis.dart redisSessionHandler
+member CachePruneStaleTagsCommand.description getter -> String
+member CachePruneStaleTagsCommand.name getter -> String
+member CachePruneStaleTagsCommand.new constructor (Application Function() createApp)
+member CachePruneStaleTagsCommand.run method () -> Future<int>
+member LimiterTimeoutException.new const constructor (String name)
+member PhpSerializer.decode static method (String raw) -> Object?
+member PhpSerializer.encode static method (Object? value) -> String
+member PhpSerializer.looksSerialized static method (String raw) -> bool
+member PhpSerializer.new constructor ()
+member Redis.command static method (List<Object?> args) -> Future<Object?>
+member Redis.connection static method ([String name = 'default']) -> RedisClient
+member Redis.del static method (List<String> keys) -> Future<int>
+member Redis.eval static method (RedisScript script, {List<String> keys = const [], List<Object?> args = const []}) -> Future<Object?>
+member Redis.events static method (String channel, {String connection = 'default', int maxLength = 1000}) -> RedisEventStream
+member Redis.funnel static method (String name, {String connection = 'default'}) -> RedisFunnelBuilder
+member Redis.get static method (String key) -> Future<String?>
+member Redis.manager static getter -> RedisManager
+member Redis.new constructor ()
+member Redis.publish static method (String channel, String message, {bool sharded = false}) -> Future<int>
+member Redis.set static method (String key, Object value, {Duration? ttl}) -> Future<bool>
+member Redis.subscribe static method (List<String> channels, {bool pattern = false, bool sharded = false}) -> RedisSubscription
+member Redis.throttle static method (String name, {String connection = 'default'}) -> RedisThrottleBuilder
+member RedisApplicationBuilder.withRedis method () -> ApplicationBuilder
+member RedisBroadcastRelay.client field final RedisClient
+member RedisBroadcastRelay.close method () -> Future<void>
+member RedisBroadcastRelay.new constructor (RedisClient client, {required RedisChannelState state, String prefix = ''})
+member RedisBroadcastRelay.prefix field final String
+member RedisBroadcastRelay.send method (String channel, String envelope) -> Future<void>
+member RedisBroadcastRelay.start method (void Function(String, String) deliver) -> Future<void>
+member RedisBroadcastRelay.state field final RedisChannelState
+member RedisChannelState.beat method () -> Future<void>
+member RedisChannelState.cacheTtl field static const Duration
+member RedisChannelState.call method (String op, Map<String, Object?> args) -> Future<Object?>
+member RedisChannelState.client field final RedisClient
+member RedisChannelState.instance getter -> String
+member RedisChannelState.liveness field static const Duration
+member RedisChannelState.new constructor (RedisClient client, {required String server, String? worker, String prefix = ''})
+member RedisChannelState.prefix field final String
+member RedisChannelState.server field final String
+member RedisChannelState.worker field final String?
+member RedisCliCommand.description getter -> String
+member RedisCliCommand.name getter -> String
+member RedisCliCommand.new constructor (Application Function() createApp)
+member RedisCliCommand.run method () -> Future<int>
+member RedisClient.blockingTimeout static method (List<Object?> args) -> Duration?
+member RedisClient.close abstract method () -> Future<void>
+member RedisClient.command abstract method (List<Object?> args, {Duration? timeout, List<Object?> Function(Duration)? undo}) -> Future<Object?>
+member RedisClient.config field final RedisConnectionConfig
+member RedisClient.dedicated abstract method ({String? key, void Function(List<Object?>)? onMessage}) -> Future<RedisConnection>
+member RedisClient.del method (List<String> keys) -> Future<int>
+member RedisClient.eval method (RedisScript script, {List<String> keys = const [], List<Object?> args = const []}) -> Future<Object?>
+member RedisClient.get method (String key) -> Future<String?>
+member RedisClient.isClosed abstract getter -> bool
+member RedisClient.masterClients abstract method () -> Future<List<RedisNodeClient>>
+member RedisClient.new factory constructor (RedisConnectionConfig config)
+member RedisClient.pipeline abstract method (List<List<Object?>> commands) -> Future<List<Object?>>
+member RedisClient.publish method (String channel, String message, {bool sharded = false}) -> Future<int>
+member RedisClient.scan abstract method ({String? match, int count = 500}) -> Stream<String>
+member RedisClient.set method (String key, Object value, {Duration? ttl, bool onlyIfAbsent = false}) -> Future<bool>
+member RedisClient.slot method (String key) -> int?
+member RedisClient.stats abstract getter -> Map<String, Object?>
+member RedisClient.subscribe abstract method (List<String> channels, {bool pattern = false, bool sharded = false}) -> RedisSubscription
+member RedisClusterClient.close method () -> Future<void>
+member RedisClusterClient.command method (List<Object?> args, {Duration? timeout, List<Object?> Function(Duration)? undo}) -> Future<Object?>
+member RedisClusterClient.dedicated method ({String? key, void Function(List<Object?>)? onMessage}) -> Future<RedisConnection>
+member RedisClusterClient.isClosed getter -> bool
+member RedisClusterClient.keysOf static method (List<Object?> args) -> List<String>
+member RedisClusterClient.masterClients method () -> Future<List<RedisNodeClient>>
+member RedisClusterClient.masters method () -> Future<List<String>>
+member RedisClusterClient.new constructor (RedisConnectionConfig config)
+member RedisClusterClient.pipeline method (List<List<Object?>> commands) -> Future<List<Object?>>
+member RedisClusterClient.refresh method () -> Future<void>
+member RedisClusterClient.scan method ({String? match, int count = 500}) -> Stream<String>
+member RedisClusterClient.slot method (String key) -> int
+member RedisClusterClient.stats getter -> Map<String, Object?>
+member RedisClusterClient.subscribe method (List<String> channels, {bool pattern = false, bool sharded = false}) -> RedisSubscription
+member RedisCommandException.code getter -> String
+member RedisCommandException.message field final String
+member RedisCommandException.new const constructor (String message)
+member RedisCommandException.toString method () -> String
+member RedisConcurrencyLimiter.acquire method (String id) -> Future<String?>
+member RedisConcurrencyLimiter.block method <T>(Duration timeout, FutureOr<T> Function() callback, {Duration sleep = const Duration(milliseconds: 250)}) -> Future<T>
+member RedisConcurrencyLimiter.client field final RedisClient
+member RedisConcurrencyLimiter.maxLocks field final int
+member RedisConcurrencyLimiter.name field final String
+member RedisConcurrencyLimiter.new constructor (RedisClient client, String name, {required int maxLocks, Duration releaseAfter = const Duration(seconds: 60)})
+member RedisConcurrencyLimiter.release method (String slot, String id) -> Future<void>
+member RedisConcurrencyLimiter.releaseAfter field final Duration
+member RedisConfig.check static method (Env env, ConfigRepository config) -> Iterable<ConfigIssue>
+member RedisConfig.connection method ([String name = 'default']) -> RedisConnectionConfig
+member RedisConfig.connections field final Map<String, RedisConnectionConfig>
+member RedisConfig.fromEnv factory constructor (Env env)
+member RedisConfig.key getter -> String
+member RedisConfig.lockConnection field final String
+member RedisConfig.new const constructor ({Map<String, RedisConnectionConfig> connections = const {'default' : RedisConnectionConfig(), 'cache' : RedisConnectionConfig(database: 1)}, String prefix = 'daravel-database-', String queueNamespace = 'daravel', String lockConnection = 'default', RedisQueueEngine queueEngine = RedisQueueEngine.list, RedisSerializer serializer = RedisSerializer.json, int tieredMaxKeys = 10000, Duration tieredTtl = const Duration(seconds: 60)})
+member RedisConfig.prefix field final String
+member RedisConfig.queueEngine field final RedisQueueEngine
+member RedisConfig.queueNamespace field final String
+member RedisConfig.serializer field final RedisSerializer
+member RedisConfig.tieredMaxKeys field final int
+member RedisConfig.tieredTtl field final Duration
+member RedisConfig.toMap method () -> Map<String, Object?>
+member RedisConnection.close method () -> Future<void>
+member RedisConnection.config field final RedisConnectionConfig
+member RedisConnection.done getter -> Future<void>
+member RedisConnection.inFlight getter -> int
+member RedisConnection.isClosed getter -> bool
+member RedisConnection.onMessage field final void Function(List<Object?>)?
+member RedisConnection.open static method (RedisConnectionConfig config, {void Function(List<Object?>)? onMessage}) -> Future<RedisConnection>
+member RedisConnection.send method (List<Object?> args, {Duration? timeout, List<Object?> Function(Duration)? undo}) -> Future<Object?>
+member RedisConnection.subscriber field var bool
+member RedisConnection.undoCloseTimeout field static const Duration
+member RedisConnection.write method (List<Object?> args) -> void
+member RedisConnectionConfig.commandTimeout field final Duration
+member RedisConnectionConfig.connectTimeout field final Duration
+member RedisConnectionConfig.copyWith method ({int? database, Duration? commandTimeout, Duration? connectTimeout, int? maxInFlight, String? sentinelUsername, String? sentinelPassword}) -> RedisConnectionConfig
+member RedisConnectionConfig.database field final int
+member RedisConnectionConfig.fromEnv factory constructor (Env env, {int? database})
+member RedisConnectionConfig.fromUrl factory constructor (String url)
+member RedisConnectionConfig.host field final String
+member RedisConnectionConfig.isPrivateHost getter -> bool
+member RedisConnectionConfig.maxInFlight field final int
+member RedisConnectionConfig.mode field final RedisMode
+member RedisConnectionConfig.new const constructor ({String host = '127.0.0.1', int port = 6379, String? username, String? password, int database = 0, bool tls = false, Duration commandTimeout = const Duration(seconds: 1), Duration connectTimeout = const Duration(seconds: 2), int maxInFlight = 1024, RedisMode mode = RedisMode.standalone, List<({String host, int port})> nodes = const [], String sentinelService = 'mymaster', String? sentinelUsername, String? sentinelPassword})
+member RedisConnectionConfig.node method (String host, int port, {bool sentinel = false}) -> RedisConnectionConfig
+member RedisConnectionConfig.nodes field final List<({String host, int port})>
+member RedisConnectionConfig.password field final String?
+member RedisConnectionConfig.port field final int
+member RedisConnectionConfig.redacted getter -> String
+member RedisConnectionConfig.sentinelPassword field final String?
+member RedisConnectionConfig.sentinelService field final String
+member RedisConnectionConfig.sentinelUsername field final String?
+member RedisConnectionConfig.tls field final bool
+member RedisConnectionConfig.toMap method () -> Map<String, Object?>
+member RedisConnectionConfig.toString method () -> String
+member RedisConnectionConfig.username field final String?
+member RedisConnectionException.message field final String
+member RedisConnectionException.new const constructor (String message)
+member RedisConnectionException.toString method () -> String
+member RedisDurationLimiter.acquire method () -> Future<bool>
+member RedisDurationLimiter.block method <T>(Duration timeout, FutureOr<T> Function() callback, {Duration sleep = const Duration(milliseconds: 750)}) -> Future<T>
+member RedisDurationLimiter.clear method () -> Future<void>
+member RedisDurationLimiter.client field final RedisClient
+member RedisDurationLimiter.decay field final Duration
+member RedisDurationLimiter.decaysAt field var int
+member RedisDurationLimiter.maxLocks field final int
+member RedisDurationLimiter.name field final String
+member RedisDurationLimiter.new constructor (RedisClient client, String name, {required int maxLocks, required Duration decay})
+member RedisDurationLimiter.remaining field var int
+member RedisDurationLimiter.tooManyAttempts method () -> Future<bool>
+member RedisEventStream.client field final RedisClient
+member RedisEventStream.isStreamId static method (String id) -> bool
+member RedisEventStream.key field final String
+member RedisEventStream.listen method ({String? lastEventId}) -> Stream<SseEvent>
+member RedisEventStream.maxLength field final int
+member RedisEventStream.new constructor (RedisClient client, String key, {int maxLength = 1000})
+member RedisEventStream.publish method (Object? data, {String event = 'update'}) -> Future<String>
+member RedisEventStream.since method (Request request) -> Stream<SseEvent>
+member RedisEventStream.streamIdAfter static method (String a, String b) -> bool
+member RedisFunnelBuilder.block method (Duration timeout) -> RedisFunnelBuilder
+member RedisFunnelBuilder.client field final RedisClient
+member RedisFunnelBuilder.limit method (int maxLocks) -> RedisFunnelBuilder
+member RedisFunnelBuilder.name field final String
+member RedisFunnelBuilder.new constructor (RedisClient client, String name)
+member RedisFunnelBuilder.releaseAfter method (Duration releaseAfter) -> RedisFunnelBuilder
+member RedisFunnelBuilder.sleep method (Duration sleep) -> RedisFunnelBuilder
+member RedisFunnelBuilder.then method <T>(FutureOr<T> Function() callback, [FutureOr<T> Function(LimiterTimeoutException)? failure]) -> Future<T>
+member RedisHorizonStore.appMetrics field final AppMetrics?
+member RedisHorizonStore.batchSize field final int
+member RedisHorizonStore.client field final RedisClient
+member RedisHorizonStore.close method () -> Future<void>
+member RedisHorizonStore.failedRetention field final Duration
+member RedisHorizonStore.flush method () -> Future<void>
+member RedisHorizonStore.flushEvery field final Duration
+member RedisHorizonStore.job method (String uuid) -> Future<RecordedJob?>
+member RedisHorizonStore.logger field final Logger?
+member RedisHorizonStore.maxBuffered field final int
+member RedisHorizonStore.maxPerStatus field final int
+member RedisHorizonStore.maxSnapshots field final int
+member RedisHorizonStore.metrics method () -> Future<Map<String, Object?>>
+member RedisHorizonStore.monitor method (String tag) -> Future<void>
+member RedisHorizonStore.monitored method () -> Future<List<Map<String, Object?>>>
+member RedisHorizonStore.monitoredRetention field final Duration
+member RedisHorizonStore.new constructor (RedisClient client, {String prefix = '', Duration retention = const Duration(minutes: 60), Duration failedRetention = const Duration(days: 7), Duration monitoredRetention = const Duration(days: 7), int maxPerStatus = 10000, Duration flushEvery = const Duration(milliseconds: 250), int batchSize = 100, int maxBuffered = 10000, int maxSnapshots = HorizonService.maxSnapshots, AppMetrics? appMetrics, Logger? logger})
+member RedisHorizonStore.prefix field final String
+member RedisHorizonStore.rates method (String queue) -> Future<Map<String, Object?>>
+member RedisHorizonStore.recent method (String status, {int limit = 50, int offset = 0}) -> Future<List<RecordedJob>>
+member RedisHorizonStore.record method (RecordedJob job) -> Future<void>
+member RedisHorizonStore.retention field final Duration
+member RedisHorizonStore.snapshot method () -> Future<void>
+member RedisHorizonStore.statuses field static const List<String>
+member RedisHorizonStore.summary method () -> Future<Map<String, Object?>>
+member RedisHorizonStore.tagged method (String tag, {int limit = 50}) -> Future<List<RecordedJob>>
+member RedisHorizonStore.unmonitor method (String tag) -> Future<void>
+member RedisInspectCommand.description getter -> String
+member RedisInspectCommand.mcpTools getter -> List<McpTool>
+member RedisInspectCommand.name getter -> String
+member RedisInspectCommand.new constructor (Application Function() createApp)
+member RedisInspectCommand.run method () -> Future<int>
+member RedisInvalidations.client field final RedisClient
+member RedisInvalidations.live getter -> bool
+member RedisInvalidations.new constructor (RedisClient client, {required String prefix, required void Function(List<String>?) onInvalidate, required void Function() onReset})
+member RedisInvalidations.onInvalidate field final void Function(List<String>?)
+member RedisInvalidations.onReset field final void Function()
+member RedisInvalidations.prefix field final String
+member RedisInvalidations.start method () -> void
+member RedisInvalidations.unsupported field var String?
+member RedisKeysAuditCommand.description getter -> String
+member RedisKeysAuditCommand.name getter -> String
+member RedisKeysAuditCommand.new constructor (Application Function() createApp)
+member RedisKeysAuditCommand.run method () -> Future<int>
+member RedisManager.clients getter -> Map<String, RedisClient>
+member RedisManager.close method () -> Future<void>
+member RedisManager.config field final RedisConfig
+member RedisManager.connection method ([String name = 'default']) -> RedisClient
+member RedisManager.new constructor (RedisConfig config)
+member RedisMessage.channel field final String
+member RedisMessage.new const constructor (String channel, String payload, {String? pattern})
+member RedisMessage.pattern field final String?
+member RedisMessage.payload field final String
+member RedisMode.cluster value
+member RedisMode.sentinel value
+member RedisMode.standalone value
+member RedisNodeClient.close method () -> Future<void>
+member RedisNodeClient.command method (List<Object?> args, {Duration? timeout, List<Object?> Function(Duration)? undo}) -> Future<Object?>
+member RedisNodeClient.connect method ({void Function(List<Object?>)? onMessage}) -> Future<RedisConnection>
+member RedisNodeClient.dedicated method ({String? key, void Function(List<Object?>)? onMessage}) -> Future<RedisConnection>
+member RedisNodeClient.isClosed getter -> bool
+member RedisNodeClient.masterClients method () -> Future<List<RedisNodeClient>>
+member RedisNodeClient.new constructor (RedisConnectionConfig config)
+member RedisNodeClient.pipeline method (List<List<Object?>> commands) -> Future<List<Object?>>
+member RedisNodeClient.scan method ({String? match, int count = 500}) -> Stream<String>
+member RedisNodeClient.stats getter -> Map<String, Object?>
+member RedisNodeClient.subscribe method (List<String> channels, {bool pattern = false, bool sharded = false}) -> RedisSubscription
+member RedisOverloadedException.new const constructor (String message)
+member RedisPingCommand.description getter -> String
+member RedisPingCommand.name getter -> String
+member RedisPingCommand.new constructor (Application Function() createApp)
+member RedisPingCommand.run method () -> Future<int>
+member RedisQueue.clear method (String queue) -> Future<int>
+member RedisQueue.client field final RedisClient
+member RedisQueue.delayed method (String queue, {int limit = 50, int offset = 0}) -> Future<List<QueuedJobView>>
+member RedisQueue.delete method (QueuedJob job) -> Future<void>
+member RedisQueue.deleteOwned method (QueuedJob job) -> Future<bool>
+member RedisQueue.engine field final RedisQueueEngine
+member RedisQueue.extend method (QueuedJob job) -> Future<DateTime?>
+member RedisQueue.logger field final Logger?
+member RedisQueue.name getter -> String
+member RedisQueue.namespace field final String
+member RedisQueue.new constructor (RedisClient client, {String prefix = '', String namespace = 'daravel', Duration retryAfter = const Duration(seconds: 90), RedisQueueEngine engine = RedisQueueEngine.list, Logger? logger})
+member RedisQueue.oldestWait method (String queue) -> Future<Duration?>
+member RedisQueue.owns method (QueuedJob job) -> Future<bool>
+member RedisQueue.pending method (String queue, {int limit = 50, int offset = 0}) -> Future<List<QueuedJobView>>
+member RedisQueue.pop method (String queue) -> Future<QueuedJob?>
+member RedisQueue.prefix field final String
+member RedisQueue.push method (JobPayload payload, {required String queue, Duration? delay}) -> Future<Object>
+member RedisQueue.reclaim method (String queue, Object jobId) -> Future<bool>
+member RedisQueue.reclaimReservation method (String queue, Object jobId, {required int attempts}) -> Future<bool>
+member RedisQueue.release method (QueuedJob job, Duration delay) -> Future<void>
+member RedisQueue.retryAfter field final Duration
+member RedisQueue.scope getter -> StateScope
+member RedisQueue.size method (String queue) -> Future<int>
+member RedisQueue.stopWaiting method () -> Future<void>
+member RedisQueue.touch method (QueuedJob job) -> Future<void>
+member RedisQueue.waitForWork method (List<String> queues, Duration maxWait) -> Future<void>
+member RedisQueueEngine.list value
+member RedisQueueEngine.stream value
+member RedisScript.new constructor (String source)
+member RedisScript.sha field final String
+member RedisScript.source field final String
+member RedisSerializer.json value
+member RedisSerializer.php value
+member RedisStatsCommand.description getter -> String
+member RedisStatsCommand.name getter -> String
+member RedisStatsCommand.new constructor (Application Function() createApp)
+member RedisStatsCommand.run method () -> Future<int>
+member RedisStore.acquireLock method (String name, String owner, Duration ttl) -> Future<bool>
+member RedisStore.add method (String key, Object? value, {Duration? ttl}) -> Future<bool>
+member RedisStore.client field final RedisClient
+member RedisStore.currentWindow method (String key) -> Future<({int hits, DateTime resetAt})?>
+member RedisStore.decode static method (String? raw) -> Object?
+member RedisStore.decrement method (String key, [int by = 1]) -> Future<int>
+member RedisStore.encode method (Object? value) -> String
+member RedisStore.flush method () -> Future<void>
+member RedisStore.flushPrefix field final String
+member RedisStore.flushStaleTags method () -> Future<int>
+member RedisStore.forceReleaseLock method (String name) -> Future<void>
+member RedisStore.forever method (String key, Object? value) -> Future<void>
+member RedisStore.forget method (String key) -> Future<bool>
+member RedisStore.get method (String key) -> Future<Object?>
+member RedisStore.hitGcra method (String key, int maxHits, Duration window) -> Future<({bool allowed, int remaining, Duration resetIn, Duration retryAfter})>
+member RedisStore.hitSlidingWindow method (String key, int maxHits, Duration window) -> Future<({bool allowed, int remaining, Duration resetIn, Duration retryAfter})>
+member RedisStore.hitWindow method (String key, int maxHits, Duration window) -> Future<({bool allowed, int hits, DateTime resetAt})>
+member RedisStore.increment method (String key, [int by = 1]) -> Future<int>
+member RedisStore.keyOf method (String key) -> String
+member RedisStore.laravelCompat field final int?
+member RedisStore.lockClient field final RedisClient
+member RedisStore.lockOwner method (String name) -> Future<String?>
+member RedisStore.many method (List<String> keys) -> Future<Map<String, Object?>>
+member RedisStore.new constructor (RedisClient client, {RedisClient? lockClient, String prefix = '', String flushPrefix = '', RedisSerializer serializer = RedisSerializer.json, int? laravelCompat})
+member RedisStore.prefix field final String
+member RedisStore.put method (String key, Object? value, {Duration? ttl}) -> Future<void>
+member RedisStore.putMany method (Map<String, Object?> values, {Duration? ttl}) -> Future<void>
+member RedisStore.releaseLock method (String name, String owner) -> Future<bool>
+member RedisStore.scope getter -> StateScope
+member RedisStore.serializer field final RedisSerializer
+member RedisStore.shapePrefix method (String prefix) -> String
+member RedisStore.tags method (List<String> names, {String prefix = ''}) -> TaggedCacheStore
+member RedisStore.touch method (String key, Duration ttl) -> Future<bool>
+member RedisSubscription.cancel method () -> Future<void>
+member RedisSubscription.channels field final List<String>
+member RedisSubscription.messages getter -> Stream<RedisMessage>
+member RedisSubscription.pattern field final bool
+member RedisSubscription.ready getter -> Future<void>
+member RedisSubscription.sharded field final bool
+member RedisTaggedCacheStore.acquireLock method (String name, String owner, Duration ttl) -> Future<bool>
+member RedisTaggedCacheStore.add method (String key, Object? value, {Duration? ttl}) -> Future<bool>
+member RedisTaggedCacheStore.decrement method (String key, [int by = 1]) -> Future<int>
+member RedisTaggedCacheStore.flush method () -> Future<void>
+member RedisTaggedCacheStore.flushStale method () -> Future<void>
+member RedisTaggedCacheStore.forceReleaseLock method (String name) -> Future<void>
+member RedisTaggedCacheStore.forever method (String key, Object? value) -> Future<void>
+member RedisTaggedCacheStore.forget method (String key) -> Future<bool>
+member RedisTaggedCacheStore.get method (String key) -> Future<Object?>
+member RedisTaggedCacheStore.increment method (String key, [int by = 1]) -> Future<int>
+member RedisTaggedCacheStore.itemKey method (String key) -> Future<String>
+member RedisTaggedCacheStore.lockOwner method (String name) -> Future<String?>
+member RedisTaggedCacheStore.many method (List<String> keys) -> Future<Map<String, Object?>>
+member RedisTaggedCacheStore.names field final List<String>
+member RedisTaggedCacheStore.new constructor (RedisStore store, List<String> names, {String prefix = ''})
+member RedisTaggedCacheStore.prefix field final String
+member RedisTaggedCacheStore.put method (String key, Object? value, {Duration? ttl}) -> Future<void>
+member RedisTaggedCacheStore.putMany method (Map<String, Object?> values, {Duration? ttl}) -> Future<void>
+member RedisTaggedCacheStore.releaseLock method (String name, String owner) -> Future<bool>
+member RedisTaggedCacheStore.scope getter -> StateScope
+member RedisTaggedCacheStore.store field final RedisStore
+member RedisThrottleBuilder.allow method (int maxLocks) -> RedisThrottleBuilder
+member RedisThrottleBuilder.block method (Duration timeout) -> RedisThrottleBuilder
+member RedisThrottleBuilder.client field final RedisClient
+member RedisThrottleBuilder.every method (Duration decay) -> RedisThrottleBuilder
+member RedisThrottleBuilder.name field final String
+member RedisThrottleBuilder.new constructor (RedisClient client, String name)
+member RedisThrottleBuilder.sleep method (Duration sleep) -> RedisThrottleBuilder
+member RedisThrottleBuilder.then method <T>(FutureOr<T> Function() callback, [FutureOr<T> Function(LimiterTimeoutException)? failure]) -> Future<T>
+member RespDecoder.add method (List<int> chunk) -> void
+member RespDecoder.maxBulkBytes field final int
+member RespDecoder.maxDepth field final int
+member RespDecoder.maxElements field final int
+member RespDecoder.new constructor (void Function(Object?) onValue, {int maxBulkBytes = 512 * 1024 * 1024, int maxElements = 10000000, int maxDepth = 32})
+member RespDecoder.onValue field final void Function(Object?)
+member RespError.message field final String
+member RespError.new const constructor (String message)
+member RespPush.items field final List<Object?>
+member RespPush.new const constructor (List<Object?> items)
+member TieredStore.acquireLock method (String name, String owner, Duration ttl) -> Future<bool>
+member TieredStore.add method (String key, Object? value, {Duration? ttl}) -> Future<bool>
+member TieredStore.currentWindow method (String key) -> Future<({int hits, DateTime resetAt})?>
+member TieredStore.decrement method (String key, [int by = 1]) -> Future<int>
+member TieredStore.flush method () -> Future<void>
+member TieredStore.forceReleaseLock method (String name) -> Future<void>
+member TieredStore.forever method (String key, Object? value) -> Future<void>
+member TieredStore.forget method (String key) -> Future<bool>
+member TieredStore.get method (String key) -> Future<Object?>
+member TieredStore.hitGcra method (String key, int maxHits, Duration window) -> Future<({bool allowed, int remaining, Duration resetIn, Duration retryAfter})>
+member TieredStore.hitSlidingWindow method (String key, int maxHits, Duration window) -> Future<({bool allowed, int remaining, Duration resetIn, Duration retryAfter})>
+member TieredStore.hitWindow method (String key, int maxHits, Duration window) -> Future<({bool allowed, int hits, DateTime resetAt})>
+member TieredStore.increment method (String key, [int by = 1]) -> Future<int>
+member TieredStore.invalidations field late final RedisInvalidations
+member TieredStore.lockOwner method (String name) -> Future<String?>
+member TieredStore.many method (List<String> keys) -> Future<Map<String, Object?>>
+member TieredStore.maxAge field final Duration
+member TieredStore.maxKeys field final int
+member TieredStore.new constructor (RedisStore values, {required RedisStore shared, int maxKeys = 10000, Duration maxAge = const Duration(seconds: 60)})
+member TieredStore.put method (String key, Object? value, {Duration? ttl}) -> Future<void>
+member TieredStore.putMany method (Map<String, Object?> values, {Duration? ttl}) -> Future<void>
+member TieredStore.releaseLock method (String name, String owner) -> Future<bool>
+member TieredStore.scope getter -> StateScope
+member TieredStore.shared field final RedisStore
+member TieredStore.stats getter -> Map<String, Object?>
+member TieredStore.tags method (List<String> names, {String prefix = ''}) -> TaggedCacheStore
+member TieredStore.touch method (String key, Duration ttl) -> Future<bool>
+member TieredStore.values field final RedisStore
+top auditRedisKeys function (RedisClient client, {required String match, required String cachePrefix, int limit = 20}) -> Future<({List<String> cacheWithoutTtl, int keys, Map<String, int> types, int withoutTtl})>
+top encodeCommand function (List<Object?> args) -> Uint8List
+top formatRedisReply function (Object? reply, [String indent = '']) -> String
+top inspectRedisKey function (RedisClient client, String key, {bool values = true, int limit = 20}) -> Future<Map<String, Object?>>
+top isReadOnlyRedisCommand function (List<String> args) -> bool
+top parseRedisCommandLine function (String line) -> List<String>
+top parseRedisInfo function (Object? info) -> Map<String, String>
+top redisCommands const List<Command<int> Function(Application Function())>
+top redisHashSlot function (String key) -> int
+top redisReadCommands const Set<String>
+top redisSessionHandler function (Container container, SessionConfig session) -> CacheSessionHandler
+type CachePruneStaleTagsCommand final class extends DaravelCommand
+type LimiterTimeoutException final class extends DaravelException
+type PhpSerializer abstract final class
+type Redis abstract final class
+type RedisApplicationBuilder extension on ApplicationBuilder
+type RedisBroadcastRelay final class implements BroadcastRelay
+type RedisChannelState final class implements ChannelState
+type RedisCliCommand final class extends DaravelCommand
+type RedisClient abstract base class
+type RedisClusterClient final class extends RedisClient
+type RedisCommandException final class implements Exception
+type RedisConcurrencyLimiter final class
+type RedisConfig final class implements ConfigSection
+type RedisConnection final class
+type RedisConnectionConfig final class
+type RedisConnectionException final class implements Exception
+type RedisDurationLimiter final class
+type RedisEventStream final class
+type RedisFunnelBuilder final class
+type RedisHorizonStore final class implements BufferedHorizonStore
+type RedisInspectCommand final class extends DaravelCommand implements McpToolSource
+type RedisInvalidations final class
+type RedisKeysAudit typedef ({List<String> cacheWithoutTtl, int keys, Map<String, int> types, int withoutTtl})
+type RedisKeysAuditCommand final class extends DaravelCommand
+type RedisManager final class
+type RedisMessage final class
+type RedisMode enum
+type RedisNode typedef ({String host, int port})
+type RedisNodeClient final class extends RedisClient
+type RedisOverloadedException final class extends RedisConnectionException
+type RedisPingCommand final class extends DaravelCommand
+type RedisQueue final class implements WakeableQueueDriver, ExtendingQueueDriver, BrowsableQueueDriver, AttemptReclaimableQueueDriver, OwnershipQueueDriver
+type RedisQueueEngine enum
+type RedisScript final class
+type RedisSerializer enum
+type RedisStatsCommand final class extends DaravelCommand
+type RedisStore final class implements TouchableCacheStore, WindowCounterStore, RateCounterStore, TaggableCacheStore, CachePrefixShaping
+type RedisSubscription final class
+type RedisTaggedCacheStore final class implements TaggedCacheStore
+type RedisThrottleBuilder final class
+type RedisUndo typedef List<Object?> Function(Duration)
+type RespDecoder final class
+type RespError final class
+type RespPush final class
+type TieredStore final class implements TouchableCacheStore, WindowCounterStore, RateCounterStore, TaggableCacheStore
