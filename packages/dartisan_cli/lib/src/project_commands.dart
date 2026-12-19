@@ -963,7 +963,7 @@ final class DoctorCommand extends DaravelCommand {
         ),
       );
     }
-    checks.addAll(await waitingJobsChecks(app));
+    checks.addAll(await waitingJobsChecks(app, reachable: reachable));
     return checks;
   }
 
@@ -1817,81 +1817,166 @@ void removeBundledSqlite(String bundle) {
 /// reads them; empty without `SERVER_EMBED_QUEUE`, and when `serve`
 /// refuses its settings (it does not start, so nothing is embedded; doctor
 /// reports the refusal itself).
-List<String> embeddedQueueNames(Env env, QueueConfig queue) {
-  if (!(_serveOptionsOf(env).$1?.embedQueue ?? false)) {
-    return const [];
+List<String> embeddedQueueNames(Env env, QueueConfig queue) =>
+    (_serveOptionsOf(env).$1?.embedQueue ?? false)
+    ? _embedQueueList(env, queue)
+    : const [];
+
+/// `SERVER_EMBED_QUEUES`, else the default queue, whether or not the queue
+/// worker is embedded: what `serve --embed-queue` would take.
+List<String> _embedQueueList(Env env, QueueConfig queue) => [
+  for (final name
+      in (env.maybeString('SERVER_EMBED_QUEUES') ?? queue.defaultQueue).split(
+        ',',
+      ))
+    if (name.trim().isNotEmpty) name.trim(),
+];
+
+/// [duration] for a title: `90 seconds`, `1 minute`, `5 minutes`.
+String _spanOf(Duration duration) {
+  final seconds = duration.inSeconds;
+  if (seconds % 60 != 0 || seconds == 0) {
+    return seconds == 1 ? '1 second' : '$seconds seconds';
   }
-  return [
-    for (final name
-        in (env.maybeString('SERVER_EMBED_QUEUES') ?? queue.defaultQueue).split(
-          ',',
-        ))
-      if (name.trim().isNotEmpty) name.trim(),
-  ];
+  final minutes = duration.inMinutes;
+  return minutes == 1 ? '1 minute' : '$minutes minutes';
 }
 
-/// Warnings for jobs of the database queue that nobody takes (#453): per
-/// queue, the jobs available for longer than [waiting] and not reserved.
+/// Notices about jobs of the database queue that nobody takes (#453): per
+/// queue, the jobs available for longer than [waiting] and not reserved,
+/// with the likely cause.
 ///
 /// A job dispatched to a queue no worker listens on is stored and then
 /// never runs, and nothing else says so. The embedded worker listens on the
 /// default queue only unless `SERVER_EMBED_QUEUES` lists more, which is the
 /// usual cause; a separate `queue:work --queue=...` that keeps up leaves no
-/// such jobs, so it gives no warning. Empty for other drivers, or when the
-/// jobs table cannot be read (doctor reports the database itself).
+/// such jobs, so it gives no notice. They are notices, not warnings:
+/// `doctor --production` must not fail on a backlog, since the deploy or
+/// restart it gates is what drains it.
+///
+/// Empty for other drivers. With [reachable] false (doctor could not reach
+/// the database) or a jobs table that cannot be read, one notice says the
+/// check was skipped.
 Future<List<DoctorCheck>> waitingJobsChecks(
   Application app, {
   Duration waiting = const Duration(minutes: 5),
+  bool reachable = true,
 }) async {
   final queue = app.config.section<QueueConfig>();
   if (queue.defaultConnection != 'database') {
     return const [];
   }
+  DoctorCheck skipped(String why) =>
+      DoctorCheck(CheckStatus.notice, 'Waiting jobs (check skipped)', why);
+  if (!reachable) {
+    return [skipped('The database is unreachable.')];
+  }
   final cutoff = Clock.now().millisecondsSinceEpoch ~/ 1000 - waiting.inSeconds;
+  // Only `queue` is indexed, so this reads the whole table: nothing for an
+  // ordinary backlog, seconds for one of millions of rows.
+  QueryBuilder waitingOn() => DB
+      .table(queue.table)
+      .whereNull('reserved_at')
+      .where('available_at', '<=', cutoff);
   final List<Map<String, Object?>> rows;
   try {
-    rows = await DB
-        .table(queue.table)
+    rows = await waitingOn()
         .select(['queue'])
         .selectRaw('COUNT(*) AS waiting')
-        .whereNull('reserved_at')
-        .where('available_at', '<=', cutoff)
         .groupBy(['queue'])
         .orderBy('queue')
         .get();
-  } catch (_) {
-    return const [];
+  } catch (error) {
+    return [
+      skipped(
+        'The table [${queue.table}] could not be read: '
+        '${'$error'.split('\n').first}',
+      ),
+    ];
   }
-  final embedded = embeddedQueueNames(app.env, queue);
+  final manager = app.container.make<QueueManager>();
+  bool Function(String)? known;
+  try {
+    known = app.container.make<JobRegistry>().has;
+  } catch (_) {
+    // No registry: only the shape of a payload decides.
+  }
+  // Per queue: a payload another runtime (Laravel) pushed, which only its
+  // own workers take, and a queue paused with `queue:pause`.
+  final waitingRows = <(String, Object, bool, bool)>[];
+  for (final row in rows) {
+    if (row case {'queue': final String name, 'waiting': final Object count}) {
+      var foreign = false;
+      try {
+        final sample = await waitingOn()
+            .select(['payload'])
+            .where('queue', name)
+            .first();
+        if (sample?['payload'] case final String payload) {
+          foreign = DatabaseQueue.isForeignPayload(payload, isKnownJob: known);
+        }
+      } catch (_) {
+        // Unreadable payload: treated as this application's.
+      }
+      var paused = false;
+      try {
+        paused = await manager.isPaused(name);
+      } catch (_) {
+        // The signal store cannot be read: workers then work the queue.
+      }
+      waitingRows.add((name, count, foreign, paused));
+    }
+  }
+  final serve = _serveOptionsOf(app.env).$1;
+  final embedOn = serve?.embedQueue ?? false;
+  final listed = _embedQueueList(app.env, queue);
+  final embedded = embedOn ? listed : const <String>[];
+  // One SERVER_EMBED_QUEUES value for every queue it misses, so a single
+  // change settles them all.
+  final unlisted = [
+    for (final (name, _, foreign, paused) in waitingRows)
+      if (!foreign && !paused && !listed.contains(name)) name,
+  ];
+  final suggested =
+      '`SERVER_EMBED_QUEUES=${[...listed, ...unlisted].join(',')}`';
   // Workers registered with `withEmbeddedWorker` (Horizon among them) take
   // the queues of their own configuration, which doctor does not read.
-  final others = _serveOptionsOf(app.env).$1?.embedWorkers ?? const [];
+  final others = serve?.embedWorkers ?? const <String>[];
   return [
-    for (final row in rows)
-      if (row case {'queue': final String name, 'waiting': final Object count})
-        DoctorCheck(
-          CheckStatus.warning,
-          '$count job(s) on queue [$name] waiting over '
-          '${waiting.inMinutes} minutes',
-          [
-            if (embedded.contains(name))
-              'The embedded worker consumes [$name] but is behind or not '
-                  'running: check the server log, or add a '
-                  '`dartisan queue:work --queue=$name` process.'
-            else if (embedded.isEmpty)
-              'No worker seems to take [$name]: run `dartisan queue:work '
-                  '--queue=$name`, or `serve` with SERVER_EMBED_QUEUE=true.'
-            else
-              'The embedded worker consumes ${embedded.join(',')} only: '
-                  'add $name to SERVER_EMBED_QUEUES '
-                  '(SERVER_EMBED_QUEUES=${[...embedded, name].join(',')}), '
-                  'or run `dartisan queue:work --queue=$name`.',
-            if (others.isNotEmpty && !embedded.contains(name))
-              'SERVER_EMBED_WORKERS=${others.join(',')} runs beside serve as '
-                  'well: if one of them should take [$name], check that its '
-                  'queues list it.',
-          ].join(' '),
-        ),
+    for (final (name, count, foreign, paused) in waitingRows)
+      DoctorCheck(
+        CheckStatus.notice,
+        '$count job(s) on queue [$name] waiting over ${_spanOf(waiting)}',
+        [
+          if (foreign)
+            'They were pushed by another runtime (Laravel?), whose own '
+                'workers take them: those workers are behind or not running.'
+          else if (paused)
+            'Queue [$name] is paused: workers skip it until '
+                '`dartisan queue:continue $name`.'
+          else if (embedded.contains(name))
+            'The embedded worker consumes [$name] but is behind or not '
+                'running: check the server log, or add a '
+                '`dartisan queue:work --queue=$name` process.'
+          else if (embedOn)
+            'The embedded worker consumes '
+                '${embedded.isEmpty ? 'no queue' : '${embedded.join(',')} only'}'
+                ': set $suggested, or run `dartisan queue:work --queue=$name`.'
+          else
+            'Doctor sees no worker for [$name] (it cannot see '
+                '`serve --embed-queue` or a separate `queue:work`). If none '
+                'runs, start `dartisan queue:work --queue=$name`, or `serve` '
+                'with SERVER_EMBED_QUEUE=true'
+                '${listed.contains(name) ? '' : ' and $suggested'}.',
+          if (others.isNotEmpty &&
+              !foreign &&
+              !paused &&
+              !embedded.contains(name))
+            'SERVER_EMBED_WORKERS=${others.join(',')} runs beside serve as '
+                'well: if one of them should take [$name], check that its '
+                'queues list it.',
+        ].join(' '),
+      ),
   ];
 }
 

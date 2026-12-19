@@ -82,7 +82,7 @@ dart run bin/dartisan.dart doctor --production
 dart run bin/dartisan.dart env:encrypt --env=production
 ```
 
-`dartisan doctor --production` requires `APP_ENV=production` and checks database connectivity, the application key (`APP_KEY`), password hashing (`HASH_VERIFY`, `BCRYPT_ROUNDS`), that `/metrics` is protected and that the queue connection is not `sync`; see [Configuration](configuration.md). With `withSession()` and an `https` `APP_URL`, a session cookie that is not Secure (`SESSION_SECURE_COOKIE` not `true`, which `dartisan install session` writes as `false`) is a warning, so `doctor --production` fails until `SESSION_SECURE_COOKIE=true`.
+`dartisan doctor --production` requires `APP_ENV=production` and checks database connectivity, the application key (`APP_KEY`), password hashing (`HASH_VERIFY`, `BCRYPT_ROUNDS`), that `/metrics` is protected and that the queue connection is not `sync`; see [Configuration](configuration.md). With `withSession()` and an `https` `APP_URL`, a session cookie that is not Secure (`SESSION_SECURE_COOKIE` not `true`, which `dartisan install session` writes as `false`) is a warning, so `doctor --production` fails until `SESSION_SECURE_COOKIE=true`. Jobs left waiting on the database queue are a note, not a failure, so a backlog never blocks the deploy that would drain it.
 
 ---
 
@@ -851,9 +851,11 @@ first, or from `QUEUE_DEFAULT` alone when it is not set. On a queue that
 holds jobs (`database`, `redis`), a job sent to a queue outside that list
 (`.onQueue('reports')`) waits until some worker takes that queue: list
 every queue the application dispatches to. With the database queue,
-`dartisan doctor` warns about every queue whose jobs have waited more than
-five minutes and names the likely cause (`SERVER_EMBED_QUEUES=default,reports`
-to set, or a worker that is behind); with `redis` nothing warns.
+`dartisan doctor` notes every queue whose jobs have waited more than five
+minutes and names the likely cause (`SERVER_EMBED_QUEUES=default,reports`
+to set, a paused queue, another runtime's jobs, or a worker that is
+behind); with `redis` nothing does. A note never fails `doctor
+--production`: the deploy or restart it gates is what drains a backlog.
 For several jobs at once, or a worker per queue, embed Horizon
 (`serve --embed-worker=horizon`) with supervisor plans that name those
 queues and allow more than one worker in all (`maxProcesses` caps a plan's
@@ -950,7 +952,8 @@ one line names them as skipped. Started by its path from another directory,
 application reads `.env`, `storage/` and `public/` from the working
 directory, so `bin/server` and `bin/dartisan` must be started in the bundle
 directory (the units below set `WorkingDirectory`). With `--production` that
-warning fails the gate.
+warning fails the gate. Jobs waiting on the queue (`api-queue` stopped, or
+behind) are a note there: the restart that follows still runs.
 
 `/etc/systemd/system/api.service`:
 

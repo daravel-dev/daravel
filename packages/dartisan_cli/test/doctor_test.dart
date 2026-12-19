@@ -1306,37 +1306,65 @@ void main() {
   );
 
   group('jobs nobody takes (#453)', () {
+    const daravelJob = '{"job":"SendWelcome","data":{}}';
+    const laravelJob =
+        r'{"job":"Illuminate\\Queue\\CallQueuedHandler@call",'
+        r'"data":{"commandName":"App\\Jobs\\Report","command":"O:8:..."}}';
+
+    /// Creates the jobs table in the database file (kept for the next boot)
+    /// with jobs available for ten minutes (one on `default`, two on
+    /// `lifecycle`) and, never counted, one on `fresh` (just now), one on
+    /// `reserved` (taken by a worker) and one on `delayed` (dispatched ten
+    /// minutes ago with a delay that has not run out).
+    Future<void> fillJobs({Map<String, String> extra = const {}}) async {
+      final now = Clock.now().millisecondsSinceEpoch ~/ 1000;
+      final old = now - 600;
+      Map<String, Object?> job(
+        String queue,
+        int at, {
+        int? reserved,
+        int? created,
+        String payload = daravelJob,
+      }) => {
+        'queue': queue,
+        'payload': payload,
+        'attempts': 0,
+        'reserved_at': reserved,
+        'available_at': at,
+        'created_at': created ?? at,
+      };
+      await DB.manager.statement(
+        'CREATE TABLE jobs (id INTEGER PRIMARY KEY, queue TEXT, '
+        'payload TEXT, attempts INTEGER, reserved_at INTEGER, '
+        'available_at INTEGER, created_at INTEGER)',
+      );
+      await DB.table('jobs').insert(job('default', old));
+      await DB.table('jobs').insert(job('lifecycle', old));
+      await DB.table('jobs').insert(job('lifecycle', old));
+      await DB.table('jobs').insert(job('fresh', now));
+      await DB.table('jobs').insert(job('reserved', old, reserved: now));
+      await DB.table('jobs').insert(job('delayed', now + 600, created: old));
+      for (final MapEntry(key: queue, value: payload) in extra.entries) {
+        await DB.table('jobs').insert(job(queue, old, payload: payload));
+      }
+    }
+
     /// `waitingJobsChecks` in an application with [env] (the database queue
-    /// unless it says otherwise) whose jobs table, kept in the database
-    /// file, holds jobs available for ten minutes (one on `default`, two on
-    /// `lifecycle`), one on `fresh` (just now) and one on `reserved` (taken
-    /// by a worker).
-    Future<List<DoctorCheck>> checksWith(Map<String, String> env) async {
+    /// unless it says otherwise) after [fillJobs] with [extra], and
+    /// [before] run in the booted application.
+    Future<List<DoctorCheck>> checksWith(
+      Map<String, String> env, {
+      Duration waiting = const Duration(minutes: 5),
+      Map<String, String> extra = const {},
+      Future<void> Function(Application app)? before,
+    }) async {
       final app = appWith({'QUEUE_CONNECTION': 'database', ...env})();
       await app.boot();
       try {
         return await app.run(() async {
-          await DB.manager.statement(
-            'CREATE TABLE jobs (id INTEGER PRIMARY KEY, queue TEXT, '
-            'payload TEXT, attempts INTEGER, reserved_at INTEGER, '
-            'available_at INTEGER, created_at INTEGER)',
-          );
-          final now = Clock.now().millisecondsSinceEpoch ~/ 1000;
-          final old = now - 600;
-          Map<String, Object?> job(String queue, int at, [int? reserved]) => {
-            'queue': queue,
-            'payload': '{}',
-            'attempts': 0,
-            'reserved_at': reserved,
-            'available_at': at,
-            'created_at': at,
-          };
-          await DB.table('jobs').insert(job('default', old));
-          await DB.table('jobs').insert(job('lifecycle', old));
-          await DB.table('jobs').insert(job('lifecycle', old));
-          await DB.table('jobs').insert(job('fresh', now));
-          await DB.table('jobs').insert(job('reserved', old, now));
-          return waitingJobsChecks(app);
+          await fillJobs(extra: extra);
+          await before?.call(app);
+          return waitingJobsChecks(app, waiting: waiting);
         });
       } finally {
         await app.shutdown();
@@ -1349,11 +1377,11 @@ void main() {
         '1 job(s) on queue [default] waiting over 5 minutes',
         '2 job(s) on queue [lifecycle] waiting over 5 minutes',
       ]);
-      expect(checks.every((c) => c.status == CheckStatus.warning), isTrue);
+      expect(checks.every((c) => c.status == CheckStatus.notice), isTrue);
       expect(checks.first.detail, contains('behind or not running'));
       expect(
         checks.last.detail,
-        contains('SERVER_EMBED_QUEUES=default,lifecycle'),
+        contains('`SERVER_EMBED_QUEUES=default,lifecycle`'),
       );
     });
 
@@ -1369,21 +1397,75 @@ void main() {
       );
     });
 
+    test(
+      'SERVER_EMBED_QUEUES set but empty: the worker takes nothing',
+      () async {
+        final checks = await checksWith({
+          'SERVER_EMBED_QUEUE': 'true',
+          'SERVER_EMBED_QUEUES': '',
+        });
+        expect(
+          checks.first.detail,
+          allOf(
+            contains('consumes no queue'),
+            contains('`SERVER_EMBED_QUEUES=default,lifecycle`'),
+          ),
+        );
+      },
+    );
+
+    test('QUEUE_DEFAULT is the queue the embedded worker takes', () async {
+      final checks = await checksWith({
+        'SERVER_EMBED_QUEUE': 'true',
+        'QUEUE_DEFAULT': 'main',
+      });
+      expect(
+        checks.first.detail,
+        allOf(
+          contains('consumes main only'),
+          contains('`SERVER_EMBED_QUEUES=main,default,lifecycle`'),
+        ),
+      );
+    });
+
+    test('several queues it misses get one value', () async {
+      final checks = await checksWith(
+        {'SERVER_EMBED_QUEUE': 'true'},
+        extra: {'reports': daravelJob},
+      );
+      expect(checks.map((c) => c.title), hasLength(3));
+      for (final check in checks.skip(1)) {
+        expect(
+          check.detail,
+          contains('`SERVER_EMBED_QUEUES=default,lifecycle,reports`'),
+        );
+      }
+    });
+
     test('no embedded worker', () async {
       final checks = await checksWith(const {});
-      expect(checks.last.detail, contains('queue:work --queue=lifecycle'));
-      expect(checks.last.detail, contains('SERVER_EMBED_QUEUE=true'));
-      expect(checks.last.detail, isNot(contains('SERVER_EMBED_WORKERS')));
+      final detail = checks.last.detail!;
+      expect(detail, contains('cannot see `serve --embed-queue`'));
+      expect(detail, contains('queue:work --queue=lifecycle'));
+      expect(
+        detail,
+        contains(
+          'SERVER_EMBED_QUEUE=true and `SERVER_EMBED_QUEUES=default,lifecycle`.',
+        ),
+      );
+      // The default queue is the one SERVER_EMBED_QUEUE=true would take.
+      expect(checks.first.detail, endsWith('SERVER_EMBED_QUEUE=true.'));
+      expect(detail, isNot(contains('SERVER_EMBED_WORKERS')));
     });
 
     test(
-      'server settings serve refuses give the warnings, not a throw',
+      'server settings serve refuses give the notices, not a throw',
       () async {
         // doctor reports the refusal itself; serve does not start, so
         // nothing is embedded.
         final checks = await checksWith({'SERVER_EMBED_QUEUE': 'perhaps'});
         expect(checks, hasLength(2));
-        expect(checks.last.detail, contains('No worker seems to take'));
+        expect(checks.last.detail, contains('Doctor sees no worker'));
       },
     );
 
@@ -1417,29 +1499,150 @@ void main() {
       );
     });
 
-    test('doctor lists them', () async {
-      // The jobs table stays in the database file for the next boot.
-      await checksWith(const {});
-      final checks = await diagnose({'QUEUE_CONNECTION': 'database'});
+    test('a paused queue is said to be paused', () async {
+      final checks = await checksWith(
+        {'SERVER_EMBED_QUEUE': 'true', 'QUEUE_SIGNAL_STORE': 'array'},
+        before: (app) => app.container.make<QueueManager>().pause('lifecycle'),
+      );
       expect(
-        checks
-            .where((c) => c.status == CheckStatus.warning)
-            .map((c) => c.title),
-        containsAll([
-          '1 job(s) on queue [default] waiting over 5 minutes',
-          '2 job(s) on queue [lifecycle] waiting over 5 minutes',
-        ]),
+        checks.last.detail,
+        'Queue [lifecycle] is paused: workers skip it until '
+        '`dartisan queue:continue lifecycle`.',
+      );
+      expect(checks.first.detail, contains('behind or not running'));
+    });
+
+    test("another runtime's jobs get no SERVER_EMBED_QUEUES advice", () async {
+      final checks = await checksWith(
+        {'SERVER_EMBED_QUEUE': 'true', 'SERVER_EMBED_WORKERS': 'horizon'},
+        extra: {'laravel': laravelJob},
+      );
+      expect(checks.map((c) => c.title), [
+        '1 job(s) on queue [default] waiting over 5 minutes',
+        '1 job(s) on queue [laravel] waiting over 5 minutes',
+        '2 job(s) on queue [lifecycle] waiting over 5 minutes',
+      ]);
+      expect(
+        checks[1].detail,
+        'They were pushed by another runtime (Laravel?), whose own workers '
+        'take them: those workers are behind or not running.',
+      );
+      // Nor is it in the value suggested for the other queues.
+      expect(
+        checks.last.detail,
+        contains('`SERVER_EMBED_QUEUES=default,lifecycle`'),
       );
     });
 
-    test('an unreadable table gives nothing', () async {
+    test('a longer waiting: leaves younger jobs out', () async {
+      expect(
+        await checksWith(const {}, waiting: const Duration(minutes: 20)),
+        isEmpty,
+      );
+    });
+
+    test('a waiting time that is not whole minutes', () async {
+      final checks = await checksWith(
+        const {},
+        waiting: const Duration(seconds: 90),
+      );
+      expect(
+        checks.first.title,
+        '1 job(s) on queue [default] waiting over 90 seconds',
+      );
+    });
+
+    test('doctor --production passes and prints them', () async {
+      final booted = appWith({'QUEUE_CONNECTION': 'database'})();
+      await booted.boot();
+      try {
+        await booted.run(fillJobs);
+      } finally {
+        await booted.shutdown();
+      }
+      final output = StringBuffer();
+      final runner = CommandRunner<int>('dartisan', 'test')
+        ..addCommand(
+          DoctorCommand(
+            appWith({'APP_ENV': 'production', 'QUEUE_CONNECTION': 'database'}),
+          ),
+        );
+      final code = await IOOverrides.runZoned(
+        () => runner.run(['doctor', '--production']),
+        getCurrentDirectory: () => root,
+        stdout: () => _Captured(output),
+      );
+      expect(
+        output.toString(),
+        contains('2 job(s) on queue [lifecycle] waiting over 5 minutes'),
+      );
+      expect(code, 0, reason: '$output');
+    });
+
+    test('a jobs table that cannot be read: one skipped notice', () async {
       final noTable = appWith({'QUEUE_CONNECTION': 'database'})();
       await noTable.boot();
       try {
-        expect(await noTable.run(() => waitingJobsChecks(noTable)), isEmpty);
+        final checks = await noTable.run(() => waitingJobsChecks(noTable));
+        expect(checks.single.status, CheckStatus.notice);
+        expect(checks.single.title, 'Waiting jobs (check skipped)');
+        expect(checks.single.detail, startsWith('The table [jobs] could not'));
       } finally {
         await noTable.shutdown();
       }
+    });
+
+    test('an unreachable database: skipped without a query', () async {
+      final app = appWith({'QUEUE_CONNECTION': 'database'})();
+      await app.boot();
+      try {
+        final checks = await app.run(() async {
+          await fillJobs();
+          return waitingJobsChecks(app, reachable: false);
+        });
+        expect(checks.single.detail, 'The database is unreachable.');
+      } finally {
+        await app.shutdown();
+      }
+    });
+
+    test('doctor skips the query when the database is unreachable', () async {
+      // A file where the database's directory should be: it cannot open.
+      File(p.join(root.path, 'blocker')).writeAsStringSync('');
+      final checks = await diagnose({
+        'QUEUE_CONNECTION': 'database',
+        'DB_DATABASE': p.join(root.path, 'blocker', 'database.sqlite'),
+      });
+      expect(
+        checks.where((c) => c.title.startsWith('Database [')).single.status,
+        CheckStatus.error,
+      );
+      expect(
+        checks
+            .where((c) => c.title == 'Waiting jobs (check skipped)')
+            .single
+            .detail,
+        'The database is unreachable.',
+      );
+    });
+
+    test('embeddedQueueNames reads the queues as serve does', () {
+      List<String> names(Map<String, String> values) {
+        final env = Env.fromMap(values);
+        return embeddedQueueNames(env, QueueConfig.fromEnv(env));
+      }
+
+      expect(names(const {}), isEmpty);
+      expect(names({'SERVER_EMBED_QUEUE': 'true'}), ['default']);
+      expect(names({'SERVER_EMBED_QUEUE': 'true', 'QUEUE_DEFAULT': 'main'}), [
+        'main',
+      ]);
+      expect(
+        names({'SERVER_EMBED_QUEUE': 'true', 'SERVER_EMBED_QUEUES': ' a, ,b'}),
+        ['a', 'b'],
+      );
+      // serve refuses it, so nothing is embedded; no throw.
+      expect(names({'SERVER_EMBED_QUEUE': 'perhaps'}), isEmpty);
     });
 
     test('other drivers give nothing, whatever the jobs table holds', () async {
