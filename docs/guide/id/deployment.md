@@ -1,4 +1,4 @@
-<!-- source: deployment.md sha256:8092b0ec086c -->
+<!-- source: deployment.md sha256:d787906ed441 -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -113,11 +113,22 @@ dart run bin/dartisan.dart build --with-cli \
   --include public --include database/migrations --include redis/lua
 ```
 
-Path diperiksa sebelum kompilasi. Path absolut, path di luar proyek, `bin/`
-dan `lib/` (milik bundle) serta file `.env` ditolak, dan path yang tidak ada
-menggagalkan build. File `.env` di dalam direktori yang disertakan dilewati:
-letakkan `.env` di server. Direktori yang disertakan menggantikan salinan
-dari build sebelumnya. Proyek yang punya direktori `public/` tetapi tidak
+Path diperiksa sebelum kompilasi. Yang berikut ditolak, dan path yang tidak
+ada menggagalkan build:
+
+- path absolut, path drive seperti `C:public`, dan path di luar proyek,
+  termasuk lewat symbolic link;
+- `bin/` dan `lib/`, milik bundle (huruf besar-kecil tidak berpengaruh:
+  `LIB` adalah `lib` di Windows dan macOS);
+- file `.env`, termasuk lewat symbolic link;
+- path yang memuat output build atau berada di dalamnya, seperti `build`.
+
+Di dalam direktori yang disertakan, file `.env` dilewati (letakkan `.env` di
+server) dan symbolic link tidak disalin: build menyebutkannya. Sertakan
+target link itu sendiri, atau buat link-nya di server, seperti yang
+dilakukan `storage:link` untuk `public/storage`. Apa yang ditaruh build
+sebelumnya di path yang disertakan diganti, jadi aset yang sudah dihapus
+tidak tertinggal. Proyek yang punya direktori `public/` tetapi tidak
 menyertakannya mendapat pengingat.
 
 Aplikasi di PostgreSQL atau MySQL tidak membutuhkan library SQLite di

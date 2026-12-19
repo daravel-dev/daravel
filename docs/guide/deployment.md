@@ -109,12 +109,22 @@ dart run bin/dartisan.dart build --with-cli \
   --include public --include database/migrations --include redis/lua
 ```
 
-Paths are checked before the compile. Absolute paths, paths outside the
-project, `bin/` and `lib/` (the bundle's own) and `.env` files are refused,
-and a missing path fails the build. `.env` files inside an included
-directory are skipped: put `.env` on the server. An included directory
-replaces its copy from an earlier build. A project with a `public/`
-directory that is not included gets a reminder.
+Paths are checked before the compile. These are refused, and a missing
+path fails the build:
+
+- absolute paths, drive paths such as `C:public`, and paths outside the
+  project, also through a symbolic link;
+- `bin/` and `lib/`, the bundle's own (in any case: `LIB` is `lib` on
+  Windows and macOS);
+- `.env` files, also through a symbolic link;
+- a path that holds the build output or lies in it, such as `build`.
+
+Inside an included directory `.env` files are skipped (put `.env` on the
+server) and symbolic links are not copied: the build lists them. Include
+a link's target itself, or create the link on the server, as
+`storage:link` does for `public/storage`. What an earlier build put at an
+included path is replaced, so a deleted asset does not linger. A project
+with a `public/` directory that is not included gets a reminder.
 
 An application on PostgreSQL or MySQL does not need the SQLite library in
 its bundle:
