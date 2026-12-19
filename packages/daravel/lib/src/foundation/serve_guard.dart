@@ -19,6 +19,11 @@ final class ServeGuard {
   /// The application guarded, set by [create] or by the caller.
   Application? app;
 
+  // At most one line a second when no engine reports it, as the engine
+  // limits its own.
+  final Stopwatch _sinceLogged = Stopwatch();
+  int _unlogged = 0;
+
   /// The zone; made on first use, in the zone that uses it.
   late final Zone zone = runZonedGuarded<Zone>(() => Zone.current, _report)!;
 
@@ -46,10 +51,21 @@ final class ServeGuard {
       return;
     }
     // No server running (a supervisor's probe, or one that has stopped):
-    // logged. A log handler that fails is not reported in turn.
+    // logged, at most one line a second. A log handler that fails is not
+    // reported in turn.
+    if (_sinceLogged.isRunning && _sinceLogged.elapsedMilliseconds < 1000) {
+      _unlogged++;
+      return;
+    }
+    _sinceLogged
+      ..reset()
+      ..start();
+    final unlogged = _unlogged;
+    _unlogged = 0;
     runZonedGuarded(() {
       app.logger.error(
-        'Uncaught error in the application',
+        'Uncaught error in the application'
+        '${unlogged == 0 ? '' : ' ($unlogged more since the last line)'}',
         error: error,
         stackTrace: stackTrace,
       );

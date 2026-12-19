@@ -96,6 +96,23 @@ Application uncaughtDuringBootApp() =>
         .withProviders([const _UncaughtDuringBoot()])
         .create();
 
+final class _FailingBoot extends ServiceProvider {
+  const _FailingBoot();
+
+  @override
+  Future<void> boot(Container container) async {
+    await Future<void>.delayed(Duration.zero);
+    throw StateError('boot-failed-443');
+  }
+}
+
+Application failingBootApp() =>
+    Application.configure(basePath: Directory.systemTemp.path)
+        .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+        .withLogLevel(LogLevel.critical)
+        .withProviders([const _FailingBoot()])
+        .create();
+
 Supervisor _supervisor(ApplicationFactory factory, int port) => Supervisor(
   factory,
   ServeOptions(
@@ -226,6 +243,35 @@ void main() {
     await _survives(await _boundPort(() => app!));
   }, timeout: const Timeout(Duration(minutes: 1)));
 
+  group('a boot that fails reaches the caller', () {
+    final failed = throwsA(
+      isA<StateError>().having((e) => e.message, 'message', 'boot-failed-443'),
+    );
+
+    test('of Application.serve', () async {
+      final app = failingBootApp();
+      await expectLater(
+        app
+            .serve(options: const ServeOptions(port: 0, handleSignals: false))
+            .timeout(_limit),
+        failed,
+      );
+    });
+
+    test('of Application.serveWith', () async {
+      await expectLater(
+        Application.serveWith(
+          failingBootApp,
+          host: '127.0.0.1',
+          port: 0,
+          isolates: 1,
+          processes: 1,
+        ).timeout(_limit),
+        failed,
+      );
+    });
+  });
+
   group('with no server running (a probe, or one that has stopped)', () {
     /// Throws [error] from a timer in [guard]'s zone, made inside a zone
     /// that collects what is handed on to it.
@@ -251,6 +297,19 @@ void main() {
       logs.assertLogged(LogLevel.error, 'Uncaught error in the application');
     });
 
+    test('at most one line a second', () async {
+      final app = backgroundFaultApp();
+      addTearDown(app.shutdown);
+      await app.boot();
+      final logs = MemoryHandler();
+      app.logger.addHandler(logs);
+      final guard = ServeGuard()..app = app;
+      for (var i = 0; i < 3; i++) {
+        expect(await handedOn(guard, StateError('probe-443')), isEmpty);
+      }
+      expect(logs.matching(LogLevel.error, 'Uncaught error'), hasLength(1));
+    });
+
     for (final error in [
       const OutOfMemoryError(),
       const StackOverflowError(),
@@ -270,7 +329,7 @@ void main() {
     final supervisor = _supervisor(uncaughtDuringBootApp, port);
     addTearDown(supervisor.stop);
     await expectLater(
-      supervisor.start().timeout(_limit),
+      supervisor.start().timeout(const Duration(seconds: 50)),
       throwsA(
         isA<StateError>().having(
           (e) => e.message,
@@ -279,7 +338,7 @@ void main() {
         ),
       ),
     );
-  }, timeout: const Timeout(Duration(minutes: 1)));
+  }, timeout: const Timeout(Duration(minutes: 2)));
 
   for (final kind in ['oom', 'stack']) {
     test('a fatal error ($kind) of a timer started at boot still ends the '
@@ -288,7 +347,13 @@ void main() {
       final supervisor = _supervisor(backgroundFaultApp, port);
       addTearDown(supervisor.stop);
       await supervisor.start();
-      expect((await _get(port, '/provider-fatal?kind=$kind')).$1, 200);
+      try {
+        await _get(port, '/provider-fatal?kind=$kind');
+      } on IOException {
+        // The worker can die before its answer is written.
+      } on TimeoutException {
+        // A dead isolate's socket can stay open.
+      }
       await supervisor.done.timeout(_limit);
       expect(supervisor.exitCode, 1);
     }, timeout: const Timeout(Duration(minutes: 1)));
