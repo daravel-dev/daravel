@@ -449,7 +449,17 @@ abstract base class Model implements JsonSerializable, Responsable {
 
   ModelQuery<Model> _query() => modelDefinition.query(db: _db);
 
+  // The key a model that exists finds its row by, as Laravel's
+  // getKeyForSaveQuery and getKeyForSelectQuery: the one it was read or
+  // last saved with, or its current key when it holds none. An unsaved
+  // change of the key is written by save(), never used to find the row.
+  Object? get _keyForQuery => _original[modelDefinition.primaryKey] ?? key;
+
   /// Inserts or updates the model. Returns `false` when an observer cancels.
+  ///
+  /// A model that [exists] updates the row it was read or last saved as,
+  /// as Laravel does: a key changed on the model is written to that row,
+  /// not used to pick another one.
   Future<bool> save() async {
     if (!await _fire(ModelEvent.saving)) {
       return false;
@@ -467,7 +477,7 @@ abstract base class Model implements JsonSerializable, Responsable {
         setAttr(modelDefinition.updatedAt, _now());
       }
       final changes = getDirty();
-      await _query().whereKey(key).builder.update(changes);
+      await _query().whereKey(_keyForQuery).builder.update(changes);
       _changes = changes;
       syncOriginal();
       await _fire(ModelEvent.updated);
@@ -542,7 +552,12 @@ abstract base class Model implements JsonSerializable, Responsable {
     return save();
   }
 
-  /// Deletes (soft deletes when configured).
+  /// Deletes (soft deletes when configured) the row the model was read or
+  /// last saved as, as Laravel does, whatever key it holds now.
+  ///
+  /// A soft delete writes `deleted_at` (and `updated_at` with timestamps)
+  /// and marks only those saved, as Laravel's `runSoftDelete`: other
+  /// unsaved changes stay dirty and are not written.
   Future<bool> delete() async {
     if (!exists) {
       return false;
@@ -555,21 +570,27 @@ abstract base class Model implements JsonSerializable, Responsable {
       if (modelDefinition.timestamps) {
         setAttr(modelDefinition.updatedAt, _now());
       }
-      await _query().withTrashed().whereKey(key).builder.update({
+      final written = {
         modelDefinition.deletedAt: _attributes[modelDefinition.deletedAt],
         if (modelDefinition.timestamps)
           modelDefinition.updatedAt: _attributes[modelDefinition.updatedAt],
-      });
-      syncOriginal();
+      };
+      await _query()
+          .withTrashed()
+          .whereKey(_keyForQuery)
+          .builder
+          .update(written);
+      _original = {..._original, ...written};
     } else {
-      await _query().whereKey(key).builder.delete();
+      await _query().whereKey(_keyForQuery).builder.delete();
       exists = false;
     }
     await _fire(ModelEvent.deleted);
     return true;
   }
 
-  /// Permanently deletes a soft-deletable model.
+  /// Permanently deletes a soft-deletable model: the row it was read or
+  /// last saved as.
   Future<bool> forceDelete() async {
     if (!exists) {
       return false;
@@ -577,7 +598,7 @@ abstract base class Model implements JsonSerializable, Responsable {
     if (!await _fire(ModelEvent.forceDeleting)) {
       return false;
     }
-    await _query().withTrashed().whereKey(key).builder.delete();
+    await _query().withTrashed().whereKey(_keyForQuery).builder.delete();
     exists = false;
     await _fire(ModelEvent.forceDeleted);
     return true;
@@ -602,8 +623,10 @@ abstract base class Model implements JsonSerializable, Responsable {
       modelDefinition.softDeletes &&
       _attributes[modelDefinition.deletedAt] != null;
 
-  /// Reloads attributes (and drops loaded relations) from the database.
+  /// Reloads attributes (and drops loaded relations) from the database:
+  /// the row the model was read or last saved as.
   Future<Model> refresh() async {
+    final key = _keyForQuery;
     final fresh = await _query().withTrashed().whereKey(key).first();
     if (fresh == null) {
       throw ModelNotFoundException(modelDefinition.morphClass, [key]);
@@ -615,8 +638,10 @@ abstract base class Model implements JsonSerializable, Responsable {
     return this;
   }
 
-  /// A fresh copy from the database (or `null` when gone).
-  Future<Model?> fresh() => _query().withTrashed().whereKey(key).first();
+  /// A fresh copy from the database (or `null` when gone) of the row the
+  /// model was read or last saved as.
+  Future<Model?> fresh() =>
+      _query().withTrashed().whereKey(_keyForQuery).first();
 
   /// Updates the `updated_at` timestamp.
   Future<bool> touch() async {
@@ -692,7 +717,7 @@ abstract base class Model implements JsonSerializable, Responsable {
     // The row as it was read or last saved, as Laravel's
     // getKeyForSaveQuery: neither [extra], an observer nor an unsaved
     // change of the key moves the write to another row.
-    final key = _original[primaryKey] ?? this.key;
+    final key = _keyForQuery;
     // Both maps are replaced, never changed in place, so these references
     // are the state to go back to; the attributes are copied.
     final originalBefore = _original;

@@ -508,6 +508,14 @@ listed types, where Laravel reads the distinct types from the table.
   scope name, so `withoutGlobalScope('SoftDeletingScope')` changes nothing,
   where Laravel's `withoutGlobalScope(SoftDeletingScope::class)` is
   `withTrashed()`: call `withTrashed()` instead.
+- A model that exists finds its row by the key it was read or last saved
+  with, as Laravel's `getKeyForSaveQuery()` and `getKeyForSelectQuery()`
+  do: `save()`, `delete()` (a soft delete too), `forceDelete()`,
+  `refresh()` and `fresh()` (a model that holds no such key goes by its
+  current one). A key changed on the model and not saved is written to
+  that row by `save()`; it never picks another row. A soft delete writes
+  `deleted_at` (and `updated_at` with timestamps) and marks only those
+  saved, as Laravel does: the model's other unsaved changes stay dirty.
 - Observers (`observers:`) receive `creating`, `created`, `updating`,
   `updated`, `saving`, `saved`, `deleting`, `deleted`, `restoring`,
   `restored` and the force-delete events; returning `false` from a `*ing`

@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/orm.md`.
-const String pageIdOrm = r'''<!-- source: orm.md sha256:2ab1d1d3091a -->
+const String pageIdOrm = r'''<!-- source: orm.md sha256:e0125587c8e7 -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -536,6 +536,16 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   `withoutGlobalScope('SoftDeletingScope')` tidak mengubah apa pun,
   sedangkan `withoutGlobalScope(SoftDeletingScope::class)` di Laravel sama
   dengan `withTrashed()`: panggil `withTrashed()`.
+- Model yang sudah ada mencari barisnya berdasarkan key saat model dibaca
+  atau terakhir disimpan, seperti `getKeyForSaveQuery()` dan
+  `getKeyForSelectQuery()` di Laravel: `save()`, `delete()` (termasuk soft
+  delete), `forceDelete()`, `refresh()`, dan `fresh()` (model yang tidak
+  menyimpan key tersebut memakai key yang sekarang). Key yang diubah pada
+  model dan belum disimpan ditulis ke baris itu oleh `save()`; key itu
+  tidak pernah dipakai untuk memilih baris lain. Soft delete menulis
+  `deleted_at` (dan `updated_at` bila timestamps aktif) dan hanya
+  menandai kolom itu tersimpan, seperti di Laravel: perubahan lain yang
+  belum disimpan tetap dirty.
 - Observer (`observers:`) menerima `creating`, `created`, `updating`,
   `updated`, `saving`, `saved`, `deleting`, `deleted`, `restoring`,
   `restored`, dan event force-delete; mengembalikan `false` dari hook
