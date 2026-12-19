@@ -48,20 +48,26 @@ void rememberLoadedMedia(Model owner, Media media) {
 
 /// The id of the row [media] was read or last saved as
 /// ([Model.keyForSaveQuery]): the row its delete removes. A [StateError]
-/// when that key is not a whole number (`23.0` is `23`), since the media's
-/// directory is named by it.
-int savedMediaId(Media media) {
-  final key = media.keyForSaveQuery;
+/// when that key is not a whole number (`23.0` is `23`) a double holds
+/// exactly, since the media's directory is named by it.
+int savedMediaId(Media media) =>
+    _wholeId(media.keyForSaveQuery) ??
+    (throw StateError(
+      'Media [${media.keyForSaveQuery}] is not saved with a whole number id: '
+      'its files cannot be found by it.',
+    ));
+
+int? _wholeId(Object? key) {
   if (key is int) {
     return key;
   }
-  if (key is double && key.isFinite && key == key.truncateToDouble()) {
+  // Beyond 2^53 a double no longer holds every whole number.
+  if (key is double &&
+      key.abs() <= 9007199254740992 &&
+      key == key.truncateToDouble()) {
     return key.toInt();
   }
-  throw StateError(
-    'Media [$key] is not saved with a whole number id: its files cannot be '
-    'found by it.',
-  );
+  return null;
 }
 
 /// Takes the media [ids] (of the rows they were read as) out of [owner]'s
@@ -73,7 +79,9 @@ void forgetLoadedMedia(Model owner, Set<int> ids) {
       mediaRelationName,
       ModelCollection<Media>([
         for (final item in loaded)
-          if (!ids.contains(savedMediaId(item))) item,
+          // A media saved with an id that is not a whole number is no row
+          // [ids] names: kept, as it was not deleted by it.
+          if (!ids.contains(_wholeId(item.keyForSaveQuery))) item,
       ]),
     );
   }

@@ -219,10 +219,10 @@ Future<Map<String, Object?>> attributeValuesToBeLogged(
     };
   }
   if (events.contains('deleted') && event == 'deleted') {
-    // A model that no longer exists logs what it holds, but its key is the
-    // one its row was deleted by, as `subject_id` is.
+    // What the model holds is logged (read again if it still exists), but
+    // its key is the one its row was deleted by, as `subject_id` is.
     final primaryKey = model.modelDefinition.primaryKey;
-    if (!model.exists && attributes.containsKey(primaryKey)) {
+    if (attributes.containsKey(primaryKey)) {
       attributes = {...attributes, primaryKey: model.keyForSaveQuery};
     }
     return {'old': attributes};

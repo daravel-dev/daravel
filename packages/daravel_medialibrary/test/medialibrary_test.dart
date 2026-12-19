@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel_medialibrary/src/loaded_media.dart';
 import 'package:daravel_medialibrary/commands.dart';
 import 'package:daravel_medialibrary/daravel_medialibrary.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
@@ -469,6 +470,15 @@ void main() {
       final four = await post
           .addMediaFromBytes(jpeg(20, 20), fileName: 'four.jpg')
           .toMediaCollection();
+      // A loaded media saved as text: forgetting the deleted ones skips it.
+      final held = loadedMedia(post)!;
+      final odd = (await post.media().get()).first;
+      post.setRelation('media', ModelCollection<Media>([odd]));
+      odd.setAttr('id', '${odd.id}');
+      await odd.save();
+      forgetLoadedMedia(post, {four.id});
+      expect(loadedMedia(post), [odd]);
+      post.setRelation('media', ModelCollection<Media>(held));
       expect(four.id, three.id + 1);
       expect((await post.getMedia()).length, 2);
       await post.clearMediaCollection();
@@ -504,7 +514,7 @@ void main() {
           .addMediaFromBytes(jpeg(20, 20), fileName: 'two.jpg')
           .toMediaCollection();
       folder('invoices').createSync(recursive: true);
-      for (final id in <Object>['invoices', second.id + 0.5]) {
+      for (final id in <Object>['invoices', second.id + 0.5, 1e20]) {
         final ghost = await post
             .addMediaFromBytes(jpeg(20, 20), fileName: 'ghost.jpg')
             .toMediaCollection();

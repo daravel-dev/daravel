@@ -39,6 +39,19 @@ final class Memo extends Model {
   ModelDefinition<Memo> get modelDefinition => Memo.definition;
 }
 
+/// The notes table named with its schema.
+final class SchemaNote extends Model {
+  static final ModelDefinition<SchemaNote> definition =
+      ModelDefinition<SchemaNote>(
+        table: 'main.notes',
+        factory: SchemaNote.new,
+        guarded: [],
+      );
+
+  @override
+  ModelDefinition<SchemaNote> get modelDefinition => SchemaNote.definition;
+}
+
 /// Soft deletes without timestamps.
 final class Jot extends Model {
   static final ModelDefinition<Jot> definition = ModelDefinition<Jot>(
@@ -328,6 +341,26 @@ void main() {
       expect((await row('notes', first.key!))!['hits'], 0);
     },
   );
+
+  test('increment() of a model whose table has its schema refuses the key '
+      'with or without it', () async {
+    final first = await notes().create({'title': 'first'});
+    final model = (await SchemaNote.definition.query(db: db).find(first.key!))!;
+    for (final name in [
+      'id',
+      'notes.id',
+      'main.notes.id',
+      ' main . notes.id',
+    ]) {
+      await expectLater(
+        model.increment('hits', 1, {name: 99}),
+        throwsA(isA<ArgumentError>()),
+        reason: name,
+      );
+    }
+    expect(await model.increment('hits', 1, {'title': 'x'}), 1);
+    expect((await row('notes', first.key!))!['hits'], 1);
+  });
 
   test('increment() takes the columns that only look like the key', () async {
     final first = await notes().create({'title': 'first'});

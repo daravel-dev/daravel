@@ -53,6 +53,24 @@ final class Assessment extends Model with LogsActivity {
 }
 
 /// Every attribute but the secret, soft deletes, a custom description.
+/// Soft deletes, and logs every column, its key included.
+final class LoggedPost extends Model with LogsActivity {
+  static final ModelDefinition<LoggedPost> definition =
+      ModelDefinition<LoggedPost>(
+        table: 'posts',
+        factory: LoggedPost.new,
+        fillable: ['title'],
+        softDeletes: true,
+        observers: [ActivityLogObserver<LoggedPost>()],
+      );
+
+  @override
+  ModelDefinition<LoggedPost> get modelDefinition => LoggedPost.definition;
+
+  @override
+  LogOptions get activitylogOptions => LogOptions.defaults().logAll();
+}
+
 final class Post extends Model with LogsActivity {
   static final ModelDefinition<Post> definition = ModelDefinition<Post>(
     table: 'posts',
@@ -415,6 +433,29 @@ void activitylogTests({String? databaseUrl}) {
       final deleted = (await activities()).last;
       expect(deleted.event, 'deleted');
       expect(deleted.getAttr<Object?>('subject_id'), firstKey);
+    });
+  });
+
+  test('a soft delete of a model whose key was changed logs, in old, the key '
+      'it was deleted by', () async {
+    final app = await migrated();
+    await app.run(() async {
+      final first = await LoggedPost.definition.query().create({
+        'title': 'First',
+      });
+      final second = await LoggedPost.definition.query().create({
+        'title': 'Second',
+      });
+      final firstKey = first.key;
+      first.setAttr('id', second.key);
+      await first.delete();
+      final deleted = (await activities()).last;
+      expect(deleted.event, 'deleted');
+      expect(deleted.getAttr<Object?>('subject_id'), firstKey);
+      expect(
+        (deleted.properties['old']! as Map<String, Object?>)['id'],
+        firstKey,
+      );
     });
   });
 
