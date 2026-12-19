@@ -10,11 +10,12 @@ findings of `dartisan lint` appear as you type, in VS Code, Android Studio
 and IntelliJ, and in `dart analyze`.
 
 Enable it in the project's `analysis_options.yaml` (the top-level
-`plugins:` section, Dart 3.10 and later), then restart the analysis server:
+`plugins:` section; the package needs Dart 3.14 or later), then restart the
+analysis server:
 
 ```yaml
 plugins:
-  daravel_lints_plugin: ^1.27.0
+  daravel_lints_plugin: ^1.28.0
 ```
 
 The rules `dartisan lint` runs by default are on. The opt-in rules
@@ -24,7 +25,7 @@ are turned on by name:
 ```yaml
 plugins:
   daravel_lints_plugin:
-    version: ^1.27.0
+    version: ^1.28.0
     diagnostics:
       prefer_sql_identifier: true
       string_column_name: true

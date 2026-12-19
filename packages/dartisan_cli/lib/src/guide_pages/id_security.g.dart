@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/security.md`.
 const String pageIdSecurity =
-    r'''<!-- source: security.md sha256:3ac57b1f6826 -->
+    r'''<!-- source: security.md sha256:d0fedba0d8fe -->
 # Keamanan Sistem (Security Guide)
 
 Pelaporan kerentanan keamanan secara privat dijelaskan pada berkas
@@ -22,10 +22,10 @@ Daravel dirancang dengan arsitektur **Secure-by-Default** dan prinsip *defense-i
 | 3 | **CORS Lockdown** | Menolak seluruh origin liar secara default; wildcard `*` dengan kredensial ditolak keras | `CorsMiddleware` |
 | 4 | **Header Keamanan HTTP** | Memasang `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `X-Frame-Options: DENY` (hanya untuk HTML), HSTS pada HTTPS, serta [Content-Security-Policy](#content-security-policy) dengan nonce per request bila dikonfigurasi | `SecurityHeadersMiddleware` |
 | 5 | **Isolasi Header Bersih (v1.4.1)** | Menghapus default header `dart:io` dan mengganti nilai per-request agar tidak terjadi akumulasi header berulang | `ServerEngine`, `Response` |
-| 6 | **Pencegahan Abuse & Brute Force** | Starter template membatasi login (5x/menit per email + IP) dan register (5x/menit per IP) | `bootstrap/app.dart` |
+| 6 | **Pencegahan Abuse & Brute Force** | Starter template membatasi login (5x/menit per email huruf kecil + IP) dan register (5x/menit per IP) | `bootstrap/app.dart` |
 | 7 | **Sanitasi Log Audit** | Redaksi otomatis pada password, token, dan data rahasia; request body tidak pernah dicatat mentah ke stdout | `Logger` |
 | 8 | **Proteksi File Upload** | Tipe MIME dibaca dari *magic bytes* konten asli (bukan ekstensi file), blokir file PHP, batasan ukuran, dan pembersihan file temporer | `detectMimeType`, `normalizeDiskPath` |
-| 9 | **Pencegahan User Enumeration** | Pesan error autentikasi generik; akun yang tidak ditemukan tetap memicu kalkulasi hash tiruan (*dummy hash*) | `HashManager.equalizeLoginTiming` |
+| 9 | **Pencegahan User Enumeration** | Pesan error autentikasi generik; satu pemeriksaan password per login yang gagal, terhadap hash tersimpan bila akun punya hash yang bisa diperiksa dan selain itu terhadap hash tiruan (*dummy hash*) dengan driver dan cost yang dikonfigurasi | `HashManager.checkLogin`, `equalizeLoginTiming` |
 | 10 | **Audit Kesiapan Produksi** | Perintah `dartisan doctor --production` memeriksa konfigurasi sebelum aplikasi dirilis | `dartisan_cli` |
 
 ```mermaid
@@ -51,17 +51,25 @@ String get ip => _forwardedIp ?? remoteAddress;
 ```
 Agar aplikasi mengenali IP klien asli melalui proxy yang sah, pasang `TrustProxiesMiddleware` dengan daftar blok IP subnet yang terpercaya:
 
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#security-trust-proxies -->
 ```dart
 // bootstrap/app.dart
 middleware.use([
-  TrustProxiesMiddleware(proxies: [
-    '10.0.0.0/8',
-    '172.16.0.0/12',
-    '192.168.0.0/16',
-  ]),
+  TrustProxiesMiddleware(
+    proxies: ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'],
+  ),
 ]);
 ```
-Setiap request yang datang di luar daftar `proxies` terpercaya akan diabaikan header `X-Forwarded-*`-nya, menjaga akurasi kuota *rate limiter* dan catatan audit.
+<!-- /include -->
+Request dari alamat di luar `proxies` tetap membawa header `X-Forwarded-*`-nya, tetapi header itu diabaikan: `request.ip`, skema, dan host tetap milik koneksinya, sehingga kuota *rate limiter* dan catatan audit tetap akurat.
+
+Pemeriksaan yang sama menentukan apakah request id dari proxy diambil: dengan `REQUEST_ID_TRUST_HEADER` diisi, hanya id dari peer tepercaya di header itu yang menggantikan id server, dan hanya 8 sampai 128 karakter `A-Za-z0-9._-` ([Operasional](operations.md#request-id-dan-trace-context)).
+
+---
+
+## Framing Request
+
+Sejak 1.29, engine bawaan `dart:io` menolak dengan `400` request yang framing body-nya ambigu, lalu menutup koneksinya: request yang membawa `Transfer-Encoding: chunked` bersama `Content-Length`, atau yang menyebut `chunked` lebih dari sekali, sebagaimana diizinkan RFC 9112. Untuk transfer coding yang tidak diakhiri `chunked`, `dart:io` sudah menutup koneksinya tanpa respons.
 
 ---
 
@@ -84,11 +92,12 @@ Anda memberikannya. Dengan `contentSecurityPolicy:`, middleware ini
 menambahkan header tersebut pada respons HTML (jawaban JSON tidak
 memerlukannya), dan mempertahankan policy yang sudah di-set oleh handler:
 
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#security-csp -->
 ```dart
 // bootstrap/app.dart
 final csp = Csp()
   ..defaultSrc(['self'])
-  ..scriptSrc(['self', Csp.nonce])          // 'nonce-...' dari request
+  ..scriptSrc(['self', Csp.nonce]) // the request's 'nonce-...'
   ..styleSrc(['self', 'unsafe-inline'])
   ..imgSrc(['self', 'data:'])
   ..connectSrc(['self'])
@@ -98,6 +107,7 @@ final csp = Csp()
 
 middleware.use([SecurityHeadersMiddleware(contentSecurityPolicy: csp)]);
 ```
+<!-- /include -->
 
 Builder ini memberi tanda kutip pada keyword (`self` dikirim sebagai
 `'self'`, begitu pula `none`, `unsafe-inline`, `strict-dynamic`,
@@ -119,11 +129,15 @@ tersebut, sehingga setiap halaman mendapat nonce baru. Pasang nonce ini pada
 script dan style inline yang Anda tulis, dan keduanya akan berjalan tanpa
 `'unsafe-inline'`:
 
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#security-nonce -->
 ```dart
-router.get('/', (request) => Response.html(
-  '<script nonce="${request.cspNonce}">start()</script>',
-));
+router.get(
+  '/',
+  (request) =>
+      Response.html('<script nonce="${request.cspNonce}">start()</script>'),
+);
 ```
+<!-- /include -->
 
 **`form-action` dan redirect.** Chrome juga menerapkan `form-action` pada
 redirect yang mengikuti `POST` sebuah form. Form yang jawabannya me-redirect
@@ -138,10 +152,10 @@ tercantum di `form-action`, meskipun form itu sendiri mengirim ke situs Anda.
 Class `Encrypter` di Daravel menggunakan skema **Encrypt-then-MAC** (`AES-256-CBC` + `HMAC-SHA256`) atau `AES-256-GCM` dengan authentication tag 128-bit:
 * Komparasi MAC menggunakan fungsi **`constantTimeEquals(expected, actual)`** guna memitigasi serangan berbasis perbedaan waktu eksekusi (*timing attack*).
 * IV dan Nonce dibuat menggunakan **`Random.secure()`** (CSPRNG tingkat OS).
-* Mendukung rotasi kunci tanpa *downtime* melalui variabel `APP_PREVIOUS_KEYS`.
+* Mendukung rotasi kunci tanpa *downtime* melalui variabel `APP_PREVIOUS_KEYS`: kunci-kunci itu tetap mendekripsi dan memverifikasi signed URL, tetapi tidak pernah mengenkripsi atau menandatangani. Kunci-kunci itu tidak memverifikasi JWT: guard JWT hanya membaca `JWT_PREVIOUS_SECRETS`, sehingga kunci lama memverifikasi token hanya bila dicantumkan juga di sana ([Autentikasi](auth.md#merotasi-secret-hs256)).
 
 ### Dummy Hash Timing Equalizer
-Jika pengguna mencoba login dengan email yang tidak terdaftar, Daravel tetap menjalankan kalkulasi hash `bcrypt` tiruan. Hal ini memastikan waktu pemrosesan antara email yang ada dan yang tidak ada tetap sama (variasi di bawah 15 ms), mencegah penyerang melakukan *user enumeration*.
+Login yang gagal lewat `ModelUserProvider` memakan satu pemeriksaan password. Pemeriksaan berjalan terhadap hash tersimpan akun bila akun punya hash yang bisa diperiksa, dan selain itu terhadap hash tiruan dengan driver dan cost yang dikonfigurasi. Biaya sebuah pemeriksaan mengikuti parameter hash yang diperiksa: akun yang hash tersimpannya dibuat dengan parameter lain daripada yang dikonfigurasi dijawab dalam waktu yang berbeda, sampai login yang berhasil meng-hash ulang password-nya. Provider yang bukan `ModelUserProvider` menentukan sendiri biaya pemeriksaannya.
 
 ---
 

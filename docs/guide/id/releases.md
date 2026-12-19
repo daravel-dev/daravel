@@ -1,17 +1,33 @@
-<!-- source: releases.md sha256:a8f0235201b4 -->
+<!-- source: releases.md sha256:4cf75f94b2d0 -->
 # Rilis dan versioning
 
-Daravel `1.x` adalah lini rilis stabil. Kedua belas paket (`daravel`,
-`dartisan_cli`, `daravel_test`, `daravel_lints`, `daravel_mysql`,
-`daravel_sqlite`, `daravel_postgres`, dan sejak 1.12.0 `daravel_redis`,
-`daravel_permission`, serta `daravel_teorion`, dan sejak 1.13.0
-`daravel_livekit` serta `daravel_google`) dirilis bersama dengan satu
-versi,
+Daravel `1.x` adalah lini rilis stabil. Paket-paketnya (didaftar
+di awal
+[changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md))
+dirilis bersama dengan satu versi,
 dipublikasikan di [pub.dev](https://pub.dev/packages/daravel) oleh publisher
 terverifikasi `framework.daravel.dev`.
 
 | Versi | Sorotan |
 | :-- | :-- |
+| `1.29.1` | Timer provider yang melempar error setelah boot tidak lagi mengakhiri worker; paket yang di-pin ke versi eksak tetap di-pin oleh dartisan upgrade; catatan panduan tentang queue yang diambil embedded queue worker dan mcp:serve di Windows |
+| `1.29.0` | Daravel 1.29.0. Load shedding aktif secara default di produksi, stop yang menunggu request yang sedang berjalan dan menghentikan embedded worker dalam satu SHUTDOWN_TIMEOUT, batas handler per worker saat pool database sibuk, group middleware api dan web di route file-nya, mode maintenance di cache store bersama, W3C Trace Context, upload langsung ke S3 di media library, dan EdDSA lewat libcrypto di Linux |
+| `1.29.0-rc.4` | Kandidat rilis keempat 1.29.0. Route web yang menjalankan middleware grup web sendiri kembali memilih per grup route, embedded worker berhenti dalam satu SHUTDOWN_TIMEOUT, sinyal stop saat start tidak menyisakan server yang melayani, dartisan upgrade mengatur semua paket Daravel dan menyebut apa yang perlu dicek |
+| `1.29.0-rc.3` | Kandidat rilis ketiga 1.29.0. Tiap worker menentukan batas handler-nya sendiri selama handler-nya mengantre untuk pool database yang sibuk (HTTP_MAX_CONCURRENCY bernilai auto bila tidak diatur), /metrics menampilkan batas itu dan request yang mengantre, paginateJson mengembalikan satu halaman kolom sebagai JSON |
+| `1.29.0-rc.2` | Kandidat rilis kedua 1.29.0. Graceful shutdown menunggu request yang sedang berjalan, batas header diterapkan dengan lebih dari satu isolate, HTTP_MAX_CONCURRENCY membatasi request yang ditangani satu worker sekaligus |
+| `1.29.0-rc.1` | Kandidat rilis 1.29.0. Load shedding aktif secara default di produksi, group middleware web dan api di setiap route file-nya, mode maintenance di cache store bersama, W3C Trace Context, upload langsung ke S3 dan temporary URL di media library, client MySQL dan MariaDB disertakan di dalam daravel_mysql, response daravel_teobiefy terkompresi Zstandard, token EdDSA ditandatangani dan diverifikasi oleh libcrypto sistem di Linux, dan perbaikan keamanan untuk secret JWT HS256 yang seluruhnya byte nol |
+| `1.28.2` | Perbaikan keamanan: media library menolak file yang nama dan isinya tidak sepakat sebagai halaman atau XML, misalnya gambar bernama .html |
+| `1.28.1` | Start dengan beberapa isolate yang gagal sebagian kini menghentikan worker yang sudah berjalan; dartisan new menulis proyek yang lolos langkah format CI-nya sendiri dan menyimpan pustaka SQLite CI; client:flutter memvalidasi field file sebagai file |
+| `1.28.0` | Kolom, relasi, form request, dan token middleware bertipe, semua rule validasi Laravel 13, Dart 3.14 atau lebih baru, paket baru daravel_horizon, daravel_reverb, daravel_reverb_client, daravel_mcp, dan daravel_lints_plugin, serta perbaikan keamanan untuk TLS database, SQL berisi beberapa statement, JWT tanpa exp, konversi gambar, key rate limit, dan daftar perintah yang diizinkan untuk run_command MCP di produksi |
+| `1.27.15` | Lock Redis yang SET-nya belum dijalankan server yang macet saat timeout perintah tiba tidak lagi dibiarkan terpegang; dartisan menulis import sebuah registry seperti tata letak dart format dan, di dalam region import, dalam urutan directives_ordering |
+| `1.27.14` | Client yang putus di tengah body, angka tanpa nilai integer, dan byte bukan UTF-8 tidak lagi menjadi error server |
+| `1.27.13` | Cast tanggal menulis string tanggal dalam format kolom; QueryException tetap membawa stack trace saat driver tidak memberinya |
+| `1.27.12` | Perbaikan: setiap guard menyimpan token yang dipakainya mengautentikasi request dan hanya menjawab dari token itu, juga pada request yang diautentikasi guard lain; guard yang diberi user lain melupakan token user sebelumnya; peringatan untuk guard yang didaftarkan dengan nama lain atau dengan nama yang sudah dipakai |
+| `1.27.11` | Perbaikan: withoutMiddleware hanya melepas entri yang disebutnya, alias berparameter tidak lagi membawa serta semua middleware sekelasnya; peringatan, saat pool dibuka dan di dartisan doctor, untuk session MySQL atau MariaDB yang mengikuti server dan bukan UTC |
+| `1.27.10` | Perbaikan: global scope model dan batasan soft delete berlaku untuk query yang kondisinya memakai OR, dikelompokkan seperti callScope Laravel; trash flag berlaku untuk seluruh query; chunkById dan cursorPaginate mengelompokkan kondisi OR sebelum batasnya |
+| `1.27.9` | Perbaikan: server HTTP tetap melayani saat respons tidak dapat ditulis utuh atau galat tidak sampai ke request mana pun, dan mencatat serta menghitung keduanya; hanya baris request yang persis berbunyi HEAD yang menjadi request HEAD |
+| `1.27.8` | Perbaikan: BodyLimitsMiddleware hanya menurunkan HTTP_MAX_BODY dan bodyLimit rute yang memutuskan; distinct:strict dan distinct:ignore_case dibaca dan membandingkan seperti Laravel; tiap tugas terjadwal berjalan di scope sendiri; job gagal dicari lewat uuid tanpa mencocokkan kolom id; timer queue delay berhenti saat server menganggur |
+| `1.27.7` | Perbaikan: validated() mempertahankan bentuk masukan, indeks list kanonik dan key kosong di validator; distinct membandingkan semua yang cocok dengan polanya; ability token gagal tertutup dan JWT diverifikasi sebelum dicabut; kegagalan membuka koneksi database sampai ke setiap request yang menunggu; log menyamarkan setiap map dan iterable, galat readiness tidak masuk body; jumlah variabel query dan form dibatasi |
 | `1.27.6` | Perbaikan: referensi sel xlsx dibatasi sampai XFD dan ditulis di kolomnya; notifikasi Midtrans dikonfirmasi lewat API status, jumlah dan mata uang dibandingkan, pengenal dibatasi; upgrade WebSocket yang ditolak dijawab lewat siklus respons biasa; method override form membaca badan hanya bila ada route yang cocok |
 | `1.27.5` | Perbaikan keamanan: pesan WebSocket dibatasi sebagai satu kesatuan dan bingkai kontrol dibatasi lajunya per koneksi; Encrypter memeriksa tipe kolom payload; RedisEventStream membaca Last-Event-ID dengan aman; mass assignment mencocokkan kolom guarded seperti Laravel |
 | `1.27.4` | Perbaikan keamanan: mail Markdown dan alamat mail dibaca dalam satu lintasan; aturan validasi numerik dalam waktu linear |

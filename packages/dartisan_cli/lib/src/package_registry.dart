@@ -17,6 +17,7 @@ final class PackageManifest {
     this.migrations = const [],
     this.commands,
     this.env = const [],
+    this.envSet = const [],
     this.next = const [],
     this.delegate,
     this.dev = false,
@@ -49,6 +50,11 @@ final class PackageManifest {
 
   /// `.env` lines documented in `.env.example`; secrets stay empty.
   final List<String> env;
+
+  /// `.env` lines written into `.env.example` as settings, not comments,
+  /// above [env]: values an application should state rather than leave
+  /// to the package's default (`PERMISSION_GUARD=web`).
+  final List<String> envSet;
 
   /// What to do after installing.
   final List<String> next;
@@ -146,7 +152,10 @@ const List<PackageManifest> officialPackages = [
     ],
     next: [
       'dartisan migrate   # creates the sessions table (SESSION_DRIVER=database)',
-      "router.group((r) {...}, middleware: ['web'])",
+      'withRouting(web:) without webMiddleware runs the web group '
+          '(session, CSRF) on its routes, unless a web route runs a '
+          'middleware of the group itself (see the upgrade guide); '
+          'webMiddleware names what they run instead',
       "request.session.put('key', value); request.session.token",
     ],
   ),
@@ -159,8 +168,8 @@ const List<PackageManifest> officialPackages = [
     registration: ['.withPermissions()'],
     migrations: ['CreatePermissionTables'],
     commands: 'permissionCommands',
+    envSet: ['PERMISSION_GUARD=web'],
     env: [
-      'PERMISSION_GUARD=web',
       'PERMISSION_CACHE_TTL=5m',
       'PERMISSION_WILDCARD=false',
       'PERMISSION_SUPER_ADMIN_ROLE=',
@@ -265,6 +274,7 @@ const List<PackageManifest> officialPackages = [
       'HORIZON_PATH=/horizon',
       'HORIZON_HEARTBEAT_MS=1000',
       'HORIZON_KILL_GRACE=10',
+      'HORIZON_SHUTDOWN_TIMEOUT=30',
       'HORIZON_IDLE_TX_TIMEOUT=',
     ],
     next: [
@@ -384,6 +394,28 @@ const List<PackageManifest> officialPackages = [
     next: [
       'dartisan make:query-filter Post',
       'Register the filters: .withQueryFilters({Post: PostQueryFilter.new})',
+    ],
+  ),
+  PackageManifest(
+    package: 'daravel_mcp',
+    title: 'MCP servers',
+    category: 'API',
+    description:
+        "Model Context Protocol servers (laravel/mcp): tools validated by "
+        'rules, resources and prompts over Streamable HTTP and stdio',
+    aliases: ['mcp', 'laravel-mcp', 'model-context-protocol', 'ai-tools'],
+    registration: ['.withMcp()'],
+    commands: 'mcpAppCommands',
+    env: [
+      'MCP_ALLOWED_ORIGINS=',
+      'MCP_SESSION_STORE=process',
+      'MCP_SESSION_TTL=2h',
+    ],
+    next: [
+      'final shop = McpServerDefinition(name: \'shop\', tools: [...]); '
+          'list it in .withMcp(servers: [shop])',
+      "router.mcp('/mcp', server: shop).middleware(['auth:token'])",
+      'dartisan mcp:app shop   # the same server over stdio',
     ],
   ),
   PackageManifest(

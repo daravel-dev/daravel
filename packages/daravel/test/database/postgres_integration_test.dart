@@ -7,6 +7,29 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+/// Counts the waits it is told of, as the handler limit does.
+final class _Waits implements ConnectionWaits {
+  final List<int> asked = [];
+  final Set<Object> pools = Set.identity();
+  int open = 0;
+  int given = 0;
+
+  @override
+  void Function({required bool connected}) begin(Object pool, int connections) {
+    pools.add(pool);
+    asked.add(connections);
+    open++;
+    var waits = true;
+    return ({required connected}) {
+      if (waits) {
+        waits = false;
+        open--;
+        given += connected ? 1 : 0;
+      }
+    };
+  }
+}
+
 /// Runs only when `DARAVEL_TEST_PG` is set, e.g.
 /// `DARAVEL_TEST_PG=postgres://daravel:secret@127.0.0.1:5432/daravel_test`.
 /// CI provides a PostgreSQL service container; locally start one with
@@ -26,6 +49,83 @@ void main() {
   final userInfo = uri.userInfo.split(':');
 
   late DatabaseManager db;
+
+  test('a query and a transaction say that they wait for a connection, '
+      'until they have it or give up', () async {
+    final pooled = DatabaseManager(
+      DatabaseConfig(
+        defaultConnection: 'pgsql',
+        connections: {
+          'pgsql': ConnectionConfig(
+            driver: 'pgsql',
+            database: uri.path.replaceFirst('/', ''),
+            host: uri.host,
+            port: uri.port,
+            username: userInfo.first,
+            password: userInfo[1],
+            options: const {
+              'pool': 1,
+              'connect_timeout': 2,
+              'sslmode': 'disable',
+            },
+          ),
+        },
+      ),
+    );
+    addTearDown(pooled.closeAll);
+    await pooled.select('SELECT 1 AS one');
+    final holding = Completer<void>();
+    final release = Completer<void>();
+    final held = pooled.transaction(() async {
+      holding.complete();
+      await release.future;
+    });
+    await holding.future;
+    final waits = _Waits();
+    final (query, transaction, inTransaction) = ConnectionWaits.run(
+      waits,
+      () => (
+        pooled.select('SELECT 1 AS one'),
+        pooled.transaction(() async => waits.open),
+        pooled.transaction(() async {
+          await pooled.select('SELECT 2 AS two');
+          return waits.asked.length;
+        }),
+      ),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(waits.asked, [1, 1, 1], reason: 'the size of the pool, each time');
+    expect(waits.open, 3);
+    release.complete();
+    await held;
+    await query;
+    expect(await transaction, 1, reason: 'the third still waited');
+    expect(await inTransaction, 3, reason: 'inside, nothing is asked for');
+    expect(waits.open, 0);
+    expect(waits.given, 3);
+    expect(waits.pools, hasLength(1), reason: 'one pool, asked three times');
+
+    // A pool that gives none in time: the wait is over all the same.
+    final again = Completer<void>();
+    final keep = Completer<void>();
+    final kept = pooled.transaction(() async {
+      again.complete();
+      await keep.future;
+    });
+    await again.future;
+    final tooLate = ConnectionWaits.run(
+      waits,
+      () => [pooled.select('SELECT 1 AS one'), pooled.transaction(() async {})],
+    );
+    for (final late in tooLate) {
+      await expectLater(late, throwsA(isA<PoolExhaustedException>()));
+    }
+    expect(waits.asked, hasLength(5));
+    expect(waits.open, 0);
+    expect(waits.given, 3, reason: 'no connection came of these');
+    keep.complete();
+    await kept;
+  });
 
   test('a transaction reports its wait for a connection', () async {
     final uri = Uri.parse(url);

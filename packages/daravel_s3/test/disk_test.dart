@@ -196,6 +196,94 @@ void main() {
       expect(s3.objects['data.unknownext']!.type, 'application/octet-stream');
     });
 
+    test('a write with DiskWriteOptions stores their content type', () async {
+      const png = DiskWriteOptions(contentType: 'image/png');
+      final public = S3Disk(
+        's3',
+        disk.client,
+        partSize: 1024,
+        visibility: 'public',
+      );
+      expect(public.storesWriteOptions, isTrue);
+      await public.putWithOptions('y.html', [1, 2, 3], png);
+      await public.putStreamWithOptions('s.html', Stream.value([1]), png);
+      await public.putStreamWithOptions(
+        'm.html',
+        Stream.fromIterable([List.filled(1500, 1), List.filled(1500, 2)]),
+        png,
+      );
+      expect(s3.log.where((l) => l.contains('?uploads')), hasLength(1));
+      // No content type in the options: the extension's, as put.
+      await public.putWithOptions('n.html', 'x', const DiskWriteOptions());
+      for (final path in ['y.html', 's.html', 'm.html']) {
+        expect(s3.objects[path]!.type, 'image/png', reason: path);
+        expect(s3.acls[path], 'public-read', reason: path);
+      }
+      expect(s3.objects['n.html']!.type, 'text/html');
+      // Through the extension on Disk, as the media library calls it.
+      final Disk any = public;
+      await any.putWithOptions('z.html', [1], png);
+      expect(s3.objects['z.html']!.type, 'image/png');
+    });
+
+    test('copy keeps the source\'s content type; copyWithOptions replaces '
+        'it, keeping the disk\'s ACL', () async {
+      final public = S3Disk('s3', disk.client, visibility: 'public');
+      await disk.put('staged.bin', [1, 2, 3]);
+      expect(s3.objects['staged.bin']!.type, 'application/octet-stream');
+      expect(s3.acls['staged.bin'], isNull);
+
+      await public.copy('staged.bin', 'plain.png');
+      expect(s3.objects['plain.png']!.type, 'application/octet-stream');
+      expect(s3.acls['plain.png'], 'public-read');
+
+      s3.log.clear();
+      await public.copyWithOptions(
+        'staged.bin',
+        'typed.html',
+        const DiskWriteOptions(contentType: 'image/png'),
+      );
+      expect(s3.log, ['PUT /bucket/typed.html']);
+      expect(s3.objects['typed.html']!.type, 'image/png');
+      expect(s3.objects['typed.html']!.bytes, [1, 2, 3]);
+      expect(s3.acls['typed.html'], 'public-read');
+      expect(s3.objects['staged.bin']!.type, 'application/octet-stream');
+
+      // Without a content type: a plain copy.
+      await public.copyWithOptions(
+        'staged.bin',
+        'kept.png',
+        const DiskWriteOptions(),
+      );
+      expect(s3.objects['kept.png']!.type, 'application/octet-stream');
+
+      // Onto itself: the object's type changes in place.
+      await public.copyWithOptions(
+        'kept.png',
+        'kept.png',
+        const DiskWriteOptions(contentType: 'image/png'),
+      );
+      expect(s3.objects['kept.png']!.type, 'image/png');
+      expect(s3.objects['kept.png']!.bytes, [1, 2, 3]);
+
+      await expectLater(
+        public.copyWithOptions(
+          'missing.png',
+          'x.png',
+          const DiskWriteOptions(contentType: 'image/png'),
+        ),
+        throwsA(isA<StorageException>()),
+      );
+      await expectLater(
+        public.copyWithOptions(
+          'missing.png',
+          'missing.png',
+          const DiskWriteOptions(contentType: 'image/png'),
+        ),
+        throwsA(isA<StorageException>()),
+      );
+    });
+
     test('a small stream is one PUT, a large one a multipart upload', () async {
       final small = S3Disk('s3', disk.client, partSize: 1024);
       await small.putStream('small.bin', Stream.value(List.filled(1000, 7)));
@@ -493,7 +581,73 @@ void main() {
           throwsArgumentError,
         );
       });
+
+      test('visibility overrides the disk\'s for the uploaded file', () async {
+        final public = S3Disk('s3', disk.client, visibility: 'public');
+        expect(
+          public.temporaryUploadForm('a', expiration: soon()).fields['acl'],
+          'public-read',
+        );
+        final private = public.temporaryUploadForm(
+          'staged/a.bin',
+          expiration: soon(),
+          visibility: 'private',
+        );
+        expect(private.fields, isNot(contains('acl')));
+        final response = await postForm(private.url, private.fields, [1]);
+        expect(response.status, 204, reason: response.body);
+        // An acl the policy does not name is refused.
+        final withAcl = await postForm(
+          private.url,
+          {...private.fields, 'acl': 'public-read'},
+          [1],
+        );
+        expect(withAcl.status, 403);
+        expect(
+          disk
+              .temporaryUploadForm(
+                'a',
+                expiration: soon(),
+                visibility: 'public',
+              )
+              .fields['acl'],
+          'public-read',
+        );
+      });
     });
+
+    test(
+      'provides temporary URLs and uploads through the core interfaces',
+      () async {
+        expect(disk, isA<TemporaryUrlDisk>());
+        expect(disk, isA<TemporaryUploadDisk>());
+        expect(disk.providesTemporaryUrls, isTrue);
+        expect(disk.providesTemporaryUploadUrls, isTrue);
+        final upload = disk.temporaryUploadUrl(
+          'a.txt',
+          expiration: DateTime.now().add(const Duration(minutes: 5)),
+        );
+        expect(upload, isA<PresignedRequest>());
+        final S3PresignedRequest same = upload;
+        expect(same.method, 'PUT');
+        final PresignedPost form = disk.temporaryUploadForm(
+          'a.txt',
+          expiration: DateTime.now().add(const Duration(minutes: 5)),
+        );
+        expect(form, isA<S3PresignedPost>());
+
+        // Through the interface, a download URL S3 accepts.
+        await disk.put('private/r.txt', 'report');
+        final TemporaryUrlDisk generic = disk;
+        final url = generic.temporaryUrl(
+          'private/r.txt',
+          expiration: DateTime.now().add(const Duration(minutes: 5)),
+        );
+        final response = await _send('GET', url);
+        expect(response.status, 200, reason: response.body);
+        expect(response.body, 'report');
+      },
+    );
   });
 }
 

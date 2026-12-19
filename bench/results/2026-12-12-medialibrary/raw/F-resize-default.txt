@@ -1,0 +1,24 @@
+# F-resize-default: --cpus=1 VIPS_CONCURRENCY=default mode=resize sets=1 parallel=1 runs=20 warmup=2
+run=1 wall_us=1468795 max_rss_kb=170112
+run=2 wall_us=1671263 max_rss_kb=198052
+run=3 wall_us=1635195 max_rss_kb=175872
+run=4 wall_us=1569097 max_rss_kb=172416
+run=5 wall_us=1671042 max_rss_kb=170112
+run=6 wall_us=1644241 max_rss_kb=172416
+run=7 wall_us=1588244 max_rss_kb=167040
+run=8 wall_us=1664660 max_rss_kb=169728
+run=9 wall_us=1622535 max_rss_kb=174944
+run=10 wall_us=1616107 max_rss_kb=168192
+run=11 wall_us=1676800 max_rss_kb=168960
+run=12 wall_us=1723464 max_rss_kb=219092
+run=13 wall_us=1678706 max_rss_kb=176640
+run=14 wall_us=1507090 max_rss_kb=169344
+run=15 wall_us=1648425 max_rss_kb=187776
+run=16 wall_us=1696785 max_rss_kb=168576
+run=17 wall_us=1586143 max_rss_kb=173568
+run=18 wall_us=1643268 max_rss_kb=190612
+run=19 wall_us=1616451 max_rss_kb=169728
+run=20 wall_us=1661715 max_rss_kb=181796
+1-thumb.jpg /out/1-thumb.jpg: 300x200 uchar, 3 bands, srgb, jpegload
+1-w1600.jpg /out/1-w1600.jpg: 1600x1067 uchar, 3 bands, srgb, jpegload
+1-w800.jpg /out/1-w800.jpg: 800x533 uchar, 3 bands, srgb, jpegload

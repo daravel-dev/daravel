@@ -203,6 +203,16 @@ final class UploadedFileFactory {
 /// Detects a MIME type from the first bytes of a file, never from its name:
 /// `package:mime` signatures plus BMP, SVG, ZIP-based documents (Office Open
 /// XML, OpenDocument) and plain text.
+///
+/// Text is decided as libmagic (PHP's `finfo`) decides it: UTF-8, UTF-16
+/// with a byte order mark, and 8-bit text such as ISO-8859-1 or
+/// Windows-1252 are text; a NUL, a DEL or a C0 control other than BEL, BS,
+/// HT, LF, VT, FF, CR and ESC makes the content binary
+/// (`application/octet-stream`), unless it is a whole JSON object or array,
+/// which libmagic tests apart from text. Text that is not an SVG, PDF,
+/// page, XML or JSON is `text/csv` when libmagic's CSV test, in the form
+/// every PHP 8.2 to 8.5 build agrees on, calls it CSV, and `text/plain`
+/// otherwise.
 String detectMimeType(List<int> header) {
   if (header.isEmpty) {
     return 'application/x-empty';
@@ -226,9 +236,14 @@ String detectMimeType(List<int> header) {
   if (startsWith(const [0x1F, 0x8B])) {
     return 'application/gzip';
   }
-  final text = _asText(header);
+  final utf16 = _utf16Text(header);
+  final text = utf16 ?? _asText(header);
   if (text == null) {
-    return 'application/octet-stream';
+    // libmagic's JSON test does not depend on its text test: JSON holding a
+    // DEL in a string is JSON.
+    return _isJson(_decodeBytes(header))
+        ? 'application/json'
+        : 'application/octet-stream';
   }
   final start = text.trimLeft().toLowerCase();
   if (start.startsWith('<svg') ||
@@ -244,15 +259,34 @@ String detectMimeType(List<int> header) {
   if (start.startsWith('<?xml')) {
     return 'text/xml';
   }
-  if (start.startsWith('{') || start.startsWith('[')) {
-    try {
-      jsonDecode(text);
-      return 'application/json';
-    } on FormatException {
-      // Not JSON (or truncated): plain text.
-    }
+  // libmagic's is_json.c reads the bytes, and UTF-16 JSON, with a NUL in
+  // every ASCII character, is text to it.
+  if (utf16 == null && _isJson(text)) {
+    return 'application/json';
+  }
+  if (_isCsv(text)) {
+    return 'text/csv';
   }
   return 'text/plain';
+}
+
+/// Whether [text] is a whole JSON object or array, as libmagic's `is_json.c`
+/// asks (a lone string, number or constant is not JSON for it). A header cut
+/// at 64 KiB is not whole JSON, so a larger JSON file is text here, where
+/// PHP reads up to 1 MiB (7 MiB from PHP 8.4). [jsonDecode] is stricter
+/// than libmagic in one way: a raw control character inside a string fails
+/// it.
+bool _isJson(String text) {
+  final start = text.trimLeft();
+  if (!start.startsWith('{') && !start.startsWith('[')) {
+    return false;
+  }
+  try {
+    jsonDecode(text);
+    return true;
+  } on FormatException {
+    return false;
+  }
 }
 
 String _zipDocumentType(List<int> header) {
@@ -277,17 +311,172 @@ String _zipDocumentType(List<int> header) {
   return 'application/zip';
 }
 
+/// The header, when it is not UTF-16 (see [_utf16Text]), as text, or
+/// `null` when libmagic would call it binary (`file_encoding` in
+/// encoding.c, as PHP 8.2 to 8.5 bundle it): bytes that are all text in its
+/// table, read as UTF-8 when they are UTF-8 and as ISO-8859-1 when they are
+/// not, as libmagic falls back to "ISO-8859" and "Non-ISO extended-ASCII"
+/// text. Its last fallback, EBCDIC text, is not mirrored: such a file is
+/// binary here, which is stricter.
 String? _asText(List<int> header) {
-  try {
-    // A multi-byte character may be cut at the end of the header.
-    final text = utf8.decode(header, allowMalformed: true);
-    final controls = text.runes.where(
-      (r) => r < 0x20 && r != 0x09 && r != 0x0A && r != 0x0D && r != 0x0C,
-    );
-    return controls.isEmpty && !text.contains('�') ? text : null;
-  } on FormatException {
+  if (header.any(_neverText)) {
     return null;
   }
+  return _decodeBytes(header);
+}
+
+/// [header] as UTF-8 when it is UTF-8, else as ISO-8859-1.
+String _decodeBytes(List<int> header) {
+  // A header cut at exactly headerLength may end inside a character: those
+  // bytes are left out. libmagic's looks_utf8 forgives a cut at the end of
+  // any buffer (once it has seen another multi-byte character); here only
+  // that cut is forgiven, so a shorter file ending inside a character is
+  // not UTF-8. A malformed byte anywhere else means the text is not UTF-8
+  // either.
+  final cut = header.length == UploadedFile.headerLength
+      ? _cutCharacter(header)
+      : 0;
+  try {
+    return utf8.decode(
+      cut == 0 ? header : header.sublist(0, header.length - cut),
+    );
+  } on FormatException {
+    return latin1.decode(header);
+  }
+}
+
+/// Whether libmagic's `text_chars` table marks [byte] as never appearing
+/// in text (F): NUL to ACK, SO to SUB, FS to US, and DEL. BEL, BS, HT, LF,
+/// VT, FF, CR and ESC are text, and so is every byte from 0x80 (ISO-8859
+/// or non-ISO extended ASCII, such as Windows-1252).
+bool _neverText(int byte) =>
+    byte < 0x07 ||
+    (byte >= 0x0E && byte <= 0x1F && byte != 0x1B) ||
+    byte == 0x7F;
+
+/// How many bytes at the end of [bytes] begin a UTF-8 character whose
+/// other bytes are missing: 1 to 3, or 0 when the end is a whole character
+/// or is malformed (a byte no character starts with, or a second byte out
+/// of the lead byte's range, as libmagic's `accept_ranges`).
+int _cutCharacter(List<int> bytes) {
+  final end = bytes.length;
+  for (var k = 1; k <= 3 && k <= end; k++) {
+    final lead = bytes[end - k];
+    if (lead & 0xC0 == 0x80) {
+      continue;
+    }
+    final length = switch (lead) {
+      >= 0xC2 && <= 0xDF => 2,
+      >= 0xE0 && <= 0xEF => 3,
+      >= 0xF0 && <= 0xF4 => 4,
+      _ => 0,
+    };
+    if (length <= k) {
+      return 0;
+    }
+    if (k > 1) {
+      final second = bytes[end - k + 1];
+      final (low, high) = switch (lead) {
+        0xE0 => (0xA0, 0xBF),
+        0xED => (0x80, 0x9F),
+        0xF0 => (0x90, 0xBF),
+        0xF4 => (0x80, 0x8F),
+        _ => (0x80, 0xBF),
+      };
+      if (second < low || second > high) {
+        return 0;
+      }
+    }
+    return k;
+  }
+  return 0;
+}
+
+/// [header] decoded as UTF-16 when it starts with a byte order mark and
+/// libmagic's `looks_ucs16` (PHP 8.3 to 8.5; PHP 8.2's refuses only
+/// U+FFFE of these) calls it text: no U+FFFE, U+FFFF or U+FDD0 to
+/// U+FDEF, surrogates in pairs (a high one may end the buffer), and no
+/// character below U+0080 that its table marks as never in text, U+0000
+/// included. `null` otherwise.
+String? _utf16Text(List<int> header) {
+  if (header.length < 2) {
+    return null;
+  }
+  final bool big;
+  if (header[0] == 0xFF && header[1] == 0xFE) {
+    big = false;
+  } else if (header[0] == 0xFE && header[1] == 0xFF) {
+    big = true;
+  } else {
+    return null;
+  }
+  final units = <int>[];
+  var afterHigh = false;
+  for (var i = 2; i + 1 < header.length; i += 2) {
+    final unit = big
+        ? header[i] << 8 | header[i + 1]
+        : header[i + 1] << 8 | header[i];
+    final low = unit >= 0xDC00 && unit <= 0xDFFF;
+    if (unit >= 0xFFFE ||
+        (unit >= 0xFDD0 && unit <= 0xFDEF) ||
+        afterHigh != low ||
+        (unit < 0x80 && _neverText(unit))) {
+      return null;
+    }
+    afterHigh = unit >= 0xD800 && unit <= 0xDBFF;
+    units.add(unit);
+  }
+  return String.fromCharCodes(units);
+}
+
+/// Whether [text] is CSV as libmagic's `is_csv.c` reads it, in the form
+/// every PHP 8.2 to 8.5 build agrees on: the lines ended by a newline (up
+/// to ten) all hold the same number of commas, at least two, outside
+/// double quotes, and there are at least three such lines. A comma inside
+/// quotes (`""` is a quote) does not count, nor does a newline.
+bool _isCsv(String text) {
+  var commas = 0;
+  var expected = 0;
+  var lines = 0;
+  for (var i = 0; i < text.length; i++) {
+    switch (text.codeUnitAt(i)) {
+      case 0x22: // "
+        i = _afterQuoted(text, i + 1) - 1;
+      case 0x2C: // ,
+        commas++;
+      case 0x0A: // \n
+        lines++;
+        if (lines == 10) {
+          return expected > 1 && expected == commas;
+        }
+        if (expected == 0) {
+          if (commas == 0) {
+            return false;
+          }
+          expected = commas;
+        } else if (expected != commas) {
+          return false;
+        }
+        commas = 0;
+    }
+  }
+  return expected > 1 && lines > 2;
+}
+
+/// The index after the quoted field that starts at [start] (just after its
+/// opening quote), as libmagic's `eatquote`: `""` is a quote.
+int _afterQuoted(String text, int start) {
+  var quote = false;
+  for (var i = start; i < text.length; i++) {
+    if (text.codeUnitAt(i) != 0x22) {
+      if (quote) {
+        return i;
+      }
+    } else {
+      quote = !quote;
+    }
+  }
+  return text.length;
 }
 
 /// The usual extension for [mimeType] (Symfony's `guessExtension`).
@@ -305,6 +494,7 @@ String? extensionForMimeType(String mimeType) => switch (mimeType) {
   'application/gzip' => 'gz',
   'application/json' => 'json',
   'text/plain' => 'txt',
+  'text/csv' => 'csv',
   'text/html' => 'html',
   'text/xml' => 'xml',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document' =>

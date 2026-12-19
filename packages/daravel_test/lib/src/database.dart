@@ -9,7 +9,9 @@ import '../daravel_test.dart';
 /// wrapped in a transaction that is rolled back (Laravel `RefreshDatabase`).
 ///
 /// ```dart
-/// final db = refreshDatabase(() => createApp(env: {'APP_ENV': 'testing', 'DB_CONNECTION': 'sqlite', 'DB_URL': 'sqlite::memory:'}));
+/// final db = refreshDatabase(
+///   () => createApp(basePath: Directory.current.path, env: testEnv()),
+/// );
 ///
 /// void main() {
 ///   db.test('creates a user', () async {
@@ -209,7 +211,9 @@ Future<void> assertModelMissing(Model model) async {
   if (modelOrTable is Model) {
     return (
       modelOrTable.table,
-      {modelOrTable.modelDefinition.primaryKey: modelOrTable.key},
+      // The row the model was read or last saved as, which its own
+      // writes and deletes go by.
+      {modelOrTable.modelDefinition.primaryKey: modelOrTable.keyForSaveQuery},
     );
   }
   return (modelOrTable as String, data);

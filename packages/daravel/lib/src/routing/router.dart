@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:meta/meta.dart' show internal;
+
 import '../database/column_values.dart';
 import '../database/database_manager.dart';
 import '../database/orm/model.dart';
@@ -71,7 +73,8 @@ final class Router {
 
   bool _hasDomains = false;
 
-  /// Signer used by [signedUrl] (set from `APP_KEY` at boot).
+  /// Signer used by [signedUrl] (set from `APP_KEY`, `APP_PREVIOUS_KEYS`
+  /// and `SIGNED_URL_DECODED_KEY` at boot).
   UrlSigner? signer;
 
   static const List<String> _allMethods = <String>[
@@ -223,6 +226,7 @@ final class Router {
   /// Registers [handler] for the given [methods].
   RouteEntry match(List<String> methods, String path, Handler handler) {
     _ensureNotCompiled();
+    RouteEntry.refuseWhileDeciding(this, 'A route was registered');
     final attributes = _current;
     final entry = RouteEntry(
       methods: methods
@@ -251,6 +255,7 @@ final class Router {
   /// Registers the route used when nothing else matches a `GET` request.
   RouteEntry fallback(Handler handler) {
     _ensureNotCompiled();
+    RouteEntry.refuseWhileDeciding(this, 'A fallback route was registered');
     final entry = RouteEntry(
       methods: const <String>['GET', 'HEAD'],
       path: '/{fallbackPlaceholder*}',
@@ -571,8 +576,49 @@ final class Router {
   /// route names are unique. Optional parameters are expanded into one tree
   /// entry per prefix (`/posts/{id?}` → `/posts` and `/posts/{id}`).
   void compile(MiddlewareRegistry registry) {
-    _trees.clear();
-    final names = <String>{};
+    if (_compiling) {
+      throw StateError(
+        'Router.compile() was called while it compiles: a middleware '
+        'factory must not compile its router.',
+      );
+    }
+    _compiling = true;
+    try {
+      if (beforeCompile case final before?) {
+        before(registry);
+        beforeCompile = null;
+      }
+      _compile(registry);
+    } on Object {
+      // The routes it did not reach keep nothing of this attempt (what
+      // withRouting(web:) expanded) for the next.
+      forgetExpansions();
+      rethrow;
+    } finally {
+      _compiling = false;
+    }
+  }
+
+  bool _compiling = false;
+
+  /// Drops what `withRouting(web:)` expanded on every route for its
+  /// decision: the decision or the compile failed.
+  @internal
+  void forgetExpansions() {
+    for (final route in [..._routes, ?_fallback]) {
+      route.forgetExpansion();
+    }
+  }
+
+  /// Runs once as the next [compile] starts, with its registry, and again
+  /// on a compile after one it failed in: `withRouting(web:)` decides there
+  /// whether to mount the web routes in the `web` group.
+  @internal
+  void Function(MiddlewareRegistry registry)? beforeCompile;
+
+  /// Every route, the fallback last, in the order [compile] resolves them.
+  @internal
+  List<RouteEntry> get compileOrder {
     // A leaf tries its routes in order: the more specific goes first, as a
     // static segment does before a parameter. Otherwise `{tenant}.example.com`
     // would swallow `admin.example.com`, or a plain route any domain route.
@@ -580,15 +626,23 @@ final class Router {
         route.domainPattern?.names.isEmpty ?? false;
     bool parameter(RouteEntry route) =>
         route.domainPattern?.names.isNotEmpty ?? false;
-    final all = <RouteEntry>[
+    return [
       ..._routes.where(literal),
       ..._routes.where(parameter),
       ..._routes.where((route) => route.domainPattern == null),
       ?_fallback,
     ];
+  }
+
+  void _compile(MiddlewareRegistry registry) {
+    _trees.clear();
+    final names = <String>{};
+    final all = compileOrder;
     _hasDomains = all.any((route) => route.domainPattern != null);
     for (final route in all) {
-      route.resolveMiddleware(registry);
+      if (!route.takeEarlyResolution()) {
+        route.resolveMiddleware(registry);
+      }
       final name = route.routeName;
       if (name != null && !names.add(name)) {
         throw StateError('Duplicate route name [$name].');

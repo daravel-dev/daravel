@@ -1,23 +1,25 @@
-<!-- source: http-client.md sha256:bb2a8b6d2d8f -->
+<!-- source: http-client.md sha256:9955bf6d8c81 -->
 # HTTP client
 
 `Http` mengirim request keluar ke payment gateway, API pesan, dan layanan
 lain, dengan API `Http::` dari Laravel. `Http` memakai satu client `dart:io`
 per aplikasi dengan pool koneksi, sehingga koneksi dipakai ulang.
 
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#http-client-request -->
 ```dart
-final response = await Http.withToken(apiKey)
-    .baseUrl('https://api.example.com')
-    .timeout(const Duration(seconds: 10))
-    .retry(3, delay: const Duration(milliseconds: 200))
-    .acceptJson()
-    .post('/v1/charges', json: {'amount': 5000, 'currency': 'idr'});
+Future<Object?> createCharge(String apiKey) async {
+  final response = await Http.withToken(apiKey)
+      .baseUrl('https://api.example.com')
+      .timeout(10.seconds)
+      .retry(3, delay: 200.milliseconds)
+      .acceptJson()
+      .post('/v1/charges', json: {'amount': 5000, 'currency': 'idr'});
 
-if (response.successful) {
-  final id = response.json('id');        // path bertitik: response.json('data.0.id')
+  response.throwIfFailed(); // RequestException on 4xx/5xx
+  return response.json('id'); // dot paths: response.json('data.0.id')
 }
-response.throwIfFailed();                // RequestException pada 4xx/5xx
 ```
+<!-- /include -->
 
 - Request: `get` dan `head` (dengan `query:`), `post`, `put`, dan `patch`
   (dengan `json:`, `form:`, atau `body:` mentah), `delete`.
@@ -73,6 +75,7 @@ response.throwIfFailed();                // RequestException pada 4xx/5xx
 
 `Http.fake` menjawab request tanpa jaringan dan merekamnya:
 
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#http-client-fake -->
 ```dart
 final http = Http.fake({
   'api.example.com/v1/*': Http.response({'id': 'ch_1'}, 201),
@@ -82,14 +85,18 @@ final http = Http.fake({
   ]),
   'slow.example.com/*': (ClientRequest request) => Http.response('ok'),
 });
-Http.preventStrayRequests();   // URL tanpa stub melempar exception, bukan menjawab 200
+Http.preventStrayRequests(); // unstubbed URLs throw instead of answering 200
 
-// ... jalankan kode yang diuji ...
+await createCharge('sk_test'); // the code under test
 
-http.assertSent((r) => r.url.host == 'api.example.com' && r.json('amount') == 5000);
+http.assertSent(
+  (request) =>
+      request.url.host == 'api.example.com' && request.json('amount') == 5000,
+);
 http.assertSentCount(1);
-http.assertNotSent((r) => r.method == 'DELETE');
+http.assertNotSent((request) => request.method == 'DELETE');
 ```
+<!-- /include -->
 
 Pola dicocokkan seperti di Laravel: `*` adalah wildcard dan scheme boleh
 tidak ditulis, jadi `example.com/*` juga cocok dengan

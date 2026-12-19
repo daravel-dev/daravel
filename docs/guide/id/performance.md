@@ -1,9 +1,8 @@
-<!-- source: performance.md sha256:3d0b47bdc9d5 -->
+<!-- source: performance.md sha256:49595becac6c -->
 # Performa
 
-Daravel tidak membuat klaim performa tanpa angka yang bisa direproduksi
-(BLUEPRINT_V2 P10). Harness di `bench/` mem-build server secara AOT lalu
-mengukurnya:
+Daravel tidak membuat klaim performa tanpa angka yang bisa direproduksi.
+Harness di `bench/` mem-build server secara AOT lalu mengukurnya:
 
 ```bash
 cd bench
@@ -63,23 +62,103 @@ dartisan test:stress --url=https://shop.ddev.site --path=/api/products
 | `not_found` | route yang tidak ada | 404 |
 | `auth_me` | `GET /api/auth/me` dengan token user yang didaftarkannya (`stress_…@example.test`) | 200 |
 | `rate_limit` | login gagal untuk satu email | 422, lalu 429 |
-| `custom_N` | `GET` setiap `--path` | 200 |
+| `custom_N` | setiap `--path`, `GET` kecuali `--method` menyebut lain | 200, atau `--expect` |
+| nama Anda | setiap skenario `--scenario-file` | `expect`-nya |
 
 Hanya skenario yang dijawab aplikasi yang dijalankan; `--scenario=ping,auth_me`
-memilih sebagian. Setiap 5xx, request tanpa response, atau status yang
-tidak diharapkan menggagalkan run (exit 1), begitu juga `--max-p95=150`
-(milidetik) dan `--min-rps=500`, sehingga perintah ini bisa menjadi
-performance gate di CI. Skenario login hanya dinilai dari status-nya,
-karena hashing password memang sengaja membuatnya lambat.
+memilih sebagian, dengan nama di atas dan nama dari `--scenario-file`.
+Setiap 5xx, request tanpa response, atau status yang tidak diharapkan
+menggagalkan run (exit 1), begitu juga `--max-p95=150` (milidetik) dan
+`--min-rps=500`, sehingga perintah ini bisa menjadi performance gate di CI.
+Skenario login hanya dinilai dari status-nya, karena hashing password
+memang sengaja membuatnya lambat.
 
-`--json=report.json` menyimpan semuanya, termasuk target.
+Redirect tidak diikuti, di skenario mana pun: status 3xx itulah yang
+diukur, sehingga route yang me-redirect menggagalkan run kecuali
+skenarionya mengharapkan status itu (`--expect=302`). Untuk mengukur
+halaman tujuannya, berikan path halaman itu. Probe yang mencari skenario
+juga tidak mengikuti redirect: `/up` yang me-redirect membuat `health`
+dilewati, dengan catatan yang menyebut status-nya (arahkan `--url` ke
+alamat tujuan redirect itu), dan pendaftaran yang me-redirect membuat
+`auth_me` dilewati, juga dengan catatan. Sebelum 1.29, request GET
+mengikuti redirect, begitu juga POST yang dijawab 303: halaman tujuannya
+yang diukur, dan `Accept` serta `Content-Type` ikut terkirim ke sana
+(`Authorization` dan `Cookie` hanya pada origin yang sama).
+
+Route `--path` menerima `--method`, `--header="Name: value"` (bisa
+diulang), `--body` atau `--body-file`, dan `--expect=201` (bisa diulang
+atau dipisah koma). Route itu mengirim `Accept` dan `Content-Type:
+application/json` kecuali sebuah `--header` menggantinya, sehingga route di
+balik autentikasi bisa dibebani dengan token Anda sendiri:
+
+```bash
+dartisan test:stress --scenario=custom_1 --path=/api/posts \
+  --header="Authorization: Bearer $TOKEN"
+dartisan test:stress --scenario=custom_1 --path=/api/posts --method=POST \
+  --header="Authorization: Bearer $TOKEN" --body='{"title": "Hi"}' --expect=201
+```
+
+Beberapa request yang berbeda ditulis dalam file JSON,
+`--scenario-file=stress.json`. Setiap skenario punya `name` (paling banyak
+64 huruf, angka, `_`, `.` dan `-`, bukan salah satu nama di atas) dan
+`path` yang diawali `/`; `method` (`GET`), `headers`, `body` (string
+dikirim apa adanya, nilai JSON lain di-encode), `expect` (satu status atau
+list; `200`) dan `description` bersifat opsional. Key lain ditolak,
+sehingga salah ketik `expect` tidak lolos diam-diam; tidak ada bobot,
+karena setiap skenario menjalankan round-nya sendiri. Opsi `--header` juga
+berlaku untuk skenario ini, di bawah `headers` miliknya sendiri, sehingga
+token tidak perlu ada di file; `--method`, `--body`, `--body-file` dan
+`--expect` hanya berlaku untuk `--path`, dan ditolak tanpa `--path`:
+
+```json
+{
+  "scenarios": [
+    {"name": "posts_index", "path": "/api/posts"},
+    {"name": "posts_store", "method": "POST", "path": "/api/posts",
+     "body": {"title": "Hi"}, "expect": [201]}
+  ]
+}
+```
+
+```bash
+dartisan test:stress --scenario-file=stress.json \
+  --header="Authorization: Bearer $TOKEN"
+```
+
+Setiap request tetap di scheme, host, dan port `--url`: `--path` atau
+`path` dari file yang mengarah ke tempat lain (`//other.test/`,
+`https://other.test/`) ditolak, begitu juga path yang memuat spasi,
+karakter kontrol, atau backslash. Nama header adalah token paling banyak 64
+huruf, angka, dan `` !#$%&'*+-.^_`|~ ``, nilainya ASCII yang bisa dicetak atau tab;
+`Content-Length` dan `Transfer-Encoding` diatur oleh client, dan request
+`HEAD` tidak menerima body. Header tanpa titik dua, method yang tidak
+dikenal, status di luar 100 sampai 599, file yang tidak ada, dan file yang
+isinya tidak seperti ini juga ditolak (exit 64), semuanya sebelum request
+apa pun. Pesannya menyebut opsi, skenario, dan field-nya, tidak pernah
+nilai sebuah header, dan menyebut header, key, atau skenario menurut
+posisinya kecuali namanya lolos aturan di atas.
+
+`--json=report.json` menyimpan hasil, target, serta method, path, status
+yang diharapkan, dan header setiap skenario; body tidak disimpan. Hanya
+nilai `Accept`, `Accept-Encoding`, `Accept-Language`, `Content-Type`, dan
+`User-Agent` yang ditulis; nilai header lain, termasuk `Authorization` dan
+`Cookie`, ditulis `[redacted]`, dan output terminal tidak pernah
+menampilkan nilai sebuah header.
 `--export-public=benchmarks.json` menulis apa yang boleh dipublikasikan:
 statistik per skenario, status per kelas (`2xx`, `4xx`), pengaturan, serta
 sistem operasi, jumlah CPU, dan versi Dart dan Daravel. File ini dibangun
 dari daftar field yang diizinkan, sehingga URL, host dan port, token, user
-sintetis, dan route `--path` tidak mungkin masuk. Sebelum mempublikasikan
-sebuah angka, sebutkan apa yang menghasilkannya: mesinnya, apakah load
-generator berbagi mesin yang sama, dan berapa round.
+sintetis, route `--path`, serta path, header, dan body `--scenario-file`
+tidak mungkin masuk; nama skenarionya masuk, jadi beri nama yang boleh
+dipublikasikan. Sebelum mempublikasikan sebuah angka, sebutkan apa yang
+menghasilkannya: mesinnya, apakah load generator berbagi mesin yang sama,
+dan berapa round.
+
+Angka-angka ini milik satu server: coordinator di balik throttle, lock, dan
+cache `process` berjalan di proses yang sama. Di balik beberapa replika,
+store itu ber-scope `cluster` (`daravel_redis` atau database, lihat
+[Arsitektur](architecture.md)), dan setiap panggilan ke sana memakan satu
+round trip jaringan yang tidak diukur benchmark ini.
 
 ## Dibandingkan dengan Laravel
 

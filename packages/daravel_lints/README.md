@@ -46,7 +46,7 @@ rules it ran. In code: `lintProject(root, rules: lintConfig(root).rules)`.
 
 | Rule | Catches |
 | :-- | :-- |
-| `prefer_sql_identifier` | a column name passed to a query builder method (`where`, `orderBy`, `select`, `pluck`, ...) that is neither a string literal, a `const`, a choice between literals (`sort == 'name' ? 'name' : 'id'`) nor a `SqlIdentifier`. A query that starts at a model's static (`Region.where(sort)`, the passthrough `make:model` writes) is judged at the caller, the passthrough itself is not: a model is a class in `lib/app/models` that extends `Model`, directly or through a class of that folder (the editor plugin asks the resolved class) |
+| `prefer_sql_identifier` | a column name passed to a query builder method (`where`, `orderBy`, `select`, `pluck`, ...) that is neither a string literal, a `const`, a choice between literals (`sort == 'name' ? 'name' : 'id'`) nor a `SqlIdentifier`. A typed column is accepted (`Post.cols.userId`, a condition on it, and its name `Post.cols.userId.name`, which `whereIn`, `whereNull` and the other methods that take a `String` need); the editor plugin, which knows the types, accepts that name only on a `ModelColumn`. A query that starts at a model's static (`Region.where(sort)`, the passthrough `make:model` writes) is judged at the caller, the passthrough itself is not: a model is a class in `lib/app/models` that extends `Model`, directly or through a class of that folder (the editor plugin asks the resolved class) |
 | `string_validation_rule` | a string rule list (`'required\|email\|max:255'`) where a `Rules` chain means the same (`Rules.required().email().max(255)`), which the editor completes and the compiler checks; the message names the chain. Not reported where no exact chain exists (`regex`, an unknown rule, a non-numeric `min`) |
 | `string_column_name` | a column name written as a string in a model query (`User.query().where('email', x)`, `User.where(...)`) where the model's `cols` record holds that column, in a method that takes a typed column (`where`, `orWhere`, `orderBy`, `latest`, `pluck`, `select`, `count`, ...): the message names the token (`User.cols.email`). The rule reads the project's `lib/app/models` (`StringColumnName.forProject(root)`, which `LintConfig.rulesIn(root)` builds once the rule is enabled, in `dartisan lint` and `expectLintClean()`; the editor plugin reads only the models each file refers to, under `lib/app/models` of its package, and rereads a model when it changes). Its fix writes the token (`(removes const)` when it drops the `const` of a `select([...])` list; not in a list typed `<String>`); `whereIn`, `whereNull` and the like take a `String` and are left alone |
 
@@ -88,8 +88,37 @@ also offers a fix (see the table); the other rules offer none
 rules: ...)` applies every fix in a file, leaving the findings
 `// daravel-lint-ignore:` silences alone, as `dartisan lint --fix` does.
 
-Suppress a finding with `// daravel-lint-ignore: <rule>` on the same line or the
-line above.
+Suppress a finding with `// daravel-lint-ignore: <rule>` on the same line, on
+the line above, or on the line above the statement that holds the finding
+(a call `dart format` writes on several lines has its argument on a line
+of its own):
+
+```dart
+// daravel-lint-ignore: no_sql_string_interpolation
+await DB.statement(
+  'ALTER TABLE `${c.table}` DROP COLUMN `${c.column}`, DROP INDEX `${c.index}`',
+);
+```
+
+Above a statement the comment must be a `//` comment on a line of its own
+that begins with `daravel-lint-ignore:`. A comment at the end of the
+previous statement's last line does not silence the statement below it,
+and that is where `dart format` moves a trailing comment when it splits a
+statement, so put the comment above the statement. One exception remains,
+as before: a finding on the very next line is still silenced, because that
+is the older placement, the line above the finding.
+
+The two older placements (the finding's own line and the line above it)
+are looser than the new one. They read the whole line and accept the marker
+anywhere on it: after other words, in a `///` comment or in a `/* */`
+comment.
+
+The statement is the nearest one: a comment above a method, an `if`, a
+`for` or a call that takes a closure does not silence the statements in the
+body. A closure with an expression body (`(x) => ...`) has no statement of
+its own, so what it holds is silenced with the statement it stands in. A
+finding in no statement (the initializer of a field or a top-level
+variable, an expression body) takes the comment above its declaration.
 
 ```dart
 import 'package:daravel_lints/daravel_lints.dart';

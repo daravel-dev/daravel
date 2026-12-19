@@ -12,7 +12,7 @@ Laravel's, and the **conformance suite** locks them:
 - `packages/daravel/test/conformance/` runs every contract below against
   the framework (`dart test --tags conformance`);
 - the fixtures cite the Laravel 13 / Sanctum 4 source they come from (Laravel
-  10 to 12 write the same formats, ADR-025)
+  10 to 12 write the same formats)
   (`packages/daravel_test/lib/src/conformance/`), and the validation
   messages are generated from Laravel's `lang/en/validation.php`
   (`dart run tool/conformance/sync_laravel_messages.dart`);
@@ -25,8 +25,9 @@ Laravel's, and the **conformance suite** locks them:
 APP_KEY=base64:...        # the same key as the Laravel app
 ```
 
-That is all: Daravel's defaults are Laravel's (ADR-024), `APP_CIPHER=AES-256-CBC`
-and `HASH_DRIVER=bcrypt`. If the Laravel app changed them, set the same values.
+That is all: Daravel's defaults are Laravel's, `APP_CIPHER=AES-256-CBC`
+and `HASH_DRIVER=bcrypt` (see [Hashing](auth.md#hashing) and
+[Encryption](auth.md#encryption)). If the Laravel app changed them, set the same values.
 
 ### Older Laravel versions
 
@@ -49,6 +50,11 @@ Messages the application sets itself (`messages:` or translations) are
 used as they are. `Response.json(data, phpCompatible: true)` writes the
 bytes PHP's `json_encode()` would (`\/`, `\u` escapes, `[]` for an empty
 map), for clients that compare or sign a response body.
+
+The paginators follow the version too: `page` in each link of `paginate()`
+and `current_page_url` of `simplePaginate()` are written from 12,
+`next_cursor` and `prev_cursor` of `cursorPaginate()` from 9
+([Pagination](database.md#pagination)).
 
 Model JSON needs no version switch: Laravel 8 to 13 serialize a model the
 same way, and `Model.toJson` follows them. An `appends:` entry that names
@@ -77,17 +83,24 @@ them). Dates without a format stay ISO-8601 UTC (`Carbon::toJSON()`).
 | Resources | `{data}`, `{data, links, meta}` |
 | Dates | `2026-01-02T03:04:05.000000Z` |
 | Routes | `apiResource` names, URIs and parameters |
+| Signed URLs | relative ones (`absolute: false`, `signed:relative`): HMAC-SHA256 of the path and query keyed with `APP_KEY` as written; `APP_PREVIOUS_KEYS` verify ([Routing](routing.md#signed-urls)) |
 
 ## Deliberate differences
 
 | Laravel | Daravel | Why |
 | :-- | :-- | :-- |
-| `Crypt::encrypt()` uses PHP `serialize()` | JSON | No PHP serializer yet (Tier 2); use the `*String` variants across runtimes |
-| `HASH_VERIFY` rejects any other driver | accepts bcrypt and argon2id across a switch | Lets `rehashPasswordIfRequired` upgrade old hashes (ADR-024) |
+| `HASH_VERIFY` rejects any other driver | accepts bcrypt and argon2id across a switch | Lets `rehashPasswordIfRequired` upgrade old hashes (see [Hashing](auth.md#hashing)) |
 | JSON escapes `/` and non-ASCII (`\/`, `é`) | plain UTF-8 | Equivalent after decoding; cursors use PHP's escaping |
 | `$model->with(...)` | `with_(...)` | `with` is reserved in Dart |
 | URL rule accepts any length | rejects > 8 192 chars | Bounded validation time (security suite) |
 | `QueryException` writes the bindings into its message | keeps the `?` placeholders | Values (password hashes, emails) stay out of logs; they are in `bindings` |
+| A unique job with `uniqueFor` 0 is locked forever | locked for 365 days | A lock left behind by a crash expires |
+| A savepoint released and then rolled back with its parent keeps the lock of a unique job it dispatched until `uniqueFor` | gives the lock back | The rollback undid the dispatch |
+
+Validation also differs from Laravel: `ValidationException` is an
+`HttpException`, plain `boolean` accepts more (a known deviation), a request value in a message
+is cut at 255 characters, and placeholders are read from the template only
+(see [Validation](validation.md#where-daravel-differs-from-laravel)).
 
 ## Where Dart differs from PHP by design
 
@@ -108,8 +121,30 @@ language. Daravel keeps the intent and changes the mechanism:
 
 **Cache values.** Both frameworks can use one `cache` table, but Laravel stores
 `serialize()` text and Daravel JSON. A value the other side wrote is a cache miss
-here, so give each its own `CACHE_PREFIX`: with the same key, each would overwrite
-the other's value.
+here, and with the same key each would overwrite the other's value. The locks of
+queued jobs (unique jobs, `WithoutOverlapping`, debounce) are cache entries too,
+under Laravel's own key names (`laravel_unique_job:<job>:<id>` after the prefix),
+and the two applications see each other's locks only with the same `CACHE_PREFIX`.
+So the prefix is a choice for now. Different prefixes keep the values apart, but
+the same unique job can then be pending in both applications at once. The same
+prefix shares the locks, and the two applications then overwrite each other's
+values under equal keys.
+
+The lock keys after the prefix are Laravel's:
+`laravel_unique_job:<displayName>:<uniqueId>` for a unique job,
+`laravel-queue-overlap:<displayName>:<key>` for `WithoutOverlapping`
+(`laravel-queue-overlap:<key>` when it is shared) and
+`laravel_debounced_job:<displayName>:<debounceId>` for a debounced job.
+`<displayName>` is the job's `displayName`, so the two applications share
+a lock when that is the class name of the Laravel job. Laravel names the
+unique lock of a job class that defines `displayName()` by the XXH3-128
+hash of that name; set `Job.uniqueKeyHashesDisplayName` on the Daravel job
+to do the same. Code that reads these keys itself builds them with
+`QueueLockKeys`. While `QueueLockKeys.legacyKeys` is `true`, Daravel also
+takes and writes the key names of the releases before 1.28.0, so a
+rolling deploy from such a release still refuses duplicate dispatches;
+the notes of 1.28.0 in the
+[changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md) give the details.
 
 **Queues.** Both frameworks can use one `jobs` table, but each runs only its
 own jobs: Laravel's payloads carry a PHP-serialized command and Daravel's a

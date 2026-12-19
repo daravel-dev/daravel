@@ -166,6 +166,10 @@ final class ConnectionConfig {
           'charset': query['charset'] ?? 'utf8mb4',
           'collation': query['collation'] ?? 'utf8mb4_unicode_ci',
           'timezone': query['timezone'],
+          'statement_cache_size': ?switch (query['statement_cache_size']) {
+            null => null,
+            final text => int.tryParse(text) ?? text,
+          },
         },
       },
     );
@@ -207,8 +211,10 @@ final class ConnectionConfig {
 
 /// Database configuration section.
 final class DatabaseConfig implements ConfigSection {
-  /// Boot check: `DB_CONNECTION` must name a configured connection, and a
-  /// PostgreSQL default connection a known `DB_SSLMODE`.
+  /// Boot check: `DB_CONNECTION` must name a configured connection, a
+  /// PostgreSQL default connection a known `DB_SSLMODE`, and a MySQL or
+  /// MariaDB one a valid `DB_STATEMENT_CACHE_SIZE`
+  /// ([statementCacheSizeOption]).
   static Iterable<ConfigIssue> check(Env env, ConfigRepository config) {
     if (!config.hasSection<DatabaseConfig>()) {
       return const [];
@@ -234,7 +240,48 @@ final class DatabaseConfig implements ConfigSection {
         return [ConfigIssue(ConfigIssueLevel.error, error.message)];
       }
     }
+    if (connection.driver == 'mysql' || connection.driver == 'mariadb') {
+      try {
+        statementCacheSizeOption(
+          connection.options['statement_cache_size'],
+          connection: db.defaultConnection,
+        );
+      } on ConfigException catch (error) {
+        return [ConfigIssue(ConfigIssueLevel.error, error.message)];
+      }
+    }
     return const [];
+  }
+
+  /// The `statement_cache_size` option of a MySQL or MariaDB connection
+  /// (`DB_STATEMENT_CACHE_SIZE`): the prepared statements each pooled
+  /// connection keeps, a whole number of at least 1, given as a number or
+  /// its text. Null when it is not set (null, empty or blank), so the
+  /// driver's default applies. Anything else, 0 and negative numbers
+  /// included, is a [ConfigException] naming [connection] and the value:
+  /// [check] reports it at boot for the default connection, and the driver
+  /// throws it when it is made for any other.
+  static int? statementCacheSizeOption(
+    Object? value, {
+    required String connection,
+  }) {
+    final size = switch (value) {
+      null => null,
+      final int number => number,
+      final String text when text.trim().isEmpty => null,
+      final String text => int.tryParse(text.trim()) ?? 0,
+      _ => 0,
+    };
+    if (value == null || size == null) {
+      return null;
+    }
+    if (size < 1) {
+      throw ConfigException(
+        'DB_STATEMENT_CACHE_SIZE (statement_cache_size of connection '
+        '[$connection]) must be a whole number of at least 1, got "$value".',
+      );
+    }
+    return size;
   }
 
   /// The [defaultConnection] and every named connection.
@@ -318,6 +365,9 @@ final class DatabaseConfig implements ConfigSection {
             'strict': env.maybeString('DB_STRICT'),
             'modes': env.maybeString('DB_SQL_MODES'),
             'isolation_level': env.maybeString('DB_ISOLATION_LEVEL'),
+            // Prepared statements each pooled connection keeps; the
+            // driver's default (32) applies when unset.
+            'statement_cache_size': env.maybeString('DB_STATEMENT_CACHE_SIZE'),
           },
         ),
     };

@@ -12,14 +12,10 @@ final class UserController {
     UserResource.new,
   );
 
-  /// `GET /api/users/{id}`
-  Future<Object?> show(Request request) async {
-    final user = await User.find(request.param<int>('id'));
-    if (user == null) {
-      abort(404, 'User [${request.param<int>('id')}] not found.');
-    }
-    return UserResource(user);
-  }
+  /// `GET /api/users/{id}` — 404 with Laravel's model-not-found message
+  /// when no user has the id.
+  Future<Object?> show(Request request) async =>
+      UserResource(await User.findOrFail(request.param<int>('id')));
 
   /// `POST /api/users` — 201 because the model was just created. The route
   /// validates [StoreUserRequest] first and hands over its typed input.

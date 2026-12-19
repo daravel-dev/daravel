@@ -17,6 +17,12 @@ import 'session.dart';
 /// previous URL is recorded for `GET` page requests, and 2 requests in 100
 /// sweep expired sessions: in the request for a one-query sweep, detached
 /// from it for a handler that [SweepsInRounds] (the `file` driver).
+///
+/// A request has one session, as a Laravel request has one session store:
+/// when one of these already started it (the `web` group around a route
+/// that names its own, directly or under another alias), another only
+/// calls the next layer. It loads, saves and sets nothing, so its own
+/// [lottery] does not apply; the session that runs is the outer one's.
 final class StartSessionMiddleware implements RunsBeforeBindings {
   /// Starts the session of each request and saves it after the response.
   const StartSessionMiddleware({this.lottery});
@@ -26,6 +32,10 @@ final class StartSessionMiddleware implements RunsBeforeBindings {
 
   @override
   Future<Response> handle(Request request, Next next) async {
+    if (request.sessionOrNull != null) {
+      // Started by an outer one, which saves it and sets its cookie.
+      return next(request);
+    }
     final manager = App.make<SessionManager>();
     final config = manager.config;
     final session = manager.session(request.cookie(config.cookie));
@@ -138,6 +148,12 @@ abstract final class CookieValuePrefix {
 /// reads and writes the same cookies. A cookie that does not decrypt, or
 /// was made for another name, is dropped from the request. [except]
 /// names cookies left in clear.
+///
+/// The cookies of a request are decrypted once and those of its response
+/// encrypted once: inside another of these (the `web` group around a
+/// route that names its own, directly or under another alias), one only
+/// calls the next layer, so the outer one's [except] is the one that
+/// counts.
 final class EncryptCookiesMiddleware implements RunsBeforeBindings {
   /// Encrypts every cookie except [except], as Laravel's.
   const EncryptCookiesMiddleware({this.except = const <String>[]});
@@ -145,9 +161,29 @@ final class EncryptCookiesMiddleware implements RunsBeforeBindings {
   /// Cookies left unencrypted.
   final List<String> except;
 
+  /// Set on a request whose cookies one of these decrypted.
+  static const String _decrypted = 'daravel_session.cookies_decrypted';
+
   @override
   Future<Response> handle(Request request, Next next) async {
-    final encrypter = Crypt.encrypter;
+    if (request.attributes[_decrypted] == true) {
+      // An outer one decrypted them and encrypts the response.
+      return next(request);
+    }
+    request.attributes[_decrypted] = true;
+    final Encrypter encrypter;
+    try {
+      encrypter = Crypt.encrypter;
+    } on ConfigException catch (error) {
+      // Say who needed the key: a route may run the web group without
+      // naming it (withRouting(web:)). The route's pattern, not the path
+      // sent: a path can carry a token, and the message reaches logs.
+      throw ConfigException(
+        'EncryptCookiesMiddleware (encrypt_cookies, in the '
+        "'web' middleware group) on ${request.methodText} "
+        "${request.route?.path ?? '(no route)'}: ${error.message}",
+      );
+    }
     await _decrypt(request, encrypter);
     final response = await next(request);
     return _encrypt(response, encrypter);

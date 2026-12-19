@@ -1,28 +1,27 @@
-<!-- source: validation.md sha256:106391edc4d6 -->
+<!-- source: validation.md sha256:dc51b6fd6ab3 -->
 # Validasi
 
-Validasi request secara inline dengan string rule Laravel, atau dengan objek
-rule bertipe dari `Rules`:
+Validasi request secara inline dengan string rule Laravel, atau dengan rule
+bertipe dari `Rules`, yang bisa dirangkai:
 
 ```dart
 final data = await request.validate({
   'email': 'required|email|unique:users',
   'password': 'required|min:8|confirmed',
-  'role': [Rules.required(), Rules.inList(['admin', 'editor'])],
+  'role': Rules.required().inList(['admin', 'editor']),
   'tags.*': 'string|max:20',
 });
 data.string('email'); // akses bertipe, hanya ke input yang sudah divalidasi
 ```
 
-Objek rule juga bisa dirangkai, sehingga compiler mengecek nama dan
-argumennya:
+Dengan rangkaian, compiler mengecek nama rule dan argumennya:
 
 ```dart
-.rules({
+router.post('/users', users.store).rules({
   'email': Rules.required().string().email().max(255).unique('users'),
   'age': Rules.nullable().integer().min(18),
   'avatar': Rules.nullable().image().max(2048),
-})
+});
 ```
 
 Setiap `Rules.x()` memulai rangkaian, setiap langkah menambahkan rule dengan
@@ -48,10 +47,67 @@ dari Laravel:
 }
 ```
 
-Pesan bahasa Inggris bawaan identik dengan `lang/en/validation.php` Laravel 12
+Pesan bahasa Inggris bawaan identik dengan `lang/en/validation.php` Laravel 13
 (dicek suite konformansi terhadap file aslinya). Bahasa Indonesia tersedia
 sebagai locale kedua: set `request.attributes['locale'] = 'id'` (misalnya di
 sebuah middleware).
+
+### Nama field dalam pesan
+
+Sebuah pesan menampilkan nama pertama yang ditemukan untuk field-nya:
+
+1. argumen `attributes:` pada `request.validate` (atau `attributes()` pada
+   sebuah `FormRequest`);
+2. baris terjemahan `validation.attributes.<field>`, yaitu array `attributes`
+   pada `lang/<locale>/validation.php` di Laravel, dalam locale request lalu
+   dalam locale fallback;
+3. field itu sendiri, dengan `_` ditampilkan sebagai spasi.
+
+```dart
+.withTranslations({
+  'en': {
+    'validation': {
+      'attributes': {'email': 'email address', 'items.*.price': 'price'},
+    },
+  },
+  'id': {
+    'validation': {
+      'attributes': {'email': 'alamat email', 'items.*.price': 'harga'},
+    },
+  },
+})
+```
+
+Untuk field dari rule ber-wildcard, keduanya membaca entri pada key item-nya
+(`items.0.price`) dan, bila tidak ada, entri pada key rule-nya
+(`items.*.price`). Nama yang kosong atau `'0'` dianggap tidak diberikan,
+seperti di Laravel. Field lain yang disebut sebuah rule (`:other` pada
+`same`, `:values` pada `required_with`, `:date` pada `after`) ditampilkan
+dengan cara yang sama. Lihat [Lokalisasi](localization.md) untuk cara
+mendaftarkan baris.
+
+Urutannya sama dengan Laravel, diukur baris demi baris di Laravel 13.44.1
+(12.74.0 memberi jawaban yang sama). Hal-hal berikut berbeda:
+
+- Key yang memuat `*` hanya dihitung bila key itu adalah key rule-nya
+  sendiri. Laravel mencocokkan setiap key semacam itu dengan field-nya.
+- Baris yang tidak ada dalam locale request diambil dari locale fallback.
+  Laravel membaca seluruh array `attributes` dari satu locale.
+- Field itu sendiri ditampilkan seperti tertulis, dengan setiap `_` sebagai
+  spasi: `firstName` tetap `firstName` (Laravel: `first name`), dan
+  `items.0.first_name` dari rule ber-wildcard menjadi `items.0.first name`
+  (Laravel menampilkannya seperti tertulis).
+- Baris yang bukan string ditampilkan sebagai teksnya: list sebagai
+  `[a, b]`, `true` sebagai `true`. Laravel menampilkan `true` sebagai `1`
+  dan menganggap list, `false`, atau nol sebagai tidak ada nama.
+- Baris JSON (`lang/<locale>.json`) dengan key
+  `validation.attributes.<field>` juga memberi nama field-nya. Laravel hanya
+  membaca baris ber-key.
+
+Klien Flutter yang dibangkitkan `dartisan client:flutter` memeriksa input
+dengan nama yang dipakai saat klien itu dibangkitkan: klien tidak membaca
+baris-baris ini, sehingga pesannya bisa menyebut sebuah field dengan nama
+yang berbeda dari pesan server.
 
 ## Semantik yang dikunci ke Laravel
 
@@ -60,7 +116,15 @@ sebuah middleware).
   `sometimes` hanya memvalidasi bila key-nya ada.
 - `confirmed` mencari `{field}_confirmation`.
 - `bail` berhenti pada kegagalan pertama sebuah field.
-- Data bersarang memakai path bertitik dan wildcard `*`.
+- Data bersarang memakai path bertitik dan wildcard `*`. `*` juga cocok
+  dengan key kosong, yang dilaporkan sebagai segmen kosong (`.role` untuk
+  `{"": {"role": …}}`).
+- `validated()` mempertahankan bentuk tiap tingkat seperti yang dikirim:
+  objek JSON tetap map dengan key-nya (juga bila key-nya angka), list
+  tetap list. Di bawah rule `array`, `list()` membaca map dengan key
+  `"0"`, `"1"`, ... berurutan sebagai list; map lain membuat `list()`
+  melempar galat (`500`), jadi beri field itu rule `list`, yang hanya
+  menerima list, agar jawabannya `422`.
 
 ## Aturan lainnya
 
@@ -84,9 +148,33 @@ sebuah middleware).
   dan `1`, `1.0`, `'1.0'`, serta `true` dianggap satu nilai kecuali Anda
   menulis `distinct:strict`; `distinct:ignore_case` mengabaikan huruf besar
   kecil. `in_array:others.*` membandingkan secara ketat (`1` bukan `'1'`).
-- **Lainnya:** `date_equals`, dan `timezone` atau `timezone:Asia`. Aturan ini juga
-  menerima alias IANA lama seperti `Asia/Calcutta`, dan tidak mendukung
-  `per_country`.
+- **Tanggal:** `after`, `after_or_equal`, `before`, `before_or_equal`, dan
+  `date_equals` membandingkan nilai dengan tanggal (`after:2026-01-01`),
+  tanggal relatif (`after_or_equal:today`), atau field lain
+  (`after:start_date`), dicoba dengan urutan itu saat aturan dijalankan,
+  seperti Laravel. Tanggal relatif adalah `now`, `today`, `midnight`,
+  `tomorrow`, atau `yesterday` (empat yang terakhir pada tengah malam), `noon`
+  (pukul 12:00), selisih seperti `+1 day`, `-2 weeks`, `+3 hours`, atau
+  `1 month ago` (detik sampai tahun), atau kata kunci dengan selisih
+  (`today +1 week`, `tomorrow noon`), dibaca seperti `strtotime` PHP
+  membacanya: selisih menggeser jam dinding, sehingga pada hari jam berganti
+  `+3 hours` dari 00:30 adalah 03:30. Tanggal ini dihitung dari `Clock.now()`, sehingga `freezeTime()`
+  dan `travel()` berlaku, dalam zona waktu lokal proses, zona yang diberikan
+  `DateTime.tryParse` untuk `2026-01-01`; `APP_TIMEZONE` tidak mengubahnya.
+  Field bernama `today` tidak dibaca oleh `after:today`, seperti di Laravel,
+  dan pesan menampilkan tanggal relatif apa adanya (`after today`). `strtotime`
+  membaca lebih banyak (`next monday`, `Friday 25 December 2026`); Daravel
+  tidak, dan parameter yang bukan tanggal yang dibacanya dan bukan field di
+  input membuat aturan gagal. Bila parameter seperti itu tampak seperti
+  tanggal, sebuah peringatan dicatat di log, sekali per parameter dan untuk
+  paling banyak 256 parameter per isolate. Peringatan itu hanya menampilkan
+  parameter aturan (100 karakter pertamanya, di-escape), yang memuat input
+  hanya bila aturannya dibangun dari input.
+  Bangun aturan ini dari teks Anda sendiri, bukan dari input: validasi tanggal
+  input dengan `date` lalu bandingkan di kode. Nilainya sendiri tetap hanya
+  dibaca oleh `DateTime.tryParse`, sehingga input `today` bukan tanggal.
+- **Lainnya:** `timezone` atau `timezone:Asia`. Aturan ini juga menerima alias
+  IANA lama seperti `Asia/Calcutta`, dan tidak mendukung `per_country`.
 
 Aturan yang membutuhkan objek:
 
@@ -96,9 +184,14 @@ Rules.enum_(Status.values, only: [Status.draft], toValue: (s) => s.index);
 
 Rules.unique('users', 'email').ignore(user.id);
 Rules.unique('users', 'email').ignore(id, idColumn: 'staff_id');
-Rules.unique('users', 'email').where((QueryBuilder q) => q.whereNull('deleted_at'));
-Rules.exists('billing.invoices', 'id').where((QueryBuilder q) => q.where('open', true));
+Rules.unique('users', 'email').where((q) => q.whereNull('deleted_at'));
+Rules.exists('billing.invoices', 'id').where((q) => q.where('open', true));
+
+Rules.of(User.definition).unique(User.cols.email, ignore: user.id);
 ```
+
+`Rules.of(Model.definition)` mengambil tabel dari model dan kolom dari
+`cols`-nya, sehingga kolom milik model lain tidak bisa dikompilasi.
 
 Pada list (`items.*` dengan `unique` atau `exists`), setiap item adalah
 satu query, seperti di Laravel. Batasi panjang list dengan `max`
@@ -151,8 +244,8 @@ punya MX gagal, dan null MX tidak terlihat).
 ### User yang sedang login: `current_password` dan `can`
 
 ```dart
-'current_password': 'required|current_password',      // atau current_password:api
-'tag': [Rules.required(), Rules.can('attach-tag', [post])],
+'current_password': Rules.required().currentPassword(), // atau guard: 'api'
+'tag': Rules.required().can('attach-tag', [post]),
 ```
 
 `current_password` lolos bila nilainya adalah password user yang sedang
@@ -169,13 +262,28 @@ Aturan yang bergantung pada input atau pada setiap elemen, seperti
 `Rule::when`, `Rule::unless`, `Rule::forEach`, dan `Rule::anyOf` di Laravel:
 
 ```dart
-'company': Rules.whenInput((input) => input['type'] == 'business',
-    [Rules.required(), Rules.string()]),
-'notes': Rules.when(isAdmin, [Rules.nullable()], otherwise: [Rules.prohibited()]),
-'items.*.qty': Rules.forEach((item) =>
-    item.value == 0 ? [Rules.integer(), Rules.min(1)] : [Rules.integer()]),
-'items.*': Rules.forEachNested((item) => {'sku': [Rules.required()]}),
-'login': Rules.anyOf([[Rules.email()], [Rules.integer(), Rules.min(1)]]),
+'company': Rules.whenInput((input) => input['type'] == 'business', [
+  Rules.required(),
+  Rules.string(),
+]),
+'notes': Rules.when(
+  isAdmin,
+  [Rules.nullable()],
+  otherwise: [Rules.prohibited()],
+),
+'items.*.qty': Rules.forEach(
+  (item) =>
+      item.value == 0 ? [Rules.integer(), Rules.min(1)] : [Rules.integer()],
+),
+'items.*': Rules.forEachNested(
+  (item) => {
+    'sku': [Rules.required()],
+  },
+),
+'login': Rules.anyOf([
+  [Rules.email()],
+  [Rules.integer(), Rules.min(1)],
+]),
 ```
 
 Kondisi diputuskan sekali per validasi, atas seluruh input (sesudah
@@ -195,9 +303,9 @@ final class StorePostRequest extends FormRequest {
 
   @override
   Map<String, Object> rules(Request request) => {
-    'title': 'required|string|max:120',
-    'body': 'nullable|string',
-    'published': [Rules.sometimes(), Rules.boolean()],
+    'title': Rules.required().string().max(120),
+    'body': Rules.nullable().string(),
+    'published': Rules.sometimes().boolean(),
   };
 }
 ```
@@ -208,9 +316,12 @@ final class StorePostRequest extends FormRequest {
 mengembalikan data yang sudah divalidasi.
 `dart run bin/dartisan.dart make:request StorePostRequest` membuatnya.
 
-Sebagai gantinya, deklarasikan di route dengan
-`.validates(const StorePostRequest())` lalu baca `request.validated()` di
-handler; lihat [Routing](routing.md#validasi-dan-respons-yang-dideklarasikan).
+Sebagai gantinya, deklarasikan di route:
+`router.postValidated('/posts', const StorePostRequest(), posts.store)`
+memberikan input yang sudah divalidasi kepada handler, dan
+`.validates(const StorePostRequest())` membuat handler membacanya dengan
+`request.validated()`; lihat
+[Routing](routing.md#validasi-dan-respons-yang-dideklarasikan).
 
 ### Input bertipe
 
@@ -218,6 +329,7 @@ handler; lihat [Routing](routing.md#validasi-dan-respons-yang-dideklarasikan).
 `Field<T>`, rule-nya memakai field tersebut sebagai kunci, dan input type-nya
 punya satu getter bertipe per field.
 
+<!-- include: packages/daravel/test/docs/guide_examples_test.dart#typed-request -->
 ```dart
 final class StoreNoteRequest extends FormRequest<StoreNoteRequestInput> {
   const StoreNoteRequest();
@@ -227,8 +339,8 @@ final class StoreNoteRequest extends FormRequest<StoreNoteRequestInput> {
 
   @override
   Map<String, Object> rules(Request request) => {
-    title: [Rules.required(), Rules.string()],
-    stars: [Rules.nullable(), Rules.integer()],
+    title: Rules.required().string(),
+    stars: Rules.nullable().integer(),
   };
 }
 
@@ -242,6 +354,7 @@ extension type const StoreNoteRequestInput(ValidatedData _data)
 }
 // </dartisan:input>
 ```
+<!-- /include -->
 
 `await const StoreNoteRequest().validateRequest(request)` mengembalikan input
 bertipe (`input.stars` adalah `int?`, dikonversi dari `'4'`).
@@ -274,6 +387,7 @@ cocok (`Field<int>` yang hanya `required`): validasi lolos lalu getter-nya
 melempar, menjadi 500. Dengan `daravel_test`, `make:request` juga menulis
 test yang menangkap hal ini:
 
+<!-- include: packages/daravel/test/docs/guide_examples_test.dart#typed-request-test -->
 ```dart
 test('StoreNoteRequest reads every field as its declared type', () async {
   await expectFormRequestTyped(const StoreNoteRequest(), {
@@ -282,6 +396,7 @@ test('StoreNoteRequest reads every field as its declared type', () async {
   }, read: (input) => input.typed);
 });
 ```
+<!-- /include -->
 
 Test ini sekuat contoh input-nya: tambahkan satu pemanggilan per cabang
 rule yang opsional (field `nullable` yang dikirim dan yang tidak). Kegagalan
@@ -295,13 +410,17 @@ form, dan setiap file dialirkan ke file sementara (dihapus setelah respons)
 dan muncul sebagai `UploadedFile`. Nama seperti `photos[]` dan
 `user[avatar]` bersarang seperti di Laravel.
 
+<!-- include: packages/daravel/test/docs/guide_examples_test.dart#upload -->
 ```dart
 router.post('/avatar', (request) async {
-  final data = request.validated();
+  final data = await request.validate({
+    'avatar': Rules.required().image().max(2048),
+  });
   final path = await data.file('avatar').store('avatars', disk: 'public');
   return {'url': Storage.disk('public').url(path)};
-}).rules(const {'avatar': 'required|image|max:2048'});
+});
 ```
+<!-- /include -->
 
 - `request.file('avatar')`, `request.hasFile('photos')`, dan
   `request.uploadedFiles()` membaca upload; `all()` ikut menyertakannya.
@@ -323,18 +442,141 @@ router.post('/avatar', (request) async {
 - Tipe dideteksi dari isinya (PDF, gambar, file Office dan OpenDocument,
   arsip, teks), tidak pernah dari nama file: file teks bernama `photo.png`
   bukan gambar.
+- Teks dibedakan dari biner seperti `finfo` PHP (libmagic) membedakannya,
+  dari 64 KiB pertama: UTF-8 (dengan karakter yang terpotong di 64 KiB),
+  UTF-16 dengan byte order mark, dan teks 8-bit seperti Windows-1252, yang
+  dipakai Excel di Windows untuk menyimpan CSV, adalah teks. Sebuah NUL,
+  DEL, atau karakter kontrol selain tab, line feed, carriage return, form
+  feed, vertical tab, backspace, bell, dan escape membuat file menjadi
+  `application/octet-stream`, sehingga executable, arsip, dan file Office
+  biner yang umum, yang byte awalnya memuat karakter seperti itu, bukan
+  teks. Objek atau array JSON utuh di 64 KiB pertama adalah
+  `application/json` meski ada DEL di sebuah string, karena libmagic
+  menguji JSON terpisah dari teks.
+- Teks adalah `text/csv` (`csv`), seperti libmagic di setiap build PHP 8.2
+  sampai 8.5 menyebutnya, bila baris-barisnya yang diakhiri newline, sampai
+  sepuluh yang pertama, masing-masing memuat jumlah koma yang sama di luar
+  tanda kutip ganda, dua atau lebih, dan jumlahnya sedikitnya tiga; baris
+  setelah yang kesepuluh, dan baris terakhir tanpa newline, tidak dibaca.
+  Teks lain adalah `text/plain` (`txt`), dan file SVG, PDF, halaman, XML,
+  atau JSON tetap dengan tipenya sendiri. `mimes:csv` saja menolak CSV yang
+  dipisah titik koma, yang dua kolom, atau yang kurang dari tiga baris
+  (sebagian build PHP menyebut dua yang terakhir CSV), dan `mimes:txt` saja
+  menolak CSV, seperti di Laravel: `mimes:csv,txt` menerima keduanya.
 - Batas ukuran body dari `BodyLimitsMiddleware` (default 50 MiB) mencakup
   upload; sebuah request juga menerima paling banyak 1 000 field dan 20 file.
 
 Di test, kirim file dengan `client.post(uri, files: {...})` (atau
 `Request.fake(files: ...)`) dan buat file-nya dengan `UploadedFile.fake`:
 
+<!-- include: packages/daravel/test/docs/guide_examples_test.dart#upload-test -->
 ```dart
-await client.post('/api/avatar', files: {
-  'avatar': UploadedFile.fake.image('me.png', kilobytes: 120),
-  'photos': [UploadedFile.fake.image('1.png'), UploadedFile.fake.image('2.gif')],
-});
+final response = await client.post(
+  '/api/avatar',
+  files: {
+    'avatar': UploadedFile.fake.image('me.png', kilobytes: 120),
+    'photos': [
+      UploadedFile.fake.image('1.png'),
+      UploadedFile.fake.image('2.gif'),
+    ],
+  },
+);
+response.assertOk();
 ```
+<!-- /include -->
+
+<a id="where-daravel-differs-from-laravel"></a>
+
+## Perbedaan Daravel dari Laravel
+
+### `ValidationException` adalah `HttpException`
+
+`ValidationException` milik Laravel meng-extend `Exception`. Milik Daravel
+meng-extend `HttpException` dengan status `422`, dan tetap begitu selama
+1.x: `catch (HttpException e)`, `e is HttpException`, serta renderer atau
+reporter yang didaftarkan untuk `HttpException` ikut menerima kegagalan
+validasi. Tanpa renderer milik Anda sendiri, jawabannya adalah body 422
+ringkas seperti di atas. Untuk menangani kegagalan validasi terpisah dari
+error HTTP lain, periksa `ValidationException` lebih dulu, atau daftarkan
+renderer-nya sebelum renderer untuk `HttpException`: renderer pertama yang
+cocok yang menjawab.
+
+### `boolean` menerima lebih banyak
+
+`boolean` biasa meloloskan `true`, `false`, `1`, `0`, `'1'`, dan `'0'`,
+seperti Laravel, dan juga `'true'`, `'false'`, `1.0`, dan `0.0`, yang
+ditolak Laravel (`1.0` di JSON di-decode menjadi double).
+`ValidatedData.boolean`, `maybeBoolean`, dan `field` membaca masing-masing
+sebagai `bool` yang sesuai.
+Karena itu payload yang divalidasi kedua framework mendapat jawaban berbeda
+untuk empat nilai tersebut: kirim `true` dan `false` JSON, atau `1` dan
+`0`. Untuk daftar persis milik Laravel pada `boolean` biasa, tulis `Rule`
+sendiri.
+
+`boolean:strict` (`Rules.boolean(strict: true)`; `bool` adalah alias dari
+`boolean`) hanya meloloskan `true` dan `false`, seperti Laravel. Hanya
+parameter pertama `strict` yang dihitung, dibandingkan persis, sehingga
+`boolean:STRICT` dan `boolean:x,strict` adalah `boolean` biasa. Parser rule
+Daravel men-trim setiap parameter, sehingga `boolean: strict` strict di
+sini dan tidak di Laravel. Nilai form, multipart, atau query selalu berupa
+string dan tidak pernah lolos `boolean:strict`; pakai `boolean` biasa
+untuk input form.
+
+### Nilai dari request ditampilkan sampai 255 karakter
+
+Bila pesan menampilkan nilai yang dikirim request, Daravel menampilkan
+paling banyak 255 karakter darinya, diikuti `...`; Laravel menampilkannya
+utuh. Nilai itu adalah `:value` pada pesan `required_if`, `accepted_if`,
+`declined_if`, `prohibited_if`, `missing_if`, dan `present_if` (input field
+lain), serta `:unexpected` pada pesan kustom `array_keys` (key yang tidak
+diizinkan rule, dibatasi sebagai satu daftar). Nilai yang 255 karakter
+atau kurang ditampilkan seperti Laravel menampilkannya. Satu field bisa
+muncul di pesan setiap atribut yang bergantung padanya (`items.*.x` dengan
+`required_if:plan,paid`), dan batas ini menjaga ukuran pesan-pesan itu
+agar tidak tumbuh seiring panjang field tersebut.
+
+Satu karakter adalah satu code point Unicode: emoji dihitung sekali dan
+tidak pernah terpotong di tengah, tetapi combining mark bisa terpisah dari
+karakter sebelumnya. `Str::limit` milik Laravel mengukur lebar tampilan,
+di mana karakter lebar (misalnya CJK) dihitung dua, dan membuang spasi di
+ujung bagian yang disimpannya; Daravel membiarkan karakter itu apa adanya.
+
+Yang ditulis developer di dalam rule ditampilkan utuh: `:values` dari
+`in`, `:min`, `:max`, `:date`, `:format`, serta `:value` dari
+`missing_unless` dan `present_unless` (nilai milik rule itu sendiri). Nama
+atribut tidak dibatasi. Batas ini tidak bisa dikonfigurasi. Untuk
+menghilangkan nilainya, tulis pesan kustom untuk rule itu tanpa `:value`
+(`'x.required_if': 'A company needs a tax number.'`).
+
+### Placeholder hanya dibaca dari template
+
+Daravel mencari placeholder sebuah pesan hanya di teks template-nya:
+`:attribute` lebih dulu, lalu setiap parameter rule sesuai urutannya. Nama
+atau nilai yang dimasukkan ke pesan ditampilkan sebagaimana tertulis,
+meskipun berisi teks seperti `:max`, dan tidak membentuk placeholder
+dengan teks di sebelahnya. Laravel mengganti langkah demi langkah di
+seluruh pesan yang sudah terbentuk, sehingga teks seperti itu di dalam
+nama atau nilai ikut diganti:
+
+```dart
+Validator(
+  {'range': 50},
+  {'range': 'integer|between:1,5'},
+  attributes: {'range': 'Range (min:max)'},
+)
+```
+
+Laravel 13 menulis `The Range (min5) field must be between 1 and 5.`, dan
+Daravel `The Range (min:max) field must be between 1 and 5.`. Ini berlaku
+untuk setiap template (pesan kustom, `lang/<locale>/validation.php`, baris
+bawaan, baris milik `COMPAT_LARAVEL_VERSION`) dan tidak bisa
+dikonfigurasi. Pesan sama dengan milik Laravel bila tidak ada nama atau
+nilai yang dimasukkan ke dalamnya yang berisi titik dua, dan template-nya
+tidak punya placeholder tepat sesudah titik dua (`::attribute`) atau
+sesudah titik dua dan teks tanpa spasi (`:val:attribute`); tidak ada baris
+bawaan yang punya. Untuk menampilkan nilai sebuah rule, tulis nilai itu di
+pesannya:
+`messages: {'range.between': 'The range (:min to :max) is not met.'}`.
 
 ## Padanan Laravel
 

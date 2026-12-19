@@ -60,6 +60,34 @@ final class Capture implements Stdout {
 
 void main() {
   group('helpers', () {
+    test('a setting the .env.example has already is not set again', () {
+      final permission = officialPackages.firstWhere(
+        (manifest) => manifest.package == 'daravel_permission',
+      );
+      expect(
+        addPackageEnv('APP_NAME=shop\n', permission),
+        contains('(dartisan pub:add permission)\nPERMISSION_GUARD=web\n'),
+      );
+      for (final existing in [
+        'PERMISSION_GUARD=jwt\n',
+        'export PERMISSION_GUARD=jwt\n',
+        '  PERMISSION_GUARD = jwt\n',
+      ]) {
+        final written = addPackageEnv(existing, permission);
+        expect(
+          RegExp('PERMISSION_GUARD *=').allMatches(written),
+          hasLength(1),
+          reason: existing,
+        );
+        expect(written, contains('\n# PERMISSION_CACHE_TTL=5m'));
+      }
+      // A commented one is no setting.
+      expect(
+        addPackageEnv('# PERMISSION_GUARD=jwt\n', permission),
+        contains('\nPERMISSION_GUARD=web\n'),
+      );
+    });
+
     test('installed packages, hosted, path and git', () {
       const pubspec = '''
 name: shop
@@ -237,7 +265,9 @@ dependency_overrides:
       expect(
         read('.env.example'),
         contains(
-          '# Roles and permissions (dartisan pub:add permission)\n# PERMISSION_GUARD=web',
+          '# Roles and permissions (dartisan pub:add permission)\n'
+          'PERMISSION_GUARD=web\n'
+          '# PERMISSION_CACHE_TTL=5m',
         ),
       );
       expect(output, contains('dartisan migrate'));
@@ -283,7 +313,8 @@ dependency_overrides:
         contains("import 'package:daravel_reverb/daravel_reverb.dart';"),
       );
       final commands = read('bootstrap/commands.dart');
-      expect(commands, contains('...reverbCommands,'));
+      // Indented as the formatter wants it: `--no-get` runs no formatter.
+      expect(commands, contains('\n  ...reverbCommands,\n'));
       expect(
         commands,
         contains("import 'package:daravel_reverb/commands.dart';"),
@@ -296,6 +327,11 @@ dependency_overrides:
       expect(env, contains('# REVERB_SERVER_PORT=8080'));
       expect(env, contains('# REVERB_APPS_PROVIDER=config'));
       expect(output, contains('reverb:start'));
+      // The entry is named as it reads, without its indentation.
+      expect(
+        output,
+        contains('updated bootstrap/commands.dart (...reverbCommands,)'),
+      );
       expect(output, contains('withBroadcasting'));
       expect(output, contains("gate.define('viewReverb'"));
       expect(output, contains('ReverbDashboard.auth((request) =>'));
@@ -338,7 +374,7 @@ dependency_overrides:
       expect(env, isNot(contains('LIVEKIT_API_SECRET=secret')));
       expect(
         read('bootstrap/migrations.dart'),
-        contains('const CreateActivityLogTable(),'),
+        contains('\n  const CreateActivityLogTable(),\n'),
       );
       expect(dartCalls, isEmpty, reason: '--no-get');
     });
@@ -366,6 +402,7 @@ dependency_overrides:
       final env = read('.env.example');
       expect(env, contains('# HORIZON_PATH=/horizon'));
       expect(env, contains('# HORIZON_KILL_GRACE=10'));
+      expect(env, contains('# HORIZON_SHUTDOWN_TIMEOUT=30'));
       expect(output, contains("gate.define('viewHorizon'"));
       expect(output, contains('HorizonDashboard.auth((request) =>'));
       expect(output, contains('constantTimeEquals('));

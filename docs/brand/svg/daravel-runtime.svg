@@ -1,0 +1,414 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 680" width="1200" height="680" role="img" aria-labelledby="title desc">
+  <title id="title">Daravel runtime architecture</title>
+  <desc id="desc">Clients reach a reverse proxy, which forwards plain HTTP to port 8000. Every worker isolate binds that port with shared: true, so the operating system hands each connection to one worker; the supervisor never routes requests. Each worker runs the router, middleware and handler, gives every request its own Zone scope, and opens its own database connections. The main isolate holds the supervisor (spawn, respawn with backoff, crash-loop exit, SIGTERM drain, rolling restart) and the coordinator (fixed-window rate limits, the process cache store's values and locks, the JWT denylist, merged metrics, broadcast fan-out, presence, worker reports). Redis or the database optionally holds that state for several servers or for --processes.</desc>
+
+  <!--
+    Daravel runtime, as an n8n-style node graph, in the colours of the
+    daravel.dev "Aurora" theme (tool/docs/site/site.css).
+
+    Hand-written; every claim is checked against the code:
+      - workers bind one port with shared: true: server/supervisor.dart
+        (Supervisor, _workerMain) and http/server_engine.dart (_start);
+      - supervisor: spawn, respawn with backoff, crash loop, SIGTERM drain,
+        rolling restart: server/supervisor.dart;
+      - coordinator services: createStandardCoordinator in
+        server/supervisor.dart; it lives in the main isolate
+        (server/coordinator.dart, class Coordinator);
+      - several processes (serve with the processes option):
+        server/process_supervisor.dart.
+
+    No web fonts: an SVG shown through <img> cannot load them, so the text
+    uses system font stacks and is sized to fit DejaVu Sans, the widest
+    common fallback.
+
+    Accent per kind of node:
+      teal   #7dd3d8  the network edge (clients, proxy, several processes)
+      violet #9965e8  the request path (port, workers, request scope)
+      peach  #e28a69  control (supervisor)
+      pink   #f08cb4  process-scope state (coordinator)
+      green  #7fd69a  storage (database, Redis)
+  -->
+
+  <defs>
+    <style>
+      .sans { font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", "DejaVu Sans Mono", monospace; }
+      .heading { font-size: 22px; font-weight: 700; letter-spacing: -0.2px; }
+      .lede { font-size: 12.5px; fill: #a79cb6; }
+      .title { font-size: 15px; font-weight: 700; fill: #f3eef8; }
+      .sub { font-size: 12px; fill: #a79cb6; }
+      .code { font-size: 11.5px; fill: #d9d0e6; }
+      .caps { font-size: 10.5px; letter-spacing: 1.4px; font-weight: 700; }
+      .label { font-size: 10.5px; font-weight: 600; }
+      .card { fill: url(#card-fill); stroke-width: 1.2; }
+      .tile { stroke-width: 1; }
+      .icon { fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+      .wire { fill: none; stroke-width: 2.2; stroke-linecap: round; }
+      .dashed { stroke-dasharray: 6 5; }
+      .port { fill: #0b0712; stroke-width: 2; }
+      .pill { fill: #0b0712; stroke-width: 1; }
+    </style>
+
+    <!-- Canvas -->
+    <linearGradient id="canvas" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0e0a1c"/>
+      <stop offset="1" stop-color="#06040b"/>
+    </linearGradient>
+    <radialGradient id="glow-violet" cx="300" cy="40" r="560" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#9965e8" stop-opacity="0.30"/>
+      <stop offset="1" stop-color="#9965e8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-indigo" cx="1120" cy="110" r="440" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#4632c9" stop-opacity="0.26"/>
+      <stop offset="1" stop-color="#4632c9" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-peach" cx="980" cy="720" r="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#c96b4b" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#c96b4b" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-teal" cx="40" cy="660" r="380" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#7dd3d8" stop-opacity="0.12"/>
+      <stop offset="1" stop-color="#7dd3d8" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse">
+      <circle cx="11" cy="11" r="1" fill="#ffffff" fill-opacity="0.075"/>
+    </pattern>
+    <clipPath id="canvas-clip">
+      <rect width="1200" height="680" rx="20"/>
+    </clipPath>
+
+    <!-- Cards and wires -->
+    <linearGradient id="card-fill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1c1430"/>
+      <stop offset="1" stop-color="#130c20"/>
+    </linearGradient>
+    <linearGradient id="heading-fill" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0.1" stop-color="#af98e4"/>
+      <stop offset="0.95" stop-color="#e28a69"/>
+    </linearGradient>
+    <!-- In user space: a horizontal path has a bounding box of no height,
+         which an objectBoundingBox gradient cannot paint. -->
+    <linearGradient id="wire-edge" x1="220" y1="0" x2="260" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#7dd3d8"/>
+      <stop offset="1" stop-color="#9965e8"/>
+    </linearGradient>
+    <linearGradient id="legend-edge" x1="16" y1="0" x2="46" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#7dd3d8"/>
+      <stop offset="1" stop-color="#9965e8"/>
+    </linearGradient>
+    <!-- Hides the ghost frames inside the process frame. -->
+    <mask id="outside-process" maskUnits="userSpaceOnUse" x="0" y="0" width="1200" height="680">
+      <rect width="1200" height="680" fill="#ffffff"/>
+      <rect x="236" y="96" width="680" height="568" rx="18" fill="#000000"/>
+    </mask>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="160%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#000000" flood-opacity="0.55"/>
+    </filter>
+
+    <!-- Icons: 24 x 24, stroked with the node's accent (currentColor) -->
+    <symbol id="i-globe" viewBox="0 0 24 24">
+      <g class="icon" stroke="currentColor">
+        <circle cx="12" cy="12" r="9"/>
+        <path d="M3 12h18M12 3c2.6 2.6 3.8 5.6 3.8 9s-1.2 6.4-3.8 9c-2.6-2.6-3.8-5.6-3.8-9S9.4 5.6 12 3z"/>
+      </g>
+    </symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24">
+      <g class="icon" stroke="currentColor">
+        <path d="M12 3l7 3v6c0 4.4-2.9 7.6-7 9-4.1-1.4-7-4.6-7-9V6z"/>
+        <path d="M9 12l2 2 4-4"/>
+      </g>
+    </symbol>
+    <symbol id="i-plug" viewBox="0 0 24 24">
+      <g class="icon" stroke="currentColor">
+        <path d="M9 3v5M15 3v5M6.5 8h11v3a5.5 5.5 0 0 1-11 0zM12 16.5V21"/>
+      </g>
+    </symbol>
+    <symbol id="i-cpu" viewBox="0 0 24 24">
+      <g class="icon" stroke="currentColor">
+        <rect x="6" y="6" width="12" height="12" rx="2"/>
+        <rect x="9.5" y="9.5" width="5" height="5" rx="1"/>
+        <path d="M9 2.5v3M15 2.5v3M9 18.5v3M15 18.5v3M2.5 9h3M2.5 15h3M18.5 9h3M18.5 15h3"/>
+      </g>
+    </symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24">
+      <g class="icon" stroke="currentColor">
+        <path d="M12 3l9 5-9 5-9-5z"/>
+        <path d="M3 12.5l9 5 9-5M3 16.5l9 5 9-5"/>
+      </g>
+    </symbol>
+    <symbol id="i-pulse" viewBox="0 0 24 24">
+      <g class="icon" stroke="currentColor">
+        <path d="M2.5 12h4l2.5-6.5 5 13 2.5-6.5h5"/>
+      </g>
+    </symbol>
+    <symbol id="i-hub" viewBox="0 0 24 24">
+      <g class="icon" stroke="currentColor">
+        <circle cx="12" cy="12" r="3"/>
+        <circle cx="5" cy="5" r="2"/>
+        <circle cx="19" cy="5" r="2"/>
+        <circle cx="5" cy="19" r="2"/>
+        <circle cx="19" cy="19" r="2"/>
+        <path d="M6.5 6.5l3.3 3.3M17.5 6.5l-3.3 3.3M6.5 17.5l3.3-3.3M17.5 17.5l-3.3-3.3"/>
+      </g>
+    </symbol>
+    <symbol id="i-db" viewBox="0 0 24 24">
+      <g class="icon" stroke="currentColor">
+        <ellipse cx="12" cy="5.5" rx="7.5" ry="2.8"/>
+        <path d="M4.5 5.5v13c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8v-13M4.5 12c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8"/>
+      </g>
+    </symbol>
+    <symbol id="i-servers" viewBox="0 0 24 24">
+      <g class="icon" stroke="currentColor">
+        <rect x="3" y="4" width="18" height="7" rx="2"/>
+        <rect x="3" y="13" width="18" height="7" rx="2"/>
+        <path d="M7 7.5h.01M7 16.5h.01M11 7.5h6M11 16.5h6"/>
+      </g>
+    </symbol>
+  </defs>
+
+  <!-- ===== Canvas: deep background, aurora glow, dot grid ===== -->
+  <g id="canvas-layer" clip-path="url(#canvas-clip)">
+    <rect width="1200" height="680" fill="url(#canvas)"/>
+    <rect width="1200" height="680" fill="url(#glow-violet)"/>
+    <rect width="1200" height="680" fill="url(#glow-indigo)"/>
+    <rect width="1200" height="680" fill="url(#glow-peach)"/>
+    <rect width="1200" height="680" fill="url(#glow-teal)"/>
+    <rect width="1200" height="680" fill="url(#dots)"/>
+  </g>
+  <rect x="0.5" y="0.5" width="1199" height="679" rx="20" fill="none" stroke="#ffffff" stroke-opacity="0.08"/>
+
+  <!-- ===== Heading ===== -->
+  <g id="heading" class="sans">
+    <text x="28" y="48" class="heading" fill="url(#heading-fill)">Daravel runtime</text>
+    <text x="28" y="70" class="lede">how one server serves a request, and who keeps what</text>
+  </g>
+
+  <!-- ===== Frames: the server process (and its copies), the main isolate ===== -->
+  <g id="frames">
+    <!-- Ghost copies: serve with P processes and there are P of these -->
+    <g mask="url(#outside-process)">
+      <rect x="252" y="80" width="680" height="568" rx="18" fill="none" stroke="#7dd3d8" stroke-opacity="0.12" class="dashed"/>
+      <rect x="244" y="88" width="680" height="568" rx="18" fill="none" stroke="#7dd3d8" stroke-opacity="0.18" class="dashed"/>
+    </g>
+    <rect id="frame-process" x="236" y="96" width="680" height="568" rx="18" fill="#0b0712" fill-opacity="0.55" stroke="#ffffff" stroke-opacity="0.16"/>
+    <text x="256" y="124" class="mono caps" fill="#af98e4">SERVER PROCESS<tspan class="code" font-weight="400" letter-spacing="0" fill="#a79cb6" dx="10">dartisan serve --isolates=N</tspan></text>
+    <text x="900" y="124" text-anchor="end" class="mono code" fill="#7dd3d8" style="fill:#7dd3d8">× P with --processes=P</text>
+
+    <rect id="frame-main-isolate" x="252" y="488" width="648" height="164" rx="14" fill="#e28a69" fill-opacity="0.04" stroke="#e28a69" stroke-opacity="0.35" class="dashed"/>
+    <text x="268" y="504" class="mono caps" fill="#e28a69" fill-opacity="0.9">MAIN ISOLATE</text>
+  </g>
+
+  <!-- ===== Wires (drawn under the cards; ports and labels on top) ===== -->
+  <g id="wires">
+    <!-- clients -> proxy -->
+    <path id="w-clients-proxy" class="wire" stroke="#7dd3d8" d="M122 236 C122 266 122 288 122 318"/>
+    <!-- proxy -> shared port -->
+    <path id="w-proxy-port" class="wire" stroke="url(#wire-edge)" d="M220 370 C236 370 244 370 260 370"/>
+    <!-- shared port -> workers: the OS hands each connection to one worker -->
+    <path id="w-port-workers" class="wire" stroke="#9965e8" d="M440 370 C492 370 492 370 544 370"/>
+    <!-- workers -> request scope -->
+    <path id="w-workers-zone" class="wire" stroke="#9965e8" d="M664 300 C664 276 664 268 664 244"/>
+    <!-- supervisor -> workers (control) -->
+    <path id="w-supervisor-workers" class="wire dashed" stroke="#e28a69" d="M382 512 C382 476 604 476 604 440"/>
+    <!-- workers <-> coordinator (process-scope calls) -->
+    <path id="w-workers-coordinator" class="wire" stroke="#f08cb4" d="M724 440 C724 468 724 484 724 512"/>
+    <!-- workers -> database -->
+    <path id="w-workers-db" class="wire" stroke="#7fd69a" d="M784 350 C868 350 868 214 952 214"/>
+    <!-- workers -> Redis / database (optional, cluster scope) -->
+    <path id="w-workers-redis" class="wire dashed" stroke="#7fd69a" stroke-opacity="0.8" d="M784 410 C868 410 868 378 952 378"/>
+  </g>
+
+  <!-- ===== Nodes ===== -->
+  <g id="nodes" class="sans">
+
+    <!-- Clients -->
+    <g id="node-clients" transform="translate(24 150)" filter="url(#shadow)">
+      <rect class="card" width="196" height="86" rx="14" stroke="#7dd3d8" stroke-opacity="0.45"/>
+      <rect class="tile" x="14" y="14" width="32" height="32" rx="9" fill="#7dd3d8" fill-opacity="0.14" stroke="#7dd3d8" stroke-opacity="0.4"/>
+      <use href="#i-globe" x="20" y="20" width="20" height="20" style="color:#7dd3d8"/>
+      <text x="58" y="35" class="title">Clients</text>
+      <text x="16" y="68" class="sub">HTTP · SSE · WebSocket</text>
+    </g>
+
+    <!-- Reverse proxy -->
+    <g id="node-proxy" transform="translate(24 318)" filter="url(#shadow)">
+      <rect class="card" width="196" height="104" rx="14" stroke="#7dd3d8" stroke-opacity="0.45"/>
+      <rect class="tile" x="14" y="14" width="32" height="32" rx="9" fill="#7dd3d8" fill-opacity="0.14" stroke="#7dd3d8" stroke-opacity="0.4"/>
+      <use href="#i-shield" x="20" y="20" width="20" height="20" style="color:#7dd3d8"/>
+      <text x="58" y="35" class="title">Reverse proxy</text>
+      <text x="16" y="68" class="sub">Caddy or nginx, TLS</text>
+      <text x="16" y="86" class="sub">pooled upstream</text>
+    </g>
+
+    <!-- Note: several processes -->
+    <g id="note-processes" transform="translate(24 492)">
+      <rect width="196" height="148" rx="14" fill="#7dd3d8" fill-opacity="0.04" stroke="#7dd3d8" stroke-opacity="0.4" class="dashed"/>
+      <text x="16" y="30" class="mono code" style="fill:#7dd3d8">--processes=P</text>
+      <text x="16" y="56" class="sub">P such processes on</text>
+      <text x="16" y="74" class="sub">ports 8000 … 8000+P−1,</text>
+      <text x="16" y="92" class="sub">one proxy upstream.</text>
+      <text x="16" y="110" class="sub">Each has a coordinator</text>
+      <text x="16" y="128" class="sub">of its own.</text>
+    </g>
+
+    <!-- Shared port -->
+    <g id="node-port" transform="translate(260 318)" filter="url(#shadow)">
+      <rect class="card" width="180" height="104" rx="14" stroke="#9965e8" stroke-opacity="0.55"/>
+      <rect class="tile" x="14" y="14" width="32" height="32" rx="9" fill="#9965e8" fill-opacity="0.16" stroke="#9965e8" stroke-opacity="0.45"/>
+      <use href="#i-plug" x="20" y="20" width="20" height="20" style="color:#af98e4"/>
+      <text x="58" y="35" class="title">Port :8000</text>
+      <text x="16" y="68" class="sub">bound by every worker</text>
+      <text x="16" y="86" class="mono code">shared: true</text>
+    </g>
+
+    <!-- Request scope (Zone) -->
+    <g id="node-zone" transform="translate(544 140)" filter="url(#shadow)">
+      <rect class="card" width="340" height="104" rx="14" stroke="#9965e8" stroke-opacity="0.55"/>
+      <rect class="tile" x="14" y="14" width="32" height="32" rx="9" fill="#9965e8" fill-opacity="0.16" stroke="#9965e8" stroke-opacity="0.45"/>
+      <use href="#i-layers" x="20" y="20" width="20" height="20" style="color:#af98e4"/>
+      <text x="58" y="35" class="title">Request scope (Zone)</text>
+      <text x="16" y="68" class="sub">Auth · DB · Cache · Log facades resolve here</text>
+      <text x="16" y="86" class="sub">DB.transaction: savepoints, jobs after commit</text>
+    </g>
+
+    <!-- Worker isolates -->
+    <g id="node-workers" transform="translate(544 300)" filter="url(#shadow)">
+      <rect class="card" width="240" height="140" rx="14" stroke="#9965e8" stroke-opacity="0.55"/>
+      <rect class="tile" x="14" y="14" width="32" height="32" rx="9" fill="#9965e8" fill-opacity="0.16" stroke="#9965e8" stroke-opacity="0.45"/>
+      <use href="#i-cpu" x="20" y="20" width="20" height="20" style="color:#af98e4"/>
+      <text x="58" y="35" class="title">Worker isolates</text>
+      <text x="16" y="68" class="sub">router · middleware · handler</text>
+      <text x="16" y="86" class="sub">own event loop, DB connections</text>
+      <!-- One chip per worker: APP_ISOLATES=N -->
+      <g id="worker-chips" class="mono label">
+        <rect x="16" y="102" width="40" height="22" rx="6" fill="#9965e8" fill-opacity="0.18" stroke="#9965e8" stroke-opacity="0.5"/>
+        <text x="36" y="117" text-anchor="middle" fill="#e6dcf7">#1</text>
+        <rect x="62" y="102" width="40" height="22" rx="6" fill="#9965e8" fill-opacity="0.18" stroke="#9965e8" stroke-opacity="0.5"/>
+        <text x="82" y="117" text-anchor="middle" fill="#e6dcf7">#2</text>
+        <text x="122" y="117" text-anchor="middle" fill="#a79cb6">…</text>
+        <rect x="142" y="102" width="40" height="22" rx="6" fill="#9965e8" fill-opacity="0.18" stroke="#9965e8" stroke-opacity="0.5"/>
+        <text x="162" y="117" text-anchor="middle" fill="#e6dcf7">#N</text>
+      </g>
+    </g>
+
+    <!-- Supervisor -->
+    <g id="node-supervisor" transform="translate(268 512)" filter="url(#shadow)">
+      <rect class="card" width="228" height="132" rx="14" stroke="#e28a69" stroke-opacity="0.55"/>
+      <rect class="tile" x="14" y="14" width="32" height="32" rx="9" fill="#e28a69" fill-opacity="0.16" stroke="#e28a69" stroke-opacity="0.45"/>
+      <use href="#i-pulse" x="20" y="20" width="20" height="20" style="color:#e28a69"/>
+      <text x="58" y="35" class="title">Supervisor</text>
+      <text x="16" y="68" class="sub">spawns N, respawns crashes</text>
+      <text x="16" y="86" class="sub">backoff; crash loop: exit 1</text>
+      <text x="16" y="104" class="sub">SIGTERM: drains workers</text>
+      <text x="16" y="122" class="sub">rolling restart, one by one</text>
+    </g>
+
+    <!-- Coordinator -->
+    <g id="node-coordinator" transform="translate(544 512)" filter="url(#shadow)">
+      <rect class="card" width="340" height="132" rx="14" stroke="#f08cb4" stroke-opacity="0.55"/>
+      <rect class="tile" x="14" y="14" width="32" height="32" rx="9" fill="#f08cb4" fill-opacity="0.14" stroke="#f08cb4" stroke-opacity="0.45"/>
+      <use href="#i-hub" x="20" y="20" width="20" height="20" style="color:#f08cb4"/>
+      <text x="58" y="35" class="title">Coordinator</text>
+      <rect x="196" y="18" width="128" height="22" rx="11" fill="#f08cb4" fill-opacity="0.10" stroke="#f08cb4" stroke-opacity="0.4"/>
+      <text x="260" y="33" text-anchor="middle" class="mono label" fill="#f5b8d2">StateScope.process</text>
+      <text x="16" y="68" class="sub">fixed-window rate limits for every worker</text>
+      <text x="16" y="86" class="sub">process cache store: values and locks</text>
+      <text x="16" y="104" class="sub">JWT denylist · merged /metrics</text>
+      <text x="16" y="122" class="sub">broadcast fan-out · presence members</text>
+    </g>
+
+    <!-- Database -->
+    <g id="node-db" transform="translate(952 150)" filter="url(#shadow)">
+      <rect class="card" width="224" height="146" rx="14" stroke="#7fd69a" stroke-opacity="0.5"/>
+      <rect class="tile" x="14" y="14" width="32" height="32" rx="9" fill="#7fd69a" fill-opacity="0.14" stroke="#7fd69a" stroke-opacity="0.4"/>
+      <use href="#i-db" x="20" y="20" width="20" height="20" style="color:#7fd69a"/>
+      <text x="58" y="35" class="title">Database</text>
+      <!-- DB_POOL_SIZE is read for pgsql, mysql and mariadb only
+           (database/database_config.dart). -->
+      <text x="16" y="68" class="sub">PostgreSQL, MySQL, MariaDB:</text>
+      <text x="16" y="86" class="sub">one pool per isolate,</text>
+      <text x="16" y="106" class="mono code">DB_POOL_SIZE</text>
+      <text x="16" y="126" class="sub">and SQLite, a local file</text>
+    </g>
+
+    <!-- Redis or database: optional, cluster scope -->
+    <g id="node-redis" transform="translate(952 310)" filter="url(#shadow)">
+      <rect class="card dashed" width="224" height="136" rx="14" stroke="#7fd69a" stroke-opacity="0.55"/>
+      <rect class="tile" x="14" y="14" width="32" height="32" rx="9" fill="#7fd69a" fill-opacity="0.10" stroke="#7fd69a" stroke-opacity="0.4" stroke-dasharray="3 3"/>
+      <use href="#i-servers" x="20" y="20" width="20" height="20" style="color:#7fd69a"/>
+      <text x="58" y="35" class="title">Redis or database</text>
+      <text x="16" y="68" class="sub">optional: cluster scope</text>
+      <text x="16" y="86" class="sub">for several servers or</text>
+      <text x="16" y="104" class="sub">--processes: limits, cache</text>
+      <text x="16" y="122" class="sub">and locks shared by all</text>
+    </g>
+
+    <!-- Legend -->
+    <g id="legend" transform="translate(952 492)">
+      <rect width="224" height="156" rx="14" fill="#0b0712" fill-opacity="0.6" stroke="#ffffff" stroke-opacity="0.12"/>
+      <text x="16" y="28" class="mono caps" fill="#a79cb6">CONNECTORS</text>
+      <path class="wire" stroke="url(#legend-edge)" d="M16 50h30"/>
+      <text x="58" y="54" class="sub">request path</text>
+      <path class="wire dashed" stroke="#e28a69" d="M16 72h30"/>
+      <text x="58" y="76" class="sub">control: spawn, drain</text>
+      <path class="wire" stroke="#f08cb4" d="M16 94h30"/>
+      <text x="58" y="98" class="sub">process-scope state</text>
+      <path class="wire" stroke="#7fd69a" d="M16 116h30"/>
+      <text x="58" y="120" class="sub">SQL</text>
+      <path class="wire dashed" stroke="#7fd69a" d="M16 138h30" stroke-opacity="0.8"/>
+      <text x="58" y="142" class="sub">optional</text>
+    </g>
+  </g>
+
+  <!-- ===== Ports: dots where the wires meet the card edges ===== -->
+  <g id="ports">
+    <circle class="port" cx="122" cy="236" r="5" stroke="#7dd3d8"/>
+    <circle class="port" cx="122" cy="318" r="5" stroke="#7dd3d8"/>
+    <circle class="port" cx="220" cy="370" r="5" stroke="#7dd3d8"/>
+    <circle class="port" cx="260" cy="370" r="5" stroke="#9965e8"/>
+    <circle class="port" cx="440" cy="370" r="5" stroke="#9965e8"/>
+    <circle class="port" cx="544" cy="370" r="5" stroke="#9965e8"/>
+    <circle class="port" cx="664" cy="300" r="5" stroke="#9965e8"/>
+    <circle class="port" cx="664" cy="244" r="5" stroke="#9965e8"/>
+    <circle class="port" cx="604" cy="440" r="5" stroke="#e28a69"/>
+    <circle class="port" cx="382" cy="512" r="5" stroke="#e28a69"/>
+    <circle class="port" cx="724" cy="440" r="5" stroke="#f08cb4"/>
+    <circle class="port" cx="724" cy="512" r="5" stroke="#f08cb4"/>
+    <circle class="port" cx="784" cy="350" r="5" stroke="#7fd69a"/>
+    <circle class="port" cx="952" cy="214" r="5" stroke="#7fd69a"/>
+    <circle class="port" cx="784" cy="410" r="5" stroke="#7fd69a"/>
+    <circle class="port" cx="952" cy="378" r="5" stroke="#7fd69a"/>
+  </g>
+
+  <!-- ===== Wire labels ===== -->
+  <g id="wire-labels" class="mono label">
+    <g id="l-https">
+      <rect class="pill" x="98" y="268" width="48" height="18" rx="9" stroke="#7dd3d8" stroke-opacity="0.5"/>
+      <text x="122" y="281" text-anchor="middle" fill="#b5e8eb">HTTPS</text>
+    </g>
+    <g id="l-connections">
+      <rect class="pill" x="449" y="361" width="86" height="18" rx="9" stroke="#9965e8" stroke-opacity="0.6"/>
+      <text x="492" y="374" text-anchor="middle" fill="#cdbdf2">connections</text>
+    </g>
+    <g id="l-each-request">
+      <rect class="pill" x="618" y="263" width="92" height="18" rx="9" stroke="#9965e8" stroke-opacity="0.6"/>
+      <text x="664" y="276" text-anchor="middle" fill="#cdbdf2">each request</text>
+    </g>
+    <g id="l-spawn-drain">
+      <rect class="pill" x="444" y="467" width="96" height="18" rx="9" stroke="#e28a69" stroke-opacity="0.6"/>
+      <text x="492" y="480" text-anchor="middle" fill="#f0b39c">spawn · drain</text>
+    </g>
+    <g id="l-process-scope">
+      <rect class="pill" x="676" y="467" width="96" height="18" rx="9" stroke="#f08cb4" stroke-opacity="0.6"/>
+      <text x="724" y="480" text-anchor="middle" fill="#f5b8d2">process scope</text>
+    </g>
+    <g id="l-sql">
+      <rect class="pill" x="850" y="273" width="36" height="18" rx="9" stroke="#7fd69a" stroke-opacity="0.6"/>
+      <text x="868" y="286" text-anchor="middle" fill="#b4e8c3">SQL</text>
+    </g>
+    <g id="l-optional">
+      <rect class="pill" x="835" y="385" width="66" height="18" rx="9" stroke="#7fd69a" stroke-opacity="0.5"/>
+      <text x="868" y="398" text-anchor="middle" fill="#b4e8c3">optional</text>
+    </g>
+  </g>
+</svg>

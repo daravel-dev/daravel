@@ -3,12 +3,14 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../support/temp_directory.dart';
+
 void main() {
   test(
     'closures reach a worker in a native binary, which then exits',
     () async {
       final dir = Directory.systemTemp.createTempSync('daravel_concurrency');
-      addTearDown(() => dir.deleteSync(recursive: true));
+      addTearDown(() => deleteTempDirectory(dir));
       final binary = p.join(
         dir.path,
         Platform.isWindows ? 'aot_main.exe' : 'aot_main',

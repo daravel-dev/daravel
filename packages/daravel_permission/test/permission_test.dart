@@ -140,20 +140,31 @@ void permissionTests({String? databaseUrl}) {
     dir.deleteSync(recursive: true);
   });
 
+  const tables = [
+    'role_has_permissions',
+    'model_has_roles',
+    'model_has_permissions',
+    'roles',
+    'permissions',
+    'users',
+  ];
+
+  /// No permission tables: a new SQLite file has none, a server database
+  /// (shared between tests and runs) has them dropped.
+  Future<void> dropTables(Application app) => app.run(() async {
+    if (databaseUrl != null) {
+      final schema = await Schema.builder();
+      for (final table in tables) {
+        await schema.dropIfExists(table);
+      }
+    }
+  });
+
   /// Fresh tables (a server database is shared between runs).
   Future<void> migrate(Application app) => app.run(() async {
     if (databaseUrl != null) {
+      await dropTables(app);
       final schema = await Schema.builder();
-      for (final table in [
-        'role_has_permissions',
-        'model_has_roles',
-        'model_has_permissions',
-        'roles',
-        'permissions',
-        'users',
-      ]) {
-        await schema.dropIfExists(table);
-      }
       if (await schema.hasTable('migrations')) {
         await DB.table('migrations').whereIn('migration', [
           const CreateUsers().name,
@@ -169,6 +180,22 @@ void permissionTests({String? databaseUrl}) {
     await migrate(app);
     return app;
   }
+
+  /// Shuts [app] down, for a test that boots another one afterwards: the
+  /// SQLite file goes, and [migrate] drops a server's tables.
+  Future<void> discard(Application app) async {
+    await app.shutdown();
+    apps.remove(app);
+    final file = File('${dir.path}/app.sqlite');
+    if (file.existsSync()) {
+      file.deleteSync();
+    }
+  }
+
+  /// A database that cannot be reached, on the driver under test.
+  Map<String, String> unreachable() => databaseUrl == null
+      ? {'DB_DATABASE': '${dir.path}/missing/dir/app.sqlite'}
+      : {'DB_URL': Uri.parse(databaseUrl).replace(port: 1).toString()};
 
   Future<User> user(String name) =>
       User.definition.query().create({'name': name});
@@ -290,6 +317,431 @@ void permissionTests({String? databaseUrl}) {
     });
   });
 
+  group('the default guard (#727)', () {
+    test('an unset or empty PERMISSION_GUARD is web, whatever AUTH_GUARD '
+        'is', () async {
+      for (final env in [
+        {'AUTH_GUARD': 'jwt'},
+        {'AUTH_GUARD': 'jwt', 'PERMISSION_GUARD': ''},
+      ]) {
+        final app = await migrated(env);
+        await app.run(() async {
+          expect(PermissionRegistrar.current.config.guard, 'web');
+          expect((await Role.create('writer')).guardName, 'web');
+          await Role.create('jwt-only', guard: 'jwt');
+          final ana = await user('Ana');
+          expect(ana.guardName, 'web');
+          await ana.assignRole('writer');
+          expect(await ana.hasRole('writer'), isTrue);
+          await expectLater(
+            ana.assignRole('jwt-only'),
+            throwsA(isA<RoleDoesNotExist>()),
+          );
+        });
+        await discard(app);
+      }
+      expect(PermissionConfig.fromEnv(Env.fromMap(const {})).guard, 'web');
+    });
+
+    test('an explicit PERMISSION_GUARD wins', () async {
+      final app = await migrated({'PERMISSION_GUARD': 'jwt'});
+      await app.run(() async {
+        expect(PermissionRegistrar.current.config.guard, 'jwt');
+        expect((await Role.create('writer')).guardName, 'jwt');
+      });
+    });
+  });
+
+  group('the guard check (#727)', () {
+    const check = {'PERMISSION_GUARD': 'web', 'PERMISSION_GUARD_CHECK': 'true'};
+
+    List<String> warnings(MemoryHandler spy) => [
+      for (final record in spy.matching(LogLevel.warning, 'Permission:'))
+        record.message,
+    ];
+
+    /// The warnings once the check an entry point started (never awaited
+    /// by it) is done: [expected] of them, or what came within 2 s.
+    Future<List<String>> settled(MemoryHandler spy, [int expected = 0]) async {
+      for (var i = 0; i < 200 && warnings(spy).length < expected; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      // Time for one too many to show.
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      return warnings(spy);
+    }
+
+    String roles(int n, String found, {String? set}) =>
+        "Permission: $n role${n == 1 ? ' exists' : 's exist'}, none for "
+        "guard 'web' (found: $found). "
+        '${set == null ? 'Set PERMISSION_GUARD to the guard_name your roles use' : 'Set PERMISSION_GUARD=$set'}'
+        ', or every role check of this guard fails.';
+
+    test('roles only for another guard: one warning naming it', () async {
+      final app = await migrated(check);
+      await app.run(() async {
+        final spy = Log.spy();
+        await Role.create('admin', guard: 'jwt');
+        await Role.create('editor', guard: 'jwt');
+        await Permission.create('posts.edit', guard: 'jwt');
+        final ana = await user('Ana');
+        expect(await ana.hasRole('admin'), isFalse);
+        expect(await ana.hasRole('editor'), isFalse);
+        await expectLater(
+          ana.assignRole('admin'),
+          throwsA(isA<RoleDoesNotExist>()),
+        );
+        expect(await settled(spy, 2), [
+          roles(2, "'jwt'"),
+          "Permission: 1 permission exists, none for guard 'web' "
+              "(found: 'jwt'). Set PERMISSION_GUARD to the guard_name your "
+              'permissions use, or every permission check of this guard '
+              'fails.',
+        ]);
+      });
+    });
+
+    test('concurrent first checks run it once', () async {
+      final app = await migrated(check);
+      await app.run(() async {
+        final spy = Log.spy();
+        await Role.create('admin', guard: 'jwt');
+        final people = [
+          for (final name in ['A', 'B', 'C']) await user(name),
+        ];
+        await Future.wait([
+          for (final person in people) person.hasRole('admin'),
+          PermissionRegistrar.current.checkGuard(),
+          PermissionRegistrar.current.checkGuard(),
+        ]);
+        expect(await settled(spy, 1), [roles(1, "'jwt'")]);
+      });
+    });
+
+    test('a role or permission lookup that fails starts it too', () async {
+      for (final give in <Future<void> Function(User)>[
+        (ana) => ana.assignRole('admin'),
+        (ana) => ana.givePermissionTo('posts.edit'),
+      ]) {
+        final app = await migrated(check);
+        await app.run(() async {
+          final spy = Log.spy();
+          await Role.create('admin', guard: 'jwt');
+          await Permission.create('posts.edit', guard: 'jwt');
+          await expectLater(give(await user('Ana')), throwsException);
+          expect(await settled(spy, 2), hasLength(2));
+        });
+        await discard(app);
+      }
+    });
+
+    test('checks and lookups of another guard do not start it', () async {
+      final app = await migrated(check);
+      await app.run(() async {
+        final spy = Log.spy();
+        await Role.create('admin', guard: 'jwt');
+        final cy = await user('Cy');
+        final panel = (await Admin.definition.query().find(cy.id))!;
+        expect(await panel.hasRole('admin'), isFalse);
+        await expectLater(
+          Role.findByName('ghost', guard: 'admin'),
+          throwsA(isA<RoleDoesNotExist>()),
+        );
+        await expectLater(
+          Permission.findByName('ghost', guard: 'admin'),
+          throwsA(isA<PermissionDoesNotExist>()),
+        );
+        expect(await settled(spy), isEmpty);
+        await PermissionRegistrar.current.checkGuard();
+        expect(warnings(spy), [roles(1, "'jwt'")]);
+      });
+    });
+
+    test('a check never waits for it, also inside a transaction', () async {
+      final app = await migrated(check);
+      await app.run(() async {
+        final spy = Log.spy();
+        await Role.create('admin', guard: 'jwt');
+        final ana = await user('Ana');
+        final bo = await user('Bo');
+        final clock = Stopwatch()..start();
+        await Future.wait([
+          bo.hasRole('admin'),
+          DB.transaction(() async {
+            expect(await ana.hasRole('admin'), isFalse);
+            await Future<void>.delayed(const Duration(milliseconds: 50));
+            expect(await ana.hasRole('editor'), isFalse);
+          }),
+          DB.transaction(() async {
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+            expect(await bo.hasRole('editor'), isFalse);
+          }),
+        ]);
+        expect(clock.elapsed, lessThan(const Duration(seconds: 2)));
+        expect(await settled(spy, 1), [roles(1, "'jwt'")]);
+      });
+    });
+
+    test('a check inside a transaction does not run it there', () async {
+      final app = await migrated(check);
+      await app.run(() async {
+        final spy = Log.spy();
+        await Role.create('admin', guard: 'jwt');
+        final ana = await user('Ana');
+        await expectLater(
+          DB.transaction(() async {
+            // A `web` role only this transaction sees, then rolled back.
+            await DB.table('roles').insert({
+              'name': 'admin',
+              'guard_name': 'web',
+            });
+            expect(await ana.hasRole('admin'), isFalse);
+            throw StateError('roll back');
+          }),
+          throwsStateError,
+        );
+        expect(await settled(spy), isEmpty, reason: 'not started there');
+        expect(await ana.hasRole('admin'), isFalse);
+        expect(await settled(spy, 1), [roles(1, "'jwt'")]);
+      });
+    });
+
+    test('checkGuard called inside a transaction runs outside it', () async {
+      final app = await migrated(check);
+      await app.run(() async {
+        final spy = Log.spy();
+        await Role.create('admin', guard: 'jwt');
+        late Future<void> started;
+        await expectLater(
+          DB.transaction(() async {
+            await DB.table('roles').insert({
+              'name': 'admin',
+              'guard_name': 'web',
+            });
+            // Not awaited here: it waits for this transaction to end.
+            started = PermissionRegistrar.current.checkGuard();
+            await Future<void>.delayed(const Duration(milliseconds: 50));
+            throw StateError('roll back');
+          }),
+          throwsStateError,
+        );
+        await started;
+        expect(warnings(spy), [roles(1, "'jwt'")]);
+      });
+    });
+
+    test('a failed check is tried again, a minute later at most', () async {
+      final app = await boot(env: check);
+      // The retry measures the wall clock, not Clock: frozen here, it must
+      // not stop it.
+      var wall = DateTime.utc(2026, 12, 14, 9);
+      Clock.travelTo(DateTime.utc(2026, 1, 1));
+      await dropTables(app);
+      await app.run(() async {
+        app.container.instance<PermissionRegistrar>(
+          PermissionRegistrar(
+            PermissionRegistrar.current.config,
+            () => App.make<CacheManager>().store(),
+            wallClock: () => wall,
+          ),
+        );
+        final spy = Log.spy();
+        await PermissionRegistrar.current.checkGuard(); // no tables yet
+        expect(
+          spy.matching(LogLevel.debug, 'Permission: the guard check'),
+          hasLength(1),
+        );
+      });
+      await migrate(app);
+      await app.run(() async {
+        final spy = Log.spy();
+        await Role.create('admin', guard: 'jwt');
+        final ana = await user('Ana');
+        wall = wall.add(const Duration(seconds: 59));
+        expect(await ana.hasRole('admin'), isFalse);
+        expect(await settled(spy), isEmpty, reason: 'within the minute');
+        wall = wall.add(const Duration(seconds: 2));
+        expect(await ana.hasRole('editor'), isFalse);
+        expect(await settled(spy, 1), [roles(1, "'jwt'")]);
+      });
+    });
+
+    test(
+      'a guard found that is AUTH_GUARD is named as the one to set',
+      () async {
+        for (final (guards, found) in [
+          (['jwt'], "'jwt', which is AUTH_GUARD"),
+          (['api', 'jwt'], "'api', 'jwt', of which 'jwt' is AUTH_GUARD"),
+        ]) {
+          final app = await migrated({...check, 'AUTH_GUARD': 'jwt'});
+          await app.run(() async {
+            final spy = Log.spy();
+            for (final guard in guards) {
+              await Role.create('admin', guard: guard);
+            }
+            await PermissionRegistrar.current.checkGuard();
+            expect(warnings(spy), [roles(guards.length, found, set: 'jwt')]);
+          });
+          await discard(app);
+        }
+      },
+    );
+
+    test('at most ten guards are named', () async {
+      final app = await migrated(check);
+      await app.run(() async {
+        final spy = Log.spy();
+        for (var i = 0; i < 12; i++) {
+          await DB.table('roles').insert({
+            'name': 'r',
+            'guard_name': 'g${i.toString().padLeft(2, '0')}',
+          });
+        }
+        await PermissionRegistrar.current.checkGuard();
+        expect(warnings(spy), [
+          "Permission: at least 11 roles exist, none for guard 'web' "
+              "(found: 'g00', 'g01', 'g02', 'g03', 'g04', 'g05', 'g06', "
+              "'g07', 'g08', 'g09', and more). Set PERMISSION_GUARD to the "
+              'guard_name your roles use, or every role check of this guard '
+              'fails.',
+        ]);
+      });
+    });
+
+    test('the configured guard is found past the eleventh guard', () async {
+      final app = await migrated(check);
+      await app.run(() async {
+        final spy = Log.spy();
+        for (var i = 0; i < 11; i++) {
+          await DB.table('roles').insert({'name': 'r', 'guard_name': 'a$i'});
+        }
+        await Role.create('admin'); // `web`, after every `a…` in order
+        await PermissionRegistrar.current.checkGuard();
+        expect(warnings(spy), isEmpty);
+      });
+    });
+
+    test('guard names are quoted, escaped and cut', () async {
+      final app = await migrated(check);
+      await app.run(() async {
+        final spy = Log.spy();
+        for (final guard in [
+          '',
+          'a\\b\u0085\u2028\u202a\u202e\u2066\u2069',
+          "it's\n\x1b[31m",
+          'x' * 80,
+        ]) {
+          await DB.table('roles').insert({'name': 'r', 'guard_name': guard});
+        }
+        await PermissionRegistrar.current.checkGuard();
+        expect(warnings(spy), [
+          roles(
+            4,
+            r"'', 'a\\b\x85\u{2028}\u{202a}\u{202e}\u{2066}\u{2069}', "
+            r"'it\'s\n\x1b[31m', "
+            "'${'x' * 64}...'",
+          ),
+        ]);
+      });
+    });
+
+    test('roles for the configured guard: no warning', () async {
+      final app = await migrated(check);
+      await app.run(() async {
+        final spy = Log.spy();
+        await Role.create('admin', guard: 'jwt');
+        await Role.create('admin');
+        await Permission.create('posts.edit');
+        final ana = await user('Ana');
+        expect(await ana.hasRole('admin'), isFalse);
+        expect(await ana.checkPermissionTo('posts.edit'), isFalse);
+        await PermissionRegistrar.current.checkGuard();
+        expect(warnings(spy), isEmpty);
+      });
+    });
+
+    test('empty tables: no warning', () async {
+      final app = await migrated(check);
+      await app.run(() async {
+        final spy = Log.spy();
+        await PermissionRegistrar.current.checkGuard();
+        expect(await (await user('Ana')).hasRole('admin'), isFalse);
+        expect(warnings(spy), isEmpty);
+      });
+    });
+
+    test('no tables yet, or no database: no error, no warning', () async {
+      for (final (env, drop) in [
+        (check, true),
+        ({...check, ...unreachable()}, false),
+      ]) {
+        final app = await boot(env: env);
+        if (drop) {
+          await dropTables(app);
+        }
+        await app.run(() async {
+          final spy = Log.spy();
+          await PermissionRegistrar.current.checkGuard();
+          expect(warnings(spy), isEmpty);
+          expect(
+            spy.matching(LogLevel.debug, 'Permission: the guard check'),
+            hasLength(1),
+          );
+        });
+      }
+    });
+
+    test('off in testing unless PERMISSION_GUARD_CHECK says so', () async {
+      final app = await migrated(const {'PERMISSION_GUARD': 'web'});
+      await app.run(() async {
+        expect(PermissionRegistrar.current.config.guardCheck, isFalse);
+        final spy = Log.spy();
+        await Role.create('admin', guard: 'jwt');
+        expect(await (await user('Ana')).hasRole('admin'), isFalse);
+        await PermissionRegistrar.current.checkGuard();
+        expect(warnings(spy), isEmpty);
+      });
+      expect(
+        PermissionConfig.fromEnv(Env.fromMap(const {'APP_ENV': 'production'}))
+            .guardCheck,
+        isTrue,
+      );
+      expect(const PermissionConfig().guardCheck, isTrue);
+    });
+
+    test('a lookup with a guard needs no permission registrar', () async {
+      // No withPermissions(): no PermissionRegistrar is bound.
+      final app = Application.configure(basePath: dir.path)
+          .withDatabaseDriver('mysql', MySqlDriver.fromConfig)
+          .withEnv({
+            'APP_ENV': 'testing',
+            if (databaseUrl == null)
+              'DB_DATABASE': '${dir.path}/app.sqlite'
+            else
+              'DB_URL': databaseUrl,
+          })
+          .withMigrations(const [CreatePermissionTables()])
+          .create();
+      await app.boot();
+      apps.add(app);
+      await migrate(app);
+      await app.run(() async {
+        await expectLater(
+          Role.findByName('ghost', guard: 'web'),
+          throwsA(isA<RoleDoesNotExist>()),
+        );
+        await expectLater(
+          Role.findById(1, guard: 'web'),
+          throwsA(isA<RoleDoesNotExist>()),
+        );
+        await expectLater(
+          Permission.findByName('ghost', guard: 'web'),
+          throwsA(isA<PermissionDoesNotExist>()),
+        );
+      });
+    });
+  });
+
   test('a deleted role takes its assignments with it', () async {
     final app = await migrated();
     await app.run(() async {
@@ -301,6 +753,110 @@ void permissionTests({String? databaseUrl}) {
       await temp.delete();
       expect(await di.getRoleNames(), isEmpty);
       expect(await DB.table('role_has_permissions').count(), 0);
+    });
+  });
+
+  test(
+    'a role or permission that is not deleted keeps its assignments',
+    () async {
+      final app = await migrated();
+      await app.run(() async {
+        final keep = await Role.create('keep');
+        final x = await Permission.create('x');
+        await keep.givePermissionTo('x');
+        final di = await user('Di');
+        await di.assignRole(keep);
+        await di.givePermissionTo('x');
+
+        final ghostRole = Role()..setAttr('id', keep.id);
+        expect(await ghostRole.delete(), isFalse);
+        final ghostPermission = Permission()..setAttr('id', x.id);
+        expect(await ghostPermission.delete(), isFalse);
+        expect(await DB.table('role_has_permissions').count(), 1);
+        expect(await DB.table('model_has_roles').count(), 1);
+        expect(await DB.table('model_has_permissions').count(), 1);
+      });
+    },
+  );
+
+  test('a role or permission whose key was changed and not saved clears '
+      'the assignments of the row it deletes', () async {
+    final app = await migrated();
+    await app.run(() async {
+      if (databaseUrl == null) {
+        // The clean-up itself, not the cascades, is under test.
+        await DB.statement('PRAGMA foreign_keys = OFF');
+      }
+      final temp = await Role.create('temp');
+      final keep = await Role.create('keep');
+      await Permission.create('x');
+      final y = await Permission.create('y');
+      final z = await Permission.create('z');
+      await temp.givePermissionTo('x');
+      await keep.givePermissionTo(['x', 'y', 'z']);
+      final di = await user('Di');
+      await di.assignRole(temp);
+      await di.assignRole(keep);
+      await di.givePermissionTo('y');
+      await di.givePermissionTo('z');
+      final tempId = temp.id;
+      final yId = y.id;
+
+      temp.setAttr('id', keep.id);
+      await temp.delete();
+      expect(await DB.table('roles').where('id', tempId).first(), isNull);
+      expect(await di.getRoleNames(), ['keep']);
+      expect(
+        await DB.table('model_has_roles').where('role_id', tempId).count(),
+        0,
+      );
+      expect(
+        await DB.table('model_has_roles').where('role_id', keep.id).count(),
+        1,
+      );
+      expect(
+        await DB
+            .table('role_has_permissions')
+            .where('role_id', keep.id)
+            .count(),
+        3,
+      );
+      expect(
+        await DB.table('role_has_permissions').where('role_id', tempId).count(),
+        0,
+      );
+
+      y.setAttr('id', z.id);
+      await y.delete();
+      expect(await DB.table('permissions').where('id', yId).first(), isNull);
+      expect(
+        await DB
+            .table('model_has_permissions')
+            .where('permission_id', z.id)
+            .count(),
+        1,
+      );
+      expect(
+        await DB
+            .table('model_has_permissions')
+            .where('permission_id', yId)
+            .count(),
+        0,
+      );
+      expect(
+        await DB
+            .table('role_has_permissions')
+            .where('permission_id', yId)
+            .count(),
+        0,
+      );
+      expect(
+        await DB
+            .table('role_has_permissions')
+            .where('permission_id', z.id)
+            .count(),
+        1,
+      );
     });
   });
 

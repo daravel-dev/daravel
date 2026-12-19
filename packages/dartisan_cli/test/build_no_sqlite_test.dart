@@ -19,7 +19,7 @@ void main() {
   String read(String path) => File(p.join(root.path, path)).readAsStringSync();
 
   test('a standalone project gets the hooks only during the build', () {
-    const pubspec = 'name: app\nenvironment:\n  sdk: ^3.13.0\n';
+    const pubspec = 'name: app\nenvironment:\n  sdk: ^3.14.0\n';
     write('app/pubspec.yaml', pubspec);
     final appRoot = p.join(root.path, 'app');
     expect(hooksPubspec(appRoot).path, p.join(appRoot, 'pubspec.yaml'));
@@ -100,7 +100,7 @@ void main() {
     expect(lean, contains(r'sqlite3:\n      source: system'));
     expect(
       lean,
-      contains('# bin/server and bin/dartisan (no bundled libraries).'),
+      contains('# bin/server and bin/dartisan (no SQLite in lib/); each loads'),
     );
     // The build stage still builds both executables.
     expect(
@@ -121,6 +121,10 @@ void main() {
       contains('COPY --from=build --chown=65532:65532 /runtime/ ./'),
     );
     expect(image, contains('mkdir -p /runtime/storage/logs'));
+    expect(
+      runtime,
+      contains('/app/build/dartisan/bundle/lib/libdartaotdartisan.so ./lib/'),
+    );
     final lean = dockerfileTemplate(sqlite: false, distroless: true);
     expect(lean, contains(r'sqlite3:\n      source: system'));
     expect(lean, contains('FROM gcr.io/distroless/cc-debian12:nonroot'));

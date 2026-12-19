@@ -13,8 +13,8 @@ import 'dart:io';
 /// packages it depends on, so pub.dev never analyses it before they exist
 /// (a package analysed without its dependencies scores 50). The workflow
 /// uses no reusable publish workflow and no artifact (see
-/// [forbiddenInPublish]), and every `uses:` of the workflows in
-/// [pinnedWorkflows] names a commit.
+/// [forbiddenInPublish]), and every `uses:` of the workflows and
+/// composite actions found by [pinnedWorkflows] names a commit.
 ///
 /// `--ready packages/<pkg>` asks pub.dev whether the versions its
 /// workspace dependencies require are published, for the first, manual
@@ -101,14 +101,11 @@ List<String> publishProblems(String root) {
       );
     }
   }
-  for (final name in pinnedWorkflows) {
-    final file = File('$root/.github/workflows/$name');
-    if (!file.existsSync()) {
-      continue;
-    }
+  for (final path in pinnedWorkflows(root)) {
+    final file = File('$root/$path');
     for (final ref in unpinnedActions(file.readAsStringSync())) {
       problems.add(
-        '.github/workflows/$name uses $ref: pin it to a commit SHA. A tag '
+        '$path uses $ref: pin it to a commit SHA. A tag '
         'such as @v1 moves; setup-dart\'s moved under the 1.27.1 release '
         'and its new workflow broke parallel publishing.',
       );
@@ -117,9 +114,33 @@ List<String> publishProblems(String root) {
   return problems;
 }
 
-/// The workflows whose `uses:` must name a commit: what publishes, what
-/// releases, and what CI runs before both.
-const List<String> pinnedWorkflows = ['publish.yml', 'release.yml', 'ci.yml'];
+/// The files under [root] whose `uses:` must name a commit, relative to
+/// [root] and sorted: every workflow in `.github/workflows` (GitHub reads
+/// only that directory, not its subdirectories) and every composite
+/// action's `action.yml` under `.github/actions`. Found, not listed, so a
+/// new workflow is checked from its first commit.
+List<String> pinnedWorkflows(String root) {
+  final found = <String>[];
+  void add(String directory, {required bool recursive}) {
+    final dir = Directory('$root/$directory');
+    if (!dir.existsSync()) {
+      return;
+    }
+    for (final entry in dir.listSync(recursive: recursive)) {
+      final name = entry.uri.pathSegments.last;
+      final wanted = recursive
+          ? name == 'action.yml' || name == 'action.yaml'
+          : name.endsWith('.yml') || name.endsWith('.yaml');
+      if (entry is File && wanted) {
+        found.add(entry.path.substring(root.length + 1).replaceAll(r'\', '/'));
+      }
+    }
+  }
+
+  add('.github/workflows', recursive: false);
+  add('.github/actions', recursive: true);
+  return found..sort();
+}
 
 /// The `uses:` references of [workflow] not pinned to a 40-character
 /// commit SHA (a local `./` action is fine).

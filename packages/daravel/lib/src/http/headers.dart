@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import '../foundation/loggable.dart';
 
@@ -58,10 +59,37 @@ final class Headers implements Loggable {
       .putIfAbsent(_checkName(name), () => <String>[])
       .add(_checkValue(name, value));
 
-  static final RegExp _token = RegExp(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$");
+  // RFC 9110 tchar. Build once per isolate so every set/add can check
+  // the original code units without running a regular expression.
+  static final Uint8List _tokenChars = _tokenTable();
+
+  static Uint8List _tokenTable() {
+    const chars =
+        r"!#$%&'*+-.^_`|~0123456789"
+        'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
+    final table = Uint8List(128);
+    for (final unit in chars.codeUnits) {
+      table[unit] = 1;
+    }
+    return table;
+  }
+
+  static bool _isToken(String name) {
+    if (name.isEmpty) {
+      return false;
+    }
+    final chars = _tokenChars;
+    for (var i = 0; i < name.length; i++) {
+      final unit = name.codeUnitAt(i);
+      if (unit >= chars.length || chars[unit] == 0) {
+        return false;
+      }
+    }
+    return true;
+  }
 
   static String _checkName(String name) {
-    if (!_token.hasMatch(name)) {
+    if (!_isToken(name)) {
       throw ArgumentError.value(name, 'name', 'Invalid HTTP header name.');
     }
     return name.toLowerCase();

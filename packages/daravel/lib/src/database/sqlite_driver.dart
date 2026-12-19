@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:meta/meta.dart';
 import 'package:sqlite3/sqlite3.dart';
 
+import 'column_rows.dart';
 import 'database_config.dart';
 import 'orm/casts.dart' show formatDateTime;
 import 'query_executor.dart';
@@ -22,6 +24,7 @@ import 'query_executor.dart';
 final class SqliteDriver
     implements
         DatabaseDriver,
+        ColumnSelect,
         QueryErrors,
         RetryableErrors,
         UnpreparedExecutor {
@@ -79,6 +82,22 @@ final class SqliteDriver
   /// statement is not part of. 5 seconds by default.
   final Duration busyTimeout;
 
+  /// Whether [path] is opened with this driver's pragmas (`busy_timeout`,
+  /// WAL, `synchronous`): a file path, not `:memory:` or a `file:` URI.
+  bool get _setsFilePragmas => path != ':memory:' && !path.startsWith('file:');
+
+  /// The lock wait SQLite applies on this connection: [busyTimeout] for a
+  /// file path; zero for `:memory:` and a `file:` URI, where no
+  /// `busy_timeout` is set; and zero for a value `PRAGMA busy_timeout`
+  /// does not take (negative, or past a 32-bit integer), which leaves the
+  /// connection without one.
+  Duration get appliedBusyTimeout {
+    final ms = busyTimeout.inMilliseconds;
+    return _setsFilePragmas && ms >= 0 && ms <= 0x7fffffff
+        ? busyTimeout
+        : Duration.zero;
+  }
+
   Database? _db;
   Future<void> _transactionQueue = Future<void>.value();
 
@@ -127,7 +146,7 @@ final class SqliteDriver
     if (_db != null) {
       return;
     }
-    final isMemory = path == ':memory:' || path.startsWith('file:');
+    final isMemory = !_setsFilePragmas;
     if (!isMemory) {
       final parent = File(path).parent;
       if (!parent.existsSync()) {
@@ -227,9 +246,35 @@ final class SqliteDriver
       sql,
       () => _database.select(sql, _normalize(bindings)),
     );
+    // sqlite3 wraps each row in an unmodifiable copy when iterated as a
+    // map. Read the cells by position instead. As with Row[name], the last
+    // column with a given name wins, in the first column's place.
+    final names = result.columnNames;
     return <Map<String, Object?>>[
-      for (final row in result) Map<String, Object?>.of(row),
+      for (final cells in result.rows)
+        {for (var i = 0; i < names.length; i++) names[i]: cells[i]},
     ];
+  }
+
+  @internal
+  @override
+  Future<List<Map<String, Object?>>> selectColumns(
+    String sql,
+    List<Object?> bindings,
+  ) async {
+    if (_mustWait) {
+      await _waitTurn();
+    }
+    final result = _oneStatement(
+      sql,
+      () => _database.select(sql, _normalize(bindings)),
+    );
+    final names = result.columnNames;
+    // For duplicate labels keep normal map semantics: last value wins.
+    if (names.toSet().length != names.length) {
+      return [for (final row in result) Map<String, Object?>.of(row)];
+    }
+    return ColumnRows(names, result.rows);
   }
 
   @override

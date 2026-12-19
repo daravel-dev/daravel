@@ -4,6 +4,9 @@ import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
 
+import 'setup.dart';
+import 'zstd_compressor.dart';
+
 /// The two keys of a session, from one side: [rx] decrypts what the other
 /// side sends, [tx] encrypts what this side sends (libsodium's
 /// `crypto_kx_server_session_keys` and `crypto_kx_client_session_keys`).
@@ -143,11 +146,24 @@ abstract final class TeobiefyCrypto {
     return Uint8List.fromList(clear);
   }
 
-  /// [data] as a Zstandard frame (RFC 8878) of raw (stored) blocks: any
-  /// zstd decoder reads it, `zstd_uncompress` and the browser's included,
-  /// without native code here. It is not smaller; the format, not the
-  /// compression, is what the v1 clients need.
-  static Uint8List zstdFrame(List<int> data) {
+  /// [data] as a compressed Zstandard frame (RFC 8878), as the PHP side's
+  /// `zstd_compress` writes one: any zstd decoder reads it,
+  /// `zstd_uncompress` and the browser's included. Compressed in pure Dart
+  /// (LZ77 over a 1 MiB window, FSE-coded sequences, Huffman-coded
+  /// literals), so no native library is needed; on repetitive JSON it is
+  /// about as small as `zstd -3`'s. A block that would not be smaller is
+  /// stored as it is, so random bytes grow by a few bytes only. A frame
+  /// over 1 MiB declares a 1 MiB window rather than one as large as the
+  /// content.
+  ///
+  /// `TEOBIEFY_ZSTD=stored` ([TeobiefyConfig.zstdStored]) makes the
+  /// middleware call [zstdStoredFrame] instead.
+  static Uint8List zstdFrame(List<int> data) => zstdCompress(data);
+
+  /// [data] as a Zstandard frame (RFC 8878) of raw (stored) blocks, the
+  /// frame [zstdFrame] wrote before 1.29: any zstd decoder reads it, but it
+  /// is not smaller than [data]. For `TEOBIEFY_ZSTD=stored`.
+  static Uint8List zstdStoredFrame(List<int> data) {
     final out = BytesBuilder(copy: false)
       // Magic number, then the frame header descriptor: an 8-byte frame
       // content size (FCS flag 3) and the single segment flag, so no window
