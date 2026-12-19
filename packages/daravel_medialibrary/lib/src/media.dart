@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:daravel/daravel.dart';
 
+import 'loaded_media.dart';
 import 'media_library.dart';
 
 /// A row of `media` (Spatie's `Media` model): a file attached to a model.
@@ -277,7 +278,8 @@ final class Media extends Model {
   /// as ([Model.keyForSaveQuery]). Saving a media with another id does not
   /// move its files.
   Future<void> removeFiles() async {
-    final directory = _directoryOf(keyForSaveQuery);
+    // A number, as [id] reads it: never a directory named by other text.
+    final directory = _directoryOf(savedMediaId(this));
     await Storage.disk(disk).deleteDirectory(directory);
     if (conversionsDisk != disk) {
       await Storage.disk(conversionsDisk).deleteDirectory(directory);

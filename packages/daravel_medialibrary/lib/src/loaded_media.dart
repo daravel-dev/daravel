@@ -39,7 +39,7 @@ void rememberLoadedMedia(Model owner, Media media) {
       mediaRelationName,
       ModelCollection<Media>([
         for (final item in loaded)
-          if (item.id != media.id) item,
+          if (savedMediaId(item) != savedMediaId(media)) item,
         media,
       ]),
     );

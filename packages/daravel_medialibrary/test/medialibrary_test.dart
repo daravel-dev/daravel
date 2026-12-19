@@ -458,6 +458,67 @@ void main() {
       await post.deleteAllMedia();
       expect(await Media.query().where('model_id', post.key).count(), 0);
       expect(await post.hasMedia(), isFalse);
+
+      // Cleared by collection, and a new media that takes the changed id.
+      final three = await post
+          .addMediaFromBytes(jpeg(20, 20), fileName: 'three.jpg')
+          .toMediaCollection();
+      final reread = await post.media().get();
+      post.setRelation('media', ModelCollection<Media>(reread));
+      reread.single.setAttr('id', (three.id) + 1);
+      final four = await post
+          .addMediaFromBytes(jpeg(20, 20), fileName: 'four.jpg')
+          .toMediaCollection();
+      expect(four.id, three.id + 1);
+      expect((await post.getMedia()).length, 2);
+      await post.clearMediaCollection();
+      expect(await Media.query().where('model_id', post.key).count(), 0);
+      expect(await post.hasMedia(), isFalse);
+    });
+  });
+
+  test('an owner whose key was changed and not saved reads and clears only '
+      'its own media', () async {
+    final app = await migrated();
+    await app.run(() async {
+      final a = await Post.definition.query().create({'title': 'A'});
+      final b = await Post.definition.query().create({'title': 'B'});
+      final fileA = await a
+          .addMediaFromBytes(jpeg(20, 20), fileName: 'a.jpg')
+          .toMediaCollection();
+      final fileB = await b
+          .addMediaFromBytes(jpeg(20, 20), fileName: 'b.jpg')
+          .toMediaCollection();
+      a.setAttr('id', b.key);
+      expect([for (final m in await a.getMedia()) m.id], [fileA.id]);
+      await a.clearMediaCollectionExcept('default', [fileA]);
+      await a.clearMediaCollection();
+      expect(await Media.query().where('id', fileA.id).first(), isNull);
+      expect(await Media.query().where('id', fileB.id).first(), isNotNull);
+      expect(folder('${fileB.id}').existsSync(), isTrue);
+    });
+  });
+
+  test('a media saved with a key that is not a number removes no directory '
+      'by it', () async {
+    final app = await migrated();
+    await app.run(() async {
+      final post = await Post.definition.query().create({'title': 'N'});
+      final media = await post
+          .addMediaFromBytes(jpeg(20, 20), fileName: 'n.jpg')
+          .toMediaCollection();
+      folder('invoices').createSync(recursive: true);
+      // Removed by another query: the save matches no row and the model
+      // takes the key all the same, as in Laravel.
+      await Media.query().where('id', media.id).delete();
+      media.setAttr('id', 'invoices');
+      await media.save();
+      try {
+        await media.delete();
+      } on Object {
+        // The id is not a media's: refused, whatever the error.
+      }
+      expect(folder('invoices').existsSync(), isTrue);
     });
   });
 

@@ -522,7 +522,8 @@ listed types, where Laravel reads the distinct types from the table.
   and `restore()`, which saves through `save()`, writes them then.
   `model.keyForSaveQuery` is that key, for code that cleans up after a
   delete: the permission, media library and activity log packages name
-  the row by it, `daravel_test`'s model assertions (`assertModelExists`,
+  the row by it (a model's `media()` and `activities()` read by it too),
+  `daravel_test`'s model assertions (`assertModelExists`,
   `assertModelMissing`, `assertSoftDeleted`) check it, and `model:sync`
   writes no accessor of that name.
 - Observers (`observers:`) receive `creating`, `created`, `updating`,
@@ -540,9 +541,11 @@ listed types, where Laravel reads the distinct types from the table.
   database raises the column itself (`hits = hits + 1`), so a value an
   `updating` observer sets for it is not what is written (give it in
   `extra` to write it), a `NULL` column stays `NULL`, and the other values
-  of `extra` (but `updated_at`) stay dirty after the write. Incrementing the primary key,
-  or writing it through `extra` (by its name in any case, with its table,
-  as a JSON path into it, or, on SQLite, as `rowid`), throws.
+  of `extra` (but `updated_at`) stay dirty after the write. On a model that
+  exists, incrementing the primary key, or writing it through `extra` (by
+  its name, in any case except on PostgreSQL, with the model's table or as
+  a JSON path into it), throws; other SQL that reaches it, such as
+  SQLite's `rowid`, is not seen.
 
 ## Laravel equivalents
 

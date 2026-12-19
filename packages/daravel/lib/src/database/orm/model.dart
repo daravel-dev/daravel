@@ -709,9 +709,13 @@ abstract base class Model implements JsonSerializable, Responsable {
     // Column names are compared as the database reads them: trimmed, as
     // the grammar writes them, and without case except on PostgreSQL,
     // whose quoted identifiers keep it. A JSON path into the key
-    // (`id->field`) and the key with its table (`counters.id`) name it
-    // too, and so do SQLite's names of the row id, which an integer key
-    // is. Other SQL that reaches the key is not seen.
+    // (`id->field`) and the key with the model's table (`counters.id`)
+    // name it too; another prefix (a PostgreSQL composite field) does not.
+    // Other SQL that reaches the key, such as SQLite's `rowid`, is not
+    // seen: a column may have that name.
+    bool same(String a, String b) => dialect == SqlDialect.postgres
+        ? a == b
+        : a.toLowerCase() == b.toLowerCase();
     bool namesKey(String name) {
       var target = name.trim();
       final arrow = target.indexOf('->');
@@ -720,15 +724,12 @@ abstract base class Model implements JsonSerializable, Responsable {
       }
       final dot = target.lastIndexOf('.');
       if (dot >= 0) {
+        if (!same(target.substring(0, dot).trim(), definition.table)) {
+          return false;
+        }
         target = target.substring(dot + 1).trim();
       }
-      if (dialect == SqlDialect.sqlite &&
-          const {'rowid', '_rowid_', 'oid'}.contains(target.toLowerCase())) {
-        return true;
-      }
-      return dialect == SqlDialect.postgres
-          ? target == primaryKey
-          : target.toLowerCase() == primaryKey.toLowerCase();
+      return same(target, primaryKey);
     }
 
     if (namesKey(column)) {
@@ -856,11 +857,14 @@ abstract base class Model implements JsonSerializable, Responsable {
     num amount,
     Map<String, Object?> extra,
   ) async {
+    // As given: what the caller's map holds once the write is awaited may
+    // differ from what was written.
+    final given = Map<String, Object?>.of(extra);
     final affected = await _query().whereKey(key).builder.increment(
       column,
       amount,
       {
-        ...extra,
+        ...given,
         if (modelDefinition.timestamps)
           modelDefinition.updatedAt:
               switch (modelDefinition.casts[modelDefinition.updatedAt]) {
@@ -872,7 +876,7 @@ abstract base class Model implements JsonSerializable, Responsable {
     );
     final current = getAttr<num?>(column) ?? 0;
     _writableAttributes[column] = current + amount;
-    extra.forEach(setAttr);
+    given.forEach(setAttr);
     syncOriginal();
     return affected;
   }

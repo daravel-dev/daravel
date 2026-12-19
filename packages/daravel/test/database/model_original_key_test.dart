@@ -74,6 +74,7 @@ void main() {
         t.id();
         t.string('title').nullable();
         t.integer('hits').defaultTo(0);
+        t.integer('oid').defaultTo(0);
         t.timestamps();
         if (table == 'memos') {
           t.softDeletes();
@@ -299,15 +300,13 @@ void main() {
   });
 
   test(
-    'increment() refuses the key by the other names SQL writes it by',
+    'increment() refuses the key with its table and as a JSON path',
     () async {
       final first = await notes().create({'title': 'first'});
       final model = (await notes().find(first.key!))!;
       final newKey = (first.key! as int) + 10;
 
-      // SQLite's aliases of an integer key, the key with its table, and a
-      // JSON path into it.
-      for (final name in ['rowid', '_ROWID_', 'oid', 'notes.id', 'id->x']) {
+      for (final name in ['notes.id', ' NOTES.ID ', 'id->x', 'notes.id->x']) {
         await expectLater(
           model.increment('hits', 1, {name: newKey}),
           throwsA(isA<ArgumentError>()),
@@ -315,13 +314,31 @@ void main() {
         );
       }
       await expectLater(
-        model.increment('rowid'),
+        model.increment('notes.id'),
         throwsA(isA<ArgumentError>()),
       );
       expect(await row('notes', newKey), isNull);
       expect((await row('notes', first.key!))!['hits'], 0);
     },
   );
+
+  test('increment() takes the columns that only look like the key', () async {
+    final first = await notes().create({'title': 'first'});
+    final model = (await notes().find(first.key!))!;
+
+    // A declared `oid` column, which SQLite reads before its row id.
+    expect(await model.increment('oid'), 1);
+    expect(await model.increment('hits', 1, {'oid': 5}), 1);
+    final stored = (await row('notes', first.key!))!;
+    expect(stored['oid'], 5);
+    expect(stored['hits'], 1);
+    // Another name's `id` (a PostgreSQL composite field) is not the key:
+    // SQLite refuses the SQL, not the guard.
+    await expectLater(
+      model.increment('hits', 1, {'meta.id': 1}),
+      throwsA(isNot(isA<ArgumentError>())),
+    );
+  });
 
   test('increment() writes extra as it was given: a mutator that adds to '
       'the caller\'s map changes nothing', () async {
@@ -335,5 +352,17 @@ void main() {
     expect(await row('notes', newKey), isNull);
     expect((await row('notes', first.key!))!['hits'], 1);
     expect(model.keyForSaveQuery, first.key);
+  });
+
+  test('increment() of a model that does not exist writes extra as it was '
+      'given', () async {
+    final first = await notes().create({'title': 'first'});
+    final model = notes().make({'id': first.key, 'hits': 0});
+    final extra = <String, Object?>{'title': 'edited'};
+    final stop = db.listen((_) => extra['title'] = 'changed');
+    addTearDown(stop);
+    expect(await model.increment('hits', 1, extra), 1);
+    expect((await row('notes', first.key!))!['title'], 'edited');
+    expect(model.getAttr<String>('title'), 'edited');
   });
 }

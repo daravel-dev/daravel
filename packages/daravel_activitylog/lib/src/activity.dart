@@ -157,7 +157,7 @@ extension ActivityQuery on ModelQuery<Activity> {
   ModelQuery<Activity> forSubject(Model subject) => where(
     'subject_type',
     Relation.morphClassOf(subject.modelDefinition),
-  ).where('subject_id', subject.key);
+  ).where('subject_id', subject.keyForSaveQuery);
 
   /// Activities of [event].
   ModelQuery<Activity> forEvent(String event) => where('event', event);

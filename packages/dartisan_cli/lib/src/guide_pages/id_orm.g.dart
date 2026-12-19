@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/orm.md`.
-const String pageIdOrm = r'''<!-- source: orm.md sha256:df2912da63e9 -->
+const String pageIdOrm = r'''<!-- source: orm.md sha256:869557747233 -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -552,7 +552,8 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   `save()`, menuliskannya saat itu. `model.keyForSaveQuery` adalah key
   tersebut, untuk kode yang membersihkan data sesudah delete: paket
   permission, media library, dan activity log memakainya untuk menyebut
-  barisnya, assertion model di `daravel_test` (`assertModelExists`,
+  barisnya (`media()` dan `activities()` sebuah model juga membaca
+  dengannya), assertion model di `daravel_test` (`assertModelExists`,
   `assertModelMissing`, `assertSoftDeleted`) memeriksanya, dan
   `model:sync` tidak menulis accessor dengan nama itu.
 - Observer (`observers:`) menerima `creating`, `created`, `updating`,
@@ -571,10 +572,11 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   kolomnya (`hits = hits + 1`), sehingga nilai yang diset observer
   `updating` untuk kolom itu bukan yang ditulis (berikan di `extra` untuk
   menulisnya), kolom `NULL` tetap `NULL`, dan nilai `extra` lainnya
-  (kecuali `updated_at`) tetap dirty sesudah penulisan. Increment atas primary key, atau menulisnya lewat `extra` (dengan
-  namanya dalam huruf besar atau kecil, dengan nama tabelnya, sebagai
-  path JSON ke dalamnya, atau, di SQLite, sebagai `rowid`), melempar
-  error.
+  (kecuali `updated_at`) tetap dirty sesudah penulisan. Pada model yang
+  sudah ada, increment atas primary key, atau menulisnya lewat `extra`
+  (dengan namanya, huruf besar atau kecil kecuali di PostgreSQL, dengan
+  nama tabel model, atau sebagai path JSON ke dalamnya), melempar error;
+  SQL lain yang mencapainya, seperti `rowid` di SQLite, tidak terlihat.
 
 ## Padanan Laravel
 

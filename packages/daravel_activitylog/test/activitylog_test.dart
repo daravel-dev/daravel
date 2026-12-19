@@ -418,6 +418,23 @@ void activitylogTests({String? databaseUrl}) {
     });
   });
 
+  test("a subject whose key was changed and not saved reads its own "
+      'activities', () async {
+    final app = await migrated();
+    await app.run(() async {
+      final first = await Post.definition.query().create({'title': 'First'});
+      final second = await Post.definition.query().create({'title': 'Second'});
+      await activity().performedOn(first).log('about first');
+      await activity().performedOn(second).log('about second');
+      first.setAttr('id', second.key);
+      final mine = [
+        for (final a in await first.activities().get()) a.description,
+      ];
+      expect(mine, contains('about first'));
+      expect(mine, isNot(contains('about second')));
+    });
+  });
+
   test('a rollback removes the activity with the change', () async {
     final app = await migrated();
     await app.run(() async {

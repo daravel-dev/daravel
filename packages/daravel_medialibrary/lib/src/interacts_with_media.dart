@@ -329,10 +329,12 @@ base mixin InteractsWithMedia on Model {
   Future<FileAdder> addMediaFromPresignedUpload(String token) async =>
       claimingFileAdder(this, await readUploadToken(token));
 
-  /// This model's media, in every collection.
+  /// This model's media, in every collection: those of the row it was read
+  /// or last saved as ([Model.keyForSaveQuery]), which its media name,
+  /// whatever key the model holds now.
   ModelQuery<Media> media() => Media.query()
       .where('model_type', Relation.morphClassOf(modelDefinition))
-      .where('model_id', key);
+      .where('model_id', keyForSaveQuery);
 
   /// The loaded `media` relation ([mediaRelation]), loaded now when
   /// [Model.automaticallyEagerLoad] is on and the model declares it (with
@@ -445,7 +447,7 @@ base mixin InteractsWithMedia on Model {
     try {
       for (final media in await getMedia(collection)) {
         await media.delete();
-        deleted.add(media.id);
+        deleted.add(savedMediaId(media));
       }
     } finally {
       forgetLoadedMedia(this, deleted);
@@ -484,16 +486,11 @@ base mixin InteractsWithMedia on Model {
     forgetLoadedMedia(this, {media.id});
   }
 
-  /// Deletes every media of this model, in every collection: of the row
-  /// it was read or last saved as ([Model.keyForSaveQuery]), the one
-  /// [delete] removes, whatever key the model holds now.
+  /// Deletes every media of this model, in every collection.
   Future<void> deleteAllMedia() async {
     final deleted = <int>{};
-    final owned = Media.query()
-        .where('model_type', Relation.morphClassOf(modelDefinition))
-        .where('model_id', keyForSaveQuery);
     try {
-      for (final media in await owned.get()) {
+      for (final media in await this.media().get()) {
         await media.delete();
         deleted.add(media.id);
       }
