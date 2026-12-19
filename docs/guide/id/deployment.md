@@ -1,4 +1,4 @@
-<!-- source: deployment.md sha256:2fc042b7ed71 -->
+<!-- source: deployment.md sha256:e8e87b05927d -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -880,14 +880,6 @@ dart run bin/dartisan.dart serve --embed-queue --embed-scheduler
 SERVER_EMBED_QUEUE=true SERVER_EMBED_SCHEDULER=true bin/server   # sama, dari bundle
 ```
 
-Worker bawaan hanya mengambil queue yang ada di `SERVER_EMBED_QUEUES`
-(dipisah koma; default: queue default). Job yang di-dispatch dengan
-`.onQueue('mail')` menunggu di tabel jobs sampai ada worker yang
-mendengarkan `mail`: cantumkan queue itu (`SERVER_EMBED_QUEUES=default,mail`)
-atau jalankan `dartisan queue:work --queue=mail`. Dengan queue database,
-`dartisan doctor` memberi peringatan untuk setiap queue yang punya job
-menunggu lebih dari lima menit, dan menyebut mana dari keduanya yang kurang.
-
 Queue worker (di `SERVER_EMBED_QUEUES`, default-nya queue default) dan
 scheduler masing-masing berjalan di isolate sendiri, sehingga job tidak
 pernah memblokir event loop HTTP. Keduanya memakai coordinator server yang
@@ -917,9 +909,12 @@ waktu, dari queue yang disebut `SERVER_EMBED_QUEUES`
 `QUEUE_DEFAULT` bila variabel itu tidak disetel. Pada queue yang menyimpan
 job (`database`, `redis`), job yang dikirim ke queue di luar daftar itu
 (`.onQueue('reports')`) menunggu sampai ada worker yang mengambil job dari
-queue itu, tanpa peringatan apa pun: sebut setiap queue yang dipakai
-aplikasi. Untuk menjalankan beberapa job sekaligus, atau satu worker per
-queue, tanamkan Horizon (`serve --embed-worker=horizon`) dengan plan
+queue itu: sebut setiap queue yang dipakai aplikasi. Dengan queue database,
+`dartisan doctor` memberi peringatan untuk setiap queue yang job-nya sudah
+menunggu lebih dari lima menit dan menyebut kemungkinan penyebabnya
+(`SERVER_EMBED_QUEUES=default,reports` yang perlu disetel, atau worker yang
+tertinggal); dengan `redis` tidak ada peringatan. Untuk menjalankan
+beberapa job sekaligus, atau satu worker per queue, tanamkan Horizon (`serve --embed-worker=horizon`) dengan plan
 supervisor yang menyebut queue-queue itu dan mengizinkan lebih dari satu
 worker secara keseluruhan (`maxProcesses` menentukan jumlah maksimum worker
 per plan dan default-nya 1, lihat [Horizon](horizon.md)), atau jalankan

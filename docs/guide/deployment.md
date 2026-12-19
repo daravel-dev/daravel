@@ -825,14 +825,6 @@ dart run bin/dartisan.dart serve --embed-queue --embed-scheduler
 SERVER_EMBED_QUEUE=true SERVER_EMBED_SCHEDULER=true bin/server   # same, from the bundle
 ```
 
-The embedded worker takes only the queues in `SERVER_EMBED_QUEUES` (comma
-separated; default: the default queue). A job dispatched with
-`.onQueue('mail')` waits in the jobs table until a worker listens on
-`mail`: list it (`SERVER_EMBED_QUEUES=default,mail`) or run
-`dartisan queue:work --queue=mail`. With the database queue, `dartisan
-doctor` warns about every queue with jobs left waiting for more than five
-minutes, and says which of the two is missing.
-
 The queue worker (on `SERVER_EMBED_QUEUES`, default the default queue) and
 the scheduler each run in their own isolate, so jobs never block the HTTP
 event loop. They share the server's coordinator, so the `process` cache
@@ -857,8 +849,11 @@ The embedded queue worker is one worker: it runs one job at a time, from
 the queues `SERVER_EMBED_QUEUES` lists (`high,default,emails`), first queue
 first, or from `QUEUE_DEFAULT` alone when it is not set. On a queue that
 holds jobs (`database`, `redis`), a job sent to a queue outside that list
-(`.onQueue('reports')`) waits until some worker takes that queue, and
-nothing warns about it: list every queue the application dispatches to.
+(`.onQueue('reports')`) waits until some worker takes that queue: list
+every queue the application dispatches to. With the database queue,
+`dartisan doctor` warns about every queue whose jobs have waited more than
+five minutes and names the likely cause (`SERVER_EMBED_QUEUES=default,reports`
+to set, or a worker that is behind); with `redis` nothing warns.
 For several jobs at once, or a worker per queue, embed Horizon
 (`serve --embed-worker=horizon`) with supervisor plans that name those
 queues and allow more than one worker in all (`maxProcesses` caps a plan's

@@ -1814,9 +1814,11 @@ void removeBundledSqlite(String bundle) {
 
 /// The queues the worker embedded in `serve` consumes: `SERVER_EMBED_QUEUES`
 /// (comma separated), else the default queue, as `embedded_workers.dart`
-/// reads them; empty without `SERVER_EMBED_QUEUE`.
+/// reads them; empty without `SERVER_EMBED_QUEUE`, and when `serve`
+/// refuses its settings (it does not start, so nothing is embedded; doctor
+/// reports the refusal itself).
 List<String> embeddedQueueNames(Env env, QueueConfig queue) {
-  if (!ServeOptions.fromEnv(env).embedQueue) {
+  if (!(_serveOptionsOf(env).$1?.embedQueue ?? false)) {
     return const [];
   }
   return [
@@ -1861,6 +1863,9 @@ Future<List<DoctorCheck>> waitingJobsChecks(
     return const [];
   }
   final embedded = embeddedQueueNames(app.env, queue);
+  // Workers registered with `withEmbeddedWorker` (Horizon among them) take
+  // the queues of their own configuration, which doctor does not read.
+  final others = _serveOptionsOf(app.env).$1?.embedWorkers ?? const [];
   return [
     for (final row in rows)
       if (row case {'queue': final String name, 'waiting': final Object count})
@@ -1868,17 +1873,24 @@ Future<List<DoctorCheck>> waitingJobsChecks(
           CheckStatus.warning,
           '$count job(s) on queue [$name] waiting over '
           '${waiting.inMinutes} minutes',
-          embedded.contains(name)
-              ? 'The embedded worker consumes [$name] but is behind or not '
-                    'running: check the server log, or add a '
-                    '`dartisan queue:work --queue=$name` process.'
-              : embedded.isEmpty
-              ? 'No worker seems to take [$name]: run `dartisan queue:work '
-                    '--queue=$name`, or `serve` with SERVER_EMBED_QUEUE=true.'
-              : 'The embedded worker consumes ${embedded.join(',')} only: '
-                    'add $name to SERVER_EMBED_QUEUES '
-                    '(SERVER_EMBED_QUEUES=${[...embedded, name].join(',')}), '
-                    'or run `dartisan queue:work --queue=$name`.',
+          [
+            if (embedded.contains(name))
+              'The embedded worker consumes [$name] but is behind or not '
+                  'running: check the server log, or add a '
+                  '`dartisan queue:work --queue=$name` process.'
+            else if (embedded.isEmpty)
+              'No worker seems to take [$name]: run `dartisan queue:work '
+                  '--queue=$name`, or `serve` with SERVER_EMBED_QUEUE=true.'
+            else
+              'The embedded worker consumes ${embedded.join(',')} only: '
+                  'add $name to SERVER_EMBED_QUEUES '
+                  '(SERVER_EMBED_QUEUES=${[...embedded, name].join(',')}), '
+                  'or run `dartisan queue:work --queue=$name`.',
+            if (others.isNotEmpty && !embedded.contains(name))
+              'SERVER_EMBED_WORKERS=${others.join(',')} runs beside serve as '
+                  'well: if one of them should take [$name], check that its '
+                  'queues list it.',
+          ].join(' '),
         ),
   ];
 }

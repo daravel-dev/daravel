@@ -1306,9 +1306,11 @@ void main() {
   );
 
   group('jobs nobody takes (#453)', () {
-    /// `waitingJobsChecks` in an application on the database queue whose jobs
-    /// table holds a job on each of [queues]: available for ten minutes,
-    /// except `fresh` (just now) and `reserved` (taken by a worker).
+    /// `waitingJobsChecks` in an application with [env] (the database queue
+    /// unless it says otherwise) whose jobs table, kept in the database
+    /// file, holds jobs available for ten minutes (one on `default`, two on
+    /// `lifecycle`), one on `fresh` (just now) and one on `reserved` (taken
+    /// by a worker).
     Future<List<DoctorCheck>> checksWith(Map<String, String> env) async {
       final app = appWith({'QUEUE_CONNECTION': 'database', ...env})();
       await app.boot();
@@ -1360,6 +1362,7 @@ void main() {
         'SERVER_EMBED_QUEUE': 'true',
         'SERVER_EMBED_QUEUES': 'default, lifecycle',
       });
+      expect(checks, hasLength(2));
       expect(
         checks.map((c) => c.detail),
         everyElement(contains('behind or not running')),
@@ -1370,16 +1373,66 @@ void main() {
       final checks = await checksWith(const {});
       expect(checks.last.detail, contains('queue:work --queue=lifecycle'));
       expect(checks.last.detail, contains('SERVER_EMBED_QUEUE=true'));
+      expect(checks.last.detail, isNot(contains('SERVER_EMBED_WORKERS')));
     });
 
-    test('other drivers and an unreadable table give nothing', () async {
-      final sync = appWith({'QUEUE_CONNECTION': 'sync'})();
-      await sync.boot();
-      try {
-        expect(await sync.run(() => waitingJobsChecks(sync)), isEmpty);
-      } finally {
-        await sync.shutdown();
-      }
+    test(
+      'server settings serve refuses give the warnings, not a throw',
+      () async {
+        // doctor reports the refusal itself; serve does not start, so
+        // nothing is embedded.
+        final checks = await checksWith({'SERVER_EMBED_QUEUE': 'perhaps'});
+        expect(checks, hasLength(2));
+        expect(checks.last.detail, contains('No worker seems to take'));
+      },
+    );
+
+    test(
+      'an embedded worker of its own beside the embedded queue worker',
+      () async {
+        final checks = await checksWith({
+          'SERVER_EMBED_QUEUE': 'true',
+          'SERVER_EMBED_WORKERS': 'horizon',
+        });
+        // The queue the embedded queue worker takes names it alone.
+        expect(checks.first.detail, isNot(contains('SERVER_EMBED_WORKERS')));
+        expect(
+          checks.last.detail,
+          allOf(
+            contains('SERVER_EMBED_QUEUES=default,lifecycle'),
+            contains('SERVER_EMBED_WORKERS=horizon runs beside serve'),
+          ),
+        );
+      },
+    );
+
+    test('an embedded worker of its own, no embedded queue worker', () async {
+      final alone = await checksWith({'SERVER_EMBED_WORKERS': 'horizon'});
+      expect(
+        alone.last.detail,
+        allOf(
+          contains('queue:work --queue=lifecycle'),
+          contains('SERVER_EMBED_WORKERS=horizon runs beside serve'),
+        ),
+      );
+    });
+
+    test('doctor lists them', () async {
+      // The jobs table stays in the database file for the next boot.
+      await checksWith(const {});
+      final checks = await diagnose({'QUEUE_CONNECTION': 'database'});
+      expect(
+        checks
+            .where((c) => c.status == CheckStatus.warning)
+            .map((c) => c.title),
+        containsAll([
+          '1 job(s) on queue [default] waiting over 5 minutes',
+          '2 job(s) on queue [lifecycle] waiting over 5 minutes',
+        ]),
+      );
+    });
+
+    test('an unreadable table gives nothing', () async {
       final noTable = appWith({'QUEUE_CONNECTION': 'database'})();
       await noTable.boot();
       try {
@@ -1387,6 +1440,10 @@ void main() {
       } finally {
         await noTable.shutdown();
       }
+    });
+
+    test('other drivers give nothing, whatever the jobs table holds', () async {
+      expect(await checksWith({'QUEUE_CONNECTION': 'sync'}), isEmpty);
     });
   });
 
