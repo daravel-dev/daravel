@@ -286,7 +286,7 @@ top payloadHash(0) required List<int>
 type S3ApplicationBuilder extension on ApplicationBuilder
 type S3Client final class
 type S3Config final class implements ConfigSection
-type S3Disk final class implements TemporaryUrlDisk, TemporaryUploadDisk, WriteOptionsDisk
+type S3Disk final class implements TemporaryUploadDisk, TemporaryUrlDisk, WriteOptionsDisk
 type S3Exception final class extends DaravelException
 type S3Listing typedef ({List<String> keys, List<String> prefixes})
 type S3ObjectInfo typedef ({String? etag, DateTime lastModified, int size})

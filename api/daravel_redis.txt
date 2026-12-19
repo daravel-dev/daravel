@@ -873,12 +873,12 @@ type RedisNode typedef ({String host, int port})
 type RedisNodeClient final class extends RedisClient
 type RedisOverloadedException final class extends RedisConnectionException
 type RedisPingCommand final class extends DaravelCommand
-type RedisQueue final class implements WakeableQueueDriver, ExtendingQueueDriver, BrowsableQueueDriver, AttemptReclaimableQueueDriver, OwnershipQueueDriver
+type RedisQueue final class implements AttemptReclaimableQueueDriver, BrowsableQueueDriver, ExtendingQueueDriver, OwnershipQueueDriver, WakeableQueueDriver
 type RedisQueueEngine enum
 type RedisScript final class
 type RedisSerializer enum
 type RedisStatsCommand final class extends DaravelCommand
-type RedisStore final class implements TouchableCacheStore, WindowCounterStore, RateCounterStore, TaggableCacheStore, CachePrefixShaping
+type RedisStore final class implements CachePrefixShaping, RateCounterStore, TaggableCacheStore, TouchableCacheStore, WindowCounterStore
 type RedisSubscription final class
 type RedisTaggedCacheStore final class implements TaggedCacheStore
 type RedisThrottleBuilder final class
@@ -886,4 +886,4 @@ type RedisUndo typedef List<Object?> Function(Duration)
 type RespDecoder final class
 type RespError final class
 type RespPush final class
-type TieredStore final class implements TouchableCacheStore, WindowCounterStore, RateCounterStore, TaggableCacheStore
+type TieredStore final class implements RateCounterStore, TaggableCacheStore, TouchableCacheStore, WindowCounterStore

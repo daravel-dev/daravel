@@ -107,6 +107,13 @@ class Tagged implements _Marker {
   bool passes(Object? value) => false;
 }
 
+abstract interface class _Pair implements Rule, Both {}
+
+class Multi implements _Pair {
+  @override
+  bool passes(Object? value) => true;
+}
+
 abstract class _Box<T> {
   T? value;
 }
@@ -299,6 +306,10 @@ Future<void> main() async {
       'a public interface behind a private one',
       'type Tagged class implements Rule',
     );
+    has(
+      'implements in the order of the names',
+      'type Multi class implements Both, Rule',
+    );
     has('a generic private superclass', 'type IntBox class');
     has(
       'a field of a generic private superclass',
@@ -372,6 +383,21 @@ Future<void> main() async {
     );
     check('no change, no diff', surfaceDiff(lines, lines), <String>[]);
 
+    // The order of the interfaces of a type that is not exported is not
+    // part of the API (that of `with` is, and stays as declared).
+    final unordered = await _surface(package);
+    impl.writeAsStringSync(
+      impl.readAsStringSync().replaceFirst(
+        'implements Rule, Both {}',
+        'implements Both, Rule {}',
+      ),
+    );
+    check(
+      'reordered interfaces of a type that is not exported, no diff',
+      surfaceDiff(unordered, await _surface(package)),
+      <String>[],
+    );
+
     // --check in a repository whose api/ file is stale, on GitHub Actions:
     // a warning annotation and the diff in the step summary.
     final repo = '${temp.path}/repo';
@@ -421,6 +447,36 @@ Future<void> main() async {
     check(
       'the step summary has the diff',
       markdown.contains('````diff\n+ $removed\n'),
+      true,
+    );
+
+    // Two declarations of one name, exported by two libraries: the surface
+    // cannot be listed (exit 2), with the two libraries named.
+    File('$repo/packages/fixture/lib/src/other.dart')
+        .writeAsStringSync('class Shared {}\n');
+    File('$repo/packages/fixture/lib/b.dart')
+        .writeAsStringSync("export 'src/other.dart';\n");
+    final clash = StringBuffer();
+    check(
+      'two declarations of one name exit 2',
+      await surface
+          .surfaceCommand(
+            ['--check'],
+            root: repo,
+            out: log,
+            err: clash,
+            environment: const {},
+          )
+          .then<Object>((code) => code, onError: (Object e) => 'threw $e'),
+      2,
+    );
+    check(
+      'two declarations of one name are named',
+      '$clash'.contains(
+        'package:fixture: the API surface cannot be listed:\n'
+        '  package:fixture exports two declarations named Shared '
+        '(package:fixture/src/impl.dart and package:fixture/src/other.dart)',
+      ),
       true,
     );
   } finally {

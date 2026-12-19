@@ -18,8 +18,9 @@ import 'model.dart';
 /// were written), 1 when `--check` finds one that differs, is missing or
 /// belongs to no package, with what differs, 2 when a package's surface
 /// cannot be listed (a type the analyzer cannot resolve, two facts with
-/// one key, a private name: tool/api/model.dart says which), and 64 for
-/// any other argument, or none.
+/// one key, a private name, two declarations exported under one name:
+/// tool/api/model.dart says which), and 64 for any other argument, or
+/// none.
 ///
 /// On GitHub Actions (`GITHUB_ACTIONS=true`), a stale file or a surface
 /// that cannot be listed is also a `::warning` annotation, and the lines

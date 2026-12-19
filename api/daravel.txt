@@ -15817,13 +15817,13 @@ type DatabaseConfig final class implements ConfigSection
 type DatabaseDateTime final class extends DateTime
 type DatabaseDriver abstract interface class implements QueryExecutor
 type DatabaseDriverFactory typedef DatabaseDriver Function(String, ConnectionConfig)
-type DatabaseFailedJobProvider final class implements FailedJobProvider, FailedJobPages
+type DatabaseFailedJobProvider final class implements FailedJobPages, FailedJobProvider
 type DatabaseFeatureStore final class implements FeatureStore
 type DatabaseHealthCheck final class implements HealthCheck
 type DatabaseManager final class
 type DatabaseNotification final class
-type DatabaseQueue final class implements WakeableQueueDriver, ExtendingQueueDriver, BrowsableQueueDriver, AttemptReclaimableQueueDriver, OwnershipQueueDriver
-type DatabaseStore final class implements TouchableCacheStore, WindowCounterStore, LockFlushingCacheStore, PrunableCacheStore
+type DatabaseQueue final class implements AttemptReclaimableQueueDriver, BrowsableQueueDriver, ExtendingQueueDriver, OwnershipQueueDriver, WakeableQueueDriver
+type DatabaseStore final class implements LockFlushingCacheStore, PrunableCacheStore, TouchableCacheStore, WindowCounterStore
 type DateCast final class extends Cast
 type DateCompareRule final class extends Rule
 type DateFormatRule final class extends Rule
@@ -15909,7 +15909,7 @@ type FeatureStore abstract interface class
 type Field <T> extension type (String) implements String
 type FileBasedMaintenanceMode final class implements MaintenanceModeDriver
 type FileRule final class extends Rule
-type FileStore final class implements TouchableCacheStore, LockFlushingCacheStore, PrunableCacheStore
+type FileStore final class implements LockFlushingCacheStore, PrunableCacheStore, TouchableCacheStore
 type FilledRule final class extends Rule
 type ForEachItem typedef ({String attribute, Map<String, Object?> input, Object? parent, Object? value})
 type ForEachRule final class extends ExpandingRule
@@ -16057,13 +16057,13 @@ type MassAssignmentException final class implements Exception
 type MatchPredicate <T extends Object> typedef bool Function(T, Map<String, String>)
 type MaxAttemptsExceededException final class extends DaravelException
 type MaxRule final class extends Rule
-type MemoryDisk final class implements TemporaryUrlDisk, TemporaryUploadDisk
-type MemoryFailedJobProvider final class implements FailedJobProvider, FailedJobPages
+type MemoryDisk final class implements TemporaryUploadDisk, TemporaryUrlDisk
+type MemoryFailedJobProvider final class implements FailedJobPages, FailedJobProvider
 type MemoryHandler final class implements LogHandler
 type MemoryJwtDenylist final class implements JwtDenylist
-type MemoryQueue final class implements WakeableQueueDriver, BrowsableQueueDriver, AttemptReclaimableQueueDriver
+type MemoryQueue final class implements AttemptReclaimableQueueDriver, BrowsableQueueDriver, WakeableQueueDriver
 type MemoryRateLimitStore final class implements RateLimitStore
-type MemoryStore final class implements TouchableCacheStore, TaggableCacheStore, LockFlushingCacheStore, PrunableCacheStore
+type MemoryStore final class implements LockFlushingCacheStore, PrunableCacheStore, TaggableCacheStore, TouchableCacheStore
 type MergeValue final class
 type MethodNotAllowedHttpException final class extends HttpException
 type MethodOverrideMiddleware final class implements Middleware
@@ -16149,7 +16149,7 @@ type PhpObject final class
 type Policy <T extends Object> abstract class
 type PoolExhaustedException final class extends QueryException
 type PoolWaitProbe final class
-type PostgresDriver final class implements NotifyingDriver, SessionTerminatingDriver, QueryErrors, UnpreparedExecutor
+type PostgresDriver final class implements NotifyingDriver, QueryErrors, SessionTerminatingDriver, UnpreparedExecutor
 type PostgresQueryGrammar final class extends QueryGrammar
 type PostgresSchemaGrammar final class extends SchemaGrammar
 type PostgresSslMode enum
@@ -16167,7 +16167,7 @@ type ProcessFake final class
 type ProcessOutputType enum
 type ProcessRateLimitStore final class implements RateLimitStore
 type ProcessResultData final class
-type ProcessStore final class implements TaggableCacheStore, LockFlushingCacheStore, PrunableCacheStore
+type ProcessStore final class implements LockFlushingCacheStore, PrunableCacheStore, TaggableCacheStore
 type ProcessSupervisor final class
 type ProcessTimedOutException final class extends DaravelException
 type ProhibitedRule final class extends Rule
@@ -16326,7 +16326,7 @@ type SqlDialect enum
 type SqlFragment extension type (String) implements String
 type SqlIdentifier extension type (String) implements String
 type SqlTextException sealed class implements Exception
-type SqliteDriver final class implements DatabaseDriver, QueryExecutor, QueryErrors, RetryableErrors, UnpreparedExecutor
+type SqliteDriver final class implements DatabaseDriver, QueryErrors, QueryExecutor, RetryableErrors, UnpreparedExecutor
 type SqliteQueryGrammar final class extends QueryGrammar
 type SqliteReplicator final class
 type SqliteSchemaGrammar final class extends SchemaGrammar

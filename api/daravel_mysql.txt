@@ -181,6 +181,6 @@ type MySQLClientException class extends MySQLException
 type MySQLException abstract class implements Exception
 type MySQLProtocolException class extends MySQLClientException
 type MySQLServerException class extends MySQLException
-type MySqlDriver final class implements SessionTerminatingDriver, RetryableErrors, QueryErrors, DataExceptionErrors, RefusedValueErrors, UnpreparedExecutor
+type MySqlDriver final class implements DataExceptionErrors, QueryErrors, RefusedValueErrors, RetryableErrors, SessionTerminatingDriver, UnpreparedExecutor
 type StatementTimeoutException final class implements Exception
 type StatementTimeoutMode enum

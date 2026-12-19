@@ -21,7 +21,8 @@ import 'package:analyzer/dart/element/type.dart';
 ///   representation, not its name) or typedef of this package. A supertype
 ///   the package does not export (a private one, or a public one no
 ///   top-level library exports) is replaced by its own supertypes, up to
-///   types that are part of an API.
+///   types that are part of an API. The `implements` types are sorted by
+///   name; the `with` types keep their order, which is part of the API.
 /// - `ctor <type>.<name> [const] generative|factory`: a constructor;
 ///   `<type>.new` for the unnamed one.
 /// - `member <type>.<name> [static] [abstract] <kind> ...`: a field
@@ -44,7 +45,8 @@ import 'package:analyzer/dart/element/type.dart';
 /// `@internal` or `@visibleForTesting` (package:meta) are left out.
 /// Inherited members of exported supertypes are listed under the
 /// supertype, not repeated. Throws a [SurfaceException] when the lines have
-/// a problem ([surfaceProblems]).
+/// a problem ([surfaceProblems]) or two libraries of the package export
+/// two declarations of one name.
 Future<List<String>> packageSurface(
   AnalysisContextCollection collection,
   String packageDir,
@@ -80,7 +82,7 @@ Future<List<String>> packageSurface(
     surface.addLibrary(file, library);
   }
   final lines = surface.lines.toList()..sort();
-  final problems = surfaceProblems(lines);
+  final problems = [...surface.problems, ...surfaceProblems(lines)];
   if (problems.isNotEmpty) {
     throw SurfaceException(name, problems);
   }
@@ -198,6 +200,10 @@ class _Surface {
   final String package;
   final Set<String> lines = {};
 
+  /// What keeps the surface from being listed, besides what
+  /// [surfaceProblems] finds in the lines.
+  final List<String> problems = [];
+
   /// The declarations listed so far, by their exported name.
   final Map<String, Element> _declared = {};
 
@@ -224,7 +230,9 @@ class _Surface {
         _declared[name] = element;
         _declare(name, element);
       } else if (seen != element) {
-        throw StateError(
+        // Legal Dart (two libraries of the package), but one name cannot
+        // have two sets of lines.
+        problems.add(
           'package:$package exports two declarations named $name '
           '(${seen.library?.uri} and ${element.library?.uri})',
         );
@@ -534,7 +542,9 @@ class _Surface {
 }
 
 /// `extends A with B, C on D implements E, F`, each clause when it has a
-/// type.
+/// type. The `implements` types are sorted by name, since their order is
+/// not part of the API; the `with` types stay in declaration order, which
+/// is (it decides which mixin's member wins).
 List<String> _clauses({
   InterfaceType? extended,
   List<InterfaceType> mixins = const [],
@@ -544,7 +554,8 @@ List<String> _clauses({
   if (extended != null) 'extends ${_type(extended)}',
   if (mixins.isNotEmpty) 'with ${_types(mixins)}',
   if (on.isNotEmpty) 'on ${_types(on)}',
-  if (implements.isNotEmpty) 'implements ${_types(implements)}',
+  if (implements.isNotEmpty)
+    'implements ${(implements.map(_type).toList()..sort()).join(', ')}',
 ];
 
 /// Whether [element] is marked `@internal` or `@visibleForTesting`.

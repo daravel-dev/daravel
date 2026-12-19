@@ -136,10 +136,12 @@ out of the history comes second.
   of the package has.
   - `lib <library> <name>`: a top-level library exports the name
     (`(from <package>)` when another package declares it).
-  - `type <name> ...`: a type with its modifiers and supertypes. A
-    supertype the package does not export (private, or public but in no
-    top-level library) is replaced by its own supertypes, and the members
-    it gives are listed under the type, so no private name appears.
+  - `type <name> ...`: a type with its modifiers and supertypes
+    (`implements` sorted by name, `with` in declaration order, which
+    matters). A supertype the package does not export (private, or public
+    but in no top-level library) is replaced by its own supertypes, and
+    the members it gives are listed under the type, so no private name
+    appears.
   - `ctor <type>.<name> [const] generative|factory`: a constructor
     (`<type>.new` for the unnamed one).
   - `member <type>.<name> ...`: a field, getter, setter (`<name>=`),
@@ -155,7 +157,8 @@ out of the history comes second.
   Lines end in `[deprecated]` and `[experimental]` tags. Private names and
   declarations marked `@internal` or `@visibleForTesting` are left out.
   The generator fails when two lines share a key, a type does not
-  resolve (run `dart pub get`) or a private name would appear. A change to
+  resolve (run `dart pub get`), a private name would appear or two
+  libraries of a package export two declarations of one name. A change to
   a package's public API changes that file: run
   `dart run tool/api/surface.dart --write` and commit it with the change,
   so reviewers see what the API gains or loses in the diff. CI runs
