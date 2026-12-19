@@ -522,9 +522,11 @@ listed types, where Laravel reads the distinct types from the table.
   exist is written without events.
   `model.withoutEvents(() => model.increment('views'))` keeps them quiet;
   an `updating` or `updated` observer that increments the model it observes
-  needs that form, or it runs again for its own write. The database raises
-  the column itself, so concurrent increments add up; a column the model
-  holds as null becomes the amount, where SQL (and Laravel) leaves `NULL`.
+  needs that form, or it runs again for its own write. As in Laravel, the
+  database raises the column itself (`hits = hits + 1`), so a value an
+  `updating` observer sets for it is not what is written (give it in
+  `extra` to write it), and a `NULL` column stays `NULL`. Incrementing the
+  primary key throws.
 
 ## Laravel equivalents
 

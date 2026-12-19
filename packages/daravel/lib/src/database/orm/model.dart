@@ -629,25 +629,22 @@ abstract base class Model implements JsonSerializable, Responsable {
   /// first, then `updating` fires (`false` cancels the write: this returns
   /// 0 and the model keeps the values unsaved), `updated_at` is set as
   /// [save] sets it, and the row the model was read as or last saved as is
-  /// updated by that key, without global scopes. `updated` fires next,
-  /// with [getChanges] naming the columns that changed and those columns
-  /// still dirty, as in Laravel; then the values written are marked saved.
+  /// updated by that key, without global scopes. The database raises
+  /// [column] itself (`hits = hits + 1`); a value [extra] gives for
+  /// [column] is written instead, as in the query builder. `updated` fires
+  /// next, with [getChanges] naming the columns that changed and those
+  /// columns still dirty, as in Laravel; then [column], [extra] and
+  /// `updated_at` are marked saved with the values the model holds then.
   /// `saving` and `saved` do not fire; [withoutEvents] runs it without
-  /// events.
+  /// events. As in Laravel, a column the database holds as `NULL` stays
+  /// `NULL` (`NULL + 1`), while the model holds the amount.
   ///
-  /// The database raises [column] itself (`hits = hits + 1`), so
-  /// concurrent increments add up, except where the model holds the value
-  /// to write: a value [extra] gives for [column], one an `updating`
-  /// observer set, or a [column] the model holds as null (SQL `NULL + 1` is
-  /// `NULL`; Laravel leaves it `NULL`) is written as the model holds it. A
-  /// [column] the model does not hold at all is still raised by the
-  /// database.
-  ///
-  /// Other unsaved changes stay unsaved. When the write or an `updating`
-  /// observer throws, the model is as it was before the call; when an
-  /// `updated` observer throws, the columns written stay dirty. Raising the
-  /// primary key while it has an unsaved change throws a [StateError]: the
-  /// model could not tell which row it is.
+  /// Other unsaved changes stay unsaved. When nothing matched the key (the
+  /// row is gone), nothing is marked saved and `updated` does not fire. When the write or an observer
+  /// throws, the model's saved state is as it was before the call; only an
+  /// `updated` observer's failure leaves the new values, unsaved. Raising
+  /// the primary key throws an [ArgumentError]: the model could not tell
+  /// which row it is.
   ///
   /// On a model that does not exist, [column] and [extra] are written by
   /// its current key and the model takes them, without events.
@@ -661,10 +658,12 @@ abstract base class Model implements JsonSerializable, Responsable {
     }
     final definition = modelDefinition;
     final primaryKey = definition.primaryKey;
-    if (column == primaryKey && isDirty(primaryKey)) {
-      throw StateError(
-        'increment() of the primary key "$primaryKey" while it has an '
-        'unsaved change: save or discard the change first.',
+    if (column == primaryKey) {
+      throw ArgumentError.value(
+        column,
+        'column',
+        'increment() of the primary key: the model could not tell which '
+            'row it is',
       );
     }
     // The row as it was read or last saved, as Laravel's
@@ -676,16 +675,18 @@ abstract base class Model implements JsonSerializable, Responsable {
     final originalBefore = _original;
     final changesBefore = _changes;
     final before = Map<String, Object?>.of(_attributes);
+    void restoreSaved() {
+      _original = originalBefore;
+      _changes = changesBefore;
+      exists = true;
+    }
+
     final written = {column, ...extra.keys};
-    final Map<String, Object?> values;
     final int affected;
     try {
-      final heldAsNull =
-          _attributes.containsKey(column) && _attributes[column] == null;
       // Read before the map is made writable: a cast or accessor that
       // reads [attributes] must not see it change afterwards.
       setAttr(column, (getAttr<num?>(column) ?? 0) + amount);
-      final raised = _attributes[column];
       extra.forEach(setAttr);
       if (!await _fire(ModelEvent.updating)) {
         return 0;
@@ -696,36 +697,42 @@ abstract base class Model implements JsonSerializable, Responsable {
         }
         written.add(definition.updatedAt);
       }
-      // An extra value for [column] wins, as in the query builder and
-      // Laravel.
-      final asHeld =
-          extra.containsKey(column) ||
-          heldAsNull ||
-          _attributes[column] != raised;
-      values = {for (final name in written) name: _attributes[name]};
       affected = await _query().whereKey(key).builder.increment(
         column,
         amount,
         {
           for (final name in written)
-            if (name != column || asHeld) name: values[name],
+            if (name != column || extra.containsKey(column))
+              name: _attributes[name],
         },
       );
     } on Object {
       _attributes = before;
       _attributesShared = false;
-      _original = originalBefore;
-      _changes = changesBefore;
+      restoreSaved();
       rethrow;
+    }
+    if (affected == 0) {
+      // No row took the values: they stay unsaved.
+      return 0;
     }
     final dirty = getDirty();
     _changes = {
       for (final name in written)
         if (dirty.containsKey(name)) name: dirty[name],
     };
-    await _fire(ModelEvent.updated);
-    // What was written, not what an `updated` observer changed since.
-    _original = {..._original, ...values};
+    try {
+      await _fire(ModelEvent.updated);
+    } on Object {
+      restoreSaved();
+      rethrow;
+    }
+    // What the model holds now, as Laravel's syncOriginalAttribute: a
+    // quiet increment an `updated` observer ran is kept.
+    _original = {
+      ..._original,
+      for (final name in written) name: _attributes[name],
+    };
     return affected;
   }
 

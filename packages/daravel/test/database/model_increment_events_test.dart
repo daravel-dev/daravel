@@ -21,6 +21,7 @@ final class CounterObserver extends ModelObserver<Counter> {
   static void Function(Counter model)? onUpdating;
   static Future<void> Function(Counter model)? onUpdatingAsync;
   static void Function(Counter model)? onUpdated;
+  static Future<void> Function(Counter model)? onUpdatedAsync;
   static int updatedCount = 0;
 
   @override
@@ -37,13 +38,14 @@ final class CounterObserver extends ModelObserver<Counter> {
   }
 
   @override
-  bool? updated(Counter model) {
+  FutureOr<bool?> updated(Counter model) {
     updatedCount++;
     events.add(
       'updated:${model.getAttr<int>('hits')}:${_names(model.getChanges())}',
     );
     onUpdated?.call(model);
-    return null;
+    final later = onUpdatedAsync;
+    return later == null ? null : later(model).then((_) => null);
   }
 
   @override
@@ -131,6 +133,7 @@ void main() {
     CounterObserver.onUpdating = null;
     CounterObserver.onUpdatingAsync = null;
     CounterObserver.onUpdated = null;
+    CounterObserver.onUpdatedAsync = null;
     CounterObserver.updatedCount = 0;
   });
 
@@ -219,7 +222,7 @@ void main() {
     // and the write to it fails on the other row's key.
     await expectLater(
       model.increment('hits', 1, {'id': other.key}),
-      throwsA(isA<QueryException>()),
+      throwsA(isA<UniqueConstraintViolationException>()),
     );
     expect((await db.table('counters').where('id', 1).first())!['hits'], 3);
     expect((await stored(other))['hits'], 10);
@@ -229,9 +232,11 @@ void main() {
     final model = await counter();
     await counter(code: 'taken');
     final updatedAt = model.attributes['updated_at'];
+    Clock.fake(DateTime.utc(2030, 1, 2, 3, 4, 5));
+    addTearDown(Clock.restore);
     await expectLater(
       model.increment('hits', 1, {'code': 'taken'}),
-      throwsA(isA<QueryException>()),
+      throwsA(isA<UniqueConstraintViolationException>()),
     );
     expect(model.getAttr<int>('hits'), 3);
     expect(model.attributes['code'], isNull);
@@ -290,6 +295,11 @@ void main() {
     final model = await counter();
     final given = DateTime.utc(2020, 1, 2, 3, 4, 5);
     await model.withoutEvents(() => model.update({'updated_at': given}));
+    // The row moves on behind the model: only a written updated_at puts
+    // the given one back.
+    await db.table('counters').where('id', model.key).update({
+      'updated_at': '2021-01-01 00:00:00',
+    });
     await model.increment('hits', 1, {'updated_at': given});
     expect(
       '${(await stored(model))['updated_at']}',
@@ -342,7 +352,8 @@ void main() {
       'no event', () async {
     final row = await counter();
     final other = await counter(hits: 10);
-    final model = Counter.definition.newInstance({'id': row.key}, db);
+    final model = Counter.definition.newInstance({'id': row.key}, db)
+      ..syncOriginal();
     model.setAttr('id', other.key);
     expect(await model.increment('hits'), 1);
     expect((await stored(other))['hits'], 11);
@@ -385,12 +396,12 @@ void main() {
     expect(model.getChanges(), changes);
   });
 
-  test('raising the primary key while it has an unsaved change throws and '
-      'writes nothing', () async {
+  test('raising the primary key throws and writes nothing', () async {
     final model = await counter();
     await counter(hits: 10);
+    await expectLater(model.increment('id'), throwsArgumentError);
     model.setAttr('id', 3);
-    await expectLater(model.increment('id'), throwsStateError);
+    await expectLater(model.increment('id'), throwsArgumentError);
     expect(
       [
         for (final row in await db.table('counters').orderBy('id').get())
@@ -400,6 +411,18 @@ void main() {
     );
     expect(CounterObserver.events, isEmpty);
     expect(model.getDirty().keys, ['id']);
+  });
+
+  test('a write that matched no row marks nothing saved', () async {
+    final model = await counter();
+    final other = await counter(hits: 10);
+    await db.table('counters').where('id', model.key).delete();
+    expect(await model.increment('hits', 1, {'id': other.key}), 0);
+    expect(model.original['id'], 1);
+    expect(model.isDirty('id'), isTrue);
+    expect(CounterObserver.updatedCount, 0);
+    expect(await model.increment('hits'), 0);
+    expect((await stored(other))['hits'], 10);
   });
 
   test('updated sees the written columns dirty, with their old originals; '
@@ -418,13 +441,20 @@ void main() {
     expect(model.isDirty(), isFalse);
   });
 
-  test('a change an updated observer makes stays unsaved', () async {
+  test('a quiet increment an updated observer runs is kept', () async {
     final model = await counter();
-    CounterObserver.onUpdated = (m) => m.setAttr('hits', 50);
+    var once = true;
+    CounterObserver.onUpdatedAsync = (m) async {
+      if (once) {
+        once = false;
+        await m.withoutEvents(() => m.increment('hits'));
+      }
+    };
     await model.increment('hits');
-    expect(model.original['hits'], 4);
-    expect(model.getDirty(), {'hits': 50});
-    expect((await stored(model))['hits'], 4);
+    expect((await stored(model))['hits'], 5);
+    expect(model.getAttr<int>('hits'), 5);
+    expect(model.original['hits'], 5);
+    expect(model.isDirty(), isFalse);
   });
 
   test('an updated observer that throws in a transaction leaves the '
@@ -440,6 +470,45 @@ void main() {
     expect(model.isDirty('hits'), isTrue);
   });
 
+  test('an updated observer that syncs another key and throws does not '
+      'move the next write', () async {
+    final model = await counter();
+    final other = await counter(hits: 10);
+    CounterObserver.onUpdated = (m) {
+      m.setAttr('id', other.key);
+      m.syncOriginal();
+      throw StateError('updated');
+    };
+    await expectLater(
+      db.transaction(() => model.increment('hits')),
+      throwsStateError,
+    );
+    CounterObserver.onUpdated = null;
+    expect(model.original['id'], 1);
+    await model.increment('hits');
+    expect((await db.table('counters').where('id', 1).first())!['hits'], 4);
+    expect((await stored(other))['hits'], 10);
+  });
+
+  test('an updating observer that deletes and throws leaves the model '
+      'existing', () async {
+    final model = await counter();
+    CounterObserver.onUpdatingAsync = (m) async {
+      await m.withoutEvents(m.delete);
+      throw StateError('observer');
+    };
+    await expectLater(
+      db.transaction(() => model.increment('hits')),
+      throwsStateError,
+    );
+    CounterObserver.onUpdatingAsync = null;
+    expect(model.exists, isTrue);
+    CounterObserver.events.clear();
+    await model.increment('hits');
+    expect(CounterObserver.events.first, startsWith('updating:'));
+    expect((await stored(model))['hits'], 4);
+  });
+
   test('the column goes through its cast and mutator', () async {
     final created = await counters().create({'tenant': 1, 'score': 3});
     final model = (await counters().whereKey(created.key).first())!;
@@ -451,27 +520,23 @@ void main() {
     expect(model.isDirty(), isFalse);
   });
 
-  test('a value an updating observer sets for the column is written as '
-      'set', () async {
+  test('a value an updating observer sets for the column is not what the '
+      'database writes, as in Laravel', () async {
     final model = await counter();
     CounterObserver.onUpdating = (m) => m.setAttr('hits', 99);
     await model.increment('hits');
-    expect((await stored(model))['hits'], 99);
-    expect(model.getAttr<int>('hits'), 99);
-    expect(model.isDirty(), isFalse);
+    expect((await stored(model))['hits'], 4);
   });
 
-  test('a column the model holds as null is written as the amount; one it '
-      'does not hold is raised by the database', () async {
+  test('a NULL column stays NULL, as in Laravel; one the model does not hold '
+      'is raised by the database', () async {
     final created = await counter();
     final model = (await counters().whereKey(created.key).first())!;
-    expect(model.attributes.containsKey('visits'), isTrue);
     await model.increment('visits', 2);
-    expect((await stored(model))['visits'], 2);
+    expect((await stored(model))['visits'], isNull);
     expect(model.getAttr<int>('visits'), 2);
-    expect(model.isDirty(), isFalse);
 
-    // [created] does not hold visits: the database's 2 is raised to 3.
+    await db.table('counters').where('id', created.key).update({'visits': 2});
     expect(created.attributes.containsKey('visits'), isFalse);
     await created.increment('visits');
     expect((await stored(created))['visits'], 3);

@@ -1,4 +1,4 @@
-<!-- source: orm.md sha256:730bbb7f89b7 -->
+<!-- source: orm.md sha256:046f2b18ead3 -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -543,10 +543,11 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   `model.withoutEvents(() => model.increment('views'))` membuatnya senyap.
   Observer `updating` atau `updated` yang meng-increment model yang
   diamatinya perlu bentuk itu, karena tanpa itu ia berjalan lagi untuk
-  tulisannya sendiri. Database sendiri yang menaikkan kolomnya, sehingga
-  increment yang berjalan bersamaan tetap terjumlah; kolom yang dipegang
-  model sebagai null menjadi nilai amount, sedangkan SQL (dan Laravel)
-  membiarkannya `NULL`.
+  tulisannya sendiri. Seperti di Laravel, database sendiri yang menaikkan
+  kolomnya (`hits = hits + 1`), sehingga nilai yang diset observer
+  `updating` untuk kolom itu bukan yang ditulis (berikan di `extra` untuk
+  menulisnya), dan kolom `NULL` tetap `NULL`. Increment atas primary key
+  melempar error.
 
 ## Padanan Laravel
 
