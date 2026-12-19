@@ -6,6 +6,7 @@ import 'package:meta/meta.dart';
 
 import '../cache/stores.dart';
 import '../foundation/application.dart';
+import '../foundation/serve_guard.dart';
 import '../http/rate_limiter.dart';
 import '../http/server_engine.dart';
 import '../logging/logger.dart';
@@ -730,7 +731,15 @@ final class Supervisor {
     unawaited(stop());
   }
 
-  static Future<void> _workerMain(_WorkerSpawn spawn) async {
+  /// The worker isolate's entry point. The application is built, booted
+  /// and served in a [ServeGuard], so an uncaught error of what a
+  /// provider started at boot does not end the isolate once it serves.
+  static Future<void> _workerMain(_WorkerSpawn spawn) {
+    final guard = ServeGuard();
+    return guard.run(() => _runWorker(spawn, guard));
+  }
+
+  static Future<void> _runWorker(_WorkerSpawn spawn, ServeGuard guard) async {
     final control = ReceivePort('daravel-worker-${spawn.index}');
     final channel = RemoteCoordinatorChannel(
       spawn.coordinator,
@@ -738,7 +747,7 @@ final class Supervisor {
     );
     final Application app;
     try {
-      app = spawn.factory();
+      app = guard.create(spawn.factory);
       final options = spawn.options;
       app
         ..coordinator = channel
