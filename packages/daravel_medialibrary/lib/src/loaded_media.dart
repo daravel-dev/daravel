@@ -46,7 +46,12 @@ void rememberLoadedMedia(Model owner, Media media) {
   }
 }
 
-/// Takes the media [ids] out of [owner]'s loaded `media` relation.
+/// The id of the row [media] was read or last saved as
+/// ([Model.keyForSaveQuery]): the row its delete removes.
+int savedMediaId(Media media) => (media.keyForSaveQuery! as num).toInt();
+
+/// Takes the media [ids] (of the rows they were read as) out of [owner]'s
+/// loaded `media` relation.
 void forgetLoadedMedia(Model owner, Set<int> ids) {
   final loaded = loadedMedia(owner);
   if (loaded != null && ids.isNotEmpty) {
@@ -54,7 +59,7 @@ void forgetLoadedMedia(Model owner, Set<int> ids) {
       mediaRelationName,
       ModelCollection<Media>([
         for (final item in loaded)
-          if (!ids.contains(item.id)) item,
+          if (!ids.contains(savedMediaId(item))) item,
       ]),
     );
   }

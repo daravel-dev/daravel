@@ -271,9 +271,11 @@ final class Media extends Model {
     'preview_url': hasGeneratedConversion('preview') ? url('preview') : '',
   };
 
-  /// Deletes the file, its conversions and the row; the rows of other
-  /// media keep their files. The directory is the one of the row the
-  /// media was read or last saved as ([Model.keyForSaveQuery]).
+  /// Deletes the file and its conversions (the observer that calls it runs
+  /// once the row is deleted); the rows of other media keep their files.
+  /// The directory is the one of the row the media was read or last saved
+  /// as ([Model.keyForSaveQuery]). Saving a media with another id does not
+  /// move its files.
   Future<void> removeFiles() async {
     final directory = _directoryOf(keyForSaveQuery);
     await Storage.disk(disk).deleteDirectory(directory);

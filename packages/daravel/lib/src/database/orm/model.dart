@@ -702,14 +702,35 @@ abstract base class Model implements JsonSerializable, Responsable {
     }
     final definition = modelDefinition;
     final primaryKey = definition.primaryKey;
+    // [extra] as given: a cast or mutator that adds to the caller's map
+    // changes neither what is checked here nor what is written.
+    final given = Map<String, Object?>.of(extra);
+    final dialect = database.dialectOf(definition.connection);
     // Column names are compared as the database reads them: trimmed, as
     // the grammar writes them, and without case except on PostgreSQL,
-    // whose quoted identifiers keep it.
-    final postgres =
-        database.dialectOf(definition.connection) == SqlDialect.postgres;
-    bool namesKey(String name) => postgres
-        ? name.trim() == primaryKey
-        : name.trim().toLowerCase() == primaryKey.toLowerCase();
+    // whose quoted identifiers keep it. A JSON path into the key
+    // (`id->field`) and the key with its table (`counters.id`) name it
+    // too, and so do SQLite's names of the row id, which an integer key
+    // is. Other SQL that reaches the key is not seen.
+    bool namesKey(String name) {
+      var target = name.trim();
+      final arrow = target.indexOf('->');
+      if (arrow >= 0) {
+        target = target.substring(0, arrow).trim();
+      }
+      final dot = target.lastIndexOf('.');
+      if (dot >= 0) {
+        target = target.substring(dot + 1).trim();
+      }
+      if (dialect == SqlDialect.sqlite &&
+          const {'rowid', '_rowid_', 'oid'}.contains(target.toLowerCase())) {
+        return true;
+      }
+      return dialect == SqlDialect.postgres
+          ? target == primaryKey
+          : target.toLowerCase() == primaryKey.toLowerCase();
+    }
+
     if (namesKey(column)) {
       throw ArgumentError.value(
         column,
@@ -720,9 +741,9 @@ abstract base class Model implements JsonSerializable, Responsable {
     }
     // Laravel marks only the column saved, so a key written through
     // [extra] would leave the model naming a row that no longer has it.
-    if (extra.keys.any(namesKey)) {
+    if (given.keys.any(namesKey)) {
       throw ArgumentError.value(
-        extra,
+        given,
         'extra',
         'increment() that writes the primary key: the model could not '
             'tell which row it is',
@@ -745,7 +766,7 @@ abstract base class Model implements JsonSerializable, Responsable {
       wasRecentlyCreated = recentlyCreated;
     }
 
-    final written = {column, ...extra.keys};
+    final written = {column, ...given.keys};
     // Whether this call set the updated_at it writes, and its value: not
     // when timestamps are off, even for a column of that name.
     var stamped = false;
@@ -769,12 +790,12 @@ abstract base class Model implements JsonSerializable, Responsable {
         }
         setAttr(column, next);
       }
-      extra.forEach(setAttr);
+      given.forEach(setAttr);
       // What [extra] writes: the model's values before observers run, read
       // once, so neither an observer nor a change to the caller's map
       // moves them.
       final extraValues = {
-        for (final name in extra.keys) name: _attributes[name],
+        for (final name in given.keys) name: _attributes[name],
       };
       if (!await _fire(ModelEvent.updating)) {
         return 0;

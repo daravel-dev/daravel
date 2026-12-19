@@ -434,6 +434,33 @@ void main() {
     });
   });
 
+  test('loaded media whose key was changed and not saved: what is kept and '
+      'what is forgotten go by the row each was read as', () async {
+    final app = await migrated();
+    await app.run(() async {
+      final post = await Post.definition.query().create({'title': 'L'});
+      final one = await post
+          .addMediaFromBytes(jpeg(20, 20), fileName: 'one.jpg')
+          .toMediaCollection();
+      final two = await post
+          .addMediaFromBytes(jpeg(20, 20), fileName: 'two.jpg')
+          .toMediaCollection();
+      final loaded = await post.media().get();
+      post.setRelation('media', ModelCollection<Media>(loaded));
+      final changed = loaded.firstWhere((m) => m.id == one.id)
+        ..setAttr('id', two.id);
+
+      await post.clearMediaCollectionExcept('default', [changed]);
+      expect(await Media.query().where('id', one.id).first(), isNotNull);
+      expect(await Media.query().where('id', two.id).first(), isNull);
+      expect(await post.hasMedia(), isTrue);
+
+      await post.deleteAllMedia();
+      expect(await Media.query().where('model_id', post.key).count(), 0);
+      expect(await post.hasMedia(), isFalse);
+    });
+  });
+
   test('media:regenerate and media:clean', () async {
     final app = await migrated();
     late Media media;

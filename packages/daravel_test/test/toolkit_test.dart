@@ -157,6 +157,24 @@ void main() {
     await assertModelMissing(member);
   });
 
+  db.test('model assertions go by the row the model was read as', () async {
+    final first = await Member.query().create({
+      'name': 'Ad',
+      'email': 'ad@x.io',
+    });
+    final second = await Member.query().create({
+      'name': 'Bo',
+      'email': 'bo@x.io',
+    });
+    first.setAttr('id', second.id);
+    await first.delete();
+    await assertSoftDeleted(first);
+    await assertNotSoftDeleted(second);
+    await first.forceDelete();
+    await assertModelMissing(first);
+    await assertModelExists(second);
+  });
+
   db.test('actingAs authenticates without tokens', () async {
     final member = await Member.query().create({
       'name': 'Di',

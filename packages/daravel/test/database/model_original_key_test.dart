@@ -7,11 +7,20 @@ import 'package:test/test.dart';
 // forceDelete(), refresh() and fresh() (#837). A key changed on the model
 // and not yet saved is written by save(), never used to find the row.
 
+/// Run by the `hits` mutator, while it is set.
+void Function()? _onHits;
+
 final class Note extends Model {
   static final ModelDefinition<Note> definition = ModelDefinition<Note>(
     table: 'notes',
     factory: Note.new,
     guarded: [],
+    mutators: {
+      'hits': (_, v) {
+        _onHits?.call();
+        return v;
+      },
+    },
   );
 
   @override
@@ -78,7 +87,10 @@ void main() {
     });
   });
 
-  tearDown(() => db.closeAll());
+  tearDown(() {
+    _onHits = null;
+    return db.closeAll();
+  });
 
   test(
     'save() updates the row it was read as, and writes the new key',
@@ -284,5 +296,44 @@ void main() {
     final stored = (await row('notes', first.key!))!;
     expect(stored['hits'], 0);
     expect(model.isDirty(), isFalse);
+  });
+
+  test(
+    'increment() refuses the key by the other names SQL writes it by',
+    () async {
+      final first = await notes().create({'title': 'first'});
+      final model = (await notes().find(first.key!))!;
+      final newKey = (first.key! as int) + 10;
+
+      // SQLite's aliases of an integer key, the key with its table, and a
+      // JSON path into it.
+      for (final name in ['rowid', '_ROWID_', 'oid', 'notes.id', 'id->x']) {
+        await expectLater(
+          model.increment('hits', 1, {name: newKey}),
+          throwsA(isA<ArgumentError>()),
+          reason: name,
+        );
+      }
+      await expectLater(
+        model.increment('rowid'),
+        throwsA(isA<ArgumentError>()),
+      );
+      expect(await row('notes', newKey), isNull);
+      expect((await row('notes', first.key!))!['hits'], 0);
+    },
+  );
+
+  test('increment() writes extra as it was given: a mutator that adds to '
+      'the caller\'s map changes nothing', () async {
+    final first = await notes().create({'title': 'first'});
+    final model = (await notes().find(first.key!))!;
+    final newKey = (first.key! as int) + 10;
+    final extra = <String, Object?>{};
+    _onHits = () => extra['id'] = newKey;
+
+    expect(await model.increment('hits', 1, extra), 1);
+    expect(await row('notes', newKey), isNull);
+    expect((await row('notes', first.key!))!['hits'], 1);
+    expect(model.keyForSaveQuery, first.key);
   });
 }

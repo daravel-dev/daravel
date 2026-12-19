@@ -458,14 +458,15 @@ base mixin InteractsWithMedia on Model {
     List<Object> keep,
   ) async {
     final ids = {
-      for (final item in keep) item is Media ? item.id : int.parse('$item'),
+      for (final item in keep)
+        item is Media ? savedMediaId(item) : int.parse('$item'),
     };
     final deleted = <int>{};
     try {
       for (final media in await getMedia(collection)) {
-        if (!ids.contains(media.id)) {
+        if (!ids.contains(savedMediaId(media))) {
           await media.delete();
-          deleted.add(media.id);
+          deleted.add(savedMediaId(media));
         }
       }
     } finally {

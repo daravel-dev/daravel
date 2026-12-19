@@ -756,10 +756,37 @@ void permissionTests({String? databaseUrl}) {
     });
   });
 
+  test(
+    'a role or permission that is not deleted keeps its assignments',
+    () async {
+      final app = await migrated();
+      await app.run(() async {
+        final keep = await Role.create('keep');
+        final x = await Permission.create('x');
+        await keep.givePermissionTo('x');
+        final di = await user('Di');
+        await di.assignRole(keep);
+        await di.givePermissionTo('x');
+
+        final ghostRole = Role()..setAttr('id', keep.id);
+        expect(await ghostRole.delete(), isFalse);
+        final ghostPermission = Permission()..setAttr('id', x.id);
+        expect(await ghostPermission.delete(), isFalse);
+        expect(await DB.table('role_has_permissions').count(), 1);
+        expect(await DB.table('model_has_roles').count(), 1);
+        expect(await DB.table('model_has_permissions').count(), 1);
+      });
+    },
+  );
+
   test('a role or permission whose key was changed and not saved clears '
       'the assignments of the row it deletes', () async {
     final app = await migrated();
     await app.run(() async {
+      if (databaseUrl == null) {
+        // The clean-up itself, not the cascades, is under test.
+        await DB.statement('PRAGMA foreign_keys = OFF');
+      }
       final temp = await Role.create('temp');
       final keep = await Role.create('keep');
       await Permission.create('x');
@@ -779,6 +806,14 @@ void permissionTests({String? databaseUrl}) {
       await temp.delete();
       expect(await DB.table('roles').where('id', tempId).first(), isNull);
       expect(await di.getRoleNames(), ['keep']);
+      expect(
+        await DB.table('model_has_roles').where('role_id', tempId).count(),
+        0,
+      );
+      expect(
+        await DB.table('model_has_roles').where('role_id', keep.id).count(),
+        1,
+      );
       expect(
         await DB
             .table('role_has_permissions')
