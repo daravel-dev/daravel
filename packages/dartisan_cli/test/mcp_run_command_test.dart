@@ -502,16 +502,20 @@ void main() {
 
   group('mcp:serve under the launcher', () {
     /// Whether a separate process could take an exclusive lock on [path]
-    /// (on POSIX a process does not conflict with its own locks).
-    Future<bool> unlocked(String path) async {
+    /// (on POSIX a process does not conflict with its own locks), or a
+    /// shared one when [shared].
+    Future<bool> unlocked(String path, {bool shared = false}) async {
       final probe = File(p.join(root.path, 'lock_probe.dart'))
         ..writeAsStringSync('''
 import 'dart:io';
 
 void main(List<String> args) {
-  final file = File(args[0]).openSync(mode: FileMode.append);
+  final shared = args[1] == 'shared';
+  final file = File(
+    args[0],
+  ).openSync(mode: shared ? FileMode.read : FileMode.append);
   try {
-    file.lockSync(FileLock.exclusive);
+    file.lockSync(shared ? FileLock.shared : FileLock.exclusive);
     stdout.write('locked');
   } on FileSystemException {
     stdout.write('busy');
@@ -521,6 +525,7 @@ void main(List<String> args) {
       final run = await Process.run(Platform.resolvedExecutable, [
         probe.path,
         path,
+        if (shared) 'shared' else 'exclusive',
       ]);
       expect(run.stdout, anyOf('locked', 'busy'), reason: '${run.stderr}');
       return run.stdout == 'locked';
@@ -556,7 +561,8 @@ void main(List<String> args) {
     }
 
     test(
-      'holds the build lock file the launcher names while it serves',
+      'holds the build lock file the launcher names while it serves, '
+      'shared: beside the launcher\'s own lock, never against it',
       skip: Platform.isWindows ? 'the lock probe relies on POSIX' : false,
       () async {
         final lock = File(p.join(root.path, '.lock'))..createSync();
@@ -568,6 +574,9 @@ void main(List<String> args) {
           output,
         );
         await ping(input, output);
+        // Only a shared lock lets the launcher, which already holds one,
+        // and the server hold the build together.
+        expect(await unlocked(lock.path, shared: true), isTrue);
         expect(await unlocked(lock.path), isFalse);
         await input.close();
         expect(await served, 0);

@@ -255,8 +255,10 @@ claude mcp add daravel -- dart tool/dartisan_mcp.dart
 
 On Windows, where `dart run` can take minutes, the launcher matters most.
 Each build goes into a new folder. The launcher and the server it starts
-both hold a lock on that build, so it stays as long as the server runs,
-even when the launcher was killed first. The next successful build removes
+both hold a lock on that build: once the server is serving, the build
+stays as long as it runs, even when the launcher is killed. A launcher
+killed while its server is still starting can lose the build to the
+cleanup of a build that finishes then. The next successful build removes
 the older builds no running server holds, and keeps the others for a later
 build. Ctrl+C stops the server (on Windows by ending it); a client
 that ends the launcher another way ends the server when it closes the

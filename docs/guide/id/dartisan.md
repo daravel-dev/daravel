@@ -1,4 +1,4 @@
-<!-- source: dartisan.md sha256:8905512e7fac -->
+<!-- source: dartisan.md sha256:c15a65782d9e -->
 # dartisan
 
 `dartisan` adalah `artisan`-nya Daravel. Pasang sekali, lalu pakai di proyek
@@ -257,9 +257,11 @@ claude mcp add daravel -- dart tool/dartisan_mcp.dart
 
 Launcher paling berguna di Windows, karena di sana `dart run` bisa memakan
 beberapa menit. Setiap build masuk ke folder baru. Launcher dan server yang
-dijalankannya sama-sama memegang lock pada build itu, jadi build itu tetap
-ada selama server berjalan, juga bila launcher sudah dimatikan lebih dulu.
-Build berikutnya yang berhasil menghapus build lama yang tidak dipegang
+dijalankannya sama-sama memegang lock pada build itu: setelah server mulai
+melayani, build itu tetap ada selama server berjalan, juga bila launcher
+dimatikan. Launcher yang dimatikan saat server-nya masih start bisa
+kehilangan build itu oleh pembersihan dari build lain yang selesai saat
+itu. Build berikutnya yang berhasil menghapus build lama yang tidak dipegang
 server yang sedang berjalan, dan membiarkan yang lain untuk build
 sesudahnya. Ctrl+C
 menghentikan server (di Windows dengan mengakhirinya); client yang

@@ -102,9 +102,10 @@ const String mcpRunCommandVariable = 'DARTISAN_MCP_RUN_COMMAND';
 
 /// Set by the [dartisanMcpLauncher] launcher in the environment of the
 /// `mcp:serve` it starts: the lock file of the build that server runs from.
-/// `mcp:serve` holds a shared lock on it for as long as it runs, so a later
-/// build keeps that build even when the launcher was ended first (the
-/// launcher's own lock ends with it).
+/// `mcp:serve` takes a shared lock on it as it starts and holds it for as
+/// long as it runs, so a later build keeps that build even when the
+/// launcher ends first (the launcher's own lock ends with it). A launcher
+/// ended before the server took its lock leaves the build unheld.
 const String mcpBuildLockVariable = 'DARTISAN_MCP_BUILD_LOCK';
 
 /// Why `run_command` refuses the command [name] (canonical, with
@@ -1584,11 +1585,11 @@ final class McpServeCommand extends DaravelCommand {
     ).whenComplete(() => _release(buildLock));
   }
 
-  /// A shared lock on the build lock file the launcher names in
-  /// [mcpBuildLockVariable], held while the server runs, so a later build
-  /// keeps the build this server runs from even when the launcher has
-  /// ended. Null without the variable or when the lock cannot be taken:
-  /// the server starts all the same.
+  /// A shared lock (the launcher holds one too) on the build lock file the
+  /// launcher names in [mcpBuildLockVariable], held while the server runs,
+  /// so a later build keeps the build this server runs from even when the
+  /// launcher has ended. Null without the variable or when the lock cannot
+  /// be taken: the server starts all the same.
   RandomAccessFile? _holdBuildLock() {
     final runner = this.runner;
     final environment = runner is DartisanRunner
@@ -1914,8 +1915,9 @@ const String completeMarker = '.complete';
 const String lockName = '.lock';
 
 /// Names [lockName] of the build to the server, which holds a shared lock
-/// on it too: the build stays while the server runs, even when this
-/// launcher was ended without a chance to pass a signal on.
+/// on it too once it has started: the build then stays while the server
+/// runs, even when this launcher is ended without a chance to pass a
+/// signal on.
 const String lockVariable = 'DARTISAN_MCP_BUILD_LOCK';
 
 /// A complete build held by this launcher: its executable, when it

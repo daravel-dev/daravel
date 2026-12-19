@@ -406,9 +406,11 @@ void main(List<String> args) {
         ? (Platform.isWindows ? 'SIGKILL and the lock probe are POSIX' : false)
         : e2e,
     () async {
-      // A server that holds the lock file the launcher names, as mcp:serve
-      // does, until a file `stop` appears (or the project goes). Not its
-      // input: that closes when the launcher's process ends.
+      // A fake server that holds the lock file the launcher names, as
+      // mcp:serve does, until a file `stop` appears (or the project goes).
+      // Not its input: that closes when the launcher's process ends. This
+      // tests the launcher and the lock protocol; that mcp:serve itself
+      // holds the lock, shared, is tested in mcp_run_command_test.dart.
       final builds = await launcherProject('''
 import 'dart:io';
 
@@ -616,6 +618,11 @@ void main(List<String> args) {
       ], workingDirectory: root.path);
       expect(run.exitCode, 0, reason: '${run.stderr}');
       expect(run.stdout, 'served mcp:serve\n');
+      expect(
+        run.stderr,
+        isNot(contains('dart build cli')),
+        reason: 'not stale',
+      );
     },
   );
 
