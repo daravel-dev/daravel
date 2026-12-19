@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import 'support/websocket_counts.dart';
+
 /// SQLite that reports, as a pooled driver does, that its selects, inserts
 /// and transactions waited [wait] for a connection (`PoolWaitProbe`).
 /// [execute] reports nothing, as a driver without a pool (SQLite itself):
@@ -55,6 +57,9 @@ final class _WaitingSqlite implements DatabaseDriver {
 /// `503` before routing, keeps answering the health probes, and frees the
 /// slot once the response (and terminate phase) is done.
 void main() {
+  // First, so it runs last: after every tear-down of the tests.
+  tearDown(expectWebSocketCountsReleased);
+
   late Application app;
   late ServerEngine engine;
   late MemoryHandler log;

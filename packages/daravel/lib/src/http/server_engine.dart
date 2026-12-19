@@ -654,12 +654,21 @@ final class ServerEngine {
     this.onUncaughtError,
     this.onHandlerLimit,
     this.onWaiting,
+    @visibleForTesting this.webSocketCloseGrace,
   }) {
     options.concurrency?.checkBounds('options.concurrency');
   }
 
   /// The application served.
   final Application app;
+
+  /// How long a WebSocket's connection is kept, once the server closes it
+  /// or the client breaks the protocol, before it is destroyed
+  /// ([WebSocketGuardLimits.closeGrace]); null keeps the guard's default.
+  /// For tests that must see the guard's reading bound before the
+  /// connection goes.
+  @visibleForTesting
+  final Duration? webSocketCloseGrace;
 
   /// How it is served.
   final ServeOptions options;
@@ -1571,6 +1580,8 @@ final class ServerEngine {
         assembleTimeout: response.webSocketAssembleTimeout,
         controlFrameBurst: response.webSocketControlFrameBurst,
         controlFramesPerSecond: response.webSocketControlFramesPerSecond,
+        closeGrace:
+            webSocketCloseGrace ?? WebSocketGuardLimits.defaultCloseGrace,
       ),
       onViolation: (code, reason) => logger.warning(
         'WebSocket closed ($code): $reason',
