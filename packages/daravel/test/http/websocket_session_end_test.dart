@@ -47,6 +47,18 @@ void main() {
   const longGrace = Duration(seconds: 5);
   const longGraceEnds = Duration(seconds: 16);
 
+  /// Waits out a long grace once the client went: the server may arm it
+  /// only when it sees the client's reset (within three seconds), then it
+  /// runs for [longGrace]. What is left: 0 when none stays.
+  Future<int> longGraceLeft() async {
+    final armedBy = DateTime.now().add(const Duration(seconds: 3));
+    while (WebSocketGuardStats.toJson()['graces']! == 0 &&
+        DateTime.now().isBefore(armedBy)) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    return gracesWithin(longGraceEnds);
+  }
+
   const handlers = ['never', 'late', 'reads', 'paused', 'resumes'];
   // The rest of a chunk unparsed, sent in one write or in many small ones;
   // held over the limit; a message being assembled.
@@ -678,7 +690,7 @@ void main() {
             }
             client.socket.destroy();
             if (waitFirst) {
-              expect(await gracesWithin(longGraceEnds), 0);
+              expect(await longGraceLeft(), 0);
             }
           } finally {
             await engine.stop();
@@ -824,7 +836,7 @@ void main() {
         await untilRead(before, 64 << 10);
         expect(readSinceDone() - before, greaterThanOrEqualTo(64 << 10));
         client.socket.destroy();
-        expect(await gracesWithin(longGraceEnds), 0);
+        expect(await longGraceLeft(), 0);
       } finally {
         await engine.stop();
         await app.shutdown();
@@ -863,7 +875,7 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 300));
         expect(readSinceDone() - before, bound);
         client.socket.destroy();
-        expect(await gracesWithin(longGraceEnds), 0);
+        expect(await longGraceLeft(), 0);
       } finally {
         await engine.stop();
         await app.shutdown();
