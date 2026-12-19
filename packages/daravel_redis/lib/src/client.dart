@@ -173,6 +173,9 @@ abstract base class RedisClient {
   /// a message travels only within the shard of its channel, so the
   /// channels must share a hash slot (`{orders}:created`,
   /// `{orders}:paid`).
+  ///
+  /// Throws [RedisConnectionException] once the client is closed: nothing
+  /// would close the subscription's connection.
   RedisSubscription subscribe(
     List<String> channels, {
     bool pattern = false,
@@ -190,7 +193,9 @@ abstract base class RedisClient {
   /// replies, Sentinel or Cluster lookups and redirections.
   Map<String, Object?> get stats;
 
-  /// Closes every connection of this client.
+  /// Closes every connection of this client. A connection still being
+  /// opened is closed as soon as it is: the commands waiting for it fail
+  /// with [RedisConnectionException].
   Future<void> close();
 
   /// Runs [script] in one round trip: by its SHA1, or by its source the
@@ -349,10 +354,17 @@ final class RedisNodeClient extends RedisClient {
       try {
         // Detached: the connection's socket listeners outlive the command
         // (and the request) that opens it (Review #149).
-        return _connection = await runDetachedAsync(
+        final connection = await runDetachedAsync(
           connect,
           name: 'redis connection',
         ).value;
+        if (_closed) {
+          // close() ran while it connected: nothing else would close it,
+          // and its socket would keep the process alive after shutdown.
+          await connection.close();
+          throw const RedisConnectionException('Client closed.');
+        }
+        return _connection = connection;
       } finally {
         _opening = null;
       }
@@ -488,6 +500,9 @@ final class RedisNodeClient extends RedisClient {
     bool pattern = false,
     bool sharded = false,
   }) {
+    if (_closed) {
+      throw const RedisConnectionException('Client closed.');
+    }
     final subscription = RedisSubscription._(
       (onMessage) => connect(onMessage: onMessage),
       channels,
@@ -588,6 +603,10 @@ final class RedisClusterClient extends RedisClient {
   int slot(String key) => redisHashSlot(key);
 
   RedisNodeClient _node(String address) {
+    if (_closed) {
+      // close() has already closed the nodes: nothing would close this one.
+      throw const RedisConnectionException('Client closed.');
+    }
     final colon = address.lastIndexOf(':');
     return _nodes[address] ??= RedisNodeClient(
       config.node(
@@ -902,6 +921,9 @@ final class RedisClusterClient extends RedisClient {
     bool pattern = false,
     bool sharded = false,
   }) {
+    if (_closed) {
+      throw const RedisConnectionException('Client closed.');
+    }
     final slots = {for (final channel in channels) slot(channel)};
     if (sharded && slots.length > 1) {
       throw ArgumentError.value(
