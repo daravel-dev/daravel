@@ -49,15 +49,21 @@ final class RedisConnection {
 
   /// Opens a connection and authenticates (`AUTH`), then selects the
   /// database (`SELECT`).
+  ///
+  /// [connected] gets the connection as soon as its socket is open, before
+  /// `AUTH` and `SELECT`: closing it then ends the handshake at once, even
+  /// one without a command timeout.
   static Future<RedisConnection> open(
     RedisConnectionConfig config, {
     void Function(List<Object?> message)? onMessage,
+    void Function(RedisConnection connection)? connected,
   }) async {
     final connection = RedisConnection._(
       await _connect(config),
       config,
       onMessage: onMessage,
     );
+    connected?.call(connection);
     try {
       final password = config.password;
       if (password != null && password.isNotEmpty) {
