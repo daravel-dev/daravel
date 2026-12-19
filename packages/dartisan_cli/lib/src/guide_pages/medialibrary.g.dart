@@ -599,9 +599,15 @@ have 5 to 12 scans. A JPEG-compressed TIFF holds a JPEG stream in each of
 its tiles or strips, which `package:image` decodes with up to 100 scans
 each: their scans are counted the same way, each on its own frame (of at
 most the tile's pixels, which the decoder holds it to), and share that one
-budget for the whole file. A tile that lies outside the bytes given, and
+budget for the whole file. Each tile's frame counts as three scans more,
+since decoding lays out, transforms and writes all of its blocks once, and
+the frames of tiles add up where a JPEG file has one: 13 scans of
+tile-sized grey frames fit, where a JPEG file takes 16. A tile that lies outside the bytes given, and
 tiles whose bytes come to more than the file holds (tiles that share their
-bytes), are refused before they are counted.
+bytes), are refused before they are counted. `convertImage` and
+`convertImageSync` given a view of part of a larger buffer decode a copy
+of it, since `package:image` reads some strips (deflate, JPEG) from the
+buffer behind the bytes it is given.
 
 Conversions keep the metadata `package:image` writes: a JPEG conversion
 the original's EXIF, its GPS position among it, and ICC profile, a TIFF

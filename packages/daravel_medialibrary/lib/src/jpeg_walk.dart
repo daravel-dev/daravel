@@ -89,8 +89,15 @@ bool isJpegFrame(int marker) =>
 
 /// What [jpegScanBound] counts in a JPEG: its [scans], what decoding them
 /// goes over ([cost], in pixels of whole 8 x 8 blocks), and the largest
-/// frame it counted them on ([width] x [height]), for messages.
-typedef JpegScans = ({int scans, double cost, int width, int height});
+/// frame it counted them on ([width] x [height], for messages, and [frame],
+/// the pixels of the blocks of all its components).
+typedef JpegScans = ({
+  int scans,
+  double cost,
+  int width,
+  int height,
+  double frame,
+});
 
 /// The scans the conversion counts in [bytes] before decoding them, and
 /// what decoding them goes over, as `package:image` lays out the blocks of
@@ -223,6 +230,7 @@ JpegScans jpegScanBound(Uint8List bytes, int width, int height, int maxPixels) {
     cost: cost,
     width: largest.width,
     height: largest.height,
+    frame: largest.all,
   );
 }
 

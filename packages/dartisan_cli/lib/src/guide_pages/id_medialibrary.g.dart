@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/medialibrary.md`.
 const String pageIdMedialibrary =
-    r'''<!-- source: medialibrary.md sha256:eecd760e9d75 -->
+    r'''<!-- source: medialibrary.md sha256:70dc208f48a8 -->
 # Media library
 
 `daravel_medialibrary` melekatkan file ke model, seperti
@@ -627,9 +627,15 @@ setiap tile atau strip-nya, yang di-decode `package:image` dengan paling
 banyak 100 scan masing-masing: scan-nya dihitung dengan cara yang sama,
 masing-masing pada frame-nya sendiri (paling banyak sebanyak piksel tile,
 batas yang dipakai decoder-nya), dan berbagi satu anggaran itu untuk
-seluruh file. Tile yang terletak di luar byte yang diberikan, dan tile yang
+seluruh file. Frame setiap tile dihitung tiga scan lagi, karena decode
+menyusun, mentransformasi, dan menulis semua bloknya sekali, dan frame
+tile-tile itu dijumlahkan sedangkan file JPEG hanya punya satu: 13 scan
+frame abu-abu seukuran tile muat, sedangkan file JPEG mendapat 16. Tile yang terletak di luar byte yang diberikan, dan tile yang
 byte-nya berjumlah lebih dari isi file (tile yang berbagi byte), ditolak
-sebelum dihitung.
+sebelum dihitung. `convertImage` dan `convertImageSync` yang diberi view
+atas sebagian buffer yang lebih besar men-decode salinannya, karena
+`package:image` membaca sebagian strip (deflate, JPEG) dari buffer di
+belakang byte yang diberikan.
 
 Konversi menyimpan metadata yang ditulis `package:image`: konversi JPEG
 menyimpan EXIF file asli, termasuk posisi GPS-nya, dan profil ICC-nya,

@@ -560,7 +560,15 @@ Uint8List convertImageSync(
 
 /// The image in [bytes], checked and decoded as [convertImageSync] says,
 /// with its EXIF rotation applied.
-img.Image _decode(Uint8List bytes, int maxPixels, int maxFrames) {
+img.Image _decode(Uint8List given, int maxPixels, int maxFrames) {
+  // package:image reads some parts of a file (a TIFF's deflate or JPEG
+  // strips) as views of the buffer behind the bytes it is given: a view of
+  // part of a larger buffer is copied, so nothing past it is read.
+  final bytes =
+      given.offsetInBytes != 0 ||
+          given.lengthInBytes != given.buffer.lengthInBytes
+      ? Uint8List.fromList(given)
+      : given;
   final img.Image? decoded;
   try {
     final decoder = checkedImageDecoder(

@@ -1,3 +1,4 @@
+import 'dart:io' show zlib;
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -6,6 +7,8 @@ import 'package:daravel_medialibrary/daravel_medialibrary.dart';
 import 'package:daravel_medialibrary/src/jpeg_walk.dart';
 import 'package:image/image.dart' as img;
 import 'package:test/test.dart';
+
+import 'conversion_limits_test.dart' show tiffPage;
 
 /// Limits a conversion checks before it decodes that the pixel limit does
 /// not cover: an image read, or made by a manipulation, has sides of at
@@ -277,13 +280,14 @@ void main() {
     });
 
     test('the tiles of a JPEG-compressed TIFF share one budget of scans', () {
-      // A 64 x 48 tile at a limit of its pixels allows 16 scans: the
-      // decoder of a tile allows 100.
+      // A 64 x 48 tile at a limit of its pixels allows 13 scans: 16 times
+      // its blocks, its frame counting as three scans more. The decoder of
+      // a tile allows 100.
       for (final compression in [7, 6]) {
         expect(
           convert(
             _jpegTiff(64, 48, [
-              _progressiveJpeg(64, 48, 16),
+              _progressiveJpeg(64, 48, 13),
             ], compression: compression),
             {},
             maxPixels: 64 * 48,
@@ -294,7 +298,7 @@ void main() {
         expect(
           convert(
             _jpegTiff(64, 48, [
-              _progressiveJpeg(64, 48, 17),
+              _progressiveJpeg(64, 48, 14),
             ], compression: compression),
             {},
             maxPixels: 64 * 48,
@@ -307,13 +311,13 @@ void main() {
           reason: 'compression $compression',
         );
       }
-      // Two tiles: 17 and 15 scans are the budget of the page, 17 and 17
+      // Two tiles: 13 and 13 scans are the budget of the page, 13 and 14
       // past it, though each tile alone is within it.
       expect(
         convert(
           _jpegTiff(128, 48, [
-            _progressiveJpeg(64, 48, 17),
-            _progressiveJpeg(64, 48, 15),
+            _progressiveJpeg(64, 48, 13),
+            _progressiveJpeg(64, 48, 13),
           ]),
           {},
           maxPixels: 128 * 48,
@@ -323,8 +327,8 @@ void main() {
       expect(
         convert(
           _jpegTiff(128, 48, [
-            _progressiveJpeg(64, 48, 17),
-            _progressiveJpeg(64, 48, 17),
+            _progressiveJpeg(64, 48, 13),
+            _progressiveJpeg(64, 48, 14),
           ]),
           {},
           maxPixels: 128 * 48,
@@ -352,7 +356,7 @@ void main() {
     });
 
     test("a tile's scans count the blocks of its own frame, not its size", () {
-      // A 256 x 256 tile at a limit of its pixels allows 16 scans of its
+      // A 256 x 256 tile at a limit of its pixels allows 13 scans of its
       // size. A frame of 1 x 65 535 fits its pixels, but every scan of it
       // goes over 8 192 blocks where the tile has 1 024.
       expect(
@@ -360,7 +364,7 @@ void main() {
           _jpegTiff(
             256,
             256,
-            [_progressiveJpeg(256, 256, 16)],
+            [_progressiveJpeg(256, 256, 13)],
             tileWidth: 256,
             tileHeight: 256,
           ),
@@ -389,14 +393,34 @@ void main() {
       );
     });
 
+    test("a tile's frame counts once more, as three scans: decoding lays "
+        'out, transforms and writes all of its blocks', () {
+      // 1 x 65 535 in a 256 x 256 tile: its frame alone is 8 x 3 times the
+      // tile's blocks, past the 16 of the budget with a single scan.
+      // 1 x 8 192 (its frame the tile's 1 024 blocks) takes 13 scans.
+      Object? tile(Uint8List stream) => convert(
+        _jpegTiff(256, 256, [stream], tileWidth: 256, tileHeight: 256),
+        {},
+        maxPixels: 256 * 256,
+      );
+      final scansRefused = isA<ImageTooLargeException>().having(
+        (e) => e.message,
+        'message',
+        contains('scans'),
+      );
+      expect(tile(_progressiveJpeg(1, 65535, 1)), scansRefused);
+      expect(tile(_progressiveJpeg(1, 8192, 13)), converted);
+      expect(tile(_progressiveJpeg(1, 8192, 14)), scansRefused);
+    });
+
     test('a frame header in a tile larger than the tile does not raise its '
         'budget', () {
-      // 100 tiles of 64 x 48 in 16 scans each are the budget of the page.
+      // 100 tiles of 64 x 48 in 13 scans each are the budget of the page.
       // A frame header of 65 535 x 1 in a comment past the first scan of
       // one of them (counted from there on, as every `FF Cn`) is no frame
       // its decoder takes (past the tile's pixels), though it is within the
       // page's.
-      final stream = _progressiveJpeg(64, 48, 16);
+      final stream = _progressiveJpeg(64, 48, 13);
       final header = _frameHeader(65535, 1);
       final fenced = Uint8List.fromList([
         ...stream.sublist(0, stream.length - 2),
@@ -487,6 +511,50 @@ void main() {
           contains('outside'),
         ),
       );
+    });
+
+    test('a strip outside the bytes given is not read from the buffer '
+        'behind them, whatever its compression', () async {
+      // A deflate strip of white grey pixels, which package:image reads as
+      // a view of the buffer behind the bytes it is given: what the bytes
+      // given hold ends with the directory, the strip follows in the
+      // buffer.
+      final strip = zlib.encode(List.filled(64 * 48, 0xFF));
+      final full = tiffPage({
+        256: 64, // ImageWidth
+        257: 48, // ImageLength
+        258: 8, // BitsPerSample
+        259: 8, // Compression: deflate
+        262: 1, // PhotometricInterpretation: BlackIsZero
+        277: 1, // SamplesPerPixel
+        278: 48, // RowsPerStrip
+      }, strip);
+      final view = Uint8List.sublistView(full, 0, full.length - strip.length);
+      final own = Uint8List.fromList(view);
+      final manipulations = <String, List<Object?>>{
+        'format': ['png'],
+      };
+      String outcome(Object? Function() convert) {
+        try {
+          final png = convert()! as Uint8List;
+          return 'pixel ${img.decodePng(png)!.getPixel(10, 10).r}';
+        } on ImageConversionException catch (error) {
+          return '${error.runtimeType}';
+        }
+      }
+
+      final expected = outcome(() => convertImageSync(own, manipulations));
+      expect(expected, isNot('pixel 255'), reason: 'the strip is not there');
+      expect(outcome(() => convertImageSync(view, manipulations)), expected);
+      // On a worker, as the media library converts.
+      Uint8List? onWorker;
+      ImageConversionException? failure;
+      try {
+        onWorker = await convertImage(view, manipulations);
+      } on ImageConversionException catch (error) {
+        failure = error;
+      }
+      expect(outcome(() => onWorker ?? (throw failure!)), expected);
     });
 
     test('a JPEG tile whose frame is larger than the tile is a damaged '

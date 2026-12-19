@@ -695,6 +695,14 @@ void _checkJpegScans(Uint8List bytes, int width, int height, int maxPixels) {
   }
 }
 
+/// What decoding a JPEG frame does once with all of its blocks (laying
+/// them out, the inverse transform, writing the pixels) counts as this
+/// many scans of it against the budget of a JPEG-compressed TIFF's tiles.
+/// Measured with `package:image` 4.13.1: about 0.8 us a block, against
+/// about 0.34 us a block for the costliest scans (16 scans of a 40 MP
+/// JPEG at the limit in about 3.4 s).
+const int tileFramePassScans = 3;
+
 /// For a TIFF whose pages are JPEG-compressed (`Compression` 7, or 6 for
 /// old-style JPEG), the scans of every tile or strip, each a JPEG stream
 /// that `package:image` decodes on its own (allowing it up to 100 scans),
@@ -702,7 +710,12 @@ void _checkJpegScans(Uint8List bytes, int width, int height, int maxPixels) {
 /// scanned pixels as a JPEG file ([_checkJpegScans]). Each stream counts
 /// as [jpegScanBound] counts a JPEG file, on its own frame: at least the
 /// tile's size, and the frame headers of at most the tile's pixels, the
-/// limit its decoder holds a frame to.
+/// limit its decoder holds a frame to. Each stream's frame counts
+/// [tileFramePassScans] scans more: decoding lays out, transforms and
+/// writes all of its blocks once, whatever its scans. A JPEG file has one
+/// frame, held to `maxPixels`; the frames of tiles add up, and a tile's
+/// frame may have more blocks than the tile (8 times for a grey 1 x 65 535
+/// in a tile of 256 x 256).
 ///
 /// A tile is refused, before any is decoded, when its bytes lie outside
 /// [bytes] (the decoder would read them from the buffer behind a view),
@@ -756,7 +769,7 @@ void _checkTiffJpegScans(
         page.tileHeight,
         page.tileWidth * page.tileHeight,
       );
-      scanned += counted.cost;
+      scanned += counted.cost + tileFramePassScans * counted.frame;
       if (scanned > budget) {
         throw ImageTooLargeException(
           'The JPEG tiles of the TIFF hold more scans than its size allows '
