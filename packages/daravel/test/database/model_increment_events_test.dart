@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:daravel/daravel.dart';
@@ -18,14 +19,20 @@ final class CounterObserver extends ModelObserver<Counter> {
   static final events = <String>[];
   static bool cancel = false;
   static void Function(Counter model)? onUpdating;
+  static Future<void> Function(Counter model)? onUpdatingAsync;
+  static void Function(Counter model)? onUpdated;
   static int updatedCount = 0;
 
   @override
-  bool? updating(Counter model) {
+  FutureOr<bool?> updating(Counter model) {
     events.add(
       'updating:${model.getAttr<int>('hits')}:${_names(model.getDirty())}',
     );
     onUpdating?.call(model);
+    final later = onUpdatingAsync;
+    if (later != null) {
+      return later(model).then((_) => cancel ? false : null);
+    }
     return cancel ? false : null;
   }
 
@@ -35,6 +42,7 @@ final class CounterObserver extends ModelObserver<Counter> {
     events.add(
       'updated:${model.getAttr<int>('hits')}:${_names(model.getChanges())}',
     );
+    onUpdated?.call(model);
     return null;
   }
 
@@ -70,6 +78,11 @@ final class Counter extends Model {
           return raw as int?;
         },
         set: (value) => value,
+      ),
+      // Held as text: the increment goes through set, as in Laravel.
+      'score': Cast.custom<int>(
+        get: (raw) => raw == null ? null : int.parse('$raw'),
+        set: (value) => value == null ? null : '$value',
       ),
     },
   );
@@ -109,11 +122,15 @@ void main() {
       t.string('label').nullable();
       t.string('code').nullable().unique();
       t.text('meta').nullable();
+      t.string('score').nullable();
+      t.integer('visits').nullable();
       t.timestamps();
     });
     CounterObserver.events.clear();
     CounterObserver.cancel = false;
     CounterObserver.onUpdating = null;
+    CounterObserver.onUpdatingAsync = null;
+    CounterObserver.onUpdated = null;
     CounterObserver.updatedCount = 0;
   });
 
@@ -126,6 +143,8 @@ void main() {
     final old = DateTime.utc(2020, 1, 2, 3, 4, 5);
     await model.withoutEvents(() => model.update({'updated_at': old}));
     CounterObserver.events.clear();
+    Clock.fake(DateTime.utc(2026, 1, 2, 3, 4, 5));
+    addTearDown(Clock.restore);
     expect(await model.increment('hits', 2, {'label': 'x'}), 1);
     expect(CounterObserver.events, [
       'updating:5:hits,label',
@@ -134,7 +153,7 @@ void main() {
     final row = await stored(model);
     expect(row['hits'], 5);
     expect(row['label'], 'x');
-    expect('${row['updated_at']}', isNot(startsWith('2020-01-02')));
+    expect('${row['updated_at']}', startsWith('2026-01-02 03:04:05'));
     expect((await stored(other))['hits'], 10);
     expect(model.isDirty(), isFalse);
   });
@@ -146,6 +165,8 @@ void main() {
       () => model.update({'updated_at': DateTime.utc(2020, 1, 2, 3, 4, 5)}),
     );
     CounterObserver.events.clear();
+    Clock.fake(DateTime.utc(2026, 1, 2, 3, 4, 5));
+    addTearDown(Clock.restore);
     expect(await model.decrement('hits', 2, {'label': 'd'}), 1);
     expect(CounterObserver.events, [
       'updating:1:hits,label',
@@ -154,6 +175,7 @@ void main() {
     final row = await stored(model);
     expect(row['hits'], 1);
     expect(row['label'], 'd');
+    expect('${row['updated_at']}', startsWith('2026-01-02 03:04:05'));
   });
 
   test('updating returning false cancels the write', () async {
@@ -197,7 +219,7 @@ void main() {
     // and the write to it fails on the other row's key.
     await expectLater(
       model.increment('hits', 1, {'id': other.key}),
-      throwsA(anything),
+      throwsA(isA<QueryException>()),
     );
     expect((await db.table('counters').where('id', 1).first())!['hits'], 3);
     expect((await stored(other))['hits'], 10);
@@ -209,7 +231,7 @@ void main() {
     final updatedAt = model.attributes['updated_at'];
     await expectLater(
       model.increment('hits', 1, {'code': 'taken'}),
-      throwsA(anything),
+      throwsA(isA<QueryException>()),
     );
     expect(model.getAttr<int>('hits'), 3);
     expect(model.attributes['code'], isNull);
@@ -316,11 +338,143 @@ void main() {
     expect((await stored(model))['hits'], 3);
   });
 
-  test('a model that does not exist fires no event', () async {
+  test('a model that does not exist is written by its current key, with '
+      'no event', () async {
     final row = await counter();
+    final other = await counter(hits: 10);
     final model = Counter.definition.newInstance({'id': row.key}, db);
-    await model.increment('hits');
+    model.setAttr('id', other.key);
+    expect(await model.increment('hits'), 1);
+    expect((await stored(other))['hits'], 11);
+    expect((await stored(row))['hits'], 3);
     expect(CounterObserver.events, isEmpty);
+    expect(model.isDirty(), isFalse);
+  });
+
+  test('an updating observer that syncs the key and then throws does not '
+      'move the next write', () async {
+    final model = await counter();
+    final other = await counter(hits: 10);
+    CounterObserver.onUpdating = (m) {
+      m.setAttr('id', other.key);
+      m.syncOriginal();
+      throw StateError('observer');
+    };
+    await expectLater(model.increment('hits'), throwsStateError);
+    CounterObserver.onUpdating = null;
+    expect(model.key, 1);
+    expect(model.original['id'], 1);
+    expect(model.isDirty(), isFalse);
+    await model.increment('hits');
+    expect((await db.table('counters').where('id', 1).first())!['hits'], 4);
+    expect((await stored(other))['hits'], 10);
+  });
+
+  test('getChanges after an updating observer that saves and then throws '
+      'is that of the last write', () async {
+    final model = await counter();
+    await model.increment('hits', 1, {'label': 'x'});
+    final changes = model.getChanges();
+    expect(changes.keys, containsAll(['hits', 'label']));
+    // An async observer can save the model before it throws.
+    CounterObserver.onUpdatingAsync = (m) async {
+      await m.withoutEvents(m.save);
+      throw StateError('observer');
+    };
+    await expectLater(model.increment('hits'), throwsStateError);
+    expect(model.getChanges(), changes);
+  });
+
+  test('raising the primary key while it has an unsaved change throws and '
+      'writes nothing', () async {
+    final model = await counter();
+    await counter(hits: 10);
+    model.setAttr('id', 3);
+    await expectLater(model.increment('id'), throwsStateError);
+    expect(
+      [
+        for (final row in await db.table('counters').orderBy('id').get())
+          row['id'],
+      ],
+      [1, 2],
+    );
+    expect(CounterObserver.events, isEmpty);
+    expect(model.getDirty().keys, ['id']);
+  });
+
+  test('updated sees the written columns dirty, with their old originals; '
+      'then they are saved', () async {
+    final model = await counter();
+    Object? original;
+    bool? dirty;
+    CounterObserver.onUpdated = (m) {
+      original = m.original['hits'];
+      dirty = m.isDirty('hits');
+    };
+    await model.increment('hits');
+    expect(original, 3);
+    expect(dirty, isTrue);
+    expect(model.original['hits'], 4);
+    expect(model.isDirty(), isFalse);
+  });
+
+  test('a change an updated observer makes stays unsaved', () async {
+    final model = await counter();
+    CounterObserver.onUpdated = (m) => m.setAttr('hits', 50);
+    await model.increment('hits');
+    expect(model.original['hits'], 4);
+    expect(model.getDirty(), {'hits': 50});
+    expect((await stored(model))['hits'], 4);
+  });
+
+  test('an updated observer that throws in a transaction leaves the '
+      'columns dirty as the database rolls back', () async {
+    final model = await counter();
+    CounterObserver.onUpdated = (_) => throw StateError('updated');
+    await expectLater(
+      db.transaction(() => model.increment('hits')),
+      throwsStateError,
+    );
+    expect((await stored(model))['hits'], 3);
+    expect(model.original['hits'], 3);
+    expect(model.isDirty('hits'), isTrue);
+  });
+
+  test('the column goes through its cast and mutator', () async {
+    final created = await counters().create({'tenant': 1, 'score': 3});
+    final model = (await counters().whereKey(created.key).first())!;
+    expect(model.attributes['score'], '3');
+    await model.increment('score', 2);
+    expect(model.attributes['score'], '5');
+    expect(model.getAttr<int>('score'), 5);
+    expect('${(await stored(model))['score']}', '5');
+    expect(model.isDirty(), isFalse);
+  });
+
+  test('a value an updating observer sets for the column is written as '
+      'set', () async {
+    final model = await counter();
+    CounterObserver.onUpdating = (m) => m.setAttr('hits', 99);
+    await model.increment('hits');
+    expect((await stored(model))['hits'], 99);
+    expect(model.getAttr<int>('hits'), 99);
+    expect(model.isDirty(), isFalse);
+  });
+
+  test('a column the model holds as null is written as the amount; one it '
+      'does not hold is raised by the database', () async {
+    final created = await counter();
+    final model = (await counters().whereKey(created.key).first())!;
+    expect(model.attributes.containsKey('visits'), isTrue);
+    await model.increment('visits', 2);
+    expect((await stored(model))['visits'], 2);
+    expect(model.getAttr<int>('visits'), 2);
+    expect(model.isDirty(), isFalse);
+
+    // [created] does not hold visits: the database's 2 is raised to 3.
+    expect(created.attributes.containsKey('visits'), isFalse);
+    await created.increment('visits');
+    expect((await stored(created))['visits'], 3);
   });
 
   test('a map handed out while reading the column does not change', () async {

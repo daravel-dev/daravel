@@ -511,12 +511,16 @@ listed types, where Laravel reads the distinct types from the table.
 - Observers (`observers:`) receive `creating`, `created`, `updating`,
   `updated`, `saving`, `saved`, `deleting`, `deleted`, `restoring`,
   `restored` and the force-delete events; returning `false` from a `*ing`
-  hook cancels the operation. `model.increment()` and `decrement()` fire
-  `updating` and `updated` (not `saving` and `saved`), as Laravel's do, and
-  write by the model's key without global scopes, as `save()` does;
+  hook cancels the operation. On a model that exists, `model.increment()`
+  and `decrement()` fire `updating` and `updated` (not `saving` and
+  `saved`), as Laravel's do, and write the row the model was read or last
+  saved as, by that key and without global scopes; a model that does not
+  exist is written without events.
   `model.withoutEvents(() => model.increment('views'))` keeps them quiet;
   an `updating` or `updated` observer that increments the model it observes
-  needs that form, or it runs again for its own write.
+  needs that form, or it runs again for its own write. The database raises
+  the column itself, so concurrent increments add up; a column the model
+  holds as null becomes the amount, where SQL (and Laravel) leaves `NULL`.
 
 ## Laravel equivalents
 
