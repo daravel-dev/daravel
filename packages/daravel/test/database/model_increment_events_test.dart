@@ -123,6 +123,9 @@ void main() {
       'writes the column, extra and updated_at', () async {
     final model = await counter();
     final other = await counter(hits: 10);
+    final old = DateTime.utc(2020, 1, 2, 3, 4, 5);
+    await model.withoutEvents(() => model.update({'updated_at': old}));
+    CounterObserver.events.clear();
     expect(await model.increment('hits', 2, {'label': 'x'}), 1);
     expect(CounterObserver.events, [
       'updating:5:hits,label',
@@ -131,7 +134,7 @@ void main() {
     final row = await stored(model);
     expect(row['hits'], 5);
     expect(row['label'], 'x');
-    expect(row['updated_at'], isNotNull);
+    expect('${row['updated_at']}', isNot(startsWith('2020-01-02')));
     expect((await stored(other))['hits'], 10);
     expect(model.isDirty(), isFalse);
   });

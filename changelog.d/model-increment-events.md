@@ -5,4 +5,4 @@
 
 ### Upgrade notes
 
-- An observer that calls `increment()` or `decrement()` on the model it observes now sees that write too: from `updated`, it calls itself again for ever. Run such an increment in `model.withoutEvents(() => model.increment(...))`, which is also how to keep any increment quiet.
+- An observer that calls `increment()` or `decrement()` on the model it observes now sees that write too: from `updating` or `updated`, it calls itself again for ever. Run such an increment in `model.withoutEvents(() => model.increment(...))`, which is also how to keep any increment quiet.
