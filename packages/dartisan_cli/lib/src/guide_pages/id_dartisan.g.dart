@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/dartisan.md`.
 const String pageIdDartisan =
-    r'''<!-- source: dartisan.md sha256:1c6b917ae40d -->
+    r'''<!-- source: dartisan.md sha256:47bac070c822 -->
 # dartisan
 
 `dartisan` adalah `artisan`-nya Daravel. Pasang sekali, lalu pakai di proyek
@@ -249,8 +249,8 @@ mengompilasinya sekali dan keluar dengan kode 1 bila build itu gagal
 setelah lengkap; build yang gagal dihapus, dan launcher melayani dari
 build lengkap terakhir, atau dengan `dart run` bila belum ada (yang dicetak
 `dart run` sebelum server menjawab lalu masuk ke stderr). Dua client yang
-start bersamaan masing-masing mem-build dan tidak menghapus build yang
-lain. Entri yang masih berupa default `dart run` lama diganti, dan
+start bersamaan masing-masing mem-build ke foldernya sendiri, dan tidak
+ada yang menghapus build yang sedang dilayani yang lain. Entri yang masih berupa default `dart run` lama diganti, dan
 `--force` juga menulis ulang launcher yang sudah diubah.
 
 Claude Code membaca `.mcp.json` dari proyek; untuk mendaftarkan server
@@ -261,11 +261,13 @@ claude mcp add daravel -- dart tool/dartisan_mcp.dart
 ```
 
 Launcher paling berguna di Windows, karena di sana `dart run` bisa memakan
-beberapa menit. Server yang sedang berjalan memegang `dartisan.exe`-nya,
-jadi setiap build masuk ke folder baru, dan folder lama dihapus oleh build
-berikutnya setelah tidak ada client yang menjalankannya. Ctrl+C sampai ke
-server; client yang mengakhiri launcher dengan cara lain mengakhiri server
-saat client itu menutup input server.
+beberapa menit. Setiap build masuk ke folder baru. Launcher memegang lock
+pada build yang dilayaninya selama server-nya berjalan: build berikutnya
+yang berhasil menghapus build lama yang tidak dipegang server yang sedang
+berjalan, dan membiarkan yang lain untuk build sesudahnya. Ctrl+C
+menghentikan server (di Windows dengan mengakhirinya); client yang
+mengakhiri launcher dengan cara lain mengakhiri server saat client itu
+menutup input server.
 
 Entri `.mcp.json`, yang juga dibaca client MCP lain:
 

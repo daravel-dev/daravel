@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -127,9 +128,15 @@ void main() {
     return p.join(root.path, '.dart_tool', 'dartisan_mcp');
   }
 
-  /// A build directory [name] under [builds] with an executable, and the
-  /// completion marker holding [started] when it is given.
-  Directory fakeBuild(String builds, String name, {DateTime? started}) {
+  /// A build directory [name] under [builds] with an executable and, when
+  /// [started] or [marker] is given, its lock file and the completion marker
+  /// holding [started] (or the bytes [marker]).
+  Directory fakeBuild(
+    String builds,
+    String name, {
+    DateTime? started,
+    List<int>? marker,
+  }) {
     final dir = Directory(p.join(builds, name));
     File(
         p.join(
@@ -141,18 +148,82 @@ void main() {
       )
       ..createSync(recursive: true)
       ..writeAsStringSync('');
-    if (started != null) {
-      File(p.join(dir.path, '.complete'))
-          .writeAsStringSync('${started.millisecondsSinceEpoch}');
+    if (started != null || marker != null) {
+      File(p.join(dir.path, '.lock')).createSync();
+      File(p.join(dir.path, '.complete')).writeAsBytesSync(
+        marker ?? utf8.encode('${started!.millisecondsSinceEpoch}'),
+      );
     }
     return dir;
+  }
+
+  /// Starts a process that takes a [kind] (`shared` or `exclusive`) lock on
+  /// [path] and says whether it got it: `locked`, held until its stdin is
+  /// closed, or `busy`. A separate process: on POSIX a process does not
+  /// conflict with its own locks.
+  Future<(Process, String)> lockFile(String path, String kind) async {
+    final probe = file('lock_probe.dart');
+    if (!probe.existsSync()) {
+      probe.writeAsStringSync('''
+import 'dart:io';
+
+void main(List<String> args) {
+  final exclusive = args[1] == 'exclusive';
+  final file = File(args[0])
+      .openSync(mode: exclusive ? FileMode.append : FileMode.read);
+  try {
+    file.lockSync(exclusive ? FileLock.exclusive : FileLock.shared);
+  } on FileSystemException {
+    stdout.writeln('busy');
+    return;
+  }
+  stdout.writeln('locked');
+  stdin.listen(null, onDone: file.closeSync);
+}
+''');
+    }
+    final process = await Process.start(Platform.resolvedExecutable, [
+      probe.path,
+      path,
+      kind,
+    ]);
+    addTearDown(process.kill);
+    unawaited(process.stderr.drain<void>());
+    final said = await process.stdout
+        .transform(utf8.decoder)
+        .transform(const LineSplitter())
+        .first;
+    return (process, said);
+  }
+
+  /// The stderr of [process] as it arrives; the process is killed at the
+  /// end of the test should it still run.
+  StringBuffer collect(Process process) {
+    addTearDown(process.kill);
+    final text = StringBuffer();
+    process.stderr.transform(utf8.decoder).listen(text.write);
+    return text;
+  }
+
+  /// Ends a process [lockFile] started, releasing its lock.
+  Future<void> release(Process process) async {
+    await process.stdin.close();
+    expect(await process.exitCode, 0);
+  }
+
+  /// Whether another process could take an exclusive lock on [path] now.
+  Future<bool> unlocked(String path) async {
+    final (probe, said) = await lockFile(path, 'exclusive');
+    await release(probe);
+    return said == 'locked';
   }
 
   const e2e = 'set DARAVEL_E2E=1 to run (dart build cli of a small script)';
 
   test(
-    'a build marks itself complete; it removes the older complete builds '
-    'and cut-short ones an hour old, and keeps one still being written',
+    'a build marks itself complete with the time it started; it removes the '
+    'older complete builds and cut-short ones an hour old, and keeps one '
+    'still being written',
     timeout: const Timeout(Duration(minutes: 5)),
     skip: Platform.environment['DARAVEL_E2E'] == '1' ? false : e2e,
     () async {
@@ -174,17 +245,31 @@ void main() {
         ]);
         expect(touch.exitCode, 0, reason: '${touch.stderr}');
       }
+      // A marker that cannot be read (not UTF-8) does not stop the cleanup.
+      final unreadable = fakeBuild(
+        builds,
+        'build-0000000000000004-0000000001',
+        marker: [0xff, 0xfe, 0xfd],
+      );
       // Named after every stamp of this one: started later.
       final newer = Directory(p.join(builds, 'build-9999999999999999'))
         ..createSync(recursive: true);
       final before = DateTime.now();
-      final run = await Process.run(Platform.resolvedExecutable, [
+      final launcher = await Process.start(Platform.resolvedExecutable, [
         mcpLauncherPath,
         '--build',
       ], workingDirectory: root.path);
-      expect(run.exitCode, 0, reason: '${run.stdout}${run.stderr}');
-      expect(run.stdout, isEmpty, reason: 'stdout is the JSON-RPC channel');
+      final stdoutText = launcher.stdout.transform(utf8.decoder).join();
+      final stderrText = launcher.stderr.transform(utf8.decoder).join();
+      final code = await launcher.exitCode;
+      expect(code, 0, reason: '${await stdoutText}${await stderrText}');
+      expect(
+        await stdoutText,
+        isEmpty,
+        reason: 'stdout is the JSON-RPC channel',
+      );
       expect(complete.existsSync(), isFalse);
+      expect(unreadable.existsSync(), isFalse);
       expect(writing.existsSync(), isTrue);
       if (!Platform.isWindows) {
         expect(cutShort.existsSync(), isFalse);
@@ -198,24 +283,118 @@ void main() {
       expect(made, hasLength(1));
       final marker = File(p.join(made.single, '.complete'));
       expect(marker.existsSync(), isTrue);
-      final started = DateTime.fromMillisecondsSinceEpoch(
-        int.parse(marker.readAsStringSync()),
+      final stamp = marker.readAsStringSync();
+      expect(stamp, matches(RegExp(r'^\d+$')));
+      // Named after the time the build started and the launcher's process.
+      final pid = launcher.pid.toString().padLeft(10, '0');
+      expect(p.basename(made.single), 'build-${stamp.padLeft(16, '0')}-$pid');
+      expect(
+        p.basename(made.single),
+        matches(RegExp(r'^build-\d{16}-\d{10}$')),
       );
+      final started = DateTime.fromMillisecondsSinceEpoch(int.parse(stamp));
       expect(
         started.isBefore(before.subtract(const Duration(seconds: 1))),
         isFalse,
       );
-      expect(
-        File(
-          p.join(
-            made.single,
-            'bundle',
-            'bin',
-            Platform.isWindows ? 'dartisan.exe' : 'dartisan',
-          ),
-        ).existsSync(),
-        isTrue,
+      final executable = File(
+        p.join(
+          made.single,
+          'bundle',
+          'bin',
+          Platform.isWindows ? 'dartisan.exe' : 'dartisan',
+        ),
       );
+      expect(executable.existsSync(), isTrue);
+      // The start of the build, not its end: before the executable was
+      // written.
+      expect(
+        started.isBefore(executable.lastModifiedSync()),
+        isTrue,
+        reason: 'marker $started, executable ${executable.lastModifiedSync()}',
+      );
+    },
+  );
+
+  test(
+    'a build keeps an older build a running server holds and removes it '
+    'once that server has ended; a launcher holds the build it serves',
+    timeout: const Timeout(Duration(minutes: 8)),
+    skip: Platform.environment['DARAVEL_E2E'] == '1'
+        ? (Platform.isWindows ? 'the lock probe runs on POSIX' : false)
+        : e2e,
+    () async {
+      final builds = await launcherProject('''
+import 'dart:io';
+
+void main(List<String> args) {
+  stdout.writeln('ready \${args.join(' ')}');
+  stdout.writeln('bye \${stdin.readLineSync()}');
+}
+''');
+      // Complete and served by another launcher: it holds the lock.
+      final held = fakeBuild(
+        builds,
+        'build-0000000000000001-0000000001',
+        started: DateTime(2020),
+      );
+      final (holder, said) = await lockFile(
+        p.join(held.path, '.lock'),
+        'shared',
+      );
+      expect(said, 'locked');
+
+      List<String> complete() => [
+        for (final dir in Directory(builds).listSync().whereType<Directory>())
+          if (File(p.join(dir.path, '.complete')).existsSync()) dir.path,
+      ]..sort();
+
+      // Serves: the build is stale, so it builds first.
+      final serving = await Process.start(Platform.resolvedExecutable, [
+        mcpLauncherPath,
+      ], workingDirectory: root.path);
+      final servingErr = collect(serving);
+      final served = StreamIterator(
+        serving.stdout.transform(utf8.decoder).transform(const LineSplitter()),
+      );
+      expect(await served.moveNext(), isTrue, reason: '$servingErr');
+      expect(served.current, 'ready mcp:serve');
+      expect(held.existsSync(), isTrue, reason: 'a server holds it');
+      expect(File(p.join(held.path, '.complete')).existsSync(), isTrue);
+      final fresh = complete().last;
+      expect(fresh, isNot(held.path));
+      expect(
+        await unlocked(p.join(fresh, '.lock')),
+        isFalse,
+        reason: 'the launcher holds the build it serves',
+      );
+
+      // Its server ended: the next build removes it, not the one served.
+      await release(holder);
+      final second = await Process.run(Platform.resolvedExecutable, [
+        mcpLauncherPath,
+        '--build',
+      ], workingDirectory: root.path);
+      expect(second.exitCode, 0, reason: '${second.stderr}');
+      expect(held.existsSync(), isFalse);
+      expect(Directory(fresh).existsSync(), isTrue);
+      expect(complete(), hasLength(2));
+      expect(complete().first, fresh);
+
+      serving.stdin.writeln('now');
+      await serving.stdin.close();
+      expect(await served.moveNext(), isTrue);
+      expect(served.current, 'bye now');
+      expect(await serving.exitCode, 0, reason: '$servingErr');
+      expect(await unlocked(p.join(fresh, '.lock')), isTrue);
+
+      final third = await Process.run(Platform.resolvedExecutable, [
+        mcpLauncherPath,
+        '--build',
+      ], workingDirectory: root.path);
+      expect(third.exitCode, 0, reason: '${third.stderr}');
+      expect(Directory(fresh).existsSync(), isFalse);
+      expect(complete(), hasLength(1));
     },
   );
 
@@ -242,7 +421,7 @@ void main() {
 
   test(
     'the launcher serves the newest complete build, not a newer directory '
-    'without the marker',
+    'without the marker or whose marker cannot be read',
     timeout: const Timeout(Duration(minutes: 2)),
     skip: Platform.isWindows ? 'the fake builds are shell scripts' : false,
     () async {
@@ -257,7 +436,17 @@ void main() {
         started: later,
       );
       final cut = fakeBuild(builds, 'build-0000000000000002-0000000001');
-      for (final (dir, says) in [(good, 'complete'), (cut, 'cut short')]) {
+      // A marker that cannot be read (not UTF-8): passed over.
+      final unreadable = fakeBuild(
+        builds,
+        'build-0000000000000003-0000000001',
+        marker: [0xff, 0xfe, 0xfd],
+      );
+      for (final (dir, says) in [
+        (good, 'complete'),
+        (cut, 'cut short'),
+        (unreadable, 'unreadable'),
+      ]) {
         final binary = p.join(dir.path, 'bundle', 'bin', 'dartisan');
         File(binary).writeAsStringSync('#!/bin/sh\necho "$says \$1"\n');
         expect((await Process.run('chmod', ['+x', binary])).exitCode, 0);
@@ -268,6 +457,83 @@ void main() {
       expect(run.exitCode, 0, reason: '${run.stderr}');
       expect(run.stdout, 'complete mcp:serve\n');
       expect(run.stderr, isNot(contains('dart build cli')));
+    },
+  );
+
+  test(
+    'a launcher holds the build it serves until its server ends',
+    timeout: const Timeout(Duration(minutes: 2)),
+    skip: Platform.isWindows ? 'the fake build is a shell script' : false,
+    () async {
+      file('pubspec.yaml').writeAsStringSync('name: launcher_hold\n');
+      installMcp(root.path);
+      final builds = p.join(root.path, '.dart_tool', 'dartisan_mcp');
+      final build = fakeBuild(
+        builds,
+        'build-0000000000000001-0000000001',
+        started: DateTime.now().add(const Duration(minutes: 1)),
+      );
+      final binary = p.join(build.path, 'bundle', 'bin', 'dartisan');
+      File(binary).writeAsStringSync(
+        '#!/bin/sh\necho ready\nread line\necho "bye \$line"\n',
+      );
+      expect((await Process.run('chmod', ['+x', binary])).exitCode, 0);
+      final lock = p.join(build.path, '.lock');
+      final launcher = await Process.start(Platform.resolvedExecutable, [
+        mcpLauncherPath,
+      ], workingDirectory: root.path);
+      final errors = collect(launcher);
+      final out = StreamIterator(
+        launcher.stdout.transform(utf8.decoder).transform(const LineSplitter()),
+      );
+      expect(await out.moveNext(), isTrue, reason: '$errors');
+      expect(out.current, 'ready');
+      expect(await unlocked(lock), isFalse, reason: 'held while it serves');
+      launcher.stdin.writeln('now');
+      await launcher.stdin.close();
+      expect(await out.moveNext(), isTrue);
+      expect(out.current, 'bye now');
+      expect(await launcher.exitCode, 0, reason: '$errors');
+      expect(await unlocked(lock), isTrue, reason: 'released at its end');
+    },
+  );
+
+  test(
+    'a build another launcher is removing is passed over',
+    timeout: const Timeout(Duration(minutes: 2)),
+    skip: Platform.isWindows ? 'the fake builds are shell scripts' : false,
+    () async {
+      file('pubspec.yaml').writeAsStringSync('name: launcher_removing\n');
+      installMcp(root.path);
+      final builds = p.join(root.path, '.dart_tool', 'dartisan_mcp');
+      final later = DateTime.now().add(const Duration(minutes: 1));
+      final older = fakeBuild(
+        builds,
+        'build-0000000000000001-0000000001',
+        started: later,
+      );
+      final removing = fakeBuild(
+        builds,
+        'build-0000000000000002-0000000001',
+        started: later,
+      );
+      for (final (dir, says) in [(older, 'older'), (removing, 'removing')]) {
+        final binary = p.join(dir.path, 'bundle', 'bin', 'dartisan');
+        File(binary).writeAsStringSync('#!/bin/sh\necho "$says \$1"\n');
+        expect((await Process.run('chmod', ['+x', binary])).exitCode, 0);
+      }
+      // The exclusive lock a cleanup takes before it unmarks the build.
+      final (cleanup, said) = await lockFile(
+        p.join(removing.path, '.lock'),
+        'exclusive',
+      );
+      expect(said, 'locked');
+      final run = await Process.run(Platform.resolvedExecutable, [
+        mcpLauncherPath,
+      ], workingDirectory: root.path);
+      await release(cleanup);
+      expect(run.exitCode, 0, reason: '${run.stderr}');
+      expect(run.stdout, 'older mcp:serve\n');
     },
   );
 

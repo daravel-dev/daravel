@@ -242,9 +242,9 @@ build to the first start). A build counts only once it is complete; a
 failed one is removed, and the launcher serves from the last complete
 build, or with `dart run` when there is none (what `dart run` prints
 before the server answers then goes to stderr). Two clients that start at
-once each build and keep the other's build. An entry still at the earlier
-`dart run` default is replaced, and `--force` also rewrites an edited
-launcher.
+once each build into a folder of their own, and neither removes the build
+the other serves. An entry still at the earlier `dart run` default is
+replaced, and `--force` also rewrites an edited launcher.
 
 Claude Code reads `.mcp.json` from the project; to register the server by
 hand instead:
@@ -254,10 +254,12 @@ claude mcp add daravel -- dart tool/dartisan_mcp.dart
 ```
 
 On Windows, where `dart run` can take minutes, the launcher matters most.
-A running server holds its `dartisan.exe`, so each build goes into a new
-folder, and an older one is removed by a later build once no client runs
-it. Ctrl+C reaches the server; a client that ends the launcher another way
-ends the server when it closes the server's input.
+Each build goes into a new folder. The launcher holds a lock on the build
+it serves for as long as its server runs: the next successful build
+removes the older builds no running server holds, and keeps the others for
+a later build. Ctrl+C stops the server (on Windows by ending it); a client
+that ends the launcher another way ends the server when it closes the
+server's input.
 
 The `.mcp.json` entry, which other MCP clients read too:
 

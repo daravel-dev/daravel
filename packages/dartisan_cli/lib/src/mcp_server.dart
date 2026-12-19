@@ -1867,8 +1867,15 @@ const List<String> sources = [
 /// build that failed, was cut short or is still being written.
 const String completeMarker = '.complete';
 
-/// A complete build: its executable and when it started.
-typedef Build = ({File binary, DateTime started});
+/// Written into a build's directory before [completeMarker]. A launcher
+/// serving the build holds a shared lock on it while its server runs; a
+/// build removes an older one only when it gets an exclusive lock.
+const String lockName = '.lock';
+
+/// A complete build held by this launcher: its executable, when it
+/// started, and its [lockName] file, locked shared until it is closed (or
+/// the launcher ends).
+typedef Build = ({File binary, DateTime started, RandomAccessFile lock});
 
 Future<void> main(List<String> args) async {
   final root = File.fromUri(Platform.script).parent.parent.path;
@@ -1876,15 +1883,18 @@ Future<void> main(List<String> args) async {
   final buildOnly = args.contains('--build');
   var latest = latestBuild(builds);
   if (buildOnly || latest == null || isStale(root, latest.started)) {
-    final built = await build(root, builds);
+    // Let go first: on POSIX a process does not conflict with its own
+    // locks, so this launcher's cleanup must not see it as held.
+    latest?.lock.closeSync();
+    latest = await build(root, builds);
     if (buildOnly) {
-      exit(built == null ? 1 : 0);
+      exit(latest == null ? 1 : 0);
     }
-    // Looked for again: a launcher that built meanwhile may have removed
-    // the one seen before.
-    latest = built ?? latestBuild(builds);
-    if (built == null && latest != null) {
-      stderr.writeln('[dartisan_mcp] build failed; serving the last build.');
+    if (latest == null) {
+      latest = latestBuild(builds);
+      if (latest != null) {
+        stderr.writeln('[dartisan_mcp] build failed; serving the last build.');
+      }
     }
   }
   final serveArgs = ['mcp:serve', ...args.where((a) => a != '--build')];
@@ -1898,11 +1908,14 @@ Future<void> main(List<String> args) async {
     mode: ProcessStartMode.inheritStdio,
   );
   forwardSignals(process);
-  exit(await process.exitCode);
+  final code = await process.exitCode;
+  latest.lock.closeSync();
+  exit(code);
 }
 
-/// Passes Ctrl+C (and on POSIX `SIGTERM`) on to the server. On Windows the
-/// server also ends when its client closes stdin.
+/// Passes Ctrl+C (and on POSIX `SIGTERM`) on to the server; on Windows that
+/// ends the server rather than interrupting it. The server also ends when
+/// its client closes stdin.
 void forwardSignals(Process process) {
   final signals = Platform.isWindows
       ? [ProcessSignal.sigint]
@@ -1966,17 +1979,23 @@ bool startsMessage(List<int> line) {
   return false;
 }
 
-/// The newest complete build in [builds], if any.
+/// The newest complete build in [builds] that this launcher could hold,
+/// if any. A build another launcher is removing is passed over.
 Build? latestBuild(Directory builds) {
-  if (!builds.existsSync()) {
+  final List<String> names;
+  try {
+    if (!builds.existsSync()) {
+      return null;
+    }
+    names = [
+      for (final dir in builds.listSync().whereType<Directory>())
+        if (nameOf(dir).startsWith('build-')) nameOf(dir),
+    ]..sort();
+  } on FileSystemException {
     return null;
   }
-  final names = [
-    for (final dir in builds.listSync().whereType<Directory>())
-      if (nameOf(dir).startsWith('build-')) nameOf(dir),
-  ]..sort();
   for (final name in names.reversed) {
-    final found = completeBuild('${builds.path}/$name');
+    final found = holdBuild('${builds.path}/$name');
     if (found != null) {
       return found;
     }
@@ -1984,22 +2003,49 @@ Build? latestBuild(Directory builds) {
   return null;
 }
 
-/// The build in [output] when it is complete: its marker, written last,
-/// and its executable are there.
-Build? completeBuild(String output) {
-  final marker = File('$output/$completeMarker');
-  final binary = executableIn(output);
-  if (!marker.existsSync() || !binary.existsSync()) {
+/// The build in [output], held with a shared lock on its [lockName] file,
+/// when it is complete and no launcher is removing it.
+Build? holdBuild(String output) {
+  if (startedAt(output) == null) {
     return null;
   }
-  final started = int.tryParse(marker.readAsStringSync().trim());
-  if (started == null) {
+  RandomAccessFile? lock;
+  try {
+    // Assigned before it is locked, so it is closed when the lock fails.
+    lock = File('$output/$lockName').openSync();
+    lock.lockSync(FileLock.shared);
+    // Looked at again: it may have been unmarked before the lock was taken.
+    final started = startedAt(output);
+    if (started != null) {
+      return (binary: executableIn(output), started: started, lock: lock);
+    }
+  } on FileSystemException {
+    // Being removed by another launcher.
+  }
+  try {
+    lock?.closeSync();
+  } on FileSystemException {
+    // Closed anyway.
+  }
+  return null;
+}
+
+/// When the build in [output] started, if it is complete: its marker,
+/// written last, and its executable are there. Null as well when either
+/// cannot be read: another launcher may be removing it.
+DateTime? startedAt(String output) {
+  try {
+    if (!executableIn(output).existsSync()) {
+      return null;
+    }
+    final marker = File('$output/$completeMarker').readAsStringSync();
+    final started = int.tryParse(marker.trim());
+    return started == null
+        ? null
+        : DateTime.fromMillisecondsSinceEpoch(started);
+  } on FileSystemException {
     return null;
   }
-  return (
-    binary: binary,
-    started: DateTime.fromMillisecondsSinceEpoch(started),
-  );
 }
 
 /// The last segment of [dir]'s path, whatever its separators.
@@ -2037,12 +2083,9 @@ bool isStale(String root, DateTime started) {
   return false;
 }
 
-/// Builds bin/dartisan.dart into a new directory of [builds]; null when it
-/// fails, and the directory is removed. A complete build removes the older
-/// complete builds a running server does not hold. An older directory
-/// without the marker is removed only once it is an hour old (a build that
-/// was cut short), and a newer one never: another launcher may still be
-/// writing it.
+/// Builds bin/dartisan.dart into a new directory of [builds] and returns it
+/// held; null when it fails, and the directory is removed. A complete build
+/// then removes the older builds ([removeOlder]).
 Future<Build?> build(String root, Directory builds) async {
   final started = DateTime.now();
   // The time first, so names sort as the builds started; the process after
@@ -2064,35 +2107,80 @@ Future<Build?> build(String root, Directory builds) async {
     process.stderr.forEach(stderr.add),
   ]);
   final ok = await process.exitCode == 0 && executableIn(output).existsSync();
-  if (!ok) {
-    removeQuietly(Directory(output));
+  final built = ok ? markComplete(output, started) : null;
+  if (built == null) {
+    try {
+      Directory(output).deleteSync(recursive: true);
+    } on FileSystemException {
+      // Removed with the abandoned ones later.
+    }
     return null;
   }
-  File('$output/$completeMarker')
-      .writeAsStringSync('${started.millisecondsSinceEpoch}');
+  removeOlder(builds, own, started);
+  return built;
+}
+
+/// Marks the build in [output] complete and holds it: its [lockName] file,
+/// locked shared before [completeMarker] (holding [started]) is written, so
+/// no other launcher's cleanup removes it once it is marked.
+Build? markComplete(String output, DateTime started) {
+  RandomAccessFile? lock;
+  try {
+    lock = File('$output/$lockName').openSync(mode: FileMode.append);
+    lock.lockSync(FileLock.shared);
+    File('$output/$completeMarker')
+        .writeAsStringSync('${started.millisecondsSinceEpoch}');
+    return (binary: executableIn(output), started: started, lock: lock);
+  } on FileSystemException catch (error) {
+    stderr.writeln('[dartisan_mcp] $error');
+    lock?.closeSync();
+    return null;
+  }
+}
+
+/// Removes the directories of [builds] older than [own], a build that
+/// started at [started]: a complete one unless a running server holds it
+/// ([removeUnused]), one without the marker once it is an hour old (a
+/// build cut short; a younger one may still be written). A newer one is
+/// never removed. Whatever fails is left: another launcher is removing it,
+/// or the next build will.
+void removeOlder(Directory builds, String own, DateTime started) {
   final abandoned = started.subtract(const Duration(hours: 1));
-  for (final dir in builds.listSync().whereType<Directory>()) {
+  final List<Directory> dirs;
+  try {
+    dirs = builds.listSync().whereType<Directory>().toList();
+  } on FileSystemException {
+    return;
+  }
+  for (final dir in dirs) {
     final name = nameOf(dir);
     if (!name.startsWith('build-') || name.compareTo(own) >= 0) {
       continue;
     }
-    if (completeBuild(dir.path) != null ||
-        dir.statSync().modified.isBefore(abandoned)) {
-      removeQuietly(dir);
+    try {
+      if (File('${dir.path}/$completeMarker').existsSync()) {
+        removeUnused(dir);
+      } else if (dir.statSync().modified.isBefore(abandoned)) {
+        dir.deleteSync(recursive: true);
+      }
+    } on FileSystemException {
+      // In use, or removed by another launcher meanwhile.
     }
   }
-  return completeBuild(output);
 }
 
-/// Removes [dir], or leaves it for next time when it cannot: a running
-/// server holds its executable on Windows.
-void removeQuietly(Directory dir) {
+/// Removes the complete build [dir] when an exclusive lock on its
+/// [lockName] file can be taken, that is when no launcher serves it; throws
+/// a [FileSystemException] otherwise. Its marker goes first, so no launcher
+/// picks it while the rest is removed.
+void removeUnused(Directory dir) {
+  final lock = File('${dir.path}/$lockName').openSync(mode: FileMode.append);
   try {
-    if (dir.existsSync()) {
-      dir.deleteSync(recursive: true);
-    }
-  } on FileSystemException {
-    // Removed by a later build.
+    lock.lockSync(FileLock.exclusive);
+    File('${dir.path}/$completeMarker').deleteSync();
+  } finally {
+    lock.closeSync();
   }
+  dir.deleteSync(recursive: true);
 }
 """;
