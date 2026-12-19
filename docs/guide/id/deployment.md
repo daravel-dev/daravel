@@ -1,4 +1,4 @@
-<!-- source: deployment.md sha256:23a12e33acba -->
+<!-- source: deployment.md sha256:954be6f70a8c -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -894,6 +894,16 @@ atau PostgreSQL (database SQLite in-memory ditolak) dan queue selain
 menolaknya, seperti dengan `APP_ISOLATES` di atas 1). Untuk beberapa instance,
 pertahankan satu scheduler tertanam (atau jalankan `schedule:work`
 terpisah) dan skalakan queue worker secara terpisah.
+
+Queue worker tertanam adalah satu worker: ia menjalankan satu job pada satu
+waktu, dari antrean yang disebut `SERVER_EMBED_QUEUES`
+(`high,default,emails`), antrean pertama lebih dulu. Job yang dikirim ke
+antrean di luar daftar itu (`.onQueue('emails')` tanpa
+`SERVER_EMBED_QUEUES`) tetap di tabel `jobs` sampai ada worker yang
+mengambil antrean itu, tanpa peringatan apa pun: sebut setiap antrean yang
+dipakai aplikasi. Untuk job yang berjalan berdampingan, atau worker per
+antrean, tanamkan Horizon (`serve --embed-worker=horizon`, lihat
+[Horizon](horizon.md)) atau jalankan proses `queue:work` sendiri.
 
 ## Google Cloud Run
 

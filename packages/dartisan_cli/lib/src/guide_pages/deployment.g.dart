@@ -841,6 +841,15 @@ them (`serve` refuses it, as it does with `APP_ISOLATES` above 1). For
 several instances, keep one embedded scheduler (or run `schedule:work`
 separately) and scale queue workers on their own.
 
+The embedded queue worker is one worker: it runs one job at a time, from
+the queues `SERVER_EMBED_QUEUES` lists (`high,default,emails`), first queue
+first. A job sent to a queue that is not in that list (`.onQueue('emails')`
+with `SERVER_EMBED_QUEUES` unset) stays in the `jobs` table until some
+worker takes that queue, and nothing warns about it: list every queue the
+application dispatches to. For jobs side by side, or a worker per queue,
+embed Horizon instead (`serve --embed-worker=horizon`, see
+[Horizon](horizon.md)) or run `queue:work` processes of their own.
+
 ## Google Cloud Run
 
 The generated `Dockerfile` runs on Cloud Run unchanged: it listens on the
