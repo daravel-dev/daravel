@@ -777,6 +777,11 @@ void main() {
         );
         final before = readSinceDone();
         client.socket.add(RawWsClient.frame(0x3, const []));
+        // The close frame comes first: what follows is read after the
+        // violation, all of it. Sent with the violation, a large first read
+        // (4 MiB at once on Linux) would take part of it before the server
+        // saw the violation, not counted against the bound.
+        expect(await client.closeFrame(), 1002);
         final payload = RawWsClient.frame(0x2, Uint8List(64 << 10));
         for (var i = 0; i < 96; i++) {
           try {
@@ -786,15 +791,17 @@ void main() {
             break;
           }
         }
-        expect(await client.closeFrame(), 1002);
+        // Read on to the bound, then no further (the guard's one-second
+        // grace after a violation is ample: 4 MiB over loopback takes
+        // tens of milliseconds).
+        final deadline = DateTime.now().add(const Duration(seconds: 5));
+        while (readSinceDone() - before < bound &&
+            DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+        expect(readSinceDone() - before, bound);
         await Future<void>.delayed(const Duration(milliseconds: 300));
-        // Never past the bound. It is reached only when the client gets
-        // the bound across before the guard's close grace (one second)
-        // destroys the socket, which a loaded machine may not do: then the
-        // server read less, and that is still the behaviour under test.
-        final read = readSinceDone() - before;
-        expect(read, lessThanOrEqualTo(bound));
-        expect(read, greaterThan(0));
+        expect(readSinceDone() - before, bound);
         client.socket.destroy();
       } finally {
         await engine.stop();
