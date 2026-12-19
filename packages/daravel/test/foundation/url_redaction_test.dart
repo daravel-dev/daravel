@@ -115,6 +115,44 @@ void main() {
       );
     });
 
+    test('a `name:password@` path segment is masked after a port too', () {
+      for (final (url, expected) in [
+        (
+          'https://cdn.example:8443/x/app:$secret@files/a.jpg',
+          'https://cdn.example:8443/x/app:***@files/a.jpg',
+        ),
+        (
+          'https://cdn.example/x/app:$secret@files/a.jpg',
+          'https://cdn.example/x/app:***@files/a.jpg',
+        ),
+        (
+          'x://gw:8080/a/b/app:$secret@h1/p?email=a@b',
+          'x://gw:8080/a/b/app:***@h1/p?email=a@b',
+        ),
+        (
+          'https://[::1]:8443/x/app:$secret@files/a.jpg',
+          'https://[::1]:8443/x/app:***@files/a.jpg',
+        ),
+      ]) {
+        expect(redactUrl(url), expected, reason: url);
+        expect(redactUrlPassword(url), expected, reason: url);
+      }
+      // As without a port: an `@` in a segment without a `:`, in a
+      // parameter, or in the query or fragment stays.
+      for (final url in [
+        'https://h:8080/x/files/a@2x.png',
+        'https://h:8080/x/p;contact=a:b@c',
+        'https://h:8080/x/y?u=a:b@c',
+        'https://h:8080/x/y?a:b@c',
+        'https://h/x/y?a:b@c',
+        'https://h:8080/x/y#a:b@c',
+        'https://h:8080/x:1/y@z',
+      ]) {
+        expect(redactUrlPassword(url), url, reason: url);
+        expect(redactUrl(url), url, reason: url);
+      }
+    });
+
     test('pairs split at `;`, nested queries, and a nested user info', () {
       for (final (url, expected) in [
         ('https://h/p?page=1;token=$secret', 'https://h/p?page=1;token=***'),

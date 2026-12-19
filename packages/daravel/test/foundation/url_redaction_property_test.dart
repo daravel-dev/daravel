@@ -24,7 +24,7 @@ void main() {
   (String, String) credential(Random r) {
     final s = secret();
     final scheme = ['pgsql', 'redis', 'https', 'amqp'][r.nextInt(4)];
-    final url = switch (r.nextInt(6)) {
+    final url = switch (r.nextInt(7)) {
       // A: user info in the authority.
       0 => '$scheme://app:$s@db.example.com/shop',
       // B: a password holding `/`, `?` or `#`, not starting with digits.
@@ -35,6 +35,8 @@ void main() {
       3 => '$scheme://my:1234/a@$s@cache/0',
       // D: a path segment `name:password@` after an authority without `:`.
       4 => '$scheme://gateway/app:$s@h1/p',
+      // D, after a port and another segment.
+      5 => '$scheme://gateway:8443/x/app:$s@h1/p',
       // E: user info whose password holds an `@`.
       _ => '$scheme://app:p@$s@db.example.com/shop',
     };
