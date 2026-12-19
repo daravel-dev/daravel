@@ -553,9 +553,20 @@ void main() {
   });
 
   test('a mutator that throws leaves the model as it was', () async {
-    final created = await counters().create({'tenant': 1, 'score': 3});
+    final created = await counters().create({
+      'tenant': 1,
+      'hits': 3,
+      'label': 'a',
+      'score': 3,
+    });
     final model = (await counters().whereKey(created.key).first())!;
     CounterObserver.events.clear();
+    await expectLater(
+      model.increment('hits', 1, {'label': 'changed', 'score': -1}),
+      throwsArgumentError,
+    );
+    expect(model.getAttr<int>('hits'), 3);
+    expect(model.getAttr<String>('label'), 'a');
     await expectLater(model.decrement('score', 5), throwsArgumentError);
     expect(model.getAttr<int>('score'), 3);
     expect(model.isDirty(), isFalse);
@@ -617,6 +628,32 @@ void main() {
       '${model.original['updated_at']}',
       startsWith('2026-01-02 04:04:05'),
     );
+  });
+
+  test('a nested write that saves an updated_at equal to an older one '
+      'still stands', () async {
+    Clock.fake(DateTime.utc(2026, 1, 2, 3, 4, 5));
+    addTearDown(Clock.restore);
+    final model = await counter();
+    final before = model.original['updated_at'];
+    final older = DateTime.utc(2026, 1, 2, 2, 4, 5);
+    model.setAttr('updated_at', older);
+    var once = true;
+    CounterObserver.onUpdatedAsync = (m) async {
+      if (once) {
+        once = false;
+        m.setAttr('updated_at', before);
+        await m.withoutEvents(() => m.increment('hits'));
+      }
+    };
+    await model.increment('hits');
+    expect(
+      '${(await stored(model))['updated_at']}',
+      startsWith('2026-01-02 03:04:05'),
+    );
+    expect(model.isDirty(), isFalse);
+    model.setAttr('updated_at', older);
+    expect(model.isDirty('updated_at'), isTrue);
   });
 
   test('an updating observer that deletes and throws leaves the model '

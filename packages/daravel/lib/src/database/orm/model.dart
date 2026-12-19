@@ -645,7 +645,7 @@ abstract base class Model implements JsonSerializable, Responsable {
   ///
   /// Beyond Laravel: `updated_at` is set on the model as [save] sets it
   /// (unless [extra] gives one or an `updating` observer made it dirty)
-  /// and marked saved with the value written; [getChanges] names the
+  /// and marked saved with the value written before `updated` fires; [getChanges] names the
   /// columns this call wrote that the model held as changed, not its
   /// other unsaved changes; when the write or an `updating` observer
   /// throws, the model's attributes and saved state are put back (values
@@ -751,15 +751,17 @@ abstract base class Model implements JsonSerializable, Responsable {
       restoreSaved();
       rethrow;
     }
-    // The updated_at saved before `updated`: a quiet write an observer
-    // runs saves its own value object, which then stands.
-    final savedStamp = _original[definition.updatedAt];
     try {
       final dirty = getDirty();
       _changes = {
         for (final name in written)
           if (dirty.containsKey(name)) name: dirty[name],
       };
+      // The updated_at written is saved before `updated` runs, so a later
+      // write an observer makes saves its own over it.
+      if (stamped) {
+        _original = {..._original, definition.updatedAt: stamp};
+      }
       await _fire(ModelEvent.updated);
     } on Object {
       restoreSaved();
@@ -767,13 +769,8 @@ abstract base class Model implements JsonSerializable, Responsable {
     }
     // [column] as the model holds it now, as Laravel's
     // syncOriginalAttribute (a quiet increment an `updated` observer ran
-    // is kept); updated_at as written.
-    _original = {
-      ..._original,
-      column: _attributes[column],
-      if (stamped && identical(_original[definition.updatedAt], savedStamp))
-        definition.updatedAt: stamp,
-    };
+    // is kept).
+    _original = {..._original, column: _attributes[column]};
     return affected;
   }
 
