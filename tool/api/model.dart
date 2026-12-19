@@ -118,8 +118,9 @@ String surfaceKey(String line) {
 /// What is wrong with the surface [lines]: two lines with one key, a line
 /// break inside a line, a type the analyzer could not resolve (the name
 /// `InvalidType` outside a string literal: no `dart pub get`, or an error
-/// in the source), or a private name outside a string literal. Empty when
-/// nothing is.
+/// in the source), or a private name outside a string literal (the
+/// interpolations of a literal count as outside: [_withoutStrings]). Empty
+/// when nothing is.
 List<String> surfaceProblems(List<String> lines) {
   final problems = <String>[];
   final byKey = <String, String>{};
@@ -156,13 +157,92 @@ final RegExp _invalidType = RegExp(
   r'(?:^|[^A-Za-z0-9_$])InvalidType(?![A-Za-z0-9_$])',
 );
 
-final RegExp _stringLiteral = RegExp(
-  r"r?'(?:[^'\\]|\\.)*'"
-  r'|r?"(?:[^"\\]|\\.)*"',
-);
+/// [line] with the text of its Dart string literals left out: each literal
+/// becomes `''`, and what its interpolations hold (`$name`, `${...}`) is
+/// kept, between spaces, as code. A literal is `'...'` or `"..."`, triple
+/// quoted or not, raw (`r'...'`: no escape, no interpolation) or not; an
+/// interpolation can hold braces and strings of its own.
+///
+/// What an interpolation holds counts as code, so a private name or
+/// `InvalidType` there is a problem: in a default value, which is
+/// constant, an interpolation can only name a constant, and that name is
+/// part of the default as much as one outside a string.
+String _withoutStrings(String line) =>
+    (_CodeScanner(line)..code()).out.toString();
 
-/// [line] with the content of its string literals left out.
-String _withoutStrings(String line) => line.replaceAll(_stringLiteral, "''");
+/// Reads a line of Dart source for [_withoutStrings].
+class _CodeScanner {
+  _CodeScanner(this.source);
+
+  final String source;
+  final StringBuffer out = StringBuffer();
+  int at = 0;
+
+  /// Code up to the end of the line, or, in an interpolation
+  /// ([interpolation]), up to and past the `}` that closes it.
+  void code({bool interpolation = false}) {
+    var depth = 0;
+    while (at < source.length) {
+      final c = source[at];
+      if (c == "'" || c == '"') {
+        _string(raw: false);
+      } else if (c == 'r' &&
+          at + 1 < source.length &&
+          (source[at + 1] == "'" || source[at + 1] == '"')) {
+        at++;
+        _string(raw: true);
+      } else if (interpolation && c == '}' && depth == 0) {
+        at++;
+        return;
+      } else {
+        if (interpolation && c == '{') {
+          depth++;
+        } else if (interpolation && c == '}') {
+          depth--;
+        }
+        out.write(c);
+        at++;
+      }
+    }
+  }
+
+  /// A string literal whose opening quote is at [at]; leaves [at] after
+  /// its closing quote, or at the end of an unterminated one.
+  void _string({required bool raw}) {
+    final quote = source[at];
+    final close = source.startsWith('$quote$quote$quote', at)
+        ? '$quote$quote$quote'
+        : quote;
+    at += close.length;
+    out.write("''");
+    while (at < source.length) {
+      if (source.startsWith(close, at)) {
+        at += close.length;
+        return;
+      }
+      final c = source[at];
+      final name = !raw && c == r'$'
+          ? _simpleInterpolation.matchAsPrefix(source, at + 1)
+          : null;
+      if (!raw && c == r'\') {
+        at += 2;
+      } else if (!raw && source.startsWith(r'${', at)) {
+        at += 2;
+        out.write(' ');
+        code(interpolation: true);
+        out.write(' ');
+      } else if (name != null) {
+        out.write(' ${name[0]} ');
+        at = name.end;
+      } else {
+        at++;
+      }
+    }
+  }
+}
+
+/// The identifier after the `$` of an interpolation without braces.
+final RegExp _simpleInterpolation = RegExp(r'[A-Za-z_][A-Za-z0-9_]*');
 
 /// The `name:` of the pubspec [file].
 String packageName(File file) {

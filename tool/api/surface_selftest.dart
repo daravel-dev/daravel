@@ -710,6 +710,77 @@ Future<void> main() async {
     <String>[],
   );
 
+  // String literals of every form are text, not code; what an
+  // interpolation holds is code.
+  void clean(String name, String line) =>
+      check(name, surfaceProblems([line]), <String>[]);
+  void oneProblem(String name, String line) =>
+      check(name, surfaceProblems([line]).length, 1);
+  clean(
+    'a quote inside a triple-quoted string',
+    r"top f(a:) optional String = '''it's InvalidType'''",
+  );
+  clean(
+    'a multi-line triple-quoted default on one line',
+    r"top f(help:) optional String = ''' It's _internal '''",
+  );
+  clean(
+    'an interpolated string with the same quote',
+    r'top f(a:) optional String = "hello ${"InvalidType"}"',
+  );
+  clean(
+    'a quote inside a triple-double-quoted string',
+    r'top f(a:) optional String = """a"b _x"""',
+  );
+  clean(
+    'a string inside an interpolation of the same quote',
+    r"""top f(a:) optional String = '${'InvalidType'}'""",
+  );
+  clean(
+    'a string inside an interpolation',
+    r'top f(a:) optional String = """n: ${"_x".length}"""',
+  );
+  clean(
+    'a dollar sign in a raw string is text',
+    r"top f(a:) optional String = r'$_x'",
+  );
+  clean(
+    'an escaped dollar sign is text',
+    r"top f(a:) optional String = '\$_x'",
+  );
+  oneProblem(
+    'a backslash ends nothing in a raw string',
+    r"top f(a:) optional String = r'a\' + _hidden + 'b'",
+  );
+  oneProblem(
+    'a backslash ends nothing in a raw triple-quoted string',
+    r"top f(a:) optional String = r'''x\''' + _hidden + '''y'''",
+  );
+  oneProblem(
+    'an escaped quote does not end a string',
+    r"top f(a:) optional String = 'it\'s' + _hidden",
+  );
+  oneProblem(
+    r'a private name interpolated with $',
+    r"top f(a:) optional String = '$_prefix/x'",
+  );
+  oneProblem(
+    r'a private name interpolated with ${}',
+    r"top f(a:) optional String = '${_prefix}/x'",
+  );
+  oneProblem(
+    'braces nested in an interpolation',
+    r'top f(a:) optional String = "${{1: 2}[1] + _x}"',
+  );
+  oneProblem(
+    'a brace inside a string inside an interpolation',
+    r"""top f(a:) optional String = "${'}' + _x}" """,
+  );
+  oneProblem(
+    'an invalid type inside an interpolation',
+    r'top f(a:) optional String = "${InvalidType}"',
+  );
+
   if (failures > 0) {
     stderr.writeln('$failures check(s) failed.');
     exitCode = 1;
