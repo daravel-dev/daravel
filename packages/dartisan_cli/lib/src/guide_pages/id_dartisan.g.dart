@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/dartisan.md`.
 const String pageIdDartisan =
-    r'''<!-- source: dartisan.md sha256:62840fe8865c -->
+    r'''<!-- source: dartisan.md sha256:fa1951572edd -->
 # dartisan
 
 `dartisan` adalah `artisan`-nya Daravel. Pasang sekali, lalu pakai di proyek
@@ -237,6 +237,23 @@ mendaftarkan server secara manual:
 ```bash
 claude mcp add daravel -- dart run bin/dartisan.dart mcp:serve
 ```
+
+Di Windows, `dart run` mengompilasi CLI setiap kali dimulai, yang bisa
+memakan beberapa menit di proyek yang lebih besar, lebih lama dari waktu
+tunggu client MCP. Bangun CLI sekali dan daftarkan binernya untuk mesin
+ini saja, agar tidak masuk ke `.mcp.json` yang dipakai bersama:
+
+```bash
+dart build cli -t bin/dartisan.dart -o build/mcp
+claude mcp add daravel --scope local -- "<project>/build/mcp/bundle/bin/dartisan.exe" mcp:serve
+```
+
+Biner melaporkan route dan model yang ada saat biner tersebut di-build:
+build ulang setelah dependency, route, atau model berubah. `dart build cli`
+menghapus folder keluarannya lebih dulu. Windows menolaknya selama client
+masih menjalankan biner itu. Jadi hentikan client-nya dulu, atau build ke
+folder baru dan daftarkan biner di folder itu. Pendaftaran lokal dengan
+nama yang sama dihapus lebih dulu: `claude mcp remove daravel --scope local`.
 
 Entri `.mcp.json`, yang juga dibaca client MCP lain:
 

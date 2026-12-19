@@ -231,6 +231,23 @@ server by hand instead:
 claude mcp add daravel -- dart run bin/dartisan.dart mcp:serve
 ```
 
+On Windows, `dart run` compiles the CLI at each start, which can take
+minutes in a larger project, longer than MCP clients wait for a server.
+Build the CLI once and register the binary for this machine only, so it
+stays out of the shared `.mcp.json`:
+
+```bash
+dart build cli -t bin/dartisan.dart -o build/mcp
+claude mcp add daravel --scope local -- "<project>/build/mcp/bundle/bin/dartisan.exe" mcp:serve
+```
+
+The binary reports the routes and models it was built with: build it again
+after a dependency, route or model changes. `dart build cli` deletes its
+output folder first, which Windows refuses while a client still runs the
+binary, so stop the clients first, or build into a new folder and register
+the binary there. A local registration of the same name is removed first:
+`claude mcp remove daravel --scope local`.
+
 The `.mcp.json` entry, which other MCP clients read too:
 
 ```json
