@@ -151,6 +151,27 @@ void main() {
       }
     });
 
+    test('a broken escape masks the name under every reading of it', () {
+      for (final (url, expected) in [
+        // The broken `%` dropped with one following character.
+        ('https://h/p?toke%4n=$secret', 'https://h/p?toke%4n=***'),
+        ('https://h/p?to%Zken=$secret', 'https://h/p?to%Zken=***'),
+        ('https://h/p?toke%4n%3D$secret', 'https://h/p?token=***'),
+        // Dropped with two.
+        ('https://h/p?tok%ZZen=$secret', 'https://h/p?tok%ZZen=***'),
+        // Dropped alone.
+        ('https://h/p?tok%en=$secret', 'https://h/p?tok%en=***'),
+        // At the end of the name.
+        ('https://h/p?token%=$secret', 'https://h/p?token%=***'),
+        ('https://h/p?token%4=$secret', 'https://h/p?token%4=***'),
+        // No reading is sensitive: left as it was.
+        ('https://h/p?page%2=1', 'https://h/p?page%2=1'),
+        ('https://h/p?pa%Zge=1', 'https://h/p?pa%Zge=1'),
+      ]) {
+        expect(redactUrl(url), expected, reason: url);
+      }
+    });
+
     test('free-form text masks each URL without changing other text', () {
       const text =
           'GET /health failed; primary pgsql://u1:PASS1@h1/db '

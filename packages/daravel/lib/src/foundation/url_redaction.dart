@@ -510,15 +510,21 @@ String _maskPair(String pair, List<String> names) {
   final equals = pair.indexOf('=');
   if (equals < 0) {
     // `token%3Dvalue`: the `=` only shows once decoded.
-    final decoded = _decodedName(pair);
-    final inner = decoded.indexOf('=');
-    return inner > 0 && _isSensitiveUrlName(decoded.substring(0, inner), names)
-        ? '${decoded.substring(0, inner)}=***'
-        : pair;
+    for (final skip in _brokenSkips(pair)) {
+      final decoded = _decodedName(pair, skip);
+      final inner = decoded.indexOf('=');
+      if (inner > 0 &&
+          _isSensitiveUrlName(decoded.substring(0, inner), names)) {
+        return '${decoded.substring(0, inner)}=***';
+      }
+    }
+    return pair;
   }
   final raw = pair.substring(0, equals);
-  if (_isSensitiveUrlName(_decodedName(raw), names)) {
-    return '$raw=***';
+  for (final skip in _brokenSkips(raw)) {
+    if (_isSensitiveUrlName(_decodedName(raw, skip), names)) {
+      return '$raw=***';
+    }
   }
   final value = pair.substring(equals + 1);
   return value.contains('://') ? '$raw=${_maskAllPasswords(value)}' : pair;
@@ -537,19 +543,36 @@ bool _isSensitiveUrlName(String name, List<String> names) {
       matches(name.substring(open + 1, name.length - 1));
 }
 
-/// [raw] percent-decoded (`+` as a space), a broken `%XX` dropped first,
-/// and reduced to ASCII name characters. Dropping malformed Unicode and
-/// punctuation makes the comparison mask more, never less.
-String _decodedName(String raw) {
+/// How many characters after a broken `%XX` each reading of [raw] drops
+/// with it ([_decodedName]): one reading when no `%` is broken. A name is
+/// sensitive when any reading is, so `toke%4n` and `to%Zken` (one
+/// dropped), `tok%ZZen` (two) and `tok%en` (none) all read `token`. Every
+/// broken `%` of one reading drops the same count, which keeps the work
+/// linear: a name that needs mixed counts is not caught.
+List<int> _brokenSkips(String raw) {
+  for (var i = raw.indexOf('%'); i >= 0; i = raw.indexOf('%', i + 1)) {
+    if (_isBrokenEscape(raw, i)) {
+      return const [2, 1, 0];
+    }
+  }
+  return const [2];
+}
+
+bool _isBrokenEscape(String raw, int i) =>
+    !(i + 2 < raw.length &&
+        _isHex(raw.codeUnitAt(i + 1)) &&
+        _isHex(raw.codeUnitAt(i + 2)));
+
+/// [raw] percent-decoded (`+` as a space), each broken `%XX` dropped first
+/// with up to [skip] characters after it, and reduced to ASCII name
+/// characters. Dropping malformed Unicode and punctuation makes the
+/// comparison mask more, never less.
+String _decodedName(String raw, int skip) {
   final kept = StringBuffer();
   for (var i = 0; i < raw.length; i++) {
     final c = raw.codeUnitAt(i);
-    if (c == 0x25 &&
-        !(i + 2 < raw.length &&
-            _isHex(raw.codeUnitAt(i + 1)) &&
-            _isHex(raw.codeUnitAt(i + 2)))) {
-      // A broken `%XX`: dropped with what follows it, up to two.
-      i += (raw.length - 1 - i).clamp(0, 2);
+    if (c == 0x25 && _isBrokenEscape(raw, i)) {
+      i += (raw.length - 1 - i).clamp(0, skip);
       continue;
     }
     kept.writeCharCode(c);

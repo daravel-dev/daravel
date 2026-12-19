@@ -184,6 +184,9 @@ final class S3Client {
         throw ConnectionException(
           'S3 $method ${_shown(target)} timed out after ${_duration(timeout)}.',
           isTimeout: true,
+          method: method,
+          // Only a request that openUrl yielded can have reached S3.
+          mayHaveBeenSent: request != null,
         );
       } on SocketException catch (error) {
         if (attempt < retries) {
@@ -192,6 +195,8 @@ final class S3Client {
         }
         throw ConnectionException(
           'Could not reach ${_shown(target)}: ${error.message}',
+          method: method,
+          mayHaveBeenSent: request != null,
         );
       } on HttpException catch (error) {
         // A connection closed or reset before any response: nothing was
@@ -206,13 +211,15 @@ final class S3Client {
         }
         throw ConnectionException(
           'HTTP error for ${_shown(target)}: ${error.message}',
+          method: method,
+          mayHaveBeenSent: request != null,
         );
       }
       if (attempt < retries &&
           !accept.contains(response.statusCode) &&
           _retryable(response.statusCode)) {
         // S3 asks for exactly this on 503 SlowDown and 500 InternalError.
-        await _drain(response, target);
+        await _drain(response, target, method);
         await Future<void>.delayed(backoff(attempt));
         continue;
       }
@@ -221,8 +228,8 @@ final class S3Client {
     if (!accept.contains(response.statusCode)) {
       // Reading (or draining) the body returns the connection to the pool.
       final text = method == 'HEAD'
-          ? await _drain(response, target)
-          : await _readText(response, target);
+          ? await _drain(response, target, method)
+          : await _readText(response, target, method);
       throw S3Exception(
         'S3 $method ${key.isEmpty ? bucket : key}: '
         '${xmlValue(text, 'Message') ?? xmlValue(text, 'Code') ?? 'HTTP ${response.statusCode}'}',
@@ -254,7 +261,7 @@ final class S3Client {
       accept: accept,
     );
     final builder = BytesBuilder(copy: false);
-    await readBody(response, builder.add, uri(key, query));
+    await readBody(response, builder.add, uri(key, query), method: method);
     return (response: response, body: builder.takeBytes());
   }
 
@@ -262,42 +269,59 @@ final class S3Client {
   /// quiet for [timeout] (a half-open connection would otherwise hold the
   /// handler, and the socket, for ever) or is cut off. Cancelling a
   /// response body's subscription destroys its socket, so an error here
-  /// never returns the connection to the pool.
-  Stream<List<int>> bodyStream(HttpClientResponse response, Uri target) =>
-      response
-          .timeout(
-            timeout,
-            onTimeout: (sink) => sink.addError(
-              ConnectionException(
-                'S3 response body from ${_shown(target)} went quiet for '
-                '${_duration(timeout)}.',
-                isTimeout: true,
-              ),
-            ),
-          )
-          .handleError(
-            (Object error) => throw ConnectionException(
-              'S3 response body from ${_shown(target)} was cut off: '
-              '${(error as HttpException).message}',
-            ),
-            test: (error) => error is HttpException,
-          );
+  /// never returns the connection to the pool. The exception carries
+  /// [method], the request's, and `mayHaveBeenSent`: an answer came.
+  Stream<List<int>> bodyStream(
+    HttpClientResponse response,
+    Uri target, {
+    String method = 'GET',
+  }) => response
+      .timeout(
+        timeout,
+        onTimeout: (sink) => sink.addError(
+          ConnectionException(
+            'S3 response body from ${_shown(target)} went quiet for '
+            '${_duration(timeout)}.',
+            isTimeout: true,
+            method: method,
+            mayHaveBeenSent: true,
+          ),
+        ),
+      )
+      .handleError(
+        (Object error) => throw ConnectionException(
+          'S3 response body from ${_shown(target)} was cut off: '
+          '${(error as HttpException).message}',
+          method: method,
+          mayHaveBeenSent: true,
+        ),
+        test: (error) => error is HttpException,
+      );
 
   /// Reads [response]'s body through [onChunk] (see [bodyStream]).
   Future<void> readBody(
     HttpClientResponse response,
     void Function(List<int> chunk) onChunk,
-    Uri target,
-  ) => bodyStream(response, target).forEach(onChunk);
+    Uri target, {
+    String method = 'GET',
+  }) => bodyStream(response, target, method: method).forEach(onChunk);
 
-  Future<String> _drain(HttpClientResponse response, Uri target) async {
-    await readBody(response, (_) {}, target);
+  Future<String> _drain(
+    HttpClientResponse response,
+    Uri target,
+    String method,
+  ) async {
+    await readBody(response, (_) {}, target, method: method);
     return '';
   }
 
-  Future<String> _readText(HttpClientResponse response, Uri target) async {
+  Future<String> _readText(
+    HttpClientResponse response,
+    Uri target,
+    String method,
+  ) async {
     final builder = BytesBuilder(copy: false);
-    await readBody(response, builder.add, target);
+    await readBody(response, builder.add, target, method: method);
     return utf8.decode(builder.takeBytes(), allowMalformed: true);
   }
 

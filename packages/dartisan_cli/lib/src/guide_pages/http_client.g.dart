@@ -41,8 +41,9 @@ Future<Object?> createCharge(String apiKey) async {
   default); here call `throwIfFailed()` on the response for the same. A
   connection that cannot be made, or a timeout, throws `ConnectionException`,
   TLS failures included; its message shows the URL with the password and
-  the values of sensitive query parameters (`token`, `api_key`, `signature`,
-  ...) masked, and the request keeps the URL for code.
+  the values of sensitive query and fragment parameters (`token`,
+  `api_key`, `signature`, `#access_token=`, ...) masked, and the request
+  keeps the URL for code.
   As in Laravel, every failed response is retried by default.
   `backoff:` replaces the fixed delay (`Http.exponentialBackoff()`, or
   `Http.backoffSequence([...])` for Laravel's `retry(3, [100, 200])`),
