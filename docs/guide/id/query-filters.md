@@ -1,4 +1,4 @@
-<!-- source: query-filters.md sha256:d257f5014332 -->
+<!-- source: query-filters.md sha256:a3a403e31ec6 -->
 # Query filter
 
 `daravel_teorion` mengubah query string sebuah listing menjadi filter, eager
@@ -48,9 +48,11 @@ berikan map itu ke aplikasi, dan controller cukup satu baris:
 ```dart
 Application.configure(basePath: basePath).withQueryFilters(queryFilters)
 
-router.get('/posts', (request) => Post.definition.query().filterAndPaginate(request));
-router.get('/posts/{id}', (request) =>
-    Post.definition.query().findFiltered(request, request.param<String>('id')));
+router.get('/posts', (request) => Post.query().filterAndPaginate(request));
+router.get(
+  '/posts/{id}',
+  (request) => Post.query().findFiltered(request, request.param<String>('id')),
+);
 ```
 
 Model juga bisa menyebut filternya sendiri (`with Filterable<Post>` dan

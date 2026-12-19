@@ -19,10 +19,16 @@ connections](#drivers-and-connections) for the driver packages and for
 using several databases at once.
 
 On MySQL, results read as in Laravel (`TINYINT(1)` as `0`/`1`, `DECIMAL` and
-`JSON` as strings, dates as `Y-m-d H:i:s`), and the session time zone is the
-server's unless `DB_TIMEZONE` is set, so `TIMESTAMP` columns read the same
-from both frameworks. MySQL 8.4 and MariaDB 11 run in CI on every commit.
+`JSON` as strings, dates as `Y-m-d H:i:s`). The session time zone is UTC
+unless `DB_TIMEZONE` is set (until 1.28.0 it was the server's): see
+[Session time zone](#session-time-zone) for what that means for `TIMESTAMP`
+columns, for a Laravel application on the same database and for an upgrade.
+MySQL 8.4 and MariaDB 11 run in CI on every commit.
 Every query is built by a grammar with bound values; identifiers are quoted.
+The driver speaks the wire protocol through mysql_dart 4.0.1, which
+`daravel_mysql` carries in its own code since 1.29.0 instead of depending
+on `package:mysql_dart`: see [Query errors](#query-errors) for the
+exception classes this changes.
 
 Laravel sets `sql_mode` on each MySQL connection from the connection's
 `'strict'` key (`true` in its default `config/database.php`). Daravel
@@ -33,7 +39,9 @@ a `NOT NULL` column then stores `''` or `0` instead of failing), and
 `DB_SQL_MODES` sets an explicit list. Match the Laravel application that
 shares the database. `DB_ISOLATION_LEVEL` sets the transaction isolation
 level, and `MySqlDriver(initCommands: [...], onConnectionOpen: ...)` runs
-anything else on each new connection.
+anything else on each new connection. The connection `onConnectionOpen`
+gets is the client's own `MySQLConnection`, which is not exported: leave
+the callback's parameter without a type (`(connection) async { ... }`).
 
 The settings Daravel puts on a connection (`sql_mode`, isolation level,
 statement and lock timeouts, `search_path`) are set once when the pool
@@ -43,6 +51,199 @@ not reset a connection when it comes back: the next request that borrows
 it gets the value. Scope it to a transaction instead (`SET LOCAL` on
 PostgreSQL inside `DB.transaction`), or, on MySQL, set it on every
 connection with `initCommands` or `onConnectionOpen`.
+
+### Session time zone
+
+Daravel writes and reads every date as UTC. MySQL and MariaDB convert a
+`TIMESTAMP` from the session time zone to UTC when they store it and back
+when they read it; a `DATETIME` is kept as written. So that a `TIMESTAMP`
+holds the instant Daravel wrote, every connection sets its session time zone
+to `+00:00`, whatever the server's own zone is. `DB_TIMEZONE` asks for
+another one: an offset (`+07:00`), a zone the server knows by name
+(`Asia/Jakarta`), or `SYSTEM` for the zone of the server's host (which is
+not the server's `default-time-zone` when that is set).
+
+In a session that is not at UTC, each `TIMESTAMP` Daravel writes is stored
+off by the session's offset: seven hours before the real instant at
+UTC+07:00. Daravel reads its own rows back unchanged, so nothing looks wrong
+until something else reads them: a client in another session time zone, a
+report, a server moved to another zone. A `TIMESTAMP` the server fills
+itself (`CURRENT_TIMESTAMP`) holds the real instant, and Daravel reads it
+shifted by the offset.
+
+`dartisan doctor` shows a session that is not at UTC as a notice, whatever
+`DB_TIMEZONE` is. The driver writes a warning to standard error, once when
+its pool opens, for a session that is not at UTC although `DB_TIMEZONE` is
+not set: an `initCommands` entry that sets `time_zone` runs after the
+driver's own setting and wins. Both read the offset of that moment: in a
+zone with daylight saving time a session can be at UTC in winter and an hour
+off in summer.
+
+A Laravel application that shares the database stores the same `TIMESTAMP`
+instants as Daravel when its connection's `'timezone'` matches its
+`app.timezone`: `'timezone' => '+00:00'` for the default `UTC`. Without that
+key Laravel's session follows the server. On a server at UTC that is the
+same thing. On a server in another zone, a Laravel application with
+`app.timezone` at `UTC` stores each `TIMESTAMP` off by the server's offset,
+where Daravel stores the real instant: the two then read each other's
+`created_at`, and the `expires_at` of a shared access token, shifted by that
+offset. Give the Laravel connection the `'timezone'` key, or set
+`DB_TIMEZONE` here to the zone its session has (what `SELECT
+@@session.time_zone` answers it) until it has one. With `app.timezone` at the
+server's zone Laravel stores the real instant as well. A `DATETIME` holds
+what each application wrote, so the two agree on it only when `app.timezone`
+is `UTC`.
+
+**Upgrading from 1.27 or older.** Until 1.28.0 the session followed the
+server when `DB_TIMEZONE` was not set. With `DB_TIMEZONE` set, or on a
+server whose zone is UTC, nothing changes. On a server in another zone
+(often `SYSTEM`, the host's clock zone; the 1.27 driver warns about it when
+its pool opens, and `dartisan doctor` shows it) the `TIMESTAMP` values
+written so far are stored off by its offset. From 1.28.0 new values hold the
+real instant and the old ones read back shifted, unless you choose first:
+
+- Keep the session as it was: set `DB_TIMEZONE` to what
+  `SELECT @@session.time_zone` answers the application's database user on a
+  connection that sets no time zone itself (`SYSTEM`, an offset or a zone
+  name). Nothing moves, and the rows stay off by the offset.
+- Or correct the rows and take the new default.
+
+Correcting them is a data migration to plan table by table, with every
+application that writes to the database stopped, after a backup and a trial
+on a copy, before the application starts on 1.28.0. The conversion itself,
+for the `TIMESTAMP` columns the application wrote:
+
+```sql
+SET time_zone = '+00:00';
+UPDATE orders
+SET created_at = CONVERT_TZ(created_at, '+00:00', '+07:00'),
+    updated_at = CONVERT_TZ(updated_at, '+00:00', '+07:00');
+```
+
+The last argument is the time zone the session had: its offset, or, for a
+zone with daylight saving time, its name (`'Europe/Berlin'`), because the
+shift then differs by season; dates in the hour such a zone skips in spring
+cannot be restored exactly. Before running it on a table:
+
+- `CONVERT_TZ` answers `NULL` for a zone name until the server's time zone
+  tables are loaded, and for a zero date (`0000-00-00 00:00:00`). The
+  `UPDATE` would store that `NULL` in a nullable column; in a `NOT NULL`
+  column it fails, stores a zero date or stores the time of the correction,
+  as the server is set up. `SELECT COUNT(*) FROM orders WHERE created_at IS
+  NOT NULL AND CONVERT_TZ(created_at, '+00:00', '+07:00') IS NULL` must
+  answer `0`, for every column to correct.
+- The statement shifts every value it converts. Values that hold the real
+  instant already must not be converted: those the server filled
+  (`CURRENT_TIMESTAMP`, a column default), and those written by an
+  application whose session matched its dates (a Laravel application with
+  `app.timezone` at the server's zone). Where one row holds both kinds,
+  convert each column in a statement of its own, with its own `WHERE`.
+- A column declared `ON UPDATE CURRENT_TIMESTAMP`, a `TIMESTAMP` or a
+  `DATETIME`, that a statement does not set is overwritten with the time of
+  the correction: set it to itself in every statement
+  (`synced_at = synced_at`). Read `SHOW CREATE TABLE` for every table: the
+  first `TIMESTAMP` column of a table created while
+  `explicit_defaults_for_timestamp` was off is such a column without having
+  been declared so, and stays one after the server is upgraded.
+
+A `DATETIME` the application wrote was never shifted and is not corrected.
+A `DATETIME` the server fills (`DEFAULT CURRENT_TIMESTAMP`, `NOW()`) holds
+the session's local time: after the change its new values are UTC and the
+old ones are not, so the old ones are converted the other way,
+`CONVERT_TZ(col, '+07:00', '+00:00')`; in a zone with daylight saving time,
+the hour repeated in autumn cannot be told apart.
+
+### Sharing a database with a non-UTC Laravel app
+
+A Laravel application whose `app.timezone` is not `UTC` (say
+`Asia/Makassar`, eight hours east) writes every date as the wall clock of
+that zone. What a column then holds depends on its type:
+
+| Column | What it holds | In Daravel |
+| :-- | :-- | :-- |
+| `TIMESTAMP` (MySQL, MariaDB), `timestamptz` (PostgreSQL) | An instant: the server converts it from and to the session time zone. | `Cast.dateTime`. Laravel stores the real instant when its connection's `'timezone'` matches its `app.timezone` ([Session time zone](#session-time-zone)). |
+| `DATETIME`, `DATE` (MySQL, MariaDB, SQLite), `timestamp`, `date` (PostgreSQL) | The text as written, without a zone: the wall clock of `app.timezone`. | `Cast.dateTimeIn('Asia/Makassar')`, `Cast.dateIn('Asia/Makassar')`. |
+| `TIME` | A time of day, without a date. | A string: without a date, no offset applies. |
+
+`Cast.dateTimeIn(zone)` writes a `DateTime` as `Y-m-d H:i:s` on the wall
+clock of the IANA zone, with its daylight saving time, and reads text
+without a zone in that zone: the attribute is the instant, in UTC, as with
+`Cast.dateTime`. `Cast.dateIn(zone)` writes the date of the zone and reads a
+date as the instant its day starts there (`2026-01-15` in `Asia/Makassar` is
+`2026-01-14T16:00:00Z`). An unknown zone name throws when the model
+definition is built.
+
+```dart
+static final ModelDefinition<Booking> definition = ModelDefinition<Booking>(
+  table: 'bookings',
+  factory: Booking.new,
+  casts: {
+    'starts_at': Cast.dateTimeIn('Asia/Makassar'), // DATETIME
+    'day': Cast.dateIn('Asia/Makassar'), // DATE
+    'paid_at': Cast.dateTime, // TIMESTAMP
+    'created_at': Cast.dateTime,
+    'updated_at': Cast.dateTime,
+  },
+);
+```
+
+Laravel's `timestamps()` makes `TIMESTAMP` columns on MySQL and MariaDB,
+but `timestamp without time zone` on PostgreSQL and `datetime` on SQLite,
+which hold no zone. Where `created_at`,
+`updated_at` or `deleted_at` hold no zone, cast them with
+`Cast.dateTimeIn` as well: saving a model, `increment`, a query's `update`,
+`delete` (soft) and `restore` then stamp them on the zone's wall clock.
+
+A time the zone shows twice, in the hour the clocks go back, is read as PHP
+and Carbon read it: the offset in effect at that wall-clock time taken as
+UTC, which is the first occurrence west of UTC (`01:30` in New York on
+1 November 2026 is `01:30 EDT`) and the second at or east of it (`02:30` in
+Berlin on 25 October 2026 is `02:30 CET`). A time the clocks skip moves
+forward by the gap, as in PHP: `02:30` in New York on 8 March 2026 is
+`03:30 EDT`, and that is what a string with it is stored as. In the hour
+the clocks repeat, two instants have the same wall clock: written to a
+column without a zone, one of them reads back as the other. West of UTC
+the second reads back as the first, an hour early; at or east of UTC the
+first reads back as the second, an hour late (in Berlin, `00:30Z` on
+25 October 2026 is written as `02:30` and reads back as `01:30Z`). That is
+so for any application that stores the wall clock.
+
+The zone data Daravel uses (`package:timezone`) ends in 2037. After that a
+zone with daylight saving time stays on its standard time, where PHP goes
+on with the zone's rule: a summer date after 2037 (in New York, Berlin,
+Sydney) is written and read an hour off from what the Laravel application
+writes and reads. A zone without daylight saving time, such as
+`Asia/Makassar`, is not affected. A `DateTime` whose wall clock in the zone
+falls outside the years 1 to 9999 throws when it is written, and such text
+reads as `null`.
+
+What does not change:
+
+- The session time zone stays UTC, so `TIMESTAMP` columns keep holding
+  instants.
+- A `DateTime` bound to a query (`where`, `insert`, `ModelQuery.update`,
+  raw SQL) is still sent in UTC, and casts do not apply there. To compare
+  with or write a wall-clock column, bind what the cast writes:
+  `where('starts_at', '>=', Cast.dateTimeIn('Asia/Makassar').set(from))`,
+  and for `whereDate`, `Cast.dateIn('Asia/Makassar').set(day)`. The
+  shortcuts that compare with the current time (`wherePast`, `whereToday`,
+  `whereBeforeToday` and the others) use now and today in UTC, which is not
+  the zone's date for part of each day: compare with the cast's value
+  instead (`where('starts_at', '<', cast.set(Clock.now()))`).
+- `Model.toJson` still writes the instant (`2026-01-15T01:00:00.000000Z`).
+  To write the wall clock, as a Laravel `datetime:Y-m-d H:i:s` cast does in
+  that application, give the cast a PHP `date()` format:
+  `Cast.dateTimeIn('Asia/Makassar', format: 'Y-m-d H:i:s')` writes
+  `2026-01-15 09:00:00`, and the zone tokens (`e`, `T`, `P`, `c`) describe
+  the zone (`Asia/Makassar`, `WITA`, `+08:00`).
+- `Cast.dateTime` and `Cast.date` stay in UTC. There is no connection-wide
+  zone: a cast cannot tell a `DATETIME` from a `TIMESTAMP`, and the
+  `created_at` of a Daravel model is usually a `TIMESTAMP` cast with
+  `Cast.dateTime`, which must stay an instant.
+
+`dartisan model:sync` gives a column cast with `Cast.dateTimeIn` or
+`Cast.dateIn` a `DateTime` accessor, and leaves the `casts:` map as it is
+written.
 
 ## Drivers and connections
 
@@ -65,7 +266,7 @@ dart run bin/dartisan.dart db:install pgsql     # or sqlite, mysql, mariadb
 | :-- | :-- |
 | `pubspec.yaml` | `daravel_postgres: ^<version>` (then `dart pub get`; `--no-get` skips it) |
 | `bootstrap/app.dart` | the import and `.withPostgres()` (`.withSqlite()`, or the MySQL `withDatabaseDriver` lines) after `Application.configure(...)` |
-| `.env.example` | a commented block with the driver's `DB_*` keys; for PostgreSQL also `DB_POOL_SIZE=10` and `HTTP_MAX_IN_FLIGHT=40` ([load shedding](deployment.md#load-shedding) sized to the pool) |
+| `.env.example` | a commented block with the driver's `DB_*` keys; for PostgreSQL also a note that `DB_POOL_SIZE` unset is 10 for each isolate, or sized for `APP_ISOLATES=auto` ([Operations](operations.md#database-connections)) |
 
 Running it again changes nothing.
 
@@ -101,6 +302,14 @@ application from SQLite to PostgreSQL:
    `DB_USERNAME`, `DB_PASSWORD`.
 3. `dartisan migrate`, or copy the existing data across with `db:transfer`
    (below), which migrates the new database first.
+
+Since 1.29 a `pgsql` (and its aliases `postgres`, `postgresql`), `mysql`
+or `mariadb` connection whose database is `:memory:` is refused when it
+opens: a `ConfigException` names the connection, and the driver (also one
+registered with `withDatabaseDriver`) is not made, so no server is
+contacted. `:memory:` is SQLite's, and the database `testEnv()` sets for
+tests ([Testing](testing.md#a-test-application)); a `DB_CONNECTION=pgsql`
+that keeps it would otherwise reach the server `.env` names.
 
 ### Database URLs
 
@@ -251,6 +460,11 @@ databases.
 - **Values.** `0`/`1` become booleans on PostgreSQL, JSON documents from
   PostgreSQL become text, and dates become Laravel's `Y-m-d H:i:s` on SQLite
   and MySQL.
+- **Generated columns.** The target computes its own generated columns,
+  and the copy writes nothing into them; when the source's column of that
+  name is a plain one, a note says it was not copied. A generated column
+  of the source is read like any other, so its values reach a plain column
+  of the target.
 - **Ids.** Rows keep their primary keys. PostgreSQL sequences continue after
   the highest copied id, so the next insert does not collide.
 - **Safety.** A target table that already has rows stops the transfer
@@ -261,9 +475,12 @@ databases.
 ### Statement timeouts on MySQL and MariaDB
 
 `DB_QUERY_TIMEOUT` (30 s) bounds each statement. On MySQL and MariaDB the
-server enforces it: each pooled connection sets it once, and a statement
-past it fails with `StatementTimeoutException` (as the `previous` of the
-`QueryException`), never retried, with no second connection to the server.
+server enforces it: each pooled connection sets it once, with no second
+connection to the server. A statement the timeout stops fails with
+`StatementTimeoutException` (as the `previous` of the `QueryException`)
+and is never retried. In `server` mode with a timeout of 1.5 s or more,
+the default among them, a wait for a row lock ends before that, with
+error 1205, which is retried (see below).
 
 | `statement_timeout_mode` | How | Notes |
 | :-- | :-- | :-- |
@@ -271,16 +488,90 @@ past it fails with `StatementTimeoutException` (as the `previous` of the
 | `client` | `KILL QUERY` through a second connection, as before | For a database user that may not `SET SESSION` these variables; the driver also falls back to it, with one warning, when the server refuses |
 
 Inside a transaction only the server bounds a statement: a client timeout
-would leave the `ROLLBACK` queued behind it. MySQL stops only `SELECT`, so
-each connection also sets `innodb_lock_wait_timeout` to `DB_QUERY_TIMEOUT`
-(whole seconds, at least 1; the server's default is 50 s): a write waiting
-for a row lock ends with error 1205, which `transaction(attempts:)`
-retries after rolling the whole attempt back. A write that runs long
-without waiting for a lock is still bounded by nothing in `server` mode;
-use `client` for that. An `initCommands` entry that sets its own
-`innodb_lock_wait_timeout` wins. Set the mode in the
+would leave the `ROLLBACK` queued behind it. Each connection also sets
+`innodb_lock_wait_timeout` (the server's default is 50 s), so a statement
+waiting for a row lock, a write or a locking read (`lockForUpdate`,
+`sharedLock`), fails with error 1205, which `transaction(attempts:)`
+retries after rolling the whole attempt back, as Laravel retries "Lock
+wait timeout exceeded". In `server` mode the lock wait is
+`DB_QUERY_TIMEOUT` less half a second, rounded down (29 s for 30 s, 1 s
+for 2 s), so it ends before the statement timeout, which on MariaDB bounds
+every statement and on MySQL every `SELECT`, locking reads included.
+
+The lock wait cannot be shorter than 1 s, so for a `DB_QUERY_TIMEOUT`
+below 1.5 s it is the timeout rounded up plus one second (2 s for 1 s)
+instead, and the statement timeout ends the wait of each statement it
+bounds, not retried: every statement on MariaDB (error 1969), a `SELECT`
+on MySQL (error 3024). A write on MySQL, which `max_execution_time` does
+not bound, waits that longer lock wait and fails with 1205. In `client`
+mode, and when the driver falls back to it, the lock wait is
+`DB_QUERY_TIMEOUT` rounded up.
+
+On MySQL a write that runs long without waiting for a lock is bounded by
+nothing in `server` mode; use `client` for that. An `initCommands` entry
+that sets its own `innodb_lock_wait_timeout` wins (after a fallback to
+`client`, only a `SET` whose first assignment sets it for the session,
+such as `SET SESSION innodb_lock_wait_timeout = 7`). Set the mode in the
 connection options (`statement_timeout_mode`) or with
 `MySqlDriver(statementTimeoutMode:)`.
+
+### Prepared statements on MySQL and MariaDB
+
+A query with bindings runs as a server-side prepared statement, and each
+pooled connection keeps the statements it prepared, so the next query with
+the same SQL text runs without being prepared again. It keeps up to
+`DB_STATEMENT_CACHE_SIZE` of them (32 by default; `statement_cache_size`
+in a connection's options, or `?statement_cache_size=` in `DB_URL`).
+Past that many, the least recently used one is closed, and its SQL is
+prepared again when it comes back. The value must be a whole number of at
+least 1: anything else stops the boot for the default connection, and
+fails another connection when it is first used.
+
+A hot path that uses more distinct statements than that on one connection
+prepares them again and again, one round trip each. A larger cache saves
+those prepares, but the server holds every statement a connection keeps,
+and its `max_prepared_stmt_count` (16,382 by default on MySQL and MariaDB)
+counts the statements of every connection of every process and instance.
+The connections that can be open at once (see
+[Operations](operations.md#database-connections)) times
+`DB_STATEMENT_CACHE_SIZE` must stay below it: 80 connections × 256 =
+20,480 is already over 16,382, and the server then refuses new prepares
+with error 1461. The default stays at 32, so upgrading changes nothing.
+New projects have `# DB_STATEMENT_CACHE_SIZE=128` in `.env.example`, which
+stays under the default limit up to 127 connections.
+
+Two safeguards:
+
+- **A warning at start.** A pool's first connection reads
+  `max_prepared_stmt_count` once. When `DB_POOL_SIZE` ×
+  `DB_STATEMENT_CACHE_SIZE` of that pool alone is more than a quarter of
+  it, the driver warns once (through `onWarning`, standard error by
+  default) with the numbers. Nothing is said when the variable cannot be
+  read.
+- **A retry at the limit.** When the server refuses a prepare with error
+  1461, the connection closes the least recently used half of the
+  statements it keeps and prepares once more. A second refusal reaches the
+  query as a `QueryException`.
+
+To see what prepares cost, read the server's counters twice under
+traffic, a minute apart:
+
+```sql
+SHOW GLOBAL STATUS WHERE Variable_name IN
+  ('Com_stmt_prepare', 'Com_stmt_execute', 'Prepared_stmt_count');
+```
+
+The `Com_stmt_prepare` delta over the `Com_stmt_execute` delta is the
+share of executions that needed a fresh prepare, and `Prepared_stmt_count`
+is what the server holds now, against `max_prepared_stmt_count`. With
+`/metrics` on, each pool counts the same per connection name:
+`db_statement_prepares_total` (every prepare it sent),
+`db_statement_cache_misses_total` (queries whose statement was not kept)
+and `db_statement_cache_evictions_total` (statements closed to make room),
+with a `connection` label (`{connection="mysql"}`). A steady rate of
+misses while `Prepared_stmt_count` stays well below the limit says a
+larger cache would help. `MySqlDriver(statementCacheSize:, metrics:)` sets
+both when you build the driver yourself.
 
 ## Migrations
 
@@ -311,7 +602,65 @@ Migrations are listed in `bootstrap/migrations.dart` and recorded in
 Laravel's `migrations` table (`id`, `migration`, `batch`), so a Laravel app
 and a Daravel app can share one ledger. Commands: `migrate`,
 `migrate:status`, `migrate:rollback`, `migrate:reset`, `migrate:fresh`,
-`db:seed`. On SQLite, column changes rebuild the table safely.
+`db:seed`. Each migration runs in a transaction with its `migrations`
+row, unless it overrides `bool get withinTransaction` with false
+(Laravel's `$withinTransaction`).
+
+On SQLite, a change `ALTER TABLE` cannot make (`change()`, a new unique
+column or foreign key, ...) rebuilds the table: Daravel copies the rows
+aside, drops the table, creates it again and copies the rows back. With
+foreign keys on, dropping a table runs the `ON DELETE` actions of the
+tables that reference it, so the rebuild turns foreign keys off around
+itself, as SQLite's ALTER TABLE page describes, and keeps the result
+only when `PRAGMA foreign_key_check` reports no new violation. SQLite
+cannot turn foreign keys off inside a transaction. There, a rebuild of a
+table that another table references with `ON DELETE CASCADE`, `SET NULL`
+or `SET DEFAULT`, while that table has rows with a key, fails with a
+`StateError` and changes nothing. Give such a migration
+`bool get withinTransaction => false` so that it runs outside a
+transaction. A test of `refreshDatabase` from `daravel_test` (`db.test`)
+runs inside a transaction as well: one that rebuilds a parent table
+whose children have rows with an `ON DELETE` action now gets the
+`StateError`, where it used to pass while those rows were lost. Delete
+the child rows first, or write that test with `test` and
+`migrateFresh()` (Laravel's `DatabaseMigrations`), which wraps no
+transaction.
+
+### Reading the schema
+
+`Schema.hasTable`, `Schema.hasColumn` and `Schema.getColumns` (and
+`hasColumns` on a `SchemaBuilder`) read a table as the database reports
+it. `getColumns` gives one `ColumnInfo` per column: `name`, `type`,
+`nullable`, `defaultValue`, `autoIncrement`, `primary` and `generation`.
+`generation` is the `generation` key of Laravel's `Schema::getColumns()`.
+For a generated column it is a `ColumnGeneration` with its `type`
+(`ColumnGenerationType.virtual` or `ColumnGenerationType.stored`) and its
+`expression` as the database writes it. For any other column it is null.
+
+| Database | Where the generation comes from |
+| --- | --- |
+| MySQL, MariaDB | `information_schema.columns`: `GENERATION_EXPRESSION`, and `EXTRA` for virtual or stored. MySQL writes the expression with backticks (``lower(`a`)``), and MariaDB writes `lower()` as `lcase()`. An `EXTRA` that names neither `VIRTUAL GENERATED` nor `STORED GENERATED` gives virtual; Laravel gives a null `type` there. |
+| PostgreSQL | `information_schema.columns` (`is_generated`, `generation_expression`), and `pg_attribute.attgenerated` for virtual or stored. Virtual generated columns exist from PostgreSQL 18. |
+| SQLite | `PRAGMA table_xinfo` (`hidden` 2 is virtual, 3 is stored), and the expression from the table's `CREATE TABLE` statement, as Laravel reads it. |
+
+On SQLite, these calls list generated columns since 1.29.0. Before, they
+read `PRAGMA table_info`, which leaves generated columns out, so
+`hasColumn` answered false for one. The hidden columns of a virtual table,
+such as `rank` of an fts5 table, stay out. Laravel lists them. A SQLite
+library older than 3.26 has no `table_xinfo`; there Daravel reads
+`table_info`, and there is no generated column to miss, since SQLite has
+them from 3.31. Daravel states no minimum SQLite version.
+
+When Daravel rebuilds a SQLite table for a change, a generated column
+keeps its definition, and SQLite computes it again in the new table. The
+rows are copied without it. A column renamed in the same change is renamed
+in the expressions too, as `ALTER TABLE ... RENAME COLUMN` does. Dropping
+a column that an expression uses fails, as `ALTER TABLE ... DROP COLUMN`
+does: drop the generated column in the same change, or first. A generated
+column changed with `change()` becomes a plain column and keeps the values
+it had. A generated column whose expression Daravel cannot read from the
+`CREATE TABLE` statement is left out of the rebuilt table, as every
+generated column was before 1.29.0.
 
 ## Models
 
@@ -326,23 +675,56 @@ final class Post extends Model {
     factory: Post.new,
     fillable: ['title', 'body', 'published'],
     casts: {'published': Cast.boolean},
-    scopes: {'published': (query, args) => query.where('published', true)},
+    attributes: {'published': false},
+    scopes: {
+      'published': (query, args) => query.where(Post.cols.published.eq(true)),
+    },
   );
 
   @override
   ModelDefinition<Post> get modelDefinition => Post.definition;
 
+  // <dartisan:statics>
   static ModelQuery<Post> query() => definition.query();
+  static Future<Post?> find(Object id) => query().find(id);
+  static Future<Post> findOrFail(Object id) => query().findOrFail(id);
+  static Future<Post> create(Map<String, Object?> attributes) =>
+      query().create(attributes);
+  static Future<ModelCollection<Post>> all() => query().get();
+  static ModelQuery<Post> where(
+    Object column, [
+    Object? operatorOrValue = QueryBuilder.absent,
+    Object? value = QueryBuilder.absent,
+  ]) => query().where(column, operatorOrValue, value);
+  // </dartisan:statics>
 
+  // <dartisan:accessors>
+  /// The columns of `posts`, for typed queries: `Post.cols.id`.
+  static const cols = (
+    id: ModelColumn<Post, int>('id'),
+    title: ModelColumn<Post, String>('title'),
+    body: ModelColumn<Post, String?>('body'),
+    published: ModelColumn<Post, bool>('published'),
+  );
   int get id => getAttr('id');
   String get title => getAttr('title');
   bool get published => getAttr('published');
+  // </dartisan:accessors>
 }
 ```
 <!-- /include -->
 
-`dartisan make:model` writes this for you and `dartisan model:sync`
-regenerates the typed accessors from the table. Relations (`HasOne`,
+`attributes:` is Laravel's `$attributes`: a new post starts unpublished,
+because the database's default is not read back after an insert (see
+[Attributes](orm.md#attributes)). `dartisan make:model` writes the class
+with its `<dartisan:statics>` block (`Post.findOrFail`, `Post.create`,
+...), and `dartisan model:sync` writes the typed members from the table:
+the `cols` record of typed columns (`where(Post.cols.published.eq(true))`
+is `where('published', true)` with the column name and the value's type
+checked by the compiler), getters, setters and `createWith`, between
+`<dartisan:accessors>` markers. The example shows part of that region:
+`cols` without the timestamp columns, and three of the getters. Relations
+(`HasOne`,
 `HasMany`, `BelongsTo`, `BelongsToMany`, `HasManyThrough` and the
 [polymorphic ones](orm.md#polymorphic-relations)) are declared in
 `relations:` and eager loaded with `with_([...])` (`with` is a reserved
@@ -366,6 +748,12 @@ application no longer accepts, say an accessor whose type changed, is
 repaired by syncing again.
 
 - `--check` writes nothing and exits 1 when a model is out of date (CI).
+- A generated column (`ColumnInfo.generation`) gets a getter and a `cols`
+  entry, but no setter and no `createWith`, `makeWith`, `fillWith` or
+  `updateWith` parameter: the database computes it and refuses a value
+  for it. A `NOT NULL` one also gets a warning: a model made with
+  `create()` or `createWith()` does not see its value, so the getter
+  throws until `refresh()`.
 - `--boot` reads the schema through the application instead (it must
   compile), for a connection the application configures in code.
 - `--reset-regions` empties the generated `accessors` and `relation-path`
@@ -483,18 +871,17 @@ input that ends up in SQL is still guarded by bindings and the
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#query -->
 ```dart
-await Post.query().create({'title': 'Hello', 'published': true});
+await Post.create({'title': 'Hello', 'published': true});
 await DB.table('posts').insert({'title': 'Draft'});
 
-final published = await Post.query()
-    .where('published', true)
-    .orderByDesc('id')
+final published = await Post.where(Post.cols.published.eq(true))
+    .orderByDesc(Post.cols.id)
     .get();
 final titles = await DB.table('posts').orderBy('id').pluck('title');
 final count = await Post.query().scope('published').count();
 
 await DB.transaction(() async {
-  final post = await Post.query().findOrFail(1);
+  final post = await Post.findOrFail(1);
   await post.update({'title': 'Hello, Daravel'});
 });
 ```
@@ -519,7 +906,7 @@ cannot, so two rules keep it safe:
 
 A transaction holds its connection until it ends, so a body waiting on a
 slow external call can empty the pool. `DB.transaction(fn, timeout:
-Duration(seconds: 10))` gives up a body still running after that time: its
+10.seconds)` gives up a body still running after that time: its
 work rolls back, the connection goes back to the pool, and the call throws
 `TransactionTimeoutException` (never retried), as does any later query of
 that body, including a nested `DB.transaction` (its savepoints end with the
@@ -527,6 +914,149 @@ level that timed out, so they never write into the transaction around it or
 outside one). A query already waiting inside the database (on a row lock,
 say) ends only when the database lets it go, so pair this with the
 database's own lock timeout.
+
+### Nested conditions
+
+`whereNested(callback)` puts conditions in parentheses, as Laravel's
+`whereNested`; `whereNested(callback, 'or')` joins the group with `OR`. A
+group without a condition adds nothing. `where(closure)` and
+`orWhere(closure)` build the same group, as in Laravel.
+
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#nested-where -->
+```dart
+// WHERE published = ? AND (user_id = ? OR title = ?)
+final drafts = await Post.query()
+    .where(Post.cols.published.eq(false))
+    .whereNested((q) => q.where('user_id', 2).orWhere('title', 'Hello'))
+    .get();
+// The same group through where: its closure needs the parameter type.
+final same = await Post.query()
+    .where(Post.cols.published.eq(false))
+    .where(
+      (QueryBuilder q) => q.where('user_id', 2).orWhere('title', 'Hello'),
+    )
+    .get();
+
+// value<T> takes T from a declared type or a type argument.
+final String? title = await DB.table('posts').where('id', 1).value('title');
+final other = await DB.table('posts').where('id', 2).value<String>('title');
+```
+<!-- /include -->
+
+Under `strict-inference` (on in the `analysis_options.yaml` that
+`dartisan new` writes), two calls need a type the analyzer can see:
+
+- `where((q) => ...)` is reported as `inference_failure_on_untyped_parameter`:
+  `where` takes its first argument as an `Object`, so the closure's
+  parameter has no type to come from. Write `whereNested((q) => ...)`, or
+  `where((QueryBuilder q) => ...)`.
+- `final title = await query.value('title');` is reported as
+  `inference_failure_on_function_invocation`: nothing gives the `T` of
+  `value<T>`. Declare the variable's type
+  (`final String? title = await query.value('title');`) or pass it
+  (`query.value<String>('title')`).
+
+### OR conditions
+
+These `or…` forms join their condition with `OR`, as in Laravel, on
+`DB.table(...)` and on model queries: `orWhere`, `orWhereIn`,
+`orWhereNotIn`, `orWhereNull`, `orWhereNotNull`, `orWhereBetween`,
+`orWhereNotBetween`, `orWhereColumn`, `orWhereLike`, `orWhereNotLike`,
+`orWhereDate`, `orWhereYear`, `orWhereMonth`, `orWhereDay`,
+`orWhereJsonContains`, `orWhereJsonLength`, `orWhereAny`, `orWhereAll`,
+`orWhereNone`, `orWhereNot`, `orWhereExists`, `orWhereNotExists`,
+`orWhereRaw`, `orHaving` and `orHavingRaw`. `DB.table(...)` also has
+`orWhereVectorDistanceLessThan`; model queries also have `orHas`,
+`orDoesntHave`, `orWhereHas` and `orWhereDoesntHave`. On a model query the
+global scopes and soft deletes are added after the conditions, which are
+put in parentheses when they hold an `OR`: `where(a).orWhereNull(b)` reads
+`(a OR b IS NULL) AND deleted_at IS NULL`.
+
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#or-conditions -->
+```dart
+final authors = [2];
+// WHERE published = ? OR user_id IN (?)
+final mine = await Post.query()
+    .where(Post.cols.published.eq(true))
+    .orWhereIn('user_id', authors)
+    .get();
+// The same condition, with the typed column, through orWhere.
+final same = await Post.query()
+    .where(Post.cols.published.eq(true))
+    .orWhere(Post.cols.userId.inValues(authors))
+    .get();
+```
+<!-- /include -->
+
+## Matching a pattern
+
+`whereLike(column, pattern)` keeps the rows whose column matches a `LIKE`
+pattern (`%` for any text, `_` for one character) and ignores letter case,
+as far as the database folds it:
+
+| Database | SQL | Letters whose case is ignored |
+| :-- | :-- | :-- |
+| PostgreSQL | `LOWER(column) LIKE LOWER(?)`, with the pattern as given | those the database's `LOWER()` folds |
+| MySQL, MariaDB | `LOWER(column) LIKE`, with the pattern in lower case | those the database's `LOWER()` folds |
+| SQLite | `LIKE`, with the pattern as given | only `A` to `Z` |
+
+On SQLite this is what Laravel 12 and 13 write. SQLite's built-in `LIKE`
+folds only ASCII letters, so `É` and `é` are different letters there: of
+the rows `'Élan'` and `'élan'`, `whereLike('name', '%LAN')` finds both,
+`'Élan'` and `'Él%'` find only `'Élan'`, and `'élan'` finds only `'élan'`.
+A value always matches a pattern equal to itself. Daravel does not fold
+other letters on SQLite: a search there that must ignore case outside
+ASCII needs a column that the application keeps in lower case, searched
+with a pattern it lowers too. A connection that sets
+`PRAGMA case_sensitive_like = ON` makes this form compare ASCII case too. Up to Daravel 1.28, SQLite compared `LOWER(column)`
+with the pattern lowered in Dart, and `LOWER()` there leaves `É` as it is,
+so a value with a capital outside ASCII never matched itself.
+PostgreSQL lowers the pattern with the same `LOWER()` as the column
+(Laravel 12 and 13 write `"column"::text ilike ?` there), so both sides
+fold the same letters, and an index on `LOWER(column)` serves the search
+as it did before. With a libc locale (the default provider), `LOWER()`
+follows the character classification (`LC_CTYPE`), not the sort order
+(`LC_COLLATE`): where `LC_CTYPE` is `C` (or `POSIX`) it folds only `A` to
+`Z`, so `É` and `é` are then different letters, as on SQLite, and a value
+still matches a pattern equal to itself. An ICU locale folds by ICU's rules
+whatever `LC_CTYPE` says. Up to Daravel 1.28 the
+pattern was lowered in Dart, so there a value with a capital outside ASCII
+did not match itself. A column with a collation of its own is lowered
+under that collation, while the pattern is lowered under the database's:
+on a `COLLATE "C"` column of a database that folds `É`,
+`whereLike('name', 'Élan')` still misses the row `'Élan'`. Give the
+pattern the column's collation in raw SQL there:
+`whereRaw('LOWER("name") LIKE LOWER(? COLLATE "C")', ['Élan'])`.
+
+`whereNotLike` keeps the other rows whose column is not `NULL`: a `NULL`
+column matches neither form (nor `GLOB`). `orWhereLike` and
+`orWhereNotLike` join with `OR`, on `DB.table(...)` and on model queries,
+as in Laravel.
+
+```dart
+// Names that start with ana, Ana, ANA...
+await DB.table('users').whereLike('name', 'ana%').get();
+// Only names that start with Ana.
+await DB.table('users').whereLike('name', 'Ana%', caseSensitive: true).get();
+await DB.table('users').whereNotLike('email', '%@example.test').get();
+```
+
+`caseSensitive: true` compares letter case, in the SQL Laravel 12 writes
+for each database:
+
+| Database | SQL | Pattern |
+| :-- | :-- | :-- |
+| PostgreSQL | `LIKE` | as given |
+| MySQL, MariaDB | `LIKE BINARY` | as given; compared byte by byte, so `_` is one byte and `é` is two |
+| SQLite | `GLOB` | `%` becomes `*`, `_` becomes `?`, and `*` and `?` match only themselves |
+
+On SQLite only those four characters change, as in Laravel's
+`prepareWhereLikeBinding`: a backslash escapes nothing (`\%` becomes `\*`,
+a backslash then any text), and `[` starts a `GLOB` character class.
+MySQL 8.4 answers with a deprecation warning (1287) for the `BINARY`
+operator; the query still runs. Up to Daravel 1.28, `caseSensitive: true`
+wrote a plain `LIKE`, which ignores case on SQLite and in MySQL's and
+MariaDB's default collations.
 
 ## Column names from input
 
@@ -550,16 +1080,19 @@ names joined by dots (`email`, `users.id`), anything else throws an
 the SQL is the same as for the string:
 
 ```dart
-final column = SqlIdentifier(Config.get<String>('reports.sort')); // throws on 'id; DROP ...'
+// Throws an ArgumentError for 'id; DROP ...'.
+final column = SqlIdentifier(Config.get<String>('reports.sort'));
 await DB.table('users').orderBy(column).get();
 ```
 
 The opt-in lint `prefer_sql_identifier` (see the `daravel_lints` README)
 reports column arguments that are neither a literal, a `const`, a choice
-between literals nor a `SqlIdentifier`. `DB.raw(...)` and the `*Raw`
-methods insert their SQL as written; `RawExpression.sql` is a
-`SqlFragment`, a `String` that only the framework makes. Neither type is a
-guarantee against injection: values belong in bindings, which
+between literals, a typed column nor a `SqlIdentifier`. A typed column's
+name (`Post.cols.userId.name`, for `whereIn`, `whereNull` and the other
+methods that take a `String`) is accepted as the column is. `DB.raw(...)`
+and the `*Raw` methods insert their SQL as written; `RawExpression.sql` is
+a `SqlFragment`, a `String` that only the framework makes. Neither type is
+a guarantee against injection: values belong in bindings, which
 `no_sql_string_interpolation` checks.
 
 ## JSON columns
@@ -617,7 +1150,7 @@ await Schema.ensureVectorExtensionExists();
 await Schema.create('documents', (table) {
   table.id();
   table.vector('embedding', dimensions: 1536);
-  table.vectorIndex('embedding');              // HNSW, cosine
+  table.vectorIndex('embedding'); // HNSW, cosine
   table.tsvector('search').nullable();
 });
 
@@ -698,15 +1231,17 @@ MySQL/MariaDB `1062`), as in Laravel, and like Laravel it is a 500 unless
 caught. The `unique` rule answers 422 before the insert; this exception
 covers two requests that both pass that check:
 
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#unique-violation -->
 ```dart
 try {
-  await User.query().create({'email': email, 'name': name});
+  await User.create({'email': email, 'name': name});
 } on UniqueConstraintViolationException {
   throw ValidationException.withMessages({
     'email': 'The email has already been taken.',
   });
 }
 ```
+<!-- /include -->
 
 `createOrFirst(attributes, values)` creates the row or, when another
 request created it first, returns that one; `firstOrCreate` and
@@ -718,6 +1253,31 @@ Unlike Laravel's, the message keeps the `?` placeholders and only the first
 line of the driver's error, so binding values (a password hash, an email)
 stay out of logs; the database's own words may still name a conflicting
 value (MySQL's `Duplicate entry`, PostgreSQL's detail).
+
+On MySQL and MariaDB, the `previous` of an error the server sent is a
+`MySQLServerException`, with the server's number in `errorCode`; errors
+the wire client raises itself are `MySQLClientException`s
+(`MySQLProtocolException` for a reply it cannot read). These classes are
+exported by `package:daravel_mysql`. Until 1.28 they were the classes of
+`package:mysql_dart`. Since 1.29.0 the client is part of `daravel_mysql`,
+so a check written against mysql_dart's class, with
+`import 'package:mysql_dart/exception.dart'`, no longer matches: import
+the class from `package:daravel_mysql/daravel_mysql.dart` instead.
+
+<!-- include: packages/daravel_mysql/test/guide_examples_test.dart#mysql-error-code -->
+```dart
+try {
+  await DB.table('orders').insert(row);
+} on QueryException catch (e) {
+  if (e.previous case MySQLServerException(errorCode: 1452)) {
+    throw ValidationException.withMessages({
+      'customer_id': 'The selected customer id is invalid.',
+    });
+  }
+  rethrow;
+}
+```
+<!-- /include -->
 
 ## Retrying transactions
 
@@ -762,12 +1322,16 @@ the builder, the ORM, raw SQL and migrations, with its SQL, bindings,
 duration and connection. `query.poolWait` is the time it waited for a
 connection, apart from `query.time`: a high value means the pool is too small,
 not that the database is slow. It is zero inside a transaction, which holds its
-connection, and on SQLite. For example, to log slow queries:
+connection, and on SQLite; `query.poolWaitMeasured` is true only when a pooled
+driver measured it. For example, to log slow queries:
 
 ```dart
 DB.listen((query) {
-  if (query.time > const Duration(milliseconds: 100)) {
-    Log.warning('Slow query', {'sql': query.sql, 'ms': query.time.inMilliseconds});
+  if (query.time > 100.milliseconds) {
+    Log.warning('Slow query', {
+      'sql': query.sql,
+      'ms': query.time.inMilliseconds,
+    });
   }
 });
 ```
@@ -787,21 +1351,24 @@ For a time budget rather than single slow queries, Laravel's
 command and calls the handler once when the total passes the threshold:
 
 ```dart
-DB.whenQueryingForLongerThan(const Duration(milliseconds: 500), (query) {
-  Log.warning('Request spent over 500 ms in queries',
-      {'total_ms': DB.totalQueryDuration.inMilliseconds});
+DB.whenQueryingForLongerThan(500.milliseconds, (query) {
+  Log.warning('Request spent over 500 ms in queries', {
+    'total_ms': DB.totalQueryDuration.inMilliseconds,
+  });
 });
 ```
 
 `DB.withQueryCount` runs a callback and returns its result with the queries
 it ran, which turns an N+1 into a failing test:
 
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#query-count -->
 ```dart
 final (users, count, queries) = await DB.withQueryCount(
-  () => User.query().with_('posts').get(),
+  () => User.query().with_([User.rels.posts]).get(),
 );
 expect(count, 2); // users, then every post in one query
 ```
+<!-- /include -->
 
 `DB.listenTransactions` sees transactions begin and end. `poolWait` is how long
 one waited for a connection, which tells a small pool from a slow database, and
@@ -859,6 +1426,67 @@ with Laravel's sliding window and `page` numbers, `current_page_url` for
 simple pagination, and cursors encoded like Laravel's `Cursor::encode()` so
 a cursor issued by either framework works in the other. Use
 `withQueryString()` or `appends({...})` to keep extra query parameters.
+
+For a read endpoint that serves raw columns, return
+`DB.table('users').orderBy('id').paginateJson(columns: ['id', 'name'])`.
+This returns a JSON response with the same data and links as a matching
+`select(...).paginate()`. It replaces the selection on a copy of the query
+and keeps the filters. Choose the allowed columns in application code.
+Never pass the request's field list through directly. Use model pagination
+when the response depends on hidden attributes, casts or a custom `toJson()`.
+
+Supply at least one plain column name. Table qualifiers are allowed.
+Wildcards, aliases, expressions and unions are rejected. SQLite can encode
+the selected values without building a map for each row. Transactions,
+duplicate result labels and other drivers use the usual row maps, with the
+same bytes: a test under `refreshDatabase` runs inside a transaction, so it
+reads through the maps.
+
+The keys follow `COMPAT_LARAVEL_VERSION`
+([Laravel coexistence](laravel-coexistence.md#older-laravel-versions)), as
+each Laravel major writes them; a resource's `meta` follows with them:
+
+| Key | Paginator | Written from |
+| :-- | :-- | :-- |
+| `page` in each of `links` | `paginate()` | Laravel 12 (12.23.0) |
+| `current_page_url` | `simplePaginate()` | Laravel 12 (12.15.0) |
+| `next_cursor`, `prev_cursor` | `cursorPaginate()` | Laravel 9 (9.1.0) |
+
+A `?page=` is read from the query string by the rule Laravel's paginator
+applies to its input: a whole number written in digits, without a leading
+zero, with an optional sign and spaces around it. Anything else (`010`,
+`0x10`, `1e2`), a missing value and a number below 1 read as page 1, and a
+page beyond the last one is an empty page with the metadata of the request.
+A `page:` of 0 passed in code reads the request's, and `perPage:` is read
+as at least 1 and at most `Pagination.maxPerPage`; the paginator's
+`per_page` is the size used. In a Laravel application the middleware may
+change the value before the paginator reads it (the default one trims it),
+and the page may come from the body; Daravel reads the query string only.
+
+`cursorPaginate()` needs each ordered column in the rows under its own
+name, or a page that holds rows is a `StateError`. A walk by
+`next_cursor` visits every row only when the ordered columns together are
+unique and hold no `NULL` (`orderBy('id')`): rows that hold `NULL` in an
+ordered column are left out where the database sorts `NULL` after the
+values (descending on SQLite, MySQL and MariaDB, ascending on PostgreSQL),
+and the walk ends.
+
+`cursorPaginate()` and `chunkById()` add their bound (`id > ?`, the cursor
+conditions) after the query's conditions, and put those in parentheses
+first when they are joined by `orWhere` (or another `or*` method):
+`(a OR b) AND id > ?`, so every page continues after the previous one.
+Laravel adds the bound after them as they are. An `OR` written inside raw
+SQL (`whereRaw`) cannot be seen: write it in parentheses, or the walk can
+repeat pages.
+
+A `?cursor=` that is not one of the query is read as no cursor, so the
+first page: one that is not base64 of a JSON object with
+`_pointsToNextItems`, one without a value for a column the query orders by,
+and one with a list or a map as such a value. A cursor whose value is of
+another type than its column gives the first page where the database
+refuses the value (PostgreSQL; this costs a second statement and is logged
+as a warning), and the page of the database's own comparison where it
+compares across types (SQLite, and MySQL for most types).
 
 ## Laravel equivalents
 

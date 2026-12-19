@@ -5,7 +5,7 @@ to propose a change of behaviour or API before sending a large pull request.
 
 ## Workspace
 
-Daravel is a Dart pub workspace (SDK `^3.13`, pinned for maintainers in
+Daravel is a Dart pub workspace (SDK `^3.14`, pinned for maintainers in
 `.fvmrc`; use `fvm dart …` when the `dart` on your `PATH` is older).
 
 | Path | Package |
@@ -24,8 +24,9 @@ dart pub get                                         # once, at the repository r
 
 ## Before you push
 
-Every pull request must keep these green (CI runs them on Linux, Windows and
-macOS):
+Every pull request must keep these green (CI runs them on Linux and Windows
+in the pull request's own run, and on Linux, Windows and macOS in the merge
+queue, before anything reaches `main`):
 
 ```bash
 dart format --output=none --set-exit-if-changed .
@@ -40,6 +41,75 @@ dart run tool/docs/generate.dart --check
 
 Run tests from inside each package directory. `DARAVEL_E2E=1` enables the
 `dartisan new` end-to-end test in `packages/dartisan_cli`.
+
+### CPU per request
+
+A pull request that touches `packages/daravel`, `packages/daravel_mysql`,
+`bench`, `pubspec.lock`, `tool/perf_gate*.dart` or the workflow itself
+also runs the performance gate (`.github/workflows/perf-gate.yml`). It
+counts the instructions four requests of a Chirper-like application cost
+(a page of 50 chirps with their authors, one chirp, a plain JSON response,
+a validated POST), on the pull request and on the base it is merged into,
+with Valgrind's Callgrind: counts, not time, so the runner's speed and
+load do not matter and nothing is stored between runs. A count repeats to
+within 0.1%, but a change of what is allocated can move garbage collection
+from one route to another by up to about 0.3%, so a result near the
+threshold can flip. A route more than 2% dearer per request fails the job;
+the job summary shows every route either way. The workload is
+`bench/bin/perf_gate.dart`, and the gate builds the pull request's copy of
+it on both revisions.
+
+Run it locally on Linux x64 with `valgrind` and a C compiler installed
+(`sudo apt-get install valgrind` on Ubuntu); it compares the working tree,
+uncommitted changes included, with its merge-base with `origin/main`
+(about 30 seconds on a recent x64 machine):
+
+```bash
+dart run tool/perf_gate.dart                 # or --base=<rev>, --runs=3
+```
+
+When the extra cost is intended (a security check, a feature that has to
+do more work), say why in the pull request and add the label
+`perf-regression-accepted`: the gate runs again, reports the numbers and
+passes. The label is read from the pull request's event, so adding or
+removing it starts a new run. When the gate cannot measure at all, it ends
+with exit code 2 and the summary shows the first lines of the error: most
+often the base does not build the pull request's
+`bench/bin/perf_gate.dart` because the workload uses an API the pull
+request adds. Keep the workload buildable on the base (use the new API in
+it in a later pull request), or add the label. Callgrind's dumps are in
+the job's artifact; `callgrind_annotate callgrind.out.1` lists the
+functions a route's instructions went to (`.1` is the first route).
+
+### Secrets and local files
+
+The repository is public, and a commit that was pushed stays readable
+after the file is deleted. Three things keep secrets and local files out:
+
+- GitHub refuses a push that holds a secret it knows (push protection).
+- CI runs `dart run tool/tracked_files_check.dart`: no environment file
+  (`.env`, `.env.*` other than `.env.example`), key, credentials file,
+  database, nor a file the maintainers keep local is tracked, also when it
+  was added with `git add -f`. It goes by the name of the file, and
+  `tool/tracked_files.dart` has the list. It reads the files of the tree:
+  a file that one commit of a pull request adds and a later one removes
+  is not seen there.
+- A hook runs the same check on the files the commits about to be pushed
+  add, before they leave the machine, also when a later commit of the
+  push removes the file. It is opt-in, once in each clone:
+
+  ```bash
+  git config core.hooksPath tool/hooks
+  ```
+
+  With this setting git runs the hooks of `tool/hooks` of the tree that
+  is checked out and no longer the ones in `.git/hooks`; on a branch
+  without `tool/hooks` (`1.x`) no hook runs. The hook needs `dart` on
+  `PATH` and refuses the push without it; `git push --no-verify` pushes
+  without the hook.
+
+A secret that was pushed all the same is to be revoked first; taking it
+out of the history comes second.
 
 ## Rules of the codebase
 
@@ -60,6 +130,10 @@ Run tests from inside each package directory. `DARAVEL_E2E=1` enables the
   `docs/guide`. Code samples in the guide come from
   `packages/daravel/test/docs/guide_examples_test.dart` regions: edit the
   test, then run `dart run tool/docs/generate.dart`.
+- **Code examples** (the guide, the READMEs, the landing page of
+  daravel.dev) follow [docs/contributing/examples.md](docs/contributing/examples.md):
+  Laravel's names, Daravel's typed APIs, code that compiles. That page also
+  says which test each kind of example comes from.
 - **Translations** (`docs/guide/id/`) start with the hash of the English
   page they follow (`<!-- source: routing.md sha256:... -->`). When you change
   an English page that has a translation, `generate.dart --check` fails until
@@ -95,12 +169,15 @@ Daravel follows Laravel's branch model, one branch per major version:
 
 - `main` is where development happens.
 - `1.x` is the 1.x release line. Until work on 2.0 starts, it is fast-forwarded
-  to every `v1.*` release tag (the release workflow does this), so `1.x` and
-  `main` hold the same code. Once breaking changes for 2.0 land on `main`,
-  fixes for 1.x are made on `1.x` and merged up into `main`.
+  to every `v1.*` release tag (the release workflow does this; not to a
+  pre-release such as `v1.28.0-rc.1`), so `1.x` and `main` hold the same
+  code. Once breaking changes for 2.0 land on `main`, fixes for 1.x are made
+  on `1.x` and merged up into `main`.
 - Releases are tags `vMAJOR.MINOR.PATCH[-pre]`. Pushing one publishes the
   packages to pub.dev (`publish.yml`) and creates the GitHub release with
-  the notes of that version from CHANGELOG.md (`release.yml`).
+  the notes of that version from CHANGELOG.md (`release.yml`; of notes
+  over 100,000 bytes, a line with a link to CHANGELOG.md at the tag and
+  then their beginning).
 - Never publish a package by hand before the versions it depends on are on
   pub.dev: pub.dev analyses a package as soon as it is published, and one
   whose dependencies cannot be resolved keeps a 50/160 score until its next
@@ -126,11 +203,15 @@ Daravel follows Laravel's branch model, one branch per major version:
 - The packages not yet released have their publish steps last, after
   every released package (as their dependencies allow); a new package's
   step goes there too, so a package whose automated publishing is not yet
-  enabled cannot hold back the released ones.
+  enabled cannot hold back the released ones. One released package is
+  among them: `daravel_redis` depends on `daravel_horizon`, so those two
+  come first of the group and only `daravel_horizon` can hold it back.
 - If a release's `publish.yml` run fails partway:
   1. Read the failed step's log; do not delete or move the tag.
   2. Fix the cause outside the run: enable automated publishing for the
-     package on pub.dev, or wait out a pub.dev outage. A problem in the
+     package on pub.dev, publish by hand a new package that the failed one
+     depends on (pub.dev refuses a package with a dependency it does not
+     have), or wait out a pub.dev outage. A problem in the
      package itself is not fixed under the same tag: report it and release
      a patch.
   3. Re-run the whole workflow (`gh run rerun <id>`, not single jobs).

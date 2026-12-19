@@ -22,7 +22,7 @@ void main() {
         .withEnv(const {
           'APP_ENV': 'testing',
           'DB_DATABASE': ':memory:',
-          'APP_KEY': 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+          'APP_KEY': 'base64:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=',
         })
         .withLogLevel(LogLevel.critical)
         .withRouting(

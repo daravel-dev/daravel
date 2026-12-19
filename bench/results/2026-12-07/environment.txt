@@ -1,0 +1,15 @@
+date:        2026-12-07T07:11:05Z
+commit:      30af714802cb4bc62b96882a2edff17f83f4579d
+daravel:     1.27.15
+cpu:         AMD EPYC, 24 cores / 48 threads, bare metal
+dart:        Dart SDK version: 3.14.2 (stable) (Tue Dec 1 00:07:37 2026 -0800) on "linux_x64" (dart@sha256:5785392039a40391f13e9c437676e9801b2457e9345d62d262e00b4ac6c4b591)
+php:         8.4.28 (opcache.enable=1, opcache.jit=disable)
+frankenphp:  FrankenPHP v1.14.1 PHP 8.4.28 Caddy v2.11.9 h1:bhZtcRKQOq0fuLvEgCdPYvUxXyGn9kzjG4lh2332DTE=
+laravel:     Laravel Framework 12.75.0
+octane:      v2.26.0
+laravel go:  v0.2.0 (golang:1.27.4-alpine3.23)
+laravel rust: 0.2.0 (rust:1.99.1-slim-trixie)
+postgres:    postgres (PostgreSQL) 17.12 (Debian 17.12-1.pgdg13+1) (postgres@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9)
+oha:         oha 1.16.0 (oha-linux-amd64, sha256 620bb9e16fb53eab…)
+settings:    RUNS=5 DURATION=10s WORKERS=4 CURVE=16,64,256,1024 CURVE_SCENARIOS=1,2 PG_SCENARIOS=2,3,4,11,12 OVERLOAD_CONNECTIONS=512 MAX_IN_FLIGHT=32 MAX_QUEUE_DELAY=50ms NOFILE=65536:524288
+cpus:        servers 4-7, load generators 8-23,32-47

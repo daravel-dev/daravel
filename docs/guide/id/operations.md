@@ -1,4 +1,4 @@
-<!-- source: operations.md sha256:867444c8e4b4 -->
+<!-- source: operations.md sha256:735a15c18e01 -->
 # Operasional
 
 Menjalankan Daravel di bawah trafik nyata: berapa isolate, berapa koneksi
@@ -17,7 +17,16 @@ banyak satu core; satu isolate membiarkan core lainnya menganggur.
   server, lalu ukur. `dartisan doctor` mencatat
   `APP_ISOLATES=1: you are using 1 of N cores`.
 - Di platform container, jumlah core adalah batas CPU container, bukan
-  jumlah core host: dua vCPU berarti `APP_ISOLATES=2`.
+  jumlah core host: dua vCPU berarti `APP_ISOLATES=2`. Di Linux, nilai
+  bawaan yang bergantung pada prosesor (`HASH_CONCURRENCY`,
+  `Concurrency.maxWorkers`, `REVERB_SERVER_ISOLATES`) dan
+  `dartisan doctor` mengikuti batas itu: kuota CPU cgroup v2
+  (`docker run --cpus`, CPU limit Kubernetes, `CPUQuota=` systemd) dan
+  prosesor yang boleh dipakai proses (`--cpuset-cpus`, `taskset`). Pecahan
+  prosesor tidak dihitung: 1,5 menjadi 1. `usableProcessors` adalah angka
+  itu untuk kode Anda sendiri. Yang tidak terbaca: kuota yang hanya
+  dipasang di pod dan tidak terlihat dari container, CPU request tanpa
+  limit, dan kuota cgroup v1. Di sana, atur sendiri nilai-nilai itu.
 - Isolate yang lebih banyak daripada core hanya menambah context switch,
   bukan throughput.
 - Endpoint yang banyak melakukan alokasi per request (seribu baris lebar
@@ -66,6 +75,81 @@ banyak satu core; satu isolate membiarkan core lainnya menganggur.
   diwakili JSON, `TransferableTypedData` untuk data biner besar, dan map
   hanya untuk argumen kecil.
 
+### `APP_ISOLATES=auto`
+
+`APP_ISOLATES=auto` membiarkan server memilih jumlahnya saat start: satu
+isolate HTTP untuk setiap prosesor yang boleh dipakai, dibagi di antara
+proses `APP_PROCESSES`, dan ditahan pada
+
+- 1 dengan SQLite (satu isolate yang menulis),
+- batas memori container, dengan hitungan 256 MiB per isolate (patokan
+  kasar, bukan jaminan bahwa semuanya muat),
+- jumlah isolate yang dijalankan Dart VM pada saat yang sama (flag di
+  `DART_VM_OPTIONS`, seperti `--new_gen_semi_max_size`, mengubahnya),
+- 8, dan `MAX` dari `auto:MAX`.
+
+Setiap proses tetap mendapat paling sedikit satu isolate HTTP, juga bila
+prosesnya lebih banyak daripada prosesor atau batas memorinya kecil. Selain
+itu, `auto` tidak pernah menjalankan lebih dari itu (`auto:MAX` hanya
+menurunkannya): tulis angka bila Anda ingin lebih. Default tetap `1`.
+Server mencatat pilihannya beserta alasannya; `dartisan doctor`
+menampilkan baris yang sama untuk environment dan `DART_VM_OPTIONS` yang
+dibacanya, tanpa opsi yang diberikan ke `serve`:
+
+```text
+APP_ISOLATES=auto: 4 HTTP isolates (8 usable processors; held to 4 by the 1 GiB memory limit). Database pool: 10 each, 40 connections at most.
+```
+
+`auto` hanya membaca environment, sesudah `.env` diekspansi: `DB_*`,
+`HASH_CONCURRENCY`, `SERVER_EMBED_*` dan opsi `serve`, `APP_PROCESSES`,
+prosesor dan memori container, serta flag VM. Server dengan `auto` berjalan
+sama seperti server yang angka-angka di baris itu ditulis ke
+environment-nya, dengan peringatan yang sama. Apa yang dilakukan kode Anda
+tidak terlihat: `HashConfig` yang diberikan lewat `withConfig` harus mengisi
+sendiri `serverIsolates` dan `embeddedIsolates` dari environment, sama
+seperti dengan angka (tanpa itu nilainya 1 dan 0), dan koneksi `withDatabaseConnection` yang menetapkan pool
+sendiri tetap memakai pool itu.
+
+Yang berubah, diukur di 8 prosesor:
+
+- Pekerjaan yang ditahan prosesor server menjadi lebih cepat: teks biasa
+  5,6×, JSON besar 3×.
+- Pekerjaan yang ditahan database tidak: query PostgreSQL yang berat di 7
+  isolate dengan 5 koneksi hanya mencapai 65% dari 4 isolate dengan 4
+  koneksi. Untuk query cepat yang membebani database, pakai
+  `APP_ISOLATES=auto:4` dengan `DB_POOL_SIZE=4`. Untuk query yang
+  kebanyakan menunggu (I/O lambat, layanan yang dijangkau lewat database),
+  isi `DB_POOL_SIZE` yang lebih besar dan hitung `max_connections` serta
+  deploy bergiliran ([Koneksi database](#koneksi-database)).
+- Dengan flag VM bawaan, login tidak menjadi lebih cepat: hashing password
+  berjalan di isolate tersendiri (`HASH_CONCURRENCY`), yang dengan satu
+  isolate HTTP pun sudah memakai semua prosesor. Dengan beberapa isolate
+  HTTP, setiap isolate mendapat 2 isolate hashing bila prosesor dan VM
+  memungkinkan (di 2 prosesor; di 4 dan 8 prosesor, isolate yang dijalankan
+  VM pada saat yang sama hanya menyisakan 1 per isolate). Login tetap
+  sebanding di 2 dan 4 prosesor (99–100% dari satu isolate HTTP) dan
+  mencapai 91% di 8 prosesor, dengan 7 isolate hashing untuk 8 prosesor.
+  `DART_VM_OPTIONS=--new_gen_semi_max_size=128` memberi VM ruang lebih: 2 isolate hashing per isolate dan 106%, dengan 8
+isolate HTTP alih-alih 7, tetapi endpoint yang banyak
+  melakukan alokasi naik dari 1,98 GB ke 3,56 GB, karena itulah flag ini
+  bukan default.
+- Selama login membuat semua prosesor sibuk, request lain menunggu giliran.
+  Saat banjir login, p99 `/up` naik dari sekitar 4 ms dengan satu isolate
+  HTTP menjadi sekitar 7–8 ms dengan `auto` di 2 dan 4 prosesor (di 8 prosesor
+  sekitar 5 ms pada keduanya; dengan flag di atas, 10 ms).
+- Memori bertambah bersama jumlah isolate, karena itulah batas memori
+  container ikut menahan jumlahnya.
+- State yang disimpan di setiap isolate terbagi di antara isolate. Dengan
+  penyimpanan cache `memory` (default) atau `CACHE_LIMITER` di memori,
+  server dengan beberapa isolate memberi warning saat start dan
+  `dartisan doctor` mencatatnya: nilai yang di-cache di satu isolate tidak
+  terlihat oleh isolate lain, dua isolate bisa memegang `Cache.lock()` yang
+  sama, dan rate limit yang dihitung di setiap isolate meloloskan klien
+  sampai N kali batasnya. Dalam satu proses, pakai `CACHE_STORE=process` dan biarkan
+  `CACHE_LIMITER` kosong (coordinator menghitung untuk semua isolate);
+  dengan beberapa proses atau mesin, pakai penyimpanan `database` atau
+  Redis untuk keduanya.
+
 ### Embedded worker dan coordinator service
 
 Paket (dan aplikasi) bisa menambahkan isolate sendiri di samping server
@@ -73,17 +157,18 @@ HTTP, seperti `serve --embed-queue` menambahkan queue worker, serta sebuah
 service di coordinator yang bisa dijangkau setiap worker:
 
 ```dart
-Application createApp() => Application.configure(basePath: '.')
-    .withEmbeddedWorker('indexer', (app, control) async {
-      // Its own booted application; its CoordinatorChannel reaches the
-      // server's coordinator.
-      await for (final message in control.messages) {
-        if (message == 'stop') break; // the server is shutting down
-      }
-      return 0;
-    })
-    .withCoordinatorService(SearchStatsService.new)
-    .create();
+Application createApp() =>
+    Application.configure(basePath: '.')
+        .withEmbeddedWorker('indexer', (app, control) async {
+          // Its own booted application; its CoordinatorChannel reaches the
+          // server's coordinator.
+          await for (final message in control.messages) {
+            if (message == 'stop') break; // the server is shutting down
+          }
+          return 0;
+        })
+        .withCoordinatorService(SearchStatsService.new)
+        .create();
 ```
 
 `dartisan serve --embed-worker=indexer` (bisa diulang, atau
@@ -98,6 +183,12 @@ sehingga worker memanggilnya dengan
 `App.make<CoordinatorChannel>().call(name, op, args)`; sebuah
 `WorkerAwareService` diberi tahu saat worker isolate keluar, dan
 `dartisan coordinator:stats` menampilkannya.
+
+`Supervisor` yang dibuat sendiri menutup coordinator-nya setelah
+worker-workernya berhenti. `ownsCoordinator: false` menyerahkannya kepada
+pembuatnya yang masih membutuhkannya (`serveWith` menutupnya setelah
+embedded worker), dan `onStopping` dipanggil sekali saat stop dimulai
+(sinyal, crash loop, start yang gagal, atau pemanggil).
 
 ## Koneksi database
 
@@ -117,6 +208,19 @@ MariaDB). `dartisan doctor` menghitung hasil kali satu instance untuk
 PostgreSQL, MySQL, dan MariaDB, membandingkannya dengan `max_connections`
 server, dan memberi warning di atas 80%.
 
+Dengan `APP_ISOLATES=auto`, `DB_POOL_SIZE` yang kosong disesuaikan untuk
+isolate-isolate itu (kecuali koneksi default adalah SQLite): sekitar 40
+koneksi dibagi oleh setiap isolate yang memegang pool, 5 sampai 10 per
+isolate, jadi lebih dari 40 mulai 9 isolate seperti itu, yang disebutkan
+oleh baris start dan `dartisan doctor`. `DB_POOL_SIZE=auto` meminta ukuran
+itu juga dengan jumlah isolate berupa angka. Angka di `DB_POOL_SIZE` selalu
+menang, dan `pool=` di `DB_URL` menang atas angka itu. Command konsol
+membaca `auto` sebagai 10, begitu pula queue worker yang dijalankan Horizon
+dalam satu proses; dalam proses `APP_PROCESSES`, worker itu mengambil
+angka proses tersebut. Yang
+tidak dihitung: koneksi bernama lainnya (masing-masing punya pool sendiri),
+queue worker terpisah, dan server lain.
+
 Jika hasil perkaliannya terlalu besar, turunkan `DB_POOL_SIZE` lebih dulu:
 sebuah worker jarang butuh koneksi lebih banyak daripada jumlah request yang
 sedang menunggu database pada saat yang sama. Jika Anda menjalankan banyak
@@ -134,13 +238,23 @@ semuanya timeout bersamaan. Dua batas per worker menolak kelebihannya dengan
 `503` dan `Retry-After: 1` sebagai gantinya
 ([Load shedding](deployment.md#load-shedding)):
 
-- `HTTP_MAX_QUEUE_DELAY` (proyek baru men-set `200ms`) menolak selama event
-  loop worker terlambat sebanyak itu. Inilah batas yang bisa melihat
-  pekerjaan yang berat di CPU atau SQLite, yang tidak terlihat oleh batas
-  in-flight; set ke penundaan antrean yang bersedia Anda tambahkan ke sebuah
-  respons, lalu ukur.
+- `HTTP_MAX_QUEUE_DELAY` (`500ms` di production bila tidak di-set, `0`
+  atau `off` mematikannya) menolak selama event loop worker terlambat
+  sebanyak itu, atau selama query-nya terus menunggu selama itu untuk
+  koneksi database dari pool. Ia melihat pekerjaan yang
+  berat di CPU atau SQLite dan pool yang terlalu kecil untuk bebannya,
+  tanpa penyesuaian; set ke penundaan antrean yang bersedia Anda tambahkan
+  ke sebuah respons, lalu ukur.
 - `HTTP_MAX_IN_FLIGHT` membatasi request yang menunggu I/O sekaligus; sekitar
   2–4× `DB_POOL_SIZE` untuk worker yang mengakses database.
+
+`HTTP_MAX_CONCURRENCY` tidak menolak apa pun: satu worker menjalankan
+handler paling banyak sekian request sekaligus dan sisanya menunggu
+giliran, sehingga worker dengan banyak koneksi tetap cepat. Selama tidak
+diset, tiap worker menentukan angkanya sendiri, dan hanya selama handler-nya
+mengantre untuk koneksi database yang sibuk; handler yang sudah diberi 100
+koneksi tidak lagi dihitung, kecuali terhadap batas atasnya. `0` mematikannya
+([Konkurensi handler](deployment.md#konkurensi-handler)).
 
 Penolakan yang terus-menerus (`http_requests_shed_total`) berarti server
 butuh lebih banyak isolate atau instance, bukan batas yang lebih tinggi.
@@ -169,7 +283,98 @@ server {
 ```
 
 `http_requests_in_flight{worker="..."}` menunjukkan apakah beban para worker
-merata.
+merata. Bila `HTTP_MAX_CONCURRENCY` menahan mereka di sebuah batas, tambahkan
+`http_requests_waiting`: worker dengan batas yang sama bisa punya antrean yang
+berbeda panjangnya.
+
+### Request id dan trace context
+
+Setiap request punya id, `request.id`: 24 karakter heksadesimal yang
+dibuat server. Kernel menaruhnya di konteks log request sebagai
+`request_id`, dan `RequestIdMiddleware` mengirimkannya kembali sebagai
+`x-request-id`. Header `X-Request-Id` dari klien tidak dibaca.
+
+Proxy yang membuat id sendiri (`$request_id` nginx, milik load balancer)
+dapat menyerahkan id-nya, sehingga baris log proxy dan aplikasi memakai
+satu id yang sama. Isi `REQUEST_ID_TRUST_HEADER` dengan header tempat
+proxy mengirim id itu, dan percayai proxy dengan `TrustProxiesMiddleware`:
+
+```nginx
+proxy_set_header X-Request-Id $request_id;
+```
+
+```env
+REQUEST_ID_TRUST_HEADER=X-Request-Id
+```
+
+Id itu hanya diambil:
+
+- dari peer yang dipercaya `TrustProxiesMiddleware` (`proxies`-nya, atau
+  `trustAll`), pemeriksaan yang sama dengan `X-Forwarded-*`. Dari peer
+  lain header itu diabaikan, sehingga klien tidak dapat memilih id untuk
+  baris lognya sendiri. Proxy harus mengisi header itu sendiri, menimpa
+  kiriman klien, seperti yang dilakukan `proxy_set_header`.
+- bila header datang sekali, berisi 8 sampai 128 karakter
+  `A-Za-z0-9._-`. 32 karakter heksadesimal nginx dan UUID memenuhinya.
+  Nilai dengan spasi, koma (daftar, dari dua proxy), karakter kontrol,
+  atau karakter lain, maupun header yang dikirim dua kali, membuat id
+  server tetap dipakai, dan nilai itu tidak dicatat di log.
+
+Sejak itu id proxy menjadi `request.id`: `x-request-id` pada response,
+`request_id` pada baris log request dan pada access log.
+`TrustProxiesMiddleware` yang menggantinya, karena server membuat id-nya
+sebelum middleware mana pun berjalan dan hanya middleware itu yang tahu
+peer mana yang dipercaya; test client, yang tidak melewati server,
+berperilaku sama. Baris log yang ditulis sebelum `TrustProxiesMiddleware`
+berjalan membawa id server, jadi tetap jadikan ia global middleware
+pertama. `request_id` yang ditaruh aplikasi sendiri di konteks log
+sebelum itu tetap dipakai.
+
+Request dengan header W3C `traceparent` yang valid
+([Trace Context Level 1](https://www.w3.org/TR/trace-context-1/)) termasuk
+dalam sebuah trace. `request.traceContext` menyimpannya, dan konteks log
+request mendapat tiga key lagi, dengan nama dari OpenTelemetry:
+
+| Key | Nilai |
+| :-- | :-- |
+| `trace_id` | Trace-nya, dari `traceparent`: 32 karakter heksadesimal |
+| `parent_span_id` | Span pemanggil, `parent-id` dari `traceparent`: 16 karakter heksadesimal |
+| `span_id` | Span server ini untuk request tersebut: 16 karakter heksadesimal, baru untuk setiap request |
+
+`traceparent` dibaca dengan ketat: versi `00` dengan tepat empat field-nya,
+atau versi lebih baru yang dibaca pada 55 karakter pertamanya (`ff`
+ditolak); hanya heksadesimal huruf kecil; trace id dan parent id yang
+tidak semuanya nol; header sekali. Selain itu diabaikan, dan request
+tidak punya trace context: server tidak memulai trace sendiri. Dari trace
+flags hanya satu yang didefinisikan versi `00` yang disimpan, sampled
+(`traceFlags` bernilai `0` atau `1`, dan `sampled`): bit lainnya dibuang,
+sehingga tidak pernah diteruskan.
+
+`tracestate` hanya dibaca bersama `traceparent` yang valid, header-header
+nya digabung berurutan, sebagai `request.traceContext?.traceState`.
+Key-nya dibaca seperti di [Level 2](https://www.w3.org/TR/trace-context-2/),
+superset dari Level 1: huruf kecil atau angka, lalu hingga 255 karakter
+`a-z0-9_-*/@`. Nilai itu hanya disimpan bila berupa daftar valid dengan
+paling banyak 32 anggota, dan paling banyak 512 karakter, panjang yang
+diminta spesifikasi untuk diteruskan setiap vendor: itu batas Daravel,
+bukan aturan spesifikasi, dan daftar yang lebih panjang dibuang
+seluruhnya, tidak dipotong. Nilai itu tidak pernah dicatat di log, karena
+setiap vendor tracing menulis apa saja di dalamnya.
+
+`traceparent` dibaca dari pemanggil mana pun, bukan hanya dari proxy
+tepercaya, seperti yang diminta spesifikasi dari layanan dalam sebuah
+trace. Id-nya menyatakan trace mana yang memuat request dan tidak memberi
+hak apa pun, dan hanya heksadesimal huruf kecil yang sampai ke baris log,
+sehingga header itu tidak dapat menulis hal lain ke dalamnya. Klien tetap
+dapat mengaku berada di trace mana pun: baca `trace_id` sebagai petunjuk
+korelasi, bukan bukti asal request. Proxy di depan dapat membuang header
+itu bila klien tidak boleh bergabung ke trace (nginx:
+`proxy_set_header traceparent "";`).
+
+Daravel belum mengirim `traceparent` pada panggilan `Http` keluar atau
+membawanya ke job antrean; itu ditinggalkan untuk perubahan berikutnya.
+Sampai saat itu, teruskan `request.traceContext` secara manual di tempat
+yang membutuhkannya.
 
 ## Yang dipantau
 
@@ -179,11 +384,16 @@ setiap worker digabungkan.
 
 | Metrik | Perhatikan |
 | :-- | :-- |
-| `http_request_duration_seconds` | p99 per route (`histogram_quantile(0.99, ...)`): latensi yang dirasakan user |
+| `http_request_duration_seconds` | p99 per route (`histogram_quantile(0.99, ...)`): latensi yang dirasakan user, tanpa waktu menunggu giliran handler (`http_requests_waiting`, bila `HTTP_MAX_CONCURRENCY` membatasi worker) |
 | `http_requests_shed_total{worker}` | laju yang terus-menerus: server kelebihan beban |
+| `http_response_write_failures_total{worker}` | laju yang terus-menerus: response yang tidak dapat ditulis utuh (stream yang tidak sesuai dengan panjang yang dideklarasikannya, sumber yang gagal), masing-masing dicatat sebagai `Failed to write response` |
+| `http_server_uncaught_errors_total{worker}` | nilai apa pun di atas nol: error yang tidak ditangkap oleh apa pun di dalam server, dicatat pada level `error` sebagai `Uncaught error in the server's zone` beserta stack trace-nya (paling banyak satu baris per detik, yang menyebutkan berapa banyak lagi yang datang sejak baris terakhir); server tetap melayani. Termasuk error dari timer atau subscription stream yang dimulai provider saat server mem-boot aplikasi; error selagi boot masih berjalan justru menggagalkan start, dan `OutOfMemoryError` atau `StackOverflowError` mengakhiri worker |
 | `http_requests_in_flight{worker}` | satu worker jauh lebih sibuk daripada yang lain: distribusi koneksi (lihat di atas) |
+| `http_requests_waiting{worker}` | nilai yang terus di atas nol: request menunggu giliran handler (`HTTP_MAX_CONCURRENCY`). Wajar saat beban tinggi dengan batas; waktu tunggunya masuk ke waktu di access log, bukan ke `http_request_duration_seconds`, dan request itu tidak terhitung di `http_requests_in_flight` |
+| `http_handler_limit{worker}` | batas yang diterapkan tiap worker. Dengan `HTTP_MAX_CONCURRENCY=auto` nilainya 65536 (atau batas atas yang Anda berikan) selama tidak ada yang ditahan, dan lebih rendah selama handler mengantre untuk koneksi pool yang sibuk: mendekati ukuran pool itu, ditambah handler yang menunggu hal lain. Nilai yang bertahan rendah berarti database sudah di batasnya, atau pool terlalu kecil |
 | `http_requests_total{status}` | porsi `5xx` |
 | `process_resident_memory_bytes` | pertumbuhan terus-menerus selama berjam-jam atau berhari-hari |
+| `db_statement_cache_misses_total{connection}` | di MySQL dan MariaDB, laju yang terus-menerus: hot path memakai lebih banyak statement daripada yang disimpan koneksi (`DB_STATEMENT_CACHE_SIZE`); baca [Database](database.md#prepared-statement-di-mysql-dan-mariadb) sebelum menaikkannya |
 | `log_lines_dropped_total` | kenaikan apa pun: stdout, stderr, atau file log tertinggal atau gagal (pipe yang tidak dibaca, disk penuh), sehingga baris log dibuang alih-alih memblokir worker atau memenuhi memorinya |
 | `shadow_replays_dropped_total`, `shadow_replays_failed_total` | dengan replay shadow `withUpstream`: laju replay yang dilewati yang terus-menerus (naikkan `UPSTREAM_SHADOW_MAX_CONCURRENCY` atau turunkan sample rate) atau replay yang tidak dijawab Laravel |
 | `coordinator_messages_total` | lajunya (`rate(...[1m])`) yang ikut naik bersama trafik: setiap worker bertanya ke coordinator, yang menjawab di event loop supervisor |
@@ -227,10 +437,38 @@ ulang ke tempat lain, dan request yang sedang berjalan selesai dalam
 melakukan drain, dan worker yang masih berjalan dua detik setelah itu
 dihentikan paksa.
 
-Beri masa tenggang orchestrator lebih lama daripada `SHUTDOWN_TIMEOUT`:
-Cloud Run menghentikan container 10 detik setelah `SIGTERM`, jadi pakai
-`SHUTDOWN_TIMEOUT=8s` di sana; dengan systemd, jaga `TimeoutStopSec` tetap
-di atasnya.
+Server HTTP berhenti setelah request terakhir yang sedang berjalan dijawab,
+dan proses berakhir setelah embedded worker (di bawah) juga berhenti. Itu
+bisa memakan seluruh `SHUTDOWN_TIMEOUT`, berapa pun `HTTP_REQUEST_TIMEOUT`:
+satu client yang tidak membaca responsnya sudah cukup. Beri masa tenggang
+orchestrator lebih lama daripada `SHUTDOWN_TIMEOUT`, dan di bawah supervisor
+tambah dua detik:
+
+- Kubernetes menunggu 30 detik secara default
+  (`terminationGracePeriodSeconds`), sama dengan timeout default: naikkan,
+  atau turunkan `SHUTDOWN_TIMEOUT`.
+- `docker stop` dan Compose menunggu 10 detik secara default
+  (`stop_grace_period`); `docker-compose.yml` dari `dartisan new` memakai
+  35 detik.
+- Cloud Run menghentikan container 10 detik setelah `SIGTERM`, jadi pakai
+  `SHUTDOWN_TIMEOUT=8s` di sana.
+- Dengan systemd, jaga `TimeoutStopSec` tetap di atasnya.
+
+Embedded worker (`serve --embed-queue`, `--embed-scheduler`,
+`--embed-worker`) diminta berhenti begitu server mulai drain (saat sinyal
+datang, saat aplikasi meminta berhenti, atau saat supervisor menyerah
+setelah crash loop), selagi server menjawab request yang sedang berjalan,
+dan mendapat `SHUTDOWN_TIMEOUT` yang sama: queue worker menyelesaikan job
+yang sedang berjalan, dan worker yang masih berjalan saat timeout habis
+dimatikan. Proses berakhir setelah keduanya selesai, yang bisa terjadi
+setelah respons terakhir, jadi grace period di atas `SHUTDOWN_TIMEOUT` juga
+mencakup mereka. Job yang di-dispatch sebuah request selama server drain
+bisa tetap di queue sampai diambil worker (milik proses lain, atau milik
+proses ini begitu berjalan lagi). Di bawah supervisor, `Application.restart`
+mengganti worker HTTP yang memintanya dan membiarkan embedded worker tetap
+berjalan. Di Windows, parent
+yang dijalankan dengan `APP_PROCESSES` langsung mengakhiri child
+process-nya, tanpa drain ini.
 
 ## Padanan Laravel
 

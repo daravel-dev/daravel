@@ -18,7 +18,8 @@ void main() {
             .withEnv({
               'APP_ENV': 'testing',
               'DB_DATABASE': '${dir.path}/app.sqlite',
-              'APP_KEY': 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+              // Not the all-zero placeholder, which HS256 refuses.
+              'APP_KEY': 'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=',
               'JWT_TTL': '5',
             })
             .withMigrations(const [CreateUsers()])

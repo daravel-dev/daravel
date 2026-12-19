@@ -1,5 +1,9 @@
 import 'dart:async';
 
+import 'package:meta/meta.dart';
+
+import 'column_rows.dart';
+
 /// SQL dialects known to the framework.
 enum SqlDialect {
   /// SQLite, through `package:sqlite3`.
@@ -100,6 +104,7 @@ final class QueryExecuted {
     required this.time,
     required this.connectionName,
     this.poolWait = Duration.zero,
+    this.poolWaitMeasured = false,
   });
 
   /// The SQL, with placeholders.
@@ -118,6 +123,11 @@ final class QueryExecuted {
   /// which holds its connection, and on SQLite. A high value with a low
   /// [time] means the pool is too small, not that the database is slow.
   final Duration poolWait;
+
+  /// Whether a pooled driver measured [poolWait]. False inside a
+  /// transaction and on a driver without a pool (SQLite), where [poolWait]
+  /// is zero without having waited for anything.
+  final bool poolWaitMeasured;
 
   @override
   String toString() =>
@@ -145,10 +155,15 @@ final class DbTransactionBeginning extends TransactionEvent {
     super.connectionName,
     super.depth, {
     this.poolWait = Duration.zero,
+    this.poolWaitMeasured = false,
   });
 
   /// The wait for a connection; zero for a savepoint, which has one.
   final Duration poolWait;
+
+  /// Whether a pooled driver measured [poolWait]. False for a savepoint
+  /// and on a driver without a pool (SQLite).
+  final bool poolWaitMeasured;
 }
 
 /// A transaction or savepoint committed.
@@ -185,8 +200,20 @@ final class PoolWaitProbe {
   /// The probe of the running query, if any.
   static PoolWaitProbe? get current => Zone.current[_key] as PoolWaitProbe?;
 
+  Duration _waited = Duration.zero;
+  bool _measured = false;
+
   /// The time the query waited for a pooled connection.
-  Duration waited = Duration.zero;
+  Duration get waited => _waited;
+
+  /// Set by the driver once it has the connection.
+  set waited(Duration value) {
+    _waited = value;
+    _measured = true;
+  }
+
+  /// Whether a driver set [waited]: one without a pool never does.
+  bool get measured => _measured;
 
   /// Runs [body] with this probe in its zone.
   Future<T> run<T>(Future<T> Function() body) =>
@@ -195,8 +222,7 @@ final class PoolWaitProbe {
 
 /// Wraps an executor to report every query to [listeners]. Only used while
 /// listeners are registered, so queries cost nothing extra otherwise.
-final class ListeningQueryExecutor
-    implements QueryExecutor, UnpreparedExecutor {
+final class ListeningQueryExecutor implements ColumnSelect, UnpreparedExecutor {
   /// Reports the queries of [inner] on [connectionName] to [listeners].
   ListeningQueryExecutor(this.inner, this.connectionName, this.listeners);
 
@@ -226,6 +252,7 @@ final class ListeningQueryExecutor
       time: watch.elapsed - probe.waited,
       connectionName: connectionName,
       poolWait: probe.waited,
+      poolWaitMeasured: probe.measured,
     );
     for (final listener in List.of(listeners)) {
       listener(event);
@@ -238,6 +265,13 @@ final class ListeningQueryExecutor
     String sql, [
     List<Object?> bindings = const <Object?>[],
   ]) => _timed(sql, bindings, () => inner.select(sql, bindings));
+
+  @internal
+  @override
+  Future<List<Map<String, Object?>>> selectColumns(
+    String sql,
+    List<Object?> bindings,
+  ) => _timed(sql, bindings, () => ColumnSelect.run(inner, sql, bindings));
 
   @override
   Future<int> execute(
@@ -270,6 +304,23 @@ abstract interface class RetryableErrors {
 abstract interface class DataExceptionErrors {
   /// Whether [error] is the database refusing a value as its column's type.
   bool isDataException(Object error);
+}
+
+/// A driver that recognises its database refusing the text of a bound
+/// value as the type of the column it is compared with (a word for an
+/// integer or a date column). Narrower than [DataExceptionErrors]: an error
+/// an expression of the query raises on a row (a division by zero) is none.
+/// `cursorPaginate()` reads a cursor whose value is refused this way as no
+/// cursor. PostgreSQL's is built in.
+abstract interface class RefusedValueErrors {
+  /// Whether [error] is the database refusing a bound value's text as its
+  /// column's type.
+  bool isRefusedValue(Object error);
+
+  /// The database's own code of [error] (an SQLSTATE, an error number), or
+  /// null when it is not one of the database's errors. It is what a log
+  /// line names instead of the error's message, which can quote a value.
+  String? errorCode(Object error);
 }
 
 /// An executor that runs SQL as it is, unprepared (`DB.unprepared`,
@@ -418,9 +469,10 @@ final class PoolExhaustedException extends QueryException {
 
 /// Wraps an executor so a failing query throws [QueryException], or
 /// [UniqueConstraintViolationException] when [errors] recognises one, as
-/// Laravel's `runQueryCallback` does.
-final class QueryExceptionExecutor
-    implements QueryExecutor, UnpreparedExecutor {
+/// Laravel's `runQueryCallback` does. The exception is thrown with the
+/// driver's stack trace, or, when the driver failed without one, with the
+/// trace of the call that ran the query.
+final class QueryExceptionExecutor implements ColumnSelect, UnpreparedExecutor {
   /// Wraps [inner], recognising unique violations through [errors].
   QueryExceptionExecutor(this.inner, this.connectionName, this.errors);
 
@@ -449,6 +501,13 @@ final class QueryExceptionExecutor
       // Not the query's failure: the transaction it was part of timed out.
       rethrow;
     } on Exception catch (error, stack) {
+      // A driver that completes a query from a socket callback may fail it
+      // without a stack trace, and the exception would then say which SQL
+      // failed but not which code ran it: the trace of this call, with the
+      // callers awaiting it, stands in.
+      final trace = identical(stack, StackTrace.empty)
+          ? StackTrace.current
+          : stack;
       Error.throwWithStackTrace(
         errors?.isUniqueConstraintError(error) ?? false
             ? UniqueConstraintViolationException(
@@ -458,7 +517,7 @@ final class QueryExceptionExecutor
                 error,
               )
             : QueryException(connectionName, sql, bindings, error),
-        stack,
+        trace,
       );
     }
   }
@@ -468,6 +527,13 @@ final class QueryExceptionExecutor
     String sql, [
     List<Object?> bindings = const <Object?>[],
   ]) => _guarded(sql, bindings, () => inner.select(sql, bindings));
+
+  @internal
+  @override
+  Future<List<Map<String, Object?>>> selectColumns(
+    String sql,
+    List<Object?> bindings,
+  ) => _guarded(sql, bindings, () => ColumnSelect.run(inner, sql, bindings));
 
   @override
   Future<int> execute(

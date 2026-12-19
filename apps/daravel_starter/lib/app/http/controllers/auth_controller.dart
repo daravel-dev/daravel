@@ -68,7 +68,7 @@ final class AuthController {
 
   /// `GET /api/auth/me` — the authenticated user.
   Future<Object?> me(Request request) async =>
-      UserResource((await request.user<User>())!);
+      UserResource(await request.user<User>() ?? abort(401));
 
   /// `POST /api/auth/logout` — revokes the current token.
   Future<Object?> logout(Request request) async {

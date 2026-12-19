@@ -1,32 +1,60 @@
 # Deployment
 
-## Ahead-of-Time (AOT) Single Binary Concept & Architecture
+## Ahead-of-Time (AOT) Native Bundle Concept & Architecture
 
-Daravel is built from the ground up to eliminate dependency on heavy runtime interpreters such as PHP-FPM or Node.js. Through native **Ahead-of-Time (AOT)** compilation, the entire application codebase—including routing, middleware pipelines, Eloquent-grade ORM, and database drivers—is compiled directly into a **single native executable machine binary**:
+Daravel is built from the ground up to eliminate dependency on heavy runtime interpreters such as PHP-FPM or Node.js. Through native **Ahead-of-Time (AOT)** compilation, the entire application codebase—including routing, middleware pipelines, Eloquent-grade ORM, and database drivers—is compiled to machine code and delivered as **one self-contained bundle (a folder), with no Dart SDK or runtime on the server**. Copy the folder as a whole and start `bin/server`:
 
 ```
  ┌────────────────────────────────────────────────────────────────────────────────────────┐
- │                      DARAVEL AOT SINGLE BINARY COMPILATION PIPELINE                    │
+ │                      DARAVEL AOT NATIVE BUNDLE COMPILATION PIPELINE                    │
  └────────────────────────────────────────────────────────────────────────────────────────┘
     Project Source Code                 Tree-Shaking & AOT                   Final Artifact
   ┌─────────────────────┐              ┌────────────────────┐          ┌─────────────────────┐
-  │ • routes/           │              │  dart build cli    │          │  bin/server         │
-  │ • app/models/       │ ───────────▶ │  (dartisan build)  │ ───────▶ │  (Single Binary AOT │
-  │ • app/controllers/  │              │  Native Machine    │          │   ~25 MB, Standalone│
-  │ • kernel & packages │              │  Zero Reflection   │          │   Zero OS Runtime)  │
+  │ • routes/           │              │  dart build cli    │          │  build/server/bundle│
+  │ • app/models/       │ ───────────▶ │  (dartisan build)  │ ───────▶ │  • bin/server       │
+  │ • app/controllers/  │              │  Native Machine    │          │  • lib/             │
+  │ • kernel & packages │              │  Zero Reflection   │          │  (one folder, ~14MB)│
   └─────────────────────┘              └────────────────────┘          └─────────────────────┘
 ```
 
-### Why AOT Single Binary is a Game Changer:
+What the folder holds depends on the system that builds it. On a Linux host,
+`dart build cli` splits the program in two:
 
-1. **Zero Runtime Dependencies on the Host (*Zero Host Dependencies*):**
-   Production servers do not need the Dart SDK, runtime interpreters, or massive dependency folders like `vendor/` or `node_modules/`. The compiled binary executes directly on any bare Linux host.
-2. **Lightning-Fast Cold Starts (*Cold-Start 25–40 ms*):**
-   Without per-request bootstrapping penalties (PHP) or V8 engine startup times (Node.js), Daravel executes raw CPU instructions immediately. This is ideal for serverless autoscaling platforms like **Google Cloud Run, AWS Fargate, and Kubernetes KEDA** that scale to zero.
-3. **Ultra-Slim Container Images (~25–40 MB):**
-   Daravel runs effortlessly inside minimal *Distroless* or *Debian Slim* containers, slashing CI/CD build transfer times and cloud container registry costs by up to 90% compared to PHP-FPM images (250–500 MB).
+| File | What it is |
+| :-- | :-- |
+| `bin/server` | The launcher: the Dart SDK's AOT runtime |
+| `lib/libdartaotserver.so` | The compiled application |
+| `lib/libsqlite3.so` | SQLite, left out by `build --no-sqlite` |
+
+`build --with-cli` adds `bin/dartisan` and its compiled program,
+`lib/libdartaotdartisan.so`, to the same folder.
+
+On a macOS or Windows host, `bin/server` (`bin/server.exe` on Windows) holds
+the runtime and the compiled application together, and `lib/` holds only
+native libraries such as SQLite. The same goes for a Linux bundle
+cross-compiled on one of them ([below](#build-on-one-os-run-on-another)). In
+every case the files find each other by their places in the folder, so copy
+the whole folder, never `bin/server` alone. For a new project
+(`dartisan new`, `api` template) the Linux bundle is about 14 MB: 5.5 MB of
+launcher, 6.4 MB of compiled application, 1.7 MB of SQLite.
+
+On Linux the bundle needs glibc: 2.34 or newer for the bundled SQLite
+(Debian 12, Ubuntu 22.04, RHEL 9 and later; `debian:bookworm-slim`,
+distroless `cc-debian12`), 2.18 for the launcher alone (`--no-sqlite`). An
+image without glibc, such as plain Alpine, does not run it.
+`libcrypt.so.1` (libxcrypt) is optional: where it is installed, bcrypt runs
+in it, and elsewhere in Dart.
+
+### Why an AOT Bundle is a Game Changer:
+
+1. **No SDK or Runtime on the Host:**
+   Production servers do not need the Dart SDK, runtime interpreters, or massive dependency folders like `vendor/` or `node_modules/`. The bundle runs as it is on a Linux host with glibc 2.34 or newer.
+2. **Fast Cold Starts (*about 14 ms to the first response*):**
+   Without per-request bootstrapping penalties (PHP) or V8 engine startup times (Node.js), Daravel executes compiled machine code immediately. This is ideal for serverless autoscaling platforms like **Google Cloud Run, AWS Fargate, and Kubernetes KEDA** that scale to zero.
+3. **Slim Container Images:**
+   Daravel runs inside minimal *Distroless* or *Debian Slim* images: with `dartisan build --docker --distroless`, a new project's image is about 84 MB ([Docker](#docker)), with no interpreter, extensions or `vendor/` to ship as a PHP-FPM image does, which shortens CI/CD transfers and lowers container registry costs.
 4. **Closed-World & Tree-Shaking Optimizations:**
-   The AOT compiler automatically discards (*dead-code elimination*) all unused functions and classes not reachable from `main()`, yielding a lean, hardened binary with reduced attack surface.
+   The AOT compiler automatically discards (*dead-code elimination*) all unused functions and classes not reachable from `main()`, yielding a lean, hardened program with reduced attack surface.
 
 ---
 
@@ -44,7 +72,7 @@ Daravel is built from the ground up to eliminate dependency on heavy runtime int
 
 ## 1. Pre-Build Preparation & Production Audit
 
-Before compiling the binary, verify configuration integrity and security:
+Before building the bundle, verify configuration integrity and security:
 
 ```bash
 # 1. Run production readiness audit
@@ -54,11 +82,11 @@ dart run bin/dartisan.dart doctor --production
 dart run bin/dartisan.dart env:encrypt --env=production
 ```
 
-`dartisan doctor --production` requires `APP_ENV=production` and checks database connectivity, the application key (`APP_KEY`), password hashing (`HASH_VERIFY`, `BCRYPT_ROUNDS`), that `/metrics` is protected and that the queue connection is not `sync`; see [Configuration](configuration.md).
+`dartisan doctor --production` requires `APP_ENV=production` and checks database connectivity, the application key (`APP_KEY`), password hashing (`HASH_VERIFY`, `BCRYPT_ROUNDS`), that `/metrics` is protected and that the queue connection is not `sync`; see [Configuration](configuration.md). With `withSession()` and an `https` `APP_URL`, a session cookie that is not Secure (`SESSION_SECURE_COOKIE` not `true`, which `dartisan install session` writes as `false`) is a warning, so `doctor --production` fails until `SESSION_SECURE_COOKIE=true`.
 
 ---
 
-## 2. Binary Compilation (Native Bundle)
+## 2. Native Bundle Compilation
 
 Daravel provides integrated build tooling via `dartisan build`:
 
@@ -76,7 +104,7 @@ An application on PostgreSQL or MySQL does not need the SQLite library in
 its bundle:
 
 ```bash
-dart run bin/dartisan.dart build --no-sqlite   # bundle/bin/server only (about 1.7 MB smaller)
+dart run bin/dartisan.dart build --no-sqlite   # no SQLite library in bundle/lib/ (about 1.7 MB smaller)
 ```
 
 `--no-sqlite` sets `package:sqlite3`'s `source: system` build option only for
@@ -160,6 +188,18 @@ shell, no package manager, the `nonroot` user. A new project's image is
 about 84 MB. With no shell, commands run as
 `docker exec <container> /app/bin/dartisan migrate --force`.
 
+Every connection holds an open file, and Docker's default limit of open
+files can be as low as 1024 (it is the daemon's). Raise it when a server
+takes more than a few hundred connections at once:
+`docker run --ulimit nofile=65536:65536`, or in Compose:
+
+```yaml
+services:
+  app:
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
+```
+
 ## Ports and container platforms
 
 The server listens on `APP_HOST:APP_PORT` (`127.0.0.1:8000` by default). On
@@ -174,12 +214,122 @@ in-flight requests within `SHUTDOWN_TIMEOUT`.
 `APP_ISOLATES=N` (or `serve --isolates=N`) starts a supervisor and N worker
 isolates sharing one port. Per-process state (rate limits, the `process`
 cache store, locks, metrics) goes through the coordinator. Start with one
-isolate per vCPU and measure (see [Performance](performance.md)).
+isolate per vCPU, within
+[what the VM runs at the same time](#isolates-that-run-at-the-same-time),
+and measure (see [Performance](performance.md)).
 SQLite `:memory:` cannot be shared between isolates. SQLite is for
 development, tests and single-isolate deployments; use PostgreSQL for
 production with `APP_ISOLATES` greater than 1
 ([why](database.md#sqlite-or-postgresql)). Sizing isolates, connections and
 limits is in [Operations](operations.md).
+
+The server starts serving once every worker is ready. A worker that
+reports an error, exits, or is not ready within 30 seconds fails the
+start, and the workers already ready are stopped. A worker that exits
+unexpectedly later is started again after 1 second, then after 2, 4 and
+8 seconds as such exits add up within one minute. The fifth unexpected
+exit within a minute is a crash loop: the server shuts down, and
+`Application.serveWith` returns exit code 1, which the generated
+`bin/server.dart` sets as the exit code of the process.
+
+### Isolates that run at the same time
+
+The isolates of one process are one group for the Dart VM: the main
+isolate, the HTTP isolates, the hashing isolates, the workers of
+`Concurrency.run`, the embedded queue worker, scheduler and workers, and
+the isolates the application spawns itself. The VM runs a fixed number of
+them at the same time: **16 with its default flags**, the main isolate
+among them. One more isolate that has work to do waits for one of the
+others, also when cores are idle. An isolate inside a blocking native call
+(FFI) counts as running for as long as the call lasts.
+
+Measured on Dart 3.14 on 64-bit Linux, compiled and under `dart run`,
+with the program of
+[issue #574](https://github.com/daravel-dev/daravel/issues/574): beside 15
+isolates that each sit in a native call of 450 ms, a 20 ms timer of the
+main isolate fires on time (0.1 ms late); beside 16 of them it fires
+120 ms late, every time. The issue has the same edge for a compiled
+program on Windows: 12 ms late beside 15, 136 ms beside 16.
+
+What can be busy at once in one server process:
+
+| Isolates | How many |
+| :-- | :-- |
+| HTTP | `APP_ISOLATES`; with more than one, the main isolate next to them |
+| Hashing | up to `HASH_CONCURRENCY` for **each** HTTP isolate: every isolate has a pool of its own. Unset, what the number leaves (below) |
+| `Concurrency.run` | up to `Concurrency.maxWorkers` (the smaller of the processors and 4) for each isolate that calls it |
+| Embedded | one for `--embed-queue`, one for `--embed-scheduler`, one for each `--embed-worker` |
+| The application's own | every isolate it spawns |
+
+With `APP_ISOLATES=8` on eight cores and nothing else set, that is
+1 + 8 × (1 + 1 + 4) = 49 (with `HASH_CONCURRENCY=8`, 105).
+`dartisan doctor` shows a note, and `serve` logs a warning at its start in
+production, when the count is more than the VM runs at a time. Both count
+the HTTP isolates with the hashing isolates and `Concurrency` workers of
+each, the main isolate and the embedded isolates; they cannot count what
+an embedded isolate or the application starts itself.
+
+Unset or `0`, `HASH_CONCURRENCY` is what the number leaves for each HTTP
+isolate once the HTTP isolates, the main isolate next to several of them,
+the embedded isolates and the `Concurrency` workers of each HTTP isolate
+are counted: at most each one's share of the processors, but 2 for
+each of several HTTP isolates when the share is less (never more than the
+processors), and at least 1. The hashing isolates of one HTTP isolate do
+not take another's logins, and connections do not spread evenly between
+the HTTP isolates, so with 1 each logins waited in one while another's
+hashing isolate was idle (measured on 2 processors: 87% of the logins of
+one HTTP isolate, 100% with 2 each). With the default
+flags and four `Concurrency` workers that is 11 for one HTTP isolate (on
+eleven processors or more), 2 for each of two (on two or more), and 1 for
+each of three or more; with `DART_VM_OPTIONS=--new_gen_semi_max_size=64`
+(32 at a time), 27 for one, 10 for each of two and 5 for each of three, on
+27, 20 and 15 processors or more. Before 1.28.0 the default was one per processor: from 16
+processors on, the hashes of one HTTP isolate alone could fill the
+number, and in a burst of logins the HTTP isolates and the main isolate
+stopped answering until one of the hashes ended, while cores were idle.
+`HASH_CONCURRENCY=<processors>` keeps that number.
+
+Measured on a 48-core Linux host, a compiled server pinned to 16 of its
+cores, under 64 connections of failed logins (a bcrypt check of cost 12
+each) and 4 asking `/up` at the same time, two runs of 10 s each: with one
+HTTP isolate, one per processor (48) answered `/up` with a p99 of 123 to
+125 ms and 80 logins a second; the default (11), 0.5 ms and 56 logins a
+second. With two HTTP isolates, 126 ms and 81 logins a second; the default
+(2 each), 0.3 to 0.4 ms and 20 logins a second. With
+`DART_VM_OPTIONS=--new_gen_semi_max_size=64` the default then (27; 10 each)
+gave, in one run, 4.0 and 3.7 ms and 78 and 76 logins a second: more
+hashes at once, with the HTTP isolates still answering, take a larger
+number or processes. With two HTTP isolates or more, the default leaves
+room for the `Concurrency` workers of each, for an application that calls
+`Concurrency.run` during a burst of logins; there, a larger
+`--new_gen_semi_max_size` in `DART_VM_OPTIONS` (64 gave it back for two
+HTTP isolates on 16 cores; more HTTP isolates or cores need more) is the
+way to get the login throughput back without the stalls, rather than a
+higher `HASH_CONCURRENCY`. (The first of those defaults is 16 now: at most
+one per processor the server may use, and it was pinned to 16.)
+
+To stay within the number:
+
+- Lower `HASH_CONCURRENCY` if it is set. N HTTP isolates hash up to
+  N × `HASH_CONCURRENCY` passwords at once: with `APP_ISOLATES=8` on eight
+  cores, `HASH_CONCURRENCY=1` already puts a hash on every core.
+- Run processes instead of more isolates
+  ([`APP_PROCESSES`](#several-processes), or replicas): every process has
+  the number to itself.
+- Raise the number. With `--new_gen_semi_max_size=<megabytes>` the VM runs
+  half that many isolates at a time (measured: 16 → 8, 32 → 16, 64 → 32,
+  128 → 64; without the flag it behaves as with 32). A compiled server
+  takes the flag from `DART_VM_OPTIONS` in the environment of its process,
+  a list separated by commas and nothing else
+  (`DART_VM_OPTIONS=--new_gen_semi_max_size=64`): after a piece that
+  begins with a space the VM reads no flag, and a value with a space
+  behind it is ignored. The VM does not read
+  `.env`, and under `dart run` the flag is given to `dart` itself
+  (`dart --new_gen_semi_max_size=64 run bin/server.dart`). The flag is the
+  largest size of each half of the new generation, so the process may
+  also use more memory.
+- Keep blocking native calls (a synchronous C library) in a few isolates
+  rather than in one isolate per call in flight.
 
 ### Several processes
 
@@ -197,7 +347,277 @@ point at `database` or Redis (`APP_PROCESSES_ALLOW_UNSHARED_STATE=true`
 accepts per-process state). Combine with `APP_ISOLATES` for I/O-bound
 endpoints: four processes of two isolates on an eight-core machine.
 Container platforms do the same with replicas; use one process per
-replica there.
+replica there ([Several replicas](#several-replicas)).
+
+### Several replicas
+
+Replicas of one server behind a load balancer (Kubernetes, ECS, Cloud Run,
+several VMs) often each run with `APP_PROCESSES=1`, so the check above does
+not see them. Tell the server with `APP_CLUSTERED=true`: it then refuses to
+start, in every replica and whatever `APP_PROCESSES` is, while one of these
+keeps its state where the other replicas cannot see it:
+
+| Setting | What each replica would keep for itself | Shared |
+| --- | --- | --- |
+| `CACHE_STORE` | cached values, and the revoked token ids of `auth.jwt` | `database`, `redis` |
+| `CACHE_LIMITER` | rate limits (unset: the `process` store) | `database`, `redis` |
+| `QUEUE_UNIQUE_LOCK_STORE` | unique-job and debounce locks, and the scheduler's `withoutOverlapping` and `onOneServer` locks | `database`, `redis` |
+
+`memory` (`array`) and `process` are kept in one process, and `file` on one
+machine: replicas seldom share its directory, so `APP_CLUSTERED=true`
+refuses it too (the `APP_PROCESSES` check alone accepts it, since processes
+of one machine share it). Replicas whose `file` store is on shared storage
+need `APP_PROCESSES_ALLOW_UNSHARED_STATE=true`, which also turns off the
+check of the other two settings. A store added with `CacheManager.extend`
+under another name is not checked. Maintenance mode is another piece of
+state each replica would keep for itself: keep it in a shared store with
+`APP_MAINTENANCE_DRIVER=cache` ([Several servers](#several-servers)).
+
+```dotenv
+APP_CLUSTERED=true
+CACHE_STORE=database
+CACHE_LIMITER=database
+QUEUE_UNIQUE_LOCK_STORE=database
+```
+
+With `APP_CLUSTERED` unset, a production server (`APP_ENV=production`)
+with such a store still starts, and logs one warning at boot naming the
+stores: if the app runs as several replicas, set `APP_CLUSTERED=true` and
+move them to `database` or Redis; if it is a single instance, set
+`APP_CLUSTERED=false` to silence it. `APP_CLUSTERED=false` checks nothing
+more (the `APP_PROCESSES` check still runs), and
+`APP_PROCESSES_ALLOW_UNSHARED_STATE=true` accepts per-instance state under
+both; a value of it that is not a boolean is read as unset for the
+warning, and refused where the server would refuse. The check runs where
+`Application.serveWith` serves (`bin/server.dart`, `dartisan serve`,
+`reverb:start`), once per server: with `APP_PROCESSES` above 1, in the
+parent after its own check and before any process starts, not in the
+children; otherwise before the embedded queue and scheduler start.
+`queue:work`, `schedule:run` and the other commands do not run it, so give
+them the environment of the replicas. `dartisan doctor` reports what
+`APP_CLUSTERED=true` refuses as an error; it leaves out the warning, which
+would fail `doctor --production`. Laravel has no such check (its default
+`CACHE_STORE` is `database`): it is a Daravel addition.
+
+## Handler concurrency
+
+Without a limit, a worker starts the handler of every request as soon as
+`dart:io` hands it over. When the handlers wait on the same database, hundreds of them are
+then in progress together, and each keeps what it has loaded (rows, models,
+the response it is building) alive until its turn at the database comes
+round. The garbage collector goes over that memory again and again, and the
+worker answers fewer requests a second the more connections it serves.
+
+`HTTP_MAX_CONCURRENCY=N` (`serve --max-concurrency=N`) lets one worker run
+the handlers of at most N requests at once: the middleware, the route and
+the controller. A request beyond that waits its turn, in the order the
+requests arrived, before its handler has loaded anything. The turn is given
+back when the handler has returned its response or thrown, before the
+response is written and before `terminate()` runs, so a client that reads
+slowly, a streamed or SSE response and an open WebSocket hold none. A
+request body is read by the handler, so a client that *sends* slowly does
+hold a turn, until its body has arrived or `HTTP_REQUEST_TIMEOUT` ends the
+handler: put a proxy that buffers request bodies in front of a server that
+takes uploads from the internet (nginx does by default). The timeout
+covers the route's middleware and its controller: a global middleware of
+your own that reads the body, or waits on anything else, holds a turn with
+no timeout. The health probes, `/metrics` and a broadcast published through
+the Reverb API never wait. The limit is per worker, as the
+[load shedding](#load-shedding) limits are.
+
+Unless you set it, each worker chooses its own limit, and has none while a
+limit is not worth having ([`auto`](#letting-the-worker-choose-auto), below).
+`HTTP_MAX_CONCURRENCY=0` or `off` turns it off: every handler then starts at
+once. Code that builds `ServeOptions` with its constructor (tests,
+`daravel_test`) gets no limit unless it names one.
+
+Measured with the Chirper API of `bench/chirper` (one worker on one core,
+MySQL 8.4 with its pool of 10, k6 in a closed loop for 15 seconds on its
+reads: 80% pages of the index, 20% single chirps; load shedding off, three
+runs without a limit and with 16, on a shared machine), in requests
+answered a second:
+
+| connections | no limit | `HTTP_MAX_CONCURRENCY=16` | `8` | `32` |
+| --- | --- | --- | --- | --- |
+| 64 | 2 186, 2 179, 2 185 | 2 349, 2 346, 2 345 | 2 366 | 2 283 |
+| 128 | 1 511, 1 520, 1 525 | 2 206, 2 214, 2 214 | 2 241 | 2 162 |
+| 400 | 1 328, 1 324, 1 321 | 2 058, 2 061, 2 066 | 2 104 | 2 016 |
+
+At 400 connections the p99 went from 362 to 365 ms down to 207 to 209 ms,
+and the worker's memory from 62 to 78 MiB down to 48 and 49 MiB. A larger
+young generation of the Dart VM instead of the limit
+(`DART_VM_OPTIONS=--new_gen_semi_max_size=64`) gave 2 296, 2 086 and 1 393
+for 32 to 56 MiB more memory, and added 1 to 2% to the limit (2 369,
+2 249, 2 089) for 24 to 32 MiB: the limit is the setting to reach for.
+
+Choosing N: between 8 and 32 the result barely moved in that test, and 16
+is a reasonable start for a worker whose handlers mostly wait on its own
+database. A handler that waits long on something outside the worker (a slow
+HTTP API, long polling) holds its turn while it waits, so an application
+with such routes sets the limit to the number of those waits it wants at
+once, or lets the worker choose: that is why the default is `auto` and not a
+number. Measure with your own load before you fix one.
+
+A request that waits for its turn counts as in flight, so
+`HTTP_MAX_IN_FLIGHT` bounds how many may wait, and the time the first in
+line has waited counts as queue delay, so `HTTP_MAX_QUEUE_DELAY` (500 ms in
+production) refuses new requests once the line moves that slowly; the
+warning then names `HTTP_MAX_CONCURRENCY`. The requests already in line
+stay there: only `HTTP_MAX_IN_FLIGHT` bounds its length, and that limit is
+off unless set: without it nothing does but the open connections, and
+outside production the delay limit is off as well. `HTTP_REQUEST_TIMEOUT`
+starts when the handler does, and a request waits for as long as the
+handlers before it take, also while the server drains. A handler the timeout cuts off gives its turn back while
+what it was doing goes on, so behind a service that does not answer more
+than N can be at work. A client that gives up while its request waits is
+not noticed: the handler still runs when its turn comes, as it would have
+without the limit. On `/metrics`, `http_requests_in_flight` and
+`http_request_duration_seconds` count and time the handlers that run:
+requests that wait are in neither, and the access log's time includes the
+wait. `http_requests_waiting{worker="..."}` is the number that wait for a
+turn right now, and `http_handler_limit{worker="..."}` the limit the worker
+applies (with `auto`, the one it chose: 65536 while it holds nobody back); a
+worker without a limit has
+neither series.
+
+### Letting the worker choose: `auto`
+
+`HTTP_MAX_CONCURRENCY=auto` (`serve --max-concurrency=auto`), the default,
+lets each worker set N itself. It starts without a limit in effect, and holds requests
+back only while that is worth something: while its handlers queue for the
+connections of a busy database pool. The worker looks every 5 ms at how many
+handlers wait for a connection, and decides every 50 ms.
+
+- **The limit comes down** when a pool is busy (it hands out at least 1 000
+  connections a second, and stays busy until that falls below 500) and more
+  than two handlers waited for it at every look. The handlers that wait then
+  only hold what they loaded. In one step the limit becomes the number of
+  handlers that did not wait for that pool, or its size when that is more,
+  and two, so that a handler is ready whenever a connection is given back.
+  No handler at work is cut off: the worker lets fewer in until enough of
+  them are done.
+- **The limit goes away** when no handler has waited for a busy pool for a
+  second. Before that it doubles when requests waited for a turn at every
+  look and the pool had no queue for a moment.
+- **A handler that runs query after query goes on without a turn.** One that
+  was given a connection 100 times (for a query, or for a whole
+  transaction), as an export is, would keep its turn for long. It gives it up to the next in line, and what it waits for from then
+  on no longer brings the limit down.
+- **The time in line alone refuses nobody.** With a number, it counts as
+  queue delay. Under a limit the worker chose itself, what counts is how
+  long a query would wait for a connection if everybody in line had been let
+  in, so [load shedding](#load-shedding) starts about where it does without
+  a limit: a request with many queries waits longer in line than any of them
+  would. The worker counts everybody in line as if they wanted a connection:
+  where many of them run no query, it can refuse requests that would be
+  answered without a limit. At an upper bound of your own the time in line
+  counts, as with a number.
+
+So a worker that waits on other services, on slow queries or on a database
+that does not answer runs as it does without a limit, and so does one that
+uses SQLite or no database: a pool that hardly hands out connections is no
+reason to hold a request back. Slow handlers can delay others where a busy
+pool has brought the limit down already, or where they fill an upper bound
+of your own. How late the event loop is plays no part.
+
+With a limit in effect it is between 4 and 65 536, and
+`HTTP_MAX_CONCURRENCY=auto:8-64` sets bounds of your own: the upper one is
+then a limit that always holds, also for the handlers that gave up their
+turn. A worker logs the first change of its
+limit at info level, and after that at most one line a minute, when the
+limit has doubled or halved. In Dart it is
+`ServeOptions(concurrency: HandlerConcurrency.auto())`.
+
+Measured as above, with load shedding at its production default of 500 ms
+and 12 seconds a run, runs of 16 and of `auto` taken in turns. The pages of
+60 and 200 queries are the exception to both (below the table), and the
+pool of 50 ran without a 16:
+
+| load, requests a second | `HTTP_MAX_CONCURRENCY=16` | `auto` | no limit |
+| --- | --- | --- | --- |
+| Chirper reads, 64 connections | 2 260, 2 316, 2 290 | 2 266, 2 272, 2 288 | 2 119 |
+| the same, 128 connections | 2 167, 2 160, 2 172 | 2 157, 2 151, 2 163 | 1 477 |
+| the same, 400 connections | 2 049, 2 069, 2 051 | 2 014, 2 015, 2 008 | 1 305 |
+| the same, 400 connections, two workers on two cores | 2 985, 2 993 | 3 004, 2 982 | 1 933, 1 882 |
+| the same, 400 connections, a pool of 50 | | 1 722 | 1 239 |
+| a page with 20 queries, 64 connections | 859, 878 | 855, 854 | 715, 735 |
+| the same page, 400 connections | 853, 856 | 839, 825 | 653, 642 |
+| a page with 60 queries, 400 connections | 99.9% refused | 256, 256 | 228, 226 |
+| a page with 200 queries, 64 connections | 76% refused | 84, 83 | 81, 82 |
+
+The pages of 60 and 200 queries were measured later, in runs of 15 seconds;
+the 16 of both and the page of 60 without a limit come from a build before
+the last change to what `auto` counts as queue delay. On the Chirper reads and the page of 20
+queries `auto` brought the limit down to 12 once (52 with the pool of 50)
+and it stayed there for the rest of the run. Over 60 seconds it answered 2 037 a
+second at 400 connections, next to 2 051 with 16: a load starts without a
+limit, and that start weighs less in a longer run. The worker's memory at
+400 connections on the Chirper reads was 49 to 50 MiB, as with 16 (84 MiB
+without a limit).
+
+Where a limit does not help, with one worker:
+
+| load | measured | `auto` | no limit | `16` |
+| --- | --- | --- | --- | --- |
+| 50 clients on a route that waits 2 seconds on another service, 200 quick requests a second | quick requests: p99 after the first 2 seconds, longest of all | 0.6 ms, 13 ms | 0.5 ms, 23 ms | 5.9 s, 6.0 s, with 99.8% of all requests refused |
+| 80 requests at once that each wait 10 ms on another service | median | 17 ms | 17 ms | 34 ms |
+| two queries of 50 ms in every request, 200 connections, load shedding off | requests a second | 99 | 99 | 98 |
+| 20 clients on an export of 4 000 queries, 100 quick requests and 100 reads a second | quick requests: p99, longest | 6.5 ms, 62 ms | 1.2 ms, 19 ms | 80% refused |
+| the same, with 500 quick requests and 500 reads a second | quick requests: p99, longest | 56 ms, 110 ms | 3.1 ms, 29 ms | |
+| 20 clients on the export, 64 connections on the Chirper reads | reads a second | 1 276, 1 281 | 1 596, 1 591 | 92% refused |
+| the same, 400 connections | reads a second | 1 177, 1 187 | 1 087, 1 079 | 99% refused |
+| 100 clients on the route of 2 seconds, 400 connections on the Chirper reads | requests a second | 1 740, 1 730 | 1 250, 1 344 | |
+| 300 clients on the route of 2 seconds, 400 connections on the Chirper reads | requests a second | 1 771 to 1 845 | 1 276 to 1 307 | |
+
+What to know about it:
+
+- **A request that needs no database waits with the others while the pool is
+  busy and has a queue.** The line is one line, in the order of arrival: the
+  worker cannot know what a request will need before its handler runs. Next
+  to 400 connections on the Chirper reads, 200 requests a second that run no
+  query took 206 ms (the median) with `auto`, 197 ms with 16 and 2.5 ms
+  without a limit, while the reads went from 1 252 to 1 856 a second. Turn
+  the limit off for a worker whose requests without a query must be quick
+  while its database is at full load, or serve them from workers of their
+  own.
+- **Exports that start together hold the others back until each was given a
+  connection 100 times**, once for a query or for a whole transaction. Those are the 62 and the 110 ms above, where 20
+  started at once every 3.4 to 4.1 seconds. With 40 of them, the p99 of the
+  quick requests was 166 ms and the longest took 286 ms (1.3 and 15 ms
+  without a limit). The waits add up: beside exports, slow handlers and
+  heavy pages at once, a quick request can be in line for longer than any
+  of them alone would keep it there.
+- **Exports get a larger share of the pool than without a limit.** They go
+  on without a turn and ask for connections as often as they like, while the
+  limit keeps the number of the others small. Next to 64 connections on the
+  Chirper reads, the exports of 20 clients took 8.6 seconds (the median), 17.2 without a
+  limit, and the reads lost a fifth. Put long exports in a queued job, whose worker has
+  a pool of its own.
+- **A page that takes more than about 100 connections gains little**: its
+  handler gives up its turn before it is done, so many of them are at work at once,
+  as without a limit.
+- **More requests than the worker can answer, for long, still end in
+  refusals or timeouts**, later than with a number. With 3 500 Chirper reads
+  a second arriving it answered 1 682 and 1 714 a second in 1.6 seconds (the
+  median), 1 093 and 1 097 in 1.8 to 1.9 without a limit, and 1 707 and
+  1 712 in 0.5 with 16. With 400 a second of the page of 60 queries, 155 to
+  161 a second were answered within the 10 seconds a client waited, 24 and
+  25 without a limit, and 228 and 232 with 16. Set a number, or
+  `HTTP_MAX_IN_FLIGHT`, where a quick refusal is worth more to you than a
+  late answer.
+- **Slow handlers beside a busy database make the limit move.** In the last
+  two rows it came and went, because the slow handlers fill it and the line
+  then has to be let in. They waited in that line too: the median of the
+  whole request went from 2.0 to 2.2 seconds. The worker's memory was 53 to 123 MiB, and
+  64 to 92 MiB without a limit.
+- **A load in bursts starts without a limit each time**, when the worker had
+  nothing to do for a second in between. Five bursts of 400 clients with two
+  requests each, 3 seconds apart, had medians of 103 to 190 ms, 87 to 173 ms
+  with 16 and 133 to 287 ms without a limit.
+- **A database driver of your own** has to say when a query waits for a
+  connection (`ConnectionWaits`), as those of PostgreSQL and MySQL do.
+  Without it `auto` sees a worker that never waits, and sets no limit.
+- **Each worker finds its own limit**: under a supervisor they can differ.
 
 ## Load shedding
 
@@ -208,9 +628,46 @@ once. Two per-worker limits refuse a request at once instead, with
 middleware or a request scope run. A body-less request keeps its keep-alive
 connection; one whose body was not read has it closed. The health
 probes (`/up`, `/up/ready`) are never refused, so a worker under load is not
-restarted for being busy. Both are off (`0`) by default; projects
-created by `dartisan new` set `HTTP_MAX_QUEUE_DELAY=200ms` in their
-`.env.example`.
+restarted for being busy, and neither is `/metrics` when it is served
+(`METRICS_ENABLED`), so the refusals can be scraped while they happen.
+Nor is a broadcast another server publishes through this one's Reverb API
+(`POST /apps/{id}/events` and `/batch_events`): its sender would fail with
+it.
+
+`HTTP_MAX_QUEUE_DELAY` is `500ms` in production (`APP_ENV=production`, or
+`APP_ENV` unset) when it is not set or is empty, and off elsewhere, so a
+debugger paused on a breakpoint does not shed the requests behind it.
+`HTTP_MAX_IN_FLIGHT` is off unless set. An explicit value always wins, in
+every environment: `HTTP_MAX_QUEUE_DELAY=0` or `off` (`serve
+--max-queue-delay=off`) turns the limit off, and any other duration sets it.
+Projects created by `dartisan new` leave it unset (a commented
+`# HTTP_MAX_QUEUE_DELAY=500ms` in `.env.example`), so the default applies.
+Code that builds `ServeOptions` with its constructor (tests,
+`daravel_test`) gets no limit unless it names one; the default is
+`ServeOptions.fromEnv`'s, which `serve` uses.
+
+What the default does, measured with `bench/chirper-run` (Laravel's Chirper
+API on one core with MySQL 8.4 and its pool of 10, behind the gzip proxy,
+k6 ramping from 1 to 600 requests a second over 3 minutes; two runs each
+and a third of the default with the two-interval rule, on a shared
+machine). The worker saturated at about 260 requests a second. It ran
+without a [handler limit](#handler-concurrency) (`HTTP_MAX_CONCURRENCY=0`).
+Over the last 90 seconds (300 to 600 offered a second):
+
+| | no limit (`HTTP_MAX_QUEUE_DELAY=0`) | default (500 ms) | `200ms` (one run) |
+| --- | --- | --- | --- |
+| answered `200` a second | 39, 46 | 213, 219, 225 | 219 |
+| p50 / p99 of those, ms | 3 084 / 4 907, 3 015 / 4 940 | 1 246 / 1 974, 1 253 / 2 084, 1 386 / 2 187 | 630 / 1 344 |
+| other answers | k6 timeouts (5 s) and proxy `502`s | `503` only | `503` only |
+| highest memory, MiB | 352, 355 | 189, 195, 206 | 74 |
+
+Below saturation the runs did not differ (no refusal, p99 28-31 ms, 4.8-5.0
+ms of CPU a request). With bursts of 100 and of 200 requests sent at once
+every 15 seconds on top of 100 a second (the burst of 200 took about 1.3 s
+to clear), the default refused none; `200ms` refused 202 and 172 requests in
+two runs with bursts of 200. A lower limit gives faster answers under
+overload and refuses sooner in a burst: set it when that is the trade you
+want.
 
 - `HTTP_MAX_IN_FLIGHT=N` (`serve --max-in-flight=N`) caps the requests one
   worker handles at the same time. A slot is held until the response is
@@ -220,14 +677,36 @@ created by `dartisan new` set `HTTP_MAX_QUEUE_DELAY=200ms` in their
   synchronous work: a handler that only touches SQLite or the CPU finishes
   inside one event-loop turn, so a second request is never in flight next
   to it, however long the queue in front of the worker grows.
-- `HTTP_MAX_QUEUE_DELAY=200ms` (`serve --max-queue-delay=200ms`) refuses
+- `HTTP_MAX_QUEUE_DELAY=500ms` (`serve --max-queue-delay=500ms`) refuses
   requests while the worker's event loop runs more than that late. A timer
   ticks every 5 ms and measures its own delay, smoothed over a few ticks;
-  that delay is how long a request has been waiting in the socket and
-  event queues before the engine sees it, whatever the handler does. This
-  is the limit that sees CPU-bound or SQLite work, which the in-flight
-  limit cannot; measure its effect under your own load (`bench/` scenario
-  12). Under a supervisor each worker measures its own loop.
+  that delay is how long a request waits in the event queue once `dart:io`
+  has accepted its connection, whatever the handler does. Time in the
+  kernel's accept backlog is not seen: `dart:io` accepts the connections of
+  a burst a few at a time, one batch per loop turn, so a burst of new
+  connections can wait longer than the limit without any being refused, as
+  in the bursts above (the burst of 200 took about 1.3 s to clear, and the
+  default refused none). This is the limit that sees CPU-bound or SQLite
+  work, which the in-flight limit cannot. It also refuses while queries wait
+  that long for a pooled database connection (PostgreSQL, MySQL, MariaDB),
+  or would if nobody were kept in line by
+  [`HTTP_MAX_CONCURRENCY=auto`](#letting-the-worker-choose-auto): a
+  worker whose handlers wait on the database keeps every request in flight
+  while it waits for one of `DB_POOL_SIZE` connections, and its event loop
+  does not fall behind, so that queue is measured where it forms. As CoDel
+  does, the waits are read over 100 ms intervals (what `auto` adds is no
+  measured wait and has rules of its own: two windows of 50 ms or more). The pool has a standing
+  queue when even the shortest wait was over the limit in two intervals in a
+  row, each with at least two waits. One query that got its connection
+  sooner means there is no such queue. So does one slow checkout alone, such
+  as a connection the pool had to open again: the wait includes the connect.
+  Only waits a pooled driver measured count; SQLite has no pool and reports
+  none. Below about 20 checkouts a second per worker the pool-wait signal is
+  not used (an interval needs at least two waits); set `HTTP_MAX_IN_FLIGHT`
+  to bound that case. Measure its effect under your own load (`bench/`
+  scenario 12). Under a supervisor each worker measures its own loop and
+  pools, and with `APP_PROCESSES` each process reads the same setting for
+  its own workers: the limit is per worker, never added up.
 
 Workers share the port with `shared: true`, so the kernel spreads
 *connections*, not requests, over them: one worker can be full while
@@ -235,13 +714,23 @@ another has room, and the server refuses a request before all
 `APP_ISOLATES × HTTP_MAX_IN_FLIGHT` slots are taken. A reverse proxy that
 opens several upstream connections evens this out.
 
+A worker holds at most one request per keep-alive connection, so its queue
+is at most its connections times the time a request takes.
+`HTTP_MAX_QUEUE_DELAY` can refuse only when that is longer than the limit:
+when the worker serves fewer than about its connections ÷
+`HTTP_MAX_QUEUE_DELAY` requests a second (512 connections and 50 ms: about
+10 000). There it answers about that many a second, refusals included, and
+a load above that waits in the clients or the proxy for a free connection,
+where no limit of the worker sees it.
+
 Pick the values from a load test (scenario 12 of `bench/` runs one at a
 fixed arrival rate above capacity):
 `HTTP_MAX_QUEUE_DELAY` is the queueing delay you are willing to add to a
 response, and `HTTP_MAX_IN_FLIGHT` is about 2–4× `DB_POOL_SIZE` for a
-worker doing database work. For an application on PostgreSQL the in-flight
-limit is the one that bounds latency, since a worker waiting on the
-database does not lag; `HTTP_MAX_QUEUE_DELAY` catches CPU-bound work. Refusals
+worker doing database work. `HTTP_MAX_QUEUE_DELAY` sees both a loop that
+falls behind and queries that wait for a pooled connection, without
+tuning to the pool or the hardware; the in-flight limit also bounds
+requests that wait on something else (Redis, an HTTP API). Refusals
 are counted in `http_requests_shed_total{worker="..."}` on `/metrics` (one
 series per worker, as `http_requests_in_flight`) and logged as a
 warning at most once a second, naming the limit that was hit; a steady
@@ -266,6 +755,14 @@ drains in this order:
    are told the server is going away (spread over `REVERB_DRAIN_SPREAD`
    for the Pusher server).
 
+On `SIGTERM` the process ends when the last request in progress has been
+answered and the embedded workers have stopped, both within
+`SHUTDOWN_TIMEOUT`, so a deploy can wait up to that long for one slow
+request or job (under a supervisor, `Application.restart` replaces only
+the HTTP worker that asked): keep the
+platform's stop timeout above it (see
+[Operations](operations.md#graceful-shutdown)).
+
 A connection that is still in the kernel's accept queue when step 2
 begins is refused: point the load balancer's health check at `/up/ready`
 and give it time to take the server out of rotation before the signal
@@ -285,8 +782,10 @@ Without it, `X-Forwarded-*` headers are ignored.
 
 Let that proxy buffer responses (nginx `proxy_buffering on`, its default):
 it reads a large response at once, so a client that stops reading holds the
-proxy's buffer, not one of the application's in-flight slots. A limit on
-such clients in Daravel itself comes in 1.28.0.
+proxy's buffer, not one of the application's in-flight slots. Daravel
+itself does not limit a client that stops reading such a response yet;
+[server-sent events and WebSockets](responses.md#server-sent-events-and-websockets)
+have limits of their own.
 
 ## Secrets: encrypted environment files
 
@@ -309,9 +808,12 @@ boot with a clear error, and `dartisan doctor` warns when an encrypted file
 has no key.
 
 `dartisan env:obfuscate --only=API_TOKEN` writes a Dart class whose values are
-XOR-masked, so they do not show up in `strings bin/server` (useful for keys
-compiled into a client). This is obfuscation, not encryption: the mask ships
-in the same binary, so it does not replace `env:encrypt` for real secrets.
+XOR-masked, so they do not show up when `strings` reads the compiled
+application (useful for keys compiled into a client). On a Linux host that is
+`lib/libdartaotserver.so`, not the launcher `bin/server`: check with
+`strings -a lib/libdartaotserver.so`, or search the whole bundle. This is
+obfuscation, not encryption: the mask ships in the same compiled application,
+so it does not replace `env:encrypt` for real secrets.
 
 ## One process: embedded queue and scheduler
 
@@ -351,6 +853,18 @@ them (`serve` refuses it, as it does with `APP_ISOLATES` above 1). For
 several instances, keep one embedded scheduler (or run `schedule:work`
 separately) and scale queue workers on their own.
 
+The embedded queue worker is one worker: it runs one job at a time, from
+the queues `SERVER_EMBED_QUEUES` lists (`high,default,emails`), first queue
+first, or from `QUEUE_DEFAULT` alone when it is not set. On a queue that
+holds jobs (`database`, `redis`), a job sent to a queue outside that list
+(`.onQueue('reports')`) waits until some worker takes that queue, and
+nothing warns about it: list every queue the application dispatches to.
+For several jobs at once, or a worker per queue, embed Horizon
+(`serve --embed-worker=horizon`) with supervisor plans that name those
+queues and allow more than one worker in all (`maxProcesses` caps a plan's
+worker count and defaults to 1, see [Horizon](horizon.md)), or run worker
+processes of their own (`queue:work --queue=reports`).
+
 ## Google Cloud Run
 
 The generated `Dockerfile` runs on Cloud Run unchanged: it listens on the
@@ -384,6 +898,9 @@ gcloud run deploy api --image $IMAGE --region $REGION \
   `instances × APP_ISOLATES × DB_POOL_SIZE` connections. Cap
   `--max-instances` to fit the instance's `max_connections`.
 - **Isolates.** Match `APP_ISOLATES` to `--cpu`.
+- **Instances.** Cloud Run starts several instances of the service: add
+  `APP_CLUSTERED=true` and put the cache, the rate limits and the locks in
+  the database ([Several replicas](#several-replicas)).
 - **Shutdown.** Cloud Run sends `SIGTERM` and kills the container 10 seconds
   later; `SHUTDOWN_TIMEOUT=8s` drains in-flight requests inside that window.
 - **Probes.** Point the startup probe at `/up/ready` (it checks the
@@ -428,6 +945,18 @@ The application reads `.env` from its working directory, so each release
 links the shared `.env` and `storage/`. Rolling back means pointing
 `current` at the previous release and restarting.
 
+`doctor` checks the directory it runs in, which is why the command above
+changes to the release first: there it reports `Build bundle at ...` and
+checks the release's `.env`, that `storage/` is writable, the database and
+the port. Only the checks of the source tree (`package_config.json` with
+`--fix-tooling`, the pubspec's sqlite3 hook) do not apply to a bundle, and
+one line names them as skipped. Started by its path from another directory,
+`doctor` still finds the bundle beside its executable, but warns: the
+application reads `.env`, `storage/` and `public/` from the working
+directory, so `bin/server` and `bin/dartisan` must be started in the bundle
+directory (the units below set `WorkingDirectory`). With `--production` that
+warning fails the gate.
+
 `/etc/systemd/system/api.service`:
 
 ```ini
@@ -441,6 +970,7 @@ User=daravel
 WorkingDirectory=/srv/api/current
 ExecStart=/srv/api/current/bin/server
 Environment=APP_ISOLATES=4 SHUTDOWN_TIMEOUT=25s
+LimitNOFILE=65536:524288
 Restart=always
 RestartSec=2
 KillSignal=SIGTERM
@@ -453,6 +983,17 @@ PrivateTmp=true
 [Install]
 WantedBy=multi-user.target
 ```
+
+`LimitNOFILE` raises the number of files the server may hold open (the
+soft limit, keeping systemd's hard limit). Every connection is one, and so
+is every database connection and open file; systemd's default for a
+service is 1024 (`DefaultLimitNOFILE=1024:524288`), and the Dart VM does
+not raise it. Past it the server stops accepting: new connections wait in
+the kernel's queue without an answer until a file is closed, so clients
+and the proxy time out, and nothing is logged for them; anything else that
+opens a file or a connection fails with `Too many open files`. The queue
+and scheduler units below hold few files and keep the default; an embedded
+queue or scheduler runs in the server's process and shares its limit.
 
 The workers are the same unit with another command; both stop cleanly on
 `SIGTERM` after the current job:
@@ -513,7 +1054,7 @@ Schedule it in `routes/console.dart`, and copy `storage/backups` off the
 server (object storage, another machine):
 
 ```dart
-schedule.command('db:backup', const ['--keep=14']).dailyAt('02:00');
+schedule.command('db:backup', ['--keep=14']).dailyAt('02:00');
 ```
 
 On PostgreSQL and MySQL the command explains the native tool instead
@@ -530,16 +1071,73 @@ dart run bin/dartisan.dart up
 `down` writes `storage/framework/down` in Laravel's format, and running
 servers answer `503 {"message": "Service Unavailable"}` (with `Retry-After`
 and `Refresh` when given) within a second, without a restart. The health
-routes (`/up`, `/up/ready`) and `--except=/path` stay available. Visiting
-`/<secret>` sets a `daravel_maintenance` cookie (HMAC-signed, valid for 12
-hours, as Laravel's) that lets you use the application while it is down.
-With several servers, the file must be on storage they share, or run `down`
-on each.
+routes (`/up`, `/up/ready`) and `--except=/path` stay available; an
+`except` entry matches as in Laravel's maintenance stub, without the
+slashes around it and with `*` for any text (`--except='api/docs/*'`).
+Visiting `/<secret>` sets a `daravel_maintenance` cookie (HMAC-signed,
+valid for 12 hours, as Laravel's) that lets you use the application while
+it is down. A `retry` or `refresh` that Laravel stored as text (`"15"`, or
+an HTTP date for `retry`) is sent too; any other text is not. Laravel's
+`redirect` and `template` are not applied.
+
+`down` and `up` boot the application, in the project's root even when run
+from a directory under it, to find where maintenance mode is kept; if a
+broken deploy stops the boot, delete `storage/framework/down` by hand
+(file driver).
+
+### Several servers
+
+The file is on one machine's disk. With several servers (containers,
+autoscaled instances), keep maintenance mode in a cache store they share,
+as Laravel's `APP_MAINTENANCE_DRIVER=cache` does:
+
+```dotenv
+APP_MAINTENANCE_DRIVER=cache
+APP_MAINTENANCE_STORE=redis   # unset or empty: CACHE_STORE
+```
+
+An unset `APP_MAINTENANCE_STORE` is the default store, `CACHE_STORE`,
+where Laravel's skeleton `config/app.php` falls back to `database`.
+
+`down` on any machine then stores the same payload under Laravel's key,
+`illuminate:foundation:down`, after the store's `CACHE_PREFIX`, with no
+expiry, and every server answers 503 within a second; `up` deletes the
+key. Each server isolate reads the store at most once a second; after
+its first read it reads in the background, so requests do not wait. The
+store must be one the servers share (`redis`, `database`, a `file` store
+on shared storage): `down` and `up` refuse the `memory` and `process`
+stores, which live in the command's own process, and a boot outside
+`APP_ENV=testing` logs a warning for them. An unknown store name fails the
+boot.
+
+If the store cannot be read, a server keeps the state it read last: a
+site that is down stays down and a site that is up stays up. It logs one
+error until a read succeeds again (then a notice). A server that has
+never read the store, one that starts during an outage, answers as down
+(503) until it can: only its health routes stay open, since the
+payload's `except` and secret are not known yet. Laravel's middleware
+reads the store on every request and lets the error fail that request
+instead. `down` and `up` print `Failed to enter maintenance mode: ...`
+(or `disable`) and exit 1 when the store fails, as Laravel's commands do.
+
+A Laravel application sees the same state when both use one Redis with
+the same `REDIS_PREFIX` and `CACHE_PREFIX` (Laravel's `cache.prefix`,
+`laravel-cache-` for an `APP_NAME` of Laravel), and `REDIS_SERIALIZER=php`
+so both read the payload
+([Redis](redis.md#with-laravel-on-the-same-redis)). Do not share a
+`database` cache table and prefix with Laravel for this: Daravel reads
+Laravel's `serialize()` text there as a miss, and Laravel's `unserialize`
+fails on the JSON Daravel writes, so after a Daravel `down` every Laravel
+request fails. Keep a different `CACHE_PREFIX` for each on a shared table.
 
 ## Production checklist
 
 - `APP_ENV=production`, `APP_DEBUG=false` (boot fails otherwise unless
-  explicitly allowed), a 32-byte `APP_KEY` from a secret manager.
+  explicitly allowed), a 32-byte `APP_KEY` from a secret manager (the
+  server does not start in production without one; `migrate` and the other
+  commands that do not serve still run).
+- With an `https` `APP_URL`, `SESSION_SECURE_COOKIE=true`: otherwise a
+  production boot logs a warning and `doctor --production` fails.
 - `dart run bin/dartisan.dart doctor --production` checks configuration,
   database reachability, public `/metrics`, `QUEUE_CONNECTION=sync` and
   more; run it in the container entrypoint.
@@ -550,6 +1148,13 @@ on each.
   out what a failing check said (a host, a connection string): it goes to
   the log.
 - Run `queue:work` and `schedule:work` as separate processes.
+- Several replicas: `APP_CLUSTERED=true`, with `CACHE_STORE`,
+  `CACHE_LIMITER` and `QUEUE_UNIQUE_LOCK_STORE` on `database` or Redis
+  ([Several replicas](#several-replicas)); one instance:
+  `APP_CLUSTERED=false`.
+- Open files: a limit well above the connections the server takes at once
+  (`LimitNOFILE` under systemd, `--ulimit nofile` or `ulimits` in Docker);
+  the default of both can be 1024.
 - Logs: `LOG_STACK=json` for structured logs; secrets are redacted: values
   under `LOG_REDACT` keys (whatever their case and `-`/`_`, as `X-Api-Key`)
   in every map, list and set of the context, and in `Headers`; a value

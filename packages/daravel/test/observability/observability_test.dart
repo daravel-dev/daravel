@@ -365,8 +365,10 @@ void main() {
           'http_requests_total{method="other",route="unmatched",status="405"} 101',
         ),
       );
-      expect(text, isNot(contains('BREW')));
-      expect(text, isNot(contains('ZZZ')));
+      // The label, not the bare text: other labels carry the name of the
+      // temporary directory, whose random part was `cw2ZZZ` in one run.
+      expect(text, isNot(contains('method="BREW')));
+      expect(text, isNot(contains('method="ZZZ')));
       // The scrape itself adds its own GET /metrics series.
       expect(text.split('\n').length, lessThanOrEqualTo(before + 16));
     });

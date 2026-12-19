@@ -673,8 +673,9 @@ void main() {
               .withRedis()
               .withEnv({
                 'APP_ENV': 'testing',
+                // Not the all-zero placeholder, which HS256 refuses.
                 'APP_KEY':
-                    'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+                    'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=',
                 'DB_DATABASE': ':memory:',
                 'REDIS_URL': url,
                 'REDIS_CACHE_DB': '${server.database}',

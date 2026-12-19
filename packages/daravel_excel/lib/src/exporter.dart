@@ -110,15 +110,28 @@ Stream<List<int>> _produce(Object export, ExcelType type) async* {
     yield const [0xEF, 0xBB, 0xBF];
   }
   final buffer = StringBuffer();
+  final q = settings.enclosure;
+  final separator = '$q${settings.delimiter ?? ','}$q';
+  final doubled = '$q$q';
   await for (final row in sheetRows(sheet)) {
-    buffer.write(
-      csvLine([
-        for (final cell in row)
-          settings.escapeFormulas && cell is String
-              ? escapeCsvFormula(cell)
-              : csvText(cell),
-      ], settings),
-    );
+    // Write directly into the chunk. A separator closes the previous
+    // field and opens the next. An empty row has no fields to enclose.
+    var first = true;
+    for (final cell in row) {
+      final text = settings.escapeFormulas && cell is String
+          ? escapeCsvFormula(cell)
+          : csvText(cell);
+      buffer
+        ..write(first ? q : separator)
+        ..write(
+          q.isNotEmpty && text.contains(q) ? text.replaceAll(q, doubled) : text,
+        );
+      first = false;
+    }
+    if (!first) {
+      buffer.write(q);
+    }
+    buffer.write(settings.lineEnding);
     if (buffer.length > 64 * 1024) {
       yield utf8.encode(buffer.toString());
       buffer.clear();

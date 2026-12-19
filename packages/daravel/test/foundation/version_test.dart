@@ -3,38 +3,52 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
+import 'package:yaml/yaml.dart';
 
 /// `daravelVersion` is the single source of the release number; every
 /// workspace package carries the same version.
 void main() {
   test('every workspace pubspec matches daravelVersion', () {
     final root = p.normalize(p.join(Directory.current.path, '..', '..'));
-    for (final package in [
-      'packages/daravel',
-      'packages/daravel_lints',
-      'packages/daravel_test',
-      'packages/dartisan_cli',
-      'packages/daravel_mysql',
-      'packages/daravel_permission',
-      'packages/daravel_redis',
-      'packages/daravel_teorion',
-      'packages/daravel_livekit',
-      'packages/daravel_s3',
-      'packages/daravel_scout',
-      'packages/daravel_session',
-      'packages/daravel_sqlite',
-      'packages/daravel_postgres',
-      'apps/daravel_starter',
-      'bench',
-    ]) {
-      final pubspec = File(p.join(root, package, 'pubspec.yaml'))
-          .readAsStringSync();
-      final version = RegExp(
-        r'^version: (.+)$',
-        multiLine: true,
-      ).firstMatch(pubspec)?.group(1);
-      expect(version, daravelVersion, reason: package);
-    }
+    // The members come from the `workspace:` list of the root pubspec, the
+    // list `tool/release.dart` bumps, so a new package is covered without
+    // being added here.
+    final workspace = (loadYaml(
+      File(p.join(root, 'pubspec.yaml')).readAsStringSync(),
+    ) as YamlMap)['workspace'];
+    expect(
+      workspace,
+      isA<YamlList>(),
+      reason: 'the root pubspec.yaml has no workspace list',
+    );
+    final members = [for (final member in workspace as YamlList) '$member'];
+    // A list that is read short must not pass as "every pubspec matches".
+    expect(members, contains('packages/daravel'));
+    expect(
+      members.where((member) => member.startsWith('packages/')).length,
+      greaterThanOrEqualTo(26),
+      reason: 'workspace members under packages/: $members',
+    );
+    final versions = <String, String?>{
+      for (final member in members)
+        member: RegExp(r'^version: (.+)$', multiLine: true)
+            .firstMatch(
+              File(p.join(root, member, 'pubspec.yaml')).readAsStringSync(),
+            )
+            ?.group(1)
+            ?.trim(),
+    };
+    // Every member that differs is named at once, not only the first.
+    expect(
+      {
+        for (final MapEntry(key: member, value: version) in versions.entries)
+          if (version != daravelVersion) member: version,
+      },
+      isEmpty,
+      reason:
+          'workspace members whose pubspec version is not $daravelVersion '
+          '(member: its version, null when it has none)',
+    );
   });
 
   test('published packages carry the root LICENSE and a changelog entry', () {

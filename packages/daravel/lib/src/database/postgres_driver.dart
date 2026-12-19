@@ -6,6 +6,7 @@ import 'package:postgres/postgres.dart' as pg;
 
 import '../foundation/clock.dart';
 import '../foundation/exceptions.dart';
+import 'connection_waits.dart';
 import 'database_config.dart';
 import 'query_executor.dart';
 
@@ -100,7 +101,12 @@ final class PostgresDriver
       database: connection.database,
       username: connection.username,
       password: connection.password,
-      maxConnections: (connection.options['pool'] as int?) ?? 10,
+      maxConnections:
+          DatabaseConfig.poolSizeOption(
+            connection.options['pool'],
+            connection: name,
+          ) ??
+          10,
       sslMode: ssl.mode,
       connectTimeout:
           timeoutOption(
@@ -362,6 +368,48 @@ final class PostgresDriver
   static bool isDataException(Object error) =>
       error is pg.ServerException && (error.code?.startsWith('22') ?? false);
 
+  /// The SQLSTATE codes of class 22 that the text of a bound value raises
+  /// when PostgreSQL reads it as the type of the column it is compared with
+  /// (PostgreSQL manual, appendix A): `22P02` invalid_text_representation
+  /// (a word for a number, a uuid or a boolean), `22007`
+  /// invalid_datetime_format, `22008` datetime_field_overflow, `22009`
+  /// invalid_time_zone_displacement_value and `22015`
+  /// interval_field_overflow (a text that is no date, time or interval, or
+  /// one out of range), `22003` numeric_value_out_of_range (a number too
+  /// large for the column), `22021` character_not_in_repertoire and `22P05`
+  /// untranslatable_character (a text the database's encoding does not
+  /// hold), and `22023` invalid_parameter_value (a date or a time whose
+  /// text names a time zone the server does not know).
+  ///
+  /// The other codes of the class are errors of a query's own expressions
+  /// (`22012` division_by_zero, the SQL/JSON, array and substring codes)
+  /// or of writing a row, and are not here. An expression of the query can
+  /// raise `22003`, `22P02` and `22023` on a row too (an addition out of
+  /// range, a cast of a column's text, a function given an argument it
+  /// does not take: `22023` is the code of many functions for that); the
+  /// code does not tell the two apart.
+  static const Set<String> refusedValueCodes = {
+    '22P02',
+    '22007',
+    '22008',
+    '22009',
+    '22015',
+    '22003',
+    '22021',
+    '22P05',
+    '22023',
+  };
+
+  /// Whether [error] is PostgreSQL refusing the text of a bound value as
+  /// its column's type ([refusedValueCodes]).
+  static bool isRefusedValue(Object error) =>
+      error is pg.ServerException && refusedValueCodes.contains(error.code);
+
+  /// The SQLSTATE of [error], or null when it is not an error of the
+  /// server or carries none.
+  static String? errorCode(Object error) =>
+      error is pg.ServerException ? error.code : null;
+
   Future<void> _configure(pg.Connection connection) async {
     if (searchPath.isNotEmpty) {
       await connection.execute(searchPathStatement(searchPath));
@@ -565,8 +613,8 @@ final class PostgresDriver
     }
   }
 
-  /// Asks for the connection itself when a listener wants the wait; the
-  /// pool's own `execute` hides it.
+  /// Asks for the connection itself when a listener or the handler limit
+  /// wants the wait; the pool's own `execute` hides it.
   Future<T> _measured<T>(
     String sql,
     List<Object?> bindings,
@@ -574,22 +622,25 @@ final class PostgresDriver
   ) {
     final pool = _session;
     final probe = PoolWaitProbe.current;
-    if (probe == null) {
+    final waits = ConnectionWaits.current;
+    if (probe == null && waits == null) {
       return _acquiring(
         () => run(_PgExecutor(pool)),
         sql: sql,
         bindings: bindings,
       );
     }
+    final ended = waits?.begin(pool, maxConnections);
     final watch = Stopwatch()..start();
     return _acquiring(
       () => pool.withConnection((connection) {
-        probe.waited = watch.elapsed;
+        ended?.call(connected: true);
+        probe?.waited = watch.elapsed;
         return run(_PgExecutor(connection));
       }),
       sql: sql,
       bindings: bindings,
-    );
+    ).whenComplete(() => ended?.call(connected: false));
   }
 
   /// Runs [body] in a transaction on a pooled connection.
@@ -606,8 +657,10 @@ final class PostgresDriver
     final pool = _session;
     final probe = PoolWaitProbe.current;
     final watch = probe == null ? null : (Stopwatch()..start());
+    final ended = ConnectionWaits.current?.begin(pool, maxConnections);
     final outcome = await _acquiring(
       () => pool.withConnection((connection) async {
+        ended?.call(connected: true);
         if (probe != null) {
           probe.waited = watch!.elapsed;
         }
@@ -626,7 +679,7 @@ final class PostgresDriver
           return _TxOutcome<T>.error(error, stack);
         }
       }),
-    );
+    ).whenComplete(() => ended?.call(connected: false));
     return outcome.unwrap();
   }
 }

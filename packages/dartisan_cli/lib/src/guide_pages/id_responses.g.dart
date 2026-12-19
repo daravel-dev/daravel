@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/responses.md`.
 const String pageIdResponses =
-    r'''<!-- source: responses.md sha256:2eb86274739e -->
+    r'''<!-- source: responses.md sha256:f4926ef4da53 -->
 # Respons dan resource
 
 Handler bisa mengembalikan `Response.json(data, status: 201)`,
@@ -24,14 +24,15 @@ atau menandatangani body yang dulu dikirim endpoint Laravel.
 ```dart
 final theme = request.cookie('theme', 'light');
 return Response.json({'theme': theme})
-    .withCookie('theme', 'dark', maxAge: const Duration(days: 30))
+    .withCookie('theme', 'dark', maxAge: 30.days)
     .withoutCookie('legacy');
 ```
 
 `request.cookies` berisi semua cookie, di-decode seperti `$_COOKIE` di PHP.
 `withCookie` menambahkan header `Set-Cookie` dengan format yang dikirim
 Laravel, dengan default Laravel (`path=/`, `httponly`, `samesite=lax`);
-tanpa `maxAge`, cookie berlaku selama sesi browser. Nilai dikirim apa
+tanpa `maxAge`, cookie berlaku selama sesi browser (`30.days` adalah
+singkatan durasi Daravel, lihat [Helper](helpers.md#waktu)). Nilai dikirim apa
 adanya: middleware `EncryptCookies` dari Laravel belum punya padanan,
 sehingga cookie yang dienkripsi Laravel terbaca sebagai payload
 terenkripsinya.
@@ -92,16 +93,19 @@ final class PostResource extends JsonApiResource<Post> {
   };
 }
 
-router.get('/posts/{post}', (Request request) async {
-  return PostResource((await Post.find(request.param('post')))!);
-});
+router.get(
+  '/posts/{post}',
+  (request) async =>
+      PostResource(await Post.findOrFail(request.param<int>('post'))),
+);
 
-router.get('/posts', (Request request) async {
-  return JsonApiResource.collection<Post>(
+router.get(
+  '/posts',
+  (request) async => JsonApiResource.collection(
     await Post.query().paginate(perPage: 20),
     PostResource.new,
-  );
-});
+  ),
+);
 ```
 
 `?fields[posts]=title` mempersempit attribute, dan `?include=author,comments.user`
@@ -143,14 +147,17 @@ dikembalikan handler dikirim sebagai `text/html`:
 import 'package:daravel/html.dart';
 
 HtmlNode userCard(User user) => div(classes: 'card', [
-  h2([user.name]),                                   // di-escape
+  h2([user.name]), // di-escape
   p(classes: 'muted', [user.email]),
   if (user.isAdmin) span(classes: 'badge', ['Admin']),
 ]);
 
-router.get('/users/{id}', (request) async => document(title: 'Profile', [
-  mainEl([userCard(await User.query().findOrFail(request.param<int>('id')))]),
-]));
+router.get(
+  '/users/{id}',
+  (request) async => document(title: 'Profile', [
+    mainEl([userCard(await User.findOrFail(request.param<int>('id')))]),
+  ]),
+);
 ```
 
 Child berupa node, string (teks yang di-escape), angka, `null` (dilewati),
@@ -265,7 +272,7 @@ Element postRow(Post post) => tr(id: 'post-${post.id}', [
 void webRoutes(Router router) {
   router.get('/posts', (request) async {
     final rows = tbody(id: 'posts', [
-      for (final post in await Post.query().get()) postRow(post),
+      for (final post in await Post.all()) postRow(post),
     ]);
     // htmx asks for the rows only; a browser gets the whole page.
     if (request.isHtmx) {
@@ -286,7 +293,7 @@ void webRoutes(Router router) {
 
   // The answer is the fragment htmx swaps in: the updated row.
   router.post('/posts/{id}/publish', (request) async {
-    final post = await Post.query().findOrFail(request.param<int>('id'));
+    final post = await Post.findOrFail(request.param<int>('id'));
     await post.update({'published': true});
     return postRow(post);
   });
@@ -320,10 +327,13 @@ dan `Last-Modified` pada respons `GET`/`HEAD` yang sukses, dan menjawab
 `304 Not Modified` bila salinan di client masih terbaru:
 
 ```dart
-router.get('/catalog', catalog).middleware(const [
-  'cache.headers:public;max_age=3600;etag',
+router.get('/catalog', catalog).middleware([
+  Mw.cacheHeaders(public: true, maxAge: 3600, etag: true),
 ]);
 ```
+
+`Mw.cacheHeaders(...)` menuliskan alias
+`'cache.headers:public;max_age=3600;etag'`.
 
 Opsinya sama dengan Laravel (`public`, `private`, `max_age`, `s_maxage`,
 `must_revalidate`, `no_cache`, `no_store`, `immutable`, `etag`,
@@ -361,16 +371,22 @@ langsung dari query, tanpa membangun model: baris dibaca per halaman
 `chunk` (500) seperti `lazy()`, jadi beri `orderBy` pada query.
 
 ```dart
-r.get('/users/export', (req) => Response.streamJson(
-  DB.table('users').select(['id', 'name', 'email']).orderBy('id').lazy(),
-  wrap: 'data',
-));
+router.get(
+  '/users/export',
+  (request) => Response.streamJson(
+    DB.table('users').select(['id', 'name', 'email']).orderBy('id').lazy(),
+    wrap: 'data',
+  ),
+);
 
 // Byte yang sama, dari query builder.
-r.get('/users/export', (req) => Response.stream(
-  DB.table('users').orderBy('id').streamJson(),
-  contentType: 'application/json',
-));
+router.get(
+  '/users/export',
+  (request) => Response.stream(
+    DB.table('users').orderBy('id').streamJson(),
+    contentType: 'application/json',
+  ),
+);
 ```
 
 Streaming membatasi memori, bukan CPU: baris tetap di-decode dan di-encode
@@ -388,11 +404,11 @@ kecuali berupa string atau angka), dan `SseEvent` menetapkan nama event,
 Laravel, atau berikan `endStreamWith: null` agar tidak mengirim apa pun.
 
 ```dart
-r.get('/api/orders/{id}/status', (request) async {
+router.get('/api/orders/{id}/status', (request) {
   final id = request.param<int>('id');
   return Response.sse(
-    Stream.periodic(const Duration(seconds: 2), (_) => id)
-        .asyncMap((id) async => (await Order.find(id))?.toJson())
+    Stream<void>.periodic(2.seconds)
+        .asyncMap((_) async => (await Order.find(id))?.toJson())
         .take(30),
   );
 });
@@ -426,18 +442,22 @@ pun, dan handler berjalan di scope request, jadi `Auth.user()` bisa dipakai
 di sana:
 
 ```dart
-r.ws('/ws/rooms/{room}', (socket, request) async {
-  final room = request.param<String>('room');
-  socket.add(jsonEncode({'joined': room, 'user': await Auth.id()}));
-  socket.listen((message) => socket.add('echo: $message'));
-}).middleware(['auth:sanctum']);
+router
+    .ws('/ws/rooms/{room}', (socket, request) async {
+      final room = request.param<String>('room');
+      socket.add(jsonEncode({'joined': room, 'user': await Auth.id()}));
+      socket.listen((message) => socket.add('echo: $message'));
+    })
+    .middleware([
+      Mw.auth(['sanctum']),
+    ]);
 ```
 
 Request HTTP biasa ke path itu mendapat `426 Upgrade Required`. Saat
 shutdown, socket yang terbuka ditutup dengan `1001` (going away). Ini
 WebSocket mentah; Laravel Echo terhubung melalui
 [Broadcasting](broadcasting.md). permessage-deflate mati kecuali rute
-memintanya dengan `r.ws(path, handler, compress: true)`; client yang
+memintanya dengan `router.ws(path, handler, compress: true)`; client yang
 menawarkannya tetap terhubung tanpa kompresi. Kompresi menyimpan state
 zlib per koneksi, dan pesan terkompresi yang kecil bisa mengembang sampai
 `maxPayloadBytes` rutenya: nyalakan untuk client yang dikenal dan
@@ -459,7 +479,10 @@ itu; sesudah client menutup, ia hanya menerima akhirnya.
 Selama belum ada yang mendengarkan, server tetap membaca client dan
 menahan yang dikirimnya, berurutan, untuk pendengar yang akan datang:
 sampai 64 KiB (atau `maxPayloadBytes` rute, bila lebih kecil) ditambah
-satu pesan; sesudah itu TCP menahan client. Jadi handler yang menunggu
+satu pesan atau 64 KiB frame; sesudah itu server berhenti mengurai. Sisa
+yang terakhir dibacanya dari koneksi menunggu tanpa diurai (satu kali
+baca, yang bisa sebesar yang diizinkan penyangga terima sistem), dan TCP
+menahan client. Jadi handler yang menunggu
 `socket.done` tanpa mendengarkan, atau yang menulis dalam loop selama
 `socket.readyState == WebSocket.open`, tetap tahu client menutup atau
 pergi: 5 detik sesudahnya sesi berakhir, `socket.closeCode` berisi kode
@@ -468,8 +491,9 @@ Bila yang tertahan sudah penuh dan 5 detik belum ada yang mendengarkan,
 server sendiri mengakhiri sesi dengan `1008` dan mencatat peringatan
 beserta path-nya: handler yang tidak pernah membaca tidak bisa memegang
 sesi, apa pun yang dikirim client. Kode penutupnya bergantung pada letak
-close client saat server menahan TCP: di dalam yang sudah dibaca, kode
-client; sesudahnya, masih menunggu di TCP, `1008`. `listen` sesudah itu
+close client saat server berhenti: di dalam yang sudah diurai, kode
+client; sesudahnya (di sisa bacaan atau masih di TCP), `1008`. PING di
+sana baru dijawab setelah yang di depannya dibaca. `listen` sesudah itu
 hanya menerima akhirnya. Dengarkan bila bisa, dengan
 `socket.listen((_) {})` bila pesannya
 tidak penting.
@@ -484,7 +508,9 @@ Begitu ada yang mendengarkan, tidak ada yang dibuang: pendengar yang
 menjeda (`await for` yang lama mengerjakan tiap pesan) menerima semua pesan
 lalu close-nya saat ia membaca lagi, berapa pun lamanya; pendengar yang
 tidak pernah membaca lagi mempertahankan sesinya, seperti pembaca yang
-macet selama ini. Pesan terfragmentasi yang masih tiba saat server menahan
+macet selama ini, beserta yang tertahan untuknya (batas di atas, termasuk
+satu kali baca) sampai ia membaca lagi atau membatalkan: selama server
+menahan client, server tidak melihat client pergi. Pesan terfragmentasi yang masih tiba saat server menahan
 client (lebih dari batas di atas menunggu) tetap menjalankan
 `assembleTimeout`-nya. Sesudah handler membatalkan langganannya tetapi
 mempertahankan socket, kiriman client dibaca lalu dibuang (frame-nya tetap
@@ -492,6 +518,21 @@ diperiksa): yang dikirim handler tetap keluar seperti biasa, dan close atau
 kepergian client langsung mengakhiri sesi. Close dari client dijawab
 dengan kodenya sebelum koneksi berakhir, juga bila akhir stream-nya datang
 bersamaan.
+
+Bila server menutup socket (`close()`), pesan yang belum dibaca handler
+dibuang begitu close itu mengakhiri sesi (`done`-nya selesai), juga bila
+handler melanjutkan pembacaan sesudahnya (handler yang melanjutkan
+sebelum itu, pada giliran yang sama dengan `close()`-nya, masih
+menerimanya), dan
+`closeCode` tetap null kecuali close dari client sudah terbaca sebelumnya;
+koneksi yang berakhir sesudah itu tidak mengubahnya menjadi `1006`. Begitu
+sesi berakhir (`done`-nya selesai), apa pun caranya, tidak ada yang tetap
+ditahan untuknya, dan koneksinya dihancurkan paling lambat satu detik
+sesudahnya. Sejak server mulai menutup (`close()`, client lambat, server
+berhenti), client dibaca paling banyak 4 MiB lagi, kira-kira yang bisa
+sedang di jalan. Sesudah itu server berhenti membacanya: yang menunggu
+dikirim dan frame close tetap keluar, dan koneksinya berakhir paling lambat
+11 detik sesudah close.
 
 Apa yang menunggu dikirim di WebSocket dihitung. Client yang membaca lebih
 lambat daripada server menulis membuat `dart:io` mengantrekan setiap frame
@@ -514,8 +555,11 @@ mengantarkannya ke listener miliknya sendiri, melalui coordinator, tanpa
 Redis:
 
 ```dart
-r.ws('/ws/orders/{id}', (socket, request) =>
-    Broadcast.pipe(socket, ['orders.${request.param<int>('id')}']));
+router.ws(
+  '/ws/orders/{id}',
+  (socket, request) =>
+      Broadcast.pipe(socket, ['orders.${request.param<int>('id')}']),
+);
 
 // Di mana saja: controller, job, listener.
 await Broadcast.publish('orders.7', {'status': 'shipped'});
@@ -526,8 +570,9 @@ await Broadcast.publish('orders.7', {'status': 'shipped'});
 lain:
 
 ```dart
-r.get('/orders/{id}/events', (request) async {
-  final updates = await Broadcast.subscribe('orders.${request.param<int>('id')}');
+router.get('/orders/{id}/events', (request) async {
+  final id = request.param<int>('id');
+  final updates = await Broadcast.subscribe('orders.$id');
   return Response.sse(updates.messages);
 });
 ```

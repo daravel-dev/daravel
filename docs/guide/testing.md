@@ -49,8 +49,13 @@ and boots it. `createApp` is the one in `bootstrap/app.dart`, of type
 `TestAppFactory`. The environment is `testEnv()`:
 
 - `APP_ENV=testing`
-- `DB_CONNECTION=sqlite`
-- `DB_URL=sqlite::memory:`, a fresh database per application
+- `DB_CONNECTION=sqlite` and `DB_DATABASE=:memory:`, a fresh in-memory
+  database per application
+- `DB_URL=` (empty, so ignored): a `DB_URL` in `.env` does not reach the
+  tests
+- `SESSION_DRIVER=array` (since 1.29), sessions in memory as in Laravel's
+  `phpunit.xml`, so a test of a web route needs no `sessions` table; pass
+  `{'SESSION_DRIVER': 'database'}` to test the table itself
 
 The base path is the current directory, which `dart test` sets to the
 package root. Before:
@@ -59,7 +64,7 @@ package root. Before:
 setUp(() async {
   app = createApp(
     basePath: Directory.current.path,
-    env: <String, String>{
+    env: {
       'APP_ENV': 'testing',
       'APP_NAME': 'Starter',
       'DB_CONNECTION': 'sqlite',
@@ -84,9 +89,28 @@ tearDown(() => app.shutdown());
 
 `env` values are applied after the test environment, so they can replace
 it. Shutting the application down stays in the test, next to where it
-starts. With `refreshDatabase`, pass `testEnv()` yourself:
-`refreshDatabase(() => createApp(basePath: Directory.current.path, env:
-testEnv()))`.
+starts. `tearDown(() => app.shutdown())` stays a closure: `app` is set in
+`setUp`, and the tear-off `app.shutdown` would read it when `tearDown` is
+called, before `setUp` ran. With `refreshDatabase`, pass `testEnv()`
+yourself: `refreshDatabase(() => createApp(basePath:
+Directory.current.path, env: testEnv()))`.
+
+Since 1.29 these database settings are the ones of Laravel's
+`phpunit.xml`, and a database override selects a connection as it would
+in `.env` (until 1.28, `DB_URL=sqlite::memory:` turned every built-in
+connection, also the one named `mysql`, into SQLite in memory):
+
+| `env` | The tests run on |
+|---|---|
+| nothing about the database | SQLite in memory |
+| `{'DB_DATABASE': 'database/testing.sqlite'}` | that SQLite file |
+| `{'DB_CONNECTION': 'mysql', 'DB_HOST': 'db.test', 'DB_DATABASE': 'app_test'}` | that MySQL database (`pgsql`, `mariadb` alike) |
+| `{'DB_CONNECTION': 'mysql'}` alone | nothing: the database name stays `:memory:`, and opening the connection throws a `ConfigException` before it reaches the server `.env` names |
+| `{'DB_URL': '...'}` | the URL, applied to every built-in connection as in `.env`; `{'DB_URL': 'sqlite::memory:'}` is the behaviour of 1.28 |
+
+Other `DB_*` values a server connection reads (`DB_PORT`,
+`DB_USERNAME`, `DB_PASSWORD`) come from `.env`, `.env.testing` or the
+process environment unless `env` gives them.
 
 ## Web routes: cookies, session and CSRF
 
@@ -160,7 +184,7 @@ DARAVEL_TEST_TRANSPORT=socket dart test      # every TestClient in the suite
 ```
 
 ```dart
-final client = TestClient(app, transport: TestTransport.socket);  // one client
+final client = TestClient(app, transport: .socket); // one client
 ```
 
 The application sees the same request either way (host `localhost`, the
@@ -211,11 +235,26 @@ as matchers, so an application can prove it still speaks Laravel:
 ```dart
 import 'package:daravel_test/conformance.dart';
 
-expect(response.json, isLaravelValidationError({'email': ['The email field is required.']}));
+expect(
+  response.json,
+  isLaravelValidationError({
+    'email': ['The email field is required.'],
+  }),
+);
 expect(response.json, isLaravelErrorBody(LaravelContract.unauthenticated));
 expect(token, matches(LaravelContract.sanctumPlainTextToken));
 expect(body, isLaravelLengthAwarePaginator());
 ```
+
+`isLaravelLengthAwarePaginator()` checks a `paginate()` body as the
+application's `COMPAT_LARAVEL_VERSION` writes it: Laravel 12 and 13 give
+every link but the `...` separators a `page`, Laravel 8 to 11 do not.
+Outside an application it checks Laravel 12's. Pass the version to check
+another: `isLaravelLengthAwarePaginator(laravelCompat: 10)`. It also checks
+`from`, `to` and `last_page`, the first, last, previous and next page URLs,
+distinct page links, and which link is `active`. It expects Laravel's
+default window of three pages on each side of the current one, so a
+paginator built with another `onEachSide` does not match.
 
 New projects include `test/conformance/` and `dart_test.yaml`; run them with
 `dartisan test --conformance`.

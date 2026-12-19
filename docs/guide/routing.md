@@ -7,36 +7,53 @@ a `Response`, a resource, a model, a map or list (JSON), a string (text) or
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#routing -->
 ```dart
+// routes/api.dart
 void apiRoutes(Router router) {
-  router
-      .get('/posts', (request) async {
-        final page = await Post.query().scope('published').latest().paginate();
-        return JsonResource.collection(page, PostResource.new);
-      })
-      .name('posts.index');
+  final posts = PostController();
 
+  router.get('/posts', posts.index).name('posts.index');
   router
-      .get('/posts/{id}', (request) async {
-        final post = await Post.query().findOrFail(request.param<int>('id'));
-        return PostResource(post);
-      })
+      .get('/posts/{post}', posts.show)
       .name('posts.show')
-      .whereNumber('id');
+      .whereNumber('post');
 
   router.group((router) {
     router
-        .post('/posts', (request) async {
-          final data = request.validated();
-          final post = await Post.query().create(data.toMap());
-          return PostResource(post).withStatus(201);
-        })
+        .postValidated('/posts', const StorePostRequest(), posts.store)
         .name('posts.store')
-        .validates(const StorePostRequest())
         .returns(PostResource.schema, name: 'Post');
-  }, middleware: const ['auth', 'throttle:writes']);
+    router
+        .patchValidated('/posts/{post}', const StorePostRequest(), posts.update)
+        .name('posts.update');
+  }, middleware: [Mw.auth(), Mw.throttle('writes')]);
+}
+
+// lib/app/http/controllers/post_controller.dart
+final class PostController {
+  Future<Object?> index(Request request) async => JsonResource.collection(
+    await Post.query().scope('published').latest().paginate(),
+    PostResource.new,
+  );
+
+  Future<Object?> show(Request request) async =>
+      PostResource(await Post.findOrFail(request.param<int>('post')));
+
+  Future<Object?> store(Request request, ValidatedData data) async =>
+      PostResource(await Post.create(data.toMap())); // 201 Created
+
+  Future<Object?> update(Request request, ValidatedData data) async {
+    final post = await Post.findOrFail(request.param<int>('post'));
+    await post.update(data.toMap());
+    return PostResource(post);
+  }
 }
 ```
 <!-- /include -->
+
+As in Laravel's route files, a route names a controller action, and a
+closure is for a one-liner. `postValidated` runs the form request before
+the action and passes it the validated input; a resource of a model that
+was just created answers `201`.
 
 ### Routes outside `/api`
 
@@ -69,8 +86,8 @@ outside a request.
 - `apiResource('photos', PhotoController())` registers `index`, `store`,
   `show`, `update` (PUT and PATCH) and `destroy` as `photos/{photo}`, named
   `photos.index` and so on, exactly like Laravel.
-- `router.url('posts.show', {'id': 1})` builds URLs from names; signed URLs
-  are available for the `signed` middleware.
+- `router.url('posts.show', params: {'post': 1})` builds URLs from names;
+  signed URLs are available for the `signed` middleware.
 - `dart run bin/dartisan.dart route:list` prints the table.
 - `dart run bin/dartisan.dart names:sync` writes `lib/app/names.dart`: a URL
   builder per named route (`Routes.postsShow(post: 1)`, a missing parameter
@@ -109,9 +126,14 @@ handler runs and `dartisan openapi:generate` documents both:
 
 - `.validates(const StorePostRequest())` runs the form request
   (`authorize()` → 403, rules → 422) before the handler;
-  `.rules({'q': 'required|string'})` does the same with inline rules (query
-  input for `GET`). The handler reads the result with `request.validated()`,
-  which throws when the route declares no validation.
+  `.rules({'q': Rules.required().string()})` does the same with inline
+  rules (query input for `GET`). The handler reads the result with
+  `request.validated()`, which throws when the route declares no
+  validation.
+- `router.postValidated('/posts', const StorePostRequest(), posts.store)`
+  is `post(...)` with `.validates(...)`, and passes the validated input to
+  the handler as its second argument, typed as the request's input type
+  (`putValidated`, `patchValidated` and `deleteValidated` too).
 - `.returns(PostResource.schema, name: 'Post', shape: .paginated)` documents
   the response: `item` (`{"data": ...}`), `raw`, `collection`, `paginated`,
   `simplePaginated` or `cursorPaginated`, wrapped in Laravel's resource and
@@ -145,22 +167,29 @@ The query string is in memory from the start, so its typed readers need no
 `await`; the body is read once, asynchronously, and validated input is then
 available synchronously:
 
+<!-- include: packages/daravel/test/docs/guide_examples_test.dart#reading-input -->
 ```dart
-router.get('/posts', (request) async {
-  final page = request.queryInt('page', 1);          // ?page=2 → 2
-  final drafts = request.queryBool('drafts');        // on, 1, true, yes
-  final q = request.queryString('q');                // '' when missing
-  final tags = request.queryInput['tags'];           // ?tags[]=a&tags[]=b → [a, b]
-  ...
+router.get('/posts', (request) {
+  final page = request.queryInt('page', 1); // ?page=2 → 2
+  final drafts = request.queryBool('drafts'); // on, 1, true, yes
+  final q = request.queryString('q'); // '' when missing
+  final tags = request.queryInput['tags']; // ?tags[]=a&tags[]=b → [a, b]
+  return {'page': page, 'drafts': drafts, 'q': q, 'tags': tags};
 });
 
-router.post('/posts', (request) async {
-  final data = request.validated();                  // after .rules / .validates
-  final title = data.string('title');
-  final views = data.maybeInteger('views') ?? 0;
-  ...
-}).rules({'title': 'required|string', 'views': 'nullable|integer'});
+router
+    .post('/posts', (request) {
+      final data = request.validated(); // after .rules or .validates
+      final title = data.string('title');
+      final views = data.maybeInteger('views') ?? 0;
+      return {'title': title, 'views': views};
+    })
+    .rules({
+      'title': Rules.required().string(),
+      'views': Rules.nullable().integer(),
+    });
 ```
+<!-- /include -->
 
 `queryInt`, `queryDouble`, `queryBool` and `queryString` convert like their
 asynchronous counterparts over the whole input (`await request.integer(...)`,
@@ -171,21 +200,106 @@ input transformers such as `TrimStrings`, as Laravel's query bag does.
 
 Global middleware is configured in `bootstrap/app.dart`
 (`withMiddleware((m) => m.use([...]))`), groups with `m.group('api', [...])`,
-and routes with `.middleware(const ['auth', 'can:update,post'])`. The order
-is global → group → route, sorted by the middleware priority list.
-`.withoutMiddleware(['csrf'])` takes one off a route, as an alias, a group, a
-type or an instance, also when an outer group brought it in.
+and routes with `.middleware([Mw.auth(), Mw.can('update', ['post'])])`
+(the aliases `'auth'` and `'can:update,post'`). The order is global →
+group → route, sorted by the middleware priority list.
 
-The aliases can also be written with `Mw`, so the editor lists them and
-their parameters and a misspelled alias does not compile:
+`withRouting(web:)` routes run the `web` middleware group, as Laravel's
+`routes/web.php` does, when the application registers one by the time the
+routes are mounted (`withSession()` of `daravel_session` registers it, see
+[Sessions](sessions.md)); without one, they run no group. When
+`webMiddleware:` is not given and a web route runs a middleware of the
+group itself (it names the group or one of its middleware and does not
+leave that out with `withoutMiddleware`; for a group without middleware,
+it names the group), the application picks per route group what runs, as
+before 1.29: no web route is mounted in the group, and boot logs a notice
+(see [Upgrading to 1.29](upgrading.md)).
+`webMiddleware:` names what they run instead, and nothing is decided
+then: `const []` for nothing, `['web', 'auth']` for a list of your own.
+
+`withRouting(api:)` routes run the `api` middleware group the same way, as
+Laravel's `routes/api.php` does (`Route::middleware('api')`), when the
+application registers one (`m.group('api', [...])`); without one, they run
+no group. `apiMiddleware:` names what they run instead: `const []` for
+nothing, `['api', 'auth']` for a list of your own. The two are apart: web
+routes run neither the `api` group nor `apiMiddleware`; api routes run
+neither the `web` group nor `webMiddleware`; and the health probes,
+`/metrics`, the API reference, `then:` routes and the routes a package
+mounts itself (such as the Pulse and Horizon dashboards, the log viewer,
+payment webhooks and the Reverb dashboard) run neither group. The api
+routes keep their `apiPrefix`.
+
+A route runs each middleware once, where it first comes, as Laravel's
+`Router::uniqueMiddleware` keeps one of each: a group named again
+(`middleware: ['web']` inside the web routes), the same instance, and an
+alias with the same parameters (`'throttle:60,1'` twice) run once, while
+`'throttle:30,1'` is another middleware. Two closures are two middleware
+unless they are one object. Two rules are Daravel's own: an instance equal
+(`==`) to an earlier one of its class counts as the same (in Laravel only
+the same object does), and parameters are compared trimmed, so
+`'throttle:60, 1'` is `'throttle:60,1'` (in Laravel both run). Two aliases
+of one class are two middleware unless they hand out the same instance
+(Laravel keeps one).
+
+Where the web routes are mounted in the `web` group, it is their outermost
+middleware: with `webMiddleware: ['web']`, a middleware a group writes
+before it (`middleware: ['x', 'web']`) runs after it, where Laravel runs it
+too, unless a middleware priority orders them otherwise;
+`webMiddleware: ['x', 'web']` puts it first, unless a priority orders
+them otherwise there too. Left to decide, such a
+route names the group, so none is mounted and `x` runs first, as on 1.28,
+unless a middleware priority orders them otherwise.
+The `api` group of api routes is outermost the same way, and
+`apiMiddleware: ['x', 'api']` puts `x` first.
+
+`.withoutMiddleware(['csrf'])` leaves middleware out of a route, also what
+an outer group or a middleware group brought in. Each entry leaves out what
+it names, as in Laravel:
+
+- an alias with parameters, `'throttle:60,1'`: the middleware of that class
+  with those parameters, so `'throttle:1,1'` and `'throttle:api'` stay;
+- an alias without parameters, `'throttle'` or `'csrf'`: every middleware
+  of that class, whatever its parameters;
+- a type, `.withoutMiddleware<ThrottleMiddleware>()` or
+  `.withoutMiddleware([ThrottleMiddleware])`: every middleware of that
+  class;
+- an instance: that instance, or one of its class equal to it (`==`);
+- a group, `'web'`: what each entry of the group names.
+
+An alias names the class it builds, as in Laravel when two names map to
+one class: two aliases of one class name each other's entries
+(`'throttle.strict:2,1'` leaves out `'throttle:2,1'` when both build a
+`ThrottleMiddleware`), and a bare alias names its whole class even when it
+was registered as one configured instance (an `'auth.admin'` alias of
+`AuthenticateMiddleware(['admin'])` leaves out `'auth'` too). Parameters
+are compared as the alias gets them, split at the commas and trimmed:
+`'throttle:60, 1'` is `'throttle:60,1'` (Laravel compares the spelling),
+while `'throttle:60,1.0'` is another entry. A type names its own class, not
+the classes that extend it (in Laravel a class name names those too).
+
+A closure (`FunctionalMiddleware`) is left out by itself, and by its alias
+only when the alias hands out that same closure object: an alias whose
+factory builds a new closure on each call names none of them.
+`.withoutMiddleware<FunctionalMiddleware>()` leaves out every closure. An
+entry left out stays out, also when `.middleware([...])` adds it
+afterwards, and global middleware is not touched. An alias that builds
+nothing without parameters (`can`) is named with them (`'can:update,post'`)
+or by its type (`.withoutMiddleware<AuthorizeMiddleware>()`); named bare,
+it is refused when the routes compile. `dartisan route:list` and the
+OpenAPI document show the middleware that run on a route.
+
+`Mw` writes the aliases, so the editor lists them and their parameters
+and a misspelled alias does not compile:
 
 ```dart
-r.patch('/posts/{post}', update).middleware([
-  Mw.auth(['token']),             // 'auth:token'
-  Mw.can('update', ['post']),     // 'can:update,post'
-  Mw.throttle('writes'),          // 'throttle:writes'
-  Mw.cacheHeaders(noStore: true), // 'cache.headers:no_store'
-]);
+router
+    .patchValidated('/posts/{post}', const StorePostRequest(), posts.update)
+    .middleware([
+      Mw.auth(['token']), // 'auth:token'
+      Mw.can('update', ['post']), // 'can:update,post'
+      Mw.throttle('writes'), // 'throttle:writes'
+      Mw.cacheHeaders(noStore: true), // 'cache.headers:no_store'
+    ]);
 ```
 
 Each token is the alias string itself, so tokens and strings mix in one
@@ -201,7 +315,7 @@ instead, as in Laravel.
 ## Rate limiting
 
 Named limiters are defined in `withRateLimits` and applied with
-`throttle:<name>`:
+`Mw.throttle('<name>')` (`throttle:<name>`):
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#rate-limit -->
 ```dart
@@ -256,17 +370,29 @@ limiter.define(
 middleware, and `ProcessRateLimitStore(failClosed: true)` for the whole
 store.
 
+A key often holds what the client sent (`Limit.by('$email|${request.ip}')`),
+so its length is the client's choice, and the limiter never stores it as it
+is: a store counts under the key's SHA-1, 40 characters
+(`RateLimiter.storeKey`). Laravel's `ThrottleRequests` hashes the keys of
+the middleware only; here `RateLimiter` hashes the key in every method, so
+a call with the key the middleware counts (the limiter's name, a colon and
+the `Limit.by` value) reads and clears the same counter:
+`limiter.clear('login:$email|${request.ip}')` after a successful login, or
+`limiter.attempts(...)`. Since 1.28.0 counters are stored under the hash:
+those counted before the upgrade are not read again, and every limit starts
+over once.
+
 ## Subdomains
 
 A group or a route can answer on one host only:
 
 ```dart
-router.group((r) {
-  r.get('/', dashboard);
+router.group((router) {
+  router.get('/', dashboard);
 }, domain: 'admin.example.com');
 
-router.group((r) {
-  r.get('/exams/{exam}', show).scopeBindings();
+router.group((router) {
+  router.get('/exams/{exam}', show).scopeBindings();
 }, domain: '{tenant:slug}.example.com');
 
 router.get('/health', health).domain('api.example.com');
@@ -278,6 +404,55 @@ first, and the host is matched without its port or case. `router.url()` answers
 an absolute URL on that host, with the scheme of the base URL. Behind a proxy,
 `TrustProxies` decides which host counts.
 
+## Signed URLs
+
+```dart
+router.get('/unsubscribe/{user}', unsubscribe)
+    .name('unsubscribe')
+    .middleware(['signed']);
+
+final link = router.signedUrl(
+  'unsubscribe',
+  params: {'user': 1},
+  expires: const Duration(days: 7),
+);
+```
+
+`router.signedUrl` adds `signature` (and `expires`, with `expires:`) to the
+route's URL, absolute unless `absolute: false`. The `signed` middleware
+answers `403` to a URL whose signature is missing or wrong, or whose time
+has passed. The signature is an HMAC-SHA256 of the path and query string,
+which is what Laravel signs for a relative URL
+(`URL::signedRoute(..., absolute: false)`), and its key is `APP_KEY` as
+written, `base64:` prefix included, as in Laravel. So a Laravel application
+with the same `APP_KEY` accepts these URLs on routes with its
+`signed:relative` middleware, and Daravel accepts the relative URLs that
+Laravel signs. Laravel's default, absolute signatures cover the scheme and
+host and do not verify here; nor does a URL of a route with a domain, whose
+host Daravel signs in a form of its own.
+
+After a key rotation, a URL signed with a key of `APP_PREVIOUS_KEYS` still
+verifies while that key is listed (and until the URL expires, if it has an
+expiry); new URLs are signed with `APP_KEY`. Listing an old key there
+revives the URLs signed with it, and removing it revokes them. A previous
+key counts only when it is `base64:` with 32 bytes, as `APP_KEY` must be,
+or 32 bytes as written, as Laravel accepts, and when at least 16 of those
+bytes remain once its trailing zero bytes are removed: HMAC pads a key with
+zero bytes, so an all-zero placeholder is the empty key, which anybody has.
+Any other non-blank entry is skipped, and boot logs a warning that names its
+position in the list, not its value; a blank entry is skipped silently.
+An `APP_KEY` that is all zero bytes verifies no signed URL, not even the
+ones the application signs, and boot logs a warning.
+
+Daravel 1.28 and earlier keyed the HMAC with the bytes a `base64:` key
+decodes to. Those URLs still verify, under `APP_KEY` and under each
+previous key. `SIGNED_URL_DECODED_KEY=true` signs new URLs in that older
+form, for as long as a server on 1.28 or earlier must accept them (during
+a rolling deploy, or to keep a rollback possible); Laravel does not accept
+them. Accepting the decoded form is what keeps URLs signed by 1.28 and
+earlier working; as a change in what verifies, it would only be removed in
+a major version.
+
 ## Route model binding
 
 Bind a parameter to a model, explicitly, because a Dart handler has no
@@ -288,7 +463,7 @@ router.bindModel('author', Author.definition);
 router.bindModel('post', Post.definition);
 
 router.get('/posts/{post}', (request) => request.binding<Post>('post'));
-router.get('/blog/{post:slug}', show);                  // by another column
+router.get('/blog/{post:slug}', show); // by another column
 router.get('/authors/{author}/posts/{post}', show).scopeBindings();
 ```
 

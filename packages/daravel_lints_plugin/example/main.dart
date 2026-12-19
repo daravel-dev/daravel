@@ -4,7 +4,7 @@
 //
 //   plugins:
 //     daravel_lints_plugin:
-//       version: ^1.27.0
+//       version: ^1.28.0
 //       diagnostics:
 //         prefer_sql_identifier: true   # an opt-in rule
 //
@@ -22,4 +22,7 @@ void main() {
   for (final rule in plugin.lints) {
     print('  ${rule.name}: ${rule.description}');
   }
+  // Registered beside them: it reads the models of each file's package.
+  final columns = DaravelAnalysisRule.stringColumnName();
+  print('  ${columns.name}: ${columns.description}');
 }

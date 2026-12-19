@@ -22,14 +22,15 @@ the body a Laravel endpoint used to send.
 ```dart
 final theme = request.cookie('theme', 'light');
 return Response.json({'theme': theme})
-    .withCookie('theme', 'dark', maxAge: const Duration(days: 30))
+    .withCookie('theme', 'dark', maxAge: 30.days)
     .withoutCookie('legacy');
 ```
 
 `request.cookies` holds every cookie, decoded like PHP's `$_COOKIE`.
 `withCookie` adds a `Set-Cookie` header in the format Laravel sends, with
 Laravel's defaults (`path=/`, `httponly`, `samesite=lax`); without
-`maxAge` the cookie lasts for the browser session. Values are sent as
+`maxAge` the cookie lasts for the browser session (`30.days` is Daravel's
+duration shorthand, see [Helpers](helpers.md#time)). Values are sent as
 given: Laravel's `EncryptCookies` middleware has no counterpart yet, so a
 cookie Laravel encrypted reads as its encrypted payload.
 
@@ -88,16 +89,19 @@ final class PostResource extends JsonApiResource<Post> {
   };
 }
 
-router.get('/posts/{post}', (Request request) async {
-  return PostResource((await Post.find(request.param('post')))!);
-});
+router.get(
+  '/posts/{post}',
+  (request) async =>
+      PostResource(await Post.findOrFail(request.param<int>('post'))),
+);
 
-router.get('/posts', (Request request) async {
-  return JsonApiResource.collection<Post>(
+router.get(
+  '/posts',
+  (request) async => JsonApiResource.collection(
     await Post.query().paginate(perPage: 20),
     PostResource.new,
-  );
-});
+  ),
+);
 ```
 
 `?fields[posts]=title` narrows the attributes, and `?include=author,comments.user`
@@ -138,14 +142,17 @@ from a handler is sent as `text/html`:
 import 'package:daravel/html.dart';
 
 HtmlNode userCard(User user) => div(classes: 'card', [
-  h2([user.name]),                                   // escaped
+  h2([user.name]), // escaped
   p(classes: 'muted', [user.email]),
   if (user.isAdmin) span(classes: 'badge', ['Admin']),
 ]);
 
-router.get('/users/{id}', (request) async => document(title: 'Profile', [
-  mainEl([userCard(await User.query().findOrFail(request.param<int>('id')))]),
-]));
+router.get(
+  '/users/{id}',
+  (request) async => document(title: 'Profile', [
+    mainEl([userCard(await User.findOrFail(request.param<int>('id')))]),
+  ]),
+);
 ```
 
 Children are nodes, strings (escaped text), numbers, `null` (skipped) and
@@ -254,7 +261,7 @@ Element postRow(Post post) => tr(id: 'post-${post.id}', [
 void webRoutes(Router router) {
   router.get('/posts', (request) async {
     final rows = tbody(id: 'posts', [
-      for (final post in await Post.query().get()) postRow(post),
+      for (final post in await Post.all()) postRow(post),
     ]);
     // htmx asks for the rows only; a browser gets the whole page.
     if (request.isHtmx) {
@@ -275,7 +282,7 @@ void webRoutes(Router router) {
 
   // The answer is the fragment htmx swaps in: the updated row.
   router.post('/posts/{id}/publish', (request) async {
-    final post = await Post.query().findOrFail(request.param<int>('id'));
+    final post = await Post.findOrFail(request.param<int>('id'));
     await post.update({'published': true});
     return postRow(post);
   });
@@ -308,10 +315,13 @@ Laravel's `cache.headers` middleware sets `Cache-Control`, `ETag` and
 `304 Not Modified` when the client's copy is current:
 
 ```dart
-router.get('/catalog', catalog).middleware(const [
-  'cache.headers:public;max_age=3600;etag',
+router.get('/catalog', catalog).middleware([
+  Mw.cacheHeaders(public: true, maxAge: 3600, etag: true),
 ]);
 ```
+
+`Mw.cacheHeaders(...)` writes the alias
+`'cache.headers:public;max_age=3600;etag'`.
 
 The options are Laravel's (`public`, `private`, `max_age`, `s_maxage`,
 `must_revalidate`, `no_cache`, `no_store`, `immutable`, `etag`,
@@ -347,16 +357,22 @@ building models: it reads the rows in pages of `chunk` (500) like `lazy()`,
 so order the query.
 
 ```dart
-r.get('/users/export', (req) => Response.streamJson(
-  DB.table('users').select(['id', 'name', 'email']).orderBy('id').lazy(),
-  wrap: 'data',
-));
+router.get(
+  '/users/export',
+  (request) => Response.streamJson(
+    DB.table('users').select(['id', 'name', 'email']).orderBy('id').lazy(),
+    wrap: 'data',
+  ),
+);
 
 // The same bytes, from the query builder.
-r.get('/users/export', (req) => Response.stream(
-  DB.table('users').orderBy('id').streamJson(),
-  contentType: 'application/json',
-));
+router.get(
+  '/users/export',
+  (request) => Response.stream(
+    DB.table('users').orderBy('id').streamJson(),
+    contentType: 'application/json',
+  ),
+);
 ```
 
 Streaming bounds memory, not CPU: the rows are still decoded and encoded
@@ -374,11 +390,11 @@ name, `id` and `retry`. When the stream ends, `</stream>` is sent as Laravel
 does, or pass `endStreamWith: null` to send nothing.
 
 ```dart
-r.get('/api/orders/{id}/status', (request) async {
+router.get('/api/orders/{id}/status', (request) {
   final id = request.param<int>('id');
   return Response.sse(
-    Stream.periodic(const Duration(seconds: 2), (_) => id)
-        .asyncMap((id) async => (await Order.find(id))?.toJson())
+    Stream<void>.periodic(2.seconds)
+        .asyncMap((_) async => (await Order.find(id))?.toJson())
         .take(30),
   );
 });
@@ -411,18 +427,22 @@ any route, and the handler runs in the request's scope, so `Auth.user()`
 works there:
 
 ```dart
-r.ws('/ws/rooms/{room}', (socket, request) async {
-  final room = request.param<String>('room');
-  socket.add(jsonEncode({'joined': room, 'user': await Auth.id()}));
-  socket.listen((message) => socket.add('echo: $message'));
-}).middleware(['auth:sanctum']);
+router
+    .ws('/ws/rooms/{room}', (socket, request) async {
+      final room = request.param<String>('room');
+      socket.add(jsonEncode({'joined': room, 'user': await Auth.id()}));
+      socket.listen((message) => socket.add('echo: $message'));
+    })
+    .middleware([
+      Mw.auth(['sanctum']),
+    ]);
 ```
 
 A plain HTTP request to that path gets `426 Upgrade Required`. On shutdown
 open sockets are closed with `1001` (going away). This is a raw WebSocket;
 Laravel Echo connects through [Broadcasting](broadcasting.md).
 permessage-deflate is off unless a route asks for it with
-`r.ws(path, handler, compress: true)`; clients that offer it connect
+`router.ws(path, handler, compress: true)`; clients that offer it connect
 uncompressed otherwise. Compression keeps zlib state per connection, and
 a small compressed message can inflate to its route's `maxPayloadBytes`:
 turn it on for known clients sending large, repetitive text, not for
@@ -442,8 +462,11 @@ arrives from then on; after the client closed, it gets just the end.
 
 While nothing listens, the server goes on reading the client and holds
 what it sends, in order, for the listener to come: up to 64 KiB (or the
-route's `maxPayloadBytes`, if smaller) plus one message, after which TCP
-holds the client back. So a handler that waits on `socket.done` without
+route's `maxPayloadBytes`, if smaller) plus one message or 64 KiB of
+frames, after which it stops parsing. The rest of what it last read from
+the connection waits unparsed (one read, which can be as large as the
+system's receive buffer lets it be), and TCP holds the client back. So a
+handler that waits on `socket.done` without
 listening, or writes in a loop while `socket.readyState ==
 WebSocket.open`, still learns that the client closed or went away: 5 s
 after it did, the session ends, `socket.closeCode` is the client's code
@@ -452,8 +475,9 @@ what is held is full and nothing has listened for 5 s, the server ends
 the session itself with `1008` and logs a warning with the path: a
 handler that never reads cannot keep a session, whatever the client
 sends. Which code it ends with depends on where the client's close was
-when the server held TCP back: within what it had read, the client's
-code; after it, still waiting in TCP, `1008`. A `listen` after that gets
+when the server stopped: within what it had parsed, the client's code;
+after it (in the rest of the read or still in TCP), `1008`. A PING there
+is answered only once what comes before it is read. A `listen` after that gets
 just the end. Listen when you can, with
 `socket.listen((_) {})` when the messages do not matter.
 
@@ -466,7 +490,10 @@ a close reason that is not UTF-8 with `1007`.
 Once something listens, nothing is dropped: a listener that pauses (an
 `await for` that takes its time over each message) gets every message
 and then the close when it reads on, however long it took; one that never
-reads on keeps its session, as a stalled reader always did. A fragmented
+reads on keeps its session, as a stalled reader always did, and what is
+held for it (the bound above, one read included) until it reads on or
+cancels: while the server holds the client back it does not see the
+client go away. A fragmented
 message that is still arriving while the server holds the client back
 (more than the bound above waiting) keeps its `assembleTimeout` running.
 After a handler cancels its subscription and keeps the socket, what the
@@ -474,6 +501,19 @@ client sends is read and dropped (its frames still checked): what the
 handler sends goes out as before, and the client's close or its going
 away ends the session at once. A client's close is answered with its code
 before the connection ends, also when its end of stream comes with it.
+
+When the server closes the socket (`close()`), messages the handler has
+not read yet are dropped once the close ended the session (its `done`
+completed), even if the handler resumes after (one that resumes before,
+in the same turn as its `close()`, still gets them), and `closeCode` stays
+null unless the client's own close was read before; the connection ending
+afterwards does not make it `1006`. Once a session has ended (its `done`
+completed), however it ended, nothing it held stays held, and its
+connection is destroyed at the latest one second after. From the moment the
+server starts closing (`close()`, a slow client, a shutdown) a client is
+read for at most 4 MiB more, about what can be in flight. Past that the
+server stops reading it: what waits to be sent and the close frame still
+go out, and the connection ends at most 11 seconds after the close.
 
 What waits to be sent on a WebSocket is counted. A client that reads more
 slowly than the server writes made `dart:io` queue every frame in memory;
@@ -495,8 +535,11 @@ publishes to a channel and every isolate delivers to its own listeners,
 through the coordinator, without Redis:
 
 ```dart
-r.ws('/ws/orders/{id}', (socket, request) =>
-    Broadcast.pipe(socket, ['orders.${request.param<int>('id')}']));
+router.ws(
+  '/ws/orders/{id}',
+  (socket, request) =>
+      Broadcast.pipe(socket, ['orders.${request.param<int>('id')}']),
+);
 
 // Anywhere: a controller, a job, a listener.
 await Broadcast.publish('orders.7', {'status': 'shipped'});
@@ -506,8 +549,9 @@ await Broadcast.publish('orders.7', {'status': 'shipped'});
 the messages as a stream, for SSE or anything else:
 
 ```dart
-r.get('/orders/{id}/events', (request) async {
-  final updates = await Broadcast.subscribe('orders.${request.param<int>('id')}');
+router.get('/orders/{id}/events', (request) async {
+  final id = request.param<int>('id');
+  final updates = await Broadcast.subscribe('orders.$id');
   return Response.sse(updates.messages);
 });
 ```

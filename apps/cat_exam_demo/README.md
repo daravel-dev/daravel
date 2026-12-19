@@ -21,7 +21,7 @@ Indonesian.
 
 ## Requirements
 
-- The Dart SDK 3.13 or newer: `dart --version`. The repository pins the
+- The Dart SDK 3.14 or newer: `dart --version`. The repository pins the
   version in `.fvmrc`; with [fvm](https://fvm.app), put `fvm` before every
   `dart` command below.
 - Git and a browser. SQLite needs no installation: the `sqlite3` package
@@ -58,9 +58,9 @@ Open <http://127.0.0.1:8000> and pick a demo candidate:
 
 | Candidate | NIK | Exam number | Try |
 | :-- | :-- | :-- | :-- |
-| Budi Santoso | `3201011203950001` | `TKA-2026-001` | The whole exam: answer, mark as doubtful, finish, see the score |
-| Siti Rahmawati | `3201015508960002` | `TKA-2026-002` | A second candidate, to see the ranking |
-| Ahmad Fauzi | `3201012211940003` | `TKA-2026-003` | The device lock: sign in here, then in another browser (or a private window) and get the conflict screen; **Reset the device lock** plays the proctor |
+| Budi Santoso | `9900000000000001` | `TKA-2026-001` | The whole exam: answer, mark as doubtful, finish, see the score |
+| Siti Rahmawati | `9900000000000002` | `TKA-2026-002` | A second candidate, to see the ranking |
+| Ahmad Fauzi | `9900000000000003` | `TKA-2026-003` | The device lock: sign in here, then in another browser (or a private window) and get the conflict screen; **Reset the device lock** plays the proctor |
 
 Refresh the page during the exam: the session resumes with the answers and
 the time left. **EN | ID** in the header switches the language; the API
@@ -71,7 +71,7 @@ The same flow from a terminal:
 ```bash
 curl -s -X POST http://127.0.0.1:8000/api/exam/verify \
   -H 'Content-Type: application/json' \
-  -d '{"nik": "3201011203950001", "exam_number": "TKA-2026-001", "device_id": "pc-1"}'
+  -d '{"nik": "9900000000000001", "exam_number": "TKA-2026-001", "device_id": "pc-1"}'
 # {"status": "created", "token": "cat_...", ...}
 
 curl -s http://127.0.0.1:8000/api/exam/questions -H 'Authorization: Bearer cat_...'
@@ -102,7 +102,7 @@ dart test                                 # in apps/cat_exam_demo
 timer, 50 parallel answer saves, scoring and tie-breaking, edge cases, and
 both languages.
 
-## Build a native binary
+## Build a native bundle
 
 ```bash
 dart build cli -t bin/server.dart -o build/cat_server
@@ -113,7 +113,7 @@ build/cat_server/bundle/bin/server        # .exe on Windows; needs .env beside i
 
 | Symptom | Cause and fix |
 | :-- | :-- |
-| `pub get` rejects the SDK constraint | The Dart SDK is older than 3.13: upgrade it, or use `fvm dart` |
+| `pub get` rejects the SDK constraint | The Dart SDK is older than 3.14: upgrade it, or use `fvm dart` |
 | `Address already in use` | Another program has port 8000: set `APP_PORT` in `.env` |
 | `APP_KEY is not set` | `.env` has no key: run `key:generate` |
 | `no such table: candidates` | The database is not migrated: run `migrate --seed` |

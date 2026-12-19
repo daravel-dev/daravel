@@ -30,6 +30,16 @@ abstract final class SqlTokens {
     'REGEXP',
   };
 
+  /// The operators of a case-sensitive `whereLike` that only a grammar
+  /// writes (MySQL's `LIKE BINARY`, SQLite's `GLOB`): accepted where a
+  /// condition is compiled, not from a caller's `where`.
+  static const Set<String> caseSensitiveLikeOperators = {
+    'LIKE BINARY',
+    'NOT LIKE BINARY',
+    'GLOB',
+    'NOT GLOB',
+  };
+
   /// Whether [value] is one of [operators], case-insensitively.
   static bool isOperator(String value) =>
       operators.contains(value.toUpperCase());
@@ -42,6 +52,14 @@ abstract final class SqlTokens {
       throw ArgumentError.value(value, 'operator', 'Unsupported SQL operator');
     }
     return upper == '!=' ? '<>' : upper;
+  }
+
+  /// [operator] for a condition being compiled: one of [operators] or of
+  /// [caseSensitiveLikeOperators]; anything else throws an
+  /// [ArgumentError].
+  static String compiledOperator(String value) {
+    final upper = value.toUpperCase();
+    return caseSensitiveLikeOperators.contains(upper) ? upper : operator(value);
   }
 
   /// `AND` or `OR` for [value] in any case; anything else throws an

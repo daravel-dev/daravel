@@ -429,6 +429,49 @@ Future<void> f(Request request, String sort, String col) async {
       expect(issues.first.message, contains('SqlIdentifier'));
     });
 
+    test('reports computed column names in the or* forms (#542)', () {
+      const source = r'''
+Future<void> f(String col) async {
+  final q = DB.table('users');
+  q.orWhereNotNull(col);
+  q.orWhereNotIn(col, [1]);
+  q.orWhereBetween(col, 1, 2);
+  q.orWhereNotBetween(col, 1, 2);
+  q.orWhereColumn('a', '=', col);
+  q.orWhereColumn(col, '=', 'a');
+  q.orWhereLike(col, 'x%');
+  q.orWhereDate(col, '2026-01-01');
+  q.orWhereYear(col, 2026);
+  q.orWhereMonth(col, 1);
+  q.orWhereDay(col, 1);
+  q.orWhereJsonContains(col, 'x');
+  q.orWhereJsonLength(col, 1);
+  q.orWhereAny([col], '=', 1);
+  q.orWhereAll([col], '=', 1);
+  q.orWhereNone([col], '=', 1);
+}
+''';
+      final issues = lintSource(source, 'lib/app/a.dart', rules: rule);
+      expect(
+        [for (final i in issues) i.line],
+        [for (var line = 3; line <= 18; line++) line],
+      );
+    });
+
+    test('reports computed column names of every whereLike form', () {
+      const source = r'''
+Future<void> f(String col) async {
+  await DB.table('users').whereLike(col, 'a%').get();
+  await DB.table('users').orWhereLike(col, 'a%').get();
+  await User.query().whereNotLike(col, 'a%').get();
+  await User.query().orWhereNotLike(col, 'a%').get();
+  await DB.table('users').whereNotLike('name', 'a%').get();
+}
+''';
+      final issues = lintSource(source, 'lib/app/a.dart', rules: rule);
+      expect([for (final i in issues) i.line], [2, 3, 4, 5]);
+    });
+
     test('accepts literals, constants, SqlIdentifier and whitelists', () {
       const source = r'''
 const sortColumn = 'name';
@@ -475,6 +518,53 @@ Future<void> f(String sort) async {
 ''';
       final issues = lintSource(source, 'lib/app/a.dart', rules: rule);
       expect([for (final i in issues) i.line], [9]);
+    });
+
+    // whereIn, whereNull and the like take a String, so a typed column is
+    // passed as its name: the same compile-time checked column (#707).
+    test('accepts the name of a typed column (#707)', () {
+      const source = r'''
+Future<void> f(List<int> ids) async {
+  await Post.query()
+      .whereIn(Post.cols.userId.name, ids)
+      .whereNotIn(Post.cols.userId.name, ids)
+      .orWhereIn(Post.cols.userId.name, ids)
+      .whereNull(Post.cols.deletedAt.name)
+      .whereNotNull(Post.cols.publishedAt.name)
+      .orWhereNull(Post.cols.deletedAt.name)
+      .whereIn((Post.cols.userId.name), ids)
+      .whereIn(Post.cols.name.name, ['a'])
+      .get();
+}
+''';
+      expect(lintSource(source, 'lib/app/a.dart', rules: rule), isEmpty);
+    });
+
+    test('accepts the name of a typed column inside the model (#707)', () {
+      const source = r'''
+final class Post extends Model {
+  static ModelQuery<Post> byAuthors(List<int> ids) =>
+      query().whereIn(cols.userId.name, ids).whereNull(cols.deletedAt.name);
+}
+''';
+      expect(
+        lintSource(source, 'lib/app/models/post.dart', rules: rule),
+        isEmpty,
+      );
+    });
+
+    test('still reports a name that is not a typed column (#707)', () {
+      const source = r'''
+Future<void> f(Field field, Author author, List<int> ids) async {
+  await Post.query().whereIn(field.name, ids).get();
+  await Post.query().whereNull(author.profile.name).get();
+  await Post.query().whereIn(Post.cols.userId.label, ids).get();
+  await Post.query().whereIn(Post.columns.userId.name, ids).get();
+  await Post.query().whereIn(author.name.name, ids).get();
+}
+''';
+      final issues = lintSource(source, 'lib/app/a.dart', rules: rule);
+      expect([for (final i in issues) i.line], [2, 3, 4, 5, 6]);
     });
 
     // The `where` static make:model writes forwards its argument; the
@@ -660,6 +750,11 @@ final v = Validator({}, {'age': 'integer|min:18'});
       expect(
         ruleChainSource('nullable|unique:users,email'),
         "Rules.nullable().unique('users', 'email')",
+      );
+      expect(ruleChainSource('boolean:strict'), 'Rules.boolean(strict: true)');
+      expect(
+        ruleChainSource('required|bool: strict'),
+        'Rules.required().boolean(strict: true)',
       );
       expect(ruleChainSource('regex:/a/'), isNull);
       expect(ruleChainSource(''), isNull);

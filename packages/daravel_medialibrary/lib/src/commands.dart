@@ -60,6 +60,7 @@ final class MediaRegenerateCommand extends DaravelCommand {
           only: list('only'),
           onlyMissing: results['only-missing'] as bool,
           now: true,
+          urgent: false,
         );
         done++;
       } on Object catch (error) {

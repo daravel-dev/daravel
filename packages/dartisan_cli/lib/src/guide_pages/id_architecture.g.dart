@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/architecture.md`.
 const String pageIdArchitecture =
-    r'''<!-- source: architecture.md sha256:8dec452119d7 -->
+    r'''<!-- source: architecture.md sha256:efb088bd95d9 -->
 # Arsitektur
 
 Daravel mempertahankan konsep Laravel dan mengubah mekanisme yang tidak bisa
@@ -31,6 +31,7 @@ Laravel, dan exception dirender sebagai body error JSON dari Laravel.
 job, atau command), atau factory transient. Service provider punya dua fase
 seperti di Laravel:
 
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#architecture-provider -->
 ```dart
 final class BillingServiceProvider extends ServiceProvider {
   const BillingServiceProvider();
@@ -42,10 +43,11 @@ final class BillingServiceProvider extends ServiceProvider {
 
   @override
   Future<void> boot(Container container) async {
-    // Semua provider sudah register; resolve aman dilakukan di sini.
+    // Every provider has registered; resolving is safe here.
   }
 }
 ```
+<!-- /include -->
 
 `DeferredServiceProvider` mendaftarkan binding-nya saat salah satu tipenya
 pertama kali di-resolve.
@@ -55,19 +57,27 @@ container (`c()`) me-resolve tipe apa pun yang dibutuhkan argumennya,
 sehingga factory tidak perlu menyebut tipe, dan `inject()` (`resolve()`
 dari Laravel) melakukan hal yang sama di kode aplikasi:
 
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#architecture-bindings -->
 ```dart
-Application.configure(basePath: '.')
-    .withBindings((c) {
-      c.singleton((c) => StripeGateway(c()));          // c() → Env
-      c.singleton((c) => OrderService(c(), c()));      // → StripeGateway, Logger
-      c.scoped((c) => RequestAudit(c()));              // → request ini
-    });
+// bootstrap/app.dart
+.withBindings((c) {
+  c.singleton((c) => StripeGateway(c())); // c() → Env
+  c.singleton((c) => OrderService(c(), c())); // → StripeGateway, Logger
+  c.scoped((c) => RequestAudit(c())); // → this request
+})
+```
+<!-- /include -->
 
+Dan di kode aplikasi:
+
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#architecture-inject -->
+```dart
 final class OrderController {
   OrderController({OrderService? orders}) : orders = orders ?? inject();
-  final OrderService orders;                           // sebuah fake di unit test
+  final OrderService orders; // a fake in unit tests
 }
 ```
+<!-- /include -->
 
 `withBindings` berjalan setelah binding milik framework, sehingga bisa
 menggantinya, dan sebelum provider register, sehingga provider bisa memakai
@@ -123,11 +133,25 @@ berulang), dan saat `SIGTERM` membiarkan request yang sedang berjalan
 selesai dalam `SHUTDOWN_TIMEOUT`.
 
 Isolate tidak berbagi memori, jadi state yang harus berlaku untuk seluruh
-proses berada di isolate coordinator: rate limit (`throttle:60,1` berarti 60
-per menit untuk seluruh server, bukan per worker), penyimpanan cache
-`process`, atomic lock, dan metrik yang digabung. Setiap store
+proses dijaga oleh coordinator di main isolate milik supervisor, dan worker
+mengiriminya pesan: rate limit (`throttle:60,1` berarti 60 per menit untuk
+seluruh server, bukan per worker), penyimpanan cache `process`, atomic
+lock, dan metrik yang digabung. Setiap store
 mendeklarasikan scope-nya (`isolate`, `process`, atau `cluster`); rate
 limiting gagal terbuka, lock gagal tertutup.
+
+State itu milik satu proses. `StateScope.process` cocok untuk satu server
+atau container yang diskalakan dengan `APP_ISOLATES=N`: setiap worker
+berbagi rate limit serta lock dan nilai di cache store `process`, tanpa
+Redis (store `memory`, `CACHE_STORE` bawaan, dimiliki tiap worker sendiri).
+Beberapa container atau server (Kubernetes, Cloud Run) masing-masing punya
+coordinator sendiri, sehingga limit 60 menjadi 60 per replika dan sebuah
+lock hanya berlaku di salah satunya. Di sana state harus ber-scope
+`cluster`: arahkan `CACHE_STORE`, `CACHE_LIMITER`, dan
+`QUEUE_UNIQUE_LOCK_STORE` ke `database`, atau ke `redis` dengan
+`daravel_redis`. Beberapa proses di satu server (`APP_PROCESSES` di atas 1)
+juga replika, dan server menolak menjalankannya sampai ketiganya dipakai
+bersama (lihat [Deployment](deployment.md#beberapa-proses)).
 
 ## Waktu
 

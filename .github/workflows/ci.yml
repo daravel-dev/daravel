@@ -18,6 +18,13 @@ concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Every job only reads: actions/checkout fetches the repository, and
+# setup-node can read Node's public version list. The cache and artifact
+# actions use the runner's own Actions token, which these permissions do
+# not limit; no step writes anything through the GitHub API.
+permissions:
+  contents: read
+
 jobs:
   test:
     name: ${{ matrix.os }} / Dart ${{ matrix.sdk }}
@@ -25,15 +32,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # macOS is the job below (test-macos), which shares these steps.
+        os: [ubuntu-latest, windows-latest]
         sdk: [stable]
         include:
           - os: ubuntu-latest
-            sdk: "3.13.0"
+            sdk: "3.14.0"
+    env:
+      # The shared steps read the SDK from here, not from matrix.sdk:
+      # test-macos below has no matrix.
+      DARAVEL_CI_SDK: ${{ matrix.sdk }}
     defaults:
       run:
         shell: bash
-    steps:
+    steps: &test-steps
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           # The Changelog step compares a pull request with its base.
@@ -41,10 +53,17 @@ jobs:
 
       - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1
         with:
-          sdk: ${{ matrix.sdk }}
+          sdk: ${{ env.DARAVEL_CI_SDK }}
 
       - name: Resolve workspace
         run: dart pub get
+
+      # The build hook of package:sqlite3 downloads SQLite and fails the
+      # step when that download fails: once here, with a retry, and from
+      # the Actions cache when a run before kept it. The steps after use
+      # the same file (every job that runs Dart code of the workspace).
+      - name: SQLite library of package:sqlite3 (kept between runs, one retry)
+        uses: ./.github/actions/sqlite3-prebuilt
 
       - name: Format
         run: dart format --output=none --set-exit-if-changed .
@@ -53,18 +72,32 @@ jobs:
         run: dart analyze --fatal-infos
 
       # Blueprint #142 F2: the guide pages, one generated file each, say
-      # every text exactly.
+      # every text exactly. The include blocks are refreshed where
+      # generate.dart looks (the guide and the READMEs), and only there.
       - name: Docs up to date (parity table, compiled examples, guide pages)
         run: |
           dart run tool/docs/guide_pages_selftest.dart
+          dart run tool/docs/includes_selftest.dart
           dart run tool/docs/generate.dart --check
 
-      # Also: every `uses:` of publish.yml, release.yml and ci.yml pinned to
-      # a commit SHA, and no cycle in the publish jobs' needs.
+      # The generated files match their generators: a case added to the
+      # generated test alone is dropped at the next regeneration. Once, on
+      # Linux: the output is the same on every OS.
+      - name: Generated files up to date
+        if: runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable'
+        run: |
+          dart run tool/validation/generate_case_folding.dart --check
+          cd packages/dartisan_cli
+          dart run tool/rule_chain_cases.dart --check
+
+      # Also: every `uses:` of every workflow and composite action pinned to
+      # a commit SHA, and no cycle in the publish jobs' needs; and what the
+      # shell of release.yml does (on Linux, where it runs).
       - name: Every package has an example and a publish job after its dependencies
         run: |
           dart run tool/publish_checks_selftest.dart
           dart run tool/publish_checks.dart
+          dart run tool/release_workflows_selftest.dart
 
       # Blueprint #136: every package has a sample app (or a planned one) and
       # apps/README.md is the generated matrix.
@@ -72,6 +105,14 @@ jobs:
         run: |
           dart run tool/sample_apps_selftest.dart
           dart run tool/sample_apps_check.dart
+
+      # No environment file, key, credentials file, database or file the
+      # maintainers keep local is tracked (tool/tracked_files.dart). By the
+      # path alone: a secret inside a file is for GitHub's push protection.
+      - name: No file that holds secrets or local data is tracked
+        run: |
+          dart run tool/tracked_files_selftest.dart
+          dart run tool/tracked_files_check.dart
 
       # `## Unreleased` stays on main; a new export needs an upgrade note.
       # On a pull request, HEAD is GitHub's merge commit and HEAD^1 the base;
@@ -91,7 +132,7 @@ jobs:
       # lint rules as a user's project (no_inline_js_interpolation included).
       # Once, on Linux: the rules read source, the same on every OS.
       - name: Lint the example applications
-        if: runner.os == 'Linux' && matrix.sdk == 'stable'
+        if: runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable'
         run: |
           for app in apps/*/; do
             if [ -f "$app/bin/dartisan.dart" ]; then
@@ -104,7 +145,7 @@ jobs:
       # model accessors for the migrated schema, and form request inputs.
       # Once, on Linux: the output is the same on every OS.
       - name: Generated regions of the starter are up to date
-        if: runner.os == 'Linux' && matrix.sdk == 'stable'
+        if: runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable'
         working-directory: apps/daravel_starter
         env:
           APP_ENV: local
@@ -118,32 +159,38 @@ jobs:
         env:
           # `dartisan new` end-to-end (pub get + analyze + test of a generated
           # project) runs once, on Linux.
-          DARAVEL_E2E: ${{ runner.os == 'Linux' && matrix.sdk == 'stable' && '1' || '0' }}
-        # The oldest SDK (3.13.0) runs every suite where the result is kept
+          DARAVEL_E2E: ${{ runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable' && '1' || '0' }}
+        # The oldest SDK (3.14.0) runs every suite where the result is kept
         # (merge queue, main, release branches); on a pull request only the
         # core's, as analyze above already checks the whole workspace on it.
         run: |
-          if [ "${{ matrix.sdk }}" != stable ] && [ "${{ github.event_name }}" = pull_request ]; then
+          if [ "${{ env.DARAVEL_CI_SDK }}" != stable ] && [ "${{ github.event_name }}" = pull_request ]; then
             echo "== packages/daravel (oldest SDK, pull request)"
             (cd packages/daravel && dart test --reporter=expanded)
             exit 0
           fi
-          for pkg in packages/daravel packages/daravel_lints packages/daravel_lints_plugin packages/daravel_test packages/daravel_mysql packages/daravel_permission packages/daravel_activitylog packages/daravel_excel packages/daravel_log_viewer packages/daravel_pulse packages/daravel_horizon packages/daravel_reverb packages/daravel_reverb_client packages/daravel_payments packages/daravel_medialibrary packages/daravel_redis packages/daravel_sqlite packages/daravel_postgres packages/daravel_teorion packages/daravel_livekit packages/daravel_google packages/daravel_teobiefy packages/daravel_s3 packages/daravel_scout packages/daravel_session packages/dartisan_cli apps/daravel_starter apps/virtual_classroom apps/websocket_demo apps/cat_exam_demo apps/horizon_demo apps/reverb_demo; do
+          for pkg in packages/daravel packages/daravel_lints packages/daravel_lints_plugin packages/daravel_test packages/daravel_mysql packages/daravel_permission packages/daravel_activitylog packages/daravel_excel packages/daravel_log_viewer packages/daravel_pulse packages/daravel_horizon packages/daravel_reverb packages/daravel_reverb_client packages/daravel_payments packages/daravel_medialibrary packages/daravel_redis packages/daravel_sqlite packages/daravel_postgres packages/daravel_teorion packages/daravel_livekit packages/daravel_google packages/daravel_teobiefy packages/daravel_s3 packages/daravel_scout packages/daravel_session packages/daravel_mcp packages/dartisan_cli apps/daravel_starter apps/virtual_classroom apps/websocket_demo apps/cat_exam_demo apps/horizon_demo apps/reverb_demo apps/mcp_demo apps/docs_mcp; do
             if [ -d "$pkg/test" ]; then
               echo "== $pkg"
               (cd "$pkg" && dart test --reporter=expanded)
             fi
           done
 
+      # The WebSocket memory tests load the machine (hundreds of
+      # connections, tens of MB through loopback): skipped in the run above
+      # (dart_test.yaml), run here alone so they slow no other test.
+      - name: Test (WebSocket memory, alone)
+        run: (cd packages/daravel && dart test --tags memory --run-skipped --concurrency=1 --reporter=expanded)
+
       # The same suites again through a real ServerEngine socket instead of
       # Application.handle: dart:io's own behaviour (default headers, HEAD,
       # lengths, compression) is only visible there.
       - name: Test over a real socket
-        if: matrix.sdk == 'stable'
+        if: env.DARAVEL_CI_SDK == 'stable'
         env:
           DARAVEL_TEST_TRANSPORT: socket
         run: |
-          for pkg in packages/daravel packages/daravel_test apps/daravel_starter; do
+          for pkg in packages/daravel packages/daravel_test packages/daravel_mcp apps/daravel_starter apps/mcp_demo apps/docs_mcp; do
             echo "== $pkg (socket)"
             (cd "$pkg" && dart test --reporter=expanded)
           done
@@ -153,14 +200,14 @@ jobs:
       # The files that need dart:io are @TestOn('vm'). Chrome is on GitHub's
       # Ubuntu runners; locally this takes about 45 s.
       - name: Test daravel_reverb_client in a browser
-        if: runner.os == 'Linux' && matrix.sdk == 'stable'
+        if: runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable'
         working-directory: packages/daravel_reverb_client
         run: dart test -p chrome --reporter=expanded
 
       - name: Verify pub.dev packaging (dry-run)
-        if: runner.os == 'Linux' && matrix.sdk == 'stable'
+        if: runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable'
         run: |
-          for pkg in packages/daravel_lints packages/daravel_lints_plugin packages/daravel packages/daravel_test packages/daravel_mysql packages/daravel_permission packages/daravel_activitylog packages/daravel_excel packages/daravel_log_viewer packages/daravel_pulse packages/daravel_horizon packages/daravel_reverb packages/daravel_reverb_client packages/daravel_payments packages/daravel_medialibrary packages/daravel_redis packages/daravel_sqlite packages/daravel_postgres packages/daravel_teorion packages/daravel_livekit packages/daravel_google packages/daravel_teobiefy packages/daravel_s3 packages/daravel_scout packages/daravel_session packages/dartisan_cli; do
+          for pkg in packages/daravel_lints packages/daravel_lints_plugin packages/daravel packages/daravel_test packages/daravel_mysql packages/daravel_permission packages/daravel_activitylog packages/daravel_excel packages/daravel_log_viewer packages/daravel_pulse packages/daravel_horizon packages/daravel_reverb packages/daravel_reverb_client packages/daravel_payments packages/daravel_medialibrary packages/daravel_redis packages/daravel_sqlite packages/daravel_postgres packages/daravel_teorion packages/daravel_livekit packages/daravel_google packages/daravel_teobiefy packages/daravel_s3 packages/daravel_scout packages/daravel_session packages/daravel_mcp packages/dartisan_cli; do
             echo "== $pkg"
             (cd "$pkg" && dart pub publish --dry-run)
           done
@@ -174,6 +221,27 @@ jobs:
       - name: Smoke test AOT bundle
         working-directory: apps/daravel_starter
         run: dart run tool/smoke.dart
+
+  # The steps of `test`, on macOS. macOS runners are the scarce ones, so a
+  # pull request's own run skips this job; the merge queue's run
+  # (merge_group), pushes to main and to the release branches run it. A
+  # skipped job counts as passed for a required check, and main's branch
+  # protection requires this check, so the merge queue still waits for it
+  # in the merge group: every commit merged into main is tested on macOS.
+  # No matrix, and the name written out: a skipped job does not expand
+  # matrix expressions in its name, and a job that runs with a matrix and a
+  # name without them gets the matrix values appended, e.g. "macos-latest /
+  # Dart stable (macos-latest, stable)", which is not the required check.
+  test-macos:
+    name: macos-latest / Dart stable
+    if: github.event_name != 'pull_request'
+    runs-on: macos-latest
+    env:
+      DARAVEL_CI_SDK: stable
+    defaults:
+      run:
+        shell: bash
+    steps: *test-steps
 
   cross-build:
     # ADR-032 T3: a Linux bundle built on Windows, run on Linux by
@@ -190,6 +258,9 @@ jobs:
 
       - name: Resolve workspace
         run: dart pub get
+
+      - name: SQLite library of package:sqlite3 (kept between runs, one retry)
+        uses: ./.github/actions/sqlite3-prebuilt
 
       - name: dartisan build --target-os=linux
         working-directory: apps/daravel_starter
@@ -250,6 +321,9 @@ jobs:
 
       - name: Resolve workspace
         run: dart pub get
+
+      - name: SQLite library of package:sqlite3 (kept between runs, one retry)
+        uses: ./.github/actions/sqlite3-prebuilt
 
       # DB_SSLROOTCERT (DB-1): a second server whose certificate a throwaway
       # CA signed for `localhost` only, so verify-full is tested both ways
@@ -325,6 +399,9 @@ jobs:
       - name: Resolve workspace
         run: dart pub get
 
+      - name: SQLite library of package:sqlite3 (kept between runs, one retry)
+        uses: ./.github/actions/sqlite3-prebuilt
+
       - name: Start a Sentinel and a Cluster of ${{ matrix.server }}
         run: sh packages/daravel_redis/tool/topologies.sh ${{ matrix.server }}
 
@@ -344,6 +421,9 @@ jobs:
 
       - name: Resolve workspace
         run: dart pub get
+
+      - name: SQLite library of package:sqlite3 (kept between runs, one retry)
+        uses: ./.github/actions/sqlite3-prebuilt
 
       - name: Start LiveKit in development mode (keys devkey / secret)
         run: |
@@ -370,6 +450,9 @@ jobs:
 
       - name: Resolve workspace
         run: dart pub get
+
+      - name: SQLite library of package:sqlite3 (kept between runs, one retry)
+        uses: ./.github/actions/sqlite3-prebuilt
 
       - name: Install Playwright and Chromium
         working-directory: apps/daravel_starter/tests/e2e
@@ -413,6 +496,9 @@ jobs:
 
       - name: Resolve workspace
         run: dart pub get
+
+      - name: SQLite library of package:sqlite3 (kept between runs, one retry)
+        uses: ./.github/actions/sqlite3-prebuilt
 
       - name: Start RustFS (keys minioadmin / minioadmin)
         run: |
@@ -465,6 +551,9 @@ jobs:
       - name: Resolve workspace
         run: dart pub get
 
+      - name: SQLite library of package:sqlite3 (kept between runs, one retry)
+        uses: ./.github/actions/sqlite3-prebuilt
+
       # mysql_dart 4 verifies server certificates (B4): a second server with
       # a certificate a throwaway CA signed for `localhost` only, so
       # verify-full is tested both ways (mysql_tls_test.dart).
@@ -495,6 +584,24 @@ jobs:
           echo "DARAVEL_TEST_MYSQL_TLS=mysql://daravel:secret@localhost:3307/daravel_test" >> "$GITHUB_ENV"
           echo "DARAVEL_TEST_MYSQL_TLS_CA=$tls/ca.pem" >> "$GITHUB_ENV"
 
+      # A third server whose own time zone is UTC+07:00, as on a host whose
+      # clock is not UTC: the session must be at UTC there too unless
+      # DB_TIMEZONE says otherwise (mysql_session_time_zone_test.dart).
+      - name: Start ${{ matrix.server }} at UTC+07:00
+        run: |
+          docker run -d --name tzdb -p 3308:3306 \
+            -e MYSQL_ROOT_PASSWORD=secret -e MYSQL_DATABASE=daravel_test \
+            -e MYSQL_USER=daravel -e MYSQL_PASSWORD=secret \
+            -e MARIADB_ROOT_PASSWORD=secret -e MARIADB_DATABASE=daravel_test \
+            -e MARIADB_USER=daravel -e MARIADB_PASSWORD=secret \
+            ${{ matrix.server }} --default-time-zone=+07:00
+          for _ in $(seq 1 90); do
+            docker exec tzdb sh -c 'mysqladmin ping -h 127.0.0.1 -psecret || mariadb-admin ping -h 127.0.0.1 -psecret' >/dev/null 2>&1 && break
+            sleep 1
+          done
+          docker exec tzdb sh -c 'mysqladmin ping -h 127.0.0.1 -psecret || mariadb-admin ping -h 127.0.0.1 -psecret' || { docker logs tzdb; exit 1; }
+          echo "DARAVEL_TEST_MYSQL_TZ=mysql://daravel:secret@127.0.0.1:3308/daravel_test" >> "$GITHUB_ENV"
+
       - name: Test against ${{ matrix.server }}
         run: |
           (cd packages/daravel_mysql && dart test --tags integration --exclude-tags single-statement --reporter=expanded)
@@ -506,4 +613,4 @@ jobs:
           (cd packages/daravel_permission && dart test --tags integration --reporter=expanded)
           (cd packages/daravel_activitylog && dart test --tags integration --reporter=expanded)
           (cd packages/daravel_teorion && dart test --tags integration --reporter=expanded)
-          (cd packages/dartisan_cli && dart test test/db_transfer_test.dart test/doctor_test.dart test/mcp_db_query_test.dart --reporter=expanded)
+          (cd packages/dartisan_cli && dart test test/db_transfer_test.dart test/doctor_test.dart test/mcp_db_query_test.dart test/model_sync_types_integration_test.dart --reporter=expanded)

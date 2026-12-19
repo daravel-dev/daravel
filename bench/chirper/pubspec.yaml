@@ -1,0 +1,17 @@
+name: chirper
+description: Laravel's Chirper benchmark app, written with Daravel (bench/chirper).
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ^3.14.0
+
+dependencies:
+  daravel: 1.28.2
+  daravel_mysql: 1.28.2
+  dartisan_cli: 1.28.2
+
+dev_dependencies:
+  daravel_test: 1.28.2
+  lints: ^6.0.0
+  test: ^1.33.0

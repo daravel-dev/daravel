@@ -24,7 +24,10 @@ import 'package:path/path.dart' as p;
 ///
 /// `--external=laravel-octane:8000` measures the same scenarios against a
 /// server that is already running (the Laravel comparison in
-/// `bench/laravel/`) and nothing else.
+/// `bench/laravel/`) and nothing else. `--external-cpu=<file>` names the
+/// `cpu.stat` of that server's cgroup, so each result also says how many
+/// cores the server kept busy (`server_cores`), as Daravel's results do on
+/// Linux.
 ///
 /// `--connections=16,64,256,1024` measures every scenario at each of those
 /// connection counts (the saturation curve of `bench/public.sh`); each
@@ -93,6 +96,12 @@ Future<void> main(List<String> args) async {
     'BCRYPT_ROUNDS': '10',
     'LOG_LEVEL': 'error',
     'DB_POOL_SIZE': '4',
+    // No load shedding, as before 1.29.0 made 500 ms the default in
+    // production: the scenarios measure the server without it, and the
+    // overload scenarios (11, 12) add their limits themselves.
+    'HTTP_MAX_QUEUE_DELAY': '0',
+    // Nor a handler limit, which a worker sets itself unless told not to.
+    'HTTP_MAX_CONCURRENCY': '0',
   };
   await _run(exe('server'), ['--seed'], root, environment: env);
 
@@ -141,6 +150,7 @@ Future<void> main(List<String> args) async {
         port,
         const LoadSpec('GET', '/ping'),
         connections,
+        serverCpu: () => _processCpuUs(baseline.process.pid),
       );
       pings[connections] = ping;
       results.add({
@@ -178,6 +188,10 @@ Future<void> main(List<String> args) async {
           spec,
           connections,
           ports: processes,
+          // With APP_PROCESSES the servers are children of this one.
+          serverCpu: processes == 1
+              ? () => _processCpuUs(server.process.pid)
+              : null,
         );
         final ping = pings[connections]!;
         results.add({
@@ -305,6 +319,7 @@ Future<LoadResult> _measure(
   LoadSpec spec,
   int connections, {
   int ports = 1,
+  int? Function()? serverCpu,
 }) => runLoad(
   port,
   spec,
@@ -313,7 +328,41 @@ Future<LoadResult> _measure(
   clientIsolates: max(ports, min(options.clientIsolates, connections)),
   duration: options.duration,
   ports: ports,
+  serverCpu: serverCpu,
 );
+
+/// The CPU time process [pid] has used with all its threads, in
+/// microseconds: `utime` and `stime` of `/proc/<pid>/stat`, which Linux
+/// gives in ticks of 10 ms. Null elsewhere.
+int? _processCpuUs(int pid) {
+  if (!Platform.isLinux) {
+    return null;
+  }
+  try {
+    final stat = File('/proc/$pid/stat').readAsStringSync();
+    // The fields after the command name, which may hold spaces: the state
+    // is field 3, utime 14 and stime 15.
+    final fields = stat.substring(stat.lastIndexOf(')') + 2).split(' ');
+    return (int.parse(fields[11]) + int.parse(fields[12])) * 10000;
+  } on Object {
+    return null;
+  }
+}
+
+/// The CPU time of a container: `usage_usec` of its cgroup's `cpu.stat`
+/// (cgroup v2), the file `--external-cpu` names. Null when it is not there.
+int? _cgroupCpuUs(String file) {
+  try {
+    for (final line in File(file).readAsLinesSync()) {
+      if (line.startsWith('usage_usec ')) {
+        return int.parse(line.substring('usage_usec '.length));
+      }
+    }
+  } on Object {
+    // No such file: the result has no `server_cores`.
+  }
+  return null;
+}
 
 /// Waits until `/up` answers on [port] (another process of `--processes`).
 Future<void> _waitUp(int port) async {
@@ -515,7 +564,8 @@ Map<String, Object?> _targets(List<Map<String, Object?>> results) {
     final added =
         1e6 / (throttled['rps']! as int) - 1e6 / (ping['rps']! as int);
     out['throttle_added_us_per_request'] =
-        '${added.toStringAsFixed(1)} (target ≤ 100; the leases of ADR-003 aim < 30)';
+        '${added.toStringAsFixed(1)} (target ≤ 100; workers that lease hits '
+        'from the coordinator in batches aim < 30)';
   }
   for (final isolates in {1, 4}) {
     final unlimited = find('$_overloadScenario-unlimited', isolates);
@@ -711,6 +761,7 @@ final class _Options {
     required this.skipBuild,
     required this.threshold,
     required this.external,
+    required this.externalCpu,
     required this.serve,
     required this.port,
     required this.overloadConnections,
@@ -758,6 +809,7 @@ final class _Options {
               int.parse(target.substring(target.lastIndexOf(':') + 1)),
             ),
       ],
+      externalCpu: value('external-cpu'),
       // `--database` takes a SQLite path or, like `--db-url`, a PostgreSQL
       // URL.
       database: _isServerUrl(value('database')) ? null : value('database'),
@@ -800,6 +852,10 @@ final class _Options {
 
   /// Servers already running, as (name, port): `--external=name:port,...`.
   final List<(String, int)> external;
+
+  /// `--external-cpu=<file>`: the `cpu.stat` of the external server's
+  /// cgroup, for the cores it uses under load.
+  final String? externalCpu;
 
   /// The SQLite database (`--database`, default `build/bench.sqlite`).
   final String? database;
@@ -906,7 +962,16 @@ Future<void> _measureExternal(_Options options) async {
         continue;
       }
       for (final connections in options.connections) {
-        final result = await _measure(options, port, spec, connections);
+        final result = await _measure(
+          options,
+          port,
+          spec,
+          connections,
+          serverCpu: switch (options.externalCpu) {
+            null => null,
+            final file => () => _cgroupCpuUs(file),
+          },
+        );
         results.add({
           'target': name,
           'scenario': scenario,

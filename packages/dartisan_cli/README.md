@@ -14,6 +14,14 @@ dartisan new blog                  # api template: auth, users, tokens, tests, C
 dartisan new tiny --template=minimal
 ```
 
+> **Docs for your coding agent.** The Daravel guide is an MCP server at
+> `https://mcp.daravel.dev/mcp`: free, no account, read-only, in English and
+> Indonesian, the latest guide, from the main branch. In Claude Code:
+> `claude mcp add --scope user --transport http daravel-docs https://mcp.daravel.dev/mcp`.
+> Other clients take the URL as a remote (Streamable HTTP) server;
+> [mcp.daravel.dev](https://mcp.daravel.dev) shows the rest. `mcp:serve`,
+> below, is the local counterpart that also knows the project itself.
+
 Inside a project, the project-bound CLI (`bin/dartisan.dart`) knows your
 application:
 
@@ -21,7 +29,7 @@ application:
 | :-- | :-- |
 | Project | `about`, `doctor [--production]`, `key:generate`, `stub:publish`, `lint`, `cache:clear`, `storage:link`, `static:hash`, `env:encrypt`, `env:decrypt`, `env:obfuscate`, `adopt <laravel-path>`, `down`, `up`, `tinker "<expr>"`, `mcp:serve`, `mcp:install` |
 | Serve, test & build | `serve [--watch] [--isolates=N] [--embed-queue] [--embed-scheduler]`, `test [--conformance] [--security] [--coverage]`, `build [--with-cli] [--docker] [--no-sqlite]`, `route:list`, `openapi:generate`, `client:flutter`, `coordinator:stats` |
-| Database | `migrate`, `migrate:status`, `migrate:rollback`, `migrate:reset`, `migrate:fresh`, `db:seed`, `model:sync`, `model:show`, `db:show`, `db:table`, `db:install`, `db:transfer`, `db:backup`, `daragic:export` |
+| Database | `migrate`, `migrate:status`, `migrate:rollback`, `migrate:reset`, `migrate:fresh`, `db:seed`, `model:sync`, `model:show`, `db:show`, `db:table`, `db:install`, `db:transfer`, `db:backup` |
 | Generators | `make:model`, `make:migration`, `make:controller`, `make:request`, `make:middleware`, `make:job`, `make:policy`, `make:event`, `make:listener`, `make:resource`, `make:rule`, `make:mail`, `make:notification`, `make:observer`, `make:provider`, `make:command`, `make:seeder`, `make:factory`, `make:test` |
 | Queue & schedule | `queue:work`, `queue:failed`, `queue:retry`, `queue:forget`, `queue:flush`, `queue:clear`, `queue:pause`, `queue:continue`, `queue:restart`, `schedule:work`, `schedule:run`, `schedule:list` |
 

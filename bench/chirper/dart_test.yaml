@@ -1,0 +1,4 @@
+# Test tags (`dartisan test --conformance`, `dart test --tags conformance`).
+tags:
+  conformance:
+  security:

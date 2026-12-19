@@ -18,11 +18,11 @@ final rows = [
 ];
 rows.pluck('id'); // [1, 2, 3]
 rows.groupBy((row) => row['role']); // {admin: [...], editor: [...]}
-rows.sumBy((row) => row['total']! as int); // 22
-rows.sortByDesc((row) => row['total']! as int).pluck('id'); // [1, 3, 2]
+rows.sumBy((row) => row['total'] as int); // 22
+rows.sortByDesc((row) => row['total'] as int).pluck('id'); // [1, 3, 2]
 
-final rate = await retry(3, (attempt) async => fetchRate(attempt));
-final cached = await rescue(() async => fetchRate(0), fallback: 1.0);
+final rate = await retry(3, fetchRate);
+final cached = await rescue(() => fetchRate(0), fallback: 1.0);
 blank('  '); // true
 dataGet({
   'user': {'name': 'Ana'},
@@ -45,9 +45,9 @@ The same helpers chain on the string itself, like Laravel's `Str::of()`:
 
 ```dart
 final slug = rawTitle.after(':').squish().slug();
-final model = 'blog_posts'.singular().studly();     // BlogPost
+final model = 'blog_posts'.singular().studly(); // BlogPost
 final masked = email.mask('*', 3);
-if (request.header('x-tenant').isBlank) { ... }    // also on null
+abortIf(request.header('x-tenant').isBlank, 400); // also on null
 ```
 
 Methods that `String` already has (`contains`, `startsWith`, `padLeft`, …)
@@ -58,13 +58,16 @@ keep their Dart meaning; `Str.contains` and friends give Laravel's.
 
 ```dart
 await Cache.remember('leaderboard', 10.minutes, Leaderboard.compute);
-final expires = 7.days.fromNow;                     // Clock.now() + 7 days
-post.createdAt.diffForHumans();                     // 5 minutes ago
-post.createdAt.diffForHumans(locale: 'id');         // 5 menit yang lalu
+final expires = 7.days.fromNow; // Clock.now() + 7 days
+post.createdAt.diffForHumans(); // 5 minutes ago
+post.createdAt.diffForHumans(locale: 'id'); // 5 menit yang lalu
 ```
 
-- `5.seconds`, `10.minutes`, `2.hours`, `7.days`, `2.weeks` are durations;
-  `.fromNow` and `.ago` turn them into dates.
+- `500.milliseconds`, `5.seconds`, `10.minutes`, `2.hours`, `7.days`,
+  `2.weeks` are durations; `.fromNow` and `.ago` turn them into dates.
+  They are getters, not constants: where Dart needs a constant (a default
+  parameter value, a `const` constructor or collection, an annotation),
+  write `const Duration(seconds: 5)`.
 - On a `DateTime`: `isPast`, `isFuture`, `isToday`, `startOfDay`,
   `endOfDay` and `diffForHumans({other, locale})`.
 - Calendar math as Carbon: `addMonths`/`subMonths` and `addYears`/`subYears`
@@ -74,6 +77,14 @@ post.createdAt.diffForHumans(locale: 'id');         // 5 menit yang lalu
   `.999999`), `daysInMonth`, `isWeekend`, `isWeekday`, `isSameDay`,
   `isSameMonth`, `isSameYear` and `isBetween(start, end, inclusive:)`.
 - Everything reads `Clock`, so `freezeTime()` and `travel()` apply.
+- `isToday` is Carbon's: a date is today when its day is today in its own
+  zone, so a UTC date is compared with today in UTC, a `Clock.nowIn(zone)`
+  time with today in that zone, and a local date with today in the
+  process's zone; `diffForHumans` reads now (or `other:`) in the date's
+  zone the same way. `today()` is midnight of the process-local date. A
+  frozen clock counts by its instant, whatever zone it was frozen in: after
+  `Clock.travelTo(Clock.nowIn('Asia/Tokyo'))`, `today()` is the same as
+  after `Clock.travelTo` the same instant in UTC.
 - `diffForHumans` is Carbon's: the largest whole calendar unit (`4 weeks
   ago`, then `1 month ago` from the same day of the previous month),
   `from now` for the future, `before`/`after` with `other:`, in English or
@@ -124,7 +135,7 @@ because its `Process` would collide with `dart:io`'s in any file that uses both.
 import 'package:daravel/process.dart';
 
 final result = await Process.run(['git', 'status']);
-if (result.successful) print(result.output);
+if (result.successful) Log.info(result.output);
 
 final count = await Process.pipe([
   ['git', 'log', '--oneline'],
@@ -150,8 +161,11 @@ final results = await Process.pool(commands, concurrency: 4);
 
 Laravel's `app()` is `App.make<T>()`: a global `app` would be shadowed by the
 `app` variable that Daravel code and tests use everywhere. `route()` and
-`url()` are `router.url(name, params)`. `dd()` and `dump()` are not
-provided.
+`url()` are `router.url(name, params: {...})`. `config()` is
+`Config.get<T>(key)` and `__()` is `trans(key)`. There is no `collect()`:
+the [collection methods](#collections) work on every `Iterable` as it is.
+There is no `Arr` either: `dataGet` covers `Arr::get` and `data_get`.
+`dd()` and `dump()` are not provided.
 
 ## Collections
 

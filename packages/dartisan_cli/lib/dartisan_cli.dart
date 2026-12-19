@@ -75,6 +75,7 @@ export 'src/route_diff.dart';
 export 'src/stress.dart';
 export 'src/e2e.dart';
 export 'src/mcp_server.dart';
+export 'src/guide_pages.g.dart' show guidePages;
 export 'src/redis_install.dart';
 export 'src/upgrade_command.dart';
 export 'src/console/brand.dart' show sponsorUrl;
@@ -142,6 +143,8 @@ final class DartisanRunner extends CommandRunner<int> with DartisanConsole {
     addCommand(QueueRetryCommand(createApp));
     addCommand(QueueForgetCommand(createApp));
     addCommand(QueueFlushCommand(createApp));
+    addCommand(QueuePruneBatchesCommand(createApp));
+    addCommand(QueuePruneFailedCommand(createApp));
     addCommand(QueueClearCommand(createApp));
     addCommand(QueueRestartCommand(createApp));
     addCommand(QueuePauseCommand(createApp));
@@ -169,8 +172,8 @@ final class DartisanRunner extends CommandRunner<int> with DartisanConsole {
     addCommand(EnvDecryptCommand());
     addCommand(EnvObfuscateCommand());
     addCommand(AdoptCommand());
-    addCommand(DownCommand());
-    addCommand(UpCommand());
+    addCommand(DownCommand(createApp: createApp));
+    addCommand(UpCommand(createApp: createApp));
     addCommand(TinkerCommand());
     addCommand(DoctorCommand(createApp));
     addCommand(BuildCommand());
@@ -240,15 +243,30 @@ final class DartisanRunner extends CommandRunner<int> with DartisanConsole {
   }
 
   /// Runs [command] with [args] and returns its exit code (used by the
-  /// scheduler for `schedule.command(...)`).
-  Future<int> runNamed(String command, List<String> args) async =>
-      await run(<String>[command, ...args]) ?? 1;
+  /// scheduler for `schedule.command(...)`). A [command] with a blank in it
+  /// is a command line, as Laravel's `$schedule->command('queue:prune-batches
+  /// --hours=48')`: it is split into the name and its arguments as a shell
+  /// splits it (`'` and `"` quote, a backslash escapes; nothing is
+  /// expanded, and shell operators such as `>`, `;`, `|` and `#` are
+  /// arguments like any other), and [args] follow those arguments. A quote
+  /// left open, or a backslash at the end, throws an [ArgumentError], which
+  /// fails that task.
+  Future<int> runNamed(String command, List<String> args) async {
+    if (!command.contains(_blank)) {
+      return await run(<String>[command, ...args]) ?? 1;
+    }
+    final words = _splitCommandLine(command);
+    return await run(<String>[...words, ...args]) ?? 1;
+  }
+
+  static final RegExp _blank = RegExp(r'[ \t\n]');
 
   /// Runs [args] and returns a process exit code (never throws for usage
   /// errors). A framework error (configuration, a migration the registry
-  /// does not know, a refused command) is one line on stderr and exit 1
-  /// instead of a stack trace and the VM's 255; `DARAVEL_DEBUG=true` (or
-  /// `--verbose`) keeps the trace.
+  /// does not know, a refused command, a timeout such as a `serve
+  /// --processes` child that did not listen in time) is one line on stderr
+  /// and exit 1 instead of a stack trace and the VM's 255;
+  /// `DARAVEL_DEBUG=true` (or `--verbose`) keeps the trace.
   Future<int> execute(List<String> args) async {
     try {
       return await run(args) ?? 0;
@@ -261,12 +279,17 @@ final class DartisanRunner extends CommandRunner<int> with DartisanConsole {
       return _fail(error, stackTrace, args);
     } on ArgumentError catch (error, stackTrace) {
       return _fail(error, stackTrace, args);
+    } on TimeoutException catch (error, stackTrace) {
+      // `serve --processes`: a child that did not listen in time.
+      return _fail(error, stackTrace, args);
     }
   }
 
   static int _fail(Object error, StackTrace stackTrace, List<String> args) {
     final message = error is DaravelException
         ? error.message
+        : error is TimeoutException
+        ? error.message ?? '$error'
         : error is Error
         ? '$error'.replaceFirst(RegExp(r'^\w+: '), '')
         : '$error';
@@ -381,10 +404,20 @@ final class ServeCommand extends DaravelCommand {
             '(default: HTTP_MAX_IN_FLIGHT, 0 for no limit).',
       )
       ..addOption(
+        'max-concurrency',
+        help:
+            'Requests whose handler one worker runs at once; the others '
+            'wait their turn: a number, 0 for no limit, or auto to let '
+            'the worker set it (auto:MIN-MAX with bounds of your own). '
+            'Default: HTTP_MAX_CONCURRENCY, or auto.',
+      )
+      ..addOption(
         'max-queue-delay',
         help:
-            'Event-loop lag, like 200ms, above which a worker answers 503 '
-            '(default: HTTP_MAX_QUEUE_DELAY, 0 for no limit).',
+            'Queue delay, like 500ms, above which a worker answers 503: '
+            'event-loop lag, or a standing wait for a pooled database '
+            'connection (default: HTTP_MAX_QUEUE_DELAY, else 500ms in '
+            'production; 0 or off for no limit).',
       )
       ..addFlag(
         'watch',
@@ -410,6 +443,28 @@ final class ServeCommand extends DaravelCommand {
             'repeatable (SERVER_EMBED_WORKERS).',
         valueHelp: 'name',
       );
+  }
+
+  /// The arguments of `serve` for a child of `--processes`: [arguments]
+  /// without `--processes`, `--host` and `--port`. The supervisor gives
+  /// every child `APP_PROCESSES=1`, the shared host in `APP_HOST` and a
+  /// port of its own in `APP_PORT`; a `--port` would put every child on
+  /// the same port.
+  static List<String> childArguments(List<String> arguments) {
+    const supervised = {'--processes', '--host', '--port'};
+    final result = <String>[];
+    for (var i = 0; i < arguments.length; i++) {
+      final argument = arguments[i];
+      if (supervised.contains(argument)) {
+        i++;
+        continue;
+      }
+      if (supervised.any((option) => argument.startsWith('$option='))) {
+        continue;
+      }
+      result.add(argument);
+    }
+    return result;
   }
 
   @override
@@ -446,16 +501,39 @@ final class ServeCommand extends DaravelCommand {
     if (maxInFlightValue != null && (maxInFlight == null || maxInFlight < 0)) {
       usageException('--max-in-flight must be a positive integer, or 0.');
     }
+    final maxConcurrencyValue = results['max-concurrency'] as String?;
+    final maxConcurrency = maxConcurrencyValue == null
+        ? null
+        : int.tryParse(maxConcurrencyValue);
+    HandlerConcurrency? concurrency;
+    if (maxConcurrencyValue != null && maxConcurrency == null) {
+      try {
+        concurrency = HandlerConcurrency.parse(maxConcurrencyValue);
+      } on ArgumentError {
+        usageException(
+          '--max-concurrency must be a positive integer, or 0, or auto '
+          '(auto:MIN-MAX).',
+        );
+      }
+    } else if (maxConcurrency != null && maxConcurrency < 0) {
+      usageException(
+        '--max-concurrency must be a positive integer, or 0, or auto '
+        '(auto:MIN-MAX).',
+      );
+    }
     final maxQueueDelayValue = results['max-queue-delay'] as String?;
     Duration? maxQueueDelay;
     if (maxQueueDelayValue != null) {
       try {
-        maxQueueDelay = Env.fromMap({
-          'HTTP_MAX_QUEUE_DELAY': maxQueueDelayValue,
-        }).duration('HTTP_MAX_QUEUE_DELAY');
+        // `0` and `off` give Duration.zero: no limit, even in production
+        // and when the .env sets one.
+        maxQueueDelay =
+            ServeOptions.parseMaxQueueDelay(maxQueueDelayValue) ??
+            Duration.zero;
       } on EnvException {
         usageException(
-          '--max-queue-delay must be a duration like 200ms or 1s, or 0.',
+          '--max-queue-delay must be a duration like 200ms or 1s, or 0 or '
+          'off.',
         );
       }
     }
@@ -470,17 +548,15 @@ final class ServeCommand extends DaravelCommand {
           if (port != null) 'APP_PORT': '$port',
           if (maxInFlight != null) 'HTTP_MAX_IN_FLIGHT': '$maxInFlight',
           'HTTP_MAX_QUEUE_DELAY': ?maxQueueDelayValue,
+          if (maxConcurrency != null) 'HTTP_MAX_CONCURRENCY': '$maxConcurrency',
+          if (concurrency != null) 'HTTP_MAX_CONCURRENCY': '$concurrency',
         },
       );
       await server.start();
-      final signals = [
-        ProcessSignal.sigint.watch(),
-        if (!Platform.isWindows) ProcessSignal.sigterm.watch(),
-      ];
-      for (final signal in signals) {
-        signal.listen((_) => server.stop());
-      }
+      final stopWatching = watchStopSignals(() => unawaited(server.stop()));
       await server.done;
+      // A signal handler left in place would keep this process running.
+      await stopWatching();
       return 0;
     }
     final dartisan = runner;
@@ -498,11 +574,13 @@ final class ServeCommand extends DaravelCommand {
       // 0 on the command line means "no limit" even when the .env sets one.
       maxInFlight: maxInFlight,
       maxQueueDelay: maxQueueDelay,
+      maxConcurrency: maxConcurrency,
+      concurrency: concurrency,
       commandRunner: dartisan is DartisanRunner ? dartisan.runNamed : null,
       processes: processes,
-      // Each child runs `serve` again with the same options, minus
-      // --processes (the parent sets APP_PROCESSES=1 for it).
-      childArguments: ['serve', ..._withoutProcesses(results.arguments)],
+      // Each child runs `serve` again with the same options, minus those
+      // the supervisor sets for it (see childArguments).
+      childArguments: ['serve', ...childArguments(results.arguments)],
     );
   }
 }
@@ -576,7 +654,7 @@ final class RouteListCommand extends DaravelCommand {
               'uri': route.path,
               'name': route.routeName,
               'middleware': [
-                for (final m in route.middlewareEntries)
+                for (final m in route.activeMiddlewareEntries)
                   m is String ? m : m.runtimeType.toString(),
               ],
             },
@@ -591,7 +669,7 @@ final class RouteListCommand extends DaravelCommand {
           route.methods.join('|'),
           route.path,
           route.routeName ?? '',
-          route.middlewareEntries
+          route.activeMiddlewareEntries
               .map(
                 (entry) =>
                     entry is String ? entry : entry.runtimeType.toString(),
@@ -860,23 +938,6 @@ final class AboutCommand extends DaravelCommand {
   });
 }
 
-/// [arguments] without `--processes=N` / `--processes N`.
-List<String> _withoutProcesses(List<String> arguments) {
-  final result = <String>[];
-  for (var i = 0; i < arguments.length; i++) {
-    final argument = arguments[i];
-    if (argument == '--processes') {
-      i++;
-      continue;
-    }
-    if (argument.startsWith('--processes=')) {
-      continue;
-    }
-    result.add(argument);
-  }
-  return result;
-}
-
 /// The **Daravel** section of `dartisan about`: what a bug report needs.
 List<List<String>> aboutDaravel(String environment) => [
   ['Version', daravelVersion],
@@ -896,3 +957,66 @@ const List<List<String>> aboutCommunity = [
   ['Issues', 'https://github.com/daravel-dev/daravel/issues'],
   ['Sponsor', 'https://$sponsorUrl'],
 ];
+
+/// The scheduled command line [line] split into words as a POSIX shell
+/// splits it, without its expansions: blanks separate words; `'...'` keeps
+/// everything inside as it is; `"..."` too, apart from a backslash before
+/// `"`, `\`, `$` or `` ` ``, which escapes it; a backslash outside quotes
+/// escapes the next character. Quoted parts next to other text join it
+/// (`--subject='Hi there'` is one word). A quote left open, or a backslash
+/// at the end, throws an [ArgumentError].
+List<String> _splitCommandLine(String line) {
+  final words = <String>[];
+  final word = StringBuffer();
+  var inWord = false;
+  String? quote;
+  for (var i = 0; i < line.length; i++) {
+    final char = line[i];
+    if (quote == "'") {
+      if (char == "'") {
+        quote = null;
+      } else {
+        word.write(char);
+      }
+    } else if (quote == '"') {
+      if (char == '"') {
+        quote = null;
+      } else if (char == r'\' &&
+          i + 1 < line.length &&
+          const {'"', r'\', r'$', '`'}.contains(line[i + 1])) {
+        word.write(line[++i]);
+      } else {
+        word.write(char);
+      }
+    } else if (char == ' ' || char == '\t' || char == '\n') {
+      if (inWord) {
+        words.add('$word');
+        word.clear();
+        inWord = false;
+      }
+    } else {
+      inWord = true;
+      if (char == "'" || char == '"') {
+        quote = char;
+      } else if (char == r'\') {
+        if (i + 1 == line.length) {
+          throw ArgumentError(
+            'The scheduled command [$line] ends with a backslash.',
+          );
+        }
+        word.write(line[++i]);
+      } else {
+        word.write(char);
+      }
+    }
+  }
+  if (quote != null) {
+    throw ArgumentError(
+      'The scheduled command [$line] has a $quote quote left open.',
+    );
+  }
+  if (inWord) {
+    words.add('$word');
+  }
+  return words;
+}

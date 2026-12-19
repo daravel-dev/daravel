@@ -15,7 +15,16 @@ isolate leaves the other cores idle.
 - Start with one isolate per core (or vCPU) the server may use, and measure.
   `dartisan doctor` notes `APP_ISOLATES=1: you are using 1 of N cores`.
 - On a container platform the number of cores is the container's CPU
-  limit, not the host's: two vCPUs means `APP_ISOLATES=2`.
+  limit, not the host's: two vCPUs means `APP_ISOLATES=2`. On Linux the
+  defaults that depend on the processors (`HASH_CONCURRENCY`,
+  `Concurrency.maxWorkers`, `REVERB_SERVER_ISOLATES`) and
+  `dartisan doctor` go by that limit: the CPU quota of cgroup v2
+  (`docker run --cpus`, a Kubernetes CPU limit, systemd's `CPUQuota=`) and
+  the processors the process may run on (`--cpuset-cpus`, `taskset`). Part
+  of a processor does not count: 1.5 is 1. `usableProcessors` is that
+  number for your own code. Not seen are a quota that is set on the pod
+  only and that the container cannot see, a CPU request without a limit,
+  and a quota of cgroup v1: set those values yourself there.
 - More isolates than cores adds context switches, not throughput.
 - Endpoints that allocate a lot per request (a thousand wide rows decoded
   and encoded as JSON) scale poorly across the isolates of one process:
@@ -60,6 +69,78 @@ isolate leaves the other cores idle.
   express, `TransferableTypedData` for large binary data, a map only for
   small arguments.
 
+### `APP_ISOLATES=auto`
+
+`APP_ISOLATES=auto` lets the server choose the number when it starts: one
+HTTP isolate for each usable processor, shared by the processes of
+`APP_PROCESSES`, and held to
+
+- 1 with SQLite (one isolate writes),
+- the memory limit of the container, counting 256 MiB for each isolate (a
+  rule of thumb, not a promise that they fit),
+- the isolates the Dart VM runs at a time (the flags of `DART_VM_OPTIONS`,
+  such as `--new_gen_semi_max_size`, change it),
+- 8, and the `MAX` of `auto:MAX`.
+
+Each process still gets at least one HTTP isolate, even with more
+processes than processors or a small memory limit. Otherwise `auto` never
+starts more than that (`auto:MAX` only lowers it): write a number to get
+more. The default stays `1`. The server logs what it chose
+and why; `dartisan doctor` shows the same line for its environment and
+`DART_VM_OPTIONS`, without the options given to `serve`:
+
+```text
+APP_ISOLATES=auto: 4 HTTP isolates (8 usable processors; held to 4 by the 1 GiB memory limit). Database pool: 10 each, 40 connections at most.
+```
+
+`auto` reads the environment only, after `.env` is expanded: `DB_*`,
+`HASH_CONCURRENCY`, `SERVER_EMBED_*` and the options of `serve`,
+`APP_PROCESSES`, the processors and memory of the container, and the VM
+flags. A server with `auto` runs as one with the numbers of that line
+written in its environment, with the same warnings. What your code does is
+not seen: a `HashConfig` given with `withConfig` has to set
+`serverIsolates` and `embeddedIsolates` from the environment itself, as
+with a number (they are 1 and 0 otherwise), and a connection
+of `withDatabaseConnection` that sets its own pool keeps it.
+
+What it changes, measured on 8 processors:
+
+- Work held by the server's processors gets faster: plain text 5.6×, large
+  JSON 3×.
+- Work held by the database does not: heavy PostgreSQL queries on 7
+  isolates of 5 connections reached 65% of 4 isolates of 4. For fast
+  queries that load the database, use `APP_ISOLATES=auto:4` with
+  `DB_POOL_SIZE=4`. For queries that mostly wait (slow I/O, services reached
+  through the database), set a larger `DB_POOL_SIZE` and count
+  `max_connections` and rolling deploys ([Database
+  connections](#database-connections)).
+- With the default VM flags logins are not faster: password hashing runs
+  in isolates of its own (`HASH_CONCURRENCY`), which use every processor
+  with one HTTP isolate already. With several, each HTTP isolate gets 2
+  hashing isolates where the processors and the VM allow it (on 2
+  processors; on 4 and 8 the isolates the VM runs at a time leave 1 each).
+  Logins kept pace on 2 and 4 processors (99–100% of one HTTP isolate) and
+  reached 91% on 8, with 7 hashing isolates for 8 processors. `DART_VM_OPTIONS=--new_gen_semi_max_size=128`
+  gives the VM room for more: 2 hashing isolates each and 106%, with 8 HTTP
+isolates instead of 7, but
+  an endpoint that allocates a lot went from 1.98 GB to 3.56 GB, which is
+  why it is not the default.
+- While logins keep every processor busy, other requests wait for one.
+  During a flood of logins the p99 of `/up` went from about 4 ms with one
+  HTTP isolate to about 7–8 ms with `auto` on 2 and 4 processors (on 8, about 5 ms
+  either way; with the flag above, 10 ms).
+- Memory grows with the isolates, which is why the memory limit of the
+  container holds the number.
+- State kept in each isolate is split between them. With the `memory`
+  cache store (the default) or a `CACHE_LIMITER` in memory, a server with
+  several isolates warns when it starts and `dartisan doctor` notes it: a
+  value cached in one isolate is not seen by another, two of them can hold
+  the same `Cache.lock()`, and a rate limit counted in each lets a client
+  make up to N times its limit. In one process, use `CACHE_STORE=process` and leave
+  `CACHE_LIMITER` unset (the coordinator counts for every isolate); with
+  several processes or machines, use the `database` or Redis store for
+  both.
+
 ### Embedded workers and coordinator services
 
 Packages (and applications) can add an isolate of their own beside the
@@ -67,17 +148,18 @@ HTTP server, as `serve --embed-queue` adds the queue worker, and a service
 to the coordinator every worker reaches:
 
 ```dart
-Application createApp() => Application.configure(basePath: '.')
-    .withEmbeddedWorker('indexer', (app, control) async {
-      // Its own booted application; its CoordinatorChannel reaches the
-      // server's coordinator.
-      await for (final message in control.messages) {
-        if (message == 'stop') break; // the server is shutting down
-      }
-      return 0;
-    })
-    .withCoordinatorService(SearchStatsService.new)
-    .create();
+Application createApp() =>
+    Application.configure(basePath: '.')
+        .withEmbeddedWorker('indexer', (app, control) async {
+          // Its own booted application; its CoordinatorChannel reaches the
+          // server's coordinator.
+          await for (final message in control.messages) {
+            if (message == 'stop') break; // the server is shutting down
+          }
+          return 0;
+        })
+        .withCoordinatorService(SearchStatsService.new)
+        .create();
 ```
 
 `dartisan serve --embed-worker=indexer` (repeatable, or
@@ -91,6 +173,12 @@ tests, the supervisor's with several), so workers call it with
 `App.make<CoordinatorChannel>().call(name, op, args)`; a
 `WorkerAwareService` hears when a worker isolate exits, and
 `dartisan coordinator:stats` lists it.
+
+A `Supervisor` built by hand closes its coordinator once its workers have
+stopped. `ownsCoordinator: false` leaves that to whoever created it and
+still needs it (`serveWith` closes it after the embedded workers), and
+`onStopping` is called once when a stop begins (a signal, a crash loop, a
+failed start or a caller).
 
 ## Database connections
 
@@ -110,6 +198,17 @@ MariaDB). `dartisan doctor` computes one instance's product for
 PostgreSQL, MySQL and MariaDB, compares it with the server's
 `max_connections` and warns above 80%.
 
+With `APP_ISOLATES=auto`, an unset `DB_POOL_SIZE` is sized for those
+isolates (unless the default connection is SQLite): about 40 connections
+shared by every isolate that holds a pool, 5 to 10 each, so more than 40
+from 9 such isolates, which the start line and `dartisan doctor` say.
+`DB_POOL_SIZE=auto` asks for that size with a number of isolates too. A
+number in `DB_POOL_SIZE` always wins, and `pool=` in `DB_URL` wins over
+it. Console commands read `auto` as 10, and so do the queue workers
+Horizon starts in a single process; in a process of `APP_PROCESSES` they
+take its numbers. Not counted are other named connections (each has a pool of
+its own), separate queue workers and other servers.
+
 When the product is too large, lower `DB_POOL_SIZE` first: a worker rarely
 needs more connections than it has requests waiting on the database at
 once. If you run many instances, put a connection pooler such as PgBouncer
@@ -125,12 +224,22 @@ Without a limit an overloaded worker queues every request until all of them
 time out together. Two per-worker limits refuse the excess with `503` and
 `Retry-After: 1` instead ([Load shedding](deployment.md#load-shedding)):
 
-- `HTTP_MAX_QUEUE_DELAY` (new projects set `200ms`) refuses while the
-  worker's event loop runs that late. It is the limit that sees CPU-bound
-  or SQLite work, which the in-flight limit cannot; set it to the queueing
-  delay you are willing to add to a response, and measure.
+- `HTTP_MAX_QUEUE_DELAY` (`500ms` in production unless set, `0` or `off`
+  turns it off) refuses while the worker's event loop runs that late, or
+  while its queries keep waiting that long for a pooled database
+  connection. It sees CPU-bound or SQLite work and a pool that
+  is too small for the load, without tuning; set it to the queueing delay
+  you are willing to add to a response, and measure.
 - `HTTP_MAX_IN_FLIGHT` caps requests awaiting I/O at once; about 2–4×
   `DB_POOL_SIZE` for a worker doing database work.
+
+`HTTP_MAX_CONCURRENCY` refuses nothing: one worker runs the handlers of at
+most that many requests at once and the others wait their turn, which
+keeps a worker with many connections fast. Unless you set it, each worker
+sets the number itself, and only while its handlers queue for the connections
+of a busy database; it no longer counts a handler that was given 100
+connections, except toward its upper bound. `0` turns that off
+([Handler concurrency](deployment.md#handler-concurrency)).
 
 A steady stream of refusals (`http_requests_shed_total`) means the server
 needs more isolates or instances, not a higher limit.
@@ -159,7 +268,94 @@ server {
 ```
 
 `http_requests_in_flight{worker="..."}` shows whether the workers are
-evenly loaded.
+evenly loaded. Where `HTTP_MAX_CONCURRENCY` holds them at a limit, add
+`http_requests_waiting`: workers at the same limit can have lines of
+different length.
+
+### Request ids and trace context
+
+Every request has an id, `request.id`: 24 hex characters the server
+makes. The kernel puts it in the log context of the request as
+`request_id`, and `RequestIdMiddleware` sends it back as `x-request-id`.
+An `X-Request-Id` header from a client is not read.
+
+A proxy that makes ids of its own (nginx's `$request_id`, a load
+balancer's) can hand its id over, so that its log lines and the
+application's share one id. Set `REQUEST_ID_TRUST_HEADER` to the header
+it sends the id in, and trust the proxy with `TrustProxiesMiddleware`:
+
+```nginx
+proxy_set_header X-Request-Id $request_id;
+```
+
+```env
+REQUEST_ID_TRUST_HEADER=X-Request-Id
+```
+
+The id is taken only:
+
+- from a peer that `TrustProxiesMiddleware` trusts (its `proxies`, or
+  `trustAll`), the same check as for `X-Forwarded-*`. From any other peer
+  the header is ignored, so a client cannot choose the id of its own log
+  lines. The proxy must set the header itself, replacing what a client
+  sent, as `proxy_set_header` does.
+- when the header comes once, with 8 to 128 of `A-Za-z0-9._-`. nginx's 32
+  hex characters and a UUID qualify. A value with a space, a comma (a
+  list, from two proxies), a control character or any other character,
+  or the header sent twice, leaves the server's id, and the value is not
+  logged.
+
+From then on the proxy's id is `request.id`: the `x-request-id` of the
+response, the `request_id` of the request's log lines and of the access
+log. `TrustProxiesMiddleware` replaces it, because the server makes its
+id before any middleware runs and only that middleware knows which peers
+are trusted; the test client, which does not go through the server, does
+the same. Log lines written before `TrustProxiesMiddleware` runs carry
+the server's id, so keep it the first global middleware. A `request_id`
+the application put in the log context itself before that is kept.
+
+A request with a valid W3C `traceparent` header
+([Trace Context Level 1](https://www.w3.org/TR/trace-context-1/)) belongs
+to a trace. `request.traceContext` holds it, and the log context of the
+request gets three more keys, with OpenTelemetry's names:
+
+| Key | Value |
+| :-- | :-- |
+| `trace_id` | The trace, from `traceparent`: 32 hex characters |
+| `parent_span_id` | The caller's span, the `parent-id` of `traceparent`: 16 hex characters |
+| `span_id` | This server's span of the request: 16 hex characters, new for every request |
+
+`traceparent` is read strictly: version `00` with exactly its four
+fields, or a later version read over its first 55 characters (`ff` is
+refused); lowercase hex only; a trace id and a parent id that are not all
+zeros; the header once. Anything else is ignored, and the request then
+has no trace context: the server does not start a trace of its own. Of
+the trace flags only the one version `00` defines is kept, sampled
+(`traceFlags` is `0` or `1`, and `sampled`): the other bits are dropped,
+so they are never passed on.
+
+`tracestate` is read only next to a valid `traceparent`, its headers
+combined in order, as `request.traceContext?.traceState`. Its keys are
+read as [Level 2](https://www.w3.org/TR/trace-context-2/) has them, a
+superset of Level 1's: a lowercase letter or a digit, then up to 255 of
+`a-z0-9_-*/@`. It is kept only when it is a valid list of at most 32
+members, and at most 512 characters, the length the specification asks
+every vendor to propagate: that is Daravel's limit, not a rule of the
+specification, and a longer list is dropped whole, not truncated. It is
+never logged, since each tracing vendor writes what it likes in it.
+
+`traceparent` is read from any caller, not only from a trusted proxy, as
+the specification asks of a service in a trace. Its ids say which trace
+a request belongs to and grant nothing, and only lowercase hex reaches a
+log line, so the header cannot write anything else into one. A client
+can still claim any trace id: read `trace_id` as a correlation hint, not
+as proof of where a request came from. A proxy in front can remove the
+header when clients must not join traces (nginx:
+`proxy_set_header traceparent "";`).
+
+Daravel does not yet send `traceparent` on outgoing `Http` calls or
+carry it into queued jobs; that is left for a later change. Until then,
+pass `request.traceContext` on by hand where it is needed.
 
 ## What to watch
 
@@ -169,11 +365,16 @@ of every worker are merged.
 
 | Metric | Watch for |
 | :-- | :-- |
-| `http_request_duration_seconds` | p99 per route (`histogram_quantile(0.99, ...)`): the latency users feel |
+| `http_request_duration_seconds` | p99 per route (`histogram_quantile(0.99, ...)`): the latency users feel, without the wait for a handler turn (`http_requests_waiting`, where `HTTP_MAX_CONCURRENCY` limits a worker) |
 | `http_requests_shed_total{worker}` | any steady rate: the server is overloaded |
+| `http_response_write_failures_total{worker}` | any steady rate: responses that could not be written whole (a stream that does not match its declared length, a source that fails), each logged as `Failed to write response` |
+| `http_server_uncaught_errors_total{worker}` | anything above zero: an error nothing in the server caught, logged at `error` as `Uncaught error in the server's zone` with its stack trace (at most one line a second, which says how many more came since the last one); the server went on serving. That includes an error of a timer or stream subscription that a provider started while the server booted the application; one while boot still runs fails the start instead, and an `OutOfMemoryError` or a `StackOverflowError` ends the worker |
 | `http_requests_in_flight{worker}` | one worker much busier than the others: connection distribution (see above) |
+| `http_requests_waiting{worker}` | a number that stays above zero: requests wait for a handler turn (`HTTP_MAX_CONCURRENCY`). Expected under load with a limit; the time they wait is in the access log's time, not in `http_request_duration_seconds`, and they are not in `http_requests_in_flight` |
+| `http_handler_limit{worker}` | the limit each worker applies. With `HTTP_MAX_CONCURRENCY=auto` it is 65536 (or the upper bound you gave) while nothing is held back, and lower while handlers queue for the connections of a busy pool: near the size of that pool, plus the handlers that wait for something else. One that stays down means the database is at its limit, or the pool is too small |
 | `http_requests_total{status}` | the share of `5xx` |
 | `process_resident_memory_bytes` | steady growth over hours or days |
+| `db_statement_cache_misses_total{connection}` | on MySQL and MariaDB, a steady rate: a hot path uses more statements than a connection keeps (`DB_STATEMENT_CACHE_SIZE`); see [Database](database.md#prepared-statements-on-mysql-and-mariadb) before raising it |
 | `log_lines_dropped_total` | any increase: stdout, stderr or the log file fell behind or failed (an undrained pipe, a full disk), so log lines were dropped rather than blocking a worker or filling its memory |
 | `shadow_replays_dropped_total`, `shadow_replays_failed_total` | with `withUpstream` shadow replays: a steady rate of skipped replays (raise `UPSTREAM_SHADOW_MAX_CONCURRENCY` or lower the sample rate) or of replays Laravel did not answer |
 | `coordinator_messages_total` | its rate (`rate(...[1m])`) climbing with traffic: every worker asks the coordinator, which answers on the supervisor's event loop |
@@ -214,9 +415,34 @@ requests finish within `SHUTDOWN_TIMEOUT` (30 s by default). Under a
 supervisor every worker drains, and a worker still running two seconds
 after that is killed.
 
-Give the orchestrator's grace period more than `SHUTDOWN_TIMEOUT`: Cloud
-Run kills a container 10 s after `SIGTERM`, so use `SHUTDOWN_TIMEOUT=8s`
-there; with systemd, keep `TimeoutStopSec` above it.
+The HTTP server stops when the last request in flight has been answered,
+and the process ends once the embedded workers (below) have stopped too.
+That can take all of `SHUTDOWN_TIMEOUT`, whatever `HTTP_REQUEST_TIMEOUT` says:
+one client that does not read its response is enough. Give the
+orchestrator's grace period more than `SHUTDOWN_TIMEOUT`, and under a
+supervisor two seconds on top:
+
+- Kubernetes waits 30 s by default (`terminationGracePeriodSeconds`), the
+  same as the default timeout: raise it, or lower `SHUTDOWN_TIMEOUT`.
+- `docker stop` and Compose wait 10 s by default (`stop_grace_period`);
+  the `docker-compose.yml` of `dartisan new` sets 35 s.
+- Cloud Run kills a container 10 s after `SIGTERM`, so use
+  `SHUTDOWN_TIMEOUT=8s` there.
+- With systemd, keep `TimeoutStopSec` above it.
+
+Embedded workers (`serve --embed-queue`, `--embed-scheduler`,
+`--embed-worker`) are asked to stop when the server starts draining (on
+the signal, on a stop the application asks for, or when a supervisor
+gives up after a crash loop), while it answers the requests in flight,
+and get the same `SHUTDOWN_TIMEOUT`: a queue worker finishes the job it
+runs, and one still running when the timeout ends is killed. The process
+ends once both are done, which can be after the last response, so the
+grace period above `SHUTDOWN_TIMEOUT` covers them too. A job that a
+request dispatches while the server drains may stay in the queue until a
+worker takes it (another process's, or this one's once it runs again).
+Under a supervisor, `Application.restart` replaces the HTTP worker that
+asked and leaves the embedded workers running. On Windows, a parent started with
+`APP_PROCESSES` ends its child processes at once, without this drain.
 
 ## Laravel equivalents
 
