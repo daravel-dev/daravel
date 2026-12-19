@@ -99,6 +99,38 @@ void main2() {
     expect(env.duration('TICK'), const Duration(milliseconds: 250));
     expect(env.duration('NOPE', Duration.zero), Duration.zero);
     expect(() => env.duration('DRIVER'), throwsA(isA<EnvException>()));
+    // The largest that fits in a Duration, and one more.
+    expect(
+      Env.fromMap({'D': '9223372036854775ms'}).duration('D'),
+      const Duration(milliseconds: 9223372036854775),
+    );
+    expect(
+      Env.fromMap({'D': '106751991d'}).duration('D'),
+      const Duration(days: 106751991),
+    );
+    for (final raw in [
+      '9223372036854776ms',
+      '106751992d',
+      '18446744073709552ms',
+    ]) {
+      expect(
+        () => Env.fromMap({'D': raw}).duration('D'),
+        throwsA(isA<EnvException>()),
+        reason: raw,
+      );
+    }
+    // A number too large for an int is refused with the variable's name.
+    expect(
+      () =>
+          Env.fromMap({'DELAY': '99999999999999999999999ms'}).duration('DELAY'),
+      throwsA(
+        isA<EnvException>().having(
+          (e) => e.message,
+          'message',
+          contains('DELAY'),
+        ),
+      ),
+    );
     expect(env.enumValue('DRIVER', Driver.values), Driver.pgsql);
     expect(env.enumValue('NOPE', Driver.values, Driver.sqlite), Driver.sqlite);
     expect(

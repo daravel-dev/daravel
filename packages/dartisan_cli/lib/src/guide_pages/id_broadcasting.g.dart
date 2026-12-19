@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/broadcasting.md`.
 const String pageIdBroadcasting =
-    r'''<!-- source: broadcasting.md sha256:3181eeb0e310 -->
+    r'''<!-- source: broadcasting.md sha256:63a011a4c814 -->
 # Broadcasting
 
 Daravel berbicara dengan protokol Pusher, seperti Laravel Reverb, di port
@@ -20,26 +20,35 @@ REVERB_APP_KEY=my-key            # publik: Echo terhubung dengannya
 REVERB_APP_SECRET=my-secret      # menandatangani otorisasi channel dan request API
 ```
 
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#broadcast-channels -->
 ```dart
-Application.configure(basePath: '.')
-    .withBroadcasting(
-      channels: (channels) {
-        channels.channel('App.Models.User.{id}',
-            (user, p) => '${user.authIdentifier}' == p['id']);
-        channels.channel('orders.{orderId}', (user, p) async =>
-            (await Order.find(int.parse(p['orderId']!)))?['user_id'] ==
-            user.authIdentifier);
-        channels.channel('chat.{room}',
-            (user, p) => {'id': user.authIdentifier, 'name': (user as User).name});
-      },
-    )
+// routes/channels.dart
+void channelRoutes(ChannelRegistry channels) {
+  channels.channel(
+    'App.Models.User.{id}',
+    (user, params) => '${user.authIdentifier}' == params['id'],
+  );
+  channels.channel('orders.{orderId}', (user, params) async {
+    final {'orderId': orderId} = params;
+    final order = await Order.find(int.parse(orderId));
+    return order?.userId == user.authIdentifier;
+  });
+  channels.channel(
+    'chat.{room}',
+    (user, _) => user is User ? {'id': user.id, 'name': user.name} : false,
+  );
+}
 ```
+<!-- /include -->
 
-`channels` adalah `routes/channels.php` milik Laravel: pola tanpa prefix
-`private-` atau `presence-`, `{placeholder}` yang cocok sampai titik
-berikutnya, dan callback yang mengembalikan `false` untuk menolak, `true`
-untuk channel private, atau data publik user untuk channel presence.
-Route-nya:
+`channelRoutes`, yang dilayani `.withBroadcasting(channels: channelRoutes)`
+di `bootstrap/app.dart`, adalah `routes/channels.php` milik Laravel: pola
+tanpa prefix `private-` atau `presence-`, `{placeholder}` yang cocok sampai
+titik berikutnya dan tiba sebagai string
+(`final {'orderId': orderId} = params;` adalah
+`['orderId' => $orderId] = $params;` di PHP), dan callback yang
+mengembalikan `false` untuk menolak, `true` untuk channel private, atau data
+publik user untuk channel presence. Route-nya:
 
 | Route | Kegunaan |
 | :-- | :-- |
@@ -79,25 +88,38 @@ lihat [Beberapa server](#beberapa-server).
 
 ## Mem-broadcast event
 
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#broadcast-event -->
 ```dart
 final class OrderShipped with ShouldBroadcast {
   OrderShipped(this.order);
   final Order order;
 
   @override
-  List<String> broadcastOn() => ['private-orders.${order.id}'];
+  List<String> broadcastOn() => [Channels.private('orders.${order.id}')];
 
   @override
   Map<String, Object?> broadcastWith() => {'id': order.id, 'status': 'shipped'};
 }
+```
+<!-- /include -->
 
-await Event.dispatch(OrderShipped(order));            // listener, lalu broadcast
-await Broadcast.event(OrderShipped(order).toOthers()); // broadcast()->toOthers() dari Laravel
+Dispatch sebagai event, atau broadcast tanpa event:
+
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#broadcast-dispatch -->
+```dart
+// The listeners, then the broadcast:
+await Event.dispatch(OrderShipped(order));
+// Laravel's broadcast($event)->toOthers():
+await Broadcast.event(OrderShipped(order).toOthers());
+// An event without a class:
 await Broadcast.send('price.updated', ['prices'], {'sku': 'A1', 'price': 12});
 ```
+<!-- /include -->
 
 - Nama channel memakai prefix Pusher, seperti yang ditulis `PrivateChannel`
-  dan `PresenceChannel` di Laravel: `private-orders.7`, `presence-chat.1`.
+  dan `PresenceChannel` di Laravel: `Channels.private('orders.7')` adalah
+  `private-orders.7`, `Channels.presence('chat.1')` adalah
+  `presence-chat.1`, dan `Channels.encrypted` menulis `private-encrypted-`.
 - Nama event adalah `App\Events\<Class>` kecuali `broadcastAs` menentukan
   lain; itulah yang diharapkan `.listen('OrderShipped')` di Echo. Nama
   kustom didengarkan dengan titik di depan (`.listen('.shipped')`).
@@ -159,7 +181,11 @@ Pusher Channels: client yang berlangganan belakangan langsung menerimanya
 setelah `subscription_succeeded`, atau `pusher:cache_miss` bila belum ada.
 
 ```dart
-await Broadcast.send('price.updated', ['cache-prices'], {'sku': 'A1', 'price': 13});
+await Broadcast.send(
+  'price.updated',
+  ['cache-prices'],
+  {'sku': 'A1', 'price': 13},
+);
 ```
 
 ```js
@@ -176,7 +202,11 @@ server WebSocket hanya meneruskan ciphertext. Client tidak bisa mengirim
 whisper di channel ini.
 
 ```dart
-await Broadcast.send('secret', ['private-encrypted-orders.7'], {'code': '4821'});
+await Broadcast.send(
+  'secret',
+  ['private-encrypted-orders.7'],
+  {'code': '4821'},
+);
 ```
 
 ```js
@@ -336,11 +366,12 @@ signature `auth` dan `channel_data` disamarkan. `SERVER_EMBED_*` dan
 `APP_PROCESSES` aplikasi berlaku untuk `serve`, bukan untuk server ini.
 
 `reverb:restart` menulis waktu ke signal store queue (`QUEUE_SIGNAL_STORE`,
-seperti `queue:restart`); setiap isolate `reverb:start` membacanya tiap
-detik, menunggu sesaat secara acak dalam `REVERB_DRAIN_SPREAD`, menutup
-koneksinya tersebar dalam rentang itu, lalu langsung dijalankan lagi (tidak
-dihitung sebagai crash). Klien reconnect dengan backoff masing-masing.
-Server satu isolate justru berhenti, agar process manager menjalankannya
+seperti `queue:restart`); isolate utama `reverb:start` membacanya tiap
+detik, menunggu sesaat secara acak dalam `REVERB_DRAIN_SPREAD`, lalu
+menjalankan ulang worker satu per satu: setiap worker menutup koneksinya
+tersebar dalam rentang itu, dan yang berikutnya menyusul setelah yang
+sebelumnya siap (tidak dihitung sebagai crash). Klien reconnect dengan
+backoff masing-masing. Server dengan `--isolates=1` justru berhenti, agar process manager menjalankannya
 lagi, seperti di Laravel. Sinyal ini hanya sampai ke server yang membaca
 store yang sama: store `file` bawaan (dengan queue database) mencakup satu
 mesin, sehingga server Reverb di beberapa mesin memerlukan store yang dipakai
@@ -361,7 +392,7 @@ dari `reverb:start`):
 
 ```dart
 // bootstrap/policies.dart
-gate.define('viewReverb', (user, _) => (user as User?)?.isAdmin ?? false);
+gate.define('viewReverb', (user, _) => user is User && user.isAdmin);
 ```
 
 Tab-nya: **Overview** (koneksi per aplikasi dan per isolate, channel per
@@ -388,7 +419,12 @@ sebelum keputusan itu (bawaannya group `web` bila aplikasi punya session);
 `withReverb(dashboard: '')` tidak menyajikan route apa pun. Halaman ini membawa
 Content-Security-Policy sendiri dengan nonce baru, tidak memuat apa pun dari
 origin lain, dan menulis setiap nilai sebagai teks. Kartu *Reverb* di Pulse
-menautkan ke halaman ini.
+menautkan ke halaman ini. Request htmx untuk halaman ini (`HX-Request:
+true`, yang dikirim link ber-`hx-boost`) dijawab `204` dengan `HX-Redirect`
+ke URL yang sama, sehingga htmx memuatnya sebagai halaman utuh: bila
+ditukar ke halaman lain, style-nya, yang ada di head, hilang (htmx 1.x dan
+2.x hanya mengambil body), dan di bawah policy halaman itu script-nya tidak
+berjalan.
 
 ## Mendeskripsikan channel
 
@@ -397,10 +433,15 @@ menautkan ke halaman ini.
 datanya (opsional). Keduanya tidak mengubah apa pun saat runtime; tool yang
 membacanya:
 
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#broadcast-describe -->
 ```dart
 channels.channel(
   'orders.{orderId}',
-  (user, p) => user.authIdentifier == p['orderId'],
+  (user, params) async {
+    final {'orderId': orderId} = params;
+    final order = await Order.find(int.parse(orderId));
+    return order?.userId == user.authIdentifier;
+  },
   type: 'private',
   events: [
     BroadcastEventSchema(
@@ -410,6 +451,7 @@ channels.channel(
   ],
 );
 ```
+<!-- /include -->
 
 `dartisan route:list --channels` mendaftarnya (`--json` untuk keluaran yang
 sama dengan `ChannelRegistry.describe()`), dan
@@ -423,6 +465,7 @@ transaksi tetap berlaku: broadcast yang dibuat di dalam transaksi yang
 di-rollback tidak terekam, karena memang tidak akan terkirim. Laravel
 menguji hal yang sama dengan `Event::fake()`.
 
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#broadcast-fake -->
 ```dart
 final broadcasts = Broadcast.fake();
 await client.post('/orders/7/ship');
@@ -434,6 +477,7 @@ broadcasts
   ..assertNothingBroadcastedTo('private-admin');
 Broadcast.restore();
 ```
+<!-- /include -->
 
 `assertNotBroadcasted<E>()` dan `assertNothingBroadcasted()` memeriksa
 kebalikannya; `broadcasts.broadcasts` berisi setiap `BroadcastRecord`

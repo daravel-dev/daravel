@@ -1,0 +1,104 @@
+{
+  "meta": {
+    "date": "2026-12-07T07:32:21.404532Z",
+    "os": "linux",
+    "cpus": 48,
+    "duration_s": 10,
+    "connections": [
+      64
+    ]
+  },
+  "results": [
+    {
+      "target": "laravel-octane",
+      "scenario": "1-ping",
+      "isolates": 4,
+      "connections": 64,
+      "requests": 53033,
+      "errors": 0,
+      "rps": 5297,
+      "p50_us": 8944,
+      "p95_us": 12549,
+      "p99_us": 14666,
+      "server_cores": 3.84
+    },
+    {
+      "target": "laravel-octane",
+      "scenario": "2-show-json-query",
+      "isolates": 4,
+      "connections": 64,
+      "requests": 38985,
+      "errors": 0,
+      "rps": 3894,
+      "p50_us": 12250,
+      "p95_us": 15269,
+      "p99_us": 16983,
+      "server_cores": 3.94
+    },
+    {
+      "target": "laravel-octane",
+      "scenario": "3-store-validate-insert",
+      "isolates": 4,
+      "connections": 64,
+      "requests": 24231,
+      "errors": 0,
+      "rps": 2417,
+      "p50_us": 19630,
+      "p95_us": 23292,
+      "p99_us": 25693,
+      "server_cores": 3.57
+    },
+    {
+      "target": "laravel-octane",
+      "scenario": "4-eager-loading",
+      "isolates": 4,
+      "connections": 64,
+      "requests": 9111,
+      "errors": 0,
+      "rps": 906,
+      "p50_us": 52869,
+      "p95_us": 55166,
+      "p99_us": 56925,
+      "server_cores": 3.99
+    },
+    {
+      "target": "laravel-octane",
+      "scenario": "5-throttled",
+      "isolates": 4,
+      "connections": 64,
+      "requests": 41449,
+      "errors": 0,
+      "rps": 4140,
+      "p50_us": 11483,
+      "p95_us": 15125,
+      "p99_us": 18538,
+      "server_cores": 3.89
+    },
+    {
+      "target": "laravel-octane",
+      "scenario": "14-token-throttle-cache",
+      "isolates": 4,
+      "connections": 64,
+      "requests": 25043,
+      "errors": 0,
+      "rps": 2499,
+      "p50_us": 19093,
+      "p95_us": 21657,
+      "p99_us": 23335,
+      "server_cores": 3.97
+    },
+    {
+      "target": "laravel-octane",
+      "scenario": "6-login-hash",
+      "isolates": 4,
+      "connections": 64,
+      "requests": 824,
+      "errors": 0,
+      "rps": 78,
+      "p50_us": 615586,
+      "p95_us": 618898,
+      "p99_us": 650841,
+      "server_cores": 3.99
+    }
+  ]
+}

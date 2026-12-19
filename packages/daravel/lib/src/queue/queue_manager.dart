@@ -1137,6 +1137,12 @@ final class QueueManager {
   /// began ([upTo]), so a job that fails again at once is not retried
   /// again by the same run.
   ///
+  /// The budget is looked at before each page and each job, so a call can
+  /// run past it by the job or the read under way when it passes, and by
+  /// the count of the jobs left; taking and releasing the lock are outside
+  /// it as well. On the `sync` connection the push of a job runs it, so
+  /// the job under way takes as long as the job itself.
+  ///
   /// A job whose payload cannot be read stays in `failed_jobs` and is
   /// reported as skipped (Laravel pushes such a payload as `null`); the
   /// others are still retried. Each call holds the lock `queue:retry-all`

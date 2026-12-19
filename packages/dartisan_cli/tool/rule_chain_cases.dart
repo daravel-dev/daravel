@@ -32,6 +32,8 @@ const List<String> convertible = [
   'numeric',
   'boolean',
   'bool',
+  'boolean:strict',
+  'bool: strict',
   'list',
   'map',
   'object',

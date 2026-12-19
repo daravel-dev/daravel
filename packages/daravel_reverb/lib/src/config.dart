@@ -1,5 +1,5 @@
 import 'dart:convert';
-import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:daravel/daravel.dart';
 
@@ -56,7 +56,9 @@ final class ReverbConfig implements ConfigSection {
     hostname: env.maybeString('REVERB_HOST'),
     isolates: env.integer(
       'REVERB_SERVER_ISOLATES',
-      Platform.numberOfProcessors,
+      // Two at least: alone, an isolate that crashes or restarts leaves
+      // nobody to serve, and no supervisor to replace it.
+      math.max(2, usableProcessors),
     ),
     auth: _auth(env.string('REVERB_SERVER_AUTH', 'app')),
     apps: parseApps(env.string('REVERB_APPS', '')),

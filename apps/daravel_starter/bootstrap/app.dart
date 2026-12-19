@@ -46,6 +46,8 @@ Application createApp({String? basePath, Map<String, String>? env}) =>
             TrimStringsMiddleware(),
             ConvertEmptyStringsToNullMiddleware(),
           ]);
+          // Every api: route runs the api group, as in Laravel (empty
+          // here); `apiMiddleware:` of withRouting names another list.
           middleware.group('api', const <Object>[]);
         })
         .withAuth((auth) {
@@ -56,7 +58,9 @@ Application createApp({String? basePath, Map<String, String>? env}) =>
         })
         .withRateLimits((limiter) {
           limiter.define('login', (request) async {
-            final email = (await request.all())['email'];
+            // Lowercased, as in Breeze's LoginRequest; an array or an
+            // object sent as the email reads as ''.
+            final email = (await request.string('email')).toLowerCase();
             return Limit.perMinute(5).by('$email|${request.ip}');
           });
           limiter.define(

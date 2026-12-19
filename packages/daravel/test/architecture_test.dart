@@ -34,7 +34,8 @@ const Map<String, Set<String>> allowedDependencies = {
     'server',
   },
   'routing': {'foundation', 'http', 'validation', 'database', 'support'},
-  'validation': {'foundation', 'http', 'database'},
+  // A date rule logs a parameter it cannot read (#706).
+  'validation': {'foundation', 'http', 'database', 'logging'},
   'database': {'foundation', 'http', 'logging'},
   'http': {
     'foundation',
@@ -285,7 +286,129 @@ void main() {
           'list it in _knownLongLived with why it is safe',
     );
   });
+
+  test('validation reads a path in input_path.dart, and nowhere else', () {
+    // Where an attribute is in the input is an InputPath, made once
+    // (validation/input_path.dart). Code that splits a dotted string
+    // again, looks for its dots or parses a part of it as a number reads a
+    // path a second time, and can read it another way than the first.
+    // Every such call in validation/ outside that file is counted in
+    // _knownDotReaders with what it reads. The numbers only go down: a new
+    // one is a path read twice (build an InputPath or a PathPattern), and
+    // one that is gone comes off the list.
+    //
+    // Each file is read with its comment lines left out and its
+    // whitespace collapsed, so a call is seen across lines. A dot is
+    // `'.'`, `"."`, `r'.'`, `RegExp(r'\.')` (or `'\\.'`), or a constant
+    // that holds one. What the scan cannot see: a dot made otherwise (a
+    // character code, `RegExp('[.]')`, a string built at run time), a dot
+    // passed in from another file, `contains('.')`, `replaceAll('.', ...)`,
+    // `codeUnitAt` compared with 0x2E, `double.parse`, and a call after
+    // code on the same line as a `//` comment that the line ends with.
+    String dot(Set<String> constants) => [
+      r'''r?(['"])\.\1''',
+      r'''RegExp\( ?r?(['"])\\{1,2}\.\2 ?,? ?\)''',
+      for (final name in constants) '\\b${RegExp.escape(name)}\\b',
+    ].join('|');
+    final constants = RegExp(
+      r'''\b(?:const|final) (?:String )?([A-Za-z_$][\w$]*) = r?(['"])\.\2 ?;''',
+    );
+    final counts = <String, int>{};
+    for (final file in _dartFiles(p.join(_src, 'validation'))) {
+      final path = p
+          .relative(file.path, from: p.join(_src, 'validation'))
+          .replaceAll(r'\', '/');
+      if (path == 'input_path.dart') {
+        continue;
+      }
+      final source = [
+        for (final line in file.readAsLinesSync())
+          if (!line.trimLeft().startsWith('//')) line,
+      ].join(' ').replaceAll(RegExp(r'\s+'), ' ');
+      final dots = dot({
+        for (final match in constants.allMatches(source)) match[1]!,
+      });
+      final readers = {
+        'split on dots': RegExp('\\.split\\( ?(?:$dots) ?,? ?\\)'),
+        'int.tryParse': RegExp(r'\bint\.tryParse\('),
+        'int.parse': RegExp(r'\bint\.parse\('),
+        'num.tryParse': RegExp(r'\bnum\.tryParse\('),
+        'num.parse': RegExp(r'\bnum\.parse\('),
+        'indexOf a dot': RegExp('[iI]ndexOf\\( ?(?:$dots)'),
+      };
+      for (final MapEntry(key: what, value: call) in readers.entries) {
+        final found = call.allMatches(source).length;
+        if (found > 0) {
+          counts['$path: $what'] = found;
+        }
+      }
+    }
+    expect(
+      counts,
+      {
+        for (final MapEntry(:key, :value) in _knownDotReaders.entries)
+          key: value.$1,
+      },
+      reason:
+          'a dotted string is split, searched for dots or parsed as a '
+          'number in validation/ where it was not (or no longer is): a '
+          'path belongs in input_path.dart; anything else is listed in '
+          '_knownDotReaders with what it reads',
+    );
+  });
 }
+
+/// The calls in `lib/src/validation` outside `input_path.dart` that split
+/// a string on dots, look for a dot or parse text as an integer or a
+/// number, per file and kind: how many, and what they read (see the test
+/// above). None of them reads an attribute or a rule key, except where it
+/// says so.
+const Map<String, (int, String)> _knownDotReaders = {
+  'dns.dart: split on dots': (3, 'the labels of a host name'),
+  'dns_wire.dart: split on dots': (1, 'the labels of a host name'),
+  'rules.dart: split on dots': (
+    1,
+    '`schema.table`, the table of `unique` and `exists` (_table)',
+  ),
+  'rules.dart: int.tryParse': (
+    3,
+    'values, not parts of a path: the input of `integer`, the id that '
+        '`unique` ignores, the denominator of a `dimensions` ratio',
+  ),
+  'rules.dart: int.parse': (
+    2,
+    'the exponent of a decimal string the decimal pattern matched, the '
+        'count of a relative date of `after` (`+1 day`)',
+  ),
+  'rules.dart: num.tryParse': (
+    5,
+    'values and rule parameters: the input of `numeric` and of the size '
+        'rules, a `dimensions` constraint, a parameter compared loosely',
+  ),
+  'rule_parser.dart: int.parse': (1, 'an integer parameter of the DSL'),
+  'rule_parser.dart: num.parse': (1, 'a number parameter of the DSL'),
+  'php_compare.dart: int.tryParse': (1, 'a numeric string as its number'),
+  'php_compare.dart: int.parse': (
+    1,
+    'the exponent of a double written as an exponential',
+  ),
+  'php_date_format.dart: int.parse': (
+    3,
+    'the digits of a date and the hours and minutes of a time zone offset',
+  ),
+  'php_email_filter.dart: int.parse': (
+    1,
+    'an octet of an IPv4 address literal',
+  ),
+  'php_url.dart: int.parse': (2, 'the port of a URL'),
+  'key_pattern.dart: indexOf a dot': (
+    1,
+    'READS A PATH: KeyPattern.matches finds the parts of the dotted key '
+        'that `distinct` and `in_array` join for each leaf of the input '
+        '(_leavesMatching in rules.dart). It goes when those leaves are '
+        'matched part by part, as paths',
+  ),
+};
 
 /// The periodic timers and `listen()` calls of lib/src outside runDetached,
 /// per file: how many, and why each is safe where it is (see the test
@@ -301,7 +424,13 @@ const Map<String, (int, String)> _knownLongLived = {
     1,
     'LISTEN for its caller: the detached relay loop, or a worker loop',
   ),
-  'foundation/application.dart': (1, 'coordinator.listen() at boot'),
+  'foundation/application.dart': (
+    3,
+    'coordinator.listen() at boot; a streamed body read by '
+        'Application.handle, in its request zone until the body ends; '
+        'the DatabaseManager query listener of serve(), removed when the '
+        'engine stops',
+  ),
   'foundation/embedded_workers.dart': (4, 'embedded workers, at boot'),
   'http/buffered_web_socket.dart': (
     3,
@@ -317,6 +446,10 @@ const Map<String, (int, String)> _knownLongLived = {
   'http/client.dart': (1, 'per response body'),
   'http/graceful_server_socket.dart': (1, 'the server socket, at start'),
   'http/multipart.dart': (2, 'per request body'),
+  'http/request_framing.dart': (
+    1,
+    'per connection: dart:io reads it through the framing check',
+  ),
   'http/realtime.dart': (
     2,
     'per SSE response: its events and its keep-alive (beat), which end '
@@ -326,6 +459,11 @@ const Map<String, (int, String)> _knownLongLived = {
     1,
     'per request body read; one refused while reading is left to the '
         'server, which answers and closes the connection',
+  ),
+  'http/response.dart': (
+    1,
+    'the streamed body of a status without one (1xx, 204, 304), '
+        'listened to only to be cancelled at once, in the request',
   ),
   'http/server_engine.dart': (
     6,
@@ -373,6 +511,12 @@ const Map<String, String> _knownFutureFields = {
   'database/sqlite_driver.dart:_transactionQueue': 'a chain that never fails',
   'database/sqlite_driver.dart:_activeDone': 'completed with no error',
   'foundation/application.dart:_booting': 'boot, in one zone',
+  'foundation/embedded_workers.dart:_stopped':
+      'the first stop, completing without an error for later callers',
+  'foundation/embedded_workers.dart:_spawning':
+      'isolates being spawned: futures settled in the spawning zone, which '
+      'never fail, so stop() in another zone hears of them; each removed '
+      'when its spawn ends',
   'foundation/drain.dart:_completer': 'completed with no error',
   'foundation/embedded_workers.dart:inbox': 'per worker, one owner',
   'foundation/embedded_workers.dart:done': 'per worker, one owner',
@@ -391,8 +535,15 @@ const Map<String, String> _knownFutureFields = {
   'http/graceful_server_socket.dart:_finishing':
       'the server socket, one owner (stop, HttpServer.close); never fails',
   'http/kernel.dart:result': 'per request, one zone',
+  'http/middleware/maintenance_mode.dart:_reading':
+      'shared read of the maintenance state, detached; never fails',
   'http/multipart.dart:_changed': 'per request body, one zone',
   'http/server_engine.dart:_done': 'completed with no error',
+  'http/server_engine.dart:_closed': 'completed with no error',
+  'http/server_engine.dart:_idle':
+      'completed with no error; awaited by the drain of stop() only',
+  'http/server_engine.dart:_grace':
+      'completed with no error; awaited by the drain of stop() only',
   'http/server_engine.dart:_arrival': 'completed with no error',
   'logging/logger.dart:_idle': 'completed with no error',
   'mail/smtp.dart:_waiting': 'per connection, one owner',

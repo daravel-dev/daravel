@@ -24,11 +24,13 @@ final class GracefulServerSocket extends StreamView<Socket>
   GracefulServerSocket._(this._inner, this._connections)
     : super(_connections.stream);
 
-  /// Binds [address]:[port] ([ServerSocket.bind], [shared] as there).
+  /// Binds [address]:[port] ([ServerSocket.bind], [shared] as there);
+  /// each connection accepted is handed on through [wrap], if given.
   static Future<GracefulServerSocket> bind(
     Object address,
     int port, {
     bool shared = false,
+    Socket Function(Socket connection)? wrap,
   }) async {
     // Bound first: nothing to leak if it fails.
     final inner = await ServerSocket.bind(address, port, shared: shared);
@@ -39,7 +41,7 @@ final class GracefulServerSocket extends StreamView<Socket>
     socket._subscription = inner.listen(
       (connection) {
         socket._accepted++;
-        connections.add(connection);
+        connections.add(wrap == null ? connection : wrap(connection));
       },
       onError: connections.addError,
       onDone: () => socket._accepting = false,

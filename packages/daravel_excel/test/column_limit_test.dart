@@ -29,7 +29,7 @@ void main() {
     if (compiled.exitCode != 0) {
       throw StateError('${compiled.stdout}${compiled.stderr}');
     }
-    addTearDown(() => dir.deleteSync(recursive: true));
+    addTearDown(() => _deleteTempDirectory(dir));
   });
 
   /// The bytes of a one-sheet workbook whose sheet XML is [sheetData].
@@ -67,7 +67,7 @@ void main() {
     Duration limit = const Duration(seconds: 30),
   }) async {
     final dir = Directory.systemTemp.createTempSync('daravel_excel_bomb');
-    addTearDown(() => dir.deleteSync(recursive: true));
+    addTearDown(() => _deleteTempDirectory(dir));
     final file = File('${dir.path}/book.xlsx')..writeAsBytesSync(bytes);
     final process = await Process.start(child, [file.path]);
     final output = process.stdout.transform(utf8.decoder).join();
@@ -187,4 +187,37 @@ void messageLengthTests() {
       }
     }
   });
+}
+
+/// Deletes [directory], for a teardown. Windows refuses to delete a file
+/// another handle still has open (errno 32, or 5), for a moment after the
+/// binary or the child process that used it has exited (#742), and a file
+/// pending delete keeps its directory non-empty (errno 145): there the
+/// delete is tried again after 50 ms, and after twice as long each time up
+/// to 3.2 s. A directory still held after that stays and one line names
+/// it; the test does not fail for it. A copy of `deleteTempDirectory` in
+/// `packages/daravel/test/support/temp_directory.dart`, which has the
+/// tests: packages do not share test code.
+Future<void> _deleteTempDirectory(Directory directory) async {
+  for (var pause = 50; ; pause *= 2) {
+    try {
+      if (directory.existsSync()) {
+        directory.deleteSync(recursive: true);
+      }
+      return;
+    } on FileSystemException catch (error) {
+      final code = error.osError?.errorCode;
+      if (!Platform.isWindows || (code != 5 && code != 32 && code != 145)) {
+        rethrow;
+      }
+      if (pause > 3200) {
+        print(
+          'Left the temporary directory ${directory.path}: '
+          'Windows still holds a file of it ($error).',
+        );
+        return;
+      }
+    }
+    await Future<void>.delayed(Duration(milliseconds: pause));
+  }
 }

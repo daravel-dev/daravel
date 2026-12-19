@@ -114,6 +114,30 @@ void main() {
     },
   );
 
+  test('mimes:csv,txt takes 8-bit text and refuses binaries', () async {
+    // Windows-1252, as Excel saves a CSV: é, ü and € are single bytes.
+    final excel = UploadedFile.fromBytes([
+      ...'Name;City;Price\r\nJos'.codeUnits, 0xE9, //
+      ...';M'.codeUnits,
+      0xFC,
+      ...'nchen;'.codeUnits,
+      0x80,
+      ...'12\r\n'.codeUnits,
+    ], name: 'export.csv');
+    final elf = UploadedFile.fromBytes(const [
+      0x7F, 0x45, 0x4C, 0x46, 0x02, 0x01, 0x01, 0x00, //
+    ], name: 'export.csv');
+    for (final rules in [
+      const {'f': 'mimes:csv,txt'},
+      {
+        'f': Rules.mimes(['csv', 'txt']),
+      },
+    ]) {
+      expect(await Validator({'f': excel}, rules).passes(), isTrue);
+      expect(await Validator({'f': elf}, rules).fails(), isTrue);
+    }
+  });
+
   test('SVG is an image only with image:allow_svg', () async {
     final svg = UploadedFile.fake.withContent('i.svg', '<svg xmlns="x"/>');
     expect(await Validator({'i': svg}, const {'i': 'image'}).fails(), isTrue);

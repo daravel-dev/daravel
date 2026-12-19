@@ -27,6 +27,9 @@ void main() {
       .withLogLevel(LogLevel.critical)
       .withSession(dontFlash: const ['user.secret'])
       .withRouting(
+        // The routes name what they run, without the CSRF check of the
+        // web group.
+        webMiddleware: const [],
         web: (router) {
           router.group((r) {
             Future<Object?> save(Request request) async {

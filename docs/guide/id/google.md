@@ -1,4 +1,4 @@
-<!-- source: google.md sha256:dd83cbfb7a33 -->
+<!-- source: google.md sha256:e4f0f5a0db70 -->
 # Google
 
 `daravel_google` menghubungkan aplikasi dengan Google: user masuk ke akun
@@ -43,29 +43,40 @@ tidak ada.
 
 User memberi akses ke aplikasi sekali saja, di halaman persetujuan Google:
 
+<!-- include: packages/daravel_google/test/guide_examples_test.dart#google-oauth -->
 ```dart
-router.get('/google/connect', (request) {
-  final state = Str.random(40);
-  // Keep `state` (in the user's record or a signed cookie) to check it on return.
-  return Response.redirect(
-    Google.oauth
-        .authorizationUrl(
-          scopes: [GoogleScopes.openid, GoogleScopes.email, GoogleScopes.calendar],
-          state: state,
-        )
-        .toString(),
-  );
-});
+// routes/web.dart
+void googleRoutes(Router router) {
+  router.get('/google/connect', (request) {
+    final state = Str.random(40);
+    // Keep `state` (in the user's record or a signed cookie) to check it
+    // on return.
+    return Response.redirect(
+      Google.oauth
+          .authorizationUrl(
+            scopes: [
+              GoogleScopes.openid,
+              GoogleScopes.email,
+              GoogleScopes.calendar,
+            ],
+            state: state,
+          )
+          .toString(),
+    );
+  });
 
-router.get('/google/callback', (request) async {
-  // Check request.query['state'] against the one you kept first.
-  final token = await Google.oauth.exchangeCode(request.query['code']!);
-  final user = (await Auth.user<User>())!;
-  user.googleCred = token.encode(); // google/apiclient's JSON
-  await user.save();
-  return Response.redirect('/meetings');
-});
+  router.get('/google/callback', (request) async {
+    final user = await request.user<User>() ?? abort(401);
+    // Check the `state` query parameter against the one you kept first.
+    final data = await request.validate({'code': Rules.required().string()});
+    final token = await Google.oauth.exchangeCode(data.string('code'));
+    user.googleCred = token.encode(); // google/apiclient's JSON
+    await user.save();
+    return Response.redirect('/meetings');
+  });
+}
 ```
+<!-- /include -->
 
 `authorizationUrl` meminta akses offline dengan `prompt=consent`, sehingga
 pertukaran pertama mengembalikan refresh token. `GoogleToken` membaca dan
@@ -74,17 +85,30 @@ menulis token seperti google/apiclient (`access_token`, `expires_in`,
 satu menit sebelum kedaluwarsa dan menyerahkan setiap token baru ke
 `onRefresh` untuk disimpan:
 
+<!-- include: packages/daravel_google/test/guide_examples_test.dart#google-calendar-for -->
 ```dart
-final user = (await Auth.user<User>())!;
-final token = GoogleToken.parse(user.googleCred!);
-if (!token.hasScope(GoogleScopes.calendar)) {
-  return Response.json({'message': 'Connect Google Calendar first.'}, status: 409);
+/// The calendar of the signed-in user, refreshing their token when needed.
+Future<GoogleCalendar> userCalendar(Request request) async {
+  final user = await request.user<User>() ?? abort(401);
+  final cred = user.googleCred;
+  final token = cred == null ? null : GoogleToken.parse(cred);
+  if (token == null || !token.hasScope(GoogleScopes.calendar)) {
+    abort(409, 'Connect Google Calendar first.');
+  }
+  return Google.calendarFor(
+    token,
+    onRefresh: (fresh) async {
+      user.googleCred = fresh.encode();
+      await user.save();
+    },
+  );
 }
-final calendar = Google.calendarFor(token, onRefresh: (fresh) async {
-  user.googleCred = fresh.encode();
-  await user.save();
-});
 ```
+<!-- /include -->
+
+Tamu mendapat 401 (`?? abort(401)`), dan user yang belum menghubungkan
+kalendernya, atau yang token-nya tidak memiliki scope kalender, mendapat
+409 dengan `{"message": "Connect Google Calendar first."}`.
 
 Request yang butuh refresh pada saat bersamaan berbagi satu refresh. Refresh
 token yang sudah dicabut user gagal dengan `GoogleException` yang `reason`-nya
@@ -114,23 +138,25 @@ mengambil tokennya sendiri, seperti cache APCu pada worker PHP-FPM.
 
 ## Event
 
+<!-- include: packages/daravel_google/test/guide_examples_test.dart#google-event -->
 ```dart
 final event = await calendar.create(
   CalendarEvent(
     summary: meeting.name,
     description: meeting.description,
-    start: EventTime(DateTime(2026, 10, 28, 7, 30)),   // 07:30 in APP_TIMEZONE
+    start: EventTime(DateTime(2026, 10, 28, 7, 30)), // 07:30 in APP_TIMEZONE
     end: EventTime(DateTime(2026, 10, 28, 9)),
     attendees: [
       for (final student in students)
         EventAttendee(student.email, displayName: student.name),
     ],
-    meet: true,                                        // a new Google Meet link
+    meet: true, // a new Google Meet link
   ),
 );
 meeting.calendarEventId = event.id;
 meeting.meetUrl = event.meetUrl;
 ```
+<!-- /include -->
 
 Google mengirim email ke para tamu (`sendUpdates: SendUpdates.all`, default;
 ada juga `externalOnly` dan `none`). `DateTime` dalam UTC adalah sebuah

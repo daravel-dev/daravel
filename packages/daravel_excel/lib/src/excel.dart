@@ -6,6 +6,7 @@ import 'package:daravel/daravel.dart';
 
 import 'concerns.dart';
 import 'exporter.dart';
+import 'format.dart';
 import 'importer.dart';
 
 /// Laravel Excel's `Excel` facade: exports to a download, a disk or bytes,
@@ -65,6 +66,11 @@ abstract final class Excel {
   /// Imports [source]: an [UploadedFile], a path on [disk] (a `String`), or
   /// bytes; its type follows its name unless [type] says otherwise. The
   /// rows are handled in one transaction: a failure leaves nothing behind.
+  ///
+  /// An OLE2 compound file (a legacy `.xls` workbook, a password-protected
+  /// one, a `.doc`), recognised by its first bytes whatever its name or
+  /// [type], or a file named `.xls` or `.xlt` without [type], throws
+  /// [UnsupportedSpreadsheetFormatException] before any row is read.
   static Future<void> import(
     Object import,
     Object source, {
@@ -77,7 +83,7 @@ abstract final class Excel {
       await runImport(
         import,
         input,
-        _type(name, type),
+        await _readable(input, name, type),
         transaction: transaction,
       );
     } finally {
@@ -87,7 +93,8 @@ abstract final class Excel {
 
   /// The rows of every sheet of [source] (Laravel Excel's `toArray`): a
   /// list per sheet of rows keyed by heading with [WithHeadingRow], by
-  /// column index otherwise.
+  /// column index otherwise. A format Daravel does not read throws
+  /// [UnsupportedSpreadsheetFormatException], as [import] does.
   static Future<List<List<Map<String, Object?>>>> toArray(
     Object source, {
     bool headingRow = false,
@@ -96,7 +103,11 @@ abstract final class Excel {
   }) async {
     final (input, name, cleanup) = await _source(source, disk);
     try {
-      return await readSheets(input, _type(name, type), headingRow: headingRow);
+      return await readSheets(
+        input,
+        await _readable(input, name, type),
+        headingRow: headingRow,
+      );
     } finally {
       await cleanup();
     }
@@ -109,6 +120,32 @@ abstract final class Excel {
         'Cannot tell the file type of "$name": pass type: ExcelType.xlsx '
         'or ExcelType.csv.',
       ));
+
+  /// The type to read [input] named [name] as, once its first bytes and
+  /// its name show a format Daravel reads.
+  static Future<ExcelType> _readable(
+    ImportSource input,
+    String name,
+    ExcelType? type,
+  ) async {
+    final file = await input.open();
+    try {
+      await refuseUnsupported(file, fileName: name.isEmpty ? null : name);
+    } finally {
+      await file.close();
+    }
+    if (type == null && ExcelType.fromFileName(name) == null) {
+      final dot = name.lastIndexOf('.');
+      final extension = dot < 0 ? '' : name.substring(dot + 1).toLowerCase();
+      if (extension == 'xls' || extension == 'xlt') {
+        throw UnsupportedSpreadsheetFormatException(
+          '.$extension (Excel 97-2003), by its name',
+          fileName: name,
+        );
+      }
+    }
+    return _type(name, type);
+  }
 
   static Future<(ImportSource, String, Future<void> Function())> _source(
     Object source,

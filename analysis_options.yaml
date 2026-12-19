@@ -15,6 +15,9 @@ analyzer:
     dead_code: warning
   exclude:
     - "**/build/**"
+    # bench/chirper is an application of its own on the published
+    # packages (not a workspace member); analyze it from its directory.
+    - "bench/chirper/**"
 
 linter:
   rules:

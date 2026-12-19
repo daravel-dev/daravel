@@ -158,21 +158,27 @@ dev_dependencies:
       expect(addEnvExample(once, driverPackages['pgsql']!), once);
     });
 
-    test('PostgreSQL comes with an in-flight limit sized to its pool', () {
-      final block = addEnvExample('', driverPackages['pgsql']!);
+    test('no pool or in-flight number that would turn off the sizing of '
+        'APP_ISOLATES=auto', () {
       expect(
-        block,
+        addEnvExample('', driverPackages['pgsql']!),
         contains(
-          '# DB_POOL_SIZE=10\n'
-          '# Load shedding: about 4 x DB_POOL_SIZE requests at once per worker\n'
-          '# HTTP_MAX_IN_FLIGHT=40\n',
+          '# DB_SSLMODE=disable\n'
+          // A note, still one once its line is uncommented: a line without
+          // a value would stop the boot.
+          '# # DB_POOL_SIZE unset: 10 connections for each isolate, or sized '
+          'for the isolates of APP_ISOLATES auto\n',
         ),
       );
-      // The other drivers are unchanged until they are measured.
-      expect(
-        addEnvExample('', driverPackages['mysql']!),
-        isNot(contains('HTTP_MAX_IN_FLIGHT')),
-      );
+      for (final driver in driverPackages.values) {
+        final block = addEnvExample('', driver);
+        expect(block, isNot(contains('DB_POOL_SIZE=')), reason: driver.title);
+        expect(
+          block,
+          isNot(contains('HTTP_MAX_IN_FLIGHT')),
+          reason: driver.title,
+        );
+      }
     });
   });
 
@@ -235,6 +241,29 @@ dev_dependencies:
         ], snapshot);
       },
     );
+
+    test('a project on a local checkout gets the driver from it', () async {
+      // As `dartisan new --path-deps` (or --path) writes it; pub:add
+      // runs db:install for the database drivers (#483).
+      const repo = '/work/daravel';
+      File(p.join(project.path, 'pubspec.yaml')).writeAsStringSync(
+        newProjectFiles(
+          package: 'shop',
+          appName: 'Shop',
+          source: const PathSource(repo),
+          appKey: 'base64:test',
+        )['pubspec.yaml']!,
+      );
+      expect(await dartisan(['db:install', 'pgsql', '--no-get']), 0);
+      final pubspec = read('pubspec.yaml');
+      final local = p
+          .join(p.absolute(repo), 'packages', 'daravel_postgres')
+          .replaceAll(r'\', '/');
+      expect(pubspec, contains('  daravel_postgres:\n    path: $local\n'));
+      expect(pubspec, isNot(contains('daravel_postgres: ^')));
+      expect(await dartisan(['db:install', 'pgsql', '--no-get']), 0);
+      expect(read('pubspec.yaml'), pubspec);
+    });
 
     test('rejects an unknown driver', () async {
       expect(

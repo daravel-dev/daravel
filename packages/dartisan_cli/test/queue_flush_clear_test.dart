@@ -81,7 +81,20 @@ void main() {
     }
   }
 
-  for (final hours in ['24h', '-5', '0', '', ' ', '1.5', 'abc']) {
+  for (final hours in [
+    '24h',
+    '-5',
+    '0',
+    '',
+    ' ',
+    '1.5',
+    'abc',
+    '0x10',
+    '+5',
+    '876001',
+    '5124095576',
+    '9223372036854775807',
+  ]) {
     test('queue:flush --hours="$hours" is a usage error and deletes '
         'nothing', () async {
       expect(await run(['queue:flush', '--hours=$hours']), 64);
@@ -92,6 +105,8 @@ void main() {
   test('queue:flush --hours=1 keeps a job that failed just now; '
       'without --hours every failed job goes, in production too', () async {
     expect(await run(['queue:flush', '--hours=1']), 0);
+    expect(await counts(), (1, 1));
+    expect(await run(['queue:flush', '--hours=876000']), 0);
     expect(await counts(), (1, 1));
     expect(await run(['queue:flush']), 0);
     expect(await counts(), (0, 1));

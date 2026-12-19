@@ -69,7 +69,13 @@ abstract final class LogViewer {
     final base = path.endsWith('/') ? path.substring(0, path.length - 1) : path;
     router.group((r) {
       r
-          .get(base, (Request request) => _guard(request, () => _page(base)))
+          .get(
+            base,
+            (Request request) => _guard(
+              request,
+              () => DashboardGate.htmxFullPageLoad(request) ?? _page(base),
+            ),
+          )
           .name('log-viewer');
       r.get('$base/api/files', (Request request) => _guard(request, _files));
       r.get(

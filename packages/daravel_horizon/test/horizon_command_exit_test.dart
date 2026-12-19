@@ -1,0 +1,48 @@
+import 'dart:io';
+
+import 'package:daravel_test/daravel_test.dart';
+import 'package:test/test.dart';
+
+/// `dartisan horizon` ends its process once the supervisors have stopped.
+/// In a process of its own, since only there an open port shows: it keeps
+/// the isolate, and with it the process, alive after `main` has returned.
+void main() {
+  test('the process of the horizon command ends after horizon:terminate, '
+      'with the code the command returned', () async {
+    final dir = Directory.systemTemp.createTempSync('horizon_exit_');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final run = await runDartScript(
+      'test/horizon_command_exit_main.dart',
+      environment: {'HORIZON_TEST_DIR': dir.path},
+    );
+    expect(
+      '${run.stdout}',
+      contains('horizon returned 0'),
+      reason: '${run.stderr}',
+    );
+    expect(run.exitCode, 0, reason: '${run.stdout}${run.stderr}');
+  }, timeout: const Timeout(Duration(minutes: 3)));
+
+  test(
+    'on SIGTERM the horizon command stops within HORIZON_SHUTDOWN_TIMEOUT, '
+    'and the job it cut short is available again, its attempt counted',
+    () async {
+      final dir = Directory.systemTemp.createTempSync('horizon_deadline_');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final run = await runDartScript(
+        'test/horizon_shutdown_deadline_main.dart',
+        environment: {'HORIZON_TEST_DIR': dir.path},
+      );
+      final out = '${run.stdout}';
+      expect(run.exitCode, 0, reason: '$out${run.stderr}');
+      final stopped = RegExp(r'horizon returned 0 after (\d+) ms')
+          .firstMatch(out);
+      expect(stopped, isNotNull, reason: '$out${run.stderr}');
+      // 2 s, plus ending the worker; the default would be 30 s.
+      expect(int.parse(stopped!.group(1)!), lessThan(15000), reason: out);
+      expect(out, contains('jobs 1: reserved_at=null attempts=1'));
+    },
+    testOn: '!windows',
+    timeout: const Timeout(Duration(minutes: 3)),
+  );
+}

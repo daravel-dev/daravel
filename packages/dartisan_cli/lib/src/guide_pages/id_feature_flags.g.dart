@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/feature-flags.md`.
 const String pageIdFeatureFlags =
-    r'''<!-- source: feature-flags.md sha256:055d0a395e60 -->
+    r'''<!-- source: feature-flags.md sha256:299d01db7e60 -->
 # Feature flag
 
 `Feature` adalah Laravel Pennant: sebuah fitur di-resolve sekali per scope
@@ -18,22 +18,30 @@ lain.
 Definisikan fitur saat boot, misalnya di service provider atau
 `bootstrap/app.dart`:
 
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#feature-define -->
 ```dart
-Feature.define('new-scoring-engine', (Object? scope) =>
-    scope is User && scope.email.endsWith('@company.com'));
+Feature.define(
+  'new-scoring-engine',
+  (scope) => scope is User && scope.email.endsWith('@company.com'),
+);
 
-// Nilai kaya: nilai apa pun selain false berarti aktif.
+// Rich values: any value but false is active.
 Feature.define('checkout', (scope) => scope == null ? 'classic' : 'v2');
 ```
+<!-- /include -->
 
 Cek di controller, job, dan command:
 
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#feature-check -->
 ```dart
-if (await Feature.active('new-scoring-engine')) { ... }
-final variant = await Feature.value('checkout');          // 'classic' atau 'v2'
-await Feature.forScope(team).active('new-scoring-engine'); // scope lain
-await Feature.allAreActive(['a', 'b']);
+if (await Feature.active('new-scoring-engine')) {
+  // ...
+}
+final variant = await Feature.value('checkout'); // 'classic' or 'v2'
+final forTeam = await Feature.forScope(team).active('new-scoring-engine');
+final both = await Feature.allAreActive(['new-scoring-engine', 'checkout']);
 ```
+<!-- /include -->
 
 `forScope` adalah `Feature::for` dari Pennant (`for` adalah kata kunci
 Dart). Scope diserialisasi seperti di Pennant: `__laravel_null` bila tidak
@@ -45,27 +53,34 @@ dibaca sekali.
 
 ## Mengubah nilai
 
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#feature-change -->
 ```dart
-await Feature.activate('checkout', 'v3');      // untuk user saat ini
+await Feature.activate('checkout', 'v3'); // for the current user
 await Feature.forScope(user).deactivate('new-scoring-engine');
-await Feature.forget('checkout');               // resolve lagi lain kali
+await Feature.forget('checkout'); // resolve again next time
 await Feature.activateForEveryone('new-scoring-engine');
 await Feature.deactivateForEveryone('new-scoring-engine');
-await Feature.purge(['checkout']);              // atau purge() untuk semua
+await Feature.purge(['checkout']); // or purge() for all
 ```
+<!-- /include -->
 
 Seperti di Pennant, `activateForEveryone` mengubah nilai yang tersimpan;
 scope yang belum punya nilai tetap di-resolve melalui definisinya.
 
 ## Route
 
-`feature:a,b` (`EnsureFeaturesAreActive` dari Pennant) menjawab
-`400 Bad Request` kecuali setiap fitur yang dicantumkan aktif untuk user;
-dengan `APP_DEBUG`, pesannya menyebut fitur-fitur itu.
+`Mw.feature(['a', 'b'])` (alias `feature:a,b`, `EnsureFeaturesAreActive`
+dari Pennant) menjawab `400 Bad Request` kecuali setiap fitur yang
+dicantumkan aktif untuk user; dengan `APP_DEBUG`, pesannya menyebut
+fitur-fitur itu.
 
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#feature-route -->
 ```dart
-router.get('/api/v2/scores', scores.index).middleware(const ['feature:new-scoring-engine']);
+router.get('/api/v2/scores', scores.index).middleware([
+  Mw.feature(['new-scoring-engine']),
+]);
 ```
+<!-- /include -->
 
 ## Penyimpanan
 

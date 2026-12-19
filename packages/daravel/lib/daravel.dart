@@ -6,6 +6,7 @@ library;
 
 export 'src/concurrency/concurrency.dart';
 export 'src/concurrency/isolate_payload.dart';
+export 'src/database/connection_waits.dart';
 export 'src/database/database_config.dart';
 export 'src/database/database_manager.dart';
 export 'src/database/legacy_key.dart';
@@ -32,14 +33,22 @@ export 'src/foundation/url_redaction.dart';
 export 'src/foundation/detached.dart';
 export 'src/foundation/shared_result.dart';
 export 'src/foundation/php.dart';
+export 'src/foundation/processors.dart' show usableMemory, usableProcessors;
+export 'src/foundation/server_sizing.dart'
+    show
+        ServerSizing,
+        SizingLimit,
+        autoIsolateCeiling,
+        autoIsolateMemory,
+        planServerSizing;
 export 'src/foundation/php_serialize.dart';
 export 'src/foundation/version.dart';
 export 'src/foundation/xxh128.dart';
 export 'src/http/client.dart';
 export 'src/http/exception_handler.dart';
+export 'src/http/handler_concurrency.dart';
 export 'src/http/headers.dart';
 export 'src/http/http_exceptions.dart';
-export 'src/http/json_stream.dart';
 export 'src/http/kernel.dart';
 export 'src/http/proxy/shadow_parity.dart';
 export 'src/http/proxy/upstream_proxy.dart';
@@ -83,6 +92,7 @@ export 'src/support/dashboard_gate.dart';
 export 'src/support/collection.dart';
 export 'src/support/helpers.dart';
 export 'src/support/request_id.dart';
+export 'src/support/trace_context.dart';
 export 'src/support/number.dart';
 export 'src/support/str.dart';
 export 'src/support/str_extensions.dart';
@@ -95,6 +105,8 @@ export 'src/http/middleware/input_normalization.dart';
 export 'src/http/csp.dart';
 export 'src/http/middleware/security_headers.dart';
 export 'src/http/middleware/trust_proxies.dart';
+export 'src/cache/maintenance_mode.dart';
+export 'src/foundation/maintenance_mode.dart';
 export 'src/http/middleware/maintenance_mode.dart';
 export 'src/http/middleware/validate_signature.dart';
 export 'src/routing/resource_controller.dart';
@@ -182,6 +194,8 @@ export 'src/observability/health.dart';
 export 'src/observability/metrics.dart';
 export 'src/storage/read_through_disk.dart';
 export 'src/storage/storage.dart';
+export 'src/storage/temporary_urls.dart';
+export 'src/storage/write_options.dart';
 export 'src/support/fluent_uri.dart';
 export 'src/support/storage_facade.dart';
 export 'src/foundation/clock.dart';

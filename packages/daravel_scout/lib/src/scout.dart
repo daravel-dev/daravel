@@ -81,7 +81,8 @@ abstract final class Scout {
         final model = batch[i];
         await DB
             .table(definition.table, connection: definition.connection)
-            .where(definition.primaryKey, model.key)
+            // The row the model was read or last saved as.
+            .where(definition.primaryKey, model.keyForSaveQuery)
             .update({column: const VectorCast().setFor(vectors[i], dialect)});
         model.setAttr(column, vectors[i]);
       }

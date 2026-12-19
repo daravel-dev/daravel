@@ -10,60 +10,29 @@ import 'client.dart';
 import 'config.dart';
 import 'signer.dart';
 
-/// A presigned request for a client to send itself, such as a browser or
-/// Flutter app uploading straight to the bucket (Laravel's
-/// `temporaryUploadUrl` array: `url` and `headers`).
-final class S3PresignedRequest {
-  /// A presigned request: [method] on [url] with [headers].
-  const S3PresignedRequest(this.method, this.url, this.headers);
+/// A presigned request for a client to send itself (Laravel's
+/// `temporaryUploadUrl` array: `url` and `headers`): the core
+/// [PresignedRequest], under the name it had before it moved there.
+typedef S3PresignedRequest = PresignedRequest;
 
-  /// The HTTP method.
-  final String method;
-
-  /// The presigned URL.
-  final String url;
-
-  /// Headers the request must carry unchanged: they are signed.
-  final Map<String, String> headers;
-
-  /// The request as JSON, for a browser client.
-  Map<String, Object?> toJson() => {
-    'method': method,
-    'url': url,
-    'headers': headers,
-  };
-}
-
-/// A presigned `POST` form (S3's POST policy) for a browser or app to
-/// upload with: send [fields] as `multipart/form-data` to [url], with the
-/// file as the last field, named `file`. Unlike a presigned `PUT` the
-/// policy can bound the size and the content type.
-final class S3PresignedPost {
-  /// A presigned form upload to [url] with [fields].
-  const S3PresignedPost(this.url, this.fields);
-
-  /// The form's action URL.
-  final String url;
-
-  /// Form fields to send unchanged, before `file`.
-  final Map<String, String> fields;
-
-  /// The upload as JSON, for a browser client.
-  Map<String, Object?> toJson() => {
-    'method': 'POST',
-    'url': url,
-    'fields': fields,
-  };
-}
+/// A presigned `POST` form (S3's POST policy): the core [PresignedPost],
+/// under the name it had before it moved there.
+typedef S3PresignedPost = PresignedPost;
 
 /// A [Disk] on an S3 bucket or an S3-compatible store (Cloudflare R2,
 /// MinIO, DigitalOcean Spaces, Google Cloud Storage's interoperability
-/// API), with presigned download and upload URLs.
+/// API), with presigned download and upload URLs: a [TemporaryUrlDisk]
+/// and a [TemporaryUploadDisk].
 ///
 /// Directories are key prefixes; [makeDirectory] writes the empty `dir/`
 /// marker object flysystem writes, so Laravel and Daravel see the same
 /// tree.
-final class S3Disk implements Disk {
+///
+/// An object is written with the `Content-Type` of its extension, unless a
+/// write with [DiskWriteOptions] gives one (a [WriteOptionsDisk]): the
+/// media library gives the type it read from the file's content.
+final class S3Disk
+    implements TemporaryUrlDisk, TemporaryUploadDisk, WriteOptionsDisk {
   /// The `s3` disk over a client.
   S3Disk(
     this.name,
@@ -146,8 +115,9 @@ final class S3Disk implements Disk {
 
   String _relative(String key) => key.substring(_prefix.length);
 
-  Map<String, String> _writeHeaders(String path) => {
-    'content-type': lookupMimeType(path) ?? 'application/octet-stream',
+  Map<String, String> _writeHeaders(String path, [String? contentType]) => {
+    'content-type':
+        contentType ?? lookupMimeType(path) ?? 'application/octet-stream',
     if (visibility == 'public') 'x-amz-acl': 'public-read',
   };
 
@@ -157,7 +127,16 @@ final class S3Disk implements Disk {
   /// Errors (an escaping path included) arrive through the future, as with
   /// the core disks.
   @override
-  Future<void> put(String path, Object contents) async {
+  Future<void> put(String path, Object contents) =>
+      putWithOptions(path, contents, const DiskWriteOptions());
+
+  /// [put] with the `Content-Type` of [options], when it has one.
+  @override
+  Future<void> putWithOptions(
+    String path,
+    Object contents,
+    DiskWriteOptions options,
+  ) async {
     await client.putObject(_objectKey(path), switch (contents) {
       String() => utf8.encode(contents),
       List<int>() => contents,
@@ -166,16 +145,25 @@ final class S3Disk implements Disk {
         'contents',
         'Expected a String or List<int>.',
       ),
-    }, headers: _writeHeaders(path));
+    }, headers: _writeHeaders(path, options.contentType));
   }
 
   /// Uploads [stream] holding at most [partSize] bytes in memory: one
   /// `PUT` when it fits in a part, a multipart upload (aborted on failure)
   /// when it does not.
   @override
-  Future<void> putStream(String path, Stream<List<int>> stream) async {
+  Future<void> putStream(String path, Stream<List<int>> stream) =>
+      putStreamWithOptions(path, stream, const DiskWriteOptions());
+
+  /// [putStream] with the `Content-Type` of [options], when it has one.
+  @override
+  Future<void> putStreamWithOptions(
+    String path,
+    Stream<List<int>> stream,
+    DiskWriteOptions options,
+  ) async {
     final objectKey = _objectKey(path);
-    final headers = _writeHeaders(path);
+    final headers = _writeHeaders(path, options.contentType);
     var buffer = BytesBuilder(copy: false);
     final etags = <String>[];
     String? uploadId;
@@ -317,17 +305,51 @@ final class S3Disk implements Disk {
     return true;
   }
 
-  /// A server-side copy: the bytes never pass through this process.
+  /// A server-side copy: the bytes never pass through this process. The
+  /// copy keeps [from]'s `Content-Type` and other metadata (S3's `COPY`
+  /// directive), and gets the disk's ACL.
   @override
   Future<void> copy(String from, String to) async {
     if (await _ontoItself(from, to)) {
       return;
     }
+    await _copy(from, to, _writeHeaders(to));
+  }
+
+  /// [copy] with the metadata of [options] instead of [from]'s, when they
+  /// give a `Content-Type`: S3's `REPLACE` directive, which also drops
+  /// [from]'s other metadata (`Cache-Control`, `x-amz-meta-*`), as
+  /// Flysystem's copy with `MetadataDirective` `REPLACE` does. The copy
+  /// gets the disk's ACL either way. Onto [from] itself it changes the
+  /// object's type in place, and so also sets its ACL to the disk's and
+  /// drops its other metadata; Flysystem's copy does nothing when the
+  /// source and the destination are one.
+  @override
+  Future<void> copyWithOptions(
+    String from,
+    String to,
+    DiskWriteOptions options,
+  ) async {
+    final contentType = options.contentType;
+    if (contentType == null) {
+      return copy(from, to);
+    }
+    await _copy(from, to, {
+      ..._writeHeaders(to, contentType),
+      'x-amz-metadata-directive': 'REPLACE',
+    });
+  }
+
+  Future<void> _copy(
+    String from,
+    String to,
+    Map<String, String> headers,
+  ) async {
     try {
       await client.copyObject(
         _objectKey(from),
         _objectKey(to),
-        headers: _writeHeaders(to),
+        headers: headers,
       );
     } on S3Exception catch (error) {
       if (error.status == 404 && error.code != 'NoSuchBucket') {
@@ -377,6 +399,7 @@ final class S3Disk implements Disk {
   /// seven days away), for private objects. [responseContentType] and
   /// [responseContentDisposition] override what S3 answers with (an
   /// `attachment; filename=...` download, say).
+  @override
   String temporaryUrl(
     String path, {
     required DateTime expiration,
@@ -397,6 +420,7 @@ final class S3Disk implements Disk {
   /// A presigned `PUT` of [path] until [expiration], for a client to upload
   /// straight to the bucket. [contentType] and [contentLength] are signed,
   /// so S3 rejects an upload of another type or size.
+  @override
   S3PresignedRequest temporaryUploadUrl(
     String path, {
     required DateTime expiration,
@@ -422,7 +446,11 @@ final class S3Disk implements Disk {
   /// a direct upload's size: S3 rejects a file over [maxSize] bytes (or
   /// under [minSize]), and a content type other than [contentType] or not
   /// starting with [contentTypePrefix] (then the client adds its own
-  /// `Content-Type` field).
+  /// `Content-Type` field). The file is written `public-read` when
+  /// [visibility], else the disk's [visibility], is `public`; pass
+  /// `private` for a file nobody should read before the application checked
+  /// it.
+  @override
   S3PresignedPost temporaryUploadForm(
     String path, {
     required DateTime expiration,
@@ -430,6 +458,7 @@ final class S3Disk implements Disk {
     int minSize = 0,
     String? contentType,
     String? contentTypePrefix,
+    String? visibility,
   }) {
     if (contentType != null && contentTypePrefix != null) {
       throw ArgumentError(
@@ -445,7 +474,7 @@ final class S3Disk implements Disk {
       fields: {
         'key': _objectKey(path),
         'Content-Type': ?contentType,
-        if (visibility == 'public') 'acl': 'public-read',
+        if ((visibility ?? this.visibility) == 'public') 'acl': 'public-read',
       },
       conditions: [
         {'bucket': client.bucket},

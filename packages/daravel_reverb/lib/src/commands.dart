@@ -40,7 +40,7 @@ final class ReverbStartCommand extends DaravelCommand {
       )
       ..addOption(
         'isolates',
-        help: 'Worker isolates (REVERB_SERVER_ISOLATES, the processors).',
+        help: 'Worker isolates (REVERB_SERVER_ISOLATES, the processors it may use, at least 2).',
       )
       ..addFlag(
         'debug',
@@ -88,6 +88,11 @@ final class ReverbStartCommand extends DaravelCommand {
             'No Pusher server to start: add .withBroadcasting() and '
             'set REVERB_APP_ID, REVERB_APP_KEY and REVERB_APP_SECRET (or '
             'REVERB_APPS).';
+      }
+      // Answering /broadcasting/auth with the application's guards needs
+      // APP_KEY in production: refuse before saying the server starts.
+      if (config?.auth == ReverbAuth.local) {
+        app.ensureAppKey();
       }
       return 0;
     });

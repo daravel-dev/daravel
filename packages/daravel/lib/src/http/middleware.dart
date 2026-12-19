@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:meta/meta.dart';
+
 import 'request.dart';
 import 'response.dart';
 
@@ -165,14 +167,27 @@ final class MiddlewareRegistry {
   }
 
   /// Resolves a single entry (instance, alias, `alias:params` or group).
-  List<Middleware> resolve(Object entry) {
+  List<Middleware> resolve(Object entry) => <Middleware>[
+    for (final member in expand(entry)) member.middleware,
+  ];
+
+  /// The middleware [entry] stands for, one by one: an instance or an alias
+  /// gives one, a group one for each of its entries (and of the groups
+  /// among them). Each comes with the `entry` that names it (the instance,
+  /// or the alias as it is written), the `middleware` it resolves to and
+  /// the `parameters` of the alias as its factory gets them, joined again
+  /// (`'60,1'` for `'throttle:60, 1'`): `null` for an instance and for an
+  /// alias written without `:`.
+  List<({Object entry, Middleware middleware, String? parameters})> expand(
+    Object entry,
+  ) {
     if (entry is Middleware) {
-      return <Middleware>[entry];
+      return [(entry: entry, middleware: entry, parameters: null)];
     }
     if (entry is String) {
       final group = _groups[entry];
       if (group != null) {
-        return <Middleware>[for (final item in group) ...resolve(item)];
+        return [for (final item in group) ...expand(item)];
       }
       final separator = entry.indexOf(':');
       final name = separator == -1 ? entry : entry.substring(0, separator);
@@ -191,7 +206,13 @@ final class MiddlewareRegistry {
           'in withMiddleware().',
         );
       }
-      return <Middleware>[factory(params)];
+      return [
+        (
+          entry: entry,
+          middleware: factory(params),
+          parameters: separator == -1 ? null : params.join(','),
+        ),
+      ];
     }
     throw ArgumentError.value(
       entry,
@@ -209,13 +230,26 @@ final class MiddlewareRegistry {
   }
 
   /// Stable-sorts [middleware] so prioritised types come first.
-  List<Middleware> applyPriority(List<Middleware> middleware) {
-    if (_priority.isEmpty) {
+  List<Middleware> applyPriority(List<Middleware> middleware) =>
+      applyPriorityOrder(_priority, middleware);
+
+  /// The order [priority] set last; a later call sets another list, so
+  /// this one stays as it is.
+  @internal
+  List<Type> get priorityOrder => _priority;
+
+  /// [applyPriority] with [order], a [priorityOrder] taken earlier.
+  @internal
+  List<Middleware> applyPriorityOrder(
+    List<Type> order,
+    List<Middleware> middleware,
+  ) {
+    if (order.isEmpty) {
       return middleware;
     }
     int rank(Middleware m) {
-      final index = _priority.indexOf(m.runtimeType);
-      return index == -1 ? _priority.length : index;
+      final index = order.indexOf(m.runtimeType);
+      return index == -1 ? order.length : index;
     }
 
     final indexed = middleware.indexed.toList()
@@ -228,9 +262,17 @@ final class MiddlewareRegistry {
 }
 
 /// Echoes the request id as `x-request-id` on every response.
+///
+/// The id is [Request.id], which the server generates for every request
+/// with `RequestId.generate`. An `X-Request-Id` header from the client is
+/// not read: the response carries the server's id, never the client's.
+/// The one exception is opt-in: with `REQUEST_ID_TRUST_HEADER` set, a
+/// valid id that a proxy `TrustProxiesMiddleware` trusts sent in that
+/// header replaces the server's ([Request.applyForwardedId]); the response
+/// then carries the proxy's. The kernel puts the same id in the log
+/// context as `request_id`, with or without this middleware.
 final class RequestIdMiddleware implements Middleware {
-  /// Gives each request an id (`X-Request-Id`, kept from the client when
-  /// present) and adds it to the log context.
+  /// Creates the middleware; it holds no state.
   const RequestIdMiddleware();
 
   @override

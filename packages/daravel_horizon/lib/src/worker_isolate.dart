@@ -328,9 +328,13 @@ Future<void> horizonWorkerMain(HorizonWorkerStart start) async {
           // master would kill it past a job that is over.
           // A marked job leaves `failing` whatever happened; its mark goes
           // only at JobFailed (above), once failed_jobs has its row.
+          // Reported at once: a master that killed this worker before the
+          // next heartbeat (at its stop deadline) would otherwise hand back
+          // a job that is over, possibly reserved by another worker by then.
           onFinished: (job) {
             clear();
             failing.remove(job.payload.uuid);
+            report();
           },
         ),
       ),
