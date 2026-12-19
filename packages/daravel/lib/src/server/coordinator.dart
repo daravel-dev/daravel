@@ -12,7 +12,8 @@ enum StateScope {
   /// Fast, but every isolate has its own copy.
   isolate,
 
-  /// Consistent within one process: served by the coordinator isolate.
+  /// Consistent within one process: served by the coordinator in the main
+  /// isolate.
   process,
 
   /// Shared across processes/servers (Redis, database).

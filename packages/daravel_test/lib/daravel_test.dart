@@ -388,10 +388,19 @@ final class TestClient {
         request,
         prepare: () => capture.prepare(request, user, guard, sessionData),
       );
+      final bodyBytes = await handled.bodyBytes();
+      if (handled.body is StreamBody) {
+        // The scope of a streamed response ends once its body has been
+        // read, and the guards are read where it is disposed.
+        await capture.done.future.timeout(
+          const Duration(seconds: 10),
+          onTimeout: () {},
+        );
+      }
       response = capture.response(
         status: handled.status,
         headers: handled.headers,
-        bodyBytes: await handled.bodyBytes(),
+        bodyBytes: bodyBytes,
         request: request,
       );
     }
@@ -549,7 +558,13 @@ final class _SocketHarness {
   Future<void> _start() async {
     final engine = ServerEngine(
       app,
-      const ServeOptions(host: '127.0.0.1', port: 0, handleSignals: false),
+      // The stop waits for the requests a test left in flight: not long.
+      const ServeOptions(
+        host: '127.0.0.1',
+        port: 0,
+        handleSignals: false,
+        shutdownTimeout: Duration(seconds: 2),
+      ),
       kernel: app.kernel,
       logger: Logger(minimumLevel: LogLevel.critical),
       prepare: (request) {

@@ -74,10 +74,27 @@ final class PostgresSchemaGrammar extends SchemaGrammar {
   String compileListTables() =>
       "SELECT tablename AS name FROM pg_tables WHERE schemaname = current_schema() AND tablename NOT LIKE 'pg_%'";
 
+  /// The columns of a table from `information_schema.columns`, with
+  /// `is_generated` and `generation_expression` (null on a column that is
+  /// not generated, whose `column_default` is null in turn when it is).
+  /// Virtual or stored is in [compileGeneratedColumns].
   @override
   String compileColumns() =>
-      'SELECT column_name AS name, data_type AS type, is_nullable AS nullable, column_default AS dflt '
+      'SELECT column_name AS name, data_type AS type, is_nullable AS nullable, column_default AS dflt, '
+      'is_generated AS generated, generation_expression AS expression '
       r'FROM information_schema.columns WHERE table_schema = COALESCE($1::text, current_schema()) AND table_name = $2::text ORDER BY ordinal_position';
+
+  /// The generated columns of a table and their `pg_attribute.attgenerated`
+  /// as `kind`: `s` stored, `v` virtual (PostgreSQL 18), as Laravel's
+  /// `PostgresGrammar::compileColumns` reads it. Bound as
+  /// [compileColumns]. `Schema.getColumns` runs it only for a table that
+  /// has a generated column: the column is missing before PostgreSQL 12.
+  String compileGeneratedColumns() =>
+      'SELECT a.attname AS name, a.attgenerated::text AS kind '
+      'FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid '
+      'JOIN pg_namespace n ON n.oid = c.relnamespace '
+      r'WHERE n.nspname = COALESCE($1::text, current_schema()) AND c.relname = $2::text '
+      "AND a.attnum > 0 AND NOT a.attisdropped AND a.attgenerated <> ''";
 
   /// Laravel 13's `PostgresGrammar::compileForeignKeys`, the schema bound
   /// as for [compileColumns], and the actions cast to `text` (the same
@@ -123,6 +140,16 @@ final class PostgresSchemaGrammar extends SchemaGrammar {
       nullable: row['nullable'] == 'YES',
       defaultValue: dflt,
       autoIncrement: dflt != null && dflt.startsWith('nextval('),
+      // Laravel's `PostgresProcessor::processColumns`: `v` virtual, `s`
+      // stored; before PostgreSQL 18 every generated column is stored.
+      generation: row['generated'] == 'ALWAYS'
+          ? ColumnGeneration(
+              type: row['kind'] == 'v'
+                  ? ColumnGenerationType.virtual
+                  : ColumnGenerationType.stored,
+              expression: row['expression'] as String?,
+            )
+          : null,
     );
   }
 
@@ -239,7 +266,8 @@ final class MySqlSchemaGrammar extends SchemaGrammar {
       // Every column is aliased: MySQL 8 names information_schema columns in
       // upper case (EXTRA), MariaDB in lower case.
       'SELECT column_name AS name, column_type AS type, is_nullable AS nullable, '
-      'column_default AS dflt, extra AS extra, column_key AS ckey '
+      'column_default AS dflt, extra AS extra, column_key AS ckey, '
+      'generation_expression AS expression '
       'FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? ORDER BY ordinal_position';
 
   /// Laravel 13's `MySqlGrammar::compileForeignKeys`, in the current
@@ -270,7 +298,29 @@ final class MySqlSchemaGrammar extends SchemaGrammar {
     defaultValue: row['dflt'] as String?,
     autoIncrement: '${row['extra']}'.contains('auto_increment'),
     primary: row['ckey'] == 'PRI',
+    generation: _generation(row),
   );
+
+  /// Laravel's `MySqlProcessor::processColumns`: a column with a
+  /// `generation_expression` is generated, `STORED GENERATED` in `extra`
+  /// (MariaDB's `PERSISTENT` too) is stored and anything else virtual.
+  /// One difference: for an `extra` that is neither `VIRTUAL GENERATED`
+  /// nor `STORED GENERATED`, Laravel's `type` is null, while
+  /// [ColumnGeneration.type] cannot be null and says virtual. MySQL 8.4
+  /// and MariaDB 11.4 report one of the two.
+  static ColumnGeneration? _generation(Map<String, Object?> row) {
+    final expression = row['expression'];
+    if (expression == null || '$expression'.isEmpty) {
+      return null;
+    }
+    final extra = '${row['extra']}'.toUpperCase();
+    return ColumnGeneration(
+      type: extra.contains('STORED') || extra.contains('PERSISTENT')
+          ? ColumnGenerationType.stored
+          : ColumnGenerationType.virtual,
+      expression: '$expression',
+    );
+  }
 
   @override
   String compileDropIndex(String table, String name) =>

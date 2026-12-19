@@ -164,6 +164,39 @@ void main() {
       );
     },
   );
+
+  test('HORIZON_SHUTDOWN_TIMEOUT below 0 or not an integer stops the boot, '
+      'naming the key', () async {
+    for (final (value, type) in [
+      ('-5', ConfigException),
+      ('ten', EnvException),
+    ]) {
+      final bad = Application.configure(basePath: _basePath())
+          .withEnv({
+            'APP_ENV': 'testing',
+            'DB_CONNECTION': 'sqlite',
+            'DB_DATABASE': dbPath,
+            'QUEUE_CONNECTION': 'database',
+            'CACHE_STORE': 'file',
+            'HORIZON_SHUTDOWN_TIMEOUT': value,
+          })
+          .withLogLevel(LogLevel.critical)
+          .withHorizon(createApp: horizonApp)
+          .create();
+      await expectLater(
+        bad.boot(),
+        throwsA(
+          predicate<Object>(
+            (e) =>
+                e.runtimeType == type &&
+                '$e'.contains('HORIZON_SHUTDOWN_TIMEOUT'),
+            '$type naming HORIZON_SHUTDOWN_TIMEOUT',
+          ),
+        ),
+        reason: value,
+      );
+    }
+  });
 }
 
 /// [horizonApp] without HORIZON_ALLOW_SQLITE.

@@ -1,4 +1,4 @@
-<!-- source: medialibrary.md sha256:0931d90dc1e5 -->
+<!-- source: medialibrary.md sha256:bbe39e1d1fd5 -->
 # Media library
 
 `daravel_medialibrary` melekatkan file ke model, seperti
@@ -27,18 +27,25 @@ dartisan storage:link   # menyajikan disk public di /storage
 Model yang memiliki media memakai mixin `InteractsWithMedia` dan mendaftarkan
 `MediaObserver`, yang menghapus media beserta file-nya bersama model
 tersebut. Tambahkan model ke `withModels(...)` agar konversi di queue bisa
-memuatnya.
+memuatnya. Relasi `media` (`InteractsWithMedia.mediaRelation`, `media()`
+milik Spatie) memungkinkan sebuah query memuat media semua model-nya
+sekaligus (lihat [Membaca dan menghapus](#membaca-dan-menghapus)).
 
+<!-- include: packages/daravel_medialibrary/test/guide_examples_test.dart#media-model -->
 ```dart
 final class Post extends Model with InteractsWithMedia {
   static final ModelDefinition<Post> definition = ModelDefinition<Post>(
     table: 'posts',
     factory: Post.new,
     observers: [MediaObserver<Post>()],
+    relations: {'media': InteractsWithMedia.mediaRelation},
   );
 
   @override
   ModelDefinition<Post> get modelDefinition => Post.definition;
+
+  static ModelQuery<Post> query() => definition.query();
+  static Future<Post> findOrFail(Object id) => query().findOrFail(id);
 
   @override
   void registerMediaCollections() {
@@ -54,53 +61,410 @@ final class Post extends Model with InteractsWithMedia {
   }
 }
 ```
+<!-- /include -->
+
+`query()` dan `findOrFail` adalah dua dari static yang ditulis `make:model`.
+
+`registerMediaConversions` menerima media yang dikonversi. Saat file
+ditambahkan, method ini juga dipanggil dengan media yang belum disimpan
+(`id`-nya null), untuk memeriksa antrean konversi sebelum apa pun
+disimpan.
 
 Model yang memakai soft delete menyimpan media-nya sampai di-force delete.
 `post.deletePreservingMedia()` menghapus model dan mempertahankan media-nya.
 
 ## Menambahkan file
 
+<!-- include: packages/daravel_medialibrary/test/guide_examples_test.dart#media-add -->
 ```dart
-router.post('/posts/{post}/cover', (Request request) async {
-  final post = (await Post.definition.query().find(request.param<int>('post')))!;
-  final media = await post
-      .addMedia((await request.file('cover'))!)
-      .usingName('Cover')
-      .withCustomProperties({'alt': 'Pelabuhan saat fajar'})
-      .toMediaCollection('cover');
-  return {'url': media.url(), 'thumb': media.url('thumb')};
-});
+// routes/api.dart
+void apiRoutes(Router router) {
+  router.post('/posts/{post}/cover', (request) async {
+    final post = await Post.findOrFail(request.param<int>('post'));
+    final data = await request.validate({'cover': Rules.required().image()});
+    final media = await post
+        .addMedia(data.file('cover'))
+        .usingName('Cover')
+        .withCustomProperties({'alt': 'The harbour at dawn'})
+        .toMediaCollection('cover');
+    return {'url': media.url(), 'thumb': media.url('thumb')};
+  });
+}
 ```
+<!-- /include -->
 
-`addMediaFromBytes(bytes, fileName: ...)`, `addMediaFromPath(path)`, dan
-`addMediaFromDisk(path, disk: ...)` menambahkan file dari sumber lain.
-`toMediaCollection(collection, disk)` menyimpan file di disk collection
-(`useDisk('s3')`), atau di `MEDIA_DISK` bila collection tidak memilih disk.
+Seperti route model binding dan `$request->validate()` di Laravel, post
+yang tidak ada menjadi 404, dan `cover` yang tidak dikirim atau bukan
+gambar menjadi 422.
+
+`addMediaFromBytes(bytes, fileName: ...)`, `addMediaFromPath(path)`,
+`addMediaFromDisk(path, disk: ...)`, `addMediaFromStream(stream,
+fileName: ...)`, `addMediaFromBase64(data)`, dan `addMediaFromUrl(url)`
+menambahkan file dari sumber lain. `toMediaCollection(collection, disk)` menyimpan file di disk
+collection (`useDisk('s3')`), atau di `MEDIA_DISK` bila collection tidak
+memilih disk.
+
+Upload, path lokal, stream, dan file dari disk lain di-stream ke disk,
+tidak pernah ditampung utuh di memori: hanya 64 KiB pertamanya yang
+disimpan untuk membaca tipe dari isinya. File yang diambil
+`addMediaFromDisk` dari disk yang sama dengan tujuan media disalin di disk
+itu (`Disk.copy`), tidak dibaca lewat aplikasi. Semua sumber itu tetap di
+tempatnya: media library menyalin, tidak memindahkan. Konversi tetap
+membaca kembali gambar yang tersimpan untuk mengonversinya.
+
+`addMediaFromPath`, `addMediaFromDisk`, dan `addMediaFromStream` membaca
+sumbernya, beserta tipenya, saat `toMediaCollection` berjalan, bukan
+sebelumnya. `addMediaFromStream` membaca stream-nya sekali, dan menamai
+file-nya `text.txt`, seperti Spatie, kecuali diberi `fileName` (stream
+halaman, SVG, atau XML membutuhkannya: [pemeriksaan
+nama](#nama-dan-tipe-konten) menolaknya sebagai `text.txt`). Ukurannya
+baru diketahui setelah dibaca, jadi pembacaan berhenti begitu lebih dari
+`MEDIA_MAX_FILE_SIZE` byte masuk, lalu apa yang sudah ditulis dan barisnya
+dihapus; pemeriksaan `acceptsFile` collection berjalan setelah stream
+ditulis, dan penolakan juga menghapus keduanya. `addMediaFromBase64(data,
+allowedMimeTypes: ..., fileName: ...)` menerima base64 dengan atau tanpa
+data URI (`data:image/png;base64,...`), menolak data yang bukan base64
+kanonik seperti Spatie (`Invalid base64 data provided`) dan, bila
+`allowedMimeTypes` diberikan, tipe yang dibaca dari isinya yang tidak ada
+di daftar itu (`MimeTypeNotAllowed`; `image/*` mengizinkan semua tipe
+gambar, seperti rule `mimetypes` Laravel). File-nya bernama `file` dengan ekstensi tipe tersebut
+kecuali diberi `fileName` (di Spatie, nama file sementaranya).
 
 File ditolak dengan `FileCannotBeAdded` bila ukurannya melebihi
-`MEDIA_MAX_FILE_SIZE` (10 MiB), bila collection-nya tidak menerimanya, atau
+`MEDIA_MAX_FILE_SIZE` (10 MiB; sebelum apa pun ditulis bila ukurannya
+sudah diketahui), bila collection-nya tidak menerimanya, atau
 bila salah satu bagian namanya adalah ekstensi yang bisa dijalankan web
-server (`php`, `phtml`, `phar`, `cgi`, `jsp`, ...; termasuk `shell.php.jpg`).
+server (`php`, `phtml`, `phar`, `cgi`, `jsp`, ...; termasuk `shell.php.jpg`),
+bila nama dan isinya tidak sepakat dan salah satunya berupa halaman atau
+dokumen XML (lihat di bawah), atau bila namanya kosong, `.`,
+atau `..` setelah dibersihkan.
 Nama file dibersihkan seperti Spatie: karakter kontrol dibuang, spasi serta
 `#`, `/`, `\` diganti `-`.
 
+### Nama dan tipe konten
+
+Tipe di `mime_type` dibaca dari isinya. Di tempat file disajikan,
+`Content-Type`-nya berasal dari salah satu dari keduanya:
+
+- **S3** menyimpan file asli, dan setiap konversi, dengan tipe yang dibaca
+  dari isinya, seperti Spatie mengisi `ContentType` (lihat
+  [Penyimpanan S3](s3.md#memakai-disk)). File yang ditambahkan dari bucket
+  yang sama disalin dengan tipe itu, bukan tipe sumbernya.
+- **Disk lokal** tidak punya tipe sendiri: web server di `public/storage`
+  (`dartisan storage:link`, seperti di Laravel) dan `Storage.response`
+  mengirim tipe dari nama file-nya.
+
+Karena itu halaman atau dokumen XML (termasuk SVG) hanya ditambahkan
+dengan nama bertipe sama, dan nama bertipe seperti itu hanya untuk isi
+seperti itu, apa pun yang diterima collection. Gambar bernama `y.html` (PNG
+bagi pemeriksaan isi, halaman bagi browser yang diberi tahu `text/html`),
+halaman bernama `y.jpg`, dan potongan HTML bernama `y.html` (teks bagi
+pemeriksaan isi: hanya `<!DOCTYPE html` atau `<html` yang dianggap
+halaman, dan SVG harus diawali `<svg` atau `<?xml`) ditolak dengan
+`FileCannotBeAdded`. Semua tipe XML dihitung satu: XML bernama `ride.gpx`
+ditambahkan sebagai `text/xml`.
+
+Setiap ekstensi pada nama dihitung, bukan hanya yang terakhir, karena
+Apache memberi tipe sebuah file dari setiap ekstensinya: `y.html.fr`,
+`y.html.foo`, dan `y.html.` ditolak untuk gambar seperti `y.html`, begitu
+pula `photo.svg.png`. Ekstensi yang dimaksud adalah yang dikenal Daravel
+(`mimeTypeOf`) dan ekstensi halaman, XML, dan script dari `mime.types`
+Debian (`.xhtm`, `.xsd`, ...). Isi yang diawali sesuatu yang dianggap
+markup oleh sniffer browser (`<p`, `<script`, `<!--`, `<svg`, ... setelah
+spasi), meski pemeriksaan isi membacanya sebagai biner (markup diikuti
+NUL), membutuhkan nama bertipe yang dikenal: server bisa tidak mengirim
+tipe untuk `README` atau `y.foo`, dan browser menebaknya sebagai halaman.
+
+Tipe yang dikenal Daravel belum tentu dikenal web server: `y.log` dan
+`y.conf` adalah `text/plain` bagi `mimeTypeOf`, dan tidak ada di
+`mime.types` Debian, sehingga Apache mengirimnya tanpa tipe dan browser
+menebak isinya. Beri server `public/storage` tipe default dan
+`X-Content-Type-Options: nosniff`: di nginx, `default_type
+application/octet-stream;` dan `add_header X-Content-Type-Options nosniff;`
+di `location`-nya (`add_header` di sana menggantikan setiap `add_header`
+yang akan diwarisi `location` itu dari blok `server`, jadi ulangi yang
+Anda perlukan); di Apache, `Header set X-Content-Type-Options nosniff`,
+dan `ForceType application/octet-stream` di dalam `<FilesMatch>` untuk
+nama tanpa ekstensi yang dikenal (`DefaultType` tidak berbuat apa pun
+sejak Apache 2.3). `Storage.response` sudah mengirim `nosniff`.
+
+Nama script (`.js`, `.mjs`) menerima teks, karena JavaScript adalah teks
+bagi pemeriksaan isi dan browser tidak menjalankan script yang dikirim
+kepadanya, hanya script yang disertakan sebuah halaman; gambar, PDF,
+arsip, halaman, atau XML dengan nama seperti itu ditolak. Meski begitu,
+teks bernama `.js` diterima, dan script yang disimpan di origin aplikasi
+sendiri memenuhi `script-src 'self'`: bersama injeksi HTML di tempat lain,
+ia mengalahkan Content Security Policy tersebut. Di tempat pengguna
+meng-upload, daftarkan tipe yang diterima collection (`acceptsMimeTypes`).
+Spatie menyerahkan semua ini pada validasi aplikasi, di mana rule `mimes`
+Laravel memeriksa isi dan rule `extensions`-nya memeriksa nama.
+
+`MEDIA_CHECK_NAME_MATCHES_CONTENT=false` mematikan pemeriksaan ini, untuk
+aplikasi yang penggunanya tidak pernah memilih nama sekaligus isi sebuah
+file. Dengan begitu gambar bernama `y.html` ditambahkan, dan disk publik
+lokal menyajikannya sebagai halaman yang menjalankan script di origin
+aplikasi; S3 tetap menyimpan tipe dari isinya.
+
+Collection yang menerima `image/svg+xml` atau `text/html` tetap membuat
+file seperti itu disajikan inline, dan SVG atau halaman dari disk publik
+bisa menjalankan script di origin aplikasi: sajikan dari domain lain, atau
+sebagai lampiran (`Storage.download`, temporary URL dengan
+`responseContentDisposition`).
+
+### Dari URL
+
+```dart
+final media = await (await post.addMediaFromUrl(
+  'https://cdn.example.com/photos/holiday.jpg',
+  allowedMimeTypes: ['image/jpeg', 'image/png'],
+)).toMediaCollection('photos');
+```
+
+`addMediaFromUrl(url, allowedMimeTypes: ..., fileName: ...)` mengunduh
+file, seperti `addMediaFromUrl()` Spatie, dan menjaga request-nya agar URL
+yang diberikan pengguna tidak bisa menjangkau jaringan aplikasi itu
+sendiri (SSRF):
+
+- Hanya `https://`, kecuali `MEDIA_DOWNLOADER_ALLOW_HTTP=true` juga
+  mengizinkan `http://`. Skema lain ditolak dengan `InvalidUrl` dan pesan
+  Spatie; begitu pula URL dengan nama pengguna atau password, URL tanpa
+  host, host numerik yang tidak ditulis sebagai alamat IP (`2130706433`,
+  `0x7f.1`, `127.1`), alamat IPv6 dengan zone id (`[fe80::1%25eth0]`), dan
+  port di luar 1 sampai 65535. Port lain apa pun
+  diizinkan, seperti di Spatie. Spasi di sekitar URL diabaikan.
+- Host di-resolve sebelum koneksi dibuka, dan ditolak bila salah satu
+  alamatnya bukan alamat publik: loopback, rentang privat, link-local
+  (termasuk `169.254.169.254`, layanan metadata cloud), carrier-grade NAT
+  `100.64.0.0/10`, rentang IETF, dokumentasi, benchmarking, dan relay
+  6to4, multicast, `240.0.0.0/4` dan broadcast; untuk IPv6, semua alamat
+  di luar global unicast `2000::/3` (termasuk `::`, `::1`, `fc00::/7`,
+  `fe80::/10`, `ff00::/8`) atau di rentang IETF dan dokumentasinya, serta
+  alamat IPv6 yang membungkus alamat IPv4 seperti itu (`::ffff:10.0.0.1`,
+  `::ffff:0:10.0.0.1`, NAT64 `64:ff9b::/96`, 6to4).
+- Koneksi dibuka ke alamat yang sudah diperiksa, tanpa me-resolve nama itu
+  lagi, sehingga DNS tidak bisa menjawab dengan alamat lain di antaranya.
+  Lewat TLS, sertifikat diperiksa untuk nama host, yang juga dikirim
+  sebagai SNI dan di header `Host`. Koneksi yang gagal, ditolak, atau
+  kehabisan waktu ditutup, termasuk saat handshake TLS.
+- Redirect diikuti, paling banyak 5 seperti Guzzle (dan karena itu
+  `HttpFacadeDownloader` Spatie), masing-masing diperiksa seperti URL
+  pertama; dari `https://` ke `http://` hanya bila `http://` diizinkan.
+- Tidak ada proxy dari environment yang dipakai dan tidak ada kompresi
+  yang diminta; response dengan `Content-Encoding` selain `identity`
+  ditolak, jadi tidak ada yang didekompresi.
+
+Host yang tidak ditemukan atau bukan publik, redirect yang ditolak, status
+selain 2xx, response terkompresi, koneksi atau handshake TLS yang gagal,
+dan unduhan yang lebih lama dari `MEDIA_DOWNLOADER_TIMEOUT` (30 detik,
+dari pemanggilan sampai akhir body; tiap koneksi beserta handshake TLS-nya
+mendapat `MEDIA_DOWNLOADER_CONNECT_TIMEOUT`, 10 detik) melempar
+`UnreachableUrl`,
+sebuah `FileCannotBeAdded`. Pesannya adalah pesan Spatie (``Url `...`
+cannot be reached``) dengan URL seperti yang diberikan tetapi tanpa query,
+fragment, nama pengguna, atau password-nya, yang bisa berisi rahasia;
+`reason`-nya menyebutkan alasannya (`the host has an address that is not
+public`, `the server answered with status 404`, ...) untuk log. Keduanya
+tidak menyebut alamat hasil resolve host, dan media library tidak
+me-log apa pun darinya.
+
+`addMediaFromUrl` kembali begitu jawaban masuk dan 64 KiB pertamanya
+terbaca. Tipe dibaca dari bagian itu, tidak pernah dari `Content-Type`, dan
+diperiksa terhadap `allowedMimeTypes` (`MimeTypeNotAllowed`). `image/*`
+juga menerima `image/svg+xml`, dan SVG yang disajikan inline dari disk
+publik bisa menjalankan script di origin aplikasi: sebutkan tipe gambar
+yang diinginkan, atau sajikan file seperti itu sebagai attachment.
+`Content-Length` yang melebihi `MEDIA_MAX_FILE_SIZE` ditolak sebelum body
+dibaca; sisanya di-stream ke disk oleh `toMediaCollection`, yang berhenti
+membaca, lalu menghapus apa yang sudah ditulis dan barisnya, begitu lebih
+dari `MEDIA_MAX_FILE_SIZE` byte masuk. Panggil `toMediaCollection` segera:
+batas waktunya berjalan sejak `addMediaFromUrl`, dan koneksinya ditutup
+saat `toMediaCollection` selesai. Response tanpa `Content-Length` maupun
+chunked encoding berakhir saat koneksinya berakhir, sehingga tidak bisa
+dibedakan dari response yang terpotong: file seperti itu disimpan sejauh
+yang sampai.
+
+File diberi nama seperti Spatie menamainya, kecuali diberi `fileName`:
+segmen terakhir path URL, di-decode (`+` menjadi spasi), `file` bila
+kosong, dan bila tidak mengandung `.`, ditambah `.` dan subtipe tipenya
+(`photo.jpeg` untuk JPEG). Dengan begitu SVG dinamai `logo.svg+xml`, nama
+bertipe yang tidak dikenal, yang ditolak [pemeriksaan
+nama](#nama-dan-tipe-konten): beri `fileName`. Nama yang kosong, `.`, atau
+`..` setelah dibersihkan ditolak, seperti untuk file mana pun.
+
+### Langsung ke S3
+
+File besar tidak perlu melewati server: client meng-upload-nya ke bucket
+dengan form presigned, lalu mengembalikan sebuah token, dan aplikasi
+menambahkan file itu seperti file lainnya. Ini milik Daravel sendiri;
+media library Spatie tidak punya upload langsung.
+
+<!-- include: packages/daravel_medialibrary/test/guide_examples_test.dart#media-direct-upload -->
+```dart
+// routes/api.dart
+void directUploadRoutes(Router router) {
+  // 1. The client asks for a ticket for its file.
+  router.post('/posts/{post}/uploads', (request) async {
+    final data = await request.validate({
+      'name': Rules.required().string().max(255),
+      'size': Rules.required().integer().min(0),
+    });
+    final upload = await MediaLibrary.presignUpload(
+      fileName: data.string('name'),
+      size: data.integer('size'),
+      disk: 's3',
+    );
+    return upload.toJson(); // method, url, fields, token, expires_at
+  });
+
+  // 2. It posts the file to the bucket with the form, then hands back the
+  // token.
+  router.post('/posts/{post}/attachments', (request) async {
+    final post = await Post.findOrFail(request.param<int>('post'));
+    final data = await request.validate({'token': Rules.required().string()});
+    try {
+      final media = await (await post.addMediaFromPresignedUpload(
+        data.string('token'),
+      )).toMediaCollection('attachments');
+      return {'id': media.id, 'download': media.temporaryUrl()};
+    } on FileCannotBeAdded catch (error) {
+      // A token changed or expired, a file missing, too big, of a type
+      // the collection refuses, or added already.
+      return Response.json({'message': error.message}, status: 422);
+    }
+  });
+}
+```
+<!-- /include -->
+
+`MediaLibrary.presignUpload(fileName: ..., size: ..., disk: ...,
+expiresIn: ...)` menolak `size` yang melebihi `MEDIA_MAX_FILE_SIZE`, dan
+nama file yang ditolak `toMediaCollection`, dengan `FileCannotBeAdded`,
+serta disk yang tidak bisa membuat form presigned (selain disk S3 dari
+`daravel_s3`, atau disk `Storage.fake()` di dalam tes) dengan
+`StorageException`. Tiketnya berisi:
+
+- sebuah form (`url` dan `fields`, dikirim seperti di
+  [Upload langsung](s3.md#membatasi-ukuran-form-post)) untuk key
+  `_media_staging/<uuid>/<nama file>` dan tidak untuk key lain, yang
+  diterima bucket sampai `expires_at` (15 menit secara default) dan hanya
+  sampai `size` byte; file yang di-stage bersifat private, apa pun
+  visibility disk-nya;
+- sebuah `token`, ditandatangani dengan key yang diturunkan dari
+  application key khusus untuk kegunaan ini: token itu menyebut disk,
+  key, nama file, ukuran, dan waktu kedaluwarsa, yang bisa dibaca client
+  tetapi tidak bisa diubahnya, dan tidak ada hal lain yang dibuat dengan
+  application key (payload `Crypt`, cast terenkripsi dari aplikasi
+  Laravel yang memakai key yang sama) yang diterima sebagai token. Token
+  tetap berlaku setelah `APP_KEY` berganti selama key lama ada di
+  `APP_PREVIOUS_KEYS`. `expiresIn` dibulatkan ke atas ke detik utuh, dan
+  minimal 2 detik.
+
+`addMediaFromPresignedUpload(token)` melempar `InvalidUploadToken`
+(sebuah `FileCannotBeAdded`) untuk token yang diubah, dibuat dengan key
+yang tidak dikenal, atau sudah kedaluwarsa menurut `Clock`; upload harus
+ditambahkan sebelum kedaluwarsa, jadi beri `expiresIn` waktu yang cukup
+untuk keduanya. `toMediaCollection` lalu:
+
+- menyimpan media hanya di disk upload-nya: collection dengan
+  `useDisk(...)` ke disk lain, atau argumen `disk` yang lain, ditolak;
+  collection tanpa disk memakai disk upload-nya;
+- menolak token yang sama untuk kedua kalinya: media memakai UUID
+  upload-nya, yang dijaga unik oleh tabel `media`, sehingga dua request
+  sekaligus pun hanya menambahkannya sekali; yang lain mendapat
+  `FileCannotBeAdded`. Ini membutuhkan unique index pada `media.uuid`
+  dari migration Daravel dan Spatie: tabel yang dibuat tanpanya tidak
+  punya penjagaan seperti itu terhadap dua request sekaligus. Tabel yang
+  di-upgrade dari Spatie v7 biasanya tidak memilikinya (upgrade v8
+  menambahkan `uuid` sebagai `char(36)` nullable tanpa index): tambahkan
+  unique index
+  pada `media.uuid` sebelum memakai upload langsung. Setelah
+  media itu dihapus,
+  UUID-nya bebas lagi, dan sampai token kedaluwarsa, file yang dikirim
+  lagi dengan form-nya bisa ditambahkan lagi;
+- membaca ukuran dan 64 KiB pertama file yang di-stage: lebih banyak byte
+  dari `size` atau `MEDIA_MAX_FILE_SIZE`, atau tipe (dibaca dari isinya,
+  tidak pernah dari nama atau header) yang tidak diterima collection,
+  ditolak;
+- menyalinnya ke path media, disimpan dengan tipe yang dibaca dari isi
+  file yang di-stage (objek yang di-stage memiliki tipe dari form-nya),
+  dan memeriksa salinannya dengan cara yang sama, karena form masih
+  berlaku dan file yang di-stage bisa diganti di antaranya: salinan
+  bertipe lain ditolak, karena disimpan dengan tipe yang diperiksa
+  sebelumnya; lalu menghapus file yang di-stage dan menjalankan atau
+  mengantrekan konversinya.
+
+Penolakan tidak meninggalkan baris maupun file media. File yang di-stage
+tetap di tempatnya, begitu pula file yang di-upload dan tidak pernah
+ditambahkan: beri bucket aturan lifecycle yang menghapus isi
+`_media_staging/` (di bawah `root` disk, bila ada) setelah sehari. Token
+tidak terikat pada user atau model; otorisasi kedua route seperti upload
+lainnya.
+
 ## Membaca dan menghapus
 
+<!-- include: packages/daravel_medialibrary/test/guide_examples_test.dart#media-read -->
 ```dart
 final cover = await post.getFirstMediaUrl('cover', 'thumb');
 for (final file in await post.getMedia('attachments')) {
-  print('${file.fileName} (${file.humanReadableSize}) ${file.url()}');
+  Log.info('${file.fileName} (${file.humanReadableSize}) ${file.url()}');
 }
 await post.clearMediaCollection('attachments');
 await post.deleteMedia(mediaId);
 ```
+<!-- /include -->
 
 `Media` memiliki `name`, `fileName`, `mimeType`, `size`, `disk`,
 `customProperties` (`getCustomProperty('alt')`), `url([conversion])`,
 `path([conversion])` relatif terhadap disk, dan `bytes([conversion])`.
 `media.toJson()` menambahkan `original_url` dan `preview_url` seperti Spatie.
+`media.temporaryUrl()` adalah link ke file private yang berlaku selama
+`MEDIA_TEMPORARY_URL_DEFAULT_LIFETIME` (5 menit), atau sampai
+`expiration:`, seperti `getTemporaryUrl()` milik Spatie: untuk konversi
+dengan `conversion: 'thumb'` (di disk konversi), dan dengan
+`responseContentType:` atau `responseContentDisposition:` sebagai jawaban
+disk S3. Disk tanpa temporary URL, seperti disk lokal, melempar
+`StorageException`.
 `getFirstMediaUrl` mengembalikan `useFallbackUrl(...)` collection, atau `''`,
-saat collection kosong.
+saat collection kosong. `Media.setNewOrder([3, 1, 2])` memberi nomor urut
+media sesuai urutan itu mulai dari 1 (atau dari argumen keduanya), seperti
+`setNewOrder` milik Spatie.
+
+Setiap pembacaan di atas adalah satu query tersendiri, jadi satu halaman
+berisi 20 model menjalankan 20 query. Muat relasi `media` bersama
+halamannya, seperti Spatie membaca relasi `media` yang sudah dimuat:
+`getMedia`, `hasMedia`, `getFirstMedia`, `getLastMedia`,
+`getFirstMediaUrl`, dan `getFirstMediaPath` lalu menjawab dari relasi itu
+tanpa query, diurutkan menurut kolom urutan, lalu id. Media tanpa kolom
+urutan berada paling depan, seperti urutan SQLite dan MySQL; query di
+PostgreSQL menaruhnya paling belakang (media library selalu mengisi kolom
+itu).
+
+<!-- include: packages/daravel_medialibrary/test/guide_examples_test.dart#media-page -->
+```dart
+final page = await Post.query().with_(['media']).paginate(perPage: 20);
+final thumbs = [
+  for (final post in page.items)
+    await post.getFirstMediaUrl('cover', 'thumb'),
+];
+```
+<!-- /include -->
+
+Halaman ini menjalankan tiga query: hitungan, post, dan media-nya. Dengan
+`Model.automaticallyEagerLoad` aktif, pembacaan pertama pada model yang
+mendeklarasikan relasi itu memuatnya untuk semua model dari query-nya
+sekaligus; `withRelationshipAutoloading()` milik satu query tidak
+terlihat oleh pembacaan ini, hanya pengaturan globalnya.
+
+Menambah dan menghapus media lewat model (`toMediaCollection`,
+`deleteMedia`, `clearMediaCollection`, `clearMediaCollectionExcept`,
+`deleteAllMedia`) menjaga relasi yang sudah dimuat tetap mutakhir. Media
+yang berubah dengan cara lain, lewat instance lain dari model atau lewat
+`Media` itu sendiri, baru terlihat setelah `load(['media'])`; sampai saat
+itu `clearMediaCollection` dan `clearMediaCollectionExcept` hanya
+menghapus media yang ada di relasi, seperti di Spatie. Collection
+single-file atau `onlyKeepLatest` menghitung media-nya di database,
+seperti Spatie dengan model yang di-fresh, sehingga batasnya tetap
+terjaga apa pun yang sudah dimuat.
 
 ## Konversi
 
@@ -112,7 +476,7 @@ masing-masing pada hasil manipulasi sebelumnya, seperti di Spatie:
 | Method | Hasil |
 | :-- | :-- |
 | `width(w)`, `height(h)` | Lebar atau tinggi tersebut, sisi lain mengikuti rasio aspek; jadi `width(200).height(200)` me-resize dua kali |
-| `fit(Fit.contain, w, h)` | Di dalam kotak; `Fit.max` tanpa memperbesar; `Fit.fill` dan `Fit.fillMax` lalu mengisi kotak dengan putih (setiap frame animasi) |
+| `fit(Fit.contain, w, h)` | Di dalam kotak; `Fit.max` tanpa memperbesar; `Fit.fill` dan `Fit.fillMax` lalu mengisi kotak dengan putih |
 | `fit(Fit.crop, w, h)` | Tepat seukuran kotak, dipotong dari tengah |
 | `fit(Fit.stretch, w, h)` | Tepat seukuran kotak, rasio aspek diabaikan |
 | `crop(w, h, CropPosition.top)` | Potongan di posisi tertentu |
@@ -120,101 +484,223 @@ masing-masing pada hasil manipulasi sebelumnya, seperti di Spatie:
 | `format(ImageFormat.png)`, `keepOriginalImageFormat()` | PNG, GIF, BMP, atau TIFF sebagai ganti JPEG |
 | `greyscale()`, `blur(10)` | Filter |
 
-File JPEG, PNG, GIF (termasuk yang beranimasi), WebP, dan BMP bisa
-dikonversi, setelah rotasi EXIF-nya diterapkan; formatnya ditentukan dari
-isi, bukan dari nama. TIFF serta PNG atau WebP beranimasi tidak dikonversi
-di versi ini: file seperti itu tetap menyimpan file aslinya tanpa
-konversi. WebP dan AVIF tidak bisa ditulis: `package:image` tidak memiliki
-encoder untuk keduanya.
+File JPEG, PNG, GIF, WebP, BMP, dan TIFF bisa dikonversi, setelah rotasi
+EXIF-nya diterapkan. WebP dan AVIF tidak bisa ditulis: `package:image` tidak
+memiliki encoder untuk keduanya.
 
-Ukuran gambar dibaca dari header-nya sebelum didekode: gambar yang akan
-menjadi lebih dari `MEDIA_MAX_IMAGE_PIXELS` piksel (40 juta, lebar x tinggi x
-frame) atau memuat lebih dari `MEDIA_MAX_IMAGE_FRAMES` frame (1 000) tidak
-dikonversi (`ImageTooLargeException`), dan file aslinya tetap tersimpan.
-File berukuran satu megabyte bisa menyatakan 16 000 x 16 000 piksel, yang
-butuh gigabyte untuk didekode. PNG 16-bit dihitung dua kali (dua byte per
-sampel), dan JPEG harus memiliki 1 atau 3 komponen warna. Konversi yang
-ditolak dengan cara ini langsung menggagalkan job-nya, tanpa diulang.
+Konversi berjalan di queue (`PerformConversionsJob`, di `MEDIA_QUEUE`),
+kecuali konversi menyatakan `nonQueued()` atau
+`QUEUE_CONVERSIONS_BY_DEFAULT=false`; di queue `sync` konversi langsung
+berjalan. Pemrosesan gambar sendiri berjalan di worker dari pool
+`Concurrency` milik framework, sehingga foto besar tidak menahan request
+lain. Konversi sebuah media yang dibuat pada saat yang sama men-decode
+file asli sekali, lalu masing-masing dibuat dari gambar itu, byte demi
+byte sama seperti bila dibuat sendiri-sendiri: dalam pengukuran kami,
+upload JPEG 24 MP dengan tiga konversi (`fit(Fit.crop, 300, 200)`,
+`width(800)`, `width(1600)`) memakan 1,8 detik, bukan 4,3 detik, dengan
+puncak memori proses 173 sampai 191 MiB, bukan 264 sampai 269 MiB. Delapan
+upload seperti itu sekaligus memakan 7,9 detik, bukan 17,6 detik.
+Puncaknya 494 sampai 576 MiB dalam satu putaran tiga proses dan 450 sampai
+504 MiB dalam putaran lain, dibandingkan 463 sampai 485 MiB sebelumnya dan
+435 sampai 476 MiB untuk kode yang sama dengan satu giliran per konversi:
+rentangnya saling tumpang-tindih, dan penyebab puncak yang lebih tinggi
+belum dipisahkan.
 
-Setiap gambar yang dibuat oleh `width`, `height`, `fit`, atau `crop` juga
-dibatasi seperempat `MEDIA_MAX_IMAGE_PIXELS`, frame ikut dihitung, bahkan
-bila lebih kecil dari masukannya. Dimensi harus lebih besar dari nol, tidak
-ada gambar yang dibaca atau dibuat boleh punya sisi lebih panjang dari
-65 535 piksel, dan JPEG dengan scan lebih banyak dari yang dimungkinkan
-ukurannya tidak dikonversi. Manipulasi dijalankan dalam urutan yang
-didefinisikan konversi.
+### Batas
 
-Waktu sebuah konversi dibatasi satu anggaran kerja,
-`MEDIA_MAX_CONVERSION_WORK` (10 000 unit). Sebelum apa pun didekode,
-konversi direncanakan dari header gambar: ukuran, frame, dan format
-pikselnya, serta setiap langkah yang akan dijalankan (dekode, memutar ke
-posisi tegak, tiap manipulasi, penulisan). Kerja tiap langkah dihitung untuk
-setiap frame, dan konversi yang totalnya melewati anggaran tidak dibuat
-(`ImageTooLargeException`; berkas asli tetap tersimpan). Satu unit adalah
-ukuran kerja relatif: paling lama kira-kira satu milidetik satu inti
-runner CI paling lambat yang kami ukur, yaitu runner GitHub Actions
-`ubuntu-latest` dengan AMD EPYC 7763 (4 inti, 16 GB, November 2026).
-Mesin yang lebih cepat menyelesaikan jumlah unit yang sama lebih cepat, yang
-lebih lambat butuh waktu lebih lama: itu bukan janji detik di mesin Anda.
-Kombinasi format,
-piksel, dan langkah yang belum punya biaya terukur ditolak, bukan ditebak.
+File berukuran satu megabyte bisa menyatakan 16 000 x 16 000 piksel:
+men-decode-nya memakan waktu 2 detik dan memori 2 GiB. Karena itu ukuran
+gambar dibaca lebih dulu dari header-nya, dan gambar yang menyatakan lebih
+dari `MEDIA_MAX_IMAGE_PIXELS` piksel (40 juta) atau lebih dari
+`MEDIA_MAX_IMAGE_FRAMES` frame (1 000) tidak di-decode. Konversinya gagal
+dengan `ImageTooLargeException` (sebuah `ImageConversionException`) seperti
+konversi lain yang gagal: file aslinya tetap tersimpan, konversi
+`nonQueued()` membuat `toMediaCollection` melempar exception, dan konversi
+di queue langsung menggagalkan job-nya, tanpa dicoba lagi. Begitu pula
+`ImageConversionException` lain, termasuk file yang rusak: file yang sama
+gagal dengan cara yang sama di setiap percobaan. `Error` yang dilempar
+`package:image` pada sebuah file juga termasuk (`ImageLibraryException`,
+dicatat sebagai warning beserta tipe error-nya); kehabisan memori atau
+stack tidak. Antrean giliran yang penuh (`ConversionQueueFullException`)
+atau konversi yang melewati `MEDIA_CONVERSION_TIMEOUT` dicoba lagi sesuai
+jumlah percobaan job-nya.
 
-Urutan berpengaruh pada anggaran: bila konversi mengubah ukuran dan
-melakukan blur, tulis `width` atau `height` sebelum `blur` agar blur bekerja
-pada gambar yang lebih kecil. Gambar 16-bit yang dimanipulasi dijadikan
-8-bit lebih dulu, seperti GD (driver bawaan laravel-medialibrary); gambar
-yang hanya ditulis ke format lain tetap 16-bit. Gambar 1, 2, atau 4-bit
-dijadikan 8-bit sebelum greyscale atau blur.
+Piksel dihitung sebagai RGBA 8-bit, 4 byte per piksel, sehingga buffer
+gambar hasil decode ikut dibatasi: lebar x tinggi, dikali jumlah frame
+untuk animasi, halaman-halaman TIFF dijumlahkan, dan piksel yang di-decode
+menjadi lebih dari 4 byte dihitung sebanyak jumlah byte-nya dibagi 4. PNG
+RGBA 16-bit dihitung dua kali (1,5 kali tanpa alpha), TIFF RGBA 32-bit
+atau float 32-bit empat kali, dan TIFF float 64-bit delapan kali per
+channel (32 kali untuk RGBA), karena `package:image` mengalokasikan empat
+double untuk setiap sampelnya. Piksel dengan byte lebih sedikit, abu-abu
+atau dengan palet, tetap dihitung satu, dan palet TIFF menambahkan jumlah
+byte-nya dibagi 4 (65 536 warna masing-masing 6 byte untuk halaman
+16-bit). Buffer tempat TIFF di-decode, satu strip atau tile setiap kali,
+juga dibatasi oleh batas yang sama, dihitung dari sampelnya.
 
-| Konversi | Unit | Runner terlambat yang terukur | Anggaran kerja (bawaan) | Batas piksel (bawaan) |
-|---|---|---|---|---|
-| JPEG 12 MP (4 000 x 3 000) ke lebar 1 600 | 2 641 | 1,7 dtk | masuk | masuk |
-| JPEG 24 MP (6 000 x 4 000) ke lebar 1 600 | 4 311 | 3,0 dtk | masuk | masuk |
-| JPEG 40 MP (8 000 x 5 000) ke lebar 1 600 | 6 617 | 3,1 dtk | masuk | masuk |
-| JPEG 50 MP (8 160 x 6 120) ke lebar 1 600 | 8 226 | 5,1 dtk | masuk | lewat, kecuali `MEDIA_MAX_IMAGE_PIXELS` dinaikkan |
-| PNG 16-bit 24 MP (6 000 x 4 000) ditulis PNG | 11 565 | 6,7 dtk | lewat | lewat, kecuali `MEDIA_MAX_IMAGE_PIXELS` dinaikkan |
-| GIF beranimasi 800 x 600, 30 frame, ke lebar 400 sebagai GIF | 907 | 0,3 dtk | masuk | masuk |
-| PNG kecil diperbesar ke 10 juta piksel, crop, fill, blur 30, ditulis GIF | 16 132 | 12,0 dtk | lewat | masuk |
+Metadata punya batasnya sendiri, yang diperiksa sebelum `package:image`
+membaca file: `package:image` menyimpan profil ICC, EXIF, dan teks gambar
+bersama setiap frame animasi, dan membaca ulang nilai tag TIFF untuk
+setiap direktori yang menunjuk ke nilai itu. TIFF 226 KB dengan 1 000
+direktori yang berbagi nilai memakan 1,5 GiB, WebP animasi 1 MB dengan
+profil ICC 1 MiB memakan 2,0 GiB. Karena itu gambar tidak dikonversi bila:
 
-Kedua batas berlaku, dan menaikkan satu tidak menghapus yang lain: foto
-50 MP butuh `MEDIA_MAX_IMAGE_PIXELS` dinaikkan, lalu resize-nya ke lebar 1 600 muat dalam
-anggaran (8 226 unit); PNG 16-bit 30 MP juga butuh batas itu dinaikkan, dan
-sesudahnya tetap ditolak anggaran (14 456 unit) sampai
-`MEDIA_MAX_CONVERSION_WORK` juga dinaikkan. Naikkan anggaran untuk
-mengonversi gambar yang lebih besar atau rantai yang lebih panjang, dan
-beri job konversi timeout di atas waktu sejumlah unit itu di mesin Anda.
+- profil ICC, EXIF, dan teksnya (`tEXt` PNG), dihitung sekali untuk setiap
+  frame, berjumlah lebih dari 16 MiB;
+- direktori TIFF dan nilai tag-nya berjumlah lebih dari 16 MiB, dengan
+  setiap nilai rasional dihitung 64 byte (objek hasil bacaannya), begitu
+  pula EXIF WebP;
+- direktori TIFF, atau EXIF di JPEG atau WebP, beserta nilainya berjumlah
+  lebih dari byte yang memuatnya, dengan kelonggaran 64 KiB: direktori
+  itu berbagi nilai;
+- direktorinya memuat lebih dari 65 536 entri, entri EXIF WebP dihitung
+  sekali untuk setiap frame;
+- TIFF punya halaman lebih banyak dari `MEDIA_MAX_IMAGE_FRAMES`, dihitung
+  sebelum halaman mana pun dibaca.
 
-Batas-batas ini menjaga memori tetap terbatas, meski tidak kecil.
-Mengonversi gambar pada batas bawaan memakan (puncak terukur):
+EXIF kamera berisi beberapa ratus entri dalam segmen JPEG yang paling
+besar 64 KB, dan profil ICC berukuran beberapa KB sampai beberapa MB; TIFF
+faks 1 000 halaman berisi sekitar 20 000 entri. GIF tidak menyimpan
+metadata bersama frame-nya, dan BMP tidak punya metadata.
 
-| Gambar | Memori |
-|---|---|
-| JPEG baseline, 8 000 x 5 000 | sekitar 130 MiB |
-| JPEG progresif, 8 000 x 5 000 (dengan atau tanpa orientasi) | sekitar 415 MiB |
-| PNG, 6 324 x 6 324 | sekitar 205 MiB |
-| PNG 16-bit, 4 472 x 4 472 | sekitar 205 MiB |
-| WebP, 4 472 x 4 472 | sekitar 170 sampai 175 MiB; sampai sekitar 470 MiB pada kasus terburuk, dengan orientasi |
-| GIF, 1 000 frame 200 x 200 | sekitar 140 MiB |
-| JPEG pada batas scan-nya (40, 20, atau 5 MP) | sampai sekitar 430 MiB |
-| manipulasi yang membuat 10 juta piksel | sekitar 47 sampai 76 MiB |
-| satu konversi utuh pada batas | sampai sekitar 384 MiB |
+Nilai default ini menerima foto dari kamera 24 atau 33 MP; naikkan nilainya
+untuk foto yang lebih besar (kamera 45 MP, mode 48 MP pada ponsel), dan
+memori ikut bertambah. Mengonversi satu gambar pada batas default, ke lebar
+100 atau dalam ukuran penuh, memakan paling banyak 470 MiB pada puncaknya
+dalam pengukuran kami (`package:image` 4.13.1), untuk TIFF 32-bit dengan
+kompresi deflate. JPEG progresif empat komponen 40 MP memakan 448 MiB, TIFF
+dengan kompresi JPEG 372 MiB, JPEG baseline 40 MP 130 MiB, dan file PNG,
+WebP, serta TIFF tanpa kompresi pada batasnya, termasuk yang 16-bit dan
+floating-point, 87 sampai 317 MiB. Metadata pada batasnya, dalam file
+sebesar 10 MiB yang diizinkan `MEDIA_MAX_FILE_SIZE`, memakan paling banyak
+112 MiB (WebP 1 000 frame dengan profil ICC 16 KB), dan TIFF pada batas
+piksel dan batas metadata sekaligus 592 MiB. Isi selain JPEG, PNG, GIF,
+WebP, BMP, dan TIFF tidak dikonversi, apa pun nama file-nya.
 
-WebP dan PNG 16-bit dihitung terhadap setengah `MEDIA_MAX_IMAGE_PIXELS`.
-Batas ini membatasi ukuran gambar, bukan memori secara persis: pada batas
-bawaan, siapkan sekitar 500 MiB memori per konversi yang berjalan
-bersamaan, berapa pun ukuran gambarnya, dan turunkan
-`MEDIA_MAX_IMAGE_PIXELS` bila konversi berbagi proses dengan request.
+Setiap gambar yang dibuat konversi juga dibatasi oleh
+`MEDIA_MAX_IMAGE_PIXELS`, dihitung dengan cara yang sama, sebelum gambar
+itu dibuat: setiap frame gambar hasil resize, kanvas `Fit.fill`,
+`Fit.fillMax`, dan `Fit.crop` (satu frame RGBA 8-bit), serta channel
+hasil konversi gambar berpalet oleh `greyscale()` dan `blur()`.
+`width()` dan `height()` mengikuti rasio aspek file yang diunggah,
+sehingga PNG 159 byte berukuran 1 x 40 000 piksel yang dikonversi ke
+lebar 100 akan menjadi 100 x 4 000 000 piksel: dulu memakan 50,6 detik
+dan 432 MiB, kini ditolak dalam 4 ms. Selebihnya aturan resize Spatie
+tetap sama; `fit(Fit.max, 100, 100)` mengonversi file itu menjadi
+1 x 100. Ukuran di bawah 1 pada `width()`, `height()`, `fit()`, atau
+`crop()` menggagalkan konversi dengan `ImageConversionException`.
 
-Anggaran berlaku per konversi: tidak ada yang membatasi jumlah konversi
-yang berjalan bersamaan selain cara menjalankannya. Konversi berjalan di
-queue (`PerformConversionsJob`, di `MEDIA_QUEUE`) kecuali menyatakan
-`nonQueued()` atau `QUEUE_CONVERSIONS_BY_DEFAULT=false`; di queue `sync`
-konversi langsung berjalan. Di queue, paling banyak sebanyak worker queue
-itu yang berjalan bersamaan; konversi `nonQueued()` berjalan di request yang
-menambahkan berkas, sebanyak request yang sedang berjalan. Jalankan konversi
-di queue, dengan jumlah worker terbatas dan timeout job di atas waktu
-anggaran, bukan di dalam request. Pekerjaan gambarnya sendiri berjalan di
-isolate terpisah, jadi foto besar tidak menahan request di sebelahnya.
+Di dalam batas piksel pun, sisi yang panjang tetap memakan waktu, karena
+decode dan penulisan berjalan baris demi baris: PNG berukuran
+1 x 40 000 000 piksel memakan sekitar 20 detik. Karena itu gambar dengan
+sisi lebih dari 65 535 piksel (batas terbesar yang dapat ditampung JPEG
+atau GIF) tidak dikonversi, baik yang dinyatakan file maupun yang akan
+dibuat konversi (`ImageTooLargeException`, sebelum gambar itu di-decode
+atau dibuat). JPEG progresif melewati frame-nya sekali untuk setiap scan,
+sehingga file kecil dengan banyak scan lama di-decode: JPEG dengan scan
+lebih banyak daripada yang diizinkan ukurannya, paling banyak 16 kali
+`MEDIA_MAX_IMAGE_PIXELS` piksel yang di-scan (dihitung per blok 8 x 8
+utuh: 16 scan pada 40 MP, 64 pada 10 MP), ditolak sebelum di-decode.
+Scan dihitung mulai dari scan pertama; isi segmen sebelumnya (thumbnail
+EXIF, komentar) dilewati. JPEG progresif dari kamera dan encoder memiliki
+5 sampai 12 scan.
+
+Konversi menyimpan metadata yang ditulis `package:image`: konversi JPEG
+menyimpan EXIF file asli, termasuk posisi GPS-nya, dan profil ICC-nya,
+konversi TIFF menyimpan EXIF-nya, konversi PNG menyimpan profil ICC-nya;
+GIF dan BMP tidak menyimpan apa pun. Thumbnail dari TIFF 10 MB berisi
+nilai tag menjadi JPEG 9,9 MB.
+
+Satu isolate mengonversi paling banyak `MEDIA_MAX_CONCURRENT_CONVERSIONS`
+media sekaligus (2), masing-masing dalam satu giliran untuk semua
+konversinya yang dibuat saat itu; sisanya menunggu giliran. Satu media
+adalah satu giliran, sehingga sebuah upload menunggu semua konversi setiap
+media di depannya, bukan satu konversi dari masing-masing.
+`activeImageConversions` memberi tahu berapa giliran yang sedang berjalan.
+Dengan `serve --isolates=N` setiap isolate menghitungnya sendiri, sehingga
+N isolate bisa menjalankan 2 x N giliran sekaligus.
+
+Satu giliran menyimpan gambar asli yang sudah di-decode dan konversi yang
+sedang dibuat darinya. `greyscale()` dan `blur()` mengubah gambar yang
+diberikan kepadanya, sehingga konversi yang menjalankan salah satunya pada
+gambar asli itu sendiri, sebelum ada langkah yang membuat gambar baru
+(resize, potongan, atau kanvas), dijalankan setelah konversi lain dari
+media yang sama, pada gambar asli. Bila sebuah media punya beberapa
+konversi seperti itu, masing-masing kecuali yang terakhir dijalankan
+bekerja pada salinan gambar asli, sehingga selama konversi itu berjalan
+gilirannya menyimpan gambar asli dua kali. File tetap ditulis sesuai
+urutan konversi didefinisikan, dan konversi yang gagal tetap menghentikan
+konversi yang didefinisikan sesudahnya dan membiarkan konversi yang
+didefinisikan sebelumnya tertulis, mana pun yang berjalan lebih dulu.
+Memori satu giliran bisa terpakai `MEDIA_MAX_CONCURRENT_CONVERSIONS` kali
+lipat: di 1.28, ketika setiap konversi mendapat giliran sendiri, dua file
+TIFF tadi pada kedua batas sekaligus memakan 1 155 MiB pada puncaknya.
+Satu giliran membuat satu konversi setiap kali dari gambar asli yang sudah
+di-decode, seperti setiap giliran itu dulu, dan giliran yang menyalin
+gambar aslinya untuk filter kedua menyimpan salinan itu sebagai tambahan;
+ini belum diukur ulang.
+
+Giliran yang menunggu dilayani dalam dua jalur. Jalur mendesak berisi
+konversi yang sedang ditunggu seseorang: konversi `nonQueued()` dari
+sebuah upload, yang ditunggu `toMediaCollection`, dan
+`MediaLibrary.performConversions` yang dipanggil aplikasi (kecuali
+aplikasi memberikan `urgent: false`), serta konversi yang di-queue dari
+sebuah upload yang dijalankan queue `sync` selagi upload itu ditunggu (di
+dalam transaksi dengan `QUEUE_AFTER_COMMIT`, saat transaksi itu
+di-commit). Jalur latar berisi `PerformConversionsJob` lainnya dan
+`media:regenerate`. Setiap jalur dilayani sesuai urutan datang, dan
+giliran bebas berikutnya diberikan ke jalur mendesak, tetapi selama ada
+giliran latar yang menunggu, paling banyak empat giliran mendesak
+berturut-turut boleh mendahuluinya: giliran kelima diberikan ke giliran
+latar yang paling lama menunggu. Arus upload yang terus-menerus
+memperlambat `media:regenerate`, tetapi tidak bisa menghentikannya.
+Panggilan `convertImage` mengambil giliran mendesak.
+
+`MEDIA_CONVERSION_MAX_QUEUE` (64) membatasi jumlah giliran yang boleh
+menunggu di satu isolate: lewat dari itu konversi sebuah media langsung
+gagal dengan `ConversionQueueFullException`, konversi upload sebelum
+upload itu disimpan (lihat di bawah), konversi media yang sudah tersimpan
+sebelum file aslinya dibaca. `none` (atau 0) berarti tanpa batas, sehingga
+setiap media menunggu gilirannya seperti di 1.28. Di kode, batasnya adalah
+`MediaLibraryConfig(maxQueuedConversions:)`: null berarti tanpa batas,
+sedangkan 0 adalah batas yang tidak membiarkan satu giliran pun menunggu.
+Panggilan `convertImage` yang menunggu ikut dihitung, karena gambarnya
+tersimpan di memori seperti file asli media yang menunggu, tetapi
+panggilan itu sendiri tidak pernah ditolak: ia tidak punya pengaturan
+sendiri, dan di 1.28 juga tidak ditolak. `MEDIA_CONVERSION_TIMEOUT` (dalam
+detik; 0, default-nya, untuk tanpa batas) membatasi konversi satu media
+sejak konversi itu meminta giliran, termasuk menunggu giliran dan worker:
+lewat dari itu konversi gagal dengan `TimeoutException`, dan worker yang
+masih mengonversi dihentikan.
+
+Konversi yang terlambat gagal seperti konversi lain yang gagal: file asli
+tetap tersimpan, konversi `nonQueued()` membuat `toMediaCollection`
+melempar exception, dan konversi yang di-queue menggagalkan percobaan
+job-nya itu. Konversi yang ditolak gagal dengan cara yang sama, tetapi
+upload diperiksa sebelum apa pun darinya disimpan: jika konversi yang
+dibuat saat upload ditambahkan (konversi `nonQueued()`-nya, dan konversi
+yang di-queue jika koneksi queue default-nya `sync`) akan mendapati
+antrean penuh, `toMediaCollection` melempar `ConversionQueueFullException`
+sebelum baris dan file media ditulis, dan sebelum batas ukuran collection
+menghapus media yang lebih lama. Upload yang lolos pemeriksaan itu tidak
+ditolak lagi sesudahnya: konversi itu lalu menunggu giliran berapa pun
+giliran yang sedang menunggu, sehingga hanya upload yang sudah lolos
+pemeriksaan, dan panggilan `convertImage`, yang tidak pernah ditolak, yang
+bisa membuat antrean melewati batasnya. Upload yang sudah lolos dan
+menunggu commit (`QUEUE_AFTER_COMMIT`) termasuk di antaranya. Apakah
+konversi yang di-queue dijalankan saat upload ditambahkan dibaca dari
+koneksi queue default: `Queue.route` untuk `PerformConversionsJob` ke
+koneksi lain tidak terlihat, dan worker queue menjalankan job yang
+ditandai untuk queue `sync` seperti job lain. Dalam request,
+`ConversionQueueFullException` dijawab `503 Service Unavailable` dengan
+`Retry-After: 1`, seperti antrean hashing yang penuh
+(`HashingSaturatedException`); 503 dari sebuah upload berarti tidak ada
+apa pun darinya yang disimpan, dan client bisa mengirimnya lagi. Media
+library Spatie tidak punya kedua pengaturan ini (satu-satunya timeout-nya,
+`ffmpeg_timeout`, untuk thumbnail video): di sana jumlah worker PHP yang
+membatasi konversi. Dengan dua giliran, dari 64 media foto 24 MP dengan
+tiga konversi yang menunggu, media terakhir menunggu sekitar satu menit;
+setiap media yang menunggu menyimpan file aslinya di memori.
 
 ## Command
 
@@ -229,13 +715,20 @@ isolate terpisah, jadi foto besar tidak menahan request di sebelahnya.
 | :-- | :-- | :-- |
 | `MEDIA_DISK` | `public` | Disk untuk collection yang tidak memilih disk |
 | `MEDIA_MAX_FILE_SIZE` | `10485760` | Ukuran file terbesar, dalam byte |
-| `MEDIA_MAX_IMAGE_PIXELS` | `40000000` | Jumlah piksel terbanyak hasil dekode gambar untuk konversinya |
-| `MEDIA_MAX_IMAGE_FRAMES` | `1000` | Jumlah frame terbanyak sebuah gambar untuk konversinya |
-| `MEDIA_MAX_CONVERSION_WORK` | `10000` | Kerja terbanyak sebuah konversi, dalam unit kira-kira satu milidetik satu inti runner acuan |
+| `MEDIA_MAX_IMAGE_PIXELS` | `40000000` | Jumlah piksel terbanyak yang boleh dinyatakan gambar untuk konversinya, dihitung sebagai RGBA 8-bit |
+| `MEDIA_MAX_IMAGE_FRAMES` | `1000` | Jumlah frame terbanyak yang boleh dimiliki gambar untuk konversinya |
+| `MEDIA_MAX_CONCURRENT_CONVERSIONS` | `2` | Media yang dikonversi satu isolate sekaligus ([Batas](#batas)) |
+| `MEDIA_CONVERSION_MAX_QUEUE` | `64` | Giliran konversi yang boleh menunggu di satu isolate; `none` untuk tanpa batas |
+| `MEDIA_CONVERSION_TIMEOUT` | `0` | Detik yang boleh dipakai konversi satu media, termasuk menunggu; 0 untuk tanpa batas |
 | `MEDIA_QUEUE` | queue default | Queue untuk job konversi |
 | `QUEUE_CONVERSIONS_BY_DEFAULT` | `true` | Konversi tanpa `nonQueued()` dijalankan di queue |
 | `MEDIA_PREFIX` | tidak ada | Direktori di depan setiap direktori media |
 | `MEDIA_VERSION_URLS` | `false` | Menambahkan `?v=<updated_at>` ke URL |
+| `MEDIA_DOWNLOADER_ALLOW_HTTP` | `false` | `addMediaFromUrl` juga mengunduh URL `http://` |
+| `MEDIA_DOWNLOADER_CONNECT_TIMEOUT` | `10` | Detik untuk membuka tiap koneksi `addMediaFromUrl`, termasuk handshake TLS-nya |
+| `MEDIA_DOWNLOADER_TIMEOUT` | `30` | Detik yang boleh dipakai satu unduhan `addMediaFromUrl` seluruhnya |
+| `MEDIA_TEMPORARY_URL_DEFAULT_LIFETIME` | `5` | Menit berlakunya `media.temporaryUrl()` tanpa `expiration` |
+| `MEDIA_CHECK_NAME_MATCHES_CONTENT` | `true` | Menolak file yang nama dan isinya tidak sepakat bila salah satunya halaman atau XML ([Nama dan tipe konten](#nama-dan-tipe-konten)) |
 
 ## Media Laravel
 

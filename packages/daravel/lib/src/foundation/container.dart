@@ -309,10 +309,21 @@ final class Container {
   /// goes there and the call completes with what [body] gives, once it has
   /// finished. Without it, one raised while [body] still runs fails the call
   /// at once (the body keeps running); later ones are printed.
+  ///
+  /// [holdOpen], called with what [body] returned, may give a future that
+  /// keeps the scope alive after the call completes: the caller gets the
+  /// result at once and the scope is disposed when that future completes
+  /// (`Application.handle` holds a request's scope while its streamed body
+  /// is read, as the server engine does). It is not called when [body]
+  /// failed, nor when a stray error has already failed the call, whose
+  /// result then reaches nobody: the scope is disposed at once. If
+  /// [holdOpen] itself throws, the scope is disposed and the call fails
+  /// with what it threw.
   Future<R> runScoped<R>(
     String scopeName,
     FutureOr<R> Function(Scope scope) body, {
     void Function(Object error, StackTrace stackTrace)? onUncaughtError,
+    Future<void>? Function(R result)? holdOpen,
   }) {
     final scope = Scope._(scopeName, this);
     final completer = Completer<R>();
@@ -338,6 +349,35 @@ final class Container {
           } catch (error, stackTrace) {
             failure = error;
             failureTrace = stackTrace;
+          }
+          // No hold for a result nobody receives: once a stray error has
+          // failed the call, what the hold waits for (a streamed body being
+          // read) never happens and the scope would stay open for good.
+          Future<void>? hold;
+          if (failure == null && holdOpen != null && !completer.isCompleted) {
+            try {
+              hold = holdOpen(result);
+            } catch (error, stackTrace) {
+              failure = error;
+              failureTrace = stackTrace;
+            }
+            if (hold != null && completer.isCompleted) {
+              // A stray error raised inside [holdOpen] failed the call.
+              hold.ignore();
+              hold = null;
+            }
+          }
+          if (hold != null) {
+            // The caller gets the result now; the scope lives on until
+            // [hold] completes (a streamed body being read).
+            if (!completer.isCompleted) {
+              completer.complete(result);
+            }
+            try {
+              await hold;
+            } catch (error, stackTrace) {
+              reportUncaught(error, stackTrace);
+            }
           }
           // Dispose before releasing the caller so that per-scope resources are
           // gone by the time `await runScoped(...)` resumes.

@@ -1,4 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
 
 import '../foundation/clock.dart';
 import '../foundation/container.dart';
@@ -209,7 +212,8 @@ final class RateLimitResult {
   final Duration? retryAfter;
 }
 
-/// Backing store of attempt counters (ADR-003 scopes).
+/// Backing store of attempt counters (ADR-003 scopes). A [RateLimiter]
+/// gives it [RateLimiter.storeKey] of each key, never the key itself.
 abstract interface class RateLimitStore {
   /// Where the counters live: one isolate, the process, or the cluster.
   StateScope get scope;
@@ -1001,9 +1005,19 @@ final class RateLimiter {
   RateLimiter({RateLimitStore? store})
     : store = store ?? MemoryRateLimitStore();
 
-  /// Where the attempts are counted.
+  /// Where the attempts are counted, each key under its [storeKey].
   final RateLimitStore store;
   final Map<String, LimitResolver> _limiters = <String, LimitResolver>{};
+
+  /// The key [store] counts [key] under: its SHA-1 in hex, 40 characters
+  /// however long [key] is. A key often comes from the request
+  /// (`Limit.by('$email|${request.ip}')`), so the client would choose how
+  /// much memory it holds; Laravel's `ThrottleRequests` hashes its keys
+  /// too. Every method of the limiter takes the key as written and hashes
+  /// it the same way, so `clear('login:$email|$ip')` still reaches the
+  /// counter the `login` limiter of the throttle middleware keeps.
+  static String storeKey(String key) =>
+      sha1.convert(utf8.encode(key)).toString();
 
   /// Registers a named limiter (`RateLimiter::for('api', fn)`).
   void define(String name, LimitResolver resolver) =>
@@ -1051,12 +1065,13 @@ final class RateLimiter {
     bool failClosed = false,
   }) async {
     final store = this.store;
+    final stored = storeKey(key);
     final result =
         algorithm != RateLimitAlgorithm.fixedWindow &&
             store is AlgorithmRateLimitStore &&
             store.supports(algorithm)
-        ? await store.attemptWith(algorithm, key, maxAttempts, decay)
-        : await store.attempt(key, maxAttempts, decay);
+        ? await store.attemptWith(algorithm, stored, maxAttempts, decay)
+        : await store.attempt(stored, maxAttempts, decay);
     return failClosed && result.degraded && result.allowed
         ? RateLimitResult.refusedUncounted(maxAttempts)
         : result;
@@ -1064,7 +1079,7 @@ final class RateLimiter {
 
   /// The attempts of [key] in the current window.
   Future<int> attempts(String key, Duration decay) =>
-      store.attempts(key, decay);
+      store.attempts(storeKey(key), decay);
 
   /// Whether [key] reached [maxAttempts].
   Future<bool> tooManyAttempts(
@@ -1081,10 +1096,10 @@ final class RateLimiter {
 
   /// The time until [key] may try again.
   Future<Duration> availableIn(String key, int maxAttempts, Duration decay) =>
-      store.availableIn(key, maxAttempts, decay);
+      store.availableIn(storeKey(key), maxAttempts, decay);
 
   /// Forgets the attempts of [key] (after a successful login, say).
-  Future<void> clear(String key) => store.clear(key);
+  Future<void> clear(String key) => store.clear(storeKey(key));
 
   /// Forgets every attempt.
   Future<void> flush() => store.flush();
@@ -1221,7 +1236,8 @@ final class ThrottleMiddleware implements RunsBeforeBindings {
   /// The key of a limit without its own: the user's id when
   /// [userKeyResolver] finds one, else the matched route's domain and the
   /// client address, as Laravel's `ThrottleRequests::resolveRequestSignature`
-  /// (`$route->getDomain().'|'.$request->ip()`, unhashed here). Never the
+  /// (`$route->getDomain().'|'.$request->ip()`; the [RateLimiter] hashes
+  /// the whole key, [RateLimiter.storeKey]). Never the
   /// request's `Host` header, which the client chooses: one client sending
   /// a different `Host` per request would get a bucket per value. Every
   /// route under one `throttle:` limit and domain shares the client's

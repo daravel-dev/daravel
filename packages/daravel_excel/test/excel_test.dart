@@ -87,6 +87,16 @@ final class ListExport implements FromCollection, WithHeadings {
   List<Object?> headings() => heads;
 }
 
+final class _CustomCsvExport extends ListExport
+    implements WithCustomCsvSettings {
+  _CustomCsvExport(super.rows, this.settings);
+
+  final CsvSettings settings;
+
+  @override
+  CsvSettings getCsvSettings() => settings;
+}
+
 /// [ListExport] with `CsvSettings(escapeFormulas: true)`.
 final class EscapedListExport extends ListExport
     implements WithCustomCsvSettings {
@@ -334,6 +344,41 @@ void main() {
         utf8.decode(bytes),
         '"x","y"\n"a ""q""","line\nbreak","2","TRUE","","2026-01-02"\n',
       );
+    });
+
+    test('empty rows, custom enclosures and unquoted fields', () async {
+      const rows = [
+        <Object?>[],
+        [''],
+        ['a::b', 'c', null],
+      ];
+      Future<String> write(String enclosure) async {
+        final export = _CustomCsvExport(
+          rows,
+          CsvSettings(
+            delimiter: '||',
+            enclosure: enclosure,
+            lineEnding: '\r\n',
+          ),
+        );
+        return utf8.decode(await Excel.raw(export, ExcelType.csv));
+      }
+
+      expect(await write(''), '\r\n\r\na::b||c||\r\n');
+      expect(await write('::'), '\r\n::::\r\n::a::::b::||::c::||::::\r\n');
+    });
+
+    test('flushes complete CSV rows after crossing the chunk size', () async {
+      final large = 'x' * (64 * 1024 - 3);
+      final chunks = await Excel.stream(
+        ListExport([
+          [large],
+          ['a"b', '🍵'],
+          ['last'],
+        ]),
+        ExcelType.csv,
+      ).toList();
+      expect(chunks.map(utf8.decode), ['"$large"\n"a""b","🍵"\n', '"last"\n']);
     });
 
     group('escapeFormulas (CWE-1236)', () {

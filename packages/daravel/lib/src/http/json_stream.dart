@@ -1,12 +1,9 @@
-import 'dart:convert';
-
-import 'response.dart';
+part of 'response.dart';
 
 /// The bytes of a JSON array of [items], written as the items arrive:
-/// `[` and `]` around them, a comma between, each item encoded with
-/// [Response.encodeJson] (or [Response.encodePhpJson] with
-/// [phpCompatible]) as soon as it is produced, so a response never holds
-/// every row at once. With [wrap], the array is the value of that key in
+/// each item is encoded with the same writer as [Response.json] as soon
+/// as it is produced, so a response never holds every row at once.
+/// With [wrap], the array is the value of that key in
 /// an object: `{"data":[...]}`, as Laravel's `response()->streamJson()`
 /// writes.
 ///
@@ -18,8 +15,49 @@ Stream<List<int>> jsonArrayBytes(
   bool phpCompatible = false,
   String? wrap,
   int flushBytes = 64 * 1024,
-}) async* {
-  final encode = phpCompatible ? Response.encodePhpJson : Response.encodeJson;
+}) => phpCompatible
+    ? _phpArrayBytes(items, wrap, flushBytes)
+    : _utf8ArrayBytes(items, wrap, flushBytes);
+
+Stream<List<int>> _utf8ArrayBytes(
+  Stream<Object?> items,
+  String? wrap,
+  int flushBytes,
+) async* {
+  // Finish one value at a time so the writer is free while the stream
+  // waits, and an encoding error's partial result contains only that value.
+  final buffer = BytesBuilder();
+  if (wrap != null) {
+    buffer
+      ..addByte(0x7B) // {
+      ..add(encodeJsonUtf8(wrap, Response._toEncodable))
+      ..addByte(0x3A); // :
+  }
+  buffer.addByte(0x5B); // [
+  var first = true;
+  await for (final item in items) {
+    if (!first) {
+      buffer.addByte(0x2C); // ,
+    }
+    first = false;
+    buffer.add(encodeJsonUtf8(item, Response._toEncodable));
+    if (buffer.length >= flushBytes) {
+      yield buffer.takeBytes();
+    }
+  }
+  buffer.addByte(0x5D); // ]
+  if (wrap != null) {
+    buffer.addByte(0x7D); // }
+  }
+  yield buffer.takeBytes();
+}
+
+Stream<List<int>> _phpArrayBytes(
+  Stream<Object?> items,
+  String? wrap,
+  int flushBytes,
+) async* {
+  final encode = Response.encodePhpJson;
   final buffer = StringBuffer();
   if (wrap != null) {
     buffer

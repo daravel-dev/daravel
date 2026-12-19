@@ -1,5 +1,5 @@
 /// Entry point the Dart analysis server loads: enable the plugin in
-/// `analysis_options.yaml` with `plugins: daravel_lints_plugin: ^1.27.0`.
+/// `analysis_options.yaml` with `plugins: daravel_lints_plugin: ^1.28.0`.
 library;
 
 import 'src/plugin.dart';

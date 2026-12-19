@@ -63,8 +63,8 @@ void main() {
   });
 
   test('our own checks between the library calls throw as they are', () {
-    // Under a limit of 100 pixels a manipulation may make 25: each of these
-    // asks for more, refused by our size check before the library is called.
+    // Under a limit of 100 pixels, each of these asks for more, refused by
+    // the plan of the conversion before the library is called.
     final png = img.encodePng(img.Image(width: 2, height: 2));
     final tooLarge = isA<ImageTooLargeException>()
         .having((e) => e is ImageLibraryException, 'library', isFalse)
@@ -76,9 +76,6 @@ void main() {
     for (final manipulations in <Map<String, List<Object?>>>[
       {
         'width': [20],
-      },
-      {
-        'crop': [20, 20, 'center'],
       },
       {
         'fit': ['fill', 20, 20],

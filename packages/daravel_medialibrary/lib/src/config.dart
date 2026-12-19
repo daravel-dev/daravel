@@ -14,27 +14,37 @@ final class MediaLibraryConfig implements ConfigSection {
     this.disallowedExtensions = defaultDisallowedExtensions,
     this.maxImagePixels = defaultMaxImagePixels,
     this.maxImageFrames = defaultMaxImageFrames,
-    this.maxConversionWork = defaultMaxConversionWork,
+    this.maxConcurrentConversions = defaultMaxConcurrentConversions,
+    this.maxQueuedConversions = defaultMaxQueuedConversions,
+    this.conversionTimeout,
+    this.downloaderAllowsHttp = false,
+    this.downloaderConnectTimeout = const Duration(seconds: 10),
+    this.downloaderTimeout = const Duration(seconds: 30),
+    this.temporaryUrlDefaultLifetime = const Duration(minutes: 5),
+    this.checkNameMatchesContent = true,
   });
 
   /// The settings in `MEDIA_*`.
   ///
-  /// `MEDIA_MAX_IMAGE_PIXELS`, `MEDIA_MAX_IMAGE_FRAMES` or
-  /// `MEDIA_MAX_CONVERSION_WORK` below 1 stops the
-  /// boot with a [ConfigException] instead of refusing every image; one
-  /// that is not a number does already ([EnvException]).
+  /// `MEDIA_MAX_IMAGE_PIXELS`, `MEDIA_MAX_IMAGE_FRAMES`,
+  /// `MEDIA_MAX_CONCURRENT_CONVERSIONS`, `MEDIA_DOWNLOADER_CONNECT_TIMEOUT`,
+  /// `MEDIA_DOWNLOADER_TIMEOUT` or `MEDIA_TEMPORARY_URL_DEFAULT_LIFETIME`
+  /// below 1, or `MEDIA_CONVERSION_MAX_QUEUE` or `MEDIA_CONVERSION_TIMEOUT`
+  /// below 0, stops the boot with a [ConfigException].
+  /// `MEDIA_CONVERSION_MAX_QUEUE=none` (or 0) sets no limit.
   factory MediaLibraryConfig.fromEnv(Env env) {
     final queue = env.maybeString('MEDIA_QUEUE');
-    for (final key in [
-      'MEDIA_MAX_IMAGE_PIXELS',
-      'MEDIA_MAX_IMAGE_FRAMES',
-      'MEDIA_MAX_CONVERSION_WORK',
-    ]) {
-      final value = env.integer(key, 1);
-      if (value < 1) {
-        throw ConfigException('$key is at least 1, not $value.');
+    int atLeast(int least, String key, int fallback) {
+      final value = env.integer(key, fallback);
+      if (value < least) {
+        throw ConfigException('$key must be at least $least, not $value.');
       }
+      return value;
     }
+
+    int atLeastOne(String key, int fallback) => atLeast(1, key, fallback);
+    final timeout = atLeast(0, 'MEDIA_CONVERSION_TIMEOUT', 0);
+
     return MediaLibraryConfig(
       diskName: env.string('MEDIA_DISK', 'public'),
       maxFileSize: env.integer('MEDIA_MAX_FILE_SIZE', 10 * 1024 * 1024),
@@ -45,17 +55,44 @@ final class MediaLibraryConfig implements ConfigSection {
       ),
       prefix: env.string('MEDIA_PREFIX', ''),
       versionUrls: env.boolean('MEDIA_VERSION_URLS', false),
-      maxImagePixels: env.integer(
+      maxImagePixels: atLeastOne(
         'MEDIA_MAX_IMAGE_PIXELS',
         defaultMaxImagePixels,
       ),
-      maxImageFrames: env.integer(
+      maxImageFrames: atLeastOne(
         'MEDIA_MAX_IMAGE_FRAMES',
         defaultMaxImageFrames,
       ),
-      maxConversionWork: env.integer(
-        'MEDIA_MAX_CONVERSION_WORK',
-        defaultMaxConversionWork,
+      maxConcurrentConversions: atLeastOne(
+        'MEDIA_MAX_CONCURRENT_CONVERSIONS',
+        defaultMaxConcurrentConversions,
+      ),
+      maxQueuedConversions:
+          env.maybeString('MEDIA_CONVERSION_MAX_QUEUE')?.trim().toLowerCase() ==
+              'none'
+          ? null
+          : switch (atLeast(
+              0,
+              'MEDIA_CONVERSION_MAX_QUEUE',
+              defaultMaxQueuedConversions,
+            )) {
+              0 => null,
+              final int n => n,
+            },
+      conversionTimeout: timeout == 0 ? null : Duration(seconds: timeout),
+      downloaderAllowsHttp: env.boolean('MEDIA_DOWNLOADER_ALLOW_HTTP', false),
+      downloaderConnectTimeout: Duration(
+        seconds: atLeastOne('MEDIA_DOWNLOADER_CONNECT_TIMEOUT', 10),
+      ),
+      downloaderTimeout: Duration(
+        seconds: atLeastOne('MEDIA_DOWNLOADER_TIMEOUT', 30),
+      ),
+      temporaryUrlDefaultLifetime: Duration(
+        minutes: atLeastOne('MEDIA_TEMPORARY_URL_DEFAULT_LIFETIME', 5),
+      ),
+      checkNameMatchesContent: env.boolean(
+        'MEDIA_CHECK_NAME_MATCHES_CONTENT',
+        true,
       ),
     );
   }
@@ -69,46 +106,6 @@ final class MediaLibraryConfig implements ConfigSection {
     'htaccess', 'htpasswd', //
     'cgi', 'pl', 'asp', 'aspx', 'jsp', 'jspx',
   ];
-
-  /// [maxImagePixels] by default: 40 million, a 7 300 x 5 500 photo (a
-  /// 24 MP camera fits with room). Converting an image at the limit takes
-  /// memory and time (measured in a compiled process, peak resident
-  /// memory): a baseline JPEG of 8 000 x 5 000 about 130 MiB and 2.5 s, a
-  /// progressive one about 415 MiB and 3 s, a PNG about 205 MiB and 1 s, a
-  /// WebP (which counts against half of it, as a 16-bit PNG does) up to
-  /// about 470 MiB, an animated GIF filling the budget about 140 MiB and
-  /// 1.2 s; plan about 500 MiB per conversion running at once, whatever the
-  /// size of the image. Lower it
-  /// where conversions share a process with requests.
-  static const int defaultMaxImagePixels = 40000000;
-
-  /// [maxImageFrames] by default.
-  static const int defaultMaxImageFrames = 1000;
-
-  /// The most pixels an image may decode to before its conversions run
-  /// (`MEDIA_MAX_IMAGE_PIXELS`): width x height x frames, read from the
-  /// file's header before anything is decoded. A larger image is not
-  /// converted (`ImageTooLargeException`); the original stays stored. A
-  /// small PNG can declare 16 000 x 16 000 pixels, 1 GiB once decoded.
-  final int maxImagePixels;
-
-  /// The most frames an image may hold before its conversions run
-  /// (`MEDIA_MAX_IMAGE_FRAMES`, 1 000), read from the header as well.
-  final int maxImageFrames;
-
-  /// The most work a conversion may take (`MEDIA_MAX_CONVERSION_WORK`),
-  /// estimated before it runs from the image's size, frames and pixels and
-  /// every step of the conversion. A unit is a relative measure of work,
-  /// at most about a millisecond of one core of the slowest CI runner
-  /// measured (a GitHub Actions `ubuntu-latest` runner with an AMD EPYC
-  /// 7763), not a promise of seconds on another:
-  /// a slower machine takes longer for the same units. A conversion past
-  /// it is not generated (`ImageTooLargeException`); the original stays
-  /// stored.
-  final int maxConversionWork;
-
-  /// [maxConversionWork] by default.
-  static const int defaultMaxConversionWork = 10000;
 
   /// The disk of files that choose none (`MEDIA_DISK`, `public`).
   final String diskName;
@@ -135,6 +132,115 @@ final class MediaLibraryConfig implements ConfigSection {
   /// Extensions refused whatever the collection accepts.
   final List<String> disallowedExtensions;
 
+  /// [maxImagePixels] by default: 40 million, a 7 680 x 5 200 photo. The
+  /// photos of a 24 or 33 MP camera fit; the full-size photos of a 45 MP
+  /// camera, or a phone's 48 MP mode, need it raised. The limit bounds the
+  /// buffers of the decoded image; metadata has limits of its own (16 MiB
+  /// counted for each frame, 65 536 directory entries). Converting one
+  /// image at this limit peaked at 470 MiB at most in measurements with
+  /// `package:image` 4.13.1 (a deflate-compressed TIFF; a baseline 40 MP
+  /// JPEG at 130 MiB), and at 592 MiB with its metadata at those limits
+  /// too.
+  static const int defaultMaxImagePixels = 40000000;
+
+  /// [maxImageFrames] by default: 40 seconds of animation at 25 frames a
+  /// second.
+  static const int defaultMaxImageFrames = 1000;
+
+  /// [maxConcurrentConversions] by default: two of the framework's
+  /// `Concurrency` workers (at most four by default) busy with images, the
+  /// others free for the application's own tasks.
+  static const int defaultMaxConcurrentConversions = 2;
+
+  /// [maxQueuedConversions] by default. With the default two turns, a
+  /// 24 MP photo's three conversions took about 2 seconds a turn in our
+  /// measurements, so the last of 64 media waits about a minute; each one
+  /// waiting holds its original in memory (64 files of the 10 MiB
+  /// `MEDIA_MAX_FILE_SIZE` allows are 640 MiB).
+  static const int defaultMaxQueuedConversions = 64;
+
+  /// The most pixels an image may declare for its conversions to run
+  /// (`MEDIA_MAX_IMAGE_PIXELS`), read from the file's header before
+  /// anything is decoded, and counted as 8-bit RGBA, 4 bytes each: width x
+  /// height, times the frames of an animation, the pages of a TIFF added
+  /// up, and a pixel that decodes to more than 4 bytes counts as its bytes
+  /// over 4 (a 16-bit RGBA PNG twice, a 32-bit RGBA TIFF four times, a
+  /// 64-bit float one 32 times); a pixel of fewer counts as one. The buffer
+  /// a TIFF is decoded into, a strip or a tile at a time, is held to it
+  /// too, and so is each image a conversion makes, resized, cut or on a
+  /// canvas, before it is made. A larger image is refused with
+  /// `ImageTooLargeException`. A PNG of one megabyte can declare
+  /// 16 000 x 16 000 pixels, a gigabyte once decoded; one of 159 bytes and
+  /// 1 x 40 000 pixels, resized to a width of 100, 100 x 4 000 000.
+  final int maxImagePixels;
+
+  /// The most frames an image may hold for its conversions to run
+  /// (`MEDIA_MAX_IMAGE_FRAMES`), read from its header as well.
+  final int maxImageFrames;
+
+  /// How many media an isolate converts at once
+  /// (`MEDIA_MAX_CONCURRENT_CONVERSIONS`), each decoding its image once for
+  /// all of its conversions made at that time; the others wait their
+  /// turn, the `nonQueued()` conversions of an upload, and its queued ones
+  /// the sync queue runs while it waits, ahead of queued conversions on
+  /// other queues and `media:regenerate`. A `convertImage` call takes a
+  /// turn of its own. With `serve --isolates=N` each isolate has its own
+  /// count.
+  final int maxConcurrentConversions;
+
+  /// How many turns may wait to convert in an isolate
+  /// (`MEDIA_CONVERSION_MAX_QUEUE`, 64); past it the conversions of a media
+  /// fail at once with `ConversionQueueFullException`: an upload before it
+  /// is stored, a stored media before its original is read. Null sets no
+  /// limit: every media waits for its turn, as in 1.28. The environment's
+  /// `none` and 0 both read as null, as `HASH_QUEUE=0` does; here 0 is a
+  /// limit, and lets no turn wait: a media is refused unless a turn is
+  /// free.
+  ///
+  /// A media is one turn. A `convertImage` call waits for a turn too, and
+  /// counts against the limit while it waits, since it holds its image in
+  /// memory as a waiting media holds its original; but it is never
+  /// refused, as it was not in 1.28: it has no setting of its own.
+  final int? maxQueuedConversions;
+
+  /// How long the conversions of one media may take, from the moment they
+  /// ask for a turn, the wait for it and for a worker included
+  /// (`MEDIA_CONVERSION_TIMEOUT`, in seconds; 0, the default, for no
+  /// limit). Past it they fail with a `TimeoutException`, and a worker
+  /// still converting is stopped and replaced.
+  final Duration? conversionTimeout;
+
+  /// Whether `addMediaFromUrl` downloads `http://` URLs, and follows
+  /// redirects from `https://` to `http://` (`MEDIA_DOWNLOADER_ALLOW_HTTP`,
+  /// false: `https://` only).
+  final bool downloaderAllowsHttp;
+
+  /// How long `addMediaFromUrl` waits for each connection to open and, for
+  /// `https://`, end its TLS handshake (`MEDIA_DOWNLOADER_CONNECT_TIMEOUT`,
+  /// in seconds, 10 as Laravel's `connect_timeout`); looking up the host
+  /// name gets as long.
+  final Duration downloaderConnectTimeout;
+
+  /// How long a download of `addMediaFromUrl` may take in all, from the
+  /// call to the end of the body, redirects included
+  /// (`MEDIA_DOWNLOADER_TIMEOUT`, in seconds, 30 as Laravel's `timeout`).
+  final Duration downloaderTimeout;
+
+  /// How long `Media.temporaryUrl` works when no expiration is given
+  /// (`MEDIA_TEMPORARY_URL_DEFAULT_LIFETIME`, in minutes, 5 as Spatie's
+  /// `temporary_url_default_lifetime`).
+  final Duration temporaryUrlDefaultLifetime;
+
+  /// Whether a file whose name and content disagree is refused when either
+  /// is a page or an XML document (SVG included), or the name is a
+  /// script's and the content neither text nor a script
+  /// (`MEDIA_CHECK_NAME_MATCHES_CONTENT`, true). Turned off, an image named
+  /// `y.html` is added, and a local public disk, which is served by name,
+  /// serves it as a page that runs script in the application's origin: only
+  /// for files no user can choose the name and content of. S3 stores the
+  /// type of the content either way.
+  final bool checkNameMatchesContent;
+
   @override
   String get key => 'media_library';
 
@@ -149,6 +255,13 @@ final class MediaLibraryConfig implements ConfigSection {
     'disallowed_extensions': disallowedExtensions,
     'max_image_pixels': maxImagePixels,
     'max_image_frames': maxImageFrames,
-    'max_conversion_work': maxConversionWork,
+    'max_concurrent_conversions': maxConcurrentConversions,
+    'max_queued_conversions': maxQueuedConversions ?? 'none',
+    'conversion_timeout': conversionTimeout?.inSeconds ?? 0,
+    'downloader_allows_http': downloaderAllowsHttp,
+    'downloader_connect_timeout': downloaderConnectTimeout.inSeconds,
+    'downloader_timeout': downloaderTimeout.inSeconds,
+    'temporary_url_default_lifetime': temporaryUrlDefaultLifetime.inMinutes,
+    'check_name_matches_content': checkNameMatchesContent,
   };
 }

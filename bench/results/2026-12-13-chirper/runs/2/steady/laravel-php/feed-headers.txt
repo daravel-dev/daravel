@@ -1,0 +1,13 @@
+  HTTP/1.1 200 OK
+  Access-Control-Allow-Origin: *
+  Cache-Control: no-cache, private
+  Content-Encoding: gzip
+  Content-Length: 757
+  Content-Type: application/json
+  Date: Sun, 13 Dec 2026 21:03:22 GMT
+  Server: FrankenPHP Caddy
+  Vary: Accept-Encoding
+  Via: 1.1 Caddy
+  X-Powered-By: PHP/8.5.13
+  Connection: close
+  

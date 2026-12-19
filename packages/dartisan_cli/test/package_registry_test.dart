@@ -41,7 +41,7 @@ Future<void> main() async {
         final method = RegExp(r'\.(\w+)\(').firstMatch(call)![1]!;
         expect(code, contains('$method('), reason: call);
       }
-      for (final line in manifest.env) {
+      for (final line in [...manifest.envSet, ...manifest.env]) {
         final key = line.split('=').first;
         expect(
           code.contains("'$key'") || core.contains("'$key'"),
@@ -70,7 +70,14 @@ Future<void> main() async {
   test('every released package is in the registry', () {
     final listed = {for (final m in officialPackages) m.package};
     for (final package in daravelPackages) {
-      if (package == 'daravel' || package == 'dartisan_cli') {
+      // The core and the CLI come with every application; the lints
+      // plugin and the Reverb client are not installed into one.
+      if (const {
+        'daravel',
+        'dartisan_cli',
+        'daravel_lints_plugin',
+        'daravel_reverb_client',
+      }.contains(package)) {
         continue;
       }
       expect(listed, contains(package));

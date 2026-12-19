@@ -127,6 +127,29 @@ void main() {
           read(f),
       ], snapshot);
     });
+
+    test('a project on a local checkout gets the package from it', () async {
+      // As `dartisan new --path-deps` (or --path) writes it; pub:add
+      // runs redis:install for daravel_redis (#483).
+      const repo = '/work/daravel';
+      File(p.join(project.path, 'pubspec.yaml')).writeAsStringSync(
+        newProjectFiles(
+          package: 'shop',
+          appName: 'Shop',
+          source: const PathSource(repo),
+          appKey: 'base64:test',
+        )['pubspec.yaml']!,
+      );
+      expect(await dartisan(['redis:install', '--no-get']), 0);
+      final local = p
+          .join(p.absolute(repo), 'packages', 'daravel_redis')
+          .replaceAll(r'\', '/');
+      expect(
+        read('pubspec.yaml'),
+        contains('  daravel_redis:\n    path: $local\n'),
+      );
+      expect(read('pubspec.yaml'), isNot(contains('daravel_redis: ^')));
+    });
   });
   test(
     'a new project with Redis installed analyzes and passes its tests (e2e)',

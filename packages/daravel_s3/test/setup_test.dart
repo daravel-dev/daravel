@@ -104,4 +104,83 @@ void main() {
       );
     });
   });
+
+  test('the Disk extension serves any disk of the core interfaces', () async {
+    final app = await boot(env());
+    await app.run(() async {
+      App.make<StorageManager>().extend('custom', _SignedDisk.new);
+      final expiration = DateTime.utc(2030);
+      final disk = Storage.disk('custom');
+      expect(
+        disk.temporaryUrl(
+          'a.pdf',
+          expiration: expiration,
+          responseContentDisposition: 'attachment',
+        ),
+        'signed:a.pdf:attachment',
+      );
+      expect(disk.temporaryUploadUrl('b', expiration: expiration).url, 'put:b');
+      final form = disk.temporaryUploadForm(
+        'c',
+        expiration: expiration,
+        maxSize: 9,
+        visibility: 'private',
+      );
+      expect(form.fields, {'max': '9', 'visibility': 'private'});
+      expect(
+        () =>
+            Storage.disk('local')
+                .temporaryUploadForm('a', expiration: expiration),
+        throwsA(
+          isA<StorageException>().having(
+            (e) => e.message,
+            'message',
+            'Disk [local] does not support temporary upload forms.',
+          ),
+        ),
+      );
+    });
+  });
+}
+
+/// A disk of another package that signs its own URLs.
+final class _SignedDisk extends _Unused
+    implements TemporaryUrlDisk, TemporaryUploadDisk {
+  @override
+  String get name => 'custom';
+
+  @override
+  String temporaryUrl(
+    String path, {
+    required DateTime expiration,
+    String? responseContentType,
+    String? responseContentDisposition,
+  }) => 'signed:$path:$responseContentDisposition';
+
+  @override
+  PresignedRequest temporaryUploadUrl(
+    String path, {
+    required DateTime expiration,
+    String? contentType,
+    int? contentLength,
+  }) => PresignedRequest('PUT', 'put:$path', const {});
+
+  @override
+  PresignedPost temporaryUploadForm(
+    String path, {
+    required DateTime expiration,
+    int? maxSize,
+    int minSize = 0,
+    String? contentType,
+    String? contentTypePrefix,
+    String? visibility,
+  }) => PresignedPost('post:$path', {
+    'max': '$maxSize',
+    'visibility': ?visibility,
+  });
+}
+
+abstract class _Unused {
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

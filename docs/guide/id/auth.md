@@ -1,14 +1,16 @@
-<!-- source: auth.md sha256:d61977ea59e3 -->
+<!-- source: auth.md sha256:4639881d5551 -->
 # Autentikasi dan otorisasi
 
 Guard didaftarkan di `bootstrap/app.dart`:
 
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-guards -->
 ```dart
 .withAuth((auth) {
-  auth.token<User>('token', ModelUserProvider<User>(User.definition));
-  auth.jwt<User>('jwt', ModelUserProvider<User>(User.definition));
+  auth.token<User>('token', ModelUserProvider(User.definition));
+  auth.jwt<User>('jwt', ModelUserProvider(User.definition));
 })
 ```
+<!-- /include -->
 
 Model memakai mixin `AuthenticatableModel`. `Auth.user()`, `Auth.id()`,
 `Auth.check()`, dan `Auth.guard('jwt')` bekerja di mana saja di dalam
@@ -17,17 +19,34 @@ dengan `{"message": "Unauthenticated."}`.
 
 ## Personal access token (Sanctum)
 
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-token -->
 ```dart
-final user = await Auth.retrieveByCredentials<User>({
-  'email': email,
-  'password': password,
-});
-if (user == null) {
-  throw ValidationException.withMessages({'email': ['Invalid credentials.']});
+// lib/app/http/controllers/token_controller.dart
+final class TokenController {
+  Future<Object?> store(Request request) async {
+    final data = await request.validate({
+      'email': Rules.required().email(),
+      'password': Rules.required().string(),
+    });
+    final user = await Auth.retrieveByCredentials<User>({
+      'email': data.string('email'),
+      'password': data.string('password'),
+    });
+    if (user == null) {
+      throw ValidationException.withMessages({
+        'email': ['Invalid credentials.'],
+      });
+    }
+    final token = await Auth.issueToken(user, 'cli', abilities: ['posts:read']);
+    return {'token': token.plainTextToken, 'token_type': 'Bearer'};
+  }
 }
-final token = await Auth.issueToken(user, 'cli', abilities: ['posts:read']);
-return {'token': token.plainTextToken, 'token_type': 'Bearer'};
 ```
+<!-- /include -->
+
+`Auth.retrieveByCredentials` mencari user lalu memeriksa password
+terhadap hash yang tersimpan, dan menjawab `null` bila salah satunya gagal;
+method provider Laravel dengan nama itu hanya mencari user.
 
 Token memakai format dan tabel Sanctum 4: client menerima
 `{id}|{40 karakter acak}{checksum crc32b}`, baris di `personal_access_tokens`
@@ -38,6 +57,37 @@ menambahkan `token_prefix` Sanctum; `AUTH_TOKEN_EXPIRATION` (menit)
 menetapkan masa berlaku global. `tokenCan`, `revokeCurrent`, `revokeAll`,
 dan `sanctum:prune-expired` tersedia di `Auth.tokenGuard()`.
 
+Setiap guard menyimpan token yang dipakainya untuk mengautentikasi request,
+dan hanya menjawab dari token yang diautentikasinya sendiri.
+`Auth.tokenGuard('api').currentAccessToken()`, `tokenCan`, dan
+`revokeCurrent` membaca token yang dipakai guard `api` untuk
+mengautentikasi, sedangkan `Auth.jwtGuard('jwt').claims()` dan `invalidate()`
+membaca claim dari JWT yang diverifikasi guard `jwt`. Saat ditanya pada
+sebuah request, guard mengautentikasi apa yang dibawa request untuknya, guard
+mana pun yang mengautentikasi request tersebut: guard yang tidak menerima
+credential apa pun dari request menjawab seperti untuk guest
+(`currentAccessToken()` dan `claims()` bernilai `null`, `tokenCan` bernilai
+`false`, serta `revokeCurrent` dan `invalidate()` tidak mencabut apa pun),
+dan setiap guard yang menerima credential menyimpan tokennya sendiri. Sanctum
+menyimpan token pada user (`$user->currentAccessToken()`); di sini guard yang
+ditanya.
+
+Tanpa nama, `Auth.tokenGuard()` dan `Auth.jwtGuard()` adalah guard aktif
+request (guard yang dipakai middleware `auth` untuk mengautentikasi, atau
+guard default bila tidak ada) bila jenisnya sesuai, dan selain itu guard
+pertama yang didaftarkan dari jenis tersebut. Pada route yang diautentikasi
+guard dari jenis lain (misalnya di balik `auth:web`), guard pertama itu
+menjawab dari bearer token apa pun yang dibawa request untuknya, jadi
+sebutkan nama guard saat memeriksa ability:
+`Auth.tokenGuard('api').tokenCan('posts:read')`.
+
+Guard didaftarkan dengan namanya sendiri, sekali saja: `register` menolak
+dengan `ConfigException` guard yang `name`-nya berbeda dari nama
+pendaftarannya, atau sama dengan nama guard yang sudah terdaftar. Guard
+buatan Anda sendiri menyimpan tokennya dengan
+`AuthScope.state().setToken(name, token)` dan membacanya dengan
+`tokenOf(name)`.
+
 `{id}` pada token adalah key tabel: integer, seperti yang dibuat migration
 Sanctum. Bila sisi Laravel memberi model `PersonalAccessToken` trait
 `HasUuids` atau `HasUlids`, daftarkan guard dengan key yang sama, sehingga
@@ -45,9 +95,30 @@ token baru mendapat UUID atau ULID dan hanya id seperti itu yang dicari:
 `auth.token<User>('token', provider, keyType: KeyType.uuid)`. Token yang
 id-nya tidak mungkin menjadi key tabel ditolak sebelum database ditanya.
 
-Bila tidak ada akun yang cocok dengan e-mail, password tetap di-hash
-terhadap hash dummy, sehingga login yang gagal memakan waktu yang sama,
-baik akunnya ada maupun tidak.
+Login yang gagal lewat `ModelUserProvider` memakan satu pemeriksaan password,
+apa pun isi nilai tersimpan maupun credential-nya: terhadap hash tersimpan
+akun bila pemeriksaan bisa berjalan terhadap hash itu, dan selain itu
+terhadap hash dummy dengan driver dan cost yang dikonfigurasi; jawabannya
+`false`. Biaya sebuah pemeriksaan mengikuti hash yang diperiksa, sehingga
+akun yang hash tersimpannya memakai parameter lain daripada yang
+dikonfigurasi dijawab dalam waktu yang berbeda sampai login yang berhasil
+meng-hash ulang password-nya. Hash tersimpan yang ditolak `HASH_VERIFY` juga
+dijawab `false`, dan aplikasi mencatat warning yang menyebut kedua driver,
+paling banyak satu per menit.
+
+Dengan provider buatan Anda, login yang tidak menemukan akun menjalankan
+pemeriksaan password hanya bila dikirimi credential berupa string yang
+namanya mengandung `password`: provider yang tidak melakukan hashing (kode
+sekali pakai, API key) dan tidak dikirimi credential seperti itu tidak
+memakan pemeriksaan password. Provider yang melakukan hashing bisa menjawab
+`validateCredentials` lewat `HashManager.checkLogin`; biaya login yang gagal
+lalu sama bila provider itu memakai `HashManager` dari container, tempat
+login yang tidak menemukan akun diperiksa.
+
+`ModelUserProvider` mencari akun dengan semua credential kecuali yang
+namanya mengandung `password`, yaitu aturan Laravel, dan kecuali yang
+dinamai `passwordKey`, yang dikeluarkan Daravel sebagai tambahan:
+`passwordKey` tidak pernah menjadi kolom pencarian.
 
 ## JWT
 
@@ -76,6 +147,13 @@ harus dibuang, server mencatat peringatan satu kali. Tentukan ukurannya
 dari masa berlaku token dikali jumlah logout per detik, atau pakai
 `database` atau Redis.
 
+Di Linux, token EdDSA ditandatangani dan diverifikasi oleh `libcrypto` sistem
+(OpenSSL 3, `libcrypto.so.3`): token yang sama byte demi byte, sekitar dua
+puluh kali lebih cepat daripada implementasi Dart (sekitar 0,1 ms per token,
+bukan 2 ms). Jika library itu tidak ada (image container slim mungkin tidak
+menyertakannya), di sistem lain, atau dengan `DARAVEL_NATIVE_CRYPT=false`,
+implementasi Dart yang menandatangani dan memverifikasi.
+
 Aplikasi Laravel yang memakai tymon/jwt-auth (guard `jwt` dengan
 `lock_subject`) dapat berbagi token dengan Daravel bila keduanya memakai
 secret yang sama dan setelan berikut:
@@ -91,6 +169,69 @@ JWT_LEEWAY=0                        # detik, sama dengan leeway tymon
 Token yang diterbitkan Laravel lalu dapat dipakai untuk login sebagai user
 yang sama di Daravel, dan sebaliknya; `prv` untuk class model lain ditolak.
 
+### Merotasi secret HS256
+
+Token baru ditandatangani dengan secret yang sedang dipakai (`JWT_SECRET`,
+atau `APP_KEY` bila tidak ada). Secret dari sebelum rotasi memverifikasi
+token yang dulu ditandatanganinya, dan tidak pernah menandatangani,
+setelah dicantumkan di `JWT_PREVIOUS_SECRETS` (dipisah koma), mana pun
+dari keduanya yang dipakai guard untuk menandatangani:
+
+```dotenv
+JWT_SECRET=<secret yang baru>
+JWT_PREVIOUS_SECRETS=<secret yang lama>
+```
+
+`APP_PREVIOUS_KEYS` tidak dibaca: `APP_KEY` lama yang disimpan di sana
+agar `Crypt` tetap bisa mendekripsi, mungkin kunci yang dirotasi karena
+bocor, tidak memverifikasi JWT apa pun. Untuk merotasi `APP_KEY` yang
+dipakai guard JWT untuk menandatangani, dan menjaga user-nya tetap login,
+buat kunci baru, taruh kunci lama di `APP_PREVIOUS_KEYS` untuk `Crypt` dan
+signed URL, dan juga di `JWT_PREVIOUS_SECRETS`:
+
+```dotenv
+APP_KEY=<kunci yang baru>
+APP_PREVIOUS_KEYS=<kunci yang lama>
+JWT_PREVIOUS_SECRETS=<kunci yang lama>   # apa adanya, termasuk base64:
+```
+
+Secret lama ditulis seperti secret-nya sendiri, berupa teks atau
+`base64:` diikuti byte-nya, sehingga `APP_KEY` lama yang dicantumkan apa
+adanya menghasilkan byte yang dulu dipakai guard untuk menandatangani.
+Spasi di sekitar sebuah entri diabaikan, dan secret yang memuat koma
+dicantumkan dalam bentuk `base64:`. Guard yang pindah dari `APP_KEY` ke
+`JWT_SECRET` miliknya sendiri mencantumkan `APP_KEY` itu dengan cara yang
+sama. Setelah token yang ditandatangani secret lama sudah kedaluwarsa
+(`JWT_TTL`), hapus secret itu: sejak saat itu token yang
+ditandatanganinya ditolak. Daftar ini tidak dibaca dengan
+`JWT_ALGO=EdDSA`.
+
+Secret lama memverifikasi token apa pun `kid` di header-nya, sehingga
+`JWT_KID` boleh tetap, berganti, muncul, atau hilang saat rotasi: token
+yang ditandatangani sebelumnya tetap lolos, dan token baru membawa
+`JWT_KID` yang berlaku sekarang. `kid` hanya memilih kunci yang dipakai
+untuk memeriksa token dan tidak membuktikan apa pun, karena token tanpa
+`kid` diperiksa dengan semua kunci.
+
+HMAC mengisi kunci dengan byte nol sampai ukuran blok-nya, sehingga kunci
+yang seluruhnya byte nol, seperti placeholder `base64:AAAA...A=`, sama
+dengan kunci kosong, yang bisa dipakai siapa saja untuk menandatangani.
+Secret yang sedang dipakai harus minimal 32 byte dan masih menyisakan
+minimal 16 byte setelah byte nol di ujungnya dibuang; bila tidak, boot
+berhenti dengan `ConfigException`. Secret lama yang tidak akan lolos
+sebagai secret yang sedang dipakai (lebih pendek, sebagian besar byte nol,
+base64 yang rusak setelah `base64:`) dilewati, dan boot mencatat
+peringatan yang menyebut posisinya di daftar, tidak pernah nilainya; entri
+kosong dilewati tanpa peringatan.
+
+Codec buatan sendiri menangani `kid` dengan cara yang sama:
+`JwtCodec(keys: [current], previousKeys: [old])` menandatangani dengan
+`current` dan memverifikasi dengan keduanya. Kunci lama tanpa `kid`
+dicoba apa pun `kid` sebuah token; kunci lama dengan `kid` dicoba untuk
+token ber-`kid` itu dan token tanpa `kid`. Aturan panjang di atas milik
+guard: codec seperti itu hanya mendapat penolakan dari `HmacJwtKey`, yang
+melempar error untuk secret yang kosong atau seluruhnya byte nol.
+
 ## Hashing
 
 `Hash.make` / `Hash.check` berjalan di compute isolate. Driver: `bcrypt`
@@ -103,8 +244,23 @@ password yang ada tetap valid, sementara `Hash.needsRehash` dan
 selama aplikasi Laravel berbagi tabel users: secara default Laravel hanya
 memverifikasi bcrypt.
 
-Paling banyak `HASH_CONCURRENCY` hash (default: satu per prosesor) berjalan
-bersamaan, masing-masing di isolate hangat yang dipakai ulang, sehingga
+Dengan `APP_ENV=testing`, cost yang tidak diatur lewat variabel diturunkan,
+agar suite test tetap cepat: `BCRYPT_ROUNDS` 4 (nilai yang diatur
+`phpunit.xml` Laravel), `ARGON_MEMORY` 1024 (KiB), `ARGON_TIME` 1, dan
+`PBKDF2_ITERATIONS` 1000.
+
+Satu batas berlaku untuk hash argon2id yang tersimpan: hash yang menyebut
+memory lebih dari 256 MiB, atau lebih dari `ARGON_MEMORY` bila nilai itu
+lebih besar, tidak dibaca. Login-nya gagal dan sebuah warning mencatatnya
+(paling banyak satu per menit). Menaikkan `ARGON_MEMORY` membuat hash
+seperti itu terbaca lagi, dan juga menaikkan memory setiap hash argon2id
+yang baru.
+
+Paling banyak `HASH_CONCURRENCY` hash berjalan bersamaan (bawaannya: sisa
+dari isolate yang dijalankan VM pada saat yang sama untuk setiap isolate
+HTTP, paling banyak satu per prosesor:
+[Deployment](deployment.md#isolate-yang-berjalan-pada-saat-yang-sama)),
+masing-masing di isolate hangat yang dipakai ulang, sehingga
 lonjakan login menunggu giliran alih-alih menjalankan satu isolate per
 percobaan (dengan argon2id, 64 MiB per hash, cukup untuk menghabiskan
 memori). Sampai `HASH_QUEUE` hash (1024; `0` untuk tanpa batas) menunggu,
@@ -126,7 +282,15 @@ sekitar 1,5 kali lebih lambat. Keduanya membaca hash `$2a$`, `$2b$`, dan
 adalah `APP_CIPHER`: `AES-256-CBC` (default, seperti Laravel;
 encrypt-then-MAC dengan HMAC-SHA256) atau `AES-256-GCM`. Pakai nilai yang
 sama dengan aplikasi Laravel mana pun yang berbagi data dengan Anda.
-`APP_PREVIOUS_KEYS` memungkinkan rotasi kunci. `Crypt.encrypt` membawa nilai
+Dekripsi membaca cipher dari payload-nya (`tag` yang tidak kosong berarti
+GCM), sehingga payload berbentuk mana pun bisa didekripsi, apa pun nilai
+`APP_CIPHER`.
+`APP_PREVIOUS_KEYS` memungkinkan rotasi kunci. Kode Anda sendiri yang
+menandatangani dengan kunci itu (HMAC untuk kode atau token) membacanya
+sebagai `Config.get<String>('app.key')` (`AppConfig.appKey`) atau
+`env('APP_KEY')`, dan sebaiknya menolak kunci kosong; dengan
+`APP_ENV=production` server tidak mau start tanpanya. `Crypt.encrypt`
+membawa nilai
 sebagai teks PHP `serialize()`, seperti `Crypt::encrypt` di Laravel: map atau
 list yang dienkripsi di sini menjadi array di Laravel, dan sebaliknya (objek
 PHP tiba sebagai `PhpObject`). Payload buatan Daravel 1.17 atau sebelumnya,
@@ -134,16 +298,36 @@ yang berisi JSON, tetap bisa didekripsi.
 
 ## Otorisasi
 
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-policy -->
 ```dart
-.withPolicies((gate) {
-  gate.define('publish', (user, args) => user is User && user.isEditor);
-  gate.policy<Post>(const PostPolicy());
-})
+// lib/app/policies/post_policy.dart
+final class PostPolicy extends Policy<Post> {
+  const PostPolicy();
+
+  @override
+  bool update(Authenticatable? user, Post post) =>
+      user is User && user.id == post.userId;
+}
 ```
+<!-- /include -->
+
+Gate dan policy didaftarkan di `bootstrap/policies.dart`, yang diteruskan
+`bootstrap/app.dart` ke `.withPolicies(registerPolicies)`:
+
+<!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-gates -->
+```dart
+// bootstrap/policies.dart
+void registerPolicies(AuthorizationGate gate) {
+  gate.define('publish', (user, _) => user is User && user.isEditor);
+  gate.policy<Post>(const PostPolicy());
+}
+```
+<!-- /include -->
 
 `Gate.allows`, `Gate.denies`, `Gate.authorize` (403 dengan `This action is
-unauthorized.`), dan middleware `can:update,post` bekerja seperti di
-Laravel. Method policy default-nya `false`.
+unauthorized.`), dan middleware `Mw.can('update', ['post'])`
+(`can:update,post`) bekerja seperti di Laravel. Method policy default-nya
+`false`.
 
 ## Padanan Laravel
 

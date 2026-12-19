@@ -91,12 +91,15 @@ final class HorizonCommand extends DaravelCommand {
   }
 
   /// A server answering only the dashboard's routes of [app], on [host]
-  /// and [port], with the application's middleware and error pages.
+  /// and [port], with the application's middleware and error pages. Under
+  /// `APP_ENV=production` without `APP_KEY` it throws a [ConfigException]
+  /// before binding ([Application.ensureAppKey]), as `serve` does.
   static Future<ServerEngine> serveDashboard(
     Application app, {
     required String host,
     required int port,
   }) async {
+    app.ensureAppKey();
     final routes = app.container.make<HorizonRoutes>();
     final router = Router();
     HorizonDashboard.routes(
@@ -139,88 +142,122 @@ final class HorizonCommand extends DaravelCommand {
     if (dashboard != null && address == null) {
       usageException('--dashboard takes [host]:port, such as :8090.');
     }
+    if (address != null) {
+      // Before the supervisors start: the dashboard is an HTTP server.
+      app.ensureAppKey();
+    }
     final queues = app.container.make<QueueManager>();
     final channel = app.container.make<CoordinatorChannel>();
     final done = Completer<void>();
     final policy = await horizonKillPolicy(app);
     final sqlite = policy.restartAfterKill == 'sqlite_lock';
     var code = 0;
+    // The workers reach this process's coordinator through a port, and an
+    // open port keeps the isolate alive: the command closes the one it
+    // opened, or the process would stay after `Horizon stopped.`.
+    final coordinator = channel is LocalCoordinatorChannel
+        ? channel.coordinator
+        : null;
+    final opensPort = coordinator != null && !coordinator.isListening;
     if (config.store == 'process' && address == null) {
       stderr.writeln('Warning: ${HorizonConfig.storeProcessWarning}');
     }
     if (sqlite) {
-      stderr.writeln('Warning: ${HorizonConfig.sqliteWarning}');
-    }
-    final master = HorizonMaster(
-      createApp,
-      config,
-      driver: queues.connection,
-      logger: app.logger,
-      coordinator: channel is LocalCoordinatorChannel
-          ? channel.coordinator.listen()
-          : null,
-      store: channel,
-      horizonStore: horizonStoreOf(app.container),
-      failedJobs: queues.processor.failedJobs,
-      signals: queues.signalStore,
-      name: _name(app),
-      onEvent: horizonEvents(app),
-      failsAfterTimeout: queues.processor.failsAfterTimeout,
-      onTerminate: () {
-        if (!done.isCompleted) {
-          done.complete();
-        }
-      },
-      restartAfterKill: policy.restartAfterKill,
-      terminateSession: policy.terminate,
-      workerIdleTransactionTimeout: policy.idleTransactionTimeout,
-      onRestartNeeded: () {
-        // EX_TEMPFAIL: restart this process, which frees the locks.
-        code = 75;
-        if (!done.isCompleted) {
-          done.complete();
-        }
-      },
-    );
-    await master.start();
-    stdout.writeln(
-      'Horizon started: ${[for (final p in config.plans) p.name.value].join(', ')}.',
-    );
-    ServerEngine? server;
-    if (address case (final host, final port)) {
-      server = await serveDashboard(app, host: host, port: port);
-      stdout.writeln(
-        'Dashboard: http://$host:${server.port}'
-        '${app.container.make<HorizonRoutes>().path}',
+      final busy = HorizonConfig.sqliteBusyTimeout(app.config);
+      stderr.writeln(
+        [
+          'Warning: ${HorizonConfig.sqliteWarning}',
+          if (busy != null)
+            HorizonConfig.sqliteLeaseNote(config.heartbeat, busy),
+        ].join(' '),
       );
     }
-    final signals = [
-      ProcessSignal.sigint.watch(),
-      if (!Platform.isWindows) ProcessSignal.sigterm.watch(),
-    ];
-    final subscriptions = [
-      for (final signal in signals)
-        signal.listen((_) {
+    try {
+      final master = HorizonMaster(
+        createApp,
+        config,
+        driver: queues.connection,
+        logger: app.logger,
+        coordinator: coordinator?.listen(),
+        store: channel,
+        horizonStore: horizonStoreOf(app.container),
+        failedJobs: queues.processor.failedJobs,
+        signals: queues.signalStore,
+        name: _name(app),
+        onEvent: horizonEvents(app),
+        failsAfterTimeout: queues.processor.failsAfterTimeout,
+        onTerminate: () {
           if (!done.isCompleted) {
             done.complete();
           }
-        }),
-    ];
-    await done.future;
-    for (final s in subscriptions) {
-      await s.cancel();
+        },
+        restartAfterKill: policy.restartAfterKill,
+        terminateSession: policy.terminate,
+        workerIdleTransactionTimeout: policy.idleTransactionTimeout,
+        idleLease: HorizonConfig.idleLease(
+          config.heartbeat,
+          sqliteBusyTimeout: HorizonConfig.sqliteBusyTimeout(app.config),
+        ),
+        onRestartNeeded: () {
+          // EX_TEMPFAIL: restart this process, which frees the locks.
+          code = 75;
+          if (!done.isCompleted) {
+            done.complete();
+          }
+        },
+      );
+      await master.start();
+      stdout.writeln(
+        'Horizon started: ${[for (final p in config.plans) p.name.value].join(', ')}.',
+      );
+      ServerEngine? server;
+      if (address case (final host, final port)) {
+        server = await serveDashboard(app, host: host, port: port);
+        stdout.writeln(
+          'Dashboard: http://$host:${server.port}'
+          '${app.container.make<HorizonRoutes>().path}',
+        );
+      }
+      final signals = [
+        ProcessSignal.sigint.watch(),
+        if (!Platform.isWindows) ProcessSignal.sigterm.watch(),
+      ];
+      final subscriptions = [
+        for (final signal in signals)
+          signal.listen((_) {
+            if (!done.isCompleted) {
+              done.complete();
+            }
+          }),
+      ];
+      await done.future;
+      for (final s in subscriptions) {
+        await s.cancel();
+      }
+      // The dashboard drains while the master stops, and does not hold
+      // it: a request of the dashboard still in flight when the master
+      // has stopped is closed.
+      final draining = server?.stop();
+      try {
+        await master.stop(
+          timeout: code == 75 ? config.killGrace : config.shutdownTimeout,
+        );
+      } finally {
+        await server?.stop(force: true);
+        await draining;
+      }
+      stdout.writeln(
+        code == 75
+            ? 'Horizon stopped after a kill that left database locks; exiting 75 '
+                  'for a restart.'
+            : 'Horizon stopped.',
+      );
+      return code;
+    } finally {
+      if (opensPort) {
+        coordinator.close();
+      }
     }
-    await server?.stop();
-    await master.stop(
-      timeout: code == 75 ? config.killGrace : const Duration(seconds: 30),
-    );
-    stdout.writeln(
-      code == 75
-          ? 'Horizon stopped after a kill that left database locks; exiting 75 '
-                'for a restart.'
-          : 'Horizon stopped.',
-    );
-    return code;
   });
 }
 

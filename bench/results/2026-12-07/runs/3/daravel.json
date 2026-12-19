@@ -1,0 +1,244 @@
+{
+  "meta": {
+    "date": "2026-12-07T07:43:40.268440Z",
+    "dart": "3.14.2",
+    "os": "linux",
+    "cpus": 48,
+    "duration_s": 10,
+    "connections": [
+      64
+    ],
+    "database": "sqlite"
+  },
+  "startup": [
+    {
+      "isolates": 1,
+      "startup_ms": 26,
+      "rss_idle_kb": 14840
+    },
+    {
+      "isolates": 4,
+      "startup_ms": 30,
+      "rss_idle_kb": 16224
+    }
+  ],
+  "zone": {
+    "bare_zone_ns": 92,
+    "scope_ns": 622,
+    "scope_plus_facade_ns": 778,
+    "zone_overhead_ns": 530
+  },
+  "results": [
+    {
+      "scenario": "0-dartio-ping",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 289151,
+      "errors": 0,
+      "rps": 28757,
+      "p50_us": 1630,
+      "p95_us": 1845,
+      "p99_us": 2329,
+      "server_cores": 1.2
+    },
+    {
+      "scenario": "1-ping",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 165124,
+      "errors": 0,
+      "rps": 16503,
+      "p50_us": 2787,
+      "p95_us": 3254,
+      "p99_us": 3865,
+      "server_cores": 1.15,
+      "relative_to_dartio": 0.5739
+    },
+    {
+      "scenario": "2-show-json-query",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 80690,
+      "errors": 0,
+      "rps": 8062,
+      "p50_us": 5930,
+      "p95_us": 6415,
+      "p99_us": 7093,
+      "server_cores": 1.08,
+      "relative_to_dartio": 0.2804
+    },
+    {
+      "scenario": "3-store-validate-insert",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 44605,
+      "errors": 0,
+      "rps": 4455,
+      "p50_us": 14938,
+      "p95_us": 23401,
+      "p99_us": 25148,
+      "server_cores": 1.05,
+      "relative_to_dartio": 0.1549
+    },
+    {
+      "scenario": "4-eager-loading",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 13857,
+      "errors": 0,
+      "rps": 1381,
+      "p50_us": 34141,
+      "p95_us": 38894,
+      "p99_us": 40851,
+      "server_cores": 1.06,
+      "relative_to_dartio": 0.048
+    },
+    {
+      "scenario": "5-throttled",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 149511,
+      "errors": 0,
+      "rps": 14942,
+      "p50_us": 3118,
+      "p95_us": 3536,
+      "p99_us": 3781,
+      "server_cores": 1.14,
+      "relative_to_dartio": 0.5196
+    },
+    {
+      "scenario": "14-token-throttle-cache",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 46192,
+      "errors": 0,
+      "rps": 4614,
+      "p50_us": 10366,
+      "p95_us": 11067,
+      "p99_us": 11501,
+      "server_cores": 1.05,
+      "relative_to_dartio": 0.1604
+    },
+    {
+      "scenario": "6-login-hash",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 835,
+      "errors": 0,
+      "rps": 80,
+      "p50_us": 499036,
+      "p95_us": 853229,
+      "p99_us": 1073051,
+      "server_cores": 3.99,
+      "relative_to_dartio": 0.0028
+    },
+    {
+      "scenario": "0-dartio-ping",
+      "isolates": 4,
+      "connections": 64,
+      "requests": 694755,
+      "errors": 0,
+      "rps": 69457,
+      "p50_us": 520,
+      "p95_us": 1610,
+      "p99_us": 3267,
+      "server_cores": 2.83
+    },
+    {
+      "scenario": "1-ping",
+      "isolates": 4,
+      "connections": 64,
+      "requests": 480460,
+      "errors": 0,
+      "rps": 48030,
+      "p50_us": 894,
+      "p95_us": 1748,
+      "p99_us": 3777,
+      "server_cores": 3.25,
+      "relative_to_dartio": 0.6915
+    },
+    {
+      "scenario": "2-show-json-query",
+      "isolates": 4,
+      "connections": 64,
+      "requests": 265106,
+      "errors": 0,
+      "rps": 26496,
+      "p50_us": 1120,
+      "p95_us": 3885,
+      "p99_us": 4527,
+      "server_cores": 3.59,
+      "relative_to_dartio": 0.3815
+    },
+    {
+      "scenario": "3-store-validate-insert",
+      "isolates": 4,
+      "connections": 64,
+      "requests": 37517,
+      "errors": 0,
+      "rps": 3744,
+      "p50_us": 7370,
+      "p95_us": 42636,
+      "p99_us": 88574,
+      "server_cores": 1.45,
+      "relative_to_dartio": 0.0539
+    },
+    {
+      "scenario": "4-eager-loading",
+      "isolates": 4,
+      "connections": 64,
+      "requests": 39134,
+      "errors": 0,
+      "rps": 3907,
+      "p50_us": 10914,
+      "p95_us": 20532,
+      "p99_us": 25721,
+      "server_cores": 3.63,
+      "relative_to_dartio": 0.0562
+    },
+    {
+      "scenario": "5-throttled",
+      "isolates": 4,
+      "connections": 64,
+      "requests": 399993,
+      "errors": 0,
+      "rps": 39985,
+      "p50_us": 1041,
+      "p95_us": 2420,
+      "p99_us": 3852,
+      "server_cores": 2.91,
+      "relative_to_dartio": 0.5757
+    },
+    {
+      "scenario": "14-token-throttle-cache",
+      "isolates": 4,
+      "connections": 64,
+      "requests": 138317,
+      "errors": 0,
+      "rps": 13825,
+      "p50_us": 3104,
+      "p95_us": 6939,
+      "p99_us": 8807,
+      "server_cores": 3.26,
+      "relative_to_dartio": 0.199
+    },
+    {
+      "scenario": "6-login-hash",
+      "isolates": 4,
+      "connections": 64,
+      "requests": 833,
+      "errors": 0,
+      "rps": 80,
+      "p50_us": 598432,
+      "p95_us": 783017,
+      "p99_us": 926975,
+      "server_cores": 3.99,
+      "relative_to_dartio": 0.0012
+    }
+  ],
+  "targets": {
+    "ping_overhead_vs_dartio": "42.6% (target ≤ 25%)",
+    "throttle_added_us_per_request": "6.3 (target ≤ 100; the leases of ADR-003 aim < 30)",
+    "ping_scaling_4_vs_1": "2.91x (target ≥ 3x on 4+ cores; 48 cpus here)"
+  }
+}

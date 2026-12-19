@@ -9,8 +9,9 @@ every redeploy, and two replicas never see each other's files. `daravel_s3`
 puts the `Storage` facade on a bucket instead: AWS S3 or any S3-compatible
 store (Cloudflare R2, MinIO, DigitalOcean Spaces, Backblaze B2, Wasabi,
 Google Cloud Storage through its interoperability API). It signs requests
-with AWS Signature Version 4 in pure Dart, so it adds no AWS SDK and
-compiles into the same single AOT binary.
+with AWS Signature Version 4 in pure Dart, so it adds no AWS SDK and no
+native library: it is compiled ahead of time with the rest of the
+application.
 
 ```bash
 dart pub add daravel_s3
@@ -65,17 +66,45 @@ Every `Disk` method works on the bucket, with the same results as on a
 local disk (the package runs one contract test suite against `LocalDisk`,
 `MemoryDisk` and `S3Disk`):
 
+<!-- include: packages/daravel_s3/test/guide_examples_test.dart#s3-disk -->
 ```dart
-await Storage.disk('s3').put('avatars/${user.id}.png', bytes);
-final png = await Storage.disk('s3').getBytes('avatars/${user.id}.png');
+await Storage.disk('s3').put('avatars/$userId.png', bytes);
+final png = await Storage.disk('s3').getBytes('avatars/$userId.png');
 
-await Storage.disk('s3').copy('a.pdf', 'archive/a.pdf'); // copied inside S3
-await Storage.disk('s3').delete(['old/1.txt', 'old/2.txt']); // one request per 1000
+// Copied inside S3: the bytes do not pass through the server.
+await Storage.disk('s3').copy('a.pdf', 'archive/a.pdf');
+// One request per 1000 paths.
+await Storage.disk('s3').delete(['old/1.txt', 'old/2.txt']);
 final files = await Storage.disk('s3').allFiles('reports');
 ```
+<!-- /include -->
 
 Objects are stored with a `Content-Type` from their extension, so a browser
-opening their URL renders them. Directories are key prefixes;
+opening their URL renders them. `putWithOptions`, `putStreamWithOptions` and
+`copyWithOptions` store another one, as Laravel's
+`put($path, $contents, ['ContentType' => ...])`:
+
+```dart
+await Storage.disk('s3').putWithOptions(
+  'uploads/$id',
+  bytes,
+  const DiskWriteOptions(contentType: 'image/png'),
+);
+```
+
+They work on every `Disk`: one that stores no such metadata (the local
+disks, `Storage.fake()`) writes the bytes only, as Flysystem's local adapter
+ignores `mimetype`; `storesWriteOptions` tells which (a `WriteOptionsDisk`).
+`copy` keeps the source's `Content-Type` and other metadata. `copyWithOptions`
+with a content type replaces them (S3's `REPLACE` directive, so the
+source's `Cache-Control` and `x-amz-meta-*` are not kept), and onto the
+same path changes an object's type in place, which also sets its ACL to the
+disk's and drops its `Cache-Control` and `x-amz-meta-*` (Flysystem's copy
+does nothing when the source and the destination are one). Either way the
+copy gets the disk's ACL. The [media library](medialibrary.md#names-and-content-types)
+stores every file with the type read from its content.
+
+Directories are key prefixes;
 `makeDirectory` writes the empty `dir/` object Laravel writes, and both
 frameworks list the same tree. `append` reads the object and writes it back,
 since S3 cannot append.
@@ -91,22 +120,31 @@ one part is sent as a single `PUT`; a longer one becomes a multipart upload,
 which is aborted if the stream fails, so a 2 GB recording never sits in
 RAM. Uploaded files are stored this way, from their temporary file:
 
+<!-- include: packages/daravel_s3/test/guide_examples_test.dart#s3-recordings -->
 ```dart
-router.post('/recordings', (request) async {
-  final video = await request.file('video');
-  final path = await video!.store('recordings', disk: 's3');
-  return {'path': path};
-});
+// routes/api.dart
+void recordingRoutes(Router router) {
+  router.post('/recordings', (request) async {
+    final data = await request.validate({'video': Rules.required().file()});
+    final path = await data.file('video').store('recordings', disk: 's3');
+    return {'path': path};
+  });
+}
 ```
+<!-- /include -->
+
+A request without a `video` file answers 422.
 
 `readStream` hands the download to the response as it arrives:
 
+<!-- include: packages/daravel_s3/test/guide_examples_test.dart#s3-stream -->
 ```dart
 return Response.stream(
   Storage.disk('s3').readStream('recordings/$id.mp4'),
   contentType: 'video/mp4',
 );
 ```
+<!-- /include -->
 
 ## Temporary URLs
 
@@ -114,6 +152,7 @@ A temporary (presigned) URL lets a client download a private object straight
 from the bucket until it expires (at most seven days), without the bytes
 passing through your server:
 
+<!-- include: packages/daravel_s3/test/guide_examples_test.dart#s3-temporary-url -->
 ```dart
 final url = Storage.disk('s3').temporaryUrl(
   'invoices/1029.pdf',
@@ -121,25 +160,41 @@ final url = Storage.disk('s3').temporaryUrl(
   responseContentDisposition: 'attachment; filename="invoice-1029.pdf"',
 );
 ```
+<!-- /include -->
 
 The expiry follows Daravel's clock, so `Clock.fake()` in a test fixes it.
+
+An S3 disk is a `TemporaryUrlDisk` and a `TemporaryUploadDisk`, the
+interfaces of `package:daravel` for disks that hand out these URLs;
+`disk.providesTemporaryUrls` and `disk.providesTemporaryUploadUrls` ask
+it, as Laravel's `providesTemporaryUrls()`. With `daravel_s3` imported,
+`temporaryUrl`, `temporaryUploadUrl` and `temporaryUploadForm` can be
+called on any `Disk` and answer for every disk of those interfaces. The
+local disks are neither: Laravel signs a local URL only for a disk a route
+of its own serves (`'serve' => true`), which Daravel does not have, so
+they throw a `StorageException`.
 
 ## Direct uploads
 
 For large uploads, a client asks your server for a presigned `PUT` and sends
 the file straight to the bucket:
 
+<!-- include: packages/daravel_s3/test/guide_examples_test.dart#s3-upload-url -->
 ```dart
-router.post('/api/uploads', (request) async {
-  final path = 'materials/${Str.uuid()}.mp4';
-  final upload = Storage.disk('s3').temporaryUploadUrl(
-    path,
-    expiration: 15.minutes.fromNow,
-    contentType: 'video/mp4',
-  );
-  return {'path': path, ...upload.toJson()}; // method, url, headers
-});
+// routes/api.dart
+void directUploadRoutes(Router router) {
+  router.post('/uploads', (_) {
+    final path = 'materials/${Str.uuid()}.mp4';
+    final upload = Storage.disk('s3').temporaryUploadUrl(
+      path,
+      expiration: 15.minutes.fromNow,
+      contentType: 'video/mp4',
+    );
+    return {'path': path, ...upload.toJson()}; // method, url, headers
+  });
+}
 ```
+<!-- /include -->
 
 The client sends the file with exactly the returned `headers`:
 
@@ -159,18 +214,23 @@ instead (S3's POST policy). The policy is signed, and S3 checks its
 conditions on upload: a file over `maxSize`, a content type that does not
 start with `contentTypePrefix`, or any changed field is refused.
 
+<!-- include: packages/daravel_s3/test/guide_examples_test.dart#s3-upload-form -->
 ```dart
-router.post('/api/uploads', (request) async {
-  final path = 'materials/${Str.uuid()}.mp4';
-  final form = Storage.disk('s3').temporaryUploadForm(
-    path,
-    expiration: 15.minutes.fromNow,
-    maxSize: 500 * 1024 * 1024, // 500 MB
-    contentTypePrefix: 'video/', // or contentType: 'video/mp4', exactly
-  );
-  return {'path': path, ...form.toJson()}; // method, url, fields
-});
+// routes/api.dart
+void formUploadRoutes(Router router) {
+  router.post('/uploads', (_) {
+    final path = 'materials/${Str.uuid()}.mp4';
+    final form = Storage.disk('s3').temporaryUploadForm(
+      path,
+      expiration: 15.minutes.fromNow,
+      maxSize: 500 * 1024 * 1024, // 500 MB
+      contentTypePrefix: 'video/', // or contentType: 'video/mp4', exactly
+    );
+    return {'path': path, ...form.toJson()}; // method, url, fields
+  });
+}
 ```
+<!-- /include -->
 
 The client sends `fields` unchanged as `multipart/form-data` to `url`, adds
 `Content-Type` when a prefix was given, and puts the file last, in a field
@@ -187,6 +247,11 @@ final response = await upload.send(); // 204 when S3 stored it
 A browser does the same with a `<form method="post" enctype="multipart/form-data">`
 or a `FormData`.
 
+The file is written with the disk's visibility (`AWS_VISIBILITY`);
+`visibility: 'private'` keeps it private on a public disk until the
+application has checked it, as the media library's
+[direct uploads](medialibrary.md#straight-to-s3) do.
+
 ## Testing
 
 `Storage.fake('s3')` replaces the bucket with an in-memory disk as for any
@@ -195,13 +260,16 @@ a fake too and return a placeholder
 (`/storage/s3/<path>?expiration=<unix time>`), so routes that hand out URLs
 can be tested without a network:
 
+<!-- include: packages/daravel_s3/test/guide_examples_test.dart#s3-testing -->
 ```dart
 final disk = Storage.fake('s3');
-final response = (await client.post('/api/uploads')).assertOk();
-final body = response.json! as Map<String, Object?>;
-expect(body['url'], startsWith('/storage/s3/materials/'));
-disk.assertMissing(body['path']! as String); // the client uploads it
+final response = await client.post('/api/uploads');
+response.assertOk();
+final path = response.jsonMap['path'].toString();
+expect(response.jsonMap['url'], startsWith('/storage/s3/$path?'));
+disk.assertMissing(path); // the client uploads it
 ```
+<!-- /include -->
 
 Against a real server, the package's integration suite runs on RustFS in
 CI, or on any S3-compatible server:

@@ -63,8 +63,14 @@ final class PathGuard {
       for (final entity in root.listSync(followLinks: false))
         if (entity is File && validName(p.basename(entity.path))) entity,
     ];
-    files.sort((a, b) => b.lastModifiedSync().compareTo(a.lastModifiedSync()));
-    return files;
+    if (files.length < 2) {
+      return files;
+    }
+    // Read each timestamp once so sorting does no I/O and a file being
+    // appended to keeps the same sort key throughout this listing.
+    final dated = [for (final file in files) (file, file.lastModifiedSync())]
+      ..sort((a, b) => b.$2.compareTo(a.$2));
+    return [for (final entry in dated) entry.$1];
   }
 }
 

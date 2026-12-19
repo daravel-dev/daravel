@@ -19,10 +19,11 @@ register it yourself:
 // bootstrap/app.dart
 import 'package:daravel_log_viewer/daravel_log_viewer.dart';
 
-Application createApp() => Application.configure(basePath: basePath)
-    .withLogViewer()
-    // ...
-    .create();
+Application createApp() =>
+    Application.configure(basePath: basePath)
+        .withLogViewer()
+        // ...
+        .create();
 ```
 
 The page is at `/log-viewer` (`LOG_VIEWER_PATH`, or `withLogViewer(path:
@@ -42,7 +43,7 @@ downloads, deletes and the live tail included, answers 403 unless the
 
 ```dart
 // bootstrap/policies.dart
-gate.define('viewLogViewer', (user, args) => user is User && user.isAdmin);
+gate.define('viewLogViewer', (user, _) => user is User && user.isAdmin);
 ```
 
 Without sessions, `LogViewer.auth` decides per request (opcodesio/log-viewer
@@ -86,6 +87,11 @@ in text such as `password=...`, `"token": "..."` or `Authorization: ...`.
 The page loads nothing from other hosts: its script and styles are inline,
 allowed by a fresh nonce in a `Content-Security-Policy` that permits
 nothing else, and log text is only ever inserted as text, never as HTML.
+An htmx request for the page (`HX-Request: true`, which an `hx-boost`ed
+link sends) gets `204` with `HX-Redirect` to the same URL, so htmx loads it
+as a whole page: swapped into another page, it would lose its style, which
+is in its head (htmx 1.x and 2.x keep only the body), and under that page's
+policy its script would not run.
 A file name must be a `.log` file directly in the folder: paths, `..`,
 hidden files and links out of the folder answer 404.
 

@@ -1,0 +1,9 @@
+### Fixed
+
+- Security: `daravel_medialibrary` converted an image with a side of any length within `MEDIA_MAX_IMAGE_PIXELS`, and a conversion could make one: decoding and writing go row by row, so a PNG of 1 x 40 000 000 pixels took about 20 seconds. An image read, or made by `width`, `height` or `fit`, with a side longer than 65 535 pixels (the most a JPEG or a GIF can hold) is now refused with `ImageTooLargeException` before it is decoded or made; before, such a JPEG was written with a wrong size. Since 1.0.0.
+- Security: a progressive JPEG goes over its frame once for each scan, and the pixel limit does not bound how many scans a small file holds. A JPEG with more scans than its size allows (at most 16 times `MEDIA_MAX_IMAGE_PIXELS` pixels scanned, in whole 8 x 8 blocks: 16 scans at 40 MP, 64 at 10 MP) is now refused with `ImageTooLargeException` before it is decoded; the scans are counted from the first one on, past what the segments before it carry (an EXIF thumbnail, a comment). Since 1.0.0.
+- A queued conversion that fails with an `ImageConversionException` (an image past a limit, a damaged file) fails its `PerformConversionsJob` at once instead of decoding the same file three times. An `Error` the image library throws reading, decoding, manipulating or encoding a file becomes an `ImageLibraryException` (an `ImageConversionException`) with the error's type, logged as a warning; running out of memory or stack is thrown as it is. An `ImageException` of `package:image` naming its own pixel limit is an `ImageTooLargeException`.
+
+### Upgrade notes
+
+- Upgrading can leave conversions ungenerated for an image with a side longer than 65 535 pixels, for a conversion that would make one, and for a JPEG with more scans than its size allows; the original stays stored. A queued conversion job that fails with an `ImageConversionException` is no longer tried again. New public name: `ImageLibraryException`.

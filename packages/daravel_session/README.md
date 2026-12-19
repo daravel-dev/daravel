@@ -18,20 +18,25 @@ dart pub add daravel_session
 // bootstrap/app.dart
 import 'package:daravel_session/daravel_session.dart';
 
-Application createApp() => Application.configure(basePath: '.')
-    .withSession()
-    .withMigrations([...migrations, const CreateSessionsTable()])
-    .withRouting(
-      web: (Router router) => router.group((Router r) {
-        r.get('/cart', (request) => request.session.get<List<Object?>>('cart'));
-      }, middleware: const ['web']),
-    )
-    .create();
+Application createApp() =>
+    Application.configure(basePath: '.')
+        .withSession()
+        .withMigrations([...migrations, const CreateSessionsTable()])
+        .withRouting(
+          web: (router) {
+            router.get('/cart', (request) => request.session.get('cart'));
+          },
+        )
+        .create();
 ```
 
 `withSession()` registers the `encrypt_cookies`, `session` and `csrf`
 middleware and the `web` group that runs them in Laravel's order
-(`EncryptCookies`, `StartSession`, `VerifyCsrfToken`).
+(`EncryptCookies`, `StartSession`, `VerifyCsrfToken`). `withRouting(web:)`
+routes run the group, as Laravel's `routes/web.php` does, unless they name
+it or one of its entries themselves (then each runs what it names, as
+before 1.29); other routes name it: `router.group(routes, middleware:
+['web'])`.
 
 ```dart
 final session = request.session;   // or Session.current

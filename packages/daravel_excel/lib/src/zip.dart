@@ -379,6 +379,7 @@ final class _MemorySource implements RandomAccessSource {
 final class _FileSource implements RandomAccessSource {
   _FileSource(this._file);
   final RandomAccessFile _file;
+  Future<void>? _closing;
 
   @override
   Future<int> length() => _file.length();
@@ -389,8 +390,9 @@ final class _FileSource implements RandomAccessSource {
     return _file.read(length);
   }
 
+  // Once: a reader that fails closes its source, and so may its caller.
   @override
-  Future<void> close() => _file.close();
+  Future<void> close() => _closing ??= _file.close();
 }
 
 /// Reads a ZIP archive's directory and streams its entries inflated, a

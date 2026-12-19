@@ -866,6 +866,41 @@ void main() {
       }
     });
   });
+  test('production: an https APP_URL with a session cookie that is not '
+      'Secure warns (#350)', () {
+    List<String> warnings(Map<String, String> values) {
+      final env = Env.fromMap(values);
+      final config = ConfigRepository()
+        ..register(AppConfig.fromEnv(env))
+        ..register(SessionConfig.fromEnv(env));
+      return [
+        for (final issue in SessionConfig.check(env, config))
+          if (issue.level == ConfigIssueLevel.warning) issue.message,
+      ];
+    }
+
+    const https = {'APP_ENV': 'production', 'APP_URL': 'https://shop.test'};
+    for (final secure in [null, 'false']) {
+      final found = warnings({...https, 'SESSION_SECURE_COOKIE': ?secure});
+      expect(found, hasLength(1), reason: 'SESSION_SECURE_COOKIE=$secure');
+      expect(
+        found.single,
+        allOf(
+          contains('APP_URL=https://shop.test'),
+          contains('SESSION_SECURE_COOKIE=true'),
+        ),
+      );
+    }
+    expect(warnings({...https, 'SESSION_SECURE_COOKIE': 'true'}), isEmpty);
+    expect(
+      warnings({...https, 'APP_URL': 'HTTPS://SHOP.TEST'}),
+      hasLength(1),
+      reason: 'the scheme in any case',
+    );
+    expect(warnings({...https, 'APP_URL': 'http://shop.test'}), isEmpty);
+    expect(warnings({...https, 'APP_ENV': 'local'}), isEmpty);
+  });
+
   test('SessionConfig reads Laravel\'s variables', () {
     final config = SessionConfig.fromEnv(
       Env.fromMap(const {

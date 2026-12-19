@@ -58,6 +58,10 @@ final class HorizonWorker {
   /// The reclaim of its job after a lease kill, if one ran.
   Future<bool>? _reclaim;
 
+  /// Whether [HorizonMaster.stop] killed it at its deadline: stop hands
+  /// its job back, and its exit is not a crash.
+  bool _killedAtStop = false;
+
   /// Whether the master killed it for running past its job's timeout: the
   /// job's attempt failed, which is not a crash.
   bool _timedOut = false;
@@ -98,8 +102,11 @@ typedef HorizonEventSink = void Function(
 /// isolates per plan, sized by the auto-scaler ([decide]) every
 /// `balanceCooldown`, each worker polling the queues its share says.
 ///
-/// An idle worker that stops sending heartbeats for three intervals is
-/// killed (its lease). A worker running a job is judged by that job's
+/// An idle worker silent longer than its lease ([idleLease]: four
+/// heartbeats, longer on a SQLite file queue) is killed; a master that runs
+/// late defers that judgment at most three lease rounds, which for a master
+/// that stays late is more than three heartbeats. A worker running a job is
+/// judged by that job's
 /// contract instead, since synchronous work blocks its heartbeats too: it
 /// is killed once the job runs past the timeout the processor enforces
 /// plus `killGrace` (a margin before `retry_after` at the latest), the
@@ -129,10 +136,12 @@ final class HorizonMaster {
     this.onRestartNeeded,
     this.terminateSession,
     this.workerIdleTransactionTimeout,
+    Duration? idleLease,
     this.onEvent,
     this.failsAfterTimeout,
     Duration Function(int crashes)? crashDelay,
   }) : _crashDelay = crashDelay ?? _defaultCrashDelay,
+       idleLease = idleLease ?? HorizonConfig.idleLease(config.heartbeat),
        horizonStore =
            horizonStore ??
            (store == null ? null : ProcessHorizonStore(() => store));
@@ -197,6 +206,16 @@ final class HorizonMaster {
   /// `DB_IDLE_TRANSACTION_TIMEOUT` for the workers' applications
   /// ([HorizonConfig.workerIdleTransactionTimeout]); null leaves theirs.
   final Duration? workerIdleTransactionTimeout;
+
+  /// How long an idle worker may stay silent before it is killed (reason
+  /// `lease`): [HorizonConfig.idleLease], four heartbeats unless given (the
+  /// commands give the SQLite file queue its longer one).
+  final Duration idleLease;
+
+  /// When the lease check last ran, and how many late rounds in a row it
+  /// deferred ([HorizonConfig.deferLeaseRound]).
+  DateTime? _lastLeaseCheck;
+  int _deferredLeaseRounds = 0;
 
   /// Told about kills and scaling decisions.
   final HorizonEventSink? onEvent;
@@ -851,13 +870,39 @@ final class HorizonMaster {
     w._limitFor = null;
   }
 
-  /// Idle workers silent for three heartbeats (beyond the next one) are
-  /// killed (reason `lease`) and the job they may have reserved without
-  /// reporting it yet is reclaimed. Workers running a job are left to
-  /// [_checkGrace].
+  /// Idle workers silent longer than [idleLease] are killed (reason
+  /// `lease`). A job is reclaimed only when the worker reported it (a
+  /// worker reports a job the moment it reserves it); one reserved but not
+  /// reported yet comes back after `retry_after`. Workers running a job
+  /// are left to [_checkGrace], every round.
+  ///
+  /// A round that runs late (this isolate was busy) may read heartbeats it
+  /// has not handled yet, which wait behind it: it kills nobody, at most
+  /// three rounds in a row ([HorizonConfig.deferLeaseRound]), and the first
+  /// one deferred is logged as a warning with how late it ran.
   void _checkLeases() {
-    final limit = config.heartbeat * 3;
     final now = DateTime.now();
+    final previous = _lastLeaseCheck;
+    _lastLeaseCheck = now;
+    final late = previous == null
+        ? Duration.zero
+        : now.difference(previous) - config.heartbeat;
+    final defer = HorizonConfig.deferLeaseRound(
+      late: late,
+      deferred: _deferredLeaseRounds,
+      heartbeat: config.heartbeat,
+    );
+    if (defer) {
+      if (_deferredLeaseRounds == 0) {
+        logger.warning(
+          'Horizon master ${late.inMilliseconds} ms late: idle workers are '
+          'judged on the next round.',
+        );
+      }
+      _deferredLeaseRounds++;
+    } else if (late <= HorizonConfig.lateness(config.heartbeat)) {
+      _deferredLeaseRounds = 0;
+    }
     for (final pool in _pools.values) {
       for (final w in [...pool]) {
         if (w._isolate == null || !w.ready || w._exited.isCompleted) {
@@ -866,7 +911,7 @@ final class HorizonMaster {
         if (_checkGrace(w)) {
           continue;
         }
-        if (now.difference(w.lastSeen) > limit + config.heartbeat) {
+        if (!defer && now.difference(w.lastSeen) > idleLease) {
           _kill(w, 'lease', reclaim: true);
         }
       }
@@ -952,11 +997,18 @@ final class HorizonMaster {
   /// Makes the job [w] held available again at once; true when it was
   /// still reserved.
   ///
-  /// The driver reclaims by id: within [_reclaimMargin] of the end of the
-  /// job's reservation ([_reservationExpiry]) the driver may have given it
-  /// to another worker already, whose reservation a reclaim would release
-  /// (a third worker could then run it beside the second). Then the job is
-  /// left to `retry_after`, and [HorizonWorker._leftToRetryAfter] is set.
+  /// A driver with [AttemptReclaimableQueueDriver] reclaims it only while
+  /// it is still the reservation [w] reported (its attempt): a job that
+  /// left [w] just before the kill (released, or failed with tries left)
+  /// and that another worker reserved since stays with that worker.
+  /// Another driver, or a report without an attempt, reclaims by id.
+  ///
+  /// Within [_reclaimMargin] of the end of the job's reservation
+  /// ([_reservationExpiry]) the driver may have given it to another worker
+  /// already, whose reservation a reclaim by id would release (a third
+  /// worker could then run it beside the second). Then the job is left to
+  /// `retry_after`, and [HorizonWorker._leftToRetryAfter] is set, whatever
+  /// the driver.
   ///
   /// [pastWindow], when given, is the caller's own reading of
   /// [_pastReclaimWindow], used instead of reading it again.
@@ -977,10 +1029,13 @@ final class HorizonMaster {
       return false;
     }
     try {
-      final done = await target.reclaim(queue, _key(id));
+      final attempt = job?.attempt;
+      final done = target is AttemptReclaimableQueueDriver && attempt != null
+          ? await target.reclaimReservation(queue, _key(id), attempts: attempt)
+          : await target.reclaim(queue, _key(id));
       logger.info(
         'Job ${job?.jobUuid} of ${w.name} '
-        '${done ? 'reclaimed' : 'was no longer reserved'}.',
+        '${done ? 'reclaimed' : 'was no longer its reservation'}.',
       );
       return done;
     } on Object catch (e) {
@@ -1079,9 +1134,9 @@ final class HorizonMaster {
       var willFail = marked;
       if (marked && !reclaimed && !w._reclaimFailed && store != null) {
         // No longer reserved: the job ended just before the kill (its row
-        // is gone), so there is nothing of this attempt to fail. A reclaim
-        // that failed keeps the mark: the job comes back after retry_after
-        // and fails then.
+        // is gone), or was reserved again by another worker, so there is
+        // nothing of this attempt to fail. A reclaim that failed keeps the
+        // mark: the job comes back after retry_after and fails then.
         await HorizonSignals.unmarkTimedOut(store, job.jobUuid!);
         willFail = false;
       }
@@ -1093,7 +1148,7 @@ final class HorizonMaster {
           ? 'left to retry_after'
           : w._reclaimFailed
           ? 'could not be made available again'
-          : 'was no longer reserved';
+          : 'was no longer its reservation';
       logger.warning(
         'Horizon job ${job.jobUuid ?? job.jobId} (${job.jobName}, attempt '
         '${job.attempt}) ran past its limit of ${limit?.inMilliseconds} ms '
@@ -1253,15 +1308,16 @@ final class HorizonMaster {
       w._exited.complete();
     }
     _pools[w.plan.name.value]?.remove(w);
-    if (crashed) {
+    if (crashed && !w._killedAtStop) {
       // A crashed isolate's sockets may stay open as a killed one's do.
+      // (Those of one killed at the stop deadline are ended by stop.)
       w._sessionsEnded ??= _endSessions(w);
     }
-    if (crashed && w.last?.jobId != null) {
+    if (crashed && w.last?.jobId != null && !w._killedAtStop) {
       unawaited(w._timedOut ? _afterTimeout(w) : _afterCrash(w));
     }
     if (w.recycling && !_stopping) {
-      unawaited(_spawn(w.plan, w.queues));
+      _replace(w.plan, w.queues);
       return;
     }
     if (_stopping || w.stopping) {
@@ -1270,7 +1326,7 @@ final class HorizonMaster {
     final plan = w.plan;
     if (!crashed) {
       // It ended on its own (max jobs, max time, a restart): replace it.
-      unawaited(_spawn(plan, w.queues));
+      _replace(plan, w.queues);
       return;
     }
     final now = DateTime.now();
@@ -1285,10 +1341,23 @@ final class HorizonMaster {
     _timers.add(
       Timer(delay, () {
         if (!_stopping) {
-          unawaited(_spawn(plan, w.queues));
+          _replace(plan, w.queues);
         }
       }),
     );
+  }
+
+  /// Starts a worker on [queues] in place of one that is gone, unless the
+  /// pool of [plan] already has `maxProcesses` workers: an `auto` pool's
+  /// evaluation may have filled it in the meantime (it counts neither a
+  /// worker that is stopping nor one that is gone). Below that the worker
+  /// is replaced, and an evaluation shrinks the pool by its own rules.
+  void _replace(SupervisorPlan plan, String queues) {
+    final running =
+        _pools[plan.name.value]?.where((w) => !w.stopping).length ?? 0;
+    if (running < plan.maxProcesses) {
+      unawaited(_spawn(plan, queues));
+    }
   }
 
   /// Every worker stops taking jobs (`horizon:pause`).
@@ -1342,8 +1411,15 @@ final class HorizonMaster {
   bool _isPaused(HorizonWorker w) =>
       _paused || _pausedPlans.contains(w.plan.name.value);
 
-  /// Asks every worker to finish its job and exit, waits up to [timeout],
-  /// then kills the rest.
+  /// Asks every worker to finish its job and exit, waits up to [timeout]
+  /// (`HORIZON_SHUTDOWN_TIMEOUT` for `dartisan horizon`), then kills the
+  /// rest (`WorkerKilled`, reason `shutdown`). Once a killed worker's exit
+  /// is heard (a second at most), the job its last heartbeat names is made
+  /// available again at once, its attempt counted; it is not a crash and
+  /// never counts towards `quarantineAfter`. A worker that exited by
+  /// itself meanwhile is not counted as killed. A job within a heartbeat
+  /// of `retry_after`, reserved but not reported yet, or of a worker whose
+  /// exit was not heard, is left to `retry_after`.
   Future<void> stop({Duration timeout = const Duration(seconds: 30)}) async {
     _stopping = true;
     for (final t in _timers) {
@@ -1356,24 +1432,77 @@ final class HorizonMaster {
         ..stopping = true
         .._send(const Stop());
     }
-    await Future.wait([for (final w in all) w.exited]).timeout(
-      timeout,
-      onTimeout: () {
-        for (final w in all) {
-          if (w._isolate case final isolate?) {
-            w._isolate = null;
-            isolate.kill(priority: Isolate.immediate);
-            w._sessionsEnded ??= _endSessions(w);
-          }
-        }
-        return const <void>[];
-      },
-    );
+    await Future.wait([for (final w in all) w.exited])
+        .timeout(timeout, onTimeout: () => const <void>[]);
+    final killed = [
+      for (final w in all)
+        if (w._isolate != null && !w._exited.isCompleted) w,
+    ];
+    for (final w in killed) {
+      _disarmLimit(w);
+      final isolate = w._isolate!;
+      w
+        .._isolate = null
+        .._killedAtStop = true;
+      isolate.kill(priority: Isolate.immediate);
+    }
+    // A worker's messages reach `_reports` in the order it sent them, and
+    // its exit after them all: once the exit is heard, its last heartbeat
+    // is final, and does not name a job it finished just before the kill
+    // (it reports when a job leaves). Heard within milliseconds; a second
+    // at most.
+    await Future.wait([for (final w in killed) w.exited])
+        .timeout(const Duration(seconds: 1), onTimeout: () => const <void>[]);
+    await Future.wait([
+      for (final w in killed)
+        // Said Exited just before the kill: it ended by itself.
+        if (!w._saidExited) _afterStopKill(w),
+    ]);
     await Future.wait([for (final w in all) ?w._sessionsEnded]);
     for (final w in all) {
       _disarmLimit(w);
     }
     _reports.close();
+    // The status written above still lists the workers, and no timer
+    // writes another one: without this, `horizon:terminate --wait` would
+    // wait for workers that are gone whenever the process lives on (the
+    // supervisor embedded in a server). A worker whose exit was not heard
+    // before `_reports` closed would otherwise stay listed.
+    for (final pool in _pools.values) {
+      pool.clear();
+    }
+    await _publishStatus();
+  }
+
+  /// A worker [stop] killed at its deadline: its sessions are ended, the
+  /// kill is told (`WorkerKilled`, reason `shutdown`), and the job its last
+  /// heartbeat names is made available again ([_reclaim]), but only once
+  /// its exit was heard: before, that heartbeat may not be its last.
+  Future<void> _afterStopKill(HorizonWorker w) async {
+    final heard = w._exited.isCompleted;
+    final job = w.last;
+    logger.warning('Horizon worker ${w.name} killed (shutdown).');
+    final ending = _endSessions(w);
+    w._sessionsEnded = ending;
+    final (ended, failed) = await ending;
+    onEvent?.call('WorkerKilled', {
+      'worker': w.name,
+      'reason': 'shutdown',
+      'job': job?.jobUuid,
+      'sessionsTerminated': ended,
+      'failed': failed,
+    });
+    if (job?.jobId == null) {
+      return;
+    }
+    if (!heard) {
+      logger.warning(
+        'Job ${job?.jobUuid} of ${w.name} left to retry_after: the exit of '
+        'its worker was not heard, so its last report may not be final.',
+      );
+      return;
+    }
+    await _reclaim(w);
   }
 }
 

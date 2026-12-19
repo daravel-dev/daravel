@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:args/args.dart';
+
 import 'package:daravel/daravel.dart';
 
 import '../dartisan_cli.dart';
@@ -289,17 +291,10 @@ final class QueueFlushCommand extends DaravelCommand {
   @override
   String get description => 'Flush all of the failed queue jobs.';
 
+  // A given --hours that is not a whole number of hours from 1 to 876000
+  // deletes nothing: a typo must never widen the flush to every failed job.
   @override
-  Future<int> run() async {
-    // A given --hours that is not a whole number above zero deletes
-    // nothing: a typo must never widen the flush to every failed job.
-    final given = argResults!['hours'] as String?;
-    final hours = given == null ? null : int.tryParse(given.trim());
-    if (given != null && (hours == null || hours <= 0)) {
-      usageException('--hours takes a whole number of hours above 0.');
-    }
-    return _flush(hours);
-  }
+  Future<int> run() => _flush(_hoursOption(this, argResults!, 'hours', min: 1));
 
   Future<int> _flush(int? hours) => withApp((app) async {
     final provider = App.make<QueueManager>().processor.failedJobs;
@@ -309,6 +304,133 @@ final class QueueFlushCommand extends DaravelCommand {
     stdout.writeln('$count failed job(s) deleted.');
     return 0;
   });
+}
+
+/// The most hours an option of `queue:prune-batches`, `queue:prune-failed`
+/// and `queue:flush` takes: 100 years. A larger count would overflow
+/// `Duration` and wrap round to a cutoff in the future, which deletes
+/// every row.
+const int _maxHours = 876000;
+
+/// The hours that the option [name] of [results] gives, digits only (no
+/// sign, no `0x`) from [min] to [_maxHours], or null when it is absent; a
+/// usage error for any other value, before anything is deleted.
+int? _hoursOption(
+  DaravelCommand command,
+  ArgResults results,
+  String name, {
+  int min = 0,
+}) {
+  final given = results[name] as String?;
+  if (given == null) {
+    return null;
+  }
+  final digits = given.trim();
+  final hours = RegExp(r'^[0-9]+$').hasMatch(digits)
+      ? int.tryParse(digits)
+      : null;
+  if (hours == null || hours < min || hours > _maxHours) {
+    command.usageException(
+      '--$name takes a whole number of hours from $min to $_maxHours.',
+    );
+  }
+  return hours;
+}
+
+/// `queue:prune-batches [--hours=24] [--unfinished=N] [--cancelled=N]`:
+/// deletes old rows of Laravel's `job_batches` (Laravel's
+/// `PruneBatchesCommand`). The batches that finished more than `--hours`
+/// ago; with `--unfinished`, the batches without `finished_at` created more
+/// than that many hours ago; with `--cancelled`, the cancelled batches
+/// created more than that many hours ago. One line for each, with its
+/// count. The cutoffs are `Clock.now()` less the hours, and the rows go
+/// [DatabaseBatchRepository.pruneChunkSize] at a time. Each option takes a
+/// whole number of hours from 0 to 876000, in digits only.
+final class QueuePruneBatchesCommand extends DaravelCommand {
+  /// The `dartisan queue:prune-batches` command.
+  QueuePruneBatchesCommand(super.createApp) {
+    argParser
+      ..addOption(
+        'hours',
+        defaultsTo: '24',
+        help: 'The number of hours to retain batch data.',
+      )
+      ..addOption(
+        'unfinished',
+        help: 'The number of hours to retain unfinished batch data.',
+      )
+      ..addOption(
+        'cancelled',
+        help: 'The number of hours to retain cancelled batch data.',
+      );
+  }
+
+  @override
+  String get name => 'queue:prune-batches';
+
+  @override
+  String get description => 'Prune stale entries from the batches database.';
+
+  @override
+  Future<int> run() async {
+    final r = argResults!;
+    final hours = _hoursOption(this, r, 'hours')!;
+    final unfinished = _hoursOption(this, r, 'unfinished');
+    final cancelled = _hoursOption(this, r, 'cancelled');
+    return withApp((app) async {
+      final repository = App.make<DatabaseBatchRepository>();
+      DateTime before(int hours) =>
+          Clock.now().subtract(Duration(hours: hours));
+      final count = await repository.prune(before(hours));
+      stdout.writeln('$count entries deleted.');
+      if (unfinished != null) {
+        final count = await repository.pruneUnfinished(before(unfinished));
+        stdout.writeln('$count unfinished entries deleted.');
+      }
+      if (cancelled != null) {
+        final count = await repository.pruneCancelled(before(cancelled));
+        stdout.writeln('$count cancelled entries deleted.');
+      }
+      return 0;
+    });
+  }
+}
+
+/// `queue:prune-failed [--hours=24]`: deletes the failed jobs that failed
+/// more than `--hours` ago (a whole number of hours from 0 to 876000, in
+/// digits only; Laravel's `PruneFailedJobsCommand`), through
+/// [FailedJobProvider.prune], and prints how many. Every Daravel failed job
+/// store can prune, so Laravel's "does not support pruning" error has no
+/// counterpart; the in-memory store of the `sync` and `memory` connections
+/// holds the failed jobs of its own process only, and a new dartisan
+/// process finds none.
+final class QueuePruneFailedCommand extends DaravelCommand {
+  /// The `dartisan queue:prune-failed` command.
+  QueuePruneFailedCommand(super.createApp) {
+    argParser.addOption(
+      'hours',
+      defaultsTo: '24',
+      help: 'The number of hours to retain failed jobs data.',
+    );
+  }
+
+  @override
+  String get name => 'queue:prune-failed';
+
+  @override
+  String get description => 'Prune stale entries from the failed jobs table.';
+
+  @override
+  Future<int> run() async {
+    final hours = _hoursOption(this, argResults!, 'hours')!;
+    return withApp((app) async {
+      final count = await App.make<QueueManager>().processor.failedJobs.prune(
+        Duration(hours: hours),
+      );
+      stdout.writeln('$count entries deleted.');
+      return 0;
+    });
+  }
 }
 
 /// `queue:clear [connection] [--queue=]` — deletes pending jobs.

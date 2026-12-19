@@ -3,19 +3,29 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:args/command_runner.dart';
+import 'package:daravel/daravel.dart' show Env, ServeOptions;
 
 import 'generator.dart' show ProjectPaths;
 
 import 'package:path/path.dart' as p;
+import 'package:pub_semver/pub_semver.dart';
+import 'package:yaml/yaml.dart';
 
 import 'project_commands.dart' show dartExecutable;
 
-/// The packages released together under one version.
+/// The packages released together under one version: every published
+/// member of the workspace (a test keeps the two equal).
 const List<String> daravelPackages = [
   'daravel',
   'dartisan_cli',
   'daravel_test',
   'daravel_lints',
+  'daravel_lints_plugin',
+  'daravel_session',
+  'daravel_horizon',
+  'daravel_reverb',
+  'daravel_reverb_client',
+  'daravel_mcp',
   'daravel_mysql',
   'daravel_sqlite',
   'daravel_postgres',
@@ -117,72 +127,151 @@ typedef ConstraintRewrite = ({
 });
 
 /// Sets the hosted constraint of every Daravel package in `dependencies`
-/// and `dev_dependencies` to `^version`. Packages from `git:` or `path:`
-/// are listed in `local` and left alone, and so is `dependency_overrides`.
-ConstraintRewrite rewriteConstraints(String pubspec, String version) {
-  final lines = const LineSplitter().convert(pubspec);
+/// and `dev_dependencies` to [version], whether it is written on one line
+/// or as a map with `version:` (inline or over several lines). It keeps
+/// the kind of constraint: one that pub reads as a single version
+/// (`1.28.1`, also `>=1.28.1 <=1.28.1`) becomes `version`, anything else
+/// (a caret, a range, `any`) becomes `^version`. It reads the YAML and replaces only
+/// the text of each constraint, inside its quotes when it has them, so
+/// comments, quoting and line endings stay as they were. What it cannot
+/// change safely is listed in `local` and left alone: a package from
+/// `git:`, `path:` or an SDK, a node shared through an anchor and an
+/// alias, a block scalar, and `dependency_overrides`. A package without a
+/// constraint (`daravel:`) keeps none, and a pubspec that is not valid
+/// YAML comes back as it was.
+ConstraintRewrite rewriteConstraints(String pubspec, String version) =>
+    _rewriteConstraints(pubspec, version).rewrite;
+
+/// [rewriteConstraints], with, for each entry of `updated`, whether pub
+/// reads its constraint as one version, so that it stays pinned.
+({ConstraintRewrite rewrite, List<bool> pinned}) _rewriteConstraints(
+  String pubspec,
+  String version,
+) {
   final updated = <String>[];
   final local = <String>[];
-  String? section;
-  final entry = RegExp(r'^(\s+)([a-z_][a-z0-9_]*):\s*(.*?)\s*$');
-  for (var i = 0; i < lines.length; i++) {
-    final line = lines[i];
-    if (line.isNotEmpty && !line.startsWith(' ') && !line.startsWith('#')) {
-      section = line.split(':').first.trim();
-      continue;
+  final pinned = <bool>[];
+  // A byte order mark is not part of the YAML: spans count from after it.
+  final bom = pubspec.startsWith('\uFEFF') ? 1 : 0;
+  final YamlNode root;
+  try {
+    root = loadYamlNode(pubspec.substring(bom));
+  } on YamlException {
+    return (
+      rewrite: (pubspec: pubspec, updated: updated, local: local),
+      pinned: pinned,
+    );
+  }
+  // A node reached twice is written once and shared through an alias:
+  // changing its text would change every place that uses it.
+  final seen = Set<YamlNode>.identity();
+  final shared = Set<YamlNode>.identity();
+  void walk(YamlNode node) {
+    if (!seen.add(node)) {
+      shared.add(node);
+      return;
     }
-    if (section != 'dependencies' && section != 'dev_dependencies') {
-      continue;
-    }
-    final match = entry.firstMatch(line);
-    if (match == null || !daravelPackages.contains(match[2])) {
-      continue;
-    }
-    final indent = match[1]!;
-    final value = match[3]!;
-    if (value.isNotEmpty) {
-      lines[i] = '$indent${match[2]}: ^$version';
-      updated.add(match[2]!);
-      continue;
-    }
-    // A map: `version:` is rewritten, `git:` or `path:` is a local copy.
-    var j = i + 1;
-    int? versionLine;
-    var isLocal = false;
-    while (j < lines.length &&
-        (lines[j].trim().isEmpty ||
-            lines[j].length - lines[j].trimLeft().length > indent.length)) {
-      final key = lines[j].trim().split(':').first;
-      if (key == 'git' || key == 'path') {
-        isLocal = true;
-      } else if (key == 'version') {
-        versionLine = j;
+    if (node is YamlMap) {
+      for (final MapEntry(:key, :value) in node.nodes.entries) {
+        walk(key as YamlNode);
+        walk(value);
       }
-      j++;
-    }
-    if (isLocal) {
-      local.add(match[2]!);
-    } else if (versionLine != null) {
-      final own = lines[versionLine];
-      lines[versionLine] =
-          '${own.substring(0, own.length - own.trimLeft().length)}'
-          'version: ^$version';
-      updated.add(match[2]!);
+    } else if (node is YamlList) {
+      node.nodes.forEach(walk);
     }
   }
-  final ending = pubspec.endsWith('\n') ? '\n' : '';
+
+  walk(root);
+  final edits = <({int start, int end, String text})>[];
+  if (root is YamlMap) {
+    for (final section in const ['dependencies', 'dev_dependencies']) {
+      final dependencies = root.nodes[section];
+      if (dependencies is! YamlMap) {
+        continue;
+      }
+      if (shared.contains(dependencies)) {
+        // Shared with another section through an alias: named, not changed.
+        for (final key in dependencies.keys) {
+          if (key is String && daravelPackages.contains(key)) {
+            local.add(key);
+          }
+        }
+        continue;
+      }
+      for (final MapEntry(:key, :value) in dependencies.nodes.entries) {
+        final name = (key as YamlNode).value;
+        if (name is! String || !daravelPackages.contains(name)) {
+          continue;
+        }
+        YamlNode? constraint = value;
+        if (value is YamlMap) {
+          if (shared.contains(value) ||
+              value.containsKey('path') ||
+              value.containsKey('git') ||
+              value.containsKey('sdk')) {
+            local.add(name);
+            continue;
+          }
+          constraint = value.nodes['version'];
+        }
+        if (constraint is! YamlScalar || constraint.value == null) {
+          continue;
+        }
+        if (shared.contains(constraint) ||
+            constraint.style == ScalarStyle.LITERAL ||
+            constraint.style == ScalarStyle.FOLDED) {
+          local.add(name);
+          continue;
+        }
+        // An exact pin stays exact: an application that keeps pubspec.lock
+        // out of git relies on it to deploy the version it tested.
+        final exact = _isExactVersion('${constraint.value}');
+        // Inside the quotes: text right after a closing quote (`"1.2.3"#x`)
+        // stays outside the scalar.
+        final quote = switch (constraint.style) {
+          ScalarStyle.SINGLE_QUOTED => "'",
+          ScalarStyle.DOUBLE_QUOTED => '"',
+          _ => '',
+        };
+        edits.add((
+          start: bom + constraint.span.start.offset,
+          end: bom + constraint.span.end.offset,
+          text: '$quote${exact ? version : '^$version'}$quote',
+        ));
+        updated.add(name);
+        pinned.add(exact);
+      }
+    }
+  }
+  edits.sort((a, b) => b.start.compareTo(a.start));
+  var result = pubspec;
+  for (final edit in edits) {
+    result = result.replaceRange(edit.start, edit.end, edit.text);
+  }
   return (
-    pubspec: '${lines.join('\n')}$ending',
-    updated: updated,
-    local: local,
+    rewrite: (pubspec: result, updated: updated, local: local),
+    pinned: pinned,
   );
+}
+
+/// Whether [constraint] allows one version only, as pub reads it
+/// (`1.28.1`, `1.29.0-rc.3`, `>=1.28.1 <=1.28.1`).
+bool _isExactVersion(String constraint) {
+  try {
+    return VersionConstraint.parse(constraint.trim()) is Version;
+  } on FormatException {
+    return false;
+  } on ArgumentError {
+    // A part too large to step past (`^9223372036854775807.0.0`).
+    return false;
+  }
 }
 
 /// The `daravel` version in `pubspec.lock`, or null.
 String? lockedVersion(String lock) => RegExp(
   r'^  daravel:\n(?:    .*\n)*?    version: "([^"]+)"',
   multiLine: true,
-).firstMatch(lock)?[1];
+).firstMatch(lock.replaceAll('\r\n', '\n'))?[1];
 
 /// `dartisan upgrade`: moves a project, and the global CLI, to a Daravel
 /// release (BLUEPRINT #12).
@@ -255,11 +344,31 @@ final class UpgradeCommand extends Command<int> {
       return 0;
     }
 
-    final original = pubspecFile.readAsStringSync();
-    final rewrite = rewriteConstraints(original, target);
+    // The bytes as they were, to put back exactly if pub fails.
+    final originalBytes = pubspecFile.readAsBytesSync();
+    // utf8.decode drops a byte order mark: keep it in the text, so the
+    // file written back has it too.
+    final bom =
+        originalBytes.length >= 3 &&
+        originalBytes[0] == 0xEF &&
+        originalBytes[1] == 0xBB &&
+        originalBytes[2] == 0xBF;
+    final original =
+        '${bom ? '\uFEFF' : ''}${utf8.decode(bom ? originalBytes.sublist(3) : originalBytes)}';
+    final (:rewrite, :pinned) = _rewriteConstraints(original, target);
+    // A package can be in both sections: each name is said once a line.
+    final carets = {
+      for (var i = 0; i < pinned.length; i++)
+        if (!pinned[i]) rewrite.updated[i],
+    };
+    final exact = {
+      for (var i = 0; i < pinned.length; i++)
+        if (pinned[i]) rewrite.updated[i],
+    };
     if (rewrite.local.isNotEmpty) {
       stdout.writeln(
-        'From git or a path, not changed: ${rewrite.local.join(', ')}.',
+        'Not changed (git, a path, an alias or a block scalar): '
+        '${rewrite.local.join(', ')}.',
       );
     }
     // Every package a release moves comes out one after the other: until
@@ -303,30 +412,71 @@ final class UpgradeCommand extends Command<int> {
       stderr.writeln(
         'Not on pub.dev at $target yet: ${missing.join(', ')}. A release '
         'reaches pub.dev package by package; try again later. Nothing '
-        'changed. `dart pub upgrade daravel` takes what is there now.',
+        'changed. `dart pub upgrade daravel` takes what is there now, within '
+        "the project's constraints.",
       );
       return 1;
     }
-    final lockText = lock?.readAsStringSync();
+    final lockBytes = lock?.readAsBytesSync();
     if (rewrite.updated.isNotEmpty) {
       pubspecFile.writeAsStringSync(rewrite.pubspec);
-      stdout.writeln('pubspec.yaml: ${rewrite.updated.join(', ')} → ^$target');
+      if (carets.isNotEmpty) {
+        stdout.writeln('pubspec.yaml: ${carets.join(', ')} → ^$target');
+      }
+      if (exact.isNotEmpty) {
+        stdout.writeln(
+          'pubspec.yaml: ${exact.join(', ')} → $target '
+          '(pinned exactly, as before)',
+        );
+      }
     }
     if (argResults!['get'] as bool) {
-      final code = await _dart(['pub', 'upgrade'], workingDirectory: root);
-      if (code != 0) {
-        // Leave the project as it was, not half moved.
-        pubspecFile.writeAsStringSync(original);
-        if (lock != null && lockText != null) {
-          lock.writeAsStringSync(lockText);
+      // Leave the project as it was, not half moved.
+      void restore() {
+        pubspecFile.writeAsBytesSync(originalBytes);
+        if (lock != null && lockBytes != null) {
+          lock.writeAsBytesSync(lockBytes);
         }
         stderr.writeln(
           '`dart pub upgrade` failed; pubspec.yaml'
           '${lock != null ? ' and pubspec.lock' : ''} restored.',
         );
+      }
+
+      final int code;
+      try {
+        code = await _dart(['pub', 'upgrade'], workingDirectory: root);
+      } catch (_) {
+        restore();
+        rethrow;
+      }
+      if (code != 0) {
+        restore();
         return code;
       }
     }
+    // The project is upgraded: what to check before a deploy is said even
+    // when the global CLI fails below. What pub resolved: ^target may
+    // take a later patch than target.
+    String? resolved;
+    final after = _lockFile(root);
+    if (argResults!['get'] as bool && after != null) {
+      try {
+        resolved = lockedVersion(after.readAsStringSync());
+      } on Exception {
+        // The target, then.
+      }
+    }
+    final notes = upgradeNotes(root, from: current, to: resolved ?? target);
+    void printNotes() {
+      if (notes.isNotEmpty) {
+        stdout.writeln('Before you deploy (see the upgrade guide):');
+        for (final note in notes) {
+          stdout.writeln('  - $note');
+        }
+      }
+    }
+
     if (argResults!['global'] as bool) {
       final code = await _dart([
         'pub',
@@ -340,6 +490,7 @@ final class UpgradeCommand extends Command<int> {
           'The project is upgraded; the global dartisan is not '
           '(dart pub global activate dartisan_cli $target).',
         );
+        printNotes();
         return code;
       }
     }
@@ -347,8 +498,142 @@ final class UpgradeCommand extends Command<int> {
       'Upgraded to Daravel $target. See the changelog: '
       'https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md',
     );
+    printNotes();
     return 0;
   }
+}
+
+/// What the move from [from] to [to] may need in the project at [root]
+/// besides its constraints, one line each: an `HTTP_MAX_QUEUE_DELAY`
+/// below the 500ms default in an `.env` or `.env.*` file (from 1.29 on it
+/// also counts queries waiting for a pooled connection), and a test under
+/// `test/` that names [from] beside `daravelVersion` (it may pin it) when
+/// [to] is another version.
+///
+/// The notes are advice after an upgrade that is done: a file it cannot
+/// read or parse is left out, and links are not followed into `test/`.
+/// An `.env` that is a link (a deploy often shares one) is read.
+///
+/// The `${VAR}` of an .env file are expanded as `Env.load` expands them:
+/// [environment] (the process's, unless given) before what `.env` defines
+/// for `.env`, over it for the other files.
+List<String> upgradeNotes(
+  String root, {
+  String? from,
+  required String to,
+  Map<String, String>? environment,
+}) {
+  final platform = environment ?? Platform.environment;
+  final notes = <String>[];
+  final target = RegExp(r'^(\d+)\.(\d+)\.').firstMatch(to);
+  // A number too large for an int is a version past 1.29 too.
+  final major = int.tryParse(target?.group(1) ?? '0');
+  final minor = int.tryParse(target?.group(2) ?? '0');
+  if (major == null ||
+      major > 1 ||
+      (major == 1 && (minor == null || minor >= 29))) {
+    final envFiles = <File>[];
+    try {
+      for (final entry in Directory(root).listSync(followLinks: false)) {
+        final name = p.basename(entry.path);
+        if ((name == '.env' || name.startsWith('.env.')) &&
+            !name.endsWith('.encrypted') &&
+            FileSystemEntity.isFileSync(entry.path)) {
+          envFiles.add(File(entry.path));
+        }
+      }
+    } on FileSystemException {
+      // No .env notes then.
+    }
+    envFiles.sort((a, b) => a.path.compareTo(b.path));
+    // An .env.* file is read over .env, as Env.load reads .env.<APP_ENV>:
+    // its ${VAR} can name what .env defines, and what the process sets
+    // wins over that.
+    var base = const <String, String>{};
+    for (final file in envFiles) {
+      if (p.basename(file.path) == '.env') {
+        try {
+          base = Env.parse(file.readAsStringSync(), context: platform);
+        } on Exception {
+          // Read without it.
+        }
+      }
+    }
+    for (final file in envFiles) {
+      final String? raw;
+      final Duration? delay;
+      try {
+        // As the application reads it: the last assignment counts.
+        raw = Env.parse(
+          file.readAsStringSync(),
+          context: p.basename(file.path) == '.env'
+              ? platform
+              : {...base, ...platform},
+        )['HTTP_MAX_QUEUE_DELAY']?.trim();
+        delay = raw == null || raw.isEmpty
+            ? null
+            : ServeOptions.parseMaxQueueDelay(raw);
+      } on Exception {
+        // Unreadable, not UTF-8, or not a dotenv file the application
+        // could start with.
+        continue;
+      }
+      if (delay != null && delay < ServeOptions.defaultMaxQueueDelay) {
+        notes.add(
+          '${p.basename(file.path)}: HTTP_MAX_QUEUE_DELAY=$raw is below '
+          'the 500ms default; it now also counts queries waiting for a '
+          'pooled database connection, so bursts can answer 503.',
+        );
+      }
+    }
+  }
+  final testsPath = p.join(root, 'test');
+  if (from != null &&
+      from != to &&
+      FileSystemEntity.isDirectorySync(testsPath) &&
+      !FileSystemEntity.isLinkSync(testsPath)) {
+    // Directory by directory, so one it cannot list leaves the others.
+    final files = <File>[];
+    final directories = [Directory(testsPath)];
+    while (directories.isNotEmpty) {
+      final List<FileSystemEntity> entries;
+      try {
+        entries = directories.removeLast().listSync(followLinks: false);
+      } on FileSystemException {
+        continue;
+      }
+      for (final entry in entries) {
+        if (entry is Directory) {
+          directories.add(entry);
+        } else if (entry is File &&
+            entry.path.endsWith('.dart') &&
+            // Listed as a File too, a named pipe or a socket would block
+            // the read below.
+            FileSystemEntity.typeSync(entry.path, followLinks: false) ==
+                FileSystemEntityType.file) {
+          files.add(entry);
+        }
+      }
+    }
+    files.sort((a, b) => a.path.compareTo(b.path));
+    for (final file in files) {
+      final String text;
+      try {
+        text = file.readAsStringSync();
+      } on Exception {
+        continue;
+      }
+      if (text.contains('daravelVersion') &&
+          (text.contains("'$from'") || text.contains('"$from"'))) {
+        notes.add(
+          '${p.relative(file.path, from: root)}: names $from beside '
+          'daravelVersion; check that it does not pin the version you '
+          'leave.',
+        );
+      }
+    }
+  }
+  return notes;
 }
 
 /// The project's `pubspec.lock`, or its pub workspace's.

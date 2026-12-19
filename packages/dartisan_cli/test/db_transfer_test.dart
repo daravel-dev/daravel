@@ -282,6 +282,93 @@ void main() {
     await transferInto(target);
   });
 
+  // Issue 541: Schema.getColumns lists SQLite's generated columns, which
+  // SQLite refuses to insert into; the copy leaves them to SQLite.
+  test('sqlite generated columns are computed, not copied', () async {
+    Future<DatabaseManager> withGenerated(String file) async {
+      final db = manager(
+        ConnectionConfig(driver: 'sqlite', database: p.join(dir.path, file)),
+      );
+      await db.statement(
+        'CREATE TABLE xfer_generated (id INTEGER PRIMARY KEY, a TEXT, '
+        'b TEXT GENERATED ALWAYS AS (lower(a)) VIRTUAL, '
+        'c INTEGER GENERATED ALWAYS AS (length(a)) STORED)',
+      );
+      return db;
+    }
+
+    final source = await withGenerated('generated_source.sqlite');
+    addTearDown(source.closeAll);
+    final target = await withGenerated('generated_target.sqlite');
+    addTearDown(target.closeAll);
+    await source.table('xfer_generated').insert({'id': 1, 'a': 'ABC'});
+    final report = await DatabaseTransfer(
+      source: source,
+      target: target,
+      migrations: const [],
+      migrate: false,
+    ).run();
+    expect(report.rows, {'xfer_generated': 1});
+    expect(report.notes, isEmpty);
+    expect(await target.table('xfer_generated').sole(), {
+      'id': 1,
+      'a': 'ABC',
+      'b': 'abc',
+      'c': 3,
+    });
+  });
+
+  // Issue 541: a generated column of the target is left to the target,
+  // whatever the source has, and a note says so for a plain source column;
+  // a generated column of the source is read and copied into a plain
+  // column of the target.
+  Future<void> transferGenerated(DatabaseManager target, String ddl) async {
+    final source = manager(
+      ConnectionConfig(
+        driver: 'sqlite',
+        database: p.join(dir.path, 'generated_mixed.sqlite'),
+      ),
+    );
+    addTearDown(source.closeAll);
+    await source.statement(
+      'CREATE TABLE xfer_generated (id INTEGER PRIMARY KEY, a TEXT, '
+      'b TEXT GENERATED ALWAYS AS (lower(a)) VIRTUAL, c INTEGER)',
+    );
+    await source.table('xfer_generated').insert({'id': 1, 'a': 'ABC', 'c': 99});
+    final schema = SchemaBuilder(await target.executor());
+    await schema.dropIfExists('xfer_generated');
+    addTearDown(() => schema.dropIfExists('xfer_generated'));
+    await target.statement(ddl);
+    final report = await DatabaseTransfer(
+      source: source,
+      target: target,
+      migrations: const [],
+      migrate: false,
+      tables: const {'xfer_generated'},
+    ).run();
+    expect(report.rows, {'xfer_generated': 1});
+    expect(report.notes, [
+      'xfer_generated: c generated in the target; not copied',
+    ]);
+    final row = await target.table('xfer_generated').sole();
+    expect([row['a'], row['b'], row['c']], ['ABC', 'abc', 3]);
+  }
+
+  test('generated columns: the target computes its own (sqlite)', () async {
+    final target = manager(
+      ConnectionConfig(
+        driver: 'sqlite',
+        database: p.join(dir.path, 'generated_mixed_target.sqlite'),
+      ),
+    );
+    addTearDown(target.closeAll);
+    await transferGenerated(
+      target,
+      'CREATE TABLE xfer_generated (id INTEGER PRIMARY KEY, a TEXT, b TEXT, '
+      'c INTEGER GENERATED ALWAYS AS (length(a)) STORED)',
+    );
+  });
+
   final pgUrl = Platform.environment['DARAVEL_TEST_PG'];
   test(
     'sqlite to PostgreSQL (sequences continue, booleans converted)',
@@ -306,6 +393,16 @@ void main() {
     skip: pgUrl == null || pgUrl.isEmpty ? 'DARAVEL_TEST_PG not set' : false,
   );
 
+  test('generated columns: the target computes its own (PostgreSQL)', () async {
+    final target = manager(fromUrl(pgUrl!));
+    addTearDown(target.closeAll);
+    await transferGenerated(
+      target,
+      'create table xfer_generated (id bigint primary key, a text, b text, '
+      'c integer generated always as (length(a)) stored)',
+    );
+  }, skip: pgUrl == null || pgUrl.isEmpty ? 'DARAVEL_TEST_PG not set' : false);
+
   final myUrl = Platform.environment['DARAVEL_TEST_MYSQL'];
   test(
     'sqlite to MySQL/MariaDB',
@@ -317,6 +414,20 @@ void main() {
       });
       await reset(target);
       await transferInto(target);
+    },
+    skip: myUrl == null || myUrl.isEmpty ? 'DARAVEL_TEST_MYSQL not set' : false,
+  );
+
+  test(
+    'generated columns: the target computes its own (MySQL/MariaDB)',
+    () async {
+      final target = manager(fromUrl(myUrl!));
+      addTearDown(target.closeAll);
+      await transferGenerated(
+        target,
+        'create table xfer_generated (id bigint primary key, a varchar(20), '
+        'b varchar(20), c int generated always as (char_length(a)) stored)',
+      );
     },
     skip: myUrl == null || myUrl.isEmpty ? 'DARAVEL_TEST_MYSQL not set' : false,
   );

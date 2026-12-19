@@ -4,9 +4,11 @@ import 'package:daravel/daravel.dart';
 
 import 'config.dart';
 import 'conversion.dart';
+import 'conversion_gate.dart';
 import 'interacts_with_media.dart';
 import 'jobs.dart';
 import 'media.dart';
+import 'presigned_upload.dart';
 
 /// Lookups and conversion runs of the media library.
 abstract final class MediaLibrary {
@@ -22,6 +24,37 @@ abstract final class MediaLibrary {
     }
     return const MediaLibraryConfig();
   }
+
+  /// A ticket for a browser or app to upload a file of [size] bytes
+  /// named [fileName] straight to [disk] (`MEDIA_DISK` by default), which
+  /// must hand out presigned forms ([TemporaryUploadDisk]: an S3 disk;
+  /// any other throws a [StorageException]). Daravel's own: Spatie's
+  /// media library has no direct upload.
+  ///
+  /// The client posts the file with the ticket's form, which works until
+  /// [expiresIn] (15 minutes; at least 2 seconds) from now, rounded up to a
+  /// whole second, and lets the store take at most
+  /// [size] bytes, to `_media_staging/<uuid>/<file name>`, a private file
+  /// whatever the disk's visibility. It then hands [PresignedMediaUpload.token]
+  /// back, and `addMediaFromPresignedUpload(token)` checks the file and
+  /// adds it as any other. A [size] over `MEDIA_MAX_FILE_SIZE`, and a file
+  /// name `toMediaCollection` refuses, are refused here with
+  /// [FileCannotBeAdded] before anything is signed; the application key
+  /// must be set (`APP_KEY`).
+  ///
+  /// A file uploaded and never added stays in `_media_staging/`: give the
+  /// bucket a lifecycle rule that deletes what is there after a day.
+  static Future<PresignedMediaUpload> presignUpload({
+    required String fileName,
+    required int size,
+    String? disk,
+    Duration expiresIn = const Duration(minutes: 15),
+  }) => presignMediaUpload(
+    fileName: fileName,
+    size: size,
+    disk: disk,
+    expiresIn: expiresIn,
+  );
 
   /// The model stored as [type] in `model_type`: its morph alias
   /// ([Relation.morphMap]) or a model of `withModels(...)` whose morph class
@@ -82,12 +115,72 @@ abstract final class MediaLibrary {
   /// Generates the conversions of [media]: the queued ones on the queue
   /// unless [now], the others here. [only] limits them by name;
   /// [onlyMissing] skips those already generated.
+  ///
+  /// The conversions made here decode the original once and make each
+  /// conversion from it, on a worker of the framework's `Concurrency`
+  /// pool, in one of the `MEDIA_MAX_CONCURRENT_CONVERSIONS` turns of this
+  /// isolate. When [urgent] (the default; the `nonQueued()` conversions of
+  /// an upload) they go ahead of those that are not
+  /// (`PerformConversionsJob` and `media:regenerate` pass false), though
+  /// while such media wait, at most four urgent ones in a row go ahead of
+  /// them. Past `MEDIA_CONVERSION_MAX_QUEUE` turns waiting they fail with
+  /// a [ConversionQueueFullException] before the original is read (an
+  /// upload is checked before it is stored, and its conversions then wait
+  /// however many turns wait), and past
+  /// `MEDIA_CONVERSION_TIMEOUT`, the wait included, with a
+  /// `TimeoutException`. A conversion that fails stops those defined after
+  /// it, as before: the ones defined before it are written, whichever ran
+  /// first, and its error is thrown.
   static Future<void> performConversions(
     Media media, {
     InteractsWithMedia? owner,
     List<String>? only,
     bool onlyMissing = false,
     bool now = false,
+    bool urgent = true,
+  }) => _perform(
+    media,
+    owner: owner,
+    only: only,
+    onlyMissing: onlyMissing,
+    now: now,
+    urgent: urgent,
+    maxQueue: config.maxQueuedConversions,
+  );
+
+  /// The conversions of [media] that [model] defines for its collection,
+  /// among [only]: those made here, and the names of those queued.
+  static (List<Conversion>, List<String>) _split(
+    InteractsWithMedia model,
+    Media media, {
+    List<String>? only,
+    bool now = false,
+  }) {
+    final queued = <String>[];
+    final immediate = <Conversion>[];
+    for (final conversion in conversionsOf(model, media)) {
+      if (!conversion.shouldBePerformedOn(media.collectionName) ||
+          (only != null && !only.contains(conversion.name))) {
+        continue;
+      }
+      if (!now && conversion.shouldBeQueued(config.queueConversionsByDefault)) {
+        queued.add(conversion.name);
+      } else {
+        immediate.add(conversion);
+      }
+    }
+    return (immediate, queued);
+  }
+
+  static Future<void> _perform(
+    Media media, {
+    required InteractsWithMedia? owner,
+    required List<String>? only,
+    required bool onlyMissing,
+    required bool now,
+    required bool urgent,
+    required int? maxQueue,
+    bool checkedUpload = false,
   }) async {
     if (!canConvert(mimeType: media.mimeType, extension: media.extension)) {
       return;
@@ -96,28 +189,22 @@ abstract final class MediaLibrary {
     if (model == null) {
       return;
     }
-    final conversions = [
-      for (final conversion in conversionsOf(model, media))
-        if (conversion.shouldBePerformedOn(media.collectionName) &&
-            (only == null || only.contains(conversion.name)))
-          conversion,
-    ];
-    final queued = <String>[];
-    final immediate = <Conversion>[];
-    for (final conversion in conversions) {
-      if (!now && conversion.shouldBeQueued(config.queueConversionsByDefault)) {
-        queued.add(conversion.name);
-      } else {
-        immediate.add(conversion);
-      }
-    }
-    await _generate(media, immediate, onlyMissing: onlyMissing);
+    final (immediate, queued) = _split(model, media, only: only, now: now);
+    await _generate(
+      media,
+      immediate,
+      onlyMissing: onlyMissing,
+      urgent: urgent,
+      maxQueue: maxQueue,
+    );
     if (queued.isNotEmpty) {
       final dispatch = Queue.dispatch(
         PerformConversionsJob(
           media.id,
           conversions: queued,
           onlyMissing: onlyMissing,
+          // Run while the upload is added, as its check counted them.
+          forCheckedUpload: checkedUpload && _conversionJobsRunInline(),
         ),
       );
       final queue = config.queueName;
@@ -129,32 +216,124 @@ abstract final class MediaLibrary {
     Media media,
     List<Conversion> conversions, {
     required bool onlyMissing,
+    required bool urgent,
+    required int? maxQueue,
   }) async {
     if (conversions.isEmpty) {
       return;
     }
     final target = Storage.disk(media.conversionsDisk);
-    Uint8List? original;
+    final toMake = <Conversion>[];
     for (final conversion in conversions) {
-      final path = media.path(conversion.name);
       if (onlyMissing &&
           media.hasGeneratedConversion(conversion.name) &&
-          await target.exists(path)) {
+          await target.exists(media.path(conversion.name))) {
         continue;
       }
-      original ??= await Storage.disk(media.disk).getBytes(media.path());
-      final converted = await convertImage(
+      toMake.add(conversion);
+    }
+    if (toMake.isNotEmpty) {
+      // Before the original is read: a full queue refuses at once.
+      conversionGate.checkRoom(
+        maxConcurrent: config.maxConcurrentConversions,
+        maxQueue: maxQueue,
+      );
+      final original = await Storage.disk(media.disk).getBytes(media.path());
+      final (:converted, :failure) = await convertImages(
         original,
-        conversion.manipulations,
+        [for (final conversion in toMake) conversion.manipulations],
         maxPixels: config.maxImagePixels,
         maxFrames: config.maxImageFrames,
-        maxWork: config.maxConversionWork,
+        maxConcurrent: config.maxConcurrentConversions,
+        maxQueue: maxQueue,
+        timeout: config.conversionTimeout,
+        urgent: urgent,
       );
-      await target.put(path, converted);
-      media.markAsConversionGenerated(conversion.name);
+      for (final (index, bytes) in converted.indexed) {
+        final name = toMake[index].name;
+        // With the type of what was written, as Spatie's `ContentType` of
+        // a conversion.
+        await target.putWithOptions(
+          media.path(name),
+          bytes,
+          DiskWriteOptions(
+            contentType: detectMimeType(
+              bytes.length > UploadedFile.headerLength
+                  ? Uint8List.sublistView(bytes, 0, UploadedFile.headerLength)
+                  : bytes,
+            ),
+          ),
+        );
+        media.markAsConversionGenerated(name);
+      }
+      if (failure != null) {
+        Error.throwWithStackTrace(failure.$1, failure.$2);
+      }
     }
     if (media.isDirty()) {
       await media.save();
     }
   }
 }
+
+/// Whether a `PerformConversionsJob` runs as it is dispatched: when the
+/// default queue connection is `sync`. A `Queue.route` of the job to
+/// another connection is not seen here.
+bool _conversionJobsRunInline() => Queue.connection() is SyncQueue;
+
+/// Refuses with a [ConversionQueueFullException], before [media] of an
+/// upload to [owner] is stored, when the conversions it would make while
+/// it is added find `MEDIA_CONVERSION_MAX_QUEUE` turns waiting: a refused
+/// upload leaves nothing stored. Those are its `nonQueued()` conversions,
+/// and its queued ones when the default queue connection is `sync`, which
+/// runs them before `toMediaCollection` returns (or, in a transaction with
+/// `QUEUE_AFTER_COMMIT`, when it commits). An upload that passes goes on
+/// with [performUploadConversions].
+void checkUploadConversionRoom(InteractsWithMedia owner, Media media) {
+  if (!canConvert(mimeType: media.mimeType, extension: media.extension)) {
+    return;
+  }
+  final (immediate, queued) = MediaLibrary._split(owner, media);
+  if (immediate.isEmpty && (queued.isEmpty || !_conversionJobsRunInline())) {
+    return;
+  }
+  final config = MediaLibrary.config;
+  conversionGate.checkRoom(
+    maxConcurrent: config.maxConcurrentConversions,
+    maxQueue: config.maxQueuedConversions,
+  );
+}
+
+/// The conversions of [media], stored for [owner] after
+/// [checkUploadConversionRoom] found room: they wait for their turn
+/// however many turns wait, so the upload is not refused once stored. Its
+/// queued conversions go in a job marked
+/// [PerformConversionsJob.forCheckedUpload] when the sync queue runs it.
+Future<void> performUploadConversions(Media media, InteractsWithMedia owner) =>
+    MediaLibrary._perform(
+      media,
+      owner: owner,
+      only: null,
+      onlyMissing: false,
+      now: false,
+      urgent: true,
+      maxQueue: null,
+      checkedUpload: true,
+    );
+
+/// The conversions of a [PerformConversionsJob] marked
+/// [PerformConversionsJob.forCheckedUpload], run by the sync queue: urgent
+/// and without the bound, as the upload's own.
+Future<void> performCheckedUploadJob(
+  Media media, {
+  required List<String>? only,
+  required bool onlyMissing,
+}) => MediaLibrary._perform(
+  media,
+  owner: null,
+  only: only,
+  onlyMissing: onlyMissing,
+  now: true,
+  urgent: true,
+  maxQueue: null,
+);

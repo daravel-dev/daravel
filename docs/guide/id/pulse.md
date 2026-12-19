@@ -1,4 +1,4 @@
-<!-- source: pulse.md sha256:d8dfed23457a -->
+<!-- source: pulse.md sha256:06e2f2beb9c8 -->
 # Pulse
 
 `daravel_pulse` menyajikan sebuah dashboard, dari aplikasi Anda, tentang apa
@@ -39,7 +39,7 @@ user yang login lewat session:
 
 ```dart
 // bootstrap/policies.dart
-gate.define('viewPulse', (user, args) => user is User && user.isAdmin);
+gate.define('viewPulse', (user, _) => user is User && user.isAdmin);
 ```
 
 Tanpa session, `Pulse.auth` memutuskan per request. Ini tambahan Daravel,
@@ -58,6 +58,15 @@ di belakang group `web` bila aplikasi punya session, dan tanpa middleware
 bila tidak.
 
 `PULSE_ENABLED=false` tidak mencatat apa pun dan menjawab 404.
+
+Halaman ini punya Content-Security-Policy sendiri, dengan nonce baru untuk
+style dan script inline-nya. Bila htmx menukarnya ke halaman tempat sebuah
+link berada, style-nya, yang ada di head, hilang (htmx 1.x dan 2.x hanya
+mengambil body), dan di bawah policy halaman itu script-nya tidak berjalan:
+tak satu kartu pun terisi. Karena itu request htmx untuk halaman ini
+(`HX-Request: true`, yang dikirim link ber-`hx-boost`) dijawab `204` dengan
+`HX-Redirect` ke URL yang sama, dan htmx memuat dashboard sebagai halaman
+utuh: link ke sana tidak perlu `hx-boost="false"`. API-nya tidak berubah.
 
 ## Yang ditampilkan
 

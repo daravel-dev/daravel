@@ -1,0 +1,10 @@
+# Wycheproof test vectors
+
+`ed25519_test.json` is `testvectors_v1/ed25519_test.json` of
+[Project Wycheproof](https://github.com/C2SP/wycheproof) at commit
+`a3d5d1423f2592d6646836a45a21a1b209da9f4d` (2026-10-23), unchanged. It is
+licensed under the Apache License 2.0, a copy of which is in `LICENSE`.
+
+`test/auth/native_ed25519_test.dart` reads its 210 signatures: 198 are
+asked of the Dart implementation and 190 of those of `libcrypto` as well;
+the 12 that are not 64 bytes are asked of neither.

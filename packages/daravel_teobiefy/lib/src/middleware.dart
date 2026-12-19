@@ -6,6 +6,7 @@ import 'package:daravel/daravel.dart';
 import 'crypto.dart';
 import 'sessions.dart';
 import 'setup.dart';
+import 'zstd_encoder.dart';
 
 /// `teobiefy`: teobiefy's v1 payload encryption, as a Laravel API
 /// implements it, so that API's web and mobile clients talk to Daravel
@@ -15,7 +16,8 @@ import 'setup.dart';
 ///   session's `rx` key (ChaCha20-Poly1305 IETF) and its JSON object merged
 ///   into the input, `data_enc` and `nonce` removed.
 /// - The `data` of a JSON response is encrypted with the session's `tx`:
-///   `json_encode`d, zstd-framed, base64 (unless
+///   `json_encode`d, zstd-compressed (or framed by
+///   `withTeobiefy(zstdEncoder:)`), base64 (unless
 ///   `LIBSODIUM_PAYLOAD_V2_ENABLED`, which sets `enc_v: 2` and skips it),
 ///   then sealed into `data_enc` + `nonce`.
 /// - Without a session (`X-Session-Id`) and without the legacy key, the
@@ -24,9 +26,56 @@ import 'setup.dart';
 ///
 /// Put it on the routes whose payloads are encrypted, as the Laravel
 /// application lists them; not on the handshake (`Teobiefy.handshake`).
+/// [encryptResponse] leaves the answers of chosen routes in clear while
+/// their requests are still decrypted.
 final class TeobiefyMiddleware implements Middleware {
-  /// Applies the client's Teobiefy session to requests and responses.
-  const TeobiefyMiddleware();
+  /// Applies the client's Teobiefy session to requests and responses;
+  /// [encryptResponse] chooses the routes whose answers are encrypted.
+  const TeobiefyMiddleware({this.encryptResponse});
+
+  /// Whether the answer to a request is encrypted; null, the default,
+  /// encrypts every one, as before this option existed.
+  ///
+  /// Asked after the handler has answered, so `request.route` is known
+  /// also where this is global middleware, and only for a request that is
+  /// not a handshake ([Teobiefy.handshakeAttribute] stays in clear
+  /// whatever this says). When it returns false the answer leaves as the
+  /// handler wrote it, `data` in clear, also to a client without a
+  /// session. Requests are decrypted and checked as on any other route
+  /// either way: the body is opened with the session's `rx` key, a replay
+  /// or a body that does not open is `406`, and a body from a client
+  /// without a key is `409`.
+  ///
+  /// [Teobiefy.routeIs] matches the route name as Laravel's
+  /// `$request->routeIs()` does. An allowlist of the routes that encrypt,
+  /// as the Laravel application keeps it:
+  ///
+  /// ```dart
+  /// TeobiefyMiddleware(
+  ///   encryptResponse: (request) =>
+  ///       Teobiefy.routeIs(request, const ['posts.show', 'comments.*']),
+  /// )
+  /// ```
+  ///
+  /// leaves every other route in clear, a route without a name or added
+  /// later included; a denylist of the routes that answer in clear,
+  /// `!Teobiefy.routeIs(request, const ['posts.index'])`, keeps them
+  /// encrypted. Decide on the route (its name, or its template
+  /// `request.route?.path`), not on `request.path`: `/api/posts/7/` and
+  /// `/api//posts/7` reach the route of `/api/posts/7` too. An exception
+  /// thrown here reaches the exception handler like one from the handler,
+  /// so the answer is an error, not clear data.
+  final bool Function(Request request)? encryptResponse;
+
+  /// Equal when [encryptResponse] is the same function (or both are null),
+  /// so a route runs equal instances once and `withoutMiddleware` names
+  /// them, `const TeobiefyMiddleware()` the `teobiefy` alias without one.
+  @override
+  bool operator ==(Object other) =>
+      other is TeobiefyMiddleware && other.encryptResponse == encryptResponse;
+
+  @override
+  int get hashCode => Object.hash(TeobiefyMiddleware, encryptResponse);
 
   @override
   Future<Response> handle(Request request, Next next) async {
@@ -119,6 +168,10 @@ final class TeobiefyMiddleware implements Middleware {
       // The client has no key before its handshake.
       return response;
     }
+    if (encryptResponse case final encrypts? when !encrypts(request)) {
+      // The application chose this route's answer to stay in clear.
+      return response;
+    }
     return _encrypt(response, () => keyFor((keys) => keys.tx), service);
   }
 
@@ -152,8 +205,11 @@ final class TeobiefyMiddleware implements Middleware {
       return Teobiefy.sessionKeyRequired();
     }
     final v2 = service.config.payloadV2;
-    final framed = TeobiefyCrypto.zstdFrame(
+    final framed = await teobiefyZstdEncode(
+      service,
+      service.zstdEncoder,
       utf8.encode(jsonEncode(json['data'])),
+      fallback: teobiefyBuiltInFrame(stored: service.config.zstdStored),
     );
     final message = v2 ? framed : utf8.encode(base64.encode(framed));
     final nonce = TeobiefyCrypto.nonce();

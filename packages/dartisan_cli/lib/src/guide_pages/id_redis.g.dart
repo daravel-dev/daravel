@@ -2,17 +2,17 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/redis.md`.
-const String pageIdRedis = r'''<!-- source: redis.md sha256:e37bc649b7dd -->
+const String pageIdRedis = r'''<!-- source: redis.md sha256:37ffbbdb8349 -->
 # Redis
 
-Di satu server, Daravel tidak membutuhkan Redis: isolate coordinator
-menyimpan cache, lock, dan rate limit untuk semua worker isolate di memori,
-dan queue database bersifat ACID. `daravel_redis` ditujukan untuk beberapa
+Di satu server, Daravel tidak membutuhkan Redis: coordinator, di main
+isolate, menyimpan cache store `process`, lock-nya, dan rate limit untuk
+semua worker isolate di memori, dan queue database bersifat ACID. `daravel_redis` ditujukan untuk beberapa
 server, saat state itu harus dibagi dan database menjadi bottleneck.
 
 | Setup Anda | Pakai |
 | :-- | :-- |
-| Satu VPS atau satu container | Default-nya (`CACHE_STORE=process`, queue database). Jangan tambahkan Redis |
+| Satu VPS atau satu container | `CACHE_STORE=process` dan queue database. Jangan tambahkan Redis |
 | Beberapa server, trafik kecil, sudah ada PostgreSQL atau MySQL | `CACHE_STORE=database`, queue database, `REVERB_SCALING_ENABLED` lewat database. Tetap tanpa Redis |
 | Beberapa server dengan latensi ketat, rate limit yang ketat, banyak job atau WebSocket lintas server, atau aplikasi Laravel yang sudah memakai Redis | `daravel_redis` |
 
@@ -160,7 +160,7 @@ tidak dibaca keluar lebih dulu.
 ## Cache tags
 
 ```dart
-await Cache.tags(['people', 'artists']).put('John', john, ttl: const Duration(hours: 1));
+await Cache.tags(['people', 'artists']).put('John', john, ttl: 60.minutes);
 await Cache.tags(['people']).flush();
 ```
 
@@ -208,8 +208,10 @@ masing-masing algoritma.
 ## Event yang bisa dilanjutkan
 
 ```dart
-router.get('/orders/events', (request) =>
-    Response.sse(Redis.events('orders').since(request)));
+router.get(
+  '/orders/events',
+  (request) => Response.sse(Redis.events('orders').since(request)),
+);
 
 await Redis.events('orders').publish({'id': 7}, event: 'created');
 ```
@@ -224,7 +226,7 @@ berbagi satu koneksi `XREAD BLOCK`.
 ## Facade `Redis`
 
 ```dart
-await Redis.set('greeting', 'halo', ttl: const Duration(minutes: 5));
+await Redis.set('greeting', 'halo', ttl: 5.minutes);
 final greeting = await Redis.get('greeting');
 await Redis.command(['HSET', 'user:7', 'name', 'Ana']);
 final [name, ttl] = await Redis.connection().pipeline([
@@ -236,7 +238,9 @@ final script = RedisScript("return redis.call('INCRBY', KEYS[1], ARGV[1])");
 await Redis.eval(script, keys: ['visits'], args: [1]);
 
 await Redis.publish('orders', '{"id":7}');
-Redis.subscribe(['orders']).messages.listen((message) { /* ... */ });
+Redis.subscribe(['orders']).messages.listen((message) {
+  // ...
+});
 ```
 
 `publish(..., sharded: true)` dan `subscribe([...], sharded: true)` memakai
@@ -246,13 +250,14 @@ Channel ber-shard harus berbagi hash slot (`{orders}:created`,
 `{orders}:paid`).
 
 ```dart
-// Paling banyak 10 per menit, dihitung bersama Redis::throttle('reports') dari Laravel
-await Redis.throttle('reports').allow(10).every(const Duration(minutes: 1))
-    .then(() => sendReport(), (error) => releaseLater());
+// Paling banyak 10 per menit, satu hitungan dengan Redis::throttle Laravel
+await Redis.throttle('reports')
+    .allow(10)
+    .every(60.seconds)
+    .then(sendReport, (_) => releaseLater());
 
 // Paling banyak 3 sekaligus (Redis::funnel dari Laravel)
-await Redis.funnel('imports').limit(3).block(const Duration(seconds: 5))
-    .then(() => runImport());
+await Redis.funnel('imports').limit(3).block(5.seconds).then(runImport);
 ```
 
 `throttle` dan `funnel` memakai skrip dan key dari Laravel (dengan
@@ -274,8 +279,17 @@ memblok tanpa batas (`0`):
 ```dart
 // Waits up to 2 s for new entries, although the command timeout is 1 s.
 final entries = await Redis.command([
-  'XREADGROUP', 'GROUP', 'workers', 'w1', 'COUNT', 100,
-  'BLOCK', 2000, 'STREAMS', 'answers', '>',
+  'XREADGROUP',
+  'GROUP',
+  'workers',
+  'w1',
+  'COUNT',
+  100,
+  'BLOCK',
+  2000,
+  'STREAMS',
+  'answers',
+  '>',
 ]);
 ```
 
@@ -284,6 +298,7 @@ final entries = await Redis.command([
 ```dart
 // bootstrap/commands.dart
 import 'package:daravel_redis/commands.dart';
+import 'package:dartisan_cli/dartisan_cli.dart';
 
 final List<CommandFactory> commands = [...redisCommands];
 ```

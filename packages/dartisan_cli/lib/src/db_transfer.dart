@@ -151,6 +151,21 @@ final class DatabaseTransfer {
           '$table: ${dropped.join(', ')} not in the target; not copied',
         );
       }
+      // A plain source column whose target column is generated: the
+      // target computes it, and the source's values are not copied.
+      final generated = {
+        for (final c in columns[table]!)
+          if (c.generation != null) c.name,
+      };
+      final computed = [
+        for (final c in sourceColumns[table]!)
+          if (c.generation == null && generated.contains(c.name)) c.name,
+      ];
+      if (computed.isNotEmpty) {
+        report.notes.add(
+          '$table: ${computed.join(', ')} generated in the target; not copied',
+        );
+      }
     }
     if (!truncate) {
       final filled = [
@@ -220,7 +235,12 @@ final class DatabaseTransfer {
     List<ColumnInfo> to,
     SqlDialect dialect,
   ) async {
-    final types = {for (final c in to) c.name: c.type};
+    // The target computes its generated columns and refuses a value for
+    // them; a generated source column is read like any other.
+    final types = {
+      for (final c in to)
+        if (c.generation == null) c.name: c.type,
+    };
     final shared = [
       for (final c in from)
         if (types.containsKey(c.name)) c,
