@@ -525,8 +525,9 @@ listed types, where Laravel reads the distinct types from the table.
   needs that form, or it runs again for its own write. As in Laravel, the
   database raises the column itself (`hits = hits + 1`), so a value an
   `updating` observer sets for it is not what is written (give it in
-  `extra` to write it), and a `NULL` column stays `NULL`. Incrementing the
-  primary key throws.
+  `extra` to write it), a `NULL` column stays `NULL`, and the values of
+  `extra` stay dirty after the write. Incrementing the primary key
+  throws.
 
 ## Laravel equivalents
 

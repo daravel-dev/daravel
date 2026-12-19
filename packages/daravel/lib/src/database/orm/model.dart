@@ -625,26 +625,28 @@ abstract base class Model implements JsonSerializable, Responsable {
   /// Atomically increments [column] in the database and locally.
   ///
   /// On a model that [exists], as Laravel's `increment()`: the model takes
-  /// the new value of [column] (through its cast and mutator) and [extra]
-  /// first, then `updating` fires (`false` cancels the write: this returns
-  /// 0 and the model keeps the values unsaved), `updated_at` is set as
-  /// [save] sets it, and the row the model was read as or last saved as is
-  /// updated by that key, without global scopes. The database raises
-  /// [column] itself (`hits = hits + 1`); a value [extra] gives for
-  /// [column] is written instead, as in the query builder. `updated` fires
-  /// next, with [getChanges] naming the columns that changed and those
-  /// columns still dirty, as in Laravel; then [column], [extra] and
-  /// `updated_at` are marked saved with the values the model holds then.
-  /// `saving` and `saved` do not fire; [withoutEvents] runs it without
-  /// events. As in Laravel, a column the database holds as `NULL` stays
-  /// `NULL` (`NULL + 1`), while the model holds the amount.
+  /// the new value of [column] and [extra] first, then `updating` fires
+  /// (`false` cancels the write: this returns 0 and the model keeps the
+  /// values unsaved), and the row the model was read as or last saved as
+  /// is updated by that key, without global scopes. The database raises
+  /// [column] itself (`hits = hits + 1`): a value an `updating` observer
+  /// sets for [column] is not written, a `NULL` column stays `NULL`, and a
+  /// value [extra] gives for [column] is written instead, as in the query
+  /// builder. `updated` fires next, with [column] still dirty; then
+  /// [column] is marked saved with the value the model holds then, as
+  /// Laravel's `syncOriginalAttribute`. [extra] stays dirty, as in
+  /// Laravel. `saving` and `saved` do not fire; [withoutEvents] runs it
+  /// without events.
   ///
-  /// Other unsaved changes stay unsaved. When nothing matched the key (the
-  /// row is gone), nothing is marked saved and `updated` does not fire. When the write or an observer
-  /// throws, the model's saved state is as it was before the call; only an
-  /// `updated` observer's failure leaves the new values, unsaved. Raising
-  /// the primary key throws an [ArgumentError]: the model could not tell
-  /// which row it is.
+  /// Beyond Laravel: `updated_at` is set on the model as [save] sets it
+  /// (unless [extra] or an `updating` observer gives one) and marked saved
+  /// with [column]; [getChanges] names only the columns this call wrote
+  /// that changed, not other unsaved changes; when the write or an
+  /// observer throws, the model's attributes (for a failed write or
+  /// `updating`) and its saved state are put back; and raising the primary
+  /// key throws an [ArgumentError]. [column] must read as a number. A model
+  /// increments one call at a time: two concurrent calls on one instance
+  /// can put back each other's values.
   ///
   /// On a model that does not exist, [column] and [extra] are written by
   /// its current key and the model takes them, without events.
@@ -658,7 +660,8 @@ abstract base class Model implements JsonSerializable, Responsable {
     }
     final definition = modelDefinition;
     final primaryKey = definition.primaryKey;
-    if (column == primaryKey) {
+    // Column names are compared without case in SQL.
+    if (column.toLowerCase() == primaryKey.toLowerCase()) {
       throw ArgumentError.value(
         column,
         'column',
@@ -666,6 +669,8 @@ abstract base class Model implements JsonSerializable, Responsable {
             'row it is',
       );
     }
+    // What the caller gave, before an observer can change the map.
+    final given = Map<String, Object?>.of(extra);
     // The row as it was read or last saved, as Laravel's
     // getKeyForSaveQuery: neither [extra], an observer nor an unsaved
     // change of the key moves the write to another row.
@@ -681,28 +686,30 @@ abstract base class Model implements JsonSerializable, Responsable {
       exists = true;
     }
 
-    final written = {column, ...extra.keys};
+    final written = {column, ...given.keys};
+    final saved = {column};
     final int affected;
     try {
       // Read before the map is made writable: a cast or accessor that
       // reads [attributes] must not see it change afterwards.
       setAttr(column, (getAttr<num?>(column) ?? 0) + amount);
-      extra.forEach(setAttr);
+      given.forEach(setAttr);
       if (!await _fire(ModelEvent.updating)) {
         return 0;
       }
-      if (definition.timestamps && !extra.containsKey(definition.updatedAt)) {
+      if (definition.timestamps && !given.containsKey(definition.updatedAt)) {
         if (!isDirty(definition.updatedAt)) {
           setAttr(definition.updatedAt, _now());
         }
         written.add(definition.updatedAt);
+        saved.add(definition.updatedAt);
       }
       affected = await _query().whereKey(key).builder.increment(
         column,
         amount,
         {
           for (final name in written)
-            if (name != column || extra.containsKey(column))
+            if (name != column || given.containsKey(column))
               name: _attributes[name],
         },
       );
@@ -712,16 +719,12 @@ abstract base class Model implements JsonSerializable, Responsable {
       restoreSaved();
       rethrow;
     }
-    if (affected == 0) {
-      // No row took the values: they stay unsaved.
-      return 0;
-    }
-    final dirty = getDirty();
-    _changes = {
-      for (final name in written)
-        if (dirty.containsKey(name)) name: dirty[name],
-    };
     try {
+      final dirty = getDirty();
+      _changes = {
+        for (final name in written)
+          if (dirty.containsKey(name)) name: dirty[name],
+      };
       await _fire(ModelEvent.updated);
     } on Object {
       restoreSaved();
@@ -731,7 +734,7 @@ abstract base class Model implements JsonSerializable, Responsable {
     // quiet increment an `updated` observer ran is kept.
     _original = {
       ..._original,
-      for (final name in written) name: _attributes[name],
+      for (final name in saved) name: _attributes[name],
     };
     return affected;
   }
