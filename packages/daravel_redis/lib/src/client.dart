@@ -980,7 +980,9 @@ final class RedisClusterClient extends RedisClient {
     for (final subscription in [..._subscriptions]) {
       await subscription.cancel();
     }
-    for (final node in _nodes.values) {
+    // A copy: a slot map read that ends meanwhile drops nodes from _nodes
+    // (and closes them); no node is added once closed (_node).
+    for (final node in [..._nodes.values]) {
       await node.close();
     }
     _nodes.clear();
