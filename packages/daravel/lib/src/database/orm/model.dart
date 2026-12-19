@@ -423,13 +423,16 @@ abstract base class Model implements JsonSerializable, Responsable {
 
   Map<String, Object?> _changes = const {};
 
-  /// Attributes changed by the last `save()`.
+  /// Attributes changed by the last `save()`, `increment()` or
+  /// `decrement()`.
   bool wasChanged([String? key]) =>
       key == null ? _changes.isNotEmpty : _changes.containsKey(key);
 
-  /// The attributes the last `save()` wrote (Laravel's `getChanges()`):
-  /// what an `updated` or `created` observer sees changed, since by then
-  /// [original] already matches [attributes].
+  /// The attributes the last `save()`, `increment()` or `decrement()`
+  /// wrote (Laravel's `getChanges()`): what an `updated` or `created`
+  /// observer sees changed. After `save()` [original] already matches
+  /// [attributes] when they run; after an increment it still holds the
+  /// values from before, as in Laravel.
   Map<String, Object?> getChanges() => Map.unmodifiable(_changes);
 
   /// Marks the current attributes as the persisted state.
@@ -748,6 +751,9 @@ abstract base class Model implements JsonSerializable, Responsable {
       restoreSaved();
       rethrow;
     }
+    // The updated_at saved before `updated`: a quiet write an observer
+    // runs saves its own value object, which then stands.
+    final savedStamp = _original[definition.updatedAt];
     try {
       final dirty = getDirty();
       _changes = {
@@ -765,7 +771,8 @@ abstract base class Model implements JsonSerializable, Responsable {
     _original = {
       ..._original,
       column: _attributes[column],
-      if (stamped) definition.updatedAt: stamp,
+      if (stamped && identical(_original[definition.updatedAt], savedStamp))
+        definition.updatedAt: stamp,
     };
     return affected;
   }

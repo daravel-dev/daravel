@@ -515,8 +515,8 @@ void main() {
     expect(model.attributes.containsKey('ratio'), isFalse);
     await model.increment('ratio');
     expect((await stored(model))['ratio'], 3.0);
-    expect(model.attributes['ratio'], 1);
-    expect(model.original['ratio'], 1);
+    expect(model.attributes['ratio'], isA<int>().having((v) => v, 'value', 1));
+    expect(model.original['ratio'], isA<int>().having((v) => v, 'value', 1));
   });
 
   test('with timestamps off, a column named updated_at is raised by the '
@@ -544,7 +544,7 @@ void main() {
     await held.increment('ratio');
     // NULL + 1 is NULL in the database, as in Laravel; the model holds 1.
     expect((await stored(held))['ratio'], isNull);
-    expect(held.attributes['ratio'], 1);
+    expect(held.attributes['ratio'], isA<int>().having((v) => v, 'value', 1));
     await db.table('counters').where('id', held.key).update({'ratio': 2.5});
     final half = (await counters().whereKey(held.key).first())!;
     await half.increment('ratio', 1);
@@ -593,6 +593,44 @@ void main() {
     expect(model.getAttr<int>('hits'), 5);
     expect(model.original['hits'], 5);
     expect(model.isDirty(), isFalse);
+  });
+
+  test('a newer updated_at a quiet nested increment saved stands', () async {
+    Clock.fake(DateTime.utc(2026, 1, 2, 3, 4, 5));
+    addTearDown(Clock.restore);
+    final model = await counter();
+    var once = true;
+    CounterObserver.onUpdatedAsync = (m) async {
+      if (once) {
+        once = false;
+        Clock.travel(const Duration(hours: 1));
+        await m.withoutEvents(() => m.increment('hits'));
+      }
+    };
+    await model.increment('hits');
+    expect(
+      '${(await stored(model))['updated_at']}',
+      startsWith('2026-01-02 04:04:05'),
+    );
+    expect(model.isDirty(), isFalse);
+    expect(
+      '${model.original['updated_at']}',
+      startsWith('2026-01-02 04:04:05'),
+    );
+  });
+
+  test('an updating observer that deletes and throws leaves the model '
+      'existing, without reinserting it', () async {
+    final model = await counter();
+    CounterObserver.onUpdatingAsync = (m) async {
+      await m.withoutEvents(m.delete);
+      throw StateError('observer');
+    };
+    await expectLater(
+      db.transaction(() => model.increment('hits')),
+      throwsStateError,
+    );
+    expect(model.exists, isTrue);
   });
 
   test('an updated observer that throws in a transaction leaves the '
