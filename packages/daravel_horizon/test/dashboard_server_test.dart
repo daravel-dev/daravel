@@ -246,6 +246,9 @@ Application productionAppWithKey() =>
         .withEnv({
           'APP_ENV': 'production',
           'APP_KEY': 'base64:${base64Encode(List<int>.filled(32, 7))}',
+          // Empty means the default, whatever the shell running the test sets.
+          'HTTP_MAX_QUEUE_DELAY': '',
+          'HTTP_MAX_CONCURRENCY': '',
           'DB_DATABASE': ':memory:',
           'QUEUE_CONNECTION': 'memory',
         })

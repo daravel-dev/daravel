@@ -4,7 +4,7 @@
 
 ### Upgrade notes
 
-- The dashboard server of `dartisan horizon --dashboard` now takes its request limits and timeouts from the environment, with the defaults of `serve`: it runs its handlers with `HTTP_MAX_CONCURRENCY=auto` in every environment and, under `APP_ENV=production`, sheds load past a 500 ms queue delay (`HTTP_MAX_QUEUE_DELAY`), unless the environment says otherwise (its shedding reacts to event-loop lag; database pool waits feed only the `serve` server), and a value `serve` refuses (a negative `HTTP_MAX_HEADERS`, say) stops the command before its supervisors start (#807).
+- The dashboard server of `dartisan horizon --dashboard` now takes its request limits and timeouts from the environment, with the defaults of `serve`: it runs its handlers with `HTTP_MAX_CONCURRENCY=auto` in every environment and, under `APP_ENV=production`, sheds load past a 500 ms queue delay (`HTTP_MAX_QUEUE_DELAY`), unless the environment says otherwise (its queue delay counts event-loop lag and the line `HTTP_MAX_CONCURRENCY` keeps; the waits for a pooled database connection that queries measure are reported only to the `serve` server), and a value `serve` refuses (a negative `HTTP_MAX_HEADERS`, say) stops the command before its supervisors start (#807).
 
 ### Fixed
 
