@@ -130,9 +130,10 @@ jobs:
 
       # api/<package>.txt lists each package's public API, so that a pull
       # request shows what it changes there (tool/api/surface.dart). Report
-      # only for now: this step becomes blocking (no continue-on-error)
-      # after 1.30.0 final. Once, on Linux with the stable SDK, the SDK the
-      # files are written with.
+      # only for now: a stale file is a warning annotation and its diff is
+      # in the step summary; this step becomes blocking (no
+      # continue-on-error) after 1.30.0 final. Once, on Linux with the
+      # stable SDK, the SDK the files are written with.
       - name: API surface (report only)
         if: runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable'
         continue-on-error: true

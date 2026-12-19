@@ -1,7 +1,9 @@
 // Checks tool/api/model.dart on a small package written to a temporary
 // directory: the lines it gives for class modifiers, sealed subtypes,
-// enums, typedefs, extensions, parameters and their defaults, and what it
-// leaves out (`@internal`, `@visibleForTesting`, private names).
+// enums, typedefs, extensions, extension types, constructors, parameters
+// and their defaults, supertypes it does not export, and what it leaves
+// out (`@internal`, `@visibleForTesting`, private names); and the problems
+// surfaceProblems finds in a list of lines.
 //
 //   dart run tool/api/surface_selftest.dart
 //
@@ -13,9 +15,12 @@ import 'dart:io';
 import 'package:analyzer/dart/analysis/analysis_context_collection.dart';
 
 import 'model.dart';
+import 'surface.dart' as surface;
 
-const _library = '''
+const _library = r"""
 import 'package:meta/meta.dart';
+
+import 'unexported.dart';
 
 sealed class Shape {}
 
@@ -51,6 +56,19 @@ void configure(int retries, {String name = 'x', required bool verbose, int? limi
 
 const int kLimit = 3;
 
+int get level => 0;
+
+set level(int value) {}
+
+void wrap({
+  String separator = '''
+''',
+  List<int> sizes = const [
+    1,
+    2,
+  ],
+}) {}
+
 mixin _Helpers {
   int get count => 0;
 
@@ -58,6 +76,56 @@ mixin _Helpers {
 }
 
 class Pool with _Helpers {}
+
+class Result {
+  Result.ok(this.code);
+
+  final int code;
+
+  bool get ok => code == 0;
+}
+
+class Rule {
+  bool passes(Object? value) => true;
+}
+
+abstract class _PatternRule extends Rule {
+  String get pattern;
+
+  int get flags => 0;
+}
+
+final class AlphaRule extends _PatternRule {
+  @override
+  String get pattern => '[a-z]';
+}
+
+abstract interface class _Marker implements Rule {}
+
+class Tagged implements _Marker {
+  @override
+  bool passes(Object? value) => false;
+}
+
+abstract class _Box<T> {
+  T? value;
+}
+
+class IntBox extends _Box<int> {}
+
+class Table with Columns implements Selects {
+  @override
+  List<String> select(String sql) => [];
+
+  @override
+  int compareTo(Object other) => 0;
+}
+
+extension type const Id(int value) {}
+
+extension type Token._(String _raw) implements Object {
+  factory Token.parse(String text) => Token._(text);
+}
 
 @internal
 class Hidden {}
@@ -69,6 +137,10 @@ class Shared {
   static late String label;
 
   void open([int times = 1]) {}
+
+  void handle(covariant Shape shape) {}
+
+  T pick<T extends Object>(T value, {int? index}) => value;
 
   @internal
   void secret() {}
@@ -82,6 +154,17 @@ class Shared {
 
   @Deprecated('Use open')
   void start() {}
+}
+""";
+
+/// Public declarations of the fixture that no top-level library exports.
+const _unexported = '''
+mixin Columns {
+  int get columnCount => 0;
+}
+
+abstract interface class Selects implements Comparable<Object> {
+  List<String> select(String sql);
 }
 ''';
 
@@ -116,50 +199,142 @@ Future<void> main() async {
       'a sealed subtype by its supertype',
       'type Circle final class extends Shape',
     );
-    has(
-      'constructor with a field parameter',
-      'member Circle.new constructor (double radius)',
-    );
+    has('constructor', 'ctor Circle.new generative');
+    has('constructor parameter', 'ctor Circle.new(0) required double');
     has('final field', 'member Circle.radius field final double');
     has(
       'abstract base class with an interface',
       'type Base abstract base class implements Comparable<Base>',
     );
-    has('const constructor', 'member Base.new const constructor ()');
+    has('const constructor', 'ctor Base.new const generative');
     has('abstract interface class', 'type Port abstract interface class');
-    has(
-      'abstract method',
-      'member Port.close abstract method () -> Future<void>',
-    );
+    has('abstract method', 'member Port.close abstract method -> Future<void>');
     has('mixin class', 'type Both mixin class');
     has('base mixin with its on-type', 'type Logs base mixin on Base');
-    has('mixin method', 'member Logs.log method (String message) -> void');
+    has('mixin method', 'member Logs.log method -> void');
+    has('mixin method parameter', 'member Logs.log(0) required String');
     has('enum', 'type Color enum');
     has('enum value', 'member Color.red value');
     has('second enum value', 'member Color.green value');
     has('typedef and its target', 'type Handler typedef void Function(String)');
     has('extension on-type', 'type StringX extension on String');
     has('extension getter', 'member StringX.doubled getter -> int');
+
+    // Parameters: one line each, positional ones by index (their names are
+    // not part of the API), named ones by name.
+    has('a function', 'top configure function -> void');
+    has('a positional parameter', 'top configure(0) required int');
     has(
-      'optional and required named parameters',
-      "top configure function (int retries, {String name = 'x', "
-          'required bool verbose, int? limit}) -> void',
+      'an optional named parameter with a default',
+      "top configure(name:) optional String = 'x'",
     );
+    has('a required named parameter', 'top configure(verbose:) required bool');
+    has('an optional named parameter', 'top configure(limit:) optional int?');
+    check(
+      'a positional parameter name is left out',
+      lines.where((l) => l.contains('retries')).toList(),
+      <String>[],
+    );
+    has('optional positional default', 'member Shared.open method -> void');
+    has(
+      'optional positional parameter',
+      'member Shared.open(0) optional int = 1',
+    );
+    has(
+      'covariant parameter',
+      'member Shared.handle(0) required covariant Shape',
+    );
+    has('generic method', 'member Shared.pick method <T extends Object> -> T');
+    has('generic method parameter', 'member Shared.pick(0) required T');
+    has(
+      'generic method named parameter',
+      'member Shared.pick(index:) optional int?',
+    );
+    has('operator', 'member Shared.== operator -> bool');
+    has('operator parameter', 'member Shared.==(0) required Object');
+
+    // Defaults that span lines are one line: the analyzer gives a
+    // collection literal on one line, and a line break inside a string
+    // becomes a space.
+    has(
+      'a multi-line string default is one line',
+      "top wrap(separator:) optional String = ''' '''",
+    );
+    has(
+      'a multi-line list default is one line',
+      'top wrap(sizes:) optional List<int> = const [1, 2]',
+    );
+
     has('top-level constant', 'top kLimit const int');
+    has('top-level getter', 'top level getter -> int');
+    has('top-level setter beside a getter', 'top level= setter int');
+    has('an exported setter', 'lib a.dart level=');
     has('experimental tag', 'type Fresh class [experimental]');
-    has('deprecated tag', 'member Shared.start method () -> void [deprecated]');
+    has('deprecated tag', 'member Shared.start method -> void [deprecated]');
     has('static late field', 'member Shared.label field static late String');
-    has(
-      'optional positional default',
-      'member Shared.open method ([int times = 1]) -> void',
-    );
-    has('operator', 'member Shared.== operator (Object other) -> bool');
-    has('a class with a private mixin', 'type Pool class with _Helpers');
+
+    // A named constructor and a member of the same name.
+    has('a named constructor', 'ctor Result.ok generative');
+    has('its parameter', 'ctor Result.ok(0) required int');
+    has('a getter named like it', 'member Result.ok getter -> bool');
+
+    // Supertypes this package does not export are left out of the type
+    // line, replaced by their own public supertypes, and their members are
+    // listed under the type.
+    has('a class with a private mixin', 'type Pool class');
     has('a getter of a private mixin', 'member Pool.count getter -> int');
     has(
       'a field of a private mixin',
       'member Pool.tag field late final String',
     );
+    has(
+      'a public supertype behind a private superclass',
+      'type AlphaRule final class extends Rule',
+    );
+    has(
+      'a getter of a private superclass',
+      'member AlphaRule.flags getter -> int',
+    );
+    has(
+      'a public interface behind a private one',
+      'type Tagged class implements Rule',
+    );
+    has('a generic private superclass', 'type IntBox class');
+    has(
+      'a field of a generic private superclass',
+      'member IntBox.value field var int?',
+    );
+    has(
+      'public supertypes that are not exported',
+      'type Table class implements Comparable<Object>',
+    );
+    has(
+      'a getter of a public mixin that is not exported',
+      'member Table.columnCount getter -> int',
+    );
+    check(
+      'a type that is not exported is not named',
+      lines
+          .where((l) => l.contains('Columns') || l.contains('Selects'))
+          .toList(),
+      <String>[],
+    );
+
+    // Extension types: the representation type, not its name.
+    has('extension type', 'type Id extension type (int)');
+    has('its primary constructor', 'ctor Id.new const generative');
+    has('its representation parameter', 'ctor Id.new(0) required int');
+    has('its representation field', 'member Id.value field final int');
+    has(
+      'extension type with a private representation',
+      'type Token extension type (String) implements Object',
+    );
+    has('extension type factory', 'ctor Token.parse factory');
+    has(
+      'extension type factory parameter',
+      'ctor Token.parse(0) required String',
+    );
+
     has('a name of another package', 'lib b.dart immutable (from meta)');
     check(
       'a name of another package is not declared here',
@@ -174,12 +349,13 @@ Future<void> main() async {
                 l.contains('Hidden') ||
                 l.contains('secret') ||
                 l.contains('probe') ||
-                l.contains('_private'),
+                l.contains('_'),
           )
           .toList(),
       <String>[],
     );
     check('lines are sorted', [...lines]..sort(), lines);
+    check('the fixture has no problem', surfaceProblems(lines), <String>[]);
 
     // A changed default value is one line out, one line in.
     final impl = File('$package/lib/src/impl.dart');
@@ -190,14 +366,101 @@ Future<void> main() async {
       'a changed default value is a change',
       surfaceDiff(lines, await _surface(package)),
       [
-        '- member Shared.open method ([int times = 1]) -> void',
-        '+ member Shared.open method ([int times = 2]) -> void',
+        '- member Shared.open(0) optional int = 1',
+        '+ member Shared.open(0) optional int = 2',
       ],
     );
     check('no change, no diff', surfaceDiff(lines, lines), <String>[]);
+
+    // --check in a repository whose api/ file is stale, on GitHub Actions:
+    // a warning annotation and the diff in the step summary.
+    final repo = '${temp.path}/repo';
+    _writeFixture('$repo/packages');
+    final log = StringBuffer();
+    check(
+      '--write',
+      await surface.surfaceCommand(
+        ['--write'],
+        root: repo,
+        out: log,
+        err: log,
+        environment: const {},
+      ),
+      0,
+    );
+    final written = File('$repo/api/fixture.txt');
+    final removed = 'top kLimit const int';
+    written.writeAsStringSync(
+      written.readAsStringSync().replaceFirst('$removed\n', ''),
+    );
+    final summary = File('${temp.path}/summary.md');
+    final out = StringBuffer();
+    check(
+      '--check of a stale file',
+      await surface.surfaceCommand(
+        ['--check'],
+        root: repo,
+        out: out,
+        err: log,
+        environment: {
+          'GITHUB_ACTIONS': 'true',
+          'GITHUB_STEP_SUMMARY': summary.path,
+        },
+      ),
+      1,
+    );
+    check(
+      'a warning annotation',
+      '$out'.startsWith(
+        '::warning file=api/fixture.txt,title=API surface::'
+        'api/fixture.txt differs (1 line(s))',
+      ),
+      true,
+    );
+    final markdown = summary.existsSync() ? summary.readAsStringSync() : '';
+    check(
+      'the step summary has the diff',
+      markdown.contains('````diff\n+ $removed\n'),
+      true,
+    );
   } finally {
     temp.deleteSync(recursive: true);
   }
+
+  // What surfaceProblems refuses.
+  check(
+    'two facts with one key',
+    surfaceProblems(['member A.x field final int', 'member A.x getter -> int'])
+        .length,
+    1,
+  );
+  check(
+    'a constructor and a member of one name have two keys',
+    surfaceProblems(['ctor A.x generative', 'member A.x getter -> int']),
+    <String>[],
+  );
+  check(
+    'an invalid type',
+    surfaceProblems(['top f function -> InvalidType']).length,
+    1,
+  );
+  check(
+    'a line break inside a fact',
+    surfaceProblems(["top f(a:) optional String = 'a\nb'"]).length,
+    1,
+  );
+  check(
+    'a private name',
+    surfaceProblems(['type A class extends _B']).length,
+    1,
+  );
+  check(
+    'an underscore inside a string literal is not a private name',
+    surfaceProblems([
+      "top f(a:) optional List<String> = const ['_token', \"_method\"]",
+    ]),
+    <String>[],
+  );
 
   if (failures > 0) {
     stderr.writeln('$failures check(s) failed.');
@@ -218,10 +481,10 @@ Future<List<String>> _surface(String package) async {
 }
 
 /// Writes the package `fixture` under [root]: two top-level libraries
-/// (`a.dart` exports everything, `b.dart` `Shared` and meta's
-/// `immutable`), its source in
-/// `lib/src/impl.dart`, and a package config that finds `package:meta`
-/// where the workspace's does. Its path.
+/// (`a.dart` exports `lib/src/impl.dart`, `b.dart` `Shared` and meta's
+/// `immutable`), its source in `lib/src/impl.dart` and
+/// `lib/src/unexported.dart` (which no library exports), and a package
+/// config that finds `package:meta` where the workspace's does. Its path.
 String _writeFixture(String root) {
   final package = '$root/fixture';
   final workspace = jsonDecode(
@@ -264,5 +527,6 @@ String _writeFixture(String root) {
         "export 'src/impl.dart' show Shared;\n",
   );
   write('lib/src/impl.dart', _library);
+  write('lib/src/unexported.dart', _unexported);
   return package;
 }

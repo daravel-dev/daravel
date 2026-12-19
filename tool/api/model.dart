@@ -6,25 +6,45 @@ import 'package:analyzer/dart/element/element.dart';
 import 'package:analyzer/dart/element/type.dart';
 
 /// The public API of the package at [packageDir], one fact per line, sorted
-/// (`api/<package>.txt`, written and checked by tool/api/surface.dart):
+/// (`api/<package>.txt`, written and checked by tool/api/surface.dart).
+///
+/// Each line starts with a key that no other line of the package has
+/// ([surfaceKey]): a prefix and a qualified name. What follows the key is
+/// what the fact says:
 ///
 /// - `lib <library> <name>`: the top-level library `lib/<library>` exports
-///   `<name>`; ` (from <package>)` when it is declared in another package,
-///   whose own file lists it.
-/// - `type <name> <kind and modifiers> [extends|with|implements|on ...]`:
-///   a class, mixin, enum, extension, extension type or typedef of this
-///   package.
-/// - `member <type>.<name> <kind> ...`: a constructor, field, getter,
-///   setter, method, operator or enum value of a type. Members a public type
-///   gets from a private supertype of the package are listed under it.
-/// - `top <name> <kind> ...`: a top-level function, variable, getter or
-///   setter.
+///   `<name>` (`<name>=` for a setter that is not a variable's), followed
+///   by `(from <package>)` when it is declared in another package, whose
+///   own file lists it. The key is the first three words.
+/// - `type <name> <kind and modifiers> [extends|with|on|implements ...]`:
+///   a class, mixin, enum, extension, extension type (with the type of its
+///   representation, not its name) or typedef of this package. A supertype
+///   the package does not export (a private one, or a public one no
+///   top-level library exports) is replaced by its own supertypes, up to
+///   types that are part of an API.
+/// - `ctor <type>.<name> [const] generative|factory`: a constructor;
+///   `<type>.new` for the unnamed one.
+/// - `member <type>.<name> [static] [abstract] <kind> ...`: a field
+///   (`field final int`), getter (`getter -> int`), setter (`<name>=` and
+///   `setter int`), method (`method <T> -> T`), operator or enum value
+///   (`value`) of a type. The members a type gets from a supertype the
+///   package does not export are listed under the type.
+/// - `top <name> <kind> ...`: a top-level function (`function -> void`),
+///   variable (`const int`), getter or setter (`top <name>= setter int`).
+/// - `<key>(<index>) ...` and `<key>(<name>:) ...`, sorted right after the
+///   line of the constructor, method, operator or function whose key is
+///   `<key>`: one of its parameters, `required` or `optional`, then
+///   `covariant`, its type and ` = <default>`. A positional parameter is
+///   known by its index from 0, since its name is not part of the API; a
+///   named parameter by its name. A line break inside a default value,
+///   with the spaces around it, becomes one space.
 ///
 /// A line ends in ` [deprecated]` and ` [experimental]` when the
 /// declaration has that annotation. Private names and declarations marked
 /// `@internal` or `@visibleForTesting` (package:meta) are left out.
-/// Inherited members of public supertypes are listed under the supertype,
-/// not repeated.
+/// Inherited members of exported supertypes are listed under the
+/// supertype, not repeated. Throws a [SurfaceException] when the lines have
+/// a problem ([surfaceProblems]).
 Future<List<String>> packageSurface(
   AnalysisContextCollection collection,
   String packageDir,
@@ -40,7 +60,7 @@ Future<List<String>> packageSurface(
       : <String>[];
   files.sort();
 
-  final surface = _Surface(name);
+  final libraries = <String, LibraryElement>{};
   for (final file in files) {
     final path = File.fromUri(root.resolve('lib/$file')).path;
     final result = await collection
@@ -53,10 +73,83 @@ Future<List<String>> packageSurface(
     if (result is! LibraryElementResult) {
       throw StateError('package:$name/$file: cannot read it ($result)');
     }
-    surface.addLibrary(file, result.element);
+    libraries[file] = result.element;
   }
-  return surface.lines.toList()..sort();
+  final surface = _Surface(name, libraries.values);
+  for (final MapEntry(key: file, value: library) in libraries.entries) {
+    surface.addLibrary(file, library);
+  }
+  final lines = surface.lines.toList()..sort();
+  final problems = surfaceProblems(lines);
+  if (problems.isNotEmpty) {
+    throw SurfaceException(name, problems);
+  }
+  return lines;
 }
+
+/// The API surface of [package] cannot be listed; [problems] says why.
+class SurfaceException implements Exception {
+  SurfaceException(this.package, this.problems);
+
+  final String package;
+  final List<String> problems;
+
+  @override
+  String toString() =>
+      'package:$package: the API surface cannot be listed:\n'
+      '${problems.map((p) => '  $p').join('\n')}';
+}
+
+/// The key of a [line] of the surface: its first three words for a `lib`
+/// line, its first two otherwise (`ctor Response.webSocket`,
+/// `member Request.queryInt(0)`).
+String surfaceKey(String line) {
+  final words = line.split(' ');
+  return words.take(words.first == 'lib' ? 3 : 2).join(' ');
+}
+
+/// What is wrong with the surface [lines]: two lines with one key, a line
+/// break inside a line, a type the analyzer could not resolve (no
+/// `dart pub get`, or an error in the source), or a private name outside a
+/// string literal. Empty when nothing is.
+List<String> surfaceProblems(List<String> lines) {
+  final problems = <String>[];
+  final byKey = <String, String>{};
+  for (final line in lines) {
+    final shown = line.replaceAll('\r', r'\r').replaceAll('\n', r'\n');
+    if (line.contains('\n') || line.contains('\r')) {
+      problems.add('a line break inside one fact: $shown');
+    }
+    if (line.contains('InvalidType') || line.contains('invalid_type')) {
+      problems.add(
+        'a type the analyzer could not resolve (run dart pub get, and '
+        'check that the package analyzes): $shown',
+      );
+    }
+    final private = _privateName.firstMatch(_withoutStrings(line));
+    if (private != null) {
+      problems.add('the private name ${private[1]}: $shown');
+    }
+    final key = surfaceKey(line);
+    final other = byKey[key];
+    if (other == null) {
+      byKey[key] = line;
+    } else {
+      problems.add('two facts with the key "$key": $other | $shown');
+    }
+  }
+  return problems;
+}
+
+final RegExp _privateName = RegExp(r'(?:^|[^A-Za-z0-9_$])(_[A-Za-z0-9_$]+)');
+
+final RegExp _stringLiteral = RegExp(
+  r"r?'(?:[^'\\]|\\.)*'"
+  r'|r?"(?:[^"\\]|\\.)*"',
+);
+
+/// [line] with the content of its string literals left out.
+String _withoutStrings(String line) => line.replaceAll(_stringLiteral, "''");
 
 /// The `name:` of the pubspec [file].
 String packageName(File file) {
@@ -90,7 +183,17 @@ List<String> surfaceDiff(List<String> before, List<String> after) {
 }
 
 class _Surface {
-  _Surface(this.package);
+  _Surface(this.package, Iterable<LibraryElement> libraries) {
+    for (final library in libraries) {
+      for (final element in library.exportNamespace.definedNames2.values) {
+        if (element.isPublic &&
+            !_hidden(element) &&
+            _foreignPackage(element) == null) {
+          _exported.add(element);
+        }
+      }
+    }
+  }
 
   final String package;
   final Set<String> lines = {};
@@ -98,15 +201,17 @@ class _Surface {
   /// The declarations listed so far, by their exported name.
   final Map<String, Element> _declared = {};
 
+  /// The declarations of this package that its top-level libraries export.
+  final Set<Element> _exported = {};
+
   void addLibrary(String file, LibraryElement library) {
     final names = library.exportNamespace.definedNames2;
     for (final MapEntry(key: name, value: element) in names.entries) {
       if (name.startsWith('_') || _hidden(element)) {
         continue;
       }
-      // The setter of a variable or of a getter is listed with it.
-      if (name.endsWith('=') &&
-          names.containsKey(name.substring(0, name.length - 1))) {
+      // The setter of a variable is listed with the variable.
+      if (element is SetterElement && element.isOriginVariable) {
         continue;
       }
       final from = _foreignPackage(element);
@@ -141,6 +246,12 @@ class _Surface {
     return uri.scheme == 'dart' ? 'dart:${uri.pathSegments.first}' : '$uri';
   }
 
+  /// Whether [element] is part of an API: exported by this package, or a
+  /// public declaration of another package or of the SDK.
+  bool _visible(Element element) =>
+      _exported.contains(element) ||
+      (element.isPublic && _foreignPackage(element) != null);
+
   void _declare(String name, Element element) {
     switch (element) {
       case InterfaceElement() || ExtensionElement() || TypeAliasElement():
@@ -149,9 +260,7 @@ class _Surface {
           _members(name, element);
         }
       case TopLevelFunctionElement():
-        lines.add(
-          _tagged('top $name function ${_signature(element)}', element),
-        );
+        _withParameters('top $name', 'function ${_shape(element)}', element);
       case GetterElement(isOriginVariable: true, :final variable):
         lines.add(_tagged('top $name ${_variable(variable)}', variable));
       case GetterElement():
@@ -159,12 +268,7 @@ class _Surface {
           _tagged('top $name getter -> ${_type(element.returnType)}', element),
         );
       case SetterElement():
-        lines.add(
-          _tagged(
-            'top $name setter ${_parameters(element.formalParameters)}',
-            element,
-          ),
-        );
+        lines.add(_tagged('top $name setter ${_setterType(element)}', element));
       default:
         throw StateError(
           'package:$package exports $name, a ${element.kind.displayName} '
@@ -187,24 +291,21 @@ class _Surface {
         if (element.isSealed) 'sealed',
         if (element.isMixinClass) 'mixin',
         'class',
-        ..._supertypes(element),
+        ..._classSupertypes(element),
       ],
       MixinElement() => [
         if (element.isBase) 'base',
         'mixin',
-        if (element.superclassConstraints.any((t) => !t.isDartCoreObject))
-          'on ${_types(element.superclassConstraints)}',
-        if (element.interfaces.isNotEmpty)
-          'implements ${_types(element.interfaces)}',
+        ..._clauses(
+          on: _public(element.superclassConstraints),
+          implements: _public(element.interfaces),
+        ),
       ],
-      EnumElement() => ['enum', ..._supertypes(element)],
+      EnumElement() => ['enum', ..._classSupertypes(element)],
       ExtensionTypeElement() => [
         'extension type',
-        if (element.primaryConstructor.isConst) 'const',
-        '(${_type(element.representation.type)} '
-            '${element.representation.name})',
-        if (element.interfaces.isNotEmpty)
-          'implements ${_types(element.interfaces)}',
+        '(${_type(element.representation.type)})',
+        ..._clauses(implements: _public(element.interfaces, object: true)),
       ],
       ExtensionElement() => ['extension on ${_type(element.extendedType)}'],
       TypeAliasElement() => ['typedef ${_type(element.aliasedType)}'],
@@ -214,21 +315,85 @@ class _Surface {
         .trimLeft();
   }
 
-  List<String> _supertypes(InterfaceElement element) {
-    final superclass = element.supertype;
-    return [
-      if (superclass != null &&
-          !superclass.isDartCoreObject &&
-          !(element is EnumElement && superclass.isDartCoreEnum))
-        'extends ${_type(superclass)}',
-      if (element.mixins.isNotEmpty) 'with ${_types(element.mixins)}',
-      if (element.interfaces.isNotEmpty)
-        'implements ${_types(element.interfaces)}',
-    ];
+  /// The `extends`, `with` and `implements` clauses of a class or enum,
+  /// with each supertype this package does not export replaced by its own:
+  /// the first exported superclass up the chain, the exported mixins of the
+  /// superclasses passed over and of the class, in that order, and every
+  /// other supertype as an interface.
+  List<String> _classSupertypes(InterfaceElement element) {
+    final passedOver = <List<InterfaceType>>[];
+    final interfaces = <InterfaceType>[];
+    var superclass = element.supertype;
+    while (superclass != null &&
+        !superclass.isDartCoreObject &&
+        !_visible(superclass.element)) {
+      passedOver.add(superclass.mixins);
+      interfaces.addAll(superclass.interfaces);
+      superclass = superclass.superclass;
+    }
+    final mixins = <InterfaceType>[];
+    for (final level in [...passedOver.reversed, element.mixins]) {
+      for (final mixin in level) {
+        (_visible(mixin.element) ? mixins : interfaces).add(mixin);
+      }
+    }
+    interfaces.addAll(element.interfaces);
+    final extended =
+        superclass == null ||
+            superclass.isDartCoreObject ||
+            (element is EnumElement && superclass.isDartCoreEnum)
+        ? null
+        : superclass;
+    return _clauses(
+      extended: extended,
+      mixins: mixins,
+      implements: _public(
+        interfaces,
+        besides: [
+          ?extended,
+          ...mixins,
+          if (element is EnumElement) ?element.supertype,
+        ],
+      ),
+    );
   }
 
-  /// The members [owner] declares, and those it gets from private
-  /// supertypes of this package (`class A with _Helpers`).
+  /// [types] with each one this package does not export replaced by its
+  /// own supertypes (the `on` types of a mixin included), recursively;
+  /// without repeats, the types in [besides] and `Object` (kept with
+  /// [object], for an extension type that implements it).
+  List<InterfaceType> _public(
+    List<InterfaceType> types, {
+    List<InterfaceType> besides = const [],
+    bool object = false,
+  }) {
+    final seen = {for (final t in besides) _type(t)};
+    final result = <InterfaceType>[];
+    void add(InterfaceType type) {
+      if (type.isDartCoreObject && !object) {
+        return;
+      }
+      if (_visible(type.element)) {
+        if (seen.add(_type(type))) {
+          result.add(type);
+        }
+        return;
+      }
+      if (type.superclass case final superclass?) {
+        add(superclass);
+      }
+      type.superclassConstraints.forEach(add);
+      type.mixins.forEach(add);
+      type.interfaces.forEach(add);
+    }
+
+    types.forEach(add);
+    return result;
+  }
+
+  /// The constructors and members [owner] declares, and the members it
+  /// gets from supertypes this package does not export (`class A with
+  /// _Helpers`).
   void _members(String owner, InstanceElement element) {
     if (element is InterfaceElement && element is! EnumElement) {
       for (final constructor in element.constructors) {
@@ -237,16 +402,11 @@ class _Surface {
         }
         final kind = [
           if (constructor.isConst) 'const',
-          if (constructor.isFactory) 'factory',
-          'constructor',
+          constructor.isFactory ? 'factory' : 'generative',
         ].join(' ');
-        lines.add(
-          _tagged(
-            'member $owner.${constructor.name} $kind '
-            '${_parameters(constructor.formalParameters)}',
-            constructor,
-          ),
-        );
+        final key = 'ctor $owner.${constructor.name}';
+        lines.add(_tagged('$key $kind', constructor));
+        _parameterLines(key, constructor.formalParameters);
       }
     }
     for (final field in element.fields) {
@@ -276,7 +436,7 @@ class _Surface {
         final from = member.enclosingElement;
         if (from is InstanceElement &&
             from != element &&
-            from.isPrivate &&
+            !_visible(from) &&
             _foreignPackage(from) == null) {
           executables.add(member);
         }
@@ -287,8 +447,8 @@ class _Surface {
         continue;
       }
       if (member is PropertyAccessorElement && member.isOriginVariable) {
-        // A field of a private supertype, listed as a field here; the
-        // declared fields were listed above.
+        // A field of a supertype, listed as a field here; the declared
+        // fields were listed above.
         final variable = member.variable;
         if (member is GetterElement &&
             variable.enclosingElement != element &&
@@ -302,54 +462,61 @@ class _Surface {
         }
         continue;
       }
-      lines.add(_tagged('member $owner.${_member(member)}', member));
+      _member(owner, member);
     }
   }
 
-  /// `<name> <modifiers> <kind> <signature>` of a getter, setter or method.
-  String _member(ExecutableElement member) {
+  /// The line of a getter, setter, method or operator of [owner], and those
+  /// of the parameters of a method or operator.
+  void _member(String owner, ExecutableElement member) {
     final modifiers = [
       if (member.isStatic) 'static',
       if (member.isAbstract) 'abstract',
     ];
-    final String kind;
-    final String signature;
-    final String name;
     switch (member) {
       case GetterElement():
-        name = member.name!;
-        kind = 'getter';
-        signature = '-> ${_type(member.returnType)}';
+        final rest = [...modifiers, 'getter', '-> ${_type(member.returnType)}'];
+        lines.add(
+          _tagged('member $owner.${member.name} ${rest.join(' ')}', member),
+        );
       case SetterElement():
-        name = '${member.name}=';
-        kind = 'setter';
-        signature = _parameters(member.formalParameters);
+        final rest = [...modifiers, 'setter', _setterType(member)];
+        lines.add(
+          _tagged('member $owner.${member.name}= ${rest.join(' ')}', member),
+        );
       default:
-        name = member.name!;
-        kind = _isOperator(name) ? 'operator' : 'method';
-        signature = _signature(member);
+        final name = member.name!;
+        final kind = _isOperator(name) ? 'operator' : 'method';
+        _withParameters(
+          'member $owner.$name',
+          [...modifiers, kind, _shape(member)].join(' '),
+          member,
+        );
     }
-    return [name, ...modifiers, kind, signature].join(' ');
   }
 
-  /// `<type parameters>(<parameters>) -> <return type>`.
-  String _signature(ExecutableElement element) =>
-      '${_typeParameters(element.typeParameters)}'
-      '${_parameters(element.formalParameters)} -> '
-      '${_type(element.returnType)}';
+  /// `<key> <rest>` for [element], then a line for each of its parameters.
+  void _withParameters(String key, String rest, ExecutableElement element) {
+    lines.add(_tagged('$key $rest', element));
+    _parameterLines(key, element.formalParameters);
+  }
 
-  /// `const int`, `final T`, `late final T`, `late T` or `var T`, after
-  /// `static` for a static field.
-  String _variable(PropertyInducingElement variable) {
-    final kind = variable.isConst
-        ? 'const'
-        : variable.isLate
-        ? (variable.isFinal ? 'late final' : 'late')
-        : (variable.isFinal ? 'final' : 'var');
-    final static = variable is FieldElement && variable.isStatic
-        ? 'static '
-        : '';
-    return '$static$kind ${_type(variable.type)}';
+  /// `<key>(0) required int`, `<key>(name:) optional String = 'x'`: a line
+  /// for each of [parameters].
+  void _parameterLines(String key, List<FormalParameterElement> parameters) {
+    var index = 0;
+    for (final p in parameters) {
+      final id = p.isNamed ? '${p.name}:' : '${index++}';
+      final line = [
+        '$key($id)',
+        p.isRequiredPositional || p.isRequiredNamed ? 'required' : 'optional',
+        if (p.isCovariant) 'covariant',
+        _type(p.type),
+        if (p.hasDefaultValue && p.defaultValueCode != null)
+          '= ${_oneLine(p.defaultValueCode!)}',
+      ].join(' ');
+      lines.add(_tagged(line, p));
+    }
   }
 
   /// Whether [element] is part of the API: public and neither `@internal`
@@ -365,6 +532,20 @@ class _Surface {
     ].join(' ');
   }
 }
+
+/// `extends A with B, C on D implements E, F`, each clause when it has a
+/// type.
+List<String> _clauses({
+  InterfaceType? extended,
+  List<InterfaceType> mixins = const [],
+  List<InterfaceType> on = const [],
+  List<InterfaceType> implements = const [],
+}) => [
+  if (extended != null) 'extends ${_type(extended)}',
+  if (mixins.isNotEmpty) 'with ${_types(mixins)}',
+  if (on.isNotEmpty) 'on ${_types(on)}',
+  if (implements.isNotEmpty) 'implements ${_types(implements)}',
+];
 
 /// Whether [element] is marked `@internal` or `@visibleForTesting`.
 bool _hidden(Element element) {
@@ -389,31 +570,36 @@ String _typeParameters(List<TypeParameterElement> parameters) {
   }).join(', ')}>';
 }
 
-/// `(int a, [int b = 1], {required String c, String d = 'x'})`, in the
-/// order of the declaration.
-String _parameters(List<FormalParameterElement> parameters) {
-  final positional = <String>[];
-  final optional = <String>[];
-  final named = <String>[];
-  for (final p in parameters) {
-    final text = [
-      if (p.isCovariant) 'covariant',
-      if (p.isRequiredNamed) 'required',
-      _type(p.type),
-      if (p.name case final name? when name.isNotEmpty) name,
-      if (p.hasDefaultValue && p.defaultValueCode != null)
-        '= ${p.defaultValueCode}',
-    ].join(' ');
-    if (p.isNamed) {
-      named.add(text);
-    } else if (p.isOptionalPositional) {
-      optional.add(text);
-    } else {
-      positional.add(text);
-    }
-  }
-  return '(${[...positional, if (optional.isNotEmpty) '[${optional.join(', ')}]', if (named.isNotEmpty) '{${named.join(', ')}}'].join(', ')})';
+/// `<type parameters> -> <return type>` of a function, method or operator;
+/// its parameters have lines of their own.
+String _shape(ExecutableElement element) {
+  final parameters = _typeParameters(element.typeParameters);
+  return '$parameters${parameters.isEmpty ? '' : ' '}'
+      '-> ${_type(element.returnType)}';
 }
+
+/// The type of the value of a setter, after `covariant` for a covariant
+/// one.
+String _setterType(SetterElement setter) {
+  final value = setter.formalParameters.single;
+  return '${value.isCovariant ? 'covariant ' : ''}${_type(value.type)}';
+}
+
+/// `const int`, `final T`, `late final T`, `late T` or `var T`, after
+/// `static` for a static field.
+String _variable(PropertyInducingElement variable) {
+  final kind = variable.isConst
+      ? 'const'
+      : variable.isLate
+      ? (variable.isFinal ? 'late final' : 'late')
+      : (variable.isFinal ? 'final' : 'var');
+  final static = variable is FieldElement && variable.isStatic ? 'static ' : '';
+  return '$static$kind ${_type(variable.type)}';
+}
+
+/// The source [code] of a default value on one line: each line break, with
+/// the spaces around it, becomes one space.
+String _oneLine(String code) => code.replaceAll(RegExp(r'\s*[\r\n]\s*'), ' ');
 
 String _type(DartType type) => type.getDisplayString();
 
