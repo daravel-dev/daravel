@@ -222,7 +222,36 @@ void main() {
     expect(options.shutdownTimeout, const Duration(seconds: 17));
     expect(options.accessLog, isFalse);
   });
+
+  test('in production without HTTP_MAX_* the dashboard server gets the '
+      'defaults of serve (#807)', () async {
+    HorizonDashboard.auth((Request request) => true);
+    addTearDown(() => HorizonDashboard.auth(null));
+    final app = productionAppWithKey();
+    await app.boot();
+    addTearDown(app.shutdown);
+    final engine = await HorizonCommand.serveDashboard(
+      app,
+      host: '127.0.0.1',
+      port: 0,
+    );
+    addTearDown(engine.stop);
+    expect(engine.options.maxQueueDelay, ServeOptions.defaultMaxQueueDelay);
+    expect(engine.options.concurrency?.isAuto, isTrue);
+  });
 }
+
+Application productionAppWithKey() =>
+    Application.configure(basePath: Directory.systemTemp.path)
+        .withEnv({
+          'APP_ENV': 'production',
+          'APP_KEY': 'base64:${base64Encode(List<int>.filled(32, 7))}',
+          'DB_DATABASE': ':memory:',
+          'QUEUE_CONNECTION': 'memory',
+        })
+        .withLogLevel(LogLevel.critical)
+        .withHorizon(createApp: productionAppWithKey)
+        .create();
 
 /// What the command writes to stdout.
 final class _Capture implements Stdout {
