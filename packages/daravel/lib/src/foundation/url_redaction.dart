@@ -18,7 +18,7 @@
 /// | --- | --- | --- | --- |
 /// | 1 | the authority holds an `@` | from its first `:` to its last `@` | `pgsql://u:p@ss@h/db` → `pgsql://u:***@h/db` |
 /// | 2 | no `@` in the authority; a `:` followed by something other than a port (a password holding `/`, `?` or `#`) | from that `:`, admitting the first `@` of the URL | `pgsql://u:pa/ss@h/db` → `pgsql://u:***@h/db` |
-/// | 3 | no `@`; a port, then `/` and one segment with an `@` after its first character and no `&`, `=` or `;` (a password of digits and one `/`), unless a later segment matches row 5 | from the `:`, admitting that `@` | `redis://my:1234/a@s@h/0` → `redis://my:***@h/0`; `https://h:8443/a@2x.png/app:s@f` → `https://h:8443/a@2x.png/app:***@f` (row 5 only) |
+/// | 3 | no `@`; a port, then `/` and one segment with an `@` after its first character and no `&`, `=` or `;` (a password of digits and one `/`) | from the `:`, admitting that `@` | `redis://my:1234/a@s@h/0` → `redis://my:***@h/0`; `https://h:8443/a@2x.png/app:s@f` → `https://h:***@2x.png/app:***@f` (the port goes too) |
 /// | 4 | no `@`; a port, otherwise | nothing in the authority | `https://h:8080/p?email=a@b`, `https://h:8080/files/a@2x.png`, `https://h:443/@user` stay |
 /// | 5 | every URL, after rows 1 to 4: its path, read from the end of the user info a row admitted, else from the end of the authority | admitting the first `@` of the path (before any `?` or `#`) whose segment holds a `:` and no `&`, `=` or `;`, from that segment's first `:` | `x://h/app:s@h1/p?email=a@b` → `x://h/app:***@h1/p?email=a@b`; `https://u:p@h:8443/x/app:s@f` → `https://u:***@h:8443/x/app:***@f`; `postgres//app:s@host` → `postgres//app:***@host` |
 ///
@@ -51,9 +51,13 @@
 /// - In the path (row 5): a password holding `=`, `&` or `;` reads as a
 ///   parameter (`/app:c2VjcmV0PT0=@files`), and one holding `/` ends its
 ///   segment there (`/app:pa/ss@files`), so neither is masked; only the
-///   first `name:password@` segment is masked (`/a:***@c/app:s@files`);
-///   and a row-3 password before a later such segment is shown, as the
-///   port (`redis://my:1234/a@s@h/0/app:***@f`).
+///   first `name:password@` segment is masked (`/a:***@c/app:s@files`).
+/// - A password holding `@` before a `/` or `?` (`pgsql://u:p@ss/s@h/db`):
+///   the user info ends at the last `@` of the authority, so only `p` is
+///   masked; the text is the same as `https://u:p@h/files/a@2x.png`.
+/// - A password of digits whose segment starts with `@` or holds `=`
+///   (`redis://my:1234/@s@h/0`, `redis://my:1234/a=s@h/0`): row 3 reads
+///   neither, so it is not masked.
 String redactUrlPassword(String url, {bool loneUserIsPassword = false}) {
   final separator = url.indexOf('://');
   final start = separator > 0 && _isScheme(url, separator)
@@ -158,8 +162,7 @@ void _passwordSpans(
       return first < 0 ? null : (colon + 1, _userInfoEnd(url, first, limit));
     }
     // Row 3: a port, then one path segment that holds an `@` after its
-    // first character and no `&`, `=` or `;`. It yields to a
-    // `name:password@` in a later segment (row 5), which keeps the port.
+    // first character and no `&`, `=` or `;`.
     if (end < limit && url.codeUnitAt(end) == 0x2f) {
       for (var i = end + 1; i < limit; i++) {
         final c = url.codeUnitAt(i);
@@ -170,14 +173,7 @@ void _passwordSpans(
           if (i == end + 1) {
             break;
           }
-          var first = i;
-          while (first < limit && !_endsAuthority(url.codeUnitAt(first))) {
-            first++;
-          }
-          final later = _pathSegmentSpan(url, first, limit);
-          return later != null
-              ? null
-              : (colon + 1, _userInfoEnd(url, i, limit));
+          return (colon + 1, _userInfoEnd(url, i, limit));
         }
       }
     }
@@ -345,10 +341,14 @@ const Set<String> _exactUrlKeyNames = {'sig', 'key', 'code', 'auth', 'pass'};
 ///   `&`, `;` and `#`, so the query of a URL nested in a value
 ///   (`?next=https://other/cb?token=…`) and a fragment of pairs (an OAuth
 ///   implicit-flow redirect, `#access_token=…`) are read too; a value
-///   holding `://` has its own user info masked.
+///   holding `://` has its own user info masked. A sensitive value runs on
+///   to the next `&` or `#`, as `Uri.queryParameters` reads it, so
+///   `?token=abc;s` and `?token=abc?s` are masked whole.
 /// - A name is sensitive when it contains one of [names]
 ///   ([isSensitiveKeyName]) or is one of `sig`, `key`, `code`, `auth`,
-///   `pass` whole. It is compared percent-decoded (a broken `%XX` dropped
+///   `pass` whole; array indexes after it are dropped first, and its base
+///   or last bracketed name counts too (`key[]`, `sig[0]`,
+///   `user[key][]`, `key[name]`). It is compared percent-decoded (a broken `%XX` dropped
 ///   first) and without control characters, punctuation or characters
 ///   outside ASCII, so `t%00oken` and `tok%ZZen` read as `token` and
 ///   `café_token` as `caf_token`; a pair without a raw `=` is decoded
@@ -487,9 +487,22 @@ String _maskPairs(String masked, List<String> names) {
   for (var i = first + 1; i <= masked.length; i++) {
     final c = i < masked.length ? masked.codeUnitAt(i) : -1;
     if (c == -1 || c == 0x3f || c == 0x26 || c == 0x3b || c == 0x23) {
-      out.write(_maskPair(masked.substring(pairStart, i), names));
-      if (c != -1) {
-        out.writeCharCode(c);
+      final (pair, sensitive) = _maskPair(
+        masked.substring(pairStart, i),
+        names,
+      );
+      out.write(pair);
+      if (sensitive) {
+        // A sensitive value runs on to the next `&` or `#`, as
+        // `Uri.queryParameters` reads it: a `;` or `?` is part of it.
+        while (i < masked.length &&
+            masked.codeUnitAt(i) != 0x26 &&
+            masked.codeUnitAt(i) != 0x23) {
+          i++;
+        }
+      }
+      if (i < masked.length) {
+        out.writeCharCode(masked.codeUnitAt(i));
       }
       pairStart = i + 1;
     }
@@ -499,8 +512,11 @@ String _maskPairs(String masked, List<String> names) {
 
 /// Masks every URL in free-form [text], as [redactUrl] does.
 ///
-/// The text is cut into tokens at whitespace, quotes, parentheses, braces
-/// and angle brackets. In a token, every `scheme://` starts a URL whatever
+/// The text is cut into tokens at whitespace, `"`, braces and angle
+/// brackets. `'`, `(` and `)` are valid raw in user info and query values
+/// (RFC 3986 sub-delims), so they do not cut a token: in prose, a closing
+/// `)` or `'` right after a sensitive value is masked with it
+/// (`(…?token=***`). In a token, every `scheme://` starts a URL whatever
 /// comes before it (`a=pgsql://…;b=redis://…`, `…|…`, a URL nested in a
 /// query): its password is masked as [redactUrlPassword] does, within that
 /// URL, which ends where the next `scheme://` starts. Then the pairs of the
@@ -549,18 +565,16 @@ bool _isSchemeCharacter(int c) {
       c == 0x2e;
 }
 
+/// Whether [c] ends a token of [redactUrlInText]: white space, `"`, `{`,
+/// `}`, `<` or `>`, none of which a URL holds raw. `'`, `(` and `)` are
+/// RFC 3986 sub-delims, valid raw in user info and query values, so they
+/// do not end one.
 bool _isTextBoundary(int c) =>
-    c <= 0x20 ||
-    c == 0x22 ||
-    c == 0x27 ||
-    c == 0x28 ||
-    c == 0x29 ||
-    c == 0x7b ||
-    c == 0x7d ||
-    c == 0x3c ||
-    c == 0x3e;
+    c <= 0x20 || c == 0x22 || c == 0x7b || c == 0x7d || c == 0x3c || c == 0x3e;
 
-String _maskPair(String pair, List<String> names) {
+/// [pair] with its value masked when its name is sensitive, and whether
+/// it was.
+(String, bool) _maskPair(String pair, List<String> names) {
   final equals = pair.indexOf('=');
   if (equals < 0) {
     // `token%3Dvalue`: the `=` only shows once decoded.
@@ -569,21 +583,27 @@ String _maskPair(String pair, List<String> names) {
       final inner = decoded.indexOf('=');
       if (inner > 0 &&
           _isSensitiveUrlName(decoded.substring(0, inner), names)) {
-        return '${decoded.substring(0, inner)}=***';
+        return ('${decoded.substring(0, inner)}=***', true);
       }
     }
-    return pair;
+    return (pair, false);
   }
   final raw = pair.substring(0, equals);
   for (final skip in _brokenSkips(raw)) {
     if (_isSensitiveUrlName(_decodedName(raw, skip), names)) {
-      return '$raw=***';
+      return ('$raw=***', true);
     }
   }
   final value = pair.substring(equals + 1);
-  return value.contains('://') ? '$raw=${_maskAllPasswords(value)}' : pair;
+  return (
+    value.contains('://') ? '$raw=${_maskAllPasswords(value)}' : pair,
+    false,
+  );
 }
 
+/// Whether [name] is sensitive: whole, or once its trailing array indexes
+/// (`[]`, `[0]`) are dropped, by its base name (`key[name]`) or its last
+/// bracketed name (`user[key][]`).
 bool _isSensitiveUrlName(String name, List<String> names) {
   bool matches(String value) =>
       isSensitiveKeyName(value, names) ||
@@ -591,10 +611,34 @@ bool _isSensitiveUrlName(String name, List<String> names) {
   if (matches(name)) {
     return true;
   }
-  final open = name.lastIndexOf('[');
-  return open >= 0 &&
-      name.endsWith(']') &&
-      matches(name.substring(open + 1, name.length - 1));
+  var end = name.length;
+  while (end > 0 && name.codeUnitAt(end - 1) == 0x5d) {
+    final open = name.lastIndexOf('[', end - 1);
+    if (open < 0 || !_isArrayIndex(name, open + 1, end - 1)) {
+      break;
+    }
+    end = open;
+  }
+  final base = name.indexOf('[');
+  if (base > 0 && matches(name.substring(0, base))) {
+    return true;
+  }
+  if (end == 0 || name.codeUnitAt(end - 1) != 0x5d) {
+    return false;
+  }
+  final open = name.lastIndexOf('[', end - 1);
+  return open >= 0 && matches(name.substring(open + 1, end - 1));
+}
+
+/// Whether `name[from, to)` is an array index: empty or digits.
+bool _isArrayIndex(String name, int from, int to) {
+  for (var i = from; i < to; i++) {
+    final c = name.codeUnitAt(i);
+    if (c < 0x30 || c > 0x39) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /// How many characters after a broken `%XX` each reading of [raw] drops

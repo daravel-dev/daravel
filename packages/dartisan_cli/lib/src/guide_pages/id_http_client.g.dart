@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/http-client.md`.
 const String pageIdHttpClient =
-    r'''<!-- source: http-client.md sha256:0e1403131982 -->
+    r'''<!-- source: http-client.md sha256:9f0a88a3037f -->
 # HTTP client
 
 `Http` mengirim request keluar ke payment gateway, API pesan, dan layanan
@@ -44,8 +44,9 @@ Future<Object?> createCharge(String apiKey) async {
   untuk hasil yang sama. Koneksi yang tidak bisa dibuat, atau timeout,
   melempar `ConnectionException`, termasuk kegagalan TLS; pesannya
   menampilkan URL dengan password dan nilai parameter query dan fragment
-  yang sensitif (`token`, `api_key`, `signature`, `#access_token=`, ...)
-  disamarkan, sedangkan request tetap menyimpan URL-nya untuk kode.
+  yang sensitif (`token`, `api_key`, `signature`, `key[]`,
+  `#access_token=`, ...) disamarkan, masing-masing nilai sampai `&` atau
+  `#` berikutnya, sedangkan request tetap menyimpan URL-nya untuk kode.
   Seperti di Laravel, setiap respons gagal diulang secara default.
   `backoff:` menggantikan jeda tetap (`Http.exponentialBackoff()`, atau
   `Http.backoffSequence([...])` untuk `retry(3, [100, 200])` di Laravel),

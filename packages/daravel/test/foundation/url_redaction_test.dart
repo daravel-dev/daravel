@@ -198,10 +198,19 @@ void main() {
           'https://[::1]:8443/@alice/app:$secret@files/a.jpg',
           'https://[::1]:8443/@alice/app:***@files/a.jpg',
         ),
-        // A `name:password@` in a later segment: the port stays.
+        // Row 3 masks its span, and the path after it is read too: both
+        // passwords go, and `a@2x.png` reads as a password of the port.
         (
           'https://h:8443/a@2x.png/app:$secret@files',
-          'https://h:8443/a@2x.png/app:***@files',
+          'https://h:***@2x.png/app:***@files',
+        ),
+        (
+          'redis://my:1234/$secret@h/0/at/10:$secret@room',
+          'redis://my:***@h/0/at/10:***@room',
+        ),
+        (
+          'redis://my:1234/a@$secret@h/0/app:pw@f',
+          'redis://my:***@h/0/app:***@f',
         ),
         // After user info in the authority (rows 1 and 2, a lone user).
         (
@@ -263,12 +272,76 @@ void main() {
         redactUrl('https://h/a:b@c/app:$secret@files'),
         'https://h/a:***@c/app:$secret@files',
       );
-      // A row-3 password before a later `name:password@` segment: the
-      // segment is masked and the port shown.
-      expect(
-        redactUrl('redis://my:1234/a@$secret@h/0/app:pw@f'),
-        'redis://my:1234/a@$secret@h/0/app:***@f',
-      );
+      // A password holding `@` before a `/` or `?`: the user info ends at
+      // the last `@` of the authority, as in `https://u:p@h/a@2x.png`.
+      for (final (url, expected) in [
+        ('pgsql://u:p@ss/$secret@h/db', 'pgsql://u:***@ss/$secret@h/db'),
+        ('pgsql://u:p@ss?$secret@h/db', 'pgsql://u:***@ss?$secret@h/db'),
+      ]) {
+        expect(redactUrl(url), expected, reason: url);
+        expect(redactUrlPassword(url), expected, reason: url);
+      }
+      // A password of digits whose segment starts with `@` or holds `=`
+      // (row 3 reads neither).
+      for (final url in [
+        'redis://my:1234/@$secret@h/0',
+        'redis://my:1234/a=$secret@h/0',
+      ]) {
+        expect(redactUrl(url), url, reason: url);
+        expect(redactUrlPassword(url), url, reason: url);
+      }
+    });
+
+    test(
+      'a sensitive value runs to `&` or `#`, as a query parser reads it',
+      () {
+        for (final (url, expected) in [
+          ('https://h/p?token=abc;$secret', 'https://h/p?token=***'),
+          (
+            'https://h/p?token=abc?$secret&page=2',
+            'https://h/p?token=***&page=2',
+          ),
+          ('https://h/p?token=a;b?c#x=1', 'https://h/p?token=***#x=1'),
+          (
+            'https://h/p#access_token=a;$secret&s=1',
+            'https://h/p#access_token=***&s=1',
+          ),
+          ('https://h/p?token%3Dabc;$secret&x=1', 'https://h/p?token=***&x=1'),
+          // Other pairs still split at `;` and `?`.
+          ('https://h/p?page=1;token=$secret', 'https://h/p?page=1;token=***'),
+          (
+            'https://h/p?next=https://o/cb?token=$secret;$secret&a=1',
+            'https://h/p?next=https://o/cb?token=***&a=1',
+          ),
+        ]) {
+          expect(redactUrl(url), expected, reason: url);
+        }
+      },
+    );
+
+    test('a whole name with an array suffix is read without it', () {
+      for (final (url, expected) in [
+        ('https://h/p?key[]=$secret', 'https://h/p?key[]=***'),
+        ('https://h/p?key[0]=$secret', 'https://h/p?key[0]=***'),
+        ('https://h/p?sig[]=$secret&x=1', 'https://h/p?sig[]=***&x=1'),
+        ('https://h/p?user[key][]=$secret', 'https://h/p?user[key][]=***'),
+        (
+          'https://h/p?user[key][2][]=$secret',
+          'https://h/p?user[key][2][]=***',
+        ),
+        ('https://h/p?key[name]=$secret', 'https://h/p?key[name]=***'),
+        ('https://h/p?token[]=$secret', 'https://h/p?token[]=***'),
+      ]) {
+        expect(redactUrl(url), expected, reason: url);
+      }
+      for (final url in [
+        'https://h/p?keyword[]=1',
+        'https://h/p?user[keys][]=1',
+        'https://h/p?design[0]=1',
+        'https://h/p?a[]=1&b[0]=2',
+      ]) {
+        expect(redactUrl(url), url, reason: url);
+      }
     });
 
     test('a name with characters outside ASCII is read, never thrown on', () {
@@ -377,6 +450,43 @@ void main() {
         'pgsql://u:***@h,redis://u:***@h',
       );
       expect(redactUrlInText('redis://se://PASS@h'), 'redis://se:***@h');
+    });
+
+    test("`'`, `(` and `)` do not end a URL in text", () {
+      // RFC 3986 allows them raw in user info, paths and query values.
+      for (final (text, expected) in [
+        (
+          'check failed: pgsql://app:pa($secret@db/shop refused',
+          'check failed: pgsql://app:***@db/shop refused',
+        ),
+        (
+          "check failed: pgsql://app:pa'$secret@db/shop refused",
+          'check failed: pgsql://app:***@db/shop refused',
+        ),
+        (
+          'check failed: pgsql://app:S3C)$secret@db/shop refused',
+          'check failed: pgsql://app:***@db/shop refused',
+        ),
+        (
+          'GET https://h/x/app:pa($secret@files/a.jpg failed',
+          'GET https://h/x/app:***@files/a.jpg failed',
+        ),
+        ('GET https://h/p?token=ab($secret x', 'GET https://h/p?token=*** x'),
+        // In prose, a closing `)` or `'` after a masked value is taken
+        // into it; one after a URL without a sensitive value stays.
+        (
+          'refused (https://h/p?token=$secret) twice',
+          'refused (https://h/p?token=*** twice',
+        ),
+        (
+          "refused 'https://h/p?token=$secret' twice",
+          "refused 'https://h/p?token=*** twice",
+        ),
+        ('see (https://h/p?page=2) now', 'see (https://h/p?page=2) now'),
+        ("'(pgsql://u:$secret@h)'", "'(pgsql://u:***@h)'"),
+      ]) {
+        expect(redactUrlInText(text), expected, reason: text);
+      }
     });
 
     test('in text, every `scheme://` starts a URL, whatever is before it', () {
