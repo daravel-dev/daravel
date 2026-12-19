@@ -513,9 +513,10 @@ listed types, where Laravel reads the distinct types from the table.
   `restored` and the force-delete events; returning `false` from a `*ing`
   hook cancels the operation. On a model that exists, `model.increment()`
   and `decrement()` fire `updating` and `updated` (not `saving` and
-  `saved`), as Laravel's do, and write the row the model was read or last
-  saved as, by that key and without global scopes; a model that does not
-  exist is written without events.
+  `saved`), as Laravel's do, and write the row by the key the model was
+  read or last saved with (its current key when it was read without one),
+  without global scopes; a model that does not exist is written without
+  events.
   `model.withoutEvents(() => model.increment('views'))` keeps them quiet;
   an `updating` or `updated` observer that increments the model it observes
   needs that form, or it runs again for its own write. As in Laravel, the

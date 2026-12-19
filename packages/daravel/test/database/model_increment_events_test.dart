@@ -86,6 +86,11 @@ final class Counter extends Model {
         },
         set: (value) => value,
       ),
+      // A setter that takes only doubles.
+      'ratio': Cast.custom<double>(
+        get: (raw) => (raw as num?)?.toDouble(),
+        set: (value) => value,
+      ),
       // Held as text: the increment goes through set, as in Laravel.
       'score': Cast.custom<int>(
         get: (raw) => raw == null ? null : int.parse('$raw'),
@@ -131,6 +136,7 @@ void main() {
       t.text('meta').nullable();
       t.string('score').nullable();
       t.integer('visits').nullable();
+      t.float('ratio').nullable();
       t.timestamps();
     });
     CounterObserver.events.clear();
@@ -442,6 +448,7 @@ void main() {
   test('the primary key is refused in any case', () async {
     final model = await counter();
     await expectLater(model.increment('ID'), throwsArgumentError);
+    await expectLater(model.increment(' id '), throwsArgumentError);
     expect((await stored(model))['id'], 1);
   });
 
@@ -453,6 +460,40 @@ void main() {
     final row = await stored(model);
     expect(row['hits'], 99);
     expect(row['label'], 'x');
+  });
+
+  test('an updating observer cannot change what extra writes', () async {
+    final model = await counter();
+    CounterObserver.onUpdating = (m) => m
+      ..setAttr('hits', 77)
+      ..setAttr('label', 'y');
+    await model.increment('hits', 1, {'hits': 99, 'label': 'x'});
+    final row = await stored(model);
+    expect(row['hits'], 99);
+    expect(row['label'], 'x');
+  });
+
+  test('updated_at is marked saved as written, not as an updated observer '
+      'changed it', () async {
+    final model = await counter();
+    Clock.fake(DateTime.utc(2026, 1, 2, 3, 4, 5));
+    addTearDown(Clock.restore);
+    CounterObserver.onUpdated = (m) =>
+        m.setAttr('updated_at', DateTime.utc(2028, 1, 1));
+    await model.increment('hits');
+    expect(
+      '${(await stored(model))['updated_at']}',
+      startsWith('2026-01-02 03:04:05'),
+    );
+    expect(model.isDirty('updated_at'), isTrue);
+  });
+
+  test('a column the model does not hold takes the amount as is', () async {
+    final model = await counter();
+    await db.table('counters').where('id', model.key).update({'ratio': 2.0});
+    expect(model.attributes.containsKey('ratio'), isFalse);
+    await model.increment('ratio');
+    expect((await stored(model))['ratio'], 3.0);
   });
 
   test('a mutator that throws leaves the model as it was', () async {

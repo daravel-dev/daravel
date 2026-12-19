@@ -627,26 +627,32 @@ abstract base class Model implements JsonSerializable, Responsable {
   /// On a model that [exists], as Laravel's `increment()`: the model takes
   /// the new value of [column] and [extra] first, then `updating` fires
   /// (`false` cancels the write: this returns 0 and the model keeps the
-  /// values unsaved), and the row the model was read as or last saved as
-  /// is updated by that key, without global scopes. The database raises
-  /// [column] itself (`hits = hits + 1`): a value an `updating` observer
-  /// sets for [column] is not written, a `NULL` column stays `NULL`, and a
-  /// value [extra] gives for [column] is written instead, as in the query
-  /// builder. `updated` fires next, with [column] still dirty; then
-  /// [column] is marked saved with the value the model holds then, as
+  /// values unsaved), and the row is updated by the key the model was read
+  /// or last saved with (its current key when it was read without one),
+  /// without global scopes. The database raises [column] itself
+  /// (`hits = hits + 1`): a value an `updating` observer sets for [column]
+  /// is not written, a `NULL` column stays `NULL`, and a value [extra]
+  /// gives for [column] is written instead, as in the query builder.
+  /// [extra] is written as the model held it before `updating` (after its
+  /// casts and mutators). `updated` fires next, with [column] still dirty;
+  /// then [column] is marked saved with the value the model holds then, as
   /// Laravel's `syncOriginalAttribute`. [extra] stays dirty, as in
   /// Laravel. `saving` and `saved` do not fire; [withoutEvents] runs it
   /// without events.
   ///
   /// Beyond Laravel: `updated_at` is set on the model as [save] sets it
-  /// (unless [extra] or an `updating` observer gives one) and marked saved
-  /// with [column]; [getChanges] names only the columns this call wrote
-  /// that changed, not other unsaved changes; when the write or an
-  /// observer throws, the model's attributes (for a failed write or
-  /// `updating`) and its saved state are put back; and raising the primary
-  /// key throws an [ArgumentError]. [column] must read as a number. A model
-  /// increments one call at a time: two concurrent calls on one instance
-  /// can put back each other's values.
+  /// (unless [extra] gives one or an `updating` observer made it dirty)
+  /// and marked saved with the value written; [getChanges] names the
+  /// columns this call wrote that the model held as changed, not its
+  /// other unsaved changes; when the write or an `updating` observer
+  /// throws, the model's attributes and saved state are put back (values
+  /// changed in place, such as a list's contents, are not), and when an
+  /// `updated` observer throws, its saved state is, leaving the new values
+  /// unsaved; and raising the column named as the primary key throws an
+  /// [ArgumentError]. [column] must read as a number; when the model does
+  /// not hold it at all, it takes [amount] as is. A model increments one
+  /// call at a time: two concurrent calls on one instance can put back
+  /// each other's values.
   ///
   /// On a model that does not exist, [column] and [extra] are written by
   /// its current key and the model takes them, without events.
@@ -660,8 +666,9 @@ abstract base class Model implements JsonSerializable, Responsable {
     }
     final definition = modelDefinition;
     final primaryKey = definition.primaryKey;
-    // Column names are compared without case in SQL.
-    if (column.toLowerCase() == primaryKey.toLowerCase()) {
+    // Column names are compared as the grammar writes them: trimmed, and
+    // without case.
+    if (column.trim().toLowerCase() == primaryKey.toLowerCase()) {
       throw ArgumentError.value(
         column,
         'column',
@@ -669,8 +676,6 @@ abstract base class Model implements JsonSerializable, Responsable {
             'row it is',
       );
     }
-    // What the caller gave, before an observer can change the map.
-    final given = Map<String, Object?>.of(extra);
     // The row as it was read or last saved, as Laravel's
     // getKeyForSaveQuery: neither [extra], an observer nor an unsaved
     // change of the key moves the write to another row.
@@ -686,31 +691,46 @@ abstract base class Model implements JsonSerializable, Responsable {
       exists = true;
     }
 
-    final written = {column, ...given.keys};
+    final written = {column, ...extra.keys};
     final saved = {column};
+    Object? stamp;
     final int affected;
     try {
       // Read before the map is made writable: a cast or accessor that
       // reads [attributes] must not see it change afterwards.
-      setAttr(column, (getAttr<num?>(column) ?? 0) + amount);
-      given.forEach(setAttr);
+      if (_attributes.containsKey(column)) {
+        setAttr(column, (getAttr<num?>(column) ?? 0) + amount);
+      } else {
+        // Nothing to convert: the model knows only the amount.
+        _writableAttributes[column] = amount;
+      }
+      extra.forEach(setAttr);
+      // What [extra] writes: the model's values before observers run, read
+      // once, so neither an observer nor a change to the caller's map
+      // moves them.
+      final extraValues = {
+        for (final name in extra.keys) name: _attributes[name],
+      };
       if (!await _fire(ModelEvent.updating)) {
         return 0;
       }
-      if (definition.timestamps && !given.containsKey(definition.updatedAt)) {
+      if (definition.timestamps &&
+          !extraValues.containsKey(definition.updatedAt)) {
         if (!isDirty(definition.updatedAt)) {
           setAttr(definition.updatedAt, _now());
         }
         written.add(definition.updatedAt);
         saved.add(definition.updatedAt);
       }
+      if (saved.contains(definition.updatedAt)) {
+        stamp = _attributes[definition.updatedAt];
+      }
       affected = await _query().whereKey(key).builder.increment(
         column,
         amount,
         {
-          for (final name in written)
-            if (name != column || given.containsKey(column))
-              name: _attributes[name],
+          ...extraValues,
+          if (saved.contains(definition.updatedAt)) definition.updatedAt: stamp,
         },
       );
     } on Object {
@@ -730,11 +750,13 @@ abstract base class Model implements JsonSerializable, Responsable {
       restoreSaved();
       rethrow;
     }
-    // What the model holds now, as Laravel's syncOriginalAttribute: a
-    // quiet increment an `updated` observer ran is kept.
+    // [column] as the model holds it now, as Laravel's
+    // syncOriginalAttribute (a quiet increment an `updated` observer ran
+    // is kept); updated_at as written.
     _original = {
       ..._original,
-      for (final name in saved) name: _attributes[name],
+      column: _attributes[column],
+      if (saved.contains(definition.updatedAt)) definition.updatedAt: stamp,
     };
     return affected;
   }

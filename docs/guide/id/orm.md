@@ -1,4 +1,4 @@
-<!-- source: orm.md sha256:219183cd3c00 -->
+<!-- source: orm.md sha256:cbbaed339663 -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -537,9 +537,10 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   `restored`, dan event force-delete; mengembalikan `false` dari hook
   `*ing` membatalkan operasinya. Pada model yang sudah ada,
   `model.increment()` dan `decrement()` memicu `updating` dan `updated`
-  (bukan `saving` dan `saved`), seperti di Laravel, dan menulis baris yang
-  dibaca atau terakhir disimpan oleh model itu, berdasarkan key tersebut dan
-  tanpa global scope; model yang belum ada ditulis tanpa event.
+  (bukan `saving` dan `saved`), seperti di Laravel, dan menulis baris
+  berdasarkan key saat model dibaca atau terakhir disimpan (key yang
+  sekarang bila model dibaca tanpa key), tanpa global scope; model yang
+  belum ada ditulis tanpa event.
   `model.withoutEvents(() => model.increment('views'))` membuatnya senyap.
   Observer `updating` atau `updated` yang meng-increment model yang
   diamatinya perlu bentuk itu, karena tanpa itu ia berjalan lagi untuk
