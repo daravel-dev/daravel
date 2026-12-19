@@ -148,6 +148,7 @@ const Set<String> reservedAccessors = <String>{
   'database',
   'modelDefinition',
   'wasRecentlyCreated',
+  'keyForSaveQuery',
   'hashCode',
   'runtimeType',
   'authIdentifier',
@@ -208,7 +209,98 @@ final class AccessorPlan {
 /// The scale of `decimal(8,2)` / `NUMERIC(8, 2)`.
 final RegExp _decimalScale = RegExp(r'\(\s*\d+\s*,\s*(\d+)\s*\)');
 
-/// Maps a column to a Dart type: casts win, then the database type.
+/// The name of a column type as a database reports it, in lower case: the
+/// text before the first `(`, so that no length, no scale and no value of
+/// an `enum('a','b')` or `set('a','b')` is part of it.
+String _typeName(String type) {
+  final open = type.indexOf('(');
+  return (open < 0 ? type : type.substring(0, open)).trim().toLowerCase();
+}
+
+/// What a column holds when the model does not cast it.
+enum _Stored { boolean, integer, float, decimal, temporal, json, bytes, text }
+
+/// What `daravel_mysql` hands over for a MySQL or MariaDB column of the type
+/// [name] (`information_schema.columns.column_type` up to its first space,
+/// so without `unsigned`), and for the aliases the servers accept:
+///
+/// - `year` is a number: `MySqlDriver` reads it with the integers;
+/// - `bit` and the spatial types are bytes: `mysql_dart` keeps the BIT and
+///   GEOMETRY types as it receives them (`columnShouldBeBinary`), and the
+///   driver passes them on;
+/// - a name that is not listed below is text: `char`, `varchar`, the `text`
+///   types, `enum`, `set`, `uuid`.
+///
+/// `test/model_sync_types_integration_test.dart` of this package compares
+/// each kind with what a real server returns.
+_Stored _mysqlStored(String name) => switch (name) {
+  'bool' || 'boolean' => .boolean,
+  'tinyint' ||
+  'smallint' ||
+  'mediumint' ||
+  'int' ||
+  'integer' ||
+  'bigint' ||
+  'serial' ||
+  'year' => .integer,
+  'float' || 'double' || 'real' => .float,
+  'decimal' || 'numeric' => .decimal,
+  'date' || 'datetime' || 'timestamp' || 'time' => .temporal,
+  'json' => .json,
+  'tinyblob' ||
+  'blob' ||
+  'mediumblob' ||
+  'longblob' ||
+  'binary' ||
+  'varbinary' ||
+  'bit' ||
+  'geometry' ||
+  'point' ||
+  'linestring' ||
+  'polygon' ||
+  'multipoint' ||
+  'multilinestring' ||
+  'multipolygon' ||
+  'geometrycollection' ||
+  'geomcollection' => .bytes,
+  _ => .text,
+};
+
+/// What a SQLite column declared as [name] holds. A declared type is free
+/// text there (`UNSIGNED BIG INT`, `NVARCHAR`), and SQLite itself reads it
+/// by the letters it holds (https://sqlite.org/datatype3.html, 3.1): `INT`
+/// anywhere is an integer, `REAL`, `FLOA` or `DOUB` a float. No value can
+/// stand in it: SQLite takes numbers only between the parentheses.
+_Stored _declaredStored(String name) {
+  if (name.contains('bool')) {
+    return .boolean;
+  }
+  if (name.contains('int') || name == 'serial' || name == 'bigserial') {
+    return .integer;
+  }
+  if (name.contains('real') || name.contains('floa') || name.contains('doub')) {
+    return .float;
+  }
+  if (name.startsWith('decimal') || name.startsWith('numeric')) {
+    return .decimal;
+  }
+  if (name.contains('date') || name.contains('time')) {
+    return .temporal;
+  }
+  if (name.contains('json')) {
+    return .json;
+  }
+  if (name.contains('blob') ||
+      name.contains('bytea') ||
+      name.contains('binary')) {
+    return .bytes;
+  }
+  return .text;
+}
+
+/// Maps a column to a Dart type: casts win, then the database type, read
+/// from the type's name ([_typeName]) and never from the values of an enum
+/// or a set, which are a `String` whatever they are called.
 /// Booleans, dates and JSON without a cast stay raw (with a hint) on SQLite
 /// and MySQL, which return them as integers and strings; PostgreSQL returns
 /// them as Dart values. A decimal without a cast is `Object?`: MySQL returns
@@ -219,7 +311,12 @@ final RegExp _decimalScale = RegExp(r'\(\s*\d+\s*,\s*(\d+)\s*\)');
   SqlDialect dialect = SqlDialect.sqlite,
 }) {
   switch (cast) {
-    case 'dateTime' || 'date' || 'immutableDateTime' || 'dateTimeFormat':
+    case 'dateTime' ||
+        'date' ||
+        'immutableDateTime' ||
+        'dateTimeFormat' ||
+        'dateTimeIn' ||
+        'dateIn':
       return (type: 'DateTime', hint: null);
     case 'boolean' || 'bool':
       return (type: 'bool', hint: null);
@@ -237,35 +334,37 @@ final RegExp _decimalScale = RegExp(r'\(\s*\d+\s*,\s*(\d+)\s*\)');
   if (dialect == SqlDialect.postgres) {
     return (type: _postgresType(column.type.toLowerCase()), hint: null);
   }
-  final t = column.type.toLowerCase();
-  if (t.contains('bool')) {
-    return (type: 'Object', hint: 'add Cast.boolean for a bool accessor');
+  final name = _typeName(column.type);
+  final stored = dialect.isMySqlFamily
+      ? _mysqlStored(name.split(' ').first)
+      : _declaredStored(name);
+  switch (stored) {
+    case .boolean:
+      return (type: 'Object', hint: 'add Cast.boolean for a bool accessor');
+    case .integer:
+      return (type: 'int', hint: null);
+    case .float:
+      return (type: 'double', hint: null);
+    case .decimal:
+      final places = _decimalScale.firstMatch(column.type)?.group(1) ?? '2';
+      return (
+        type: 'Object',
+        hint:
+            'add Cast.decimalString($places) for a String accessor, as '
+            "Laravel's decimal:$places (MySQL returns a string, SQLite a number)",
+      );
+    case .temporal:
+      return (
+        type: 'String',
+        hint: 'add Cast.dateTime for a DateTime accessor',
+      );
+    case .json:
+      return (type: 'Object', hint: 'add Cast.json for decoded access');
+    case .bytes:
+      return (type: 'List<int>', hint: null);
+    case .text:
+      return (type: 'String', hint: null);
   }
-  if (t.contains('int') || t == 'serial' || t == 'bigserial') {
-    return (type: 'int', hint: null);
-  }
-  if (t.contains('real') || t.contains('floa') || t.contains('doub')) {
-    return (type: 'double', hint: null);
-  }
-  if (t.startsWith('decimal') || t.startsWith('numeric')) {
-    final places = _decimalScale.firstMatch(t)?.group(1) ?? '2';
-    return (
-      type: 'Object',
-      hint:
-          'add Cast.decimalString($places) for a String accessor, as '
-          "Laravel's decimal:$places (MySQL returns a string, SQLite a number)",
-    );
-  }
-  if (t.contains('date') || t.contains('time')) {
-    return (type: 'String', hint: 'add Cast.dateTime for a DateTime accessor');
-  }
-  if (t.contains('json')) {
-    return (type: 'Object', hint: 'add Cast.json for decoded access');
-  }
-  if (t.contains('blob') || t.contains('bytea') || t.contains('binary')) {
-    return (type: 'List<int>', hint: null);
-  }
-  return (type: 'String', hint: null);
 }
 
 /// What the PostgreSQL driver returns for a column of [dataType]
@@ -416,11 +515,11 @@ List<String> colsLines(
       ];
 
 /// Accessor lines for [columns] (getters for all, setters except for the
-/// primary key and timestamps), typed for the [dialect] the columns come
-/// from, after the `cols` record of [colsLines]. With [idType]
-/// (`--typed-ids`) the primary key getter returns that extension type
-/// instead, and with [foreignIds] each foreign key the typed id of the
-/// model it references ([columnType]).
+/// primary key, timestamps and generated columns), typed for the
+/// [dialect] the columns come from, after the `cols` record of
+/// [colsLines]. With [idType] (`--typed-ids`) the primary key getter
+/// returns that extension type instead, and with [foreignIds] each foreign
+/// key the typed id of the model it references ([columnType]).
 AccessorPlan planAccessors(
   ModelSource model,
   List<ColumnInfo> columns, {
@@ -469,7 +568,13 @@ AccessorPlan planAccessors(
       idType: idType,
       foreignIds: foreignIds,
     );
-    if (column.defaultValue != null &&
+    if (column.generation != null && !type.endsWith('?')) {
+      warnings.add(
+        'Column [${column.name}] is generated by the database, which a '
+        'model made with create() or createWith() does not see: `$getter` '
+        'throws until refresh().',
+      );
+    } else if (column.defaultValue != null &&
         !type.endsWith('?') &&
         !column.autoIncrement &&
         column.name != model.primaryKey &&
@@ -481,8 +586,11 @@ AccessorPlan planAccessors(
       );
     }
     lines.add("  $type get $getter => getAttr(${dartString(column.name)});");
+    // The database computes a generated column and refuses a value for it.
     final writable =
-        column.name != model.primaryKey && !readOnly.contains(column.name);
+        column.name != model.primaryKey &&
+        !readOnly.contains(column.name) &&
+        column.generation == null;
     if (writable) {
       lines.add(
         "  set $getter($type value) => setAttr(${dartString(column.name)}, value);",
@@ -753,14 +861,15 @@ AccessorPlan relationLines(ModelSource model, Set<String> columnGetters) {
 /// `create`, `make`, `fill` and `update`, so fillable, events and
 /// timestamps are those of the map forms.
 ///
-/// A column is a parameter when it has an accessor, is not the primary key
-/// or a timestamp, and is fillable under the model's `fillable:` and
-/// `guarded:` lists as `ModelDefinition.isFillable` reads them, so `fill`
-/// never drops one. It is `required` in `createWith`/`makeWith` when it is
-/// `NOT NULL` with no database default and no `attributes:` default. In
-/// `fillWith`/`updateWith` every parameter is optional, and a nullable
-/// column is a [Patch] so it can be set to null. Without a fillable column
-/// nothing is written, and [AccessorPlan.warnings] says why.
+/// A column is a parameter when it has an accessor, is not the primary key,
+/// a timestamp or a generated column ([ColumnInfo.generation]), and is
+/// fillable under the model's `fillable:` and `guarded:` lists as
+/// `ModelDefinition.isFillable` reads them, so `fill` never drops one. It
+/// is `required` in `createWith`/`makeWith` when it is `NOT NULL` with no
+/// database default and no `attributes:` default. In `fillWith`/
+/// `updateWith` every parameter is optional, and a nullable column is a
+/// [Patch] so it can be set to null. Without a fillable column nothing is
+/// written, and [AccessorPlan.warnings] says why.
 AccessorPlan typedWriteLines(
   ModelSource model,
   List<ColumnNames> names, {
@@ -774,6 +883,7 @@ AccessorPlan typedWriteLines(
       if (getter != null &&
           column.name != model.primaryKey &&
           !timestamps.contains(column.name) &&
+          column.generation == null &&
           model.isFillable(column.name))
         (
           column: column,

@@ -17,6 +17,7 @@ export 'src/csv.dart' show CsvSettings, escapeCsvFormula;
 export 'src/excel.dart';
 export 'src/exporter.dart' show ExcelType;
 export 'src/failure.dart';
+export 'src/format.dart' show UnsupportedSpreadsheetFormatException;
 export 'src/xlsx_reader.dart' show SheetInfo, SheetRow, XlsxReader;
 export 'src/xlsx_writer.dart' show XlsxWriter;
 export 'src/zip.dart' show RandomAccessSource, ZipFormatException;

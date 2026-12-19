@@ -220,6 +220,14 @@ List<RouteEntry> routesUnder(Iterable<RouteEntry> routes, String prefix) {
 }
 
 /// Builds the client package for [routes].
+///
+/// An operation needs a token when an `auth` middleware runs on its
+/// compiled route ([RouteEntry.runningMiddlewareEntries]: middleware
+/// groups written out, also a group inside a group); no middleware factory
+/// is called. The middleware is recognised by its alias as written, `auth`
+/// or `auth:<guard>`: a middleware instance (an `AuthenticateMiddleware`
+/// passed as itself), an alias registered under another name and a closure
+/// are not recognised, and the operation does not say it needs a token.
 GeneratedClient generateClient(
   Iterable<RouteEntry> routes, {
   required String packageName,
@@ -450,8 +458,8 @@ final class _Generator {
     }
     final base = '${_pascal(group)}${_pascal(methodName)}';
     final target = group.isEmpty ? '' : '_client.';
-    final middleware = route.middlewareEntries.whereType<String>();
-    final auth = middleware.any((m) => m == 'auth' || m.startsWith('auth:'));
+    final aliases = route.runningMiddlewareEntries.whereType<String>();
+    final auth = aliases.any((m) => m == 'auth' || m.startsWith('auth:'));
     final doc = StringBuffer(
       '  /// `${route.isWebSocket ? 'WebSocket' : verb} '
       '${commentText(route.path)}`'
@@ -897,6 +905,11 @@ final class _Generator {
     final form = route.formRequest;
     final attributes = form?.attributes() ?? const <String, String>{};
     final messages = form?.messages() ?? const <String, String>{};
+    // File fields: their size rules measure kilobytes, as on the server.
+    final fileKeys = {
+      for (final field in fields)
+        if (field.type.binary) field.key,
+    };
     final serverOnly = <String>[];
     final checks = StringBuffer();
     final validators = StringBuffer();
@@ -928,7 +941,12 @@ final class _Generator {
           );
         }
 
-        final check = _check(rule, path, message);
+        final check = _check(
+          rule,
+          path,
+          message,
+          file: fileKeys.contains(path),
+        );
         if (check == null) {
           skipped.add(rule.name);
         } else {
@@ -1007,11 +1025,31 @@ final class _Generator {
         ..write('  List<http.MultipartFile> get files => [\n');
       for (final field in files) {
         final optional = !(field.required && !field.nullable);
+        // `if case`, not a null-aware element (`?x`): the generated
+        // pubspec allows Dart 3.6, before null-aware elements.
         out.write(
-          optional ? '        ?${field.name},\n' : '        ${field.name},\n',
+          optional
+              ? '        if (${field.name} case final ${field.name}?) ${field.name},\n'
+              : '        ${field.name},\n',
         );
       }
       out.write('      ];\n\n');
+    }
+    // The body leaves the files out; the rules check them too.
+    final validated = StringBuffer('toJson()');
+    if (files.isNotEmpty) {
+      validated
+        ..clear()
+        ..write('{\n        ...toJson(),\n');
+      for (final field in files) {
+        final optional = !(field.required && !field.nullable);
+        validated.write(
+          optional
+              ? '        if (${field.name} != null) ${_str(field.key)}: ${field.name},\n'
+              : '        ${_str(field.key)}: ${field.name},\n',
+        );
+      }
+      validated.write('      }');
     }
     out
       ..write('  /// The server\'s rules that can be checked on the device.\n')
@@ -1023,7 +1061,7 @@ final class _Generator {
       )
       ..write('  /// (empty when valid).\n')
       ..write(
-        '  Map<String, List<String>> validate() => validateAll(rules, toJson());\n\n',
+        '  Map<String, List<String>> validate() => validateAll(rules, $validated);\n\n',
       )
       ..write(validators)
       ..write('}\n\n');
@@ -1046,15 +1084,22 @@ final class _Generator {
   );
 
   /// The `Check` expression of [rule], or `null` when only the server can
-  /// check it (database lookups, dates, files, closures, ...).
-  String? _check(Rule rule, String path, String Function(String key) m) {
+  /// check it (database lookups, dates, files, closures, ...). [file]: the
+  /// field is a file, whose size rules count kilobytes.
+  String? _check(
+    Rule rule,
+    String path,
+    String Function(String key) m, {
+    bool file = false,
+  }) {
     String pattern(String name, RegExp regex, {bool negate = false}) =>
         'Check.pattern(${_str(name)}, ${_str(regex.pattern)}, ${m(name)}'
         '${regex.isUnicode ? ', unicode: true' : ''}'
         '${regex.isCaseSensitive ? '' : ', caseSensitive: false'}'
         '${negate ? ', negate: true' : ''})';
     String sizes(String name) =>
-        "{'string': ${m('$name.string')}, 'numeric': ${m('$name.numeric')}, 'array': ${m('$name.array')}}";
+        "{'string': ${m('$name.string')}, 'numeric': ${m('$name.numeric')}, 'array': ${m('$name.array')}"
+        "${file ? ", 'file': ${m('$name.file')}" : ''}}";
     return switch (rule) {
       RequiredRule() => 'Check.required(${m('required')})',
       StringRule() => "Check.type('string', ${m('string')})",

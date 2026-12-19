@@ -46,9 +46,11 @@ that map to the application, and a controller is one line:
 ```dart
 Application.configure(basePath: basePath).withQueryFilters(queryFilters)
 
-router.get('/posts', (request) => Post.definition.query().filterAndPaginate(request));
-router.get('/posts/{id}', (request) =>
-    Post.definition.query().findFiltered(request, request.param<String>('id')));
+router.get('/posts', (request) => Post.query().filterAndPaginate(request));
+router.get(
+  '/posts/{id}',
+  (request) => Post.query().findFiltered(request, request.param<String>('id')),
+);
 ```
 
 A model can name its filter instead (`with Filterable<Post>` and

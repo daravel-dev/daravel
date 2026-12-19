@@ -47,7 +47,7 @@ final class Role extends Model {
   static Future<Role> findByName(String name, {String? guard}) async {
     final guardName = guard ?? PermissionRegistrar.current.config.guard;
     return await _find(name, guardName) ??
-        (throw RoleDoesNotExist.named(name, guardName));
+        _missing(guardName, RoleDoesNotExist.named(name, guardName));
   }
 
   /// The role with [id]; throws [RoleDoesNotExist] without one.
@@ -57,7 +57,7 @@ final class Role extends Model {
             .where('id', id)
             .where('guard_name', guardName)
             .first() ??
-        (throw RoleDoesNotExist.withId(id, guardName));
+        _missing(guardName, RoleDoesNotExist.withId(id, guardName));
   }
 
   /// The role [name], created when missing.
@@ -128,12 +128,16 @@ final class Role extends Model {
 
   @override
   Future<bool> delete() async {
-    final deleted = await super.delete();
+    // The row delete() removes, whatever key the model holds now.
+    final key = keyForSaveQuery;
+    if (!await super.delete()) {
+      return false;
+    }
     // Without foreign keys (SQLite off), clear the pivots as cascades would.
-    await DB.table('role_has_permissions').where('role_id', id).delete();
-    await DB.table('model_has_roles').where('role_id', id).delete();
+    await DB.table('role_has_permissions').where('role_id', key).delete();
+    await DB.table('model_has_roles').where('role_id', key).delete();
     await PermissionRegistrar.current.forgetCachedPermissions();
-    return deleted;
+    return true;
   }
 }
 
@@ -185,7 +189,7 @@ final class Permission extends Model {
   static Future<Permission> findByName(String name, {String? guard}) async {
     final guardName = guard ?? PermissionRegistrar.current.config.guard;
     return await _find(name, guardName) ??
-        (throw PermissionDoesNotExist.named(name, guardName));
+        _missing(guardName, PermissionDoesNotExist.named(name, guardName));
   }
 
   /// The permission [name], created when missing.
@@ -215,10 +219,32 @@ final class Permission extends Model {
 
   @override
   Future<bool> delete() async {
-    final deleted = await super.delete();
-    await DB.table('role_has_permissions').where('permission_id', id).delete();
-    await DB.table('model_has_permissions').where('permission_id', id).delete();
+    // The row delete() removes, whatever key the model holds now.
+    final key = keyForSaveQuery;
+    if (!await super.delete()) {
+      return false;
+    }
+    await DB.table('role_has_permissions').where('permission_id', key).delete();
+    await DB
+        .table('model_has_permissions')
+        .where('permission_id', key)
+        .delete();
     await PermissionRegistrar.current.forgetCachedPermissions();
-    return deleted;
+    return true;
   }
+}
+
+/// Throws [error], a role or permission of [guard] that does not exist,
+/// after starting [PermissionRegistrar.checkGuard] in the background when
+/// [guard] is the configured one: its warning says why every lookup of it
+/// fails. Without a registrar (no `withPermissions()`), it only throws.
+Never _missing(String guard, Object error) {
+  final PermissionRegistrar registrar;
+  try {
+    registrar = PermissionRegistrar.current;
+  } on Object {
+    throw error;
+  }
+  registrar.startGuardCheck(guard);
+  throw error;
 }

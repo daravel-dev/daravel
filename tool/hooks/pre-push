@@ -1,0 +1,43 @@
+#!/bin/sh
+# Looks at the files the commits about to be pushed add, and refuses the
+# push when one of them is not to be in this repository (an environment
+# file, a key, a credentials file, a database, a file the maintainers keep
+# local): tool/tracked_files.dart has the list.
+#
+# Opt in, once in each clone:   git config core.hooksPath tool/hooks
+# Push all the same, one time:  git push --no-verify
+#
+# A file counts also when a later commit of the same push removes it: the
+# commit stays readable. New are the commits that neither the ref pushed
+# to nor a remote-tracking ref of the remote has (of any remote, when this
+# clone has none of that one: a URL, a remote never fetched): what another
+# clone pushed since the last fetch is not known here, and with no
+# remote-tracking ref at all every commit of the history counts as new.
+# It needs `dart` on PATH and refuses the push without it.
+remote="$1"
+root=$(git rev-parse --show-toplevel) || exit 1
+if ! command -v dart >/dev/null 2>&1; then
+  echo "pre-push: dart is not on PATH, so the files of this push were not" \
+    "checked (tool/tracked_files_check.dart). Put dart on PATH, or push" \
+    "with --no-verify." >&2
+  exit 1
+fi
+known="--remotes"
+if [ -n "$(git for-each-ref --count=1 "refs/remotes/$remote/" 2>/dev/null)" ]; then
+  known="--remotes=$remote"
+fi
+status=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+  # A deleted ref pushes no commit.
+  case "$local_sha" in *[!0]*) ;; *) continue ;; esac
+  set -- "$local_sha" --not "$known"
+  # The commit the remote has, when this clone has it too.
+  case "$remote_sha" in *[!0]*)
+    if git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
+      set -- "$@" "$remote_sha"
+    fi ;;
+  esac
+  dart "$root/tool/tracked_files_check.dart" --commits "$@" \
+    </dev/null >/dev/null || status=1
+done
+exit $status

@@ -1,5 +1,97 @@
 # Changelog
 
+## 1.29.1
+
+- Version aligned with Daravel 1.29.1; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+## 1.29.0
+
+- Version aligned with Daravel 1.29.0; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+## 1.29.0-rc.4
+
+- Version aligned with Daravel 1.29.0-rc.4; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+## 1.29.0-rc.3
+
+- Version aligned with Daravel 1.29.0-rc.3; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+## 1.29.0-rc.2
+
+- Version aligned with Daravel 1.29.0-rc.2; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+## 1.29.0-rc.1
+
+- Version aligned with Daravel 1.29.0-rc.1; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+## 1.28.2
+
+- Version aligned with Daravel 1.28.2; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+## 1.28.1
+
+- Version aligned with Daravel 1.28.1; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+## 1.28.0
+
+- Version aligned with Daravel 1.28.0; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+## 1.27.15
+
+- Version aligned with Daravel 1.27.15; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+## 1.27.14
+
+A patch; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+- Reading a request body no longer throws the `HttpException` of `dart:io`: for a client that went away it throws `ClientDisconnectedException` (499, logged once at info level), for a chunked body that cannot be parsed `BadRequestHttpException` (400). The client receives no response in either case, as before.
+- `request.queryInt()`, `integer()` and `input<int>()` give the fallback for `NaN`, `Infinity` and `1e999` instead of answering 500.
+- Bytes that are not UTF-8 in a query string, a form body or a text body are read with U+FFFD in their place instead of answering 500; `request.query` and `queryMulti` decode the same way, and a form value that is not percent-encoded (`name=café`) keeps its pair.
+- New public name: `ClientDisconnectedException`.
+
+## 1.27.13
+
+A patch; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+- `Cast.dateTime`, `Cast.dateTimeFormat` and `Cast.date` write a date string (ISO-8601 or the SQL form) in the column's format, in UTC, where they wrote it as it was given; a string that is not such a date is written as before.
+- A `QueryException` for a statement the driver failed without a stack trace is thrown with the stack trace of the call that ran the query, where it was thrown with an empty one.
+
+## 1.27.12
+
+A patch; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+- Security: in an application with several guards, a token guard or a JWT guard asked on a request another guard authenticated answered `currentAccessToken()`, `tokenCan`, `revokeCurrent`, `claims()` and `invalidate()` from that other guard's token; each guard now keeps the token it authenticated with under its own name and answers from that token only, and a guard given another user (`setUser`, `Auth.once`, `Auth.onceUsingId`) no longer keeps the token of the user before.
+- `AuthManager.register` logs a warning for a guard whose `name` is not the name it is registered as, and for a guard that takes the name of a guard registered already; both are kept as before, and Daravel 1.28.0 refuses them.
+- `AuthState.token` is deprecated for `AuthState.tokenOf(guard)` and `AuthState.setToken(guard, token)`.
+- New public names: `AuthState.tokenOf`, `AuthState.setToken` and the `onWarning` parameter of `AuthManager`.
+
+## 1.27.11
+
+A patch; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+- Security: `withoutMiddleware` with an alias that has parameters (`'can:read'`, `'auth:web'`, `'throttle:60,1'`) left out every middleware of that class, also those registered with other parameters (`'can:write'`, `'auth:api'`); it now leaves out the entries it names.
+- The OpenAPI document reads `auth`, `can:` and `throttle` from the middleware that run on a route, also those a middleware group brings in.
+- New public names: `RouteEntry.activeMiddlewareEntries`, `RouteEntry.runningMiddlewareEntries` and `MiddlewareRegistry.expand`.
+
+## 1.27.10
+
+A patch; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+- Security: a model's global scopes and soft delete constraint now hold for queries whose conditions use `OR`, and the trash flags (`onlyTrashed()`, `withoutTrashed()`, `withTrashed()`) apply to the whole query.
+- Global scopes, named global scopes, the soft delete constraint, local scopes and the constraints of `whereHas`, `whereHasMorph` and `withCount` / `withSum` / `withExists` and the other aggregates are applied as Laravel's `callScope` applies them: the query's conditions are put in parentheses when they hold an `OR`, and the scope is `AND`-ed to all of them. An `OR` inside raw SQL (`whereRaw`) is not seen: write it in parentheses.
+- `onlyTrashed()` and `withoutTrashed()` keep their condition after `withTrashed()`, `withoutGlobalScopes()` and `forceDelete()`; `restore()` writes only soft deleted rows.
+- Running a model query applies its scopes to a copy and leaves the query as it was; a scope runs on an empty condition list, and when a local scope throws, the query gets back its where conditions, its global scope and trash settings, its eager loads and its aggregates.
+- `chunkById()` and `cursorPaginate()` put conditions holding an `OR` in parentheses before the key or cursor bound.
+
+## 1.27.9
+
+A patch; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+- Security: the HTTP server keeps serving when a response cannot be written whole or when an error reaches no request; failed writes and such errors are logged and counted (`ServerEngine.writeFailures`, `ServerEngine.uncaughtErrors`, `http_response_write_failures_total`, `http_server_uncaught_errors_total`).
+- A response that cannot be written whole is a failed write of its request: logged once without a URL, its request terminated and its connection closed (`Response.writeTo(out, sinkZone:)`).
+- An error nothing in the server caught is logged at `error` (one line a second at most) and counted, in every worker isolate; an `OutOfMemoryError` or a `StackOverflowError` still ends its isolate.
+- Only a request line that says exactly `HEAD` is a `HEAD` request; another spelling of it (`head`, `Head`) is a `GET`, answered with its body. A request that only `Request.overrideMethod` makes a `HEAD` keeps its body.
+
 ## 1.27.8
 
 A patch; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).

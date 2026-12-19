@@ -1,10 +1,10 @@
 name: daravel_bench
-description: Daravel benchmark harness (BLUEPRINT_V2 §10.2).
-version: 1.27.8
+description: Daravel benchmark harness (AOT servers, measured on loopback).
+version: 1.29.1
 publish_to: none
 
 environment:
-  sdk: ^3.13.0
+  sdk: ^3.14.0
 resolution: workspace
 
 dependencies:
@@ -31,3 +31,4 @@ dependencies:
 
 dev_dependencies:
   lints: ^6.0.0
+  test: ^1.33.0

@@ -1,0 +1,152 @@
+import 'package:daravel/daravel.dart';
+
+/// The `MCP_*` settings of `withMcp()`, the defaults of every `router.mcp`
+/// endpoint (each may override them).
+final class McpConfig implements ConfigSection {
+  /// MCP settings; usually from `.env` ([McpConfig.fromEnv]).
+  const McpConfig({
+    this.allowedOrigins = const [],
+    this.sessionStore = 'process',
+    this.sessionTtl = const Duration(hours: 2),
+    this.maxBodyBytes = 4 << 20,
+    this.maxJsonDepth = 64,
+    this.maxBatchSize = 16,
+    this.streamReplay = 100,
+    this.streamPollInterval = const Duration(seconds: 1),
+  });
+
+  /// The settings in `MCP_*`.
+  factory McpConfig.fromEnv(Env env) => McpConfig(
+    allowedOrigins: env.list('MCP_ALLOWED_ORIGINS'),
+    sessionStore: env.string('MCP_SESSION_STORE', 'process'),
+    sessionTtl: env.duration('MCP_SESSION_TTL', const Duration(hours: 2)),
+    maxBodyBytes: env.integer('MCP_MAX_BODY', 4 << 20),
+    maxJsonDepth: env.integer('MCP_MAX_JSON_DEPTH', 64),
+    maxBatchSize: env.integer('MCP_MAX_BATCH', 16),
+    streamReplay: env.integer('MCP_STREAM_REPLAY', 100),
+    streamPollInterval: env.duration(
+      'MCP_STREAM_POLL',
+      const Duration(seconds: 1),
+    ),
+  );
+
+  /// The defaults, for an application without `withMcp()`.
+  static const McpConfig defaults = McpConfig();
+
+  /// The registered settings, or [defaults].
+  static McpConfig get current {
+    try {
+      final repository = Config.repository;
+      if (repository.hasSection<McpConfig>()) {
+        return repository.section<McpConfig>();
+      }
+    } on Object {
+      // No application in this zone.
+    }
+    return defaults;
+  }
+
+  /// Browser origins allowed to call the endpoints
+  /// (`MCP_ALLOWED_ORIGINS=https://app.example.com,...`; `*` for any),
+  /// besides the origin of `APP_URL`, and `localhost` ones in
+  /// `APP_ENV=local`. A request with another `Origin` is a 403 (DNS
+  /// rebinding); one without `Origin` is not from a browser page and
+  /// passes.
+  final List<String> allowedOrigins;
+
+  /// The cache store of sessions and streams (`MCP_SESSION_STORE`,
+  /// `process`, which every isolate of the server shares). `memory` is per
+  /// isolate: only for one isolate. `database` or `redis` share sessions
+  /// between processes and servers.
+  final String sessionStore;
+
+  /// How long an idle session lives (`MCP_SESSION_TTL`, `2h`); every
+  /// request renews it.
+  final Duration sessionTtl;
+
+  /// The largest request body (`MCP_MAX_BODY`, 4 MiB).
+  final int maxBodyBytes;
+
+  /// The deepest JSON nesting of a request (`MCP_MAX_JSON_DEPTH`, 64).
+  final int maxJsonDepth;
+
+  /// The most messages in one JSON-RPC batch (`MCP_MAX_BATCH`, 16), for
+  /// the revisions that allow batches.
+  final int maxBatchSize;
+
+  /// Server-to-client messages a session keeps for a `GET` stream that
+  /// reconnects with `Last-Event-ID` (`MCP_STREAM_REPLAY`, 100).
+  final int streamReplay;
+
+  /// How often a `GET` stream looks for new messages
+  /// (`MCP_STREAM_POLL`, `1s`).
+  final Duration streamPollInterval;
+
+  @override
+  String get key => 'mcp';
+
+  @override
+  Map<String, Object?> toMap() => <String, Object?>{
+    'allowed_origins': allowedOrigins,
+    'session_store': sessionStore,
+    'session_ttl': sessionTtl.inSeconds,
+    'max_body': maxBodyBytes,
+    'max_json_depth': maxJsonDepth,
+    'max_batch': maxBatchSize,
+    'stream_replay': streamReplay,
+    'stream_poll_ms': streamPollInterval.inMilliseconds,
+  };
+
+  /// The checks of `withMcp()`: impossible limits are errors, a session
+  /// store that is not shared between isolates a warning.
+  static Iterable<ConfigIssue> check(Env env, ConfigRepository config) sync* {
+    final mcp = config.section<McpConfig>();
+    if (mcp.maxBodyBytes < 1024) {
+      yield const ConfigIssue(
+        ConfigIssueLevel.error,
+        'MCP_MAX_BODY must be at least 1024 bytes.',
+      );
+    }
+    if (mcp.maxJsonDepth < 4) {
+      yield const ConfigIssue(
+        ConfigIssueLevel.error,
+        'MCP_MAX_JSON_DEPTH must be at least 4.',
+      );
+    }
+    if (mcp.maxBatchSize < 1) {
+      yield const ConfigIssue(
+        ConfigIssueLevel.error,
+        'MCP_MAX_BATCH must be at least 1.',
+      );
+    }
+    if (mcp.streamReplay < 0) {
+      yield const ConfigIssue(
+        ConfigIssueLevel.error,
+        'MCP_STREAM_REPLAY must not be negative.',
+      );
+    }
+    if (mcp.sessionTtl <= Duration.zero ||
+        mcp.streamPollInterval <= Duration.zero) {
+      yield const ConfigIssue(
+        ConfigIssueLevel.error,
+        'MCP_SESSION_TTL and MCP_STREAM_POLL must be positive durations.',
+      );
+    }
+    if (mcp.sessionStore == 'memory' && env.integer('APP_ISOLATES', 1) > 1) {
+      yield const ConfigIssue(
+        ConfigIssueLevel.warning,
+        'MCP_SESSION_STORE=memory is per isolate: with APP_ISOLATES > 1 a '
+        'session started in one isolate is unknown to the others (404). '
+        'Use process (the default), database or redis.',
+      );
+    }
+    if (mcp.allowedOrigins.contains('*') &&
+        env.string('APP_ENV', 'production') == 'production') {
+      yield const ConfigIssue(
+        ConfigIssueLevel.warning,
+        'MCP_ALLOWED_ORIGINS=* lets any web page call the MCP endpoints from '
+        'a browser; list the origins instead.',
+      );
+    }
+  }
+}

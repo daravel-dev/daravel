@@ -68,9 +68,17 @@ void main(List<String> args) {
       ..write(environment.readAsStringSync())
       ..writeln('```');
   }
+  // Laravel's frameworks for Go and Rust, when the run measured them.
+  bool contenders(Map<_Key, _Summary> results) =>
+      results.keys.any((k) => k.$1 == 'laravel-go' || k.$1 == 'laravel-rust');
   _throughputTables(
     'Throughput (SQLite)',
-    'Every server reads one SQLite file on the same disk.',
+    'Every server reads one SQLite file on the same disk.'
+        '${contenders(throughput) ? ' Laravel Go and Laravel Rust are '
+                  'betas, at the versions the environment above names; '
+                  'neither has a package like Sanctum, so the token check '
+                  'of their token scenario is code of the benchmark '
+                  'application.' : ''}',
     throughput,
     runs.length,
   );
@@ -79,7 +87,10 @@ void main(List<String> args) {
     'The scenarios that query, against one PostgreSQL server on the '
         'servers\' cores, as a database on the same machine would be. '
         'Daravel keeps a pool of 4 connections per isolate; Octane one '
-        'connection per worker; classic connects for every request.',
+        'connection per worker; classic connects for every request.'
+        '${contenders(pgsql) ? ' Laravel Go and Laravel Rust keep their '
+                  'default pool, 10 connections for the process at any '
+                  'worker count.' : ''}',
     pgsql,
     pgRuns.length,
   );
@@ -96,7 +107,21 @@ const _targets = {
   'daravel': 'Daravel',
   'laravel-octane': 'Laravel Octane',
   'laravel-classic': 'Laravel classic',
+  'laravel-go': 'Laravel Go',
+  'laravel-rust': 'Laravel Rust',
 };
+
+/// The servers of the throughput tables, in the order of their columns. A
+/// run that did not measure one of them (a results directory from before
+/// Laravel Go and Laravel Rust were added, or `CONTENDERS=` in
+/// `compare.sh`) has no column for it.
+const _servers = [
+  'daravel',
+  'laravel-octane',
+  'laravel-classic',
+  'laravel-go',
+  'laravel-rust',
+];
 
 const _scenarios = {
   '1-ping': 'GET /ping',
@@ -104,6 +129,7 @@ const _scenarios = {
   '3-store-validate-insert': 'validation + insert',
   '4-eager-loading': 'eager loading (20 posts)',
   '5-throttled': 'rate limited route',
+  '14-token-throttle-cache': 'token + rate limit + cache',
   '6-login-hash': 'login (bcrypt)',
 };
 
@@ -117,6 +143,10 @@ final class _Summary {
       errors = samples.fold(0, (sum, s) => sum + (s['errors']! as int)),
       requests = samples.fold(0, (sum, s) => sum + (s['requests']! as int)),
       shed = samples.fold(0, (sum, s) => sum + (s['shed'] as int? ?? 0)),
+      cores = [
+        for (final s in samples)
+          if (s['server_cores'] case final num cores) cores.toDouble(),
+      ]..sort(),
       offered = switch ([
         for (final s in samples)
           if (s['offered_rps'] case final int rate) rate,
@@ -137,6 +167,21 @@ final class _Summary {
   /// The arrival rate offered to the server (scenario 12), median of runs.
   final int? offered;
 
+  /// Cores the server kept busy in each run that measured it
+  /// (`server_cores`), sorted.
+  final List<double> cores;
+
+  /// The median of [cores], or null when no run measured it.
+  double? get medianCores {
+    if (cores.isEmpty) {
+      return null;
+    }
+    final middle = cores.length ~/ 2;
+    return cores.length.isOdd
+        ? cores[middle]
+        : (cores[middle - 1] + cores[middle]) / 2;
+  }
+
   int get medianRps => _median(rps);
   int get medianP99 => _median(p99);
 
@@ -154,6 +199,8 @@ final class _Summary {
     'errors': errors,
     if (shed > 0) 'shed': shed,
     'offered_rps': ?offered,
+    if (medianCores case final cores?)
+      'server_cores_median': double.parse(cores.toStringAsFixed(2)),
   };
 }
 
@@ -225,7 +272,12 @@ void _throughputTables(
   if (throughput.isEmpty) {
     return;
   }
-  final targets = ['daravel', 'laravel-octane', 'laravel-classic'];
+  final targets = [
+    for (final t in _servers)
+      if (throughput.keys.any((k) => k.$1 == t)) t,
+  ];
+  final daravel = targets.indexOf('daravel');
+  final octane = targets.indexOf('laravel-octane');
   final workers = {for (final k in throughput.keys) k.$3}.toList()..sort();
   final connections = {for (final k in throughput.keys) k.$4}.toList()..sort();
   String cell(_Summary? s) {
@@ -242,20 +294,31 @@ void _throughputTables(
   stdout.writeln(
     '\n## $title\n\n$description Median of $runs run${runs == 1 ? '' : 's'}, '
     'lowest–highest in brackets; p99 is the median of the runs\' p99. '
+    'Errors, where there are any, are of all the runs together. '
     'Laravel classic boots the application for every request, as php-fpm '
     'does, and runs with the larger worker count only.',
   );
   for (final w in workers) {
     for (final c in connections) {
       final rows = <String>[];
+      final cores = <String>[];
       for (final MapEntry(key: id, value: label) in _scenarios.entries) {
         final row = [for (final t in targets) throughput[(t, id, w, c)]];
         if (row.every((s) => s == null)) {
           continue;
         }
-        final ratio = row[0] == null || row[1] == null
+        if (row.any((s) => s?.medianCores != null)) {
+          cores.add(
+            '| $label | ${[for (final s in row) s?.medianCores?.toStringAsFixed(1) ?? '–'].join(' | ')} |',
+          );
+        }
+        final ratio =
+            daravel < 0 ||
+                octane < 0 ||
+                row[daravel] == null ||
+                row[octane] == null
             ? '–'
-            : '${(row[0]!.medianRps / row[1]!.medianRps).toStringAsFixed(1)}×';
+            : '${(row[daravel]!.medianRps / row[octane]!.medianRps).toStringAsFixed(1)}×';
         rows.add('| $label | ${row.map(cell).join(' | ')} | $ratio |');
       }
       if (rows.isEmpty) {
@@ -264,11 +327,29 @@ void _throughputTables(
       stdout
         ..writeln('\n### $w worker${w == 1 ? '' : 's'}, $c connections\n')
         ..writeln(
-          '| Scenario | Daravel | Laravel Octane | Laravel classic | '
+          '| Scenario | ${[for (final t in targets) _targets[t]].join(' | ')} | '
           'Daravel ÷ Octane |',
         )
-        ..writeln('| :-- | --: | --: | --: | --: |');
+        ..writeln(
+          '| :-- | ${[for (final _ in targets) '--:'].join(' | ')} | --: |',
+        );
       rows.forEach(stdout.writeln);
+      if (cores.isNotEmpty) {
+        stdout
+          ..writeln(
+            '\nCores each server kept busy in those runs (its CPU time over '
+            'the time of the load, median of the runs). A server can use '
+            'more cores than it has workers: work on threads outside them '
+            '(password hashing, a database driver\'s threads) counts too.\n',
+          )
+          ..writeln(
+            '| Scenario | ${[for (final t in targets) _targets[t]].join(' | ')} |',
+          )
+          ..writeln(
+            '| :-- | ${[for (final _ in targets) '--:'].join(' | ')} |',
+          );
+        cores.forEach(stdout.writeln);
+      }
     }
   }
 }
@@ -293,7 +374,13 @@ void _overloadTables(
       '[load shedding](https://github.com/daravel-dev/daravel/blob/main/'
       'docs/guide/deployment.md#load-shedding)';
   final openLoop = scenario.startsWith('12-');
-  final median = 'Median of $runs run${runs == 1 ? '' : 's'}.';
+  final runsNote = runs == 1
+      ? 'One run.'
+      : 'Goodput and p99 are the median of $runs runs; refused and errors '
+            'are of all $runs runs together.';
+  final median =
+      '$runsNote Refused is the share of the requests answered with a '
+      'success or a `503`: errors are not counted in it.';
   stdout.writeln(
     openLoop
         ? '\n## Overload, open loop (Daravel, $database)\n\nScenario 2\'s '
@@ -351,7 +438,7 @@ void _curveTables(Map<_Key, _Summary> curve) {
     '\n## Saturation curve\n\nThe same scenario at a growing number of '
     'keep-alive connections. Throughput that stops growing while p99 '
     'climbs is the saturation point; errors are responses ≥ 400 and '
-    'failed connections.',
+    'failed connections. One run at each number of connections.',
   );
   final workers = {for (final k in curve.keys) k.$3}.toList()..sort();
   for (final w in workers) {

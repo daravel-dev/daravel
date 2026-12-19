@@ -157,6 +157,31 @@ void main() {
     await assertModelMissing(member);
   });
 
+  db.test('model assertions go by the row the model was read as', () async {
+    final first = await Member.query().create({
+      'name': 'Ad',
+      'email': 'ad@x.io',
+    });
+    final second = await Member.query().create({
+      'name': 'Bo',
+      'email': 'bo@x.io',
+    });
+    // Before the delete: the row it was read as exists, not soft deleted,
+    // whatever key it holds (none, or one soft deleted).
+    first.setAttr('id', 999);
+    await assertModelExists(first);
+    first.setAttr('id', second.id);
+    await second.delete();
+    await assertNotSoftDeleted(first);
+    await second.restore();
+    await first.delete();
+    await assertSoftDeleted(first);
+    await assertNotSoftDeleted(second);
+    await first.forceDelete();
+    await assertModelMissing(first);
+    await assertModelExists(second);
+  });
+
   db.test('actingAs authenticates without tokens', () async {
     final member = await Member.query().create({
       'name': 'Di',

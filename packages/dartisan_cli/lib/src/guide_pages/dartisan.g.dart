@@ -23,7 +23,7 @@ options.
 | Command | What it does |
 | :-- | :-- |
 | `about` | Versions, environment, drivers and paths |
-| `doctor [--production]` | Checks configuration, database, storage and the port |
+| `doctor [--production]` | Checks configuration, database, storage and the port, in a project or in a build bundle: run it in the bundle directory, where only the checks of the source tree (`package_config.json`) are skipped, see [Deployment](deployment.md#vps-with-systemd-and-caddy) |
 | `key:generate [--show] [--force]` | Writes a new `APP_KEY` |
 | `env:encrypt`, `env:decrypt`, `env:obfuscate` | Encrypted `.env` files, see [Configuration](configuration.md) |
 | `adopt <laravel-path> [--check]` | Shares the database and keys of a Laravel app, see [Migrating from Laravel](migrating-from-laravel.md) |
@@ -55,24 +55,31 @@ A name must match a package or an alias exactly: a typo stops with
 "Did you mean …?" instead of guessing. A package that is not part of
 Daravel goes through `dart pub add` after you confirm it, or with `--yes`.
 Without a terminal, `pub:add` never asks: an ambiguous name exits with
-code 64. A project on a local checkout (`--path`) gets the package from the
-same checkout.
+code 64. A project on a local checkout (`dartisan new --path-deps` or
+`--path`) gets the package from the same checkout, the database and Redis
+packages (`db:install`, `redis:install`) too.
 
 ### Upgrading
 
 `dartisan upgrade` moves a project to the latest release on pub.dev: it
-sets every Daravel package in `pubspec.yaml` (`daravel`, `dartisan_cli`,
-`daravel_test`, `daravel_lints` and the driver packages) to `^<version>`,
+moves every Daravel package in `pubspec.yaml` (`daravel`, `dartisan_cli`,
+`daravel_test`, `daravel_lints` and the driver packages) to that version,
 runs `dart pub upgrade`, and activates the same version of the global
-`dartisan`. Packages from git or a path, and `dependency_overrides`, are
-left as they are.
+`dartisan`. A caret or a range becomes `^<version>`; a package pinned to
+an exact version (`daravel: 1.28.2`) stays pinned, to `<version>`, so a
+project that keeps `pubspec.lock` out of git deploys the version it
+tested. Packages from git or a path and constraints shared through a YAML
+alias or written as a block scalar are left as they are and named; a
+package without a constraint and `dependency_overrides` are left as they
+are.
 
 A release reaches pub.dev package by package. Before it writes anything,
 `upgrade` asks pub.dev for each package it would move (and `dartisan_cli`
 unless `--no-global`) at the target version; when one is not there yet, it
-names it and changes nothing, so try again a little later (or take only the
-core with `dart pub upgrade daravel`). When `dart pub upgrade` fails,
-`pubspec.yaml` and `pubspec.lock` are put back as they were.
+names it and changes nothing, so try again a little later (or take what
+pub.dev has now, within the project's constraints, with
+`dart pub upgrade daravel`). When `dart pub upgrade` fails, `pubspec.yaml`
+and `pubspec.lock` are put back as they were.
 
 ```bash
 dartisan upgrade --check        # installed and latest version, nothing changes
@@ -115,14 +122,14 @@ before moving to a new minor version.
 | `request:sync [Request] [--check]` | Rewrites the typed input (`<dartisan:input>` region) of form requests from their `Field` constants; `--check` exits 1 when one is out of date ([Validation](validation.md#typed-input)) |
 | `names:sync [--check] [--boot]` | Writes `lib/app/names.dart` (`Routes.*` URL builders, `RouteNames`, `Abilities`, `RateLimiters`, `Guards`, `Disks`, `Connections`) from an application booted for inspection, with no connection (`--boot`: a full boot) ([Routing](routing.md#route-features)) |
 | `model:show <Model> [--json]` | A model's table, attributes (type, cast, fillable, hidden) and relations, from `bootstrap/models.dart` |
-| `daragic:export [--out] [--only]` | The application model (DAM) for `daragic`: routes, models, migrations, schema, schedule, ... (see [Migrating from Laravel](migrating-from-laravel.md#the-application-model-daragic)) |
 
 ## Queues and scheduling
 
 | Command | What it does |
 | :-- | :-- |
 | `queue:work [--queue] [--tries] [--max-time] [--memory] [--stop-when-empty]` | Processes jobs; stops after the current job on `SIGTERM`; `--memory=128` stops it (exit code 12) once it uses that many MB |
-| `queue:failed`, `queue:retry`, `queue:forget`, `queue:flush` | Failed jobs |
+| `queue:failed`, `queue:retry`, `queue:forget`, `queue:flush`, `queue:prune-failed [--hours=24]` | Failed jobs; `queue:prune-failed` deletes those that failed more than `--hours` ago ([Queues](background.md#pruning-failed-jobs-and-batches)) |
+| `queue:prune-batches [--hours=24] [--unfinished=N] [--cancelled=N]` | Deletes old rows of Laravel's `job_batches`: finished batches, and with the options unfinished and cancelled ones ([Queues](background.md#pruning-failed-jobs-and-batches)) |
 | `queue:clear`, `queue:pause`, `queue:continue`, `queue:restart` | Queue control |
 | `schedule:work`, `schedule:run`, `schedule:list`, `schedule:clear-cache` | The scheduler; `schedule:clear-cache` releases `withoutOverlapping` locks left behind |
 | `cache:clear [--locks]`, `cache:prune-expired [store]`, `storage:link`, `static:hash`, `coordinator:stats [--url] [--token] [--json]` | Cache (locks stay unless `--locks`; expired entries of the `database` and `file` stores, see [Cache](background.md#cache)), public storage link, static file versions ([Responses](responses.md#static-files)), the running server's coordinator with advice ([Operations](operations.md#what-to-watch)) |
@@ -152,7 +159,7 @@ application, so agents see the application as it is, not a guess:
 | `db_query` | One `SELECT`/`WITH`/`EXPLAIN` statement, at most 100 rows by default; always rolled back, read-only in the database (SQLite `query_only`, PostgreSQL `READ ONLY`, MySQL and MariaDB `START TRANSACTION READ ONLY`) and stopped after 10 seconds; `GET_LOCK` is refused on MySQL. On a shared database, give the connection a user that can only read |
 | `read_logs`, `last_error` | The newest records of the daily log files (`LOG_STACK` with `daily`), or the newest error |
 | `conventions` | Registries, generators, the model pattern, time, locked Laravel formats, lint rules |
-| `docs_search` | The best sections of this guide, for the installed version |
+| `docs_search` | The best sections of this guide, for the installed version. When no section has every word of the query, the closest sections, each with the words it lacks under `missing`. A long section is cut where the query matches |
 | `run_command` | Runs a dartisan command (`--allow-write` only) |
 
 It is read-only unless started with `--allow-write`. Even then,
@@ -189,7 +196,8 @@ Any other command is refused, the project's own commands too. Open one with
 `.mcp.json`; long-running commands (`serve`, `mcp:serve`, `tinker`,
 `queue:work`, `schedule:work`) cannot be opened, nor, with
 `APP_ENV=production`, the ones that change data or the deployment
-(`db:restore`, `db:transfer`, `db:replicate`, `queue:flush`, `queue:clear`,
+(`db:restore`, `db:transfer`, `db:replicate`, `queue:flush`,
+`queue:prune-batches`, `queue:prune-failed`, `queue:clear`,
 `key:generate`, `env:decrypt`, `env:encrypt`, `down`, `up` and the
 outside-production list). The tool's description names what is offered.
 The dartisan process `run_command` starts checks again with the
@@ -238,6 +246,23 @@ hand instead:
 ```bash
 claude mcp add daravel -- dart tool/dartisan_mcp.dart
 ```
+
+On Windows, `dart run` compiles the CLI at each start, which can take
+minutes in a larger project, longer than MCP clients wait for a server.
+Build the CLI once and register the binary for this machine only, so it
+stays out of the shared `.mcp.json`:
+
+```bash
+dart build cli -t bin/dartisan.dart -o build/mcp
+claude mcp add daravel --scope local -- "<project>/build/mcp/bundle/bin/dartisan.exe" mcp:serve
+```
+
+The binary reports the routes and models it was built with: build it again
+after a dependency, route or model changes. `dart build cli` deletes its
+output folder first, which Windows refuses while a client still runs the
+binary, so stop the clients first, or build into a new folder and register
+the binary there. A local registration of the same name is removed first:
+`claude mcp remove daravel --scope local`.
 
 The `.mcp.json` entry, which other MCP clients read too:
 

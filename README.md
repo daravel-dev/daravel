@@ -10,14 +10,14 @@
 </p>
 
 <p align="center">
-  <strong>The Laravel developer experience, compiled to a single native binary.</strong><br>
+  <strong>A batteries-included web framework for Dart: your app compiles to a native bundle you copy to the server.</strong><br>
   A Laravel-inspired, AOT-native backend framework for Dart.
 </p>
 
 <p align="center">
   <a href="https://daravel.dev"><img src="https://img.shields.io/badge/website-daravel.dev-0175C2" alt="Website"></a>
   <a href="https://github.com/daravel-dev/daravel/actions/workflows/ci.yml"><img src="https://github.com/daravel-dev/daravel/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://dart.dev"><img src="https://img.shields.io/badge/Dart-%5E3.13-0175C2?logo=dart&logoColor=white" alt="Dart ^3.13"></a>
+  <a href="https://dart.dev"><img src="https://img.shields.io/badge/Dart-%5E3.14-0175C2?logo=dart&logoColor=white" alt="Dart ^3.14"></a>
   <a href="https://dart.dev/tools/dart-build"><img src="https://img.shields.io/badge/AOT-native%20bundle-16A34A" alt="AOT native bundle"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"></a>
   <a href="https://pub.dev/packages/daravel"><img src="https://img.shields.io/pub/v/daravel?include_prereleases&label=pub.dev" alt="pub.dev version"></a>
@@ -44,18 +44,62 @@
 
 ## About Daravel
 
-Daravel is a backend framework for Dart that follows the **Laravel 11/12 philosophy**: expressive
-and elegant syntax, batteries included, and conventions that make common tasks disappear. It keeps
-what makes Laravel loved and adds what only Dart can offer: one native executable, static types
-from the route to the database, and every CPU core on one port.
+Expressive routes, typed form requests, an Eloquent-style ORM, Sanctum tokens, queues, WebSockets
+and MCP servers, written in plain Dart and compiled ahead of time to a self-contained native bundle.
+It starts in about 14 ms, hot-reloads while you develop, runs side by side with your existing
+Laravel database, and scales across every CPU core on a single server before you add Redis,
+switching to `daravel_redis` when you scale horizontally across nodes.
+
+> This README describes `main`. 1.29.0 brought load shedding by default in production, graceful
+> shutdown that waits for the requests in flight, maintenance mode in a shared cache store, direct
+> uploads to S3 in the media library, Zstandard in `daravel_teobiefy` and more, listed in the
+> [roadmap](#roadmap). To upgrade from 1.28, name `^1.29.0` for `daravel` and for every other
+> Daravel package the application uses, and read [Upgrading to 1.29](docs/guide/upgrading.md#upgrading-to-129)
+> first.
+
+> [!TIP]
+> **Give your coding agent the Daravel docs.** The guide is an MCP server at
+> `https://mcp.daravel.dev/mcp`: free, no account, read-only, in English and Indonesian, the latest guide, from the main branch. In Claude Code:
+> `claude mcp add --scope user --transport http daravel-docs https://mcp.daravel.dev/mcp`. Other clients
+> take the URL as a remote (Streamable HTTP) server; [mcp.daravel.dev](https://mcp.daravel.dev)
+> shows the rest. Inside a project, `dartisan mcp:serve` is the local counterpart that also
+> knows the project itself.
+
+Backend teams have traditionally had to choose between two extremes: **dynamic frameworks** like
+Laravel on PHP (unmatched developer ergonomics and batteries included, at the cost of
+runtime-only type errors, PHP-FPM per-request overhead, and workers held by long-lived streams) or
+**systems web stacks** in Rust and Go (single-binary speed and small memory footprints, at the
+cost of borrow-checker ceremony, slow compile cycles, or boilerplate-heavy ecosystems assembled
+by hand).
+
+**Daravel sits at the peak between them.** Built on Dart 3.14, it keeps Laravel's vocabulary,
+directory structure and wire and database contracts, and adds sound static types from the route
+to the database, stateful hot reload in development, and a self-contained AOT native bundle in
+production, with no runtime to install.
+
+| Dimension | Dynamic web (PHP / Laravel) | **Daravel (Dart AOT)** | Systems web (Rust / Go) |
+| :-- | :-- | :-- | :-- |
+| **Syntax and ergonomics** | Expressive, concise, batteries included | **Expressive Laravel-fluent API, no ceremony** | Lifetimes and trait bounds (Rust) or repetitive boilerplate (Go) |
+| **Type safety** | Dynamic; static analysis is opt-in | **Sound compile-time types from the route to the column** | Strict compile-time types |
+| **Feedback loop** | Refresh on save, no compile check | **Stateful VM hot reload; live IDE lints with the analyzer plugin (1.28)** | Recompile and restart after each change |
+| **Deployment artifact** | Source tree, PHP runtime, PHP-FPM or Octane | **One AOT native bundle (about 14 ms to the first response, about 11 MB idle)** | One native binary |
+| **Cores and shared state** | Shared-nothing processes; locks and limits live in an outside store (the database by default, or Redis) | **Worker isolates on one port with a built-in leased coordinator on one server, `daravel_redis` across nodes; no data races, no borrow checker** | Shared memory on one node too (`DashMap`, `Moka`), behind `Arc`/`RwLock` and `Send + Sync + 'static` |
+| **SSE and AI streaming** | A long stream holds an FPM worker | **Non-blocking `async*` streams; MCP servers with `daravel_mcp` (1.28)** | Native async streams; MCP through a separate SDK |
+| **Next to Laravel** | Native | **Locked wire and database parity (Sanctum, `$2y$`, `Crypt`, queue tables)** | Re-implemented by hand |
 
 > **Status.** Daravel is stable since `1.0.0`; the current release is
-> `<!-- release -->1.27.8<!-- /release -->`, published on
+> `<!-- release -->1.29.1<!-- /release -->`, published on
 > [pub.dev](https://pub.dev/packages/daravel) by the verified publisher
 > `framework.daravel.dev`. The Dart API follows SemVer on the `1.x` line; the Laravel-facing
 > formats are locked by the conformance suite.
 
 ## Why Daravel?
+
+<p align="center"><img src="docs/brand/svg/daravel-runtime.svg" alt="Node graph of the Daravel runtime. Clients reach a reverse proxy over HTTPS; the proxy forwards HTTP to port 8000, which every worker isolate binds with shared: true, so the operating system hands each connection to one worker. Each worker runs the router, middleware and handler, gives every request a Zone scope for the Auth, DB, Cache and Log facades and DB.transaction, and opens its own database connections. In the main isolate, the supervisor spawns, respawns, drains and restarts the workers, and the coordinator keeps fixed-window rate limits, the values and locks of the process cache store, the JWT denylist, merged metrics, broadcast fan-out and presence members for every worker. Redis or the database is optional, for several servers or --processes." width="100%"></p>
+
+*Every worker binds port 8000 with `shared: true`, so the operating system, not the supervisor,
+hands each connection to a worker. The supervisor and the coordinator share the main isolate; with
+`--processes=P`, each of the P processes has a coordinator of its own.*
 
 1. **One native bundle.** `dartisan build` compiles the application ahead of time into machine
    code, with SQLite bundled by a build hook. The server needs no Dart SDK, PHP-FPM or Node.js
@@ -67,8 +111,11 @@ from the route to the database, and every CPU core on one port.
    into explicit registries and accessor regions, so the compiler sees exactly the code you read.
 3. **Every core on one port, before you need Redis.** `serve --isolates=N` runs a supervisor that
    respawns crashed workers, stops on a crash loop and drains in-flight requests on `SIGTERM`. A
-   coordinator isolate keeps atomic locks, the `process` cache and Laravel-style fixed-window rate
-   limits correct across workers; local leases keep throttled routes off the coordinator's hot path.
+   coordinator in the supervisor's isolate keeps Laravel-style fixed-window rate limits, and the
+   locks and values of the `process` cache store, correct across workers; local leases keep
+   throttled routes off the coordinator's hot path.
+   That state is one server's: across several servers or containers, the same stores move to
+   `daravel_redis` or the database.
 4. **Request state stays in its request.** Every request, job and command runs in its own `Zone`
    scope, and facades (`Auth`, `DB`, `Cache`, `Log`) resolve from it. `DB.transaction` is
    zone-aware too: nested calls become savepoints, queued jobs and `dispatchAfterCommit` events
@@ -107,7 +154,7 @@ shares the machine).
 | **ORM** | Hybrid Active Record: casts, accessors/mutators, scopes, soft deletes, observers, eager loading, `HasOne/HasMany/BelongsTo/BelongsToMany/HasManyThrough` |
 | **Schema** | Create and alter tables, foreign keys, SQLite table rebuilds, `migrate:fresh`, seeders, model factories with a built-in faker |
 | **Auth** | Argon2id/bcrypt/PBKDF2 hashing off the event loop, AES-256 `Crypt`, Sanctum-compatible tokens, JWT (HS256/EdDSA), multi-guard `auth:token,jwt`, Gate & Policies, `can:` middleware |
-| **Concurrency** | Supervisor + workers sharing one port, readiness barrier, respawn with crash-loop detection, coordinator isolate for process-wide state |
+| **Concurrency** | Supervisor + workers sharing one port, readiness barrier, respawn with crash-loop detection, a coordinator in the main isolate for process-wide state |
 | **Cache & limits** | Memory (LRU), process, file and database stores; `remember` with stampede protection, `flexible`, atomic locks; Laravel-style fixed-window rate limiter (shared by every worker, with adaptive local leases) and `throttle:` |
 | **Realtime** | Laravel Echo over the Pusher protocol as Laravel Reverb (public, private and presence channels, whispers), `ShouldBroadcast`, broadcasting through a Reverb or Pusher Channels, SSE and WebSocket routes |
 | **Queue & schedule** | Events with queued listeners, jobs with retries, backoff, timeouts, unique jobs and middleware; sync/memory/database drivers; cron scheduler with overlap protection |
@@ -120,7 +167,13 @@ shares the machine).
 
 ## Laravel ↔ Daravel at a glance
 
-Daravel keeps Laravel's names and semantics and adapts only the syntax to Dart.
+Daravel keeps Laravel's names and semantics and adapts only the syntax to Dart. Every Dart cell
+below is compiled and run by the test suite, which fails when a cell differs from the code it ran.
+The cells show `main`: the typed names (`User.cols`, `User.rels`, `createWith`, `Mw.*`,
+`postValidated` with its typed input) and `daravel_mcp` are new in 1.28.0. Column names, relation
+paths, the `Mw.*` middleware and the fields of a request are checked by the compiler: a misspelt
+one does not compile. The names that stay strings (`'roles'` in `sync`, the limiter `'posts'`) are
+checked when they are used.
 
 <table>
 <tr>
@@ -132,7 +185,7 @@ Daravel keeps Laravel's names and semantics and adapts only the syntax to Dart.
 
 ```php
 // bootstrap/app.php
-return Application::configure(basePath: __DIR__)
+return Application::configure(basePath: dirname(__DIR__))
     ->withRouting(api: __DIR__.'/../routes/api.php', health: '/up')
     ->withMiddleware(fn (Middleware $m) => $m->append(RequestId::class))
     ->withSchedule(fn (Schedule $s) => $s->job(new PruneTokens)->daily())
@@ -144,11 +197,12 @@ return Application::configure(basePath: __DIR__)
 
 ```dart
 // bootstrap/app.dart
-Application createApp() => Application.configure(basePath: '.')
-    .withRouting(api: apiRoutes, health: '/up')
-    .withMiddleware((m) => m.use(const [RequestIdMiddleware()]))
-    .withSchedule((s) => s.job(const PruneTokens()).daily())
-    .create();
+Application createApp() =>
+    Application.configure(basePath: '.')
+        .withRouting(api: apiRoutes, health: '/up')
+        .withMiddleware((m) => m.use(const [RequestIdMiddleware()]))
+        .withSchedule((s) => s.job(const PruneTokens()).daily())
+        .create();
 ```
 
 </td>
@@ -157,90 +211,14 @@ Application createApp() => Application.configure(basePath: '.')
 <td>
 
 ```php
-// routes/api.php
-Route::post('/auth/login', [AuthController::class, 'login'])
-    ->middleware('throttle:login');
-Route::middleware('auth:sanctum')->group(function () {
-    Route::get('/auth/me', [AuthController::class, 'me']);
-    Route::patch('/users/{user}', [UserController::class, 'update'])
-        ->can('update', 'user');
-});
-```
-
-</td>
-<td>
-
-```dart
-// routes/api.dart
-router.post('/auth/login', auth.login)
-    .middleware(const ['throttle:login']);
-router.group(middleware: const ['auth'], (r) {
-  r.get('/auth/me', auth.me);
-  r.patch('/users/{user}', users.update)
-      .middleware(const ['can:update,user']);
-});
-```
-
-</td>
-</tr>
-<tr>
-<td>
-
-```php
-public function store(Request $request)
-{
-    $data = $request->validate([
-        'email'    => 'required|email|unique:users',
-        'password' => 'required|min:8|confirmed',
-    ]);
-
-    $user = DB::transaction(fn () => User::create([
-        ...$data, 'password' => Hash::make($data['password']),
-    ]));
-    UserRegistered::dispatch($user);
-
-    return new UserResource($user);       // 201: recently created
-}
-```
-
-</td>
-<td>
-
-```dart
-Future<Object?> store(Request request) async {
-  final data = await request.validate({
-    'email':    'required|email|unique:users',
-    'password': [Rules.required(), Rules.min(8), Rules.confirmed()],
-  });
-
-  final user = await DB.transaction(() async => User.create({
-    'email': data.string('email'),
-    'password': await Hash.make(data.string('password')),
-  }));
-  await Event.dispatch(UserRegistered(user.id, user.email));
-
-  return UserResource(user);             // 201: recently created
-}
-```
-
-</td>
-</tr>
-<tr>
-<td>
-
-```php
-// A FormRequest is injected and runs first.
-Route::post('/posts', [PostController::class, 'store']);
+Route::post('/posts', [PostController::class, 'store'])
+    ->middleware(['auth', 'throttle:posts']);
 
 public function store(StorePostRequest $request)
 {
-    return Post::create($request->validated());
-}
+    $post = Post::create($request->validated());
 
-public function index(Request $request)
-{
-    $page = $request->integer('page', 1);
-    $tags = $request->query('tags', []);  // ?tags[]=a&tags[]=b
+    return new PostResource($post); // 201 Created
 }
 ```
 
@@ -248,18 +226,74 @@ public function index(Request $request)
 <td>
 
 ```dart
-// Declared on the route: 403/422 first, and in OpenAPI.
-router.post('/posts', posts.store)
-    .validates(const StorePostRequest())
+router
+    .postValidated('/posts', const StorePostRequest(), posts.store)
+    .middleware([Mw.auth(), Mw.throttle('posts')])
     .returns(PostResource.schema, name: 'Post');
 
-Future<Object?> store(Request request) async =>
-    PostResource(await Post.create(request.validated().toMap()));
+Future<Object?> store(Request request, StorePostInput data) async {
+  final post = await Post.createWith(title: data.title, body: data.body);
 
-Future<Object?> index(Request request) async {
-  final page = await request.integer('page', 1);
-  final tags = request.queryInput['tags'];  // ['a', 'b']
+  return PostResource(post); // 201 Created
 }
+```
+
+</td>
+</tr>
+<tr>
+<td>
+
+```php
+$users = User::with('posts.comments')
+    ->withCount('posts')
+    ->where('active', true)
+    ->paginate();
+
+$user->roles()->sync([2, 3]);
+```
+
+</td>
+<td>
+
+```dart
+final users = await User.query()
+    .with_([User.rels.posts.comments])
+    .withCount(User.rels.posts)
+    .where(User.cols.active.eq(true))
+    .paginate();
+
+await user.sync('roles', [2, 3]);
+```
+
+</td>
+</tr>
+<tr>
+<td>
+
+```php
+DB::transaction(function () use ($data, $user) {
+    $order = Order::create([
+        'total' => $data['total'],
+        'user_id' => $user->id,
+    ]);
+
+    // Dispatched after the outer commit.
+    SendReceipt::dispatch($order->id)
+        ->onQueue('emails')
+        ->afterCommit();
+});
+```
+
+</td>
+<td>
+
+```dart
+await DB.transaction(() async {
+  final order = await Order.createWith(total: data.total, userId: user.id);
+
+  // Dispatched after the outer commit.
+  await Queue.dispatch(SendReceipt(order.id)).onQueue('emails');
+});
 ```
 
 </td>
@@ -270,10 +304,17 @@ Future<Object?> index(Request request) async {
 ```php
 class SendWelcomeEmail implements ShouldQueue
 {
+    use Queueable;
+
     public $tries = 3;
     public $backoff = [10, 60];
 
-    public function handle(): void { /* … */ }
+    public function __construct(public User $user) {}
+
+    public function handle(): void
+    {
+        // ...
+    }
 }
 
 SendWelcomeEmail::dispatch($user)->onQueue('emails');
@@ -284,11 +325,26 @@ SendWelcomeEmail::dispatch($user)->onQueue('emails');
 
 ```dart
 final class SendWelcomeEmail extends Job {
-  @override int get tries => 3;
-  @override List<Duration> get backoff =>
-      const [Duration(seconds: 10), Duration(seconds: 60)];
+  const SendWelcomeEmail(this.userId);
 
-  @override Future<void> handle(JobContext ctx) async { /* … */ }
+  final int userId;
+
+  @override
+  String get jobName => 'send-welcome-email';
+
+  @override
+  int get tries => 3;
+
+  @override
+  List<Duration> get backoff => [10.seconds, 60.seconds];
+
+  @override
+  Map<String, Object?> toJson() => {'user_id': userId};
+
+  @override
+  Future<void> handle(JobContext ctx) async {
+    // ...
+  }
 }
 
 await Queue.dispatch(SendWelcomeEmail(user.id)).onQueue('emails');
@@ -300,23 +356,25 @@ await Queue.dispatch(SendWelcomeEmail(user.id)).onQueue('emails');
 <td>
 
 ```php
-$value = Cache::remember('stats', 600, fn () => Stats::compute());
+$stats = Cache::remember('stats', 60, fn () => Stats::compute());
 
-Cache::lock('report')->block(5, function () {
-    // exclusive across workers
-});
+Cache::lock('report', 10)->block(5, fn () => Report::build());
+
+Route::get('/search', [SearchController::class, 'index'])
+    ->middleware('throttle:60,1');
 ```
 
 </td>
 <td>
 
 ```dart
-final value = await Cache.remember('stats',
-    const Duration(minutes: 10), Stats.compute);
+final stats = await Cache.remember('stats', 60.seconds, Stats.compute);
 
-await Cache.lock('report').block(const Duration(seconds: 5), () async {
-  // exclusive across workers
-});
+await Cache.lock('report').block(5.seconds, Report.build);
+
+router.get('/search', search.index).middleware([
+  Mw.throttleLimit(maxAttempts: 60),
+]);
 ```
 
 </td>
@@ -325,22 +383,108 @@ await Cache.lock('report').block(const Duration(seconds: 5), () async {
 <td>
 
 ```php
-$this->postJson('/api/auth/register', $payload)
-     ->assertCreated()
-     ->assertJsonPath('user.email', 'ana@example.com');
+Queue::fake();
 
-Queue::assertPushed(SendWelcomeEmail::class);
+$this->actingAs($user)
+    ->postJson('/api/posts', ['title' => 'Hello', 'body' => 'World'])
+    ->assertCreated()
+    ->assertJsonPath('data.title', 'Hello');
+
+Queue::assertPushed(PublishPost::class);
 ```
 
 </td>
 <td>
 
 ```dart
-(await client.post('/api/auth/register', json: payload))
-    .assertCreated()
-    .assertJsonPath('user.email', 'ana@example.com');
+final queue = Queue.fake();
 
-fake.assertPushed<SendWelcomeEmail>();
+(await client
+        .actingAs(user)
+        .post('/api/posts', json: {'title': 'Hello', 'body': 'World'}))
+    .assertCreated()
+    .assertJsonPath('data.title', 'Hello');
+
+queue.assertPushed<PublishPost>();
+```
+
+</td>
+</tr>
+<tr>
+<td>
+
+```php
+// laravel/mcp
+#[Name('search_products')]
+#[Description('Finds products by name.')]
+#[IsReadOnly]
+#[IsIdempotent]
+class SearchProducts extends Tool
+{
+    public function schema(JsonSchema $schema): array
+    {
+        return [
+            'query' => $schema->string()->required(),
+            'in_stock' => $schema->boolean(),
+        ];
+    }
+
+    public function handle(Request $request): ResponseFactory
+    {
+        $input = $request->validate([
+            'query' => 'required|string|max:100',
+            'in_stock' => 'boolean',
+        ]);
+
+        $products = Product::query()
+            ->whereLike('name', "%{$input['query']}%")
+            ->when(
+                $input['in_stock'] ?? false,
+                fn ($query) => $query->where('stock', '>', 0),
+            )
+            ->get(['sku', 'name']);
+
+        return Response::structured([
+            'products' => $products->toArray(),
+        ]);
+    }
+}
+```
+
+</td>
+<td>
+
+```dart
+final class SearchProducts extends McpServerTool {
+  @override
+  String get name => 'search_products';
+
+  @override
+  String get description => 'Finds products by name.';
+
+  @override
+  Map<String, Object> get rules => {
+    'query': Rules.required().string().max(100),
+    'in_stock': Rules.boolean(),
+  };
+
+  @override
+  McpToolAnnotations get annotations =>
+      const McpToolAnnotations(readOnlyHint: true, idempotentHint: true);
+
+  @override
+  Object? handle(ValidatedData input, McpContext context) {
+    final query = input.string('query').toLowerCase();
+    final inStock = input.maybeBoolean('in_stock') ?? false;
+    return {
+      'products': [
+        for (final p in _products)
+          if (p.name.toLowerCase().contains(query) && (!inStock || p.stock > 0))
+            {'sku': p.sku, 'name': p.name},
+      ],
+    };
+  }
+}
 ```
 
 </td>
@@ -349,7 +493,7 @@ fake.assertPushed<SendWelcomeEmail>();
 
 ## Quick start
 
-Requires the [Dart SDK](https://dart.dev/get-dart) `^3.13` (Flutter 3.47+). No system SQLite is
+Requires the [Dart SDK](https://dart.dev/get-dart) `^3.14` (Flutter 3.50+). No system SQLite is
 needed: `package:sqlite3` downloads a hash-verified SQLite build through a build hook and bundles
 it with the app (set `hooks: user_defines: sqlite3: source: system` in `pubspec.yaml` to use the
 OS library instead).
@@ -386,11 +530,13 @@ curl -X POST http://127.0.0.1:8000/api/auth/register \
      -d '{"name":"Ana","email":"ana@example.com","password":"secret-123","password_confirmation":"secret-123"}'
 ```
 
-Or start a fresh application from the clone (`--path` points at the framework checkout;
-`--source=git` depends on this repository through git; the default uses pub.dev):
+Or start a fresh application from the clone. Run from a clone, `dartisan new` stops and names
+where the framework can come from, since the clone's templates can use APIs that pub.dev does
+not have yet: `--path-deps` depends on this clone's packages, `--path` on another checkout,
+`--source=git` on this repository through git, and `--source=pub` on pub.dev:
 
 ```bash
-dart run packages/dartisan_cli/bin/dartisan.dart new ../blog --path=.
+dart run packages/dartisan_cli/bin/dartisan.dart new ../blog --path-deps
 cd ../blog
 dart run bin/dartisan.dart migrate --seed
 dart run bin/dartisan.dart serve --watch
@@ -420,7 +566,7 @@ The starter application mirrors the Laravel 12 layout, so a Laravel developer is
 ```text
 apps/daravel_starter/
 ├── bin/
-│   ├── server.dart              # HTTP entrypoint (compiles to the native binary)
+│   ├── server.dart              # HTTP entrypoint (compiles to the native bundle)
 │   └── dartisan.dart            # project-bound CLI
 ├── bootstrap/
 │   ├── app.dart                 # Application.configure(...): routing, auth, events, schedule
@@ -451,7 +597,7 @@ apps/daravel_starter/
 ├── test/
 │   ├── feature/                 # TestClient and refreshDatabase tests (in-memory SQLite)
 │   └── architecture_test.dart   # lints, registry completeness, import rules
-└── tool/smoke.dart              # AOT binary smoke test used by CI
+└── tool/smoke.dart              # AOT bundle smoke test used by CI
 ```
 
 The monorepo is a Dart pub workspace:
@@ -480,6 +626,7 @@ The monorepo is a Dart pub workspace:
 | [`packages/daravel_teobiefy`](packages/daravel_teobiefy) | Encrypted API payloads compatible with teobiefy's protocol v1 on Laravel |
 | [`packages/daravel_s3`](packages/daravel_s3) | S3, Cloudflare R2 and MinIO storage disk: pure Dart SigV4, multipart streaming, presigned URLs |
 | [`packages/daravel_scout`](packages/daravel_scout) | Laravel Scout on the database: `LIKE`, full text, and semantic and hybrid search on pgvector or MariaDB |
+| [`packages/daravel_mcp`](packages/daravel_mcp) | Model Context Protocol servers (`laravel/mcp`): tools validated by rules, resources, templates and prompts over Streamable HTTP and stdio |
 | [`packages/daravel_redis`](packages/daravel_redis) | Redis and Valkey for several servers: cache, locks, rate limits, queues, broadcasting |
 | [`packages/daravel_sqlite`](packages/daravel_sqlite) | SQLite driver package (`db:install sqlite`) |
 | [`packages/daravel_postgres`](packages/daravel_postgres) | PostgreSQL driver package (`db:install pgsql`) |
@@ -487,11 +634,13 @@ The monorepo is a Dart pub workspace:
 | [`apps/virtual_classroom`](apps/virtual_classroom) | Example application: scheduled lessons in LiveKit rooms, Google Calendar invitations, roles, query filters, activity log |
 | [`apps/websocket_demo`](apps/websocket_demo) | Example application: a chat with rooms over WebSockets and `Broadcast`, an echo socket, and an HTTP endpoint that pushes to the sockets |
 | [`apps/cat_exam_demo`](apps/cat_exam_demo) | Example application: a computer-assisted test with a device lock per candidate, autosaved answers, a server-side timer, instant scoring and ranking, in English and Indonesian |
+| [`apps/mcp_demo`](apps/mcp_demo) | Example application: a public stateless MCP knowledge server and a token-protected workspace server with validated tools, policies, transactions, progress, resources and prompts |
 
 The packages published on pub.dev ([`daravel`](https://pub.dev/packages/daravel),
 [`dartisan_cli`](https://pub.dev/packages/dartisan_cli),
 [`daravel_test`](https://pub.dev/packages/daravel_test),
 [`daravel_lints`](https://pub.dev/packages/daravel_lints),
+[`daravel_lints_plugin`](https://pub.dev/packages/daravel_lints_plugin),
 [`daravel_mysql`](https://pub.dev/packages/daravel_mysql),
 [`daravel_permission`](https://pub.dev/packages/daravel_permission),
 [`daravel_session`](https://pub.dev/packages/daravel_session),
@@ -508,13 +657,18 @@ The packages published on pub.dev ([`daravel`](https://pub.dev/packages/daravel)
 [`daravel_teobiefy`](https://pub.dev/packages/daravel_teobiefy),
 [`daravel_s3`](https://pub.dev/packages/daravel_s3),
 [`daravel_scout`](https://pub.dev/packages/daravel_scout),
+[`daravel_mcp`](https://pub.dev/packages/daravel_mcp),
+[`daravel_horizon`](https://pub.dev/packages/daravel_horizon),
+[`daravel_reverb`](https://pub.dev/packages/daravel_reverb),
+[`daravel_reverb_client`](https://pub.dev/packages/daravel_reverb_client),
 [`daravel_sqlite`](https://pub.dev/packages/daravel_sqlite),
 [`daravel_postgres`](https://pub.dev/packages/daravel_postgres)) are released together
 under one version by the verified publisher
 [`framework.daravel.dev`](https://pub.dev/publishers/framework.daravel.dev);
 only packages from that publisher belong to this project. pub.dev also tags
 them as Flutter-compatible because they are plain Dart, but Daravel is a
-server framework for Linux, macOS and Windows.
+server framework for Linux, macOS and Windows; `daravel_reverb_client` is
+the one package meant for Flutter apps as well.
 
 ## dartisan CLI
 
@@ -567,9 +721,11 @@ created lib/app/http/resources/post_resource.dart
 - **Request lifecycle.** Global middleware → radix-tree routing → route model binding → route
   middleware → handler → automatic response conversion, then a terminate phase after the response
   is written. `404`, `405` (with `Allow`), `HEAD` and `OPTIONS` behave exactly like Laravel.
-- **State scopes (ADR-003).** Every store declares `isolate`, `process` or `cluster` scope. Rate
-  limits and locks default to `process` and are served by a coordinator isolate, so
-  `throttle:60,1` means 60 per minute for the whole server, not 60 per worker.
+- **State scopes ([Architecture](docs/guide/architecture.md#concurrency)).** Every store declares `isolate`, `process` or `cluster` scope. Rate
+  limits default to `process` and are served by the coordinator in the main isolate, so
+  `throttle:60,1` means 60 per minute for the whole server, not 60 per worker. Locks and cached values are
+  those of their cache store: each worker's own on the default `memory` store, the server's
+  on `process`, every server's on `database` or Redis.
 - **Zone-aware transactions.** `DB.transaction(() async { … })` puts the transaction executor in
   the zone. Queued jobs and `dispatchAfterCommit` events wait for the commit and are dropped on
   rollback, including nested savepoints.
@@ -578,16 +734,14 @@ created lib/app/http/resources/post_resource.dart
 
 ## Roadmap
 
-| Tier | Scope | State |
+| Stage | Scope | State |
 | :-- | :-- | :-- |
-| **0** | Walking skeleton: container, HTTP kernel, router, SQLite, migrations, test client, CLI, CI | ✅ done |
-| **1** | S1 foundation · S2 HTTP hardening · S3 routing · S4 validation · S5 database · S6 ORM · S7 schema, seeding & generators · S8 auth · S9 multi-isolate & cache · S10 events, queue & scheduler · S11 resources, storage & observability · S12 CLI (`new`, hot reload, `build --docker`, `doctor`, `openapi:generate`, `model:sync`, stubs) · S13 testing toolkit, lints & architecture tests | ✅ done |
-| **1** | S14 conformance suite, security suite, `parity.yaml`, benchmark harness, documentation site, `api`/`minimal` templates → first public beta, then **1.0.0** | ✅ done |
-| **1.x** | Released after 1.0: localization, feature flags, SSE and WebSockets, the Flutter client generator, driver packages and `db:transfer`, mail and notifications, Laravel Echo broadcasting, Redis and Valkey (`daravel_redis`), roles and permissions (`daravel_permission`), an activity log (`daravel_activitylog`), query filters (`daravel_teorion`), sessions and CSRF protection (`daravel_session`), S3-compatible storage (`daravel_s3`), database search (`daravel_scout`); latest **<!-- release -->1.27.8<!-- /release -->** | ✅ done |
-| **Next release** | Already in this repository, not on pub.dev yet: `daravel_horizon` (queue supervisor and dashboard), `daravel_reverb` (a Pusher-protocol WebSocket server in a process of its own, like Laravel Reverb) and `daravel_reverb_client` (a Pusher client for Dart and Flutter, like Laravel Echo) | in the repository |
-| **2** | OpenTelemetry, Blade-compatible compiled views; database clients only in the driver packages | planned |
-| **daragic** | Bidirectional Laravel ⇄ Daravel generator: runtime introspection → IR → generated project, converted tests, differential replay | designed |
-| **Ecosystem** | First-party packages under `daravel-dev`: `daravel_socialite` (OAuth and Sign in with Apple/Google), then `daravel_telescope` | planned |
+| **0 & 1** | Core foundation, HTTP hardening, radix router, validation, SQLite/PostgreSQL/MySQL query builder & ORM, migrations/factories, Sanctum/JWT/Gate auth, multi-isolate supervisor & coordinator, events/queues/scheduler, OpenAPI 3.1, CLI generators, conformance & security suites → **1.0.0** | ✅ done |
+| **1.x** | Localization, feature flags, SSE & WebSockets, `client:flutter`, `dartisan mcp:serve`, `adopt` & `route:diff`, SQLite WAL replication, Redis/Valkey, S3, sessions/CSRF, Scout (full-text search), Pulse, Log Viewer, Permissions, Activity Log, Media Library, Excel, Payments, LiveKit, Google, Teorion, Teobiefy; latest **<!-- release -->1.29.1<!-- /release -->** | ✅ done |
+| **1.28** | Released in `1.28.0`: typed columns, relations and requests (`Model.cols`, `Model.rels`, `createWith`, `FormRequest<T>` and `request:sync`, `Mw.*`, `Routes.*` and `names:sync`), SIMD vector rerank in Scout, `daravel_mcp` (`laravel/mcp` servers over Streamable HTTP & stdio), `daravel_horizon` (isolate queue supervisor & dashboard), `daravel_reverb` & `daravel_reverb_client` (standalone Pusher server & Dart/Flutter Echo client), `daravel_lints_plugin` (live IDE analyzer plugin) | ✅ done |
+| **1.29** | Released in `1.29.0`: load shedding on by default in production and `HTTP_MAX_CONCURRENCY`, graceful shutdown that waits for the requests in flight, the registered `api` middleware group on every API route and the `web` group on every web route unless a web route already runs one of its middleware, maintenance mode in a shared cache store, W3C Trace Context, direct uploads to S3 and temporary URLs in the media library, the MySQL and MariaDB client vendored into `daravel_mysql`, Zstandard in `daravel_teobiefy`, EdDSA through the system's `libcrypto` on Linux, and JSON written straight to UTF-8 bytes (`paginateJson`, `streamJson`) | ✅ done |
+| **DX & Tooling** | Zero-boilerplate `part` codegen (`*.daravel.dart`) for ultra-clean model/request files, primary constructors in stubs, `fix_data.yaml` auto-migrations, and sub-second cached `dartisan` & MCP launcher | planned |
+| **Runtime & Ecosystem** | Streaming outbound `Http` client v2 (streams, multipart & end-to-end `CancellationToken` for AI/LLM proxies), `daravel_otel` (OpenTelemetry `traceparent`), `daravel_socialite`, `daravel_telescope`, and pure micro-kernel driver split (`2.0`) | planned |
 
 ## Documentation
 
@@ -601,11 +755,11 @@ and the generated [Laravel ⇄ Daravel parity table](docs/guide/parity.md).
 
 ## Design process
 
-The design is documented before it is built. Architecture, module specifications, the
-Laravel ⇄ Daravel generator (`daragic`) and the slice-by-slice plan live in maintainer blueprints,
-with decisions recorded as binding ADRs. Code comments refer to them as `BLUEPRINT_V2 §…` and
-`ADR-…`. The decisions the runtime depends on most (state scopes, the supervisor and its workers,
-the Laravel coexistence defaults) are written up in [`docs/adr`](docs/adr/README.md).
+The design is documented before it is built. Architecture, module specifications and the
+slice-by-slice plan live in maintainer blueprints, with decisions recorded as binding ADRs. Code comments refer to them as `BLUEPRINT_V2 §…` and
+`ADR-…`. The design decisions are kept in the maintainer's design records, which are not public.
+What an application can observe of them (state scopes, the supervisor and its workers, the Laravel
+coexistence defaults, the deliberate differences from Laravel) is in the [guide](docs/guide/index.md).
 
 ## Brand
 
@@ -625,7 +779,7 @@ Every commit runs on Linux, Windows and macOS: `dart format --set-exit-if-change
 `dart analyze --fatal-infos` with strict casts, inference and raw types, `dart test` for every
 package (including the Laravel conformance suite, the security suite and the `parity.yaml`
 check), a docs freshness check, `dart build cli` of the starter and a smoke test against the
-resulting binary. Benchmarks run nightly (`bench/`).
+resulting bundle. Benchmarks run nightly (`bench/`).
 
 ```bash
 dart format --output=none --set-exit-if-changed .
@@ -660,10 +814,13 @@ If you discover a security vulnerability, please report it privately as describe
 ## License & trademarks
 
 Daravel is open-source software licensed under the [MIT license](LICENSE).
-Code generated by `dartisan` (`new`, `make:*`, `model:sync`) or `daragic` in your project
+Code generated by `dartisan` (`new`, `make:*`, `model:sync`, `request:sync`, `names:sync`,
+`client:flutter`) in your project
 belongs entirely to you, with no additional license restrictions.
-Text and closely followed logic from Laravel and Spatie, and their MIT
-licenses, are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Text and closely followed logic from Laravel and Spatie, the MySQL wire
+client `daravel_mysql` vendors from mysql_dart and zim32/mysql.dart, and
+their MIT and BSD licenses, are listed in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 **Trademark disclaimer:** "Laravel" is a trademark of Laravel Holdings Inc. "Dart" and "Flutter"
 are trademarks of Google LLC. Daravel is an independent open-source project and is not

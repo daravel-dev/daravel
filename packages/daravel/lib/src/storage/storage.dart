@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import '../foundation/config.dart';
 import '../foundation/env.dart';
 import '../foundation/exceptions.dart';
+import 'temporary_urls.dart';
 
 /// Raised for paths escaping the disk root or missing files.
 final class StorageException extends DaravelException {
@@ -372,7 +373,13 @@ final class LocalDisk implements Disk {
 }
 
 /// In-memory disk (`Storage.fake()`), with assertions.
-final class MemoryDisk implements Disk {
+///
+/// Like Laravel's `Storage::fake()`, it answers [temporaryUrl],
+/// [temporaryUploadUrl] and [temporaryUploadForm] with a placeholder
+/// (`<url>?expiration=<unix time>`), so code that hands them out can be
+/// tested; nothing is signed and nothing checks the upload: a test writes
+/// the file itself with [put].
+final class MemoryDisk implements TemporaryUrlDisk, TemporaryUploadDisk {
   /// A disk in memory named [name], for tests.
   MemoryDisk(this.name, {this.baseUrl});
 
@@ -478,6 +485,47 @@ final class MemoryDisk implements Disk {
     }
     return '$base/${normalizeFilePath(path)}';
   }
+
+  String _placeholder(String path, DateTime expiration) =>
+      '${url(path)}?expiration='
+      '${expiration.toUtc().millisecondsSinceEpoch ~/ 1000}';
+
+  /// [url] with `?expiration=<unix time>`, as Laravel's fake; the options
+  /// are not used.
+  @override
+  String temporaryUrl(
+    String path, {
+    required DateTime expiration,
+    String? responseContentType,
+    String? responseContentDisposition,
+  }) => _placeholder(path, expiration);
+
+  /// A `PUT` of the placeholder URL, with `content-type` when given.
+  @override
+  PresignedRequest temporaryUploadUrl(
+    String path, {
+    required DateTime expiration,
+    String? contentType,
+    int? contentLength,
+  }) => PresignedRequest('PUT', _placeholder(path, expiration), {
+    'content-type': ?contentType,
+  });
+
+  /// A form to the placeholder URL whose fields are `key` ([path]) and
+  /// `Content-Type` when given; the limits are not checked.
+  @override
+  PresignedPost temporaryUploadForm(
+    String path, {
+    required DateTime expiration,
+    int? maxSize,
+    int minSize = 0,
+    String? contentType,
+    String? contentTypePrefix,
+    String? visibility,
+  }) => PresignedPost(_placeholder(path, expiration), {
+    'key': path,
+    'Content-Type': ?contentType,
+  });
 
   bool _inDir(String file, String dir, bool recursive) {
     final prefix = dir.isEmpty ? '' : '$dir/';

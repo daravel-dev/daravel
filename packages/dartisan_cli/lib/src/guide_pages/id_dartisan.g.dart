@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/dartisan.md`.
 const String pageIdDartisan =
-    r'''<!-- source: dartisan.md sha256:e42ff2cbc135 -->
+    r'''<!-- source: dartisan.md sha256:9ed6e36e05e5 -->
 # dartisan
 
 `dartisan` adalah `artisan`-nya Daravel. Pasang sekali, lalu pakai di proyek
@@ -25,7 +25,7 @@ sebuah command.
 | Command | Fungsinya |
 | :-- | :-- |
 | `about` | Versi, environment, driver, dan path |
-| `doctor [--production]` | Mengecek konfigurasi, database, storage, dan port |
+| `doctor [--production]` | Mengecek konfigurasi, database, storage, dan port, di proyek atau di build bundle: jalankan di direktori bundle; di sana hanya pengecekan source tree (`package_config.json`) yang dilewati, lihat [Deployment](deployment.md#vps-dengan-systemd-dan-caddy) |
 | `key:generate [--show] [--force]` | Menulis `APP_KEY` baru |
 | `env:encrypt`, `env:decrypt`, `env:obfuscate` | File `.env` terenkripsi, lihat [Konfigurasi](configuration.md) |
 | `adopt <laravel-path> [--check]` | Berbagi database dan kunci dengan aplikasi Laravel, lihat [Migrasi dari Laravel](migrating-from-laravel.md) |
@@ -57,25 +57,31 @@ Nama harus cocok persis dengan paket atau alias: salah ketik berhenti
 dengan "Did you mean …?" alih-alih menebak. Paket di luar Daravel dipasang
 lewat `dart pub add` setelah Anda konfirmasi, atau dengan `--yes`. Tanpa
 terminal, `pub:add` tidak pernah bertanya: nama yang ambigu keluar dengan
-kode 64. Proyek yang memakai checkout lokal (`--path`) mengambil paket dari
-checkout yang sama.
+kode 64. Proyek yang memakai checkout lokal (`dartisan new --path-deps`
+atau `--path`) mengambil paket dari checkout yang sama, termasuk paket
+database dan Redis (`db:install`, `redis:install`).
 
 ### Upgrade
 
 `dartisan upgrade` memindahkan proyek ke rilis terbaru di pub.dev: semua
 paket Daravel di `pubspec.yaml` (`daravel`, `dartisan_cli`, `daravel_test`,
-`daravel_lints`, dan paket driver) di-set ke `^<versi>`, lalu
+`daravel_lints`, dan paket driver) dipindahkan ke versi itu, lalu
 `dart pub upgrade` dijalankan, dan versi yang sama dari `dartisan` global
-diaktifkan. Paket dari git atau path, serta `dependency_overrides`, tidak
-diubah.
+diaktifkan. Caret atau rentang menjadi `^<versi>`; paket yang di-pin ke
+versi eksak (`daravel: 1.28.2`) tetap di-pin, ke `<versi>`, sehingga
+proyek yang tidak menyimpan `pubspec.lock` di git men-deploy versi yang
+sudah diuji. Paket dari git atau path, serta constraint yang dibagi lewat
+alias YAML atau ditulis sebagai block scalar, tidak diubah dan disebut
+namanya; paket tanpa constraint dan `dependency_overrides` tidak diubah.
 
 Sebuah rilis sampai di pub.dev paket demi paket. Sebelum menulis apa pun,
 `upgrade` menanyakan ke pub.dev setiap paket yang akan dipindahkannya (dan
 `dartisan_cli`, kecuali dengan `--no-global`) pada versi target; bila ada
 yang belum tersedia, paket itu disebut dan tidak ada yang diubah, jadi coba
-lagi sebentar kemudian (atau ambil inti saja dengan
-`dart pub upgrade daravel`). Bila `dart pub upgrade` gagal, `pubspec.yaml`
-dan `pubspec.lock` dikembalikan seperti semula.
+lagi sebentar kemudian (atau ambil yang sudah ada di pub.dev, dalam batas
+constraint proyek, dengan `dart pub upgrade daravel`). Bila
+`dart pub upgrade` gagal, `pubspec.yaml` dan `pubspec.lock` dikembalikan
+seperti semula.
 
 ```bash
 dartisan upgrade --check        # versi terpasang dan terbaru, tidak ada yang berubah
@@ -118,14 +124,14 @@ sebelum pindah ke versi minor baru.
 | `request:sync [Request] [--check]` | Menulis ulang input bertipe (region `<dartisan:input>`) form request dari konstanta `Field`-nya; `--check` keluar dengan kode 1 bila ada yang usang ([Validasi](validation.md#input-bertipe)) |
 | `names:sync [--check] [--boot]` | Menulis `lib/app/names.dart` (pembangun URL `Routes.*`, `RouteNames`, `Abilities`, `RateLimiters`, `Guards`, `Disks`, `Connections`) dari aplikasi yang di-boot untuk inspeksi, tanpa koneksi (`--boot`: boot penuh) ([Routing](routing.md#fitur-route)) |
 | `model:show <Model> [--json]` | Tabel, atribut (tipe, cast, fillable, hidden), dan relasi sebuah model, dari `bootstrap/models.dart` |
-| `daragic:export [--out] [--only]` | Model aplikasi (DAM) untuk `daragic`: route, model, migrasi, skema, jadwal, ... (lihat [Migrasi dari Laravel](migrating-from-laravel.md#model-aplikasi-daragic)) |
 
 ## Queue dan penjadwalan
 
 | Command | Fungsinya |
 | :-- | :-- |
 | `queue:work [--queue] [--tries] [--max-time] [--memory] [--stop-when-empty]` | Memproses job; berhenti setelah job yang sedang berjalan saat `SIGTERM`; `--memory=128` menghentikannya (exit code 12) begitu memakai sebanyak itu MB |
-| `queue:failed`, `queue:retry`, `queue:forget`, `queue:flush` | Job yang gagal |
+| `queue:failed`, `queue:retry`, `queue:forget`, `queue:flush`, `queue:prune-failed [--hours=24]` | Job yang gagal; `queue:prune-failed` menghapus job yang gagal lebih dari `--hours` jam yang lalu ([Queue](background.md#memangkas-job-gagal-dan-batch)) |
+| `queue:prune-batches [--hours=24] [--unfinished=N] [--cancelled=N]` | Menghapus baris lama `job_batches` milik Laravel: batch yang sudah selesai, dan dengan opsinya batch yang belum selesai dan yang dibatalkan ([Queue](background.md#memangkas-job-gagal-dan-batch)) |
 | `queue:clear`, `queue:pause`, `queue:continue`, `queue:restart` | Kendali queue |
 | `schedule:work`, `schedule:run`, `schedule:list`, `schedule:clear-cache` | Scheduler; `schedule:clear-cache` melepas lock `withoutOverlapping` yang tertinggal |
 | `cache:clear [--locks]`, `cache:prune-expired [store]`, `storage:link`, `static:hash`, `coordinator:stats [--url] [--token] [--json]` | Cache (lock tetap ada kecuali dengan `--locks`; entri kedaluwarsa dari store `database` dan `file`, lihat [Cache](background.md#cache)), link storage publik, versi file statis ([Respons](responses.md#file-statis)), coordinator server yang sedang berjalan beserta saran ([Operasional](operations.md#yang-dipantau)) |
@@ -157,7 +163,7 @@ aplikasi sebagaimana adanya, bukan tebakan:
 | `db_query` | Satu statement `SELECT`/`WITH`/`EXPLAIN`, paling banyak 100 baris secara default; selalu di-rollback, read-only di level database (SQLite `query_only`, PostgreSQL `READ ONLY`, MySQL dan MariaDB `START TRANSACTION READ ONLY`) dan dihentikan setelah 10 detik; `GET_LOCK` ditolak di MySQL. Pada database bersama, beri koneksinya user yang hanya bisa membaca |
 | `read_logs`, `last_error` | Record terbaru dari file log harian (`LOG_STACK` dengan `daily`), atau error terbaru |
 | `conventions` | Registry, generator, pola model, waktu, format Laravel yang dikunci, rule lint |
-| `docs_search` | Bagian paling relevan dari panduan ini, untuk versi yang terpasang |
+| `docs_search` | Bagian paling relevan dari panduan ini, untuk versi yang terpasang. Bila tidak ada bagian yang memuat semua kata dari query, bagian yang paling dekat, masing-masing dengan kata yang tidak dimuatnya di bawah `missing`. Bagian yang panjang dipotong di tempat query cocok |
 | `run_command` | Menjalankan command dartisan (hanya dengan `--allow-write`) |
 
 Server ini read-only kecuali dijalankan dengan `--allow-write`. Bahkan
@@ -197,8 +203,9 @@ untuk command lain) di `.mcp.json`. Command yang berjalan lama (`serve`,
 `mcp:serve`, `tinker`, `queue:work`, `schedule:work`) tidak bisa dibuka.
 Dengan `APP_ENV=production`, command yang mengubah data atau deployment juga
 tidak bisa dibuka (`db:restore`, `db:transfer`, `db:replicate`,
-`queue:flush`, `queue:clear`, `key:generate`, `env:decrypt`,
-`env:encrypt`, `down`, `up`, dan daftar di luar production). Deskripsi tool
+`queue:flush`, `queue:prune-batches`, `queue:prune-failed`, `queue:clear`,
+`key:generate`, `env:decrypt`, `env:encrypt`, `down`, `up`, dan daftar di
+luar production). Deskripsi tool
 menyebut apa saja yang ditawarkan. Proses dartisan yang dijalankan
 `run_command` memeriksa lagi dengan konfigurasi yang ia boot sendiri,
 sehingga `.env` yang diubah ke production setelah server berjalan tetap
@@ -247,6 +254,23 @@ secara manual:
 ```bash
 claude mcp add daravel -- dart tool/dartisan_mcp.dart
 ```
+
+Di Windows, `dart run` mengompilasi CLI setiap kali dimulai, yang bisa
+memakan beberapa menit di proyek yang lebih besar, lebih lama dari waktu
+tunggu client MCP. Bangun CLI sekali dan daftarkan binernya untuk mesin
+ini saja, agar tidak masuk ke `.mcp.json` yang dipakai bersama:
+
+```bash
+dart build cli -t bin/dartisan.dart -o build/mcp
+claude mcp add daravel --scope local -- "<project>/build/mcp/bundle/bin/dartisan.exe" mcp:serve
+```
+
+Biner melaporkan route dan model yang ada saat biner tersebut di-build:
+build ulang setelah dependency, route, atau model berubah. `dart build cli`
+menghapus folder keluarannya lebih dulu. Windows menolaknya selama client
+masih menjalankan biner itu. Jadi hentikan client-nya dulu, atau build ke
+folder baru dan daftarkan biner di folder itu. Pendaftaran lokal dengan
+nama yang sama dihapus lebih dulu: `claude mcp remove daravel --scope local`.
 
 Entri `.mcp.json`, yang juga dibaca client MCP lain:
 

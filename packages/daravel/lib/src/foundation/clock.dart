@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:timezone/data/latest_all.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
 
@@ -111,12 +113,39 @@ String jsonDate(DateTime time) {
     return time.text;
   }
   final utc = time.toUtc();
-  String two(int v) => v.toString().padLeft(2, '0');
-  final year = utc.year.toString().padLeft(4, '0');
-  final micros = (utc.millisecond * 1000 + utc.microsecond).toString().padLeft(
-    6,
-    '0',
-  );
-  return '$year-${two(utc.month)}-${two(utc.day)}T${two(utc.hour)}:'
-      '${two(utc.minute)}:${two(utc.second)}.${micros}Z';
+  final year = utc.year;
+  if (year < 0 || year > 9999) {
+    // A year of five or six digits, or a negative one, as `padLeft` wrote it.
+    String two(int v) => v.toString().padLeft(2, '0');
+    final micros = (utc.millisecond * 1000 + utc.microsecond)
+        .toString()
+        .padLeft(6, '0');
+    return '${year.toString().padLeft(4, '0')}-${two(utc.month)}-'
+        '${two(utc.day)}T${two(utc.hour)}:${two(utc.minute)}:'
+        '${two(utc.second)}.${micros}Z';
+  }
+  // The usual four-digit year: the digits written into a template, without
+  // the strings of padLeft and interpolation.
+  final out = _jsonDateUnits;
+  _writeDigits(out, 0, 4, year);
+  _writeDigits(out, 5, 2, utc.month);
+  _writeDigits(out, 8, 2, utc.day);
+  _writeDigits(out, 11, 2, utc.hour);
+  _writeDigits(out, 14, 2, utc.minute);
+  _writeDigits(out, 17, 2, utc.second);
+  _writeDigits(out, 20, 6, utc.millisecond * 1000 + utc.microsecond);
+  return String.fromCharCodes(out);
+}
+
+/// `0000-00-00T00:00:00.000000Z`, whose digits [jsonDate] overwrites.
+final Uint8List _jsonDateUnits = Uint8List.fromList(
+  '0000-00-00T00:00:00.000000Z'.codeUnits,
+);
+
+/// Writes [value] as [width] decimal digits into [out] at [at].
+void _writeDigits(Uint8List out, int at, int width, int value) {
+  for (var i = at + width - 1; i >= at; i--) {
+    out[i] = 0x30 + value % 10;
+    value ~/= 10;
+  }
 }

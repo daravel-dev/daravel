@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:fd4cd25eb8b3 -->
+<!-- source: README.md sha256:9aaf32566248 -->
 # Kelas virtual (contoh)
 
 [English](README.md) · Bahasa Indonesia
@@ -22,7 +22,7 @@ di header, atau lewat `Accept-Language`.
 
 ## Kebutuhan
 
-- Dart SDK 3.13 atau lebih baru: `dart --version`. Repositori mengunci
+- Dart SDK 3.14 atau lebih baru: `dart --version`. Repositori mengunci
   versinya di `.fvmrc`; dengan [fvm](https://fvm.app), tambahkan `fvm` di
   depan setiap perintah `dart` di bawah.
 - Git, dan browser dengan kamera serta mikrofon untuk video.

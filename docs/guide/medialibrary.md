@@ -25,18 +25,26 @@ dartisan storage:link   # serves the public disk at /storage
 
 A model with media mixes in `InteractsWithMedia` and lists a
 `MediaObserver`, which deletes its media and their files with it. Add the
-model to `withModels(...)` so queued conversions can load it.
+model to `withModels(...)` so queued conversions can load it. The
+`media` relation (`InteractsWithMedia.mediaRelation`, Spatie's `media()`)
+lets a query load the media of its models together (see
+[Reading and deleting](#reading-and-deleting)).
 
+<!-- include: packages/daravel_medialibrary/test/guide_examples_test.dart#media-model -->
 ```dart
 final class Post extends Model with InteractsWithMedia {
   static final ModelDefinition<Post> definition = ModelDefinition<Post>(
     table: 'posts',
     factory: Post.new,
     observers: [MediaObserver<Post>()],
+    relations: {'media': InteractsWithMedia.mediaRelation},
   );
 
   @override
   ModelDefinition<Post> get modelDefinition => Post.definition;
+
+  static ModelQuery<Post> query() => definition.query();
+  static Future<Post> findOrFail(Object id) => query().findOrFail(id);
 
   @override
   void registerMediaCollections() {
@@ -52,53 +60,395 @@ final class Post extends Model with InteractsWithMedia {
   }
 }
 ```
+<!-- /include -->
+
+`query()` and `findOrFail` are two of the statics `make:model` writes.
+
+`registerMediaConversions` gets the media the conversions are for. While a
+file is added, it is also called with the media not saved yet (its `id`
+null), to check the conversion queue before anything is stored.
 
 A model that soft deletes keeps its media until it is force deleted.
 `post.deletePreservingMedia()` deletes the model and keeps them.
 
 ## Adding files
 
+<!-- include: packages/daravel_medialibrary/test/guide_examples_test.dart#media-add -->
 ```dart
-router.post('/posts/{post}/cover', (Request request) async {
-  final post = (await Post.definition.query().find(request.param<int>('post')))!;
-  final media = await post
-      .addMedia((await request.file('cover'))!)
-      .usingName('Cover')
-      .withCustomProperties({'alt': 'The harbour at dawn'})
-      .toMediaCollection('cover');
-  return {'url': media.url(), 'thumb': media.url('thumb')};
-});
+// routes/api.dart
+void apiRoutes(Router router) {
+  router.post('/posts/{post}/cover', (request) async {
+    final post = await Post.findOrFail(request.param<int>('post'));
+    final data = await request.validate({'cover': Rules.required().image()});
+    final media = await post
+        .addMedia(data.file('cover'))
+        .usingName('Cover')
+        .withCustomProperties({'alt': 'The harbour at dawn'})
+        .toMediaCollection('cover');
+    return {'url': media.url(), 'thumb': media.url('thumb')};
+  });
+}
 ```
+<!-- /include -->
 
-`addMediaFromBytes(bytes, fileName: ...)`, `addMediaFromPath(path)` and
-`addMediaFromDisk(path, disk: ...)` add files from elsewhere.
+As with Laravel's route model binding and `$request->validate()`, an
+unknown post is a 404 and a `cover` that is missing or not an image a
+422.
+
+`addMediaFromBytes(bytes, fileName: ...)`, `addMediaFromPath(path)`,
+`addMediaFromDisk(path, disk: ...)`, `addMediaFromStream(stream,
+fileName: ...)`, `addMediaFromBase64(data)` and `addMediaFromUrl(url)`
+add files from elsewhere.
 `toMediaCollection(collection, disk)` stores the file on the collection's
 disk (`useDisk('s3')`), else on `MEDIA_DISK`.
 
+An upload, a local path, a stream and a file of another disk are streamed
+to the disk, never held whole in memory: only their first 64 KiB are kept
+to read the type from the content. A file `addMediaFromDisk` takes from
+the disk the media go to is copied there (`Disk.copy`), not read through
+the application. Each of them stays where it was: the media library
+copies, it does not move. Conversions still read the stored image back to
+convert it.
+
+`addMediaFromPath`, `addMediaFromDisk` and `addMediaFromStream` read their
+source, and its type, when `toMediaCollection` runs, not before.
+`addMediaFromStream` reads its stream once, and names the file `text.txt`,
+as Spatie does, unless given a `fileName` (a page, SVG or XML stream
+needs one: [the name check](#names-and-content-types) refuses it as
+`text.txt`). Its size is only known once it
+was read, so it stops reading as soon as more than `MEDIA_MAX_FILE_SIZE`
+bytes arrive, and deletes what it wrote and the row; the collection's
+`acceptsFile` check runs after the stream was written, and a refusal
+deletes them too. `addMediaFromBase64(data, allowedMimeTypes: ...,
+fileName: ...)` takes base64 with or without a data URI
+(`data:image/png;base64,...`), refuses data that is not canonical base64
+as Spatie does (`Invalid base64 data provided`) and, given
+`allowedMimeTypes`, a type read from the content that is not one of them
+(`MimeTypeNotAllowed`; `image/*` allows every image type, as Laravel's
+`mimetypes` rule). Its file is named `file` with the extension of that
+type unless given a `fileName` (Spatie's is the name of its temporary
+file).
+
 A file is refused with `FileCannotBeAdded` when it is larger than
-`MEDIA_MAX_FILE_SIZE` (10 MiB), when its collection does not accept it, or
+`MEDIA_MAX_FILE_SIZE` (10 MiB; before anything is written when its size is
+known), when its collection does not accept it, or
 when any part of its name is an extension a web server may run (`php`,
-`phtml`, `phar`, `cgi`, `jsp`, ...; `shell.php.jpg` included). File names
-are cleaned as Spatie cleans them: control characters removed, spaces and
-`#`, `/`, `\` turned into `-`.
+`phtml`, `phar`, `cgi`, `jsp`, ...; `shell.php.jpg` included), when its
+name and its content disagree and either is a page or an XML document
+(below), or when its name is empty, `.` or `..` once cleaned. File
+names are cleaned as Spatie cleans them: control characters removed, spaces
+and `#`, `/`, `\` turned into `-`.
+
+### Names and content types
+
+The type in `mime_type` is read from the content. Where a file is served,
+its `Content-Type` comes from one of the two:
+
+- **S3** stores the original, and each conversion, with the type read from
+  its content, as Spatie sets `ContentType` (see
+  [S3 storage](s3.md#using-the-disk)). A file added from the same bucket is
+  copied with that type, not the source's.
+- **A local disk** has no type of its own: a web server on
+  `public/storage` (`dartisan storage:link`, as in Laravel) and
+  `Storage.response` send the type of the file's name.
+
+So a page or an XML document (SVG included) is added only under a name of
+its own type, and such a name only for such content, whatever the
+collection accepts. An image named `y.html` (a PNG to the content check, a
+page to a browser told `text/html`), a page named `y.jpg` and a fragment of
+HTML named `y.html` (text to the content check: only `<!DOCTYPE html` or
+`<html` makes a page, and an SVG must start with `<svg` or `<?xml`) are
+refused with `FileCannotBeAdded`. Every XML type counts as one: XML named
+`ride.gpx` is added as `text/xml`.
+
+Every extension of the name counts, not only the last, since Apache types
+a file by each of them: `y.html.fr`, `y.html.foo` and `y.html.` are
+refused for an image as `y.html` is, and so is `photo.svg.png`. The
+extensions are those Daravel knows (`mimeTypeOf`) and the page, XML and
+script ones of Debian's `mime.types` (`.xhtm`, `.xsd`, ...). Content that
+starts as a browser's sniffer takes for markup (`<p`, `<script`, `<!--`,
+`<svg`, ... after white space), even when the content check reads it as
+binary (markup followed by a NUL), needs a name of a known type: a server may
+send no type for `README` or `y.foo`, and the browser sniffs a page.
+
+A type Daravel knows may still be one a web server does not: `y.log` and
+`y.conf` are `text/plain` to `mimeTypeOf`, and absent from Debian's
+`mime.types`, so Apache sends them with no type and the browser sniffs
+them. Give the server of `public/storage` a default type and
+`X-Content-Type-Options: nosniff`: with nginx, `default_type
+application/octet-stream;` and `add_header X-Content-Type-Options nosniff;`
+in its `location` (an `add_header` there replaces every `add_header` the
+`location` would inherit from the `server` block, so repeat those you
+need); with Apache, `Header set X-Content-Type-Options nosniff`, and
+`ForceType application/octet-stream` in a `<FilesMatch>` for the names
+without a known extension (`DefaultType` does nothing since Apache 2.3).
+`Storage.response` sends `nosniff` already.
+
+A script's name (`.js`, `.mjs`) takes text, since JavaScript is text to
+the content check and a browser runs no script it is sent to, only one a
+page includes; an image, a PDF, an archive, a page or XML under such a
+name is refused. Text named `.js` is accepted, though, and a script stored
+on the application's own origin satisfies `script-src 'self'`: together
+with an HTML injection elsewhere, it defeats that Content Security Policy.
+Where users upload, list the types a collection accepts
+(`acceptsMimeTypes`). Spatie leaves all of this to the application's
+validation, where Laravel's `mimes` rule checks the content and its
+`extensions` rule the name.
+
+`MEDIA_CHECK_NAME_MATCHES_CONTENT=false` turns the check off, for an
+application whose users never choose both the name and the content of a
+file. Then an image named `y.html` is added, and a local public disk serves
+it as a page that runs script in the application's origin; S3 still
+stores the type of its content.
+
+A collection that accepts `image/svg+xml` or `text/html` still has such
+files served inline, and an SVG or a page from a public disk can run
+script in the application's origin: serve them from another domain, or as
+attachments (`Storage.download`, a temporary URL with
+`responseContentDisposition`).
+
+### From a URL
+
+```dart
+final media = await (await post.addMediaFromUrl(
+  'https://cdn.example.com/photos/holiday.jpg',
+  allowedMimeTypes: ['image/jpeg', 'image/png'],
+)).toMediaCollection('photos');
+```
+
+`addMediaFromUrl(url, allowedMimeTypes: ..., fileName: ...)` downloads a
+file, as Spatie's `addMediaFromUrl()`, and guards the request so that a URL
+a user gives cannot reach the application's own network (SSRF):
+
+- Only `https://`, unless `MEDIA_DOWNLOADER_ALLOW_HTTP=true` allows
+  `http://` too. Another scheme is refused with `InvalidUrl` and Spatie's
+  message; so are a URL with a user name or password, one without a host,
+  a numeric host not written as an IP address (`2130706433`, `0x7f.1`,
+  `127.1`), an IPv6 address with a zone id (`[fe80::1%25eth0]`) and a
+  port outside 1 to 65535. Any other port is allowed, as
+  Spatie allows it. White space around the URL is ignored.
+- The host is resolved before connecting, and refused when any of its
+  addresses is not public: loopback, the private ranges, link-local
+  (`169.254.169.254`, the cloud metadata service, included), carrier-grade
+  NAT `100.64.0.0/10`, the IETF, documentation, benchmarking and 6to4
+  relay ranges, multicast, `240.0.0.0/4` and broadcast; for IPv6, every
+  address outside global unicast `2000::/3` (`::`, `::1`, `fc00::/7`,
+  `fe80::/10`, `ff00::/8` among them) or in its IETF and documentation
+  ranges, and IPv6 addresses that wrap such an IPv4 address
+  (`::ffff:10.0.0.1`, `::ffff:0:10.0.0.1`, NAT64 `64:ff9b::/96`, 6to4).
+- The connection goes to the addresses that were checked, without
+  resolving the name again, so DNS cannot answer with another address in
+  between. Over TLS the certificate is checked for the host name, which is
+  also sent as SNI and in the `Host` header. A connection that fails, is
+  refused or runs out of time is closed, its TLS handshake included.
+- Redirects are followed, at most 5 as Guzzle (and so Spatie's
+  `HttpFacadeDownloader`), each checked as the first URL; `https://` to
+  `http://` only when `http://` is allowed.
+- No proxy from the environment is used and no compression is asked for;
+  a response with a `Content-Encoding` other than `identity` is refused, so
+  nothing is decompressed.
+
+A host that is not found or not public, a refused redirect, a status
+other than 2xx, a compressed response, a failed connection or TLS
+handshake, and a download that takes longer than `MEDIA_DOWNLOADER_TIMEOUT`
+(30 s, from the call to the end of the body; each connection and its TLS
+handshake get `MEDIA_DOWNLOADER_CONNECT_TIMEOUT`, 10 s) throw
+`UnreachableUrl`, a
+`FileCannotBeAdded`. Its message is Spatie's (``Url `...` cannot be
+reached``) with the URL as given but without its query, fragment, user
+name or password, which may hold secrets; its `reason` tells why (`the
+host has an address that is not public`, `the server answered with status
+404`, ...) for the logs. Neither names an address the host resolved to,
+and the media library logs nothing of it.
+
+`addMediaFromUrl` returns once the answer is in and its first 64 KiB are
+read. The type is read from them, never from `Content-Type`, and checked
+against `allowedMimeTypes` (`MimeTypeNotAllowed`). `image/*` takes
+`image/svg+xml` too, and an SVG served inline from a public disk can run
+script in the application's origin: list the image types you want, or
+serve such files as attachments. A `Content-Length` over
+`MEDIA_MAX_FILE_SIZE` is refused before the body is read; the rest is
+streamed to the disk by `toMediaCollection`, which stops reading, and
+deletes what it wrote and the row, as soon as more than
+`MEDIA_MAX_FILE_SIZE` bytes arrive. Call `toMediaCollection` right away:
+the time limit runs from `addMediaFromUrl`, and the connection is closed
+when `toMediaCollection` is done. A response with neither a
+`Content-Length` nor chunked encoding ends when its connection does, so
+it cannot be told apart from one cut short: such a file is stored as far
+as it arrived.
+
+The file is named as Spatie names it, unless given a `fileName`: the last
+segment of the URL's path, decoded (`+` is a space), `file` when it is
+empty, and when it has no `.`, a `.` and the subtype of its type
+(`photo.jpeg` for a JPEG). An SVG is named `logo.svg+xml` so, a name of no
+known type, which [the name check](#names-and-content-types) refuses: give
+it a `fileName`. A name that is empty, `.` or `..` once cleaned is refused,
+as it is for any file.
+
+### Straight to S3
+
+A large file need not pass through the server: the client uploads it to
+the bucket with a presigned form, then hands back a token, and the
+application adds the file as any other. This is Daravel's own; Spatie's
+media library has no direct upload.
+
+<!-- include: packages/daravel_medialibrary/test/guide_examples_test.dart#media-direct-upload -->
+```dart
+// routes/api.dart
+void directUploadRoutes(Router router) {
+  // 1. The client asks for a ticket for its file.
+  router.post('/posts/{post}/uploads', (request) async {
+    final data = await request.validate({
+      'name': Rules.required().string().max(255),
+      'size': Rules.required().integer().min(0),
+    });
+    final upload = await MediaLibrary.presignUpload(
+      fileName: data.string('name'),
+      size: data.integer('size'),
+      disk: 's3',
+    );
+    return upload.toJson(); // method, url, fields, token, expires_at
+  });
+
+  // 2. It posts the file to the bucket with the form, then hands back the
+  // token.
+  router.post('/posts/{post}/attachments', (request) async {
+    final post = await Post.findOrFail(request.param<int>('post'));
+    final data = await request.validate({'token': Rules.required().string()});
+    try {
+      final media = await (await post.addMediaFromPresignedUpload(
+        data.string('token'),
+      )).toMediaCollection('attachments');
+      return {'id': media.id, 'download': media.temporaryUrl()};
+    } on FileCannotBeAdded catch (error) {
+      // A token changed or expired, a file missing, too big, of a type
+      // the collection refuses, or added already.
+      return Response.json({'message': error.message}, status: 422);
+    }
+  });
+}
+```
+<!-- /include -->
+
+`MediaLibrary.presignUpload(fileName: ..., size: ..., disk: ...,
+expiresIn: ...)` refuses a `size` over `MEDIA_MAX_FILE_SIZE`, and a file
+name `toMediaCollection` refuses, with `FileCannotBeAdded`, and a disk that
+cannot presign a form (anything but an S3 disk of `daravel_s3`, or a
+`Storage.fake()` disk in tests) with a `StorageException`. Its ticket
+holds:
+
+- a form (`url` and `fields`, sent as in
+  [Direct uploads](s3.md#capping-the-size-a-post-form)) for the key
+  `_media_staging/<uuid>/<file name>` and no other, which the bucket takes
+  until `expires_at` (15 minutes by default) and only up to `size` bytes;
+  the staged file is private, whatever the disk's visibility;
+- a `token`, signed with a key derived from the application key for
+  this use only: it names the disk, the key, the file name, the size and
+  the expiry, which the client can read but not change, and nothing else
+  made with the application key (a `Crypt` payload, an encrypted cast of
+  a Laravel application sharing the key) is taken for one. A token keeps
+  working after `APP_KEY` changes as long as the old key is in
+  `APP_PREVIOUS_KEYS`. `expiresIn` is rounded up to a whole second, and
+  must be at least 2 seconds.
+
+`addMediaFromPresignedUpload(token)` throws `InvalidUploadToken` (a
+`FileCannotBeAdded`) for a token that was changed, made with an unknown
+key, or is past its expiry by `Clock`; the upload must be added before it
+expires, so give `expiresIn` room for both. `toMediaCollection` then:
+
+- stores the media on the upload's disk only: a collection with
+  `useDisk(...)` of another disk, or another `disk` argument, is refused;
+  a collection without a disk takes the upload's;
+- refuses the token a second time: the media takes the upload's UUID,
+  which the `media` table keeps unique, so even two requests at once add
+  it once; the others get `FileCannotBeAdded`. This needs the unique
+  index on `media.uuid` of Daravel's and Spatie's migrations: a table
+  made without it gets no such guard against two requests at once. A
+  table upgraded from Spatie v7 usually has none (v8's upgrade adds
+  `uuid` as a nullable `char(36)` without an index): add a unique index on
+  `media.uuid` before using direct uploads. Once
+  that media is deleted the UUID is free again, and until
+  the token expires a file posted again with its form can be added
+  again;
+- reads the staged file's size and first 64 KiB: more bytes than `size`
+  or `MEDIA_MAX_FILE_SIZE`, or a type (read from the content, never from
+  the name or a header) the collection does not accept, is refused;
+- copies it to the media's path, stored with the type read from the
+  staged file's content (the staged object has the form's), and checks
+  the copy the same way, since the form still works and the staged file
+  could be replaced in between: a copy of another type is refused, as it
+  was stored with the type checked before; then deletes the staged file
+  and runs or queues the conversions.
+
+A refusal leaves no row and no media file. The staged file stays where it
+was, as does a file uploaded and never added: give the bucket a lifecycle
+rule that deletes `_media_staging/` (under the disk's `root`, if it has
+one) after a day. The token is not tied to a user or a model; authorize
+both routes as any upload.
 
 ## Reading and deleting
 
+<!-- include: packages/daravel_medialibrary/test/guide_examples_test.dart#media-read -->
 ```dart
 final cover = await post.getFirstMediaUrl('cover', 'thumb');
 for (final file in await post.getMedia('attachments')) {
-  print('${file.fileName} (${file.humanReadableSize}) ${file.url()}');
+  Log.info('${file.fileName} (${file.humanReadableSize}) ${file.url()}');
 }
 await post.clearMediaCollection('attachments');
 await post.deleteMedia(mediaId);
 ```
+<!-- /include -->
 
 `Media` has the file's `name`, `fileName`, `mimeType`, `size`, `disk`,
 `customProperties` (`getCustomProperty('alt')`), `url([conversion])`,
 `path([conversion])` relative to the disk and `bytes([conversion])`.
 `media.toJson()` adds `original_url` and `preview_url` as Spatie does.
+`media.temporaryUrl()` is a link to a private file that works for
+`MEDIA_TEMPORARY_URL_DEFAULT_LIFETIME` (5 minutes), or until
+`expiration:`, as Spatie's `getTemporaryUrl()`: of a conversion with
+`conversion: 'thumb'` (on the conversions disk), and with
+`responseContentType:` or `responseContentDisposition:` for an S3 disk to
+answer with. A disk without temporary URLs, such as the local disks,
+throws a `StorageException`.
 `getFirstMediaUrl` returns the collection's `useFallbackUrl(...)`, or `''`,
-when the collection is empty.
+when the collection is empty. `Media.setNewOrder([3, 1, 2])` numbers the
+media in that order from 1 (or from its second argument), as Spatie's
+`setNewOrder`.
+
+Each of these reads is a query of its own, so a page of 20 models runs 20
+of them. Load the `media` relation with the page instead, as Spatie reads
+a loaded `media` relation: `getMedia`, `hasMedia`, `getFirstMedia`,
+`getLastMedia`, `getFirstMediaUrl` and `getFirstMediaPath` then answer
+from it without a query, sorted by the order column, then the id. A
+media without an order column comes first, as SQLite and MySQL sort it;
+PostgreSQL's query puts it last (the media library always fills the
+column).
+
+<!-- include: packages/daravel_medialibrary/test/guide_examples_test.dart#media-page -->
+```dart
+final page = await Post.query().with_(['media']).paginate(perPage: 20);
+final thumbs = [
+  for (final post in page.items)
+    await post.getFirstMediaUrl('cover', 'thumb'),
+];
+```
+<!-- /include -->
+
+The page runs three queries: the count, the posts and their media. With
+`Model.automaticallyEagerLoad` on, the first of these reads on a model
+that declares the relation loads it for every model of its query at
+once; a query's own `withRelationshipAutoloading()` is not seen by these
+reads, only the global setting.
+
+Adding and deleting media through the model (`toMediaCollection`,
+`deleteMedia`, `clearMediaCollection`, `clearMediaCollectionExcept`,
+`deleteAllMedia`) keeps its loaded relation up to date. Media changed in
+any other way, through another instance of the model or a `Media` of its
+own, are seen after `load(['media'])`; until then
+`clearMediaCollection` and `clearMediaCollectionExcept` delete only the
+media the relation holds, as Spatie's do. A single-file or
+`onlyKeepLatest` collection counts its media in the database, as Spatie
+does with a fresh model, so it keeps its limit whatever is loaded.
 
 ## Conversions
 
@@ -124,8 +474,177 @@ no encoder for them.
 
 Conversions run on the queue (`PerformConversionsJob`, on `MEDIA_QUEUE`)
 unless they say `nonQueued()` or `QUEUE_CONVERSIONS_BY_DEFAULT=false`; on
-the `sync` queue they run at once. The image work itself runs in a separate
-isolate, so a large photo does not hold up the requests beside it.
+the `sync` queue they run at once. The image work itself runs on a worker
+of the framework's `Concurrency` pool, so a large photo does not hold up
+the requests beside it. The conversions of a media made at the same time
+decode the original once and are each made from that image, byte for byte
+as they would be on their own: in our measurements, an upload of a 24 MP
+JPEG with three conversions (`fit(Fit.crop, 300, 200)`, `width(800)`,
+`width(1600)`) took 1.8 s instead of 4.3 s, the process peaking at 173 to
+191 MiB instead of 264 to 269 MiB. Eight such uploads at once took 7.9 s
+instead of 17.6 s. Their peak was 494 to 576 MiB in one run of three
+processes and 450 to 504 MiB in another, against 463 to 485 MiB before and
+435 to 476 MiB for the same code with a turn for each conversion: the
+ranges overlap, and what raised the higher ones was not isolated.
+
+### Limits
+
+A file of one megabyte can declare 16 000 x 16 000 pixels: decoding it took
+2 seconds and 2 GiB of memory. So the size of an image is read from its
+header first, and an image that declares more than `MEDIA_MAX_IMAGE_PIXELS`
+pixels (40 million) or more than `MEDIA_MAX_IMAGE_FRAMES` frames (1 000) is
+not decoded. Its conversions fail with `ImageTooLargeException` (an
+`ImageConversionException`) as any failing conversion does: the original
+stays stored, a `nonQueued()` conversion makes `toMediaCollection` throw,
+and a queued one fails its job.
+
+The pixels are counted as 8-bit RGBA, 4 bytes each, which bounds the
+buffers of the decoded image: width x height, times the frames of an
+animation, the pages of a TIFF added up, and a pixel that decodes to more
+than 4 bytes counts as its bytes over 4. A 16-bit RGBA PNG counts twice
+(1.5 times without alpha), a 32-bit or 32-bit float RGBA TIFF four times,
+and a 64-bit float TIFF eight times a channel (32 times for RGBA), since
+`package:image` allocates four doubles for each of its samples. A pixel of
+fewer bytes, grey or with a palette, still counts as one, and a TIFF's
+palette adds its bytes over 4 (65 536 colors of 6 bytes for a 16-bit
+page). The buffer a TIFF is decoded into, one strip or tile at a time, is
+held to the same limit, counted from its samples.
+
+Metadata has limits of its own, checked before `package:image` reads the
+file: it keeps the ICC profile, EXIF and text of an image with each frame
+of an animation, and reads a TIFF's tag values again for each directory
+that points at them. A 226 KB TIFF of 1 000 directories that share their
+values took 1.5 GiB, an animated WebP of 1 MB with an ICC profile of 1 MiB
+2.0 GiB. So an image is not converted when:
+
+- its ICC profile, EXIF and text (PNG `tEXt`), counted once for each frame,
+  come to more than 16 MiB;
+- the directories of a TIFF and the values of their tags come to more than
+  16 MiB, a rational value counted as 64 bytes (the objects it is read
+  to), and so does a WebP's EXIF;
+- the directories of a TIFF, or of the EXIF of a JPEG or WebP, and their
+  values come to more than the bytes that hold them, 64 KiB aside: they
+  share their values;
+- its directories hold more than 65 536 entries, those of a WebP's EXIF
+  counted once for each frame;
+- a TIFF has more pages than `MEDIA_MAX_IMAGE_FRAMES`, counted before any
+  is read.
+
+A camera's EXIF has a few hundred entries in a JPEG segment of at most
+64 KB, and an ICC profile takes a few KB to a few MB; a TIFF of 1 000 fax
+pages has some 20 000 entries. GIF keeps no metadata with its frames, and
+BMP has none.
+
+The default takes the photos of a 24 or 33 MP camera; raise it for larger
+photos (a 45 MP camera, a phone's 48 MP mode), and memory grows with it.
+Converting one image at the default limit, to a width of 100 or at full
+size, peaked at 470 MiB at most in our measurements (`package:image`
+4.13.1), for a deflate-compressed 32-bit TIFF. A progressive JPEG of four
+components at 40 MP peaked at 448 MiB, a JPEG-compressed TIFF at 372 MiB,
+a baseline 40 MP JPEG at 130 MiB, and the PNG, WebP and uncompressed TIFF
+files at the limit, 16-bit and floating-point ones among them, at 87 to
+317 MiB. Metadata at its limits, in files of the 10 MiB
+`MEDIA_MAX_FILE_SIZE` allows, peaked at 112 MiB at most (a WebP of 1 000
+frames with an ICC profile of 16 KB), and a TIFF at both the pixel and
+the metadata limits at 592 MiB. Content other than JPEG, PNG, GIF, WebP,
+BMP and TIFF is not converted, whatever the file is named.
+
+Each image a conversion makes is held to `MEDIA_MAX_IMAGE_PIXELS` as
+well, counted the same way, before it is made: every frame of a resized
+image, the canvas of `Fit.fill`, `Fit.fillMax` and `Fit.crop` (one frame
+of 8-bit RGBA), and the channels `greyscale()` and `blur()` convert a
+palette image to. `width()` and `height()` keep the aspect ratio of the
+upload, so a 159-byte PNG of 1 x 40 000 pixels converted to a width of
+100 would make 100 x 4 000 000 pixels: that took 50.6 seconds and
+432 MiB, and is now refused in 4 ms. Spatie's resize rules are otherwise
+the same; `fit(Fit.max, 100, 100)` converts that file to 1 x 100. A size
+below 1 in `width()`, `height()`, `fit()` or `crop()` fails the
+conversion with an `ImageConversionException`.
+
+Conversions keep the metadata `package:image` writes: a JPEG conversion
+the original's EXIF, its GPS position among it, and ICC profile, a TIFF
+one its EXIF, a PNG one its ICC profile; GIF and BMP keep none. A
+thumbnail of a 10 MB TIFF of tag values was a JPEG of 9.9 MB.
+
+An isolate converts at most `MEDIA_MAX_CONCURRENT_CONVERSIONS` media at
+once (2), each in one turn for all of its conversions made at that time;
+the others wait their turn. A media is one turn, so an upload waits for
+every conversion of each media ahead of it, not for one conversion of
+each. `activeImageConversions` tells how many turns are running. With
+`serve --isolates=N` each isolate counts its own, so N isolates can run
+2 x N turns at once.
+
+A turn holds the decoded original and the conversion being made from it.
+`greyscale()` and `blur()` change the image they are given, so a
+conversion that runs one of them on the decoded original itself, before
+anything that makes a new image (a resize, a cut or a canvas), runs after
+the other conversions of its media, on the original. When a media has
+several such conversions, each of them but the last to run works on a copy
+of the decoded original, so while it runs its turn holds the original
+twice. The files are still written in the order the conversions are
+defined, and a conversion that fails still ends the ones defined after it
+and leaves those defined before it written, whichever ran first. The
+memory of one turn can be taken `MEDIA_MAX_CONCURRENT_CONVERSIONS` times
+over: in 1.28, where each conversion had a turn of its own, two of those
+TIFF files at both limits at once peaked at 1 155 MiB. A turn makes one
+conversion at a time from its decoded original, as each of those turns
+did, and one that copies the original for a second filter holds that copy
+more; this was not measured again.
+
+Waiting turns are served in two lanes. The urgent lane holds the
+conversions someone is waiting for: the `nonQueued()` conversions of an
+upload, which `toMediaCollection` waits for, and
+`MediaLibrary.performConversions` called by the application (unless it
+passes `urgent: false`), and the queued conversions of an upload that the
+`sync` queue runs while the upload waits (in a transaction with
+`QUEUE_AFTER_COMMIT`, when it commits). The background lane holds every
+other `PerformConversionsJob` and `media:regenerate`. Each lane is first
+come first served, and the next free turn goes to the urgent lane, but
+while background turns wait, at most four urgent turns in a row go ahead
+of them: the fifth goes to the background turn that has waited longest. A
+steady stream of uploads slows `media:regenerate` down but cannot stop it.
+A `convertImage` call takes an urgent turn.
+
+`MEDIA_CONVERSION_MAX_QUEUE` (64) bounds the turns that may wait in an
+isolate: past it the conversions of a media fail at once with
+`ConversionQueueFullException`, those of an upload before it is stored
+(below), those of a stored media before its original is read. `none` (or
+0) sets no limit, so every media waits for its turn as in 1.28. In code
+the limit is `MediaLibraryConfig(maxQueuedConversions:)`, where null sets
+no limit and 0 is a limit that lets no turn wait. A waiting `convertImage`
+call counts against the limit, since it holds its image in memory as a
+waiting media holds its original, but it is never refused itself: it has
+no setting of its own, and was not refused in 1.28.
+`MEDIA_CONVERSION_TIMEOUT` (in seconds; 0, the default, for no limit)
+bounds the conversions of one media from the moment they ask for a turn,
+the wait for it and for a worker included: past it they fail with a
+`TimeoutException`, and a worker still converting is stopped.
+
+A late conversion fails as any failing conversion does: the original stays
+stored, a `nonQueued()` conversion makes `toMediaCollection` throw, and a
+queued one fails that attempt of its job. A refused one fails the same
+way, but an upload is checked before anything of it is stored: when the
+conversions it makes while it is added (its `nonQueued()` ones, and its
+queued ones when the default queue connection is `sync`) would find the
+queue full, `toMediaCollection` throws `ConversionQueueFullException`
+before the media's row and file are written, and before the collection's
+size limit removes an older media. An upload that passes the check is not
+refused later: those conversions then wait for their turn however many
+turns wait, so only uploads already past the check, and `convertImage`
+calls, which are never refused, take the queue over its limit. Uploads
+past the check that wait for a commit (`QUEUE_AFTER_COMMIT`) are among
+them. Whether queued conversions run while the upload is added is read
+from the default queue connection: a `Queue.route` of
+`PerformConversionsJob` to another connection is not seen, and a queue
+worker runs a job marked for the `sync` queue as any other. In a request,
+`ConversionQueueFullException` is answered `503 Service Unavailable` with
+`Retry-After: 1`, as hashing's full queue is
+(`HashingSaturatedException`); a 503 from an upload means nothing of it
+was stored, and the client can send it again. Spatie's media library has
+neither setting (its only timeout, `ffmpeg_timeout`, is for video
+thumbnails): there PHP's own worker count bounds the conversions. With two
+turns, the last of 64 waiting media of 24 MP photos with three conversions
+waits about a minute; each waiting media holds its original in memory.
 
 ## Commands
 
@@ -140,10 +659,20 @@ isolate, so a large photo does not hold up the requests beside it.
 | :-- | :-- | :-- |
 | `MEDIA_DISK` | `public` | The disk of collections that choose none |
 | `MEDIA_MAX_FILE_SIZE` | `10485760` | The largest file, in bytes |
+| `MEDIA_MAX_IMAGE_PIXELS` | `40000000` | The most pixels an image may declare for its conversions, counted as 8-bit RGBA |
+| `MEDIA_MAX_IMAGE_FRAMES` | `1000` | The most frames an image may hold for its conversions |
+| `MEDIA_MAX_CONCURRENT_CONVERSIONS` | `2` | Media an isolate converts at once ([Limits](#limits)) |
+| `MEDIA_CONVERSION_MAX_QUEUE` | `64` | Conversion turns that may wait in an isolate; `none` for no limit |
+| `MEDIA_CONVERSION_TIMEOUT` | `0` | Seconds the conversions of one media may take, waiting included; 0 for no limit |
 | `MEDIA_QUEUE` | the default queue | The queue of conversion jobs |
 | `QUEUE_CONVERSIONS_BY_DEFAULT` | `true` | Queue conversions that do not say `nonQueued()` |
 | `MEDIA_PREFIX` | none | A directory in front of every media directory |
 | `MEDIA_VERSION_URLS` | `false` | Appends `?v=<updated_at>` to URLs |
+| `MEDIA_DOWNLOADER_ALLOW_HTTP` | `false` | `addMediaFromUrl` downloads `http://` URLs too |
+| `MEDIA_DOWNLOADER_CONNECT_TIMEOUT` | `10` | Seconds to open each connection of `addMediaFromUrl`, its TLS handshake included |
+| `MEDIA_DOWNLOADER_TIMEOUT` | `30` | Seconds a download of `addMediaFromUrl` may take in all |
+| `MEDIA_TEMPORARY_URL_DEFAULT_LIFETIME` | `5` | Minutes `media.temporaryUrl()` works without an `expiration` |
+| `MEDIA_CHECK_NAME_MATCHES_CONTENT` | `true` | Refuses a file whose name and content disagree when either is a page or XML ([Names and content types](#names-and-content-types)) |
 
 ## Laravel media
 

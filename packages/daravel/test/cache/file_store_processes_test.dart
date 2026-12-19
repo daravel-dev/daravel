@@ -4,6 +4,8 @@ import 'package:daravel/daravel.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../support/temp_directory.dart';
+
 /// `dart test` runs test files in processes of their own that share
 /// `storage/framework/cache`: a FileStore must not lose an increment, or fail
 /// a write, because another process wrote, removed or flushed the same file
@@ -15,7 +17,7 @@ void main() {
     temp = await Directory.systemTemp.createTemp('daravel_file_store_');
   });
 
-  tearDown(() => _deleteDirectory(temp));
+  tearDown(() => deleteTempDirectory(temp));
 
   // 400 file operations: a loaded Windows runner (Defender scans every new
   // file) took more than the default 30 s for them.
@@ -103,24 +105,4 @@ void main() {
       expect(leftovers, isEmpty);
     },
   );
-}
-
-/// Deletes [directory], trying again for a while: Windows refuses to delete
-/// a file another handle still has open (errno 32), such as a virus scanner
-/// on a file just written, or the operations of a test that timed out.
-Future<void> _deleteDirectory(Directory directory) async {
-  final waited = Stopwatch()..start();
-  while (true) {
-    try {
-      if (await directory.exists()) {
-        await directory.delete(recursive: true);
-      }
-      return;
-    } on FileSystemException {
-      if (waited.elapsed > const Duration(seconds: 10)) {
-        rethrow;
-      }
-    }
-    await Future<void>.delayed(const Duration(milliseconds: 100));
-  }
 }

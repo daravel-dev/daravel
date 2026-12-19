@@ -14,22 +14,49 @@ payloads are sealed with ChaCha20-Poly1305 IETF.
 dart pub add daravel_teobiefy
 ```
 
+`Application.configure(...).withTeobiefy()` reads `LIBSODIUM_SESSION_TTL`
+and the rest. The handshake route gives a client its session, and the
+`data` of the answers behind `teobiefy` leaves encrypted (`jwt` is the
+application's own authentication middleware):
+
+<!-- include: packages/daravel_teobiefy/test/guide_examples_test.dart#teobiefy-routes -->
 ```dart
-Application.configure(basePath: '.').withTeobiefy() // LIBSODIUM_SESSION_TTL, ...
+// routes/api.dart
+void apiRoutes(Router router) {
+  router
+      .post('/v1/session-key', Teobiefy.handshake)
+      .middleware([Mw.throttleLimit(maxAttempts: 30)])
+      .name('session-key.store');
 
-router.post('/api/v1/session-key', Teobiefy.handshake)
-    .middleware(const ['throttle:30,1']);
-
-router.group(middleware: const ['teobiefy'], (r) {
-  r.get('/api/profile', ProfileController.show); // `data` leaves encrypted
-});
+  router.group(middleware: const ['jwt', 'teobiefy'], (r) {
+    r.get('/profile', ProfileController.show);
+    r.post('/evaluation-class-students/{id}', EvaluationController.update);
+  });
+}
 ```
+<!-- /include -->
 
 - The key exchange and the cipher are checked against vectors made by
   libsodium (PHP's sodium); the zstd frames against the reference `zstd`.
 - No session means `409 SESSION_KEY_REQUIRED`, never plain data.
 - Sessions survive several worker isolates (the `process` cache store when
   the default keeps a copy per isolate).
+
+To answer some routes in clear, as a Laravel API that encrypts only the
+routes it lists by name, give `withTeobiefy` the routes whose answers are
+encrypted. Requests are still decrypted on every route behind `teobiefy`;
+without `encryptResponse` every answer with `data` is encrypted:
+
+```dart
+.withTeobiefy(
+  encryptResponse: (request) =>
+      Teobiefy.routeIs(request, const ['posts.show', 'comments.*']),
+)
+```
+
+`Teobiefy.routeIs` is Laravel's `$request->routeIs()`. The guide explains
+what an answer in clear gives away, and the denylist form that keeps new
+and unnamed routes encrypted.
 
 For an API whose clients open an OpenSSL `{data_enc, iv}` envelope instead
 (`openssl_encrypt(json_encode($data), 'aes-256-cbc', $key, OPENSSL_RAW_DATA, $iv)`

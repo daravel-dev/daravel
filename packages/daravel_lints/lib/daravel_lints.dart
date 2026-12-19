@@ -5,8 +5,17 @@
 /// (IDE squiggles need the analyzer plugin API of Dart 3.10+; until then the
 /// rules run as a command.)
 ///
-/// Silence a finding with `// daravel-lint-ignore: <rule>` on the same line
-/// or the line above.
+/// Silence a finding with `// daravel-lint-ignore: <rule>` on the same line,
+/// on the line above, or on the line above the statement that holds the
+/// finding (above the declaration, for a finding in no statement, such as
+/// one in a field's initializer). Above a statement or declaration the
+/// comment must be a `//` comment on a line of its own that begins with
+/// `daravel-lint-ignore:`. A comment at the end of the previous statement's
+/// last line, where `dart format` moves a trailing comment when it splits
+/// a statement, does not silence the statement below it, so write the
+/// comment above the statement. The two older placements are looser: they
+/// read the whole line and take the marker anywhere on it, so such a
+/// comment still silences a finding on the very next line.
 library;
 
 import 'dart:io';
@@ -15,11 +24,12 @@ import 'package:analyzer/dart/analysis/utilities.dart';
 import 'package:analyzer/dart/ast/ast.dart';
 import 'package:analyzer/dart/ast/token.dart';
 import 'package:analyzer/dart/ast/visitor.dart';
-import 'package:analyzer/source/line_info.dart';
+import 'package:analyzer/dart/element/type.dart';
 import 'package:path/path.dart' as p;
 import 'package:timezone/data/latest_all.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
 
+import 'src/ignore_comments.dart';
 import 'src/lint_fix.dart';
 import 'src/model_columns.dart';
 import 'src/rule_chain.dart';
@@ -787,19 +797,33 @@ final class PreferSqlIdentifier extends LintRule {
     'whereIn': [0],
     'whereNotIn': [0],
     'orWhereIn': [0],
+    'orWhereNotIn': [0],
     'whereNull': [0],
     'whereNotNull': [0],
     'orWhereNull': [0],
+    'orWhereNotNull': [0],
     'whereBetween': [0],
     'whereNotBetween': [0],
+    'orWhereBetween': [0],
+    'orWhereNotBetween': [0],
     'whereLike': [0],
+    'orWhereLike': [0],
+    'whereNotLike': [0],
+    'orWhereNotLike': [0],
     'whereDate': [0],
     'whereYear': [0],
     'whereMonth': [0],
     'whereDay': [0],
+    'orWhereDate': [0],
+    'orWhereYear': [0],
+    'orWhereMonth': [0],
+    'orWhereDay': [0],
     'whereJsonContains': [0],
     'whereJsonLength': [0],
+    'orWhereJsonContains': [0],
+    'orWhereJsonLength': [0],
     'whereColumn': [0, 2],
+    'orWhereColumn': [0, 2],
     'having': [0],
     'orHaving': [0],
     'orderBy': [0],
@@ -820,6 +844,9 @@ final class PreferSqlIdentifier extends LintRule {
     'whereAny': [0],
     'whereAll': [0],
     'whereNone': [0],
+    'orWhereAny': [0],
+    'orWhereAll': [0],
+    'orWhereNone': [0],
   };
 
   @override
@@ -920,6 +947,26 @@ final class PreferSqlIdentifier extends LintRule {
     _ => false,
   };
 
+  /// `User.cols.email.name`, or `cols.email.name` inside the model: the
+  /// typed column's name, which `whereIn`, `whereNull` and the like take
+  /// as they take a `String` (#707). In a resolved unit (the editor
+  /// plugin) the column must also be a `ModelColumn`; `dartisan lint`
+  /// parses without types and goes by the shape alone.
+  static bool _isTypedColumnName(Expression expression) {
+    if (expression is! PropertyAccess ||
+        expression.propertyName.name != 'name') {
+      return false;
+    }
+    final column = expression.target;
+    if (!_isTypedColumn(column)) {
+      return false;
+    }
+    final type = column?.staticType;
+    return type == null ||
+        type is InvalidType ||
+        type.element?.name == 'ModelColumn';
+  }
+
   static bool _accepted(
     Expression column,
     Set<String> constants,
@@ -932,6 +979,7 @@ final class PreferSqlIdentifier extends LintRule {
     ),
     // A typed column, or a condition on one (`User.cols.age.gte(18)`).
     _ when _isTypedColumn(column) => true,
+    _ when _isTypedColumnName(column) => true,
     MethodInvocation(:final target) when _isTypedColumn(target) => true,
     // Closures (`where((q) {...})`), maps (`where({...})`) and raw SQL,
     // which `no_sql_string_interpolation` checks.
@@ -1917,17 +1965,17 @@ List<LintIssue> lintSource(
     path: normalized,
     throwIfDiagnostics: false,
   );
-  final lines = source.split('\n');
+  final ignores = IgnoreComments(source, parsed.unit);
   final issues = <LintIssue>[];
   for (final rule in rules) {
     if (!rule.appliesTo(normalized)) {
       continue;
     }
     rule.checkAt(parsed.unit, (offset, message) {
-      final location = parsed.lineInfo.getLocation(offset);
-      if (_suppressed(lines, location, rule.name)) {
+      if (ignores.silences(offset, rule.name)) {
         return;
       }
+      final location = parsed.lineInfo.getLocation(offset);
       issues.add(
         LintIssue(
           rule: rule.name,
@@ -1940,15 +1988,6 @@ List<LintIssue> lintSource(
     });
   }
   return issues;
-}
-
-bool _suppressed(List<String> lines, CharacterLocation location, String rule) {
-  bool mentions(int index) =>
-      index >= 0 &&
-      index < lines.length &&
-      RegExp('daravel-lint-ignore:[^\\n]*\\b${RegExp.escape(rule)}\\b')
-          .hasMatch(lines[index]);
-  return mentions(location.lineNumber - 1) || mentions(location.lineNumber - 2);
 }
 
 /// [source] (project-relative [relativePath]) with the fix of every
@@ -1974,7 +2013,7 @@ bool _suppressed(List<String> lines, CharacterLocation location, String rule) {
       path: normalized,
       throwIfDiagnostics: false,
     );
-    final lines = current.split('\n');
+    final ignores = IgnoreComments(current, parsed.unit);
     final merger = LintFixMerger();
     var taken = 0;
     for (final rule in rules) {
@@ -1982,10 +2021,10 @@ bool _suppressed(List<String> lines, CharacterLocation location, String rule) {
         continue;
       }
       rule.check(parsed.unit, (node, _) {
-        final location = parsed.lineInfo.getLocation(node.offset);
-        if (_suppressed(lines, location, rule.name)) {
+        if (ignores.silences(node.offset, rule.name)) {
           return;
         }
+        final location = parsed.lineInfo.getLocation(node.offset);
         final fix = rule.fixFor(parsed.unit, node);
         if (fix != null && merger.add(fix) != null) {
           taken++;

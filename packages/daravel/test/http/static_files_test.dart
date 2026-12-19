@@ -63,11 +63,25 @@ void main() {
     return app;
   }
 
+  /// A streamed body is read at once and handed on as a stream of its own:
+  /// `Application.handle` keeps the request's scope until it has been read,
+  /// and most tests here look at the status and the headers only.
   Future<Response> get(
     Application app,
     String path, {
     Map<String, String>? headers,
-  }) => app.handle(Request.fake(path: path, headers: headers));
+  }) async {
+    final response = await app.handle(
+      Request.fake(path: path, headers: headers),
+    );
+    if (response.body case StreamBody(:final contentLength)) {
+      final bytes = await response.bodyBytes();
+      return response.withBody(
+        StreamBody(Stream.value(bytes), contentLength: contentLength),
+      );
+    }
+    return response;
+  }
 
   group('serving', () {
     test('a found file, with its type and a short max-age', () async {

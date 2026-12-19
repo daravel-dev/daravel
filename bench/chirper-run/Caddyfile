@@ -1,0 +1,16 @@
+# The edge in front of every Chirper app: gzip with Vary: Accept-Encoding,
+# as Laravel Cloud's edge compresses, and no cache. Caddy's default
+# minimum_length (512 bytes) would leave the detail response (about 250
+# bytes) plain; the benchmark's check wants every response gzipped.
+{
+	admin off
+	auto_https off
+}
+
+:8080 {
+	encode {
+		gzip
+		minimum_length 1
+	}
+	reverse_proxy app:8000
+}

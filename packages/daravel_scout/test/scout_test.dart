@@ -60,6 +60,21 @@ final class FullText extends Model with Searchable {
   List<String> get searchUsingFullText => const ['body'];
 }
 
+final class NoColumns extends Model with Searchable {
+  static final ModelDefinition<NoColumns> definition =
+      ModelDefinition<NoColumns>(
+        table: 'posts',
+        factory: NoColumns.new,
+        timestamps: false,
+      );
+
+  @override
+  ModelDefinition<NoColumns> get modelDefinition => definition;
+
+  @override
+  Map<String, Object?> toSearchableArray() => const {};
+}
+
 void main() {
   late Application app;
 
@@ -110,6 +125,18 @@ void main() {
 
   test('an empty query lists everything', () async {
     expect(await ids(Scout.search(Post.definition)), [12, 3, 2, 1]);
+  });
+
+  test('no searchable column: the query adds no condition', () async {
+    // The text group is empty, and an empty group adds nothing, as
+    // Laravel's addNestedWhereQuery (it used to be WHERE (), an error).
+    final keys = await app.run(
+      () async => [
+        for (final p in await Scout.search(NoColumns.definition, 'x').get())
+          p.key,
+      ],
+    );
+    expect(keys, [12, 3, 2, 1]);
   });
 
   test('where, whereIn, whereNotIn, take and orderBy', () async {
@@ -209,6 +236,22 @@ void main() {
       ],
       [2, 3, 1],
     );
+  });
+
+  test('makeSearchable writes a model whose key was changed and not saved '
+      'to the row it was read as', () async {
+    Scout.embedder = (texts) async => [
+      for (final t in texts) [t.length.toDouble(), 1.0],
+    ];
+    await app.run(() async {
+      final first = (await Post.definition.query().find(1))!;
+      first.setAttr('id', 2);
+      await Scout.makeSearchable([first]);
+      final written = await DB.table('posts').where('id', 1).first();
+      final other = await DB.table('posts').where('id', 2).first();
+      expect(written!['embedding'], isNotNull);
+      expect(other!['embedding'], isNull);
+    });
   });
 
   test('makeSearchable writes the vectors', () async {

@@ -1,21 +1,27 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
 import 'package:meta/meta.dart';
 
+import '../database/connection_waits.dart';
 import '../foundation/application.dart';
 import '../foundation/env.dart';
+import '../foundation/shared_result.dart';
 import '../logging/logger.dart';
 import '../support/request_id.dart';
 import 'buffered_web_socket.dart';
+import 'concurrency_controller.dart';
 import 'exception_handler.dart';
 import 'graceful_server_socket.dart';
+import 'handler_concurrency.dart';
 import 'headers.dart';
 import 'http_exceptions.dart';
 import 'kernel.dart';
 import 'request.dart';
+import 'request_framing.dart';
 import 'realtime.dart';
 import 'response.dart';
 import 'websocket_guard.dart';
@@ -39,6 +45,8 @@ final class ServeOptions {
     this.embedWorkers = const <String>[],
     this.maxInFlight,
     this.maxQueueDelay,
+    this.maxConcurrency,
+    this.concurrency,
     this.maxBodyBytes = defaultMaxBodyBytes,
     this.maxHeaderBytes = defaultMaxHeaderBytes,
     this.maxHeaderLineBytes = defaultMaxHeaderLineBytes,
@@ -82,7 +90,20 @@ final class ServeOptions {
     List<String>? embedWorkers,
     int? maxInFlight,
     Duration? maxQueueDelay,
+    int? maxConcurrency,
+    HandlerConcurrency? concurrency,
   }) {
+    if (maxConcurrency != null && concurrency != null) {
+      throw ArgumentError.value(
+        concurrency,
+        'concurrency',
+        'cannot be given together with maxConcurrency',
+      );
+    }
+    concurrency?.checkBounds('concurrency');
+    final mode =
+        concurrency ??
+        (maxConcurrency == null ? _concurrencyFromEnv(env) : null);
     final platformPort = env.has('APP_PORT') ? null : env.maybeString('PORT');
     final platform = platformPort != null && int.tryParse(platformPort) != null;
     return ServeOptions(
@@ -121,6 +142,12 @@ final class ServeOptions {
           : maxQueueDelay == Duration.zero
           ? null
           : maxQueueDelay,
+      maxConcurrency: mode != null
+          ? mode.limit
+          : maxConcurrency == null
+          ? _maxConcurrencyFromEnv(env)
+          : _maxConcurrencyOf(maxConcurrency, 'maxConcurrency'),
+      concurrency: mode != null && mode.isAuto ? mode : null,
       maxBodyBytes: _maxBodyFromEnv(env),
       maxHeaderBytes: _limitFromEnv(
         env,
@@ -164,10 +191,77 @@ final class ServeOptions {
     return value == 0 ? null : value;
   }
 
-  /// `HTTP_MAX_QUEUE_DELAY`: unset, empty or `0` means no limit.
+  /// The [maxQueueDelay] of `ServeOptions.fromEnv` in production
+  /// (`APP_ENV=production`, or `APP_ENV` unset) when `HTTP_MAX_QUEUE_DELAY`
+  /// is unset or empty: 500 ms. A worker then refuses requests only while
+  /// its event loop is half a second behind, or while its queries wait half
+  /// a second for a pooled database connection, which a healthy worker
+  /// never does: a garbage collection is not refused, and in a load test
+  /// neither were bursts of 200 requests sent at once that the worker took
+  /// about 1.3 s to clear (Deployment guide, "Load shedding"). Outside
+  /// production there is no default, so a paused debugger does not shed
+  /// the requests behind it.
+  static const Duration defaultMaxQueueDelay = Duration(milliseconds: 500);
+
+  /// Reads [value] as `HTTP_MAX_QUEUE_DELAY` and `serve --max-queue-delay`
+  /// take it: a duration (`500ms`, `1s`, a bare number of seconds), or `0`
+  /// or `off` (in any case) for no limit, which returns `null`. Throws
+  /// [EnvException] for anything else, an empty [value] included.
+  static Duration? parseMaxQueueDelay(String value) {
+    final trimmed = value.trim();
+    if (trimmed.toLowerCase() == 'off') {
+      return null;
+    }
+    final parsed = Env.fromMap({'HTTP_MAX_QUEUE_DELAY': trimmed})
+        .duration('HTTP_MAX_QUEUE_DELAY');
+    return parsed <= Duration.zero ? null : parsed;
+  }
+
+  /// `HTTP_MAX_QUEUE_DELAY`: `0` or `off` means no limit; unset or empty
+  /// means [defaultMaxQueueDelay] in production and no limit elsewhere.
+  /// `APP_ENV` is read as `AppConfig` reads it (unset is production).
   static Duration? _maxQueueDelayFromEnv(Env env) {
-    final value = env.duration('HTTP_MAX_QUEUE_DELAY', Duration.zero);
-    return value <= Duration.zero ? null : value;
+    final raw = env.maybeString('HTTP_MAX_QUEUE_DELAY');
+    if (raw == null || raw.trim().isEmpty) {
+      return env.string('APP_ENV', 'production') == 'production'
+          ? defaultMaxQueueDelay
+          : null;
+    }
+    return parseMaxQueueDelay(raw);
+  }
+
+  /// `auto`, `auto:MIN-MAX` and `off` of `HTTP_MAX_CONCURRENCY`; unset or
+  /// empty means `auto`, in every environment. A number is left to
+  /// [_maxConcurrencyFromEnv], and anything else is refused.
+  static HandlerConcurrency? _concurrencyFromEnv(Env env) {
+    final raw = env.maybeString('HTTP_MAX_CONCURRENCY')?.trim().toLowerCase();
+    if (raw == null || raw.isEmpty) {
+      return const HandlerConcurrency.auto();
+    }
+    if (int.tryParse(raw) != null) {
+      return null;
+    }
+    return HandlerConcurrency.parse(raw);
+  }
+
+  /// A number of `HTTP_MAX_CONCURRENCY`: `0` means no limit.
+  static int? _maxConcurrencyFromEnv(Env env) => _maxConcurrencyOf(
+    env.integer('HTTP_MAX_CONCURRENCY', 0),
+    'HTTP_MAX_CONCURRENCY',
+  );
+
+  /// A negative number is refused from the environment and as an argument
+  /// of [fromEnv] ([name] says which). The constructor takes it as no
+  /// limit, and `Application.serveWith` refuses it before anything starts.
+  static int? _maxConcurrencyOf(int value, String name) {
+    if (value < 0) {
+      throw ArgumentError.value(
+        value,
+        name,
+        'must be a positive integer, or 0 for no limit',
+      );
+    }
+    return value == 0 ? null : value;
   }
 
   /// `HTTP_MAX_IN_FLIGHT`: unset, empty or `0` means no limit.
@@ -237,6 +331,12 @@ final class ServeOptions {
   /// `SERVER_EMBED_WORKERS=a,b`).
   final List<String> embedWorkers;
 
+  /// How many isolates run beside the HTTP server: one for the queue
+  /// worker ([embedQueue]), one for the scheduler ([embedScheduler]) and
+  /// one for each of [embedWorkers].
+  int get embeddedIsolates =>
+      (embedQueue ? 1 : 0) + (embedScheduler ? 1 : 0) + embedWorkers.length;
+
   /// Load shedding (`HTTP_MAX_IN_FLIGHT`, `serve --max-in-flight`): the
   /// most requests one worker isolate handles at once. Beyond it a request
   /// is refused at once with `503 Service Unavailable` and `Retry-After: 1`,
@@ -247,16 +347,70 @@ final class ServeOptions {
   /// takes up to `APP_ISOLATES × HTTP_MAX_IN_FLIGHT` requests at once.
   final int? maxInFlight;
 
-  /// Load shedding by event-loop lag (`HTTP_MAX_QUEUE_DELAY`,
-  /// `serve --max-queue-delay`): a timer measures how late the worker's
-  /// event loop runs it, which is how long a request has been waiting in
-  /// the socket and event queues before the engine even sees it. Above this
-  /// delay requests are refused with `503` like [maxInFlight]. This is the
-  /// limit that catches synchronous work: a handler that only touches
-  /// SQLite or the CPU finishes within one event-loop turn, so it never
-  /// counts as in flight, and the queue in front of it is invisible to
-  /// [maxInFlight]. `null` (the default) turns it off.
+  /// Load shedding by queue delay (`HTTP_MAX_QUEUE_DELAY`,
+  /// `serve --max-queue-delay`): above this delay requests are refused with
+  /// `503` like [maxInFlight]. Two queues are measured. A timer measures
+  /// how late the worker's event loop runs it, which is how long a request
+  /// has been waiting in the socket and event queues before the engine
+  /// even sees it. This catches synchronous work: a handler that only
+  /// touches SQLite or the CPU finishes within one event-loop turn, so it
+  /// never counts as in flight, and the queue in front of it is invisible
+  /// to [maxInFlight]. And requests are refused while queries keep waiting
+  /// longer than this for a pooled database connection
+  /// (`ServerEngine.recordPoolWait`), or would if
+  /// [HandlerConcurrency.auto] kept no request in line. `null` turns it
+  /// off. It is the
+  /// constructor's default; `ServeOptions.fromEnv` gives
+  /// [defaultMaxQueueDelay] in production when `HTTP_MAX_QUEUE_DELAY` is
+  /// unset, and `HTTP_MAX_QUEUE_DELAY=0` or `off` turns it off there.
   final Duration? maxQueueDelay;
+
+  /// The most requests whose handler one worker isolate runs at once
+  /// (`HTTP_MAX_CONCURRENCY`, `serve --max-concurrency`): the middleware,
+  /// the route and the controller. A request beyond it waits its turn, in
+  /// the order the requests arrived, and holds nothing but itself while
+  /// it waits; the handler's slot is given back when the handler has
+  /// returned its response or thrown, before the response is written and
+  /// before `terminate()`, so a client that reads slowly, a streamed
+  /// response and an open WebSocket hold none.
+  ///
+  /// A worker that takes every request at once keeps what each of them has
+  /// loaded alive until its turn comes round again; with hundreds of
+  /// requests waiting on the same database that is memory the garbage
+  /// collector must trace over and over, and the worker answers fewer
+  /// requests a second than it does with a few at a time.
+  ///
+  /// A request that waits counts as in flight ([maxInFlight] bounds how
+  /// many may wait), and the time the first in line has waited counts as
+  /// queue delay ([maxQueueDelay] refuses new requests above it, and does
+  /// not shorten the line that formed before). A request waits for as long
+  /// as the handlers before it take, with no deadline of its own, also
+  /// while the server drains: [requestTimeout] starts when the handler
+  /// does. A handler that timeout cuts off gives its turn back while what
+  /// it was doing goes on, so more than the limit can be at work behind a
+  /// service that does not answer. A request body is read by the handler:
+  /// a client that sends its body slowly holds a turn until the body has
+  /// arrived or the timeout ends the handler. The timeout covers the
+  /// route's middleware and its controller: the application's global
+  /// middleware runs with the turn held and no timeout.
+  ///
+  /// The health probes, `/metrics` and a broadcast being published never
+  /// wait. `null`, or a number below 1, sets no limit. It is the
+  /// constructor's default; `ServeOptions.fromEnv` gives
+  /// [HandlerConcurrency.auto] as [concurrency] when `HTTP_MAX_CONCURRENCY`
+  /// is unset, and `HTTP_MAX_CONCURRENCY=0` or `off` turns it off there.
+  /// Under a supervisor the limit is per worker.
+  final int? maxConcurrency;
+
+  /// The same limit, with the choice to let the worker set it:
+  /// [HandlerConcurrency.auto] is `HTTP_MAX_CONCURRENCY=auto`. Give this
+  /// or [maxConcurrency]: with both, this one applies.
+  /// [ServeOptions.fromEnv] fills it in for `auto`, which is its default,
+  /// and [maxConcurrency] for a number.
+  ///
+  /// With `auto` the worker counts the handlers that wait for a pooled
+  /// database connection, also without [maxQueueDelay].
+  final HandlerConcurrency? concurrency;
 
   /// The body limit every request starts with (`HTTP_MAX_BODY`, 50 MiB):
   /// a declared `Content-Length` above it is refused with `413` before
@@ -315,13 +469,174 @@ String? isolateSizingAdvice({
     return null;
   }
   return 'APP_ISOLATES=1 on $cores cores: one isolate serves one CPU-bound '
-      'request at a time. Set APP_ISOLATES to about the number of cores '
-      '(Deployment guide, "Concurrency"), after moving state kept in '
+      'request at a time. Set APP_ISOLATES to about the number of cores, '
+      'as long as the isolates of the process that can be busy at once '
+      '(the HTTP isolates, the hashing isolates and Concurrency workers of '
+      'each, the embedded workers) stay within the $defaultIsolateRunBudget '
+      'the Dart VM runs at a time with its default flags; past that, use '
+      'APP_PROCESSES or raise DART_VM_OPTIONS=--new_gen_semi_max_size '
+      '(Deployment guide, "Concurrency"). First move state kept in '
       'statics to a shared store, since each isolate has its own memory: '
       "RateLimiter for limits, Cache.store('process') for short-lived "
       'values on one machine, the database or Redis cache for what must '
       'survive a restart (revoked tokens). Keep 1 when instances are '
       'scaled out instead.';
+}
+
+/// How many isolates of one process the Dart VM runs at the same time with
+/// its default flags, the main isolate among them (measured on Dart 3.14,
+/// 64-bit Linux; see [isolateRunBudget]).
+const int defaultIsolateRunBudget = 16;
+
+/// How many isolates of this process the Dart VM runs at the same time,
+/// the main isolate among them: the isolates that `Isolate.spawn` starts
+/// (the HTTP isolates, the hashing isolates, `Concurrency` workers, the
+/// embedded workers) are one group, and the VM lets a fixed number of
+/// them run at once. One more that has work to do waits for one of the
+/// others, also when cores are idle.
+///
+/// The number is half of `--new_gen_semi_max_size` (megabytes, rounded
+/// down, at least 1), and [defaultIsolateRunBudget] without the flag.
+/// [vmArguments] are the flags the VM was started with, by default those
+/// of this process ([Platform.executableArguments], which in a compiled
+/// executable holds the flags of `DART_VM_OPTIONS`); the last
+/// `--new_gen_semi_max_size` among them whose value the VM takes counts.
+///
+/// The value is read as the VM was measured to read it (values up to 256):
+/// a whole number, with white space or a sign before it or not, or `0x`
+/// and hexadecimal digits; no value at all is 0; with a negative one the
+/// VM uses 16 megabytes. A value of another form (`64m`, `64.0`, a space
+/// after the number) the VM ignores, and the flag before it stays.
+int isolateRunBudget([List<String>? vmArguments]) {
+  final megabytes = _newGenSemiMaxSize(vmArguments);
+  return megabytes == null ? defaultIsolateRunBudget : max(1, megabytes ~/ 2);
+}
+
+/// The flags the VM of a compiled server takes from a `DART_VM_OPTIONS`
+/// value, for [isolateRunBudget] and [isolateBudgetAdvice] when the server
+/// is another process than this one. The value is cut at its commas and
+/// nothing is trimmed. A piece that begins with `--` and a name is a flag;
+/// an option of the runtime itself (`-D<name>=<value>`, `-v`, `-r`) is
+/// passed over; at any other piece the list ends: after an empty piece,
+/// or one that begins with a space, nothing is read as a flag. (`-h` is
+/// left out here: with it a compiled program prints the usage of the
+/// runtime and does not start.)
+List<String> vmOptions(String? dartVmOptions) {
+  final flags = <String>[];
+  for (final piece in (dartVmOptions ?? '').split(',')) {
+    if (piece.length > 2 && piece.startsWith('--')) {
+      flags.add(piece);
+    } else if (!(piece.startsWith('-D') || piece == '-v' || piece == '-r')) {
+      break;
+    }
+  }
+  return flags;
+}
+
+/// The megabytes the VM takes from the `--new_gen_semi_max_size` flags in
+/// [vmArguments] (those of this process when null), or null when it takes
+/// none of them.
+int? _newGenSemiMaxSize(List<String>? vmArguments) {
+  int? megabytes;
+  for (final argument in vmArguments ?? Platform.executableArguments) {
+    final value = _newGenSemiMaxSizeFlag.firstMatch(argument)?[1];
+    if (value == null) {
+      continue;
+    }
+    final BigInt number;
+    if (value.isEmpty) {
+      number = BigInt.zero;
+    } else if (_hexadecimal.firstMatch(value)?[1] case final digits?) {
+      number = BigInt.parse(digits, radix: 16);
+    } else if (_decimal.hasMatch(value)) {
+      number = BigInt.parse(value.trimLeft());
+    } else {
+      // The VM ignores the flag.
+      continue;
+    }
+    megabytes = number.isNegative
+        ? _megabytesForNegative
+        : (number > _mostMegabytes ? _mostMegabytes : number).toInt();
+  }
+  return megabytes;
+}
+
+final RegExp _newGenSemiMaxSizeFlag = RegExp(
+  r'^--new[_-]gen[_-]semi[_-]max[_-]size=(.*)$',
+  dotAll: true,
+);
+final RegExp _decimal = RegExp(r'^[ \t\n\v\f\r]*[+-]?[0-9]+$');
+final RegExp _hexadecimal = RegExp(r'^0x([0-9a-fA-F]+)$');
+
+/// What the VM uses for a negative `--new_gen_semi_max_size` ("using 16
+/// instead").
+const int _megabytesForNegative = 16;
+
+/// Larger values are held to this one, so that the number stays an int.
+final BigInt _mostMegabytes = BigInt.from(1 << 40);
+
+/// Why isolates of this process may wait for each other, or `null` when
+/// they cannot: more of them can be busy at once than the Dart VM runs at
+/// a time ([isolateRunBudget] of [vmArguments]). `serve` logs it in
+/// production and `dartisan doctor` reports it.
+///
+/// Counted are the [isolates] that serve HTTP (`APP_ISOLATES`; with more
+/// than one, the main isolate next to them), for each of them the [hashing]
+/// isolates of its `HashManager` (`HASH_CONCURRENCY`; its default,
+/// `HashConfig.defaultConcurrency`, keeps this count within the budget
+/// unless one for each HTTP isolate is already more) and the
+/// [concurrency] workers of its `Concurrency` pool
+/// (`Concurrency.maxWorkers`), and the [embedded] isolates (queue worker,
+/// scheduler, embedded workers). Every HTTP isolate has pools of its own,
+/// so both are counted once per HTTP isolate. Not counted: the pools an
+/// embedded isolate uses itself, the isolates an embedded worker starts
+/// (the workers of an embedded Horizon master), and isolates a package or
+/// the application starts by itself.
+String? isolateBudgetAdvice({
+  required int isolates,
+  required int hashing,
+  required int concurrency,
+  int embedded = 0,
+  List<String>? vmArguments,
+}) {
+  final serving = isolates < 1 ? 1 : isolates;
+  final busy =
+      (serving > 1 ? 1 : 0) + serving * (1 + hashing + concurrency) + embedded;
+  final budget = isolateRunBudget(vmArguments);
+  if (busy <= budget) {
+    return null;
+  }
+  final pools =
+      'up to $hashing hashing ${hashing == 1 ? 'isolate' : 'isolates'} '
+      '(HASH_CONCURRENCY) and $concurrency Concurrency '
+      '${concurrency == 1 ? 'worker' : 'workers'}';
+  final parts = [
+    if (serving == 1)
+      'the HTTP isolate with $pools'
+    else ...[
+      '$serving HTTP isolates (APP_ISOLATES), each with $pools',
+      'the main isolate',
+    ],
+    if (embedded > 0)
+      '$embedded embedded ${embedded == 1 ? 'isolate' : 'isolates'}',
+  ];
+  final flags = _newGenSemiMaxSize(vmArguments) == null
+      ? 'with its default flags'
+      : 'with this --new_gen_semi_max_size';
+  // At 1, which the default comes down to with many HTTP isolates, there
+  // is no lower HASH_CONCURRENCY to advise.
+  final lower = hashing > 1
+      ? 'Lower HASH_CONCURRENCY (every HTTP isolate has a pool of its own) '
+            'or APP_ISOLATES'
+      : 'Lower APP_ISOLATES';
+  return 'Up to $busy isolates of one server process can be busy at once '
+      '(${parts.join('; ')}), and the Dart VM runs $budget at a time '
+      '$flags: past that, an isolate with work to do waits for another '
+      'one, also when cores are idle. $lower, spread the isolates '
+      'over processes (APP_PROCESSES), or raise what the VM runs at a '
+      'time: DART_VM_OPTIONS=--new_gen_semi_max_size=<megabytes> in the '
+      'environment of a compiled server makes it half that number '
+      '(Deployment guide, "Concurrency").';
 }
 
 /// Binds the `dart:io` server, wraps every request in a request scope and
@@ -335,7 +650,13 @@ final class ServerEngine {
     required this.logger,
     this.prepare,
     this.onShed,
-  });
+    this.onWriteFailure,
+    this.onUncaughtError,
+    this.onHandlerLimit,
+    this.onWaiting,
+  }) {
+    options.concurrency?.checkBounds('options.concurrency');
+  }
 
   /// The application served.
   final Application app;
@@ -357,6 +678,25 @@ final class ServerEngine {
   /// Called for every request refused by load shedding (the application
   /// counts them in `http_requests_shed_total`).
   final void Function()? onShed;
+
+  /// Called with the handler limit this worker applies, once it listens
+  /// and whenever [HandlerConcurrency.auto] changes it (the application
+  /// shows it as `http_handler_limit`). Never called without a limit.
+  final void Function(int limit)? onHandlerLimit;
+
+  /// Called with 1 for every request that starts to wait for a handler
+  /// turn and with -1 when it gets one, and once with 0 when a worker
+  /// with a limit listens (the application shows the sum as
+  /// `http_requests_waiting`). Never called without a limit.
+  final void Function(int change)? onWaiting;
+
+  /// Called for every response that could not be written whole (the
+  /// application counts them in `http_response_write_failures_total`).
+  final void Function()? onWriteFailure;
+
+  /// Called for every error the server's zone was handed (the application
+  /// counts them in `http_server_uncaught_errors_total`).
+  final void Function()? onUncaughtError;
 
   HttpServer? _server;
 
@@ -397,16 +737,81 @@ final class ServerEngine {
       <StreamSubscription<ProcessSignal>>[];
   bool _stopping = false;
   int _inFlight = 0;
+
+  /// What the drain of [stop] waits on while requests are in flight:
+  /// completed when the last of them is released, or by a forced stop.
+  Completer<void>? _idle;
+
+  /// Whether a stop with `force` was asked while a drain was under way.
+  bool _forced = false;
+
+  /// What the drain waits on during its grace: completed when the grace is
+  /// over, or by a forced stop.
+  Completer<void>? _grace;
+
+  /// The zones of the requests in flight: a stop asked from one of them,
+  /// or from a scope opened within it, comes from a request this server is
+  /// handling.
+  final Set<Zone> _requestZones = Set<Zone>.identity();
+
+  /// Completed when a stop has closed the listener: what a request that
+  /// asked for the stop waits for.
+  final Completer<void> _closed = Completer<void>();
   int _shed = 0;
   int _lastShedLogMs = -1;
+  int _writeFailures = 0;
+  int _uncaughtErrors = 0;
+  int _uncaughtUnlogged = 0;
+
+  /// The time since the last line of the server's zone, by a clock that
+  /// only goes forward; it does not run before the first line.
+  final Stopwatch _uncaughtLogClock = Stopwatch();
+
+  /// The zone the server listens in, where `dart:io` completes the end of
+  /// each response; requests run in error zones of their own.
+  Zone _zone = Zone.root;
   int _headerRefusals = 0;
   int _lastHeaderLogMs = -1;
   late final Set<String> _neverShed = _healthPaths();
+  late final ConcurrencyController? _controller = switch (options.concurrency) {
+    HandlerConcurrency(isAuto: true, min: final low?, max: final high?) =>
+      ConcurrencyController(min: low, max: high),
+    _ => null,
+  };
+  late final _HandlerGate? _gate = switch ((
+    _controller,
+    options.concurrency == null
+        ? options.maxConcurrency
+        : options.concurrency!.limit,
+  )) {
+    (final controller?, _) => _HandlerGate(
+      controller.limit,
+      most: controller.max,
+      onWaiting: onWaiting,
+    ),
+    (_, final int limit) when limit > 0 => _HandlerGate(
+      limit,
+      onWaiting: onWaiting,
+    ),
+    _ => null,
+  };
+  final _Pools _pools = _Pools();
+  int _loggedLimit = 0;
+  int _loggedLimitMs = 0;
   Timer? _lagTimer;
   final Stopwatch _lagClock = Stopwatch();
   int _lagExpectedUs = 0;
   int _lagUs = 0;
   int _lagBusyUs = 0;
+  int _poolWindowStartUs = 0;
+  int _poolWindowMinUs = -1;
+  int _poolWindowWaits = 0;
+  int _poolPreviousUs = 0;
+  int _poolStandingUs = 0;
+
+  /// The interval over which [recordPoolWait] reads the waits for a pooled
+  /// connection: CoDel's 100 ms.
+  static const Duration poolWaitInterval = Duration(milliseconds: 100);
 
   /// How often the lag timer runs; the measured lag is at least this
   /// coarse, so the smallest useful [ServeOptions.maxQueueDelay] is a few
@@ -425,24 +830,112 @@ final class ServerEngine {
   static const Duration lagIdleStop = Duration(seconds: 1);
 
   /// Whether the lag timer is running: only with
-  /// [ServeOptions.maxQueueDelay], from the first accepted request until the
-  /// engine has been idle for [lagIdleStop].
+  /// [ServeOptions.maxQueueDelay] or [HandlerConcurrency.auto], from the
+  /// first accepted request until the engine has been idle for
+  /// [lagIdleStop].
   bool get lagTimerActive => _lagTimer != null;
 
   /// Requests this engine is handling right now (open WebSockets are not
   /// counted once upgraded; see [openWebSockets]).
   int get inFlight => _inFlight;
 
+  /// Requests waiting for a handler ([ServeOptions.maxConcurrency]). They
+  /// are counted in [inFlight] too.
+  int get waitingRequests => _gate?.waiting ?? 0;
+
+  /// The most handlers this worker runs at once right now: the number of
+  /// [ServeOptions.maxConcurrency], or what [HandlerConcurrency.auto] has
+  /// set it to: its upper bound until a busy database pool has a queue.
+  /// `null` without a limit.
+  int? get handlerLimit => _gate?.limit;
+
+  /// How often [HandlerConcurrency.auto] has lowered [handlerLimit]
+  /// because handlers waited for a database connection.
+  int get handlerLimitDecreases => _controller?.decreases ?? 0;
+
+  /// The handlers that wait for a pooled database connection right now, as
+  /// [HandlerConcurrency.auto] counts them. Zero without it.
+  @internal
+  int get handlersWaitingForConnection => _pools.waiting;
+
+  /// The handlers that have given up their turn: [HandlerConcurrency.auto]
+  /// takes it from one that runs query after query.
+  @internal
+  int get handlersWithoutTurn => _gate?.aside ?? 0;
+
+  /// The same for each database pool [HandlerConcurrency.auto] keeps count
+  /// of.
+  @internal
+  Map<Object, int> get handlersWaitingByPool => _pools.waitingByPool;
+
   /// Requests refused with 503 because [ServeOptions.maxInFlight] or
   /// [ServeOptions.maxQueueDelay] was reached.
   int get shedRequests => _shed;
 
+  /// Responses that could not be written whole: a body that did not match
+  /// its declared length, a source that failed, a response that could not
+  /// be ended. Each is logged (`Failed to write response`), its request is
+  /// terminated as any other and its connection is closed.
+  int get writeFailures => _writeFailures;
+
+  /// Errors nothing in the server's zone caught (see [start]). Each is
+  /// counted. They are logged at `error` (`Uncaught error in the server's
+  /// zone`, with the stack trace and the text a failed write is logged
+  /// with), one line a second at most, which says how many more came
+  /// since the last line.
+  int get uncaughtErrors => _uncaughtErrors;
+
+  /// The zone the server runs in, for a test that hands it an error.
+  @visibleForTesting
+  Zone get zone => _zone;
+
   /// The event loop's current lag: how late the last lag tick ran, smoothed
   /// over the last few ticks, or how overdue the next tick already is when
-  /// that is more. Zero without [ServeOptions.maxQueueDelay], and zero while
-  /// the lag timer is stopped (it runs only while requests are being handled
-  /// and for [lagIdleStop] after the last one; see [lagTick]).
-  Duration get queueDelay => Duration(microseconds: _currentLagUs());
+  /// that is more. Zero without [ServeOptions.maxQueueDelay], and the lag is
+  /// zero while the lag timer is stopped (it runs only while requests are
+  /// being handled and for [lagIdleStop] after the last one; see [lagTick]).
+  ///
+  /// It is also the standing wait for a pooled database connection when
+  /// that is more and the lag timer runs (see [recordPoolWait]), and how
+  /// long the first request in line for a handler has waited
+  /// ([ServeOptions.maxConcurrency]) when that is more still, whether the
+  /// lag timer runs or not. Under a limit [HandlerConcurrency.auto] has
+  /// set below its upper bound, the line counts as the wait for a
+  /// connection it takes the place of: how long a query would wait if
+  /// everybody in line had been let in.
+  Duration get queueDelay => Duration(microseconds: _queueDelayUs());
+
+  int _queueDelayUs() {
+    if (options.maxQueueDelay == null) {
+      // Measured for [HandlerConcurrency.auto] alone: nothing is refused.
+      return 0;
+    }
+    final lag = _currentLagUs();
+    final delay = _poolStandingUs > lag && _lagTimer != null
+        ? _poolStandingUs
+        : lag;
+    final waited = _handlerWaitUs();
+    return waited > delay ? waited : delay;
+  }
+
+  /// How long the first request in line for a handler has waited, or what
+  /// [queueDelay] counts instead. Zero without
+  /// [ServeOptions.maxQueueDelay], as the rest of [queueDelay].
+  int _handlerWaitUs() {
+    final gate = _gate;
+    if (gate == null || options.maxQueueDelay == null) {
+      return 0;
+    }
+    return _lineIsOurs(gate) ? _controller!.poolWaitUs : gate.waitedUs;
+  }
+
+  /// Whether only the limit that [HandlerConcurrency.auto] chose keeps
+  /// [gate]'s line waiting. A handler of 60 queries waits 60 times for a
+  /// connection; in line, its request waits for all of them at once, and a
+  /// worker that refused requests for that would refuse what it answers
+  /// without a limit. At the upper bound the line is the application's own
+  /// choice, as with a number.
+  bool _lineIsOurs(_HandlerGate gate) => _controller != null && !gate.isAtMost;
 
   /// Requests queued behind synchronous work reach [_handle] before the late
   /// tick has run and updated the average, so a tick overdue right now
@@ -458,7 +951,9 @@ final class ServerEngine {
   }
 
   void _startLagTimer() {
-    if (options.maxQueueDelay == null || _lagTimer != null || _stopping) {
+    if ((options.maxQueueDelay == null && _controller == null) ||
+        _lagTimer != null ||
+        _stopping) {
       return;
     }
     _lagClock.start();
@@ -467,7 +962,13 @@ final class ServerEngine {
     _lagUs = 0;
     _lagExpectedUs = start + lagTick.inMicroseconds;
     _lagBusyUs = start;
-    final limitUs = options.maxQueueDelay!.inMicroseconds;
+    _poolWindowStartUs = start;
+    _poolWindowMinUs = -1;
+    _poolWindowWaits = 0;
+    _poolPreviousUs = 0;
+    _poolStandingUs = 0;
+    final limitUs = options.maxQueueDelay?.inMicroseconds;
+    final controller = _controller;
     _lagTimer = Timer.periodic(lagTick, (timer) {
       final now = _lagClock.elapsedMicroseconds;
       final late = (now - _lagExpectedUs).clamp(0, 1 << 40);
@@ -475,15 +976,116 @@ final class ServerEngine {
       // shed, a saturated loop does within a few ticks.
       _lagUs = (_lagUs * 3 + late) ~/ 4;
       _lagExpectedUs = now + lagTick.inMicroseconds;
+      _rollPoolWindow(now);
+      if (controller != null) {
+        _control(controller, now);
+      }
       if (_inFlight == 0 &&
           now - _lagBusyUs >= lagIdleStop.inMicroseconds &&
-          _lagUs <= limitUs) {
+          (limitUs == null || _lagUs <= limitUs)) {
         // Not while the loop is behind: work that blocked it without a
         // request in flight still sheds the requests queued behind it.
         timer.cancel();
         _lagTimer = null;
+        if (controller != null) {
+          // A quiet worker starts over: the next load may be another one.
+          _applyLimit(controller.reset());
+          _pools.clear();
+        }
       }
     });
+  }
+
+  /// Hands the worker's readings to [controller] and applies the limit it
+  /// answers with. Raising it starts the first requests in line at once.
+  void _control(ConcurrencyController controller, int nowUs) {
+    final gate = _gate!;
+    final before = gate.limit;
+    final limit = controller.sample(
+      nowUs: nowUs,
+      running: gate.running,
+      waiting: _pools.waiting,
+      line: gate.waiting,
+      pools: _pools.uses,
+    );
+    if (limit == before) {
+      return;
+    }
+    _applyLimit(limit);
+    // The first change, and after that at most one line a minute, when
+    // the limit has doubled or halved since the last line.
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final logged = _loggedLimit;
+    if (logged != 0 &&
+        (nowMs - _loggedLimitMs < 60000 ||
+            (limit < logged * 2 && limit * 2 > logged))) {
+      return;
+    }
+    _loggedLimit = limit;
+    _loggedLimitMs = nowMs;
+    logger.info(
+      'This worker now runs at most $limit handlers at once '
+      '(HTTP_MAX_CONCURRENCY=${options.concurrency})',
+    );
+  }
+
+  /// Sets the limit of [HandlerConcurrency.auto].
+  void _applyLimit(int limit) {
+    _gate!.limit = limit;
+    onHandlerLimit?.call(limit);
+  }
+
+  /// `HTTP_MAX_CONCURRENCY` as a log line names it.
+  String _concurrencyLabel() => _controller == null
+      ? '${_gate?.limit}'
+      : '${options.concurrency}, now ${_gate?.limit}';
+
+  /// Reports that a query waited [waited] for a pooled database
+  /// connection. `Application.serve` calls it for every query and every
+  /// transaction of the isolate whose driver measured the wait (a pooled
+  /// driver; SQLite measures none), while [ServeOptions.maxQueueDelay] is
+  /// set. Nothing else needs to.
+  ///
+  /// A worker whose handlers wait on a database holds every request in
+  /// flight while it waits for one of the pool's connections, and its event
+  /// loop does not fall behind: that queue is invisible to the lag timer.
+  /// As CoDel does with packets, the waits are read over intervals of
+  /// [poolWaitInterval]. The pool has a standing queue when even the
+  /// shortest wait was over [ServeOptions.maxQueueDelay] in two intervals
+  /// in a row, each with at least two waits. Requests are then refused, as
+  /// they are while the loop is behind ([queueDelay] is the larger of the
+  /// two). One query that got its connection sooner means there is no such
+  /// queue. So does one slow checkout alone, such as a connection the pool
+  /// had to open again: it waits for the connect, not behind other queries.
+  /// Without effect without [ServeOptions.maxQueueDelay], and ignored while
+  /// the lag timer is stopped (no request in flight).
+  @internal
+  void recordPoolWait(Duration waited) {
+    if (_lagTimer == null) {
+      return;
+    }
+    _rollPoolWindow(_lagClock.elapsedMicroseconds);
+    final us = waited.inMicroseconds;
+    if (_poolWindowMinUs < 0 || us < _poolWindowMinUs) {
+      _poolWindowMinUs = us;
+    }
+    _poolWindowWaits++;
+  }
+
+  /// Closes the interval of pool waits once [poolWaitInterval] has passed
+  /// (the lag timer's ticks call it too). Its shortest wait counts when it
+  /// had two waits or more, and zero otherwise; the standing wait is the
+  /// smaller of the last two intervals' (CoDel's `first_above_time`).
+  void _rollPoolWindow(int nowUs) {
+    if (nowUs - _poolWindowStartUs < poolWaitInterval.inMicroseconds) {
+      return;
+    }
+    final shortest = _poolWindowWaits >= 2 ? _poolWindowMinUs : 0;
+    _poolStandingUs = min(shortest, _poolPreviousUs);
+    _poolPreviousUs = shortest;
+    _poolWindowMinUs = -1;
+    _poolWindowWaits = 0;
+    _poolWindowStartUs = nowUs;
   }
 
   /// A request took or gave back its slot: [lagIdleStop] counts from the
@@ -498,24 +1100,52 @@ final class ServerEngine {
   /// Completes once the server has stopped.
   Future<void> get done => _done.future;
 
+  /// The paths load shedding never refuses: the health probes, and
+  /// `/metrics` when it is served, so the refusals can still be scraped
+  /// while they happen.
   Set<String> _healthPaths() {
     final health = app.healthPath;
-    if (health == null) {
-      return const <String>{};
-    }
-    return <String>{health, '${health == '/' ? '' : health}/ready'};
+    // MetricsConfig's projection: http does not import observability.
+    final config = app.config;
+    final metrics = config.get<bool>('metrics.enabled', false)
+        ? config.get<String>('metrics.path', '/metrics')
+        : null;
+    return <String>{
+      if (health != null) ...[health, '${health == '/' ? '' : health}/ready'],
+      ?metrics,
+    };
   }
 
   /// Whether [httpRequest] must be refused: the limit is reached and the
   /// path is not a health probe (a liveness probe that fails under load
-  /// would get the worker restarted, which is the opposite of help).
+  /// would get the worker restarted, which is the opposite of help) or
+  /// `/metrics`.
   bool _mustShed(HttpRequest httpRequest) {
     final limit = options.maxInFlight;
     final delay = options.maxQueueDelay;
     final overloaded =
         (limit != null && _inFlight >= limit) ||
-        (delay != null && _currentLagUs() > delay.inMicroseconds);
-    return overloaded && !_neverShed.contains(httpRequest.uri.path);
+        (delay != null && _queueDelayUs() > delay.inMicroseconds);
+    final path = httpRequest.uri.path;
+    return overloaded && !_neverShed.contains(path) && !_isPublish(path);
+  }
+
+  /// A broadcast another server is publishing through this one
+  /// (`POST <prefix>/apps/{id}/events` or `.../batch_events`): its sender
+  /// throws on a 503, and a request of that server fails with it.
+  bool _isPublish(String path) {
+    for (final prefix in app.broadcastPublishPrefixes) {
+      if (!path.startsWith('$prefix/apps/')) {
+        continue;
+      }
+      final rest = path.substring(prefix.length + 6).split('/');
+      if (rest.length == 2 &&
+          rest[0].isNotEmpty &&
+          (rest[1] == 'events' || rest[1] == 'batch_events')) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /// The largest unread request body the server waits for, and throws
@@ -536,7 +1166,13 @@ final class ServerEngine {
   static const Duration _linger = Duration(seconds: 1);
 
   /// Takes the body of [httpRequest] off `dart:io` and throws it away, or
-  /// returns `null` for a request without a body.
+  /// returns `null` for a request without a body: one without
+  /// `Transfer-Encoding` that declares a length of 0 or no length at all, as
+  /// a `GET` is sent (RFC 9112 §6.3, item 7: its body has length zero;
+  /// `dart:io` gives it a [HttpRequest.contentLength] of -1). Any
+  /// `Transfer-Encoding` that `dart:io` lets through is a chunked body, even
+  /// when [HttpHeaders.chunkedTransferEncoding] is false (`Chunked`,
+  /// `gzip, chunked`) and even next to `Content-Length: 0`.
   ///
   /// Without a listener, `dart:io` reads the whole declared body before it
   /// writes the response headers, with no timeout: a client that sends its
@@ -545,7 +1181,10 @@ final class ServerEngine {
   /// gigabyte was sent only after the gigabyte (#144). With one, the
   /// response goes out at once.
   static _DiscardedBody? _discardBody(HttpRequest httpRequest) {
-    if (httpRequest.contentLength == 0) {
+    final headers = httpRequest.headers;
+    if (httpRequest.contentLength <= 0 &&
+        !headers.chunkedTransferEncoding &&
+        headers[HttpHeaders.transferEncodingHeader] == null) {
       return null;
     }
     final body = _DiscardedBody();
@@ -588,43 +1227,31 @@ final class ServerEngine {
   /// half-closed after the response instead and keeps reading what arrives
   /// for up to [_linger]. Only for a response held in memory; a streamed
   /// one goes out through [Response.writeTo].
-  static Future<void> _writeClosing(
+  ///
+  /// The detached socket belongs to the zone the server accepts in, and
+  /// so do the futures of its end: all of this runs in that zone, and its
+  /// outcome is handed to the caller's (see [Response.writeTo]).
+  Future<void> _writeClosing(HttpRequest httpRequest, Response response) =>
+      _zone
+          .run(
+            () =>
+                SharedResult<void>(() => _writeDetached(httpRequest, response)),
+          )
+          .value;
+
+  static Future<void> _writeDetached(
     HttpRequest httpRequest,
     Response response,
   ) async {
     // Closed by detachSocket below.
     // ignore: close_sinks
     final out = httpRequest.response;
-    out.statusCode = response.status;
-    for (final entry in response.headers.entries) {
-      if (entry.key == 'content-length') {
-        continue;
-      }
-      out.headers.removeAll(entry.key);
-      for (final value in entry.value) {
-        out.headers.add(entry.key, value);
-      }
-    }
+    // The status, the headers and the length, by the rules of writeTo.
+    final payload = response.writeHeadTo(
+      out,
+      head: httpRequest.method == 'HEAD',
+    );
     out.persistentConnection = false;
-    final status = response.status;
-    final allowsBody = status >= 200 && status != 204 && status != 304;
-    var payload = const <int>[];
-    switch (response.body) {
-      case EmptyBody():
-        if (allowsBody) {
-          out.contentLength = response.contentLengthOverride ?? 0;
-        }
-      case BytesBody(:final bytes):
-        if (allowsBody) {
-          out.contentLength = bytes.length;
-          payload = bytes;
-        }
-      case StreamBody():
-        throw StateError('A streamed response is written by writeTo.');
-    }
-    if (httpRequest.method == 'HEAD') {
-      payload = const <int>[];
-    }
     final socket = await out.detachSocket();
     final closed = Completer<void>();
     void end() {
@@ -665,13 +1292,38 @@ final class ServerEngine {
     if (now - _lastShedLogMs >= 1000) {
       _lastShedLogMs = now;
       final limit = options.maxInFlight;
-      final reason = limit != null && _inFlight >= limit
-          ? '$limit requests in flight'
-          : 'event loop '
-                '${(_currentLagUs() / 1000).toStringAsFixed(0)}ms behind';
+      final String reason;
+      if (limit != null && _inFlight >= limit) {
+        reason = '$limit requests in flight (HTTP_MAX_IN_FLIGHT=$limit)';
+      } else {
+        String ms(int us) => (us / 1000).toStringAsFixed(0);
+        final lag = _currentLagUs();
+        final waited = _handlerWaitUs();
+        // As [_queueDelayUs] reads it: not a wait left from before the
+        // lag timer stopped.
+        final pooled = _lagTimer == null ? 0 : _poolStandingUs;
+        final gate = _gate;
+        final cause =
+            waited > lag && waited > pooled && gate != null && _lineIsOurs(gate)
+            ? 'a query would wait ${ms(waited)}ms for a database connection '
+                  'if nobody were in line, where ${gate.waiting} requests '
+                  'are '
+                  '(HTTP_MAX_CONCURRENCY=${_concurrencyLabel()})'
+            : waited > lag && waited > pooled
+            ? 'a request has waited ${ms(waited)}ms for a handler '
+                  '(HTTP_MAX_CONCURRENCY=${_concurrencyLabel()})'
+            : _poolStandingUs > lag
+            ? 'queries waited ${ms(_poolStandingUs)}ms for a database '
+                  'connection'
+            : 'event loop ${ms(lag)}ms behind';
+        reason =
+            '$cause (HTTP_MAX_QUEUE_DELAY='
+            '${options.maxQueueDelay!.inMilliseconds}ms)';
+      }
       logger.warning(
         'Load shedding: $reason; refused '
-        '${httpRequest.method} ${httpRequest.uri.path} with 503 '
+        '${Request.methodTextOf(httpRequest.method)} '
+        '${httpRequest.uri.path} with 503 '
         '($_shed refused so far).',
       );
     }
@@ -714,7 +1366,74 @@ final class ServerEngine {
   int get acceptedConnections => _socket?.accepted ?? 0;
 
   /// Binds and starts listening.
-  Future<void> start() async {
+  ///
+  /// The server runs in an error zone of its own, the requests in error
+  /// zones inside it, which report their own errors as before. An error
+  /// nothing in the server's zone caught is logged, counted
+  /// ([uncaughtErrors]), and the server goes on serving. An
+  /// [OutOfMemoryError] or a [StackOverflowError] is counted and handed on
+  /// to the zone around the server's, where it ends the isolate: its text
+  /// is then on the error output, and its line is in the log when the
+  /// isolate lives long enough to write it. A failure to bind is thrown
+  /// here, to the caller.
+  Future<void> start() {
+    // Made outside that zone, where the caller is: a future hands its
+    // error to the listeners of its own error zone only.
+    final started = Completer<void>();
+    runZonedGuarded(() {
+      unawaited(
+        _start().then<void>(
+          (_) => started.complete(),
+          onError: started.completeError,
+        ),
+      );
+    }, _uncaught);
+    return started.future;
+  }
+
+  /// Reports [error], an application's error that reached no zone of the
+  /// server's (a timer a provider started at boot), as one of its own:
+  /// logged, rate-limited as those are, and counted in [uncaughtErrors].
+  /// Not for an [OutOfMemoryError] or a [StackOverflowError], which the
+  /// server's zone would throw on.
+  @internal
+  void reportUncaught(Object error, StackTrace stackTrace) =>
+      _uncaught(error, stackTrace);
+
+  void _uncaught(Object error, StackTrace stackTrace) {
+    _uncaughtErrors++;
+    final fatal = error is OutOfMemoryError || error is StackOverflowError;
+    // The report runs in a zone of its own, which drops what it throws or
+    // leaves behind (a log handler that fails): nothing of it is handed
+    // to the zone around the server's, and nothing reports it.
+    runZonedGuarded(() {
+      onUncaughtError?.call();
+      if (!fatal &&
+          _uncaughtLogClock.isRunning &&
+          _uncaughtLogClock.elapsedMilliseconds < 1000) {
+        _uncaughtUnlogged++;
+        return;
+      }
+      _uncaughtLogClock
+        ..reset()
+        ..start();
+      final unlogged = _uncaughtUnlogged;
+      _uncaughtUnlogged = 0;
+      logger.error(
+        "Uncaught error in the server's zone: "
+        '${writeFailureText(error)}'
+        '${unlogged == 0 ? '' : ' ($unlogged more since the last line)'}',
+        stackTrace: stackTrace,
+      );
+    }, (Object _, StackTrace _) {});
+    if (fatal) {
+      // Not a state to go on serving in: handed on to the zone around the
+      // server's, as an error outside the server's zone is.
+      Error.throwWithStackTrace(error, stackTrace);
+    }
+  }
+
+  Future<void> _start() async {
     if (_server != null) {
       throw StateError('ServerEngine is already running.');
     }
@@ -724,7 +1443,16 @@ final class ServerEngine {
       options.host,
       options.port,
       shared: options.shared,
+      // Each connection's request framing is read before dart:io reads
+      // it: see _handle.
+      wrap: RequestFramingSocket.new,
     );
+    if (_stopping) {
+      // stop() came while the port was being bound and has drained what
+      // there was: nothing listens.
+      await socket.close();
+      return;
+    }
     _socket = socket;
     final server = HttpServer.listenOn(socket);
     server.idleTimeout = options.idleTimeout;
@@ -735,6 +1463,11 @@ final class ServerEngine {
     server.defaultResponseHeaders.clear();
     kernel.defaultTimeout = options.requestTimeout;
     _server = server;
+    final handlerGate = _gate;
+    if (handlerGate != null) {
+      onHandlerLimit?.call(handlerGate.limit);
+      onWaiting?.call(0);
+    }
     final address = server.address;
     _listenerAuthority = address.type == InternetAddressType.IPv6
         ? '[${address.host}]:${server.port}'
@@ -745,6 +1478,7 @@ final class ServerEngine {
     logger.info(
       'Daravel server listening on http://${options.host}:${server.port}',
     );
+    _zone = Zone.current;
     server.listen(
       _handle,
       onError: (Object error, StackTrace stackTrace) => logger.error(
@@ -752,8 +1486,11 @@ final class ServerEngine {
         error: error,
         stackTrace: stackTrace,
       ),
+      // The listener ended. During a stop that is its first step, with
+      // requests still in flight: [stop] completes [done] when they have
+      // ended.
       onDone: () {
-        if (!_done.isCompleted) {
+        if (!_stopping && !_done.isCompleted) {
           _done.complete();
         }
       },
@@ -914,7 +1651,7 @@ final class ServerEngine {
   /// connection, not left to its idle timeout: without any handshake
   /// header the upgrade may have set already, so the client does not read
   /// it as half an upgrade.
-  static Future<void> _refuseHandshake(HttpRequest httpRequest) async {
+  Future<void> _refuseHandshake(HttpRequest httpRequest) async {
     try {
       final response = httpRequest.response;
       for (final name in _handshakeHeaders) {
@@ -926,7 +1663,8 @@ final class ServerEngine {
         ..headers.set(HttpHeaders.connectionHeader, 'close')
         ..headers.contentType = ContentType.text
         ..write('Bad Request');
-      await response.close();
+      // Ended in the server's zone: see [Response.writeTo].
+      await _zone.run(() => SharedResult<void>(response.close)).value;
     } on Object {
       // Answered already, or gone: closed either way.
     }
@@ -1017,76 +1755,188 @@ final class ServerEngine {
     }
   }
 
-  /// Stops accepting connections, lets in-flight requests finish (up to
-  /// [ServeOptions.shutdownTimeout]) and completes [done].
-  Future<void> stop({bool force = false}) async {
-    if (_stopping) {
-      return done;
-    }
-    _stopping = true;
-    app.markDraining();
-    _lagTimer?.cancel();
-    _lagTimer = null;
-    for (final subscription in _signals) {
-      await subscription.cancel();
-    }
-    _signals.clear();
-    // Open WebSockets would hold the shutdown until its timeout: tell
-    // clients the server is going away so they reconnect elsewhere. Those
-    // of a route with a drain spread (the Pusher server) close at random
-    // moments within it, so their clients do not all reconnect at once.
-    for (final MapEntry(key: socket, value: spread)
-        in _sockets.entries.toList()) {
-      _closeGoingAway(socket, spread);
-    }
-    final server = _server;
-    if (server != null) {
-      // Readiness already fails (markDraining above). Accept no new
-      // connection; keep the ones accepted just before for drainGrace, so
-      // their requests are read and answered (with `Connection: close`)
-      // instead of the connection closing on them; then the idle ones go.
-      final socket = _socket;
-      final drainWatch = Stopwatch()..start();
-      if (socket != null && !force) {
-        await socket.stopAccepting();
-        final grace = options.drainGrace < options.shutdownTimeout
-            ? options.drainGrace
-            : options.shutdownTimeout;
-        if (grace > Duration.zero) {
-          await Future<void>.delayed(grace);
-        }
-        await socket.finish();
+  /// What a failed write is logged with: the type of [error] and the first
+  /// line of its text, [writeFailureTextLength] characters at most. Never
+  /// the whole text: `dart:io` quotes in it what it did not take, the chunk
+  /// that went past a declared length (`... expected 1024. [<the chunk>]`)
+  /// or a header value (`... field value: "<the value>"`), which are parts
+  /// of the response, and it ends an `HttpException` with the URL of the
+  /// request or of an upstream (`, uri = ...`), whose query may hold a
+  /// signature or a token. The text ends before each of them.
+  @visibleForTesting
+  static String writeFailureText(Object error) {
+    var text = '$error';
+    for (final (said, quote) in const [
+      ('Content size exceeds', '['),
+      ('Invalid HTTP header field value', ': "'),
+      ('', ', uri = '),
+    ]) {
+      final quoted = text.indexOf(quote, text.indexOf(said) + 1);
+      if (text.contains(said) && quoted >= 0) {
+        text = text.substring(0, quoted).trimRight();
       }
-      // What is left of the shutdown timeout once the grace was spent, so
-      // the whole drain stays within it.
-      final left = options.shutdownTimeout - drainWatch.elapsed;
-      try {
+    }
+    final line = text.indexOf('\n');
+    if (line >= 0) {
+      text = text.substring(0, line);
+    }
+    if (text.length > writeFailureTextLength) {
+      text = '${text.substring(0, writeFailureTextLength)}…';
+    }
+    final type = '${error.runtimeType}';
+    return text.startsWith(type) ? text : '$type: $text';
+  }
+
+  /// The most characters of an error's text a failed write is logged with.
+  static const int writeFailureTextLength = 200;
+
+  /// Stops accepting connections, waits for the requests in flight (their
+  /// responses written, `terminate()` run), up to
+  /// [ServeOptions.shutdownTimeout], then closes the connections that are
+  /// left and completes [done]. With [force] nothing is waited for, also
+  /// when it is asked while an earlier stop still waits, in its grace or
+  /// for the requests.
+  ///
+  /// The future ends with [done]. A request that asks for the stop (a route
+  /// calling `Application.restart`) is in flight itself: inside a request
+  /// this server is handling, also in a scope opened within it (a job run
+  /// inline), the future ends earlier, once the listener is closed, and
+  /// [done] waits for that request as for the others. Code that a request
+  /// only waits for (a listener subscribed at boot or by an earlier
+  /// request) is not in it and gets [done]: a request that awaits such a
+  /// stop waits for itself, until the timeout. A step that fails is logged,
+  /// and [done] completes all the same.
+  Future<void> stop({bool force = false}) {
+    if (!_stopping) {
+      _stopping = true;
+      unawaited(_drain(force));
+    } else if (force) {
+      // The drain under way stops waiting, and closes what is left.
+      _forced = true;
+      _grace?.complete();
+      _grace = null;
+      _idle?.complete();
+      _idle = null;
+    }
+    return _askedFromRequest() ? _closed.future : done;
+  }
+
+  /// Whether the code running now belongs to a request in flight here.
+  bool _askedFromRequest() {
+    if (_requestZones.isEmpty) {
+      return false;
+    }
+    for (Zone? zone = Zone.current; zone != null; zone = zone.parent) {
+      if (_requestZones.contains(zone)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  Future<void> _drain(bool force) async {
+    // [done] is completed here and nowhere else once a stop has begun (the
+    // listener's end no longer does it), so also when a step below throws.
+    try {
+      app.serverStopping();
+      _lagTimer?.cancel();
+      _lagTimer = null;
+      if (_controller case final controller?) {
+        // Nobody moves the limit from here on: the requests in line are
+        // the last, and all start now.
+        _applyLimit(controller.reset());
+      }
+      for (final subscription in _signals) {
+        await subscription.cancel();
+      }
+      _signals.clear();
+      // Open WebSockets would hold the shutdown until its timeout: tell
+      // clients the server is going away so they reconnect elsewhere. Those
+      // of a route with a drain spread (the Pusher server) close at random
+      // moments within it, so their clients do not all reconnect at once.
+      for (final MapEntry(key: socket, value: spread)
+          in _sockets.entries.toList()) {
+        _closeGoingAway(socket, spread);
+      }
+      final server = _server;
+      if (server != null) {
+        // Readiness already fails (markDraining above). Accept no new
+        // connection; keep the ones accepted just before for drainGrace, so
+        // their requests are read and answered (with `Connection: close`)
+        // instead of the connection closing on them; then the idle ones go.
+        final socket = _socket;
+        final drainWatch = Stopwatch()..start();
+        if (socket != null && !force) {
+          await socket.stopAccepting();
+          final grace = options.drainGrace < options.shutdownTimeout
+              ? options.drainGrace
+              : options.shutdownTimeout;
+          if (grace > Duration.zero && !_forced) {
+            final waited = _grace = Completer<void>();
+            final timer = Timer(grace, () {
+              if (identical(_grace, waited)) {
+                _grace = null;
+                waited.complete();
+              }
+            });
+            await waited.future;
+            timer.cancel();
+          }
+          await socket.finish();
+        }
+        // What is left of the shutdown timeout once the grace was spent, so
+        // the whole drain stays within it.
+        final left = options.shutdownTimeout - drainWatch.elapsed;
         try {
-          await Future<void>(() async {
-            await server.close(force: force);
-          }).timeout(left.isNegative ? Duration.zero : left);
-        } on TimeoutException {
-          logger.warning(
-            'Shutdown timeout reached; closing remaining connections.',
+          try {
+            await Future<void>(() async {
+              await server.close(force: force);
+              if (!_closed.isCompleted) {
+                _closed.complete();
+              }
+              // HttpServer.close ends with the listener and the idle
+              // connections. The connections whose requests are being
+              // handled stay open, and nothing of dart:io waits for them.
+              if (!force && !_forced && _inFlight > 0) {
+                await (_idle ??= Completer<void>()).future;
+              }
+            }).timeout(left.isNegative ? Duration.zero : left);
+            if (_forced && !force) {
+              await server.close(force: true);
+            }
+          } on TimeoutException {
+            logger.warning(
+              'Shutdown timeout reached; closing remaining connections.',
+            );
+            await server.close(force: true);
+          }
+        } catch (error, stackTrace) {
+          logger.error(
+            'Error while closing server',
+            error: error,
+            stackTrace: stackTrace,
           );
-          await server.close(force: true);
+        } finally {
+          // HttpServer.close does not close a socket given to listenOn (it
+          // stays the caller's): without this a forced stop, or a close that
+          // threw, left the port bound and accepting connections nobody
+          // served. Idempotent after the drain above.
+          await socket?.finish();
         }
-      } catch (error, stackTrace) {
-        logger.error(
-          'Error while closing server',
-          error: error,
-          stackTrace: stackTrace,
-        );
-      } finally {
-        // HttpServer.close does not close a socket given to listenOn (it
-        // stays the caller's): without this a forced stop, or a close that
-        // threw, left the port bound and accepting connections nobody
-        // served. Idempotent after the drain above.
-        await socket?.finish();
       }
-    }
-    if (!_done.isCompleted) {
-      _done.complete();
+    } catch (error, stackTrace) {
+      logger.error(
+        'Error while stopping the server',
+        error: error,
+        stackTrace: stackTrace,
+      );
+    } finally {
+      if (!_closed.isCompleted) {
+        _closed.complete();
+      }
+      if (!_done.isCompleted) {
+        _done.complete();
+      }
     }
   }
 
@@ -1256,6 +2106,20 @@ final class ServerEngine {
   }
 
   void _handle(HttpRequest httpRequest) {
+    if (RequestFraming.isRefused(httpRequest)) {
+      // Its body framing is ambiguous (a `Transfer-Encoding: chunked`
+      // next to a `Content-Length`, or `chunked` named twice) and was
+      // refused before dart:io read it ([RequestFraming]). RFC 9112 §6.1
+      // lets a server refuse a request with both headers, and forbids
+      // applying `chunked` twice. Answered 400, the connection closed,
+      // before anything else reads it.
+      _rejectMalformed(
+        httpRequest,
+        RequestId.generate(),
+        const BadRequestHttpException('Malformed request framing.'),
+      );
+      return;
+    }
     if (_mustShed(httpRequest)) {
       _shedRequest(httpRequest);
       return;
@@ -1272,11 +2136,17 @@ final class ServerEngine {
     _startLagTimer();
     _markLagBusy();
     var released = false;
+    Zone? zone;
     void release() {
       if (!released) {
         released = true;
+        _requestZones.remove(zone);
         _inFlight--;
         _markLagBusy();
+        if (_inFlight == 0) {
+          _idle?.complete();
+          _idle = null;
+        }
       }
     }
 
@@ -1306,6 +2176,10 @@ final class ServerEngine {
       // becomes a WebSocket and receives the session's goingAway close.
       httpRequest.response.persistentConnection = false;
     }
+    // The health probes, `/metrics` and a broadcast being published never
+    // wait for a handler, as they are never refused.
+    final path = httpRequest.uri.path;
+    final gate = _neverShed.contains(path) || _isPublish(path) ? null : _gate;
     // The closure below lives as long as a WebSocket does: it lets go of
     // the HTTP request once the socket has taken over.
     HttpRequest? raw = httpRequest;
@@ -1316,23 +2190,52 @@ final class ServerEngine {
             'request',
             (scope) async {
               var bodyDetached = false;
+              if (!released) {
+                _requestZones.add(zone = Zone.current);
+              }
               try {
                 scope.put<Request>(request);
                 Response response;
+                // Held from here until the handler has answered or
+                // thrown: not while the response is written.
+                var holdsHandler = false;
+                _Turn? turn;
                 try {
-                  await prepare?.call(request);
-                  response = await kernel.handle(request);
+                  if (gate != null) {
+                    final wait = gate.enter();
+                    if (wait != null) {
+                      await wait;
+                    }
+                    holdsHandler = true;
+                  }
+                  if (gate != null && _controller != null) {
+                    turn = _Turn(_pools, gate);
+                    response = await ConnectionWaits.run(turn, () async {
+                      await prepare?.call(request);
+                      return kernel.handle(request);
+                    });
+                  } else {
+                    await prepare?.call(request);
+                    response = await kernel.handle(request);
+                  }
                   _warnUntrustedForwarding(request);
                 } catch (error, stackTrace) {
                   logger.error(
-                    'Unhandled error while handling ${request.method} ${request.path}',
+                    'Unhandled error while handling '
+                    '${request.methodText} ${request.path}',
                     error: error,
                     stackTrace: stackTrace,
-                    context: <String, Object?>{'request_id': id},
+                    context: <String, Object?>{'request_id': request.id},
                   );
                   response = laravelErrorResponse(const <String, Object?>{
                     'message': 'Server Error',
                   }, status: 500);
+                } finally {
+                  if (turn != null) {
+                    turn.end();
+                  } else if (holdsHandler) {
+                    gate?.leave();
+                  }
                 }
                 if (response.webSocket != null &&
                     _upgradeAsk(raw!, request) == _UpgradeAsk.none) {
@@ -1346,14 +2249,20 @@ final class ServerEngine {
                     raw!,
                     request,
                     response,
-                    id,
+                    request.id,
                   );
                   raw = null;
                   request.detachBody();
                   if (socket != null) {
                     release();
                     // The session terminates the request when it ends.
-                    await _session(socket, request, response, onSocket, id);
+                    await _session(
+                      socket,
+                      request,
+                      response,
+                      onSocket,
+                      request.id,
+                    );
                   } else {
                     // Answered without a socket (400): terminated
                     // once, with what was answered, as a plain request is
@@ -1388,7 +2297,11 @@ final class ServerEngine {
                       // body still arriving.
                       raw!.response.persistentConnection = false;
                     }
-                    await response.writeTo(raw!.response);
+                    await response.writeTo(
+                      raw!.response,
+                      sinkZone: _zone,
+                      head: raw!.method == 'HEAD',
+                    );
                     if (refused) {
                       // Written and flushed: the connection may go now.
                       await request.releaseRefusedBody();
@@ -1396,18 +2309,25 @@ final class ServerEngine {
                   }
                 } catch (error) {
                   await request.releaseRefusedBody();
+                  _writeFailures++;
+                  onWriteFailure?.call();
                   logger.warning(
-                    'Failed to write response for request $id: $error',
+                    'Failed to write response for request ${request.id}: '
+                    '${writeFailureText(error)}',
                   );
+                  // A response that was not written whole ends its
+                  // connection.
+                  raw?.response.deadline = Duration.zero;
                 }
                 // Time to response, without terminate() and deferred work.
                 final elapsed = stopwatch.elapsedMicroseconds / 1000;
                 await kernel.terminate(request, response);
                 if (options.accessLog) {
                   logger.info(
-                    '${request.method} ${request.path} ${response.status} '
+                    '${request.methodText} ${request.path} '
+                    '${response.status} '
                     '${elapsed.toStringAsFixed(2)}ms',
-                    <String, Object?>{'request_id': id},
+                    <String, Object?>{'request_id': request.id},
                   );
                 }
               } finally {
@@ -1421,7 +2341,7 @@ final class ServerEngine {
               }
             },
             onUncaughtError: (error, stackTrace) => logger.error(
-              'Uncaught asynchronous error in request $id',
+              'Uncaught asynchronous error in request ${request.id}',
               error: error,
               stackTrace: stackTrace,
             ),
@@ -1429,12 +2349,230 @@ final class ServerEngine {
           .catchError((Object error, StackTrace stackTrace) {
             release();
             logger.error(
-              'Request scope failed for $id',
+              'Request scope failed for ${request.id}',
               error: error,
               stackTrace: stackTrace,
             );
           }),
     );
+  }
+}
+
+/// The database pools the handlers of a worker use, for
+/// [HandlerConcurrency.auto].
+final class _Pools {
+  final Map<Object, PoolUse> _uses = Map<Object, PoolUse>.identity();
+
+  Iterable<PoolUse> get uses => _uses.values;
+
+  Map<Object, int> get waitingByPool => {
+    for (final MapEntry(key: pool, value: use) in _uses.entries)
+      pool: use.waiting,
+  };
+
+  /// The handlers that wait for a connection of any of them: once each,
+  /// also when they wait for several.
+  int waiting = 0;
+
+  PoolUse of(Object pool, int connections) {
+    final known = _uses[pool];
+    if (known != null) {
+      return known;
+    }
+    // A worker that opens and closes pools (one per tenant) keeps only
+    // those in use.
+    _uses.removeWhere((_, use) => use.isIdle);
+    return _uses[pool] = PoolUse(connections);
+  }
+
+  /// Forgets them all: no handler is at work.
+  void clear() => _uses.clear();
+}
+
+/// A handler's turn under [HandlerConcurrency.auto], in whose zone the
+/// handler runs: what it waits for counts until it has answered, once for
+/// each pool, however many queries it has going.
+///
+/// A handler that has been given
+/// [ConcurrencyController.longHandler] connections runs query after query,
+/// as an export does. It would keep its turn for long, so it gives it up
+/// and goes on without one: the next in line starts, and what it waits for
+/// from then on is no reason to hold anyone back.
+final class _Turn implements ConnectionWaits {
+  _Turn(this._pools, this._gate);
+
+  final _Pools _pools;
+  final _HandlerGate _gate;
+  final Map<PoolUse, int> _waits = Map<PoolUse, int>.identity();
+  int _open = 0;
+  int _given = 0;
+  bool _aside = false;
+  bool _ended = false;
+
+  @override
+  void Function({required bool connected}) begin(Object pool, int connections) {
+    if (_ended) {
+      // Work the handler left behind holds no turn.
+      return _nothing;
+    }
+    final use = _pools.of(pool, connections);
+    if (!_aside) {
+      final before = _waits[use] ?? 0;
+      _waits[use] = before + 1;
+      if (before == 0) {
+        use.waiting++;
+      }
+      if (_open++ == 0) {
+        _pools.waiting++;
+      }
+    }
+    var waits = true;
+    return ({required connected}) {
+      if (!waits || _ended) {
+        return;
+      }
+      waits = false;
+      if (connected) {
+        use.handedOut++;
+      }
+      if (_aside) {
+        return;
+      }
+      final left = _waits[use]! - 1;
+      _waits[use] = left;
+      if (left == 0) {
+        use.waiting--;
+      }
+      if (--_open == 0) {
+        _pools.waiting--;
+      }
+      if (connected && ++_given == ConcurrencyController.longHandler) {
+        _aside = true;
+        _forgetWaits();
+        _gate.stepAside();
+      }
+    };
+  }
+
+  /// The handler has answered or thrown. A query it did not wait for, or
+  /// one its request timeout cut off, may still wait for a connection.
+  void end() {
+    _ended = true;
+    if (!_aside) {
+      _forgetWaits();
+    }
+    _gate.leave(aside: _aside);
+  }
+
+  void _forgetWaits() {
+    if (_open > 0) {
+      _pools.waiting--;
+    }
+    for (final MapEntry(key: use, value: left) in _waits.entries) {
+      if (left > 0) {
+        use.waiting--;
+      }
+    }
+  }
+
+  static void _nothing({required bool connected}) {}
+}
+
+/// [ServeOptions.maxConcurrency]: the handlers of at most [limit] requests
+/// run at once, and the others wait in the order they came.
+final class _HandlerGate {
+  _HandlerGate(this._limit, {this.most, this.onWaiting});
+
+  /// Told of every request that joins the line (1) or leaves it (-1).
+  final void Function(int change)? onWaiting;
+
+  int _limit;
+
+  /// The most handlers at work, those that gave up their turn included;
+  /// `null` where none ever does.
+  final int? most;
+
+  int _running = 0;
+  int _aside = 0;
+
+  /// The handlers that hold a turn. More than [limit] right after it came
+  /// down: nothing is cut off, the gate only lets fewer in until they are
+  /// done.
+  int get running => _running;
+
+  /// The handlers at work that gave up their turn.
+  int get aside => _aside;
+
+  /// The most handlers that hold a turn at once.
+  int get limit => _limit;
+
+  /// A higher limit starts the first in line at once, in their order.
+  set limit(int value) {
+    _limit = value;
+    _letIn();
+  }
+
+  bool get _hasTurn => _running < _limit && !isAtMost;
+
+  /// Whether as many handlers are at work as [most] allows.
+  bool get isAtMost {
+    final most = this.most;
+    return most != null && _running + _aside >= most;
+  }
+
+  void _letIn() {
+    while (_line.isNotEmpty && _hasTurn) {
+      _running++;
+      _line.removeFirst().$2.complete();
+      onWaiting?.call(-1);
+    }
+  }
+
+  /// When each waiting request joined the line, by [_clock], and what it
+  /// waits for.
+  final ListQueue<(int, Completer<void>)> _line =
+      ListQueue<(int, Completer<void>)>();
+  final Stopwatch _clock = Stopwatch()..start();
+
+  /// Requests in line.
+  int get waiting => _line.length;
+
+  /// How long the first in line has waited, in microseconds: zero with no
+  /// line.
+  int get waitedUs =>
+      _line.isEmpty ? 0 : _clock.elapsedMicroseconds - _line.first.$1;
+
+  /// Takes a handler for the caller: `null` when one was free, otherwise
+  /// the caller's turn, which completes when a handler is its own. The
+  /// caller calls [leave] once, after either.
+  Future<void>? enter() {
+    if (_hasTurn) {
+      _running++;
+      return null;
+    }
+    final turn = Completer<void>();
+    _line.add((_clock.elapsedMicroseconds, turn));
+    onWaiting?.call(1);
+    return turn.future;
+  }
+
+  /// The caller goes on without its turn, which the first in line gets.
+  void stepAside() {
+    _running--;
+    _aside++;
+    _letIn();
+  }
+
+  /// The caller is done. The first in line gets its turn at once, unless
+  /// the limit has come down below what runs. [aside] says that the caller
+  /// had given it up before.
+  void leave({bool aside = false}) {
+    if (aside) {
+      _aside--;
+    } else {
+      _running--;
+    }
+    _letIn();
   }
 }
 

@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:de3907ecbed3 -->
+<!-- source: README.md sha256:29d197487419 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_lints
@@ -49,7 +49,7 @@ lintConfig(root).rules)`.
 
 | Rule | Menangkap |
 | :-- | :-- |
-| `prefer_sql_identifier` | nama kolom yang diberikan ke method query builder (`where`, `orderBy`, `select`, `pluck`, ...) yang bukan string literal, bukan `const`, bukan pilihan di antara literal (`sort == 'name' ? 'name' : 'id'`), dan bukan `SqlIdentifier`. Query yang diawali static model (`Region.where(sort)`, passthrough yang ditulis `make:model`) dinilai di pemanggilnya, bukan di passthrough-nya: model adalah kelas di `lib/app/models` yang `extends Model`, langsung atau lewat kelas di folder itu (plugin editor menanyakan kelas yang ter-resolve) |
+| `prefer_sql_identifier` | nama kolom yang diberikan ke method query builder (`where`, `orderBy`, `select`, `pluck`, ...) yang bukan string literal, bukan `const`, bukan pilihan di antara literal (`sort == 'name' ? 'name' : 'id'`), dan bukan `SqlIdentifier`. Kolom bertipe diterima (`Post.cols.userId`, kondisi padanya, dan namanya `Post.cols.userId.name`, yang dibutuhkan `whereIn`, `whereNull`, dan method lain yang menerima `String`); plugin editor, yang mengetahui tipenya, menerima nama itu hanya pada `ModelColumn`. Query yang diawali static model (`Region.where(sort)`, passthrough yang ditulis `make:model`) dinilai di pemanggilnya, bukan di passthrough-nya: model adalah kelas di `lib/app/models` yang `extends Model`, langsung atau lewat kelas di folder itu (plugin editor menanyakan kelas yang ter-resolve) |
 | `string_validation_rule` | daftar rule berupa string (`'required\|email\|max:255'`) yang bisa diganti rantai `Rules` dengan arti yang sama (`Rules.required().email().max(255)`), yang dilengkapi editor dan diperiksa compiler; pesannya menyebut rantai itu. Tidak dilaporkan bila tidak ada rantai yang persis sama (`regex`, rule yang tidak dikenal, `min` yang bukan angka) |
 | `string_column_name` | nama kolom yang ditulis sebagai string di query model (`User.query().where('email', x)`, `User.where(...)`) bila record `cols` model itu memuat kolom tersebut, di method yang menerima kolom bertipe (`where`, `orWhere`, `orderBy`, `latest`, `pluck`, `select`, `count`, ...): pesannya menyebut tokennya (`User.cols.email`). Rule ini membaca `lib/app/models` proyek (`StringColumnName.forProject(root)`, yang dibangun `LintConfig.rulesIn(root)` begitu rule ini dinyalakan, di `dartisan lint` dan `expectLintClean()`; plugin editor hanya membaca model yang dirujuk tiap berkas, di bawah `lib/app/models` paketnya, dan membaca ulang model yang berubah). Fix-nya menulis token itu (`(removes const)` bila `const` list `select([...])` ikut dihapus; tidak di list bertipe `<String>`); `whereIn`, `whereNull`, dan sejenisnya menerima `String` sehingga tidak dilaporkan |
 
@@ -96,7 +96,39 @@ fix dalam satu berkas, tanpa menyentuh temuan yang dibungkam
 `// daravel-lint-ignore:`, seperti `dartisan lint --fix`.
 
 Abaikan sebuah temuan dengan `// daravel-lint-ignore: <rule>` di baris yang
-sama atau di baris atasnya.
+sama, di baris atasnya, atau di baris tepat di atas statement yang memuat
+temuan itu (pemanggilan yang ditulis `dart format` dalam beberapa baris
+menaruh argumennya di baris tersendiri):
+
+```dart
+// daravel-lint-ignore: no_sql_string_interpolation
+await DB.statement(
+  'ALTER TABLE `${c.table}` DROP COLUMN `${c.column}`, DROP INDEX `${c.index}`',
+);
+```
+
+Di atas statement, komentar itu harus berupa komentar `//` di baris
+tersendiri yang diawali `daravel-lint-ignore:`. Komentar di ujung baris
+terakhir statement sebelumnya tidak membungkam statement di bawahnya,
+padahal ke sanalah `dart format` memindahkan komentar di ujung baris ketika
+memecah sebuah statement. Karena itu, tulis komentar Anda di atas
+statement. Satu pengecualian tetap berlaku seperti sebelumnya: temuan yang
+berada tepat di baris berikutnya masih dibungkam, sebab itu adalah
+penempatan lama, yaitu baris di atas temuan.
+
+Dua penempatan lama (baris temuan itu sendiri dan baris di atasnya) lebih
+longgar daripada penempatan baru. Keduanya membaca seluruh baris dan
+menerima penanda di mana pun pada baris itu: setelah kata-kata lain, di
+dalam komentar `///`, atau di dalam komentar `/* */`.
+
+Yang dihitung adalah statement terdekat: komentar di atas sebuah method,
+`if`, `for`, atau pemanggilan yang menerima closure tidak membungkam
+statement di dalam body-nya. Closure dengan expression body
+(`(x) => ...`) tidak punya statement sendiri, sehingga temuan di dalamnya
+ikut dibungkam bersama statement tempat closure itu berada. Temuan yang
+tidak berada di dalam statement (initializer sebuah field atau variabel
+top-level, expression body) dibungkam dengan komentar di atas
+deklarasinya.
 
 ```dart
 import 'package:daravel_lints/daravel_lints.dart';

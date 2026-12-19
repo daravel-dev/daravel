@@ -1,0 +1,330 @@
+import 'dart:io';
+
+import 'package:daravel_lints/daravel_lints.dart' show InvalidValidationRule;
+import 'package:test/test.dart';
+
+import 'support/differential.dart';
+import 'support/input_path_seed_cases.dart';
+import 'support/rule_catalog.dart';
+
+/// The validator behaves as its frozen copy does (`support/frozen/`, the
+/// validator before it held an attribute's place in the input as a path
+/// and not as a dotted string): for every generated input and set of
+/// rules, the two give the same errors, in the same order and with the
+/// same messages, the same `failed()`, `validated()` and
+/// `ValidatedData.get`/`has`, do the same on a second run, show their
+/// rules and hooks the same, and throw the same exception where one
+/// throws. `support/differential.dart` says what is generated and what is
+/// compared.
+///
+/// The cases are the same on every run: [_seed] and the number of the
+/// chunk seed each chunk. A failure names its chunk and case, and prints
+/// the case. `DARAVEL_DIFFERENTIAL_CHUNKS` (how many chunks),
+/// `DARAVEL_DIFFERENTIAL_FIRST` (the first one) and
+/// `DARAVEL_DIFFERENTIAL_SEED` run more of them, or others.
+void main() {
+  final catalog = ruleCatalog();
+  final twins = frozenCatalogTwins();
+  final stats = DiffStats();
+  int setting(String name, int otherwise) =>
+      int.tryParse(Platform.environment[name] ?? '') ?? otherwise;
+  final chunks = setting('DARAVEL_DIFFERENTIAL_CHUNKS', _chunks);
+  final first = setting('DARAVEL_DIFFERENTIAL_FIRST', 0);
+  final seed = setting('DARAVEL_DIFFERENTIAL_SEED', _seed);
+  var chunksRun = 0;
+  late RuleEnvironment environment;
+  late Differential differential;
+
+  setUpAll(() async {
+    environment = await RuleEnvironment.start(rows: 4);
+    differential = Differential(environment.container);
+  });
+
+  tearDownAll(() async {
+    await environment.close();
+    // ignore: avoid_print
+    print(stats.summary());
+  });
+
+  // [c] as it is, and compared deep with a probe at the end of every rule
+  // list, once implicit and once not.
+  Future<String?> compareEach(DiffCase c) async {
+    for (final variant in [
+      c,
+      c.probedEverywhere(implicit: true),
+      c.probedEverywhere(implicit: false),
+    ]) {
+      final difference = await differential.compare(variant, stats);
+      if (difference != null) {
+        return '$difference\n$variant';
+      }
+    }
+    return null;
+  }
+
+  test('every rule of the registry is generated, an object with its twin', () {
+    expect(catalog.keys.toSet(), {
+      ...InvalidValidationRule.knownRules,
+      ...objectOnlyRules,
+    });
+    final objects = <String>{};
+    for (final MapEntry(key: name, value: entry) in catalog.entries) {
+      expect(
+        catalogSpecs(name, entry, twins),
+        isNotNull,
+        reason:
+            'The rule list of "$name" in rule_catalog.dart holds a rule '
+            'object: frozenCatalogTwins() needs the same rule, built from '
+            'the frozen library, at the same place of its list.',
+      );
+      if (entry.rules.any((rule) => rule is! String)) {
+        objects.add(name);
+      }
+    }
+    expect(twins.keys.toSet(), objects);
+  });
+
+  test('the seed cases', () async {
+    final seeds = inputPathSeedCases();
+    expect(seeds, hasLength(83));
+    for (var i = 0; i < seeds.length; i++) {
+      final difference = await compareEach(
+        DiffCase(
+          kind: 'seed',
+          data: seeds[i].data,
+          rules: seedRules(seeds[i]),
+          messages: seeds[i].messages,
+          attributes: seeds[i].attributes,
+        ),
+      );
+      if (difference != null) {
+        fail('Seed case $i differs in $difference');
+      }
+    }
+  });
+
+  test('inputs whose attributes read back as another place', () async {
+    final cases = _readBackCases();
+    for (var i = 0; i < cases.length; i++) {
+      final difference = await compareEach(cases[i]);
+      if (difference != null) {
+        fail('Read-back case $i differs in $difference');
+      }
+    }
+  });
+
+  for (var chunk = first; chunk < first + chunks; chunk++) {
+    test('generated cases, chunk $chunk ($_perChunk cases)', () async {
+      final generator = CaseGenerator(
+        seed + chunk,
+        catalog: catalog,
+        twins: twins,
+      );
+      for (var i = 0; i < _perChunk; i++) {
+        if (generator.nextIsDirect) {
+          final direct = generator.direct();
+          stats.direct++;
+          final difference = differential.compareDirect(
+            data: direct.data,
+            path: direct.path,
+            attribute: direct.attribute,
+            pattern: direct.pattern,
+            attributes: direct.attributes,
+            probe: direct.probe,
+          );
+          if (difference != null) {
+            fail(
+              'Seed $seed, chunk $chunk, case $i differs in $difference\n'
+              'data: ${describe(direct.data, types: true)}\n'
+              'path: "${direct.path}"\n'
+              'attribute: "${direct.attribute}" of "${direct.pattern}"\n'
+              'attributes: ${direct.attributes}\n'
+              '${direct.probe}',
+            );
+          }
+          continue;
+        }
+        final c = generator.next();
+        final difference = await differential.compare(c, stats);
+        if (difference != null) {
+          fail('Seed $seed, chunk $chunk, case $i differs in $difference\n$c');
+        }
+      }
+      chunksRun++;
+    }, timeout: const Timeout(Duration(minutes: 5)));
+  }
+
+  // Declared last: it speaks of the cases the chunks above ran, and not
+  // of a run of some of them. Each floor is a share of the generated
+  // cases, so it holds for any number of chunks: at the committed twelve
+  // (120 000 cases) a rule of the catalogue is drawn about 230 times and
+  // has to be drawn more than 80 (`run ~/ 1500`).
+  test('the cases reached what the comparison is for', () {
+    if (chunksRun < chunks) {
+      markTestSkipped('needs every chunk to have run');
+      return;
+    }
+    final run = chunks * _perChunk;
+    expect(stats.cases + stats.direct, greaterThanOrEqualTo(run));
+    // Both outcomes, and the exceptions: a comparison of validations that
+    // all pass, or all fail, sees half of the validator.
+    expect(stats.withErrors, greaterThan(stats.cases ~/ 5));
+    expect(stats.clean, greaterThan(stats.cases ~/ 10));
+    expect(stats.threw, greaterThan(run ~/ 3000));
+    expect(stats.validatedSomething, greaterThan(stats.cases ~/ 5));
+    expect(stats.shown, greaterThan(stats.cases ~/ 5));
+    expect(stats.direct, greaterThan(run ~/ 20));
+    for (final name in catalog.keys) {
+      expect(stats.byKind[name] ?? 0, greaterThan(run ~/ 1500), reason: name);
+    }
+    const reached = [
+      'data key with a dot',
+      'data key with an asterisk',
+      'data key with a dot beside the path it reads as',
+      'two places with one dotted form',
+      'data key empty or blank',
+      'data key with a backslash',
+      'data key like an index (01, -1, 1.5)',
+      'typed or int-keyed container',
+      'nested five or six deep',
+      'list of more than ten',
+      'rule key with a wildcard',
+      r'rule key with \. or \*',
+      'rule key with an asterisk inside a part',
+      'rule key with a leading, trailing or double dot',
+      'rule key with no rule',
+      'rule that names another field',
+      'rule exclude*',
+      'rule distinct or in_array',
+      'rule confirmed',
+      'rule unique or exists without a column',
+      'confirmed on a key holding an asterisk',
+      'probe of the context',
+      'deep, a probe in every rule list',
+      'forEach',
+      'forEach with keys',
+      'forEach that returns itself',
+      'when or unless',
+      'custom messages',
+      'custom attribute names',
+    ];
+    expect(stats.byFeature.keys.toSet(), reached.toSet());
+    for (final feature in reached) {
+      expect(
+        stats.byFeature[feature],
+        greaterThan(run ~/ 600),
+        reason: feature,
+      );
+      expect(
+        stats.failedByFeature[feature] ?? 0,
+        greaterThan(run ~/ 6000),
+        reason: feature,
+      );
+    }
+  });
+}
+
+/// Inputs in which an attribute, written out as its dotted form, is read
+/// back as another place than the one it was found at: a key that is an
+/// asterisk or holds one, a key that holds a dot. Each one as it is. The
+/// last ones name no column for `unique` and `exists`, which then read the
+/// last part of the rule key, a wildcard.
+List<DiffCase> _readBackCases() => [
+  DiffCase(
+    kind: 'seed',
+    data: {'a*': 'x', 'a*_confirmation': 'x'},
+    rules: {
+      '*': [const Dsl('confirmed')],
+    },
+  ),
+  DiffCase(
+    kind: 'seed',
+    data: {
+      'items': {'a*': 'x', 'a*_confirmation': 'x', 'b': 'y'},
+    },
+    rules: {
+      'items.*': [const Dsl('confirmed')],
+    },
+  ),
+  DiffCase(
+    kind: 'seed',
+    data: {
+      '01': {'00': 'x', 'code': 'row1'},
+    },
+    rules: {
+      '01.*': [const Dsl('unique:$rulesTable')],
+    },
+  ),
+  DiffCase(
+    kind: 'seed',
+    data: {
+      'items': [
+        {'code': 'row1'},
+      ],
+    },
+    rules: {
+      'items.*.*': [const Dsl('exists:$rulesTable')],
+    },
+  ),
+  DiffCase(
+    kind: 'seed',
+    data: {
+      'items': {
+        '*': {'a': 'x'},
+        'k': {'a': 5},
+      },
+    },
+    rules: {
+      'items.*': [
+        const EachNested({
+          'a': [
+            Dsl('string'),
+            Probe(paths: ['items.*.a', 'a'], keys: ['a'], implicit: true),
+          ],
+        }),
+      ],
+    },
+  ),
+  DiffCase(
+    kind: 'seed',
+    data: {
+      'items': [
+        {'a': 'x', 'b*': 'x'},
+      ],
+    },
+    rules: {
+      'items.*.a': [const Dsl('same:items.*.b*')],
+    },
+  ),
+  DiffCase(
+    kind: 'seed',
+    data: {
+      'items': {
+        'a.b': {'role': 'admin'},
+      },
+    },
+    rules: {
+      'items.*.role': [const Dsl('required')],
+    },
+  ),
+  DiffCase(
+    kind: 'seed',
+    data: {
+      'a.b': 'x',
+      'a': {'b': 'y', 'c': 'z'},
+    },
+    rules: {
+      '*': [const Dsl('exclude_if:a.c,z')],
+      'a.c': [const Dsl('string')],
+    },
+  ),
+];
+
+/// The seed of the committed cases.
+const int _seed = 20261201;
+
+/// The chunks and the cases of each: 120 000 generated cases. Chunks 12
+/// to 29 of the same seed were run once besides (see the commit that set
+/// this number).
+const int _chunks = 12;
+const int _perChunk = 10000;

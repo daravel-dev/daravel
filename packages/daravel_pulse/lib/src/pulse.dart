@@ -140,7 +140,13 @@ abstract final class Pulse {
     final prefix = path == '/' ? '' : path;
     router.group((r) {
       r
-          .get(path, (Request request) => _guard(request, () => _page(prefix)))
+          .get(
+            path,
+            (Request request) => _guard(
+              request,
+              () => DashboardGate.htmxFullPageLoad(request) ?? _page(prefix),
+            ),
+          )
           .name('pulse');
       r.get(
         '$prefix/api/stats',

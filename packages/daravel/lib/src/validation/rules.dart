@@ -8,11 +8,14 @@ import '../database/orm/model.dart';
 import '../database/orm/model_definition.dart';
 import '../database/query/query_builder.dart';
 import '../foundation/clock.dart';
+import '../foundation/container.dart';
 import '../http/uploaded_file.dart';
+import '../logging/logger.dart';
 import 'auth_rules.dart';
 import 'dns.dart';
 import 'email_rfc.dart';
 import 'image_size.dart';
+import 'input_path.dart';
 import 'key_pattern.dart';
 import 'object_rules.dart';
 import 'php_compare.dart';
@@ -512,7 +515,9 @@ abstract final class Rules {
   /// Laravel's `date_format:Y-m-d` (several formats: any of them).
   static Rule dateFormat(List<String> formats) => DateFormatRule(formats);
 
-  /// `after`: after a date (`'2026-01-01'`, `'today'`) or another field.
+  /// `after`: after a date (`'2026-01-01'`), a relative date (`'today'`,
+  /// `'+1 week'`) or another field, as [DateCompareRule.dateOrField]
+  /// reads it.
   static Rule after(String dateOrField) =>
       DateCompareRule('after', dateOrField);
 
@@ -1817,6 +1822,17 @@ final class DistinctRule extends Rule {
   /// `distinct:ignore_case`: strings equal whatever their case.
   final bool ignoreCase;
 
+  /// The depth to which 1.27.8 compared a list or map by its content. It is
+  /// not read any more: `distinct` reads nothing below the last part of its
+  /// pattern, however deep a value is. The name stays so that code written
+  /// against 1.27.8 compiles.
+  @Deprecated(
+    'Not read any more: distinct reads nothing below the last part of its '
+    'pattern. The name stays only so that code written against 1.27.8 '
+    'compiles.',
+  )
+  static const int distinctKeyDepth = 512;
+
   @override
   String get name => 'distinct';
 
@@ -1843,7 +1859,7 @@ final class DistinctRule extends Rule {
 
   ({Set<String> keys, PhpValueIndex index}) _valuesOf(ValidationContext c) {
     ({Set<String> keys, PhpValueIndex index}) build() {
-      final leaves = _leavesMatching(c.data, c.pattern, crossDots: false);
+      final leaves = _leavesMatching(c.data, c.rulePattern, crossDots: false);
       return (keys: leaves.keys.toSet(), index: PhpValueIndex(leaves.values));
     }
 
@@ -1888,12 +1904,12 @@ final class DistinctRule extends Rule {
 /// side by side is walked twice.
 Map<String, Object?> _leavesMatching(
   Map<String, Object?> data,
-  String pattern, {
+  PathPattern pattern, {
   required bool crossDots,
 }) {
   // Not a RegExp: one with two `*` and a literal tail backtracks
   // quadratically on a long key, which the client writes ([KeyPattern]).
-  final keys = KeyPattern(pattern, crossDots: crossDots);
+  final keys = KeyPattern.of(pattern, crossDots: crossDots);
   final leaves = <String, Object?>{};
   if (data.isEmpty) {
     // `Arr::dot` of nothing: the one leaf is the empty input, at ``.
@@ -1907,7 +1923,7 @@ Map<String, Object?> _leavesMatching(
   // least that many parts: nothing below the pattern's last part can
   // match, and the walk stops there. Its depth and the length of a path
   // then follow the pattern, which the application writes, not the input.
-  final deepest = crossDots ? null : pattern.split('.').length;
+  final deepest = crossDots ? null : pattern.parts.length;
   // The lists and maps being walked, the root first: one frame each.
   final stack = <_WalkFrame>[_WalkFrame(data, null)..hasPath = true];
   // The same ones by instance, to know one met again inside itself. Only
@@ -2049,8 +2065,11 @@ final class ConfirmedRule extends Rule {
   @override
   String? passes(ValidationContext c) {
     // 13.x validateConfirmed calls validateSame: `===`.
-    final other = field ?? '${c.attribute}_confirmation';
-    return _phpIdentical(c.value, c.root(other)) ? null : 'confirmed';
+    final field = this.field;
+    final confirming = field == null
+        ? c.rootOfRendered('${c.attribute}_confirmation')
+        : c.root(field);
+    return _phpIdentical(c.value, confirming) ? null : 'confirmed';
   }
 }
 
@@ -2328,6 +2347,224 @@ final class DateRule extends Rule {
       parseDate(c.value) == null ? 'date' : null;
 }
 
+// One part of a relative date, as `strtotime` reads it: a keyword, a
+// number with a unit (`+1 day`, `-2weeks`, `3 hours`), or `ago`. The
+// units are timelib's `reltextunit` from seconds to years, with and
+// without their `s`.
+final RegExp _relativePart = RegExp(
+  r'\s*(?:(now|today|tomorrow|yesterday|midnight|noon)'
+  r'|([+-]?)\s*(\d{1,13})\s*'
+  r'(seconds?|secs?|minutes?|mins?|hours?|days?|weeks?|fortnights?'
+  r'|months?|years?)'
+  r'|(ago))(?![a-z0-9])',
+  caseSensitive: false,
+);
+
+/// [text] as `strtotime` reads the relative dates below, from [now] in
+/// the local time zone of the process (the zone `DateTime.tryParse`
+/// gives a date without an offset); null for any other text.
+///
+/// - keywords, as many as given, as `strtotime` reads them: `now` changes
+///   nothing; `today` and `midnight` set the time to midnight, `noon` to
+///   12:00; `tomorrow` and `yesterday` set midnight and set the days
+///   counted so far to 1 and -1 (PHP's quirk: `+1 day tomorrow` is
+///   tomorrow). The last time set wins (`tomorrow noon` is 12:00 the next
+///   day, `noon tomorrow` its midnight);
+/// - offsets of seconds, minutes, hours, days, weeks, fortnights, months
+///   or years, signed or not, with or without a space (`+1 day`,
+///   `-2weeks`, `3 hours`), from the time the keywords set whatever their
+///   place; `ago` negates the offsets before it (`1 day 2 hours ago`), the
+///   day of `tomorrow` or `yesterday` included.
+///
+/// Every offset is added to the wall clock, as PHP does, and the result
+/// is read in the process's zone: January 31 plus a month is March 3,
+/// and on a day the clocks change, `+3 hours` from 00:30 is 03:30 (a time
+/// the change skips moves forward an hour, one it repeats is the
+/// first).
+DateTime? _relativeDate(String text, DateTime now) {
+  final source = text.trim();
+  if (source.isEmpty) {
+    return null;
+  }
+  int? hour; // null keeps the time of [now]
+  var years = 0;
+  var months = 0;
+  var days = 0;
+  var seconds = 0;
+  var position = 0;
+  while (position < source.length) {
+    final part = _relativePart.matchAsPrefix(source, position);
+    if (part == null) {
+      return null;
+    }
+    position = part.end;
+    if (part[1] case final word?) {
+      switch (word.toLowerCase()) {
+        case 'now':
+          break;
+        case 'noon':
+          hour = 12;
+        case 'tomorrow':
+          days = 1;
+          hour = 0;
+        case 'yesterday':
+          days = -1;
+          hour = 0;
+        default: // today, midnight
+          hour = 0;
+      }
+    } else if (part[5] != null) {
+      years = -years;
+      months = -months;
+      days = -days;
+      seconds = -seconds;
+    } else {
+      final count = int.parse(part[3]!) * (part[2] == '-' ? -1 : 1);
+      switch (part[4]!.toLowerCase().substring(0, 2)) {
+        case 'se':
+          seconds += count;
+        case 'mi':
+          seconds += count * 60;
+        case 'ho':
+          seconds += count * 3600;
+        case 'da':
+          days += count;
+        case 'we':
+          days += count * 7;
+        case 'fo':
+          days += count * 14;
+        case 'mo':
+          months += count;
+        default:
+          years += count;
+      }
+    }
+    // Each part within _yearRange years, so their sums in DateTime's
+    // microseconds neither overflow nor leave its range.
+    if (years.abs() > _yearRange ||
+        months.abs() > _yearRange * 12 ||
+        days.abs() > _yearRange * 366 ||
+        seconds.abs() > _yearRange * 31622400) {
+      return null;
+    }
+  }
+  // The process's local time of the instant: `toLocal()` of a
+  // `TZDateTime` (`Clock.nowIn`) would answer package:timezone's zone.
+  final local = DateTime.fromMicrosecondsSinceEpoch(now.microsecondsSinceEpoch);
+  final keep = hour == null;
+  return DateTime(
+    local.year + years,
+    local.month + months,
+    local.day + days,
+    hour ?? local.hour,
+    keep ? local.minute : 0,
+    (keep ? local.second : 0) + seconds,
+    keep ? local.millisecond : 0,
+    keep ? local.microsecond : 0,
+  );
+}
+
+/// The most years one kind of offset may come to; a relative date past it
+/// is not read. Four kinds of 50,000 stay inside DateTime's range (about
+/// 271,821 years either side of 1970), where its fields would wrap.
+const int _yearRange = 50000;
+
+/// [parameter] of a date rule as a date: an ISO-8601 date ([parseDate])
+/// or a relative date from [Clock.now]; null when it is neither, and then
+/// it names a field.
+DateTime? _dateParameter(String parameter) =>
+    parseDate(parameter) ?? _relativeDate(parameter, Clock.now());
+
+// A word of a date as `strtotime` reads more of them than Daravel: a
+// keyword, `ago`, `next`, `last`, `this`, a unit (with a number before
+// it or not), a day of the week or a month.
+final RegExp _dateWord = RegExp(
+  r'^(?:now|today|tomorrow|yesterday|midnight|noon|ago|next|last|this'
+  r'|[+-]?\d*(?:sec|second|min|minute|hour|day|week|fortnight|month|year'
+  r'|weekday)s?'
+  r'|(?:mon|tues|wednes|thurs|fri|satur|sun)day'
+  r'|january|february|march|april|may|june|july|august|september'
+  r'|october|november|december)$',
+  caseSensitive: false,
+);
+
+final RegExp _signedNumber = RegExp(r'^[+-]\d+$');
+
+final RegExp _spaces = RegExp(r'\s+');
+
+/// Whether [parameter] looks like a date `strtotime` may read and Daravel
+/// does not (`next monday`, `Friday 25 December 2026`, `+1 weak`): one
+/// word of it is a [_dateWord], or, when it has several words, a signed
+/// number.
+bool _looksLikeDate(String parameter) {
+  final words = parameter.trim().split(_spaces);
+  return words.any(
+    (word) =>
+        _dateWord.hasMatch(word) ||
+        (words.length > 1 && _signedNumber.hasMatch(word)),
+  );
+}
+
+/// The parameters [_warnUnreadDate] has logged in this isolate, as
+/// [_shownParameter] writes them, at most [_maxUnreadDateWarnings]: a
+/// parameter is logged once, and none past that many, so rules built
+/// from input cannot fill the log.
+final Set<String> _unreadDates = <String>{};
+const int _maxUnreadDateWarnings = 256;
+
+/// The most characters of a parameter a warning shows.
+const int _shownParameterLength = 100;
+
+/// [parameter] as a warning shows it: its first [_shownParameterLength]
+/// characters and `…` when it is longer, as a JSON string, so a line
+/// break or another control character in it cannot start a log line of
+/// its own (U+0085, U+2028 and U+2029, which JSON leaves alone, are
+/// escaped too).
+String _shownParameter(String parameter) {
+  var text = parameter;
+  if (text.length > _shownParameterLength) {
+    var end = _shownParameterLength;
+    // Not between the two halves of a surrogate pair.
+    if ((text.codeUnitAt(end - 1) & 0xFC00) == 0xD800) {
+      end--;
+    }
+    text = '${text.substring(0, end)}…';
+  }
+  return jsonEncode(text).replaceAllMapped(
+    RegExp('[\u0085\u2028\u2029]'),
+    (m) => '\\u${m[0]!.codeUnitAt(0).toRadixString(16).padLeft(4, '0')}',
+  );
+}
+
+/// Logs a warning, once per [parameter], when a date rule's parameter
+/// looks like a date ([_looksLikeDate]) but is neither a date Daravel
+/// reads nor a field in the input. The rule fails, as Laravel's does when
+/// `strtotime` and the field both give nothing. The warning shows only
+/// the parameter, cut and escaped by [_shownParameter]; it holds input
+/// only when the rule was built from input.
+void _warnUnreadDate(String parameter, ValidationContext context) {
+  final shown = _shownParameter(parameter);
+  if (_unreadDates.length >= _maxUnreadDateWarnings ||
+      _unreadDates.contains(shown) ||
+      !_looksLikeDate(parameter)) {
+    return;
+  }
+  _unreadDates.add(shown);
+  final message =
+      'Validation: date rule parameter $shown is neither a date '
+      'Daravel reads nor a field in the input, so the rule fails. Daravel '
+      'reads ISO-8601 dates (2026-01-01), now, today, tomorrow, yesterday, '
+      'midnight, noon and offsets of seconds to years (+1 day, -2 weeks, '
+      '3 hours ago); not weekdays, months or next/last.';
+  final logger = (context.container ?? Container.currentOrNull)
+      ?.tryMake<Logger>();
+  if (logger == null) {
+    stderr.writeln(message);
+  } else {
+    logger.warning(message);
+  }
+}
+
 /// `after`, `after_or_equal`, `before`, `before_or_equal` and
 /// `date_equals`.
 final class DateCompareRule extends Rule {
@@ -2337,7 +2574,27 @@ final class DateCompareRule extends Rule {
   /// The rule name: `after`, `before`, `after_or_equal`...
   final String operator;
 
-  /// A date (`'2026-01-01'`, `'today'`, `'tomorrow'`) or another field.
+  /// What the date is compared with, read in this order when the rule
+  /// runs, as Laravel 12.x `compareDates` (`Date::parse` of the parameter,
+  /// then of the field's value):
+  ///
+  /// 1. an ISO-8601 date (`'2026-01-01'`, `'2026-01-01 10:00'`), as
+  ///    `DateTime.tryParse` reads it;
+  /// 2. a relative date, from `Clock.now()` (so `freezeTime()` and
+  ///    `travel()` apply) in the local time zone of the process: `'now'`,
+  ///    `'today'`, `'midnight'`, `'tomorrow'` and `'yesterday'`
+  ///    (midnight), `'noon'` (12:00), offsets such as `'+1 day'`,
+  ///    `'-2 weeks'`, `'+3 hours'` and `'1 month ago'` (seconds to years),
+  ///    and keywords with offsets (`'today +1 day'`, `'tomorrow noon'`).
+  ///    A field named `today` is therefore not read by `after:today`, as
+  ///    in Laravel;
+  /// 3. otherwise the value of another field (`'start_date'`,
+  ///    `'items.*.start'`); a value that is not a date fails the rule.
+  ///
+  /// A parameter that is none of them fails the rule. When it looks like a
+  /// date that Laravel's `strtotime` reads and Daravel does not
+  /// (`'next monday'`, `'Friday 25 December 2026'`), a warning that names
+  /// the parameter is logged, once per parameter.
   final String dateOrField;
   @override
   String get name => operator;
@@ -2345,18 +2602,17 @@ final class DateCompareRule extends Rule {
   Map<String, Object?> get parameters => {'date': dateOrField};
 
   // replaceBefore (13.x 818-825; date_equals uses it too): a date is
-  // written as it is, a field as its displayable name. Laravel replaces
-  // the asterisks of before/after/*_or_equal ($dependentRules), not of
-  // date_equals.
+  // written as it is (a relative one too: Laravel asks strtotime), a field
+  // as its displayable name. Laravel replaces the asterisks of
+  // before/after/*_or_equal ($dependentRules), not of date_equals.
   @override
   Map<String, Object?> parametersFor(ValidationContext context) {
-    if (parseDate(dateOrField) != null) {
+    if (_dateParameter(dateOrField) != null) {
       return {'date': dateOrField};
     }
     return {
       'date': operator == 'date_equals'
-          ? context.attributeNames[dateOrField] ??
-                dateOrField.replaceAll('_', ' ')
+          ? context.writtenDisplayName(dateOrField)
           : context.displayName(dateOrField),
     };
   }
@@ -2364,7 +2620,10 @@ final class DateCompareRule extends Rule {
   @override
   String? passes(ValidationContext c) {
     final value = parseDate(c.value);
-    final other = parseDate(dateOrField) ?? parseDate(c.root(dateOrField));
+    final other = _dateParameter(dateOrField) ?? parseDate(c.root(dateOrField));
+    if (other == null && !c.has(dateOrField)) {
+      _warnUnreadDate(dateOrField, c);
+    }
     if (value == null || other == null) {
       return operator;
     }
@@ -3102,8 +3361,7 @@ String _columnFor(ValidationContext c, String? column) {
   if (column != null) {
     return column;
   }
-  final dot = c.pattern.lastIndexOf('.');
-  return dot == -1 ? c.pattern : c.pattern.substring(dot + 1);
+  return c.rulePattern.lastPart;
 }
 
 /// `unique:table,column,ignore,idColumn` — queries the active connection
@@ -3800,7 +4058,7 @@ final class InArrayRule extends Rule {
   // not one of Laravel's dependent rules).
   @override
   Map<String, Object?> parametersFor(ValidationContext context) => {
-    'other': context.attributeNames[other] ?? other.replaceAll('_', ' '),
+    'other': context.writtenDisplayName(other),
   };
 
   @override
@@ -3810,8 +4068,9 @@ final class InArrayRule extends Rule {
     // included), and `in_array($value, $others, true)`: strict, so `1` is
     // not `1.0` or `'1'`. Gathered once per run (in the memo): walking the
     // input for every item took time quadratic in its size.
-    PhpValueIndex build() =>
-        PhpValueIndex(_leavesMatching(c.data, other, crossDots: true).values);
+    PhpValueIndex build() => PhpValueIndex(
+      _leavesMatching(c.data, PathPattern.parse(other), crossDots: true).values,
+    );
     final memo = c.memo;
     final index = memo == null
         ? build()

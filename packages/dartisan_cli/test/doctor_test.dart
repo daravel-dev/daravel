@@ -42,6 +42,97 @@ void main() {
       if (c.status == CheckStatus.notice) c.title,
   ];
 
+  group('HTTP_MAX_QUEUE_DELAY in production', () {
+    Future<List<String>> noticesWith(String? delay) async => notices(
+      await diagnose({'APP_ENV': 'production', 'HTTP_MAX_QUEUE_DELAY': ?delay}),
+    ).where((title) => title.startsWith('HTTP_MAX_QUEUE_DELAY')).toList();
+
+    test('a value below the 500ms default is noted', () async {
+      expect(await noticesWith('200ms'), [
+        'HTTP_MAX_QUEUE_DELAY=200ms is below the 500ms default',
+      ]);
+      expect(await noticesWith(' 250ms'), [
+        'HTTP_MAX_QUEUE_DELAY=250ms is below the 500ms default',
+      ]);
+    });
+
+    test('the default, more, off and unset are not', () async {
+      for (final delay in ['500ms', '1s', 'off', '0', null]) {
+        expect(await noticesWith(delay), isEmpty, reason: '$delay');
+      }
+    });
+
+    test('a value serve cannot read is not a note, and the rest is '
+        'checked', () async {
+      for (final delay in ['99999999999999999999999ms', 'soon']) {
+        expect(await noticesWith(delay), isEmpty, reason: delay);
+        final checks = await diagnose({
+          'APP_ENV': 'production',
+          'HTTP_MAX_QUEUE_DELAY': delay,
+        });
+        expect(
+          [
+            for (final c in checks)
+              if (c.status == CheckStatus.error) c.title,
+          ],
+          contains('The server settings are refused'),
+          reason: delay,
+        );
+      }
+    });
+
+    test('settings serve refuses are an error, and the checks that do not '
+        'need them still run', () async {
+      List<String> errors(List<DoctorCheck> checks) => [
+        for (final c in checks)
+          if (c.status == CheckStatus.error) c.title,
+      ];
+      for (final env in [
+        {'HTTP_MAX_BODY': '-1'},
+        {'HTTP_MAX_CONCURRENCY': 'auto:8-4'},
+        {'HTTP_MAX_QUEUE_DELAY': 'soon'},
+      ]) {
+        final checks = await diagnose({
+          'APP_ENV': 'production',
+          'LOG_LEVEL': 'debug',
+          ...env,
+        });
+        expect(
+          errors(checks),
+          contains('The server settings are refused'),
+          reason: '$env',
+        );
+        expect(
+          notices(checks),
+          contains('LOG_LEVEL=debug is below warning'),
+          reason: '$env',
+        );
+      }
+    });
+
+    test('a process count that cannot be read is an error in every '
+        'environment, also beside a database pool', () async {
+      final checks = await diagnose({
+        'DB_CONNECTION': 'pgsql',
+        'DB_HOST': '127.0.0.1',
+        'DB_PORT': '1',
+        'APP_PROCESSES': 'oops',
+      });
+      expect([
+        for (final c in checks)
+          if (c.status == CheckStatus.error) c.title,
+      ], contains('The process settings are refused'));
+    });
+
+    test('outside production nothing is said', () async {
+      final checks = await diagnose({'HTTP_MAX_QUEUE_DELAY': '200ms'});
+      expect(
+        notices(checks).where((t) => t.startsWith('HTTP_MAX_QUEUE_DELAY')),
+        isEmpty,
+      );
+    });
+  });
+
   test('notes a SQLite file shared by several isolates', () async {
     final checks = await diagnose({'APP_ISOLATES': '4'});
     expect(notices(checks), contains('SQLite file shared by 4 isolates'));
@@ -178,6 +269,66 @@ void main() {
         : false,
   );
 
+  test('the MySQL session time zone: UTC passes, any other offset is a '
+      'notice with the message of the driver, which never fails the gate', () {
+    final utc = mysqlSessionTimeZoneCheck('mysql', 0);
+    expect(utc.status, CheckStatus.ok);
+    expect(utc.title, 'Database session time zone: UTC');
+    expect(mysqlSessionTimeZoneCheck('mysql', '0').status, CheckStatus.ok);
+
+    final set = mysqlSessionTimeZoneCheck('mysql', '25200', timeZone: '+07:00');
+    expect(set.status, CheckStatus.notice);
+    expect(set.title, 'Database session time zone is UTC+07:00, not UTC');
+    expect(
+      set.detail,
+      MySqlDriver.sessionOffsetWarning('mysql', 25200, timeZone: '+07:00'),
+    );
+    final behind = mysqlSessionTimeZoneCheck('reports', -3600);
+    expect(behind.status, CheckStatus.notice);
+    expect(behind.title, contains('UTC-01:00'));
+    expect(behind.detail, contains('DB_TIMEZONE is not set'));
+    expect(behind.detail, startsWith('MySQL connection [reports]: '));
+    expect(behind.detail, MySqlDriver.sessionOffsetWarning('reports', -3600));
+
+    final unknown = mysqlSessionTimeZoneCheck('mysql', null);
+    expect(unknown.status, CheckStatus.notice);
+    expect(unknown.title, 'Database session time zone not checked');
+  });
+
+  test(
+    'reads the session time zone of a MySQL/MariaDB server: a notice with '
+    'DB_TIMEZONE=+07:00, none with +00:00',
+    () async {
+      final url = Platform.environment['DARAVEL_TEST_MYSQL']!;
+      Future<DoctorCheck> zone(String timeZone) async {
+        Application factory() => Application.configure(basePath: root.path)
+            .withDatabaseDriver('mysql', MySqlDriver.fromConfig)
+            .withEnv({
+              'APP_ENV': 'local',
+              'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+              'APP_PORT': '0',
+              'DB_CONNECTION': 'mysql',
+              'DB_URL': '$url?timezone=${Uri.encodeQueryComponent(timeZone)}',
+            })
+            .create();
+        final checks = await inProject(() => DoctorCommand(factory).diagnose());
+        return checks.singleWhere(
+          (c) => c.title.startsWith('Database session time zone'),
+        );
+      }
+
+      final utc = await zone('+00:00');
+      expect(utc.status, CheckStatus.ok, reason: '${utc.detail}');
+      final east = await zone('+07:00');
+      expect(east.status, CheckStatus.notice);
+      expect(east.title, 'Database session time zone is UTC+07:00, not UTC');
+      expect(east.detail, contains('DB_TIMEZONE=+07:00'));
+    },
+    skip: (Platform.environment['DARAVEL_TEST_MYSQL'] ?? '').isEmpty
+        ? 'DARAVEL_TEST_MYSQL not set'
+        : false,
+  );
+
   Future<int> gate(Map<String, String> env) async {
     final runner = CommandRunner<int>('dartisan', 'test')
       ..addCommand(DoctorCommand(appWith(env)));
@@ -259,6 +410,42 @@ void main() {
         'CACHE_LIMITER=process, QUEUE_UNIQUE_LOCK_STORE=process',
       ),
     );
+    // Still an error when the server settings are refused as well.
+    final refusedToo = await diagnoseProduction({
+      'APP_ISOLATES': '2',
+      'APP_PROCESSES': '2',
+      'HTTP_MAX_BODY': '-1',
+    });
+    expect(
+      titled(refusedToo, CheckStatus.error),
+      containsAll([
+        'The server settings are refused',
+        'APP_PROCESSES=2 with per-process state: CACHE_STORE=memory, '
+            'CACHE_LIMITER=process, QUEUE_UNIQUE_LOCK_STORE=process',
+      ]),
+    );
+    // A process count or an opt-out that cannot be read is an error too,
+    // beside the refused server settings.
+    for (final unreadable in [
+      {'APP_PROCESSES': 'oops'},
+      {'APP_PROCESSES': '2', 'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'perhaps'},
+    ]) {
+      final checks = await diagnoseProduction({
+        'HTTP_MAX_BODY': '-1',
+        ...unreadable,
+      });
+      final errors = titled(checks, CheckStatus.error);
+      expect(errors, contains('The server settings are refused'));
+      expect(
+        errors,
+        contains('The process settings are refused'),
+        reason: '$unreadable',
+      );
+    }
+    final why = refusedToo.firstWhere(
+      (c) => c.title == 'The server settings are refused',
+    );
+    expect(why.detail, allOf(contains('HTTP_MAX_BODY'), contains('-1')));
     final accepted = await diagnoseProduction({
       'APP_ISOLATES': '2',
       'APP_PROCESSES': '2',
@@ -268,6 +455,157 @@ void main() {
       titled(accepted, CheckStatus.error),
       isNot(contains(startsWith('APP_PROCESSES='))),
     );
+  });
+
+  group('APP_CLUSTERED (#734)', () {
+    const shared = {
+      'CACHE_STORE': 'database',
+      'CACHE_LIMITER': 'database',
+      'QUEUE_UNIQUE_LOCK_STORE': 'database',
+    };
+    List<String> clusterChecks(List<DoctorCheck> checks) => [
+      for (final c in checks)
+        if (c.title.startsWith('APP_CLUSTERED')) '${c.status.name}: ${c.title}',
+    ];
+
+    test('=true with unshared stores is an error, as serve refuses', () async {
+      for (final run in [diagnose, diagnoseProduction]) {
+        final checks = await run({'APP_CLUSTERED': 'true'});
+        expect(clusterChecks(checks), [
+          'error: APP_CLUSTERED=true with state other instances would not '
+              'see: CACHE_STORE=memory, CACHE_LIMITER=process, '
+              'QUEUE_UNIQUE_LOCK_STORE=process',
+        ]);
+        final check = checks.singleWhere(
+          (c) => c.title.startsWith('APP_CLUSTERED'),
+        );
+        expect(check.detail, contains('serve refuses to start'));
+      }
+    });
+
+    test('=true with shared stores, or the opt-out, says nothing', () async {
+      expect(
+        clusterChecks(await diagnose({'APP_CLUSTERED': 'true', ...shared})),
+        isEmpty,
+      );
+      expect(
+        clusterChecks(
+          await diagnose({
+            'APP_CLUSTERED': 'true',
+            'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'true',
+          }),
+        ),
+        isEmpty,
+      );
+    });
+
+    test('unset or false says nothing, so --production does not fail on '
+        'the warning serve logs', () async {
+      for (final env in [
+        <String, String>{},
+        {'APP_CLUSTERED': 'false'},
+      ]) {
+        final checks = await diagnoseProduction(env);
+        expect(clusterChecks(checks), isEmpty, reason: '$env');
+        expect(
+          [
+            for (final c in checks)
+              if (c.detail?.contains('APP_CLUSTERED') ?? false) c.title,
+          ],
+          isEmpty,
+          reason: '$env',
+        );
+      }
+    });
+
+    test('an opt-out that is not a boolean is read only where serve reads '
+        'it', () async {
+      // Unshared stores: serve parses it, and refuses to start.
+      expect(
+        clusterChecks(
+          await diagnose({
+            'APP_CLUSTERED': 'true',
+            'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'y',
+          }),
+        ),
+        [
+          'error: APP_CLUSTERED=true with '
+              'APP_PROCESSES_ALLOW_UNSHARED_STATE=y, which is not a boolean',
+        ],
+      );
+      // Shared stores: serve never reads it, and starts.
+      expect(
+        clusterChecks(
+          await diagnose({
+            'APP_CLUSTERED': 'true',
+            'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'y',
+            ...shared,
+          }),
+        ),
+        isEmpty,
+      );
+    });
+
+    test('a value that is not a boolean is an error', () async {
+      expect(clusterChecks(await diagnose({'APP_CLUSTERED': 'maybe'})), [
+        'error: APP_CLUSTERED=maybe is not a boolean',
+      ]);
+    });
+
+    test('names the stores that serveWith refuses, store by store', () async {
+      // doctor keeps its own list (Application's is private): the two
+      // must agree on every setting and store.
+      for (final setting in shared.keys) {
+        for (final store in [
+          'memory',
+          'array',
+          'process',
+          'file',
+          'database',
+        ]) {
+          final env = {'APP_CLUSTERED': 'true', ...shared, setting: store};
+          // CacheConfig reads CACHE_STORE=array as memory, as Laravel's.
+          final named = setting == 'CACHE_STORE' && store == 'array'
+              ? 'memory'
+              : store;
+          final doctor = clusterChecks(await diagnose(env));
+          Object? refused;
+          try {
+            // Two isolates over an in-memory database: refused right
+            // after the APP_CLUSTERED check, so nothing is served.
+            await Application.serveWith(
+              appWith({...env, 'DB_DATABASE': ':memory:'}),
+              host: '127.0.0.1',
+              port: 0,
+              isolates: 2,
+            );
+          } on ConfigException catch (e) {
+            refused = e.message;
+          }
+          Container.setRoot(null);
+          final clustered =
+              refused is String && refused.startsWith('APP_CLUSTERED=true');
+          expect(
+            clustered,
+            store != 'database',
+            reason: '$setting=$store: $refused',
+          );
+          expect(
+            doctor,
+            clustered
+                ? [
+                    'error: APP_CLUSTERED=true with state other instances '
+                        'would not see: $setting=$named',
+                  ]
+                : isEmpty,
+            reason: '$setting=$store',
+          );
+          if (clustered) {
+            expect(refused, contains('between them: $setting=$named.'));
+          }
+        }
+      }
+    });
   });
 
   test('--production prints the VM option with several workers', () async {
@@ -289,6 +627,162 @@ void main() {
       notices(await diagnoseProduction({'APP_ISOLATES': '1'})),
       isNot(contains(vmOption)),
     );
+  });
+
+  group('isolates the Dart VM runs at a time:', () {
+    const title =
+        'More isolates can be busy at once than the Dart VM runs at a time';
+    late int workers;
+
+    // `Concurrency.maxWorkers` is the smaller of the processors and 4.
+    setUp(() {
+      workers = Concurrency.maxWorkers;
+      Concurrency.maxWorkers = 4;
+    });
+    tearDown(() => Concurrency.maxWorkers = workers);
+
+    Future<List<DoctorCheck>> diagnoseWith(
+      Map<String, String> env, {
+      String vm = '',
+      bool production = false,
+    }) => inProject(
+      () => DoctorCommand(
+        appWith({if (production) 'APP_ENV': 'production', ...env}),
+        dartVmOptions: vm,
+      ).diagnose(production: production),
+    );
+
+    test('a note when the HTTP isolates and their pools are more', () async {
+      // 1 + 2 * (1 + 8 + 4) = 27.
+      final checks = await diagnoseWith({
+        'APP_ISOLATES': '2',
+        'HASH_CONCURRENCY': '8',
+      });
+      final check = checks.singleWhere((c) => c.title == title);
+      expect(check.status, CheckStatus.notice);
+      expect(
+        check.detail,
+        allOf([
+          startsWith(
+            'Up to 27 isolates of one server process can be busy at once',
+          ),
+          contains(
+            '2 HTTP isolates (APP_ISOLATES), each with up to 8 hashing '
+            'isolates (HASH_CONCURRENCY) and 4 Concurrency workers; the '
+            'main isolate',
+          ),
+          contains('the Dart VM runs 16 at a time with its default flags'),
+          endsWith(
+            'DART_VM_OPTIONS in the environment doctor runs in: not set. '
+            'The VM does not read it from .env.',
+          ),
+        ]),
+      );
+    });
+
+    test('HASH_CONCURRENCY unset: no note for one or two HTTP isolates, '
+        'whatever the processors', () async {
+      // The default leaves the budget to them (#574): one per processor
+      // was 1 + 48 + 4 = 53 for one HTTP isolate on 48.
+      for (final isolates in ['1', '2']) {
+        for (final hashing in [
+          <String, String>{},
+          {'HASH_CONCURRENCY': '0'},
+        ]) {
+          expect(
+            notices(await diagnoseWith({'APP_ISOLATES': isolates, ...hashing})),
+            isNot(contains(title)),
+            reason: 'APP_ISOLATES=$isolates $hashing',
+          );
+        }
+      }
+    });
+
+    test('HASH_CONCURRENCY unset: the default is held against '
+        'DART_VM_OPTIONS of the environment doctor runs in', () async {
+      // 8 MB: 4 at a time, nothing left: 1 hashing isolate, 1 + 1 + 4 = 6.
+      final checks = await diagnoseWith({
+        'APP_ISOLATES': '1',
+      }, vm: '--new_gen_semi_max_size=8');
+      expect(
+        checks.singleWhere((c) => c.title == title).detail,
+        allOf([
+          startsWith('Up to 6 isolates'),
+          contains(
+            '(the HTTP isolate with up to 1 hashing isolate '
+            '(HASH_CONCURRENCY) and 4 Concurrency workers)',
+          ),
+          contains(
+            'the Dart VM runs 4 at a time with this --new_gen_semi_max_size',
+          ),
+        ]),
+      );
+    });
+
+    test('no note within it, and one more isolate brings it', () async {
+      // 1 + 11 + 4 = 16.
+      const env = {'APP_ISOLATES': '1', 'HASH_CONCURRENCY': '11'};
+      expect(notices(await diagnoseWith(env)), isNot(contains(title)));
+      // And the scheduler beside it: 17.
+      final checks = await diagnoseWith({
+        ...env,
+        'SERVER_EMBED_SCHEDULER': 'true',
+      });
+      expect(
+        checks.singleWhere((c) => c.title == title).detail,
+        allOf([
+          startsWith('Up to 17 isolates'),
+          contains('; 1 embedded isolate)'),
+        ]),
+      );
+    });
+
+    test('DART_VM_OPTIONS of the environment moves the number', () async {
+      const env = {'APP_ISOLATES': '2', 'HASH_CONCURRENCY': '8'};
+      // 27 isolates: 64 MB run 32 at a time, 32 MB run 16.
+      expect(
+        notices(
+          await diagnoseWith(
+            env,
+            vm: '--old_gen_heap_size=2048,--new_gen_semi_max_size=64',
+          ),
+        ),
+        isNot(contains(title)),
+      );
+      final checks = await diagnoseWith(env, vm: '--new_gen_semi_max_size=32');
+      expect(
+        checks.singleWhere((c) => c.title == title).detail,
+        allOf([
+          contains(
+            'the Dart VM runs 16 at a time with this --new_gen_semi_max_size',
+          ),
+          contains('doctor runs in: --new_gen_semi_max_size=32. The VM'),
+        ]),
+      );
+    });
+
+    test('DART_VM_OPTIONS in .env does not count: the VM does not read it '
+        'there', () async {
+      final checks = await diagnoseWith({
+        'APP_ISOLATES': '2',
+        'HASH_CONCURRENCY': '8',
+        'DART_VM_OPTIONS': '--new_gen_semi_max_size=128',
+      });
+      expect(notices(checks), contains(title));
+    });
+
+    test('it is a note under --production too: the gate passes', () async {
+      const env = {
+        'APP_ENV': 'production',
+        'QUEUE_CONNECTION': 'database',
+        'APP_ISOLATES': '2',
+        'HASH_CONCURRENCY': '8',
+        'LOG_LEVEL': 'warning',
+      };
+      final checks = await diagnoseWith(env, production: true);
+      expect(titled(checks, CheckStatus.notice), contains(title));
+      expect(await gate(env), 0);
+    });
   });
 
   test('doctor --production needs APP_ENV=production', () async {
@@ -609,6 +1103,467 @@ void main() {
       );
     },
   );
+
+  group('a build bundle', () {
+    late Directory elsewhere;
+
+    setUp(() {
+      elsewhere = Directory.systemTemp.createTempSync('dartisan_doctor_cwd');
+    });
+    tearDown(() => elsewhere.deleteSync(recursive: true));
+
+    /// What `dartisan build --with-cli` leaves in [directory]: compiled
+    /// executables and no sources.
+    void bundleIn(String directory, {String server = 'server'}) {
+      for (final name in [server, 'dartisan']) {
+        File(p.join(directory, 'bin', name))
+          ..createSync(recursive: true)
+          ..writeAsStringSync('compiled');
+      }
+    }
+
+    /// [root] as a deployed bundle: no pubspec.yaml, no bootstrap/.
+    void deployed() {
+      File(p.join(root.path, 'pubspec.yaml')).deleteSync();
+      Directory(p.join(root.path, 'bootstrap')).deleteSync();
+      bundleIn(root.path);
+    }
+
+    /// An application whose base path is [basePath], as the generated
+    /// `createApp` takes it from the working directory.
+    AppFactory appAt(String basePath, [Map<String, String> env = const {}]) =>
+        () => Application.configure(basePath: basePath).withEnv({
+          'APP_ENV': 'local',
+          'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+          'APP_PORT': '0',
+          'DB_DATABASE': p.join(root.path, 'database.sqlite'),
+          ...env,
+        }).create();
+
+    Future<T> inDirectory<T>(String directory, Future<T> Function() body) =>
+        IOOverrides.runZoned(
+          body,
+          getCurrentDirectory: () => Directory(directory),
+        );
+
+    /// `dartisan doctor` with [args] run in [directory]: the exit code and
+    /// what it printed.
+    Future<({int code, String output})> doctor(
+      String directory,
+      DoctorCommand command, [
+      List<String> args = const [],
+    ]) async {
+      final output = StringBuffer();
+      final runner = CommandRunner<int>('dartisan', 'test')
+        ..addCommand(command);
+      final code = await IOOverrides.runZoned(
+        () => runner.run(['doctor', ...args]),
+        getCurrentDirectory: () => Directory(directory),
+        stdout: () => _Captured(output),
+      );
+      return (code: code ?? 0, output: output.toString());
+    }
+
+    const skipped = 'Source-tree checks skipped in a build bundle';
+    const notHere = 'The application does not read from this bundle';
+    const projectOnly = '--fix-tooling applies to a project only';
+
+    test('is recognized by its compiled server, under both names', () {
+      for (final server in ['server', 'server.exe']) {
+        final directory = Directory(p.join(elsewhere.path, server))
+          ..createSync();
+        expect(buildBundleRoot(directory.path), isNull, reason: 'empty');
+        File(p.join(directory.path, 'bin', server))
+          ..createSync(recursive: true)
+          ..writeAsStringSync('compiled');
+        expect(
+          buildBundleRoot(directory.path),
+          p.normalize(directory.path),
+          reason: 'bin/$server',
+        );
+      }
+    });
+
+    test('is not a directory with an empty bin/server, a directory named '
+        'bin/server, or another executable', () async {
+      final empty = Directory(p.join(elsewhere.path, 'empty'))..createSync();
+      File(p.join(empty.path, 'bin', 'server')).createSync(recursive: true);
+      expect(buildBundleRoot(empty.path), isNull);
+
+      final folder = Directory(p.join(elsewhere.path, 'folder'))..createSync();
+      Directory(p.join(folder.path, 'bin', 'server'))
+          .createSync(recursive: true);
+      expect(buildBundleRoot(folder.path), isNull);
+
+      final other = Directory(p.join(elsewhere.path, 'other'))..createSync();
+      File(p.join(other.path, 'bin', 'dartisan'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync('compiled');
+      expect(buildBundleRoot(other.path), isNull);
+
+      // doctor in the directory with the empty file: no bundle, no project.
+      final checks = await inDirectory(
+        empty.path,
+        () => DoctorCommand(appAt(empty.path)).diagnose(),
+      );
+      expect(titled(checks, CheckStatus.error), contains('Project root'));
+      expect(
+        checks.firstWhere((c) => c.title == 'Project root').detail,
+        allOf(contains('Not inside a Daravel project'), contains('bundle')),
+      );
+      expect(
+        titled(checks, CheckStatus.ok),
+        isNot(contains('storage/ is writable')),
+      );
+      expect(Directory(p.join(empty.path, 'storage')).existsSync(), isFalse);
+    });
+
+    test('is checked like a release: .env and storage/ in it, the '
+        'source-tree checks named once as skipped', () async {
+      deployed();
+      File(p.join(root.path, '.env')).deleteSync();
+      expect(buildBundleRoot(root.path), p.normalize(root.path));
+
+      final checks = await diagnose(const {});
+      expect(titled(checks, CheckStatus.error), isEmpty);
+      expect(
+        titled(checks, CheckStatus.ok),
+        containsAll([
+          'Build bundle at ${p.normalize(root.path)}',
+          'storage/ is writable',
+        ]),
+      );
+      // The .env checks run against the bundle.
+      expect(titled(checks, CheckStatus.warning), ['.env is missing']);
+      expect(
+        checks.where((c) => c.title == skipped),
+        hasLength(1),
+        reason: 'said once',
+      );
+      expect(
+        checks.firstWhere((c) => c.title == skipped).detail,
+        allOf(contains('package_config.json'), contains('sqlite3')),
+      );
+      expect(notices(checks), isNot(contains(projectOnly)));
+      expect(notices(checks), isNot(contains(notHere)));
+      expect(Directory(p.join(root.path, 'storage')).existsSync(), isTrue);
+    });
+
+    test('healthy: doctor passes and says so', () async {
+      deployed();
+      final result = await doctor(root.path, DoctorCommand(appWith(const {})));
+      expect(result.code, 0, reason: result.output);
+      expect(
+        result.output,
+        allOf(
+          contains('[ok]   Build bundle at ${p.normalize(root.path)}'),
+          contains('[ok]   storage/ is writable'),
+          contains('[note] $skipped'),
+          contains('All checks passed.'),
+        ),
+      );
+      expect(result.output, isNot(contains('[FAIL]')));
+      expect(result.output, isNot(contains('[warn]')));
+    });
+
+    test('with storage replaced by a file: doctor fails', () async {
+      deployed();
+      File(p.join(root.path, 'storage')).writeAsStringSync('not a directory');
+      final result = await doctor(root.path, DoctorCommand(appWith(const {})));
+      expect(result.code, 1, reason: result.output);
+      expect(result.output, contains('[FAIL] storage/ is not writable'));
+      expect(result.output, contains('1 check(s) need attention.'));
+      expect(result.output, isNot(contains('All checks passed.')));
+    });
+
+    test('the production gate: passes when healthy, notes a plain .env, '
+        'fails without storage/', () async {
+      deployed();
+      File(p.join(root.path, '.env')).writeAsStringSync('APP_ENV=production\n');
+      const env = {
+        'APP_ENV': 'production',
+        'QUEUE_CONNECTION': 'database',
+        'APP_URL': 'https://api.example.test',
+      };
+      final healthy = await doctor(root.path, DoctorCommand(appWith(env)), [
+        '--production',
+      ]);
+      expect(healthy.code, 0, reason: healthy.output);
+      expect(healthy.output, contains('[note] Secrets are in a plain .env'));
+
+      Directory(p.join(root.path, 'storage')).deleteSync(recursive: true);
+      File(p.join(root.path, 'storage')).writeAsStringSync('not a directory');
+      final broken = await doctor(root.path, DoctorCommand(appWith(env)), [
+        '--production',
+      ]);
+      expect(broken.code, 1, reason: broken.output);
+      expect(broken.output, contains('[FAIL] storage/ is not writable'));
+    });
+
+    test('that also holds a pubspec.yaml (and a bootstrap/) is still a '
+        'bundle', () async {
+      // setUp left pubspec.yaml and bootstrap/ in place: a deploy copied
+      // them next to the compiled server.
+      bundleIn(root.path);
+      expect(ProjectPaths.locate(root.path).root, root.path);
+      expect(buildBundleRoot(root.path), p.normalize(root.path));
+      var checks = await diagnose(const {});
+      expect(
+        titled(checks, CheckStatus.ok),
+        contains('Build bundle at ${p.normalize(root.path)}'),
+      );
+      expect(titled(checks, CheckStatus.error), isEmpty);
+
+      // The pubspec.yaml alone.
+      Directory(p.join(root.path, 'bootstrap')).deleteSync();
+      checks = await diagnose(const {});
+      expect(
+        titled(checks, CheckStatus.ok),
+        contains('Build bundle at ${p.normalize(root.path)}'),
+      );
+      expect(titled(checks, CheckStatus.error), isEmpty);
+    });
+
+    test(
+      'a project with a compiled server left in bin/ stays a project',
+      () async {
+        File(p.join(root.path, 'bin', 'server.dart'))
+          ..createSync(recursive: true)
+          ..writeAsStringSync('void main() {}');
+        bundleIn(root.path, server: 'server.exe');
+        bundleIn(root.path);
+        expect(buildBundleRoot(root.path), isNull);
+
+        final checks = await diagnose(const {});
+        expect(
+          titled(checks, CheckStatus.ok),
+          containsAll(['Project demo at ${root.path}', 'storage/ is writable']),
+        );
+        expect(
+          titled(checks, CheckStatus.ok),
+          isNot(contains(startsWith('Build bundle at'))),
+        );
+        expect(notices(checks), isNot(contains(skipped)));
+      },
+    );
+
+    test('inside the tree of its project: the bundle is checked, not the '
+        'project above it', () async {
+      // The project: sources, an .env and its example.
+      File(p.join(root.path, 'bin', 'server.dart'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync('void main() {}');
+      File(p.join(root.path, '.env')).writeAsStringSync('APP_NAME=demo\n');
+      File(p.join(root.path, '.env.example')).writeAsStringSync('APP_NAME=\n');
+      final bundle = p.join(root.path, 'build', 'server', 'bundle');
+      bundleIn(bundle);
+      expect(ProjectPaths.locate(bundle).root, root.path, reason: 'above');
+
+      final checks = await inDirectory(
+        bundle,
+        () => DoctorCommand(appAt(bundle)).diagnose(),
+      );
+      expect(
+        titled(checks, CheckStatus.ok),
+        contains('Build bundle at $bundle'),
+      );
+      expect(
+        titled(checks, CheckStatus.ok),
+        isNot(contains(startsWith('Project demo'))),
+      );
+      // The bundle has no .env; the project's is not the one that counts.
+      expect(titled(checks, CheckStatus.warning), ['.env is missing']);
+      expect(
+        titled(checks, CheckStatus.ok),
+        isNot(contains('.env has every key from .env.example')),
+      );
+      expect(Directory(p.join(bundle, 'storage')).existsSync(), isTrue);
+      expect(Directory(p.join(root.path, 'storage')).existsSync(), isFalse);
+      expect(notices(checks), isNot(contains(notHere)));
+
+      // From the project root it is the project.
+      final project = await diagnose(const {});
+      expect(
+        titled(project, CheckStatus.ok),
+        contains('Project demo at ${root.path}'),
+      );
+    });
+
+    test('found beside the executable from another working directory: a '
+        'warning says where the application reads from', () async {
+      deployed();
+      final executable = p.join(root.path, 'bin', 'dartisan');
+      // The generated createApp takes the working directory as base path.
+      final checks = await inDirectory(
+        elsewhere.path,
+        () => DoctorCommand(
+          appAt(elsewhere.path),
+          executable: executable,
+        ).diagnose(),
+      );
+      final bundleAt = 'Build bundle at ${p.normalize(root.path)}';
+      expect(titled(checks, CheckStatus.ok), contains(bundleAt));
+      expect(titled(checks, CheckStatus.warning), [notHere]);
+      final warning = checks.firstWhere((c) => c.title == notHere);
+      expect(
+        warning.detail,
+        allOf(
+          contains(elsewhere.path),
+          contains(p.normalize(root.path)),
+          contains('working directory'),
+          contains('.env, storage/ and public/'),
+        ),
+      );
+      expect(
+        checks.indexOf(warning),
+        checks.indexWhere((c) => c.title == bundleAt) + 1,
+        reason: 'right below the bundle it is about',
+      );
+      // The bundle is what is checked; the other directory is left alone.
+      expect(titled(checks, CheckStatus.ok), contains('storage/ is writable'));
+      expect(Directory(p.join(root.path, 'storage')).existsSync(), isTrue);
+      expect(elsewhere.listSync(), isEmpty);
+    });
+
+    test('found beside the executable: the warning fails the production '
+        'gate, and passes without --production', () async {
+      deployed();
+      final executable = p.join(root.path, 'bin', 'dartisan.exe');
+      const env = {
+        'APP_ENV': 'production',
+        'QUEUE_CONNECTION': 'database',
+        'APP_URL': 'https://api.example.test',
+      };
+      DoctorCommand command() =>
+          DoctorCommand(appAt(elsewhere.path, env), executable: executable);
+      final gate = await doctor(elsewhere.path, command(), ['--production']);
+      expect(gate.code, 1, reason: gate.output);
+      expect(gate.output, contains('[warn] $notHere'));
+      expect(gate.output, contains('1 check(s) need attention.'));
+
+      final plain = await doctor(elsewhere.path, command());
+      expect(plain.code, 0, reason: plain.output);
+      expect(plain.output, contains('[warn] $notHere'));
+    });
+
+    test('from its own bin/ directory: the same warning', () async {
+      deployed();
+      final bin = p.join(root.path, 'bin');
+      final checks = await inDirectory(
+        bin,
+        () => DoctorCommand(
+          appAt(bin),
+          executable: p.join(bin, 'dartisan'),
+        ).diagnose(),
+      );
+      expect(
+        titled(checks, CheckStatus.ok),
+        contains('Build bundle at ${p.normalize(root.path)}'),
+      );
+      expect(titled(checks, CheckStatus.warning), contains(notHere));
+    });
+
+    test('found beside the executable by an application that takes the '
+        'bundle as its base path: no warning', () async {
+      deployed();
+      final checks = await inDirectory(
+        elsewhere.path,
+        () => DoctorCommand(
+          appAt(root.path),
+          executable: p.join(root.path, 'bin', 'dartisan'),
+        ).diagnose(),
+      );
+      expect(
+        titled(checks, CheckStatus.ok),
+        contains('Build bundle at ${p.normalize(root.path)}'),
+      );
+      expect(titled(checks, CheckStatus.warning), isEmpty);
+    });
+
+    test('an executable that belongs to no bundle finds none', () async {
+      // The Dart VM of this test run, and a dartisan beside no server.
+      for (final executable in [
+        Platform.resolvedExecutable,
+        p.join(elsewhere.path, 'bin', 'dartisan'),
+      ]) {
+        final checks = await inDirectory(
+          elsewhere.path,
+          () => DoctorCommand(
+            appAt(elsewhere.path),
+            executable: executable,
+          ).diagnose(),
+        );
+        expect(
+          titled(checks, CheckStatus.error),
+          contains('Project root'),
+          reason: executable,
+        );
+        expect(notices(checks), isNot(contains(skipped)));
+      }
+    });
+
+    test('--fix-tooling says that it applies to a project only', () async {
+      deployed();
+      final checks = await inProject(
+        () => DoctorCommand(appWith(const {})).diagnose(fixTooling: true),
+      );
+      final note = checks.firstWhere((c) => c.title == projectOnly);
+      expect(note.status, CheckStatus.notice);
+      expect(titled(checks, CheckStatus.error), isEmpty);
+      // Nothing was resolved here.
+      expect(Directory(p.join(root.path, '.dart_tool')).existsSync(), isFalse);
+      expect(File(p.join(root.path, 'pubspec.lock')).existsSync(), isFalse);
+
+      final printed = await doctor(
+        root.path,
+        DoctorCommand(appWith(const {})),
+        ['--fix-tooling'],
+      );
+      expect(printed.code, 0, reason: printed.output);
+      expect(printed.output, contains('[note] $projectOnly'));
+    });
+  });
+
+  test('a directory with neither pubspec.yaml nor bin/server', () async {
+    File(p.join(root.path, 'pubspec.yaml')).deleteSync();
+    expect(buildBundleRoot(root.path), isNull);
+    final checks = await diagnose(const {});
+    expect(titled(checks, CheckStatus.error), contains('Project root'));
+  });
+
+  test('minimumDartSdk matches pubspec.yaml sdk constraint', () {
+    final local = File('pubspec.yaml');
+    final pubspec =
+        local.existsSync() &&
+            local.readAsStringSync().contains('name: dartisan_cli')
+        ? local
+        : File(p.join('packages', 'dartisan_cli', 'pubspec.yaml'));
+    final match = RegExp(
+      r'^\s*sdk:\s*\^(\d+)\.(\d+)\.',
+      multiLine: true,
+    ).firstMatch(pubspec.readAsStringSync());
+    expect(match, isNotNull, reason: 'sdk constraint in ${pubspec.path}');
+    expect(minimumDartSdk, (
+      int.parse(match!.group(1)!),
+      int.parse(match.group(2)!),
+    ));
+  });
+}
+
+/// A standard stream that writes to [_buffer].
+final class _Captured implements Stdout {
+  _Captured(this._buffer);
+
+  final StringBuffer _buffer;
+
+  @override
+  void write(Object? object) => _buffer.write(object);
+
+  @override
+  void writeln([Object? object = '']) => _buffer.writeln(object);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
 }
 
 /// A user model for the JWT guard of the denylist check.

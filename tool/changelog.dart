@@ -1,4 +1,4 @@
-/// The `## Unreleased` section of CHANGELOG.md (Keputusan #04, KEP-04.3).
+/// The `## Unreleased` section of CHANGELOG.md and the notes of `changelog.d/`.
 ///
 /// `main` always carries an `## Unreleased` section with the three
 /// sub-headers of [unreleasedTemplate], so a pull request only adds lines

@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/scout.md`.
-const String pageIdScout = r'''<!-- source: scout.md sha256:fbf1d437b52d -->
+const String pageIdScout = r'''<!-- source: scout.md sha256:f418377b13d4 -->
 # Pencarian (daravel_scout)
 
 `daravel_scout` adalah engine `database` dari Laravel Scout: pencarian berjalan di
@@ -35,10 +35,10 @@ final class Post extends Model with Searchable {
   List<String> get searchUsingPrefix => const ['title'];
 }
 
-final posts = await Scout.search(Post.definition, 'laravel')
-    .where('published', true)
-    .take(10)
-    .get();
+final posts = await Scout.search(
+  Post.definition,
+  'laravel',
+).where('published', true).take(10).get();
 ```
 
 Setiap kolom dicocokkan dengan `LIKE` (`ILIKE` di PostgreSQL), dan `query%` untuk
@@ -63,18 +63,20 @@ memasangnya.
 String? get searchableEmbeddingColumn => 'embedding';
 
 @override
-Object? toSearchableEmbedding() => body;   // atau List<num> yang sudah ada
+Object? toSearchableEmbedding() => body; // atau List<num> yang sudah ada
 
-Scout.embedder = (texts) => myEmbeddingService.embed(texts);
-await Scout.makeSearchable(posts);         // menulis vector-nya
+Scout.embedder = myEmbeddingService.embed;
+await Scout.makeSearchable(posts); // menulis vector-nya
 
-final similar = await Scout.search(Post.definition, 'deploying apps')
-    .semantic(0.7)
-    .get();
+final similar = await Scout.search(
+  Post.definition,
+  'deploying apps',
+).semantic(0.7).get();
 
-final both = await Scout.search(Post.definition, 'deploying apps')
-    .hybrid(textWeight: 1, semanticWeight: 2)
-    .get();
+final both = await Scout.search(
+  Post.definition,
+  'deploying apps',
+).hybrid(textWeight: 1, semanticWeight: 2).get();
 ```
 
 `semantic` menyisakan baris yang setidaknya semirip itu (default 0,6), yang terdekat

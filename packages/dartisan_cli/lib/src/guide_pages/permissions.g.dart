@@ -40,38 +40,53 @@ final class User extends Model with AuthenticatableModel, HasRoles {
 Assignments are stored under the model's morph class (`App\Models\User` by
 default), as Laravel stores them.
 
+<!-- include: packages/daravel_permission/test/guide_examples_test.dart#permission-api -->
 ```dart
 final writer = await Role.create('writer');
+await Role.create('editor');
 await Permission.create('posts.edit');
+await Permission.create('posts.publish');
 await writer.givePermissionTo('posts.edit');
 
-await user.assignRole('writer');            // a name, a Role, an id or a list
+await user.assignRole('writer'); // a name, a Role, an id or a list
 await user.givePermissionTo('posts.publish'); // directly, without a role
 
-await user.hasRole('writer');               // also 'admin|writer'
+await user.hasRole('writer'); // also 'admin|writer'
 await user.hasAnyRole(['admin', 'writer']);
 await user.hasAllRoles(['admin', 'writer']);
-await user.hasPermissionTo('posts.edit');   // through a role or directly
-await user.getRoleNames();                  // ['writer']
-await user.getAllPermissions();             // ['posts.edit', 'posts.publish']
+await user.hasPermissionTo('posts.edit'); // through a role or directly
+await user.getRoleNames(); // ['writer']
+await user.getAllPermissions(); // ['posts.edit', 'posts.publish']
+```
+<!-- /include -->
 
-await user.syncRoles(['editor']);           // replaces the roles
+`syncRoles` replaces the roles; `removeRole` and `revokePermissionTo` take
+them away:
+
+<!-- include: packages/daravel_permission/test/guide_examples_test.dart#permission-api-change -->
+```dart
+await user.syncRoles(['editor']); // replaces the roles
 await user.removeRole('editor');
 await user.revokePermissionTo('posts.publish');
 ```
+<!-- /include -->
 
-As in Spatie, `hasPermissionTo` throws `PermissionDoesNotExist` for a
-permission nobody could have (a typo), and `checkPermissionTo` answers
-`false` instead. `Role.create` refuses a duplicate (`RoleAlreadyExists`),
-and a role of another guard cannot be given (`GuardDoesNotMatch`); the
-messages are Spatie's.
+As in Spatie, a role or a permission exists before it is given:
+`assignRole` throws `RoleDoesNotExist` and `givePermissionTo`
+`PermissionDoesNotExist` for a name no row has. `hasPermissionTo` throws
+`PermissionDoesNotExist` too, for a permission nobody could have (a typo),
+and `checkPermissionTo` answers `false` instead. `Role.create` refuses a
+duplicate (`RoleAlreadyExists`), and a role of another guard cannot be
+given (`GuardDoesNotMatch`); the messages are Spatie's.
 
 ## Guards
 
 Roles and permissions belong to a guard (`guard_name`). It is `web` unless
 `PERMISSION_GUARD` says otherwise, since that is the name a Laravel
-application uses, so the rows match. A model of another guard overrides
-it:
+application uses, so the rows match; `dartisan pub:add permission` writes
+`PERMISSION_GUARD=web` into `.env.example`. `Role.create` and
+`Permission.create` write it, and every check reads only its rows. A model
+of another guard overrides it:
 
 ```dart
 final class Admin extends Model with AuthenticatableModel, HasRoles {
@@ -82,21 +97,87 @@ final class Admin extends Model with AuthenticatableModel, HasRoles {
 await Role.create('admin', guard: 'admin');
 ```
 
+## Sharing roles with a Laravel app
+
+A Laravel application writes each row with the guard Spatie resolves for
+the model: its `$guard_name` property or `guardName()` method when it has
+one; else `auth.defaults.guard` when that is one of the guards whose
+provider uses the model, or the first of those; else
+`auth.defaults.guard`. `Role::create` without a guard falls back to
+`auth.defaults.guard`. In a default Laravel application that is `web`; in
+one whose users sign in with tokens it may be `api` or `jwt`. Laravel's
+spatie package defaults to `auth.defaults.guard`, while Daravel keeps
+`web` in 1.x, whatever `AUTH_GUARD` is, so set `PERMISSION_GUARD` to
+match: Daravel reads only the rows of its own guard. Look at the rows:
+
+```sql
+SELECT guard_name, count(*) FROM roles GROUP BY guard_name;
+```
+
+and set `PERMISSION_GUARD` to the name you find:
+
+```dotenv
+PERMISSION_GUARD=jwt
+```
+
+A wrong guard fails without saying why: `hasRole` and `can` answer
+`false`, so every route behind `role:` or `permission:` answers 403,
+`assignRole` throws `RoleDoesNotExist`, and the roles Daravel creates carry
+a guard the Laravel application never reads. So the first check of the
+configured guard, or the first lookup of one of its roles or permissions
+that finds none, starts a look at the tables, once per isolate: when
+`roles` or `permissions` has rows and none of them is of that guard, it
+logs a warning that names the guards it found (ten at most, quoted, each
+cut to 64 characters), and the one to set when it is the application's
+`AUTH_GUARD`:
+
+```text
+Permission: 12 roles exist, none for guard 'web' (found: 'jwt', which is AUTH_GUARD). Set PERMISSION_GUARD=jwt, or every role check of this guard fails.
+```
+
+The look runs in the background and never delays or fails the check that
+started it. Per table it is one query for a row of the configured guard
+and, when there is none, one `GROUP BY guard_name` query. It runs outside
+the request's database transaction; a check inside a transaction does not
+start it, and a later check does. When the tables do not exist yet
+(before `dartisan migrate`) or the database cannot be reached, it logs at
+debug level and a check a minute later or more tries again. It is off when
+`APP_ENV` is `testing`, and `PERMISSION_GUARD_CHECK` turns it on or off.
+`await PermissionRegistrar.current.checkGuard()` runs it at once, in a
+service provider's `boot` for example. Do not await it inside a
+transaction: on SQLite its queries wait for that transaction, so it stalls
+until the busy timeout (5 seconds by default) and gives up with
+`SQLITE_BUSY`, logged at debug level, without a warning.
+
 ## Gates and middleware
 
 `withPermissions()` adds a gate hook, as Spatie's `Gate::before`: a
 permission the user has makes `Gate.allows('posts.edit')`, the
-`can:posts.edit` middleware and `authorize()` pass, and any other ability
-goes on to your gate definitions and policies.
+`Mw.can('posts.edit')` middleware and `authorize()` pass, and any other
+ability goes on to your gate definitions and policies.
 
+<!-- include: packages/daravel_permission/test/guide_examples_test.dart#permission-routes -->
 ```dart
-router.get('/admin', admin.index).middleware(['auth', 'role:admin|editor']);
-router.post('/posts', posts.store).middleware(['auth', 'permission:posts.create']);
-router.put('/posts/{id}', posts.update).middleware([
-  'auth',
-  'role_or_permission:admin|posts.edit',
-]);
+// routes/api.dart
+void apiRoutes(Router router) {
+  final admin = AdminController();
+  final posts = PostController();
+
+  router.get('/admin', admin.index).middleware([
+    Mw.auth(),
+    'role:admin|editor',
+  ]);
+  router.post('/posts', posts.store).middleware([
+    Mw.auth(),
+    'permission:posts.create',
+  ]);
+  router.put('/posts/{id}', posts.update).middleware([
+    Mw.auth(),
+    'role_or_permission:admin|posts.edit',
+  ]);
+}
 ```
+<!-- /include -->
 
 The names are separated by `|` (any of them); after a comma comes an auth
 guard (`role:admin,token`). A refusal is a 403 with Spatie's messages:
@@ -133,6 +214,18 @@ process of the machine reads the shared version within a second; with a
 cache store shared between servers (`CACHE_STORE=database` or `redis`),
 on every server. A change made by a
 Laravel application shows within `PERMISSION_CACHE_TTL` (5 minutes).
+
+## Configuration
+
+| Variable | Default | |
+| :-- | :-- | :-- |
+| `PERMISSION_GUARD` | `web` | The `guard_name` of roles and permissions; empty is `web` too |
+| `PERMISSION_GUARD_CHECK` | `true`, `false` when `APP_ENV` is `testing` | The warning of [Sharing roles with a Laravel app](#sharing-roles-with-a-laravel-app) |
+| `PERMISSION_CACHE_TTL` | `5m` | How long a change made by a Laravel application takes to show |
+| `PERMISSION_WILDCARD` | `false` | Spatie's `enable_wildcard_permission` |
+| `PERMISSION_SUPER_ADMIN_ROLE` | none | A role that passes every gate check |
+| `PERMISSION_DISPLAY_ROLE_IN_EXCEPTION` | `false` | Spatie's `display_role_in_exception` |
+| `PERMISSION_DISPLAY_PERMISSION_IN_EXCEPTION` | `false` | Spatie's `display_permission_in_exception` |
 
 ## Commands
 
