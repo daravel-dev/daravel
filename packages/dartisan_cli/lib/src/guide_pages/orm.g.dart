@@ -526,10 +526,12 @@ listed types, where Laravel reads the distinct types from the table.
   and `restore()`, which saves through `save()`, writes them then.
   `model.keyForSaveQuery` is that key, for code that cleans up after a
   delete: the permission, media library and activity log packages name
-  the row by it (a model's `media()` and `activities()` read by it too),
+  the row by it when they clean up after its delete or log it,
   `daravel_test`'s model assertions (`assertModelExists`,
   `assertModelMissing`, `assertSoftDeleted`) check it, and `model:sync`
-  writes no accessor of that name.
+  writes no accessor of that name. Relations and queries about the model
+  (`media()`, `activities()`, a `hasMany`) read by the key it holds, as in
+  Laravel.
 - Observers (`observers:`) receive `creating`, `created`, `updating`,
   `updated`, `saving`, `saved`, `deleting`, `deleted`, `restoring`,
   `restored` and the force-delete events; returning `false` from a `*ing`

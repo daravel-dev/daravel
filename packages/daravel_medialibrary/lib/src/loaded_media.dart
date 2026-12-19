@@ -47,8 +47,22 @@ void rememberLoadedMedia(Model owner, Media media) {
 }
 
 /// The id of the row [media] was read or last saved as
-/// ([Model.keyForSaveQuery]): the row its delete removes.
-int savedMediaId(Media media) => (media.keyForSaveQuery! as num).toInt();
+/// ([Model.keyForSaveQuery]): the row its delete removes. A [StateError]
+/// when that key is not a whole number (`23.0` is `23`), since the media's
+/// directory is named by it.
+int savedMediaId(Media media) {
+  final key = media.keyForSaveQuery;
+  if (key is int) {
+    return key;
+  }
+  if (key is double && key.isFinite && key == key.truncateToDouble()) {
+    return key.toInt();
+  }
+  throw StateError(
+    'Media [$key] is not saved with a whole number id: its files cannot be '
+    'found by it.',
+  );
+}
 
 /// Takes the media [ids] (of the rows they were read as) out of [owner]'s
 /// loaded `media` relation.

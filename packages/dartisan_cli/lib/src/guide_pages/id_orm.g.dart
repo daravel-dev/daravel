@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/orm.md`.
-const String pageIdOrm = r'''<!-- source: orm.md sha256:869557747233 -->
+const String pageIdOrm = r'''<!-- source: orm.md sha256:439c7fe88bf9 -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -552,10 +552,12 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   `save()`, menuliskannya saat itu. `model.keyForSaveQuery` adalah key
   tersebut, untuk kode yang membersihkan data sesudah delete: paket
   permission, media library, dan activity log memakainya untuk menyebut
-  barisnya (`media()` dan `activities()` sebuah model juga membaca
-  dengannya), assertion model di `daravel_test` (`assertModelExists`,
+  barisnya saat membersihkan data sesudah delete-nya atau mencatatnya,
+  assertion model di `daravel_test` (`assertModelExists`,
   `assertModelMissing`, `assertSoftDeleted`) memeriksanya, dan
-  `model:sync` tidak menulis accessor dengan nama itu.
+  `model:sync` tidak menulis accessor dengan nama itu. Relasi dan query
+  tentang model (`media()`, `activities()`, `hasMany`) membaca dengan key
+  yang dipegangnya sekarang, seperti di Laravel.
 - Observer (`observers:`) menerima `creating`, `created`, `updating`,
   `updated`, `saving`, `saved`, `deleting`, `deleted`, `restoring`,
   `restored`, dan event force-delete; mengembalikan `false` dari hook

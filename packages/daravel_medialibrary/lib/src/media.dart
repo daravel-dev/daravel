@@ -275,8 +275,9 @@ final class Media extends Model {
   /// Deletes the file and its conversions (the observer that calls it runs
   /// once the row is deleted); the rows of other media keep their files.
   /// The directory is the one of the row the media was read or last saved
-  /// as ([Model.keyForSaveQuery]). Saving a media with another id does not
-  /// move its files.
+  /// as ([Model.keyForSaveQuery]), a whole number ([StateError] otherwise,
+  /// which the observer raises before the row is deleted). Saving a media
+  /// with another id does not move its files.
   Future<void> removeFiles() async {
     // A number, as [id] reads it: never a directory named by other text.
     final directory = _directoryOf(savedMediaId(this));
@@ -329,6 +330,14 @@ final class _MediaObserver extends ModelObserver<Media> {
         media.setAttr(column, const <Object?>[]);
       }
     }
+    return null;
+  }
+
+  @override
+  Future<bool?> deleting(Media media) async {
+    // Before the row goes: an id that names no directory refuses the
+    // delete, rather than leaving the files of a deleted row.
+    savedMediaId(media);
     return null;
   }
 

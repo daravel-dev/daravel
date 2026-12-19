@@ -709,10 +709,11 @@ abstract base class Model implements JsonSerializable, Responsable {
     // Column names are compared as the database reads them: trimmed, as
     // the grammar writes them, and without case except on PostgreSQL,
     // whose quoted identifiers keep it. A JSON path into the key
-    // (`id->field`) and the key with the model's table (`counters.id`)
-    // name it too; another prefix (a PostgreSQL composite field) does not.
-    // Other SQL that reaches the key, such as SQLite's `rowid`, is not
-    // seen: a column may have that name.
+    // (`id->field`) and the key with the model's table (`counters.id`,
+    // with or without its schema, `app.counters.id`) name it too; another
+    // prefix (a PostgreSQL composite field) does not. Other SQL that
+    // reaches the key, such as SQLite's `rowid`, is not seen: a column may
+    // have that name.
     bool same(String a, String b) => dialect == SqlDialect.postgres
         ? a == b
         : a.toLowerCase() == b.toLowerCase();
@@ -722,14 +723,19 @@ abstract base class Model implements JsonSerializable, Responsable {
       if (arrow >= 0) {
         target = target.substring(0, arrow).trim();
       }
-      final dot = target.lastIndexOf('.');
-      if (dot >= 0) {
-        if (!same(target.substring(0, dot).trim(), definition.table)) {
+      final parts = [for (final part in target.split('.')) part.trim()];
+      final table = [
+        for (final part in definition.table.split('.')) part.trim(),
+      ];
+      final prefix = parts.sublist(0, parts.length - 1);
+      // The table's names and the prefix's agree from the right: `notes`,
+      // `app.notes` and `notes` with the table `app.notes`.
+      for (var i = 1; i <= prefix.length && i <= table.length; i++) {
+        if (!same(prefix[prefix.length - i], table[table.length - i])) {
           return false;
         }
-        target = target.substring(dot + 1).trim();
       }
-      return same(target, primaryKey);
+      return same(parts.last, primaryKey);
     }
 
     if (namesKey(column)) {

@@ -306,7 +306,14 @@ void main() {
       final model = (await notes().find(first.key!))!;
       final newKey = (first.key! as int) + 10;
 
-      for (final name in ['notes.id', ' NOTES.ID ', 'id->x', 'notes.id->x']) {
+      for (final name in [
+        'notes.id',
+        ' NOTES.ID ',
+        'id->x',
+        'notes.id->x',
+        'main.notes.id',
+        'main . notes . id',
+      ]) {
         await expectLater(
           model.increment('hits', 1, {name: newKey}),
           throwsA(isA<ArgumentError>()),
