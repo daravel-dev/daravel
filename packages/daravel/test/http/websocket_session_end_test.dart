@@ -40,6 +40,13 @@ void main() {
     return graces;
   }
 
+  // A close grace five times the default: long enough to see the guard stop
+  // at its bound on a loaded machine, short enough for a test to wait it
+  // out (once `done` completed, which takes at most its 10 s give-up)
+  // before the next test counts graces.
+  const longGrace = Duration(seconds: 5);
+  const longGraceEnds = Duration(seconds: 16);
+
   const handlers = ['never', 'late', 'reads', 'paused', 'resumes'];
   // The rest of a chunk unparsed, sent in one write or in many small ones;
   // held over the limit; a message being assembled.
@@ -632,7 +639,7 @@ void main() {
           // A grace longer than the wait below: the connection stays until
           // the guard was seen to stop at the bound.
           final (app, engine) = await serve(
-            closeGrace: waitFirst ? const Duration(seconds: 30) : null,
+            closeGrace: waitFirst ? longGrace : null,
           );
           try {
             final client = await RawWsClient.connect(
@@ -670,6 +677,9 @@ void main() {
               expect(readSinceDone() - before, lessThanOrEqualTo(bound));
             }
             client.socket.destroy();
+            if (waitFirst) {
+              expect(await gracesWithin(longGraceEnds), 0);
+            }
           } finally {
             await engine.stop();
             await app.shutdown();
@@ -797,9 +807,7 @@ void main() {
 
     test('the close grace the server is given holds the connection: read on '
         'after a violation past the default second', () async {
-      final (app, engine) = await serve(
-        closeGrace: const Duration(seconds: 30),
-      );
+      final (app, engine) = await serve(closeGrace: longGrace);
       try {
         final client = await RawWsClient.connect(
           engine.port!,
@@ -816,6 +824,7 @@ void main() {
         await untilRead(before, 64 << 10);
         expect(readSinceDone() - before, greaterThanOrEqualTo(64 << 10));
         client.socket.destroy();
+        expect(await gracesWithin(longGraceEnds), 0);
       } finally {
         await engine.stop();
         await app.shutdown();
@@ -826,9 +835,7 @@ void main() {
         'close frame still goes out', () async {
       // A grace longer than the wait below: the connection stays until the
       // guard was seen to stop at the bound.
-      final (app, engine) = await serve(
-        closeGrace: const Duration(seconds: 30),
-      );
+      final (app, engine) = await serve(closeGrace: longGrace);
       try {
         final client = await RawWsClient.connect(
           engine.port!,
@@ -856,6 +863,7 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 300));
         expect(readSinceDone() - before, bound);
         client.socket.destroy();
+        expect(await gracesWithin(longGraceEnds), 0);
       } finally {
         await engine.stop();
         await app.shutdown();
