@@ -1,4 +1,4 @@
-<!-- source: broadcasting.md sha256:504e7163345f -->
+<!-- source: broadcasting.md sha256:b64463a473d7 -->
 # Broadcasting
 
 Daravel berbicara dengan protokol Pusher, seperti Laravel Reverb, di port
@@ -335,7 +335,15 @@ entri `config/reverb.php` Reverb dalam JSON (`app_id`, `key`, `secret`,
 tabel `reverb_apps` (`CreateReverbAppsTable`), dan setiap baris disimpan 60
 detik di isolate yang membacanya (`REVERB_APPS_CACHE_TTL`). Pemeriksaan
 konfigurasi menolak id atau key ganda dan origin yang bukan nama host, serta
-memperingatkan secret di bawah 32 byte.
+memperingatkan secret di bawah 32 byte. Pemeriksaan itu juga menolak
+pengaturan yang tidak mungkin berjalan: `max_message_size` atau
+`activity_timeout` di bawah 1, `max_connections` di bawah 0 (0 berarti tanpa
+kuota), di bawah `rate_limiting` dengan `enabled: true` `max_attempts` atau
+`decay_seconds` yang bukan bilangan bulat minimal 1 (termasuk string seperti
+`"60"`), dan `encryption_master_key` yang bukan 32 byte dalam base64
+(`openssl rand -base64 32`). Entri `REVERB_APPS` yang memuat salah satunya
+menghentikan boot dengan `ConfigException`; baris `reverb_apps` ditolak saat
+dibaca, sehingga koneksi dengan key-nya gagal sampai baris itu diperbaiki.
 
 ## Server WebSocket tersendiri
 
@@ -356,9 +364,13 @@ Pusher-nya (`/app/{key}`, `/apps/{id}/*`, di bawah `REVERB_SERVER_PATH` bila
 di-set), `/up`, `/up/ready`, dan `/metrics`: tanpa route aplikasi, route
 provider, atau file statis. `/broadcasting/auth` tetap dijawab aplikasi HTTP
 (`REVERB_SERVER_AUTH=app`, `authEndpoint` Echo) kecuali
-`REVERB_SERVER_AUTH=local`. `--debug` mencatat setiap frame, dengan
-signature `auth` dan `channel_data` disamarkan. `SERVER_EMBED_*` dan
-`APP_PROCESSES` aplikasi berlaku untuk `serve`, bukan untuk server ini.
+`REVERB_SERVER_AUTH=local`. `--debug` mencatat setiap frame yang masih di
+dalam rate limit dan batas ukuran pesan, dengan signature `auth`,
+`channel_data` dan secret disamarkan, juga di dalam `data` yang dikirim
+sebagai teks JSON; log itu melihat sedalam 32 tingkat dan menampilkan
+`[deeper than 32 levels]` untuk apa pun yang lebih dalam, tidak pernah
+nilainya. `SERVER_EMBED_*` dan `APP_PROCESSES` aplikasi berlaku untuk
+`serve`, bukan untuk server ini.
 
 `reverb:restart` menulis waktu ke signal store queue (`QUEUE_SIGNAL_STORE`,
 seperti `queue:restart`); setiap isolate `reverb:start` membacanya tiap
