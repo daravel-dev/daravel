@@ -624,41 +624,60 @@ abstract base class Model implements JsonSerializable, Responsable {
 
   /// Atomically increments [column] in the database and locally.
   ///
-  /// On a model that [exists], as Laravel's `increment()`: the model takes
+  /// As Laravel's `increment()` on a model that [exists]: the model takes
   /// the new value of [column] and [extra] first, then `updating` fires
   /// (`false` cancels the write: this returns 0 and the model keeps the
-  /// values unsaved), the row is updated by its key without global scopes,
-  /// as [save] updates it, and `updated` fires. `saving` and `saved` do not
-  /// fire. [withoutEvents] runs it without events.
+  /// values unsaved), `updated_at` is set as [save] sets it, the row the
+  /// model had when this was called is updated by its key without global
+  /// scopes, and `updated` fires with [getChanges] naming the columns that
+  /// changed. `saving` and `saved` do not fire; [withoutEvents] runs it
+  /// without events. Other unsaved changes of the model stay unsaved. When
+  /// the write fails, the model is as it was before the call.
   Future<int> increment(
     String column, [
     num amount = 1,
     Map<String, Object?> extra = const {},
   ]) async {
-    final current = getAttr<num?>(column) ?? 0;
-    _writableAttributes[column] = current + amount;
-    extra.forEach(setAttr);
-    if (exists && !await _fire(ModelEvent.updating)) {
-      return 0;
+    final definition = modelDefinition;
+    // Neither [extra] nor an observer moves the write to another row.
+    final key = this.key;
+    final before = Map<String, Object?>.of(_attributes);
+    final written = {column, ...extra.keys};
+    final int affected;
+    try {
+      _writableAttributes[column] = (getAttr<num?>(column) ?? 0) + amount;
+      extra.forEach(setAttr);
+      if (exists && !await _fire(ModelEvent.updating)) {
+        return 0;
+      }
+      if (definition.timestamps && !extra.containsKey(definition.updatedAt)) {
+        if (!isDirty(definition.updatedAt)) {
+          setAttr(definition.updatedAt, _now());
+        }
+        written.add(definition.updatedAt);
+      }
+      affected = await _query().whereKey(key).builder.increment(
+        column,
+        amount,
+        {
+          for (final name in written)
+            if (name != column) name: _attributes[name],
+        },
+      );
+    } on Object {
+      _attributes = before;
+      _attributesShared = false;
+      rethrow;
     }
-    final affected = await _query().whereKey(key).builder.increment(
-      column,
-      amount,
-      {
-        ...extra,
-        if (modelDefinition.timestamps)
-          modelDefinition.updatedAt:
-              switch (modelDefinition.casts[modelDefinition.updatedAt]) {
-                // As setAttr writes it when the model is saved.
-                final ZonedDateTimeCast cast => cast.set(_now()),
-                _ => _now(),
-              },
-      },
-    );
+    final dirty = getDirty();
     _changes = {
-      for (final name in [column, ...extra.keys]) name: _attributes[name],
+      for (final name in written)
+        if (dirty.containsKey(name)) name: dirty[name],
     };
-    syncOriginal();
+    _original = {
+      ..._original,
+      for (final name in written) name: _attributes[name],
+    };
     if (exists) {
       await _fire(ModelEvent.updated);
     }
