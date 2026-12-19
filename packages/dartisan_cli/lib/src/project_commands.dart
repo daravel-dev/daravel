@@ -917,11 +917,17 @@ final class DoctorCommand extends DaravelCommand {
           ),
         );
       } on SocketException catch (e) {
+        // A notice, never a failure of `doctor --production`: on a
+        // redeploy the server being replaced holds the port until the
+        // restart the gate allows. Doctor cannot tell that listener from
+        // another program cheaply, and `serve` says so if it cannot bind.
         checks.add(
           DoctorCheck(
-            CheckStatus.warning,
+            CheckStatus.notice,
             'Port ${serve.host}:${serve.port} is in use',
-            e.message,
+            'Expected while the server being replaced still runs; '
+                'otherwise another program holds it and `serve` cannot '
+                'start (${e.osError?.message ?? e.message}).',
           ),
         );
       }

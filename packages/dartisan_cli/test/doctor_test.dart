@@ -557,6 +557,73 @@ void main() {
     expect(code, 0);
   });
 
+  group('APP_PORT held by another listener', () {
+    late ServerSocket listener;
+
+    // As `serve` binds it, so the server being replaced on a redeploy.
+    setUp(() async {
+      listener = await ServerSocket.bind('127.0.0.1', 0, shared: true);
+    });
+    tearDown(() => listener.close());
+
+    Map<String, String> envOn(int port) => {
+      'APP_ENV': 'production',
+      'QUEUE_CONNECTION': 'database',
+      'APP_HOST': '127.0.0.1',
+      'APP_PORT': '$port',
+    };
+
+    test('is a notice: doctor --production passes and says so', () async {
+      final output = StringBuffer();
+      final runner = CommandRunner<int>('dartisan', 'test')
+        ..addCommand(DoctorCommand(appWith(envOn(listener.port))));
+      final code = await IOOverrides.runZoned(
+        () => runner.run(['doctor', '--production']),
+        getCurrentDirectory: () => root,
+        stdout: () => _Captured(output),
+      );
+      expect(
+        output.toString(),
+        contains('Port 127.0.0.1:${listener.port} is in use'),
+      );
+      expect(code, 0, reason: '$output');
+    });
+
+    test('names both causes', () async {
+      final checks = await inProject(
+        () =>
+            DoctorCommand(appWith(envOn(listener.port)))
+                .diagnose(production: true),
+      );
+      final port = checks.singleWhere(
+        (c) => c.title == 'Port 127.0.0.1:${listener.port} is in use',
+      );
+      expect(port.status, CheckStatus.notice);
+      expect(
+        port.detail,
+        allOf(
+          startsWith('Expected while the server being replaced still runs'),
+          contains('otherwise another program holds it'),
+        ),
+      );
+    });
+
+    test('a free port is ok', () async {
+      final free = await ServerSocket.bind('127.0.0.1', 0);
+      final port = free.port;
+      await free.close();
+      final checks = await inProject(
+        () => DoctorCommand(appWith(envOn(port))).diagnose(production: true),
+      );
+      expect(
+        checks.singleWhere((c) => c.title.startsWith('Port ')),
+        isA<DoctorCheck>()
+            .having((c) => c.status, 'status', CheckStatus.ok)
+            .having((c) => c.title, 'title', 'Port 127.0.0.1:$port is free'),
+      );
+    });
+  });
+
   Future<List<DoctorCheck>> diagnoseProduction(Map<String, String> env) =>
       inProject(
         () =>

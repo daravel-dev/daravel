@@ -947,7 +947,10 @@ one line names them as skipped. Started by its path from another directory,
 application reads `.env`, `storage/` and `public/` from the working
 directory, so `bin/server` and `bin/dartisan` must be started in the bundle
 directory (the units below set `WorkingDirectory`). With `--production` that
-warning fails the gate.
+warning fails the gate. The port is only a note when it is in use: on a
+redeploy the server being replaced still holds it until the restart the
+gate lets through, so `doctor --production` passes. If another program
+holds it, `serve` cannot start and says so.
 
 `/etc/systemd/system/api.service`:
 

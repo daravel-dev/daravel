@@ -1,4 +1,4 @@
-<!-- source: deployment.md sha256:36ef5e0f8199 -->
+<!-- source: deployment.md sha256:06dd1502f117 -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -1011,7 +1011,10 @@ bundle di samping executable-nya, tetapi memberi peringatan: aplikasi
 membaca `.env`, `storage/`, dan `public/` dari working directory, jadi
 `bin/server` dan `bin/dartisan` harus dijalankan di direktori bundle (unit
 di bawah mengatur `WorkingDirectory`). Dengan `--production`, peringatan itu
-menggagalkan gate.
+menggagalkan gate. Port yang sedang dipakai hanya menjadi catatan: saat
+redeploy, server yang akan diganti masih memegangnya sampai restart yang
+diizinkan gate, jadi `doctor --production` tetap lolos. Bila program lain
+yang memegangnya, `serve` tidak bisa start dan menyebutkannya.
 
 `/etc/systemd/system/api.service`:
 
