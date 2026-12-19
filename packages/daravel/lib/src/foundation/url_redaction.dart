@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 /// [url] with the password in its user info masked as `***`, for error
 /// messages and logs: `pgsql://app:***@db/shop`.
 ///
@@ -20,9 +18,9 @@ import 'dart:convert';
 /// | --- | --- | --- | --- |
 /// | 1 | the authority holds an `@` | from its first `:` to its last `@` | `pgsql://u:p@ss@h/db` → `pgsql://u:***@h/db` |
 /// | 2 | no `@` in the authority; a `:` followed by something other than a port (a password holding `/`, `?` or `#`) | from that `:`, admitting the first `@` of the URL | `pgsql://u:pa/ss@h/db` → `pgsql://u:***@h/db` |
-/// | 3 | no `@`; a port, then `/` and one segment with an `@` after its first character and no `&`, `=` or `;` (a password of digits and one `/`) | from the `:`, admitting that `@` | `redis://my:1234/a@s@h/0` → `redis://my:***@h/0` |
-/// | 4 | no `@`; a port, otherwise | the path as in row 5 | `x://h:8443/x/app:s@h1/p` → `x://h:8443/x/app:***@h1/p`; `https://h:8080/p?email=a@b`, `https://h:8080/files/a@2x.png`, `https://h:443/@user` stay |
-/// | 5 | no `:` in the authority outside an IPv6 literal (`[::1]`) | admitting the first `@` of the path (before any `?` or `#`) whose segment holds a `:` and no `&`, `=` or `;`, from that segment's first `:` | `x://h/app:s@h1/p?email=a@b` → `x://h/app:***@h1/p?email=a@b`; `postgres//app:s@host` → `postgres//app:***@host` |
+/// | 3 | no `@`; a port, then `/` and one segment with an `@` after its first character and no `&`, `=` or `;` (a password of digits and one `/`), unless a later segment matches row 5 | from the `:`, admitting that `@` | `redis://my:1234/a@s@h/0` → `redis://my:***@h/0`; `https://h:8443/a@2x.png/app:s@f` → `https://h:8443/a@2x.png/app:***@f` (row 5 only) |
+/// | 4 | no `@`; a port, otherwise | nothing in the authority | `https://h:8080/p?email=a@b`, `https://h:8080/files/a@2x.png`, `https://h:443/@user` stay |
+/// | 5 | every URL, after rows 1 to 4: its path, read from the end of the user info a row admitted, else from the end of the authority | admitting the first `@` of the path (before any `?` or `#`) whose segment holds a `:` and no `&`, `=` or `;`, from that segment's first `:` | `x://h/app:s@h1/p?email=a@b` → `x://h/app:***@h1/p?email=a@b`; `https://u:p@h:8443/x/app:s@f` → `https://u:***@h:8443/x/app:***@f`; `postgres//app:s@host` → `postgres//app:***@host` |
 ///
 /// Promised whole: a URL without user info, with a user and no `:`, or
 /// with an `@` only in its query or fragment (`?email=a@b`), in a path
@@ -50,20 +48,23 @@ import 'dart:convert';
 /// - A password holding `scheme://` anywhere but at its start
 ///   (`redis://u:a/https://b@h`): the URL ends where that `scheme://`
 ///   starts, so the password is cut there and not masked past it.
+/// - In the path (row 5): a password holding `=`, `&` or `;` reads as a
+///   parameter (`/app:c2VjcmV0PT0=@files`), and one holding `/` ends its
+///   segment there (`/app:pa/ss@files`), so neither is masked; only the
+///   first `name:password@` segment is masked (`/a:***@c/app:s@files`);
+///   and a row-3 password before a later such segment is shown, as the
+///   port (`redis://my:1234/a@s@h/0/app:***@f`).
 String redactUrlPassword(String url, {bool loneUserIsPassword = false}) {
   final separator = url.indexOf('://');
   final start = separator > 0 && _isScheme(url, separator)
       ? separator + 3
       : (url.startsWith('//') ? 2 : 0);
-  final span = _passwordSpan(
+  return _maskPasswords(
     url,
     start,
-    url.length,
+    const [],
     loneUserIsPassword: loneUserIsPassword,
   );
-  return span == null
-      ? url
-      : '${url.substring(0, span.$1)}***${url.substring(span.$2)}';
 }
 
 /// Whether [c] is `/`, `?` or `#`, which end an authority (RFC 3986 §3.2).
@@ -89,15 +90,18 @@ int _userInfoEnd(String url, int at, int limit) {
   return last;
 }
 
-/// The span of [url] that [redactUrlPassword] masks for the URL whose
+/// The spans of [url] that [redactUrlPassword] masks for the URL whose
 /// authority starts at [start] and which ends at [limit] (where the next
-/// URL of a text starts), or null; the rows of [redactUrlPassword]'s
-/// table. No scan and no span runs past [limit], so the URLs of one text
-/// are read in one pass, and one URL's span never takes text of another.
-(int, int)? _passwordSpan(
+/// URL of a text starts), added to [spans]: the user info a row of
+/// [redactUrlPassword]'s table admits, then a `name:password@` segment of
+/// the path after it (row 5), whatever the authority holds. No scan and no
+/// span runs past [limit], so the URLs of one text are read in one pass,
+/// and one URL's span never takes text of another.
+void _passwordSpans(
   String url,
   int start,
-  int limit, {
+  int limit,
+  List<(int, int)> spans, {
   bool loneUserIsPassword = false,
 }) {
   // The authority runs to the first `/`, `?` or `#` (RFC 3986 §3.2).
@@ -105,6 +109,37 @@ int _userInfoEnd(String url, int at, int limit) {
   while (end < limit && !_endsAuthority(url.codeUnitAt(end))) {
     end++;
   }
+  final user = _userInfoSpan(
+    url,
+    start,
+    end,
+    limit,
+    loneUserIsPassword: loneUserIsPassword,
+  );
+  var path = end;
+  if (user != null) {
+    spans.add(user);
+    // The host after the user info a row admits, then the path.
+    path = user.$2;
+    while (path < limit && !_endsAuthority(url.codeUnitAt(path))) {
+      path++;
+    }
+  }
+  final segment = _pathSegmentSpan(url, path, limit);
+  if (segment != null) {
+    spans.add(segment);
+  }
+}
+
+/// The user info span rows 1 to 4 of [redactUrlPassword]'s table admit in
+/// the URL whose authority is `url[start, end)`, or null.
+(int, int)? _userInfoSpan(
+  String url,
+  int start,
+  int end,
+  int limit, {
+  bool loneUserIsPassword = false,
+}) {
   // Row 1: user info in the authority, up to its last `@`.
   final at = _lastIn(url, 0x40, start, end);
   if (at >= 0) {
@@ -123,7 +158,8 @@ int _userInfoEnd(String url, int at, int limit) {
       return first < 0 ? null : (colon + 1, _userInfoEnd(url, first, limit));
     }
     // Row 3: a port, then one path segment that holds an `@` after its
-    // first character and no `&`, `=` or `;`.
+    // first character and no `&`, `=` or `;`. It yields to a
+    // `name:password@` in a later segment (row 5), which keeps the port.
     if (end < limit && url.codeUnitAt(end) == 0x2f) {
       for (var i = end + 1; i < limit; i++) {
         final c = url.codeUnitAt(i);
@@ -131,30 +167,35 @@ int _userInfoEnd(String url, int at, int limit) {
           break;
         }
         if (c == 0x40) {
-          return i > end + 1 ? (colon + 1, _userInfoEnd(url, i, limit)) : null;
+          if (i == end + 1) {
+            break;
+          }
+          var first = i;
+          while (first < limit && !_endsAuthority(url.codeUnitAt(first))) {
+            first++;
+          }
+          final later = _pathSegmentSpan(url, first, limit);
+          return later != null
+              ? null
+              : (colon + 1, _userInfoEnd(url, i, limit));
         }
       }
     }
-    // Row 4: a port otherwise. The path is read as in row 5.
-    return _pathSegmentSpan(url, end, limit);
+    // Row 4: a port otherwise.
+    return null;
   }
   if (start < end && url.codeUnitAt(start) == 0x5b) {
-    // An IPv6 host without a port: its path is read as in row 5. An
-    // unmatched bracket is not evidence of user info, and a literal is a
-    // host, never a lone user.
-    return _firstIn(url, 0x5d, start + 1, end) < 0
-        ? null
-        : _pathSegmentSpan(url, end, limit);
+    // An IPv6 literal, matched or not, is a host, never a lone user.
+    return null;
   }
   if (loneUserIsPassword) {
     final first = _firstIn(url, 0x40, end, limit);
     return first < 0 ? null : (start, _userInfoEnd(url, first, limit));
   }
-  // Row 5: no `:` in the authority.
-  return _pathSegmentSpan(url, end, limit);
+  return null;
 }
 
-/// Rows 4 and 5 of [_passwordSpan]: the first `@` of the path from [from]
+/// Row 5 of [redactUrlPassword]'s table: the first `@` of the path from [from]
 /// (before any `?` or `#`) whose segment holds a `:` and no `&`, `=` or
 /// `;`, from that segment's first `:`. One pass over the path.
 (int, int)? _pathSegmentSpan(String url, int from, int limit) {
@@ -308,16 +349,22 @@ const Set<String> _exactUrlKeyNames = {'sig', 'key', 'code', 'auth', 'pass'};
 /// - A name is sensitive when it contains one of [names]
 ///   ([isSensitiveKeyName]) or is one of `sig`, `key`, `code`, `auth`,
 ///   `pass` whole. It is compared percent-decoded (a broken `%XX` dropped
-///   first) and without control characters, so `t%00oken` and `tok%ZZen`
-///   read as `token`; a pair without a raw `=` is decoded first
-///   (`token%3Dvalue`).
+///   first) and without control characters, punctuation or characters
+///   outside ASCII, so `t%00oken` and `tok%ZZen` read as `token` and
+///   `café_token` as `caf_token`; a pair without a raw `=` is decoded
+///   first (`token%3Dvalue`).
+///   No name makes it throw.
 /// - Known limits: a name encoded twice (`%2574oken`) is not recognised,
 ///   as a server does not read it as `token` either; a fragment without
 ///   `=` is left alone. Percent-encoded nested URLs and matrix parameters
 ///   before the first query or fragment marker are outside pair scanning.
+///   A name with a broken `%XX` is read with every broken `%` dropped
+///   alone, then each with one character after it, then each with two,
+///   so a name needing different counts (`to%Zke%n`) is not recognised.
+///   The limits of [redactUrlPassword] apply to the user info and path.
 ///
 /// One pass over the text; like [redactUrlPassword], it needs no valid
-/// URL.
+/// URL and throws on none.
 String redactUrl(
   String url, {
   bool loneUserIsPassword = false,
@@ -389,15 +436,13 @@ String _maskPasswords(
   limits.add(text.length);
   final spans = <(int, int)>[];
   for (var i = 0; i < authorities.length; i++) {
-    final span = _passwordSpan(
+    _passwordSpans(
       text,
       authorities[i],
       limits[i],
+      spans,
       loneUserIsPassword: i == 0 && loneUserIsPassword,
     );
-    if (span != null) {
-      spans.add(span);
-    }
   }
   if (spans.isEmpty) {
     return text;
@@ -572,32 +617,34 @@ bool _isBrokenEscape(String raw, int i) =>
         _isHex(raw.codeUnitAt(i + 1)) &&
         _isHex(raw.codeUnitAt(i + 2)));
 
-/// [raw] percent-decoded (`+` as a space), each broken `%XX` dropped first
+/// [raw] percent-decoded byte by byte, each broken `%XX` dropped first
 /// with up to [skip] characters after it, and reduced to ASCII name
-/// characters. Dropping malformed Unicode and punctuation makes the
-/// comparison mask more, never less.
+/// characters. A byte or a character outside ASCII (Unicode, encoded or
+/// not), `+` and punctuation are dropped, which makes the comparison mask
+/// more, never less, and never throws.
 String _decodedName(String raw, int skip) {
-  final kept = StringBuffer();
-  for (var i = 0; i < raw.length; i++) {
-    final c = raw.codeUnitAt(i);
-    if (c == 0x25 && _isBrokenEscape(raw, i)) {
-      i += (raw.length - 1 - i).clamp(0, skip);
-      continue;
-    }
-    kept.writeCharCode(c);
-  }
-  final decoded = Uri.decodeQueryComponent(
-    kept.toString(),
-    encoding: const Utf8Codec(allowMalformed: true),
-  );
   final out = StringBuffer();
-  for (final c in decoded.codeUnits) {
+  for (var i = 0; i < raw.length; i++) {
+    var c = raw.codeUnitAt(i);
+    if (c == 0x25) {
+      if (_isBrokenEscape(raw, i)) {
+        i += (raw.length - 1 - i).clamp(0, skip);
+        continue;
+      }
+      c =
+          _hexValue(raw.codeUnitAt(i + 1)) << 4 |
+          _hexValue(raw.codeUnitAt(i + 2));
+      i += 2;
+    }
     if (_isNameCharacter(c)) {
       out.writeCharCode(c);
     }
   }
   return out.toString();
 }
+
+/// The value of the hex digit [c] ([_isHex]).
+int _hexValue(int c) => c <= 0x39 ? c - 0x30 : (c | 0x20) - 0x57;
 
 bool _isNameCharacter(int c) =>
     (c >= 0x30 && c <= 0x39) ||

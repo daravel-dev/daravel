@@ -6,8 +6,8 @@ import 'package:daravel_s3/daravel_s3.dart';
 import 'package:test/test.dart';
 
 /// Every [ConnectionException] from S3 carries the method and whether the
-/// request may have reached the server: false only while the connection
-/// was still being opened.
+/// request may have reached the server: false only when no attempt of the
+/// call got past opening its connection.
 void main() {
   const signer = SigV4Signer(
     accessKey: 'AKID',
@@ -46,10 +46,43 @@ void main() {
     required String method,
     required bool sent,
     bool timeout = false,
+    String? arm,
   }) => isA<ConnectionException>()
       .having((e) => e.method, 'method', method)
       .having((e) => e.mayHaveBeenSent, 'mayHaveBeenSent', sent)
-      .having((e) => e.isTimeout, 'isTimeout', timeout);
+      .having((e) => e.isTimeout, 'isTimeout', timeout)
+      .having((e) => e.message, 'message', startsWith(arm ?? ''));
+
+  /// A client whose attempts connect, in turn, as [plan] says: `drop` to
+  /// a server that reads the request and closes the connection, `refuse`
+  /// to a port nobody listens on, `stall` never. It retries once per
+  /// further step, without delay.
+  Future<S3Client> planned(List<String> plan) async {
+    final port = await serve(
+      (socket) => socket.listen((_) => socket.destroy(), onError: (_) {}),
+    );
+    var attempt = 0;
+    final s3 = S3Client(
+      signer: signer,
+      bucket: 'b',
+      endpoint: 'http://127.0.0.1:$port',
+      pathStyle: true,
+      retries: plan.length - 1,
+      retryDelay: Duration.zero,
+      timeout: const Duration(milliseconds: 300),
+      httpClient: () => HttpClient()
+        ..connectionFactory = (uri, proxyHost, proxyPort) =>
+            switch (plan[attempt++]) {
+              'drop' => Socket.startConnect(InternetAddress.loopbackIPv4, port),
+              'refuse' => Socket.startConnect(InternetAddress.loopbackIPv4, 1),
+              _ => Future.value(
+                ConnectionTask.fromSocket(Completer<Socket>().future, () {}),
+              ),
+            },
+    );
+    addTearDown(s3.close);
+    return s3;
+  }
 
   test('refused before the request opened: not sent', () async {
     // Nothing listens on port 1: refused at once.
@@ -73,6 +106,7 @@ void main() {
   });
 
   test('dropped after the request opened: it may have been sent', () async {
+    // The whole request is read; the answer never starts.
     final port = await serve(
       (socket) => socket.listen((_) => socket.destroy()),
     );
@@ -80,8 +114,42 @@ void main() {
     addTearDown(s3.close);
     expect(
       await failure(s3.send('PUT', 'k', body: [1])),
-      fields(method: 'PUT', sent: true),
+      fields(method: 'PUT', sent: true, arm: 'HTTP error for'),
     );
+  });
+
+  group('an earlier attempt that opened makes the call sent', () {
+    test('then refused', () async {
+      final s3 = await planned(['drop', 'refuse']);
+      expect(
+        await failure(s3.send('POST', 'k', body: [1])),
+        fields(method: 'POST', sent: true, arm: 'Could not reach'),
+      );
+    });
+
+    test('then a connection that never opens', () async {
+      final s3 = await planned(['drop', 'stall']);
+      expect(
+        await failure(s3.send('POST', 'k', body: [1])),
+        fields(method: 'POST', sent: true, timeout: true),
+      );
+    });
+
+    test('refused, then dropped after it opened', () async {
+      final s3 = await planned(['refuse', 'drop']);
+      expect(
+        await failure(s3.send('POST', 'k', body: [1])),
+        fields(method: 'POST', sent: true, arm: 'HTTP error for'),
+      );
+    });
+
+    test('no attempt opened: not sent', () async {
+      final s3 = await planned(['refuse', 'refuse']);
+      expect(
+        await failure(s3.send('POST', 'k', body: [1])),
+        fields(method: 'POST', sent: false, arm: 'Could not reach'),
+      );
+    });
   });
 
   test('no answer after the request opened: it may have been sent', () async {
@@ -95,15 +163,23 @@ void main() {
   });
 
   test('reset while the body is written: it may have been sent', () async {
-    // 16 MiB outgrows the socket buffers, so the write itself fails.
-    final port = await serve(
-      (socket) => socket.listen((_) => socket.destroy(), onError: (_) {}),
-    );
+    // The server reads 64 KiB of a 16 MiB body and closes with the rest
+    // unread, which resets the connection: the write itself fails (the
+    // SocketException arm), not the wait for an answer.
+    final port = await serve((socket) {
+      var read = 0;
+      socket.listen((chunk) {
+        read += chunk.length;
+        if (read >= 64 << 10) {
+          socket.destroy();
+        }
+      }, onError: (_) {});
+    });
     final s3 = client('http://127.0.0.1:$port');
     addTearDown(s3.close);
     expect(
       await failure(s3.send('PUT', 'k', body: List.filled(16 << 20, 1))),
-      fields(method: 'PUT', sent: true),
+      fields(method: 'PUT', sent: true, arm: 'Could not reach'),
     );
   });
 

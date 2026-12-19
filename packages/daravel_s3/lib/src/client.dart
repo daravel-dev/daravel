@@ -155,11 +155,15 @@ final class S3Client {
       ..connectionTimeout = const Duration(seconds: 30)
       ..idleTimeout = const Duration(seconds: 15);
     HttpClientResponse response;
+    // Whether any attempt got a request from openUrl: from then on the
+    // call may have reached S3, whatever a later attempt does.
+    var opened = false;
     for (var attempt = 0; ; attempt++) {
       HttpClientRequest? request;
       final opening = client.openUrl(method, target);
       try {
         request = await opening.timeout(timeout);
+        opened = true;
         for (final MapEntry(:key, :value) in signed.entries) {
           if (key != 'host') {
             request.headers.set(key, value, preserveHeaderCase: true);
@@ -185,8 +189,7 @@ final class S3Client {
           'S3 $method ${_shown(target)} timed out after ${_duration(timeout)}.',
           isTimeout: true,
           method: method,
-          // Only a request that openUrl yielded can have reached S3.
-          mayHaveBeenSent: request != null,
+          mayHaveBeenSent: opened,
         );
       } on SocketException catch (error) {
         if (attempt < retries) {
@@ -196,7 +199,7 @@ final class S3Client {
         throw ConnectionException(
           'Could not reach ${_shown(target)}: ${error.message}',
           method: method,
-          mayHaveBeenSent: request != null,
+          mayHaveBeenSent: opened,
         );
       } on HttpException catch (error) {
         // A connection closed or reset before any response: nothing was
@@ -212,7 +215,7 @@ final class S3Client {
         throw ConnectionException(
           'HTTP error for ${_shown(target)}: ${error.message}',
           method: method,
-          mayHaveBeenSent: request != null,
+          mayHaveBeenSent: opened,
         );
       }
       if (attempt < retries &&

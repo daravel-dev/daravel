@@ -24,7 +24,7 @@ void main() {
   (String, String) credential(Random r) {
     final s = secret();
     final scheme = ['pgsql', 'redis', 'https', 'amqp'][r.nextInt(4)];
-    final url = switch (r.nextInt(8)) {
+    final url = switch (r.nextInt(11)) {
       // A: user info in the authority.
       0 => '$scheme://app:$s@db.example.com/shop',
       // B: a password holding `/`, `?` or `#`, not starting with digits.
@@ -39,6 +39,11 @@ void main() {
       5 => '$scheme://gateway:8443/x/app:$s@h1/p',
       // D, after an IPv6 host without a port.
       6 => '$scheme://[2001:db8::1]/x/app:$s@h1/p',
+      // D, after user info, a lone user and a port, or a first segment
+      // that starts with `@`.
+      7 => '$scheme://u@gateway/x/app:$s@h1/p',
+      8 => '$scheme://git@gateway:8443/x/app:$s@h1/p',
+      9 => '$scheme://gateway:8443/@alice/app:$s@h1/p',
       // E: user info whose password holds an `@`.
       _ => '$scheme://app:p@$s@db.example.com/shop',
     };
@@ -145,6 +150,68 @@ void main() {
         if (out != text) {
           failures.add('P2 $name seed $seed: $text -> $out');
         }
+      }
+    }
+    expect(failures.take(20), isEmpty, reason: '${failures.length} failures');
+  });
+
+  test('P4: 20 000 arbitrary strings never throw', () {
+    // Non-ASCII (one and two code units), lone and broken `%`, brackets,
+    // and every character the rows and pairs read.
+    const atoms = [
+      'a',
+      'Z',
+      '0',
+      '9',
+      '%',
+      '%4',
+      '%e9',
+      '%C3%28',
+      '+',
+      '=',
+      '&',
+      ';',
+      '?',
+      '#',
+      '/',
+      '//',
+      ':',
+      '://',
+      '@',
+      '[',
+      ']',
+      '[::1]',
+      ' ',
+      '"',
+      'é',
+      'ß',
+      '日',
+      '\u{1F600}',
+      '\u{D800}',
+      'token',
+      'https://',
+      'u:p@',
+      ':8443',
+      'x',
+      '\u0000',
+      '\t',
+    ];
+    final failures = <String>[];
+    for (var seed = 0; seed < 20000; seed++) {
+      final r = Random(seed);
+      final text = StringBuffer();
+      for (var i = r.nextInt(24); i >= 0; i--) {
+        text.write(atoms[r.nextInt(atoms.length)]);
+      }
+      final input = text.toString();
+      try {
+        redactUrl(input);
+        redactUrl(input, loneUserIsPassword: true);
+        redactUrlInText(input);
+        redactUrlPassword(input);
+        redactUrlPassword(input, loneUserIsPassword: true);
+      } on Object catch (error) {
+        failures.add('seed $seed: ${Uri.encodeFull(input)}: $error');
       }
     }
     expect(failures.take(20), isEmpty, reason: '${failures.length} failures');

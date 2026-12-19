@@ -163,6 +163,8 @@ void main() {
           'x://[2001:db8::1]/app:$secret@h1/p?email=a@b',
           'x://[2001:db8::1]/app:***@h1/p?email=a@b',
         ),
+        // An unmatched bracket: no user info, but the path is read.
+        ('https://[::1/x/app:$secret@c', 'https://[::1/x/app:***@c'),
       ]) {
         expect(redactUrl(url), expected, reason: url);
         expect(redactUrlPassword(url), expected, reason: url);
@@ -173,8 +175,7 @@ void main() {
         'https://[::1]/x/y?a:b@c',
         'https://[::1]/x/y#a:b@c',
         'https://[::1]/@user',
-        // An unmatched bracket is not evidence of user info.
-        'https://[::1/x/app:b@c',
+        'https://[::1/files/a@2x.png',
       ]) {
         expect(redactUrlPassword(url), url, reason: url);
         expect(redactUrl(url), url, reason: url);
@@ -184,6 +185,115 @@ void main() {
         redactUrlPassword('redis://[::1]/0@x', loneUserIsPassword: true),
         'redis://[::1]/0@x',
       );
+    });
+
+    test('the path is read whatever the authority holds', () {
+      for (final (url, expected) in [
+        // Row 3 does not claim an `@` that starts the segment.
+        (
+          'https://h:8443/@alice/app:$secret@files/a.jpg',
+          'https://h:8443/@alice/app:***@files/a.jpg',
+        ),
+        (
+          'https://[::1]:8443/@alice/app:$secret@files/a.jpg',
+          'https://[::1]:8443/@alice/app:***@files/a.jpg',
+        ),
+        // A `name:password@` in a later segment: the port stays.
+        (
+          'https://h:8443/a@2x.png/app:$secret@files',
+          'https://h:8443/a@2x.png/app:***@files',
+        ),
+        // After user info in the authority (rows 1 and 2, a lone user).
+        (
+          'https://u@h/x/app:$secret@files/a.jpg',
+          'https://u@h/x/app:***@files/a.jpg',
+        ),
+        (
+          'https://git@h:8443/x/app:$secret@files/a.jpg',
+          'https://git@h:8443/x/app:***@files/a.jpg',
+        ),
+        (
+          'https://u:$secret@h/x/app:$secret@files/a.jpg',
+          'https://u:***@h/x/app:***@files/a.jpg',
+        ),
+        (
+          'pgsql://u:pa/ss$secret@h/x/app:$secret@f',
+          'pgsql://u:***@h/x/app:***@f',
+        ),
+        // Read after the user info, not inside it.
+        (
+          'pgsql://u:pa/x:$secret@h/x/app:$secret@f',
+          'pgsql://u:***@h/x/app:***@f',
+        ),
+      ]) {
+        expect(redactUrl(url), expected, reason: url);
+        expect(redactUrlPassword(url), expected, reason: url);
+      }
+      expect(
+        redactUrlPassword(
+          'redis://$secret@h/x/app:$secret@f',
+          loneUserIsPassword: true,
+        ),
+        'redis://***@h/x/app:***@f',
+      );
+      for (final url in [
+        'https://h:443/@user',
+        'https://u@h/files/a@2x.png',
+        'https://u:p@h/@alice:example.org',
+      ]) {
+        expect(redactUrl(url), url.replaceFirst(':p@', ':***@'), reason: url);
+      }
+    });
+
+    test('the documented limits stay as documented', () {
+      // Each is left unmasked on purpose; a change here is a decision.
+      for (final url in [
+        // A path password holding `=`, `&`, `;` or `/`.
+        'https://h/app:c2VjcmV0PT0=@files/a.jpg',
+        'https://h/app:a&$secret@files',
+        'https://h/app:a;$secret@files',
+        'https://h/app:pa/$secret@files',
+        // Broken escapes that need different drop counts.
+        'https://h/p?to%Zke%n=$secret',
+      ]) {
+        expect(redactUrl(url), url, reason: url);
+      }
+      // Only the first `name:password@` segment of a path.
+      expect(
+        redactUrl('https://h/a:b@c/app:$secret@files'),
+        'https://h/a:***@c/app:$secret@files',
+      );
+      // A row-3 password before a later `name:password@` segment: the
+      // segment is masked and the port shown.
+      expect(
+        redactUrl('redis://my:1234/a@$secret@h/0/app:pw@f'),
+        'redis://my:1234/a@$secret@h/0/app:***@f',
+      );
+    });
+
+    test('a name with characters outside ASCII is read, never thrown on', () {
+      for (final url in [
+        'https://h/p?café=1',
+        'https://h/p#café',
+        'https://h/p?a=1&naïve',
+        'https://h/p?é%=1',
+        'https://h/p?%E9t%C3=1',
+        'https://h/p?日本=1&x=2',
+        'https://h/p?\u{1F600}=1',
+      ]) {
+        expect(redactUrl(url), url, reason: url);
+      }
+      expect(
+        redactUrlInText('GET https://h/p?café=1 failed'),
+        'GET https://h/p?café=1 failed',
+      );
+      for (final (url, expected) in [
+        ('https://h/p?café_token=$secret', 'https://h/p?café_token=***'),
+        ('https://h/p?ÄTOKEN=$secret', 'https://h/p?ÄTOKEN=***'),
+        ('https://h/p#x=1&ÿapi_key=$secret', 'https://h/p#x=1&ÿapi_key=***'),
+      ]) {
+        expect(redactUrl(url), expected, reason: url);
+      }
     });
 
     test('pairs split at `;`, nested queries, and a nested user info', () {
@@ -460,6 +570,49 @@ void main() {
       redactUrlPassword('redis://h:6379', loneUserIsPassword: true),
       'redis://h:6379',
     );
+  });
+
+  test('callers keep their own exception for a name outside ASCII', () async {
+    // Each message quotes the URL through the redactor, which must not
+    // throw an ArgumentError in its place.
+    expect(
+      () => Env.fromMap({'U': 'mailto:x?café=1&token=$secret'}).url('U'),
+      throwsA(
+        isA<EnvException>().having(
+          (e) => e.message,
+          'message',
+          allOf(contains('café=1&token=***'), isNot(contains(secret))),
+        ),
+      ),
+    );
+    expect(
+      () => ConnectionConfig.fromUrl('pgsql://u:$secret@[::1/db?café=1'),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'message',
+          allOf(contains('u:***@[::1/db?café=1'), isNot(contains(secret))),
+        ),
+      ),
+    );
+    final app = Application.configure(basePath: Directory.systemTemp.path)
+        .withEnv({
+          'APP_ENV': 'testing',
+          'DB_DATABASE': ':memory:',
+          'UPSTREAM_URL': 'http://u:$secret@[::1/legacy?café=1',
+        })
+        .withLogLevel(LogLevel.critical)
+        .withRouting(web: (router) {})
+        .withUpstream()
+        .create();
+    Object? error;
+    try {
+      await app.boot();
+    } on Object catch (e) {
+      error = e;
+    }
+    expect(error, isA<ConfigException>());
+    expect('$error', contains('http://u:***@[::1/legacy?café=1'));
   });
 
   test(
