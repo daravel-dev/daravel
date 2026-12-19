@@ -309,9 +309,11 @@ final class BufferedWebSocket extends Stream<dynamic> implements WebSocket {
   /// Closes the session from this side with [code] and [reason], once what
   /// is queued is sent.
   ///
-  /// The session ends with it: messages the client sent that the
-  /// application has not read yet (held while it paused) are dropped, and
-  /// nothing more is handed on, even when it resumes. [closeCode] stays
+  /// The session ends with it: once it ended ([done] completed), messages
+  /// the client sent that the application had not read (held while it
+  /// paused) are dropped, and nothing more is handed on, even when it
+  /// resumes (a resume in the same turn as this call still gets them).
+  /// [closeCode] stays
   /// null unless the client's own close was read before: the client's
   /// answer to this close is read and dropped with the rest.
   @override
