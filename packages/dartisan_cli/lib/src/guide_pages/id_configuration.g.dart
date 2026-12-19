@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/configuration.md`.
 const String pageIdConfiguration =
-    r'''<!-- source: configuration.md sha256:f8e2b871dcce -->
+    r'''<!-- source: configuration.md sha256:b292d3fc976e -->
 # Konfigurasi
 
 ## File environment
@@ -127,7 +127,7 @@ setelah boot.
 | `SIGNED_URL_DECODED_KEY` | `false` | `true` menandatangani URL baru dengan kunci hasil decode, seperti 1.28 dan sebelumnya ([Routing](routing.md#signed-url)) |
 | `JWT_SECRET`, `JWT_PREVIOUS_SECRETS` | `APP_KEY`, tidak ada | Secret HS256 guard JWT (minimal 32 byte, minimal 16 di antaranya tersisa setelah byte nol di ujungnya dibuang), dan secret dari sebelum rotasinya atau rotasi `APP_KEY` (dipisah koma), yang memverifikasi tetapi tidak pernah menandatangani ([Autentikasi](auth.md#merotasi-secret-hs256)) |
 | `APP_HOST`, `APP_PORT`, `PORT` | `127.0.0.1`, `8000` | Alamat server; `PORT` untuk platform container |
-| `APP_ISOLATES` | `1` | Worker isolate HTTP ([Operasional](operations.md#isolate)) |
+| `APP_ISOLATES` | `1` | Worker isolate HTTP; `auto` (atau `auto:MAX`) untuk satu per prosesor yang boleh dipakai, ditahan oleh memori, VM, dan SQLite ([Operasional](operations.md#isolate)) |
 | `APP_PROCESSES` | `1` | Proses server di port berurutan di belakang proxy ([Deployment](deployment.md#beberapa-proses)); butuh penyimpanan bersama atau `APP_PROCESSES_ALLOW_UNSHARED_STATE` |
 | `APP_MAINTENANCE_DRIVER`, `APP_MAINTENANCE_STORE` | `file`, `CACHE_STORE` | Tempat `dartisan down` menyimpan mode maintenance: `file` (`storage/framework/down`) atau `cache`, cache store `APP_MAINTENANCE_STORE` yang dipakai bersama oleh beberapa server ([Deployment](deployment.md#beberapa-server)); bila tidak diisi atau kosong, store-nya `CACHE_STORE` (skeleton Laravel memakai `database`). Driver lain, atau store yang tidak dikenal dengan `cache`, menggagalkan boot |
 | `APP_CLUSTERED` | tidak diset | Beberapa instance aplikasi melayani bersama (replika di belakang load balancer). `true`: server tidak mau start selama `CACHE_STORE`, `CACHE_LIMITER`, atau `QUEUE_UNIQUE_LOCK_STORE` bernilai `memory`, `array`, `process`, atau `file`; tidak diset: server production dengan penyimpanan seperti itu mencatat satu peringatan; `false`: tanpa pemeriksaan (tambahan Daravel; [Deployment](deployment.md#beberapa-replika)) |
@@ -148,7 +148,7 @@ setelah boot.
 | `REVERB_ENCRYPTION_MASTER_KEY_BASE64` | tidak ada | 32 byte dalam base64 untuk mengenkripsi channel `private-encrypted-` (`PUSHER_ENCRYPTION_MASTER_KEY_BASE64` dengan `pusher`) |
 | `DB_CHARSET`, `DB_COLLATION`, `DB_TIMEZONE` | `utf8mb4`, `utf8mb4_unicode_ci`, `+00:00` | MySQL dan MariaDB, sebagaimana dibaca Laravel. Zona waktu session adalah UTC sejak 1.28.0; set untuk memakai zona lain, misalnya `SYSTEM` untuk zona host server (lihat [Database](database.md#zona-waktu-session)) |
 | `DB_STRICT`, `DB_SQL_MODES`, `DB_ISOLATION_LEVEL` | dari server | Pengaturan session MySQL dan MariaDB, seperti `'strict'`, `'modes'`, dan `'isolation_level'` di Laravel ([Database](database.md)) |
-| `DB_POOL_SIZE`, `DB_SSLMODE` | `10`, tidak diisi | Pool koneksi per isolate; TLS: `disable`, `require` (terenkripsi, tidak diperiksa), `verify-full` ([Database](database.md#tls-ke-server-database)) |
+| `DB_POOL_SIZE`, `DB_SSLMODE` | `10`, tidak diisi | Pool koneksi per isolate (kosong dengan `APP_ISOLATES=auto`, atau `auto`: disesuaikan untuk isolate, [Operasional](operations.md#koneksi-database)); TLS: `disable`, `require` (terenkripsi, tidak diperiksa), `verify-full` ([Database](database.md#tls-ke-server-database)) |
 | `DB_SSLROOTCERT` (MySQL juga `MYSQL_ATTR_SSL_CA`) | | Berkas CA yang menandatangani sertifikat server database; di MySQL dan MariaDB, bila diisi tanpa `DB_SSLMODE`, berarti `verify-full` |
 | `DB_SEARCH_PATH` (atau `DB_SCHEMA`) | dari server | Schema PostgreSQL pada setiap koneksi (`billing, hr, public`), `'search_path'` dari Laravel |
 | `DB_CONNECT_TIMEOUT`, `DB_QUERY_TIMEOUT` | `10`, `30` | Detik yang boleh dipakai koneksi PostgreSQL atau MySQL untuk terbuka, dan sebuah statement untuk berjalan (`0` untuk tanpa batas; statement yang macet akan menahan koneksi pool-nya selamanya) |
@@ -163,7 +163,7 @@ setelah boot.
 | `QUEUE_UNIQUE_LOCK_STORE` | `database` atau `redis` sesuai queue-nya, selain itu `process` | Cache store untuk lock unique job; proses `queue:work` harus bisa menjangkaunya |
 | `QUEUE_SIGNAL_STORE` | `file` dengan queue database, selain itu lock store | Cache store untuk sinyal `queue:restart` dan `queue:pause`; `database` menjangkau worker di semua mesin |
 | `HASH_DRIVER`, `BCRYPT_ROUNDS` | `bcrypt`, `12` | Hashing password (seperti Laravel) |
-| `HASH_CONCURRENCY`, `HASH_QUEUE`, `HASH_QUEUE_TIMEOUT` | sisa dari isolate yang dijalankan VM pada saat yang sama, paling banyak satu per prosesor ([Deployment](deployment.md#isolate-yang-berjalan-pada-saat-yang-sama)), `1024`, `30s` | Hash yang berjalan bersamaan (di isolate hangat), hash yang menunggu, dan berapa lama satu hash menunggu sebelum `503` ([Hashing](auth.md#hashing)) |
+| `HASH_CONCURRENCY`, `HASH_QUEUE`, `HASH_QUEUE_TIMEOUT` | sisa dari isolate yang dijalankan VM pada saat yang sama, paling banyak bagian prosesor setiap isolate HTTP (2 bila ada beberapa, bagian itu lebih kecil, dan prosesor serta VM memungkinkan) ([Deployment](deployment.md#isolate-yang-berjalan-pada-saat-yang-sama)), `1024`, `30s` | Hash yang berjalan bersamaan (di isolate hangat), hash yang menunggu, dan berapa lama satu hash menunggu sebelum `503` ([Hashing](auth.md#hashing)) |
 | `LOG_LEVEL`, `LOG_STACK` | `debug` | Level log dan channel (`json` untuk produksi) |
 | `HTTP_ACCESS_LOG` | `true` | Satu baris `info` per request (method, path, status, waktu); `false` bila proxy di depan sudah mencatat request. Output log console, JSON, dan file harian tidak pernah memblokir worker: lewat dari 8 MiB yang menunggu, baris dibuang dan dihitung (`log_lines_dropped_total`) |
 | `REQUEST_ID_TRUST_HEADER` | tidak diisi (mati) | Header tempat proxy tepercaya mengirim request id-nya (`X-Request-Id`), yang lalu menjadi id request: hanya dari peer yang dipercaya `TrustProxiesMiddleware`, hanya 8 sampai 128 karakter `A-Za-z0-9._-`, sejak 1.29.0 ([Operasional](operations.md#request-id-dan-trace-context)) |

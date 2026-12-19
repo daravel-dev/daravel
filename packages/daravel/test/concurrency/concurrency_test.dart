@@ -30,6 +30,8 @@ String meet(String mine, String theirs) {
 }
 
 void main() {
+  // Not the default, which is 1 on a machine with one processor.
+  setUp(() => Concurrency.maxWorkers = 2);
   tearDown(() async {
     Concurrency.maxWorkers = 2;
     await Concurrency.shutdown();

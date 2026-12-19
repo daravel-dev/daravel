@@ -101,7 +101,12 @@ final class PostgresDriver
       database: connection.database,
       username: connection.username,
       password: connection.password,
-      maxConnections: (connection.options['pool'] as int?) ?? 10,
+      maxConnections:
+          DatabaseConfig.poolSizeOption(
+            connection.options['pool'],
+            connection: name,
+          ) ??
+          10,
       sslMode: ssl.mode,
       connectTimeout:
           timeoutOption(

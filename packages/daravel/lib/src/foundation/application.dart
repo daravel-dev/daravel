@@ -93,7 +93,9 @@ import 'locale.dart';
 import 'env.dart';
 import 'ids.dart';
 import 'exceptions.dart';
+import 'processors.dart';
 import 'serve_guard.dart';
+import 'server_sizing.dart';
 import 'service_provider.dart';
 import 'url_redaction.dart';
 
@@ -225,6 +227,8 @@ final class Application {
   /// The highest precedence, as [ApplicationBuilder.withEnv]: an override
   /// wins over the process environment and the `.env` file, and since it is
   /// applied last it also wins over a `withEnv` value of the same name.
+  /// Only what the parent of a child of `APP_PROCESSES` hands it wins over
+  /// an override.
   /// Throws a [StateError] once [boot] was called.
   void overrideEnv(Map<String, String> overrides) {
     if (_booting != null) {
@@ -237,6 +241,216 @@ final class Application {
   }
 
   Map<String, String> _envOverrides = const <String, String>{};
+
+  /// Sizes `APP_ISOLATES=auto` and `DB_POOL_SIZE=auto` as a server does
+  /// when it boots ([planServerSizing] with `server: true`): the pool is
+  /// sized for the isolates, also when `DB_POOL_SIZE` is unset and
+  /// `APP_ISOLATES=auto` (unless the default connection is SQLite). Without it, as for a console command, the pool
+  /// of `DB_POOL_SIZE=auto` is 10. [serveWith] calls it, and so can a
+  /// command that reports on the server (`dartisan doctor`). Throws a
+  /// [StateError] once [boot] was called.
+  ///
+  /// [vmArguments] are the VM flags of the server it sizes for, when that
+  /// is another process than this one (`dartisan doctor` passes those of
+  /// `DART_VM_OPTIONS`), as [isolateRunBudget] reads them.
+  void sizeForServing({List<String>? vmArguments}) {
+    if (_booting != null) {
+      throw StateError(
+        'sizeForServing() must be called before boot(): the environment is '
+        'read once, when the application boots.',
+      );
+    }
+    _sizesServer = true;
+    _sizingVmArguments = vmArguments;
+  }
+
+  bool _sizesServer = false;
+  List<String>? _sizingVmArguments;
+
+  /// Whether `HTTP_MAX_CONCURRENCY` reads [value]: bounds as the parent
+  /// checks them.
+  static bool _concurrencyReads(String value) {
+    if (int.tryParse(value) != null) {
+      return true;
+    }
+    try {
+      HandlerConcurrency.parse(value).checkBounds('HTTP_MAX_CONCURRENCY');
+      return true;
+    } on Object {
+      return false;
+    }
+  }
+
+  /// What the parent of this child of `APP_PROCESSES` handed it.
+  Map<String, String> _handed = const <String, String>{};
+
+  /// The environment of this process, where a child of `APP_PROCESSES`
+  /// finds what its parent handed it; a test replaces it.
+  @visibleForTesting
+  static Map<String, String> Function() processEnvironment = () =>
+      Platform.environment;
+
+  /// What a parent of `APP_PROCESSES` hands its children, as it writes
+  /// it: what it sized, and what it was given on the command line
+  /// (`APP_ISOLATES=0` serves in the process, as 1 does; embedded workers
+  /// by the names [ApplicationBuilder.withEmbeddedWorker] takes, which an
+  /// application that runs none need not register: the queue workers of
+  /// Horizon).
+  static final Map<String, RegExp> _handedFormats = {
+    'APP_ISOLATES': RegExp(r'^[0-9]{1,18}$'),
+    'DB_POOL_SIZE': RegExp(r'^[1-9][0-9]{0,17}$'),
+    'SERVER_EMBED_QUEUE': RegExp(r'^(true|false)$'),
+    'SERVER_EMBED_SCHEDULER': RegExp(r'^(true|false)$'),
+    'SERVER_EMBED_WORKERS': RegExp(
+      r'^([a-z0-9][a-z0-9_-]*(,[a-z0-9][a-z0-9_-]*)*)?$',
+    ),
+    'HTTP_MAX_IN_FLIGHT': RegExp(r'^[0-9]{1,18}$'),
+    'HTTP_MAX_QUEUE_DELAY': RegExp(r'^[0-9]{1,18}ms$'),
+    'HTTP_MAX_CONCURRENCY': RegExp(
+      r'^(off|[0-9]{1,18}|auto(:[0-9]{1,18}-[0-9]{1,18})?)$',
+    ),
+  };
+
+  /// The line a server logs when it starts ([ServerSizing.describe]), with
+  /// the pool the default connection really opens: one that
+  /// [ApplicationBuilder.withDatabaseConnection] sets wins over
+  /// `DB_POOL_SIZE`. Null when nothing was sized.
+  String? describeServerSizing() {
+    final sizing = _serverSizing;
+    if (sizing == null) {
+      return null;
+    }
+    final db = config.section<DatabaseConfig>();
+    final connection = db.connections[db.defaultConnection];
+    int? pool;
+    if (connection != null &&
+        DatabaseConfig.pooledDrivers.contains(connection.driver)) {
+      try {
+        pool =
+            DatabaseConfig.poolSizeOption(
+              connection.options['pool'],
+              connection: db.defaultConnection,
+            ) ??
+            10;
+      } on ConfigException {
+        pool = null;
+      }
+    }
+    return sizing.describe(defaultPool: pool);
+  }
+
+  /// The environment a parent of `APP_PROCESSES` hands its children, as
+  /// JSON (`DARAVEL_PROCESS_OVERRIDES`).
+  /// [children] as JSON for `DARAVEL_PROCESS_OVERRIDES`, once it reads
+  /// as a child reads it: refused here rather than by every child, which
+  /// the supervisor would start again and again.
+  String _handedToChildren(Map<String, String> children) {
+    final json = jsonEncode(children);
+    try {
+      _handedByParent(json);
+    } on ConfigException catch (error) {
+      throw ConfigException(
+        'The processes of APP_PROCESSES cannot be started with these '
+        'options: ${error.message}',
+      );
+    }
+    return json;
+  }
+
+  Map<String, String> _handedByParent(String? json) {
+    if (json == null || json.isEmpty) {
+      return const <String, String>{};
+    }
+    Object? decoded;
+    try {
+      decoded = jsonDecode(json);
+    } on FormatException {
+      decoded = null;
+    }
+    // Its values are not repeated: only these keys are read, but a wrong
+    // value could be anything.
+    if (decoded is! Map<String, Object?> ||
+        !decoded.values.every((value) => value is String)) {
+      throw const ConfigException(
+        'DARAVEL_PROCESS_OVERRIDES must be a JSON object of strings, as the '
+        'parent of APP_PROCESSES writes it.',
+      );
+    }
+    final unknown = decoded.keys.where(
+      (key) => !_handedFormats.containsKey(key),
+    );
+    if (unknown.isNotEmpty) {
+      throw ConfigException(
+        'DARAVEL_PROCESS_OVERRIDES names ${unknown.join(', ')}, which the '
+        'parent of APP_PROCESSES does not hand its children.',
+      );
+    }
+    final handed = decoded.cast<String, String>();
+    for (final MapEntry(:key, :value) in handed.entries) {
+      if (!_handedFormats[key]!.hasMatch(value) ||
+          (key == 'HTTP_MAX_CONCURRENCY' && !_concurrencyReads(value))) {
+        throw ConfigException(
+          'DARAVEL_PROCESS_OVERRIDES has a value of $key that the parent of '
+          'APP_PROCESSES does not write.',
+        );
+      }
+    }
+    return handed;
+  }
+
+  /// What `APP_ISOLATES=auto` and `DB_POOL_SIZE=auto` stood for at boot;
+  /// null when neither was `auto`, and before [boot]. Its
+  /// [ServerSizing.environment] is in [env] in their place.
+  ServerSizing? get serverSizing => _serverSizing;
+  ServerSizing? _serverSizing;
+
+  /// [planServerSizing] for [env], before the configuration is built,
+  /// from the environment alone: the processes, the embedded isolates and
+  /// `HASH_CONCURRENCY` read from it, the driver of the default connection
+  /// and a pool in `DB_URL` as `DB_*` configure them. What
+  /// [ApplicationBuilder.withConfig], [ApplicationBuilder.withDatabaseConnection]
+  /// or a provider make of them is not seen: a server with `auto` runs as
+  /// one with the numbers it logs in its environment. A value that cannot
+  /// be read counts as 1; the configuration refuses it after this.
+  ServerSizing? _planSizing(Env env) {
+    bool auto(String? value) =>
+        value?.trim().toLowerCase().startsWith('auto') ?? false;
+    final isolates = env.maybeString('APP_ISOLATES');
+    final pool = env.maybeString('DB_POOL_SIZE');
+    if (!auto(isolates) && !auto(pool)) {
+      return null;
+    }
+    // Neither reads a number from `auto`.
+    final read = env.overriddenBy(const {
+      'APP_ISOLATES': '1',
+      'DB_POOL_SIZE': '10',
+    });
+    final db = DatabaseConfig.fromEnv(read, basePath: basePath);
+    final hash = HashConfig.fromEnv(read);
+    final url = read.maybeString('DB_URL') ?? '';
+    int number(String key) =>
+        int.tryParse(read.maybeString(key)?.trim() ?? '') ?? 1;
+    return planServerSizing(
+      isolates: isolates,
+      pool: pool,
+      server: _sizesServer,
+      // A child of APP_PROCESSES runs with APP_PROCESSES=1: its share is
+      // its parent's.
+      processes: read.has('DARAVEL_PROCESS_INDEX')
+          ? number('DARAVEL_PROCESS_COUNT')
+          : number('APP_PROCESSES'),
+      embedded: hash.embeddedIsolates,
+      hashing: hash.concurrency ?? 1,
+      processors: usableProcessors,
+      memory: usableMemory,
+      budget: isolateRunBudget(_sizingVmArguments),
+      sqlite: db.connections[db.defaultConnection]?.driver == 'sqlite',
+      urlPool:
+          url.isNotEmpty &&
+          (Uri.tryParse(url)?.queryParameters.containsKey('pool') ?? false),
+    );
+  }
+
   ({String path, bool auth, bool debug})? _broadcastingOnly;
   bool _restartRequested = false;
 
@@ -343,11 +557,23 @@ final class Application {
   }
 
   Future<void> _boot() async {
-    env = await Env.load(
+    final loaded = await Env.load(
       basePath: basePath,
       overrides: <String, String>{..._builder._envOverrides, ..._envOverrides},
       decrypt: (contents, key) => EnvironmentEncrypter(key).decrypt(contents),
     );
+    // A child of APP_PROCESSES: what its parent sized and was given on the
+    // command line wins, also over withEnv (which wins over the
+    // environment the parent gives it).
+    // Read from the environment of the process, not from .env or withEnv.
+    final process = processEnvironment();
+    final handed = _handed = process.containsKey('DARAVEL_PROCESS_INDEX')
+        ? _handedByParent(process['DARAVEL_PROCESS_OVERRIDES'])
+        : const <String, String>{};
+    final sized = loaded.overriddenBy(handed);
+    // Before anything reads them: every reader sees numbers.
+    final sizing = _serverSizing = _planSizing(sized);
+    env = sizing == null ? sized : sized.overriddenBy(sizing.environment);
     final loggingConfig = LoggingConfig.fromEnv(env);
     logger = Logger.fromConfig(
       loggingConfig,
@@ -1901,6 +2127,8 @@ final class Application {
     // processes).
     final flags = {
       if (isolates != null) 'APP_ISOLATES': '$isolates',
+      // APP_ISOLATES=auto shares the processors between them.
+      if (processes != null) 'APP_PROCESSES': '$processes',
       if (embedQueue != null) 'SERVER_EMBED_QUEUE': '$embedQueue',
       if (embedScheduler != null) 'SERVER_EMBED_SCHEDULER': '$embedScheduler',
       // An empty list (`reverb:start`) runs none, whatever the environment
@@ -1910,8 +2138,32 @@ final class Application {
     if (flags.isNotEmpty) {
       probe.overrideEnv(flags);
     }
+    probe.sizeForServing();
     await probe._bootGuarded(guard);
     probe.ensureAppKey();
+    // The numbers APP_ISOLATES=auto and DB_POOL_SIZE=auto stand for: every
+    // isolate and process of the server is handed them, rather than
+    // sizing them again (a worker would not know that its parent's pool
+    // was sized).
+    // A child of APP_PROCESSES runs what its parent handed it, over its
+    // own arguments: its pool was sized for them.
+    if (probe._handed.containsKey('APP_ISOLATES')) {
+      isolates = null;
+      embedQueue = null;
+      embedScheduler = null;
+      embedWorkers = null;
+    }
+    final sized = probe.serverSizing;
+    // And a pool, sized or set, as one number: every isolate and process
+    // runs with the pool of this one, as with a number set for all.
+    final pool = int.tryParse(probe.env.maybeString('DB_POOL_SIZE') ?? '');
+    final handed = <String, String>{
+      ...?sized?.environment,
+      if (pool != null && pool >= 1) 'DB_POOL_SIZE': '$pool',
+    };
+    if (probe.describeServerSizing() case final line?) {
+      probe.logger.info(line);
+    }
     // ADR-027: several processes on consecutive ports behind a proxy. A
     // child (DARAVEL_PROCESS_INDEX set) serves normally, whatever
     // [processes] says.
@@ -1927,6 +2179,21 @@ final class Application {
         maxConcurrency: maxConcurrency,
         concurrency: concurrency,
       );
+      // What this process sized and runs, also for a child started again
+      // after .env changed: its pool was sized for these isolates.
+      final children = <String, String>{
+        ...handed,
+        // 1 or less serves in the process.
+        'APP_ISOLATES': '${options.isolates < 1 ? 1 : options.isolates}',
+        'SERVER_EMBED_QUEUE': '${options.embedQueue}',
+        'SERVER_EMBED_SCHEDULER': '${options.embedScheduler}',
+        'SERVER_EMBED_WORKERS': options.embedWorkers.join(','),
+        if (maxInFlight != null) 'HTTP_MAX_IN_FLIGHT': '$maxInFlight',
+        if (maxQueueDelay != null)
+          'HTTP_MAX_QUEUE_DELAY': '${maxQueueDelay.inMilliseconds}ms',
+        if (maxConcurrency != null) 'HTTP_MAX_CONCURRENCY': '$maxConcurrency',
+        if (concurrency != null) 'HTTP_MAX_CONCURRENCY': '$concurrency',
+      };
       probe
         .._ensureProcessesShareState(processCount)
         // Replicas of this supervisor, too: the file store, which its
@@ -1941,17 +2208,10 @@ final class Application {
         processes: processCount,
         logger: logger,
         environment: <String, String>{
-          if (isolates != null) 'APP_ISOLATES': '$isolates',
-          if (embedQueue != null) 'SERVER_EMBED_QUEUE': '$embedQueue',
-          if (embedScheduler != null)
-            'SERVER_EMBED_SCHEDULER': '$embedScheduler',
-          if (embedWorkers != null)
-            'SERVER_EMBED_WORKERS': embedWorkers.join(','),
-          if (maxInFlight != null) 'HTTP_MAX_IN_FLIGHT': '$maxInFlight',
-          if (maxQueueDelay != null)
-            'HTTP_MAX_QUEUE_DELAY': '${maxQueueDelay.inMilliseconds}ms',
-          if (maxConcurrency != null) 'HTTP_MAX_CONCURRENCY': '$maxConcurrency',
-          if (concurrency != null) 'HTTP_MAX_CONCURRENCY': '$concurrency',
+          ...children,
+          // Read by the child over its withEnv, which wins over the
+          // environment given here; checked here as the child reads it.
+          'DARAVEL_PROCESS_OVERRIDES': probe._handedToChildren(children),
         },
       ).run();
     }
@@ -1988,6 +2248,9 @@ final class Application {
         'PostgreSQL for production with APP_ISOLATES > 1 (Deployment guide, '
         '"Concurrency").',
       );
+    }
+    for (final kept in probe.isolateLocalState(options.isolates)) {
+      probe.logger.warning(kept.advice);
     }
     final sizing = isolateSizingAdvice(
       production: probe.config.section<AppConfig>().isProduction,
@@ -2080,6 +2343,15 @@ final class Application {
           logger: probe.logger,
           commandRunner: commandRunner,
           coordinator: coordinator?.listen(),
+          // As the HTTP workers get them: what the server runs, also
+          // when `serve` flags rather than the environment said it.
+          environment: {
+            ...handed,
+            'APP_ISOLATES': '${options.isolates}',
+            'SERVER_EMBED_QUEUE': '${options.embedQueue}',
+            'SERVER_EMBED_SCHEDULER': '${options.embedScheduler}',
+            'SERVER_EMBED_WORKERS': options.embedWorkers.join(','),
+          },
         );
         if (options.isolates <= 1) {
           // The server's stop, not a drain marked on its own
@@ -2132,6 +2404,7 @@ final class Application {
         options,
         logger: logger,
         coordinator: coordinator,
+        environment: handed,
         // The embedded workers still use it until they have stopped:
         // closed below.
         ownsCoordinator: false,
@@ -2431,6 +2704,74 @@ final class Application {
         'caches, rate limits and locks.',
       );
     }
+  }
+
+  /// What a server with [isolates] HTTP isolates is told of a cache store
+  /// it counts on that keeps its state in each isolate, as the store's
+  /// [StateScope] says (the `memory` and `array` stores, or one of
+  /// [ApplicationBuilder.withCacheStore] that is): `CACHE_STORE`, whose
+  /// entries, or locks, then differ from isolate to isolate, and a
+  /// `CACHE_LIMITER` that is set (unset, the coordinator counts for every
+  /// isolate). Advice, not a refusal: the server logs it as a warning when
+  /// it starts and `dartisan doctor` notes it, for a number of isolates as
+  /// for `APP_ISOLATES=auto`. Empty for one isolate. A
+  /// `QUEUE_UNIQUE_LOCK_STORE` of one isolate is refused when the server
+  /// starts, so it is not here.
+  List<({String setting, String advice})> isolateLocalState(int isolates) {
+    if (isolates <= 1) {
+      return const [];
+    }
+    final cache = config.section<CacheConfig>();
+    final manager = container.make<CacheManager>();
+    // Each store once, as its scope says; one that cannot be built is the
+    // configuration's to refuse, and says nothing here.
+    final built = <String, CacheRepository?>{};
+    // `array` is the memory store unless a store has that name.
+    String resolved(String name) =>
+        name == CacheManager.arrayStore &&
+            !manager.storeNames.contains(CacheManager.arrayStore)
+        ? 'memory'
+        : name;
+    CacheRepository? repository(String name) =>
+        built.putIfAbsent(resolved(name), () {
+          try {
+            return manager.store(name);
+          } on Object {
+            return null;
+          }
+        });
+    StateScope? scope(String name, {bool locks = false}) {
+      final found = repository(name);
+      return (locks ? found?.lockStore ?? found?.store : found?.store)?.scope;
+    }
+
+    final store = cache.defaultStore;
+    final entries = scope(store) == StateScope.isolate;
+    final locks = scope(store, locks: true) == StateScope.isolate;
+    final limiter = cache.limiter;
+    return [
+      if (entries || locks)
+        (
+          setting: 'CACHE_STORE=$store',
+          advice:
+              'With $isolates HTTP isolates, CACHE_STORE=$store '
+              '${entries ? 'is' : 'locks are'} kept in each: '
+              '${[if (entries) 'a value cached in one is not seen by another', if (locks) 'two of them can hold the same Cache.lock()'].join(', and ')}. Use CACHE_STORE=process on one machine, or '
+              'database or redis for several.',
+        ),
+      // `process` is the coordinator's, whatever store has that name.
+      if (limiter != null &&
+          limiter != 'process' &&
+          scope(limiter) == StateScope.isolate)
+        (
+          setting: 'CACHE_LIMITER=$limiter',
+          advice:
+              'With $isolates HTTP isolates, CACHE_LIMITER=$limiter counts '
+              'rate limits in each, so a client can get up to $isolates '
+              'times its limit. Leave CACHE_LIMITER unset (the coordinator '
+              'counts for every isolate) or set it to process.',
+        ),
+    ];
   }
 
   /// The settings among `CACHE_STORE`, `CACHE_LIMITER` and

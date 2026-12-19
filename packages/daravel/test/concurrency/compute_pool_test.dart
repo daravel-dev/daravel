@@ -172,7 +172,7 @@ void main() {
       expect(
         defaults.effectiveConcurrency,
         HashConfig.defaultConcurrency(
-          processors: Platform.numberOfProcessors,
+          processors: usableProcessors,
           budget: isolateRunBudget(),
           isolates: 1,
           concurrency: Concurrency.maxWorkers,
