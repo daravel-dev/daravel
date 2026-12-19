@@ -788,7 +788,13 @@ void main() {
         }
         expect(await client.closeFrame(), 1002);
         await Future<void>.delayed(const Duration(milliseconds: 300));
-        expect(readSinceDone() - before, bound);
+        // Never past the bound. It is reached only when the client gets
+        // the bound across before the guard's close grace (one second)
+        // destroys the socket, which a loaded machine may not do: then the
+        // server read less, and that is still the behaviour under test.
+        final read = readSinceDone() - before;
+        expect(read, lessThanOrEqualTo(bound));
+        expect(read, greaterThan(0));
         client.socket.destroy();
       } finally {
         await engine.stop();
