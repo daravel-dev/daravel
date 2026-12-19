@@ -108,6 +108,59 @@ void main() {
     },
   );
 
+  test(
+    'a build removes the older builds and keeps a newer one, which another '
+    'launcher may still be writing',
+    timeout: const Timeout(Duration(minutes: 5)),
+    skip: Platform.environment['DARAVEL_E2E'] == '1'
+        ? false
+        : 'set DARAVEL_E2E=1 to run (dart build cli of a small script)',
+    () async {
+      file('pubspec.yaml').writeAsStringSync(
+        'name: launcher_build\nenvironment:\n  sdk: ^3.13.0\n',
+      );
+      file('bin/dartisan.dart')
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync('void main() {}\n');
+      installMcp(root.path);
+      final get = await Process.run(Platform.resolvedExecutable, [
+        'pub',
+        'get',
+        '--offline',
+      ], workingDirectory: root.path);
+      expect(get.exitCode, 0, reason: '${get.stdout}${get.stderr}');
+      final builds = p.join(root.path, '.dart_tool', 'dartisan_mcp');
+      final older = Directory(p.join(builds, 'build-0000000000000001'))
+        ..createSync(recursive: true);
+      // Named after every stamp of this one: a build a launcher started
+      // later, still being written.
+      final newer = Directory(p.join(builds, 'build-9999999999999999'))
+        ..createSync(recursive: true);
+      final run = await Process.run(Platform.resolvedExecutable, [
+        mcpLauncherPath,
+        '--build',
+      ], workingDirectory: root.path);
+      expect(run.exitCode, 0, reason: '${run.stdout}${run.stderr}');
+      expect(older.existsSync(), isFalse);
+      expect(newer.existsSync(), isTrue);
+      final made = [
+        for (final dir in Directory(builds).listSync().whereType<Directory>())
+          if (dir.path != newer.path) p.basename(dir.path),
+      ];
+      expect(made, hasLength(1));
+      final binary = File(
+        p.join(
+          builds,
+          made.single,
+          'bundle',
+          'bin',
+          Platform.isWindows ? 'dartisan.exe' : 'dartisan',
+        ),
+      );
+      expect(binary.existsSync(), isTrue);
+    },
+  );
+
   group('in a DDEV project', () {
     setUp(() {
       Directory(p.join(root.path, '.ddev')).createSync();

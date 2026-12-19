@@ -1858,10 +1858,12 @@ Future<void> main(List<String> args) async {
     if (buildOnly) {
       exit(built == null ? 1 : 0);
     }
+    // Looked for again: a launcher that built meanwhile may have removed
+    // the one seen before.
+    binary = built ?? latestBuild(builds);
     if (built == null && binary != null) {
       stderr.writeln('[dartisan_mcp] build failed; serving the last build.');
     }
-    binary = built ?? binary;
   }
   final serveArgs = ['mcp:serve', ...args.where((a) => a != '--build')];
   final process = binary != null
@@ -1939,12 +1941,16 @@ bool isStale(String root, File binary) {
 
 /// Builds bin/dartisan.dart into a new directory of [builds] and removes
 /// the older builds a running server does not hold; null when it fails.
+/// A newer one is left alone: another launcher may still be writing it.
 Future<File?> build(String root, Directory builds) async {
-  final stamp = DateTime.now().millisecondsSinceEpoch.toString().padLeft(
+  // The time first, so names sort as the builds started; the process
+  // after it, so two launchers in the same millisecond do not share one.
+  final time = DateTime.now().millisecondsSinceEpoch.toString().padLeft(
     16,
     '0',
   );
-  final output = '${builds.path}/build-$stamp';
+  final own = 'build-$time-$pid';
+  final output = '${builds.path}/$own';
   stderr.writeln('[dartisan_mcp] dart build cli -t bin/dartisan.dart ...');
   final process = await Process.start(Platform.resolvedExecutable, [
     'build',
@@ -1964,7 +1970,7 @@ Future<File?> build(String root, Directory builds) async {
   }
   for (final dir in builds.listSync().whereType<Directory>()) {
     final name = nameOf(dir);
-    if (name.startsWith('build-') && name != 'build-$stamp') {
+    if (name.startsWith('build-') && name.compareTo(own) < 0) {
       try {
         dir.deleteSync(recursive: true);
       } on FileSystemException {
