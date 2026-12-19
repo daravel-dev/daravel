@@ -38,8 +38,11 @@ final class WebSocketGuardLimits {
     this.assembleTimeout = const Duration(seconds: 30),
     this.controlFrameBurst = 20,
     this.controlFramesPerSecond = 5,
-    this.closeGrace = const Duration(seconds: 1),
+    this.closeGrace = defaultCloseGrace,
   });
+
+  /// [closeGrace] when none is given.
+  static const Duration defaultCloseGrace = Duration(seconds: 1);
 
   /// The most a message may hold as it arrives (compressed, when
   /// compressed), all its fragments together; above it the connection is

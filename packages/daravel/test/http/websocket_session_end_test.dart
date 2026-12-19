@@ -102,7 +102,7 @@ void main() {
     await reading?.cancel();
   }
 
-  Future<(Application, ServerEngine)> serve() async {
+  Future<(Application, ServerEngine)> serve({Duration? closeGrace}) async {
     final app = Application.configure(basePath: Directory.systemTemp.path)
         .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
         .withLogLevel(LogLevel.critical)
@@ -234,6 +234,7 @@ void main() {
       ),
       kernel: app.kernel,
       logger: Logger(handlers: [MemoryHandler()]),
+      webSocketCloseGrace: closeGrace,
     );
     await engine.start();
     return (app, engine);
@@ -609,6 +610,16 @@ void main() {
 
     int readSinceDone() => WebSocketGuardStats.toJson()['readWhileEnding'] ?? 0;
 
+    /// Waits (at most 10 seconds) until [count] bytes were read since
+    /// [before].
+    Future<void> untilRead(int before, int count) async {
+      final deadline = DateTime.now().add(const Duration(seconds: 10));
+      while (readSinceDone() - before < count &&
+          DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+    }
+
     for (final (name, paused, waitFirst) in [
       ('while the client reads', false, false),
       ('while the client does not read, then reads', true, false),
@@ -618,7 +629,11 @@ void main() {
         'closing x past the bound ($name): the client gets what was '
         'queued and the close, as on main; reading stops, no reset',
         () async {
-          final (app, engine) = await serve();
+          // A grace longer than the wait below: the connection stays until
+          // the guard was seen to stop at the bound.
+          final (app, engine) = await serve(
+            closeGrace: waitFirst ? const Duration(seconds: 30) : null,
+          );
           try {
             final client = await RawWsClient.connect(
               engine.port!,
@@ -640,14 +655,20 @@ void main() {
             final (bytes, close) = await drain(client);
             expect(bytes, 12 * (64 << 10), reason: 'everything queued');
             expect(close, 1000);
-            // Only the upper bound holds. Sent at once with `go`, the first
-            // read (4 MiB at once on Linux) may hold most of it before the
-            // server starts closing, not counted; sent once the close is
-            // queued, what is still in the kernel's buffers when the session
-            // ends (once the client read the close) is cut with the
-            // connection, unread. The violation test, which sends only once
-            // the close is seen, asks for the bound exactly.
-            expect(readSinceDone() - before, lessThanOrEqualTo(bound));
+            if (waitFirst) {
+              // Sent once the close is queued, all of it is counted: the
+              // server reads on (the session's end does not stop it, only
+              // the grace does) to the bound, and no further.
+              await untilRead(before, bound);
+              expect(readSinceDone() - before, bound);
+              await Future<void>.delayed(const Duration(milliseconds: 300));
+              expect(readSinceDone() - before, bound);
+            } else {
+              // Sent at once with `go`, the first read (4 MiB at once on
+              // Linux) may hold most of it before the server starts
+              // closing, not counted: only the upper bound holds.
+              expect(readSinceDone() - before, lessThanOrEqualTo(bound));
+            }
             client.socket.destroy();
           } finally {
             await engine.stop();
@@ -774,9 +795,40 @@ void main() {
       }
     }, timeout: const Timeout(Duration(seconds: 60)));
 
+    test('the close grace the server is given holds the connection: read on '
+        'after a violation past the default second', () async {
+      final (app, engine) = await serve(
+        closeGrace: const Duration(seconds: 30),
+      );
+      try {
+        final client = await RawWsClient.connect(
+          engine.port!,
+          '/end?handler=reads&end=client-close',
+        );
+        final before = readSinceDone();
+        client.socket.add(RawWsClient.frame(0x3, const []));
+        expect(await client.closeFrame(), 1002);
+        // Past the default grace (one second), which would have destroyed
+        // the connection: what is sent now is still read.
+        await Future<void>.delayed(const Duration(milliseconds: 2500));
+        client.socket.add(RawWsClient.frame(0x2, Uint8List(64 << 10)));
+        await client.socket.flush();
+        await untilRead(before, 64 << 10);
+        expect(readSinceDone() - before, greaterThanOrEqualTo(64 << 10));
+        client.socket.destroy();
+      } finally {
+        await engine.stop();
+        await app.shutdown();
+      }
+    }, timeout: const Timeout(Duration(seconds: 60)));
+
     test('a violation x past the bound: reading stops at the bound, the '
         'close frame still goes out', () async {
-      final (app, engine) = await serve();
+      // A grace longer than the wait below: the connection stays until the
+      // guard was seen to stop at the bound.
+      final (app, engine) = await serve(
+        closeGrace: const Duration(seconds: 30),
+      );
       try {
         final client = await RawWsClient.connect(
           engine.port!,
@@ -798,14 +850,8 @@ void main() {
             break;
           }
         }
-        // Read on to the bound, then no further (the guard's one-second
-        // grace after a violation is ample: 4 MiB over loopback takes
-        // tens of milliseconds).
-        final deadline = DateTime.now().add(const Duration(seconds: 5));
-        while (readSinceDone() - before < bound &&
-            DateTime.now().isBefore(deadline)) {
-          await Future<void>.delayed(const Duration(milliseconds: 20));
-        }
+        // Read on to the bound, then no further.
+        await untilRead(before, bound);
         expect(readSinceDone() - before, bound);
         await Future<void>.delayed(const Duration(milliseconds: 300));
         expect(readSinceDone() - before, bound);
