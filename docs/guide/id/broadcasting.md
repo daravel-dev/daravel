@@ -1,4 +1,4 @@
-<!-- source: broadcasting.md sha256:504e7163345f -->
+<!-- source: broadcasting.md sha256:63a011a4c814 -->
 # Broadcasting
 
 Daravel berbicara dengan protokol Pusher, seperti Laravel Reverb, di port
@@ -361,11 +361,12 @@ signature `auth` dan `channel_data` disamarkan. `SERVER_EMBED_*` dan
 `APP_PROCESSES` aplikasi berlaku untuk `serve`, bukan untuk server ini.
 
 `reverb:restart` menulis waktu ke signal store queue (`QUEUE_SIGNAL_STORE`,
-seperti `queue:restart`); setiap isolate `reverb:start` membacanya tiap
-detik, menunggu sesaat secara acak dalam `REVERB_DRAIN_SPREAD`, menutup
-koneksinya tersebar dalam rentang itu, lalu langsung dijalankan lagi (tidak
-dihitung sebagai crash). Klien reconnect dengan backoff masing-masing.
-Server satu isolate justru berhenti, agar process manager menjalankannya
+seperti `queue:restart`); isolate utama `reverb:start` membacanya tiap
+detik, menunggu sesaat secara acak dalam `REVERB_DRAIN_SPREAD`, lalu
+menjalankan ulang worker satu per satu: setiap worker menutup koneksinya
+tersebar dalam rentang itu, dan yang berikutnya menyusul setelah yang
+sebelumnya siap (tidak dihitung sebagai crash). Klien reconnect dengan
+backoff masing-masing. Server dengan `--isolates=1` justru berhenti, agar process manager menjalankannya
 lagi, seperti di Laravel. Sinyal ini hanya sampai ke server yang membaca
 store yang sama: store `file` bawaan (dengan queue database) mencakup satu
 mesin, sehingga server Reverb di beberapa mesin memerlukan store yang dipakai

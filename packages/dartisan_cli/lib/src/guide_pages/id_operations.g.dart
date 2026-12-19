@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/operations.md`.
 const String pageIdOperations =
-    r'''<!-- source: operations.md sha256:75452bf267d3 -->
+    r'''<!-- source: operations.md sha256:735a15c18e01 -->
 # Operasional
 
 Menjalankan Daravel di bawah trafik nyata: berapa isolate, berapa koneksi
@@ -22,7 +22,16 @@ banyak satu core; satu isolate membiarkan core lainnya menganggur.
   server, lalu ukur. `dartisan doctor` mencatat
   `APP_ISOLATES=1: you are using 1 of N cores`.
 - Di platform container, jumlah core adalah batas CPU container, bukan
-  jumlah core host: dua vCPU berarti `APP_ISOLATES=2`.
+  jumlah core host: dua vCPU berarti `APP_ISOLATES=2`. Di Linux, nilai
+  bawaan yang bergantung pada prosesor (`HASH_CONCURRENCY`,
+  `Concurrency.maxWorkers`, `REVERB_SERVER_ISOLATES`) dan
+  `dartisan doctor` mengikuti batas itu: kuota CPU cgroup v2
+  (`docker run --cpus`, CPU limit Kubernetes, `CPUQuota=` systemd) dan
+  prosesor yang boleh dipakai proses (`--cpuset-cpus`, `taskset`). Pecahan
+  prosesor tidak dihitung: 1,5 menjadi 1. `usableProcessors` adalah angka
+  itu untuk kode Anda sendiri. Yang tidak terbaca: kuota yang hanya
+  dipasang di pod dan tidak terlihat dari container, CPU request tanpa
+  limit, dan kuota cgroup v1. Di sana, atur sendiri nilai-nilai itu.
 - Isolate yang lebih banyak daripada core hanya menambah context switch,
   bukan throughput.
 - Endpoint yang banyak melakukan alokasi per request (seribu baris lebar
@@ -70,6 +79,81 @@ banyak satu core; satu isolate membiarkan core lainnya menganggur.
   sebaiknya mengikuti pola yang sama: string untuk apa pun yang bisa
   diwakili JSON, `TransferableTypedData` untuk data biner besar, dan map
   hanya untuk argumen kecil.
+
+### `APP_ISOLATES=auto`
+
+`APP_ISOLATES=auto` membiarkan server memilih jumlahnya saat start: satu
+isolate HTTP untuk setiap prosesor yang boleh dipakai, dibagi di antara
+proses `APP_PROCESSES`, dan ditahan pada
+
+- 1 dengan SQLite (satu isolate yang menulis),
+- batas memori container, dengan hitungan 256 MiB per isolate (patokan
+  kasar, bukan jaminan bahwa semuanya muat),
+- jumlah isolate yang dijalankan Dart VM pada saat yang sama (flag di
+  `DART_VM_OPTIONS`, seperti `--new_gen_semi_max_size`, mengubahnya),
+- 8, dan `MAX` dari `auto:MAX`.
+
+Setiap proses tetap mendapat paling sedikit satu isolate HTTP, juga bila
+prosesnya lebih banyak daripada prosesor atau batas memorinya kecil. Selain
+itu, `auto` tidak pernah menjalankan lebih dari itu (`auto:MAX` hanya
+menurunkannya): tulis angka bila Anda ingin lebih. Default tetap `1`.
+Server mencatat pilihannya beserta alasannya; `dartisan doctor`
+menampilkan baris yang sama untuk environment dan `DART_VM_OPTIONS` yang
+dibacanya, tanpa opsi yang diberikan ke `serve`:
+
+```text
+APP_ISOLATES=auto: 4 HTTP isolates (8 usable processors; held to 4 by the 1 GiB memory limit). Database pool: 10 each, 40 connections at most.
+```
+
+`auto` hanya membaca environment, sesudah `.env` diekspansi: `DB_*`,
+`HASH_CONCURRENCY`, `SERVER_EMBED_*` dan opsi `serve`, `APP_PROCESSES`,
+prosesor dan memori container, serta flag VM. Server dengan `auto` berjalan
+sama seperti server yang angka-angka di baris itu ditulis ke
+environment-nya, dengan peringatan yang sama. Apa yang dilakukan kode Anda
+tidak terlihat: `HashConfig` yang diberikan lewat `withConfig` harus mengisi
+sendiri `serverIsolates` dan `embeddedIsolates` dari environment, sama
+seperti dengan angka (tanpa itu nilainya 1 dan 0), dan koneksi `withDatabaseConnection` yang menetapkan pool
+sendiri tetap memakai pool itu.
+
+Yang berubah, diukur di 8 prosesor:
+
+- Pekerjaan yang ditahan prosesor server menjadi lebih cepat: teks biasa
+  5,6×, JSON besar 3×.
+- Pekerjaan yang ditahan database tidak: query PostgreSQL yang berat di 7
+  isolate dengan 5 koneksi hanya mencapai 65% dari 4 isolate dengan 4
+  koneksi. Untuk query cepat yang membebani database, pakai
+  `APP_ISOLATES=auto:4` dengan `DB_POOL_SIZE=4`. Untuk query yang
+  kebanyakan menunggu (I/O lambat, layanan yang dijangkau lewat database),
+  isi `DB_POOL_SIZE` yang lebih besar dan hitung `max_connections` serta
+  deploy bergiliran ([Koneksi database](#koneksi-database)).
+- Dengan flag VM bawaan, login tidak menjadi lebih cepat: hashing password
+  berjalan di isolate tersendiri (`HASH_CONCURRENCY`), yang dengan satu
+  isolate HTTP pun sudah memakai semua prosesor. Dengan beberapa isolate
+  HTTP, setiap isolate mendapat 2 isolate hashing bila prosesor dan VM
+  memungkinkan (di 2 prosesor; di 4 dan 8 prosesor, isolate yang dijalankan
+  VM pada saat yang sama hanya menyisakan 1 per isolate). Login tetap
+  sebanding di 2 dan 4 prosesor (99–100% dari satu isolate HTTP) dan
+  mencapai 91% di 8 prosesor, dengan 7 isolate hashing untuk 8 prosesor.
+  `DART_VM_OPTIONS=--new_gen_semi_max_size=128` memberi VM ruang lebih: 2 isolate hashing per isolate dan 106%, dengan 8
+isolate HTTP alih-alih 7, tetapi endpoint yang banyak
+  melakukan alokasi naik dari 1,98 GB ke 3,56 GB, karena itulah flag ini
+  bukan default.
+- Selama login membuat semua prosesor sibuk, request lain menunggu giliran.
+  Saat banjir login, p99 `/up` naik dari sekitar 4 ms dengan satu isolate
+  HTTP menjadi sekitar 7–8 ms dengan `auto` di 2 dan 4 prosesor (di 8 prosesor
+  sekitar 5 ms pada keduanya; dengan flag di atas, 10 ms).
+- Memori bertambah bersama jumlah isolate, karena itulah batas memori
+  container ikut menahan jumlahnya.
+- State yang disimpan di setiap isolate terbagi di antara isolate. Dengan
+  penyimpanan cache `memory` (default) atau `CACHE_LIMITER` di memori,
+  server dengan beberapa isolate memberi warning saat start dan
+  `dartisan doctor` mencatatnya: nilai yang di-cache di satu isolate tidak
+  terlihat oleh isolate lain, dua isolate bisa memegang `Cache.lock()` yang
+  sama, dan rate limit yang dihitung di setiap isolate meloloskan klien
+  sampai N kali batasnya. Dalam satu proses, pakai `CACHE_STORE=process` dan biarkan
+  `CACHE_LIMITER` kosong (coordinator menghitung untuk semua isolate);
+  dengan beberapa proses atau mesin, pakai penyimpanan `database` atau
+  Redis untuk keduanya.
 
 ### Embedded worker dan coordinator service
 
@@ -128,6 +212,19 @@ database yang sama. Jaga agar angka itu di bawah sekitar 80% dari
 MariaDB). `dartisan doctor` menghitung hasil kali satu instance untuk
 PostgreSQL, MySQL, dan MariaDB, membandingkannya dengan `max_connections`
 server, dan memberi warning di atas 80%.
+
+Dengan `APP_ISOLATES=auto`, `DB_POOL_SIZE` yang kosong disesuaikan untuk
+isolate-isolate itu (kecuali koneksi default adalah SQLite): sekitar 40
+koneksi dibagi oleh setiap isolate yang memegang pool, 5 sampai 10 per
+isolate, jadi lebih dari 40 mulai 9 isolate seperti itu, yang disebutkan
+oleh baris start dan `dartisan doctor`. `DB_POOL_SIZE=auto` meminta ukuran
+itu juga dengan jumlah isolate berupa angka. Angka di `DB_POOL_SIZE` selalu
+menang, dan `pool=` di `DB_URL` menang atas angka itu. Command konsol
+membaca `auto` sebagai 10, begitu pula queue worker yang dijalankan Horizon
+dalam satu proses; dalam proses `APP_PROCESSES`, worker itu mengambil
+angka proses tersebut. Yang
+tidak dihitung: koneksi bernama lainnya (masing-masing punya pool sendiri),
+queue worker terpisah, dan server lain.
 
 Jika hasil perkaliannya terlalu besar, turunkan `DB_POOL_SIZE` lebih dulu:
 sebuah worker jarang butuh koneksi lebih banyak daripada jumlah request yang

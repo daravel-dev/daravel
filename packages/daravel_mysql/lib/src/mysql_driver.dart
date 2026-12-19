@@ -120,7 +120,12 @@ final class MySqlDriver
       database: connection.database,
       username: connection.username,
       password: connection.password,
-      maxConnections: (connection.options['pool'] as int?) ?? 10,
+      maxConnections:
+          DatabaseConfig.poolSizeOption(
+            connection.options['pool'],
+            connection: name,
+          ) ??
+          10,
       secure: ssl.secure,
       verifyServerCertificate: ssl.verify,
       sslCa: ca,

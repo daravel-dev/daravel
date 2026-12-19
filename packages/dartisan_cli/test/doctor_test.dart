@@ -138,6 +138,24 @@ void main() {
     expect(notices(checks), contains('SQLite file shared by 4 isolates'));
   });
 
+  test('warns of a memory store split between HTTP isolates', () async {
+    final checks = await diagnose({
+      'APP_ISOLATES': '4',
+      'CACHE_STORE': 'memory',
+    });
+    final check = checks.singleWhere(
+      (c) => c.title == 'CACHE_STORE=memory kept in each of 4 isolates',
+    );
+    // Advice: doctor --production still passes.
+    expect(check.status, CheckStatus.notice);
+    expect(check.detail, contains('CACHE_STORE=process'));
+    expect(
+      (await diagnose({'APP_ISOLATES': '4', 'CACHE_STORE': 'process'}))
+          .where((c) => c.title.contains('kept in each')),
+      isEmpty,
+    );
+  });
+
   test('notes a log level below warning, not warning itself', () async {
     expect(
       notices(await diagnose({'LOG_LEVEL': 'info'})),
@@ -151,12 +169,12 @@ void main() {
 
   test('notes one isolate on a machine with more cores', () async {
     final titles = notices(await diagnose({'APP_ISOLATES': '1'}));
-    if (Platform.numberOfProcessors > 1) {
+    if (usableProcessors > 1) {
       expect(
         titles,
         contains(
           'APP_ISOLATES=1: you are using 1 of '
-          '${Platform.numberOfProcessors} cores',
+          '$usableProcessors cores',
         ),
       );
     } else {
@@ -209,6 +227,189 @@ void main() {
       );
     },
   );
+
+  test('says what a server would start with, as its start line', () async {
+    DoctorCheck? sizing(List<DoctorCheck> checks) => [
+      for (final c in checks)
+        if (c.title == 'What a server starts with') c,
+    ].firstOrNull;
+    final check = sizing(await diagnose({'APP_ISOLATES': 'auto'}));
+    expect(check?.status, CheckStatus.notice);
+    expect(
+      check?.detail,
+      'APP_ISOLATES=auto: 1 HTTP isolate (SQLite: one isolate writes).',
+    );
+    // Numbers given: nothing was sized.
+    expect(sizing(await diagnose({'APP_ISOLATES': '2'})), isNull);
+  });
+
+  test('DB_POOL_SIZE=auto: the pool the server sizes', () async {
+    final checks = await diagnose({
+      'DB_CONNECTION': 'pgsql',
+      'DB_HOST': '127.0.0.1',
+      'DB_PORT': '1',
+      'DB_POOL_SIZE': 'auto',
+      'APP_ISOLATES': '6',
+    });
+    expect(
+      notices(checks),
+      contains(
+        'Connection pool: 6 × 6 isolates = 36 per instance '
+        '(max_connections check skipped)',
+      ),
+    );
+  });
+
+  test(
+    'APP_ISOLATES=auto is sized for the VM flags of the server',
+    () async {
+      final checks = await inProject(
+        () => DoctorCommand(
+          appWith({
+            'DB_CONNECTION': 'pgsql',
+            'DB_HOST': '127.0.0.1',
+            'DB_PORT': '1',
+            'DB_POOL_SIZE': '5',
+            'APP_ISOLATES': 'auto',
+            'HASH_CONCURRENCY': '1',
+          }),
+          dartVmOptions: '--new_gen_semi_max_size=8',
+        ).diagnose(),
+      );
+      // (4 - 1) ~/ 2
+      expect(
+        notices(checks),
+        contains(
+          'Connection pool: 5 × 1 isolates = 5 per instance '
+          '(max_connections check skipped)',
+        ),
+      );
+    },
+    skip:
+        planServerSizing(
+              isolates: 'auto',
+              pool: null,
+              server: true,
+              hashing: 1,
+              processors: usableProcessors,
+              memory: usableMemory,
+              budget: isolateRunBudget(),
+            ).isolates ==
+            1
+        ? 'one isolate without the flags too'
+        : null,
+  );
+
+  AppFactory appWithConnection(
+    Map<String, String> env,
+    ConnectionConfig connection,
+  ) =>
+      () => Application.configure(basePath: root.path)
+          .withEnv({
+            'APP_ENV': 'local',
+            'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+            'APP_PORT': '0',
+            'DB_CONNECTION': 'main',
+            ...env,
+          })
+          .withDatabaseConnection('main', (env) => connection)
+          .create();
+
+  test('a pool the driver reads its own way is not counted', () async {
+    final checks = await inProject(
+      () => DoctorCommand(
+        appWithConnection(
+          const {},
+          ConnectionConfig(
+            driver: 'sqlite',
+            database: p.join(root.path, 'database.sqlite'),
+            options: const {'pool': false},
+          ),
+        ),
+      ).diagnose(),
+    );
+    expect(notices(checks), isNot(contains(startsWith('Connection pool'))));
+  });
+
+  test('a connection without a pool opens the driver\'s 10', () async {
+    final checks = await inProject(
+      () => DoctorCommand(
+        appWithConnection(
+          const {'DB_POOL_SIZE': '6', 'APP_ISOLATES': '3'},
+          const ConnectionConfig(
+            driver: 'pgsql',
+            host: '127.0.0.1',
+            port: 1,
+            database: 'x',
+            options: {'pool': null},
+          ),
+        ),
+      ).diagnose(),
+    );
+    expect(
+      notices(checks),
+      contains(
+        'Connection pool: 10 × 3 isolates = 30 per instance '
+        '(max_connections check skipped)',
+      ),
+    );
+  });
+
+  test(
+    'APP_ISOLATES=0 serves in the process: one isolate holds a pool',
+    () async {
+      final checks = await diagnose({
+        'DB_CONNECTION': 'pgsql',
+        'DB_HOST': '127.0.0.1',
+        'DB_PORT': '1',
+        'DB_POOL_SIZE': '5',
+        'APP_ISOLATES': '0',
+      });
+      expect(
+        notices(checks),
+        contains(
+          'Connection pool: 5 × 1 isolates = 5 per instance '
+          '(max_connections check skipped)',
+        ),
+      );
+    },
+  );
+
+  test('APP_PROCESSES=0 is one process', () async {
+    final checks = await diagnose({
+      'DB_CONNECTION': 'pgsql',
+      'DB_HOST': '127.0.0.1',
+      'DB_PORT': '1',
+      'DB_POOL_SIZE': '5',
+      'APP_ISOLATES': '3',
+      'APP_PROCESSES': '0',
+    });
+    expect(
+      notices(checks),
+      contains(
+        'Connection pool: 5 × 3 isolates = 15 per instance '
+        '(max_connections check skipped)',
+      ),
+    );
+  });
+
+  test('the pool formula counts the custom embedded workers', () async {
+    final checks = await diagnose({
+      'DB_CONNECTION': 'pgsql',
+      'DB_HOST': '127.0.0.1',
+      'DB_PORT': '1',
+      'DB_POOL_SIZE': '5',
+      'APP_ISOLATES': '3',
+      'SERVER_EMBED_WORKERS': 'probe',
+    });
+    expect(
+      notices(checks),
+      contains(
+        'Connection pool: 5 × (3 isolates + 1 embedded) = 20 per instance '
+        '(max_connections check skipped)',
+      ),
+    );
+  });
 
   test('the pool check covers MySQL and MariaDB too', () async {
     for (final driver in ['mysql', 'mariadb']) {
@@ -371,7 +572,7 @@ void main() {
       (c) => c.title == 'APP_ISOLATES=4 in one process',
     );
     expect(advice.status, CheckStatus.notice);
-    final half = Platform.numberOfProcessors ~/ 2;
+    final half = usableProcessors ~/ 2;
     expect(
       advice.detail,
       contains('try APP_PROCESSES=${half < 1 ? 1 : half} with APP_ISOLATES=2'),

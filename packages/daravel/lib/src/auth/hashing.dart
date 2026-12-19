@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show Platform;
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -15,6 +14,7 @@ import '../foundation/config_validator.dart';
 import 'bcrypt.dart';
 import '../foundation/env.dart';
 import '../foundation/exceptions.dart';
+import '../foundation/processors.dart';
 import '../http/http_exceptions.dart';
 import '../http/server_engine.dart';
 
@@ -188,7 +188,7 @@ final class HashConfig implements ConfigSection {
   final int embeddedIsolates;
 
   /// [concurrency], or [defaultConcurrency] for this process: its
-  /// processors, the number of isolates its VM runs at a time
+  /// processors ([usableProcessors]), the number of isolates its VM runs at a time
   /// ([isolateRunBudget]), [serverIsolates], [embeddedIsolates] and
   /// `Concurrency.maxWorkers`.
   int get effectiveConcurrency => effectiveConcurrencyFor();
@@ -200,7 +200,7 @@ final class HashConfig implements ConfigSection {
   int effectiveConcurrencyFor([List<String>? vmArguments]) =>
       concurrency ??
       defaultConcurrency(
-        processors: Platform.numberOfProcessors,
+        processors: usableProcessors,
         budget: isolateRunBudget(vmArguments),
         isolates: serverIsolates,
         concurrency: Concurrency.maxWorkers,
@@ -212,12 +212,18 @@ final class HashConfig implements ConfigSection {
   /// a time once the [isolates] that serve HTTP, the main isolate next to
   /// several of them, the [embedded] isolates and the [concurrency] workers
   /// of each HTTP isolate are counted, shared out between the HTTP
-  /// isolates; at most one per processor ([processors]) and at least 1.
+  /// isolates; at most each one's share of the [processors], but 2 for
+  /// each of several HTTP isolates when the share is less (never more than
+  /// the processors), and at least 1. The hashing isolates of one HTTP
+  /// isolate do not take another's logins, and connections do not spread
+  /// evenly between them, so with 1 each logins wait in one while
+  /// another's hashing isolate is idle: measured on 2 processors, two HTTP
+  /// isolates of 1 hashed 87% of what one HTTP isolate did, of 2 each 100%.
   ///
   /// With the default flags (a budget of 16) and four `Concurrency`
   /// workers (their default from four processors on), that is 11 for one
   /// HTTP isolate on eleven processors or more, 2 for each of two HTTP
-  /// isolates, and 1 for each of three or more. Within it, the count of
+  /// isolates on two or more, and 1 for each of three or more. Within it, the count of
   /// `isolateBudgetAdvice` stays within the budget, so the HTTP isolates
   /// and the main isolate keep running while every hashing isolate is
   /// busy. Only 1 for each of many HTTP isolates goes past it, and the
@@ -232,7 +238,10 @@ final class HashConfig implements ConfigSection {
     final serving = isolates < 1 ? 1 : isolates;
     final others =
         (serving > 1 ? 1 : 0) + serving * (1 + concurrency) + embedded;
-    return max(1, min(processors, (budget - others) ~/ serving));
+    final share = serving > 1
+        ? min(processors, max(2, processors ~/ serving))
+        : processors;
+    return max(1, min(share, (budget - others) ~/ serving));
   }
 
   /// What keeps [driver] (the configured one when null) from hashing with

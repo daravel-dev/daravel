@@ -30,7 +30,7 @@ final class ConnectionConfig {
   /// password (`DB_PASSWORD`), and `app:@` sets an empty one. A malformed
   /// URL throws a [FormatException] that quotes it only through
   /// [redactUrl].
-  ConnectionConfig withUrl(String url, {String basePath = '.'}) {
+  ConnectionConfig withUrl(String url, {String basePath = '.', int? pool}) {
     if (url.startsWith('sqlite:') || url.startsWith('sqlite3:')) {
       final file = ConnectionConfig.fromUrl(
         'sqlite:${url.substring(url.indexOf(':') + 1)}',
@@ -61,9 +61,19 @@ final class ConnectionConfig {
           ? password
           : _decode(user.sublist(1).join(':'), url),
       options: <String, Object?>{
+        // A connection that was SQLite (the default one, `sqlite`) has no
+        // pool: DB_POOL_SIZE is the one of the server the URL names.
+        if (pool != null &&
+            DatabaseConfig.pooledDrivers.contains(driver) &&
+            !options.containsKey('pool'))
+          'pool': pool,
         ...options,
         for (final MapEntry(:key, :value) in uri.queryParameters.entries)
-          key: _native(value),
+          // Kept as text for a driver with a pool when it is not a
+          // number, to be refused rather than read as none (`pool=null`).
+          key: key == 'pool' && DatabaseConfig.pooledDrivers.contains(driver)
+              ? int.tryParse(value) ?? value
+              : _native(value),
       },
     );
   }
@@ -154,7 +164,10 @@ final class ConnectionConfig {
           ? _decode(user.sublist(1).join(':'), url)
           : null,
       options: <String, Object?>{
-        'pool': int.tryParse(query['pool'] ?? '') ?? 10,
+        // Kept as text when it is not a number: the driver refuses it.
+        'pool': query.containsKey('pool')
+            ? int.tryParse(query['pool']!) ?? query['pool']
+            : 10,
         'sslmode': query['sslmode'] ?? 'disable',
         // The CA, and a client certificate with its key (PEM paths).
         'sslrootcert': ?query['sslrootcert'],
@@ -221,6 +234,18 @@ final class DatabaseConfig implements ConfigSection {
     }
     final db = config.section<DatabaseConfig>();
     final connection = db.connections[db.defaultConnection];
+    // The drivers whose pool Daravel reads; another driver's factory reads
+    // its own options its own way.
+    if (connection != null && pooledDrivers.contains(connection.driver)) {
+      try {
+        poolSizeOption(
+          connection.options['pool'],
+          connection: db.defaultConnection,
+        );
+      } on ConfigException catch (error) {
+        return [ConfigIssue(ConfigIssueLevel.error, error.message)];
+      }
+    }
     if (connection == null) {
       return [
         ConfigIssue(
@@ -251,6 +276,41 @@ final class DatabaseConfig implements ConfigSection {
       }
     }
     return const [];
+  }
+
+  /// The drivers that read the `pool` option ([poolSizeOption]).
+  static const Set<String> pooledDrivers = {
+    ...postgresDrivers,
+    'mysql',
+    'mariadb',
+  };
+
+  /// The driver names of PostgreSQL.
+  static const Set<String> postgresDrivers = {
+    'pgsql',
+    'postgres',
+    'postgresql',
+  };
+
+  /// The `pool` option of a PostgreSQL, MySQL or MariaDB connection
+  /// (`DB_POOL_SIZE`, or `pool` in `DB_URL`): the connections its pool
+  /// opens, a whole number of at least 1; null when it is not set, so the
+  /// driver's default (10) applies. Anything else, 0 and text included, is
+  /// a [ConfigException] naming [connection] and the value: [check] reports
+  /// it at boot for the default connection, and the driver throws it when
+  /// it is made for any other.
+  static int? poolSizeOption(Object? value, {required String connection}) {
+    if (value == null) {
+      return null;
+    }
+    if (value is int && value >= 1) {
+      return value;
+    }
+    throw ConfigException(
+      'The pool of the $connection connection (DB_POOL_SIZE, or pool in '
+      'DB_URL) must be a whole number of 1 or more, or DB_POOL_SIZE=auto; '
+      'got "$value".',
+    );
   }
 
   /// The `statement_cache_size` option of a MySQL or MariaDB connection
@@ -379,7 +439,11 @@ final class DatabaseConfig implements ConfigSection {
           ? connections
           : {
               for (final MapEntry(:key, :value) in connections.entries)
-                key: value.withUrl(url, basePath: basePath),
+                key: value.withUrl(
+                  url,
+                  basePath: basePath,
+                  pool: env.integer('DB_POOL_SIZE', 10),
+                ),
             },
     );
   }
