@@ -526,9 +526,11 @@ listed types, where Laravel reads the distinct types from the table.
   and `restore()`, which saves through `save()`, writes them then.
   `model.keyForSaveQuery` is that key, for code that cleans up after a
   delete: the permission, media library and activity log packages name
-  the row by it when they clean up after its delete or log it,
+  the row by it when they clean up after its delete or log it, Scout's
+  `makeSearchable()` writes the embedding to that row,
   `daravel_test`'s model assertions (`assertModelExists`,
-  `assertModelMissing`, `assertSoftDeleted`) check it, and `model:sync`
+  `assertModelMissing`, `assertSoftDeleted`, `assertNotSoftDeleted`)
+  check it, and `model:sync`
   writes no accessor of that name. Relations and queries about the model
   (`media()`, `activities()`, a `hasMany`) read by the key it holds, as in
   Laravel.

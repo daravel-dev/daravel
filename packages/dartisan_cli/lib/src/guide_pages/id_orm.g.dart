@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/orm.md`.
-const String pageIdOrm = r'''<!-- source: orm.md sha256:439c7fe88bf9 -->
+const String pageIdOrm = r'''<!-- source: orm.md sha256:6b982e62cd84 -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -553,8 +553,9 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   tersebut, untuk kode yang membersihkan data sesudah delete: paket
   permission, media library, dan activity log memakainya untuk menyebut
   barisnya saat membersihkan data sesudah delete-nya atau mencatatnya,
-  assertion model di `daravel_test` (`assertModelExists`,
-  `assertModelMissing`, `assertSoftDeleted`) memeriksanya, dan
+  `makeSearchable()` Scout menulis embedding ke baris itu, assertion
+  model di `daravel_test` (`assertModelExists`, `assertModelMissing`,
+  `assertSoftDeleted`, `assertNotSoftDeleted`) memeriksanya, dan
   `model:sync` tidak menulis accessor dengan nama itu. Relasi dan query
   tentang model (`media()`, `activities()`, `hasMany`) membaca dengan key
   yang dipegangnya sekarang, seperti di Laravel.

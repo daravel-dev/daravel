@@ -478,6 +478,12 @@ void main() {
       await odd.save();
       forgetLoadedMedia(post, {four.id});
       expect(loadedMedia(post), [odd]);
+      // Adding a media beside it keeps it too, and is not refused.
+      final five = await post
+          .addMediaFromBytes(jpeg(20, 20), fileName: 'five.jpg')
+          .toMediaCollection();
+      expect(loadedMedia(post), [odd, five]);
+      await five.delete();
       post.setRelation('media', ModelCollection<Media>(held));
       expect(four.id, three.id + 1);
       expect((await post.getMedia()).length, 2);

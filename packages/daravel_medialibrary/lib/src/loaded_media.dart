@@ -39,7 +39,8 @@ void rememberLoadedMedia(Model owner, Media media) {
       mediaRelationName,
       ModelCollection<Media>([
         for (final item in loaded)
-          if (savedMediaId(item) != savedMediaId(media)) item,
+          // One saved with an id that is no whole number is not this row.
+          if (_wholeId(item.keyForSaveQuery) != savedMediaId(media)) item,
         media,
       ]),
     );
