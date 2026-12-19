@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/dartisan.md`.
 const String pageIdDartisan =
-    r'''<!-- source: dartisan.md sha256:c696bce3cb56 -->
+    r'''<!-- source: dartisan.md sha256:fa1951572edd -->
 # dartisan
 
 `dartisan` adalah `artisan`-nya Daravel. Pasang sekali, lalu pakai di proyek
@@ -65,18 +65,23 @@ database dan Redis (`db:install`, `redis:install`).
 
 `dartisan upgrade` memindahkan proyek ke rilis terbaru di pub.dev: semua
 paket Daravel di `pubspec.yaml` (`daravel`, `dartisan_cli`, `daravel_test`,
-`daravel_lints`, dan paket driver) di-set ke `^<versi>`, lalu
+`daravel_lints`, dan paket driver) dipindahkan ke versi itu, lalu
 `dart pub upgrade` dijalankan, dan versi yang sama dari `dartisan` global
-diaktifkan. Paket dari git atau path, serta `dependency_overrides`, tidak
-diubah.
+diaktifkan. Caret atau rentang menjadi `^<versi>`; paket yang di-pin ke
+versi eksak (`daravel: 1.28.2`) tetap di-pin, ke `<versi>`, sehingga
+proyek yang tidak menyimpan `pubspec.lock` di git men-deploy versi yang
+sudah diuji. Paket dari git atau path, serta constraint yang dibagi lewat
+alias YAML atau ditulis sebagai block scalar, tidak diubah dan disebut
+namanya; paket tanpa constraint dan `dependency_overrides` tidak diubah.
 
 Sebuah rilis sampai di pub.dev paket demi paket. Sebelum menulis apa pun,
 `upgrade` menanyakan ke pub.dev setiap paket yang akan dipindahkannya (dan
 `dartisan_cli`, kecuali dengan `--no-global`) pada versi target; bila ada
 yang belum tersedia, paket itu disebut dan tidak ada yang diubah, jadi coba
-lagi sebentar kemudian (atau ambil inti saja dengan
-`dart pub upgrade daravel`). Bila `dart pub upgrade` gagal, `pubspec.yaml`
-dan `pubspec.lock` dikembalikan seperti semula.
+lagi sebentar kemudian (atau ambil yang sudah ada di pub.dev, dalam batas
+constraint proyek, dengan `dart pub upgrade daravel`). Bila
+`dart pub upgrade` gagal, `pubspec.yaml` dan `pubspec.lock` dikembalikan
+seperti semula.
 
 ```bash
 dartisan upgrade --check        # versi terpasang dan terbaru, tidak ada yang berubah
@@ -232,6 +237,23 @@ mendaftarkan server secara manual:
 ```bash
 claude mcp add daravel -- dart run bin/dartisan.dart mcp:serve
 ```
+
+Di Windows, `dart run` mengompilasi CLI setiap kali dimulai, yang bisa
+memakan beberapa menit di proyek yang lebih besar, lebih lama dari waktu
+tunggu client MCP. Bangun CLI sekali dan daftarkan binernya untuk mesin
+ini saja, agar tidak masuk ke `.mcp.json` yang dipakai bersama:
+
+```bash
+dart build cli -t bin/dartisan.dart -o build/mcp
+claude mcp add daravel --scope local -- "<project>/build/mcp/bundle/bin/dartisan.exe" mcp:serve
+```
+
+Biner melaporkan route dan model yang ada saat biner tersebut di-build:
+build ulang setelah dependency, route, atau model berubah. `dart build cli`
+menghapus folder keluarannya lebih dulu. Windows menolaknya selama client
+masih menjalankan biner itu. Jadi hentikan client-nya dulu, atau build ke
+folder baru dan daftarkan biner di folder itu. Pendaftaran lokal dengan
+nama yang sama dihapus lebih dulu: `claude mcp remove daravel --scope local`.
 
 Entri `.mcp.json`, yang juga dibaca client MCP lain:
 

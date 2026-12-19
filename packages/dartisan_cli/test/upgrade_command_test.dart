@@ -38,7 +38,7 @@ void main() {
       expect(result.updated, ['daravel', 'daravel_mysql', 'daravel_test']);
       expect(result.local, ['daravel_lints']);
       expect(result.pubspec, contains('  daravel: ^1.9.0\n'));
-      expect(result.pubspec, contains('    version: ^1.9.0\n'));
+      expect(result.pubspec, contains('    version: "^1.9.0"\n'));
       expect(result.pubspec, contains('  daravel_test: ^1.9.0\n'));
       expect(result.pubspec, contains('  http: ^1.2.0\n'));
       expect(result.pubspec, contains('  test: ^1.25.0\n'));
@@ -90,18 +90,18 @@ void main() {
       expect(result.pubspec, contains('x-pin: &pin 1.28.0\n'));
       expect(
         result.pubspec,
-        contains("  'daravel': ^1.29.0 # pinned for the demo\n"),
+        contains("  'daravel': 1.29.0 # pinned for the demo\n"),
       );
       expect(
         result.pubspec,
-        contains('  daravel_mysql: {"version": ^1.29.0}\n'),
+        contains('  daravel_mysql: {"version": "1.29.0"}\n'),
       );
       expect(
         result.pubspec,
         contains('  daravel_redis: { "path": ../redis, version: 1.28.0 }\n'),
       );
       expect(result.pubspec, contains('  daravel_pulse: {version: 1.28.0,\n'));
-      expect(result.pubspec, contains('    version: ^1.29.0}\n'));
+      expect(result.pubspec, contains('    version: 1.29.0}\n'));
       expect(result.pubspec, contains('  daravel_session: *session\n'));
       expect(
         result.pubspec,
@@ -110,10 +110,59 @@ void main() {
       expect(
         result.pubspec,
         contains(
-          '  daravel_scout: {version: ^1.29.0} # local: {path: ../scout}\n',
+          '  daravel_scout: {version: 1.29.0} # local: {path: ../scout}\n',
         ),
       );
-      expect(result.pubspec, endsWith('  daravel_s3: ^1.29.0\n'));
+      expect(result.pubspec, endsWith('  daravel_s3: "^1.29.0"\n'));
+    });
+
+    test('keeps the kind of constraint: an exact pin stays exact (#829)', () {
+      const pubspec =
+          'name: app\n'
+          'dependencies:\n'
+          '  daravel: 1.28.1\n'
+          '  daravel_mysql: ^1.28.0\n'
+          '  daravel_redis: "1.28.0"\n'
+          "  daravel_pulse: '^1.28.0'\n"
+          '  daravel_excel: {version: 1.28.0}\n'
+          '  daravel_scout: ">=1.28.0 <2.0.0"\n'
+          '  daravel_s3: any\n'
+          '  daravel_lints: ">=1.28.2 <=1.28.2"\n'
+          '  daravel_session: "1.28.2"#pin\n'
+          '  daravel_horizon: ^9223372036854775807.0.0\n'
+          'dev_dependencies:\n'
+          '  daravel_test: 1.29.0-rc.3\n';
+      final result = rewriteConstraints(pubspec, '1.29.0');
+      expect(
+        result.pubspec,
+        'name: app\n'
+        'dependencies:\n'
+        '  daravel: 1.29.0\n'
+        '  daravel_mysql: ^1.29.0\n'
+        '  daravel_redis: "1.29.0"\n'
+        "  daravel_pulse: '^1.29.0'\n"
+        '  daravel_excel: {version: 1.29.0}\n'
+        '  daravel_scout: "^1.29.0"\n'
+        '  daravel_s3: ^1.29.0\n'
+        '  daravel_lints: "1.29.0"\n'
+        '  daravel_session: "1.29.0"#pin\n'
+        '  daravel_horizon: ^1.29.0\n'
+        'dev_dependencies:\n'
+        '  daravel_test: 1.29.0\n',
+      );
+      expect(result.updated, [
+        'daravel',
+        'daravel_mysql',
+        'daravel_redis',
+        'daravel_pulse',
+        'daravel_excel',
+        'daravel_scout',
+        'daravel_s3',
+        'daravel_lints',
+        'daravel_session',
+        'daravel_horizon',
+        'daravel_test',
+      ]);
     });
 
     test('keeps the line endings of the file', () {
@@ -165,7 +214,7 @@ void main() {
         result.pubspec,
         pubspec.replaceFirst(
           '  daravel_test: 1.28.0',
-          '  daravel_test: ^1.29.0',
+          '  daravel_test: 1.29.0',
         ),
       );
     });
@@ -224,7 +273,7 @@ void main() {
         'daravel_horizon',
         'daravel_reverb_client',
       ]);
-      expect(result.pubspec, contains('  daravel_session: ^1.29.0\n'));
+      expect(result.pubspec, contains('  daravel_session: 1.29.0\n'));
       expect(result.pubspec, contains('  daravel_reverb_client: ^1.29.0\n'));
     });
 
@@ -254,9 +303,7 @@ void main() {
       );
       expect(
         result.pubspec,
-        contains(
-          '  daravel_mcp: {version: ^1.29.0, hosted: https://pub.dev}\n',
-        ),
+        contains('  daravel_mcp: {version: 1.29.0, hosted: https://pub.dev}\n'),
       );
       expect(
         result.pubspec,
@@ -417,6 +464,83 @@ packages:
         expect(p.canonicalize(calls.first.$2!), p.canonicalize(project.path));
       },
     );
+
+    test('says which packages stay pinned, each name once (#829)', () async {
+      File(p.join(project.path, 'pubspec.yaml')).writeAsStringSync(
+        'name: app\n'
+        'dependencies:\n'
+        '  daravel: 1.7.0\n'
+        '  daravel_mysql: ^1.7.0\n'
+        'dev_dependencies:\n'
+        '  daravel: 1.7.0\n'
+        '  daravel_mysql: 1.7.0\n'
+        '  daravel_test: ^1.7.0\n',
+      );
+      expect(await run(['upgrade', '--no-get', '--no-global']), 0);
+      expect(
+        File(p.join(project.path, 'pubspec.yaml')).readAsStringSync(),
+        'name: app\n'
+        'dependencies:\n'
+        '  daravel: 1.9.0\n'
+        '  daravel_mysql: ^1.9.0\n'
+        'dev_dependencies:\n'
+        '  daravel: 1.9.0\n'
+        '  daravel_mysql: 1.9.0\n'
+        '  daravel_test: ^1.9.0\n',
+      );
+      final lines = out.toString().split('\n');
+      expect(
+        lines,
+        contains('pubspec.yaml: daravel_mysql, daravel_test → ^1.9.0'),
+      );
+      expect(
+        lines,
+        contains(
+          'pubspec.yaml: daravel, daravel_mysql → 1.9.0 '
+          '(pinned exactly, as before)',
+        ),
+      );
+    });
+
+    test(
+      'a pinned daravel: nothing changes when the target is missing',
+      () async {
+        File(p.join(project.path, 'pubspec.yaml'))
+            .writeAsStringSync('name: app\ndependencies:\n  daravel: 1.7.0\n');
+        onPubDev = {};
+        final err = StringBuffer();
+        final code = await IOOverrides.runZoned(
+          () => run(['upgrade', '--no-global']),
+          stderr: () => _Capture(err),
+        );
+        expect(code, 1);
+        expect(
+          err.toString(),
+          contains('Not on pub.dev at 1.9.0 yet: daravel.'),
+        );
+        expect(
+          File(p.join(project.path, 'pubspec.yaml')).readAsStringSync(),
+          'name: app\ndependencies:\n  daravel: 1.7.0\n',
+        );
+      },
+    );
+
+    test('the dart pub upgrade daravel hint names the constraints', () async {
+      onPubDev = {};
+      final err = StringBuffer();
+      final code = await IOOverrides.runZoned(
+        () => run(['upgrade', '--no-global']),
+        stderr: () => _Capture(err),
+      );
+      expect(code, 1);
+      expect(
+        err.toString(),
+        contains(
+          '`dart pub upgrade daravel` takes what is there now, within the '
+          "project's constraints.",
+        ),
+      );
+    });
 
     test('--to, --no-get and --no-global', () async {
       expect(

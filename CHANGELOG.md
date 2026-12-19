@@ -21,6 +21,18 @@ match Laravel more closely.
 
 ### Fixed
 
+## 1.29.1
+
+A patch: fixes only, and no new public name. Upgrade an application whose service providers start a timer or a stream subscription while the server boots it (`dartisan serve`, `bin/server`, `Application.serve` or `serveWith`): an uncaught error from one ended the worker isolate that served, or the server itself with a single isolate, with its requests in flight, and under a supervisor (`APP_ISOLATES` above 1, `APP_PROCESSES`) counted against the crash limit; it is now logged and counted in `http_server_uncaught_errors_total`, and the worker goes on serving. An error while boot still runs still fails the start, and an application that calls `boot()` itself before `serve()` keeps its own boot as before. `dartisan upgrade` now keeps an exact pin exact (`daravel: 1.28.2` becomes `daravel: 1.29.1`, not `^1.29.1`); every earlier `dartisan upgrade` wrote a caret, so check `pubspec.yaml` of a project that pins exactly and was upgraded with it. The deployment guide says which queues the embedded queue worker takes, and the dartisan guide how to serve `mcp:serve` on Windows without the slow start of `dart run`.
+
+### Fixed
+
+- Deployment guide: the embedded queue worker runs one job at a time from the queues `SERVER_EMBED_QUEUES` lists, first queue first (`QUEUE_DEFAULT` alone when it is not set), and on the database and Redis queues a job sent to another queue waits without a warning; embedded Horizon with plans that name those queues and run more than one worker, or `queue:work` processes, run several jobs at once (#453, #493).
+- dartisan guide: on Windows, register a CLI built once with `dart build cli` for `mcp:serve`, since `dart run` can take longer to start than MCP clients wait (#455).
+- `dartisan upgrade` keeps an exact pin exact: a constraint that pub reads as one version (`daravel: 1.28.2`, also `>=1.28.2 <=1.28.2`) becomes `daravel: 1.29.0`, not `^1.29.0`, so a project that keeps `pubspec.lock` out of git still deploys the version it tested; a caret or a range still becomes `^<version>`, the output names the pinned packages apart, and what it cannot change (git, a path, an alias, a block scalar) is still left as it is and named (#829).
+- `dartisan upgrade` writes a quoted constraint back inside its quotes, so text right after the closing quote (`"1.28.2"#pin`) no longer becomes part of the version.
+- An uncaught error of a timer or stream subscription that a service provider started at boot no longer ends the worker that serves (an isolate of `APP_ISOLATES`, a process of `APP_PROCESSES`, or the single one): it is logged and counted in `http_server_uncaught_errors_total` as the server's own uncaught errors are, and the worker goes on serving. One while boot still runs still fails the start, and an `OutOfMemoryError` or a `StackOverflowError` still ends the worker (#443).
+
 ## 1.29.0
 
 These are the changes since `1.29.0-rc.4`. The notes of 1.29.0 are these together with those of its four release candidates, below (`1.29.0-rc.4`, `1.29.0-rc.3`, `1.29.0-rc.2` and `1.29.0-rc.1`). To upgrade, name `^1.29.0` in `pubspec.yaml` for `daravel` and for every other Daravel package the application uses, or run `dartisan self-update` and then `dartisan upgrade` in the project. 1.29 requires Dart 3.14 or later, as 1.28 does.
