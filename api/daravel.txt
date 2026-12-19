@@ -683,6 +683,7 @@ ctor EmbeddedWorkers.new(commandRunner:) optional Future<int> Function(String, L
 ctor EmbeddedWorkers.new(coordinator:) optional SendPort?
 ctor EmbeddedWorkers.new(crashDelay:) optional Duration Function(int) = defaultCrashDelay
 ctor EmbeddedWorkers.new(custom:) optional List<String> = const <String>[]
+ctor EmbeddedWorkers.new(environment:) optional Map<String, String> = const <String, String>{}
 ctor EmbeddedWorkers.new(logger:) required Logger
 ctor EmbeddedWorkers.new(roles:) required List<EmbeddedRole>
 ctor EmptyBody.new const generative
@@ -2137,6 +2138,20 @@ ctor ServerEngine.new(onWaiting:) optional void Function(int)?
 ctor ServerEngine.new(onWriteFailure:) optional void Function()?
 ctor ServerEngine.new(prepare:) optional FutureOr<void> Function(Request)?
 ctor ServerEngine.new(webSocketCloseGrace:) optional Duration?
+ctor ServerSizing.new const generative
+ctor ServerSizing.new(embedded:) optional int = 0
+ctor ServerSizing.new(heldBy:) optional SizingLimit?
+ctor ServerSizing.new(isolates:) optional int?
+ctor ServerSizing.new(memory:) optional int?
+ctor ServerSizing.new(owners:) optional int = 1
+ctor ServerSizing.new(pool:) optional int?
+ctor ServerSizing.new(poolSized:) optional bool = false
+ctor ServerSizing.new(processes:) optional int = 1
+ctor ServerSizing.new(processors:) optional int = 1
+ctor ServerSizing.new(server:) optional bool = false
+ctor ServerSizing.new(serving:) optional int = 1
+ctor ServerSizing.new(sqlite:) optional bool = false
+ctor ServerSizing.new(value:) optional String = ''
 ctor ServiceProvider.new const generative
 ctor ServiceUnavailableHttpException.new const generative
 ctor ServiceUnavailableHttpException.new(0) optional String = 'Service Unavailable'
@@ -2282,6 +2297,7 @@ ctor Supervisor.new generative
 ctor Supervisor.new(0) required Application Function()
 ctor Supervisor.new(1) required ServeOptions
 ctor Supervisor.new(coordinator:) optional Coordinator?
+ctor Supervisor.new(environment:) optional Map<String, String> = const <String, String>{}
 ctor Supervisor.new(logger:) optional Logger?
 ctor Supervisor.new(maxCrashesPerMinute:) optional int = 5
 ctor Supervisor.new(onStopping:) optional void Function()?
@@ -3272,6 +3288,7 @@ lib daravel.dart SendQueuedNotification
 lib daravel.dart SentMessage
 lib daravel.dart ServeOptions
 lib daravel.dart ServerEngine
+lib daravel.dart ServerSizing
 lib daravel.dart ServiceProvider
 lib daravel.dart ServiceUnavailableHttpException
 lib daravel.dart SessionStore
@@ -3288,6 +3305,7 @@ lib daravel.dart ShouldQueue
 lib daravel.dart SimplePaginator
 lib daravel.dart SingleAppProvider
 lib daravel.dart SizeRule
+lib daravel.dart SizingLimit
 lib daravel.dart SkippedFailedJob
 lib daravel.dart SlowClients
 lib daravel.dart SmtpException
@@ -3409,6 +3427,8 @@ lib daravel.dart abortIf
 lib daravel.dart abortUnless
 lib daravel.dart applyWalFrames
 lib daravel.dart asset
+lib daravel.dart autoIsolateCeiling
+lib daravel.dart autoIsolateMemory
 lib daravel.dart bearerTokenOf
 lib daravel.dart blank
 lib daravel.dart buildInput
@@ -3483,6 +3503,7 @@ lib daravel.dart phpRawUrlEncode
 lib daravel.dart phpSerialize
 lib daravel.dart phpSerializeMaxDepth
 lib daravel.dart phpUnserialize
+lib daravel.dart planServerSizing
 lib daravel.dart readWalFrames
 lib daravel.dart reasonPhrases
 lib daravel.dart redactUrlPassword
@@ -3510,6 +3531,8 @@ lib daravel.dart trans
 lib daravel.dart transChoice
 lib daravel.dart translationLine
 lib daravel.dart urlWindow
+lib daravel.dart usableMemory
+lib daravel.dart usableProcessors
 lib daravel.dart value
 lib daravel.dart vmOptions
 lib daravel.dart walChecksum
@@ -3745,11 +3768,15 @@ lib foundation.dart Schema
 lib foundation.dart Scope
 lib foundation.dart ScopeDisposeException
 lib foundation.dart ScopeRequiredException
+lib foundation.dart ServerSizing
 lib foundation.dart ServiceProvider
 lib foundation.dart SharedResult
+lib foundation.dart SizingLimit
 lib foundation.dart TranslationLines
 lib foundation.dart TypedId
 lib foundation.dart Xxh128
+lib foundation.dart autoIsolateCeiling
+lib foundation.dart autoIsolateMemory
 lib foundation.dart currentLaravelCompat
 lib foundation.dart currentLocale
 lib foundation.dart daravelVersion
@@ -3765,12 +3792,15 @@ lib foundation.dart phpRawUrlEncode
 lib foundation.dart phpSerialize
 lib foundation.dart phpSerializeMaxDepth
 lib foundation.dart phpUnserialize
+lib foundation.dart planServerSizing
 lib foundation.dart redactUrlPassword
 lib foundation.dart runDetached
 lib foundation.dart runDetachedAsync
 lib foundation.dart setApplicationLocale
 lib foundation.dart setCurrentLocale
 lib foundation.dart translationLine
+lib foundation.dart usableMemory
+lib foundation.dart usableProcessors
 lib html.dart Element
 lib html.dart Fragment
 lib html.dart HtmlDocument
@@ -4259,6 +4289,7 @@ member Application.configure static method -> ApplicationBuilder
 member Application.configure(basePath:) optional String?
 member Application.container field final Container
 member Application.coordinator field var CoordinatorChannel?
+member Application.describeServerSizing method -> String?
 member Application.drainSignal field final DrainSignal
 member Application.draining getter -> bool
 member Application.embeddedWorkerNames getter -> Iterable<String>
@@ -4272,6 +4303,8 @@ member Application.handle(prepare:) optional FutureOr<void> Function()?
 member Application.healthChecker getter -> HealthChecker
 member Application.healthPath getter -> String?
 member Application.inspecting getter -> bool
+member Application.isolateLocalState method -> List<({String advice, String setting})>
+member Application.isolateLocalState(0) required int
 member Application.kernel field late final HttpKernel
 member Application.logger field late final Logger
 member Application.maintenanceMode getter -> MaintenanceModeDriver
@@ -4311,8 +4344,11 @@ member Application.serveWith(maxInFlight:) optional int?
 member Application.serveWith(maxQueueDelay:) optional Duration?
 member Application.serveWith(port:) optional int?
 member Application.serveWith(processes:) optional int?
+member Application.serverSizing getter -> ServerSizing?
 member Application.servesBroadcastingOnly getter -> bool
 member Application.shutdown method -> Future<void>
+member Application.sizeForServing method -> void
+member Application.sizeForServing(vmArguments:) optional List<String>?
 member Application.supervised getter -> bool
 member ApplicationBuilder.basePath field final String
 member ApplicationBuilder.create method -> Application
@@ -5759,6 +5795,7 @@ member ConnectionConfig.username field final String?
 member ConnectionConfig.withUrl method -> ConnectionConfig
 member ConnectionConfig.withUrl(0) required String
 member ConnectionConfig.withUrl(basePath:) optional String = '.'
+member ConnectionConfig.withUrl(pool:) optional int?
 member ConnectionException.isTimeout field final bool
 member ConnectionWaits.begin abstract method -> void Function({required bool connected})
 member ConnectionWaits.begin(0) required Object
@@ -6385,6 +6422,11 @@ member DatabaseConfig.check(1) required ConfigRepository
 member DatabaseConfig.connections field final Map<String, ConnectionConfig>
 member DatabaseConfig.defaultConnection field final String
 member DatabaseConfig.key getter -> String
+member DatabaseConfig.poolSizeOption static method -> int?
+member DatabaseConfig.poolSizeOption(0) required Object?
+member DatabaseConfig.poolSizeOption(connection:) required String
+member DatabaseConfig.pooledDrivers field static const Set<String>
+member DatabaseConfig.postgresDrivers field static const Set<String>
 member DatabaseConfig.sharesSqliteFile method -> bool
 member DatabaseConfig.sharesSqliteFile(0) required int
 member DatabaseConfig.statementCacheSizeOption static method -> int?
@@ -6911,6 +6953,7 @@ member EmbeddedWorkers.crashDelay field final Duration Function(int)
 member EmbeddedWorkers.custom field final List<String>
 member EmbeddedWorkers.defaultCrashDelay static method -> Duration
 member EmbeddedWorkers.defaultCrashDelay(0) required int
+member EmbeddedWorkers.environment field final Map<String, String>
 member EmbeddedWorkers.factory field final Application Function()
 member EmbeddedWorkers.logger field final Logger
 member EmbeddedWorkers.maxCrashesPerMinute field static const int
@@ -6998,6 +7041,8 @@ member Env.load(includePlatform:) optional bool = true
 member Env.load(overrides:) optional Map<String, String> = const {}
 member Env.maybeString method -> String?
 member Env.maybeString(0) required String
+member Env.overriddenBy method -> Env
+member Env.overriddenBy(0) required Map<String, String>
 member Env.parse static method -> Map<String, String>
 member Env.parse(0) required String
 member Env.parse(context:) optional Map<String, String> = const {}
@@ -13943,6 +13988,23 @@ member ServerEngine.unreadBodyDrainTimeout field static const Duration
 member ServerEngine.waitingRequests getter -> int
 member ServerEngine.writeFailureTextLength field static const int
 member ServerEngine.writeFailures getter -> int
+member ServerSizing.connections getter -> int?
+member ServerSizing.describe method -> String?
+member ServerSizing.describe(defaultPool:) optional int?
+member ServerSizing.embedded field final int
+member ServerSizing.environment getter -> Map<String, String>
+member ServerSizing.heldBy field final SizingLimit?
+member ServerSizing.isolates field final int?
+member ServerSizing.memory field final int?
+member ServerSizing.owners field final int
+member ServerSizing.pool field final int?
+member ServerSizing.poolSized field final bool
+member ServerSizing.processes field final int
+member ServerSizing.processors field final int
+member ServerSizing.server field final bool
+member ServerSizing.serving field final int
+member ServerSizing.sqlite field final bool
+member ServerSizing.value field final String
 member ServiceProvider.boot method -> FutureOr<void>
 member ServiceProvider.boot(0) required Container
 member ServiceProvider.register method -> FutureOr<void>
@@ -14062,6 +14124,11 @@ member SizeRule.parameters getter -> Map<String, Object?>
 member SizeRule.passes method -> String?
 member SizeRule.passes(0) required ValidationContext
 member SizeRule.size field final num
+member SizingLimit.maximum value
+member SizingLimit.memory value
+member SizingLimit.processors value
+member SizingLimit.sqlite value
+member SizingLimit.vm value
 member SlowClients.count method -> int
 member SlowClients.count(0) required String
 member SlowClients.onSlowClient field final void Function(String)?
@@ -14452,6 +14519,7 @@ member SubSelect.exists field final bool
 member SubSelect.query field final QueryAst
 member Supervisor.coordinator field final Coordinator
 member Supervisor.done getter -> Future<void>
+member Supervisor.environment field final Map<String, String>
 member Supervisor.exitCode getter -> int
 member Supervisor.factory field final Application Function()
 member Supervisor.logger field final Logger
@@ -15117,6 +15185,8 @@ top article(classes:) optional String?
 top article(id:) optional String?
 top asset function -> String
 top asset(0) required String
+top autoIsolateCeiling const int
+top autoIsolateMemory const int
 top bearerTokenOf function -> String?
 top bearerTokenOf(0) required Request
 top blank function -> bool
@@ -15429,6 +15499,18 @@ top phpSerialize(0) required Object?
 top phpSerializeMaxDepth const int
 top phpUnserialize function -> Object?
 top phpUnserialize(0) required String
+top planServerSizing function -> ServerSizing
+top planServerSizing(budget:) required int
+top planServerSizing(embedded:) optional int = 0
+top planServerSizing(hashing:) optional int = 1
+top planServerSizing(isolates:) required String?
+top planServerSizing(memory:) optional int?
+top planServerSizing(pool:) required String?
+top planServerSizing(processes:) optional int = 1
+top planServerSizing(processors:) required int
+top planServerSizing(server:) required bool
+top planServerSizing(sqlite:) optional bool = false
+top planServerSizing(urlPool:) optional bool = false
 top pre function -> Element
 top pre(0) required List<Object?>
 top pre(attributes:) optional Map<String, Object?> = const {}
@@ -15600,6 +15682,8 @@ top urlWindow function -> List<int?>
 top urlWindow(0) required int
 top urlWindow(1) required int
 top urlWindow(2) optional int = 3
+top usableMemory final int?
+top usableProcessors final int
 top value function <T> -> T
 top value(0) required T Function()
 top vmOptions function -> List<String>
@@ -16300,6 +16384,7 @@ type SendQueuedNotification final class extends Job
 type SentMessage final class
 type ServeOptions final class
 type ServerEngine final class
+type ServerSizing final class
 type ServiceProvider abstract class
 type ServiceUnavailableHttpException final class extends HttpException
 type SessionStore abstract interface class
@@ -16316,6 +16401,7 @@ type ShouldQueue abstract mixin class
 type SimplePaginator <T> final class implements JsonSerializable, Responsable
 type SingleAppProvider final class implements BroadcastAppProvider
 type SizeRule final class extends Rule
+type SizingLimit enum
 type SkippedFailedJob typedef ({Object id, String reason, String uuid})
 type SlowClients final class
 type SmtpException final class implements Exception
