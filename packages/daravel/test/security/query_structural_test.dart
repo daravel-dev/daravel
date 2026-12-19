@@ -62,6 +62,9 @@ void main() {
     'whereExists': (b) => first().whereExists(db.table('teams'), boolean: b),
     'whereRaw': (b) => first().whereRaw('id = ?', [1], b),
     'whereLike': (b) => first().whereLike('name', 'a%', boolean: b),
+    'whereLike (case-sensitive)': (b) =>
+        first().whereLike('name', 'a%', caseSensitive: true, boolean: b),
+    'whereNotLike': (b) => first().whereNotLike('name', 'a%', boolean: b),
     'having': (b) =>
         users().groupBy(['id']).having('id', '>', 0).having('id', '=', 1, b),
     'JoinBuilder.on': (b) => users().join(
@@ -205,6 +208,17 @@ void main() {
       final column = QueryAst('users')
         ..wheres.add(const ColumnWhere('id', 'OR 1=1', 'team_id'));
       expect(() => grammar.compileSelect(column), throwsArgumentError);
+      // The case-sensitive LIKE operators are written as the fixed tokens
+      // they are, and nothing longer passes as one of them.
+      final glob = QueryAst('users')
+        ..wheres.add(const BasicWhere('name', 'not glob', 'a*'));
+      expect(
+        grammar.compileSelect(glob).sql,
+        'SELECT * FROM "users" WHERE "name" NOT GLOB ?',
+      );
+      final longer = QueryAst('users')
+        ..wheres.add(const BasicWhere('name', 'GLOB ? OR 1=1 --', 'a*'));
+      expect(() => grammar.compileSelect(longer), throwsArgumentError);
     });
 
     test('a having boolean and operator', () {

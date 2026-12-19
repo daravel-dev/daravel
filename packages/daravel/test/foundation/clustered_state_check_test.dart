@@ -1,0 +1,485 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:daravel/daravel.dart';
+import 'package:test/test.dart';
+
+/// Adds [handler] to the application's logger once it is booted.
+final class _SpyProvider extends ServiceProvider {
+  const _SpyProvider(this.handler);
+
+  final MemoryHandler handler;
+
+  @override
+  void boot(Container container) =>
+      container.make<Logger>().addHandler(handler);
+}
+
+/// Stores kept in one process (or, for `file`, on one machine).
+const Map<String, String> _unshared = {
+  'CACHE_STORE': 'memory',
+  'CACHE_LIMITER': 'process',
+  'QUEUE_UNIQUE_LOCK_STORE': 'process',
+};
+
+/// Stores every instance shares.
+const Map<String, String> _shared = {
+  'CACHE_STORE': 'database',
+  'CACHE_LIMITER': 'database',
+  'QUEUE_UNIQUE_LOCK_STORE': 'database',
+};
+
+/// The message of `APP_PROCESSES=2` with [_unshared], as it was before
+/// APP_CLUSTERED (#734).
+const String _processesMessage =
+    'APP_PROCESSES=2 runs 2 separate processes, so state in these stores '
+    'would not be shared between them: CACHE_STORE=memory, '
+    'CACHE_LIMITER=process, QUEUE_UNIQUE_LOCK_STORE=process. Point them at '
+    'database or redis (CACHE_STORE, CACHE_LIMITER, QUEUE_UNIQUE_LOCK_STORE), '
+    'or set APP_PROCESSES_ALLOW_UNSHARED_STATE=true to accept per-process '
+    'caches, rate limits and locks.';
+
+/// What one `serveWith` did: the [ConfigException] it threw, if any, and
+/// the warnings about shared state the served application logged.
+typedef _Outcome = ({ConfigException? refused, List<String> warnings});
+
+/// Thrown by a shutdown hook where `serveWith` shuts its application down
+/// to hand over to the [ProcessSupervisor]: past every check, before any
+/// process is started.
+final class _BeforeSpawn implements Exception {
+  const _BeforeSpawn();
+}
+
+late Directory _base;
+
+/// Runs `Application.serveWith` over an application with [env] and stops
+/// it once it listens.
+Future<_Outcome> _serve(
+  Map<String, String> env, {
+  int? isolates,
+  int? processes,
+}) async {
+  final spy = MemoryHandler();
+  Application? probe;
+  // With several processes, stop where the supervisor would start them.
+  var stopBeforeSpawn = (processes ?? 1) > 1;
+  Application factory() => probe = Application.configure(basePath: _base.path)
+      .withEnv({
+        'APP_KEY': 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+        'DB_CONNECTION': 'sqlite',
+        'DB_DATABASE': ':memory:',
+        'LOG_CHANNEL': 'null',
+        ...env,
+      })
+      .withProviders([_SpyProvider(spy)])
+      .withShutdown((_) async {
+        if (stopBeforeSpawn) {
+          stopBeforeSpawn = false;
+          throw const _BeforeSpawn();
+        }
+      })
+      .create();
+  List<String> warnings() => [
+    for (final record in spy.matching(LogLevel.warning))
+      if (record.message.contains('APP_CLUSTERED')) record.message,
+  ];
+  final served = Application.serveWith(
+    factory,
+    host: '127.0.0.1',
+    port: 0,
+    isolates: isolates,
+    processes: processes,
+  );
+  final done = Completer<Object?>();
+  unawaited(
+    served.then(done.complete, onError: (Object e) => done.complete(e)),
+  );
+  final deadline = DateTime.now().add(const Duration(seconds: 30));
+  while (!done.isCompleted && probe?.engine?.port == null) {
+    if (DateTime.now().isAfter(deadline)) {
+      fail('the server did not start');
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+  }
+  if (!done.isCompleted) {
+    await probe!.shutdown();
+  }
+  final result = await done.future;
+  // The hook stops only the hand-over, not the clean-up below.
+  stopBeforeSpawn = false;
+  if (result is _BeforeSpawn) {
+    // Past the checks: as a served application that stopped.
+    await probe?.shutdown();
+    return (refused: null, warnings: warnings());
+  }
+  if (result is ConfigException) {
+    await probe?.shutdown();
+    return (refused: result, warnings: warnings());
+  }
+  if (result is! int) {
+    await probe?.shutdown();
+    throw result!;
+  }
+  expect(result, 0);
+  return (refused: null, warnings: warnings());
+}
+
+void main() {
+  setUp(() async {
+    _base = await Directory.systemTemp.createTemp('daravel_clustered_');
+  });
+  tearDown(() async {
+    Container.setRoot(null);
+    await _base.delete(recursive: true);
+  });
+
+  group('APP_CLUSTERED=true (#734)', () {
+    for (final appEnv in ['production', 'local']) {
+      test(
+        'refuses unshared stores with one process, APP_ENV=$appEnv',
+        () async {
+          final outcome = await _serve({
+            'APP_CLUSTERED': 'true',
+            'APP_ENV': appEnv,
+            ..._unshared,
+          });
+          expect(
+            outcome.refused?.message,
+            'APP_CLUSTERED=true says several instances of this application '
+            'serve together, so state in these stores would not be shared '
+            'between them: CACHE_STORE=memory, CACHE_LIMITER=process, '
+            'QUEUE_UNIQUE_LOCK_STORE=process. Point them at database or redis '
+            '(CACHE_STORE, CACHE_LIMITER, QUEUE_UNIQUE_LOCK_STORE), or set '
+            'APP_PROCESSES_ALLOW_UNSHARED_STATE=true to accept caches, rate '
+            'limits and locks of their own in every instance.',
+          );
+          expect(outcome.warnings, isEmpty);
+        },
+      );
+
+      test('serves shared stores quietly, APP_ENV=$appEnv', () async {
+        final outcome = await _serve({
+          'APP_CLUSTERED': 'true',
+          'APP_ENV': appEnv,
+          ..._shared,
+        });
+        expect(outcome.refused, isNull);
+        expect(outcome.warnings, isEmpty);
+      });
+    }
+
+    test('counts the file store (one machine) and the array store as '
+        'unshared, and the default limiter', () async {
+      final outcome = await _serve({
+        'APP_CLUSTERED': 'true',
+        'CACHE_STORE': 'file',
+        'QUEUE_UNIQUE_LOCK_STORE': 'array',
+      });
+      expect(
+        outcome.refused?.message,
+        contains(
+          'between them: CACHE_STORE=file, CACHE_LIMITER=process, '
+          'QUEUE_UNIQUE_LOCK_STORE=array.',
+        ),
+      );
+    });
+
+    test('names only the stores that are not shared', () async {
+      final outcome = await _serve({
+        'APP_CLUSTERED': 'true',
+        ..._shared,
+        'CACHE_LIMITER': 'file',
+      });
+      expect(
+        outcome.refused?.message,
+        contains('between them: CACHE_LIMITER=file.'),
+      );
+    });
+
+    test('refuses with several isolates too, before they start', () async {
+      final outcome = await _serve({
+        'APP_CLUSTERED': 'true',
+        ..._unshared,
+      }, isolates: 2);
+      expect(outcome.refused?.message, startsWith('APP_CLUSTERED=true'));
+    });
+
+    test('APP_PROCESSES_ALLOW_UNSHARED_STATE=true still opts out', () async {
+      final outcome = await _serve({
+        'APP_CLUSTERED': 'true',
+        'APP_ENV': 'production',
+        'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'true',
+        ..._unshared,
+      });
+      expect(outcome.refused, isNull);
+      expect(outcome.warnings, isEmpty);
+    });
+
+    test('a child of APP_PROCESSES leaves the check to its parent', () async {
+      final outcome = await _serve({
+        'APP_CLUSTERED': 'true',
+        'DARAVEL_PROCESS_INDEX': '0',
+        'APP_HOST': '127.0.0.1',
+        'APP_PORT': '0',
+        ..._unshared,
+      });
+      expect(outcome.refused, isNull);
+      expect(outcome.warnings, isEmpty);
+    });
+  });
+
+  group('APP_CLUSTERED unset (#734)', () {
+    test('APP_ENV=production with unshared stores serves and warns once, '
+        'naming them', () async {
+      final outcome = await _serve({'APP_ENV': 'production', ..._unshared});
+      expect(outcome.refused, isNull);
+      expect(outcome.warnings, [
+        'APP_ENV=production with state that other instances would not see: '
+            'CACHE_STORE=memory, CACHE_LIMITER=process, '
+            'QUEUE_UNIQUE_LOCK_STORE=process. If this app runs as several '
+            'replicas, set APP_CLUSTERED=true (and point these at database '
+            'or redis); if it is a single instance, set APP_CLUSTERED=false '
+            'to silence this.',
+      ]);
+    });
+
+    test('an empty APP_CLUSTERED is unset', () async {
+      final outcome = await _serve({
+        'APP_CLUSTERED': '',
+        'APP_ENV': 'production',
+        ..._unshared,
+      });
+      expect(outcome.refused, isNull);
+      expect(outcome.warnings, hasLength(1));
+    });
+
+    test('a value that is not a boolean is refused', () async {
+      await expectLater(
+        _serve({'APP_CLUSTERED': 'maybe'}),
+        throwsA(
+          isA<EnvException>().having(
+            (e) => e.message,
+            'message',
+            contains('[APP_CLUSTERED] must be a boolean'),
+          ),
+        ),
+      );
+    });
+
+    test('APP_ENV=production with shared stores says nothing', () async {
+      final outcome = await _serve({'APP_ENV': 'production', ..._shared});
+      expect(outcome.refused, isNull);
+      expect(outcome.warnings, isEmpty);
+    });
+
+    for (final stores in [_unshared, _shared]) {
+      test('APP_ENV=local says nothing (${stores['CACHE_STORE']})', () async {
+        final outcome = await _serve({'APP_ENV': 'local', ...stores});
+        expect(outcome.refused, isNull);
+        expect(outcome.warnings, isEmpty);
+      });
+    }
+
+    test(
+      'APP_PROCESSES_ALLOW_UNSHARED_STATE=true silences the warning',
+      () async {
+        final outcome = await _serve({
+          'APP_ENV': 'production',
+          'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'true',
+          ..._unshared,
+        });
+        expect(outcome.warnings, isEmpty);
+      },
+    );
+
+    test(
+      'the application a worker isolate serves does not warn again',
+      () async {
+        // Supervisor workers and embedded workers boot applications of their
+        // own; the check is serveWith's, once, in the main isolate.
+        final spy = MemoryHandler();
+        final app = Application.configure(basePath: _base.path)
+            .withEnv({
+              'APP_ENV': 'production',
+              'APP_KEY': 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+              'DB_DATABASE': ':memory:',
+              'LOG_CHANNEL': 'null',
+              ..._unshared,
+            })
+            .withProviders([_SpyProvider(spy)])
+            .create();
+        final served = app.serve(
+          options: const ServeOptions(host: '127.0.0.1', port: 0),
+        );
+        while (app.engine?.port == null) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+        await app.shutdown();
+        await served;
+        expect(spy.matching(LogLevel.warning, 'APP_CLUSTERED'), isEmpty);
+      },
+    );
+
+    test('a boot that does not serve (queue:work, schedule:run) neither '
+        'warns nor refuses', () async {
+      for (final clustered in ['true', null]) {
+        final spy = MemoryHandler();
+        final app = Application.configure(basePath: _base.path)
+            .withEnv({
+              'APP_ENV': 'production',
+              'DB_DATABASE': ':memory:',
+              'LOG_CHANNEL': 'null',
+              'APP_CLUSTERED': ?clustered,
+              ..._unshared,
+            })
+            .withProviders([_SpyProvider(spy)])
+            .create();
+        await app.boot();
+        app.scheduler();
+        expect(spy.matching(LogLevel.warning, 'APP_CLUSTERED'), isEmpty);
+        await app.shutdown();
+        Container.setRoot(null);
+      }
+    });
+  });
+
+  group('APP_CLUSTERED=false (#734)', () {
+    for (final appEnv in ['production', 'local']) {
+      for (final stores in [_unshared, _shared]) {
+        test('neither refuses nor warns, APP_ENV=$appEnv '
+            '(${stores['CACHE_STORE']})', () async {
+          final outcome = await _serve({
+            'APP_CLUSTERED': 'false',
+            'APP_ENV': appEnv,
+            ...stores,
+          });
+          expect(outcome.refused, isNull);
+          expect(outcome.warnings, isEmpty);
+        });
+      }
+    }
+  });
+
+  group('APP_PROCESSES=2 is as before (#734)', () {
+    for (final clustered in [null, 'true', 'false']) {
+      test('refuses with the same message, APP_CLUSTERED=$clustered', () async {
+        final outcome = await _serve({
+          'APP_ENV': 'production',
+          'APP_CLUSTERED': ?clustered,
+          ..._unshared,
+        }, processes: 2);
+        expect(outcome.refused?.message, _processesMessage);
+        expect(outcome.warnings, isEmpty);
+      });
+    }
+
+    test('with shared stores, it reaches the supervisor', () async {
+      final outcome = await _serve({
+        'APP_ENV': 'production',
+        ..._shared,
+      }, processes: 2);
+      expect(outcome.refused, isNull);
+      expect(outcome.warnings, isEmpty);
+    });
+
+    test('APP_PROCESSES_ALLOW_UNSHARED_STATE=y is still refused', () async {
+      await expectLater(
+        _serve({
+          'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'y',
+          ..._unshared,
+        }, processes: 2),
+        throwsA(isA<EnvException>()),
+      );
+    });
+  });
+
+  group('APP_PROCESSES=2 and APP_CLUSTERED (#734)', () {
+    // Processes of one machine share the file store, so the APP_PROCESSES
+    // check accepts it; replicas do not.
+    final file = {..._shared, 'CACHE_STORE': 'file'};
+
+    test('APP_CLUSTERED=true refuses the file store too', () async {
+      final outcome = await _serve({
+        'APP_CLUSTERED': 'true',
+        ...file,
+      }, processes: 2);
+      expect(
+        outcome.refused?.message,
+        allOf(
+          startsWith('APP_CLUSTERED=true says'),
+          contains('between them: CACHE_STORE=file.'),
+        ),
+      );
+    });
+
+    test(
+      'APP_CLUSTERED=true with shared stores reaches the supervisor',
+      () async {
+        final outcome = await _serve({
+          'APP_CLUSTERED': 'true',
+          ..._shared,
+        }, processes: 2);
+        expect(outcome.refused, isNull);
+        expect(outcome.warnings, isEmpty);
+      },
+    );
+
+    test('APP_CLUSTERED unset in production warns once', () async {
+      final outcome = await _serve({
+        'APP_ENV': 'production',
+        ...file,
+      }, processes: 2);
+      expect(outcome.refused, isNull);
+      expect(outcome.warnings, hasLength(1));
+      expect(outcome.warnings.single, contains(': CACHE_STORE=file. If'));
+    });
+
+    test('APP_CLUSTERED=false and the opt-out say nothing', () async {
+      for (final extra in [
+        {'APP_CLUSTERED': 'false'},
+        {'APP_CLUSTERED': 'true', 'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'true'},
+        {'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'true'},
+      ]) {
+        final outcome = await _serve({
+          'APP_ENV': 'production',
+          ...file,
+          ...extra,
+        }, processes: 2);
+        expect(outcome.refused, isNull, reason: '$extra');
+        expect(outcome.warnings, isEmpty, reason: '$extra');
+      }
+    });
+  });
+
+  group('APP_PROCESSES_ALLOW_UNSHARED_STATE that is not a boolean (#734)', () {
+    test(
+      'is not set for the warning, which a boot of 1.28 never read',
+      () async {
+        final outcome = await _serve({
+          'APP_ENV': 'production',
+          'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'y',
+          ..._unshared,
+        });
+        expect(outcome.refused, isNull);
+        expect(outcome.warnings, hasLength(1));
+      },
+    );
+
+    test('is refused with APP_CLUSTERED=true', () async {
+      await expectLater(
+        _serve({
+          'APP_CLUSTERED': 'true',
+          'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'y',
+          ..._unshared,
+        }),
+        throwsA(
+          isA<EnvException>().having(
+            (e) => e.message,
+            'message',
+            contains('APP_PROCESSES_ALLOW_UNSHARED_STATE'),
+          ),
+        ),
+      );
+    });
+  });
+}

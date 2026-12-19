@@ -129,6 +129,10 @@ void main() {
     final registry = File(paths.migrationsRegistry).readAsStringSync();
     expect(
       registry,
+      startsWith('// Migration registry (explicit, AOT-friendly).\n'),
+    );
+    expect(
+      registry,
       contains(
         "import '../database/migrations/m_2026_10_24_090507_create_blog_posts_table.dart';",
       ),
@@ -152,11 +156,10 @@ void main() {
       controller,
       contains("BlogPost.findOrFail(request.param<int>('blog_post'))"),
     );
-    expect(
-      File(p.join(paths.requests, 'store_blog_post_request.dart'))
-          .readAsStringSync(),
-      contains('extends FormRequest'),
-    );
+    final request = File(p.join(paths.requests, 'store_blog_post_request.dart'))
+        .readAsStringSync();
+    expect(request, contains('extends FormRequest'));
+    expect(request, contains('    name: Rules.required().string(),\n'));
     expect(
       File(p.join(paths.middleware, 'ensure_admin_middleware.dart'))
           .readAsStringSync(),
@@ -362,13 +365,13 @@ final class SendReminder extends Job {
   int get tries => 3;
 
   @override
-  List<Duration> get backoff => const [Duration(seconds: 10), Duration(seconds: 60)];
+  List<Duration> get backoff => [10.seconds, 60.seconds];
 
   @override
   List<String> get tags => ['User:${candidate.id}'];
 
   @override
-  Map<String, Object?> toJson() => <String, Object?>{
+  Map<String, Object?> toJson() => {
     'candidate': candidate.toJson(),
   };
 

@@ -1,0 +1,14 @@
+  HTTP/1.1 200 OK
+  Access-Control-Allow-Origin: *
+  Content-Encoding: gzip
+  Content-Type: application/json
+  Date: Sun, 13 Dec 2026 19:32:11 GMT
+  Vary: access-control-request-method, access-control-request-headers
+  Vary: Accept-Encoding
+  Via: 1.1 Caddy
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: SAMEORIGIN
+  X-Request-Id: 5281598565e0f5080146450c80826191
+  Content-Length: 742
+  Connection: close
+  

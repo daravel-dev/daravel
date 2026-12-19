@@ -226,7 +226,7 @@ final String missing = Routes.postsShow();
     setUp(() {
       project = Directory.systemTemp.createTempSync('names_sync_');
       File(p.join(project.path, 'pubspec.yaml'))
-          .writeAsStringSync('name: shop\nenvironment:\n  sdk: ^3.13.0\n');
+          .writeAsStringSync('name: shop\nenvironment:\n  sdk: ^3.14.0\n');
       Directory(p.join(project.path, 'bootstrap')).createSync();
     });
 
@@ -308,7 +308,7 @@ final String missing = Routes.postsShow();
       final project = Directory(p.join(dir.path, 'project'))
         ..createSync(recursive: true);
       File(p.join(project.path, 'pubspec.yaml'))
-          .writeAsStringSync('name: shop\nenvironment:\n  sdk: ^3.13.0\n');
+          .writeAsStringSync('name: shop\nenvironment:\n  sdk: ^3.14.0\n');
       Directory(p.join(project.path, 'bootstrap')).createSync(recursive: true);
       final script = File(p.join(dir.path, 'main.dart'))
         ..writeAsStringSync('''

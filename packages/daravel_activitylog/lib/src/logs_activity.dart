@@ -219,6 +219,12 @@ Future<Map<String, Object?>> attributeValuesToBeLogged(
     };
   }
   if (events.contains('deleted') && event == 'deleted') {
+    // What the model holds is logged (read again if it still exists), but
+    // its key is the one its row was deleted by, as `subject_id` is.
+    final primaryKey = model.modelDefinition.primaryKey;
+    if (attributes.containsKey(primaryKey)) {
+      attributes = {...attributes, primaryKey: model.keyForSaveQuery};
+    }
     return {'old': attributes};
   }
   return {'attributes': attributes, 'old': ?old};

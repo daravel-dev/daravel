@@ -1,0 +1,1 @@
+{"scenario":"C","iterations":1,"warmup":0,"max_concurrent_conversions":2,"concurrency_workers":4,"latencies_us":[238179],"queries_per_upload":[3],"rss_boot":15355904,"input_bytes":67108864,"mime":"application/octet-stream","max_rss":182968320,"label":"C1"}

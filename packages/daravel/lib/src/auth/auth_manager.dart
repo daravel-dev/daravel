@@ -7,6 +7,7 @@ import '../foundation/config_validator.dart';
 import '../foundation/container.dart';
 import '../foundation/env.dart';
 import '../foundation/exceptions.dart';
+import '../foundation/hmac_keys.dart';
 import '../http/middleware.dart';
 import '../http/request.dart';
 import '../http/response.dart';
@@ -25,6 +26,7 @@ final class AuthConfig implements ConfigSection {
     this.tokenTable = 'personal_access_tokens',
     this.tokenPrefix = '',
     this.jwtSecret,
+    this.jwtPreviousSecrets = const <String>[],
     this.jwtAlgorithm = .hs256,
     this.jwtTtl = const Duration(minutes: 60),
     this.jwtLeeway = const Duration(seconds: 30),
@@ -47,6 +49,9 @@ final class AuthConfig implements ConfigSection {
     tokenTable: env.string('AUTH_TOKEN_TABLE', 'personal_access_tokens'),
     tokenPrefix: env.string('SANCTUM_TOKEN_PREFIX', ''),
     jwtSecret: env.maybeString('JWT_SECRET'),
+    jwtPreviousSecrets: _splitPreviousSecrets(
+      env.maybeString('JWT_PREVIOUS_SECRETS'),
+    ),
     jwtAlgorithm: JwtAlgorithm.parse(env.string('JWT_ALGO', 'HS256')),
     jwtTtl: Duration(minutes: env.integer('JWT_TTL', 60)),
     jwtLeeway: Duration(seconds: env.integer('JWT_LEEWAY', 30)),
@@ -79,6 +84,25 @@ final class AuthConfig implements ConfigSection {
 
   /// HS256 secret; falls back to `APP_KEY` when unset.
   final String? jwtSecret;
+
+  /// The HS256 secrets of before a rotation (`JWT_PREVIOUS_SECRETS`,
+  /// comma separated, each written as `JWT_SECRET` is: text, or `base64:`
+  /// and its bytes): they verify the tokens they signed and never sign,
+  /// whether the guard signs with [jwtSecret] or with `APP_KEY`. An old
+  /// `APP_KEY` listed as written (`base64:...`) gives the bytes the guard
+  /// signed with. `APP_PREVIOUS_KEYS` is not read: a key kept there so
+  /// that `Crypt` still decrypts does not verify tokens unless it is
+  /// listed here too. Blank entries are kept, so that the position a boot
+  /// warning names is the one in the variable, and skipped.
+  final List<String> jwtPreviousSecrets;
+
+  /// The entries of `JWT_PREVIOUS_SECRETS` ([value] as the environment
+  /// holds it), trimmed, blank ones kept so that each keeps its position;
+  /// none when [value] is null or blank.
+  static List<String> _splitPreviousSecrets(String? value) =>
+      value == null || value.trim().isEmpty
+      ? const <String>[]
+      : List<String>.unmodifiable(value.split(',').map((key) => key.trim()));
 
   /// The JWT signing algorithm (`JWT_ALGO`).
   final JwtAlgorithm jwtAlgorithm;
@@ -201,11 +225,33 @@ final class AuthConfig implements ConfigSection {
 final class AuthManager {
   /// A manager of [config]'s guards; the app key signs HS256 tokens when
   /// no JWT secret is set.
-  AuthManager(this.config, {this._appKey, this.jwtDenylist});
+  ///
+  /// [onConfigWarning] is told, once per manager, about each entry of
+  /// [AuthConfig.jwtPreviousSecrets] the JWT guards skip, by its position,
+  /// never its value.
+  ///
+  /// [onWarning] is taken for code written against 1.27.12, where
+  /// [register] warned about the two registrations it refuses now; it is
+  /// never called.
+  AuthManager(
+    this.config, {
+    this._appKey,
+    this.jwtDenylist,
+    this._onConfigWarning,
+    @Deprecated(
+      'Never called since 1.28.0: register refuses what 1.27.12 warned '
+      'about. Remove the argument.',
+    )
+    void Function(String message)? onWarning,
+  });
 
   /// The auth settings.
   final AuthConfig config;
   final String? _appKey;
+  final void Function(String message)? _onConfigWarning;
+
+  /// The HS256 keys of before a rotation, read and warned about once.
+  List<JwtKey>? _previousHmacKeys;
 
   /// `APP_KEY` as written, which session guards sign with.
   String? get appKey => _appKey;
@@ -226,9 +272,35 @@ final class AuthManager {
   /// Whether a guard is registered as [name].
   bool hasGuard(String name) => _guards.containsKey(name);
 
-  /// Registers a custom guard.
-  void register(String name, Guard<Authenticatable> guard) =>
-      _guards[name] = guard;
+  /// Registers a custom guard as [name], which must be the guard's own
+  /// [Guard.name]: the request keeps the user and the token of each guard
+  /// under that name, so the active guard, the user cache and the token
+  /// slot always agree.
+  ///
+  /// Throws [ConfigException] for a guard whose [Guard.name] is not [name],
+  /// and for a guard named like another registered guard, which would share
+  /// its user and its token on every request. Registering the same guard
+  /// object again changes nothing.
+  void register(String name, Guard<Authenticatable> guard) {
+    if (guard.name != name) {
+      throw ConfigException(
+        'Auth guard [${guard.name}] (a ${guard.runtimeType}) cannot be '
+        'registered as [$name]: a guard is registered under its own name. '
+        "Create it with name: '$name', or register it as "
+        '[${guard.name}].',
+      );
+    }
+    final existing = _guards[name];
+    if (existing != null && !identical(existing, guard)) {
+      throw ConfigException(
+        'Auth guard [$name] (a ${guard.runtimeType}) cannot be registered: '
+        'the guard [$name] (a ${existing.runtimeType}) is registered '
+        'already, and two guards of one name would share the user and the '
+        'token of every request. Give one of them another name.',
+      );
+    }
+    _guards[name] = guard;
+  }
 
   /// Registers a Sanctum-style [TokenGuard]; [keyType] is the tokens
   /// table's key ([TokenGuard.keyType]: `KeyType.uuid` or `KeyType.ulid`
@@ -315,24 +387,83 @@ final class AuthManager {
           'JWT guards need JWT_SECRET (or APP_KEY) to sign HS256 tokens.',
         );
       }
-      final bytes = secret.startsWith('base64:')
-          ? Encrypter.parseKey(secret)
-          : utf8.encode(secret);
+      final bytes = _hmacSecretBytes(secret);
       if (bytes.length < 32) {
         throw ConfigException(
           'JWT_SECRET must be at least 32 bytes (256 bits) for HS256; '
           'got ${bytes.length}. Generate one with `dartisan key:generate`.',
         );
       }
+      final effective = hmacEffectiveLength(bytes);
+      if (effective < minHmacEffectiveLength) {
+        final variable = config.jwtSecret == null ? 'APP_KEY' : 'JWT_SECRET';
+        throw ConfigException(
+          '$variable must keep at least $minHmacEffectiveLength bytes once '
+          'its trailing zero bytes are removed to sign HS256 tokens; got '
+          '$effective. HMAC pads a key with zero bytes, so this one is the '
+          'empty key or close to it, and anybody could sign a token the JWT '
+          'guard accepts. Generate one with `dartisan key:generate`.',
+        );
+      }
       keys.add(HmacJwtKey(bytes, kid: config.jwtKid));
     }
     return JwtCodec(
       keys: keys,
+      previousKeys: config.jwtAlgorithm == .hs256
+          ? _previousHmacKeys ??= _readPreviousHmacKeys()
+          : const <JwtKey>[],
       leeway: config.jwtLeeway,
       issuer: config.jwtIssuer,
       audience: config.jwtAudience,
       requiredClaims: config.jwtRequiredClaims,
     );
+  }
+
+  /// The bytes HS256 keys with: those of a `base64:` secret, the UTF-8 of
+  /// any other, as 1.28 and earlier read `JWT_SECRET` and `APP_KEY`.
+  static List<int> _hmacSecretBytes(String secret) =>
+      secret.startsWith('base64:')
+      ? Encrypter.parseKey(secret)
+      : utf8.encode(secret);
+
+  /// The keys of `JWT_PREVIOUS_SECRETS`, whether the guard signs with
+  /// `JWT_SECRET` or with `APP_KEY`, read as that secret is. An entry
+  /// counts when it would do as the secret in use: at least 32 bytes, at
+  /// least [minHmacEffectiveLength] of them left once the trailing zero
+  /// bytes are removed, valid base64 after `base64:`. Any other non-blank
+  /// entry is skipped with a warning naming its position; blank ones
+  /// silently. The keys have no `kid`, so they verify whatever `kid` a
+  /// token holds.
+  List<JwtKey> _readPreviousHmacKeys() {
+    final previous = <JwtKey>[];
+    var position = 0;
+    for (final value in config.jwtPreviousSecrets) {
+      position++;
+      if (value.trim().isEmpty) {
+        continue;
+      }
+      List<int>? bytes;
+      try {
+        bytes = _hmacSecretBytes(value);
+      } on EncryptException {
+        bytes = null;
+      }
+      if (bytes == null ||
+          bytes.length < 32 ||
+          hmacEffectiveLength(bytes) < minHmacEffectiveLength) {
+        // The position, never the value: the log must not hold a key.
+        _onConfigWarning?.call(
+          'JWT_PREVIOUS_SECRETS: secret $position is not a secret JWT guards '
+          'accept (at least 32 bytes, at least $minHmacEffectiveLength of '
+          'them left once trailing zero bytes are removed, valid base64 '
+          'after "base64:"), so the tokens it signed are refused. Remove '
+          'it, or correct it.',
+        );
+        continue;
+      }
+      previous.add(HmacJwtKey(bytes));
+    }
+    return List<JwtKey>.unmodifiable(previous);
   }
 
   /// The guard called [name], or the request-active/default guard.
@@ -391,7 +522,7 @@ final class AuthManager {
     }
     final user = await provider.retrieveByCredentials(credentials);
     if (user == null) {
-      await equalizeLoginTiming(credentials);
+      await equalizeLoginTiming(credentials, provider: provider);
       return null;
     }
     if (!await provider.validateCredentials(user, credentials)) {

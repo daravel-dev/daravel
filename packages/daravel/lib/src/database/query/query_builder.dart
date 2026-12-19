@@ -5,9 +5,12 @@ import 'dart:async';
 import 'package:meta/meta.dart';
 
 import '../../foundation/clock.dart';
+import '../../http/response.dart' show Response;
 import '../../http/http_exceptions.dart';
-import '../../http/json_stream.dart';
+import '../../http/response.dart' show jsonArrayBytes;
 import '../database_manager.dart';
+import '../column_rows.dart';
+import '../query_executor.dart';
 import 'paginator.dart';
 import 'query_ast.dart';
 import 'query_grammar.dart';
@@ -137,7 +140,9 @@ final class QueryBuilder {
   // ---------------------------------------------------------------------------
 
   /// `where('col', value)`, `where('col', '>', value)` or
-  /// `where((q) => q.where(...).orWhere(...))` for a nested group.
+  /// `where((QueryBuilder q) => q.where(...).orWhere(...))` for a nested
+  /// group, as [whereNested] (whose `(q) => ...` needs no type under
+  /// `strict-inference`).
   ///
   /// A typed column's condition (`where(User.cols.age.gte(18))`) is added
   /// as built, joined with `OR` by [orWhere].
@@ -188,9 +193,7 @@ final class QueryBuilder {
       );
     }
     if (column is void Function(QueryBuilder)) {
-      final nested = QueryBuilder(_db, _ast.table, connection: _connection);
-      column(nested);
-      return _add(NestedWhere(nested._ast.wheres, boolean: boolean));
+      return whereNested(column, boolean);
     }
     if (column is Map<String, Object?>) {
       // `addArrayOfWheres`: each entry is `key = value`.
@@ -262,14 +265,47 @@ final class QueryBuilder {
   /// its own default so the difference reaches [where].
   static const Object absent = _Absent();
 
-  /// Negates a nested group: `WHERE NOT (...)`.
+  /// A nested group in parentheses, joined with [boolean] (`AND` or `OR`,
+  /// in any letter case): `whereNested((q) => q.whereNull('a').orWhere('b',
+  /// 1))` is `WHERE ("a" IS NULL OR "b" = ?)`. Laravel's `whereNested`,
+  /// which `where(closure)` calls, so both build the same SQL; a group
+  /// without a condition adds nothing.
+  ///
+  /// The [callback]'s parameter is typed, so `(q) => ...` needs no type
+  /// under `strict-inference`, where `where((q) => ...)` must be written
+  /// `where((QueryBuilder q) => ...)`: [where] takes the closure as an
+  /// `Object`.
+  QueryBuilder whereNested(
+    void Function(QueryBuilder query) callback, [
+    String boolean = 'AND',
+  ]) => _nested(callback, boolean, not: false);
+
+  /// Negates a nested group: `WHERE NOT (...)`. A group without a
+  /// condition adds nothing, as in Laravel, whose `whereNot(closure)` is
+  /// `where(closure, null, null, 'and not')`, which calls `whereNested`.
   QueryBuilder whereNot(
     void Function(QueryBuilder query) nested, [
     String boolean = 'AND',
-  ]) {
-    final sub = QueryBuilder(_db, _ast.table, connection: _connection);
-    nested(sub);
-    return _add(NestedWhere(sub._ast.wheres, not: true, boolean: boolean));
+  ]) => _nested(nested, boolean, not: true);
+
+  /// [whereNot] joined with `OR`: `OR NOT (...)`.
+  QueryBuilder orWhereNot(void Function(QueryBuilder query) nested) =>
+      whereNot(nested, 'OR');
+
+  /// The group [callback] builds, negated when [not]; nothing when it adds
+  /// no condition (Laravel's `addNestedWhereQuery`).
+  QueryBuilder _nested(
+    void Function(QueryBuilder query) callback,
+    String boolean, {
+    required bool not,
+  }) {
+    SqlTokens.boolean(boolean);
+    final nested = QueryBuilder(_db, _ast.table, connection: _connection);
+    callback(nested);
+    if (nested._ast.wheres.isEmpty) {
+      return this;
+    }
+    return _add(NestedWhere(nested._ast.wheres, not: not, boolean: boolean));
   }
 
   /// Compares two columns: `whereColumn('updated_at', '>', 'created_at')`.
@@ -281,6 +317,10 @@ final class QueryBuilder {
   ]) => _add(
     ColumnWhere(first, SqlTokens.operator(operator), second, boolean: boolean),
   );
+
+  /// [whereColumn] joined with `OR`.
+  QueryBuilder orWhereColumn(String first, String operator, String second) =>
+      whereColumn(first, operator, second, 'OR');
 
   /// `column IN (...)` for a list of [values], or for the rows of a
   /// [QueryBuilder] subquery; [not] makes it `NOT IN`. An empty list matches
@@ -320,6 +360,10 @@ final class QueryBuilder {
   QueryBuilder orWhereIn(String column, Object values) =>
       whereIn(column, values, boolean: 'OR');
 
+  /// [whereNotIn] joined with `OR`.
+  QueryBuilder orWhereNotIn(String column, Object values) =>
+      whereIn(column, values, not: true, boolean: 'OR');
+
   /// `column IS NULL`, or `IS NOT NULL` when [not].
   QueryBuilder whereNull(
     String column, {
@@ -332,6 +376,11 @@ final class QueryBuilder {
 
   /// [whereNull] joined with `OR`.
   QueryBuilder orWhereNull(String column) => whereNull(column, boolean: 'OR');
+
+  /// [whereNotNull] joined with `OR`: `whereNull(column, not: true,
+  /// boolean: 'OR')`.
+  QueryBuilder orWhereNotNull(String column) =>
+      whereNull(column, not: true, boolean: 'OR');
 
   /// `column BETWEEN from AND to`; [not] makes it `NOT BETWEEN`.
   QueryBuilder whereBetween(
@@ -346,6 +395,14 @@ final class QueryBuilder {
   QueryBuilder whereNotBetween(String column, Object? from, Object? to) =>
       whereBetween(column, from, to, not: true);
 
+  /// [whereBetween] joined with `OR`.
+  QueryBuilder orWhereBetween(String column, Object? from, Object? to) =>
+      whereBetween(column, from, to, boolean: 'OR');
+
+  /// [whereNotBetween] joined with `OR`.
+  QueryBuilder orWhereNotBetween(String column, Object? from, Object? to) =>
+      whereBetween(column, from, to, not: true, boolean: 'OR');
+
   /// `EXISTS (subquery)`; [not] makes it `NOT EXISTS`.
   QueryBuilder whereExists(
     QueryBuilder sub, {
@@ -356,8 +413,22 @@ final class QueryBuilder {
   /// `NOT EXISTS (subquery)`.
   QueryBuilder whereNotExists(QueryBuilder sub) => whereExists(sub, not: true);
 
+  /// [whereExists] joined with `OR`.
+  QueryBuilder orWhereExists(QueryBuilder sub) =>
+      whereExists(sub, boolean: 'OR');
+
+  /// [whereNotExists] joined with `OR`.
+  QueryBuilder orWhereNotExists(QueryBuilder sub) =>
+      whereExists(sub, not: true, boolean: 'OR');
+
   /// A raw condition with `?` [bindings]: `whereRaw('price > ?', [100])`.
   /// Never interpolate input into [sql].
+  ///
+  /// Write an `OR` inside [sql] in parentheses (`'(a > ? OR b = ?)'`): the
+  /// text is used as written. The model scopes, and [chunkById] and
+  /// [cursorPaginate] before their page bound, put conditions joined by
+  /// `orWhere` (or another `or*` method) in parentheses, and do not see an
+  /// `OR` inside raw text.
   QueryBuilder whereRaw(
     String sql, [
     List<Object?> bindings = const [],
@@ -368,26 +439,86 @@ final class QueryBuilder {
   QueryBuilder orWhereRaw(String sql, [List<Object?> bindings = const []]) =>
       whereRaw(sql, bindings, 'OR');
 
-  /// `column LIKE pattern`, case-insensitive unless [caseSensitive], on every
-  /// database (Laravel's `whereLike`).
+  /// `column LIKE pattern`, case-insensitive unless [caseSensitive]
+  /// (Laravel's `whereLike`); [not] gives `NOT LIKE`. A `NULL` column
+  /// matches neither.
+  ///
+  /// Case-insensitive, it compares `LOWER(column)` with the pattern
+  /// lowered in SQL (`LOWER(?)`) on PostgreSQL, so both sides fold the
+  /// same letters, and with the pattern lowered in Dart on MySQL and
+  /// MariaDB. On SQLite it writes what Laravel 12 and 13 write there:
+  /// plain `LIKE`, with the pattern as given. SQLite's `LIKE` ignores the
+  /// case of the ASCII letters `A` to `Z` only, so there `É` and `é` are
+  /// different letters, and a value always matches a pattern equal to
+  /// itself.
+  ///
+  /// Case-sensitive, it writes what Laravel 12 writes: `LIKE` on
+  /// PostgreSQL, `LIKE BINARY` on MySQL and MariaDB (bytes, so `_` is one
+  /// byte), and `GLOB` on SQLite, with the pattern turned into a `GLOB`
+  /// one (`%` as `*`, `_` as `?`, `*` and `?` matching themselves).
   QueryBuilder whereLike(
     String column,
     String pattern, {
     bool caseSensitive = false,
     String boolean = 'AND',
+    bool not = false,
   }) {
+    final grammar = _db.grammarFor(_connection);
     if (caseSensitive) {
-      return _add(BasicWhere(column, 'LIKE', pattern, boolean: boolean));
+      return _add(
+        BasicWhere(
+          column,
+          grammar.caseSensitiveLike(not: not),
+          grammar.caseSensitiveLikePattern(pattern),
+          boolean: boolean,
+        ),
+      );
     }
     return _add(
       BasicWhere(
-        RawExpression('LOWER(${_db.grammarFor(_connection).wrap(column)})'),
-        'LIKE',
-        pattern.toLowerCase(),
+        RawExpression(grammar.caseInsensitiveLikeColumn(grammar.wrap(column))),
+        not ? 'NOT LIKE' : 'LIKE',
+        RawExpression(grammar.caseInsensitiveLikeOperand('?'), [
+          grammar.caseInsensitiveLikePattern(pattern),
+        ]),
         boolean: boolean,
       ),
     );
   }
+
+  /// [whereLike] joined with `OR`.
+  QueryBuilder orWhereLike(
+    String column,
+    String pattern, {
+    bool caseSensitive = false,
+  }) => whereLike(column, pattern, caseSensitive: caseSensitive, boolean: 'OR');
+
+  /// `column NOT LIKE pattern`: the rows [whereLike] leaves out, but for
+  /// those whose column is `NULL`, which match neither.
+  QueryBuilder whereNotLike(
+    String column,
+    String pattern, {
+    bool caseSensitive = false,
+    String boolean = 'AND',
+  }) => whereLike(
+    column,
+    pattern,
+    caseSensitive: caseSensitive,
+    boolean: boolean,
+    not: true,
+  );
+
+  /// [whereNotLike] joined with `OR`.
+  QueryBuilder orWhereNotLike(
+    String column,
+    String pattern, {
+    bool caseSensitive = false,
+  }) => whereNotLike(
+    column,
+    pattern,
+    caseSensitive: caseSensitive,
+    boolean: 'OR',
+  );
 
   /// Compares the date part of a datetime column: `whereDate('created_at',
   /// '2026-01-31')` or `whereDate('created_at', '>=', '2026-01-01')`.
@@ -395,39 +526,68 @@ final class QueryBuilder {
     String column,
     String operatorOrValue, [
     Object? value = absent,
-  ]) {
-    final (operator, actual) = _operatorAndValue(operatorOrValue, value);
-    return _add(DatePartWhere(column, 'date', operator, actual));
-  }
+  ]) => _datePart(column, 'date', operatorOrValue, value, 'AND');
+
+  /// [whereDate] joined with `OR`.
+  QueryBuilder orWhereDate(
+    String column,
+    String operatorOrValue, [
+    Object? value = absent,
+  ]) => _datePart(column, 'date', operatorOrValue, value, 'OR');
 
   /// Compares the year of a date column.
   QueryBuilder whereYear(
     String column,
     Object operatorOrValue, [
     Object? value = absent,
-  ]) {
-    final (operator, actual) = _operatorAndValue(operatorOrValue, value);
-    return _add(DatePartWhere(column, 'year', operator, actual));
-  }
+  ]) => _datePart(column, 'year', operatorOrValue, value, 'AND');
+
+  /// [whereYear] joined with `OR`.
+  QueryBuilder orWhereYear(
+    String column,
+    Object operatorOrValue, [
+    Object? value = absent,
+  ]) => _datePart(column, 'year', operatorOrValue, value, 'OR');
 
   /// Compares the month (1 to 12) of a date column.
   QueryBuilder whereMonth(
     String column,
     Object operatorOrValue, [
     Object? value = absent,
-  ]) {
-    final (operator, actual) = _operatorAndValue(operatorOrValue, value);
-    return _add(DatePartWhere(column, 'month', operator, actual));
-  }
+  ]) => _datePart(column, 'month', operatorOrValue, value, 'AND');
+
+  /// [whereMonth] joined with `OR`.
+  QueryBuilder orWhereMonth(
+    String column,
+    Object operatorOrValue, [
+    Object? value = absent,
+  ]) => _datePart(column, 'month', operatorOrValue, value, 'OR');
 
   /// Compares the day of the month of a date column.
   QueryBuilder whereDay(
     String column,
     Object operatorOrValue, [
     Object? value = absent,
-  ]) {
+  ]) => _datePart(column, 'day', operatorOrValue, value, 'AND');
+
+  /// [whereDay] joined with `OR`.
+  QueryBuilder orWhereDay(
+    String column,
+    Object operatorOrValue, [
+    Object? value = absent,
+  ]) => _datePart(column, 'day', operatorOrValue, value, 'OR');
+
+  QueryBuilder _datePart(
+    String column,
+    String part,
+    Object operatorOrValue,
+    Object? value,
+    String boolean,
+  ) {
     final (operator, actual) = _operatorAndValue(operatorOrValue, value);
-    return _add(DatePartWhere(column, 'day', operator, actual));
+    return _add(
+      DatePartWhere(column, part, operator, actual, boolean: boolean),
+    );
   }
 
   // Laravel 11's date shortcuts (BuildsWhereDateClauses), against
@@ -538,6 +698,10 @@ final class QueryBuilder {
     bool not = false,
   }) => _add(JsonWhere(column, 'contains', '=', value, not: not));
 
+  /// [whereJsonContains] joined with `OR`.
+  QueryBuilder orWhereJsonContains(String column, Object? value) =>
+      _add(JsonWhere(column, 'contains', '=', value, boolean: 'OR'));
+
   /// Compares the length of the JSON array in [column]:
   /// `whereJsonLength('tags', '>', 2)`.
   QueryBuilder whereJsonLength(
@@ -549,32 +713,84 @@ final class QueryBuilder {
     return _add(JsonWhere(column, 'length', operator, actual));
   }
 
+  /// [whereJsonLength] joined with `OR`.
+  QueryBuilder orWhereJsonLength(
+    String column,
+    Object operatorOrValue, [
+    Object? value = absent,
+  ]) {
+    final (operator, actual) = _operatorAndValue(operatorOrValue, value);
+    return _add(JsonWhere(column, 'length', operator, actual, boolean: 'OR'));
+  }
+
   /// `whereAny(['a','b'], 'like', '%x%')` — any column matches.
   QueryBuilder whereAny(List<String> columns, String operator, Object? value) =>
-      where((QueryBuilder q) {
-        for (final column in columns) {
-          q.orWhere(column, operator, value);
-        }
-      });
+      _anyOf(columns, operator, value, 'AND');
+
+  /// [whereAny] joined with `OR`.
+  QueryBuilder orWhereAny(
+    List<String> columns,
+    String operator,
+    Object? value,
+  ) => _anyOf(columns, operator, value, 'OR');
 
   /// `whereNone(['a','b'], 'like', '%x%')` — no column matches.
   QueryBuilder whereNone(
     List<String> columns,
     String operator,
     Object? value,
-  ) => whereNot((QueryBuilder q) {
-    for (final column in columns) {
-      q.orWhere(column, operator, value);
-    }
-  });
+  ) => _noneOf(columns, operator, value, 'AND');
+
+  /// [whereNone] joined with `OR`.
+  QueryBuilder orWhereNone(
+    List<String> columns,
+    String operator,
+    Object? value,
+  ) => _noneOf(columns, operator, value, 'OR');
 
   /// `whereAll(['a','b'], 'like', '%x%')` — every column matches.
   QueryBuilder whereAll(List<String> columns, String operator, Object? value) =>
-      where((QueryBuilder q) {
-        for (final column in columns) {
-          q.where(column, operator, value);
-        }
-      });
+      _allOf(columns, operator, value, 'AND');
+
+  /// [whereAll] joined with `OR`.
+  QueryBuilder orWhereAll(
+    List<String> columns,
+    String operator,
+    Object? value,
+  ) => _allOf(columns, operator, value, 'OR');
+
+  QueryBuilder _anyOf(
+    List<String> columns,
+    String operator,
+    Object? value,
+    String boolean,
+  ) => whereNested((q) {
+    for (final column in columns) {
+      q.orWhere(column, operator, value);
+    }
+  }, boolean);
+
+  QueryBuilder _noneOf(
+    List<String> columns,
+    String operator,
+    Object? value,
+    String boolean,
+  ) => whereNot((q) {
+    for (final column in columns) {
+      q.orWhere(column, operator, value);
+    }
+  }, boolean);
+
+  QueryBuilder _allOf(
+    List<String> columns,
+    String operator,
+    Object? value,
+    String boolean,
+  ) => whereNested((q) {
+    for (final column in columns) {
+      q.where(column, operator, value);
+    }
+  }, boolean);
 
   // ---------------------------------------------------------------------------
   // Joins
@@ -695,13 +911,28 @@ final class QueryBuilder {
   QueryBuilder orHaving(Object column, String operator, Object? value) =>
       having(column, operator, value, 'OR');
 
-  /// A raw `HAVING` condition with `?` [bindings].
-  QueryBuilder havingRaw(String sql, [List<Object?> bindings = const []]) {
+  /// A raw `HAVING` condition with `?` [bindings], joined with [boolean]
+  /// (`AND` or `OR`, in any letter case).
+  QueryBuilder havingRaw(
+    String sql, [
+    List<Object?> bindings = const [],
+    String boolean = 'AND',
+  ]) {
     _ast.havings.add(
-      HavingClause(null, null, null, raw: RawExpression(sql, bindings)),
+      HavingClause(
+        null,
+        null,
+        null,
+        boolean: SqlTokens.boolean(boolean),
+        raw: RawExpression(sql, bindings),
+      ),
     );
     return this;
   }
+
+  /// [havingRaw] joined with `OR`.
+  QueryBuilder orHavingRaw(String sql, [List<Object?> bindings = const []]) =>
+      havingRaw(sql, bindings, 'OR');
 
   /// Orders by [column], `asc` or `desc`; any other direction throws.
   QueryBuilder orderBy(Object column, [String direction = 'asc']) {
@@ -783,6 +1014,13 @@ final class QueryBuilder {
     maxDistance,
   ], boolean);
 
+  /// [whereVectorDistanceLessThan] joined with `OR`.
+  QueryBuilder orWhereVectorDistanceLessThan(
+    String column,
+    List<num> vector,
+    double maxDistance,
+  ) => whereVectorDistanceLessThan(column, vector, maxDistance, boolean: 'OR');
+
   /// Keeps rows at least [minSimilarity] alike, nearest first unless [order]
   /// is false. Cosine distance is 1 minus the similarity.
   QueryBuilder whereVectorSimilarTo(
@@ -828,9 +1066,11 @@ final class QueryBuilder {
   /// Laravel's alias of [offset].
   QueryBuilder skip(int value) => offset(value);
 
-  /// The rows of page [page] (from 1) of [perPage] rows.
+  /// The rows of page [page] (from 1) of [perPage] rows. The offset is
+  /// bounded by [Pagination.maxOffset]; [perPage] is taken as it is, as in
+  /// Laravel (0 is `LIMIT 0`, a negative one no limit).
   QueryBuilder forPage(int page, [int perPage = 15]) =>
-      offset((page - 1) * perPage).limit(perPage);
+      offset(Pagination.offset(page, perPage)).limit(perPage);
 
   /// `FOR UPDATE`: locks the selected rows until the transaction ends.
   /// SQLite ignores it, as its writes lock the database.
@@ -912,11 +1152,15 @@ final class QueryBuilder {
   // ---------------------------------------------------------------------------
 
   /// Runs the query and returns its rows as maps of column to value.
-  Future<List<Map<String, Object?>>> get() async {
+  Future<List<Map<String, Object?>>> get() => _get(positional: false);
+
+  Future<List<Map<String, Object?>>> _get({required bool positional}) async {
     final executor = await _db.executor(_connection);
     final compiled = QueryGrammar.forDialect(executor.dialect)
         .compileSelect(_ast);
-    return executor.select(compiled.sql, compiled.bindings);
+    return positional
+        ? ColumnSelect.run(executor, compiled.sql, compiled.bindings)
+        : executor.select(compiled.sql, compiled.bindings);
   }
 
   /// The first row, or null.
@@ -951,6 +1195,11 @@ final class QueryBuilder {
       clone().where(column, id).first();
 
   /// The value of [column] in the first row, or null.
+  ///
+  /// Under `strict-inference`, `T` needs a type to come from: a declared
+  /// variable (`final String? title = await q.value('title');`) or a type
+  /// argument (`q.value<String>('title')`). `final title = await
+  /// q.value('title');` gives it none.
   Future<T?> value<T>(Object column) async {
     final row = await clone().select([columnName(column, 'column')]).first();
     return row?.values.first as T?;
@@ -1040,23 +1289,76 @@ final class QueryBuilder {
   /// A page of [perPage] rows with the total count, in Laravel's paginator
   /// JSON. [page] defaults to the request's `?page=` ([pageName]), [path] to
   /// the request path; [query] is kept in the page links.
+  ///
+  /// A [page] of 0 reads the request's, one below 1 is page 1, and one
+  /// beyond the last is an empty page with the same metadata (its offset
+  /// bounded by [Pagination.maxOffset]); [perPage] is read as at least 1
+  /// and at most [Pagination.maxPerPage].
   Future<LengthAwarePaginator<Map<String, Object?>>> paginate({
     int? page,
     int perPage = 15,
     String? path,
     String pageName = 'page',
     Map<String, String> query = const {},
+  }) => _page(page, perPage, path, pageName, query, positional: false);
+
+  /// A JSON response for a page of explicitly selected database columns.
+  /// Like [select] followed by [paginate], on a copy of this query.
+  /// Supply a non-empty list of plain column names chosen by the application.
+  /// Unions have independent select lists and are refused.
+  /// These are raw database values. No model visibility rules, casts,
+  /// accessors or relations apply, and on the builder of a model query
+  /// (`ModelQuery.builder`) neither do its global scopes or soft deletes: a
+  /// hidden column that [columns] names is sent, and so is a trashed row.
+  /// Never pass a list of columns that comes from the request.
+  ///
+  /// Throws an [ArgumentError] when [columns] is empty or holds anything
+  /// but plain column names (a table qualifier is allowed), and a
+  /// [StateError] on a query with a union, both before a statement runs.
+  Future<Response> paginateJson({
+    required List<String> columns,
+    int? page,
+    int perPage = 15,
+    String? path,
+    String pageName = 'page',
+    Map<String, String> query = const {},
   }) async {
-    final current = page ?? Pagination.resolvePage(pageName);
+    final selected = List<String>.of(columns);
+    if (selected.isEmpty || !selected.every(SqlIdentifier.isValid)) {
+      throw ArgumentError.value(
+        columns,
+        'columns',
+        'Expected plain column names',
+      );
+    }
+    if (_ast.unions.isNotEmpty) {
+      throw StateError('paginateJson cannot replace the columns of a union.');
+    }
+    final result = await clone()
+        .select(selected)
+        ._page(page, perPage, path, pageName, query, positional: true);
+    return Response.json(result.toJson());
+  }
+
+  Future<LengthAwarePaginator<Map<String, Object?>>> _page(
+    int? page,
+    int perPage,
+    String? path,
+    String pageName,
+    Map<String, String> query, {
+    required bool positional,
+  }) async {
+    final current = Pagination.pageNumber(page, pageName);
+    final size = Pagination.pageSize(perPage);
     final base = path ?? Pagination.resolvePath();
     final total = await count();
     final items = total == 0
         ? <Map<String, Object?>>[]
-        : await clone().forPage(current, perPage).get();
+        : await clone().forPage(current, size)._get(positional: positional);
     return LengthAwarePaginator(
       items: items,
       total: total,
-      perPage: perPage,
+      perPage: size,
       currentPage: current,
       path: base,
       pageName: pageName,
@@ -1073,16 +1375,17 @@ final class QueryBuilder {
     String pageName = 'page',
     Map<String, String> query = const {},
   }) async {
-    final current = page ?? Pagination.resolvePage(pageName);
+    final current = Pagination.pageNumber(page, pageName);
+    final size = Pagination.pageSize(perPage);
     final base = path ?? Pagination.resolvePath();
     final rows = await clone()
-        .offset((current - 1) * perPage)
-        .limit(perPage + 1)
+        .offset(Pagination.offset(current, size))
+        .limit(size + 1)
         .get();
-    final hasMore = rows.length > perPage;
+    final hasMore = rows.length > size;
     return SimplePaginator(
-      items: hasMore ? rows.sublist(0, perPage) : rows,
-      perPage: perPage,
+      items: hasMore ? rows.sublist(0, size) : rows,
+      perPage: size,
       currentPage: current,
       hasMorePages: hasMore,
       path: base,
@@ -1091,8 +1394,56 @@ final class QueryBuilder {
     );
   }
 
-  /// Keyset pagination over the builder's `orderBy` columns (required, and
-  /// they must identify rows uniquely, e.g. `orderBy('id')`).
+  /// Keyset pagination over the builder's `orderBy` columns. They are
+  /// required: without them, or with a raw order, it is a [StateError]. And
+  /// each must be a column of the rows under its own name: where it is not
+  /// (not selected, selected under an alias, written in another case, a
+  /// path into a JSON column), a page that holds rows is a [StateError]
+  /// naming it, whether or not it would issue a cursor.
+  ///
+  /// A walk by `next_cursor` visits every row only when the ordered columns
+  /// together are unique and hold no `NULL` (`orderBy('id')`). A cursor
+  /// made from a row that holds a value is compared with `<` or `>`, which
+  /// is not true for `NULL`: the rows that hold `NULL` in an ordered column
+  /// are left out where the database sorts `NULL` after the values
+  /// (descending on SQLite, MySQL and MariaDB, ascending on PostgreSQL;
+  /// going back by `prev_cursor`, the other way round). A cursor made from
+  /// a row that holds `NULL` gives the rows the database sorts after that
+  /// row.
+  ///
+  /// With or without `NULL`, a walk ends when each cursor it issues is read
+  /// back as the values of the row it was made from. A cursor holds a
+  /// row's value as it is, a date and a [BigInt] as text ([Cursor.held]),
+  /// and [Cursor.encode] writes numbers, text, booleans and null, which
+  /// [Cursor.decode] reads back as they were written. For a date, the
+  /// built-in drivers return the database's own text of it (in a
+  /// [DatabaseDateTime] on PostgreSQL); a driver of another package
+  /// returns the same, or a [DateTime], which is held to the microsecond.
+  /// A page whose first or last row holds another value in an ordered
+  /// column (bytes, a list, a map, an object of the driver, a number that
+  /// is not finite) is read, and its cursors can be passed on in code;
+  /// writing such a cursor ([CursorPaginator.toJson]) is a [StateError].
+  ///
+  /// [perPage] is read as at least 1 and at most [Pagination.maxPerPage].
+  ///
+  /// A cursor that is not one of this query is read as no cursor, the
+  /// first page: one without a value for an ordered column or, when it was
+  /// read from text, with a list or a map as one. A cursor whose value is
+  /// of another type than its column is answered in one of two ways. Where the database refuses the
+  /// value's text ([DatabaseManager.isRefusedValue]: PostgreSQL for a word
+  /// and an integer or a date column, MySQL for a text that is no date and
+  /// a date column), the cursor is read as no cursor: that costs a second
+  /// statement and one warning in the log for each such request (the
+  /// warnings are not limited in number). Where the database compares
+  /// across types (SQLite; MySQL and MariaDB for most types), the page is
+  /// the one of its own comparison. Any other failure of the statement is
+  /// thrown. The codes of a refused value do not tell who raised them: an
+  /// expression of the query that raises one of them on a page read from a
+  /// cursor is answered the same way (`PostgresDriver.refusedValueCodes`,
+  /// `MySqlDriver.isRefusedValue`).
+  ///
+  /// On PostgreSQL, inside a transaction, each page read from a cursor is
+  /// read in a savepoint, as a refused statement would end the transaction.
   Future<CursorPaginator<Map<String, Object?>>> cursorPaginate({
     int perPage = 15,
     Cursor? cursor,
@@ -1101,38 +1452,54 @@ final class QueryBuilder {
     Map<String, String> query = const {},
   }) async {
     final base = path ?? Pagination.resolvePath();
-    final from = cursor ?? Pagination.resolveCursor(cursorName);
-    if (_ast.orders.isEmpty || _ast.orders.any((o) => o.raw != null)) {
+    final size = Pagination.pageSize(perPage);
+    if (_ast.orders.isEmpty ||
+        _ast.orders.any((o) => o.raw != null || o.column is! String)) {
       throw StateError(
         'cursorPaginate() requires orderBy() on unique columns.',
       );
     }
-    final columns = [for (final o in _ast.orders) '${o.column}'];
-    final forward = from?.pointsToNext ?? true;
-    final q = clone();
-    if (from != null) {
-      q.where(
-        (QueryBuilder nested) => _applyCursor(nested, columns, from, forward),
-      );
-      if (!forward) {
-        q._ast.orders
-          ..clear()
-          ..addAll([
-            for (final o in _ast.orders)
-              OrderClause(o.column, o.direction == 'ASC' ? 'DESC' : 'ASC'),
-          ]);
+    final columns = [for (final o in _ast.orders) o.column as String];
+    var from = (cursor ?? Pagination.resolveCursor(cursorName))?.forColumns(
+      columns,
+    );
+    List<Map<String, Object?>> rows;
+    try {
+      rows = await _cursorRows(from, size);
+    } on QueryException catch (error) {
+      // A value whose text the database refused as its column's type (a
+      // word for an integer column on PostgreSQL): not a cursor of this
+      // query. Any other failure, and any failure of a page read without a
+      // cursor, is thrown as it is.
+      if (from == null ||
+          !await _db.isRefusedValue(error, connection: _connection)) {
+        rethrow;
       }
+      await _db.reportRefusedCursorValue(
+        error,
+        columns: columns,
+        connection: _connection,
+      );
+      from = null;
+      rows = await _cursorRows(null, size);
     }
-    var rows = await q.limit(perPage + 1).get();
-    final hasMore = rows.length > perPage;
+    // Every page with rows, also one that issues no cursor: a query whose
+    // rows lack an ordered column is told so before its table outgrows a
+    // page. Only the keys of the row are looked at, not what they hold.
+    final keys = rows.isEmpty
+        ? const <String>[]
+        : [for (final column in columns) _cursorKey(rows.first, column)];
+    final forward = from?.pointsToNext ?? true;
+    final hasMore = rows.length > size;
     if (hasMore) {
-      rows = rows.sublist(0, perPage);
+      rows = rows.sublist(0, size);
     }
     if (!forward) {
       rows = rows.reversed.toList();
     }
     Cursor? make(Map<String, Object?> row, bool next) => Cursor({
-      for (final c in columns) c: row[c.split('.').last],
+      for (final (i, column) in columns.indexed)
+        column: Cursor.held(row[keys[i]]),
     }, pointsToNext: next);
     final next = rows.isEmpty
         ? null
@@ -1146,7 +1513,7 @@ final class QueryBuilder {
               : (hasMore ? make(rows.first, false) : null));
     return CursorPaginator(
       items: rows,
-      perPage: perPage,
+      perPage: size,
       nextCursor: next,
       previousCursor: prev,
       path: base,
@@ -1155,23 +1522,110 @@ final class QueryBuilder {
     );
   }
 
-  void _applyCursor(
-    QueryBuilder nested,
-    List<String> columns,
-    Cursor cursor,
-    bool forward,
-  ) {
-    // Row-value comparison expanded: (a > ?) OR (a = ? AND b > ?) ...
-    for (var i = 0; i < columns.length; i++) {
-      nested.orWhere((QueryBuilder group) {
-        for (var j = 0; j < i; j++) {
-          group.where(columns[j], cursor.values[columns[j]]);
-        }
-        final desc = _ast.orders[i].direction == 'DESC';
-        final op = (desc != forward) ? '>' : '<';
-        group.where(columns[i], op, cursor.values[columns[i]]);
-      });
+  /// The key of [row] that holds the ordered column [column]: that name,
+  /// or its part after the last dot (`posts.id` is read from `id`).
+  ///
+  /// A row without such a key gives no cursor, and is a [StateError]: the
+  /// column was not selected, was selected under another name, is written
+  /// in another case than the database returns it, or is a path into a
+  /// JSON column. What the entry holds is not looked at: `null` and any
+  /// other value are the row's value of the column.
+  static String _cursorKey(Map<String, Object?> row, String column) {
+    if (row.containsKey(column)) {
+      return column;
     }
+    final name = column.split('.').last;
+    if (row.containsKey(name)) {
+      return name;
+    }
+    throw StateError(
+      'cursorPaginate() needs each ordered column in the rows under its own '
+      'name, and [$column] is not one of their columns '
+      '(${row.keys.join(', ')}). Select it, without an alias, and order by '
+      'the name as the database returns it.',
+    );
+  }
+
+  /// The [size] + 1 rows after [cursor] (before it, in reversed order, for
+  /// a cursor that points to the previous items), or the first ones
+  /// without a cursor.
+  Future<List<Map<String, Object?>>> _cursorRows(
+    Cursor? cursor,
+    int size,
+  ) async {
+    final q = clone();
+    if (cursor == null) {
+      return q.limit(size + 1).get();
+    }
+    final orders = [
+      for (final o in _ast.orders)
+        cursor.pointsToNext
+            ? o
+            : OrderClause(o.column, o.direction == 'ASC' ? 'DESC' : 'ASC'),
+    ];
+    q._ast.orders
+      ..clear()
+      ..addAll(orders);
+    final dialect = (await _db.executor(_connection)).dialect;
+    q._nestWheresHoldingOr();
+    _cursorConditions(
+      q,
+      orders,
+      cursor,
+      0,
+      // SQLite and MySQL sort NULL below every value, PostgreSQL above.
+      nullsLowest: dialect != SqlDialect.postgres,
+    );
+    q.limit(size + 1);
+    // On PostgreSQL a refused statement aborts the transaction it is in:
+    // inside one, the page is read in a savepoint.
+    return dialect == SqlDialect.postgres && _db.inTransactionOn(_connection)
+        ? _db.transaction(q.get, connection: _connection)
+        : q.get();
+  }
+
+  /// Laravel's cursor conditions (`paginateUsingCursor`) from the ordered
+  /// column [i] on, added to [builder] as one group: the row comes after
+  /// the cursor's in that column, or holds the same value there and
+  /// satisfies the conditions of the columns that follow,
+  /// `(a > ? OR (a = ? AND (b > ?)))`.
+  ///
+  /// A `null` in the cursor is compared as the database sorts it: with
+  /// [nullsLowest] (`NULL` sorts below every value) every value comes
+  /// after `NULL` in an ascending column and none in a descending one, and
+  /// the other way round without it; "the same value" is `IS NULL`.
+  void _cursorConditions(
+    QueryBuilder builder,
+    List<OrderClause> orders,
+    Cursor cursor,
+    int i, {
+    required bool nullsLowest,
+  }) {
+    builder.where((QueryBuilder group) {
+      final column = orders[i].column as String;
+      final value = cursor.values[column];
+      final ascending = orders[i].direction == 'ASC';
+      final last = i == orders.length - 1;
+      if (value != null) {
+        group.where(column, ascending ? '>' : '<', value);
+      } else if (ascending == nullsLowest) {
+        group.whereNotNull(column);
+      } else if (last) {
+        group.whereRaw('0 = 1');
+      }
+      if (!last) {
+        group.orWhere((QueryBuilder same) {
+          same.where(column, '=', value);
+          _cursorConditions(
+            same,
+            orders,
+            cursor,
+            i + 1,
+            nullsLowest: nullsLowest,
+          );
+        });
+      }
+    });
   }
 
   /// Processes rows in chunks of [size]; stop early by returning `false`.
@@ -1203,7 +1657,9 @@ final class QueryBuilder {
     while (true) {
       final q = clone().reorder(column).limit(size);
       if (last != null) {
-        q.where(column, '>', last);
+        q
+          .._nestWheresHoldingOr()
+          ..where(column, '>', last);
       }
       final rows = await q.get();
       if (rows.isEmpty) {
@@ -1377,6 +1833,19 @@ final class QueryBuilder {
     SqlTokens.boolean(clause.boolean);
     _ast.wheres.add(clause);
     return this;
+  }
+
+  /// Puts the conditions in parentheses when they hold an `OR`, so a page
+  /// bound added after them ([chunkById], [cursorPaginate]) holds for every
+  /// branch: `(a OR b) AND id > ?`, not `a OR b AND id > ?`.
+  void _nestWheresHoldingOr() {
+    final wheres = _ast.wheres;
+    if (wheres.any((where) => SqlTokens.boolean(where.boolean) == 'OR')) {
+      final all = [...wheres];
+      wheres
+        ..clear()
+        ..add(NestedWhere(all));
+    }
   }
 
   /// [column] as the column name a parameter typed `Object` takes: a

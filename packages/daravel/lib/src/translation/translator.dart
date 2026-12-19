@@ -111,10 +111,9 @@ final class Translator implements TranslationLines {
     final wanted = locale ?? currentLocale();
     // Laravel's localeForChoice: the plural rules of the locale the line
     // comes from.
-    final source = _line(key, wanted, fallback: false) != null
-        ? wanted
-        : fallback;
-    final line = _line(key, wanted, fallback: true) ?? key;
+    final local = _line(key, wanted, fallback: false);
+    final source = local != null ? wanted : fallback;
+    final line = local ?? _line(key, wanted, fallback: true) ?? key;
     return makeReplacements(choose(line, count, source), {
       'count': count,
       ...replace,
@@ -168,15 +167,19 @@ final class Translator implements TranslationLines {
   /// segment at the locale's plural index, or the first.
   static String choose(String line, num number, String locale) {
     final segments = line.split('|');
-    for (final segment in segments) {
+    for (var i = 0; i < segments.length; i++) {
+      final segment = segments[i];
+      if (!segment.startsWith('{') && !segment.startsWith('[')) {
+        continue;
+      }
       final match = _condition.firstMatch(segment);
       if (match == null) {
         continue;
       }
       final condition = match[1]!;
       final value = match[2]!;
-      if (condition.contains(',')) {
-        final comma = condition.indexOf(',');
+      final comma = condition.indexOf(',');
+      if (comma >= 0) {
         final from = condition.substring(0, comma);
         final to = condition.substring(comma + 1);
         final low = _num(from);
@@ -193,15 +196,12 @@ final class Translator implements TranslationLines {
       if (_num(condition) == number) {
         return value.trim();
       }
+      // A later explicit match still takes precedence. For plural-index
+      // fallback keep the text without its condition, including whitespace.
+      segments[i] = value;
     }
-    final stripped = [
-      for (final segment in segments)
-        segment.replaceFirst(RegExp(r'^[\{\[][-?\d|*,\.*]*[\}\]]'), ''),
-    ];
     final index = pluralIndex(locale, number);
-    return stripped.length == 1 || index >= stripped.length
-        ? stripped.first
-        : stripped[index];
+    return index >= segments.length ? segments.first : segments[index];
   }
 
   static num? _num(String text) => num.tryParse(text.trim());

@@ -218,6 +218,72 @@ void main() {
           });
         },
       );
+
+      test('reclaimReservation hands back the reservation whose attempts it '
+          'names (#746)', () async {
+        await boot(connection);
+        await app!.run(() async {
+          await Queue.push(const Mark('lost'));
+          final driver = Queue.connection() as AttemptReclaimableQueueDriver;
+          final reserved = (await driver.pop('default'))!;
+          expect(reserved.attempts, 1);
+          expect(
+            await driver.reclaimReservation(
+              'default',
+              reserved.id,
+              attempts: 1,
+            ),
+            isTrue,
+          );
+          final again = (await driver.pop('default'))!;
+          expect(again.id, reserved.id);
+          expect(again.attempts, 2, reason: 'the lost attempt counts');
+          await driver.delete(again);
+          expect(
+            await driver.reclaimReservation('default', again.id, attempts: 2),
+            isFalse,
+            reason: 'finished',
+          );
+        });
+      });
+
+      test('reclaimReservation leaves a job another worker reserved since: '
+          'released by A, reserved by B, A killed with its stale attempt '
+          '(#746)', () async {
+        await boot(connection);
+        await app!.run(() async {
+          await Queue.push(const Mark('raced'));
+          final driver = Queue.connection() as AttemptReclaimableQueueDriver;
+          final a = (await driver.pop('default'))!;
+          await driver.release(a, Duration.zero);
+          final b = (await driver.pop('default'))!;
+          expect(b.id, a.id);
+          expect(b.attempts, a.attempts + 1);
+          expect(
+            await driver.reclaimReservation(
+              'default',
+              a.id,
+              attempts: a.attempts,
+            ),
+            isFalse,
+          );
+          expect(
+            await driver.pop('default'),
+            isNull,
+            reason: "B's reservation stays: no third worker runs it",
+          );
+          expect(
+            await driver.reclaimReservation(
+              'other',
+              b.id,
+              attempts: b.attempts,
+            ),
+            isFalse,
+          );
+          await driver.delete(b);
+          expect(await driver.size('default'), 0);
+        });
+      });
     });
   }
 

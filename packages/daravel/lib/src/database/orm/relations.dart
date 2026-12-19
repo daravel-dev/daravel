@@ -33,9 +33,10 @@ abstract class Relation<R extends Model> {
   ModelDefinition<Model>? parentDefinition;
 
   /// Laravel's `Str::snake`: `tipeUjian` → `tipe_ujian`.
-  static String _snake(String value) => value
-      .replaceAllMapped(RegExp(r'(.)(?=[A-Z])'), (m) => '${m[1]}_')
-      .toLowerCase();
+  static String _snake(String value) =>
+      value.replaceAllMapped(_beforeUpper, (m) => '${m[1]}_').toLowerCase();
+
+  static final RegExp _beforeUpper = RegExp(r'(.)(?=[A-Z])');
 
   /// The related model's definition.
   ModelDefinition<R> get related => _related();
@@ -230,6 +231,10 @@ class HasMany<R extends Model> extends Relation<R> {
 
   final String? _foreignKey;
 
+  /// The key guessed for [_guessedFor], kept so it is made once.
+  String? _guessedKey;
+  ModelDefinition<Model>? _guessedFor;
+
   /// The column of the related table pointing at the parent: as given, or
   /// guessed from the parent definition (`user_id`).
   String get foreignKey {
@@ -243,8 +248,13 @@ class HasMany<R extends Model> extends Relation<R> {
         'ModelDefinition; pass foreignKey.',
       );
     }
+    final guessed = _guessedKey;
+    if (guessed != null && identical(_guessedFor, parent)) {
+      return guessed;
+    }
     final basename = parent.morphClass.split(r'\').last;
-    return '${Relation._snake(basename)}_${parent.primaryKey}';
+    _guessedFor = parent;
+    return _guessedKey = '${Relation._snake(basename)}_${parent.primaryKey}';
   }
 
   /// The parent's column it points at (`id`).
@@ -411,6 +421,10 @@ final class BelongsTo<R extends Model> extends Relation<R> {
 
   final String? _foreignKey;
 
+  /// The key guessed for the name [_guessedFor], kept so it is made once.
+  String? _guessedKey;
+  String? _guessedFor;
+
   /// This model's column pointing at the owner: as given, or guessed from
   /// the relation name (`user_id`).
   String get foreignKey {
@@ -423,7 +437,12 @@ final class BelongsTo<R extends Model> extends Relation<R> {
         '(its name gives the key); pass foreignKey.',
       );
     }
-    return '${Relation._snake(name)}_$ownerKey';
+    final guessed = _guessedKey;
+    if (guessed != null && _guessedFor == name) {
+      return guessed;
+    }
+    _guessedFor = name;
+    return _guessedKey = '${Relation._snake(name)}_$ownerKey';
   }
 
   /// The owner's column it points at (`id`).

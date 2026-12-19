@@ -11,6 +11,7 @@ final class PerformConversionsJob extends Job {
     this.mediaId, {
     this.conversions,
     this.onlyMissing = false,
+    this.forCheckedUpload = false,
   });
 
   /// The job read back from its payload.
@@ -21,6 +22,7 @@ final class PerformConversionsJob extends Job {
             ?.cast<String>()
             .toList(),
         onlyMissing: json['only_missing'] == true,
+        forCheckedUpload: json['for_checked_upload'] == true,
       );
 
   /// The job name in the payload.
@@ -41,6 +43,14 @@ final class PerformConversionsJob extends Job {
   /// Whether only missing conversions are generated.
   final bool onlyMissing;
 
+  /// Whether the job holds the queued conversions of an upload that found
+  /// room for them in `MEDIA_CONVERSION_MAX_QUEUE`, dispatched to the sync
+  /// queue, which runs it while the upload is added. Run by the sync queue,
+  /// such a job takes an urgent turn and waits however many turns wait, as
+  /// the upload's own conversions do; anywhere else it is an ordinary job.
+  /// A payload without it (made before 1.29) reads as false.
+  final bool forCheckedUpload;
+
   @override
   String get jobName => name;
 
@@ -52,6 +62,7 @@ final class PerformConversionsJob extends Job {
     'media_id': mediaId,
     'conversions': conversions,
     'only_missing': onlyMissing,
+    if (forCheckedUpload) 'for_checked_upload': true,
   };
 
   @override
@@ -61,11 +72,22 @@ final class PerformConversionsJob extends Job {
     if (media == null) {
       return;
     }
+    // The sync driver's name: run as it was dispatched, while the upload
+    // that found room for it is added.
+    if (forCheckedUpload && ctx.connection == 'sync') {
+      await performCheckedUploadJob(
+        media,
+        only: conversions,
+        onlyMissing: onlyMissing,
+      );
+      return;
+    }
     await MediaLibrary.performConversions(
       media,
       only: conversions,
       onlyMissing: onlyMissing,
       now: true,
+      urgent: false,
     );
   }
 }

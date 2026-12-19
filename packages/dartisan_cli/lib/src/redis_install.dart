@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 
 import 'db_install.dart';
 import 'generator.dart';
+import 'pub_commands.dart' show addPathDependency, daravelPath;
 
 const DriverPackage _redis = DriverPackage(
   package: 'daravel_redis',
@@ -121,10 +122,20 @@ final class RedisInstallCommand extends Command<int> {
       }
     }
 
+    // A project on a local checkout takes the package from it too, as
+    // pub:add does for the other packages (#483).
+    final pubspec = File(p.join(root, 'pubspec.yaml'));
+    final local = pubspec.existsSync()
+        ? daravelPath(pubspec.readAsStringSync())
+        : null;
     update(
       'pubspec.yaml',
-      (text) => addDependency(text, _redis.package, '^$daravelVersion'),
-      '${_redis.package}: ^$daravelVersion',
+      (text) => local != null
+          ? addPathDependency(text, _redis.package, local)
+          : addDependency(text, _redis.package, '^$daravelVersion'),
+      local != null
+          ? '${_redis.package} from the local checkout'
+          : '${_redis.package}: ^$daravelVersion',
     );
     final bootstrap = File(p.join(root, 'bootstrap', 'app.dart'));
     if (bootstrap.existsSync()) {

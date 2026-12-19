@@ -1,0 +1,492 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:daravel/daravel.dart';
+import 'package:daravel/src/http/request_framing.dart';
+import 'package:test/test.dart';
+
+/// A request with ambiguous body framing (`Transfer-Encoding: chunked`
+/// next to a `Content-Length`, or `chunked` named twice) is answered 400
+/// and its connection closed, and nothing after it is served (RFC 9112
+/// §6.1). Over a real socket: the engine reads the framing from the
+/// bytes, as `dart:io` does not always expose `Content-Length` when
+/// `Transfer-Encoding` is present.
+void main() {
+  const malformed = '{"message":"Malformed request framing."}';
+  late int echoed;
+  late int followed;
+
+  Future<ServerEngine> serve() async {
+    echoed = 0;
+    followed = 0;
+    final app = Application.configure(basePath: Directory.systemTemp.path)
+        .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+        .withLogLevel(LogLevel.critical)
+        .withRouting(
+          apiPrefix: '',
+          api: (router) {
+            router.post('/echo', (request) async {
+              echoed++;
+              return {'body': latin1.decode(await request.bytes())};
+            });
+            router.get('/follow', (request) {
+              followed++;
+              return 'followed';
+            });
+          },
+        )
+        .create();
+    await app.boot();
+    addTearDown(app.shutdown);
+    final engine = ServerEngine(
+      app,
+      ServeOptions(host: '127.0.0.1', port: 0, handleSignals: false),
+      kernel: app.kernel,
+      logger: Logger(minimumLevel: LogLevel.critical),
+    );
+    await engine.start();
+    addTearDown(engine.stop);
+    return engine;
+  }
+
+  /// Sends [bytes] ([split] bytes at a time, if given) and reads what comes
+  /// back until the server closes, or 3 s pass without it: the text, and
+  /// whether it closed.
+  Future<(String, bool)> exchange(
+    ServerEngine engine,
+    List<int> bytes, {
+    int? split,
+  }) async {
+    final socket = await Socket.connect('127.0.0.1', engine.port!);
+    addTearDown(socket.destroy);
+    final received = BytesBuilder();
+    final closed = Completer<bool>();
+    socket
+        .timeout(
+          const Duration(seconds: 3),
+          onTimeout: (sink) {
+            if (!closed.isCompleted) {
+              closed.complete(false);
+            }
+            sink.close();
+          },
+        )
+        .listen(
+          received.add,
+          onError: (Object _) {
+            if (!closed.isCompleted) {
+              closed.complete(true);
+            }
+          },
+          onDone: () {
+            if (!closed.isCompleted) {
+              closed.complete(true);
+            }
+          },
+          cancelOnError: true,
+        );
+    try {
+      if (split == null) {
+        socket.add(bytes);
+        await socket.flush();
+      } else {
+        for (
+          var at = 0;
+          at < bytes.length && !closed.isCompleted;
+          at += split
+        ) {
+          final end = at + split < bytes.length ? at + split : bytes.length;
+          socket.add(bytes.sublist(at, end));
+          await Future.any([socket.flush(), closed.future]);
+          await Future<void>.delayed(const Duration(milliseconds: 1));
+        }
+      }
+    } on SocketException {
+      // The server closed while the rest was still being sent.
+    }
+    final didClose = await closed.future;
+    return (latin1.decode(received.takeBytes()), didClose);
+  }
+
+  List<String> statuses(String text) => [
+    for (final match in RegExp(r'HTTP/1\.1 (\d{3})').allMatches(text))
+      match.group(1)!,
+  ];
+
+  const post = 'POST /echo HTTP/1.1\r\nHost: localhost\r\n';
+  const chunkedBody = '5\r\nhello\r\n0\r\n\r\n';
+  const follow = 'GET /follow HTTP/1.1\r\nHost: localhost\r\n\r\n';
+  const lastFollow =
+      'GET /follow HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n';
+
+  /// What dart:io 3.14 refuses itself, each followed by a request with
+  /// ambiguous framing: should a later SDK accept the first, the second
+  /// must still never be served ([RequestFraming] fails closed).
+  const failsInDartIo = [
+    (
+      'a trailer after the last chunk',
+      '${post}Transfer-Encoding: chunked\r\n\r\n0\r\nX-T: 1\r\n\r\n',
+    ),
+    ('a Content-Length list', '${post}Content-Length: 3,3\r\n\r\nabc'),
+    (
+      'two equal Content-Length lines',
+      '${post}Content-Length: 3\r\nContent-Length: 3\r\n\r\nabc',
+    ),
+  ];
+  const ambiguous =
+      '${post}Transfer-Encoding: chunked\r\nContent-Length: 3\r\n\r\n'
+      '0\r\n\r\n';
+
+  group('refused with 400, the connection closed, nothing after it '
+      'served', () {
+    for (final (label, head) in [
+      (
+        'chunked, then a Content-Length',
+        '${post}Transfer-Encoding: chunked\r\nContent-Length: 15\r\n\r\n',
+      ),
+      (
+        'a Content-Length, then chunked',
+        '${post}Content-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n',
+      ),
+      (
+        'chunked with a Content-Length of 0',
+        '${post}Transfer-Encoding: chunked\r\nContent-Length: 0\r\n\r\n',
+      ),
+      (
+        'chunked with two equal Content-Length lines',
+        '${post}Transfer-Encoding: chunked\r\nContent-Length: 15\r\n'
+            'Content-Length: 15\r\n\r\n',
+      ),
+      (
+        'gzip, chunked with a Content-Length',
+        '${post}Content-Length: 15\r\nTransfer-Encoding: gzip, chunked\r\n'
+            '\r\n',
+      ),
+      (
+        'chunked, chunked',
+        '${post}Transfer-Encoding: chunked, chunked\r\n\r\n',
+      ),
+      (
+        'chunked on two lines',
+        '${post}Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n'
+            '\r\n',
+      ),
+      (
+        'chunked after an empty list element, then chunked',
+        '${post}Transfer-Encoding: ,chunked\r\nTransfer-Encoding: chunked\r\n'
+            '\r\n',
+      ),
+      (
+        'gzip, an empty list element and chunked, then chunked',
+        '${post}Transfer-Encoding: gzip,,chunked\r\n'
+            'Transfer-Encoding: chunked\r\n\r\n',
+      ),
+      (
+        'chunked twice on one line, the first after an empty list element',
+        '${post}Transfer-Encoding: ,chunked,chunked\r\n\r\n',
+      ),
+      (
+        'a GET, chunked with a Content-Length',
+        'GET /follow HTTP/1.1\r\nHost: localhost\r\n'
+            'Transfer-Encoding: chunked\r\nContent-Length: 15\r\n\r\n',
+      ),
+      (
+        'lines ended by LF alone',
+        'POST /echo HTTP/1.1\nHost: localhost\nTransfer-Encoding: chunked\n'
+            'Content-Length: 15\n\n',
+      ),
+    ]) {
+      test(label, () async {
+        final engine = await serve();
+        final (text, closed) = await exchange(
+          engine,
+          latin1.encode('$head$chunkedBody$follow$follow'),
+        );
+        expect(statuses(text), ['400'], reason: text);
+        expect(text, contains(malformed));
+        expect(text.toLowerCase(), contains('connection: close'));
+        expect(closed, isTrue);
+        expect(echoed, 0);
+        expect(followed, 0);
+      });
+    }
+
+    test('after a request served on the same connection', () async {
+      final engine = await serve();
+      final (text, closed) = await exchange(
+        engine,
+        latin1.encode(
+          '${post}Content-Length: 3\r\n\r\nabc'
+          '${post}Transfer-Encoding: chunked\r\nContent-Length: 15\r\n\r\n'
+          '$chunkedBody$follow',
+        ),
+      );
+      expect(statuses(text), ['200', '400'], reason: text);
+      expect(text, contains('{"body":"abc"}'));
+      expect(text, contains(malformed));
+      expect(closed, isTrue);
+      expect(echoed, 1);
+      expect(followed, 0);
+    });
+
+    for (final split in [1, 2, 3, 7]) {
+      test('sent $split bytes at a time', () async {
+        final engine = await serve();
+        final (text, closed) = await exchange(
+          engine,
+          latin1.encode(
+            '${post}Transfer-Encoding: chunked\r\nContent-Length: 15\r\n\r\n'
+            '$chunkedBody$follow',
+          ),
+          split: split,
+        );
+        expect(statuses(text), ['400'], reason: text);
+        expect(text, contains(malformed));
+        expect(closed, isTrue);
+        expect(followed, 0);
+      });
+    }
+  });
+
+  group('plain framing is served as before', () {
+    for (final (label, head, body, expected) in [
+      (
+        'chunked',
+        '${post}Transfer-Encoding: chunked\r\n\r\n',
+        chunkedBody,
+        'hello',
+      ),
+      (
+        'Chunked, in capitals',
+        '${post}Transfer-Encoding: CHUNKED\r\n\r\n',
+        chunkedBody,
+        'hello',
+      ),
+      (
+        'gzip, chunked',
+        '${post}Transfer-Encoding: gzip, chunked\r\n\r\n',
+        chunkedBody,
+        'hello',
+      ),
+      (
+        'chunked once, after empty list elements',
+        '${post}Transfer-Encoding: ,,chunked\r\n\r\n',
+        chunkedBody,
+        'hello',
+      ),
+      ('a Content-Length', '${post}Content-Length: 3\r\n\r\n', 'abc', 'abc'),
+      (
+        'a folded header before chunked',
+        '${post}X-Note: a\r\n b\r\nTransfer-Encoding: chunked\r\n\r\n',
+        chunkedBody,
+        'hello',
+      ),
+      (
+        'chunks with extensions',
+        '${post}Transfer-Encoding: chunked\r\n\r\n',
+        '2;a=b\r\nhe\r\n3\r\nllo\r\n0\r\n\r\n',
+        'hello',
+      ),
+      (
+        'a header holding "Content-Length" in its value',
+        '${post}X-Note: Content-Length: 9\r\n'
+            'Transfer-Encoding: chunked\r\n\r\n',
+        chunkedBody,
+        'hello',
+      ),
+    ]) {
+      for (final split in [null, 1]) {
+        test('$label${split == null ? '' : ', a byte at a time'}', () async {
+          final engine = await serve();
+          final (text, closed) = await exchange(
+            engine,
+            latin1.encode('$head$body$follow$lastFollow'),
+            split: split,
+          );
+          expect(statuses(text), ['200', '200', '200'], reason: text);
+          expect(text, contains('{"body":"$expected"}'));
+          expect(closed, isTrue);
+          expect(echoed, 1);
+          expect(followed, 2);
+        });
+      }
+    }
+
+    test('a body that reads like a refused head is a body', () async {
+      final engine = await serve();
+      const inner =
+          '${post}Transfer-Encoding: chunked\r\nContent-Length: 15\r\n\r\n';
+      final (text, closed) = await exchange(
+        engine,
+        latin1.encode(
+          '${post}Content-Length: ${inner.length}\r\n\r\n$inner'
+          '${post}Transfer-Encoding: chunked\r\n\r\n'
+          '${inner.length.toRadixString(16)}\r\n$inner\r\n0\r\n\r\n'
+          '$lastFollow',
+        ),
+      );
+      expect(statuses(text), ['200', '200', '200'], reason: text);
+      expect(echoed, 2);
+      expect(followed, 1);
+      expect(closed, isTrue);
+    });
+  });
+
+  test('what dart:io refuses itself gets no answer from the engine, as '
+      'before', () async {
+    final engine = await serve();
+    for (final head in [
+      '${post}Transfer-Encoding: gzip\r\nContent-Length: 15\r\n\r\n',
+      '${post}Transfer-Encoding: chunked, gzip\r\n\r\n',
+      '${post}Content-Length: 15\r\nContent-Length: 16\r\n\r\n',
+      '${post}Content-Length: +15\r\n\r\n',
+    ]) {
+      final (text, closed) = await exchange(
+        engine,
+        latin1.encode('$head$chunkedBody$follow'),
+      );
+      expect(text, isEmpty, reason: head);
+      expect(closed, isTrue);
+    }
+    expect(echoed, 0);
+    expect(followed, 0);
+  });
+
+  for (final (label, first) in failsInDartIo) {
+    test('after $label, an ambiguous request is never served', () async {
+      final engine = await serve();
+      final (text, closed) = await exchange(
+        engine,
+        latin1.encode('$first$ambiguous$follow'),
+      );
+      expect(statuses(text), isNot(contains('200')), reason: text);
+      expect(closed, isTrue);
+      // At most the first reached its route (a trailer fails in its body,
+      // after the head): the ambiguous one never does.
+      expect(echoed, lessThanOrEqualTo(1));
+      expect(followed, 0);
+    });
+  }
+
+  group('RequestFraming', () {
+    /// What [framing] hands on of [stream], cut into chunks at [cuts].
+    String handOn(String stream, List<int> cuts) {
+      final framing = RequestFraming();
+      final bytes = latin1.encode(stream);
+      final out = BytesBuilder();
+      var from = 0;
+      for (final cut in [...cuts, bytes.length]) {
+        if (framing.take(Uint8List.sublistView(bytes, from, cut))
+            case final handed?) {
+          out.add(handed);
+        }
+        from = cut;
+      }
+      if (framing.flush() case final held?) {
+        out.add(held);
+      }
+      return latin1.decode(out.takeBytes());
+    }
+
+    final marker = '${RequestFraming.marker}: 1\r\n';
+
+    test('hands on the same bytes however they are cut', () {
+      for (final stream in [
+        '${post}Transfer-Encoding: chunked\r\nContent-Length: 15\r\n\r\n'
+            '$chunkedBody$follow',
+        '${post}Content-Length: 3\r\n\r\nabc'
+            '${post}Transfer-Encoding: chunked\r\n'
+            'Transfer-Encoding: chunked\r\n\r\n$chunkedBody$follow',
+        '${post}X-A: b\r\n c\r\nTransfer-Encoding: chunked\r\n\r\n'
+            '1a;x=y\r\n${'z' * 26}\r\n0\r\n\r\n$follow',
+        'POST /echo HTTP/1.1\nTransfer-Encoding: chunked\n'
+            'Content-Length: 3\n\n$chunkedBody',
+        '${post}User-Agent: ${'u' * 45}\r\nCookie: ${'c' * 37}\r\n'
+            'Connection: keep-alive\r\nContent-Length: 3\r\n\r\nabc'
+            '${post}Accept: ${'a' * 29}\r\nTransfer-Encoding: chunked\r\n'
+            'Content-Length: 3\r\n\r\n$chunkedBody$follow',
+      ]) {
+        final whole = handOn(stream, const []);
+        // Each refuses its last head but the one that has none to refuse.
+        expect(
+          whole.endsWith('$marker\r\n0\r\n\r\n') ||
+              whole.endsWith('$marker\n0\r\n\r\n'),
+          !stream.contains('X-A: b'),
+          reason: stream,
+        );
+        for (var cut = 1; cut < stream.length; cut++) {
+          expect(handOn(stream, [cut]), whole, reason: 'cut at $cut');
+        }
+        expect(
+          handOn(stream, [for (var at = 1; at < stream.length; at++) at]),
+          whole,
+        );
+      }
+    });
+
+    test('a refused head: the marker before its empty line, an empty '
+        'chunked body, nothing after', () {
+      expect(
+        handOn(
+          '${post}Transfer-Encoding: chunked\r\nContent-Length: 15\r\n\r\n'
+          '$chunkedBody$follow',
+          const [],
+        ),
+        '${post}Transfer-Encoding: chunked\r\nContent-Length: 15\r\n'
+        '$marker\r\n0\r\n\r\n',
+      );
+    });
+
+    test('plain framing: handed on unchanged', () {
+      for (final stream in [
+        '${post}Transfer-Encoding: chunked\r\n\r\n$chunkedBody$follow',
+        '${post}Content-Length: 3\r\n\r\nabc$follow',
+        '${post}Content-Length: 0\r\n\r\n$follow',
+        // Upgraded: what follows is no longer HTTP.
+        'GET /ws HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n'
+            '\r\n${post}Transfer-Encoding: chunked\r\nContent-Length: 1\r\n\r\n',
+      ]) {
+        expect(handOn(stream, const []), stream);
+      }
+    });
+
+    test('fails closed where dart:io fails: nothing after that byte is '
+        'handed on', () {
+      for (final (label, first) in failsInDartIo) {
+        final stream = '$first$ambiguous$follow';
+        final handed = handOn(stream, const []);
+        expect(stream, startsWith(handed), reason: label);
+        expect(handed, isNot(contains(RequestFraming.marker)), reason: label);
+        // Up to the byte dart:io fails on, or the end of the head it
+        // refuses: the ambiguous request is never handed on.
+        expect(handed.length, lessThanOrEqualTo(first.length), reason: label);
+        for (var cut = 1; cut < stream.length; cut++) {
+          expect(handOn(stream, [cut]), handed, reason: '$label, cut $cut');
+        }
+      }
+      // A CR without its LF, in a line or a chunk size: up to that CR and
+      // the byte after it.
+      expect(
+        handOn('${post}X-A: b\rc\r\n\r\n$follow', const []),
+        '${post}X-A: b\rc',
+      );
+      expect(handOn('GET / HTTP/1.1\rX$follow', const []), 'GET / HTTP/1.1\rX');
+      expect(
+        handOn(
+          '${post}Transfer-Encoding: chunked\r\n\r\n5\rhello$follow',
+          const [],
+        ),
+        '${post}Transfer-Encoding: chunked\r\n\r\n5\rh',
+      );
+      expect(
+        handOn(
+          '${post}Transfer-Encoding: chunked\r\n\r\nzz\r\n$follow',
+          const [],
+        ),
+        '${post}Transfer-Encoding: chunked\r\n\r\nz',
+      );
+    });
+  });
+}

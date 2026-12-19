@@ -6,7 +6,11 @@ import 'package:cryptography/cryptography.dart';
 import 'package:daravel/daravel.dart';
 
 import 'crypto.dart';
+import 'route_patterns.dart';
+import 'setup.dart';
 import 'zstd_decoder.dart';
+import 'zstd_compressor.dart';
+import 'zstd_encoder.dart';
 
 /// teobiefy-laravel-api-response 0.3 payload profiles (`Profile`): what is
 /// done to the `data` of a response and to the body of a request.
@@ -161,11 +165,13 @@ final class TeobiefyProfilesConfig implements ConfigSection {
     this.replayPrefix = 'teobiefy:rp:',
     this.minCompressBytes = 1024,
     this.maxDecompressedBytes = 10485760,
+    this.zstdStored = false,
   });
 
   /// `TEOBIEFY_ENCRYPTION_KEY`, `TEOBIEFY_ENCRYPTION_ACTIVE_KID`,
   /// `TEOBIEFY_SIGNING_KEY`, `TEOBIEFY_SIGNING_ACTIVE_KID`,
-  /// `TEOBIEFY_REPLAY_PROTECTION`, and `TEOBIEFY_ENCRYPTION_DRIVER`.
+  /// `TEOBIEFY_REPLAY_PROTECTION`, `TEOBIEFY_ENCRYPTION_DRIVER`, and
+  /// `TEOBIEFY_ZSTD`.
   factory TeobiefyProfilesConfig.fromEnv(Env env) => TeobiefyProfilesConfig(
     cipher: env.string('TEOBIEFY_ENCRYPTION_DRIVER', 'xchacha20-poly1305'),
     encryptionKey: env.maybeString('TEOBIEFY_ENCRYPTION_KEY'),
@@ -173,6 +179,7 @@ final class TeobiefyProfilesConfig implements ConfigSection {
     signingKey: env.maybeString('TEOBIEFY_SIGNING_KEY'),
     signingKid: env.maybeString('TEOBIEFY_SIGNING_ACTIVE_KID'),
     replayProtection: env.boolean('TEOBIEFY_REPLAY_PROTECTION', false),
+    zstdStored: zstdStoredSetting(env.maybeString('TEOBIEFY_ZSTD')) ?? false,
   );
 
   /// `xchacha20-poly1305`, `chacha20-poly1305-ietf` or `aes-256-gcm`.
@@ -208,9 +215,25 @@ final class TeobiefyProfilesConfig implements ConfigSection {
   /// The largest body after decompression.
   final int maxDecompressedBytes;
 
-  /// Rejects an unknown cipher and a nonce kept for less than two windows.
+  /// The `zstd` profiles write Zstandard frames of stored blocks
+  /// ([TeobiefyCrypto.zstdStoredFrame]), as before 1.29, instead of
+  /// compressed ones: `TEOBIEFY_ZSTD=stored`, as
+  /// [TeobiefyConfig.zstdStored]. An encoder given to
+  /// `withTeobiefyProfiles(zstdEncoder:)` is used whatever this says; this
+  /// then chooses only its fallback.
+  final bool zstdStored;
+
+  /// Rejects an unknown cipher and a nonce kept for less than two windows;
+  /// warns for an unknown `TEOBIEFY_ZSTD` (unless [TeobiefyConfig.check]
+  /// does).
   static Iterable<ConfigIssue> check(Env env, ConfigRepository config) sync* {
     final profiles = config.section<TeobiefyProfilesConfig>();
+    if (!config.hasSection<TeobiefyConfig>()) {
+      if (zstdSettingWarning(env.maybeString('TEOBIEFY_ZSTD'))
+          case final warning?) {
+        yield ConfigIssue(ConfigIssueLevel.warning, warning);
+      }
+    }
     if (!const {
       'xchacha20-poly1305',
       'chacha20-poly1305-ietf',
@@ -236,24 +259,30 @@ final class TeobiefyProfilesConfig implements ConfigSection {
   Map<String, Object?> toMap() => {
     'cipher': cipher,
     'replay_protection': replayProtection,
+    'zstd': zstdStored ? 'stored' : 'compressed',
   };
 }
 
 /// `PayloadTransformer`: applies a [TeobiefyProfile] to a response's `data`
 /// and undoes it on a request.
 ///
-/// Compressed responses are Zstandard frames of raw blocks
-/// ([TeobiefyCrypto.zstdFrame]), which every decoder reads but which are not
-/// smaller. Requests may carry any frame `ext-zstd` writes, read by
+/// Compressed responses are Zstandard frames written by [zstdEncoder]: by
+/// default compressed ones ([TeobiefyCrypto.zstdFrame]), or frames of
+/// stored blocks with `TEOBIEFY_ZSTD=stored`; every decoder reads both.
+/// Requests may carry any frame `ext-zstd` writes, read by
 /// [zstdDecompress].
 final class TeobiefyProfiles {
-  /// Encodes and decodes bodies with [config]'s keys.
+  /// Encodes and decodes bodies with [config]'s keys; [zstdEncoder] frames
+  /// the compressed ones, and without it the writer [config] chooses
+  /// ([TeobiefyProfilesConfig.zstdStored]).
   TeobiefyProfiles(
     this.config, {
     required this.encryption,
     required this.signing,
     this.replayStore,
-  });
+    TeobiefyZstdEncoder? zstdEncoder,
+  }) : zstdEncoder =
+           zstdEncoder ?? teobiefyBuiltInFrame(stored: config.zstdStored);
 
   /// The profile settings.
   final TeobiefyProfilesConfig config;
@@ -266,6 +295,15 @@ final class TeobiefyProfiles {
 
   /// Remembers replay nonces; needed with `replayProtection`.
   final CacheRepository? replayStore;
+
+  /// Frames the payload of the `compressed` profiles (when it has at least
+  /// `minCompressBytes`): the encoder `withTeobiefyProfiles(zstdEncoder:)`
+  /// gave, whatever `TEOBIEFY_ZSTD` says; else [TeobiefyCrypto.zstdFrame],
+  /// or [TeobiefyCrypto.zstdStoredFrame] with `TEOBIEFY_ZSTD=stored`. Its
+  /// frame is what is base64-encoded, signed or encrypted. See
+  /// [TeobiefyZstdEncoder] for the contract and for what happens when it
+  /// fails: the fallback is the writer `TEOBIEFY_ZSTD` chooses.
+  final TeobiefyZstdEncoder zstdEncoder;
 
   /// The headers carrying a body's profile and key ids.
   static const List<String> metadataKeys = [
@@ -298,7 +336,12 @@ final class TeobiefyProfiles {
     }
     var compression = 'none';
     if (profile.compresses && payload.length >= config.minCompressBytes) {
-      payload = TeobiefyCrypto.zstdFrame(payload);
+      payload = await teobiefyZstdEncode(
+        this,
+        zstdEncoder,
+        payload,
+        fallback: teobiefyBuiltInFrame(stored: config.zstdStored),
+      );
       compression = 'zstd';
     }
     if (profile.encrypts) {
@@ -574,15 +617,6 @@ final class TeobiefyProfiles {
   }
 }
 
-/// Laravel's `Str::is`: `*` matches anything, across `/` too.
-bool _matches(String pattern, String value) {
-  if (pattern == value) {
-    return true;
-  }
-  final regex = pattern.split('*').map(RegExp.escape).join('.*');
-  return RegExp('^$regex\$', dotAll: true).hasMatch(value);
-}
-
 /// `RouteProfileResolver`: the profile of a request, from a pattern on the
 /// route's name or path, else [fallback].
 TeobiefyProfile resolveTeobiefyProfile(
@@ -599,7 +633,9 @@ TeobiefyProfile resolveTeobiefyProfile(
     ?route?.path.replaceFirst(RegExp('^/'), ''),
   ];
   for (final MapEntry(key: pattern, value: profile) in routeProfiles.entries) {
-    if (candidates.any((candidate) => _matches(pattern, candidate))) {
+    if (candidates.any(
+      (candidate) => teobiefyPatternMatches(pattern, candidate),
+    )) {
       return TeobiefyProfile.from(profile);
     }
   }

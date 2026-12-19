@@ -11,7 +11,18 @@ import 'route_entry.dart';
 /// writes, query parameters for reads) and responses from `.returns(...)`,
 /// wrapped in Laravel's resource and paginator envelopes. Middleware drives
 /// the documented error responses: `auth` adds bearer security and 401,
-/// `can:` adds 403, `throttle` adds 429, validation adds 422.
+/// `can:` adds 403, `throttle` adds 429, validation adds 422. They are read
+/// from the middleware that run on a compiled route
+/// ([RouteEntry.runningMiddlewareEntries]: middleware groups written out,
+/// also a group inside a group), so an `auth` that a group brings in
+/// documents the route as one that needs a token, whether the route keeps
+/// the whole group or not; no middleware factory is called.
+///
+/// The middleware are recognised by their alias as written: `auth` or
+/// `auth:<guard>`, `can:<ability>`, and an alias that starts with
+/// `throttle`. A middleware instance (an `AuthenticateMiddleware` passed as
+/// itself), an alias registered under another name and a closure are not
+/// recognised and add nothing to the operation.
 Map<String, Object?> buildOpenApi(
   Iterable<RouteEntry> routes, {
   String title = 'Daravel API',
@@ -34,8 +45,9 @@ Map<String, Object?> buildOpenApi(
           RegExp(r'\{([^{}:]+):[^{}]+\}'),
           (match) => '{${match[1]}}',
         );
-    final middleware = route.middlewareEntries.whereType<String>().toList();
-    final authenticated = middleware.any(
+    // The aliases that run, those of a middleware group one by one.
+    final aliases = route.runningMiddlewareEntries.whereType<String>().toList();
+    final authenticated = aliases.any(
       (m) => m == 'auth' || m.startsWith('auth:'),
     );
     usesAuth = usesAuth || authenticated;
@@ -124,14 +136,14 @@ Map<String, Object?> buildOpenApi(
           },
           if (authenticated)
             '401': {r'$ref': '#/components/responses/Unauthenticated'},
-          if (middleware.any((m) => m.startsWith('can:')) ||
+          if (aliases.any((m) => m.startsWith('can:')) ||
               route.formRequest != null)
             '403': {r'$ref': '#/components/responses/Forbidden'},
           if (route.parameterNames.isNotEmpty)
             '404': {r'$ref': '#/components/responses/NotFound'},
           if (validates)
             '422': {r'$ref': '#/components/responses/ValidationError'},
-          if (middleware.any((m) => m.startsWith('throttle')))
+          if (aliases.any((m) => m.startsWith('throttle')))
             '429': {r'$ref': '#/components/responses/TooManyRequests'},
         },
       };

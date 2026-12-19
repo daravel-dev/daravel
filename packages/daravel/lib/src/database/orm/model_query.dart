@@ -8,7 +8,9 @@ import '../query/paginator.dart';
 import '../query/query_ast.dart';
 import '../query/query_builder.dart';
 import '../query/query_grammar.dart';
+import '../query/sql_tokens.dart';
 import '../query_executor.dart';
+import 'casts.dart';
 import 'model.dart';
 import 'model_collection.dart';
 import 'model_definition.dart';
@@ -31,6 +33,23 @@ final class ModelQuery<T extends Model> {
     _with.addAll({for (final name in definition.withRelations) name: null});
   }
 
+  /// A copy of [other] that can change without touching it: its builder,
+  /// eager loads, aggregates and flags.
+  ModelQuery._copyOf(ModelQuery<T> other)
+    : definition = other.definition,
+      _db = other._db,
+      builder = other.builder.clone() {
+    _with.addAll(other._with);
+    _aggregates.addAll(other._aggregates);
+    _tableAlias = other._tableAlias;
+    _withTrashed = other._withTrashed;
+    _onlyTrashed = other._onlyTrashed;
+    _withoutTrashed = other._withoutTrashed;
+    _withoutGlobalScopes = other._withoutGlobalScopes;
+    _autoload = other._autoload;
+    _withoutNamedScopes.addAll(other._withoutNamedScopes);
+  }
+
   /// The model's definition: table, key, casts, relations and scopes.
   final ModelDefinition<T> definition;
   final DatabaseManager _db;
@@ -41,12 +60,17 @@ final class ModelQuery<T extends Model> {
   final Map<String, RelationConstraint?> _with = {};
   final List<_Aggregate> _aggregates = [];
   String? _tableAlias;
+  // The trash flags are facts that stay once asked, as the conditions
+  // Laravel's SoftDeletingScope adds stay in its query: [_withTrashed]
+  // (also set by onlyTrashed and withoutTrashed) drops the default
+  // `deleted_at IS NULL`; [_onlyTrashed] adds `deleted_at IS NOT NULL` and
+  // [_withoutTrashed] adds `deleted_at IS NULL`, whatever comes after.
   bool _withTrashed = false;
   bool _onlyTrashed = false;
+  bool _withoutTrashed = false;
   bool _withoutGlobalScopes = false;
   bool _autoload = false;
   final Set<String> _withoutNamedScopes = <String>{};
-  bool _globalScopesApplied = false;
 
   /// The database manager this query runs on.
   DatabaseManager get database => _db;
@@ -75,6 +99,28 @@ final class ModelQuery<T extends Model> {
     builder.orWhere(column, operatorOrValue, value);
     return this;
   }
+
+  /// A nested group in parentheses, joined with [boolean] (`AND` or `OR`),
+  /// as [QueryBuilder.whereNested]: the group `where(closure)` builds, with
+  /// a typed [callback] parameter, so `(q) => ...` needs no type under
+  /// `strict-inference`.
+  ModelQuery<T> whereNested(
+    void Function(QueryBuilder query) callback, [
+    String boolean = 'AND',
+  ]) {
+    builder.whereNested(callback, boolean);
+    return this;
+  }
+
+  /// A negated group: `NOT (...)`, as [QueryBuilder.whereNot].
+  ModelQuery<T> whereNot(
+    void Function(QueryBuilder query) nested, [
+    String boolean = 'AND',
+  ]) => _on((b) => b.whereNot(nested, boolean));
+
+  /// [whereNot] joined with `OR`.
+  ModelQuery<T> orWhereNot(void Function(QueryBuilder query) nested) =>
+      _on((b) => b.orWhereNot(nested));
 
   /// Rows whose primary key is [key].
   ModelQuery<T> whereKey(Object? key) =>
@@ -124,6 +170,14 @@ final class ModelQuery<T extends Model> {
     return this;
   }
 
+  /// [whereIn] joined with `OR`.
+  ModelQuery<T> orWhereIn(String column, Object values) =>
+      _on((b) => b.orWhereIn(column, values));
+
+  /// [whereNotIn] joined with `OR`.
+  ModelQuery<T> orWhereNotIn(String column, Object values) =>
+      _on((b) => b.orWhereNotIn(column, values));
+
   /// `column IS NULL`.
   ModelQuery<T> whereNull(String column) {
     builder.whereNull(column);
@@ -136,11 +190,31 @@ final class ModelQuery<T extends Model> {
     return this;
   }
 
+  /// [whereNull] joined with `OR`: `where(a).orWhereNull(b)` reads
+  /// `(a OR b IS NULL)` before the global scopes and soft deletes.
+  ModelQuery<T> orWhereNull(String column) => _on((b) => b.orWhereNull(column));
+
+  /// [whereNotNull] joined with `OR`.
+  ModelQuery<T> orWhereNotNull(String column) =>
+      _on((b) => b.orWhereNotNull(column));
+
   /// `column BETWEEN from AND to`.
   ModelQuery<T> whereBetween(String column, Object? from, Object? to) {
     builder.whereBetween(column, from, to);
     return this;
   }
+
+  /// `column NOT BETWEEN from AND to`.
+  ModelQuery<T> whereNotBetween(String column, Object? from, Object? to) =>
+      _on((b) => b.whereNotBetween(column, from, to));
+
+  /// [whereBetween] joined with `OR`.
+  ModelQuery<T> orWhereBetween(String column, Object? from, Object? to) =>
+      _on((b) => b.orWhereBetween(column, from, to));
+
+  /// [whereNotBetween] joined with `OR`.
+  ModelQuery<T> orWhereNotBetween(String column, Object? from, Object? to) =>
+      _on((b) => b.orWhereNotBetween(column, from, to));
 
   /// Compares two columns: `whereColumn('updated_at', '>', 'created_at')`.
   ModelQuery<T> whereColumn(String first, String operator, String second) {
@@ -148,12 +222,39 @@ final class ModelQuery<T extends Model> {
     return this;
   }
 
+  /// [whereColumn] joined with `OR`.
+  ModelQuery<T> orWhereColumn(String first, String operator, String second) =>
+      _on((b) => b.orWhereColumn(first, operator, second));
+
+  /// `EXISTS (subquery)`, as [QueryBuilder.whereExists].
+  ModelQuery<T> whereExists(QueryBuilder sub) => _on((b) => b.whereExists(sub));
+
+  /// `NOT EXISTS (subquery)`.
+  ModelQuery<T> whereNotExists(QueryBuilder sub) =>
+      _on((b) => b.whereNotExists(sub));
+
+  /// [whereExists] joined with `OR`.
+  ModelQuery<T> orWhereExists(QueryBuilder sub) =>
+      _on((b) => b.orWhereExists(sub));
+
+  /// [whereNotExists] joined with `OR`.
+  ModelQuery<T> orWhereNotExists(QueryBuilder sub) =>
+      _on((b) => b.orWhereNotExists(sub));
+
   /// A raw condition with `?` [bindings]. Never interpolate input into
-  /// [sql].
+  /// [sql]. Write an `OR` inside [sql] in parentheses
+  /// (`'(a > ? OR b = ?)'`): the text is used as written, so the global
+  /// scopes and soft deletes, which group the query's conditions by the
+  /// `OR` of `orWhere`, do not see it.
   ModelQuery<T> whereRaw(String sql, [List<Object?> bindings = const []]) {
     builder.whereRaw(sql, bindings);
     return this;
   }
+
+  /// [whereRaw] joined with `OR`; the same rule on an `OR` inside [sql]
+  /// holds.
+  ModelQuery<T> orWhereRaw(String sql, [List<Object?> bindings = const []]) =>
+      _on((b) => b.orWhereRaw(sql, bindings));
 
   /// `column LIKE pattern`, case-insensitive unless asked otherwise.
   ModelQuery<T> whereLike(
@@ -165,6 +266,32 @@ final class ModelQuery<T extends Model> {
     return this;
   }
 
+  /// [whereLike] joined with `OR`.
+  ModelQuery<T> orWhereLike(
+    String column,
+    String pattern, {
+    bool caseSensitive = false,
+  }) =>
+      _on((b) => b.orWhereLike(column, pattern, caseSensitive: caseSensitive));
+
+  /// `column NOT LIKE pattern`, case-insensitive unless asked otherwise
+  /// ([QueryBuilder.whereLike]); a `NULL` column matches neither form.
+  ModelQuery<T> whereNotLike(
+    String column,
+    String pattern, {
+    bool caseSensitive = false,
+  }) =>
+      _on((b) => b.whereNotLike(column, pattern, caseSensitive: caseSensitive));
+
+  /// [whereNotLike] joined with `OR`.
+  ModelQuery<T> orWhereNotLike(
+    String column,
+    String pattern, {
+    bool caseSensitive = false,
+  }) => _on(
+    (b) => b.orWhereNotLike(column, pattern, caseSensitive: caseSensitive),
+  );
+
   /// Compares the date part of a datetime column.
   ModelQuery<T> whereDate(
     String column,
@@ -175,12 +302,26 @@ final class ModelQuery<T extends Model> {
     return this;
   }
 
+  /// [whereDate] joined with `OR`.
+  ModelQuery<T> orWhereDate(
+    String column,
+    String operatorOrValue, [
+    Object? value = QueryBuilder.absent,
+  ]) => _on((b) => b.orWhereDate(column, operatorOrValue, value));
+
   /// Compares the year of a date column.
   ModelQuery<T> whereYear(
     String column,
     Object operatorOrValue, [
     Object? value = QueryBuilder.absent,
   ]) => _on((b) => b.whereYear(column, operatorOrValue, value));
+
+  /// [whereYear] joined with `OR`.
+  ModelQuery<T> orWhereYear(
+    String column,
+    Object operatorOrValue, [
+    Object? value = QueryBuilder.absent,
+  ]) => _on((b) => b.orWhereYear(column, operatorOrValue, value));
 
   /// Compares the month of a date column.
   ModelQuery<T> whereMonth(
@@ -189,12 +330,52 @@ final class ModelQuery<T extends Model> {
     Object? value = QueryBuilder.absent,
   ]) => _on((b) => b.whereMonth(column, operatorOrValue, value));
 
+  /// [whereMonth] joined with `OR`.
+  ModelQuery<T> orWhereMonth(
+    String column,
+    Object operatorOrValue, [
+    Object? value = QueryBuilder.absent,
+  ]) => _on((b) => b.orWhereMonth(column, operatorOrValue, value));
+
   /// Compares the day of the month of a date column.
   ModelQuery<T> whereDay(
     String column,
     Object operatorOrValue, [
     Object? value = QueryBuilder.absent,
   ]) => _on((b) => b.whereDay(column, operatorOrValue, value));
+
+  /// [whereDay] joined with `OR`.
+  ModelQuery<T> orWhereDay(
+    String column,
+    Object operatorOrValue, [
+    Object? value = QueryBuilder.absent,
+  ]) => _on((b) => b.orWhereDay(column, operatorOrValue, value));
+
+  /// Rows whose JSON [column] contains [value], as
+  /// [QueryBuilder.whereJsonContains]; [not] negates it.
+  ModelQuery<T> whereJsonContains(
+    String column,
+    Object? value, {
+    bool not = false,
+  }) => _on((b) => b.whereJsonContains(column, value, not: not));
+
+  /// [whereJsonContains] joined with `OR`.
+  ModelQuery<T> orWhereJsonContains(String column, Object? value) =>
+      _on((b) => b.orWhereJsonContains(column, value));
+
+  /// Compares the length of the JSON array in [column].
+  ModelQuery<T> whereJsonLength(
+    String column,
+    Object operatorOrValue, [
+    Object? value = QueryBuilder.absent,
+  ]) => _on((b) => b.whereJsonLength(column, operatorOrValue, value));
+
+  /// [whereJsonLength] joined with `OR`.
+  ModelQuery<T> orWhereJsonLength(
+    String column,
+    Object operatorOrValue, [
+    Object? value = QueryBuilder.absent,
+  ]) => _on((b) => b.orWhereJsonLength(column, operatorOrValue, value));
 
   // Laravel 11's date shortcuts, against Clock.now(); [columns] is a column
   // or a list of columns.
@@ -288,6 +469,41 @@ final class ModelQuery<T extends Model> {
     return this;
   }
 
+  /// [whereAny] joined with `OR`.
+  ModelQuery<T> orWhereAny(
+    List<String> columns,
+    String operator,
+    Object? value,
+  ) => _on((b) => b.orWhereAny(columns, operator, value));
+
+  /// Rows where every one of [columns] matches.
+  ModelQuery<T> whereAll(
+    List<String> columns,
+    String operator,
+    Object? value,
+  ) => _on((b) => b.whereAll(columns, operator, value));
+
+  /// [whereAll] joined with `OR`.
+  ModelQuery<T> orWhereAll(
+    List<String> columns,
+    String operator,
+    Object? value,
+  ) => _on((b) => b.orWhereAll(columns, operator, value));
+
+  /// Rows where none of [columns] matches.
+  ModelQuery<T> whereNone(
+    List<String> columns,
+    String operator,
+    Object? value,
+  ) => _on((b) => b.whereNone(columns, operator, value));
+
+  /// [whereNone] joined with `OR`.
+  ModelQuery<T> orWhereNone(
+    List<String> columns,
+    String operator,
+    Object? value,
+  ) => _on((b) => b.orWhereNone(columns, operator, value));
+
   /// Replaces the selected columns.
   ModelQuery<T> select(List<Object> columns) {
     builder.select(columns);
@@ -346,6 +562,18 @@ final class ModelQuery<T extends Model> {
     builder.having(column, operator, value);
     return this;
   }
+
+  /// [having] joined with `OR`.
+  ModelQuery<T> orHaving(Object column, String operator, Object? value) =>
+      _on((b) => b.orHaving(column, operator, value));
+
+  /// A raw `HAVING` condition with `?` [bindings].
+  ModelQuery<T> havingRaw(String sql, [List<Object?> bindings = const []]) =>
+      _on((b) => b.havingRaw(sql, bindings));
+
+  /// [havingRaw] joined with `OR`.
+  ModelQuery<T> orHavingRaw(String sql, [List<Object?> bindings = const []]) =>
+      _on((b) => b.orHavingRaw(sql, bindings));
 
   /// Orders by [column], `asc` or `desc`.
   ModelQuery<T> orderBy(Object column, [String direction = 'asc']) {
@@ -439,7 +667,12 @@ final class ModelQuery<T extends Model> {
   // Scopes, soft deletes
   // ---------------------------------------------------------------------------
 
-  /// Applies the local scope [name] (`scopes:` in the definition).
+  /// Applies the local scope [name] (`scopes:` in the definition). As in
+  /// Laravel, the conditions before it and the scope's own are each put in
+  /// parentheses when they hold an `OR`, so `a OR b` followed by a scope's
+  /// `c OR d` reads `(a OR b) AND (c OR d)`. A scope whose first condition
+  /// is an `orWhere` is joined with `OR`, as in Laravel:
+  /// `(a OR b) OR (c AND d)`.
   ModelQuery<T> scope(String name, [List<Object?> args = const []]) {
     final fn = definition.scopes[name];
     if (fn == null) {
@@ -447,8 +680,92 @@ final class ModelQuery<T extends Model> {
         'Model [${definition.table}] has no scope named [$name].',
       );
     }
-    fn(this, args);
+    _callScope(() => fn(this, args), joinWithAnd: false);
     return this;
+  }
+
+  /// Runs [apply], which adds conditions to this query, as Laravel's
+  /// `Builder::callScope` runs a scope: the conditions that were there
+  /// before and the ones it added are each put in parentheses if they hold
+  /// an `OR`, so `a OR b` followed by a scope's `c` reads `(a OR b) AND c`.
+  /// Global scopes, the soft delete constraint, local scopes and the
+  /// constraints of `whereHas`, `whereHasMorph` and the aggregates go
+  /// through it.
+  ///
+  /// Unlike Laravel, [apply] runs on an empty condition list, so a scope
+  /// that calls another scope after its own conditions (a global scope
+  /// ending in a local scope, a `whereHas` constraint calling `scope`) is
+  /// grouped as a whole, and a scope cannot see or remove the conditions
+  /// written before it. With [joinWithAnd] (everything but local scopes)
+  /// the added group is joined with `AND` even when its first condition is
+  /// an `orWhere`, where Laravel would join it with `OR`.
+  ///
+  /// When [apply] throws, the query gets back the where conditions, the
+  /// global scope and trash settings, the eager loads and the aggregates
+  /// it had before, and the error is rethrown. Other changes [apply] made
+  /// to the builder (orders, joins, a limit, a table alias) stay.
+  void _callScope(void Function() apply, {bool joinWithAnd = true}) {
+    final wheres = builder.ast.wheres;
+    final prior = [...wheres];
+    final settings = _ScopeSettings(this);
+    wheres.clear();
+    try {
+      apply();
+    } catch (_) {
+      wheres
+        ..clear()
+        ..addAll(prior);
+      settings.restore(this);
+      rethrow;
+    }
+    if (wheres.isEmpty) {
+      wheres.addAll(prior);
+      return;
+    }
+    final priorGrouped = _groupedForScope(prior);
+    if (!_holdsOr(wheres)) {
+      // The usual scope (`where('tenant_id', 1)`): its conditions stay as
+      // they are, after the prior ones.
+      wheres.insertAll(0, priorGrouped);
+      return;
+    }
+    final boolean = joinWithAnd
+        ? 'AND'
+        : SqlTokens.boolean(wheres.first.boolean);
+    final added = NestedWhere([...wheres], boolean: boolean);
+    wheres
+      ..clear()
+      ..addAll(priorGrouped)
+      ..add(added);
+  }
+
+  /// [slice] as one nested condition when it holds an `OR`, joined with the
+  /// boolean of its first condition (a negated group's `NOT` stays on that
+  /// condition); otherwise [slice] as it is. Laravel's
+  /// `groupWhereSliceForScope`.
+  static List<WhereClause> _groupedForScope(List<WhereClause> slice) {
+    if (!_holdsOr(slice)) {
+      return slice;
+    }
+    return [
+      NestedWhere(slice, boolean: SqlTokens.boolean(slice.first.boolean)),
+    ];
+  }
+
+  /// Whether a condition of [wheres] is joined with `OR`, in any letter
+  /// case. Every boolean the builder stores is `AND` or `OR` in some case
+  /// ([SqlTokens.boolean] refuses the rest), so it is compared by its code
+  /// units, without making an upper-case copy.
+  static bool _holdsOr(List<WhereClause> wheres) {
+    for (final where in wheres) {
+      final boolean = where.boolean;
+      if (boolean.length == 2 &&
+          boolean.codeUnitAt(0) | 0x20 == 0x6f &&
+          boolean.codeUnitAt(1) | 0x20 == 0x72) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /// Without every global scope, soft deletes included; with [names], only
@@ -471,24 +788,30 @@ final class ModelQuery<T extends Model> {
     return this;
   }
 
-  /// Includes soft deleted models.
+  /// Includes soft deleted models: drops the default `deleted_at IS NULL`.
+  /// What [onlyTrashed] or [withoutTrashed] asked still holds, as in
+  /// Laravel, where their conditions stay in the query.
   ModelQuery<T> withTrashed() {
     _withTrashed = true;
-    _onlyTrashed = false;
     return this;
   }
 
-  /// Only soft deleted models.
+  /// Only soft deleted models: `deleted_at IS NOT NULL` holds for the whole
+  /// query from now on, also after [withTrashed], [withoutGlobalScopes]
+  /// and in [forceDelete].
   ModelQuery<T> onlyTrashed() {
     _onlyTrashed = true;
     _withTrashed = true;
     return this;
   }
 
-  /// Leaves out soft deleted models again after [withTrashed].
+  /// Leaves out soft deleted models: `deleted_at IS NULL` holds for the
+  /// whole query from now on, also after [withTrashed] and
+  /// [withoutGlobalScopes]. After [onlyTrashed] no row matches, as in
+  /// Laravel.
   ModelQuery<T> withoutTrashed() {
-    _withTrashed = false;
-    _onlyTrashed = false;
+    _withoutTrashed = true;
+    _withTrashed = true;
     return this;
   }
 
@@ -591,6 +914,9 @@ final class ModelQuery<T extends Model> {
   /// Models with at least one related row through [relation].
   ModelQuery<T> has(Object relation) => whereHas(relation);
 
+  /// [has] joined with `OR`.
+  ModelQuery<T> orHas(Object relation) => whereHas(relation, null, 'OR');
+
   /// Models with no related row matching [constraint] through [relation].
   ModelQuery<T> whereDoesntHave(
     Object relation, [
@@ -605,6 +931,9 @@ final class ModelQuery<T extends Model> {
 
   /// Models with no related row through [relation].
   ModelQuery<T> doesntHave(Object relation) => whereDoesntHave(relation);
+
+  /// [doesntHave] joined with `OR`.
+  ModelQuery<T> orDoesntHave(Object relation) => orWhereDoesntHave(relation);
 
   /// [relation] as a name: a string, which a typed relation
   /// (`User.rels.posts`) is at run time; anything else is an [ArgumentError].
@@ -695,7 +1024,10 @@ final class ModelQuery<T extends Model> {
       _db,
       parentTable: tableName,
     );
-    inner?.call(sub);
+    if (inner != null) {
+      // After the correlation, grouped: `fk = parent.id AND (a OR b)`.
+      sub._callScope(() => inner(sub));
+    }
     builder.whereExists(sub.prepared(), not: not, boolean: boolean);
     return this;
   }
@@ -723,7 +1055,9 @@ final class ModelQuery<T extends Model> {
       (QueryBuilder group) {
         for (final type in types) {
           final sub = relation.correlatedTo(type, _db, parentTable: tableName);
-          constraint?.call(sub, type);
+          if (constraint != null) {
+            sub._callScope(() => constraint(sub, type));
+          }
           group.orWhere((QueryBuilder query) {
             query
               ..where(typeColumn, Relation.morphClassOf(type))
@@ -768,7 +1102,9 @@ final class ModelQuery<T extends Model> {
       _db,
       parentTable: tableName,
     );
-    constraint?.call(sub);
+    if (constraint != null) {
+      sub._callScope(() => constraint(sub));
+    }
     return sub;
   }
 
@@ -835,34 +1171,58 @@ final class ModelQuery<T extends Model> {
   // Execution
   // ---------------------------------------------------------------------------
 
-  /// The builder with global scopes, soft deletes and withCount applied.
-  QueryBuilder prepared() {
-    if (!_withoutGlobalScopes && !_globalScopesApplied) {
-      _globalScopesApplied = true;
+  /// The builder this query runs: a copy with the global scopes, the soft
+  /// delete constraint and the `withCount` columns applied. The query itself
+  /// is left as it is, so it can be extended and run again.
+  QueryBuilder prepared() => _applyScopes()._compiled();
+
+  /// A copy of this query with its global scopes, named global scopes and
+  /// soft delete constraint applied, each through [_callScope] as Laravel's
+  /// `applyScopes` applies them: whatever the query's own conditions are,
+  /// every scope holds for all of them.
+  ///
+  /// The conditions of `onlyTrashed()` and `withoutTrashed()` are applied
+  /// the same way: each holds for the whole query whatever the call order
+  /// (in Laravel they are added where they are called), and, as in Laravel,
+  /// neither is dropped by `withTrashed()` or `withoutGlobalScopes()`, which
+  /// drop only the default `deleted_at IS NULL`.
+  ModelQuery<T> _applyScopes() {
+    final scoped = ModelQuery<T>._copyOf(this);
+    if (!scoped._withoutGlobalScopes) {
       for (final scope in definition.globalScopes) {
-        scope(this);
+        scoped._callScope(() => scope(scoped));
       }
       for (final MapEntry(:key, :value)
           in definition.namedGlobalScopes.entries) {
-        if (!_withoutNamedScopes.contains(key)) {
-          value(this);
+        if (!scoped._withoutNamedScopes.contains(key)) {
+          scoped._callScope(() => value(scoped));
         }
       }
     }
-    final query = builder.clone();
+    if (definition.softDeletes) {
+      final column = scoped._qualify(definition.deletedAt);
+      if (scoped._onlyTrashed) {
+        scoped._callScope(() => scoped.builder.whereNotNull(column));
+      }
+      if (scoped._withoutTrashed ||
+          (!scoped._withTrashed && !scoped._withoutGlobalScopes)) {
+        scoped._callScope(() => scoped.builder.whereNull(column));
+      }
+    }
+    return scoped;
+  }
+
+  /// The builder of this query with the columns eager loads need and the
+  /// aggregate subqueries added. It changes the builder, so it is called
+  /// once, on the fresh copy [_applyScopes] returns.
+  QueryBuilder _compiled() {
+    final query = builder;
     if (_with.isNotEmpty) {
       // `select(['title']).with_('user')` still reads `user_id`.
       Relation.keepColumns(query, tableName, [
         for (final name in {for (final w in _with.keys) w.split('.').first})
           ...?definition.relation(name)?.parentColumns,
       ]);
-    }
-    if (definition.softDeletes && !_withoutGlobalScopes) {
-      if (_onlyTrashed) {
-        query.whereNotNull(_qualify(definition.deletedAt));
-      } else if (!_withTrashed) {
-        query.whereNull(_qualify(definition.deletedAt));
-      }
     }
     if (_aggregates.isNotEmpty) {
       if (query.ast.columns.isEmpty) {
@@ -993,15 +1353,19 @@ final class ModelQuery<T extends Model> {
 
   /// Runs the query and returns the models, with eager loaded relations and
   /// `withCount` values.
-  Future<ModelCollection<T>> get() async => _hydrateAll(await prepared().get());
+  Future<ModelCollection<T>> get() async {
+    final scoped = _applyScopes();
+    return scoped._hydrateAll(await scoped._compiled().get());
+  }
 
   /// The first model, or null.
   Future<T?> first() async {
-    final rows = await prepared().limit(1).get();
+    final scoped = _applyScopes();
+    final rows = await scoped._compiled().limit(1).get();
     if (rows.isEmpty) {
       return null;
     }
-    return (await _hydrateAll(rows)).first;
+    return (await scoped._hydrateAll(rows)).first;
   }
 
   /// The first model; throws [ModelNotFoundException] (a 404) without one.
@@ -1011,14 +1375,15 @@ final class ModelQuery<T extends Model> {
   /// The only matching model; throws [ModelNotFoundException] without one
   /// and `MultipleRecordsFoundException` with more.
   Future<T> sole() async {
-    final rows = await prepared().limit(2).get();
+    final scoped = _applyScopes();
+    final rows = await scoped._compiled().limit(2).get();
     if (rows.isEmpty) {
       throw ModelNotFoundException(definition.morphClass);
     }
     if (rows.length > 1) {
       throw MultipleRecordsFoundException(rows.length);
     }
-    return (await _hydrateAll(rows)).first;
+    return (await scoped._hydrateAll(rows)).first;
   }
 
   /// The model with primary key [id], or null.
@@ -1060,8 +1425,9 @@ final class ModelQuery<T extends Model> {
   Future<bool> doesntExist() => prepared().doesntExist();
 
   /// A page of models with the total count, in Laravel's paginator JSON;
-  /// [perPage] defaults to the model's `perPage`, [page] to the request's
-  /// `?page=`.
+  /// [perPage] defaults to the model's `perPage` (also for 0, as in
+  /// Laravel), [page] to the request's `?page=`. A page number and a page
+  /// size out of range are read as [QueryBuilder.paginate] reads them.
   Future<LengthAwarePaginator<T>> paginate({
     int? page,
     int? perPage,
@@ -1069,27 +1435,31 @@ final class ModelQuery<T extends Model> {
     String pageName = 'page',
     Map<String, String> query = const {},
   }) async {
-    final current = page ?? Pagination.resolvePage(pageName);
     final base = path ?? Pagination.resolvePath();
-    final size = perPage ?? definition.perPage;
-    final rows = await prepared().paginate(
-      page: current,
-      perPage: size,
+    final scoped = _applyScopes();
+    final rows = await scoped._compiled().paginate(
+      page: page,
+      perPage: _perPage(perPage),
       path: base,
       pageName: pageName,
       query: query,
     );
-    final models = await _hydrateAll(rows.items);
+    final models = await scoped._hydrateAll(rows.items);
     return LengthAwarePaginator<T>(
       items: models,
       total: rows.total,
-      perPage: size,
-      currentPage: current,
+      perPage: rows.perPage,
+      currentPage: rows.currentPage,
       path: base,
       pageName: pageName,
       query: query,
     );
   }
+
+  /// The page size asked for, or the model's without one (`null` or 0, as
+  /// Laravel's `$perPage ?: $this->model->getPerPage()`).
+  int _perPage(int? perPage) =>
+      perPage == null || perPage == 0 ? definition.perPage : perPage;
 
   /// A page of models without counting the total: links to the next and
   /// previous page only.
@@ -1100,20 +1470,19 @@ final class ModelQuery<T extends Model> {
     String pageName = 'page',
     Map<String, String> query = const {},
   }) async {
-    final current = page ?? Pagination.resolvePage(pageName);
     final base = path ?? Pagination.resolvePath();
-    final size = perPage ?? definition.perPage;
-    final rows = await prepared().simplePaginate(
-      page: current,
-      perPage: size,
+    final scoped = _applyScopes();
+    final rows = await scoped._compiled().simplePaginate(
+      page: page,
+      perPage: _perPage(perPage),
       path: base,
       pageName: pageName,
       query: query,
     );
     return SimplePaginator<T>(
-      items: await _hydrateAll(rows.items),
-      perPage: size,
-      currentPage: current,
+      items: await scoped._hydrateAll(rows.items),
+      perPage: rows.perPage,
+      currentPage: rows.currentPage,
       hasMorePages: rows.hasMorePages,
       path: base,
       pageName: pageName,
@@ -1122,8 +1491,12 @@ final class ModelQuery<T extends Model> {
   }
 
   /// A page of models after [cursor] (default: the request's `?cursor=`),
-  /// ordered by the query's order columns: fast on large tables, as no rows
-  /// are skipped. Laravel's `cursorPaginate` JSON.
+  /// ordered by the query's order columns: fast on large tables, as the
+  /// database reads no rows to skip them. Laravel's `cursorPaginate` JSON.
+  /// The cursor is read as [QueryBuilder.cursorPaginate] reads it, and what
+  /// is said there holds here: each ordered column must be a column of the
+  /// rows, and a walk visits every row only when the ordered columns
+  /// together are unique and hold no `NULL`.
   Future<CursorPaginator<T>> cursorPaginate({
     int? perPage,
     Cursor? cursor,
@@ -1132,18 +1505,17 @@ final class ModelQuery<T extends Model> {
     Map<String, String> query = const {},
   }) async {
     final base = path ?? Pagination.resolvePath();
-    final from = cursor ?? Pagination.resolveCursor(cursorName);
-    final size = perPage ?? definition.perPage;
-    final rows = await prepared().cursorPaginate(
-      perPage: size,
-      cursor: from,
+    final scoped = _applyScopes();
+    final rows = await scoped._compiled().cursorPaginate(
+      perPage: _perPage(perPage),
+      cursor: cursor,
       path: base,
       cursorName: cursorName,
       query: query,
     );
     return CursorPaginator<T>(
-      items: await _hydrateAll(rows.items),
-      perPage: size,
+      items: await scoped._hydrateAll(rows.items),
+      perPage: rows.perPage,
       nextCursor: rows.nextCursor,
       previousCursor: rows.previousCursor,
       path: base,
@@ -1157,26 +1529,33 @@ final class ModelQuery<T extends Model> {
   Future<void> chunk(
     int size,
     FutureOr<Object?> Function(ModelCollection<T> models, int page) callback,
-  ) => prepared().chunk(
-    size,
-    (rows, page) async => callback(await _hydrateAll(rows), page),
-  );
+  ) {
+    final scoped = _applyScopes();
+    return scoped._compiled().chunk(
+      size,
+      (rows, page) async => callback(await scoped._hydrateAll(rows), page),
+    );
+  }
 
   /// As [chunk], paging by primary key instead of offset, so updating the
   /// rows inside [callback] cannot skip any.
   Future<void> chunkById(
     int size,
     FutureOr<Object?> Function(ModelCollection<T> models) callback,
-  ) => prepared().chunkById(
-    size,
-    (rows) async => callback(await _hydrateAll(rows)),
-    column: _qualify(definition.primaryKey),
-  );
+  ) {
+    final scoped = _applyScopes();
+    return scoped._compiled().chunkById(
+      size,
+      (rows) async => callback(await scoped._hydrateAll(rows)),
+      column: _qualify(definition.primaryKey),
+    );
+  }
 
   /// The models one at a time, read [size] rows per query.
   Stream<T> lazy([int size = 500]) async* {
-    await for (final row in prepared().lazy(size)) {
-      yield (await _hydrateAll([row])).first;
+    final scoped = _applyScopes();
+    await for (final row in scoped._compiled().lazy(size)) {
+      yield (await scoped._hydrateAll([row])).first;
     }
   }
 
@@ -1259,28 +1638,38 @@ final class ModelQuery<T extends Model> {
   Future<int> update(Map<String, Object?> values) => prepared().update({
     ...values,
     if (definition.timestamps && !values.containsKey(definition.updatedAt))
-      definition.updatedAt: _timestamp(),
+      definition.updatedAt: _stamp(definition.updatedAt),
   });
 
   /// Bulk delete (soft delete when configured).
   Future<int> delete() {
     if (definition.softDeletes) {
       return prepared().update({
-        definition.deletedAt: _timestamp(),
-        if (definition.timestamps) definition.updatedAt: _timestamp(),
+        definition.deletedAt: _stamp(definition.deletedAt),
+        if (definition.timestamps)
+          definition.updatedAt: _stamp(definition.updatedAt),
       });
     }
     return prepared().delete();
   }
 
-  /// Deletes the matching rows for good, soft deleted ones included.
-  Future<int> forceDelete() => withTrashed().prepared().delete();
+  /// Deletes the matching rows for good, soft deleted ones included; after
+  /// [onlyTrashed] only those, after [withoutTrashed] only the others, as
+  /// in Laravel. The global scopes still apply (Laravel's builder
+  /// `forceDelete` leaves them out). The query itself is left as it is.
+  Future<int> forceDelete() =>
+      ModelQuery<T>._copyOf(this).withTrashed().prepared().delete();
 
-  /// Restores the matching soft deleted models.
-  Future<int> restore() => onlyTrashed().prepared().update({
-    definition.deletedAt: null,
-    if (definition.timestamps) definition.updatedAt: _timestamp(),
-  });
+  /// Restores the matching soft deleted models: only rows that are soft
+  /// deleted are written, whatever [withTrashed] or [withoutGlobalScopes]
+  /// say (Laravel's `restore` writes every matching row). The query itself
+  /// is left as it is.
+  Future<int> restore() =>
+      ModelQuery<T>._copyOf(this).onlyTrashed().prepared().update({
+        definition.deletedAt: null,
+        if (definition.timestamps)
+          definition.updatedAt: _stamp(definition.updatedAt),
+      });
 
   /// Adds [amount] to [column] of the matching rows.
   Future<int> increment(Object column, [num amount = 1]) =>
@@ -1294,6 +1683,7 @@ final class ModelQuery<T extends Model> {
     final copy = ModelQuery<T>(definition, db: _db)
       .._withTrashed = _withTrashed
       .._onlyTrashed = _onlyTrashed
+      .._withoutTrashed = _withoutTrashed
       .._withoutGlobalScopes = _withoutGlobalScopes
       .._autoload = _autoload
       .._withoutNamedScopes.addAll(_withoutNamedScopes);
@@ -1308,6 +1698,14 @@ final class ModelQuery<T extends Model> {
   String _qualify(String column) =>
       column.contains('.') ? column : '$tableName.$column';
 
+  /// The current time for the timestamp [column]: on the wall clock of
+  /// its zone when the model casts it with [Cast.dateTimeIn], as saving a
+  /// model writes it, otherwise in UTC.
+  Object? _stamp(String column) => switch (definition.casts[column]) {
+    final ZonedDateTimeCast cast => cast.set(Clock.now()),
+    _ => _timestamp(),
+  };
+
   static String _timestamp() {
     final now = Clock.now().toUtc();
     String two(int n) => n.toString().padLeft(2, '0');
@@ -1318,3 +1716,53 @@ final class ModelQuery<T extends Model> {
 /// A `with{Count,Sum,Avg,Min,Max,Exists}` column: relation, function,
 /// column, alias and constraint.
 typedef _Aggregate = (String, String, String, String, RelationConstraint?);
+
+/// The settings of a [ModelQuery] that decide which rows it reaches, besides
+/// its where conditions: the trash flags, the global scopes left out, and
+/// the eager loads and aggregates with their constraints. `_callScope`
+/// takes them before a scope runs and puts them back when it throws.
+///
+/// Not kept: the table alias, which goes with the builder's `FROM` as the
+/// builder's orders, joins and limit do, and relationship autoloading,
+/// whose loads apply the related model's scopes.
+final class _ScopeSettings {
+  _ScopeSettings(ModelQuery<Model> query)
+    : _withTrashed = query._withTrashed,
+      _onlyTrashed = query._onlyTrashed,
+      _withoutTrashed = query._withoutTrashed,
+      _withoutGlobalScopes = query._withoutGlobalScopes,
+      _withoutNamedScopes = query._withoutNamedScopes.isEmpty
+          ? const <String>{}
+          : {...query._withoutNamedScopes},
+      _with = query._with.isEmpty
+          ? const <String, RelationConstraint?>{}
+          : {...query._with},
+      _aggregates = query._aggregates.isEmpty
+          ? const <_Aggregate>[]
+          : [...query._aggregates];
+
+  final bool _withTrashed;
+  final bool _onlyTrashed;
+  final bool _withoutTrashed;
+  final bool _withoutGlobalScopes;
+  final Set<String> _withoutNamedScopes;
+  final Map<String, RelationConstraint?> _with;
+  final List<_Aggregate> _aggregates;
+
+  void restore(ModelQuery<Model> query) {
+    query
+      .._withTrashed = _withTrashed
+      .._onlyTrashed = _onlyTrashed
+      .._withoutTrashed = _withoutTrashed
+      .._withoutGlobalScopes = _withoutGlobalScopes;
+    query._withoutNamedScopes
+      ..clear()
+      ..addAll(_withoutNamedScopes);
+    query._with
+      ..clear()
+      ..addAll(_with);
+    query._aggregates
+      ..clear()
+      ..addAll(_aggregates);
+  }
+}

@@ -1,3 +1,5 @@
+import 'package:timezone/timezone.dart' as tz;
+
 import '../foundation/clock.dart';
 
 /// `10.minutes`, `7.days` for `Cache.remember`, token expiry, `travel()`.
@@ -39,11 +41,26 @@ extension DaravelDateTime on DateTime {
   /// Whether this is after now.
   bool get isFuture => isAfter(Clock.now());
 
-  /// Whether this falls on today's date.
+  /// Whether this falls on today's date, as Carbon's `isToday()`: today
+  /// in this date's own zone. A UTC date is compared with today in UTC, a
+  /// `TZDateTime` (`Clock.nowIn`) with today in its zone, and a local
+  /// date with today in the process's zone. A frozen [Clock] counts by its
+  /// instant, whatever zone it was frozen in.
   bool get isToday {
-    final now = isUtc ? Clock.now().toUtc() : Clock.now().toLocal();
+    final now = _inSameZone(Clock.now());
     return year == now.year && month == now.month && day == now.day;
   }
+
+  /// [instant] in this date's zone, as Carbon's `nowWithSameTz()`: UTC for
+  /// a UTC date, the location of a `TZDateTime`, the process's zone for a
+  /// local date. By the instant, so the zone [instant] is in plays no part.
+  DateTime _inSameZone(DateTime instant) => switch (this) {
+    _ when isUtc => instant.toUtc(),
+    final tz.TZDateTime zoned => tz.TZDateTime.from(instant, zoned.location),
+    // `toLocal()` of a `TZDateTime` would answer package:timezone's local
+    // zone (UTC unless set), not the process's.
+    _ => DateTime.fromMicrosecondsSinceEpoch(instant.microsecondsSinceEpoch),
+  };
 
   /// Midnight at the start of this day.
   DateTime get startOfDay =>
@@ -171,10 +188,12 @@ extension DaravelDateTime on DateTime {
   /// Carbon's `diffForHumans()`: the largest whole calendar unit, so
   /// `5 minutes ago`, `2 hours from now`, `4 weeks ago`, `1 month ago`
   /// (`en`), or `5 menit yang lalu`, `2 jam dari sekarang` (`id`). With
-  /// [other], relative to it: `1 day before` / `1 hari sebelumnya`.
+  /// [other], relative to it: `1 day before` / `1 hari sebelumnya`. Now
+  /// (or [other]) is read in this date's zone, by its instant, as
+  /// Carbon's `nowWithSameTz()`: a frozen [Clock] counts the same whatever
+  /// zone it was frozen in.
   String diffForHumans({DateTime? other, String locale = 'en'}) {
-    final reference = other ?? Clock.now();
-    final base = isUtc ? reference.toUtc() : reference.toLocal();
+    final base = _inSameZone(other ?? Clock.now());
     final past = !isAfter(base);
     final (count, unit) = _largestUnit(past ? this : base, past ? base : this);
     final indonesian = locale.toLowerCase().startsWith('id');

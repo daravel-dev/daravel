@@ -63,6 +63,7 @@ void main() {
     String type,
     List<int> body, {
     bool keepSending = false,
+    void Function(int bytes)? onSent,
   }) async {
     final socket = await Socket.connect('127.0.0.1', engine.port!);
     final received = BytesBuilder();
@@ -103,6 +104,7 @@ void main() {
         ..write('\r\n');
       // A server that stopped reading never lets the flush complete.
       await Future.any([socket.flush(), closed.future]);
+      onSent?.call(bytes.length);
     }
 
     try {
@@ -112,10 +114,25 @@ void main() {
         await chunk(body.sublist(at, end));
       }
       if (keepSending) {
-        // A client that ignores the answer and keeps streaming.
+        // A client that ignores the answer, and the server's end of the
+        // connection, and streams on until the server resets it (or 5 s,
+        // for a server that never does).
         final filler = Uint8List(piece);
-        while (!closed.isCompleted) {
-          await chunk(filler);
+        final gaveUp = Completer<void>();
+        final timer = Timer(const Duration(seconds: 5), gaveUp.complete);
+        try {
+          while (!gaveUp.isCompleted) {
+            socket
+              ..write('${piece.toRadixString(16)}\r\n')
+              ..add(filler)
+              ..write('\r\n');
+            await Future.any([socket.flush(), gaveUp.future]);
+            if (!gaveUp.isCompleted) {
+              onSent?.call(piece);
+            }
+          }
+        } finally {
+          timer.cancel();
         }
       } else if (!closed.isCompleted) {
         socket.write('0\r\n\r\n');
@@ -233,6 +250,7 @@ void main() {
     final engine = await serve(env: {'HTTP_MAX_BODY': '${64 * kib}'});
     final before = ProcessInfo.currentRss;
     final watch = Stopwatch()..start();
+    var sent = 0;
     for (var i = 0; i < 4; i++) {
       // Whether such a client still reads the 413 depends on when it reads:
       // the server stops reading after its linger and resets the
@@ -243,14 +261,25 @@ void main() {
         'application/octet-stream',
         Uint8List(64 * kib + 1),
         keepSending: true,
+        onSent: (bytes) => sent += bytes,
       );
       expect(closed, isTrue, reason: 'closed by the server, round $i');
     }
     // Each connection lasts the server's linger (1 s) at most, not as long
     // as the client keeps sending.
     expect(watch.elapsed, lessThan(const Duration(seconds: 10)));
+    // RSS counts the whole process, the other suites `dart test -j N` runs
+    // in it included, so the bound follows what the client sent (some 2 GB
+    // on loopback). Measured: a server that throws the refused body away
+    // grew by under a tenth of it; one that kept every body, by more than
+    // all of it; one that kept each until its connection ended, by about a
+    // third of it. The fixed 128 MiB is for the other suites.
     final grown = ProcessInfo.currentRss - before;
-    expect(grown, lessThan(64 << 20), reason: 'RSS grew $grown bytes');
+    expect(
+      grown,
+      lessThan((128 << 20) + sent ~/ 8),
+      reason: 'RSS grew $grown bytes while the client sent $sent',
+    );
     // The isolate is free: a normal request is answered at once.
     final (ok, _) = await sendChunked(
       engine,

@@ -57,6 +57,22 @@ void main() {
 
   tearDown(() => db.closeAll());
 
+  test('select keeps the last duplicate value in the first position', () async {
+    final rows = await db.select(
+      "SELECT 1 AS id, 'é' AS name, 2 AS id, X'00ff' AS data "
+      "UNION ALL SELECT 3, '水', NULL, NULL",
+    );
+    expect(rows.first.keys, ['id', 'name', 'data']);
+    expect(rows.first, {
+      'id': 2,
+      'name': 'é',
+      'data': [0, 255],
+    });
+    expect(rows.last, {'id': null, 'name': '水', 'data': null});
+    rows.first['name'] = 'changed';
+    expect(rows.last['name'], '水');
+  });
+
   test(
     'select / execute / insertGetId use bindings (no interpolation)',
     () async {
