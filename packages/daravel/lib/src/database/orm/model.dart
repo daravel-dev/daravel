@@ -639,13 +639,18 @@ abstract base class Model implements JsonSerializable, Responsable {
     Map<String, Object?> extra = const {},
   ]) async {
     final definition = modelDefinition;
-    // Neither [extra] nor an observer moves the write to another row.
-    final key = this.key;
+    // The row as it was read or last saved, as Laravel's
+    // getKeyForSaveQuery: neither [extra], an observer nor an unsaved
+    // change of the key moves the write to another row.
+    final key = _original[definition.primaryKey] ?? this.key;
     final before = Map<String, Object?>.of(_attributes);
     final written = {column, ...extra.keys};
     final int affected;
     try {
-      _writableAttributes[column] = (getAttr<num?>(column) ?? 0) + amount;
+      // Read before the map is made writable: a cast or accessor that
+      // reads [attributes] must not see it change afterwards.
+      final next = (getAttr<num?>(column) ?? 0) + amount;
+      _writableAttributes[column] = next;
       extra.forEach(setAttr);
       if (exists && !await _fire(ModelEvent.updating)) {
         return 0;
@@ -661,7 +666,10 @@ abstract base class Model implements JsonSerializable, Responsable {
         amount,
         {
           for (final name in written)
-            if (name != column) name: _attributes[name],
+            // An extra value for [column] itself wins, as in the query
+            // builder and Laravel.
+            if (name != column || extra.containsKey(column))
+              name: _attributes[name],
         },
       );
     } on Object {

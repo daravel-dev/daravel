@@ -519,8 +519,8 @@ listed types, where Laravel reads the distinct types from the table.
   `updating` and `updated` (not `saving` and `saved`), as Laravel's do, and
   write by the model's key without global scopes, as `save()` does;
   `model.withoutEvents(() => model.increment('views'))` keeps them quiet;
-  an `updated` observer that increments the model it observes needs that
-  form, or it runs again for its own write.
+  an `updating` or `updated` observer that increments the model it observes
+  needs that form, or it runs again for its own write.
 
 ## Laravel equivalents
 

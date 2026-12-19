@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
@@ -6,11 +8,17 @@ import 'package:test/test.dart';
 // exists; `updating` returning false cancels the write (#485). Like Laravel,
 // the write goes by the model's key without global scopes, as save() does.
 
+// What the first read of `hits` saw of the model's attributes, while
+// [_watched] is set: a cast that reads attributes, as a closure can.
+Map<String, Object?>? _seenByGet;
+Counter? _watched;
+
 final class CounterObserver extends ModelObserver<Counter> {
   const CounterObserver();
   static final events = <String>[];
   static bool cancel = false;
   static void Function(Counter model)? onUpdating;
+  static int updatedCount = 0;
 
   @override
   bool? updating(Counter model) {
@@ -23,6 +31,7 @@ final class CounterObserver extends ModelObserver<Counter> {
 
   @override
   bool? updated(Counter model) {
+    updatedCount++;
     events.add(
       'updated:${model.getAttr<int>('hits')}:${_names(model.getChanges())}',
     );
@@ -52,6 +61,17 @@ final class Counter extends Model {
     guarded: [],
     observers: const [CounterObserver()],
     globalScopes: [(q) => q.where('tenant', 1)],
+    mutators: {'label': (_, v) => v == null ? null : '$v'.trim()},
+    casts: {
+      'meta': Cast.json,
+      'hits': Cast.custom<int>(
+        get: (raw) {
+          _seenByGet ??= _watched?.attributes;
+          return raw as int?;
+        },
+        set: (value) => value,
+      ),
+    },
   );
 
   @override
@@ -88,11 +108,13 @@ void main() {
       t.integer('hits').defaultTo(0);
       t.string('label').nullable();
       t.string('code').nullable().unique();
+      t.text('meta').nullable();
       t.timestamps();
     });
     CounterObserver.events.clear();
     CounterObserver.cancel = false;
     CounterObserver.onUpdating = null;
+    CounterObserver.updatedCount = 0;
   });
 
   tearDown(() => db.closeAll());
@@ -243,5 +265,61 @@ void main() {
       '${(await stored(model))['updated_at']}',
       startsWith('2020-01-02 03:04:05'),
     );
+  });
+
+  test('extra is written as the model holds it: mutators and casts', () async {
+    final model = await counter();
+    await model.increment('hits', 1, {
+      'label': '  padded  ',
+      'meta': {'a': 1},
+    });
+    final row = await stored(model);
+    expect(row['label'], 'padded');
+    expect(jsonDecode('${row['meta']}'), {'a': 1});
+  });
+
+  test(
+    'an extra value for the column itself wins, as in the builder',
+    () async {
+      final model = await counter();
+      await model.increment('hits', 1, {'hits': 99});
+      expect((await stored(model))['hits'], 99);
+      expect(model.getAttr<int>('hits'), 99);
+    },
+  );
+
+  test('an unsaved change of the key does not move the write', () async {
+    final model = await counter();
+    final other = await counter(hits: 10);
+    model.setAttr('id', other.key);
+    await model.increment('hits');
+    expect((await db.table('counters').where('id', 1).first())!['hits'], 4);
+    expect((await stored(other))['hits'], 10);
+  });
+
+  test('an updating observer that throws leaves the model as it was', () async {
+    final model = await counter();
+    model.setAttr('label', 'pending');
+    CounterObserver.onUpdating = (_) => throw StateError('observer');
+    await expectLater(model.increment('hits'), throwsStateError);
+    expect(model.getAttr<int>('hits'), 3);
+    expect(model.getDirty().keys, ['label']);
+    expect(CounterObserver.updatedCount, 0);
+    expect((await stored(model))['hits'], 3);
+  });
+
+  test('a model that does not exist fires no event', () async {
+    final row = await counter();
+    final model = Counter.definition.newInstance({'id': row.key}, db);
+    await model.increment('hits');
+    expect(CounterObserver.events, isEmpty);
+  });
+
+  test('a map handed out while reading the column does not change', () async {
+    final model = await counter();
+    addTearDown(() => _watched = _seenByGet = null);
+    _watched = model;
+    await model.increment('hits');
+    expect(_seenByGet!['hits'], 3);
   });
 }

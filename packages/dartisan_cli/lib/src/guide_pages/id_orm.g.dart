@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/orm.md`.
-const String pageIdOrm = r'''<!-- source: orm.md sha256:755f9ad61436 -->
+const String pageIdOrm = r'''<!-- source: orm.md sha256:667db3d2c74d -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -543,8 +543,9 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   memicu `updating` dan `updated` (bukan `saving` dan `saved`), seperti di
   Laravel, dan menulis berdasarkan key model tanpa global scope, seperti
   `save()`; `model.withoutEvents(() => model.increment('views'))` membuatnya
-  senyap. Observer `updated` yang meng-increment model yang diamatinya perlu
-  bentuk itu, karena tanpa itu ia berjalan lagi untuk tulisannya sendiri.
+  senyap. Observer `updating` atau `updated` yang meng-increment model yang
+  diamatinya perlu bentuk itu, karena tanpa itu ia berjalan lagi untuk
+  tulisannya sendiri.
 
 ## Padanan Laravel
 
