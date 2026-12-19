@@ -128,6 +128,13 @@ jobs:
             ;;
           esac
 
+      # The generator of api/<package>.txt (tool/api/model.dart) gives the
+      # lines its self-test expects. Blocking: a broken generator fails the
+      # build even while the check below only reports.
+      - name: API surface self-test
+        if: runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable'
+        run: dart run tool/api/surface_selftest.dart
+
       # api/<package>.txt lists each package's public API, so that a pull
       # request shows what it changes there (tool/api/surface.dart). Report
       # only for now: a stale file is a warning annotation and its diff is
@@ -137,9 +144,7 @@ jobs:
       - name: API surface (report only)
         if: runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable'
         continue-on-error: true
-        run: |
-          dart run tool/api/surface_selftest.dart
-          dart run tool/api/surface.dart --check
+        run: dart run tool/api/surface.dart --check
 
       # The example applications are what users copy, so they pass the same
       # lint rules as a user's project (no_inline_js_interpolation included).

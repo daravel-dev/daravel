@@ -137,10 +137,11 @@ out of the history comes second.
   - `lib <library> <name>`: a top-level library exports the name
     (`(from <package>)` when another package declares it).
   - `type <name> ...`: a type with its modifiers and supertypes
-    (`implements` sorted by name, `with` in declaration order, which
-    matters). A supertype the package does not export (private, or public
-    but in no top-level library) is replaced by its own supertypes, and
-    the members it gives are listed under the type, so no private name
+    (`on` and `implements` sorted by name, `with` in declaration order,
+    which matters). A supertype the package does not export (private, or
+    public but in no top-level library) is replaced by its own
+    supertypes, and the members it gives are listed once, under the
+    nearest exported type that inherits them, so no private name
     appears.
   - `ctor <type>.<name> [const] generative|factory`: a constructor
     (`<type>.new` for the unnamed one).
@@ -164,7 +165,16 @@ out of the history comes second.
   so reviewers see what the API gains or loses in the diff. CI runs
   `--check`, which prints the lines that differ, as a warning and in the
   step summary (report only until 1.30.0 is released, then it fails the
-  build).
+  build); the generator's self-test (`tool/api/surface_selftest.dart`)
+  already fails it.
+
+  Two known limits: a public type that no top-level library exports gets
+  no lines of its own, even when an exported signature names it, so a
+  change to its members shows in no diff (export such a type, or keep it
+  out of public signatures). And a default value that names a private
+  declaration (`{Clock clock = const _SystemClock()}`) counts as a private
+  name, so the generator refuses it: give that declaration a public name,
+  or default to `null` and resolve it in the body.
 - **Code examples** (the guide, the READMEs, the landing page of
   daravel.dev) follow [docs/contributing/examples.md](docs/contributing/examples.md):
   Laravel's names, Daravel's typed APIs, code that compiles. That page also

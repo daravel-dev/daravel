@@ -19,8 +19,10 @@ import 'model.dart';
 /// belongs to no package, with what differs, 2 when a package's surface
 /// cannot be listed (a type the analyzer cannot resolve, two facts with
 /// one key, a private name, two declarations exported under one name:
-/// tool/api/model.dart says which), and 64 for any other argument, or
-/// none.
+/// tool/api/model.dart says which; or a package the generator cannot
+/// read, such as a pubspec without a plain `name:`, a library the
+/// analyzer cannot give or a declaration the generator does not know),
+/// and 64 for any other argument, or none.
 ///
 /// On GitHub Actions (`GITHUB_ACTIONS=true`), a stale file or a surface
 /// that cannot be listed is also a `::warning` annotation, and the lines
@@ -75,26 +77,41 @@ Future<int> surfaceCommand(
           _normalized('${p.path}/lib'),
     ],
   );
-  try {
-    for (final p in packages) {
-      final name = packageName(File('${p.path}/pubspec.yaml'));
-      final lines = await packageSurface(collection, p.path);
-      expected['$name.txt'] = lines.isEmpty ? '' : '${lines.join('\n')}\n';
-    }
-  } on SurfaceException catch (e) {
-    errors.writeln(e);
+
+  /// Reports that the surface of [package] cannot be listed, for
+  /// [problems]; exit code 2.
+  int cannotList(String package, List<String> problems) {
+    errors.writeln(
+      '$package: the API surface cannot be listed:\n'
+      '${problems.map((p) => '  $p').join('\n')}',
+    );
     if (actions) {
       output.writeln(
-        '::warning title=API surface::package:${e.package}: the API surface '
-        'cannot be listed (${e.problems.length} problem(s)); see the log',
+        '::warning title=API surface::$package: the API surface cannot be '
+        'listed (${problems.length} problem(s)); see the log',
       );
     }
     summary?.writeAsStringSync(
-      '### API surface\n\npackage:${e.package}: the API surface cannot be '
-      'listed.\n\n````text\n${e.problems.join('\n')}\n````\n',
+      '### API surface\n\n$package: the API surface cannot be '
+      'listed.\n\n````text\n${problems.join('\n')}\n````\n',
       mode: FileMode.append,
     );
     return 2;
+  }
+
+  try {
+    for (final p in packages) {
+      try {
+        final name = packageName(File('${p.path}/pubspec.yaml'));
+        final lines = await packageSurface(collection, p.path);
+        expected['$name.txt'] = lines.isEmpty ? '' : '${lines.join('\n')}\n';
+      } on SurfaceException catch (e) {
+        return cannotList('package:${e.package}', e.problems);
+      } on StateError catch (e) {
+        // A package the generator cannot read: model.dart says why.
+        return cannotList(p.path, [e.message]);
+      }
+    }
   } finally {
     await collection.dispose();
   }
@@ -127,8 +144,8 @@ Future<int> surfaceCommand(
       _report(errors, path, what, diff);
       if (actions) {
         output.writeln(
-          '::warning file=$path,title=API surface::$path $what '
-          '(${diff.length} line(s)); if the change is intended, run dart run '
+          '::warning file=$path,title=API surface::${_headline(path, what, diff)}; '
+          'if the change is intended, run dart run '
           'tool/api/surface.dart --write and commit $apiDirectory/',
         );
       }
@@ -185,21 +202,41 @@ String _normalized(String path) {
 
 /// How the committed file [have] (null when there is none) differs from
 /// [want] (what the packages declare, null for no package), and the lines
-/// that differ.
+/// that differ. When no line is in one and not the other, the first line
+/// where they part (an edited file: lines in another order, a repeated
+/// line, other spacing).
 (String, List<String>) _difference(String? have, String? want) {
   List<String> lines(String? text) =>
       text == null || text.isEmpty ? const [] : text.trimRight().split('\n');
-  final what = have == null
-      ? 'is missing'
-      : want == null
-      ? 'belongs to no package'
-      : 'differs';
-  return (what, surfaceDiff(lines(have), lines(want)));
+  final diff = surfaceDiff(lines(have), lines(want));
+  if (have == null) {
+    return ('is missing', diff);
+  }
+  if (want == null) {
+    return ('belongs to no package', diff);
+  }
+  if (diff.isNotEmpty) {
+    return ('differs', diff);
+  }
+  final a = have.split('\n');
+  final b = want.split('\n');
+  var line = 0;
+  while (line < a.length && line < b.length && a[line] == b[line]) {
+    line++;
+  }
+  return (
+    'differs only in the order or spacing of its lines, from line ${line + 1}',
+    diff,
+  );
 }
+
+/// `<path> <what> (<n> line(s))`, without the count when no line differs.
+String _headline(String path, String what, List<String> diff) =>
+    '$path $what${diff.isEmpty ? '' : ' (${diff.length} line(s))'}';
 
 /// The first 50 lines of [diff] of the file at [path], for the log.
 void _report(StringSink err, String path, String what, List<String> diff) {
-  err.writeln('$path $what (${diff.length} line(s)):');
+  err.writeln('${_headline(path, what, diff)}${diff.isEmpty ? '' : ':'}');
   const shown = 50;
   for (final line in diff.take(shown)) {
     err.writeln('  $line');
@@ -215,18 +252,22 @@ void _summarize(StringSink md, String path, String what, List<String> diff) {
   const shown = 500;
   md
     ..writeln(
-      '<details><summary><code>$path</code> $what '
-      '(${diff.length} line(s))</summary>',
+      '<details><summary><code>$path</code> $what'
+      '${diff.isEmpty ? '' : ' (${diff.length} line(s))'}</summary>',
     )
-    ..writeln()
-    ..writeln('````diff')
-    ..writeAll([
-      ...diff.take(shown),
-      if (diff.length > shown) '... and ${diff.length - shown} more',
-    ], '\n')
-    ..writeln()
-    ..writeln('````')
-    ..writeln()
+    ..writeln();
+  if (diff.isNotEmpty) {
+    md
+      ..writeln('````diff')
+      ..writeAll([
+        ...diff.take(shown),
+        if (diff.length > shown) '... and ${diff.length - shown} more',
+      ], '\n')
+      ..writeln()
+      ..writeln('````')
+      ..writeln();
+  }
+  md
     ..writeln('</details>')
     ..writeln();
 }

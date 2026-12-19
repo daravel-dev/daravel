@@ -1,9 +1,12 @@
 // Checks tool/api/model.dart on a small package written to a temporary
 // directory: the lines it gives for class modifiers, sealed subtypes,
 // enums, typedefs, extensions, extension types, constructors, parameters
-// and their defaults, supertypes it does not export, and what it leaves
-// out (`@internal`, `@visibleForTesting`, private names); and the problems
-// surfaceProblems finds in a list of lines.
+// and their defaults, supertypes it does not export (their members listed
+// once, a field split when its getter or setter is overridden), and what
+// it leaves out (`@internal`, `@visibleForTesting`, private names); the
+// order of lines and of a diff; what tool/api/surface.dart reports for a
+// stale file, a file in another order and a package it cannot read; and
+// the problems surfaceProblems finds in a list of lines.
 //
 //   dart run tool/api/surface_selftest.dart
 //
@@ -119,6 +122,32 @@ abstract class _Box<T> {
 }
 
 class IntBox extends _Box<int> {}
+
+abstract class _Slot<T> {
+  T? value;
+}
+
+class IntSlot extends _Slot<int> {
+  @override
+  int? get value => 0;
+}
+
+class NameSlot extends _Slot<String> {
+  @override
+  set value(String? text) {}
+}
+
+abstract class _Limits {
+  int get maxSize => 0;
+}
+
+class Store extends _Limits {}
+
+class DiskStore extends Store {}
+
+mixin Audits on Shared, Rule {}
+
+void many(int a, int b, int c, int d, int e, int f, int g, int h, int i, int j, int k) {}
 
 class Table with Columns implements Selects {
   @override
@@ -315,6 +344,50 @@ Future<void> main() async {
       'a field of a generic private superclass',
       'member IntBox.value field var int?',
     );
+    // An inherited field whose getter or setter the type overrides: the
+    // other one keeps its line.
+    has('an overriding getter', 'member IntSlot.value getter -> int?');
+    has(
+      'the inherited setter beside an overriding getter',
+      'member IntSlot.value= setter int?',
+    );
+    has(
+      'the inherited getter beside an overriding setter',
+      'member NameSlot.value getter -> String?',
+    );
+    has('an overriding setter', 'member NameSlot.value= setter String?');
+    check(
+      'an overridden field is not a field line',
+      lines
+          .where(
+            (l) =>
+                l.startsWith('member IntSlot.value field') ||
+                l.startsWith('member NameSlot.value field'),
+          )
+          .toList(),
+      <String>[],
+    );
+    // Members of a supertype that is not exported are listed once, on the
+    // nearest exported type that inherits them.
+    has(
+      'a member of a private superclass on the nearest exported type',
+      'member Store.maxSize getter -> int',
+    );
+    check(
+      'a member of a private superclass is not repeated on a subclass',
+      lines.where((l) => l.startsWith('member DiskStore.')).toList(),
+      <String>[],
+    );
+    has(
+      'a mixin\'s on-types in the order of the names',
+      'type Audits mixin on Rule, Shared',
+    );
+    check(
+      'a parameter index sorts by number',
+      lines.indexOf('top many(2) required int') <
+          lines.indexOf('top many(10) required int'),
+      true,
+    );
     has(
       'public supertypes that are not exported',
       'type Table class implements Comparable<Object>',
@@ -365,7 +438,7 @@ Future<void> main() async {
           .toList(),
       <String>[],
     );
-    check('lines are sorted', [...lines]..sort(), lines);
+    check('lines are sorted', [...lines]..sort(compareSurfaceLines), lines);
     check('the fixture has no problem', surfaceProblems(lines), <String>[]);
 
     // A changed default value is one line out, one line in.
@@ -382,6 +455,27 @@ Future<void> main() async {
       ],
     );
     check('no change, no diff', surfaceDiff(lines, lines), <String>[]);
+    check(
+      'a removed line before the line that replaces it',
+      surfaceDiff(
+        ['member A.f(0) optional int = 2'],
+        ['member A.f(0) optional int = 1'],
+      ),
+      ['- member A.f(0) optional int = 2', '+ member A.f(0) optional int = 1'],
+    );
+    check(
+      'a diff in the order of the keys',
+      surfaceDiff(
+        ['member A.f method -> int', 'member A.f(0) required int'],
+        ['member A.f method -> num', 'member A.f(0) required String'],
+      ),
+      [
+        '- member A.f method -> int',
+        '+ member A.f method -> num',
+        '- member A.f(0) required int',
+        '+ member A.f(0) required String',
+      ],
+    );
 
     // The order of the interfaces of a type that is not exported is not
     // part of the API (that of `with` is, and stays as declared).
@@ -450,6 +544,37 @@ Future<void> main() async {
       true,
     );
 
+    // A file with the right lines in another order says so.
+    await surface.surfaceCommand(
+      ['--write'],
+      root: repo,
+      out: log,
+      err: log,
+      environment: const {},
+    );
+    final fresh = written.readAsLinesSync();
+    written.writeAsStringSync(
+      '${[fresh[1], fresh[0], ...fresh.skip(2)].join('\n')}\n',
+    );
+    final reordered = StringBuffer();
+    check(
+      '--check of a file in another order',
+      await surface.surfaceCommand(
+        ['--check'],
+        root: repo,
+        out: log,
+        err: reordered,
+        environment: const {},
+      ),
+      1,
+    );
+    check(
+      'a file in another order says so',
+      '$reordered'.split('\n').first,
+      'api/fixture.txt differs only in the order or spacing of its lines, '
+          'from line 1',
+    );
+
     // Two declarations of one name, exported by two libraries: the surface
     // cannot be listed (exit 2), with the two libraries named.
     File('$repo/packages/fixture/lib/src/other.dart')
@@ -479,11 +604,60 @@ Future<void> main() async {
       ),
       true,
     );
+
+    // A package the generator cannot read (here, a pubspec whose name is
+    // quoted): exit 2 and an annotation, not an uncaught error.
+    final broken = '${temp.path}/broken';
+    File('$broken/packages/quoted/pubspec.yaml')
+      ..createSync(recursive: true)
+      ..writeAsStringSync("name: 'quoted'\n");
+    final brokenOut = StringBuffer();
+    final brokenErr = StringBuffer();
+    check(
+      'an error of the generator exits 2',
+      await surface
+          .surfaceCommand(
+            ['--check'],
+            root: broken,
+            out: brokenOut,
+            err: brokenErr,
+            environment: const {'GITHUB_ACTIONS': 'true'},
+          )
+          .then<Object>((code) => code, onError: (Object e) => 'threw $e'),
+      2,
+    );
+    check(
+      'an error of the generator is an annotation',
+      '$brokenOut'.startsWith('::warning title=API surface::'),
+      true,
+    );
+    check(
+      'an error of the generator is named',
+      '$brokenErr'.contains('pubspec.yaml has no name'),
+      true,
+    );
   } finally {
     temp.deleteSync(recursive: true);
   }
 
   // What surfaceProblems refuses.
+  check(
+    'parameter indexes sort by number, before names',
+    [
+      'member A.f(name:) optional int',
+      'member A.f(10) required int',
+      'member A.f method -> void',
+      'member A.f(2) required int',
+      'member A.f2 method -> void',
+    ]..sort(compareSurfaceLines),
+    [
+      'member A.f method -> void',
+      'member A.f(2) required int',
+      'member A.f(10) required int',
+      'member A.f(name:) optional int',
+      'member A.f2 method -> void',
+    ],
+  );
   check(
     'two facts with one key',
     surfaceProblems(['member A.x field final int', 'member A.x getter -> int'])
@@ -499,6 +673,24 @@ Future<void> main() async {
     'an invalid type',
     surfaceProblems(['top f function -> InvalidType']).length,
     1,
+  );
+  check(
+    'an invalid type inside a type',
+    surfaceProblems(['member A.x getter -> List<InvalidType>']).length,
+    1,
+  );
+  check(
+    'a name that starts with InvalidType is not an invalid type',
+    surfaceProblems(['type InvalidTypeException class implements Exception']),
+    <String>[],
+  );
+  check(
+    'InvalidType inside a string literal is not an invalid type',
+    surfaceProblems([
+      "top f(a:) optional String = 'invalid_type'",
+      "top g(a:) optional String = 'InvalidType'",
+    ]),
+    <String>[],
   );
   check(
     'a line break inside a fact',

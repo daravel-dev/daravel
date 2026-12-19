@@ -21,15 +21,19 @@ import 'package:analyzer/dart/element/type.dart';
 ///   representation, not its name) or typedef of this package. A supertype
 ///   the package does not export (a private one, or a public one no
 ///   top-level library exports) is replaced by its own supertypes, up to
-///   types that are part of an API. The `implements` types are sorted by
-///   name; the `with` types keep their order, which is part of the API.
+///   types that are part of an API. The `on` and `implements` types are
+///   sorted by name; the `with` types keep their order, which is part of
+///   the API.
 /// - `ctor <type>.<name> [const] generative|factory`: a constructor;
 ///   `<type>.new` for the unnamed one.
 /// - `member <type>.<name> [static] [abstract] <kind> ...`: a field
 ///   (`field final int`), getter (`getter -> int`), setter (`<name>=` and
 ///   `setter int`), method (`method <T> -> T`), operator or enum value
 ///   (`value`) of a type. The members a type gets from a supertype the
-///   package does not export are listed under the type.
+///   package does not export are listed under the type, unless an
+///   exported supertype of it gets them too: they are listed once, on the
+///   nearest exported type. A field of such a supertype is a field line,
+///   or a getter and a setter line when the type overrides one of them.
 /// - `top <name> <kind> ...`: a top-level function (`function -> void`),
 ///   variable (`const int`), getter or setter (`top <name>= setter int`).
 /// - `<key>(<index>) ...` and `<key>(<name>:) ...`, sorted right after the
@@ -37,7 +41,8 @@ import 'package:analyzer/dart/element/type.dart';
 ///   `<key>`: one of its parameters, `required` or `optional`, then
 ///   `covariant`, its type and ` = <default>`. A positional parameter is
 ///   known by its index from 0, since its name is not part of the API; a
-///   named parameter by its name. A line break inside a default value,
+///   named parameter by its name. Indexes sort by number, before names
+///   ([compareSurfaceLines]). A line break inside a default value,
 ///   with the spaces around it, becomes one space.
 ///
 /// A line ends in ` [deprecated]` and ` [experimental]` when the
@@ -81,7 +86,7 @@ Future<List<String>> packageSurface(
   for (final MapEntry(key: file, value: library) in libraries.entries) {
     surface.addLibrary(file, library);
   }
-  final lines = surface.lines.toList()..sort();
+  final lines = surface.lines.toList()..sort(compareSurfaceLines);
   final problems = [...surface.problems, ...surfaceProblems(lines)];
   if (problems.isNotEmpty) {
     throw SurfaceException(name, problems);
@@ -111,9 +116,10 @@ String surfaceKey(String line) {
 }
 
 /// What is wrong with the surface [lines]: two lines with one key, a line
-/// break inside a line, a type the analyzer could not resolve (no
-/// `dart pub get`, or an error in the source), or a private name outside a
-/// string literal. Empty when nothing is.
+/// break inside a line, a type the analyzer could not resolve (the name
+/// `InvalidType` outside a string literal: no `dart pub get`, or an error
+/// in the source), or a private name outside a string literal. Empty when
+/// nothing is.
 List<String> surfaceProblems(List<String> lines) {
   final problems = <String>[];
   final byKey = <String, String>{};
@@ -122,7 +128,7 @@ List<String> surfaceProblems(List<String> lines) {
     if (line.contains('\n') || line.contains('\r')) {
       problems.add('a line break inside one fact: $shown');
     }
-    if (line.contains('InvalidType') || line.contains('invalid_type')) {
+    if (_invalidType.hasMatch(_withoutStrings(line))) {
       problems.add(
         'a type the analyzer could not resolve (run dart pub get, and '
         'check that the package analyzes): $shown',
@@ -145,6 +151,11 @@ List<String> surfaceProblems(List<String> lines) {
 
 final RegExp _privateName = RegExp(r'(?:^|[^A-Za-z0-9_$])(_[A-Za-z0-9_$]+)');
 
+/// How the analyzer prints a type it could not resolve, as a whole name.
+final RegExp _invalidType = RegExp(
+  r'(?:^|[^A-Za-z0-9_$])InvalidType(?![A-Za-z0-9_$])',
+);
+
 final RegExp _stringLiteral = RegExp(
   r"r?'(?:[^'\\]|\\.)*'"
   r'|r?"(?:[^"\\]|\\.)*"',
@@ -166,8 +177,9 @@ String packageName(File file) {
 }
 
 /// What changed from [before] to [after]: `- <line>` for a line only in
-/// [before], `+ <line>` for a line only in [after], in the order of the
-/// lines (a removed line before the line that replaces it).
+/// [before], `+ <line>` for a line only in [after], in the order of their
+/// keys ([surfaceKey], as [compareSurfaceLines] sorts them), and for one
+/// key the removed line before the line that replaces it.
 List<String> surfaceDiff(List<String> before, List<String> after) {
   final old = before.toSet();
   final now = after.toSet();
@@ -178,11 +190,34 @@ List<String> surfaceDiff(List<String> before, List<String> after) {
       if (!old.contains(l)) (l, '+'),
   ];
   changes.sort((a, b) {
-    final byLine = a.$1.compareTo(b.$1);
-    return byLine != 0 ? byLine : a.$2.compareTo(b.$2);
+    final byKey = compareSurfaceLines(surfaceKey(a.$1), surfaceKey(b.$1));
+    if (byKey != 0) {
+      return byKey;
+    }
+    if (a.$2 != b.$2) {
+      return a.$2 == '-' ? -1 : 1;
+    }
+    return a.$1.compareTo(b.$1);
   });
   return [for (final (line, sign) in changes) '$sign $line'];
 }
+
+/// The order of the lines of a surface: by their text, except that the
+/// index of a positional parameter sorts by number (`f(2)` before `f(10)`).
+int compareSurfaceLines(String a, String b) {
+  final bySortKey = _sortable(a).compareTo(_sortable(b));
+  return bySortKey != 0 ? bySortKey : a.compareTo(b);
+}
+
+/// The key of a positional parameter's line, `<prefix> <name>(<index>)`.
+final RegExp _parameterIndex = RegExp(r'^(\S+ \S*)\((\d+)\)(?= |$)');
+
+/// [line] with the index of a positional parameter padded with zeros, so
+/// that text order is number order.
+String _sortable(String line) => line.replaceFirstMapped(
+  _parameterIndex,
+  (m) => '${m[1]}(${m[2]!.padLeft(9, '0')})',
+);
 
 class _Surface {
   _Surface(this.package, Iterable<LibraryElement> libraries) {
@@ -439,40 +474,78 @@ class _Surface {
       ...element.setters,
       ...element.methods,
     ];
+    final getters = <String, ExecutableElement>{};
+    final setters = <String, ExecutableElement>{};
     if (element is InterfaceElement) {
+      final listedAbove = _listedOnExportedSupertypes(element);
       for (final member in element.interfaceMembers.values) {
+        switch (member) {
+          case GetterElement(:final name?):
+            getters[name] = member;
+          case SetterElement(:final name?):
+            setters[name] = member;
+        }
         final from = member.enclosingElement;
         if (from is InstanceElement &&
             from != element &&
             !_visible(from) &&
-            _foreignPackage(from) == null) {
+            _foreignPackage(from) == null &&
+            !listedAbove.contains(member.baseElement)) {
           executables.add(member);
         }
       }
     }
+
+    /// Whether the interface of [element] has [variable]'s getter, and its
+    /// setter when it has one (no setter otherwise): none overridden.
+    bool whole(PropertyInducingElement variable) {
+      bool fromVariable(ExecutableElement? accessor) =>
+          accessor is PropertyAccessorElement &&
+          accessor.isOriginVariable &&
+          accessor.variable.baseElement == variable.baseElement;
+      final setter = setters[variable.name];
+      return fromVariable(getters[variable.name]) &&
+          (variable.setter == null ? setter == null : fromVariable(setter));
+    }
+
     for (final member in executables) {
       if (!_listed(member)) {
         continue;
       }
       if (member is PropertyAccessorElement && member.isOriginVariable) {
-        // A field of a supertype, listed as a field here; the declared
-        // fields were listed above.
         final variable = member.variable;
-        if (member is GetterElement &&
-            variable.enclosingElement != element &&
-            _listed(variable)) {
-          lines.add(
-            _tagged(
-              'member $owner.${variable.name} field ${_variable(variable)}',
-              variable,
-            ),
-          );
+        if (variable.enclosingElement == element) {
+          // A declared field, listed above.
+          continue;
         }
-        continue;
+        if (whole(variable)) {
+          // A field of a supertype, listed as a field here.
+          if (member is GetterElement && _listed(variable)) {
+            lines.add(
+              _tagged(
+                'member $owner.${variable.name} field ${_variable(variable)}',
+                variable,
+              ),
+            );
+          }
+          continue;
+        }
+        // The type overrides the getter or the setter of the field: the
+        // other one is listed as a getter or setter of its own.
       }
       _member(owner, member);
     }
   }
+
+  /// The members (their declarations) that the exported supertypes of
+  /// [element] in this package have, each listed under that supertype or
+  /// one of its own: not listed again under [element].
+  Set<Element> _listedOnExportedSupertypes(InterfaceElement element) => {
+    for (final supertype in element.allSupertypes)
+      if (_exported.contains(supertype.element))
+        for (final member in supertype.element.interfaceMembers.values)
+          member.baseElement,
+  };
 
   /// The line of a getter, setter, method or operator of [owner], and those
   /// of the parameters of a method or operator.
@@ -542,9 +615,9 @@ class _Surface {
 }
 
 /// `extends A with B, C on D implements E, F`, each clause when it has a
-/// type. The `implements` types are sorted by name, since their order is
-/// not part of the API; the `with` types stay in declaration order, which
-/// is (it decides which mixin's member wins).
+/// type. The `on` and `implements` types are sorted by name, since their
+/// order is not part of the API; the `with` types stay in declaration
+/// order, which is (it decides which mixin's member wins).
 List<String> _clauses({
   InterfaceType? extended,
   List<InterfaceType> mixins = const [],
@@ -553,10 +626,13 @@ List<String> _clauses({
 }) => [
   if (extended != null) 'extends ${_type(extended)}',
   if (mixins.isNotEmpty) 'with ${_types(mixins)}',
-  if (on.isNotEmpty) 'on ${_types(on)}',
-  if (implements.isNotEmpty)
-    'implements ${(implements.map(_type).toList()..sort()).join(', ')}',
+  if (on.isNotEmpty) 'on ${_sorted(on)}',
+  if (implements.isNotEmpty) 'implements ${_sorted(implements)}',
 ];
+
+/// [types] sorted by name, for a clause whose order is not part of the API.
+String _sorted(List<DartType> types) =>
+    (types.map(_type).toList()..sort()).join(', ');
 
 /// Whether [element] is marked `@internal` or `@visibleForTesting`.
 bool _hidden(Element element) {
