@@ -1,0 +1,761 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:daravel/src/http/request_framing.dart';
+import 'package:test/test.dart';
+
+/// [RequestFraming] follows `dart:io`'s request parser (`_HttpParser`) over
+/// the bytes of a connection. These tests hold it to that parser: the same
+/// request streams go to a `dart:io` [HttpServer] with and without
+/// [RequestFramingSocket], and what each served is compared.
+void main() {
+  // On another SDK minor this guard is skipped with its reason printed,
+  // so a new stable SDK does not fail every run; the parity test below
+  // still runs on every SDK. Set DARAVEL_STRICT_SDK_GUARD=1 to make it
+  // fail instead.
+  final sdk = RegExp(r'^(\d+)\.(\d+)\.').firstMatch(Platform.version)!;
+  final otherSdk = '${sdk.group(1)}.${sdk.group(2)}' != '3.14';
+  final strict = Platform.environment['DARAVEL_STRICT_SDK_GUARD'] == '1';
+  test(
+    'written against the request parser of Dart 3.14',
+    skip: otherSdk && !strict
+        ? 'RequestFraming was checked against dart:io 3.14 only: re-check it '
+              'against this SDK (${Platform.version}) and update this test.'
+        : false,
+    () {
+      // RequestFraming copies how dart:io 3.14 frames a request (header
+      // folding, Transfer-Encoding tokens, Content-Length digits, chunk
+      // sizes, the end of a chunked body). On another SDK minor, re-check
+      // RequestFraming against sdk/lib/_http/http_parser.dart and
+      // http_headers.dart of that SDK (what changed in _HttpParser, and in
+      // _HttpHeaders._addContentLength and _addTransferEncoding), run the
+      // parity test below for longer, and then bump this version.
+      final version = RegExp(r'^(\d+)\.(\d+)\.').firstMatch(Platform.version)!;
+      expect(
+        '${version.group(1)}.${version.group(2)}',
+        '3.14',
+        reason:
+            'RequestFraming was checked against the request parser of '
+            'dart:io 3.14 only: re-check it against this SDK '
+            '(${Platform.version}) and update this test.',
+      );
+    },
+  );
+
+  test('a dart:io server reads every stream alike with and without it, '
+      'but for what it refuses', () async {
+    // Fixed seed and count: the same streams on every run.
+    final cases = _Cases(Random(20261215));
+    final failures = <String>[];
+    var refusals = 0;
+    for (var n = 0; n < 10000; n++) {
+      final streamCase = cases.next();
+      final chunks = cases.split(streamCase.bytes);
+      final handed = _handOn(chunks);
+      if (!_startsWith(streamCase.bytes, handed.bytes) && !handed.marked) {
+        failures.add('handed on what was not sent: ${streamCase.text}');
+      }
+      final [plain, framed] = await Future.wait([
+        _serve(chunks, framed: false),
+        _serve(chunks, framed: true),
+      ]);
+      if (framed.records.any((r) => r.startsWith('REFUSED'))) {
+        refusals++;
+      }
+      failures.addAll(
+        _differences(streamCase, plain, framed).map(
+          (failure) =>
+              '$failure\n  stream: ${streamCase.text}\n'
+              '  dart:io: ${plain.records}\n  framed: ${framed.records}',
+        ),
+      );
+      if (failures.length > 5) {
+        break;
+      }
+    }
+    expect(failures, isEmpty, reason: failures.take(5).join('\n\n'));
+    // The streams do hold what it refuses.
+    expect(refusals, greaterThan(100));
+  });
+}
+
+/// What [RequestFraming] hands on of [chunks], and whether it marked a
+/// refused head in it.
+({Uint8List bytes, bool marked}) _handOn(List<Uint8List> chunks) {
+  final framing = RequestFraming();
+  final out = BytesBuilder();
+  for (final chunk in chunks) {
+    if (framing.take(chunk) case final handed?) {
+      out.add(handed);
+    }
+  }
+  if (framing.flush() case final held?) {
+    out.add(held);
+  }
+  final bytes = out.takeBytes();
+  return (
+    bytes: bytes,
+    marked: latin1.decode(bytes).contains(RequestFraming.marker),
+  );
+}
+
+bool _startsWith(List<int> whole, List<int> prefix) {
+  if (prefix.length > whole.length) {
+    return false;
+  }
+  for (var i = 0; i < prefix.length; i++) {
+    if (whole[i] != prefix[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// How [framed] (through [RequestFramingSocket]) differs from [plain]
+/// (`dart:io` alone) where it must not.
+List<String> _differences(_Case streamCase, _Served plain, _Served framed) {
+  final failures = <String>[];
+  final records = framed.records;
+  final refused = records.indexWhere((r) => r.startsWith('REFUSED'));
+  if (refused >= 0 && refused != records.length - 1) {
+    failures.add('served after a refusal');
+  }
+  for (final record in records) {
+    final uri = record.split(' ').elementAtOrNull(1) ?? '';
+    if (!record.startsWith('REFUSED') && streamCase.isAmbiguous(uri)) {
+      failures.add('an ambiguous request served: $record');
+    }
+  }
+  if (refused < 0) {
+    if (plain.records.join('\n') != records.join('\n')) {
+      failures.add('served otherwise without a refusal');
+    } else if (plain.output != framed.output) {
+      failures.add('answered otherwise without a refusal');
+    }
+    if (plain.timedOut != framed.timedOut) {
+      failures.add('the connection ended otherwise');
+    }
+    return failures;
+  }
+  for (var i = 0; i < refused; i++) {
+    if (i >= plain.records.length || plain.records[i] != records[i]) {
+      failures.add('served otherwise before the refusal');
+      break;
+    }
+  }
+  if (refused >= plain.records.length) {
+    failures.add('refused a request dart:io never read');
+  } else {
+    final refusal = records[refused].split(' ');
+    final read = plain.records[refused].split(' ');
+    final uri = refusal.elementAtOrNull(2) ?? '';
+    if (refusal.elementAtOrNull(1) != read.first ||
+        uri != read.elementAtOrNull(1)) {
+      failures.add('refused another request than dart:io read there');
+    }
+    if (streamCase.isPlain(uri)) {
+      failures.add('refused a request with plain framing: $uri');
+    }
+  }
+  return failures;
+}
+
+// ------------------------------------------------------------ the server
+
+final class _Served {
+  _Served(this.records, this.output, {required this.timedOut});
+
+  final List<String> records;
+  final String output;
+  final bool timedOut;
+}
+
+/// [chunks] sent on one connection to a `dart:io` server, [framed] through
+/// [RequestFramingSocket]: what it served, and what it answered.
+Future<_Served> _serve(List<Uint8List> chunks, {required bool framed}) async {
+  // Destroyed by the server, which is closed below.
+  // ignore: close_sinks
+  final socket = _FakeSocket(chunks);
+  final server = HttpServer.listenOn(
+    _FakeServerSocket(framed ? RequestFramingSocket(socket) : socket),
+  )..defaultResponseHeaders.clear();
+  final records = <String>[];
+  server.listen((request) => _handle(request, records, framed: framed));
+  var timedOut = false;
+  await socket.destroyed.future.timeout(
+    const Duration(seconds: 3),
+    onTimeout: () => timedOut = true,
+  );
+  await Future<void>.delayed(Duration.zero);
+  unawaited(server.close(force: true).catchError((Object _) {}));
+  final output = latin1
+      .decode(socket.written.takeBytes())
+      .split('\r\n')
+      .where((line) => !line.toLowerCase().startsWith('date:'))
+      .join('\r\n');
+  return _Served(records, output, timedOut: timedOut);
+}
+
+Future<void> _handle(
+  HttpRequest request,
+  List<String> records, {
+  required bool framed,
+}) async {
+  if (framed && RequestFraming.isRefused(request)) {
+    records.add('REFUSED ${request.method} ${request.uri}');
+    try {
+      await request.drain<void>();
+      request.response
+        ..statusCode = 400
+        ..headers.set('connection', 'close')
+        ..write('refused');
+      await request.response.close();
+    } on Object {
+      // The connection is gone.
+    }
+    return;
+  }
+  final headers = <String>[];
+  request.headers.forEach((name, values) {
+    headers.add('$name=${values.join('|')}');
+  });
+  headers.sort();
+  final head =
+      '${request.method} ${request.uri} ${request.protocolVersion} '
+      'cl=${request.headers.contentLength} '
+      'ch=${request.headers.chunkedTransferEncoding} '
+      'pc=${request.persistentConnection} ${headers.join(';')}';
+  final body = BytesBuilder();
+  var error = '';
+  try {
+    await request.forEach(body.add);
+  } on Object {
+    error = ' BODYERROR';
+  }
+  final bytes = body.takeBytes();
+  records.add('$head body=${bytes.length}:${_hash(bytes)}$error');
+  try {
+    request.response.write('ok ${bytes.length}');
+    await request.response.close();
+  } on Object {
+    // The connection is gone.
+  }
+}
+
+int _hash(List<int> bytes) {
+  var hash = 0x811c9dc5;
+  for (final byte in bytes) {
+    hash = ((hash ^ byte) * 0x01000193) & 0xffffffff;
+  }
+  return hash;
+}
+
+final class _FakeSocket extends Stream<Uint8List> implements Socket {
+  _FakeSocket(this.chunks);
+
+  final List<Uint8List> chunks;
+  final BytesBuilder written = BytesBuilder();
+  final Completer<void> destroyed = Completer<void>();
+  final Completer<void> _done = Completer<void>();
+  bool _destroyed = false;
+
+  @override
+  StreamSubscription<Uint8List> listen(
+    void Function(Uint8List event)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) {
+    final controller = StreamController<Uint8List>();
+    chunks.forEach(controller.add);
+    unawaited(controller.close());
+    return controller.stream
+        .where((_) => !_destroyed)
+        .listen(
+          onData,
+          onError: onError,
+          onDone: onDone,
+          cancelOnError: cancelOnError,
+        );
+  }
+
+  @override
+  Encoding encoding = latin1;
+
+  @override
+  void add(List<int> data) => written.add(data);
+
+  @override
+  void addError(Object error, [StackTrace? stackTrace]) {}
+
+  @override
+  Future<void> addStream(Stream<List<int>> stream) => stream.forEach(add);
+
+  @override
+  Future<void> close() {
+    if (!_done.isCompleted) {
+      _done.complete();
+    }
+    return _done.future;
+  }
+
+  @override
+  void destroy() {
+    _destroyed = true;
+    if (!_done.isCompleted) {
+      _done.complete();
+    }
+    if (!destroyed.isCompleted) {
+      destroyed.complete();
+    }
+  }
+
+  @override
+  Future<void> get done => _done.future;
+
+  @override
+  Future<void> flush() => Future<void>.value();
+
+  @override
+  void write(Object? object) => add(utf8.encode('$object'));
+
+  @override
+  void writeAll(Iterable<Object?> objects, [String separator = '']) =>
+      write(objects.join(separator));
+
+  @override
+  void writeCharCode(int charCode) => add([charCode]);
+
+  @override
+  void writeln([Object? object = '']) => write('$object\n');
+
+  @override
+  int get port => 80;
+
+  @override
+  int get remotePort => 1234;
+
+  @override
+  InternetAddress get address => InternetAddress.loopbackIPv4;
+
+  @override
+  InternetAddress get remoteAddress => InternetAddress.loopbackIPv4;
+
+  @override
+  bool setOption(SocketOption option, bool enabled) => true;
+
+  @override
+  Uint8List getRawOption(RawSocketOption option) => Uint8List(0);
+
+  @override
+  void setRawOption(RawSocketOption option) {}
+}
+
+final class _FakeServerSocket extends Stream<Socket> implements ServerSocket {
+  _FakeServerSocket(this.socket);
+
+  final Socket socket;
+  final StreamController<Socket> _connections = StreamController<Socket>();
+
+  @override
+  StreamSubscription<Socket> listen(
+    void Function(Socket event)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) {
+    _connections.add(socket);
+    return _connections.stream.listen(
+      onData,
+      onError: onError,
+      onDone: onDone,
+      cancelOnError: cancelOnError,
+    );
+  }
+
+  @override
+  InternetAddress get address => InternetAddress.loopbackIPv4;
+
+  @override
+  int get port => 80;
+
+  @override
+  Future<ServerSocket> close() async {
+    await _connections.close();
+    return this;
+  }
+}
+
+// ------------------------------------------------------------ the streams
+
+/// One request of a stream: its bytes, its kind (in its path), and the
+/// part of its head no mutation may touch.
+final class _Piece {
+  _Piece(this.bytes, this.kind, this.path, {this.protectedTo = -1});
+
+  final List<int> bytes;
+  final String kind;
+  final String path;
+  final int protectedTo;
+}
+
+/// A stream of requests, some of them mutated.
+final class _Case {
+  _Case(this.bytes, this.pieces, this.touched);
+
+  final List<int> bytes;
+  final List<_Piece> pieces;
+
+  /// The paths of the requests a mutation changed.
+  final Set<String> touched;
+
+  String get text => jsonEncode(latin1.decode(bytes));
+
+  bool _has(String path) => pieces.any((piece) => piece.path == path);
+
+  /// A request whose framing must be refused: `Transfer-Encoding` with a
+  /// `Content-Length` (in any order), or `chunked` twice, untouched.
+  bool isAmbiguous(String path) =>
+      _has(path) &&
+      (path.startsWith('/both-') ||
+          (path.startsWith('/variant-') && !touched.contains(path)));
+
+  /// A request with plain framing, untouched.
+  bool isPlain(String path) =>
+      _has(path) &&
+      (path.startsWith('/ok-') ||
+          path.startsWith('/okcl-') ||
+          path.startsWith('/okch-')) &&
+      !touched.contains(path);
+}
+
+/// Request streams: plain requests, ambiguous ones, near misses, odd
+/// headers and bodies, mutated a byte at a time, cut into chunks.
+final class _Cases {
+  _Cases(this._random);
+
+  final Random _random;
+  int _id = 0;
+
+  T _pick<T>(List<T> items) => items[_random.nextInt(items.length)];
+  bool _maybe(double chance) => _random.nextDouble() < chance;
+  String _eol() => _maybe(0.1) ? '\n' : '\r\n';
+
+  static const _headers = [
+    'Accept: */*',
+    'User-Agent: parity/1.0',
+    'Cookie: a=b; c=d',
+    'X-Long: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    'Cache-Control: no-cache',
+    'Content-Type: application/octet-stream',
+    'Connection: keep-alive',
+    'TE: trailers',
+    'Content-Language: en',
+    'Cc: x',
+    'Transfer-Encodin: chunked',
+    'Transfer-Encodingg: chunked',
+    'Content-Lengthh: 5',
+    'Content-Lengt: 5',
+    'Connectionx: upgrade',
+    'Trailer: X-Foo',
+    'Expect: 100-continue',
+  ];
+
+  static const _codings = [
+    'chunked', 'Chunked', 'CHUNKED', ' chunked ', 'gzip, chunked', //
+    'chunked,', ',chunked', 'chunked, ', 'identity', 'gzip',
+    'chunked, chunked', 'chunked , chunked', 'chunked,chunked',
+    'chunked\x0b', '\x0bchunked', 'chunked\t', 'x-chunked', 'chunked;q=1',
+    '', ' ', 'chunked,,', ',,chunked', 'gzip,\r\n chunked', 'chunked\r\n ',
+    '\r\n chunked', 'deflate, chunked',
+  ];
+
+  static const _lengths = [
+    '0', '5', '05', '+5', '-1', ' 5', '5 ', '5,5', '', //
+    '00000000000000000005', '1234567890123456', '999999999999999',
+    '\x0b5', '5\r\n 5', '3', '10',
+  ];
+
+  static const _connections = [
+    'keep-alive', 'close', 'upgrade', 'Upgrade', 'keep-alive, Upgrade', //
+    'upgrade ,close', 'upgradex', ' upgrade', 'UPGRADE\t', 'up grade',
+    // Folded values: obs-fold reads as one space, so the first is not an
+    // upgrade and the second is one.
+    'up\r\n grade', 'keep-alive,\r\n upgrade',
+  ];
+
+  List<int> _chunked(List<int> data) {
+    final body = <int>[];
+    var i = 0;
+    while (i < data.length) {
+      final size = min(data.length - i, 1 + _random.nextInt(40));
+      var hex = size.toRadixString(16);
+      if (_maybe(0.2)) {
+        hex = hex.toUpperCase();
+      }
+      if (_maybe(0.1)) {
+        hex = '000$hex';
+      }
+      body.addAll(latin1.encode(hex));
+      if (_maybe(0.15)) {
+        body.addAll(latin1.encode(_pick([';a=b', ';', ';x="q;r"', ';\t'])));
+      }
+      body
+        ..addAll(latin1.encode(_eol()))
+        ..addAll(data.sublist(i, i + size))
+        ..addAll(latin1.encode(_eol()));
+      i += size;
+    }
+    body
+      ..addAll(latin1.encode(_pick(['0', '0', '000', '0;e=1'])))
+      ..addAll(latin1.encode(_eol()));
+    if (_maybe(0.05)) {
+      body.addAll(latin1.encode('X-Trailer: 1\r\n'));
+    }
+    if (_maybe(0.05)) {
+      body.addAll(latin1.encode('\r\r'));
+    }
+    body.addAll(latin1.encode(_eol()));
+    return body;
+  }
+
+  List<int> _data() {
+    final length = _random.nextInt(_maybe(0.1) ? 3000 : 60);
+    if (_maybe(0.3)) {
+      // Bodies that read like heads and chunks.
+      final text = StringBuffer();
+      while (text.length < length) {
+        text.write(
+          _pick([
+            '\r\n\r\nGET /inbody HTTP/1.1\r\nTransfer-Encoding: chunked\r\n'
+                'Content-Length: 3\r\n\r\n',
+            '0\r\n\r\n',
+            'POST /x HTTP/1.1\r\nContent-Length: 2\r\n\r\nhi',
+            '\r\n',
+            'abc',
+          ]),
+        );
+      }
+      return latin1.encode(text.toString());
+    }
+    return List<int>.generate(length, (_) => _random.nextInt(256));
+  }
+
+  _Piece _request() {
+    final id = _id++;
+    final kind = _pick([
+      'ok', 'okcl', 'okch', 'both', 'variant', 'odd', 'odd', 'upgrade', //
+      'misc', 'variant',
+    ]);
+    final path = '/$kind-$id';
+    final method = _pick(['GET', 'POST', 'PUT', 'HEAD', 'DELETE', 'OPTIONS']);
+    final version = _maybe(0.08) ? 'HTTP/1.0' : 'HTTP/1.1';
+    final headers = <String>[if (_maybe(0.9)) 'Host: x'];
+    for (var i = _random.nextInt(3); i > 0; i--) {
+      headers.add(_pick(_headers));
+    }
+    var body = <int>[];
+    var protect = false;
+    switch (kind) {
+      case 'okcl':
+        body = _data();
+        headers.add('Content-Length: ${body.length}');
+      case 'okch':
+        headers.add(
+          'Transfer-Encoding: ${_pick(['chunked', 'Chunked', 'gzip, chunked'])}',
+        );
+        body = _chunked(_data());
+      case 'both':
+        protect = true;
+        final data = _data();
+        const coding = 'Transfer-Encoding: chunked';
+        final length = 'Content-Length: ${_pick([0, 3, data.length, 50])}';
+        headers.addAll(_maybe(0.5) ? [coding, length] : [length, coding]);
+        body = _chunked(data);
+      case 'variant':
+        // Other spellings of chunked, with a length or chunked twice.
+        final name = _pick([
+          'Transfer-Encoding', 'transfer-encoding', 'TRANSFER-ENCODING', //
+          'Transfer-encoding', 'tRANSFER-eNCODING',
+        ]);
+        final colon = _pick([': ', ':', ':\t', ': \t ', ':\r\n ', ': \r\n\t']);
+        if (_maybe(0.5)) {
+          switch (_random.nextInt(5)) {
+            case 0:
+              headers.add('$name${colon}chunked, chunked');
+            case 1:
+              headers
+                // Also `chunked` after an empty list element: a list
+                // still names it.
+                ..add(
+                  '$name$colon'
+                  '${_pick(['chunked', 'Chunked', ',chunked', 'gzip,,chunked'])}',
+                )
+                ..add(
+                  '$name$colon${_pick(['chunked', 'CHUNKED', ' chunked'])}',
+                );
+            case 2:
+              headers.add('$name${colon}chunked\t,\tchunked');
+            case 3:
+              headers.add('$name${colon}chunked,\r\n chunked');
+            default:
+              headers.add('$name${colon}chunked, gzip, chunked');
+          }
+        } else {
+          headers.add(
+            '$name$colon'
+            '${_pick(['chunked', 'gzip, chunked', 'Chunked ', 'chunked\x0b'])}',
+          );
+          final lengthName = _pick([
+            'Content-Length',
+            'content-length',
+            'CONTENT-LENGTH',
+          ]);
+          final length =
+              '$lengthName${_pick([': ', ':', ':\r\n '])}'
+              '${_pick(['0', '3', '00', ' 7 ', '+3', 'abc', '', '5,5'])}';
+          if (_maybe(0.5)) {
+            headers.add(length);
+          } else {
+            headers.insert(_random.nextInt(headers.length + 1), length);
+          }
+        }
+        body = _chunked(_data());
+      case 'odd':
+        for (var i = 1 + _random.nextInt(3); i > 0; i--) {
+          switch (_random.nextInt(3)) {
+            case 0:
+              headers.add(
+                '${_pick(['Transfer-Encoding', 'transfer-encoding'])}:'
+                '${_pick([' ', '', '\t'])}${_pick(_codings)}',
+              );
+            case 1:
+              headers.add(
+                'Content-Length:${_pick([' ', ''])}${_pick(_lengths)}',
+              );
+            default:
+              headers.add('Connection: ${_pick(_connections)}');
+          }
+        }
+        headers.shuffle(_random);
+        body = _maybe(0.5) ? _chunked(_data()) : _data();
+      case 'upgrade':
+        headers.addAll([
+          'Connection: ${_pick(_connections)}',
+          'Upgrade: websocket',
+        ]);
+        body = _maybe(0.5) ? _chunked(_data()) : [];
+      case 'misc':
+        switch (_random.nextInt(8)) {
+          case 0:
+            headers.add(
+              '${_pick(['t', 'c', 'T', 'C', 'tr', 'co'])}'
+              '${_pick([':', ': x', ''])}',
+            );
+          case 1:
+            headers.add('X-Nul: a\x00b');
+          case 2:
+            headers.add('Transfer-Encoding : chunked');
+          case 3:
+            headers.add('X-Fold: a\r\n Transfer-Encoding: chunked');
+          case 4:
+            headers.add('Content-Length: 4\r\n\tContent-Length: 6');
+          case 5:
+            headers.add(' Transfer-Encoding: chunked');
+          case 6:
+            headers.add('X: ${'v' * (_maybe(0.5) ? 2000 : 20)}');
+          default:
+            headers.addAll(['Expect: 100-continue', 'Content-Length: 3']);
+            body = latin1.encode('abc');
+        }
+    }
+    final line = _pick([
+      '$method $path $version',
+      if (_maybe(0.05)) '$method $path ${version}xyz',
+      if (_maybe(0.05)) 'CONNECT $path $version',
+    ]);
+    final head = StringBuffer()
+      ..write(line)
+      ..write(_eol());
+    for (final header in headers) {
+      head
+        ..write(header)
+        ..write(_eol());
+    }
+    head.write(_eol());
+    final headBytes = latin1.encode(head.toString());
+    return _Piece(
+      [...headBytes, ...body],
+      kind,
+      path,
+      protectedTo: protect ? headBytes.length : -1,
+    );
+  }
+
+  _Case next() {
+    final pieces = [
+      for (var i = 1 + _random.nextInt(5); i > 0; i--) _request(),
+    ];
+    if (_maybe(0.4)) {
+      pieces.insert(
+        0,
+        _Piece(latin1.encode(_pick(['\r\n', '\n', ''])), 'pre', ''),
+      );
+    }
+    final touched = <String>{};
+    final bytes = [for (final piece in pieces) List<int>.of(piece.bytes)];
+    if (_maybe(0.5)) {
+      for (var m = 1 + _random.nextInt(4); m > 0; m--) {
+        final k = _random.nextInt(pieces.length);
+        final target = bytes[k];
+        if (target.isEmpty) {
+          continue;
+        }
+        final at = _random.nextInt(target.length);
+        if (at <= pieces[k].protectedTo) {
+          continue;
+        }
+        touched.add(pieces[k].path);
+        final byte = _pick([
+          13, 10, 32, 9, 58, 44, 48, 97, 0, 11, 59, _random.nextInt(256), //
+        ]);
+        switch (_random.nextInt(4)) {
+          case 0:
+            target.insert(at, byte);
+          case 1:
+            target.removeAt(at);
+          case 2:
+            target[at] = byte;
+          default:
+            final end = min(target.length, at + 1 + _random.nextInt(20));
+            target.insertAll(at, target.sublist(at, end));
+        }
+      }
+    }
+    return _Case([for (final b in bytes) ...b], pieces, touched);
+  }
+
+  /// [bytes] cut whole, a byte at a time, or in pieces of up to 5, 64 or
+  /// 4096 bytes.
+  List<Uint8List> split(List<int> bytes) {
+    final mode = _random.nextInt(5);
+    final chunks = <Uint8List>[];
+    var i = 0;
+    while (i < bytes.length) {
+      final size = switch (mode) {
+        0 => bytes.length,
+        1 => 1,
+        2 => 1 + _random.nextInt(5),
+        3 => 1 + _random.nextInt(64),
+        _ => 1 + _random.nextInt(4096),
+      };
+      final end = min(bytes.length, i + size);
+      chunks.add(Uint8List.fromList(bytes.sublist(i, end)));
+      i = end;
+    }
+    return chunks;
+  }
+}

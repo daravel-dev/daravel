@@ -1645,8 +1645,53 @@ final class DatabaseStore
   Future<Object?> get(String key) async => _decode((await _row(key))?['value']);
 
   @override
-  Future<Map<String, Object?>> many(List<String> keys) async =>
-      <String, Object?>{for (final k in keys) k: await get(k)};
+  Future<Map<String, Object?>> many(List<String> keys) async {
+    if (keys.length < 2) {
+      return {for (final key in keys) key: await get(key)};
+    }
+    QueryBuilder matching(Iterable<String> names) =>
+        db.table(table, connection: connection).whereIn('key', names);
+
+    // Preserve request order and include misses. Bound both the number of
+    // bindings and the raw values waiting to be decoded.
+    final result = <String, Object?>{for (final key in keys) key: null};
+    final unique = result.keys.toList();
+    const size = 50;
+    for (var i = 0; i < unique.length; i += size) {
+      final pending = unique.getRange(i, min(i + size, unique.length)).toSet();
+      final rows = await matching(pending).get();
+      if (rows.isEmpty) {
+        continue;
+      }
+      final now = _now;
+      final expired = <String>[];
+      for (final row in rows) {
+        final key = row['key']! as String;
+        if (!pending.remove(key)) {
+          continue;
+        }
+        final expiration = (row['expiration'] as num?)?.toInt() ?? 0;
+        if (expiration <= now) {
+          expired.add(key);
+        } else {
+          result[key] = _decode(row['value']);
+        }
+      }
+      if (expired.isNotEmpty) {
+        // Keep any value refreshed since the read, as in _row.
+        await matching(expired).where('expiration', '<=', now).delete();
+      }
+      // A collation can match several spellings to one stored key. Only
+      // resolve the remaining names individually if the database still
+      // finds a match for one of them.
+      if (pending.isNotEmpty && await matching(pending).exists()) {
+        for (final key in pending) {
+          result[key] = await get(key);
+        }
+      }
+    }
+    return result;
+  }
 
   @override
   Future<void> put(String key, Object? value, {Duration? ttl}) async {

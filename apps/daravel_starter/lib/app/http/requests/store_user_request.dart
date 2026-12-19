@@ -18,7 +18,7 @@ final class StoreUserRequest extends FormRequest<StoreUserInput> {
       Rules.required().email().max(255),
       Rules.of(User.definition).unique(User.cols.email),
     ],
-    password: [Rules.required(), Rules.password(min: 8), Rules.confirmed()],
+    password: Rules.required().password(min: 8).confirmed(),
   };
 
   @override

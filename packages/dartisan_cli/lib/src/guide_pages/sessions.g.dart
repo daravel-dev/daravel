@@ -19,15 +19,16 @@ dart pub add daravel_session
 // bootstrap/app.dart
 import 'package:daravel_session/daravel_session.dart';
 
-Application createApp() => Application.configure(basePath: basePath)
-    .withSession()
-    .withMigrations([...migrations, const CreateSessionsTable()])
-    .withRouting(
-      web: (Router router) => router.group((Router r) {
-        r.get('/cart', (request) => request.session.get<List<Object?>>('cart'));
-      }, middleware: const ['web']),
-    )
-    .create();
+Application createApp() =>
+    Application.configure(basePath: basePath)
+        .withSession()
+        .withMigrations([...migrations, const CreateSessionsTable()])
+        .withRouting(
+          web: (router) {
+            router.get('/cart', (request) => request.session.get('cart'));
+          },
+        )
+        .create();
 ```
 
 `withSession()` registers three middleware aliases and the `web` group that
@@ -39,8 +40,46 @@ runs them in Laravel's order:
 | `session` | `StartSessionMiddleware` | `StartSession` |
 | `csrf` | `VerifyCsrfTokenMiddleware` | `VerifyCsrfToken` |
 
-Put the group on the routes that need a session. API routes with bearer
-tokens or JWTs do not need it, and do not pay for it.
+`withRouting(web:)` routes run the group, as Laravel's `routes/web.php`
+runs its `web` group, unless they name it or its middleware themselves
+(below): a session, the CSRF check on every method but `GET`,
+`HEAD` and `OPTIONS`, and encrypted cookies. Other routes (`api:`, `then:`) name
+it where they need a session: `router.group(routes, middleware: ['web'])`.
+API routes with bearer tokens or JWTs do not need it, and do not pay for
+it. `withRouting(web: ..., webMiddleware: const [])` keeps the web routes
+out of it, and `webMiddleware: ['web', 'auth']` runs a list of your own
+there instead.
+
+Web routes that name the group or one of its entries themselves
+(`middleware: ['web']`, or `['encrypt_cookies', 'session', 'csrf']`) are
+not mounted in it: as before 1.29, each runs what it names, and boot logs a
+notice ([Upgrading](upgrading.md) says what counts as naming it). `csrf`
+needs a session: named without `session` before it, the route answers
+`500`. With `webMiddleware: ['web']` they are,
+and since 1.29 a route runs each middleware once, where it first comes: the
+group comes first, so a middleware written before `'web'` in a group of
+web routes runs after the session and the CSRF check (unless a middleware
+priority orders them otherwise).
+
+WebSocket routes (`router.ws`) under `web:` run the group too when the web
+routes are mounted in it: the session
+is read and saved before the upgrade, the `101` sets no cookie, and what
+the socket handler puts in the session is not saved. A WebSocket route for
+clients without a session belongs in `then:`, or leaves the group out with
+`.withoutMiddleware(['web'])`.
+
+With `webMiddleware: ['web']`, a request has one session, as in Laravel
+(left to decide, a web route that names `session` keeps the web routes out
+of the group, as does one that lists the `const StartSessionMiddleware()`
+it registers; one with a distinct `StartSessionMiddleware(...)` of its own
+does not): a `StartSessionMiddleware` of a web route's own (listed directly or under another alias) inside the
+group's uses the session the group started and only calls the next layer,
+so its own options, such as its GC `lottery`, do not apply. An
+`EncryptCookiesMiddleware` of its own likewise leaves the cookies to the
+group's, whose `except` counts. A `VerifyCsrfTokenMiddleware` of its own
+runs after the group's, which checks first: its `except` no longer exempts
+the route, which answers `419`. Exempt it with `withSession(csrfExcept:
+[...])`, `.withoutMiddleware(['csrf'])` on the route, or `webMiddleware:`.
 
 ## Settings
 
@@ -53,7 +92,7 @@ tokens or JWTs do not need it, and do not pay for it.
 | `SESSION_TABLE`, `SESSION_CONNECTION` | `sessions`, default | The `database` driver's table and connection; `SESSION_CONNECTION` is the Redis connection of the `redis` driver |
 | `SESSION_STORE` | `CACHE_STORE` | The cache store of the `cache` driver, Laravel's `session.store` |
 | `SESSION_PATH`, `SESSION_DOMAIN` | `/`, none | Cookie scope |
-| `SESSION_SECURE_COOKIE`, `SESSION_HTTP_ONLY`, `SESSION_SAME_SITE` | `false`, `true`, `lax` | Cookie flags; `SESSION_SAME_SITE=none` needs the secure flag |
+| `SESSION_SECURE_COOKIE`, `SESSION_HTTP_ONLY`, `SESSION_SAME_SITE` | `false`, `true`, `lax` | Cookie flags; `SESSION_SAME_SITE=none` needs the secure flag, and under `APP_ENV=production` an `https` `APP_URL` without `SESSION_SECURE_COOKIE=true` logs a warning at boot (a failure of `doctor --production`) |
 | `SESSION_ENCRYPT` | `false` | Store the payload encrypted with `Crypt`, as Laravel's `EncryptedStore` (`Crypt::encrypt(serialize($attributes))`) |
 | `SESSION_PARTITIONED_COOKIE` | `false` | `Partitioned` (CHIPS) on the session and `XSRF-TOKEN` cookies, for an application embedded in another site |
 | `SESSION_SERIALIZATION` | `php`, `json` with `COMPAT_LARAVEL_VERSION=13` | Format of new sessions, Laravel's `session.serialization` |
@@ -143,6 +182,17 @@ file or row sees what it would have written. A PHP object Laravel stored
 (a `ViewErrorBag`, for example) arrives as a `PhpObject` and is written
 back unchanged.
 
+Attributes whose arrays and objects nest deeper than `phpSerializeMaxDepth`
+(1024) levels are neither read nor written. A stored session that deep
+starts empty, as one does whose `serialize()` text is not a value
+`phpUnserialize` reads, and is saved as a new one. Attributes that deep are
+not saved: the save throws `ArgumentError`
+(a 500), and the stored session keeps what it held. The attributes are one
+level themselves, so request input (511 levels of JSON by default) can sit
+inside 512 levels of your own. PHP itself reads 4096 levels by default
+(`unserialize_max_depth`): a session a Laravel application wrote with 1025
+to 4096 levels is not read here.
+
 ## Cookies
 
 `EncryptCookiesMiddleware` encrypts every cookie the response sets and
@@ -162,7 +212,9 @@ requires the session's token on anything else, from the `_token` input, the
 Angular send back as `X-XSRF-TOKEN`. A missing or wrong token answers `419`
 with `{"message": "CSRF token mismatch."}`, as Laravel does. Webhooks and
 other endpoints called without a session skip the check with
-`withSession(csrfExcept: ['webhooks/*'])`.
+`withSession(csrfExcept: ['webhooks/*'])`, or on the route itself with
+`.withoutMiddleware(['csrf'])`; a whole set of them can live under `api:`
+or `then:`, outside the web routes.
 
 ```html
 <form method="post" action="/profile">
@@ -177,17 +229,48 @@ same `login_web_<sha1>` key, so a user logged in on either application is
 logged in on both.
 
 ```dart
-.withAuth((auth) => auth.session<User>('web', ModelUserProvider<User>(User.definition)))
+.withAuth(
+  (auth) => auth.session<User>('web', ModelUserProvider(User.definition)),
+)
 ```
 
+<!-- include: packages/daravel_session/test/guide_examples_test.dart#session-login -->
 ```dart
-final guard = App.make<AuthManager>().guard('web') as SessionGuard<User>;
+// lib/app/http/controllers/login_controller.dart
+final class LoginController {
+  SessionGuard<User> get guard => Auth.guard('web') as SessionGuard<User>;
 
-await guard.attempt({'email': email, 'password': password}); // false on a mismatch
-await guard.login(user);                                     // new session id and token
-await guard.logout();
-await request.session.invalidate();
+  Future<Object?> store(Request request) async {
+    final data = await request.validate({
+      'email': Rules.required().email(),
+      'password': Rules.required().string(),
+    });
+    // A login gives the session a new id and CSRF token (Laravel's
+    // regenerate()), so an id fixed before it is worthless after it.
+    final loggedIn = await guard.attempt({
+      'email': data.string('email'),
+      'password': data.string('password'),
+    });
+    if (!loggedIn) {
+      throw ValidationException.withMessages({
+        'email': ['These credentials do not match our records.'],
+      });
+    }
+    return Response.redirect('/dashboard');
+  }
+
+  Future<Object?> destroy(Request request) async {
+    await guard.logout();
+    await request.session.invalidate();
+    request.session.regenerateToken();
+    return Response.redirect('/');
+  }
+}
 ```
+<!-- /include -->
+
+`guard.login(user)` logs in a user you already hold (after a registration,
+say), with the same new session id and token.
 
 `attempt(..., remember: true)` also writes Laravel's `remember_web_<sha1>`
 cookie, which needs a nullable `remember_token` column and logs the user in
@@ -205,9 +288,9 @@ this off. A form body is read for its `_method` only where the path has a
 the routes it may reach; the route it reaches then checks its own `bodyLimit`
 against what was read.
 
-Put `auth:web` after the `web` group on protected routes. From
-`COMPAT_LARAVEL_VERSION=12` the login also stores `password_hash_web`, which
-Laravel's `AuthenticateSession` compares.
+Put `Mw.auth(['web'])` (`auth:web`) after the `web` group on protected
+routes. From `COMPAT_LARAVEL_VERSION=12` the login also stores
+`password_hash_web`, which Laravel's `AuthenticateSession` compares.
 
 ## Not covered
 
@@ -221,6 +304,6 @@ More of Laravel that this works with, and the API to look up on pub.dev.
 
 | Laravel | Daravel | API | Note |
 | :-- | :-- | :-- | :-- |
-| `Route::middleware('web')` | `.group(routes, middleware: ['web'])` | `SessionApplicationBuilder` | withSession() registers encrypt_cookies, session and csrf, and the web group that runs them in Laravel's order. |
+| `Route::middleware('web')` | `withRouting(web: routes), or .group(routes, middleware: ['web'])` | `SessionApplicationBuilder` | withSession() registers encrypt_cookies, session and csrf, and the web group that runs them in Laravel's order; withRouting(web:) routes run it, as routes/web.php does, unless they name it or its middleware themselves. |
 | `SESSION_DRIVER=file\|database` | `SESSION_DRIVER=file\|database (array for tests)` | `SessionManager.extend` | Laravel's sessions table (payload base64(serialize()) or base64(json_encode()), last_activity) and file format; extend() adds a driver. |
 ''';

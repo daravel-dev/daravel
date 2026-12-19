@@ -5,6 +5,7 @@
 /// `UniqueRule`, `ModelNotFoundException`, `CorsMiddleware`, ...).
 library;
 
+export 'src/database/connection_waits.dart';
 export 'src/database/database_config.dart';
 export 'src/database/database_manager.dart';
 export 'src/database/legacy_key.dart';

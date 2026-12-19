@@ -8,6 +8,8 @@ import 'package:daravel_reverb/commands.dart';
 import 'package:daravel_reverb/daravel_reverb.dart';
 import 'package:test/test.dart';
 
+import 'support/free_port.dart';
+
 final String secret = 's' * 32;
 
 /// One directory for the process: a top-level initializer runs again in
@@ -73,13 +75,6 @@ Future<int?> dartisan(
     runner.addCommand(command(factory));
   }
   return runner.run(args);
-}
-
-Future<int> freePort() async {
-  final socket = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
-  final port = socket.port;
-  await socket.close();
-  return port;
 }
 
 const String sample = '''
@@ -153,6 +148,53 @@ realtime_slow_clients_total{transport="sse"} 9
       () => dartisan(['reverb:start', '--isolates=0']),
       throwsA(isA<UsageException>()),
     );
+  });
+
+  test('reverb:start answering /broadcasting/auth needs APP_KEY in '
+      'production; leaving it to the application does not (#350)', () async {
+    Application production(String auth) => Application.configure(basePath: base)
+        .withEnv({
+          'APP_ENV': 'production',
+          'DB_DATABASE': ':memory:',
+          'REVERB_APP_ID': '42',
+          'REVERB_APP_KEY': 'key-a',
+          'REVERB_APP_SECRET': secret,
+          'REVERB_SERVER_AUTH': auth,
+        })
+        .withLogLevel(LogLevel.critical)
+        .withBroadcasting(authMiddleware: const [])
+        .withReverb()
+        .create();
+    final out = _Capture();
+    addTearDown(out.close);
+    await expectLater(
+      IOOverrides.runZoned(
+        () => dartisan(['reverb:start', '--port=0'], () => production('local')),
+        stdout: () => out,
+      ),
+      throwsA(
+        isA<ConfigException>().having(
+          (e) => e.message,
+          'message',
+          contains('APP_KEY'),
+        ),
+      ),
+    );
+    expect('${out.text}', isNot(contains('Reverb: ws://')));
+
+    // `app`: the Pusher server only, which REVERB_APP_SECRET signs.
+    final app = production('app')..serveBroadcastingOnly();
+    final port = Completer<int>();
+    final served = app.serve(
+      options: const ServeOptions(host: '127.0.0.1', port: 0),
+      onStarted: (engine) {
+        port.complete(engine.port);
+        unawaited(engine.stop());
+      },
+    );
+    expect(await port.future, greaterThan(0));
+    await served;
+    await app.shutdown();
   });
 
   test('reverb:restart puts the signal', () async {
@@ -291,4 +333,21 @@ realtime_slow_clients_total{transport="sse"} 9
     await supervisor.stop();
     expect(await served, 0);
   }, timeout: const Timeout(Duration(minutes: 2)));
+}
+
+/// What a command writes to stdout.
+final class _Capture implements Stdout {
+  final StringBuffer text = StringBuffer();
+
+  @override
+  void write(Object? object) => text.write(object);
+
+  @override
+  void writeln([Object? object = '']) => text.writeln(object);
+
+  @override
+  Future<void> close() async {}
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => null;
 }

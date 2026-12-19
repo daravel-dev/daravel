@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:args/command_runner.dart';
 import 'package:daravel/daravel.dart';
 import 'package:daravel_lints/daravel_lints.dart';
+import 'package:daravel_mysql/daravel_mysql.dart' show MySqlDriver;
 import 'package:path/path.dart' as p;
 
 import '../dartisan_cli.dart';
@@ -82,7 +83,7 @@ final class KeyGenerateCommand extends Command<int> {
 }
 
 /// Oldest Dart SDK Daravel supports (keep in sync with every pubspec).
-const (int, int) minimumDartSdk = (3, 13);
+const (int, int) minimumDartSdk = (3, 14);
 
 /// One `doctor` finding.
 ///
@@ -101,6 +102,19 @@ enum CheckStatus {
 
   /// Must be fixed.
   error,
+}
+
+/// What `serve` reads from [env], or why it refuses it (an [EnvException]
+/// or an [ArgumentError] from [ServeOptions.fromEnv]).
+(ServeOptions?, String?) _serveOptionsOf(Env env) {
+  try {
+    return (ServeOptions.fromEnv(env), null);
+  } on EnvException catch (error) {
+    return (null, error.message);
+  } on ArgumentError catch (error) {
+    // Its toString names the variable and the value refused.
+    return (null, '$error');
+  }
 }
 
 /// One check of `dartisan doctor`.
@@ -192,8 +206,9 @@ DoctorCheck? idleTransactionTimeoutCheck(ConnectionConfig? connection) {
 /// The body limits a request of each type gets in [app] (served with
 /// [serve]), as `dartisan doctor` shows them: the global
 /// `BodyLimitsMiddleware`'s when the application uses one, otherwise the
-/// engine's (`HTTP_MAX_JSON_BODY`, `HTTP_MAX_FORM_BODY`, each never above
-/// `HTTP_MAX_BODY`). A route's `bodyLimit` still replaces them.
+/// engine's (`HTTP_MAX_JSON_BODY`, `HTTP_MAX_FORM_BODY`), each never above
+/// `HTTP_MAX_BODY`. A route's `bodyLimit` still replaces them and may be
+/// larger.
 DoctorCheck bodyLimitsCheck(Application app, ServeOptions serve) {
   String size(int? bytes) => switch (bytes) {
     null => 'no limit',
@@ -205,14 +220,16 @@ DoctorCheck bodyLimitsCheck(Application app, ServeOptions serve) {
   final middleware = app.kernel.middleware.orderedGlobal
       .whereType<BodyLimitsMiddleware>()
       .firstOrNull;
+  final other = serve.maxBodyBytes;
   if (middleware != null) {
     return DoctorCheck(
       CheckStatus.ok,
-      'Body limits (BodyLimitsMiddleware): JSON ${size(middleware.json)}, '
-      'form ${size(middleware.form)}, other ${size(middleware.other)}',
+      'Body limits (BodyLimitsMiddleware): '
+      'JSON ${size(lower(middleware.json, other))}, '
+      'form ${size(lower(middleware.form, other))}, '
+      'other ${size(lower(middleware.other, other))}',
     );
   }
-  final other = serve.maxBodyBytes;
   return DoctorCheck(
     CheckStatus.ok,
     'Body limits: JSON ${size(lower(app.kernel.jsonBodyLimit, other))}, '
@@ -221,10 +238,54 @@ DoctorCheck bodyLimitsCheck(Application app, ServeOptions serve) {
   );
 }
 
+/// The session time zone of the MySQL or MariaDB connection [name], from
+/// the answer [offset] of [MySqlDriver.sessionOffsetQuery] (null when it
+/// could not be read); [timeZone] is its `DB_TIMEZONE`, null when not set.
+/// Daravel writes and reads dates as UTC, so a session that is not at UTC
+/// is shown, with the driver's message ([MySqlDriver.sessionOffsetWarning]):
+/// as a notice, which never fails `doctor --production`, because the
+/// session time zone is not something a patch release may stop a
+/// deployment for.
+DoctorCheck mysqlSessionTimeZoneCheck(
+  String name,
+  Object? offset, {
+  String? timeZone,
+}) {
+  final seconds = MySqlDriver.sessionOffsetOf(offset);
+  if (seconds == null) {
+    return const DoctorCheck(
+      CheckStatus.notice,
+      'Database session time zone not checked',
+      'The server did not answer '
+          'TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), NOW()).',
+    );
+  }
+  final warning = MySqlDriver.sessionOffsetWarning(
+    name,
+    seconds,
+    timeZone: timeZone,
+  );
+  return warning == null
+      ? const DoctorCheck(CheckStatus.ok, 'Database session time zone: UTC')
+      : DoctorCheck(
+          CheckStatus.notice,
+          'Database session time zone is '
+          'UTC${MySqlDriver.offsetText(seconds)}, not UTC',
+          warning,
+        );
+}
+
 /// `doctor [--production]` — environment and configuration pre-flight.
 final class DoctorCommand extends DaravelCommand {
-  /// The `dartisan doctor` command.
-  DoctorCommand(super.createApp) {
+  /// The `dartisan doctor` command. [executable] is the path of the running
+  /// executable (tests), by default [Platform.resolvedExecutable]: a build
+  /// bundle is also found as the directory above its `bin/`.
+  /// [dartVmOptions] is the `DART_VM_OPTIONS` the server is started with
+  /// (tests), by default that of the environment `doctor` runs in.
+  DoctorCommand(super.createApp, {String? executable, String? dartVmOptions})
+    : executable = executable ?? Platform.resolvedExecutable,
+      dartVmOptions =
+          dartVmOptions ?? Platform.environment['DART_VM_OPTIONS'] ?? '' {
     argParser
       ..addFlag(
         'production',
@@ -237,9 +298,16 @@ final class DoctorCommand extends DaravelCommand {
         help:
             'Run `dart pub get` here when .dart_tool/package_config.json '
             'was resolved on another system (Windows host vs WSL or a '
-            'container).',
+            'container). In a project only, not in a build bundle.',
       );
   }
+
+  /// The path of the running executable.
+  final String executable;
+
+  /// The `DART_VM_OPTIONS` the server is taken to start with. The VM reads
+  /// it from the environment of the process, never from `.env`.
+  final String dartVmOptions;
 
   @override
   String get name => 'doctor';
@@ -278,6 +346,14 @@ final class DoctorCommand extends DaravelCommand {
   /// was never the deployed one.
   /// [fixTooling] (`--fix-tooling`) resolves the packages again on this
   /// system when `package_config.json` came from another one.
+  ///
+  /// What is checked is a project or a build bundle ([buildBundleRoot]):
+  /// the working directory when it is a bundle, even inside a project's
+  /// tree (`build/server/bundle`); else the project found from the working
+  /// directory upwards; else the bundle [executable] belongs to. In a
+  /// bundle everything runs except the checks of the source tree
+  /// (`package_config.json` with `--fix-tooling`, and the pubspec's sqlite3
+  /// hook), which one notice names.
   Future<List<DoctorCheck>> diagnose({
     bool production = false,
     bool fixTooling = false,
@@ -300,17 +376,63 @@ final class DoctorCommand extends DaravelCommand {
             ),
     );
 
+    // The source tree; null in a build bundle.
     ProjectPaths? paths;
-    try {
-      paths = ProjectPaths.locate();
+    // The directory whose .env and storage/ are checked: the project, or
+    // a build bundle.
+    String? root;
+    // The bundle was found beside the executable, not as the working
+    // directory.
+    var besideExecutable = false;
+    if (buildBundleRoot(Directory.current.path) case final here?) {
+      // The working directory is a bundle: that is what would run, also
+      // inside the tree of the project it was built from.
+      root = here;
+      checks.add(DoctorCheck(CheckStatus.ok, 'Build bundle at $root'));
+    } else {
+      try {
+        paths = ProjectPaths.locate();
+        root = paths.root;
+        checks.add(
+          DoctorCheck(
+            CheckStatus.ok,
+            'Project ${paths.packageName} at ${paths.root}',
+          ),
+        );
+      } on StateError catch (e) {
+        root = buildBundleRoot(p.dirname(p.dirname(executable)));
+        besideExecutable = root != null;
+        checks.add(
+          root != null
+              ? DoctorCheck(CheckStatus.ok, 'Build bundle at $root')
+              : DoctorCheck(
+                  CheckStatus.error,
+                  'Project root',
+                  '${e.message} Nor a build bundle: no compiled bin/server '
+                      'in the working directory or beside this executable.',
+                ),
+        );
+      }
+    }
+    final rootCheck = checks.length;
+    if (paths == null && root != null) {
       checks.add(
-        DoctorCheck(
-          CheckStatus.ok,
-          'Project ${paths.packageName} at ${paths.root}',
+        const DoctorCheck(
+          CheckStatus.notice,
+          'Source-tree checks skipped in a build bundle',
+          'package_config.json (--fix-tooling) and the pubspec sqlite3 hook '
+              'belong to a project; every other check runs here.',
         ),
       );
-    } on StateError catch (e) {
-      checks.add(DoctorCheck(CheckStatus.error, 'Project root', e.message));
+      if (fixTooling) {
+        checks.add(
+          const DoctorCheck(
+            CheckStatus.notice,
+            '--fix-tooling applies to a project only',
+            'A build bundle has no packages to resolve; nothing was changed.',
+          ),
+        );
+      }
     }
     if (paths != null) {
       var tooling = packageConfigCheck(paths.root, windows: Platform.isWindows);
@@ -334,9 +456,11 @@ final class DoctorCommand extends DaravelCommand {
       if (tooling != null) {
         checks.add(tooling);
       }
-      final env = File(p.join(paths.root, '.env'));
-      final example = File(p.join(paths.root, '.env.example'));
-      final encrypted = File(p.join(paths.root, '.env.encrypted'));
+    }
+    if (root != null) {
+      final env = File(p.join(root, '.env'));
+      final example = File(p.join(root, '.env.example'));
+      final encrypted = File(p.join(root, '.env.encrypted'));
       final hasKey = EnvironmentEncrypter.keyVariables.any(
         (name) => (Platform.environment[name] ?? '').isNotEmpty,
       );
@@ -390,6 +514,24 @@ final class DoctorCommand extends DaravelCommand {
     }
 
     final app = createApp();
+    if (root != null &&
+        besideExecutable &&
+        !_sameDirectory(app.basePath, root)) {
+      // Said before the checks it explains: the application booted below is
+      // configured from its base path, not from the bundle.
+      checks.insert(
+        rootCheck,
+        DoctorCheck(
+          CheckStatus.warning,
+          'The application does not read from this bundle',
+          'It reads .env, storage/ and public/ from ${app.basePath} (its '
+              'base path: the working directory), not from $root. Start '
+              'bin/server and bin/dartisan with the bundle as the working '
+              'directory (cd there; systemd: WorkingDirectory=). The .env '
+              'and storage/ checks here are those of the bundle.',
+        ),
+      );
+    }
     try {
       await app.boot();
     } catch (error) {
@@ -398,7 +540,9 @@ final class DoctorCommand extends DaravelCommand {
     }
     try {
       await app.run(() async {
-        checks.addAll(await _appChecks(app, paths, production: production));
+        checks.addAll(
+          await _appChecks(app, paths, root, production: production),
+        );
       });
     } finally {
       await app.shutdown();
@@ -406,9 +550,26 @@ final class DoctorCommand extends DaravelCommand {
     return checks;
   }
 
+  /// Whether [a] and [b] are one directory, links resolved.
+  static bool _sameDirectory(String a, String b) {
+    String real(String path) {
+      try {
+        return Directory(path).resolveSymbolicLinksSync();
+      } on FileSystemException {
+        return p.normalize(p.absolute(path));
+      }
+    }
+
+    return p.equals(real(a), real(b));
+  }
+
+  /// The checks of the booted [app]. [paths] is the source tree (null in a
+  /// build bundle) and [root] the directory whose `.env` and `storage/`
+  /// are checked: the project's or the bundle's.
   Future<List<DoctorCheck>> _appChecks(
     Application app,
-    ProjectPaths? paths, {
+    ProjectPaths? paths,
+    String? root, {
     required bool production,
   }) async {
     final checks = <DoctorCheck>[];
@@ -432,7 +593,7 @@ final class DoctorCommand extends DaravelCommand {
         ),
       );
     }
-    checks.addAll(_productionChecks(app, appConfig, paths));
+    checks.addAll(_productionChecks(app, appConfig, root));
     if (horizonSqliteCheck(app, production: production) case final check?) {
       checks.add(check);
     }
@@ -481,7 +642,32 @@ final class DoctorCommand extends DaravelCommand {
         ),
       );
     }
-    final serve = ServeOptions.fromEnv(env);
+    // `serve` would refuse to start: an error, and the checks that need
+    // what it reads are left out.
+    final (serve, refused) = _serveOptionsOf(env);
+    if (refused != null) {
+      checks.add(
+        DoctorCheck(
+          CheckStatus.error,
+          'The server settings are refused',
+          refused,
+        ),
+      );
+    }
+    // APP_PROCESSES that serve cannot read: an error in every environment,
+    // and the checks that count processes are left out.
+    int? processes;
+    try {
+      processes = env.integer('APP_PROCESSES', 1);
+    } on EnvException catch (error) {
+      checks.add(
+        DoctorCheck(
+          CheckStatus.error,
+          'The process settings are refused',
+          error.message,
+        ),
+      );
+    }
     final connection = db.connections[db.defaultConnection];
     // The pool the driver really opens: DB_POOL_SIZE, or `pool=` in DB_URL.
     final pool =
@@ -512,12 +698,29 @@ final class DoctorCommand extends DaravelCommand {
       );
     }
     final driver = connection?.driver;
-    if (driver == 'pgsql' || driver == 'mysql' || driver == 'mariadb') {
+    if (reachable && (driver == 'mysql' || driver == 'mariadb')) {
+      Object? offset;
+      try {
+        final rows = await DB.manager.select(MySqlDriver.sessionOffsetQuery);
+        offset = rows.firstOrNull?['session_offset'];
+      } catch (_) {
+        // Reported as not checked below.
+      }
+      checks.add(
+        mysqlSessionTimeZoneCheck(
+          db.defaultConnection,
+          offset,
+          timeZone: connection?.options['timezone'] as String?,
+        ),
+      );
+    }
+    if (serve != null &&
+        processes != null &&
+        (driver == 'pgsql' || driver == 'mysql' || driver == 'mariadb')) {
       // Every isolate opens a pool of its own: the HTTP workers, the
       // embedded queue worker and scheduler, in each of APP_PROCESSES
       // processes. Leave room for separate workers, migrations and other
       // clients (a Laravel app on the same database).
-      final processes = env.integer('APP_PROCESSES', 1);
       final embedded =
           (serve.embedQueue ? 1 : 0) + (serve.embedScheduler ? 1 : 0);
       final total = pool * (serve.isolates + embedded) * processes;
@@ -579,7 +782,7 @@ final class DoctorCommand extends DaravelCommand {
     if (idleTransactionTimeoutCheck(connection) case final check?) {
       checks.add(check);
     }
-    if (db.sharesSqliteFile(serve.isolates)) {
+    if (serve != null && db.sharesSqliteFile(serve.isolates)) {
       checks.add(
         DoctorCheck(
           CheckStatus.notice,
@@ -592,7 +795,7 @@ final class DoctorCommand extends DaravelCommand {
       );
     }
     final cores = Platform.numberOfProcessors;
-    if (serve.isolates == 1 && cores > 1) {
+    if (serve != null && serve.isolates == 1 && cores > 1) {
       checks.add(
         DoctorCheck(
           CheckStatus.notice,
@@ -606,8 +809,42 @@ final class DoctorCommand extends DaravelCommand {
         ),
       );
     }
-    if (production) {
-      checks.addAll(_topologyChecks(app, serve.isolates, cores));
+    final budget = serve == null
+        ? null
+        : isolateBudgetAdvice(
+            isolates: serve.isolates,
+            hashing: app.config.section<HashConfig>().effectiveConcurrencyFor(
+              vmOptions(dartVmOptions),
+            ),
+            concurrency: Concurrency.maxWorkers,
+            embedded: serve.embeddedIsolates,
+            vmArguments: vmOptions(dartVmOptions),
+          );
+    if (budget != null) {
+      checks.add(
+        DoctorCheck(
+          CheckStatus.notice,
+          'More isolates can be busy at once than the Dart VM runs at a time',
+          '$budget DART_VM_OPTIONS in the environment doctor runs in: '
+              '${dartVmOptions.isEmpty ? 'not set' : dartVmOptions}. The VM '
+              'does not read it from .env.',
+        ),
+      );
+    }
+    checks.addAll(_clusterChecks(app));
+    if (production && processes != null) {
+      try {
+        checks.addAll(_topologyChecks(app, serve?.isolates, processes, cores));
+      } on EnvException catch (error) {
+        // Its opt-out cannot be read: serve refuses it.
+        checks.add(
+          DoctorCheck(
+            CheckStatus.error,
+            'The process settings are refused',
+            error.message,
+          ),
+        );
+      }
     }
     final logLevel = LogLevel.parse(env.string('LOG_LEVEL', 'debug'));
     if (logLevel.index < LogLevel.warning.index) {
@@ -623,6 +860,7 @@ final class DoctorCommand extends DaravelCommand {
     }
     if (connection?.driver == 'sqlite' &&
         connection?.database == ':memory:' &&
+        serve != null &&
         serve.isolates > 1) {
       checks.add(
         const DoctorCheck(
@@ -633,25 +871,30 @@ final class DoctorCommand extends DaravelCommand {
       );
     }
 
-    try {
-      final socket = await ServerSocket.bind(serve.host, serve.port);
-      await socket.close();
-      checks.add(
-        DoctorCheck(CheckStatus.ok, 'Port ${serve.host}:${serve.port} is free'),
-      );
-    } on SocketException catch (e) {
-      checks.add(
-        DoctorCheck(
-          CheckStatus.warning,
-          'Port ${serve.host}:${serve.port} is in use',
-          e.message,
-        ),
-      );
+    if (serve != null) {
+      try {
+        final socket = await ServerSocket.bind(serve.host, serve.port);
+        await socket.close();
+        checks.add(
+          DoctorCheck(
+            CheckStatus.ok,
+            'Port ${serve.host}:${serve.port} is free',
+          ),
+        );
+      } on SocketException catch (e) {
+        checks.add(
+          DoctorCheck(
+            CheckStatus.warning,
+            'Port ${serve.host}:${serve.port} is in use',
+            e.message,
+          ),
+        );
+      }
+      checks.add(bodyLimitsCheck(app, serve));
     }
-    checks.add(bodyLimitsCheck(app, serve));
 
-    if (paths != null) {
-      final storage = Directory(p.join(paths.root, 'storage'));
+    if (root != null) {
+      final storage = Directory(p.join(root, 'storage'));
       try {
         await storage.create(recursive: true);
         final probe = File(p.join(storage.path, '.doctor'));
@@ -688,15 +931,102 @@ final class DoctorCommand extends DaravelCommand {
     return checks;
   }
 
+  /// The settings among `CACHE_STORE`, `CACHE_LIMITER` and
+  /// `QUEUE_UNIQUE_LOCK_STORE` that name a store in [local], as
+  /// `NAME=store`, as `Application.serveWith` lists them (its list is
+  /// private; doctor_test.dart checks that the two agree). An unset
+  /// `CACHE_LIMITER` is the `process` store.
+  static List<String> _unsharedStores(Application app, Set<String> local) {
+    final cache = app.config.section<CacheConfig>();
+    final queue = app.config.section<QueueConfig>();
+    return <String>[
+      if (local.contains(cache.defaultStore))
+        'CACHE_STORE=${cache.defaultStore}',
+      if (cache.limiter == null || local.contains(cache.limiter))
+        'CACHE_LIMITER=${cache.limiter ?? 'process'}',
+      if (local.contains(queue.uniqueLockStore))
+        'QUEUE_UNIQUE_LOCK_STORE=${queue.uniqueLockStore}',
+    ];
+  }
+
+  /// `APP_CLUSTERED=true` (#734): the stores `serveWith` refuses there, in
+  /// every environment, are an error, as they are for `serve`. Unset, a
+  /// production server only logs a warning, which doctor leaves out:
+  /// `doctor --production` fails on any warning, and that server starts.
+  static List<DoctorCheck> _clusterChecks(Application app) {
+    final env = app.env;
+    final raw = env.maybeString('APP_CLUSTERED')?.trim() ?? '';
+    if (raw.isEmpty) {
+      return const [];
+    }
+    final bool clustered;
+    try {
+      clustered = env.boolean('APP_CLUSTERED');
+    } on EnvException catch (e) {
+      return [
+        DoctorCheck(
+          CheckStatus.error,
+          'APP_CLUSTERED=$raw is not a boolean',
+          '${e.message} serve refuses to start.',
+        ),
+      ];
+    }
+    if (!clustered) {
+      return const [];
+    }
+    // In the order of serve: the opt-out is read only for unshared stores.
+    final unshared = _unsharedStores(app, const {
+      'array',
+      'memory',
+      'process',
+      'file',
+    });
+    if (unshared.isEmpty) {
+      return const [];
+    }
+    try {
+      if (env.boolean('APP_PROCESSES_ALLOW_UNSHARED_STATE')) {
+        return const [];
+      }
+    } on EnvException catch (e) {
+      final allow = env.maybeString('APP_PROCESSES_ALLOW_UNSHARED_STATE');
+      return [
+        DoctorCheck(
+          CheckStatus.error,
+          'APP_CLUSTERED=true with APP_PROCESSES_ALLOW_UNSHARED_STATE=$allow, '
+              'which is not a boolean',
+          '${e.message} serve refuses to start.',
+        ),
+      ];
+    }
+    return [
+      DoctorCheck(
+        CheckStatus.error,
+        'APP_CLUSTERED=true with state other instances would not see: '
+            '${unshared.join(', ')}',
+        'serve refuses to start: point these at database or redis, or set '
+            'APP_PROCESSES_ALLOW_UNSHARED_STATE=true to accept caches, rate '
+            'limits and locks of their own in every instance.',
+      ),
+    ];
+  }
+
   /// `--production` only (ADR-031): how to spread [isolates] over
   /// processes, and the VM option for allocation-heavy endpoints. The
   /// advice is a notice; stores that `serve` refuses under
   /// `APP_PROCESSES > 1` (ADR-027) are an error, as they are there.
-  List<DoctorCheck> _topologyChecks(Application app, int isolates, int cores) {
+  ///
+  /// [isolates] is null when `serve` refuses its settings: only the store
+  /// check, which does not need it, runs then.
+  List<DoctorCheck> _topologyChecks(
+    Application app,
+    int? isolates,
+    int processes,
+    int cores,
+  ) {
     final env = app.env;
-    final processes = env.integer('APP_PROCESSES', 1);
     final checks = <DoctorCheck>[];
-    if (processes <= 1 && isolates >= 4) {
+    if (isolates != null && processes <= 1 && isolates >= 4) {
       final suggested = cores ~/ 2 < 1 ? 1 : cores ~/ 2;
       checks.add(
         DoctorCheck(
@@ -712,17 +1042,7 @@ final class DoctorCommand extends DaravelCommand {
     }
     if (processes > 1 && !env.boolean('APP_PROCESSES_ALLOW_UNSHARED_STATE')) {
       // The same stores Application._ensureProcessesShareState refuses.
-      final cache = app.config.section<CacheConfig>();
-      final queue = app.config.section<QueueConfig>();
-      const local = {'memory', 'process'};
-      final unshared = <String>[
-        if (local.contains(cache.defaultStore))
-          'CACHE_STORE=${cache.defaultStore}',
-        if (cache.limiter == null || local.contains(cache.limiter))
-          'CACHE_LIMITER=${cache.limiter ?? 'process'}',
-        if (local.contains(queue.uniqueLockStore))
-          'QUEUE_UNIQUE_LOCK_STORE=${queue.uniqueLockStore}',
-      ];
+      final unshared = _unsharedStores(app, const {'memory', 'process'});
       if (unshared.isNotEmpty) {
         checks.add(
           DoctorCheck(
@@ -736,7 +1056,7 @@ final class DoctorCommand extends DaravelCommand {
         );
       }
     }
-    if (isolates > 1 || processes > 1) {
+    if (isolates != null && (isolates > 1 || processes > 1)) {
       checks.add(
         const DoctorCheck(
           CheckStatus.notice,
@@ -759,12 +1079,38 @@ final class DoctorCommand extends DaravelCommand {
   List<DoctorCheck> _productionChecks(
     Application app,
     AppConfig appConfig,
-    ProjectPaths? paths,
+    String? root,
   ) {
     if (!appConfig.isProduction) {
       return const [];
     }
     final checks = <DoctorCheck>[];
+    // Since 1.29 load shedding also counts the time queries wait for a
+    // pooled database connection: a threshold chosen for the event loop
+    // alone (200ms was the .env.example value before) refuses requests in
+    // short bursts.
+    final rawDelay = app.env.maybeString('HTTP_MAX_QUEUE_DELAY')?.trim();
+    if (rawDelay != null && rawDelay.isNotEmpty) {
+      Duration? delay;
+      try {
+        delay = ServeOptions.parseMaxQueueDelay(rawDelay);
+      } on Exception {
+        // Refused at serve (an EnvException; a number too large for a
+        // duration, a FormatException); not a note.
+      }
+      if (delay != null && delay < ServeOptions.defaultMaxQueueDelay) {
+        checks.add(
+          DoctorCheck(
+            CheckStatus.notice,
+            'HTTP_MAX_QUEUE_DELAY=$rawDelay is below the 500ms default',
+            'Since 1.29 it also counts the time queries wait for a pooled '
+                'database connection, so a short burst can answer 503 '
+                '(200ms was the .env.example value before 1.29). Remove it '
+                'for the default, or keep it if you measured it.',
+          ),
+        );
+      }
+    }
     final key = app.env.maybeString('APP_KEY') ?? '';
     if (key.isEmpty) {
       checks.add(
@@ -845,8 +1191,9 @@ final class DoctorCommand extends DaravelCommand {
         ),
       );
     }
-    final serve = ServeOptions.fromEnv(app.env);
-    if (serve.maxBodyBytes == null) {
+    // Settings serve refuses are reported with the other app checks.
+    final (serve, _) = _serveOptionsOf(app.env);
+    if (serve != null && serve.maxBodyBytes == null) {
       checks.add(
         const DoctorCheck(
           CheckStatus.warning,
@@ -877,9 +1224,11 @@ final class DoctorCommand extends DaravelCommand {
       );
     }
     final headerLimitsOff = [
-      if (serve.maxHeaderBytes == null) 'HTTP_MAX_HEADER_BYTES',
-      if (serve.maxHeaderLineBytes == null) 'HTTP_MAX_HEADER_LINE_BYTES',
-      if (serve.maxHeaders == null) 'HTTP_MAX_HEADERS',
+      if (serve != null && serve.maxHeaderBytes == null)
+        'HTTP_MAX_HEADER_BYTES',
+      if (serve != null && serve.maxHeaderLineBytes == null)
+        'HTTP_MAX_HEADER_LINE_BYTES',
+      if (serve != null && serve.maxHeaders == null) 'HTTP_MAX_HEADERS',
     ];
     if (headerLimitsOff.isNotEmpty) {
       checks.add(
@@ -913,9 +1262,16 @@ final class DoctorCommand extends DaravelCommand {
         ),
       );
     }
-    // Measured on Dart 3.13 with the limit off: `distinct` over `a.*`
-    // answered 500 (a stack overflow) from 2 345 nested levels, a response
-    // echoing the input from 3 433. 1 024 keeps a wide margin.
+    // Measured on Dart 3.13 with the limit off, when the rules that walk
+    // or compare whole values still called themselves for every level: a
+    // 500 (a stack overflow) from a few thousand nested levels, between
+    // about 2 000 and 20 000 in our runs, depending on the rule, on the
+    // shape of the value and on what the process ran before (`distinct`
+    // over `a.*` at 2 345, a response echoing the input at 3 433,
+    // `jsonEncode` of the input at 4 000). `distinct`, `in_array`, `same`,
+    // `confirmed` and `different` no longer do; that is said of those
+    // five rules only, and other code that reads a whole value may. 1 024
+    // keeps a wide margin.
     const deepestSafeJson = 1024;
     final jsonDepth = Request.jsonMaxDepthFromEnv(app.env);
     if (jsonDepth == null || jsonDepth > deepestSafeJson) {
@@ -930,9 +1286,9 @@ final class DoctorCommand extends DaravelCommand {
         ),
       );
     }
-    if (paths != null &&
-        File(p.join(paths.root, '.env')).existsSync() &&
-        !File(p.join(paths.root, '.env.encrypted')).existsSync()) {
+    if (root != null &&
+        File(p.join(root, '.env')).existsSync() &&
+        !File(p.join(root, '.env.encrypted')).existsSync()) {
       checks.add(
         const DoctorCheck(
           CheckStatus.notice,
@@ -1181,18 +1537,19 @@ final class BuildCommand extends Command<int> {
     } finally {
       restore?.call();
     }
+    // Before the SQLite removal, which then also covers what this copies.
+    if (r['with-cli'] as bool) {
+      addCliToBundle(
+        cliBundle: p.join(paths.root, p.dirname(output), 'dartisan', 'bundle'),
+        bundle: p.join(paths.root, output, 'bundle'),
+        executable: bundleExecutableName('dartisan', targetOs),
+      );
+    }
     if (!withSqlite) {
       removeBundledSqlite(p.join(paths.root, output, 'bundle'));
       stdout.writeln(
         'SQLite left out of the bundle (loaded from the OS if used).',
       );
-    }
-    if (r['with-cli'] as bool) {
-      // One bundle: both executables share bin/ and the bundled lib/.
-      final exe = bundleExecutableName('dartisan', targetOs);
-      File(
-        p.join(paths.root, p.dirname(output), 'dartisan', 'bundle', 'bin', exe),
-      ).copySync(p.join(paths.root, output, 'bundle', 'bin', exe));
     }
     final bundle = Directory(p.join(paths.root, output, 'bundle'));
     final size = bundle
@@ -1274,13 +1631,29 @@ String bundleExecutableName(String base, String? targetOs) =>
     (targetOs ?? Platform.operatingSystem) == 'windows' ? '$base.exe' : base;
 
 /// Advice for a build whose output has package:sqlite3's "Hash of downloaded
-/// file" error, or null when it has none.
+/// file" error or its "This failed (attepted to download ...)" error, or
+/// null when it has neither.
 ///
 /// package:sqlite3 3.8.0 hashes whatever the download returned without
 /// checking the HTTP status, so an error response from GitHub surfaces as a
 /// hash mismatch (on CI the same wrong hash appeared for the Linux and the
-/// macOS library at once).
+/// macOS library at once). The "This failed" error, with the URL, is what
+/// it prints when the connection itself fails; from 3.9.1 it checks the
+/// HTTP status and prints it for an error status too (#534).
 String? sqliteDownloadHint(String output) {
+  const noSqlite =
+      'An application on PostgreSQL or MySQL does not need the library: '
+      'build with --no-sqlite --force (SQLite, if used, then comes from the '
+      'operating system).';
+  final failed = RegExp(r'This failed \(att\w*pted to download (\S+)\)')
+      .firstMatch(output);
+  if (failed != null) {
+    return '\n'
+        'The sqlite3 build hook could not download ${failed[1]} (a prebuilt '
+        'SQLite library). This is usually a temporary network or GitHub '
+        'error: run the build again.\n'
+        '$noSqlite';
+  }
   final match = RegExp(r'Hash of downloaded file (\S+) is [0-9a-f]+')
       .firstMatch(output);
   if (match == null) {
@@ -1292,9 +1665,7 @@ String? sqliteDownloadHint(String output) {
       'and its hash did not match. The hook does not check the HTTP status '
       'of that download, so this is usually a temporary error response, not '
       'a broken library: run the build again.\n'
-      'An application on PostgreSQL or MySQL does not need the library: '
-      'build with --no-sqlite --force (SQLite, if used, then comes from the '
-      'operating system).';
+      '$noSqlite';
 }
 
 /// `package:sqlite3`'s build-hook setting that loads SQLite from the OS
@@ -1359,6 +1730,39 @@ void Function() useSystemSqlite(String root) {
   return () => pubspec.writeAsStringSync(original);
 }
 
+/// Puts dartisan, built by `dart build cli` into [cliBundle], into the
+/// server's [bundle], so both executables share one `bin/` and one `lib/`.
+///
+/// `dart build cli` on a Linux host writes each program as a launcher,
+/// `bin/<name>` (the same file for every program), and its compiled
+/// program, `lib/libdartaot<name>.so`: the launcher alone runs nothing. On
+/// macOS and Windows `bin/<name>` is the whole program and `lib/` holds
+/// only native assets. So [executable] is copied into `bin/` and every file
+/// of [cliBundle]'s `lib/` that [bundle] lacks into `lib/`; a file the
+/// server's bundle already has, such as the SQLite library both builds
+/// bundle, stays the server's.
+void addCliToBundle({
+  required String cliBundle,
+  required String bundle,
+  required String executable,
+}) {
+  File(p.join(cliBundle, 'bin', executable))
+      .copySync(p.join(bundle, 'bin', executable));
+  final lib = Directory(p.join(cliBundle, 'lib'));
+  if (!lib.existsSync()) {
+    return;
+  }
+  for (final file in lib.listSync(recursive: true).whereType<File>()) {
+    final target = File(
+      p.join(bundle, 'lib', p.relative(file.path, from: lib.path)),
+    );
+    if (!target.existsSync()) {
+      target.parent.createSync(recursive: true);
+      file.copySync(target.path);
+    }
+  }
+}
+
 /// Removes SQLite libraries left in [bundle] by an earlier build.
 void removeBundledSqlite(String bundle) {
   final lib = Directory(p.join(bundle, 'lib'));
@@ -1370,6 +1774,24 @@ void removeBundledSqlite(String bundle) {
       file.deleteSync();
     }
   }
+}
+
+/// [directory], normalized, when it is a `dartisan build` bundle; otherwise
+/// `null`.
+///
+/// A bundle has the compiled server (`bin/server` or `bin/server.exe`, a
+/// file that is not empty) and not its source; a project has
+/// `bin/server.dart`, also when a compiled server lies beside it. A
+/// `pubspec.yaml` decides nothing: a deploy may copy one into a bundle.
+String? buildBundleRoot(String directory) {
+  if (File(p.join(directory, 'bin', 'server.dart')).existsSync()) {
+    return null;
+  }
+  final compiled = ['server', 'server.exe'].any((name) {
+    final file = File(p.join(directory, 'bin', name));
+    return file.existsSync() && file.lengthSync() > 0;
+  });
+  return compiled ? p.normalize(p.absolute(directory)) : null;
 }
 
 /// [key] from the process environment, else from the project's `.env`.
@@ -1422,8 +1844,8 @@ String dockerfileTemplate({bool sqlite = true, bool distroless = false}) {
             ' && dart pub get --offline \\\n',
       )
       .replaceFirst(
-        '# bin/server and bin/dartisan share the bundled lib/ (SQLite).\n',
-        '# bin/server and bin/dartisan (no bundled libraries).\n',
+        '# bin/server and bin/dartisan share the bundled lib/ (SQLite); each loads\n',
+        '# bin/server and bin/dartisan (no SQLite in lib/); each loads\n',
       );
 }
 
@@ -1444,9 +1866,11 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --system --home /app daravel
 WORKDIR /app
-# bin/server and bin/dartisan share the bundled lib/ (SQLite).
+# bin/server and bin/dartisan share the bundled lib/ (SQLite); each loads
+# its own compiled program from lib/libdartaot<name>.so.
 COPY --from=build /app/build/server/bundle/ ./
 COPY --from=build /app/build/dartisan/bundle/bin/dartisan ./bin/dartisan
+COPY --from=build /app/build/dartisan/bundle/lib/libdartaotdartisan.so ./lib/
 RUN mkdir -p storage/logs storage/app database && chown -R daravel /app
 USER daravel
 # PORT (not APP_PORT) so Cloud Run, Railway, Render and Fly.io can inject theirs.
@@ -1474,9 +1898,11 @@ RUN dart pub get --offline \
 
 FROM gcr.io/distroless/cc-debian12:nonroot
 WORKDIR /app
-# bin/server and bin/dartisan share the bundled lib/ (SQLite).
+# bin/server and bin/dartisan share the bundled lib/ (SQLite); each loads
+# its own compiled program from lib/libdartaot<name>.so.
 COPY --from=build --chown=65532:65532 /app/build/server/bundle/ ./
 COPY --from=build --chown=65532:65532 /app/build/dartisan/bundle/bin/dartisan ./bin/dartisan
+COPY --from=build --chown=65532:65532 /app/build/dartisan/bundle/lib/libdartaotdartisan.so ./lib/
 COPY --from=build --chown=65532:65532 /runtime/ ./
 USER nonroot
 # PORT (not APP_PORT) so Cloud Run, Railway, Render and Fly.io can inject theirs.
@@ -2216,11 +2642,15 @@ final class LintCommand extends Command<int> {
 }
 
 /// `down [--secret] [--with-secret] [--retry] [--refresh] [--status]
-/// [--except]` — puts the application in maintenance mode (Laravel's
-/// `storage/framework/down`). Running servers notice within a second.
+/// [--except]` — puts the application in maintenance mode, where
+/// `APP_MAINTENANCE_DRIVER` keeps it (`Application.maintenanceMode`):
+/// Laravel's `storage/framework/down` file, or a cache store several
+/// machines share. Running servers notice within a second.
 final class DownCommand extends Command<int> {
-  /// The `dartisan down` command.
-  DownCommand({this.root}) {
+  /// The `dartisan down` command. With [createApp] it boots the
+  /// application and uses its driver; without, it writes the down file of
+  /// [root].
+  DownCommand({this.root, this.createApp}) {
     argParser
       ..addOption('secret', help: 'Path that sets a bypass cookie (/<secret>).')
       ..addFlag(
@@ -2234,8 +2664,12 @@ final class DownCommand extends Command<int> {
       ..addMultiOption('except', help: 'Paths that stay available.');
   }
 
-  /// Project root; located from the working directory when `null`.
+  /// Project root; located from the working directory when `null`. Read
+  /// only without [createApp].
   final String? root;
+
+  /// Builds the project's application, whose maintenance driver is used.
+  final AppFactory? createApp;
 
   @override
   String get name => 'down';
@@ -2258,13 +2692,25 @@ final class DownCommand extends Command<int> {
     final secret =
         args['secret'] as String? ??
         ((args['with-secret'] as bool) ? Str.random(32) : null);
-    MaintenanceMode.at(root ?? ProjectPaths.locate().root).activate(
+    final payload = MaintenanceModeDriver.payload(
       secret: secret,
       retry: number('retry'),
       refresh: number('refresh'),
       status: number('status') ?? 503,
       except: [for (final path in args['except'] as List<String>) path],
     );
+    final activated = await _withMaintenanceMode(
+      createApp,
+      root,
+      'enter maintenance mode',
+      (mode) async {
+        await mode.activate(payload);
+        return true;
+      },
+    );
+    if (activated == null) {
+      return 1;
+    }
     stdout.writeln('Application is now in maintenance mode.');
     if (secret != null) {
       stdout.writeln('Bypass: visit /$secret to set the bypass cookie.');
@@ -2273,13 +2719,19 @@ final class DownCommand extends Command<int> {
   }
 }
 
-/// `up` — brings the application out of maintenance mode.
+/// `up` — brings the application out of maintenance mode, where
+/// `APP_MAINTENANCE_DRIVER` keeps it.
 final class UpCommand extends Command<int> {
-  /// The `dartisan up` command.
-  UpCommand({this.root});
+  /// The `dartisan up` command. With [createApp] it boots the application
+  /// and uses its driver; without, it removes the down file of [root].
+  UpCommand({this.root, this.createApp});
 
-  /// Project root; located from the working directory when `null`.
+  /// Project root; located from the working directory when `null`. Read
+  /// only without [createApp].
   final String? root;
+
+  /// Builds the project's application, whose maintenance driver is used.
+  final AppFactory? createApp;
 
   @override
   String get name => 'up';
@@ -2289,12 +2741,95 @@ final class UpCommand extends Command<int> {
 
   @override
   Future<int> run() async {
-    final wasDown = MaintenanceMode.at(root ?? ProjectPaths.locate().root)
-        .deactivate();
+    final wasDown = await _withMaintenanceMode(
+      createApp,
+      root,
+      'disable maintenance mode',
+      (mode) => mode.deactivate(),
+    );
+    if (wasDown == null) {
+      return 1;
+    }
     stdout.writeln(
       wasDown ? 'Application is now live.' : 'Application is already up.',
     );
     return 0;
+  }
+}
+
+/// Runs [body] on the maintenance driver of the application [createApp]
+/// builds in the project's root (booted, then shut down), or on the down
+/// file of [root] without one. Returns null, after printing why to
+/// stderr, when the driver's store lives in this process's memory or
+/// [body] fails, as Laravel's `down` and `up` print `Failed to ...` and
+/// return 1.
+Future<T?> _withMaintenanceMode<T>(
+  AppFactory? createApp,
+  String? root,
+  String action,
+  Future<T> Function(MaintenanceModeDriver mode) body,
+) async {
+  if (createApp == null) {
+    return body(
+      FileBasedMaintenanceMode.at(root ?? ProjectPaths.locate().root),
+    );
+  }
+  // As before this change, the command acts on the project's root, also
+  // from a directory under it: the application is built there, so its
+  // basePath and `.env` are the root's (the starter's basePath is the
+  // working directory). Outside a project the working directory stays.
+  final previous = Directory.current;
+  final projectRoot = _projectRoot();
+  if (projectRoot != null && !p.equals(projectRoot, previous.path)) {
+    Directory.current = projectRoot;
+  }
+  try {
+    return await _withApp(createApp(), action, body);
+  } finally {
+    if (!p.equals(Directory.current.path, previous.path)) {
+      Directory.current = previous;
+    }
+  }
+}
+
+String? _projectRoot() {
+  try {
+    return ProjectPaths.locate().root;
+  } on StateError {
+    return null;
+  }
+}
+
+Future<T?> _withApp<T>(
+  Application app,
+  String action,
+  Future<T> Function(MaintenanceModeDriver mode) body,
+) async {
+  try {
+    await app.boot();
+    return await app.run<T?>(() async {
+      final mode = app.maintenanceMode;
+      if (mode is CacheBasedMaintenanceMode &&
+          (mode.store.store is MemoryStore ||
+              mode.store.store is ProcessStore)) {
+        stderr.writeln(
+          'Failed to $action: APP_MAINTENANCE_DRIVER=cache keeps it in a '
+          '${mode.store.store.runtimeType} (APP_MAINTENANCE_STORE, or '
+          'CACHE_STORE when it is empty), which lives in this command\'s '
+          'process, so no server would see it. Use a store the servers '
+          'share, such as database or redis.',
+        );
+        return null;
+      }
+      try {
+        return await body(mode);
+      } on Exception catch (error) {
+        stderr.writeln('Failed to $action: $error.');
+        return null;
+      }
+    });
+  } finally {
+    await app.shutdown();
   }
 }
 

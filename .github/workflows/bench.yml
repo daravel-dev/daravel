@@ -12,6 +12,12 @@ on:
         description: Seconds per scenario
         default: "10"
 
+# The job only reads the repository (actions/checkout). The cache and
+# artifact actions use the runner's own Actions token, which these
+# permissions do not limit; no step writes anything through the GitHub API.
+permissions:
+  contents: read
+
 jobs:
   bench:
     runs-on: ubuntu-latest
@@ -33,14 +39,17 @@ jobs:
           --health-timeout 5s
           --health-retries 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: dart-lang/setup-dart@v1
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1
         with:
           sdk: stable
 
       - name: Resolve workspace
         run: dart pub get
+
+      - name: SQLite library of package:sqlite3 (kept between runs, one retry)
+        uses: ./.github/actions/sqlite3-prebuilt
 
       - name: Run benchmarks
         working-directory: bench
@@ -60,7 +69,7 @@ jobs:
 
       - name: Upload results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: bench-results-${{ github.run_number }}
           path: |

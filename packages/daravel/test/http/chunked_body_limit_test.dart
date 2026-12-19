@@ -65,6 +65,7 @@ void main() {
     String type,
     List<int> body, {
     bool keepSending = false,
+    void Function(int bytes)? onSent,
   }) async {
     final socket = await Socket.connect('127.0.0.1', port);
     final received = BytesBuilder();
@@ -105,6 +106,7 @@ void main() {
         ..write('\r\n');
       // A server that stopped reading never lets the flush complete.
       await Future.any([socket.flush(), closed.future]);
+      onSent?.call(bytes.length);
     }
 
     try {
@@ -114,10 +116,25 @@ void main() {
         await chunk(body.sublist(at, end));
       }
       if (keepSending) {
-        // A client that ignores the answer and keeps streaming.
+        // A client that ignores the answer, and the server's end of the
+        // connection, and streams on until the server resets it (or 5 s,
+        // for a server that never does).
         final filler = Uint8List(piece);
-        while (!closed.isCompleted) {
-          await chunk(filler);
+        final gaveUp = Completer<void>();
+        final timer = Timer(const Duration(seconds: 5), gaveUp.complete);
+        try {
+          while (!gaveUp.isCompleted) {
+            socket
+              ..write('${piece.toRadixString(16)}\r\n')
+              ..add(filler)
+              ..write('\r\n');
+            await Future.any([socket.flush(), gaveUp.future]);
+            if (!gaveUp.isCompleted) {
+              onSent?.call(piece);
+            }
+          }
+        } finally {
+          timer.cancel();
         }
       } else if (!closed.isCompleted) {
         socket.write('0\r\n\r\n');
@@ -273,6 +290,7 @@ void main() {
     await sendChunkedTo(port, '/echo', 'application/octet-stream', [1]);
     final before = await rss();
     final watch = Stopwatch()..start();
+    var sent = 0;
     for (var i = 0; i < 4; i++) {
       // Whether such a client still reads the 413 depends on when it reads:
       // the server stops reading after its linger and resets the
@@ -283,6 +301,7 @@ void main() {
         'application/octet-stream',
         Uint8List(64 * kib + 1),
         keepSending: true,
+        onSent: (bytes) => sent += bytes,
       );
       expect(closed, isTrue, reason: 'closed by the server, round $i');
     }
@@ -290,11 +309,18 @@ void main() {
     // as the client keeps sending.
     expect(watch.elapsed, lessThan(const Duration(seconds: 10)));
     // What the clients sent after the 413 (as fast as loopback takes it,
-    // for up to 1 s each) is thrown away, not kept.
+    // for up to 1 s each) is thrown away, not kept. The server runs in a
+    // process of its own, so only it moves this; the bound still follows
+    // what the client sent (some 2 GB on loopback): a server that kept
+    // every body grew by more than all of it.
     final grown = await rss() - before;
     // Printed always, for the distance to the bound on every system.
     print('after the 413: the server grew ${grown >> 20} MiB');
-    expect(grown, lessThan(64 << 20), reason: 'RSS grew $grown bytes');
+    expect(
+      grown,
+      lessThan((64 << 20) + sent ~/ 8),
+      reason: 'RSS grew $grown bytes while the client sent $sent',
+    );
     // The isolate is free: a normal request is answered at once.
     final (ok, _) = await sendChunkedTo(
       port,

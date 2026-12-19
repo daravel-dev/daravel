@@ -44,6 +44,20 @@ void main() {
     }
   });
 
+  test('plural fallback keeps whitespace and strips only one condition', () {
+    const line = '{8}  one |[9,*]  many\nitems ';
+    expect(Translator.choose(line, 1, 'en'), '  one ');
+    expect(Translator.choose(line, 2, 'en'), '  many\nitems ');
+    expect(Translator.choose(line, 5, 'ar'), '  one ');
+    expect(Translator.choose('{9}{8} first|second', 1, 'en'), '{8} first');
+    expect(Translator.choose('{bad} text|other', 1, 'en'), '{bad} text');
+  });
+
+  test('a later explicit match still wins and trims its text', () {
+    expect(Translator.choose('{8} one|[2,4]  few  |many', 3, 'id'), 'few');
+    expect(Translator.choose('one||many', 2, 'en'), '');
+  });
+
   test('placeholders are replaced as Laravel does (strtr semantics)', () {
     for (final entry
         in (laravel['replacements']! as List).cast<List<Object?>>()) {
@@ -98,6 +112,12 @@ void main() {
           reason: '$key x$count in $locale',
         );
       }
+    });
+
+    test('choice takes the plural rule from the resolved locale', () {
+      expect(translator.choice('messages.apples', 2, locale: 'id'), 'apples');
+      translator.addJson({'messages.apples': 'apel|other'}, 'id');
+      expect(translator.choice('messages.apples', 2, locale: 'id'), 'apel');
     });
 
     test('JSON lines win in their locale and do not fall back', () {

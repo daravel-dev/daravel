@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import '../../foundation/clock.dart';
 
@@ -210,13 +211,23 @@ abstract base class Model implements JsonSerializable, Responsable {
 
   // A new instance starts with the definition's defaults (`$attributes`),
   // read on first use; [hydrateFrom] replaces both from the row.
+  //
+  // Copy on write, like a PHP array: [attributes] and [original] are
+  // read-only views, and `_original` may be the very map `_attributes` is
+  // ([hydrateFrom], [syncOriginal]). `_original` is only ever replaced,
+  // never changed in place, and every change of `_attributes` goes through
+  // [_writableAttributes], which copies a shared map first. So a map handed
+  // out never changes, without a copy per read (#750).
   late Map<String, Object?> _attributes = Map<String, Object?>.of(
     modelDefinition.attributes,
   );
   late Map<String, Object?> _original = Map<String, Object?>.of(
     modelDefinition.attributes,
   );
-  final Map<String, Object?> _relations = <String, Object?>{};
+  bool _attributesShared = false;
+  // The same for [relations]: [_writableRelations] copies a shared map.
+  Map<String, Object?> _relations = <String, Object?>{};
+  bool _relationsShared = false;
   final Set<String> _hiddenExtra = <String>{};
   final Set<String> _visibleExtra = <String>{};
   final Set<String> _appendsExtra = <String>{};
@@ -236,14 +247,42 @@ abstract base class Model implements JsonSerializable, Responsable {
   // Attributes
   // ---------------------------------------------------------------------------
 
-  /// Raw stored attributes (after `set` casts).
-  Map<String, Object?> get attributes => Map.unmodifiable(_attributes);
+  /// Raw stored attributes (after `set` casts), read-only. The map does not
+  /// change after it is returned: a later write goes to a copy.
+  Map<String, Object?> get attributes {
+    _attributesShared = true;
+    return UnmodifiableMapView<String, Object?>(_attributes);
+  }
 
-  /// Attributes as last synced with the database.
-  Map<String, Object?> get original => Map.unmodifiable(_original);
+  /// Attributes as last synced with the database, read-only. The map does
+  /// not change after it is returned.
+  Map<String, Object?> get original =>
+      UnmodifiableMapView<String, Object?>(_original);
 
-  /// Loaded relations by name.
-  Map<String, Object?> get relations => Map.unmodifiable(_relations);
+  /// Loaded relations by name, read-only. The map does not change after it
+  /// is returned: a later [setRelation] goes to a copy.
+  Map<String, Object?> get relations {
+    _relationsShared = true;
+    return UnmodifiableMapView<String, Object?>(_relations);
+  }
+
+  /// `_attributes`, copied first when a view or `_original` shares it.
+  Map<String, Object?> get _writableAttributes {
+    if (_attributesShared) {
+      _attributes = Map<String, Object?>.of(_attributes);
+      _attributesShared = false;
+    }
+    return _attributes;
+  }
+
+  /// `_relations`, copied first when a view shares it.
+  Map<String, Object?> get _writableRelations {
+    if (_relationsShared) {
+      _relations = Map<String, Object?>.of(_relations);
+      _relationsShared = false;
+    }
+    return _relations;
+  }
 
   /// Primary key value.
   Object? get key => _attributes[modelDefinition.primaryKey];
@@ -260,21 +299,32 @@ abstract base class Model implements JsonSerializable, Responsable {
 
   /// Replaces every attribute from a database row. Called by the query.
   void hydrateFrom(Map<String, Object?> row, {DatabaseManager? db}) {
-    _attributes = Map<String, Object?>.of(row);
-    _original = Map<String, Object?>.of(row);
+    // One copy of the row, which `_original` shares until the first write.
+    final attributes = Map<String, Object?>.of(row);
+    Map<String, Object?>? pivotColumns;
+    for (final key in row.keys) {
+      if (key.startsWith('pivot_')) {
+        (pivotColumns ??= <String, Object?>{})[key.substring(6)] = attributes
+            .remove(key);
+      }
+    }
+    _attributes = attributes;
+    _original = attributes;
+    _attributesShared = true;
     exists = true;
     _db = db;
-    final pivotColumns = <String, Object?>{};
-    for (final key in row.keys.where((k) => k.startsWith('pivot_')).toList()) {
-      pivotColumns[key.substring(6)] = _attributes.remove(key);
-      _original.remove(key);
-    }
-    if (pivotColumns.isNotEmpty) {
+    if (pivotColumns != null) {
       pivot = pivotColumns;
     }
   }
 
-  /// Typed attribute read with casts and accessors applied.
+  /// Typed attribute read with casts and accessors applied. [toJson] does
+  /// not call an override of it for a [Cast.dateTime] or [Cast.date] column
+  /// whose value the driver gave as SQL date text (`Y-m-d`, optionally with
+  /// ` H:i:s` or `TH:i:s` and up to six fraction digits, each field in
+  /// range, as MySQL and MariaDB always give it and SQLite when stored so),
+  /// as Laravel's `attributesToArray` does not call `getAttribute`: an
+  /// accessor is the hook for that.
   R getAttr<R>(String key) {
     final accessor = modelDefinition.accessors[key];
     if (accessor != null) {
@@ -303,7 +353,9 @@ abstract base class Model implements JsonSerializable, Responsable {
     final mutator = modelDefinition.mutators[key];
     final mutated = mutator == null ? value : mutator(this, value);
     final cast = modelDefinition.casts[key];
-    _attributes[key] = switch (cast) {
+    // The value first: a cast that reads [attributes] gets a map this
+    // write then leaves alone.
+    final stored = switch (cast) {
       null => mutated,
       final VectorCast vector => vector.setFor(
         mutated,
@@ -311,6 +363,7 @@ abstract base class Model implements JsonSerializable, Responsable {
       ),
       _ => cast.set(mutated),
     };
+    _writableAttributes[key] = stored;
   }
 
   /// The attribute [key], cast: `user['email']`.
@@ -380,7 +433,10 @@ abstract base class Model implements JsonSerializable, Responsable {
   Map<String, Object?> getChanges() => Map.unmodifiable(_changes);
 
   /// Marks the current attributes as the persisted state.
-  void syncOriginal() => _original = Map<String, Object?>.of(_attributes);
+  void syncOriginal() {
+    _original = _attributes;
+    _attributesShared = true;
+  }
 
   // ---------------------------------------------------------------------------
   // Persistence
@@ -428,9 +484,11 @@ abstract base class Model implements JsonSerializable, Responsable {
       if (key == null) {
         switch (modelDefinition.keyType) {
           case .uuid:
-            _attributes[modelDefinition.primaryKey] = KeyGenerator.uuid();
+            _writableAttributes[modelDefinition.primaryKey] =
+                KeyGenerator.uuid();
           case .ulid:
-            _attributes[modelDefinition.primaryKey] = KeyGenerator.ulid();
+            _writableAttributes[modelDefinition.primaryKey] =
+                KeyGenerator.ulid();
           case .manualInt:
             throw StateError(
               '${modelDefinition.table}.${modelDefinition.primaryKey} is '
@@ -448,7 +506,7 @@ abstract base class Model implements JsonSerializable, Responsable {
           idColumn: modelDefinition.primaryKey,
         );
         if (id != null) {
-          _attributes[modelDefinition.primaryKey] = id;
+          _writableAttributes[modelDefinition.primaryKey] = id;
         }
       } else {
         await _query().builder.insert(values);
@@ -547,7 +605,8 @@ abstract base class Model implements JsonSerializable, Responsable {
     }
     _attributes = Map<String, Object?>.of(fresh._attributes);
     syncOriginal();
-    _relations.clear();
+    _relations = <String, Object?>{};
+    _relationsShared = false;
     return this;
   }
 
@@ -574,11 +633,17 @@ abstract base class Model implements JsonSerializable, Responsable {
       amount,
       {
         ...extra,
-        if (modelDefinition.timestamps) modelDefinition.updatedAt: _now(),
+        if (modelDefinition.timestamps)
+          modelDefinition.updatedAt:
+              switch (modelDefinition.casts[modelDefinition.updatedAt]) {
+                // As setAttr writes it when the model is saved.
+                final ZonedDateTimeCast cast => cast.set(_now()),
+                _ => _now(),
+              },
       },
     );
     final current = getAttr<num?>(column) ?? 0;
-    _attributes[column] = current + amount;
+    _writableAttributes[column] = current + amount;
     extra.forEach(setAttr);
     syncOriginal();
     return affected;
@@ -603,7 +668,7 @@ abstract base class Model implements JsonSerializable, Responsable {
     };
     for (final entry in _attributes.entries) {
       if (!skip.contains(entry.key)) {
-        copy._attributes[entry.key] = entry.value;
+        copy._writableAttributes[entry.key] = entry.value;
       }
     }
     return copy;
@@ -639,7 +704,8 @@ abstract base class Model implements JsonSerializable, Responsable {
   bool relationLoaded(String name) => _relations.containsKey(name);
 
   /// Stores a loaded relation result.
-  void setRelation(String name, Object? value) => _relations[name] = value;
+  void setRelation(String name, Object? value) =>
+      _writableRelations[name] = value;
 
   /// A loaded relation (`List<Post>` / `ModelCollection<Post>` for *-many,
   /// the model or `null` for *-one). Throws when not loaded and
@@ -815,6 +881,10 @@ abstract base class Model implements JsonSerializable, Responsable {
   }
 
   /// Shows [attributes] in [toJson] for this instance, even when hidden.
+  ///
+  /// As Eloquent's `makeVisible`: the attributes are no longer hidden, and
+  /// they join the model's `visible` list only when it has one. A model
+  /// without a `visible` list keeps showing every other attribute.
   Model makeVisible(List<String> attributes) {
     _visibleExtra.addAll(attributes);
     _hiddenExtra.removeAll(attributes);
@@ -840,20 +910,32 @@ abstract base class Model implements JsonSerializable, Responsable {
   @override
   Map<String, Object?> toJson() {
     final result = <String, Object?>{};
-    final visible = {...modelDefinition.visible, ..._visibleExtra};
-    final hidden = {...modelDefinition.hidden, ..._hiddenExtra}
-      ..removeAll(_visibleExtra);
+    // What `makeVisible` named joins the `visible` list of a model that has
+    // one. Without such a list every attribute is visible, and the names
+    // must not become a list of their own (`HidesAttributes::makeVisible`).
+    final visible = modelDefinition.visible.isEmpty
+        ? const <String>{}
+        : {...modelDefinition.visible, ..._visibleExtra};
+    // The definition's list itself when nothing was hidden or shown on
+    // this instance, rather than a new set per model.
+    final Iterable<String> hidden =
+        _hiddenExtra.isEmpty && _visibleExtra.isEmpty
+        ? modelDefinition.hidden
+        : ({...modelDefinition.hidden, ..._hiddenExtra}
+            ..removeAll(_visibleExtra));
     bool show(String key) =>
         (visible.isEmpty || visible.contains(key)) && !hidden.contains(key);
 
-    for (final key in _attributes.keys) {
+    for (final MapEntry(:key, value: raw) in _attributes.entries) {
       if (show(key)) {
-        result[key] = _serializeAttribute(key);
+        result[key] = _serializeAttribute(key, raw);
       }
     }
-    for (final key in {...modelDefinition.appends, ..._appendsExtra}) {
-      if (show(key)) {
-        result[key] = _serialize(getAttr<Object?>(key));
+    if (modelDefinition.appends.isNotEmpty || _appendsExtra.isNotEmpty) {
+      for (final key in {...modelDefinition.appends, ..._appendsExtra}) {
+        if (show(key)) {
+          result[key] = _serialize(getAttr<Object?>(key));
+        }
       }
     }
     final snake = modelDefinition.snakeAttributes ?? snakeAttributes;
@@ -868,18 +950,124 @@ abstract base class Model implements JsonSerializable, Responsable {
     return result;
   }
 
-  /// [key] as `toJson` writes it. A [Cast.dateTimeFormat] attribute is
+  /// [key] as `toJson` writes it. A [Cast.dateTimeFormat] attribute, and a
+  /// [Cast.dateTimeIn] or [Cast.dateIn] attribute with a format, is
   /// formatted unless an accessor replaces it: Laravel skips the cast of a
   /// mutated attribute (`addCastAttributesToArray`).
-  Object? _serializeAttribute(String key) {
+  ///
+  /// A date the driver gave as SQL text (MySQL, MariaDB, SQLite), [raw],
+  /// is cast to a `DateTime` only to be written as `jsonDate`: its text is
+  /// rewritten instead, without [getAttr] (as Laravel's `attributesToArray`
+  /// reads a cast date without `getAttribute`), and any other text goes the
+  /// long way. The cast and the accessors are read from the definition
+  /// each time, so a change to them after it was built counts (#750).
+  Object? _serializeAttribute(String key, Object? raw) {
+    if (raw is String) {
+      final cast = modelDefinition.casts[key];
+      if ((cast is DateTimeCast || cast is DateCast) &&
+          !modelDefinition.accessors.containsKey(key)) {
+        final json = _jsonOfSqlDate(raw, dateOnly: cast is DateCast);
+        if (json != null) {
+          return json;
+        }
+      }
+    }
     final value = getAttr<Object?>(key);
-    final cast = modelDefinition.casts[key];
-    if (cast is DateTimeFormatCast &&
-        value is DateTime &&
-        !modelDefinition.accessors.containsKey(key)) {
-      return cast.serialize(value);
+    if (value is DateTime && !modelDefinition.accessors.containsKey(key)) {
+      final formatted = switch (modelDefinition.casts[key]) {
+        final DateTimeFormatCast cast => cast.serialize(value),
+        final ZonedDateTimeCast cast => cast.serialize(value),
+        final ZonedDateCast cast => cast.serialize(value),
+        _ => null,
+      };
+      if (formatted != null) {
+        return formatted;
+      }
     }
     return _serialize(value);
+  }
+
+  /// `jsonDate(parseDateTime(text))`, or of its day alone when [dateOnly]
+  /// (`Cast.date`), for `Y-m-d` and `Y-m-d H:i:s` (or with `T`) with a
+  /// fraction of one to six digits: the date's fields copied into
+  /// `Y-m-dTH:i:s.uZ`. Null for any other text, a field out of range among
+  /// it (which [parseDateTime] carries over), for the cast to read.
+  static String? _jsonOfSqlDate(String text, {required bool dateOnly}) {
+    final length = text.length;
+    if (length != 10 && (length < 19 || length == 20 || length > 26) ||
+        text.codeUnitAt(4) != 0x2D ||
+        text.codeUnitAt(7) != 0x2D) {
+      return null;
+    }
+    // Copy digits as we check them. Only digit positions change, and every
+    // successful call writes them all, even after a partial, rejected date.
+    final out = _sqlDateUnits;
+    final year = _copySqlDigits(text, out, 0, 4);
+    final month = _copySqlDigits(text, out, 5, 2);
+    final day = _copySqlDigits(text, out, 8, 2);
+    if (year < 0 || month < 1 || month > 12 || day < 1) {
+      return null;
+    }
+    final days = month == 2
+        ? (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) ? 29 : 28)
+        : const [31, 0, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+    if (day > days) {
+      return null;
+    }
+    if (length > 10) {
+      final separator = text.codeUnitAt(10);
+      if (separator != 0x20 && separator != 0x54 ||
+          text.codeUnitAt(13) != 0x3A ||
+          text.codeUnitAt(16) != 0x3A) {
+        return null;
+      }
+      final hour = _copySqlDigits(text, out, 11, 2);
+      final minute = _copySqlDigits(text, out, 14, 2);
+      final second = _copySqlDigits(text, out, 17, 2);
+      if (hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+        return null;
+      }
+      if (second < 0 || second > 59) {
+        return null;
+      }
+      if (length > 19 &&
+          (text.codeUnitAt(19) != 0x2E ||
+              _copySqlDigits(text, out, 20, length - 20) < 0)) {
+        return null;
+      }
+    }
+    if (dateOnly || length == 10) {
+      out[11] = out[12] = 0x30;
+      out[14] = out[15] = 0x30;
+      out[17] = out[18] = 0x30;
+    }
+    // Right-pad the fractional seconds to six digits.
+    final padFrom = dateOnly || length <= 19 ? 20 : length;
+    for (var at = padFrom; at < 26; at++) {
+      out[at] = 0x30;
+    }
+    return String.fromCharCodes(out);
+  }
+
+  /// `0000-00-00T00:00:00.000000Z`, whose digits [_jsonOfSqlDate] writes.
+  static final Uint8List _sqlDateUnits = Uint8List.fromList(
+    '0000-00-00T00:00:00.000000Z'.codeUnits,
+  );
+
+  /// Copies [count] ASCII digits from [text] into [out] at the same offset
+  /// and returns their value, or -1 on the first non-digit.
+  static int _copySqlDigits(String text, Uint8List out, int start, int count) {
+    var value = 0;
+    for (var at = start; at < start + count; at++) {
+      final unit = text.codeUnitAt(at);
+      final digit = unit - 0x30;
+      if (digit < 0 || digit > 9) {
+        return -1;
+      }
+      out[at] = unit;
+      value = value * 10 + digit;
+    }
+    return value;
   }
 
   /// Laravel's `Str::snake` on a relation name, kept once per name.

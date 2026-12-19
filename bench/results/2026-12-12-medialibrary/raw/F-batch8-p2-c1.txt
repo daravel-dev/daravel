@@ -1,0 +1,9 @@
+# F-batch8-p2-c1: --cpus=2 VIPS_CONCURRENCY=1 mode=thumbnail sets=8 parallel=2 runs=5 warmup=1
+run=1 wall_us=2796349 max_rss_kb=55680
+run=2 wall_us=2791080 max_rss_kb=56064
+run=3 wall_us=2770790 max_rss_kb=55680
+run=4 wall_us=2815208 max_rss_kb=55680
+run=5 wall_us=2788759 max_rss_kb=55680
+1-thumb.jpg /out/1-thumb.jpg: 300x200 uchar, 3 bands, srgb, jpegload
+1-w1600.jpg /out/1-w1600.jpg: 1600x1067 uchar, 3 bands, srgb, jpegload
+1-w800.jpg /out/1-w800.jpg: 800x533 uchar, 3 bands, srgb, jpegload

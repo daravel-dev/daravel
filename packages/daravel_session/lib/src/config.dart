@@ -159,7 +159,10 @@ final class SessionConfig implements ConfigSection {
   };
 
   /// Rejects an unknown `SESSION_SAME_SITE` or `SESSION_SERIALIZATION` and
-  /// a non-positive lifetime.
+  /// a non-positive lifetime. Warns, at boot and in `dartisan doctor`, when
+  /// `SameSite=None` lacks `Secure`, and in production when `APP_URL` is
+  /// `https` while `SESSION_SECURE_COOKIE` is not `true`: the session
+  /// cookie would also be sent over plain `http`.
   static Iterable<ConfigIssue> check(Env env, ConfigRepository config) sync* {
     final session = config.section<SessionConfig>();
     if (!const {'php', 'json'}.contains(session.serialization)) {
@@ -186,6 +189,17 @@ final class SessionConfig implements ConfigSection {
         ConfigIssueLevel.warning,
         'SESSION_SAME_SITE=none needs SESSION_SECURE_COOKIE=true: browsers '
         'drop a SameSite=None cookie without Secure.',
+      );
+    }
+    final app = config.section<AppConfig>();
+    if (app.isProduction &&
+        !session.secure &&
+        app.url.toLowerCase().startsWith('https://')) {
+      yield ConfigIssue(
+        ConfigIssueLevel.warning,
+        'APP_URL=${app.url} is https, but the session cookie is not Secure: '
+        'browsers also send it over plain http. Set '
+        'SESSION_SECURE_COOKIE=true.',
       );
     }
   }

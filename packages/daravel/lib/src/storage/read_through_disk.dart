@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import 'storage.dart';
+import 'write_options.dart';
 
 /// Laravel's `ReadThroughFilesystemAdapter`, for moving files to a new disk
 /// without copying them all first: reads try [primary], then [fallback], and
@@ -9,7 +10,8 @@ import 'storage.dart';
 ///
 /// A failed promotion does not fail the read, unless [throwOnPromotionFailure].
 /// Listings show [primary] only, as in Laravel, and [url] is the primary's.
-final class ReadThroughDisk implements Disk {
+/// [DiskWriteOptions] reach the primary when it stores them.
+final class ReadThroughDisk implements WriteOptionsDisk {
   /// Reads from [primary], then from [fallback]; [promote] copies a file
   /// found only in the fallback into the primary.
   ReadThroughDisk({
@@ -57,6 +59,20 @@ final class ReadThroughDisk implements Disk {
   @override
   Future<void> putStream(String path, Stream<List<int>> stream) =>
       primary.putStream(path, stream);
+
+  @override
+  Future<void> putWithOptions(
+    String path,
+    Object contents,
+    DiskWriteOptions options,
+  ) => primary.putWithOptions(path, contents, options);
+
+  @override
+  Future<void> putStreamWithOptions(
+    String path,
+    Stream<List<int>> stream,
+    DiskWriteOptions options,
+  ) => primary.putStreamWithOptions(path, stream, options);
 
   @override
   Future<void> append(String path, String contents) async {
@@ -154,6 +170,21 @@ final class ReadThroughDisk implements Disk {
     }
     await _ensureOnPrimary(from);
     await primary.copy(from, to);
+  }
+
+  /// [copy] with [options] for the copy on [primary]; a file only on
+  /// [fallback] moves up first, as for [copy].
+  @override
+  Future<void> copyWithOptions(
+    String from,
+    String to,
+    DiskWriteOptions options,
+  ) async {
+    if (await _ontoItself(from, to) && !primary.storesWriteOptions) {
+      return;
+    }
+    await _ensureOnPrimary(from);
+    await primary.copyWithOptions(from, to, options);
   }
 
   @override

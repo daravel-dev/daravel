@@ -57,29 +57,6 @@ String escapeCsvFormula(String text) =>
 final RegExp _formulaStart = RegExp('^[=+\\-@\t\r]');
 final RegExp _plainNumber = RegExp(r'^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$');
 
-/// One CSV line for [row], every field enclosed, as PhpSpreadsheet's CSV
-/// writer writes it.
-String csvLine(List<String> row, CsvSettings settings) {
-  final delimiter = settings.delimiter ?? ',';
-  final q = settings.enclosure;
-  final buffer = StringBuffer();
-  for (var i = 0; i < row.length; i++) {
-    if (i > 0) {
-      buffer.write(delimiter);
-    }
-    if (q.isEmpty) {
-      buffer.write(row[i]);
-    } else {
-      buffer
-        ..write(q)
-        ..write(row[i].replaceAll(q, '$q$q'))
-        ..write(q);
-    }
-  }
-  buffer.write(settings.lineEnding);
-  return buffer.toString();
-}
-
 /// Parses CSV text arriving in chunks into rows of strings: quoted fields
 /// with doubled quotes, line breaks inside quotes, `\r\n`, `\n` or `\r`
 /// endings, and a leading byte order mark.

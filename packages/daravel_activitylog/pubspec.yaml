@@ -1,6 +1,6 @@
 name: daravel_activitylog
 description: Model change history and an activity log for Daravel, on spatie/laravel-activitylog's activity_log table, so a Laravel application can share it.
-version: 1.27.5
+version: 1.29.1
 homepage: https://daravel.dev
 repository: https://github.com/daravel-dev/daravel/tree/main/packages/daravel_activitylog
 issue_tracker: https://github.com/daravel-dev/daravel/issues
@@ -15,15 +15,16 @@ platforms:
   windows:
 
 environment:
-  sdk: ^3.13.0
+  sdk: ^3.14.0
 resolution: workspace
 
 dependencies:
   args: ^2.6.0
   collection: ^1.19.1
-  daravel: ^1.27.5
-  dartisan_cli: ^1.27.5
+  daravel: ^1.29.1
+  dartisan_cli: ^1.29.1
 
 dev_dependencies:
-  daravel_mysql: ^1.27.5
+  daravel_mysql: ^1.29.1
+  daravel_test: ^1.29.1
   test: ^1.33.0

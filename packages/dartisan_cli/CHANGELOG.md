@@ -1,5 +1,89 @@
 # Changelog
 
+## 1.29.1
+
+- Version aligned with Daravel 1.29.1; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+## 1.29.0
+
+- Version aligned with Daravel 1.29.0; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+## 1.29.0-rc.4
+
+- Version aligned with Daravel 1.29.0-rc.4; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+## 1.29.0-rc.3
+
+- Version aligned with Daravel 1.29.0-rc.3; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+## 1.29.0-rc.2
+
+- Version aligned with Daravel 1.29.0-rc.2; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+## 1.29.0-rc.1
+
+- Version aligned with Daravel 1.29.0-rc.1; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+## 1.28.2
+
+- Version aligned with Daravel 1.28.2; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+## 1.28.1
+
+- Version aligned with Daravel 1.28.1; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+## 1.28.0
+
+- Version aligned with Daravel 1.28.0; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+## 1.27.15
+
+A patch; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+- `make:*`, `pub:add` and `redis:install` write the imports of a registry as `dart format` lays them out: a blank line before `// </dartisan:imports>`, a blank line between imports of different kinds (`dart:`, `package:`, relative) and a blank line before `// <dartisan:imports>`, which the registries of `dartisan new` now start with. `pub:add` writes its entries indented.
+- The same commands keep the imports in the imports region of a registry in the order the `directives_ordering` lint asks for: the imports of `dart:`, then of `package:`, then the relative ones, then the exports in the same three sections, each section by URI. A comment or `// ignore:` line stays above the import it stood above.
+
+## 1.27.14
+
+- Version aligned with Daravel 1.27.14; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+## 1.27.13
+
+- Version aligned with Daravel 1.27.13; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+## 1.27.12
+
+- Version aligned with Daravel 1.27.12; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+## 1.27.11
+
+A patch; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+- `dartisan doctor` shows the session time zone of a MySQL or MariaDB connection as a notice when it is not UTC; the notice does not fail `doctor --production`.
+- `dartisan route:list`, the routes of `dartisan mcp:serve` and `dartisan daragic:export` list the middleware that run on a route: what `withoutMiddleware` leaves out is not listed.
+- `dartisan client:flutter` marks an operation as needing a token when a middleware group brings in `auth`.
+- New public name: the function `mysqlSessionTimeZoneCheck`.
+
+## 1.27.10
+
+- Version aligned with Daravel 1.27.10; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+## 1.27.9
+
+- Version aligned with Daravel 1.27.9; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+## 1.27.8
+
+- Version aligned with Daravel 1.27.8; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+## 1.27.7
+
+- Version aligned with Daravel 1.27.7; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
+## 1.27.6
+
+- Version aligned with Daravel 1.27.6; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
+
 ## 1.27.5
 
 - Version aligned with Daravel 1.27.5; see the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).

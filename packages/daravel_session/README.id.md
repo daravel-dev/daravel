@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:6149173bf49f -->
+<!-- source: README.md sha256:2b4b060842e5 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_session
@@ -19,20 +19,25 @@ dart pub add daravel_session
 // bootstrap/app.dart
 import 'package:daravel_session/daravel_session.dart';
 
-Application createApp() => Application.configure(basePath: '.')
-    .withSession()
-    .withMigrations([...migrations, const CreateSessionsTable()])
-    .withRouting(
-      web: (Router router) => router.group((Router r) {
-        r.get('/cart', (request) => request.session.get<List<Object?>>('cart'));
-      }, middleware: const ['web']),
-    )
-    .create();
+Application createApp() =>
+    Application.configure(basePath: '.')
+        .withSession()
+        .withMigrations([...migrations, const CreateSessionsTable()])
+        .withRouting(
+          web: (router) {
+            router.get('/cart', (request) => request.session.get('cart'));
+          },
+        )
+        .create();
 ```
 
 `withSession()` mendaftarkan middleware `encrypt_cookies`, `session`, dan
 `csrf` serta grup `web` yang menjalankannya dalam urutan Laravel
-(`EncryptCookies`, `StartSession`, `VerifyCsrfToken`).
+(`EncryptCookies`, `StartSession`, `VerifyCsrfToken`). Route
+`withRouting(web:)` menjalankan grup ini, seperti `routes/web.php` di
+Laravel, kecuali route itu sendiri menyebut grup ini atau salah satu
+entrinya (maka setiap route menjalankan apa yang disebutnya, seperti sebelum
+1.29); route lain menyebutnya: `router.group(routes, middleware: ['web'])`.
 
 ```dart
 final session = request.session;   // atau Session.current

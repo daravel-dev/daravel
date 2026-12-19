@@ -1,4 +1,4 @@
-<!-- source: orm.md sha256:0dc2b3dea2ee -->
+<!-- source: orm.md sha256:0cd9746aebc2 -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -18,7 +18,8 @@ final class User extends Model {
     casts: {'email_verified_at': Cast.dateTime, 'settings': Cast.json},
     softDeletes: true,
     relations: {
-      'posts': () => HasMany<Post>(() => Post.definition, foreignKey: 'user_id'),
+      'posts': () =>
+          HasMany<Post>(() => Post.definition, foreignKey: 'user_id'),
       'roles': () => BelongsToMany<Role>(
         () => Role.definition,
         pivotTable: 'role_user',
@@ -50,6 +51,11 @@ default).
 
 Cast: `Cast.integer`, `decimal`, `boolean`, `string`, `dateTime`, `date`,
 `json`, `Cast.enumeration(MyEnum.values)`, dan `Cast.custom(...)`.
+`Cast.dateTimeIn('Asia/Makassar')` dan `Cast.dateIn(...)` untuk kolom tanpa
+zona yang menyimpan jam dinding suatu zona, seperti yang ditulis aplikasi
+Laravel dengan `app.timezone` itu: lihat [Berbagi database dengan aplikasi
+Laravel yang tidak di
+UTC](database.md#berbagi-database-dengan-aplikasi-laravel-yang-tidak-di-utc).
 `Cast.decimalString(2)` adalah `decimal:2` dari Laravel: string `"12.50"`,
 dibulatkan half up tanpa melewati double. `Cast.decimal` membaca `double`.
 `accessors:` dan `mutators:` menggantikan method atribut dari Laravel, dan
@@ -60,6 +66,27 @@ MySQL kolom itu butuh `Cast.dateTime`. Kolom `decimal` tanpa cast bertipe
 `Object?`, karena MySQL mengembalikannya sebagai string dan SQLite sebagai
 angka; `Cast.decimalString(2)` menjadikannya `String` di semua database.
 
+`Cast.dateTime` dan `Cast.date` menulis `DateTime` dalam format kolom, dalam
+UTC, dan juga string tanggal, seperti `setAttribute` di Laravel untuk
+atribut tanggal: string ISO-8601 yang diberikan `Model.toJson`
+(`2024-01-03T17:15:24.000000Z`) dan bentuk SQL disimpan sebagai
+`2024-01-03 17:15:24` (`Cast.date` menyimpan `2024-01-03`), sehingga client
+bisa mengirim kembali apa yang diambilnya. Pecahan detik dibuang, dan offset
+dikonversi ke UTC (`…T17:15:24+07:00` disimpan sebagai `10:15:24`),
+sedangkan Laravel menyimpan waktunya seperti tertulis. String yang bukan
+tanggal seperti itu, atau bukan tanggal yang nyata (`tomorrow`,
+`2024-02-30`, offset seperti `+99:99`), ditulis apa adanya dan diserahkan ke
+database; Laravel mengurai lebih banyak bentuk dan melempar exception untuk
+sisanya. Ini berlaku untuk atribut model (`create`, `fill`, `update` pada
+instance): `ModelQuery.update(values)` menulis nilai yang diberikan
+kepadanya.
+
+Saat membaca, kedua cast memperlakukan teks kolom tanpa zona (`2024-01-03
+17:15:24`) sebagai UTC, zona yang dipakai saat menulis, dan teks dengan `Z`
+atau offset sebagai instan yang disebutnya. Keduanya menerima bentuk yang
+dibaca `DateTime.parse` milik Dart, tanpa zona waktu mesin: di bawah `TZ`
+yang jamnya melompati satu jam, waktu di jam itu dibaca seperti tertulis.
+
 `attributes:` adalah `$attributes` dari Laravel: nilai bawaan yang dimiliki
 setiap model baru (`attributes: {'status': 'draft'}`, nilai tersimpan sebelum
 cast). `create()` menyisipkannya dan model langsung bisa membacanya.
@@ -67,6 +94,35 @@ cast). `create()` menyisipkannya dan model langsung bisa membacanya.
 accessor non-null seperti `String get status` melempar error pada model yang
 baru dibuat sampai `refresh()` (Laravel memberi `null` di sana).
 `model:sync` memberi peringatan untuk kolom seperti itu.
+
+`model.attributes`, `model.original`, dan `model.relations` adalah map
+hanya-baca yang tetap seperti saat dikembalikan, seperti array PHP yang
+dikembalikan `getAttributes()` Laravel. Membacanya tidak menyalin apa pun:
+model berbagi map-nya dengan map tersebut dan baru menyalinnya saat penulisan
+berikutnya.
+
+### Serialisasi
+
+`hidden:` dan `visible:` menentukan apa yang ditulis `toJson`, seperti
+`$hidden` dan `$visible`, dan `appends:` menambahkan accessor ke dalamnya.
+Satu instance boleh berbeda dari definisinya:
+
+```dart
+user.makeVisible(['password']); // menampilkan atribut yang hidden
+user.makeHidden(['email']); // menyembunyikan satu atribut
+user.append(['label']); // menambahkan accessor `label`
+users.makeVisible(['password']); // ModelCollection: setiap model di dalamnya
+```
+
+Seperti di Eloquent, `makeVisible` mengeluarkan nama-nama itu dari yang
+hidden, dan menambahkannya ke `visible:` hanya bila model punya daftar itu:
+atribut lain tetap ada di output. `makeHidden` menang atas `visible:` dan
+atas `append`. Yang terakhir menyebut sebuah atribut, `makeVisible` atau
+`makeHidden`, yang berlaku. Relasi disembunyikan atau ditampilkan dengan
+nama saat dimuat (`blogPosts`), bukan dengan key-nya di output
+(`blog_posts`). `setVisible`, `setHidden`, `mergeVisible`, `mergeHidden`,
+`makeVisibleIf`, dan `makeHiddenIf` dari Eloquent tidak ada; `makeHidden`
+dan `makeVisible` tersedia pada `ModelCollection`, `append` tidak.
 
 `toJson` menulis key relasi dalam snake_case seperti Laravel: `tipeUjian`
 menjadi `tipe_ujian`. `Model.snakeAttributes = false` saat boot mempertahankan
@@ -82,7 +138,7 @@ mencantumkan migrasi dan job (Daravel tidak menemukan apa pun lewat
 reflection):
 
 ```dart
-final List<ModelDefinition<Model>> models = <ModelDefinition<Model>>[
+final List<ModelDefinition<Model>> models = [
   // <dartisan:entries>
   User.definition,
   Post.definition,
@@ -115,20 +171,38 @@ memakai nama relasi (`author` membaca `author_id`, `coAuthor` membaca
 induknya dari `morphClass` (`user_id` pada `App\Models\User`, `blog_post_id`
 pada `BlogPost`).
 
+Contoh-contoh di bawah memakai apa yang ditulis `dartisan model:sync` ke
+setiap model (lihat [Jalur relasi bertipe](#jalur-relasi-bertipe)): record
+`rels` dan `cols`, dengan `User.rels.posts` mewakili `'posts'` dan
+`where(Post.cols.published.eq(true))` mewakili `where('published', true)`,
+nama dan tipe nilainya diperiksa compiler, serta satu getter dan satu
+loader per relasi: `user.posts` (`$user->posts` di Laravel) adalah
+`ModelCollection<Post>` yang sudah dimuat, dan `user.loadPosts()`
+memuatnya. String tetap diterima. Beberapa method hanya menerima nama
+relasi sebagai string: `related`, `relatedQuery`, `loadMissing`,
+`relationLoaded`, dan method pivot (`attach`, `sync`, `detach`, `toggle`,
+`syncWithoutDetaching`, `updateExistingPivot`).
+
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#orm-relations -->
 ```dart
 final users = await User.query()
-    .with_(['posts', 'roles'])      // eager loading; `with` dicadangkan di Dart
-    .withCount('posts')
-    .whereHas('posts', (q) => q.where('published', true))
+    .with_([User.rels.posts, User.rels.roles]) // `with` is reserved in Dart
+    .withCount(User.rels.posts)
+    .whereHas(User.rels.posts, (q) => q.where(Post.cols.published.eq(true)))
     .paginate();
 
-final posts = users.items.first.related<List<Post>>('posts');
-final drafts = await user.relatedQuery<Post>('posts').where('published', false).get();
+final user = users.items.first;
+final posts = user.posts;
+final drafts = await user
+    .relatedQuery<Post>('posts')
+    .where(Post.cols.published.eq(false))
+    .get();
 
 await user.attach('roles', [1, 2]);
 await user.sync('roles', [2, 3]);
 await user.detach('roles', [3]);
 ```
+<!-- /include -->
 
 `load` dan `loadMissing` memuat relasi ke model yang sudah Anda punya.
 `Model.preventLazyLoading` mengubah relasi yang belum dimuat menjadi error,
@@ -139,14 +213,16 @@ satu query, membuat model dalam satu hasil dimuat bersama: `load` atau
 `loadMissing` pertama pada sebuah relasi mengambilnya untuk semua model itu, dan
 model yang terbawa membentuk grup sendiri.
 
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#orm-autoload -->
 ```dart
 Model.automaticallyEagerLoad = true;
 
-final posts = await Post.query().get();
+final posts = await Post.all();
 for (final post in posts) {
-  await post.load('author'); // Satu query untuk seluruh loop.
+  await post.load(Post.rels.author); // One query for the whole loop.
 }
 ```
+<!-- /include -->
 
 `load` pertama pada model yang sudah terlayani model lain tidak membaca apa pun;
 `load` berikutnya membaca ulang, seperti `load` biasa. `load('author:name')` dan
@@ -184,12 +260,39 @@ Setiap level menjadi `EXISTS` di dalam level sebelumnya, batasannya berlaku
 pada level terakhir, dan soft delete serta global scope berlaku di setiap
 level:
 
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#orm-nested-where-has -->
 ```dart
-// User yang punya setidaknya satu komentar yang disetujui di salah satu post-nya.
+// Users with at least one approved comment on one of their posts.
 final users = await User.query()
-    .whereHas('posts.comments', (q) => q.where('approved', true))
+    .whereHas(
+      User.rels.posts.comments,
+      (q) => q.where(Comment.cols.approved.eq(true)),
+    )
     .get();
 ```
+<!-- /include -->
+
+Batasannya ditempatkan setelah kondisi yang mengikat baris relasi ke
+parent-nya, di dalam tanda kurung bila memuat `OR`, seperti yang dilakukan
+`callScope` di Laravel: `whereHas('posts', (q) => q.where(a).orWhere(b))`
+menjadi `EXISTS (... WHERE posts.user_id = users.id AND (a OR b))`, lalu
+diikuti scope dari model relasinya. Batasan `whereHasMorph`, `withCount`,
+dan aggregate lainnya dikelompokkan dengan cara yang sama. Dua kasus lebih
+ketat daripada di Laravel, sehingga ikatan ke parent juga berlaku untuk
+keduanya: batasan yang diawali `orWhere` tetap digabung dengan `AND`
+(Laravel menggabungkannya dengan `OR`), dan batasan yang diakhiri local
+scope (`q.where(a).orWhere(b).scope('published')`) dikelompokkan sebagai
+satu kesatuan. `OR` di dalam SQL mentah pada batasan
+(`q.whereRaw('a = ? OR b = ?')`) tidak dapat dikenali, dan ikatan ke parent
+hanya berlaku untuk cabang pertamanya: tulis di dalam tanda kurung.
+
+Batasan eager load (`with_({'posts': (q) => ...})`) dan kondisi yang
+ditambahkan ke `relatedQuery` tidak dikelompokkan sendiri, seperti di
+Laravel: `OR` di sana tidak dibatasi oleh key relasi itu sendiri (atau tipe
+morph-nya), hanya oleh global scope dan soft delete dari model relasinya,
+yang tetap berlaku untuk setiap cabang. Masukkan `OR` seperti itu ke dalam
+kelompok, `q.where((QueryBuilder g) => g.where(a).orWhere(b))`, agar tetap
+terbatas pada baris dari parent-nya.
 
 Relasi ke model yang sama (`Category` dengan `parent` dan `children`, user
 yang mengikuti user) juga bisa: tabel di dalamnya mendapat alias, seperti
@@ -205,15 +308,19 @@ terbaca seperti string yang diwakilinya, editor menawarkan relasi setiap
 model secara bergiliran, dan langkah yang tidak mengikuti modelnya tidak
 lolos kompilasi:
 
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#orm-relation-paths -->
 ```dart
 final users = await User.query()
     .with_([
-      User.rels.posts.comments.author,                    // 'posts.comments.author'
-      User.rels.posts.only([Post.cols.id, Post.cols.title]), // 'posts:id,title'
+      // 'posts.comments.author'
+      User.rels.posts.comments.author,
+      // 'posts:id,title'
+      User.rels.posts.only([Post.cols.id, Post.cols.title]),
     ])
     .whereHas(User.rels.posts.comments)
     .get();
 ```
+<!-- /include -->
 
 Saat runtime, jalur adalah string-nya, sehingga `with_`, `whereHas`, `has`,
 `load` dan yang lain berperilaku persis seperti dengan
@@ -221,7 +328,7 @@ Saat runtime, jalur adalah string-nya, sehingga `with_`, `whereHas`, `has`,
 yang sama dari token (`User.rels.posts.nested(Post.rels.comments)`), untuk
 jalur yang disusun saat runtime.
 
-- **Impor.** Getter milik `Post` ada di `post.dart`, jadi file yang memakai
+- **Impor.** Getter untuk `Post` ada di `post.dart`, jadi file yang memakai
   `User.rels.posts.comments` mengimpornya. Proyek baru punya
   `lib/app/models/models.dart`, yang meng-export semua model dan dijaga
   `make:model`; satu impor membawa semua jalur. Di proyek lama `model:sync`
@@ -247,14 +354,19 @@ menambahkan satu kolom per relasi, dengan nama seperti di Laravel
 (`posts_count`, `orders_sum_total`, `orders_exists`);
 `'orders as paid_orders'` memilih namanya, dan map menambahkan batasan:
 
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#orm-aggregates -->
 ```dart
 final users = await User.query()
-    .withCount('posts')
-    .withSum('orders', 'total')
-    .withMax({'orders': (ModelQuery<Model> q) => q.where('paid', true)}, 'total')
-    .withExists('orders')
+    .withCount(User.rels.posts)
+    .withSum(User.rels.orders, Order.cols.total)
+    .withMax({
+      User.rels.orders: (ModelQuery<Model> q) =>
+          q.where(Order.cols.paid.eq(true)),
+    }, Order.cols.total)
+    .withExists(User.rels.orders)
     .get();
 ```
+<!-- /include -->
 
 `*_exists` terbaca sebagai `bool`. Jumlah dan rata-rata dikembalikan apa
 adanya dari driver: angka di SQLite, string untuk hasil `DECIMAL`/`numeric`
@@ -264,12 +376,13 @@ di MySQL dan PostgreSQL, sama seperti PDO di Laravel.
 
 ```dart
 BelongsTo<User>(() => User.definition, foreignKey: 'user_id').withDefault();
-BelongsTo<User>(...).withDefault((post) => User()..setAttr('name', 'Guest'));
+BelongsTo<User>(() => User.definition)
+    .withDefault((post) => User()..setAttr('name', 'Guest'));
 
 HasOne<Order>(() => Order.definition, foreignKey: 'user_id').latestOfMany();
-HasOne<Attempt>(...).latestOfMany('score');
-HasOne<Order>(...).oldestOfMany();
-HasOne<Attempt>(...).ofMany('score', 'max');
+HasOne<Attempt>(() => Attempt.definition).latestOfMany('score');
+HasOne<Order>(() => Order.definition).oldestOfMany();
+HasOne<Attempt>(() => Attempt.definition).ofMany('score', 'max');
 
 await user.syncWithoutDetaching('roles', [1, 2]);
 await user.toggle('roles', [1, 2]);
@@ -289,7 +402,7 @@ baris yang tidak satu pun kolomnya cocok.
 ## Relasi polimorfik
 
 Relasi polimorfik memungkinkan satu tabel dimiliki beberapa model: komentar
-pada post dan video, gambar milik user dan produk, tag yang dipakai bersama
+pada post dan video, gambar dari user dan produk, tag yang dipakai bersama
 oleh semuanya. Baris child menyimpan tipe pemiliknya di `{name}_type` dan
 key-nya di `{name}_id`, persis seperti Laravel menyimpannya, sehingga kedua
 framework bisa membaca baris yang sama.
@@ -303,15 +416,25 @@ schema.create('comments', (table) {
 });
 
 // Post (dan Video, dengan cara yang sama)
-'comments': () => MorphMany<Comment>(() => Comment.definition, morphName: 'commentable'),
+'comments': () =>
+    MorphMany<Comment>(() => Comment.definition, morphName: 'commentable'),
 'image': () => MorphOne<Image>(() => Image.definition, morphName: 'imageable'),
-'tags': () => MorphToMany<Tag>(() => Tag.definition, morphName: 'taggable', relatedPivotKey: 'tag_id'),
+'tags': () => MorphToMany<Tag>(
+  () => Tag.definition,
+  morphName: 'taggable',
+  relatedPivotKey: 'tag_id',
+),
 
 // Comment: pemiliknya, sebuah Post atau Video
-'commentable': () => MorphTo(types: [() => Post.definition, () => Video.definition]),
+'commentable': () =>
+    MorphTo(types: [() => Post.definition, () => Video.definition]),
 
 // Tag: kebalikan dari morphToMany
-'posts': () => MorphedByMany<Post>(() => Post.definition, morphName: 'taggable', foreignPivotKey: 'tag_id'),
+'posts': () => MorphedByMany<Post>(
+  () => Post.definition,
+  morphName: 'taggable',
+  foreignPivotKey: 'tag_id',
+),
 ```
 
 - `MorphMany` / `MorphOne` bekerja seperti `HasMany` / `HasOne`, disaring
@@ -331,13 +454,20 @@ schema.create('comments', (table) {
   Pada `MorphTo`, `whereHas` dan `whereDoesntHave` mengecek setiap tipe yang
   dikenal relasi itu.
 
-Tipe yang disimpan adalah `morphClass` milik model (`App\Models\Post` secara
+Tipe yang disimpan adalah `morphClass` dari model (`App\Models\Post` secara
 default, seperti nama kelas di Laravel). Daftarkan alias seperti di
 Laravel; baris yang masih menyimpan nama kelas tetap bisa di-resolve:
 
 ```dart
-Relation.morphMap({'post': () => Post.definition, 'video': () => Video.definition});
-Relation.enforceMorphMap({...}); // setiap model polimorfik lalu wajib punya alias
+Relation.morphMap({
+  'post': () => Post.definition,
+  'video': () => Video.definition,
+});
+// Atau, agar setiap model polimorfik wajib punya alias:
+Relation.enforceMorphMap({
+  'post': () => Post.definition,
+  'video': () => Video.definition,
+});
 ```
 
 Dart tidak punya reflection, jadi `MorphTo` tidak bisa mengubah nama kelas
@@ -349,10 +479,59 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
 ## Scope, soft delete, dan event
 
 - Local scope (`scopes:`) dipanggil dengan `query.scope('published')`;
-  `globalScopes:` berlaku untuk setiap query.
+  `globalScopes:` dan `namedGlobalScopes:` berlaku untuk setiap query.
+  Seperti `callScope` di Laravel, kondisi yang ditulis sebelum sebuah scope
+  dan kondisi dari scope itu masing-masing diberi tanda kurung bila memuat
+  `OR`, sehingga scope berlaku untuk setiap cabang query:
+  `where(a).orWhere(b)` pada model dengan global scope `s` menjadi
+  `(a OR b) AND s`, dan local scope `c OR d` setelah `where(a)` menjadi
+  `a AND (c OR d)`. Local scope yang diawali `orWhere` digabung dengan `OR`,
+  seperti di Laravel. Bentuk `or…` lainnya (`orWhereNull`, `orWhereIn`,
+  ...) dikelompokkan dengan cara yang sama: pada model dengan soft delete,
+  `where(a).orWhereNull(b)` menjadi `(a OR b IS NULL) AND deleted_at IS NULL`.
+- Global scope diterapkan pada salinan query setiap kali query dijalankan,
+  sehingga query dapat ditambah lalu dijalankan lagi, dan scope yang punya
+  efek samping berjalan sekali per eksekusi. Setiap scope berjalan pada
+  daftar kondisi yang kosong dan kondisinya ditambahkan sebagai satu
+  kelompok, sehingga scope tidak dapat membaca atau menghapus kondisi yang
+  ditulis sebelumnya (scope yang menghapus kondisi mendapati daftar kosong:
+  `wheres.removeLast()` melempar error), dan global scope yang diakhiri
+  local scope (`q.where('team_id', id).scope('active')`) dikelompokkan
+  sebagai satu kesatuan. Global scope yang diawali `orWhere` tetap
+  digabung dengan `AND`. Kedua hal ini lebih ketat daripada di Laravel,
+  tempat kelompok scope di dalamnya dan `OR` di awal dapat menjangkau
+  kondisi query itu sendiri. Bila sebuah local scope melempar error,
+  kondisi where, pengaturan global scope dan soft delete, eager load, serta
+  kolom `withCount` (dan aggregate lainnya) pada query dikembalikan seperti
+  sebelumnya; perubahan lain dari scope itu (pengurutan, join, limit) tetap
+  ada.
+- `OR` yang ditulis di dalam SQL mentah (`whereRaw('a = ? OR b = ?')`)
+  tidak dapat dikenali: tulis di dalam tanda kurung
+  (`whereRaw('(a = ? OR b = ?)')`), atau scope hanya berlaku untuk cabang
+  terakhirnya, seperti di Laravel.
 - Dengan `softDeletes: true`, `delete()` mengisi `deleted_at`, query
-  melewati baris yang terhapus, dan `withTrashed()`, `onlyTrashed()`,
-  `restore()`, serta `forceDelete()` bekerja seperti di Laravel.
+  melewati baris yang terhapus (kondisi `deleted_at IS NULL` dikelompokkan
+  seperti global scope), dan `withTrashed()`, `onlyTrashed()`,
+  `withoutTrashed()`, `restore()`, serta `forceDelete()` memberi efek yang
+  sama seperti di Laravel. `withTrashed()` dan `withoutGlobalScopes()` hanya
+  melepas `deleted_at IS NULL` bawaan; `onlyTrashed()` menambahkan
+  `deleted_at IS NOT NULL` dan `withoutTrashed()` menambahkan
+  `deleted_at IS NULL`, dan keduanya tidak dilepas oleh pemanggilan
+  sesudahnya: jadi `onlyTrashed().withTrashed()` dan
+  `onlyTrashed().forceDelete()` hanya menjangkau baris yang sudah di-soft
+  delete, `withoutGlobalScopes().withoutTrashed()` hanya baris yang masih
+  aktif, dan `onlyTrashed().withoutTrashed()` tidak menjangkau baris apa
+  pun. Perbedaannya dengan Laravel: kondisi `onlyTrashed()` dan
+  `withoutTrashed()` berlaku untuk seluruh query apa pun urutan
+  pemanggilannya (Laravel menambahkannya di tempat dipanggil);
+  `forceDelete()` pada query tetap menerapkan global scope, yang dilewati
+  oleh `forceDelete` pada builder Laravel; `restore()` hanya menulis
+  baris yang sudah di-soft delete, sedangkan `restore` di Laravel
+  (`withTrashed` lalu update) menulis setiap baris yang cocok; dan kondisi
+  soft delete tidak punya nama scope, sehingga
+  `withoutGlobalScope('SoftDeletingScope')` tidak mengubah apa pun,
+  sedangkan `withoutGlobalScope(SoftDeletingScope::class)` di Laravel sama
+  dengan `withTrashed()`: panggil `withTrashed()`.
 - Observer (`observers:`) menerima `creating`, `created`, `updating`,
   `updated`, `saving`, `saved`, `deleting`, `deleted`, `restoring`,
   `restored`, dan event force-delete; mengembalikan `false` dari hook

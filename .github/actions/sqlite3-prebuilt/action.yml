@@ -1,0 +1,61 @@
+name: SQLite prebuilt library
+description: >-
+  Restores the SQLite library that package:sqlite3's build hook downloads,
+  runs the hook once (retrying a failed download once), and keeps the
+  library for later runs. Use it after `dart pub get`, before the first
+  step that runs Dart code of the workspace.
+
+# The hook of package:sqlite3 downloads a prebuilt library from the
+# package's GitHub release into the hooks' shared output directory
+# (.dart_tool/hooks_runner/shared/sqlite3/build/download-<hash>/; a pub
+# workspace has one .dart_tool, at its root, for every member). It does
+# not check the HTTP status, so a failed or cut download is hashed, refused
+# ("Hash of downloaded file ... expected ...") and fails the step
+# (simolus3/sqlite3.dart#435). A file already there is used when its
+# SHA-256 is the one the hook expects, and downloaded again otherwise: a
+# restored file is verified before use.
+runs:
+  using: composite
+  steps:
+    - name: Locked sqlite3 version
+      id: lock
+      shell: bash
+      run: |
+        version=$(awk '
+          { sub(/\r$/, "") }
+          /^  sqlite3:$/ { found = 1; next }
+          found && /^  [^ ]/ { exit }
+          found && /^    version:/ { gsub(/"/, "", $2); print $2; exit }
+        ' pubspec.lock)
+        test -n "$version" || { echo "::error::no sqlite3 in pubspec.lock"; exit 1; }
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+
+    - name: Restore the SQLite library
+      id: restore
+      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        path: .dart_tool/hooks_runner/shared/sqlite3/build/download-*
+        key: sqlite3-prebuilt-${{ runner.os }}-${{ runner.arch }}-${{ steps.lock.outputs.version }}
+
+    # A script inside packages/daravel, which depends on sqlite3, so that
+    # `dart run` runs its build hook (a script of the workspace root does
+    # not). Under .dart_tool: ignored by git, format and analyze.
+    - name: Run the sqlite3 build hook (one retry)
+      shell: bash
+      run: |
+        probe=packages/daravel/.dart_tool/sqlite3_hook_probe.dart
+        trap 'rm -f "$probe"' EXIT
+        echo 'void main() {}' > "$probe"
+        if dart run "$probe"; then
+          exit 0
+        fi
+        echo "::warning::The sqlite3 build hook failed (its download); retrying once."
+        sleep 10
+        dart run "$probe"
+
+    - name: Keep the SQLite library
+      if: steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        path: .dart_tool/hooks_runner/shared/sqlite3/build/download-*
+        key: sqlite3-prebuilt-${{ runner.os }}-${{ runner.arch }}-${{ steps.lock.outputs.version }}

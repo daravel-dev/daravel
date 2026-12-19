@@ -9,6 +9,7 @@ import 'dart:typed_data';
 
 import 'package:test/test.dart';
 
+import '../support/temp_directory.dart';
 import 'support/raw_ws_client.dart';
 import 'support/vm_heap.dart';
 
@@ -30,7 +31,11 @@ import 'support/vm_heap.dart';
 /// Heavy: it runs alone (`dart test --tags memory --run-skipped
 /// --concurrency=1`), see dart_test.yaml.
 void main() {
-  late Process server;
+  // Null until setUpAll created them, so tearDownAll can tell what exists
+  // when setUpAll failed half way.
+  Directory? scratch;
+  Process? server;
+  late String serverDill;
   late int port;
   final logs = <String>[];
 
@@ -44,13 +49,14 @@ void main() {
         .path;
   }
 
-  /// The server, with its VM service open (port 0, on loopback) for its
-  /// heap only: this test asks for it; the server does not open it itself.
+  /// A server from the kernel snapshot setUpAll compiled, with its VM
+  /// service open (port 0, on loopback) for its heap only: this test asks
+  /// for it; the server does not open it itself.
   Future<(Process, int, VmHeap)> startServer({List<String>? into}) async {
     final process = await Process.start(Platform.resolvedExecutable, [
       '--enable-vm-service=0',
       '--disable-service-auth-codes',
-      await serverScript(),
+      serverDill,
     ]);
     final ready = Completer<int>();
     final service = Completer<String>();
@@ -68,28 +74,73 @@ void main() {
           }
         });
     process.stderr.drain<void>().ignore();
-    final serverPort = await ready.future.timeout(const Duration(seconds: 60));
-    // No heap, no test: failing here says why, rather than a fence on
-    // resident memory that cannot tell data from the allocator's pages.
+    final int serverPort;
     final String address;
     try {
-      address = await service.future.timeout(const Duration(seconds: 10));
-    } on TimeoutException {
+      serverPort = await ready.future.timeout(const Duration(seconds: 60));
+      // No heap, no test: failing here says why, rather than a fence on
+      // resident memory that cannot tell data from the allocator's pages.
+      address = await service.future.timeout(
+        const Duration(seconds: 10),
+        onTimeout: () =>
+            throw StateError('The guard server printed no VM service address.'),
+      );
+    } on Object {
       process.kill();
-      throw StateError('The guard server printed no VM service address.');
+      await process.exitCode;
+      rethrow;
     }
     return (process, serverPort, await VmHeap.connect(address));
   }
 
   late VmHeap heap;
+  var heapOpen = false;
 
   setUpAll(() async {
-    (server, port, heap) = await startServer(into: logs);
+    // Compile guard_server.dart once to a kernel snapshot, so the server of
+    // its own in the empty-frames test does not pay a second ~30 s
+    // front-end compile on a 2-vCPU runner.
+    final dir = Directory.systemTemp.createTempSync('daravel_ws_guard_mem_');
+    scratch = dir;
+    serverDill = '${dir.path}${Platform.pathSeparator}guard_server.dill';
+    final compiled = await Process.run(Platform.resolvedExecutable, [
+      'compile',
+      'kernel',
+      await serverScript(),
+      '-o',
+      serverDill,
+    ]);
+    if (compiled.exitCode != 0) {
+      fail(
+        'failed to compile guard_server.dart (exit ${compiled.exitCode}): '
+        '${compiled.stderr}',
+      );
+    }
+    final (process, serverPort, serverHeap) = await startServer(into: logs);
+    server = process;
+    port = serverPort;
+    heap = serverHeap;
+    heapOpen = true;
   });
 
   tearDownAll(() async {
-    await heap.close();
-    server.kill();
+    // Whatever setUpAll got to, the directory it created goes, also when
+    // stopping the server throws.
+    try {
+      if (heapOpen) {
+        await heap.close();
+      }
+      final process = server;
+      if (process != null) {
+        process.kill();
+        await process.exitCode;
+      }
+    } finally {
+      final dir = scratch;
+      if (dir != null) {
+        await deleteTempDirectory(dir);
+      }
+    }
   });
 
   Future<String> get(String path, {int? on}) async {
@@ -598,9 +649,11 @@ void main() {
     final bytes = frames.takeBytes();
     // A server of its own, whose memory only this test moves.
     final (own, ownPort, ownHeap) = await startServer();
+    // Gone before tearDownAll deletes the kernel file it runs from.
     addTearDown(() async {
       await ownHeap.close();
       own.kill();
+      await own.exitCode;
     });
     Future<int> resident() async => int.parse(await get('/rss', on: ownPort));
 
@@ -643,7 +696,7 @@ void main() {
       client.socket.destroy();
     }
     await expectReleased(on: ownPort);
-  });
+  }, timeout: const Timeout(Duration(minutes: 2)));
 }
 
 /// What one connection's guard may hold for a handler that does not read:

@@ -1,4 +1,4 @@
-import 'helpers.dart' show dataGet;
+import 'data_path.dart';
 
 /// Laravel-collection style helpers on any `Iterable` (BLUEPRINT_V2 §7.12).
 /// They complement `package:collection` rather than replace it, and work
@@ -15,9 +15,10 @@ import 'helpers.dart' show dataGet;
 extension DaravelIterable<T> on Iterable<T> {
   /// Values at [path] (dot notation) of maps, lists or models
   /// (`$collection->pluck('user.name')`).
-  List<Object?> pluck(String path) => [
-    for (final item in this) dataGet(item, path),
-  ];
+  List<Object?> pluck(String path) {
+    late final segments = path.isEmpty ? const <String>[] : path.split('.');
+    return [for (final item in this) readDataPath(item, segments)];
+  }
 
   /// Maps each item by [key]; later items win on duplicate keys.
   Map<K, T> keyBy<K>(K Function(T item) key) => {

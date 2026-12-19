@@ -17,6 +17,7 @@ import 'guide_pages/flutter_client.g.dart';
 import 'guide_pages/getting_started.g.dart';
 import 'guide_pages/google.g.dart';
 import 'guide_pages/helpers.g.dart';
+import 'guide_pages/horizon.g.dart';
 import 'guide_pages/http_client.g.dart';
 import 'guide_pages/id_activitylog.g.dart';
 import 'guide_pages/id_architecture.g.dart';
@@ -34,6 +35,7 @@ import 'guide_pages/id_flutter_client.g.dart';
 import 'guide_pages/id_getting_started.g.dart';
 import 'guide_pages/id_google.g.dart';
 import 'guide_pages/id_helpers.g.dart';
+import 'guide_pages/id_horizon.g.dart';
 import 'guide_pages/id_http_client.g.dart';
 import 'guide_pages/id_index.g.dart';
 import 'guide_pages/id_laravel_coexistence.g.dart';
@@ -41,6 +43,7 @@ import 'guide_pages/id_livekit.g.dart';
 import 'guide_pages/id_localization.g.dart';
 import 'guide_pages/id_log_viewer.g.dart';
 import 'guide_pages/id_mail.g.dart';
+import 'guide_pages/id_mcp.g.dart';
 import 'guide_pages/id_medialibrary.g.dart';
 import 'guide_pages/id_migrating_from_laravel.g.dart';
 import 'guide_pages/id_operations.g.dart';
@@ -61,6 +64,7 @@ import 'guide_pages/id_sessions.g.dart';
 import 'guide_pages/id_sqlite_replication.g.dart';
 import 'guide_pages/id_teobiefy.g.dart';
 import 'guide_pages/id_testing.g.dart';
+import 'guide_pages/id_upgrading.g.dart';
 import 'guide_pages/id_validation.g.dart';
 import 'guide_pages/index.g.dart';
 import 'guide_pages/laravel_coexistence.g.dart';
@@ -68,6 +72,7 @@ import 'guide_pages/livekit.g.dart';
 import 'guide_pages/localization.g.dart';
 import 'guide_pages/log_viewer.g.dart';
 import 'guide_pages/mail.g.dart';
+import 'guide_pages/mcp.g.dart';
 import 'guide_pages/medialibrary.g.dart';
 import 'guide_pages/migrating_from_laravel.g.dart';
 import 'guide_pages/operations.g.dart';
@@ -89,6 +94,7 @@ import 'guide_pages/sessions.g.dart';
 import 'guide_pages/sqlite_replication.g.dart';
 import 'guide_pages/teobiefy.g.dart';
 import 'guide_pages/testing.g.dart';
+import 'guide_pages/upgrading.g.dart';
 import 'guide_pages/validation.g.dart';
 
 /// The guide pages (Indonesian ones under `id/`), searched by `mcp:serve`.
@@ -109,6 +115,7 @@ const Map<String, String> guidePages = {
   'getting-started.md': pageGettingStarted,
   'google.md': pageGoogle,
   'helpers.md': pageHelpers,
+  'horizon.md': pageHorizon,
   'http-client.md': pageHttpClient,
   'id/activitylog.md': pageIdActivitylog,
   'id/architecture.md': pageIdArchitecture,
@@ -126,6 +133,7 @@ const Map<String, String> guidePages = {
   'id/getting-started.md': pageIdGettingStarted,
   'id/google.md': pageIdGoogle,
   'id/helpers.md': pageIdHelpers,
+  'id/horizon.md': pageIdHorizon,
   'id/http-client.md': pageIdHttpClient,
   'id/index.md': pageIdIndex,
   'id/laravel-coexistence.md': pageIdLaravelCoexistence,
@@ -133,6 +141,7 @@ const Map<String, String> guidePages = {
   'id/localization.md': pageIdLocalization,
   'id/log-viewer.md': pageIdLogViewer,
   'id/mail.md': pageIdMail,
+  'id/mcp.md': pageIdMcp,
   'id/medialibrary.md': pageIdMedialibrary,
   'id/migrating-from-laravel.md': pageIdMigratingFromLaravel,
   'id/operations.md': pageIdOperations,
@@ -153,6 +162,7 @@ const Map<String, String> guidePages = {
   'id/sqlite-replication.md': pageIdSqliteReplication,
   'id/teobiefy.md': pageIdTeobiefy,
   'id/testing.md': pageIdTesting,
+  'id/upgrading.md': pageIdUpgrading,
   'id/validation.md': pageIdValidation,
   'index.md': pageIndex,
   'laravel-coexistence.md': pageLaravelCoexistence,
@@ -160,6 +170,7 @@ const Map<String, String> guidePages = {
   'localization.md': pageLocalization,
   'log-viewer.md': pageLogViewer,
   'mail.md': pageMail,
+  'mcp.md': pageMcp,
   'medialibrary.md': pageMedialibrary,
   'migrating-from-laravel.md': pageMigratingFromLaravel,
   'operations.md': pageOperations,
@@ -181,5 +192,6 @@ const Map<String, String> guidePages = {
   'sqlite-replication.md': pageSqliteReplication,
   'teobiefy.md': pageTeobiefy,
   'testing.md': pageTesting,
+  'upgrading.md': pageUpgrading,
   'validation.md': pageValidation,
 };

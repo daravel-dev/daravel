@@ -506,7 +506,12 @@ final class DatabaseManager {
         if (watched) {
           begun = true;
           _notifyTransaction(
-            DbTransactionBeginning(connectionName, 1, poolWait: probe.waited),
+            DbTransactionBeginning(
+              connectionName,
+              1,
+              poolWait: probe.waited,
+              poolWaitMeasured: probe.measured,
+            ),
           );
           watch.start();
         }
@@ -851,6 +856,62 @@ final class DatabaseManager {
         };
   }
 
+  /// Whether [error], thrown by a query on [connection], is the database
+  /// refusing the text of a bound value as the type of the column it is
+  /// compared with (PostgreSQL's [PostgresDriver.refusedValueCodes], or a
+  /// driver's [RefusedValueErrors]). Narrower than [isDataException]: an
+  /// error the query's own expressions raise on a row is none.
+  /// `cursorPaginate()` reads a cursor refused this way as no cursor.
+  Future<bool> isRefusedValue(Object error, {String? connection}) async {
+    final cause = error is QueryException ? error.previous : error;
+    return PostgresDriver.isRefusedValue(cause) ||
+        switch (await this.connection(connection)) {
+          final RefusedValueErrors errors => errors.isRefusedValue(cause),
+          _ => false,
+        };
+  }
+
+  /// Logs, as a warning, that `cursorPaginate()` answered the first page
+  /// because the database refused a value of the cursor ([error] is that
+  /// statement's failure, on [connection]), so the failure leaves a trace
+  /// although no exception reaches the application.
+  ///
+  /// The record names the connection, the database's code of the error
+  /// (PostgreSQL's SQLSTATE, or a driver's [RefusedValueErrors.errorCode])
+  /// and the ordered [columns] of the query. It holds nothing the client
+  /// sent and does not grow with it: not the database's message, which
+  /// quotes the refused value, not the statement, its bindings or the
+  /// cursor. The code and the columns are cut at a fixed length.
+  Future<void> reportRefusedCursorValue(
+    QueryException error, {
+    required List<String> columns,
+    String? connection,
+  }) async {
+    final logger = _logger;
+    if (logger == null) {
+      return;
+    }
+    final cause = error.previous;
+    final code =
+        PostgresDriver.errorCode(cause) ??
+        switch (await this.connection(connection)) {
+          final RefusedValueErrors errors => errors.errorCode(cause),
+          _ => null,
+        };
+    logger.warning(
+      'A cursor value the database refused; the first page was returned.',
+      {
+        'connection': error.connectionName,
+        'code': _cut(code ?? 'unknown', 32),
+        'columns': _cut(columns.join(', '), 256),
+      },
+    );
+  }
+
+  /// [text], or its first [length] characters and `...`.
+  static String _cut(String text, int length) =>
+      text.length <= length ? text : '${text.substring(0, length)}...';
+
   static bool _isRetryable(DatabaseDriver driver, Object error) {
     // A statement's error arrives wrapped; the driver knows its own.
     final cause = error is QueryException ? error.previous : error;
@@ -900,6 +961,16 @@ final class DatabaseManager {
 
   String? _refusal;
 
+  /// The drivers of a database server, built in or registered for these
+  /// names: a connection of one with the database `:memory:` is refused.
+  static const Set<String> _serverDrivers = {
+    'pgsql',
+    'postgres',
+    'postgresql',
+    'mysql',
+    'mariadb',
+  };
+
   /// Makes every later attempt to open a connection throw a [StateError]
   /// that says [reason] (`Application.bootForInspection`: tooling that
   /// boots the application to read its registrations must not connect).
@@ -914,6 +985,27 @@ final class DatabaseManager {
     final connection = config.connections[name];
     if (connection == null) {
       throw ConfigException('Database connection [$name] is not configured.');
+    }
+    // `:memory:` is SQLite's: on a server connection it is most likely
+    // testEnv's default left in place, and the server named in `.env`
+    // would be reached with its credentials before the name failed. It is
+    // refused everywhere (a production `.env`, `adopt`, an extra
+    // connection), and the message says the SQLite way back is for tests
+    // only. Refused here,
+    // before any driver (a registered one too, as package:daravel_mysql's)
+    // is made. Other drivers, an in-process one registered under its own
+    // name, may use `:memory:` as they like.
+    if (_serverDrivers.contains(connection.driver) &&
+        connection.database == ':memory:') {
+      throw ConfigException(
+        'Database connection ${_described(name)} has the database '
+        "`:memory:`, SQLite's in-memory name, which a ${connection.driver} "
+        'server does not serve, so it was refused before connecting. Give '
+        'it a real database (DB_DATABASE, and DB_HOST). In a test, where '
+        'testEnv() sets DB_DATABASE=:memory:, DB_URL=sqlite::memory: '
+        'instead runs every built-in connection on SQLite in memory, as '
+        'testEnv did before 1.29.',
+      );
     }
     final custom = _driverFactories[connection.driver];
     if (custom != null) {

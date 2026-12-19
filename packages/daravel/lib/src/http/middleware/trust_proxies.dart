@@ -82,6 +82,13 @@ final class Cidr {
 ///
 /// `X-Forwarded-For` is walked from the right: every trusted proxy is
 /// skipped and the first untrusted address is the client.
+///
+/// With `REQUEST_ID_TRUST_HEADER` set (`X-Request-Id`, say), a trusted
+/// peer's request id in that header becomes [Request.id]
+/// ([Request.applyForwardedId]): the `x-request-id` of
+/// `RequestIdMiddleware`, the `request_id` of the log context and of the
+/// access log. A value that is not 8 to 128 of `A-Za-z0-9._-`, or the
+/// header sent more than once, leaves the server's id.
 final class TrustProxiesMiddleware implements Middleware {
   /// Trusts the proxies at the given addresses or CIDR ranges, or every
   /// peer with [trustAll], for the forwarded [headers].
@@ -112,6 +119,7 @@ final class TrustProxiesMiddleware implements Middleware {
   Future<Response> handle(Request request, Next next) {
     if (isTrusted(request.remoteAddress)) {
       _apply(request);
+      request.applyForwardedId();
     }
     return next(request);
   }

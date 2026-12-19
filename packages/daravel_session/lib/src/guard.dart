@@ -105,8 +105,8 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
     await session.regenerate(destroy: true);
   }
 
-  /// Logs in the user the [credentials] identify. Failed attempts take the
-  /// same time for unknown and known accounts.
+  /// Logs in the user the [credentials] identify. A failed attempt takes
+  /// the time of a password check whatever the reason it failed.
   @override
   Future<bool> attempt(
     Map<String, Object?> credentials, {
@@ -115,7 +115,7 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
     final provider = this.provider!;
     final user = await provider.retrieveByCredentials(credentials);
     if (user == null) {
-      await equalizeLoginTiming(credentials);
+      await equalizeLoginTiming(credentials, provider: provider);
       return false;
     }
     if (!await provider.validateCredentials(user, credentials)) {

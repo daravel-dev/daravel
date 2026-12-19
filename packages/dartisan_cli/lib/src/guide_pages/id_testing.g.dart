@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/testing.md`.
-const String pageIdTesting = r'''<!-- source: testing.md sha256:2403fb92a6d6 -->
+const String pageIdTesting = r'''<!-- source: testing.md sha256:3b8fd876e560 -->
 # Testing
 
 `package:daravel_test` menjalankan aplikasi Anda tanpa membuka socket:
@@ -56,8 +56,14 @@ mem-boot-nya. `createApp` adalah fungsi di `bootstrap/app.dart`, bertipe
 `TestAppFactory`. Environment-nya `testEnv()`:
 
 - `APP_ENV=testing`
-- `DB_CONNECTION=sqlite`
-- `DB_URL=sqlite::memory:`, database baru untuk setiap aplikasi
+- `DB_CONNECTION=sqlite` dan `DB_DATABASE=:memory:`, database baru di
+  memori untuk setiap aplikasi
+- `DB_URL=` (kosong, jadi diabaikan): `DB_URL` di `.env` tidak sampai ke
+  test
+- `SESSION_DRIVER=array` (sejak 1.29), session di memori seperti
+  `phpunit.xml` Laravel, sehingga test route web tidak membutuhkan tabel
+  `sessions`; berikan `{'SESSION_DRIVER': 'database'}` untuk menguji tabel
+  itu sendiri
 
 Base path-nya direktori saat ini, yang oleh `dart test` diatur ke root
 package. Sebelum:
@@ -66,7 +72,7 @@ package. Sebelum:
 setUp(() async {
   app = createApp(
     basePath: Directory.current.path,
-    env: <String, String>{
+    env: {
       'APP_ENV': 'testing',
       'APP_NAME': 'Starter',
       'DB_CONNECTION': 'sqlite',
@@ -91,9 +97,28 @@ tearDown(() => app.shutdown());
 
 Nilai `env` diterapkan sesudah environment test, sehingga bisa
 menggantinya. Mematikan aplikasi tetap menjadi langkah test, di dekat
-tempat ia dijalankan. Dengan `refreshDatabase`, berikan `testEnv()`
-sendiri: `refreshDatabase(() => createApp(basePath: Directory.current.path,
-env: testEnv()))`.
+tempat ia dijalankan. `tearDown(() => app.shutdown())` tetap berupa
+closure: `app` baru diisi di `setUp`, dan tear-off `app.shutdown` akan
+membacanya saat `tearDown` dipanggil, sebelum `setUp` berjalan. Dengan
+`refreshDatabase`, berikan `testEnv()` sendiri: `refreshDatabase(() =>
+createApp(basePath: Directory.current.path, env: testEnv()))`.
+
+Sejak 1.29 pengaturan database ini sama dengan `phpunit.xml` Laravel, dan
+override database memilih koneksi seperti di `.env` (hingga 1.28,
+`DB_URL=sqlite::memory:` mengubah setiap koneksi bawaan, juga yang
+bernama `mysql`, menjadi SQLite di memori):
+
+| `env` | Test berjalan di |
+|---|---|
+| tanpa override database | SQLite di memori |
+| `{'DB_DATABASE': 'database/testing.sqlite'}` | file SQLite itu |
+| `{'DB_CONNECTION': 'mysql', 'DB_HOST': 'db.test', 'DB_DATABASE': 'app_test'}` | database MySQL itu (`pgsql`, `mariadb` sama) |
+| `{'DB_CONNECTION': 'mysql'}` saja | tidak ada: nama database-nya tetap `:memory:`, dan membuka koneksinya melempar `ConfigException` sebelum mencapai server yang disebut `.env` |
+| `{'DB_URL': '...'}` | URL itu, diterapkan ke setiap koneksi bawaan seperti di `.env`; `{'DB_URL': 'sqlite::memory:'}` adalah perilaku 1.28 |
+
+Nilai `DB_*` lain yang dibaca koneksi server (`DB_PORT`, `DB_USERNAME`,
+`DB_PASSWORD`) diambil dari `.env`, `.env.testing` atau environment proses
+kecuali `env` memberikannya.
 
 ## Route web: cookie, session, dan CSRF
 
@@ -171,7 +196,7 @@ DARAVEL_TEST_TRANSPORT=socket dart test      # setiap TestClient di suite
 ```
 
 ```dart
-final client = TestClient(app, transport: TestTransport.socket);  // satu client
+final client = TestClient(app, transport: .socket); // satu client
 ```
 
 Aplikasi melihat request yang sama dengan cara mana pun (host `localhost`,
@@ -226,11 +251,28 @@ sebagai matcher, sehingga aplikasi bisa membuktikan bahwa aplikasinya masih
 ```dart
 import 'package:daravel_test/conformance.dart';
 
-expect(response.json, isLaravelValidationError({'email': ['The email field is required.']}));
+expect(
+  response.json,
+  isLaravelValidationError({
+    'email': ['The email field is required.'],
+  }),
+);
 expect(response.json, isLaravelErrorBody(LaravelContract.unauthenticated));
 expect(token, matches(LaravelContract.sanctumPlainTextToken));
 expect(body, isLaravelLengthAwarePaginator());
 ```
+
+`isLaravelLengthAwarePaginator()` memeriksa body `paginate()` sebagaimana
+`COMPAT_LARAVEL_VERSION` aplikasi menuliskannya: Laravel 12 dan 13 memberi
+setiap tautan kecuali pemisah `...` sebuah `page`, Laravel 8 sampai 11
+tidak. Di luar aplikasi, matcher ini memeriksa bentuk Laravel 12. Berikan
+versinya untuk memeriksa versi lain:
+`isLaravelLengthAwarePaginator(laravelCompat: 10)`. Matcher ini juga
+memeriksa `from`, `to`, dan `last_page`, URL halaman pertama, terakhir,
+sebelumnya, dan berikutnya, tautan halaman yang berbeda-beda, dan tautan
+mana yang `active`. Matcher ini mengharapkan jendela bawaan Laravel, tiga
+halaman di setiap sisi halaman saat ini, sehingga paginator yang dibuat
+dengan `onEachSide` lain tidak cocok.
 
 Proyek baru menyertakan `test/conformance/` dan `dart_test.yaml`; jalankan
 dengan `dartisan test --conformance`.

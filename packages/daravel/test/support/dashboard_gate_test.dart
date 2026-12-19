@@ -144,6 +144,52 @@ void main() {
       );
     });
   });
+
+  group('htmxFullPageLoad (#670)', () {
+    test('null without HX-Request: true', () {
+      expect(DashboardGate.htmxFullPageLoad(Request.fake(path: '/d')), isNull);
+      expect(
+        DashboardGate.htmxFullPageLoad(
+          Request.fake(path: '/d', headers: const {'HX-Request': 'false'}),
+        ),
+        isNull,
+      );
+    });
+
+    test('for htmx: 204 with HX-Redirect to the same path and query, '
+        'no body', () async {
+      final response = DashboardGate.htmxFullPageLoad(
+        Request.fake(
+          path: '/horizon/failed?a=1&b=%20x',
+          headers: const {'HX-Request': 'true'},
+        ),
+      )!;
+      expect(response.status, 204);
+      expect(
+        response.headers.first('hx-redirect'),
+        '/horizon/failed?a=1&b=%20x',
+      );
+      expect(response.headers.first('cache-control'), 'no-store');
+      expect(await response.bodyText(), isEmpty);
+    });
+
+    test('a path with leading slashes stays on this origin', () {
+      // `Uri` reads a backslash in the path as a slash.
+      for (final path in [
+        '//elsewhere.example/pulse',
+        '/\\elsewhere.example/pulse',
+      ]) {
+        final response = DashboardGate.htmxFullPageLoad(
+          Request.fake(path: path, headers: const {'HX-Request': 'true'}),
+        )!;
+        expect(
+          response.headers.first('hx-redirect'),
+          '/elsewhere.example/pulse',
+          reason: path,
+        );
+      }
+    });
+  });
 }
 
 final class _Passthrough implements Middleware {

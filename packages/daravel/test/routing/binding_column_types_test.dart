@@ -470,7 +470,7 @@ void main() {
           'changed', () async {
         final reads = <String>[];
         bool schemaRead(String sql) =>
-            sql.contains('table_info') ||
+            sql.contains('table_xinfo') ||
             sql.contains('information_schema') ||
             sql.contains('pg_attribute');
         await app.run(() async {

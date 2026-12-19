@@ -28,7 +28,7 @@ void main() {
         .assertCreated()
         .assertJsonPath('user.email', payload['email'])
         .assertJsonPath('token_type', 'Bearer');
-    return (response.json as Map<String, Object?>)['token'] as String;
+    return response.jsonMap['token'] as String;
   }
 
   test('register → me → logout → 401', () async {
@@ -63,14 +63,14 @@ void main() {
         'device_name': 'phone',
       },
     )).assertOk().assertJsonPath('user.name', 'Ana');
-    final token = (login.json as Map<String, Object?>)['token'] as String;
+    final token = login.jsonMap['token'] as String;
     (await client.withToken(token).get('/api/auth/me')).assertOk();
     await app.run(() async {
       final stored = await DB
           .table('users')
           .where('email', 'ana@example.com')
           .first();
-      // bcrypt by default (ADR-024), so a Laravel app can verify it.
+      // bcrypt by default, as Laravel, so a Laravel app can verify it.
       expect(
         Hash.info(stored!['password']! as String).driver,
         HashDriver.bcrypt,
@@ -100,6 +100,53 @@ void main() {
       json: {'email': 'bo@example.com', 'password': 'wrong'},
     )).assertUnprocessable();
   });
+
+  test('the login throttle ignores the case and the spaces of the email '
+      '(one allowance per address)', () async {
+    for (final email in [
+      'ana@example.com',
+      'Ana@Example.com',
+      ' ANA@EXAMPLE.COM ',
+      'ana@EXAMPLE.com',
+      'aNa@example.com',
+    ]) {
+      (await client.post(
+        '/api/auth/login',
+        json: {'email': email, 'password': 'wrong'},
+      )).assertUnprocessable();
+    }
+    (await client.post(
+      '/api/auth/login',
+      json: {'email': 'ANA@example.COM', 'password': 'wrong'},
+    )).assertStatus(429);
+  });
+
+  test(
+    'an email that is not a string shares one allowance per address',
+    () async {
+      for (var i = 0; i < 5; i++) {
+        (await client.post(
+          '/api/auth/login',
+          json: {
+            'email': {'n': i},
+            'password': 'wrong',
+          },
+        )).assertUnprocessable();
+      }
+      (await client.post(
+        '/api/auth/login',
+        json: {
+          'email': ['x' * 1000],
+          'password': 'wrong',
+        },
+      )).assertStatus(429);
+      // An email (a string) has its own allowance.
+      (await client.post(
+        '/api/auth/login',
+        json: {'email': 'ana@example.com', 'password': 'wrong'},
+      )).assertUnprocessable();
+    },
+  );
 
   test('policies: users may only update their own profile', () async {
     final anaToken = await register();

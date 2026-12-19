@@ -3,6 +3,16 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+final class _User extends Model {
+  static final _definition = ModelDefinition<_User>(
+    table: 'users',
+    factory: _User.new,
+  );
+
+  @override
+  ModelDefinition<_User> get modelDefinition => _definition;
+}
+
 void main() {
   group('Str (Laravel semantics)', () {
     test('case conversion', () {
@@ -256,6 +266,42 @@ void main() {
       final groups = rows.groupBy((r) => r['role']);
       expect(groups.keys, ['admin', 'editor']);
       expect(groups['admin']!.pluck('id'), [1, 3]);
+    });
+
+    test('pluck preserves missing rows, list indices and empty paths', () {
+      final user = _User()..forceFill({'name': 'Ana'});
+      final items = <Object?>[
+        {
+          'users': [user],
+        },
+        {'users': <Object?>[]},
+        null,
+        {
+          'users': [
+            {'name': 'Bo'},
+          ],
+        },
+      ];
+      expect(items.pluck('users.0.name'), ['Ana', null, null, 'Bo']);
+      expect(items.pluck(''), items);
+      expect(items.pluck('users.-1'), everyElement(isNull));
+      expect(<Object?>[].pluck('users.0.name'), isEmpty);
+    });
+
+    test('dataGet distinguishes missing keys and stored nulls', () {
+      final item = {
+        'user': {'name': null},
+      };
+      expect(dataGet(item, 'user.name', 'fallback'), isNull);
+      expect(dataGet(item, 'user.email', 'fallback'), 'fallback');
+      expect(dataGet(item, 'user.name.first', 'fallback'), 'fallback');
+      expect(dataGet(null, '', 'fallback'), 'fallback');
+      expect(
+        dataGet({
+          '': {'': 3},
+        }, '.'),
+        3,
+      );
     });
 
     test('chunk, unique, sums and sorting', () {

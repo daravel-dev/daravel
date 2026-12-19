@@ -35,6 +35,34 @@ final class Media extends Model {
   static Future<Media?> findByUuid(String uuid) =>
       query().where('uuid', uuid).first();
 
+  /// Numbers the media [ids] in their order from [startOrder] (Spatie's
+  /// `setNewOrder()`): the first gets [startOrder], the next one more, and
+  /// so on. An id with no row takes no number. Each is saved as a model:
+  /// one whose order changes gets a new `updated_at`, one already at its
+  /// number is not written.
+  ///
+  /// ```dart
+  /// await Media.setNewOrder([3, 1, 2]);
+  /// ```
+  static Future<void> setNewOrder(List<int> ids, [int startOrder = 1]) async {
+    if (ids.isEmpty) {
+      return;
+    }
+    final rows = {
+      for (final media in await query().whereIn('id', ids).get())
+        media.id: media,
+    };
+    var order = startOrder;
+    for (final id in ids) {
+      final media = rows[id];
+      if (media == null) {
+        continue;
+      }
+      media.setAttr('order_column', order++);
+      await media.save();
+    }
+  }
+
   /// The row id.
   int get id => getAttr<num>('id').toInt();
 
@@ -176,6 +204,45 @@ final class Media extends Model {
     return MediaLibrary.config.versionUrls && updated != null
         ? '$url?v=${updated.millisecondsSinceEpoch ~/ 1000}'
         : url;
+  }
+
+  /// A URL of the file or of [conversion] that works until [expiration]
+  /// (Spatie's `getTemporaryUrl()`), from the disk's
+  /// [TemporaryUrlDisk.temporaryUrl]: the conversions disk for a
+  /// conversion. Without [expiration], it works for
+  /// `MEDIA_TEMPORARY_URL_DEFAULT_LIFETIME` (5 minutes) from [Clock.now].
+  /// [responseContentType] and [responseContentDisposition] are Spatie's
+  /// `$options` an S3 disk takes (`ResponseContentType`,
+  /// `ResponseContentDisposition`). A disk without temporary URLs, such as
+  /// the local disks, throws a [StorageException].
+  ///
+  /// ```dart
+  /// final link = media.temporaryUrl(
+  ///   expiration: Clock.now().add(const Duration(minutes: 30)),
+  ///   responseContentDisposition: 'attachment; filename="${media.fileName}"',
+  /// );
+  /// ```
+  String temporaryUrl({
+    DateTime? expiration,
+    String conversion = '',
+    String? responseContentType,
+    String? responseContentDisposition,
+  }) {
+    final diskName = conversion.isEmpty ? disk : conversionsDisk;
+    final target = Storage.disk(diskName);
+    if (target is! TemporaryUrlDisk) {
+      throw StorageException(
+        'Disk [$diskName] does not support temporary URLs.',
+      );
+    }
+    return target.temporaryUrl(
+      path(conversion),
+      expiration:
+          expiration ??
+          Clock.now().add(MediaLibrary.config.temporaryUrlDefaultLifetime),
+      responseContentType: responseContentType,
+      responseContentDisposition: responseContentDisposition,
+    );
   }
 
   /// The URL of the first generated conversion of [conversions], else of

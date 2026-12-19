@@ -19,7 +19,10 @@ several lines, and `${NAME}` references. A bare `$NAME` stays as written, so
 a password such as `p$ss` reads the same in Laravel and Daravel.
 
 `dartisan key:generate` writes a fresh `APP_KEY`. Without a `.env`,
-`APP_ENV` defaults to `production`.
+`APP_ENV` defaults to `production`. Under `APP_ENV=production` the server
+(`serve`, `bin/server`) does not start without an `APP_KEY`; commands that
+boot without serving, such as `migrate`, `db:seed` or `doctor`, still run
+and log a warning, and `key:generate` never boots the application.
 
 ## Encrypted environment files
 
@@ -35,13 +38,40 @@ Each module reads its variables into a typed section (`AppConfig`,
 debug mode in production, a malformed `APP_KEY` or an unknown
 `DB_CONNECTION` stop the application with a clear message.
 
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#config-read -->
 ```dart
-final app = Config.section<AppConfig>();      // typed
-final name = Config.get<String>('app.name');  // dot notation, like config()
+final app = Config.section<AppConfig>(); // typed
+final name = Config.get<String>('app.name'); // dot notation, like config()
+final key = Config.get<String>('app.key'); // APP_KEY, as config('app.key')
 ```
+<!-- /include -->
+
+`app.key` and `app.previous_keys` are `APP_KEY` and `APP_PREVIOUS_KEYS`,
+as in Laravel's `config/app.php`; typed, they are `AppConfig.appKey` and
+`AppConfig.previousKeys` (`AppConfig.key` is the section's name, `app`, as
+for every section). `AppConfig.toString()` shows neither key, but
+`Config.get('app')` and `AppConfig.toMap()` hold both as they are, as
+`config('app')` does: do not log, return or serialise them. Log redaction
+(`LOG_REDACT`) goes by the name of a field, not its path, so it does not
+catch `key` there. An unset `APP_KEY` reads as an empty string: code that
+signs with it should refuse an empty key.
+
+`Config.get` returns the fallback for a key no section defines, as
+`config()` does. Since that hides a setting nothing reads (an
+`app.demo_password` with no `DEMO_PASSWORD` behind it), the application
+logs one warning per such key, dotted or not, the first time each isolate
+reads it:
+`Config: [app.demo_password] is defined by no configuration section`. A
+key that a section defines, or that was given a value with
+`ConfigRepository.set`, is never reported, even when its value is `null`,
+and neither is `Config.has`. At most 256 missing keys are tracked; the
+warning for the first undefined key after that says so, and no other
+follows. Read an environment variable of your own with
+`env('DEMO_PASSWORD')`, or give it a section as below.
 
 Your own settings get a section too:
 
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#config-section -->
 ```dart
 final class BillingConfig implements ConfigSection {
   BillingConfig(this.currency, this.trialDays);
@@ -58,12 +88,22 @@ final class BillingConfig implements ConfigSection {
   String get key => 'billing';
 
   @override
-  Map<String, Object?> toMap() => {'currency': currency, 'trial_days': trialDays};
+  Map<String, Object?> toMap() => {
+    'currency': currency,
+    'trial_days': trialDays,
+  };
 }
-
-// bootstrap/app.dart
-Application.configure(basePath: '.').withConfig(BillingConfig.fromEnv);
 ```
+<!-- /include -->
+
+Register it in `bootstrap/app.dart`, and read it with
+`Config.section<BillingConfig>()`:
+
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#config-register -->
+```dart
+.withConfig(BillingConfig.fromEnv)
+```
+<!-- /include -->
 
 `Env` has typed readers: `string`, `integer`, `boolean`, `duration`
 (`30s`, `5m`, `500ms`), `list`, `url` and `enumValue`. Configuration is
@@ -74,11 +114,16 @@ frozen after boot.
 | Variable | Default | Purpose |
 | :-- | :-- | :-- |
 | `APP_ENV`, `APP_DEBUG` | `production`, `false` | Environment and debug output |
-| `APP_KEY`, `APP_PREVIOUS_KEYS` | none | Encryption, signed URLs, tokens; key rotation |
+| `APP_KEY`, `APP_PREVIOUS_KEYS` | none | `APP_KEY` encrypts (`Crypt`, cookies) and signs (signed URLs, HS256 JWTs without `JWT_SECRET`); after a rotation, the keys of `APP_PREVIOUS_KEYS` (comma separated) still decrypt cookies and `Crypt` payloads and verify signed URLs and `daravel_medialibrary` upload tokens, and never encrypt or sign. JWTs read `JWT_PREVIOUS_SECRETS` instead |
 | `APP_CIPHER` | `AES-256-CBC` | `Crypt` cipher (as Laravel) |
+| `SIGNED_URL_DECODED_KEY` | `false` | `true` signs new URLs with the decoded key, as 1.28 and earlier did ([Routing](routing.md#signed-urls)) |
+| `JWT_SECRET`, `JWT_PREVIOUS_SECRETS` | `APP_KEY`, none | The HS256 secret of JWT guards (at least 32 bytes, at least 16 of them left once trailing zero bytes are removed), and the secrets of before a rotation of it or of `APP_KEY` (comma separated), which verify and never sign ([Authentication](auth.md#rotating-the-hs256-secret)) |
 | `APP_HOST`, `APP_PORT`, `PORT` | `127.0.0.1`, `8000` | Server address; `PORT` for container platforms |
 | `APP_ISOLATES` | `1` | HTTP worker isolates ([Operations](operations.md#isolates)) |
 | `APP_PROCESSES` | `1` | Server processes on consecutive ports behind a proxy ([Deployment](deployment.md#several-processes)); needs shared stores or `APP_PROCESSES_ALLOW_UNSHARED_STATE` |
+| `APP_MAINTENANCE_DRIVER`, `APP_MAINTENANCE_STORE` | `file`, `CACHE_STORE` | Where `dartisan down` keeps maintenance mode: `file` (`storage/framework/down`) or `cache`, the `APP_MAINTENANCE_STORE` cache store that several servers share ([Deployment](deployment.md#several-servers)); unset or empty, the store is `CACHE_STORE` (Laravel's skeleton falls back to `database`). Another driver, or an unknown store with `cache`, fails the boot |
+| `APP_CLUSTERED` | unset | Several instances of the app serve together (replicas behind a load balancer). `true`: the server does not start while `CACHE_STORE`, `CACHE_LIMITER` or `QUEUE_UNIQUE_LOCK_STORE` is `memory`, `array`, `process` or `file`; unset: a production server with such a store logs one warning; `false`: no check (a Daravel addition; [Deployment](deployment.md#several-replicas)) |
+| `APP_PROCESSES_ALLOW_UNSHARED_STATE` | `false` | `true` accepts state of their own in every process or instance, under `APP_PROCESSES` and `APP_CLUSTERED`, and silences the warning |
 | `SESSION_DRIVER`, `SESSION_LIFETIME`, `SESSION_COOKIE` | `file`, `120`, `<app>_session` | Sessions, encrypted cookies and CSRF, with `daravel_session` ([Sessions](sessions.md)) |
 | `COMPAT_LARAVEL_VERSION` | `12` | The Laravel major (8 to 13) whose error and validation bodies the app answers with ([Laravel coexistence](laravel-coexistence.md#older-laravel-versions)) |
 | `DB_CONNECTION`, `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD` | `sqlite` | `sqlite`, `pgsql`, `mysql` or `mariadb` (a path in `DB_HOST` is a PostgreSQL Unix socket) |
@@ -93,12 +138,13 @@ frozen after boot.
 | `REVERB_SCALING_DRIVER` | `database` | What the servers share through: `database`, or `redis` with [daravel_redis](redis.md) |
 | `REVERB_SCALING_POLL`, `REVERB_SERVER_ID` | `100ms`, host and process id | How often servers read each other's events without `NOTIFY` (PostgreSQL has it), and this server's name |
 | `REVERB_ENCRYPTION_MASTER_KEY_BASE64` | none | 32 bytes in base64 that `private-encrypted-` channels are encrypted with (`PUSHER_ENCRYPTION_MASTER_KEY_BASE64` with `pusher`) |
-| `DB_CHARSET`, `DB_COLLATION`, `DB_TIMEZONE` | `utf8mb4`, `utf8mb4_unicode_ci`, server | MySQL and MariaDB, as Laravel reads them |
+| `DB_CHARSET`, `DB_COLLATION`, `DB_TIMEZONE` | `utf8mb4`, `utf8mb4_unicode_ci`, `+00:00` | MySQL and MariaDB, as Laravel reads them. The session time zone is UTC since 1.28.0; set it for another zone, such as `SYSTEM` for the zone of the server's host (see [Database](database.md#session-time-zone)) |
 | `DB_STRICT`, `DB_SQL_MODES`, `DB_ISOLATION_LEVEL` | server's | MySQL and MariaDB session settings, as Laravel's `'strict'`, `'modes'` and `'isolation_level'` ([Database](database.md)) |
 | `DB_POOL_SIZE`, `DB_SSLMODE` | `10`, unset | Connection pool per isolate; TLS: `disable`, `require` (encrypted, not checked), `verify-full` ([Database](database.md#tls-to-the-database-server)) |
 | `DB_SSLROOTCERT` (MySQL also `MYSQL_ATTR_SSL_CA`) | | CA file that signed the database server certificate; on MySQL and MariaDB, given without `DB_SSLMODE` it means `verify-full` |
 | `DB_SEARCH_PATH` (or `DB_SCHEMA`) | server's | PostgreSQL schemas of every connection (`billing, hr, public`), Laravel's `'search_path'` |
 | `DB_CONNECT_TIMEOUT`, `DB_QUERY_TIMEOUT` | `10`, `30` | Seconds a PostgreSQL or MySQL connection may take to open, and a statement to run (`0` for none; a stuck statement would otherwise hold its pooled connection for ever) |
+| `DB_STATEMENT_CACHE_SIZE` | `32` | Prepared statements each MySQL or MariaDB pooled connection keeps; every connection of every process shares the server's `max_prepared_stmt_count` (16,382 by default) ([Database](database.md#prepared-statements-on-mysql-and-mariadb)) |
 | `DB_IDLE_TRANSACTION_TIMEOUT` | none | Seconds a PostgreSQL or MariaDB session may stay idle inside a transaction before the server ends it and rolls back (`0` for none; MySQL has no such setting) ([Database](database.md#transactions-left-open)) |
 | `CACHE_STORE`, `CACHE_PREFIX` | `memory` | Cache store (`memory`, `process`, `file`, `database`, `redis`; Laravel's `array` is `memory`) and key prefix |
 | `CACHE_PROCESS_MAX_ENTRIES` | `10000` | Entries the `process` store keeps for the whole server; the least recently used go first, so raise it when it holds many keys that must last until they expire (per-client counters), or keep those in `database` or Redis |
@@ -109,14 +155,16 @@ frozen after boot.
 | `QUEUE_UNIQUE_LOCK_STORE` | `database` or `redis` with that queue, else `process` | Cache store of unique-job locks; `queue:work` processes must reach it |
 | `QUEUE_SIGNAL_STORE` | `file` with the database queue, else the lock store | Cache store of `queue:restart` and `queue:pause` signals; `database` reaches workers on every machine |
 | `HASH_DRIVER`, `BCRYPT_ROUNDS` | `bcrypt`, `12` | Password hashing (as Laravel) |
-| `HASH_CONCURRENCY`, `HASH_QUEUE`, `HASH_QUEUE_TIMEOUT` | one per processor, `1024`, `30s` | Hashes run at once (in warm isolates), hashes waiting, and how long one waits before a `503` ([Hashing](auth.md#hashing)) |
+| `HASH_CONCURRENCY`, `HASH_QUEUE`, `HASH_QUEUE_TIMEOUT` | what the isolates the VM runs at a time leave, at most one per processor ([Deployment](deployment.md#isolates-that-run-at-the-same-time)), `1024`, `30s` | Hashes run at once (in warm isolates), hashes waiting, and how long one waits before a `503` ([Hashing](auth.md#hashing)) |
 | `LOG_LEVEL`, `LOG_STACK` | `debug` | Logging level and channels (`json` for production) |
 | `HTTP_ACCESS_LOG` | `true` | One `info` line per request (method, path, status, time); `false` when a proxy in front already logs requests. Console, JSON and daily file output never blocks a worker: past 8 MiB waiting, lines are dropped and counted (`log_lines_dropped_total`) |
+| `REQUEST_ID_TRUST_HEADER` | unset (off) | The header a trusted proxy sends its request id in (`X-Request-Id`), which then becomes the request's id: only from a peer `TrustProxiesMiddleware` trusts, only 8 to 128 of `A-Za-z0-9._-`, since 1.29.0 ([Operations](operations.md#request-ids-and-trace-context)) |
 | `SHUTDOWN_TIMEOUT`, `HTTP_REQUEST_TIMEOUT` | `30s`, `30s` | Graceful shutdown and handler timeouts |
 | `HTTP_IDLE_TIMEOUT` | `60s` | A keep-alive connection idle this long between requests is closed by the server. Within a request, a body the application does not read is not waited for: the server answers at once (after up to 1 s for a body of at most 256 KiB, to keep the connection) and closes the connection if the body has not arrived |
-| `HTTP_MAX_BODY` | `52428800` (50 MiB) | The body limit every request starts with (`413` above it; `0` for none). JSON and form bodies get a lower one of their own, below |
-| `HTTP_MAX_JSON_BODY` | `1048576` (1 MiB) | The largest JSON body (`application/json` and `+json`), since 1.28.0; never above `HTTP_MAX_BODY`. A route's `bodyLimit` or `BodyLimitsMiddleware` replaces it. `0` gives JSON no limit of its own (only `HTTP_MAX_BODY`), as before 1.28.0: one large body then makes a worker parse and validate all of it (see the release notes) |
+| `HTTP_MAX_BODY` | `52428800` (50 MiB) | The body limit every request starts with (`413` above it; `0` for none). JSON and form bodies get a lower one of their own, below. `BodyLimitsMiddleware` never exceeds it; a route's `bodyLimit` may |
+| `HTTP_MAX_JSON_BODY` | `1048576` (1 MiB) | The largest JSON body (`application/json` and `+json`), since 1.28.0; never above `HTTP_MAX_BODY`. `BodyLimitsMiddleware` replaces it with its own limit (also a larger one, but never above `HTTP_MAX_BODY`); a route's `bodyLimit` replaces them all and may be larger than `HTTP_MAX_BODY`. `0` gives JSON no limit of its own (only `HTTP_MAX_BODY`), as before 1.28.0: one large body then makes a worker parse and validate all of it (see the release notes) |
 | `HTTP_MAX_FORM_BODY` | `1048576` (1 MiB) | The same for `application/x-www-form-urlencoded` bodies |
+| `HTTP_MAX_INPUT_VARS` | `1000` | Maximum nonempty pairs in the query string and URL-encoded form, counted separately; excess input is refused with `400` when read. `0` for no limit; a negative value is an error at boot. Multipart uses `HTTP_MULTIPART_MAX_PARTS` instead |
 | `HTTP_JSON_MAX_DEPTH` | `512` | The depth of a JSON body, with the meaning of PHP's `json_decode` `$depth`, so a body reads as in Laravel: arrays and objects nested 511 deep are read, 512 or deeper give no input at all (validation runs on empty input, a `422` for `required`), not a `400`. Counted on the bytes before decoding; form and multipart bodies are not affected. A malformed JSON body is a `400` (`Malformed JSON body`), a deliberate difference: Laravel reads it as no input. `0` for none |
 | `HTTP_MAX_HEADER_BYTES` | `32768` (32 KiB) | The request line and headers together; above it `431 Request Header Fields Too Large` before routing, for a WebSocket handshake too (`0` for none). It bounds what the application parses, not what `dart:io` reads (up to 1 MiB) |
 | `HTTP_MAX_HEADER_LINE_BYTES` | `16384` (16 KiB) | One header, name and value; `431` above it (`0` for none). nginx's default is 8 KiB per line |
@@ -126,14 +174,15 @@ frozen after boot.
 | `HTTP_MULTIPART_MAX_FIELD_BYTES` | `1048576` (1 MiB) | One field's value; `413` above it. `0` for none |
 | `HTTP_MULTIPART_MAX_PART_HEADER_BYTES` | `16384` (16 KiB) | One part's header block, as busboy; `400` above it, before it is buffered. `0` for none |
 | `HTTP_MULTIPART_MAX_PART_HEADERS` | `100` | Header lines of one part; `400` above it. `0` for none |
-| `HTTP_MAX_QUEUE_DELAY`, `HTTP_MAX_IN_FLIGHT` | off (`200ms` in new projects), off | [Load shedding](deployment.md#load-shedding): `503` while a worker's event loop is this late, or above this many requests at once |
+| `HTTP_MAX_QUEUE_DELAY`, `HTTP_MAX_IN_FLIGHT` | `500ms` in production, off elsewhere (`0` or `off` turns it off), off | [Load shedding](deployment.md#load-shedding): `503` while a worker's event loop is this late or its queries keep waiting this long for a pooled database connection, or above this many requests at once |
+| `HTTP_MAX_CONCURRENCY` | `auto` | [Handler concurrency](deployment.md#handler-concurrency): the most requests whose handler one worker runs at once; the others wait their turn. `auto` lets each worker set it, and the limit it sets no longer counts a handler that was given 100 connections (its upper bound still does); a number fixes it, `0` or `off` turns it off |
 | `SERVER_EMBED_QUEUE`, `SERVER_EMBED_SCHEDULER` | `false` | Queue worker and scheduler in the server process |
 
 `dartisan doctor` checks the configuration and the database connection;
 `doctor --production` treats warnings as failures and requires
 `APP_ENV=production`, since the checks that only apply there would
 otherwise be skipped. Under `APP_ENV=production` a missing `APP_KEY` is an
-error, `HASH_VERIFY=false`, `BCRYPT_ROUNDS` below 10, `HTTP_MAX_BODY=0`, `HTTP_MAX_JSON_BODY=0` or `HTTP_MAX_FORM_BODY=0` (without `BodyLimitsMiddleware`) and `HTTP_JSON_MAX_DEPTH` at `0` or above 1 024 (a JSON body a few thousand levels deep can overflow the stack) are warnings, and a
+error (the server does not start without one), `HASH_VERIFY=false`, `BCRYPT_ROUNDS` below 10, `HTTP_MAX_BODY=0`, `HTTP_MAX_JSON_BODY=0` or `HTTP_MAX_FORM_BODY=0` (without `BodyLimitsMiddleware`) and `HTTP_JSON_MAX_DEPTH` at `0` or above 1 024 (a JSON body a few thousand levels deep can overflow the stack) are warnings, and a
 plain-`http` `APP_URL`, `HASH_DRIVER=pbkdf2` and secrets in a plain `.env`
 are notes. Tuning advice (one isolate on a machine with more cores,
 `LOG_LEVEL` below `warning`, a SQLite file shared by several isolates, the
