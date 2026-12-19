@@ -141,6 +141,11 @@ void main() {
 
   test('decrement passes its amount and extra on', () async {
     final model = await counter();
+    // An old updated_at, so the new one differs on a coarse clock too.
+    await model.withoutEvents(
+      () => model.update({'updated_at': DateTime.utc(2020, 1, 2, 3, 4, 5)}),
+    );
+    CounterObserver.events.clear();
     expect(await model.decrement('hits', 2, {'label': 'd'}), 1);
     expect(CounterObserver.events, [
       'updating:1:hits,label',
