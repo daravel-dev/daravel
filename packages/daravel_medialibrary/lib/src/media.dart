@@ -183,7 +183,9 @@ final class Media extends Model {
 
   /// The directory of this media on its disks (Spatie's
   /// `DefaultPathGenerator`): `<prefix>/<id>`.
-  String get directory {
+  String get directory => _directoryOf(id);
+
+  static String _directoryOf(Object? id) {
     final prefix = MediaLibrary.config.prefix;
     return prefix.isEmpty ? '$id' : '$prefix/$id';
   }
@@ -270,8 +272,10 @@ final class Media extends Model {
   };
 
   /// Deletes the file, its conversions and the row; the rows of other
-  /// media keep their files.
+  /// media keep their files. The directory is the one of the row the
+  /// media was read or last saved as ([Model.keyForSaveQuery]).
   Future<void> removeFiles() async {
+    final directory = _directoryOf(keyForSaveQuery);
     await Storage.disk(disk).deleteDirectory(directory);
     if (conversionsDisk != disk) {
       await Storage.disk(conversionsDisk).deleteDirectory(directory);

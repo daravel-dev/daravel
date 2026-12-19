@@ -30,6 +30,20 @@ final class Memo extends Model {
   ModelDefinition<Memo> get modelDefinition => Memo.definition;
 }
 
+/// Soft deletes without timestamps.
+final class Jot extends Model {
+  static final ModelDefinition<Jot> definition = ModelDefinition<Jot>(
+    table: 'jots',
+    factory: Jot.new,
+    guarded: [],
+    softDeletes: true,
+    timestamps: false,
+  );
+
+  @override
+  ModelDefinition<Jot> get modelDefinition => Jot.definition;
+}
+
 void main() {
   late DatabaseManager db;
   ModelQuery<Note> notes() => Note.definition.query(db: db);
@@ -50,12 +64,18 @@ void main() {
       await SchemaBuilder(await db.executor()).create(table, (t) {
         t.id();
         t.string('title').nullable();
+        t.integer('hits').defaultTo(0);
         t.timestamps();
         if (table == 'memos') {
           t.softDeletes();
         }
       });
     }
+    await SchemaBuilder(await db.executor()).create('jots', (t) {
+      t.id();
+      t.string('title').nullable();
+      t.softDeletes();
+    });
   });
 
   tearDown(() => db.closeAll());
@@ -134,18 +154,26 @@ void main() {
 
   test('a soft delete marks the row it was read as, writes only deleted_at '
       'and updated_at, and leaves the other changes unsaved', () async {
+    addTearDown(Clock.restore);
+    Clock.travelTo(DateTime.utc(2026, 1, 1, 8));
     final first = await memos().create({'title': 'first'});
     final other = await memos().create({'title': 'other'});
     final model = (await memos().find(first.key!))!;
 
     model.setAttr('id', other.key);
     model.setAttr('title', 'edited');
+    Clock.travelTo(DateTime.utc(2026, 1, 2, 9));
     expect(await model.delete(), isTrue);
 
     final trashed = (await row('memos', first.key!))!;
-    expect(trashed['deleted_at'], isNotNull);
+    expect('${trashed['deleted_at']}', contains('2026-01-02'));
+    expect('${trashed['updated_at']}', contains('2026-01-02'));
     expect(trashed['title'], 'first');
-    expect((await row('memos', other.key!))!['deleted_at'], isNull);
+    final untouched = (await row('memos', other.key!))!;
+    expect(untouched['deleted_at'], isNull);
+    expect('${untouched['updated_at']}', contains('2026-01-01'));
+    expect(model.original['updated_at'], model.attributes['updated_at']);
+    expect(model.original['deleted_at'], model.attributes['deleted_at']);
 
     // As Laravel's syncOriginalAttributes(['deleted_at', 'updated_at']).
     expect(model.isDirty('deleted_at'), isFalse);
@@ -166,19 +194,95 @@ void main() {
     expect(await row('memos', other.key!), isNotNull);
   });
 
-  test('refresh() and fresh() read the row it was read as', () async {
+  test(
+    'fresh() reads the row it was read as and leaves the model alone',
+    () async {
+      final first = await notes().create({'title': 'first'});
+      final other = await notes().create({'title': 'other'});
+      final model = (await notes().find(first.key!))!;
+
+      model.setAttr('id', other.key);
+      final copy = (await model.fresh())!;
+      expect(copy.key, first.key);
+      expect(copy.getAttr<String>('title'), 'first');
+      expect(model.key, other.key);
+      expect(model.isDirty('id'), isTrue);
+    },
+  );
+
+  test('refresh() reads the row it was read as', () async {
     final first = await notes().create({'title': 'first'});
     final other = await notes().create({'title': 'other'});
     final model = (await notes().find(first.key!))!;
 
     model.setAttr('id', other.key);
-    final copy = (await model.fresh())!;
-    expect(copy.key, first.key);
-    expect(copy.getAttr<String>('title'), 'first');
-
     await model.refresh();
     expect(model.key, first.key);
     expect(model.getAttr<String>('title'), 'first');
+    expect(model.isDirty(), isFalse);
+  });
+
+  test('restore() after a soft delete writes the changes left unsaved to '
+      'the row it was read as', () async {
+    final first = await memos().create({'title': 'first'});
+    final model = (await memos().find(first.key!))!;
+    final newKey = (first.key! as int) + 10;
+
+    model.setAttr('id', newKey);
+    model.setAttr('title', 'edited');
+    await model.delete();
+    expect(await model.restore(), isTrue);
+
+    expect(await row('memos', first.key!), isNull);
+    final restored = (await row('memos', newKey))!;
+    expect(restored['deleted_at'], isNull);
+    expect(restored['title'], 'edited');
+    expect(model.isDirty(), isFalse);
+  });
+
+  test('a null original key falls back to the current key', () async {
+    final first = await notes().create({'title': 'first'});
+    final model = notes().make({'id': null, 'title': 'draft'})..syncOriginal();
+    expect(model.original.containsKey('id'), isTrue);
+    model
+      ..setAttr('id', first.key)
+      ..setAttr('title', 'edited')
+      ..exists = true;
+    expect(await model.save(), isTrue);
+    expect((await row('notes', first.key!))!['title'], 'edited');
+  });
+
+  test(
+    'a soft delete without timestamps writes and marks deleted_at only',
+    () async {
+      final first = await Jot.definition.query(db: db).create({'title': 'a'});
+      final model = (await Jot.definition.query(db: db).find(first.key!))!;
+      model.setAttr('title', 'edited');
+      expect(await model.delete(), isTrue);
+
+      final trashed = (await row('jots', first.key!))!;
+      expect(trashed['deleted_at'], isNotNull);
+      expect(trashed['title'], 'a');
+      expect(model.isDirty('deleted_at'), isFalse);
+      expect(model.getDirty().keys, ['title']);
+      expect(model.original.containsKey('updated_at'), isFalse);
+    },
+  );
+
+  test('increment() refuses extra that writes the primary key', () async {
+    final first = await notes().create({'title': 'first'});
+    final model = (await notes().find(first.key!))!;
+    final newKey = (first.key! as int) + 10;
+
+    for (final name in ['id', ' ID ']) {
+      await expectLater(
+        model.increment('hits', 1, {name: newKey}),
+        throwsA(isA<ArgumentError>()),
+      );
+    }
+    expect(await row('notes', newKey), isNull);
+    final stored = (await row('notes', first.key!))!;
+    expect(stored['hits'], 0);
     expect(model.isDirty(), isFalse);
   });
 }

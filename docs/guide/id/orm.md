@@ -1,4 +1,4 @@
-<!-- source: orm.md sha256:e0125587c8e7 -->
+<!-- source: orm.md sha256:21de83148bab -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -541,7 +541,11 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   tidak pernah dipakai untuk memilih baris lain. Soft delete menulis
   `deleted_at` (dan `updated_at` bila timestamps aktif) dan hanya
   menandai kolom itu tersimpan, seperti di Laravel: perubahan lain yang
-  belum disimpan tetap dirty.
+  belum disimpan tetap dirty, dan `restore()`, yang menyimpan lewat
+  `save()`, menuliskannya saat itu. `model.keyForSaveQuery` adalah key
+  tersebut, untuk kode yang membersihkan data sesudah delete: paket
+  permission, media library, dan activity log memakainya untuk menyebut
+  barisnya.
 - Observer (`observers:`) menerima `creating`, `created`, `updating`,
   `updated`, `saving`, `saved`, `deleting`, `deleted`, `restoring`,
   `restored`, dan event force-delete; mengembalikan `false` dari hook
@@ -558,7 +562,8 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   kolomnya (`hits = hits + 1`), sehingga nilai yang diset observer
   `updating` untuk kolom itu bukan yang ditulis (berikan di `extra` untuk
   menulisnya), kolom `NULL` tetap `NULL`, dan nilai `extra` lainnya
-  (kecuali `updated_at`) tetap dirty sesudah penulisan. Increment atas primary key melempar error.
+  (kecuali `updated_at`) tetap dirty sesudah penulisan. Increment atas primary key, atau menulisnya lewat `extra`, melempar
+  error.
 
 ## Padanan Laravel
 

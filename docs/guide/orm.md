@@ -515,7 +515,11 @@ listed types, where Laravel reads the distinct types from the table.
   current one). A key changed on the model and not saved is written to
   that row by `save()`; it never picks another row. A soft delete writes
   `deleted_at` (and `updated_at` with timestamps) and marks only those
-  saved, as Laravel does: the model's other unsaved changes stay dirty.
+  saved, as Laravel does: the model's other unsaved changes stay dirty,
+  and `restore()`, which saves through `save()`, writes them then.
+  `model.keyForSaveQuery` is that key, for code that cleans up after a
+  delete: the permission, media library and activity log packages name
+  the row by it.
 - Observers (`observers:`) receive `creating`, `created`, `updating`,
   `updated`, `saving`, `saved`, `deleting`, `deleted`, `restoring`,
   `restored` and the force-delete events; returning `false` from a `*ing`
@@ -531,8 +535,8 @@ listed types, where Laravel reads the distinct types from the table.
   database raises the column itself (`hits = hits + 1`), so a value an
   `updating` observer sets for it is not what is written (give it in
   `extra` to write it), a `NULL` column stays `NULL`, and the other values
-  of `extra` (but `updated_at`) stay dirty after the write. Incrementing the primary key
-  throws.
+  of `extra` (but `updated_at`) stay dirty after the write. Incrementing the primary key,
+  or writing it through `extra`, throws.
 
 ## Laravel equivalents
 

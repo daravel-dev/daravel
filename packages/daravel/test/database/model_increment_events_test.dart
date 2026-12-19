@@ -244,18 +244,25 @@ void main() {
     expect((await stored(other))['hits'], 10);
   });
 
-  test('extra that names the key does not move the write either', () async {
-    final model = await counter();
-    final other = await counter(hits: 10);
-    // The row keeps its id: the key is a column of extra like any other,
-    // and the write to it fails on the other row's key.
-    await expectLater(
-      model.increment('hits', 1, {'id': other.key}),
-      throwsA(isA<UniqueConstraintViolationException>()),
-    );
-    expect((await db.table('counters').where('id', 1).first())!['hits'], 3);
-    expect((await stored(other))['hits'], 10);
-  });
+  test(
+    'extra that names the key is refused before anything is written',
+    () async {
+      final model = await counter();
+      final other = await counter(hits: 10);
+      // Laravel marks only the column saved: a key written through extra
+      // would leave the model naming a row that no longer has it (#837).
+      for (final name in ['id', 'ID', ' id ']) {
+        await expectLater(
+          model.increment('hits', 1, {name: other.key}),
+          throwsArgumentError,
+        );
+      }
+      expect(CounterObserver.events, isEmpty);
+      expect(model.isDirty(), isFalse);
+      expect((await db.table('counters').where('id', 1).first())!['hits'], 3);
+      expect((await stored(other))['hits'], 10);
+    },
+  );
 
   test('a failed write leaves the model as it was', () async {
     final model = await counter();
@@ -456,21 +463,21 @@ void main() {
     expect(model.getDirty().keys, ['id']);
   });
 
-  test('a key in extra is never taken as the saved key', () async {
+  test('a key an observer sets is never taken as the saved key', () async {
     final model = await counter();
     final other = await counter(hits: 10);
     CounterObserver.onUpdated = (m) => m.setAttr('id', other.key);
-    await model.increment('hits', 1, {'id': 1});
+    await model.increment('hits');
     CounterObserver.onUpdated = null;
     expect(model.original['id'], 1);
     await model.increment('hits');
     expect((await db.table('counters').where('id', 1).first())!['hits'], 5);
     expect((await stored(other))['hits'], 10);
 
-    // A row that is gone matches nothing, and the key extra gave is not
-    // adopted either.
+    // A row that is gone matches nothing, and the key the observer set is
+    // not adopted either.
     await db.table('counters').where('id', 1).delete();
-    expect(await model.increment('hits', 1, {'id': other.key}), 0);
+    expect(await model.increment('hits'), 0);
     expect(model.original['id'], 1);
     expect(await model.increment('hits'), 0);
     expect((await stored(other))['hits'], 10);

@@ -128,10 +128,12 @@ final class Role extends Model {
 
   @override
   Future<bool> delete() async {
+    // The row delete() removes, whatever key the model holds now.
+    final key = keyForSaveQuery;
     final deleted = await super.delete();
     // Without foreign keys (SQLite off), clear the pivots as cascades would.
-    await DB.table('role_has_permissions').where('role_id', id).delete();
-    await DB.table('model_has_roles').where('role_id', id).delete();
+    await DB.table('role_has_permissions').where('role_id', key).delete();
+    await DB.table('model_has_roles').where('role_id', key).delete();
     await PermissionRegistrar.current.forgetCachedPermissions();
     return deleted;
   }
@@ -215,9 +217,14 @@ final class Permission extends Model {
 
   @override
   Future<bool> delete() async {
+    // The row delete() removes, whatever key the model holds now.
+    final key = keyForSaveQuery;
     final deleted = await super.delete();
-    await DB.table('role_has_permissions').where('permission_id', id).delete();
-    await DB.table('model_has_permissions').where('permission_id', id).delete();
+    await DB.table('role_has_permissions').where('permission_id', key).delete();
+    await DB
+        .table('model_has_permissions')
+        .where('permission_id', key)
+        .delete();
     await PermissionRegistrar.current.forgetCachedPermissions();
     return deleted;
   }

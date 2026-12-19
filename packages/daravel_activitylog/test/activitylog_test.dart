@@ -403,6 +403,21 @@ void activitylogTests({String? databaseUrl}) {
     });
   });
 
+  test('a model whose key was changed and not saved is logged as the row '
+      'it deletes', () async {
+    final app = await migrated();
+    await app.run(() async {
+      final first = await Post.definition.query().create({'title': 'First'});
+      final second = await Post.definition.query().create({'title': 'Second'});
+      final firstKey = first.key;
+      first.setAttr('id', second.key);
+      await first.delete();
+      final deleted = (await activities()).last;
+      expect(deleted.event, 'deleted');
+      expect(deleted.getAttr<Object?>('subject_id'), firstKey);
+    });
+  });
+
   test('a rollback removes the activity with the change', () async {
     final app = await migrated();
     await app.run(() async {

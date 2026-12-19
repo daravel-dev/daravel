@@ -400,6 +400,40 @@ void main() {
     });
   });
 
+  test('a model or media whose key was changed and not saved deletes the '
+      'media and files of the row it deletes', () async {
+    final app = await migrated();
+    await app.run(() async {
+      final first = await Post.definition.query().create({'title': 'A'});
+      final second = await Post.definition.query().create({'title': 'B'});
+      final a = await first
+          .addMediaFromBytes(jpeg(20, 20), fileName: 'a.jpg')
+          .toMediaCollection();
+      final b = await second
+          .addMediaFromBytes(jpeg(20, 20), fileName: 'b.jpg')
+          .toMediaCollection();
+
+      first.setAttr('id', second.key);
+      await first.delete();
+      expect(await Media.query().where('id', a.id).first(), isNull);
+      expect(folder('${a.id}').existsSync(), isFalse);
+      expect(await Media.query().where('id', b.id).first(), isNotNull);
+      expect(folder('${b.id}').existsSync(), isTrue);
+
+      final third = await Post.definition.query().create({'title': 'C'});
+      final c = await third
+          .addMediaFromBytes(jpeg(20, 20), fileName: 'c.jpg')
+          .toMediaCollection();
+      final cId = c.id;
+      c.setAttr('id', b.id);
+      await c.delete();
+      expect(await Media.query().where('id', cId).first(), isNull);
+      expect(folder('$cId').existsSync(), isFalse);
+      expect(await Media.query().where('id', b.id).first(), isNotNull);
+      expect(folder('${b.id}').existsSync(), isTrue);
+    });
+  });
+
   test('media:regenerate and media:clean', () async {
     final app = await migrated();
     late Media media;

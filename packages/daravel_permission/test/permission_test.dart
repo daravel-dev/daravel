@@ -756,6 +756,75 @@ void permissionTests({String? databaseUrl}) {
     });
   });
 
+  test('a role or permission whose key was changed and not saved clears '
+      'the assignments of the row it deletes', () async {
+    final app = await migrated();
+    await app.run(() async {
+      final temp = await Role.create('temp');
+      final keep = await Role.create('keep');
+      await Permission.create('x');
+      final y = await Permission.create('y');
+      final z = await Permission.create('z');
+      await temp.givePermissionTo('x');
+      await keep.givePermissionTo(['x', 'y', 'z']);
+      final di = await user('Di');
+      await di.assignRole(temp);
+      await di.assignRole(keep);
+      await di.givePermissionTo('y');
+      await di.givePermissionTo('z');
+      final tempId = temp.id;
+      final yId = y.id;
+
+      temp.setAttr('id', keep.id);
+      await temp.delete();
+      expect(await DB.table('roles').where('id', tempId).first(), isNull);
+      expect(await di.getRoleNames(), ['keep']);
+      expect(
+        await DB
+            .table('role_has_permissions')
+            .where('role_id', keep.id)
+            .count(),
+        3,
+      );
+      expect(
+        await DB.table('role_has_permissions').where('role_id', tempId).count(),
+        0,
+      );
+
+      y.setAttr('id', z.id);
+      await y.delete();
+      expect(await DB.table('permissions').where('id', yId).first(), isNull);
+      expect(
+        await DB
+            .table('model_has_permissions')
+            .where('permission_id', z.id)
+            .count(),
+        1,
+      );
+      expect(
+        await DB
+            .table('model_has_permissions')
+            .where('permission_id', yId)
+            .count(),
+        0,
+      );
+      expect(
+        await DB
+            .table('role_has_permissions')
+            .where('permission_id', yId)
+            .count(),
+        0,
+      );
+      expect(
+        await DB
+            .table('role_has_permissions')
+            .where('permission_id', z.id)
+            .count(),
+        1,
+      );
+    });
+  });
+
   test('wildcards, as Spatie with enable_wildcard_permission', () async {
     final app = await migrated({'PERMISSION_WILDCARD': 'true'});
     await app.run(() async {

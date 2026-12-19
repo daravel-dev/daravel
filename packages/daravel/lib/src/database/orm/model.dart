@@ -449,11 +449,15 @@ abstract base class Model implements JsonSerializable, Responsable {
 
   ModelQuery<Model> _query() => modelDefinition.query(db: _db);
 
-  // The key a model that exists finds its row by, as Laravel's
-  // getKeyForSaveQuery and getKeyForSelectQuery: the one it was read or
-  // last saved with, or its current key when it holds none. An unsaved
-  // change of the key is written by save(), never used to find the row.
-  Object? get _keyForQuery => _original[modelDefinition.primaryKey] ?? key;
+  /// The key a model that exists finds its row by (Laravel's
+  /// `getKeyForSaveQuery()` and `getKeyForSelectQuery()`): the one it was
+  /// read or last saved with, or its current [key] when it holds none.
+  ///
+  /// [save], [delete], [forceDelete], [refresh], [fresh] and [increment]
+  /// go by it, so a key changed on the model and not yet saved is written
+  /// to that row, never used to pick another one. Code that cleans up
+  /// after a delete (pivot rows, files, logs) should name the row by it.
+  Object? get keyForSaveQuery => _original[modelDefinition.primaryKey] ?? key;
 
   /// Inserts or updates the model. Returns `false` when an observer cancels.
   ///
@@ -477,7 +481,7 @@ abstract base class Model implements JsonSerializable, Responsable {
         setAttr(modelDefinition.updatedAt, _now());
       }
       final changes = getDirty();
-      await _query().whereKey(_keyForQuery).builder.update(changes);
+      await _query().whereKey(keyForSaveQuery).builder.update(changes);
       _changes = changes;
       syncOriginal();
       await _fire(ModelEvent.updated);
@@ -577,12 +581,12 @@ abstract base class Model implements JsonSerializable, Responsable {
       };
       await _query()
           .withTrashed()
-          .whereKey(_keyForQuery)
+          .whereKey(keyForSaveQuery)
           .builder
           .update(written);
       _original = {..._original, ...written};
     } else {
-      await _query().whereKey(_keyForQuery).builder.delete();
+      await _query().whereKey(keyForSaveQuery).builder.delete();
       exists = false;
     }
     await _fire(ModelEvent.deleted);
@@ -598,7 +602,7 @@ abstract base class Model implements JsonSerializable, Responsable {
     if (!await _fire(ModelEvent.forceDeleting)) {
       return false;
     }
-    await _query().withTrashed().whereKey(_keyForQuery).builder.delete();
+    await _query().withTrashed().whereKey(keyForSaveQuery).builder.delete();
     exists = false;
     await _fire(ModelEvent.forceDeleted);
     return true;
@@ -626,7 +630,7 @@ abstract base class Model implements JsonSerializable, Responsable {
   /// Reloads attributes (and drops loaded relations) from the database:
   /// the row the model was read or last saved as.
   Future<Model> refresh() async {
-    final key = _keyForQuery;
+    final key = keyForSaveQuery;
     final fresh = await _query().withTrashed().whereKey(key).first();
     if (fresh == null) {
       throw ModelNotFoundException(modelDefinition.morphClass, [key]);
@@ -641,7 +645,7 @@ abstract base class Model implements JsonSerializable, Responsable {
   /// A fresh copy from the database (or `null` when gone) of the row the
   /// model was read or last saved as.
   Future<Model?> fresh() =>
-      _query().withTrashed().whereKey(_keyForQuery).first();
+      _query().withTrashed().whereKey(keyForSaveQuery).first();
 
   /// Updates the `updated_at` timestamp.
   Future<bool> touch() async {
@@ -679,8 +683,8 @@ abstract base class Model implements JsonSerializable, Responsable {
   /// throws, the model's attributes and saved state are put back (values
   /// changed in place, such as a list's contents, are not), and when an
   /// `updated` observer throws, its saved state is, leaving the new values
-  /// unsaved; and raising the column named as the primary key throws an
-  /// [ArgumentError]. [column] must read as a number; the sum keeps the
+  /// unsaved; and raising the column named as the primary key, or writing
+  /// it through [extra], throws an [ArgumentError]. [column] must read as a number; the sum keeps the
   /// type the model holds (an int stays an int when the sum is whole), and
   /// when the model holds no value for it, it takes [amount] as is. A model increments one
   /// call at a time: two concurrent calls on one instance can put back
@@ -701,12 +705,12 @@ abstract base class Model implements JsonSerializable, Responsable {
     // Column names are compared as the database reads them: trimmed, as
     // the grammar writes them, and without case except on PostgreSQL,
     // whose quoted identifiers keep it.
-    final name = column.trim();
-    final isKey =
-        database.dialectOf(definition.connection) == SqlDialect.postgres
-        ? name == primaryKey
-        : name.toLowerCase() == primaryKey.toLowerCase();
-    if (isKey) {
+    final postgres =
+        database.dialectOf(definition.connection) == SqlDialect.postgres;
+    bool namesKey(String name) => postgres
+        ? name.trim() == primaryKey
+        : name.trim().toLowerCase() == primaryKey.toLowerCase();
+    if (namesKey(column)) {
       throw ArgumentError.value(
         column,
         'column',
@@ -714,10 +718,20 @@ abstract base class Model implements JsonSerializable, Responsable {
             'row it is',
       );
     }
+    // Laravel marks only the column saved, so a key written through
+    // [extra] would leave the model naming a row that no longer has it.
+    if (extra.keys.any(namesKey)) {
+      throw ArgumentError.value(
+        extra,
+        'extra',
+        'increment() that writes the primary key: the model could not '
+            'tell which row it is',
+      );
+    }
     // The row as it was read or last saved, as Laravel's
     // getKeyForSaveQuery: neither [extra], an observer nor an unsaved
     // change of the key moves the write to another row.
-    final key = _keyForQuery;
+    final key = keyForSaveQuery;
     // Both maps are replaced, never changed in place, so these references
     // are the state to go back to; the attributes are copied.
     final originalBefore = _original;

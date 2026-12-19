@@ -483,11 +483,16 @@ base mixin InteractsWithMedia on Model {
     forgetLoadedMedia(this, {media.id});
   }
 
-  /// Deletes every media of this model, in every collection.
+  /// Deletes every media of this model, in every collection: of the row
+  /// it was read or last saved as ([Model.keyForSaveQuery]), the one
+  /// [delete] removes, whatever key the model holds now.
   Future<void> deleteAllMedia() async {
     final deleted = <int>{};
+    final owned = Media.query()
+        .where('model_type', Relation.morphClassOf(modelDefinition))
+        .where('model_id', keyForSaveQuery);
     try {
-      for (final media in await this.media().get()) {
+      for (final media in await owned.get()) {
         await media.delete();
         deleted.add(media.id);
       }
