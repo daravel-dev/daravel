@@ -153,6 +153,39 @@ void main() {
       }
     });
 
+    test('an IPv6 host without a port gets the same path scan', () {
+      for (final (url, expected) in [
+        (
+          'https://[::1]/x/app:$secret@files/a.jpg',
+          'https://[::1]/x/app:***@files/a.jpg',
+        ),
+        (
+          'x://[2001:db8::1]/app:$secret@h1/p?email=a@b',
+          'x://[2001:db8::1]/app:***@h1/p?email=a@b',
+        ),
+      ]) {
+        expect(redactUrl(url), expected, reason: url);
+        expect(redactUrlPassword(url), expected, reason: url);
+      }
+      for (final url in [
+        'https://[::1]/files/a@2x.png',
+        'https://[::1]/x/p;contact=a:b@c',
+        'https://[::1]/x/y?a:b@c',
+        'https://[::1]/x/y#a:b@c',
+        'https://[::1]/@user',
+        // An unmatched bracket is not evidence of user info.
+        'https://[::1/x/app:b@c',
+      ]) {
+        expect(redactUrlPassword(url), url, reason: url);
+        expect(redactUrl(url), url, reason: url);
+      }
+      // An IPv6 literal is a host, never a lone user.
+      expect(
+        redactUrlPassword('redis://[::1]/0@x', loneUserIsPassword: true),
+        'redis://[::1]/0@x',
+      );
+    });
+
     test('pairs split at `;`, nested queries, and a nested user info', () {
       for (final (url, expected) in [
         ('https://h/p?page=1;token=$secret', 'https://h/p?page=1;token=***'),

@@ -22,7 +22,7 @@ import 'dart:convert';
 /// | 2 | no `@` in the authority; a `:` followed by something other than a port (a password holding `/`, `?` or `#`) | from that `:`, admitting the first `@` of the URL | `pgsql://u:pa/ss@h/db` → `pgsql://u:***@h/db` |
 /// | 3 | no `@`; a port, then `/` and one segment with an `@` after its first character and no `&`, `=` or `;` (a password of digits and one `/`) | from the `:`, admitting that `@` | `redis://my:1234/a@s@h/0` → `redis://my:***@h/0` |
 /// | 4 | no `@`; a port, otherwise | the path as in row 5 | `x://h:8443/x/app:s@h1/p` → `x://h:8443/x/app:***@h1/p`; `https://h:8080/p?email=a@b`, `https://h:8080/files/a@2x.png`, `https://h:443/@user` stay |
-/// | 5 | no `:` in the authority | admitting the first `@` of the path (before any `?` or `#`) whose segment holds a `:` and no `&`, `=` or `;`, from that segment's first `:` | `x://h/app:s@h1/p?email=a@b` → `x://h/app:***@h1/p?email=a@b`; `postgres//app:s@host` → `postgres//app:***@host` |
+/// | 5 | no `:` in the authority outside an IPv6 literal (`[::1]`) | admitting the first `@` of the path (before any `?` or `#`) whose segment holds a `:` and no `&`, `=` or `;`, from that segment's first `:` | `x://h/app:s@h1/p?email=a@b` → `x://h/app:***@h1/p?email=a@b`; `postgres//app:s@host` → `postgres//app:***@host` |
 ///
 /// Promised whole: a URL without user info, with a user and no `:`, or
 /// with an `@` only in its query or fragment (`?email=a@b`), in a path
@@ -139,8 +139,12 @@ int _userInfoEnd(String url, int at, int limit) {
     return _pathSegmentSpan(url, end, limit);
   }
   if (start < end && url.codeUnitAt(start) == 0x5b) {
-    // An unmatched IPv6 bracket is not evidence of user info.
-    return null;
+    // An IPv6 host without a port: its path is read as in row 5. An
+    // unmatched bracket is not evidence of user info, and a literal is a
+    // host, never a lone user.
+    return _firstIn(url, 0x5d, start + 1, end) < 0
+        ? null
+        : _pathSegmentSpan(url, end, limit);
   }
   if (loneUserIsPassword) {
     final first = _firstIn(url, 0x40, end, limit);

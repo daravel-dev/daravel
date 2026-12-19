@@ -1,7 +1,7 @@
 ### Added
 
 - `redactUrl(url)` masks user-info passwords, including those of URLs nested in its path or query, and sensitive query and fragment values for messages and logs. `redactUrlInText(text)` masks every URL in free-form messages: each `scheme://` starts one, whatever separates it from the text before, and each URL is masked within itself, so a URL without credentials beside one with credentials stays whole. `sensitiveKeyNames`, `normalizeKeyName`, and `isSensitiveKeyName` provide the shared names and comparisons used by URL redaction and logging.
-- A password-shaped `name:password@` path segment is masked whether or not the host has a port (`https://cdn.example:8443/x/app:***@files/a.jpg`).
+- A password-shaped `name:password@` path segment is masked whether or not the host has a port, an IPv6 host included (`https://cdn.example:8443/x/app:***@files/a.jpg`, `https://[::1]/x/app:***@files/a.jpg`).
 - Query and fragment names are compared percent-decoded; a name with a broken escape (`toke%4n`) is masked when any way of dropping the escape reads as a sensitive name. Documented limits: a password that starts with digits and holds `?`, `#`, or a second `/` (not valid user info under RFC 3986), a password holding `scheme://` past its start, and a name encoded twice are not masked.
 - `Http.isIdempotent(method)`, `ConnectionException.method`, and `ConnectionException.mayHaveBeenSent` support retry decisions based on the request method and connection phase.
 
