@@ -86,6 +86,159 @@ void main() {
     expect(twins.keys.toSet(), objects);
   });
 
+  group('plainKeys renames only the keys the frozen copy reads otherwise', () {
+    Map<String, Object?> plain(
+      Map<String, Object?> data,
+      Map<String, List<RuleSpec>> rules,
+    ) => plainKeys(data, rules).data;
+
+    test('a dotted key a wildcard meets, and no other', () {
+      final data = {
+        'items': {
+          'a.b': {'c.d': 1},
+        },
+        'x.y': 2,
+      };
+      expect(
+        plain(data, {
+          'items.*.c': [const Dsl('string')],
+        }),
+        {
+          'items': {
+            'a\u00b7b': {'c.d': 1},
+          },
+          'x.y': 2,
+        },
+      );
+      expect(
+        plain(data, {
+          'items.a': [const Dsl('string')],
+        }),
+        same(data),
+      );
+    });
+
+    test('a dotted key a pattern below forEachNested meets', () {
+      expect(
+        plain(
+          {
+            'items': [
+              {
+                'm': {'a.b': 1},
+              },
+            ],
+          },
+          {
+            'items.*': [
+              const EachNested({
+                'm.*': [Dsl('string')],
+              }),
+            ],
+          },
+        ),
+        {
+          'items': [
+            {
+              'm': {'a\u00b7b': 1},
+            },
+          ],
+        },
+      );
+    });
+
+    test('a key with an asterisk is kept unless confirmed reads it', () {
+      final data = {
+        'items': [
+          {'a': 'x', 'b*': 'x'},
+        ],
+      };
+      final rules = {
+        'items.*.a': [const Dsl('same:items.*.b*')],
+      };
+      final (data: out, :renamed, :kept) = plainKeys(data, rules);
+      expect(out, same(data));
+      expect((renamed, kept), (0, 1));
+      expect(
+        plain(data, {
+          'items.*.a': [const Dsl('required|confirmed')],
+        }),
+        {
+          'items': [
+            {'a': 'x', 'b\u2217': 'x'},
+          ],
+        },
+      );
+    });
+
+    test('a key `*` a wildcard meets, under forEachNested', () {
+      final data = {
+        'items': {
+          '*': {'a': 1},
+        },
+      };
+      expect(
+        plain(data, {
+          'items.*': [const Dsl('array')],
+        }),
+        same(data),
+      );
+      expect(
+        plain(data, {
+          'items.*': [
+            const EachNested({
+              'a': [Dsl('integer')],
+            }),
+          ],
+        }),
+        {
+          'items': {
+            '\u2217': {'a': 1},
+          },
+        },
+      );
+    });
+
+    test('a dotted key a distinct pattern can render into', () {
+      final data = {
+        'x': {'a.b': 1, 'c': 1},
+        'y': {
+          'z': {'a.b': 1},
+        },
+      };
+      expect(
+        plain(data, {
+          'x.a.*': [const Dsl('distinct')],
+        }),
+        {
+          'x': {'a\u00b7b': 1, 'c': 1},
+          'y': {
+            'z': {'a.b': 1},
+          },
+        },
+      );
+      expect(
+        plain(data, {
+          'x.a': [const Dsl('string')],
+        }),
+        same(data),
+      );
+    });
+
+    test('a map that holds itself ends the walk', () {
+      final map = <String, Object?>{'a.b': 1};
+      map['self'] = map;
+      final out = plain(
+        {'items': map},
+        {
+          'items.*': [const Dsl('string')],
+        },
+      );
+      final copy = out['items']! as Map<String, Object?>;
+      expect(copy.keys, ['a\u00b7b', 'self']);
+      expect(copy['self'], same(map));
+    });
+  });
+
   test('the seed cases', () async {
     final seeds = inputPathSeedCases();
     expect(seeds, hasLength(83));
@@ -176,6 +329,10 @@ void main() {
     expect(stats.validatedSomething, greaterThan(stats.cases ~/ 5));
     expect(stats.shown, greaterThan(stats.cases ~/ 5));
     expect(stats.direct, greaterThan(run ~/ 20));
+    // Keys with a dot or an asterisk that both copies read as they are
+    // ([plainKeys] renames only those the frozen copy reads otherwise).
+    expect(stats.keptKeys, greaterThan(run ~/ 2));
+    expect(stats.renamedKeys, greaterThan(run ~/ 20));
     for (final name in catalog.keys) {
       expect(stats.byKind[name] ?? 0, greaterThan(run ~/ 1500), reason: name);
     }

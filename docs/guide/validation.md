@@ -117,8 +117,8 @@ message can name a field differently from the server's.
   and a key that holds a dot or an asterisk as one key, reported with its
   dots as they are (`items.a.b.role` for `{"items": {"a.b": {"role": …}}}`);
   `validated()` keeps it as sent. A custom message of the rule key
-  (`items.*.role.in`) does not apply to such a key, as in Laravel; one of
-  the field (`items.a.b.role.in`) does.
+  (`items.*.role.in`) does not apply to a key that holds a dot, as in
+  Laravel; one of the field (`items.a.b.role.in`) does.
 - `validated()` keeps each level as it was sent: a JSON object stays a map
   with its keys (also when they are numbers), a list stays a list. Under an
   `array` rule, `list()` reads a map keyed `"0"`, `"1"`, ... in order as a

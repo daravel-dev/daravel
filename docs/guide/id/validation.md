@@ -1,4 +1,4 @@
-<!-- source: validation.md sha256:e9c2e2dcc035 -->
+<!-- source: validation.md sha256:f247a0ec0bf8 -->
 # Validasi
 
 Validasi request secara inline dengan string rule Laravel, atau dengan rule
@@ -124,7 +124,7 @@ yang berbeda dari pesan server.
   sebagai satu key, yang dilaporkan dengan titiknya apa adanya
   (`items.a.b.role` untuk `{"items": {"a.b": {"role": …}}}`); `validated()`
   menyimpannya seperti yang dikirim. Pesan kustom untuk key rule
-  (`items.*.role.in`) tidak berlaku untuk key seperti itu, seperti di
+  (`items.*.role.in`) tidak berlaku untuk key yang memuat titik, seperti di
   Laravel; pesan untuk field-nya (`items.a.b.role.in`) berlaku.
 - `validated()` mempertahankan bentuk tiap tingkat seperti yang dikirim:
   objek JSON tetap map dengan key-nya (juga bila key-nya angka), list

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel/src/validation/input_path.dart';
 
 import 'frozen/frozen.dart' as frozen;
 import 'input_path_seed_cases.dart';
@@ -22,56 +23,153 @@ import 'rule_catalog.dart';
 /// an `after` hook is shown and adds with `addError`, and a full probe at
 /// the end of every rule list.
 
-/// [value] with each `.` of a map's key replaced by `·` and each `*` by
-/// `∗`, in order and at every depth. A map or list that holds no such key
-/// is itself; one that does is copied, once however often it is held.
-Object? plainKeys(Object? value, [Map<Object, Object?>? done]) {
-  final copies = done ?? Map<Object, Object?>.identity();
-  switch (value) {
-    case final Map<Object?, Object?> map:
-      if (copies.containsKey(map)) {
-        return copies[map];
-      }
-      final entries = [
-        for (final MapEntry(:key, value: held) in map.entries)
-          (
-            key is String && (key.contains('.') || key.contains('*'))
-                ? key.replaceAll('.', '\u00b7').replaceAll('*', '\u2217')
-                : key,
-            plainKeys(held, copies),
-          ),
-      ];
-      var same = true;
-      var i = 0;
-      for (final MapEntry(:key, value: held) in map.entries) {
-        final (newKey, newHeld) = entries[i++];
-        if (!identical(newKey, key) || !identical(newHeld, held)) {
-          same = false;
-        }
-      }
-      final Object result = same
-          ? map
-          : map is Map<String, Object?>
-          ? <String, Object?>{
-              for (final (key, held) in entries) key! as String: held,
-            }
-          : <Object?, Object?>{for (final (key, held) in entries) key: held};
-      return copies[map] = result;
-    case final List<Object?> list:
-      if (copies.containsKey(list)) {
-        return copies[list];
-      }
-      final items = [for (final item in list) plainKeys(item, copies)];
-      var same = true;
-      for (var i = 0; i < list.length; i++) {
-        if (!identical(items[i], list[i])) {
-          same = false;
-        }
-      }
-      return copies[list] = same ? list : (List.of(list)..setAll(0, items));
-    default:
-      return value;
+/// [data] with the keys the frozen copy reads otherwise than the
+/// validator does since #832 renamed (each `.` as `·`, each `*` as `∗`),
+/// and the count of keys holding a dot or an asterisk that were [kept] as
+/// they are. The frozen copy reads a key otherwise when:
+///
+/// - it holds a dot and a wildcard of a rule key (or of a key below one,
+///   given by `forEachNested`) meets it: the frozen copy reads it as
+///   several levels;
+/// - it holds an asterisk and a rule is `confirmed` without a field: the
+///   frozen copy replaces the asterisks of `<attribute>_confirmation`;
+/// - it is `*`, a wildcard meets it, and a rule is `forEachNested`: the
+///   frozen copy reads it as a wildcard again below it;
+/// - it holds a dot, a rule is `distinct`, and the key is less deep than
+///   that rule's pattern has parts: the frozen copy matches the dotted
+///   text of every leaf, so `{"a.b": 1}` is the field `a.b` there.
+///
+/// Every other key is left as it is, so both copies still read it. A map
+/// or list that holds no renamed key is itself; one that does is copied.
+/// A map or list met again inside itself is left as it is there.
+({Map<String, Object?> data, int renamed, int kept}) plainKeys(
+  Map<String, Object?> data,
+  Map<String, List<RuleSpec>> rules,
+) {
+  final patterns = <String>[];
+  var confirmed = false;
+  var nested = false;
+  // The parts of the longest pattern with a `distinct` rule.
+  var distinct = 0;
+  void named(String name, String key) {
+    if (name == 'confirmed') {
+      confirmed = true;
+    } else if (name == 'distinct' || name.startsWith('distinct:')) {
+      distinct = max(distinct, PathPattern.parse(key).parts.length);
+    }
   }
+
+  void scan(List<RuleSpec> specs, String key) {
+    for (final spec in specs) {
+      switch (spec) {
+        case Dsl(:final text):
+          for (final name in text.split('|')) {
+            named(name, key);
+          }
+        case Twin(:final label):
+          named(label.split('#').first, key);
+        case Each(rules: final list):
+          scan(list, key);
+        case EachNested(rules: final map):
+          nested = true;
+          for (final MapEntry(key: below, value: list) in map.entries) {
+            patterns.add('$key.$below');
+            scan(list, '$key.$below');
+          }
+        case Conditional(:final rules, :final otherwise):
+          scan(rules, key);
+          scan(otherwise, key);
+        case Probe() || EachAgain():
+          break;
+      }
+    }
+  }
+
+  for (final MapEntry(:key, value: specs) in rules.entries) {
+    patterns.add(key);
+    scan(specs, key);
+  }
+  // The places a wildcard meets: each path down to the key it took.
+  final wild = <InputPath>{};
+  for (final written in patterns) {
+    final pattern = PathPattern.parse(written);
+    for (final path in pattern.expand(data)) {
+      for (var i = 0; i < pattern.parts.length && i < path.length; i++) {
+        if (pattern.parts[i] == null) {
+          wild.add(InputPath(path.segments.take(i + 1)));
+        }
+      }
+    }
+  }
+  var renamed = 0;
+  var kept = 0;
+  final walking = Set<Object>.identity();
+  Object? walk(Object? value, List<PathSegment> at) {
+    switch (value) {
+      case final Map<Object?, Object?> map:
+        // Recorded before its values are walked: met again inside itself,
+        // it is left as it is, and the walk ends.
+        if (!walking.add(map)) {
+          return map;
+        }
+        var same = true;
+        final entries = <(Object?, Object?)>[];
+        for (final MapEntry(:key, value: held) in map.entries) {
+          final segment = PathSegment('$key');
+          var newKey = key;
+          if (key is String && (key.contains('.') || key.contains('*'))) {
+            final met = wild.contains(InputPath([...at, segment]));
+            if ((met && key.contains('.')) ||
+                (confirmed && key.contains('*')) ||
+                (met && nested && key == '*') ||
+                (key.contains('.') && at.length + 1 < distinct)) {
+              newKey = key.replaceAll('.', '·').replaceAll('*', '∗');
+              renamed++;
+            } else {
+              kept++;
+            }
+          }
+          final newHeld = walk(held, [...at, segment]);
+          if (!identical(newKey, key) || !identical(newHeld, held)) {
+            same = false;
+          }
+          entries.add((newKey, newHeld));
+        }
+        walking.remove(map);
+        if (same) {
+          return map;
+        }
+        return map is Map<String, Object?>
+            ? <String, Object?>{
+                for (final (key, held) in entries) key! as String: held,
+              }
+            : <Object?, Object?>{for (final (key, held) in entries) key: held};
+      case final List<Object?> list:
+        if (!walking.add(list)) {
+          return list;
+        }
+        final items = [
+          for (var i = 0; i < list.length; i++)
+            walk(list[i], [...at, PathSegment.element(i)]),
+        ];
+        walking.remove(list);
+        var same = true;
+        for (var i = 0; i < list.length; i++) {
+          if (!identical(items[i], list[i])) {
+            same = false;
+          }
+        }
+        return same ? list : (List.of(list)..setAll(0, items));
+      default:
+        return value;
+    }
+  }
+
+  return (
+    data: walk(data, const []) as Map<String, Object?>,
+    renamed: renamed,
+    kept: kept,
+  );
 }
 
 /// [value] as text that tells a list from a map, an int from a double and
@@ -939,15 +1037,17 @@ final class Differential {
 
   /// Runs [c] on both; where they differ, null when they do not.
   ///
-  /// A key of the data that holds a dot or an asterisk is compared with
-  /// them replaced ([plainKeys]): the frozen copy reads such a key under a
-  /// wildcard as several levels, which #832 fixed, so it is no reference
-  /// there (`wildcard_dotted_keys_test.dart` tests those keys).
+  /// The keys of the data that the frozen copy reads otherwise than the
+  /// validator since #832 are renamed first ([plainKeys]): it is no
+  /// reference for them (`wildcard_dotted_keys_test.dart` tests those
+  /// keys). Every other key, one with a dot or an asterisk included, is
+  /// compared as it is. [stats] counts [c] as it was generated.
   Future<String?> compare(DiffCase c, [DiffStats? stats]) async {
-    final plain = c.withData(plainKeys(c.data) as Map<String, Object?>);
+    final (:data, :renamed, :kept) = plainKeys(c.data, c.rules);
+    final plain = c.withData(data);
     final now = await today(plain);
     final then = await before(plain);
-    stats?.count(plain, then);
+    stats?.count(c, then, renamed: renamed, kept: kept);
     return now.differsFrom(then);
   }
 
@@ -1068,8 +1168,15 @@ final class DiffStats {
   /// The exceptions thrown, by their type.
   final Map<String, int> exceptions = {};
 
-  void count(DiffCase c, Outcome outcome) {
+  /// Keys holding a dot or an asterisk that both copies were given as
+  /// they are, and those renamed first ([plainKeys]).
+  int keptKeys = 0;
+  int renamedKeys = 0;
+
+  void count(DiffCase c, Outcome outcome, {int renamed = 0, int kept = 0}) {
     cases++;
+    renamedKeys += renamed;
+    keptKeys += kept;
     byKind[c.kind] = (byKind[c.kind] ?? 0) + 1;
     for (final feature in c.features) {
       byFeature[feature] = (byFeature[feature] ?? 0) + 1;
@@ -1117,6 +1224,8 @@ final class DiffStats {
         'was shown in $shown\n'
         '  exceptions, the same from both: $exceptions\n'
         '  path API calls compared without a validator: $direct sets\n'
+        '  data keys with a dot or an asterisk: $keptKeys compared as they '
+        'are, $renamedKeys renamed first\n'
         '  by origin: fuzz ${byKind['fuzz'] ?? 0}, seed ${byKind['seed'] ?? 0}, '
         'catalogue ${cases - (byKind['fuzz'] ?? 0) - (byKind['seed'] ?? 0)}\n'
         '  cases (and of them with errors) by what they hold:\n'
