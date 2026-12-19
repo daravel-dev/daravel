@@ -1,4 +1,4 @@
-<!-- source: orm.md sha256:318dcf39cfd7 -->
+<!-- source: orm.md sha256:2ab1d1d3091a -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -547,8 +547,8 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   tulisannya sendiri. Seperti di Laravel, database sendiri yang menaikkan
   kolomnya (`hits = hits + 1`), sehingga nilai yang diset observer
   `updating` untuk kolom itu bukan yang ditulis (berikan di `extra` untuk
-  menulisnya), kolom `NULL` tetap `NULL`, dan nilai `extra` lainnya tetap
-  dirty sesudah penulisan. Increment atas primary key melempar error.
+  menulisnya), kolom `NULL` tetap `NULL`, dan nilai `extra` lainnya
+  (kecuali `updated_at`) tetap dirty sesudah penulisan. Increment atas primary key melempar error.
 
 ## Padanan Laravel
 

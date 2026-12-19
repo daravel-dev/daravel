@@ -523,7 +523,7 @@ listed types, where Laravel reads the distinct types from the table.
   database raises the column itself (`hits = hits + 1`), so a value an
   `updating` observer sets for it is not what is written (give it in
   `extra` to write it), a `NULL` column stays `NULL`, and the other values
-  of `extra` stay dirty after the write. Incrementing the primary key
+  of `extra` (but `updated_at`) stay dirty after the write. Incrementing the primary key
   throws.
 
 ## Laravel equivalents

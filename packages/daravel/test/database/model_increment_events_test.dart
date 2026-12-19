@@ -304,9 +304,23 @@ void main() {
   test('an explicit updated_at is written as given', () async {
     final model = await counter();
     final given = DateTime.utc(2020, 1, 2, 3, 4, 5);
+    Clock.fake(DateTime.utc(2026, 1, 2, 3, 4, 5));
+    addTearDown(Clock.restore);
+    Object? seen;
+    CounterObserver.onUpdated = (m) => seen = m.original['updated_at'];
     await model.increment('hits', 1, {'updated_at': given});
     final row = await stored(model);
     expect('${row['updated_at']}', startsWith('2020-01-02 03:04:05'));
+    expect('$seen', startsWith('2020-01-02 03:04:05'));
+    expect(model.isDirty('updated_at'), isFalse);
+    // The next call sets a fresh one.
+    CounterObserver.onUpdated = null;
+    Clock.travel(const Duration(days: 1));
+    await model.increment('hits');
+    expect(
+      '${(await stored(model))['updated_at']}',
+      startsWith('2026-01-03 03:04:05'),
+    );
   });
 
   test('an updated_at set by an updating observer is written as set', () async {

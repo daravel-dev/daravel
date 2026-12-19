@@ -647,7 +647,8 @@ abstract base class Model implements JsonSerializable, Responsable {
   ///
   /// Beyond Laravel: `updated_at` is set on the model as [save] sets it
   /// (unless [extra] gives one or an `updating` observer made it dirty)
-  /// and marked saved with the value written before `updated` fires; [getChanges] names the
+  /// and marked saved with the value written before `updated` fires, the
+  /// one [extra] gives included; [getChanges] names the
   /// columns this call wrote that the model held as changed, not its
   /// other unsaved changes; when the write or an `updating` observer
   /// throws, the model's attributes and saved state are put back (values
@@ -739,14 +740,20 @@ abstract base class Model implements JsonSerializable, Responsable {
       if (!await _fire(ModelEvent.updating)) {
         return 0;
       }
-      if (definition.timestamps &&
-          !extraValues.containsKey(definition.updatedAt)) {
-        if (!isDirty(definition.updatedAt)) {
-          setAttr(definition.updatedAt, _now());
+      if (definition.timestamps) {
+        // The updated_at written: the one [extra] gives, as given, or the
+        // model's, set now unless an observer made it dirty. Either is
+        // saved with the column, so the next call sets a fresh one.
+        if (extraValues.containsKey(definition.updatedAt)) {
+          stamp = extraValues[definition.updatedAt];
+        } else {
+          if (!isDirty(definition.updatedAt)) {
+            setAttr(definition.updatedAt, _now());
+          }
+          written.add(definition.updatedAt);
+          stamp = _attributes[definition.updatedAt];
         }
-        written.add(definition.updatedAt);
         stamped = true;
-        stamp = _attributes[definition.updatedAt];
       }
       affected = await _query().whereKey(key).builder.increment(
         column,
