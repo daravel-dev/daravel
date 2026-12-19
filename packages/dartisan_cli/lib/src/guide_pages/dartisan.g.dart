@@ -239,8 +239,8 @@ The binary reports the routes and models it was built with: build it again
 after a dependency, route or model changes. `dart build cli` deletes its
 output folder first, which Windows refuses while a client still runs the
 binary, so stop the clients first, or build into a new folder and register
-the binary there. A name can be registered once: run
-`claude mcp remove daravel --scope local` before registering it again.
+the binary there. A local registration of the same name is removed first:
+`claude mcp remove daravel --scope local`.
 
 The `.mcp.json` entry, which other MCP clients read too:
 

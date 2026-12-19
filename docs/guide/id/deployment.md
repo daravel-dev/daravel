@@ -1,4 +1,4 @@
-<!-- source: deployment.md sha256:88a42baf9387 -->
+<!-- source: deployment.md sha256:a50cd6213460 -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -896,17 +896,18 @@ pertahankan satu scheduler tertanam (atau jalankan `schedule:work`
 terpisah) dan skalakan queue worker secara terpisah.
 
 Queue worker tertanam adalah satu worker: ia menjalankan satu job pada satu
-waktu, dari antrean yang disebut `SERVER_EMBED_QUEUES`
-(`high,default,emails`), antrean pertama lebih dulu, atau hanya dari
-antrean default koneksi bila variabel itu tidak diisi. Job yang dikirim ke
-antrean di luar daftar itu (`.onQueue('emails')`) tetap mengantre sampai
-ada worker yang mengambil antrean itu, tanpa peringatan apa pun: sebut
-setiap antrean yang dipakai aplikasi. Untuk job yang berjalan berdampingan,
-atau worker per antrean, tanamkan Horizon (`serve --embed-worker=horizon`)
-dengan supervisor yang menyebut antrean-antrean itu dan mengizinkan lebih
-dari satu proses (`SupervisorPlan` default-nya antrean `default` dan satu
-proses, lihat [Horizon](horizon.md)), atau jalankan proses `queue:work`
-sendiri.
+waktu, dari queue yang disebut `SERVER_EMBED_QUEUES`
+(`high,default,emails`), queue pertama lebih dulu, atau hanya dari
+`QUEUE_DEFAULT` bila variabel itu tidak disetel. Pada queue yang menyimpan
+job (`database`, `redis`), job yang dikirim ke queue di luar daftar itu
+(`.onQueue('reports')`) menunggu sampai ada worker yang mengambil job dari
+queue itu, tanpa peringatan apa pun: sebut setiap queue yang dipakai
+aplikasi. Untuk menjalankan beberapa job sekaligus, atau satu worker per
+queue, tanamkan Horizon (`serve --embed-worker=horizon`) dengan rencana
+supervisor yang menyebut queue-queue itu dan menjalankan lebih dari satu
+worker secara keseluruhan (`maxProcesses` menghitung worker sebuah rencana
+dan default-nya 1, lihat [Horizon](horizon.md)), atau jalankan proses
+`queue:work` sendiri.
 
 ## Google Cloud Run
 
