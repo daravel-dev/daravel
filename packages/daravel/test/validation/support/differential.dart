@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel/src/validation/input_path.dart';
+import 'package:daravel/src/validation/key_pattern.dart';
 
 import 'frozen/frozen.dart' as frozen;
 import 'input_path_seed_cases.dart';
@@ -25,37 +26,41 @@ import 'rule_catalog.dart';
 
 /// [data] with the keys the frozen copy reads otherwise than the
 /// validator does since #832 renamed (each `.` as `·`, each `*` as `∗`),
-/// and the count of keys holding a dot or an asterisk that were [kept] as
-/// they are. The frozen copy reads a key otherwise when:
+/// and the counts of the keys holding a dot or an asterisk that were
+/// [renamed] and [kept]. The frozen copy reads a key otherwise when:
 ///
 /// - it holds a dot and a wildcard of a rule key (or of a key below one,
 ///   given by `forEachNested`) meets it: the frozen copy reads it as
 ///   several levels;
-/// - it holds an asterisk and a rule is `confirmed` without a field: the
-///   frozen copy replaces the asterisks of `<attribute>_confirmation`;
-/// - it is `*`, a wildcard meets it, and a rule is `forEachNested`: the
-///   frozen copy reads it as a wildcard again below it;
-/// - it holds a dot, a rule is `distinct`, and the key is less deep than
-///   that rule's pattern has parts: the frozen copy matches the dotted
-///   text of every leaf, so `{"a.b": 1}` is the field `a.b` there.
+/// - it holds an asterisk, it is on the path of an attribute with a
+///   `confirmed` rule without a field, and the frozen copy resolves that
+///   attribute's `<attribute>_confirmation` to another path (it puts keys
+///   in place of the asterisks);
+/// - it is `*` and on the path of an attribute with a `forEachNested`
+///   rule: the frozen copy re-expands `<attribute>.<key>`, where it is a
+///   wildcard again;
+/// - it holds a dot and is on the path of a leaf whose dotted text a
+///   `distinct` pattern matches in one copy and not in the other: the
+///   frozen copy matches the dotted text of every leaf.
 ///
-/// Every other key is left as it is, so both copies still read it. A map
-/// or list that holds no renamed key is itself; one that does is copied.
-/// A map or list met again inside itself is left as it is there.
+/// Every other key is left as it is, so both copies still read it. A
+/// renamed key is renamed in its map wherever that map is held. A map or
+/// list that holds a renamed key, or holds one that does, is copied; any
+/// other is itself. A copy holds the copy of itself where the original
+/// held itself.
 ({Map<String, Object?> data, int renamed, int kept}) plainKeys(
   Map<String, Object?> data,
   Map<String, List<RuleSpec>> rules,
 ) {
-  final patterns = <String>[];
-  var confirmed = false;
-  var nested = false;
-  // The parts of the longest pattern with a `distinct` rule.
-  var distinct = 0;
+  final patterns = <String>{};
+  final confirmed = <String>{};
+  final nested = <String>{};
+  final distinct = <String>{};
   void named(String name, String key) {
     if (name == 'confirmed') {
-      confirmed = true;
+      confirmed.add(key);
     } else if (name == 'distinct' || name.startsWith('distinct:')) {
-      distinct = max(distinct, PathPattern.parse(key).parts.length);
+      distinct.add(key);
     }
   }
 
@@ -71,7 +76,7 @@ import 'rule_catalog.dart';
         case Each(rules: final list):
           scan(list, key);
         case EachNested(rules: final map):
-          nested = true;
+          nested.add(key);
           for (final MapEntry(key: below, value: list) in map.entries) {
             patterns.add('$key.$below');
             scan(list, '$key.$below');
@@ -89,84 +94,197 @@ import 'rule_catalog.dart';
     patterns.add(key);
     scan(specs, key);
   }
-  // The places a wildcard meets: each path down to the key it took.
-  final wild = <InputPath>{};
+
+  // The keys to rename, by the map that holds them.
+  final renames = Map<Object, Set<String>>.identity();
+  // Renames the keys along [path] that [which] picks, by their place.
+  void mark(InputPath path, bool Function(int at, String key) which) {
+    Object? current = data;
+    for (var i = 0; i < path.length; i++) {
+      final segment = path.segments[i];
+      switch (current) {
+        case final Map<Object?, Object?> map:
+          if (which(i, segment.key)) {
+            (renames[map] ??= {}).add(segment.key);
+          }
+          current = map[segment.key];
+        case final List<Object?> list:
+          final index = segment.indexIn(list.length);
+          if (index == null) {
+            return;
+          }
+          current = list[index];
+        default:
+          return;
+      }
+    }
+  }
+
   for (final written in patterns) {
     final pattern = PathPattern.parse(written);
     for (final path in pattern.expand(data)) {
-      for (var i = 0; i < pattern.parts.length && i < path.length; i++) {
-        if (pattern.parts[i] == null) {
-          wild.add(InputPath(path.segments.take(i + 1)));
+      mark(path, (at, key) => pattern.parts[at] == null && key.contains('.'));
+      if (confirmed.contains(written)) {
+        final then = frozen.ValidationContext(
+          attribute: path.dotted,
+          pattern: written,
+          value: null,
+          present: false,
+          data: const {},
+        ).resolve('${path.dotted}_confirmation');
+        final now = path.parent.child(
+          PathSegment('${path.segments.last.key}_confirmation'),
+        );
+        if (then != now.dotted) {
+          mark(path, (at, key) => key.contains('*'));
+        }
+      }
+      if (nested.contains(written)) {
+        mark(path, (at, key) => key == '*');
+      }
+    }
+  }
+
+  for (final written in distinct) {
+    final pattern = KeyPattern(written, crossDots: false);
+    final depth = PathPattern.parse(written).parts.length;
+    final keys = <PathSegment>[];
+    final holders = <Map<Object?, Object?>?>[];
+    void leaf() {
+      if (!keys.any((segment) => segment.key.contains('.'))) {
+        return;
+      }
+      final then = pattern.matches(
+        keys.map((segment) => segment.key).join('.'),
+      );
+      final now = pattern.matchesKeys(keys);
+      if (then != now) {
+        for (var i = 0; i < keys.length; i++) {
+          final holder = holders[i];
+          if (holder != null && keys[i].key.contains('.')) {
+            (renames[holder] ??= {}).add(keys[i].key);
+          }
+        }
+      }
+    }
+
+    // The leaves of `Arr::dot` no more levels down than the pattern has
+    // parts, as both copies walk them.
+    void walk(Object? node) {
+      void visit(Map<Object?, Object?>? holder, PathSegment key, Object? v) {
+        keys.add(key);
+        holders.add(holder);
+        final empty = switch (v) {
+          Map<Object?, Object?>() => v.isEmpty,
+          List<Object?>() => v.isEmpty,
+          _ => null,
+        };
+        if (empty ?? true) {
+          leaf();
+        } else if (keys.length < depth) {
+          walk(v);
+        }
+        keys.removeLast();
+        holders.removeLast();
+      }
+
+      switch (node) {
+        case final Map<Object?, Object?> map:
+          for (final MapEntry(:key, value: held) in map.entries) {
+            visit(map, PathSegment('$key'), held);
+          }
+        case final List<Object?> list:
+          for (var i = 0; i < list.length; i++) {
+            visit(null, PathSegment.element(i), list[i]);
+          }
+      }
+    }
+
+    walk(data);
+  }
+
+  // The maps and lists to copy: those that hold a renamed key, and those
+  // that hold one of them, a cycle included.
+  final holdersOf = Map<Object, List<Object>>.identity();
+  final seen = Set<Object>.identity();
+  var renamed = 0;
+  var kept = 0;
+  final stack = <Object>[data];
+  seen.add(data);
+  while (stack.isNotEmpty) {
+    final node = stack.removeLast();
+    final Iterable<Object?> children;
+    if (node is Map<Object?, Object?>) {
+      for (final key in node.keys) {
+        if (key is String && (key.contains('.') || key.contains('*'))) {
+          if (renames[node]?.contains(key) ?? false) {
+            renamed++;
+          } else {
+            kept++;
+          }
+        }
+      }
+      children = node.values;
+    } else {
+      children = node as List<Object?>;
+    }
+    for (final child in children) {
+      if (child is Map<Object?, Object?> || child is List<Object?>) {
+        (holdersOf[child!] ??= []).add(node);
+        if (seen.add(child)) {
+          stack.add(child);
         }
       }
     }
   }
-  var renamed = 0;
-  var kept = 0;
-  final walking = Set<Object>.identity();
-  Object? walk(Object? value, List<PathSegment> at) {
+  final dirty = Set<Object>.identity();
+  final pending = [...renames.keys];
+  while (pending.isNotEmpty) {
+    final node = pending.removeLast();
+    if (dirty.add(node)) {
+      pending.addAll(holdersOf[node] ?? const []);
+    }
+  }
+
+  // Each copy is recorded before what it holds is copied, so a map or list
+  // met again inside itself is its copy there, and the copy ends.
+  final copies = Map<Object, Object>.identity();
+  Object? copy(Object? value) {
+    if (value == null || !dirty.contains(value)) {
+      return value;
+    }
+    final done = copies[value];
+    if (done != null) {
+      return done;
+    }
     switch (value) {
       case final Map<Object?, Object?> map:
-        // Recorded before its values are walked: met again inside itself,
-        // it is left as it is, and the walk ends.
-        if (!walking.add(map)) {
-          return map;
-        }
-        var same = true;
-        final entries = <(Object?, Object?)>[];
+        final out = map is Map<String, Object?>
+            ? <String, Object?>{}
+            : <Object?, Object?>{};
+        copies[map] = out;
+        final names = renames[map] ?? const <String>{};
         for (final MapEntry(:key, value: held) in map.entries) {
-          final segment = PathSegment('$key');
-          var newKey = key;
-          if (key is String && (key.contains('.') || key.contains('*'))) {
-            final met = wild.contains(InputPath([...at, segment]));
-            if ((met && key.contains('.')) ||
-                (confirmed && key.contains('*')) ||
-                (met && nested && key == '*') ||
-                (key.contains('.') && at.length + 1 < distinct)) {
-              newKey = key.replaceAll('.', '·').replaceAll('*', '∗');
-              renamed++;
-            } else {
-              kept++;
-            }
-          }
-          final newHeld = walk(held, [...at, segment]);
-          if (!identical(newKey, key) || !identical(newHeld, held)) {
-            same = false;
-          }
-          entries.add((newKey, newHeld));
+          final name = key is String && names.contains(key)
+              ? key.replaceAll('.', '·').replaceAll('*', '∗')
+              : key;
+          out[name] = copy(held);
         }
-        walking.remove(map);
-        if (same) {
-          return map;
-        }
-        return map is Map<String, Object?>
-            ? <String, Object?>{
-                for (final (key, held) in entries) key! as String: held,
-              }
-            : <Object?, Object?>{for (final (key, held) in entries) key: held};
+        return out;
       case final List<Object?> list:
-        if (!walking.add(list)) {
-          return list;
-        }
-        final items = [
-          for (var i = 0; i < list.length; i++)
-            walk(list[i], [...at, PathSegment.element(i)]),
-        ];
-        walking.remove(list);
-        var same = true;
+        final out = List<Object?>.of(list);
+        copies[list] = out;
         for (var i = 0; i < list.length; i++) {
-          if (!identical(items[i], list[i])) {
-            same = false;
-          }
+          out[i] = copy(list[i]);
         }
-        return same ? list : (List.of(list)..setAll(0, items));
+        return out;
       default:
         return value;
     }
   }
 
   return (
-    data: walk(data, const []) as Map<String, Object?>,
+    data: copy(data)! as Map<String, Object?>,
     renamed: renamed,
     kept: kept,
   );

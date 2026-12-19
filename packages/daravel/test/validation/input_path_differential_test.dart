@@ -15,9 +15,11 @@ import 'support/rule_catalog.dart';
 /// `ValidatedData.get`/`has`, do the same on a second run, show their
 /// rules and hooks the same, and throw the same exception where one
 /// throws. `support/differential.dart` says what is generated and what is
-/// compared. A key of the input that holds a dot or an asterisk is
-/// compared with those characters replaced: the frozen copy read such a
-/// key under a wildcard as several levels, which #832 fixed.
+/// compared. A key of the input that the frozen copy reads otherwise
+/// than the validator does since #832 (a dotted key a wildcard meets, and
+/// the few others `plainKeys` names) is compared with its dots and
+/// asterisks replaced; every other key, one with a dot or an asterisk
+/// included, is compared as it is.
 ///
 /// The cases are the same on every run: [_seed] and the number of the
 /// chunk seed each chunk. A failure names its chunk and case, and prints
@@ -151,6 +153,8 @@ void main() {
         'items': [
           {'a': 'x', 'b*': 'x'},
         ],
+        'password': 'p',
+        'password_confirmation': 'p',
       };
       final rules = {
         'items.*.a': [const Dsl('same:items.*.b*')],
@@ -158,27 +162,69 @@ void main() {
       final (data: out, :renamed, :kept) = plainKeys(data, rules);
       expect(out, same(data));
       expect((renamed, kept), (0, 1));
+      // `confirmed` reads `items.0.a_confirmation` and `password_confirmation`
+      // in both copies: `b*` is on neither path.
       expect(
         plain(data, {
+          ...rules,
           'items.*.a': [const Dsl('required|confirmed')],
+          'password': [const Dsl('confirmed')],
         }),
+        same(data),
+      );
+      // `x.b*` has no wildcard: both copies read `x.b*_confirmation`.
+      final literal = {
+        'x': {'b*': 'v', 'b*_confirmation': 'v'},
+      };
+      expect(
+        plain(literal, {
+          'x.b*': [const Dsl('confirmed')],
+        }),
+        same(literal),
+      );
+      // `items.x*` reads `items.x*_confirmation` today; the frozen copy
+      // put the key `x*` in place of the asterisk (`items.xx*_confirmation`).
+      expect(
+        plain(
+          {
+            'items': {'x*': 'v', 'b*': 'w'},
+            'other': {'y*': 'v'},
+          },
+          {
+            'items.*': [const Dsl('confirmed')],
+          },
+        ),
         {
-          'items': [
-            {'a': 'x', 'b\u2217': 'x'},
-          ],
+          'items': {'x∗': 'v', 'b∗': 'w'},
+          'other': {'y*': 'v'},
         },
       );
     });
 
-    test('a key `*` a wildcard meets, under forEachNested', () {
+    test('a key `*` that its own forEachNested re-expands', () {
       final data = {
         'items': {
           '*': {'a': 1},
+        },
+        'bag': {
+          'k': {'z': 1},
         },
       };
       expect(
         plain(data, {
           'items.*': [const Dsl('array')],
+        }),
+        same(data),
+      );
+      // A forEachNested of another attribute re-expands `bag.k.z` only.
+      expect(
+        plain(data, {
+          'items.*': [const Dsl('array')],
+          'bag.*': [
+            const EachNested({
+              'z': [Dsl('integer')],
+            }),
+          ],
         }),
         same(data),
       );
@@ -192,28 +238,36 @@ void main() {
         }),
         {
           'items': {
-            '\u2217': {'a': 1},
+            '∗': {'a': 1},
+          },
+          'bag': {
+            'k': {'z': 1},
           },
         },
       );
     });
 
-    test('a dotted key a distinct pattern can render into', () {
+    test('a dotted key whose leaf text a distinct pattern matches', () {
       final data = {
         'x': {'a.b': 1, 'c': 1},
         'y': {
           'z': {'a.b': 1},
         },
+        'meta': {'a.b': 1},
       };
+      // `x.a.b` reads as `x.a.*` in the frozen copy; `y.z.a.b` and
+      // `meta.a.b` do not, in either copy.
       expect(
         plain(data, {
           'x.a.*': [const Dsl('distinct')],
+          'meta': [const Dsl('required_array_keys:a.b')],
         }),
         {
-          'x': {'a\u00b7b': 1, 'c': 1},
+          'x': {'a·b': 1, 'c': 1},
           'y': {
             'z': {'a.b': 1},
           },
+          'meta': {'a.b': 1},
         },
       );
       expect(
@@ -224,18 +278,22 @@ void main() {
       );
     });
 
-    test('a map that holds itself ends the walk', () {
-      final map = <String, Object?>{'a.b': 1};
+    test('a map that holds itself is copied as a cycle', () {
+      final map = <String, Object?>{'a.b': 'x'};
       map['self'] = map;
+      // `root.self.a.b` is met by the wildcards of `root.*.*`: renamed in
+      // the copy, which holds itself where the map did.
       final out = plain(
-        {'items': map},
+        {'root': map},
         {
-          'items.*': [const Dsl('string')],
+          'root.*.*': [const Dsl('string')],
         },
       );
-      final copy = out['items']! as Map<String, Object?>;
-      expect(copy.keys, ['a\u00b7b', 'self']);
-      expect(copy['self'], same(map));
+      final copy = out['root']! as Map<String, Object?>;
+      expect(copy, isNot(same(map)));
+      expect(copy.keys, ['a·b', 'self']);
+      expect(copy['self'], same(copy));
+      expect(map.keys, ['a.b', 'self']);
     });
   });
 
@@ -336,8 +394,9 @@ void main() {
     for (final name in catalog.keys) {
       expect(stats.byKind[name] ?? 0, greaterThan(run ~/ 1500), reason: name);
     }
-    // The data keys with a dot or an asterisk are generated, and compared
-    // with those characters replaced ([Differential.compare]).
+    // The data keys with a dot or an asterisk are generated; those the
+    // frozen copy reads otherwise are renamed first, the others compared
+    // as they are ([Differential.compare], `plainKeys`).
     const reached = [
       'data key with a dot',
       'data key with an asterisk',
@@ -388,10 +447,11 @@ void main() {
 /// Inputs in which an attribute, written out as its dotted form, was read
 /// back as another place than the one it was found at: a key that is an
 /// asterisk or holds one, a key that holds a dot. [Differential.compare]
-/// replaces those characters in the keys, since the frozen copy is no
-/// reference for them any more (#832, `wildcard_dotted_keys_test.dart`).
-/// Some name no column for `unique` and `exists`, which then read the last
-/// part of the rule key, a wildcard.
+/// renames such a key only where the frozen copy reads it otherwise since
+/// #832 (`plainKeys`; `wildcard_dotted_keys_test.dart` tests those keys),
+/// so `same:items.*.b*` reads the key `b*` as it is in both copies. Some
+/// name no column for `unique` and `exists`, which then read the last part
+/// of the rule key, a wildcard.
 List<DiffCase> _readBackCases() => [
   DiffCase(
     kind: 'seed',
