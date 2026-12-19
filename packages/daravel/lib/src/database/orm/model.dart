@@ -623,11 +623,24 @@ abstract base class Model implements JsonSerializable, Responsable {
   }
 
   /// Atomically increments [column] in the database and locally.
+  ///
+  /// On a model that [exists], as Laravel's `increment()`: the model takes
+  /// the new value of [column] and [extra] first, then `updating` fires
+  /// (`false` cancels the write: this returns 0 and the model keeps the
+  /// values unsaved), the row is updated by its key without global scopes,
+  /// as [save] updates it, and `updated` fires. `saving` and `saved` do not
+  /// fire. [withoutEvents] runs it without events.
   Future<int> increment(
     String column, [
     num amount = 1,
     Map<String, Object?> extra = const {},
   ]) async {
+    final current = getAttr<num?>(column) ?? 0;
+    _writableAttributes[column] = current + amount;
+    extra.forEach(setAttr);
+    if (exists && !await _fire(ModelEvent.updating)) {
+      return 0;
+    }
     final affected = await _query().whereKey(key).builder.increment(
       column,
       amount,
@@ -642,10 +655,13 @@ abstract base class Model implements JsonSerializable, Responsable {
               },
       },
     );
-    final current = getAttr<num?>(column) ?? 0;
-    _writableAttributes[column] = current + amount;
-    extra.forEach(setAttr);
+    _changes = {
+      for (final name in [column, ...extra.keys]) name: _attributes[name],
+    };
     syncOriginal();
+    if (exists) {
+      await _fire(ModelEvent.updated);
+    }
     return affected;
   }
 

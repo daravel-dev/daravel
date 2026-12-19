@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/orm.md`.
-const String pageIdOrm = r'''<!-- source: orm.md sha256:0cd9746aebc2 -->
+const String pageIdOrm = r'''<!-- source: orm.md sha256:872b156cd9e7 -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -539,7 +539,11 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
 - Observer (`observers:`) menerima `creating`, `created`, `updating`,
   `updated`, `saving`, `saved`, `deleting`, `deleted`, `restoring`,
   `restored`, dan event force-delete; mengembalikan `false` dari hook
-  `*ing` membatalkan operasinya.
+  `*ing` membatalkan operasinya. `model.increment()` dan `decrement()`
+  memicu `updating` dan `updated` (bukan `saving` dan `saved`), seperti di
+  Laravel, dan menulis berdasarkan key model tanpa global scope, seperti
+  `save()`; `model.withoutEvents(() => model.increment('views'))` membuatnya
+  senyap.
 
 ## Padanan Laravel
 

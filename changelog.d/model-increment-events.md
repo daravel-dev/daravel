@@ -1,0 +1,3 @@
+### Fixed
+
+- `Model.increment()` and `decrement()` fire `updating` before the write and `updated` after it, as Laravel's `increment()` does on a model that exists: an observer that returns `false` from `updating` cancels the write (the call returns 0 and the model keeps the new values unsaved), and `getChanges()` names the columns written. Before, observers never saw these writes. `saving` and `saved` still do not fire, and the row is still written by its key without global scopes, as `save()` writes it and as Laravel does; `model.withoutEvents(() => model.increment(...))` keeps the old quiet write (#485).

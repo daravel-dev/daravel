@@ -515,7 +515,10 @@ listed types, where Laravel reads the distinct types from the table.
 - Observers (`observers:`) receive `creating`, `created`, `updating`,
   `updated`, `saving`, `saved`, `deleting`, `deleted`, `restoring`,
   `restored` and the force-delete events; returning `false` from a `*ing`
-  hook cancels the operation.
+  hook cancels the operation. `model.increment()` and `decrement()` fire
+  `updating` and `updated` (not `saving` and `saved`), as Laravel's do, and
+  write by the model's key without global scopes, as `save()` does;
+  `model.withoutEvents(() => model.increment('views'))` keeps them quiet.
 
 ## Laravel equivalents
 
