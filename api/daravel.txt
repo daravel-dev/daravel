@@ -15339,6 +15339,7 @@ top describeRelation function -> Map<String, Object?>
 top describeRelation(0) required Relation<Model>
 top detectMimeType function -> String
 top detectMimeType(0) required List<int>
+top detectMimeType(readAt:) optional List<int>? Function(int, int)?
 top div function -> Element
 top div(0) required List<Object?>
 top div(attributes:) optional Map<String, Object?> = const {}
