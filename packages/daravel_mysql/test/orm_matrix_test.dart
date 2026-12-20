@@ -15,6 +15,8 @@ import '../../daravel/test/database/cache_counter_values_test.dart'
     show cacheCounterValueTests;
 import '../../daravel/test/database/cache_lock_insert_test.dart'
     show cacheLockInsertTests;
+import '../../daravel/test/database/cache_lock_refresh_test.dart'
+    show cacheLockRefreshTests;
 import '../../daravel/test/database/cache_store_concurrency_test.dart';
 import '../../daravel/test/database/date_queries_and_guards_test.dart';
 import '../../daravel/test/database/datetime_precision_test.dart'
@@ -76,6 +78,7 @@ void main() {
   group('cache store concurrency', () => cacheStoreConcurrencyTests(open));
   group('cache counter values (LK-1)', () => cacheCounterValueTests(open));
   group('cache lock insert (LK-1)', () => cacheLockInsertTests(open));
+  group('cache lock refresh (#565)', () => cacheLockRefreshTests(open));
   group('date queries and guards', () => dateQueryAndGuardTests(open));
   group('or* where forms (#542)', () => orWhereVariantTests(open));
   group('feature flags (Pennant table)', () => featureDatabaseTests(open));
@@ -95,7 +98,7 @@ void main() {
   group('statement stacking (DB-1)', () => statementStackingTests(open));
   group('cursor values', () => cursorValueTests(open));
   group('whereLike (#740)', () => whereLikeTests(open));
-  group('generated columns (#541)', () => generatedColumnTests(open));
+  group('generated columns (#541, #478)', () => generatedColumnTests(open));
   group(
     'fractional-second precision (#839)',
     () => datetimePrecisionTests(open),

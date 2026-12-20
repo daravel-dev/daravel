@@ -168,6 +168,19 @@ final class PostgresSchemaGrammar extends SchemaGrammar {
     );
   }
 
+  /// Stored only, as Laravel's `PostgresGrammar`: PostgreSQL has virtual
+  /// generated columns from version 18 only.
+  @override
+  String generatedClause(
+    ColumnDefinition column,
+    ColumnGeneration generation,
+  ) => generation.type == ColumnGenerationType.virtual
+      ? throw UnsupportedError(
+          'Column [${column.name}]: Daravel writes stored generated columns '
+          'only on PostgreSQL, as Laravel does: use storedAs().',
+        )
+      : super.generatedClause(column, generation);
+
   @override
   String compileDrop(String table) => 'DROP TABLE ${wrap(table)} CASCADE';
 
@@ -177,6 +190,12 @@ final class PostgresSchemaGrammar extends SchemaGrammar {
 
   @override
   List<String> compileChange(String table, ColumnDefinition column) {
+    if (column.generation != null) {
+      throw UnsupportedError(
+        'Column [${column.name}]: PostgreSQL makes no column generated with '
+        'ALTER COLUMN. Drop the column and add it again.',
+      );
+    }
     final t = wrap(table);
     final c = wrap(column.name);
     return <String>[
@@ -226,6 +245,27 @@ final class MySqlSchemaGrammar extends SchemaGrammar {
 
   @override
   bool get supportsUnsigned => true;
+
+  /// As Laravel's `MySqlGrammar`, a nullable generated column gets no null
+  /// clause: MariaDB refuses `NULL` and `NOT NULL` on one. A generated
+  /// column that is not nullable is `NOT NULL` on MySQL and refused on
+  /// MariaDB.
+  @override
+  String nullClause(ColumnDefinition column) {
+    if (column.generation == null) {
+      return super.nullClause(column);
+    }
+    if (column.isNullable) {
+      return '';
+    }
+    if (dialect == .mariadb) {
+      throw UnsupportedError(
+        'Column [${column.name}]: MariaDB has no NOT NULL generated column. '
+        'Give it nullable().',
+      );
+    }
+    return ' NOT NULL';
+  }
 
   @override
   bool get enumAsCheck => false;

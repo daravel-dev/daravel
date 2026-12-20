@@ -104,7 +104,10 @@ unknown post is a 404 and a `cover` that is missing or not an image a
 fileName: ...)`, `addMediaFromBase64(data)` and `addMediaFromUrl(url)`
 add files from elsewhere.
 `toMediaCollection(collection, disk)` stores the file on the collection's
-disk (`useDisk('s3')`), else on `MEDIA_DISK`.
+disk (`useDisk('s3')`), else on `MEDIA_DISK`. Every instance of a
+clustered application must see that disk: with `APP_CLUSTERED=true`, or
+in production with it unset, a server warns when `MEDIA_DISK` keeps its
+files on one machine ([Several replicas](deployment.md#several-replicas)).
 
 An upload, a local path, a stream and a file of another disk are streamed
 to the disk, never held whole in memory: only their first 64 KiB are kept

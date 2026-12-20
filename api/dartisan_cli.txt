@@ -568,6 +568,7 @@ lib dartisan_cli.dart daravelPath
 lib dartisan_cli.dart dartExecutable
 lib dartisan_cli.dart dartTypeFor
 lib dartisan_cli.dart dartisanCheckout
+lib dartisan_cli.dart dartisanMcpLauncher
 lib dartisan_cli.dart ddevDartisanCommand
 lib dartisan_cli.dart describeConnection
 lib dartisan_cli.dart describeDatabase
@@ -580,6 +581,7 @@ lib dartisan_cli.dart driverPackages
 lib dartisan_cli.dart e2eDirectory
 lib dartisan_cli.dart e2eSpec
 lib dartisan_cli.dart e2eTemplates
+lib dartisan_cli.dart embeddedQueueNames
 lib dartisan_cli.dart errorsInGeneratedRegions
 lib dartisan_cli.dart extraMakeCommands
 lib dartisan_cli.dart fillStatics
@@ -610,7 +612,10 @@ lib dartisan_cli.dart lockedVersion
 lib dartisan_cli.dart machineFields
 lib dartisan_cli.dart mcpArgumentUses
 lib dartisan_cli.dart mcpArgumentUsesOf
+lib dartisan_cli.dart mcpBuildLockVariable
+lib dartisan_cli.dart mcpDartRunServerEntry
 lib dartisan_cli.dart mcpDdevServerEntry
+lib dartisan_cli.dart mcpLauncherPath
 lib dartisan_cli.dart mcpNeverOffered
 lib dartisan_cli.dart mcpOfferedCommands
 lib dartisan_cli.dart mcpOfferedOutsideProduction
@@ -697,6 +702,7 @@ lib dartisan_cli.dart unreadRelations
 lib dartisan_cli.dart untypeStatics
 lib dartisan_cli.dart upgradeNotes
 lib dartisan_cli.dart useSystemSqlite
+lib dartisan_cli.dart waitingJobsChecks
 lib dartisan_cli.dart watchStopSignals
 lib dartisan_cli.dart whereStaticLines
 lib dartisan_cli.dart whereStaticWarning
@@ -835,6 +841,7 @@ member DartisanConsole.setUpConsole(console:) optional Console?
 member DartisanConsole.setUpConsole(nudges:) optional Nudges Function(Console)?
 member DartisanConsole.setUpConsole(project:) optional Set<String> = const {}
 member DartisanConsole.usage getter -> String
+member DartisanRunner.environment getter -> Map<String, String>
 member DartisanRunner.execute method -> Future<int>
 member DartisanRunner.execute(0) required List<String>
 member DartisanRunner.runCommand method -> Future<int?>
@@ -1575,7 +1582,7 @@ top addRedisService(0) required String
 top addRedisService(server:) optional String = 'valkey'
 top adoptedEnvKeys const List<String>
 top agentGuidelines function -> String
-top agentGuidelines(server:) optional String = 'dart run bin/dartisan.dart mcp:serve'
+top agentGuidelines(server:) optional String = 'dart $mcpLauncherPath'
 top analyzeErrors function -> Future<Map<String, int>?>
 top analyzeErrors(0) required String
 top analyzeErrors(1) required List<String>
@@ -1657,6 +1664,7 @@ top dartTypeFor(0) required ColumnInfo
 top dartTypeFor(1) required String?
 top dartTypeFor(dialect:) optional SqlDialect = SqlDialect.sqlite
 top dartisanCheckout function -> String?
+top dartisanMcpLauncher const String
 top ddevDartisanCommand const String
 top describeConnection function -> String
 top describeConnection(0) required ConnectionConfig
@@ -1682,6 +1690,9 @@ top e2eSpec(0) required String
 top e2eSpec(api:) required bool
 top e2eTemplates function -> Map<String, String>
 top e2eTemplates(auth:) optional bool = true
+top embeddedQueueNames function -> List<String>
+top embeddedQueueNames(0) required Env
+top embeddedQueueNames(1) required QueueConfig
 top errorsInGeneratedRegions function -> List<String>
 top errorsInGeneratedRegions(0) required String
 top errorsInGeneratedRegions(1) required String
@@ -1763,7 +1774,10 @@ top machineFields(0) required String
 top mcpArgumentUses const Map<String, Map<String, McpArgumentUse>>
 top mcpArgumentUsesOf function -> Map<String, McpArgumentUse>?
 top mcpArgumentUsesOf(0) required String
+top mcpBuildLockVariable const String
+top mcpDartRunServerEntry const Map<String, Object?>
 top mcpDdevServerEntry const Map<String, Object?>
+top mcpLauncherPath const String
 top mcpNeverOffered const Set<String>
 top mcpOfferedCommands const Set<String>
 top mcpOfferedOutsideProduction const Set<String>
@@ -1999,6 +2013,10 @@ top upgradeNotes(from:) optional String?
 top upgradeNotes(to:) required String
 top useSystemSqlite function -> void Function()
 top useSystemSqlite(0) required String
+top waitingJobsChecks function -> Future<List<DoctorCheck>>
+top waitingJobsChecks(0) required Application
+top waitingJobsChecks(reachable:) optional bool = true
+top waitingJobsChecks(waiting:) optional Duration = const Duration(minutes: 5)
 top watchStopSignals function -> Future<void> Function()
 top watchStopSignals(0) required void Function()
 top whereStaticLines function -> List<String>

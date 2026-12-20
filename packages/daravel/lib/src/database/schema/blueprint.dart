@@ -121,6 +121,7 @@ final class ColumnDefinition {
   Object? _defaultValue;
   String? _defaultRaw;
   String? _comment;
+  ColumnGeneration? _generation;
 
   /// Whether the column accepts `NULL` ([nullable]).
   bool get isNullable => _nullable;
@@ -154,6 +155,10 @@ final class ColumnDefinition {
 
   /// Whether this modifies an existing column ([change]).
   bool get isChange => _change;
+
+  /// How the database computes the column ([virtualAs], [storedAs]), or
+  /// null for a column that holds what is written to it.
+  ColumnGeneration? get generation => _generation;
 
   /// Whether the column is an auto-incrementing primary key.
   bool get isAutoIncrement => type == .increments;
@@ -212,6 +217,36 @@ final class ColumnDefinition {
   /// A comment on the column (`->comment('...')`).
   ColumnDefinition comment(String text) {
     _comment = text;
+    return this;
+  }
+
+  /// Makes the column a virtual generated column, computed from
+  /// [expression] when a row is read (`->virtualAs($expression)`):
+  /// `GENERATED ALWAYS AS (expression) VIRTUAL` on MySQL, MariaDB and
+  /// SQLite. PostgreSQL gets stored generated columns only, as in Laravel,
+  /// so the schema grammar refuses it there: use [storedAs].
+  ///
+  /// [expression] is SQL written into the statement as it is: never build
+  /// it from input. A generated column takes no default, and MariaDB has no
+  /// `NOT NULL` one: give it [nullable] there.
+  ColumnDefinition virtualAs(String expression) {
+    _generation = ColumnGeneration(
+      type: ColumnGenerationType.virtual,
+      expression: expression,
+    );
+    return this;
+  }
+
+  /// Makes the column a stored generated column, computed from
+  /// [expression] when a row is written and kept on disk
+  /// (`->storedAs($expression)`): `GENERATED ALWAYS AS (expression)
+  /// STORED` on every database. As for [virtualAs], [expression] is written
+  /// as it is.
+  ColumnDefinition storedAs(String expression) {
+    _generation = ColumnGeneration(
+      type: ColumnGenerationType.stored,
+      expression: expression,
+    );
     return this;
   }
 
@@ -982,7 +1017,11 @@ abstract class SchemaGrammar {
       buffer.write(autoIncrementClause);
       return buffer.toString();
     }
-    buffer.write(column.isNullable ? ' NULL' : ' NOT NULL');
+    if (column.generation case final generation?) {
+      checkGenerated(column);
+      buffer.write(generatedClause(column, generation));
+    }
+    buffer.write(nullClause(column));
     buffer.write(defaultClause(column));
     if (column.isUnique && inlineUnique) {
       buffer.write(' UNIQUE');
@@ -997,6 +1036,31 @@ abstract class SchemaGrammar {
     }
     return buffer.toString();
   }
+
+  /// Throws an [ArgumentError] when the generated [column] has a default,
+  /// which no database takes on a generated column.
+  void checkGenerated(ColumnDefinition column) {
+    if (column.generation != null && column.hasDefault) {
+      throw ArgumentError(
+        'Column [${column.name}] is generated, and a generated column takes '
+        'no default.',
+      );
+    }
+  }
+
+  /// `GENERATED ALWAYS AS (...) VIRTUAL` or `STORED` for the [generation]
+  /// of [column], written after its type (and `UNSIGNED`) and before
+  /// [nullClause], where MySQL needs it.
+  String generatedClause(
+    ColumnDefinition column,
+    ColumnGeneration generation,
+  ) =>
+      ' GENERATED ALWAYS AS (${generation.expression}) '
+      '${generation.type == ColumnGenerationType.stored ? 'STORED' : 'VIRTUAL'}';
+
+  /// ` NULL` or ` NOT NULL` for [column].
+  String nullClause(ColumnDefinition column) =>
+      column.isNullable ? ' NULL' : ' NOT NULL';
 
   /// The `DEFAULT` clause of [column], or an empty string without one.
   String defaultClause(ColumnDefinition column) {
