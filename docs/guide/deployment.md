@@ -440,6 +440,35 @@ them the environment of the replicas. `dartisan doctor` reports what
 would fail `doctor --production`. Laravel has no such check (its default
 `CACHE_STORE` is `database`): it is a Daravel addition.
 
+Files are state too: a file one replica writes on a local disk is not on
+the others, so a link another replica serves answers 404, and the file
+goes with the replica. Where the server checks the stores, it also warns,
+without refusing, about each disk that must be shared and keeps its files
+on one machine (a local disk): with `APP_CLUSTERED=true` in every
+environment, and with it unset in production, as for the stores.
+`dartisan doctor` notes the same. A disk must be shared when something
+says so with `withSharedDisk`: the media library does for `MEDIA_DISK`
+([Media library](medialibrary.md)), and an application that keeps uploads
+on its default disk declares it:
+
+```dart
+Application.configure(basePath: '.')
+    .withSharedDisk(
+      'FILESYSTEM_DISK',
+      (config) => config.section<StorageConfig>().defaultDisk,
+      holds: 'uploads',
+    )
+```
+
+The default disk is not checked on its own, since every project starts
+with `FILESYSTEM_DISK=local` and many keep only scratch files there.
+`APP_PROCESSES` alone warns of nothing: its processes share the machine,
+and its disks. Use a disk the replicas share (`s3`, [S3](s3.md)), or name
+a local disk whose directory every replica mounts (an NFS or EFS volume)
+in `FILESYSTEM_SHARED_DISKS=public,local`. A disk of your own that is not
+a `LocalDisk` is taken as shared. `APP_CLUSTERED=false` and
+`APP_PROCESSES_ALLOW_UNSHARED_STATE=true` silence the warning.
+
 ## Handler concurrency
 
 Without a limit, a worker starts the handler of every request as soon as

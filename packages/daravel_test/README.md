@@ -32,6 +32,9 @@ void main() {
   `withoutExceptionHandling`, and fluent `TestResponse` assertions.
 - `refreshDatabase`, `assertDatabaseHas` / `Missing` / `Count`.
 - Time travel (`freezeTime`, `travel`, `travelTo`) over Daravel's `Clock`.
+- `db.dartisan(commands, ['stock:report'])`: a `dartisan` command run in
+  the test's application, with `expectsQuestion`, `expectsOutput`,
+  `expectsTable` and `assertExitCode` (Laravel's `$this->artisan()`).
 - Architecture checks (`expectRegistryComplete`) and lint integration.
 - `package:daravel_test/conformance.dart`: Laravel 12 wire-format contracts
   (`isLaravelValidationError`, `isLaravelErrorBody`,

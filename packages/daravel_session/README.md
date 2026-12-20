@@ -58,4 +58,6 @@ await session.invalidate();        // logout
 
 Guide: [Sessions, cookies and CSRF](https://daravel.dev/sessions.html).
 Not covered: the `cookie` driver, `ViewErrorBag`, session blocking and
-remember-me cookies.
+remember-me cookies. A polling route can take a read-only session instead
+of blocking: `.middleware(['session.read'])` loads the session and writes
+nothing back.
