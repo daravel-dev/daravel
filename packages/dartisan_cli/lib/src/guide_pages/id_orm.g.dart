@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/orm.md`.
-const String pageIdOrm = r'''<!-- source: orm.md sha256:f81b8a8fd152 -->
+const String pageIdOrm = r'''<!-- source: orm.md sha256:a78bbdf9fcb2 -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -62,7 +62,10 @@ Laravel yang tidak di
 UTC](database.md#berbagi-database-dengan-aplikasi-laravel-yang-tidak-di-utc).
 `Cast.decimalString(2)` adalah `decimal:2` dari Laravel: string `"12.50"`,
 dibulatkan half up tanpa melewati double. `Cast.decimal` membaca `double`.
-`accessors:` dan `mutators:` menggantikan method atribut dari Laravel, dan
+`Cast.json` menyimpan map atau list sebagai JSON, membiarkan string yang
+berupa teks JSON apa adanya (`'[1,2]'`), dan menyimpan string lain sebagai
+string JSON (`'hello'` menjadi `"hello"`, seperti Laravel menyimpan setiap
+string), sehingga terbaca kembali. `accessors:` dan `mutators:` menggantikan method atribut dari Laravel, dan
 `dartisan model:sync` menulis getter dan setter bertipe dari tabel, sehingga
 `user.email` adalah `String` yang dicek compiler. Tipenya mengikuti database:
 di PostgreSQL kolom `timestamp` adalah `DateTime`, sedangkan di SQLite dan

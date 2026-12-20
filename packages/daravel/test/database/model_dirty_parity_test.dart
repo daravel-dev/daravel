@@ -98,4 +98,33 @@ void main() {
       }
     });
   });
+
+  group('a json cast', () {
+    test('stores text that is not JSON as a JSON string, and reads it '
+        'back', () async {
+      await db.table('probes').insert({'doc': null});
+      final probe = (await probes().find(1))!;
+      probe.setAttr('doc', 'hello');
+      expect(probe.getDirty(), {'doc': '"hello"'});
+      expect(probe.getAttr<Object?>('doc'), 'hello');
+      await probe.save();
+      expect((await row(1))!['doc'], '"hello"');
+      expect((await probes().find(1))!.getAttr<Object?>('doc'), 'hello');
+      // Text that only starts as JSON is not JSON either.
+      probe.setAttr('doc', '{"a":');
+      expect(probe.getAttr<Object?>('doc'), '{"a":');
+    });
+
+    test('keeps text that is JSON as the JSON it is', () {
+      final probe = Probe()..setAttr('doc', '[1,2]');
+      expect(probe.attributes['doc'], '[1,2]');
+      expect(probe.getAttr<Object?>('doc'), [1, 2]);
+      probe.setAttr('doc', {'a': 1});
+      expect(probe.attributes['doc'], '{"a":1}');
+      // The empty string stays empty, and reads as null, as before.
+      probe.setAttr('doc', '');
+      expect(probe.attributes['doc'], '');
+      expect(probe.getAttr<Object?>('doc'), isNull);
+    });
+  });
 }

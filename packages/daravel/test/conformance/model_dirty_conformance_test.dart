@@ -158,11 +158,6 @@ const _incrementDecimal =
     'Daravel\'s increment() of a Cast.decimalString column holds the sum '
     'as the cast writes it ("2.50"); Laravel holds it as PHP adds it (2.5) '
     'and casts it to read';
-const _jsonPlainString =
-    'Laravel JSON-encodes a string set on a json cast ("hello" is stored as '
-    '"\\"hello\\"") and reads the string back; Daravel stores a string as '
-    'the JSON text it is, so text that is not JSON is stored as it is and '
-    'reading it throws, which ends the scenario';
 
 /// The cells `id:field:index` of [fields] in the observations [at].
 Map<String, String> _differ(
@@ -283,31 +278,6 @@ final knownDifferences = <String, String>{
     _incrementDecimal,
     ['attributes', 'original', 'changes'],
     [0],
-  ),
-  ..._differ(
-    'json-cast-plain-string',
-    _jsonPlainString,
-    ['attributes'],
-    [0, 1, 3],
-  ),
-  ..._differ(
-    'json-cast-plain-string',
-    _jsonPlainString,
-    ['original', 'changes', 'rows'],
-    [1, 3],
-  ),
-  ..._differ('json-cast-plain-string', _jsonPlainString, ['dirty'], [0, 3]),
-  ..._differ(
-    'json-cast-plain-string',
-    _jsonPlainString,
-    ['isDirty', 'dirtyKeys', 'wasChanged', 'exists', 'relations', 'held'],
-    [3],
-  ),
-  ..._differ(
-    'json-cast-plain-string',
-    _jsonPlainString,
-    ['read', 'error'],
-    [2, 3],
   ),
   ..._differ('timestamps-same-instant', _stampHeld, ['attributes'], [1, 2]),
   ..._differ('timestamps-same-instant', _stampHeld, ['original'], [0, 2]),

@@ -60,7 +60,10 @@ with that `app.timezone` writes them: see [Sharing a database with a
 non-UTC Laravel app](database.md#sharing-a-database-with-a-non-utc-laravel-app).
 `Cast.decimalString(2)` is Laravel's `decimal:2`: the string `"12.50"`,
 rounded half up without going through a double. `Cast.decimal` reads a
-`double`. `accessors:` and `mutators:` replace Laravel's attribute methods,
+`double`. `Cast.json` stores a map or list as JSON, keeps a string that is
+JSON text as it is (`'[1,2]'`) and stores any other string as a JSON
+string (`'hello'` as `"hello"`, as Laravel stores every string), so it
+reads back. `accessors:` and `mutators:` replace Laravel's attribute methods,
 and `dartisan model:sync` writes typed getters and setters from the table, so
 `user.email` is a `String` checked by the compiler. The types follow the
 database: on PostgreSQL a `timestamp` column is a `DateTime`, on SQLite and
