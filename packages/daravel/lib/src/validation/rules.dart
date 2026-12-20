@@ -54,6 +54,12 @@ abstract final class Rules {
   /// `max_digits`: an integer of at most [digits] digits.
   static Rule maxDigits(int digits) => DigitCountRule('max_digits', digits);
 
+  /// `max_bytes`: a string of at most [bytes] bytes once UTF-8 encoded, for
+  /// a byte-limited column (a MySQL `TEXT` holds 65,535 bytes, one to four
+  /// per character under utf8mb4), where [max] counts characters. Not a
+  /// Laravel rule. Other types pass: their own rules apply.
+  static Rule maxBytes(int bytes) => MaxBytesRule(bytes);
+
   /// `date_equals`: the same day as a date or another field.
   static Rule dateEquals(String dateOrField) =>
       DateCompareRule('date_equals', dateOrField);
@@ -1663,6 +1669,48 @@ final class MaxRule extends Rule {
         ? null
         : 'max.${_sizeKind(c.value, numeric: c.numeric)}';
   }
+}
+
+/// `max_bytes`: see [Rules.maxBytes].
+final class MaxBytesRule extends Rule {
+  /// At most [max] UTF-8 bytes.
+  const MaxBytesRule(this.max);
+
+  /// The most bytes allowed.
+  final int max;
+  @override
+  String get name => 'max_bytes';
+  @override
+  Map<String, Object?> get parameters => {'max': max};
+  @override
+  String? passes(ValidationContext c) {
+    final value = c.value;
+    return value is! String || _fitsUtf8(value, max) ? null : 'max_bytes';
+  }
+}
+
+/// Whether [text] takes at most [max] bytes encoded as UTF-8, counted as
+/// `utf8.encode` writes it (a lone surrogate as U+FFFD, three bytes)
+/// without encoding it, and no further than [max].
+bool _fitsUtf8(String text, int max) {
+  var bytes = 0;
+  for (var i = 0; i < text.length && bytes <= max; i++) {
+    final unit = text.codeUnitAt(i);
+    if (unit < 0x80) {
+      bytes += 1;
+    } else if (unit < 0x800) {
+      bytes += 2;
+    } else if (unit >= 0xD800 &&
+        unit < 0xDC00 &&
+        i + 1 < text.length &&
+        (text.codeUnitAt(i + 1) & 0xFC00) == 0xDC00) {
+      bytes += 4;
+      i++;
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes <= max;
 }
 
 /// `between`: see [Rules.between].

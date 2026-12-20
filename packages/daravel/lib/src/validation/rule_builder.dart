@@ -405,6 +405,9 @@ final class RuleBuilder {
   /// Appends [Rules.maxDigits].
   RuleBuilder maxDigits(int digits) => _add(Rules.maxDigits(digits));
 
+  /// Appends [Rules.maxBytes].
+  RuleBuilder maxBytes(int bytes) => _add(Rules.maxBytes(bytes));
+
   /// Appends [Rules.dateEquals].
   RuleBuilder dateEquals(String dateOrField) =>
       _add(Rules.dateEquals(dateOrField));
@@ -918,6 +921,9 @@ extension RuleChain on Rule {
 
   /// This rule followed by [Rules.maxDigits].
   RuleBuilder maxDigits(int digits) => _chain.maxDigits(digits);
+
+  /// This rule followed by [Rules.maxBytes].
+  RuleBuilder maxBytes(int bytes) => _chain.maxBytes(bytes);
 
   /// This rule followed by [Rules.dateEquals].
   RuleBuilder dateEquals(String dateOrField) => _chain.dateEquals(dateOrField);

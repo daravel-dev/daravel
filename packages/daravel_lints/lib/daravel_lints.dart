@@ -1133,6 +1133,7 @@ final class InvalidValidationRule extends LintRule {
     'multiple_of',
     'min_digits',
     'max_digits',
+    'max_bytes',
     'date_equals',
     'timezone',
     'required_with_all',
@@ -1224,6 +1225,7 @@ final class InvalidValidationRule extends LintRule {
     'size': 1,
     'digits': 1,
     'digits_between': 2,
+    'max_bytes': 1,
     'in': 1,
     'not_in': 1,
     'same': 1,
@@ -1250,6 +1252,7 @@ final class InvalidValidationRule extends LintRule {
   static const Set<String> integerArguments = <String>{
     'digits',
     'digits_between',
+    'max_bytes',
     'password',
   };
 
