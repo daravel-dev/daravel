@@ -505,8 +505,9 @@ final class SqliteTableRebuilder {
     final name = table.toLowerCase();
     final result = <({String child, List<Map<String, Object?>> key})>[];
     final tables = await _executor.select(
+      // `_` escaped, as in [compileListTables]: `sqlitex` is a table too.
       "SELECT name FROM sqlite_master WHERE type = 'table' "
-      "AND name NOT LIKE 'sqlite_%'",
+      r"AND name NOT LIKE 'sqlite\_%' ESCAPE '\'",
     );
     for (final row in tables) {
       final child = row['name'] as String;

@@ -7,7 +7,7 @@
 
 ### Fixed
 
-- `Schema.getTables` on PostgreSQL listed no table whose name starts with `pg` and one more character (`pgpayments`), and on SQLite none starting with `sqlite` and one more character (`sqlitedata`): the `_` of the filter of the system tables was a wildcard. `dropAllTables` (and so `migrate:fresh`) now drops those tables too (#923).
+- `Schema.getTables` on PostgreSQL listed no table whose name starts with `pg` and one more character (`pgpayments`), and on SQLite none starting with `sqlite` and one more character (`sqlitedata`): the `_` of the filter of the system tables was a wildcard. `dropAllTables` (and so `migrate:fresh`) now drops those tables too, and a SQLite table rebuild inside a transaction sees such a table that references it (its `ON DELETE` actions are refused, not run) (#923).
 - `Schema.getColumns` on PostgreSQL reports an identity column (`GENERATED ... AS IDENTITY`) as auto-incrementing, as it did a `serial` one (#923).
 - On SQLite, `ColumnInfo.defaultIsExpression` is false for a bare word (`DEFAULT draft`, a string to SQLite) and a hexadecimal number (`DEFAULT 0x10`) (#923).
 
