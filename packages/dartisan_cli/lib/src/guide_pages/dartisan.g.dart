@@ -116,7 +116,7 @@ before moving to a new minor version.
 | `db:install <driver> [--no-get]` | Adds a driver package (`sqlite`, `pgsql`, `mysql`, `mariadb`) and registers it ([Database](database.md#drivers-and-connections)) |
 | `redis:install [--docker] [--server=valkey\|redis] [--no-get]` | Adds daravel_redis, registers `.withRedis()` and its commands, documents its `.env` keys and, with `--docker`, a Valkey service ([Redis](redis.md)) |
 | `db:transfer --from --to [--dry-run] [--truncate] [--tables] [--no-migrate]` | Copies the data to another database, migrating it first ([Database](database.md#copying-data-between-databases)) |
-| `schema:diff [--connection] [--scratch] [--tables]` | Compares the schema the migrations build with a database; exits 1 on a difference ([Database](database.md#comparing-the-migrations-with-a-database)) |
+| `schema:diff [--connection] [--scratch] [--tables] [--force]` | Compares the schema the migrations build with a database; exits 1 on a difference, 2 when it could not run ([Database](database.md#comparing-the-migrations-with-a-database)) |
 | `db:backup [--output] [--keep=N]` | Hot backup of the SQLite database into `storage/backups` (see [Deployment](deployment.md#backups)) |
 | `tinker "<expression>"` | Evaluates a Dart expression in the booted application |
 | `model:sync [Model...] [--typed-ids] [--check] [--boot] [--reset-regions]` | Regenerates a model's typed accessors from its table, and fills an empty `<dartisan:statics>` region, without compiling the application (`--boot`: through it); `--typed-ids` opts the synced models in to a typed id, kept by later runs, and types foreign keys to them ([Database](database.md#typed-ids-opt-in)) |

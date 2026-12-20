@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:args/command_runner.dart';
@@ -62,6 +63,125 @@ final class CreateViaFacade extends Migration {
 
 const List<Migration> migrations = [CreateDiffUsers(), CreateDiffPosts()];
 
+/// The SQLite file of the database the migrations run in.
+Future<String> scratchFile() async =>
+    '${(await DB.select('PRAGMA database_list')).first['file']}';
+
+/// A migration that fails, after noting where it ran.
+final class ThrowingMigration extends Migration {
+  const ThrowingMigration();
+
+  static String? ranIn;
+
+  @override
+  String get name => '2026_01_01_000003_throwing';
+
+  @override
+  Future<void> up(SchemaBuilder schema) async {
+    if (schema.grammar.dialect == SqlDialect.sqlite) {
+      ranIn = await scratchFile();
+    }
+    throw StateError('migration boom');
+  }
+
+  @override
+  Future<void> down(SchemaBuilder schema) async {}
+}
+
+/// A migration during which a stop signal comes.
+final class SignalledMigration extends Migration {
+  const SignalledMigration();
+
+  static ProcessSignal signal = ProcessSignal.sigint;
+  static void Function(ProcessSignal signal)? fire;
+  static String? ranIn;
+  static Completer<int> exited = Completer<int>();
+
+  @override
+  String get name => '2026_01_01_000004_signalled';
+
+  @override
+  Future<void> up(SchemaBuilder schema) async {
+    ranIn = schema.grammar.dialect == SqlDialect.sqlite
+        ? await scratchFile()
+        : null;
+    fire!(signal);
+    await exited.future.timeout(const Duration(seconds: 10));
+  }
+
+  @override
+  Future<void> down(SchemaBuilder schema) async {}
+}
+
+final class NoteJob extends Job {
+  const NoteJob();
+  @override
+  String get jobName => 'note';
+  @override
+  Map<String, Object?> toJson() => const {};
+  @override
+  Future<void> handle(JobContext ctx) async {}
+}
+
+/// Resolves the queue while the application boots, as an application
+/// whose provider uses it does: the queue then holds the database manager
+/// of that moment.
+final class EagerQueueProvider extends ServiceProvider {
+  const EagerQueueProvider();
+
+  @override
+  void boot(Container container) => container.make<QueueManager>();
+}
+
+final class Audited {
+  const Audited();
+}
+
+/// A migration that pushes a job on the database queue and fires an event
+/// whose listener writes: both reach a database through what the
+/// application built when it booted.
+final class DispatchingMigration extends Migration {
+  const DispatchingMigration();
+
+  @override
+  String get name => '2026_01_01_000005_dispatching';
+
+  @override
+  Future<void> up(SchemaBuilder schema) async {
+    await schema.create('audit', (t) {
+      t.id();
+      t.string('note');
+    });
+    await App.make<QueueManager>().connection().push(
+      JobPayload.forJob(const NoteJob(), uuid: 'uuid-schema-diff'),
+      queue: 'default',
+    );
+    await App.make<EventDispatcher>().dispatch(const Audited());
+  }
+
+  @override
+  Future<void> down(SchemaBuilder schema) async {}
+}
+
+/// A migration that names the application's own connection.
+final class TargetConnectionMigration extends Migration {
+  const TargetConnectionMigration();
+
+  @override
+  String get name => '2026_01_01_000006_target_connection';
+
+  @override
+  Future<void> up(SchemaBuilder schema) async {
+    await DB.table('diff_users', connection: 'sqlite').insert({
+      'name': 'leaked',
+      'status': 'x',
+    });
+  }
+
+  @override
+  Future<void> down(SchemaBuilder schema) async {}
+}
+
 ColumnInfo column(
   String name, {
   String type = 'INTEGER',
@@ -110,7 +230,92 @@ Future<void> createLiveUsers(DatabaseManager db) async {
 }
 
 void main() {
+  group('sameDatabase', () {
+    ConnectionConfig server(
+      String driver,
+      String host,
+      String database, {
+      int? port,
+    }) => ConnectionConfig(
+      driver: driver,
+      database: database,
+      host: host,
+      port: port,
+    );
+
+    test('localhost, 127.0.0.1 and ::1 are one host, and a port left out '
+        'is the default one', () {
+      for (final host in ['localhost', '127.0.0.1', '::1', '[::1]']) {
+        expect(
+          sameDatabase(
+            server('pgsql', host, 'app'),
+            server('pgsql', '127.0.0.1', 'app', port: 5432),
+          ),
+          isTrue,
+          reason: host,
+        );
+      }
+      expect(
+        sameDatabase(
+          server('mysql', 'localhost', 'app'),
+          server('mysql', 'localhost', 'app', port: 3306),
+        ),
+        isTrue,
+      );
+      expect(
+        sameDatabase(
+          server('pgsql', 'localhost', 'app'),
+          server('pgsql', 'localhost', 'app', port: 5433),
+        ),
+        isFalse,
+      );
+      expect(
+        sameDatabase(
+          server('pgsql', 'db.internal', 'app'),
+          server('pgsql', '127.0.0.1', 'app'),
+        ),
+        isFalse,
+      );
+    });
+
+    test('MySQL and MariaDB names compare without case; PostgreSQL ones '
+        'with it', () {
+      expect(
+        sameDatabase(
+          server('mysql', 'localhost', 'App'),
+          server('mysql', 'localhost', 'app'),
+        ),
+        isTrue,
+      );
+      expect(
+        sameDatabase(
+          server('mariadb', 'localhost', 'App'),
+          server('mariadb', 'localhost', 'app'),
+        ),
+        isTrue,
+      );
+      expect(
+        sameDatabase(
+          server('pgsql', 'localhost', 'App'),
+          server('pgsql', 'localhost', 'app'),
+        ),
+        isFalse,
+      );
+    });
+  });
+
   group('diffSchemas', () {
+    test('ignoreTypeCase: types that differ only in case match', () {
+      final expected = {
+        't': [column('a', type: 'VARCHAR(255)')],
+      };
+      final actual = {
+        't': [column('a', type: 'varchar(255)')],
+      };
+      expect(diffSchemas(expected, actual), hasLength(1));
+      expect(diffSchemas(expected, actual, ignoreTypeCase: true), isEmpty);
+    });
+
     test('nothing when the schemas match', () {
       final schema = {
         'users': [column('id', autoIncrement: true), column('name')],
@@ -336,6 +541,22 @@ void main() {
       );
     });
 
+    test('a Laravel-built table, its types in lower case, matches', () async {
+      await target.statement(
+        'CREATE TABLE "diff_posts" ("id" integer primary key autoincrement '
+        'not null, "title" varchar(255) not null)',
+      );
+      expect(
+        await SchemaDiff(
+          scratch: scratch,
+          target: target,
+          migrations: migrations,
+          tables: {'diff_posts'},
+        ).run(),
+        isEmpty,
+      );
+    });
+
     test('nothing when the database has the migrations\' schema', () async {
       await Migrator(target, migrations).run();
       expect(
@@ -384,21 +605,39 @@ void main() {
     tearDown(() => root.deleteSync(recursive: true));
 
     var appMigrations = migrations;
+    var appEnv = const <String, String>{};
+    setUp(() {
+      appMigrations = migrations;
+      appEnv = const {};
+    });
     Application createApp() => Application.configure(basePath: root.path)
         .withEnv({
           'APP_ENV': 'testing',
           'DB_DATABASE': p.join(root.path, 'database.sqlite'),
+          'QUEUE_CONNECTION': 'database',
+          ...appEnv,
         })
+        .withLogLevel(LogLevel.critical)
         .withMigrations(appMigrations)
+        .withJobs([JobDefinition('note', (_) => const NoteJob())])
+        .withProviders(const [EagerQueueProvider()])
+        .withEvents(
+          (events) => events.listen<Audited>(
+            (_) => DB.table('audit').insert({'note': 'listened'}),
+          ),
+        )
         .create();
 
-    Future<(int, String, String)> run(List<String> args) async {
+    Future<(int, String, String)> run(
+      List<String> args, {
+      SchemaDiffCommand Function()? command,
+    }) async {
       // ignore: close_sinks (stdout of the zone, never opened)
       final out = _Capture();
       // ignore: close_sinks (stderr of the zone, never opened)
       final err = _Capture();
       final runner = CommandRunner<int>('dartisan', 'test')
-        ..addCommand(SchemaDiffCommand(createApp));
+        ..addCommand(command?.call() ?? SchemaDiffCommand(createApp));
       final code =
           await IOOverrides.runZoned<Future<int?>>(
             () => runner.run(args),
@@ -443,6 +682,150 @@ void main() {
       final (matched, matchedOut, _) = await run(['schema:diff']);
       expect(matched, 0);
       expect(matchedOut, contains("matches the migrations' schema"));
+    });
+
+    test('APP_ENV=production refuses it without --force', () async {
+      await onApp(createLiveUsers);
+      appEnv = const {
+        'APP_ENV': 'production',
+        'APP_KEY': 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+      };
+      final (refused, _, err) = await run(['schema:diff']);
+      expect(refused, 2);
+      expect(err, contains('--force'));
+      final (forced, out, _) = await run(['schema:diff', '--force']);
+      expect(forced, 1);
+      expect(out, contains('3 difference(s)'));
+    });
+
+    for (final (signal, code) in [
+      (ProcessSignal.sigint, 130),
+      (ProcessSignal.sigterm, 143),
+    ]) {
+      test('$signal during the migrations drops the temporary database, '
+          'then exits $code; the handlers go with the command', () async {
+        await onApp(createLiveUsers);
+        appMigrations = const [...migrations, SignalledMigration()];
+        SignalledMigration.signal = signal;
+        SignalledMigration.exited = Completer<int>();
+        var watching = 0;
+        bool? goneAtExit;
+        final (result, _, _) = await run(
+          ['schema:diff'],
+          command: () => SchemaDiffCommand(
+            createApp,
+            watchSignals: (onSignal) {
+              watching++;
+              SignalledMigration.fire = onSignal;
+              return () async => watching--;
+            },
+            exitProcess: (code) {
+              goneAtExit = !File(SignalledMigration.ranIn!).existsSync();
+              SignalledMigration.exited.complete(code);
+            },
+          ),
+        );
+        expect(await SignalledMigration.exited.future, code);
+        expect(goneAtExit, isTrue, reason: 'dropped before the exit');
+        expect(watching, 0, reason: 'the handlers are removed');
+        expect(result, isNot(0));
+      });
+    }
+
+    test('a migration that throws: exit 2 with its error; the temporary '
+        'database is gone, and so is a given scratch\'s every table', () async {
+      await onApp(createLiveUsers);
+      appMigrations = const [...migrations, ThrowingMigration()];
+      final (code, _, err) = await run(['schema:diff']);
+      expect(code, 2);
+      expect(err, contains('migration boom'));
+      expect(File(ThrowingMigration.ranIn!).existsSync(), isFalse);
+
+      final scratch = p.join(root.path, 'scratch.sqlite');
+      final (given, _, givenErr) = await run([
+        'schema:diff',
+        '--scratch=sqlite:$scratch',
+      ]);
+      expect(given, 2);
+      expect(givenErr, contains('migration boom'));
+      final db = manager(ConnectionConfig(driver: 'sqlite', database: scratch));
+      addTearDown(db.closeAll);
+      expect(await SchemaBuilder(await db.executor()).getTables(), isEmpty);
+    });
+
+    test('a drop that fails is reported, and the error of the migration '
+        'stays the one the command fails with', () async {
+      await onApp(createLiveUsers);
+      appMigrations = const [...migrations, ThrowingMigration()];
+      final (code, _, err) = await run(
+        ['schema:diff'],
+        command: () => SchemaDiffCommand(
+          createApp,
+          createTemporary: (target, config) async {
+            final (scratch, drop) = await temporaryDatabase(target, config);
+            return (
+              scratch,
+              () async {
+                await drop();
+                throw StateError('drop refused');
+              },
+            );
+          },
+        ),
+      );
+      expect(code, 2);
+      expect(err, contains('migration boom'));
+      expect(err, contains('drop refused'));
+    });
+
+    test('a migration that dispatches a database job and an event writes '
+        'into the scratch database, never the one compared', () async {
+      await onApp((db) async {
+        await createLiveUsers(db);
+        final schema = SchemaBuilder(await db.executor());
+        await const CreateJobsTable().up(schema);
+        await schema.create('audit', (t) {
+          t.id();
+          t.string('note');
+        });
+      });
+      appMigrations = const [
+        ...migrations,
+        CreateJobsTable(),
+        DispatchingMigration(),
+      ];
+      final (code, _, err) = await run(['schema:diff']);
+      expect(code, 1, reason: err);
+      await onApp((db) async {
+        expect(await db.table('jobs').count(), 0, reason: 'no job leaked');
+        expect(await db.table('audit').count(), 0, reason: 'no event leaked');
+      });
+    });
+
+    test('a migration that names the application\'s connection fails '
+        'closed: exit 2, and that database is untouched', () async {
+      await onApp(createLiveUsers);
+      appMigrations = const [...migrations, TargetConnectionMigration()];
+      final (code, _, err) = await run(['schema:diff']);
+      expect(code, 2);
+      expect(err, contains('sqlite'));
+      await onApp((db) async {
+        expect(await db.table('diff_users').count(), 0);
+      });
+    });
+
+    test('a scratch database of another driver is refused before any '
+        'connection', () async {
+      await onApp(createLiveUsers);
+      final (code, _, err) = await run([
+        'schema:diff',
+        '--scratch=mysql://root:secret@127.0.0.1:1/scratch',
+      ]);
+      expect(code, 2);
+      expect(err, contains('mysql'));
+      expect(err, contains('sqlite'));
+      expect(err, isNot(contains('refused (')));
+      expect(err.toLowerCase(), isNot(contains('connection refused')));
     });
 
     test('a migration that writes through DB writes into the scratch '
@@ -496,9 +879,42 @@ void main() {
         '--connection=$pgUrl',
         '--scratch=sqlite:${p.join(root.path, 'scratch.sqlite')}',
       ]);
-      expect(other, 1);
+      expect(other, 2);
       expect(otherErr, contains('sqlite'));
-      expect(otherErr, contains('postgres'));
+      expect(otherErr, contains('pgsql'));
+
+      // A migration that throws leaves no temporary database behind.
+      appMigrations = const [...migrations, ThrowingMigration()];
+      final (thrown, _, thrownErr) = await run([
+        'schema:diff',
+        '--connection=$pgUrl',
+      ]);
+      expect(thrown, 2);
+      expect(thrownErr, contains('migration boom'));
+      expect(await databases(), before);
+
+      // A signal while the migrations hold a session on it: the temporary
+      // database is dropped all the same.
+      appMigrations = const [...migrations, SignalledMigration()];
+      SignalledMigration.signal = ProcessSignal.sigterm;
+      SignalledMigration.exited = Completer<int>();
+      List<Object?>? atExit;
+      await run(
+        ['schema:diff', '--connection=$pgUrl'],
+        command: () => SchemaDiffCommand(
+          createApp,
+          watchSignals: (onSignal) {
+            SignalledMigration.fire = onSignal;
+            return () async {};
+          },
+          exitProcess: (code) async {
+            atExit = await databases();
+            SignalledMigration.exited.complete(code);
+          },
+        ),
+      );
+      expect(await SignalledMigration.exited.future, 143);
+      expect(atExit, before);
     }, skip: pgUrl == null || pgUrl.isEmpty ? 'DARAVEL_TEST_PG not set' : false);
 
     test('a scratch that is the database compared, or has tables, is '
@@ -509,19 +925,19 @@ void main() {
         'schema:diff',
         '--scratch=$target',
       ]);
-      expect(same, 64);
+      expect(same, 2);
       expect(sameErr, contains('same database'));
       final (spelled, _, _) = await run([
         'schema:diff',
         '--scratch=sqlite:${p.join(root.path, '.', 'database.sqlite')}',
       ]);
-      expect(spelled, 64, reason: 'the same file, written another way');
+      expect(spelled, 2, reason: 'the same file, written another way');
       final (used, _, usedErr) = await run([
         'schema:diff',
         '--connection=$target',
         '--scratch=sqlite',
       ]);
-      expect(used, 64);
+      expect(used, 2);
       expect(usedErr, contains('same database'));
       final other = p.join(root.path, 'other.sqlite');
       await onApp((_) async {
@@ -533,10 +949,32 @@ void main() {
         'schema:diff',
         '--scratch=sqlite:$other',
       ]);
-      expect(busy, 1);
+      expect(busy, 2);
       expect(busyErr, contains('keep'));
     });
   });
+
+  final pgUrl = Platform.environment['DARAVEL_TEST_PG'];
+  test('PostgreSQL: the temporary database is dropped while a session of '
+      'its own is still open', () async {
+    final config = ConnectionConfig.fromUrl(pgUrl!);
+    final target = manager(config);
+    addTearDown(target.closeAll);
+    final (scratchConfig, drop) = await temporaryDatabase(target, config);
+    final scratch = manager(scratchConfig);
+    await scratch.select('SELECT 1');
+    await drop();
+    final left = await target.select(
+      'SELECT datname FROM pg_database WHERE datname = ?',
+      [scratchConfig.database],
+    );
+    expect(left, isEmpty);
+    try {
+      await scratch.closeAll();
+    } on Object {
+      // Its session was ended by the drop.
+    }
+  }, skip: pgUrl == null || pgUrl.isEmpty ? 'DARAVEL_TEST_PG not set' : false);
 
   // A temporary database on the compared database's server, as the
   // command makes one when --scratch is left out.

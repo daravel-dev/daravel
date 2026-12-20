@@ -463,8 +463,10 @@ and column by column. It reports:
 - per column, differences in type, nullability, default (an expression
   against a literal included), generation and auto increment.
 
-It exits 1 on any difference and 0 when the database matches, so a CI step
-can gate a cutover to a database that Laravel built:
+It exits 0 when the database matches, 1 on any difference, and 2 when it
+could not run (a connection that fails, a migration that throws, a
+refused scratch database), so a CI step can gate a cutover to a database
+that Laravel built:
 
 ```bash
 dart run bin/dartisan.dart schema:diff --connection=mysql://app:secret@db.internal:3306/laravel
@@ -486,18 +488,31 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
 - **`--scratch`** is where the migrations run, by connection name or URL.
   It must have no table: the command refuses one that has any, or that is
   the database compared. It runs the migrations there and drops every
-  table again afterwards. A migration that writes through `DB` writes
-  there too, never into the database compared.
+  table again afterwards, also when a migration throws.
+- **The migrations run in an application of their own**, booted with the
+  scratch database as its only connection. A migration that writes
+  through `DB`, pushes a job on the `database` queue or fires an event
+  whose listener writes, writes into the scratch database, never into the
+  database compared. A migration that names another connection
+  (`DB.connection('mysql')`) fails, and the command exits 2.
 - **Without `--scratch`**, the migrations run in a temporary database on
   the compared database's server: `<database>_schema_diff_<suffix>`,
-  dropped at the end. For SQLite it is a temporary file. That needs the
+  dropped at the end, also on Ctrl-C or `SIGTERM` (the command then
+  exits 130 or 143). For SQLite it is a temporary file. That needs the
   right to create a database. Without it, pass an empty one with
-  `--scratch`.
+  `--scratch`. On PostgreSQL the sessions still open on it are ended
+  first, so the drop does not wait for them.
 - **The scratch database must be the same kind as the one compared.**
   Both are PostgreSQL, both MySQL, or both MariaDB: column types differ
-  between them on their own.
+  between them on their own. A scratch database of another driver is
+  refused before any connection.
+- **`APP_ENV=production` needs `--force`**, as `migrate:fresh` and
+  `db:transfer` do, since the command creates and drops a database. Pass
+  it for a CI check against a production-like server.
 - **`--tables`** limits the comparison, repeated per table. The
   `migrations` ledger is never compared.
+- **On SQLite, types compare without case**: a table Laravel built says
+  `varchar`, the same one built by Daravel `VARCHAR`.
 
 The type is compared as `Schema.getColumns` reports it. On PostgreSQL
 that is `information_schema`'s `data_type`, without a length:

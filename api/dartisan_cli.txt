@@ -302,6 +302,24 @@ ctor ScheduleRunCommand.new(1) required DartisanRunner
 ctor ScheduleWorkCommand.new generative
 ctor ScheduleWorkCommand.new(0) required Application Function()
 ctor ScheduleWorkCommand.new(1) required DartisanRunner
+ctor SchemaDiff.new generative
+ctor SchemaDiff.new(migrate:) optional Future<void> Function()?
+ctor SchemaDiff.new(migrations:) required List<Migration>
+ctor SchemaDiff.new(report:) optional void Function(String)?
+ctor SchemaDiff.new(scratch:) required DatabaseManager
+ctor SchemaDiff.new(tables:) optional Set<String>?
+ctor SchemaDiff.new(target:) required DatabaseManager
+ctor SchemaDiffCommand.new generative
+ctor SchemaDiffCommand.new(0) required Application Function()
+ctor SchemaDiffCommand.new(createTemporary:) optional Future<(ConnectionConfig, Future<void> Function())> Function(DatabaseManager, ConnectionConfig) = temporaryDatabase
+ctor SchemaDiffCommand.new(exitProcess:) optional void Function(int) = exit
+ctor SchemaDiffCommand.new(watchSignals:) optional Future<void> Function() Function(void Function(ProcessSignal))?
+ctor SchemaDifference.new const generative
+ctor SchemaDifference.new(0) required String
+ctor SchemaDifference.new(1) required String?
+ctor SchemaDifference.new(2) required SchemaDifferenceKind
+ctor SchemaDifference.new(actual:) optional String = ''
+ctor SchemaDifference.new(expected:) optional String = ''
 ctor SecurityAudit.new generative
 ctor SecurityAudit.new(0) required Uri
 ctor SecurityAudit.new(jsonPath:) optional String?
@@ -494,6 +512,10 @@ lib dartisan_cli.dart ScheduleClearCacheCommand
 lib dartisan_cli.dart ScheduleListCommand
 lib dartisan_cli.dart ScheduleRunCommand
 lib dartisan_cli.dart ScheduleWorkCommand
+lib dartisan_cli.dart SchemaDiff
+lib dartisan_cli.dart SchemaDiffCommand
+lib dartisan_cli.dart SchemaDifference
+lib dartisan_cli.dart SchemaDifferenceKind
 lib dartisan_cli.dart SecurityAudit
 lib dartisan_cli.dart SecurityAuditCommand
 lib dartisan_cli.dart SelectorKey
@@ -573,6 +595,7 @@ lib dartisan_cli.dart describeConnection
 lib dartisan_cli.dart describeDatabase
 lib dartisan_cli.dart describeRules
 lib dartisan_cli.dart describeTable
+lib dartisan_cli.dart diffSchemas
 lib dartisan_cli.dart discoverScenarios
 lib dartisan_cli.dart dockerfileTemplate
 lib dartisan_cli.dart dockerignoreTemplate
@@ -655,6 +678,7 @@ lib dartisan_cli.dart pubDevLatest
 lib dartisan_cli.dart publicStressReport
 lib dartisan_cli.dart readLogRecords
 lib dartisan_cli.dart readOnlySelect
+lib dartisan_cli.dart readSchema
 lib dartisan_cli.dart refuseInProduction
 lib dartisan_cli.dart registerDriver
 lib dartisan_cli.dart registerDriverEntries
@@ -679,6 +703,7 @@ lib dartisan_cli.dart routesUnder
 lib dartisan_cli.dart runDart
 lib dartisan_cli.dart runModelSyncEntry
 lib dartisan_cli.dart runStressRound
+lib dartisan_cli.dart sameDatabase
 lib dartisan_cli.dart searchGuide
 lib dartisan_cli.dart searchPackages
 lib dartisan_cli.dart searchPubDev
@@ -693,6 +718,7 @@ lib dartisan_cli.dart syncModelSource
 lib dartisan_cli.dart syncRequestSource
 lib dartisan_cli.dart systemSqliteConfigured
 lib dartisan_cli.dart systemSqliteHooks
+lib dartisan_cli.dart temporaryDatabase
 lib dartisan_cli.dart typeStatics
 lib dartisan_cli.dart typedIdRepresentation
 lib dartisan_cli.dart typedWriteLines
@@ -1386,6 +1412,38 @@ member ScheduleWorkCommand.dartisan field final DartisanRunner
 member ScheduleWorkCommand.description getter -> String
 member ScheduleWorkCommand.name getter -> String
 member ScheduleWorkCommand.run method -> Future<int>
+member SchemaDiff.migrate field final Future<void> Function()?
+member SchemaDiff.migrations field final List<Migration>
+member SchemaDiff.report field final void Function(String)?
+member SchemaDiff.run method -> Future<List<SchemaDifference>>
+member SchemaDiff.scratch field final DatabaseManager
+member SchemaDiff.tables field final Set<String>?
+member SchemaDiff.target field final DatabaseManager
+member SchemaDiffCommand.createTemporary field final Future<(ConnectionConfig, Future<void> Function())> Function(DatabaseManager, ConnectionConfig)
+member SchemaDiffCommand.description getter -> String
+member SchemaDiffCommand.exitProcess field final void Function(int)
+member SchemaDiffCommand.name getter -> String
+member SchemaDiffCommand.run method -> Future<int>
+member SchemaDiffCommand.watchSignals field final Future<void> Function() Function(void Function(ProcessSignal))
+member SchemaDifference.== operator -> bool
+member SchemaDifference.==(0) required Object
+member SchemaDifference.actual field final String
+member SchemaDifference.column field final String?
+member SchemaDifference.expected field final String
+member SchemaDifference.hashCode getter -> int
+member SchemaDifference.kind field final SchemaDifferenceKind
+member SchemaDifference.table field final String
+member SchemaDifference.toString method -> String
+member SchemaDifferenceKind.autoIncrement value
+member SchemaDifferenceKind.defaultValue value
+member SchemaDifferenceKind.extraColumn value
+member SchemaDifferenceKind.extraTable value
+member SchemaDifferenceKind.generation value
+member SchemaDifferenceKind.label field final String
+member SchemaDifferenceKind.missingColumn value
+member SchemaDifferenceKind.missingTable value
+member SchemaDifferenceKind.nullable value
+member SchemaDifferenceKind.type value
 member SecurityAudit.all field static const List<AuditCheck>
 member SecurityAudit.cookieFlags field static const AuditCheck
 member SecurityAudit.cors field static const AuditCheck
@@ -1673,6 +1731,10 @@ top describeRules(0) required Object
 top describeTable function -> Future<List<List<String>>?>
 top describeTable(0) required DatabaseManager
 top describeTable(1) required String
+top diffSchemas function -> List<SchemaDifference>
+top diffSchemas(0) required Map<String, List<ColumnInfo>>
+top diffSchemas(1) required Map<String, List<ColumnInfo>>
+top diffSchemas(ignoreTypeCase:) optional bool = false
 top discoverScenarios function -> Future<(List<StressScenario>, List<String>)>
 top discoverScenarios(0) required Uri
 top discoverScenarios(now:) optional DateTime?
@@ -1873,6 +1935,9 @@ top readOnlySelect(1) required String
 top readOnlySelect(bindings:) optional List<Object?> = const []
 top readOnlySelect(limit:) optional int = 100
 top readOnlySelect(timeout:) optional Duration = const Duration(seconds: 10)
+top readSchema function -> Future<Map<String, List<ColumnInfo>>>
+top readSchema(0) required DatabaseManager
+top readSchema(tables:) optional Set<String>?
 top refuseInProduction function -> bool
 top refuseInProduction(0) required Application
 top refuseInProduction(1) required ArgResults
@@ -1942,6 +2007,9 @@ top runStressRound(1) required StressScenario
 top runStressRound(concurrency:) required int
 top runStressRound(isolates:) optional int = 1
 top runStressRound(requests:) required int
+top sameDatabase function -> bool
+top sameDatabase(0) required ConnectionConfig
+top sameDatabase(1) required ConnectionConfig
 top searchGuide function -> List<Map<String, Object?>>
 top searchGuide(0) required String
 top searchGuide(limit:) optional int = 5
@@ -1982,6 +2050,9 @@ top syncRequestSource(formatter:) optional RegionFormatter?
 top systemSqliteConfigured function -> bool
 top systemSqliteConfigured(0) required String
 top systemSqliteHooks const String
+top temporaryDatabase function -> Future<(ConnectionConfig, Future<void> Function())>
+top temporaryDatabase(0) required DatabaseManager
+top temporaryDatabase(1) required ConnectionConfig
 top typeStatics function -> String
 top typeStatics(0) required String
 top typeStatics(1) required String
@@ -2160,6 +2231,10 @@ type ScheduleClearCacheCommand final class extends DaravelCommand
 type ScheduleListCommand final class extends DaravelCommand
 type ScheduleRunCommand final class extends DaravelCommand
 type ScheduleWorkCommand final class extends DaravelCommand
+type SchemaDiff final class
+type SchemaDiffCommand final class extends DaravelCommand
+type SchemaDifference final class
+type SchemaDifferenceKind enum
 type SecurityAudit final class
 type SecurityAuditCommand final class extends DaravelCommand
 type SelectorKey enum

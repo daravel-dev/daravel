@@ -364,6 +364,7 @@ ctor ColumnGeneration.new(expression:) optional String?
 ctor ColumnGeneration.new(type:) required ColumnGenerationType
 ctor ColumnInfo.new const generative
 ctor ColumnInfo.new(autoIncrement:) optional bool = false
+ctor ColumnInfo.new(defaultIsExpression:) optional bool = false
 ctor ColumnInfo.new(defaultValue:) optional String?
 ctor ColumnInfo.new(generation:) optional ColumnGeneration?
 ctor ColumnInfo.new(name:) required String
@@ -5654,6 +5655,7 @@ member ColumnGeneration.type field final ColumnGenerationType
 member ColumnGenerationType.stored value
 member ColumnGenerationType.virtual value
 member ColumnInfo.autoIncrement field final bool
+member ColumnInfo.defaultIsExpression field final bool
 member ColumnInfo.defaultValue field final String?
 member ColumnInfo.generation field final ColumnGeneration?
 member ColumnInfo.name field final String
@@ -13853,6 +13855,8 @@ member SchemaGrammar.foreignKeyBindings(0) required String
 member SchemaGrammar.foreignKeyInfo method -> ForeignKeyInfo
 member SchemaGrammar.foreignKeyInfo(0) required Map<String, Object?>
 member SchemaGrammar.inlineUnique getter -> bool
+member SchemaGrammar.isLiteralDefault static method -> bool
+member SchemaGrammar.isLiteralDefault(0) required String
 member SchemaGrammar.literal method -> String
 member SchemaGrammar.literal(0) required Object?
 member SchemaGrammar.needsDefaultParentheses static method -> bool

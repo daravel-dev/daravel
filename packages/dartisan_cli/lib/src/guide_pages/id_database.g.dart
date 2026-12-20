@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/database.md`.
 const String pageIdDatabase =
-    r"""<!-- source: database.md sha256:c35156367b63 -->
+    r"""<!-- source: database.md sha256:ee420456538e -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -485,9 +485,10 @@ dipakai, tabel demi tabel dan kolom demi kolom. Yang dilaporkan:
 - per kolom, perbedaan type, nullability, default (termasuk ekspresi
   lawan literal), generation, dan auto increment.
 
-Command ini keluar dengan kode 1 bila ada perbedaan dan 0 bila database
-cocok, sehingga langkah CI bisa menjadi gerbang cutover ke database yang
-dibangun Laravel:
+Command ini keluar dengan kode 0 bila database cocok, 1 bila ada
+perbedaan, dan 2 bila tidak bisa berjalan (koneksi yang gagal, migrasi
+yang melempar error, database scratch yang ditolak), sehingga langkah CI
+bisa menjadi gerbang cutover ke database yang dibangun Laravel:
 
 ```bash
 dart run bin/dartisan.dart schema:diff --connection=mysql://app:secret@db.internal:3306/laravel
@@ -510,19 +511,33 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
 - **`--scratch`** adalah tempat migrasi dijalankan, berupa nama koneksi
   atau URL. Database itu harus tidak punya tabel: command menolak yang
   punya tabel, atau yang sama dengan database yang dibandingkan. Migrasi
-  dijalankan di sana, lalu semua tabel di-drop lagi sesudahnya. Migrasi
-  yang menulis lewat `DB` juga menulis ke sana, tidak pernah ke database
-  yang dibandingkan.
+  dijalankan di sana, lalu semua tabel di-drop lagi sesudahnya, juga bila
+  sebuah migrasi melempar error.
+- **Migrasi dijalankan dalam aplikasinya sendiri**, yang di-boot dengan
+  database scratch sebagai satu-satunya koneksi. Migrasi yang menulis
+  lewat `DB`, mendorong job ke queue `database`, atau memicu event yang
+  listener-nya menulis, menulis ke database scratch, tidak pernah ke
+  database yang dibandingkan. Migrasi yang menyebut koneksi lain
+  (`DB.connection('mysql')`) gagal, dan command keluar dengan kode 2.
 - **Tanpa `--scratch`**, migrasi dijalankan di database sementara pada
   server database yang dibandingkan: `<database>_schema_diff_<suffix>`,
-  yang di-drop di akhir. Untuk SQLite, itu berupa file sementara. Cara ini
-  butuh hak untuk membuat database. Tanpa hak itu, berikan database kosong
-  lewat `--scratch`.
+  yang di-drop di akhir, juga saat Ctrl-C atau `SIGTERM` (command lalu
+  keluar dengan kode 130 atau 143). Untuk SQLite, itu berupa file
+  sementara. Cara ini butuh hak untuk membuat database. Tanpa hak itu,
+  berikan database kosong lewat `--scratch`. Di PostgreSQL, sesi yang
+  masih terbuka padanya diakhiri dulu, sehingga drop tidak menunggunya.
 - **Database scratch harus sejenis dengan yang dibandingkan.** Keduanya
   PostgreSQL, keduanya MySQL, atau keduanya MariaDB: type kolom di antara
-  mereka berbeda dengan sendirinya.
+  mereka berbeda dengan sendirinya. Database scratch dengan driver lain
+  ditolak sebelum koneksi apa pun.
+- **`APP_ENV=production` butuh `--force`**, seperti `migrate:fresh` dan
+  `db:transfer`, karena command ini membuat dan men-drop database. Berikan
+  flag itu untuk pemeriksaan CI terhadap server yang mirip production.
 - **`--tables`** membatasi perbandingan, diulang untuk setiap tabel. Ledger
   `migrations` tidak pernah dibandingkan.
+- **Di SQLite, type dibandingkan tanpa membedakan huruf besar-kecil**:
+  tabel yang dibangun Laravel menulis `varchar`, tabel yang sama dari
+  Daravel `VARCHAR`.
 
 Type dibandingkan seperti yang dilaporkan `Schema.getColumns`. Di
 PostgreSQL itu adalah `data_type` dari `information_schema`, tanpa

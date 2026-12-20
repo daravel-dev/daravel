@@ -110,10 +110,15 @@ Future<Map<String, List<ColumnInfo>>> readSchema(
 /// Tables and columns come in [expected]'s order, each table's missing
 /// columns where the migrations have them and its extra columns after;
 /// the tables only [actual] has come last.
+///
+/// With [ignoreTypeCase] (SQLite, whose types are the text of the `CREATE
+/// TABLE`: `varchar` from Laravel, `VARCHAR` from Daravel) types that
+/// differ only in case are the same.
 List<SchemaDifference> diffSchemas(
   Map<String, List<ColumnInfo>> expected,
-  Map<String, List<ColumnInfo>> actual,
-) {
+  Map<String, List<ColumnInfo>> actual, {
+  bool ignoreTypeCase = false,
+}) {
   final differences = <SchemaDifference>[];
   for (final MapEntry(key: table, value: columns) in expected.entries) {
     final live = actual[table];
@@ -139,7 +144,10 @@ List<SchemaDifference> diffSchemas(
       }
       for (final (kind, describe) in _compared) {
         final (want, have) = (describe(column), describe(other));
-        if (want != have) {
+        if (want != have &&
+            !(ignoreTypeCase &&
+                kind == SchemaDifferenceKind.type &&
+                want.toLowerCase() == have.toLowerCase())) {
           differences.add(
             SchemaDifference(
               table,
@@ -248,9 +256,17 @@ Future<(ConnectionConfig, Future<void> Function())> temporaryDatabase(
       options: config.options,
     ),
     () async {
-      await (await target.executor()).execute(
-        'DROP DATABASE IF EXISTS $quoted',
-      );
+      final executor = await target.executor();
+      if (config.driver == 'pgsql') {
+        // PostgreSQL refuses to drop a database with a session open on it:
+        // the scratch's own, left by a connection that did not close.
+        // The name is ours, letters, digits and _ only.
+        await executor.select(
+          'SELECT pg_terminate_backend(pid) FROM pg_stat_activity '
+          "WHERE datname = '$name' AND pid <> pg_backend_pid()",
+        );
+      }
+      await executor.execute('DROP DATABASE IF EXISTS $quoted');
     },
   );
 }
@@ -265,7 +281,18 @@ final class SchemaDiff {
     required this.target,
     required this.migrations,
     this.tables,
+    this.migrate,
+    this.report,
   });
+
+  /// Runs the migrations in [scratch], in place of [Migrator] on it in a
+  /// scope where [scratch] is the container's [DatabaseManager]:
+  /// `schema:diff` boots an application of its own on [scratch] instead.
+  final Future<void> Function()? migrate;
+
+  /// Receives what failed while cleaning up (emptying [scratch]), which
+  /// does not fail the comparison.
+  final void Function(String line)? report;
 
   /// The database the migrations run in: it must have no table, and has
   /// none again afterwards.
@@ -309,20 +336,34 @@ final class SchemaDiff {
       );
     }
     try {
-      final container = Container.currentOrNull;
-      Future<List<String>> migrate() => Migrator(scratch, migrations).run();
-      await (container == null
-          ? migrate()
-          : container.runScoped('schema:diff', (scope) {
-              scope.put<DatabaseManager>(scratch);
-              return migrate();
-            }));
+      final run = migrate;
+      if (run != null) {
+        await run();
+      } else {
+        final container = Container.currentOrNull;
+        Future<List<String>> migrate() => Migrator(scratch, migrations).run();
+        await (container == null
+            ? migrate()
+            : container.runScoped('schema:diff', (scope) {
+                scope.put<DatabaseManager>(scratch);
+                return migrate();
+              }));
+      }
       return diffSchemas(
         await readSchema(scratch, tables: this.tables),
         await readSchema(target, tables: this.tables),
+        ignoreTypeCase: dialect == SqlDialect.sqlite,
       );
     } finally {
-      await scratchSchema.dropAllTables();
+      // What failed here is reported: the error of the migrations, or the
+      // comparison, stays the one thrown.
+      try {
+        await scratchSchema.dropAllTables();
+      } on Object catch (error) {
+        report?.call(
+          'schema:diff: could not empty the scratch database: $error',
+        );
+      }
     }
   }
 }
@@ -330,7 +371,15 @@ final class SchemaDiff {
 /// The `dartisan schema:diff` command.
 final class SchemaDiffCommand extends DaravelCommand {
   /// The `dartisan schema:diff` command.
-  SchemaDiffCommand(super.createApp) {
+  SchemaDiffCommand(
+    super.createApp, {
+    Future<void> Function() Function(
+      void Function(ProcessSignal signal) onSignal,
+    )?
+    watchSignals,
+    this.exitProcess = exit,
+    this.createTemporary = temporaryDatabase,
+  }) : watchSignals = watchSignals ?? _watchSignals {
     argParser
       ..addOption(
         'connection',
@@ -341,10 +390,12 @@ final class SchemaDiffCommand extends DaravelCommand {
       ..addOption(
         'scratch',
         help:
-            'Where the migrations run: an empty connection name or URL '
-            '(a temporary database when left out).',
+            'Where the migrations run: an empty database on the same '
+            'server (MySQL and MariaDB differ), as a connection name or '
+            'URL (a temporary database when left out).',
       )
       ..addMultiOption('tables', help: 'Only these tables.');
+    addForceFlag(argParser);
   }
 
   @override
@@ -353,59 +404,120 @@ final class SchemaDiffCommand extends DaravelCommand {
   @override
   String get description =>
       "Compare the migrations' schema with a database (exit 1 on a "
-      'difference).';
+      'difference, 2 when it could not run).';
 
   @override
   Future<int> run() => withApp((app) async {
     final r = argResults!;
+    if (refuseInProduction(app, r, name)) {
+      return 2;
+    }
     final config = app.config.section<DatabaseConfig>();
-    final to = connectionFromSpec(
-      r['connection'] as String? ?? config.defaultConnection,
-      config,
-      basePath: app.basePath,
-    );
-    final scratchSpec = r['scratch'] as String?;
-    final ConnectionConfig? given = scratchSpec == null
-        ? null
-        : connectionFromSpec(scratchSpec, config, basePath: app.basePath);
-    if (given != null && _sameDatabase(given, to)) {
+    final ConnectionConfig to;
+    final ConnectionConfig? given;
+    try {
+      to = connectionFromSpec(
+        r['connection'] as String? ?? config.defaultConnection,
+        config,
+        basePath: app.basePath,
+      );
+      final scratchSpec = r['scratch'] as String?;
+      given = scratchSpec == null
+          ? null
+          : connectionFromSpec(scratchSpec, config, basePath: app.basePath);
+    } on Object catch (error) {
+      stderr.writeln('$name: $error');
+      return 2;
+    }
+    if (given != null && sameDatabase(given, to)) {
       stderr.writeln(
         'The scratch database is the same database as the one compared: '
         'pass an empty one with --scratch, or leave it out for a '
         'temporary one.',
       );
-      return 64;
+      return 2;
+    }
+    if (given != null && _family(given.driver) != _family(to.driver)) {
+      stderr.writeln(
+        'The scratch database is ${given.driver} and the database compared '
+        '${to.driver}: compare on the same kind of server.',
+      );
+      return 2;
     }
     final db = app.container.make<DatabaseManager>();
     final target = db.forConnection('target', to);
     DatabaseManager? scratch;
+    Application? scratchApp;
     Future<void> Function()? drop;
+    Future<void> Function()? unwatch;
+    Future<void>? cleaning;
+    // Each step on its own: one that fails is reported, and the next still
+    // runs, the drop above all.
+    Future<void> cleanUp() => cleaning ??= () async {
+      Future<void> step(String what, Future<void> Function() body) async {
+        try {
+          await body().timeout(const Duration(seconds: 30));
+        } on Object catch (error) {
+          stderr.writeln('$name: could not $what: $error');
+        }
+      }
+
+      if (scratchApp case final booted?) {
+        await step('shut the scratch application down', booted.shutdown);
+      }
+      if (scratch case final opened?) {
+        await step('close the scratch database', opened.closeAll);
+      }
+      if (drop case final dropping?) {
+        await step('drop the temporary database', dropping);
+      }
+    }();
     try {
       final ConnectionConfig scratchConfig;
       if (given != null) {
         scratchConfig = given;
       } else {
         try {
-          (scratchConfig, drop) = await temporaryDatabase(target, to);
+          final (made, dropping) = await createTemporary(target, to);
+          (scratchConfig, drop) = (made, dropping);
         } on Object catch (error) {
           stderr.writeln(
             'Could not create a temporary database on '
             '${describeConnection(to)} ($error): pass an empty database '
             'with --scratch.',
           );
-          return 1;
+          return 2;
         }
+        unwatch = watchSignals((signal) async {
+          await cleanUp();
+          exitProcess(signal == ProcessSignal.sigterm ? 143 : 130);
+        });
       }
-      scratch = db.forConnection('scratch', scratchConfig);
+      final scratchDb = scratch = db.forConnection('scratch', scratchConfig);
       final only = (r['tables'] as List<String>).toSet();
       stdout.writeln(
         "Comparing the migrations' schema with ${describeConnection(to)}",
       );
       final differences = await SchemaDiff(
-        scratch: scratch,
+        scratch: scratchDb,
         target: target,
         migrations: app.container.make<Migrator>().migrations,
         tables: only.isEmpty ? null : only,
+        report: stderr.writeln,
+        migrate: () async {
+          // An application of its own, whose only database is the scratch
+          // one: what it builds at boot (the queue, notifications, feature
+          // flags, batches) holds the scratch database, never the one
+          // compared, and naming another connection fails.
+          final booting = scratchApp = createApp();
+          booting.container.extend<DatabaseManager>(
+            (existing, _) => existing.forConnection('scratch', scratchConfig),
+          );
+          await booting.boot();
+          await booting.run(() => booting.container.make<Migrator>().run());
+          await booting.shutdown();
+          scratchApp = null;
+        },
       ).run();
       if (differences.isEmpty) {
         stdout.writeln("The database matches the migrations' schema.");
@@ -422,17 +534,76 @@ final class SchemaDiffCommand extends DaravelCommand {
         ..writeln('${differences.length} difference(s).');
       return 1;
     } on StateError catch (error) {
-      stderr.writeln(error.message);
-      return 1;
+      stderr.writeln('$name: ${error.message}');
+      return 2;
+    } on Object catch (error) {
+      stderr.writeln('$name: $error');
+      return 2;
     } finally {
-      await scratch?.closeAll();
-      await drop?.call();
-      await target.closeAll();
+      await cleanUp();
+      await unwatch?.call();
+      try {
+        await target.closeAll();
+      } on Object catch (error) {
+        stderr.writeln('$name: could not close the database compared: $error');
+      }
     }
   });
 
-  static bool _sameDatabase(ConnectionConfig a, ConnectionConfig b) =>
-      a.driver == 'sqlite' && b.driver == 'sqlite'
-      ? p.canonicalize(a.database) == p.canonicalize(b.database)
-      : describeConnection(a) == describeConnection(b);
+  static String _family(String driver) =>
+      driver == 'mariadb' ? 'mysql' : driver;
+
+  /// Watches `SIGINT` and, outside Windows, `SIGTERM` while a temporary
+  /// database exists, and returns what stops watching.
+  final Future<void> Function() Function(
+    void Function(ProcessSignal signal) onSignal,
+  )
+  watchSignals;
+
+  /// Ends the process after a signal (`exit`).
+  final void Function(int code) exitProcess;
+
+  /// Makes the temporary database ([temporaryDatabase]).
+  final Future<(ConnectionConfig, Future<void> Function())> Function(
+    DatabaseManager target,
+    ConnectionConfig config,
+  )
+  createTemporary;
+}
+
+Future<void> Function() _watchSignals(
+  void Function(ProcessSignal signal) onSignal,
+) {
+  final subscriptions = [
+    ProcessSignal.sigint.watch().listen(onSignal),
+    if (!Platform.isWindows) ProcessSignal.sigterm.watch().listen(onSignal),
+  ];
+  return () => Future.wait([for (final s in subscriptions) s.cancel()]);
+}
+
+/// Whether [a] and [b] name the same database, for `schema:diff` to refuse
+/// a scratch database that is the one compared: the same SQLite file, or
+/// the same server and database name.
+///
+/// `localhost`, `127.0.0.1` and `::1` are one host, a port left out is the
+/// driver's default, and MySQL and MariaDB database names compare without
+/// case, as those servers name a database by its directory.
+bool sameDatabase(ConnectionConfig a, ConnectionConfig b) {
+  if (a.driver == 'sqlite' || b.driver == 'sqlite') {
+    return a.driver == b.driver &&
+        p.canonicalize(a.database) == p.canonicalize(b.database);
+  }
+  String family(String driver) => driver == 'mariadb' ? 'mysql' : driver;
+  String host(String? host) => switch ((host ?? '').toLowerCase()) {
+    '' || 'localhost' || '127.0.0.1' || '::1' || '[::1]' => 'loopback',
+    final other => other,
+  };
+  int? port(ConnectionConfig c) =>
+      c.port ?? const {'pgsql': 5432, 'mysql': 3306, 'mariadb': 3306}[c.driver];
+  String name(ConnectionConfig c) =>
+      family(c.driver) == 'mysql' ? c.database.toLowerCase() : c.database;
+  return family(a.driver) == family(b.driver) &&
+      host(a.host) == host(b.host) &&
+      port(a) == port(b) &&
+      name(a) == name(b);
 }

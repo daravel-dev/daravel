@@ -114,7 +114,7 @@ Available commands:
   schedule:run          Run the scheduled commands that are due.
   schedule:work         Start the schedule worker (runs every minute).
  schema
-  schema:diff           Compare the migrations' schema with a database (exit 1 on a difference).
+  schema:diff           Compare the migrations' schema with a database (exit 1 on a difference, 2 when it could not run).
  security
   security:audit        Audit a running server for common deployment security mistakes.
  static

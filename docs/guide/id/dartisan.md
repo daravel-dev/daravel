@@ -1,4 +1,4 @@
-<!-- source: dartisan.md sha256:ab9efeb4b6af -->
+<!-- source: dartisan.md sha256:30912e5f37c5 -->
 # dartisan
 
 `dartisan` adalah `artisan`-nya Daravel. Pasang sekali, lalu pakai di proyek
@@ -113,7 +113,7 @@ sebelum pindah ke versi minor baru.
 | `db:install <driver> [--no-get]` | Menambahkan paket driver (`sqlite`, `pgsql`, `mysql`, `mariadb`) dan mendaftarkannya ([Database](database.md#driver-dan-koneksi)) |
 | `redis:install [--docker] [--server=valkey\|redis] [--no-get]` | Menambahkan daravel_redis, mendaftarkan `.withRedis()` beserta command-nya, mendokumentasikan key `.env`-nya, dan dengan `--docker` sebuah service Valkey ([Redis](redis.md)) |
 | `db:transfer --from --to [--dry-run] [--truncate] [--tables] [--no-migrate]` | Menyalin data ke database lain, setelah lebih dulu memigrasinya ([Database](database.md#menyalin-data-antar-database)) |
-| `schema:diff [--connection] [--scratch] [--tables]` | Membandingkan skema yang dibangun migrasi dengan sebuah database; keluar dengan kode 1 bila ada perbedaan ([Database](database.md#membandingkan-migrasi-dengan-database)) |
+| `schema:diff [--connection] [--scratch] [--tables] [--force]` | Membandingkan skema yang dibangun migrasi dengan sebuah database; keluar dengan kode 1 bila ada perbedaan, 2 bila tidak bisa berjalan ([Database](database.md#membandingkan-migrasi-dengan-database)) |
 | `db:backup [--output] [--keep=N]` | Backup database SQLite saat server berjalan ke `storage/backups` (lihat [Deployment](deployment.md#backup)) |
 | `tinker "<expression>"` | Mengevaluasi ekspresi Dart di aplikasi yang sudah di-boot |
 | `model:sync [Model...] [--typed-ids] [--check] [--boot] [--reset-regions]` | Membangkitkan ulang accessor bertipe sebuah model dari tabelnya, dan mengisi region `<dartisan:statics>` yang kosong, tanpa mengompilasi aplikasi (`--boot`: lewat aplikasi); `--typed-ids` mengikutsertakan model yang disinkronkan ke ID bertipe, dipertahankan run berikutnya, dan memberi tipe foreign key ke model itu ([Database](database.md#id-bertipe-opt-in)) |
