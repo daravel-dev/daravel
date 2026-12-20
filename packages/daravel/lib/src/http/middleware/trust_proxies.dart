@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:meta/meta.dart';
+
 import '../../foundation/env.dart';
 import '../../foundation/exceptions.dart';
 import '../host_header.dart';
@@ -48,9 +50,14 @@ final class Cidr {
       throw FormatException('Invalid IP address or CIDR: "$value"');
     }
     final bits = address.rawAddress.length * 8;
-    final prefix = slash == -1
+    // Decimal digits only: int.tryParse would take `-0`, `+8` and `0x0`,
+    // and `/-0` would trust every address.
+    final text = slash == -1 ? null : value.substring(slash + 1).trim();
+    final prefix = text == null
         ? bits
-        : int.tryParse(value.substring(slash + 1).trim());
+        : _digits.hasMatch(text)
+        ? int.parse(text)
+        : null;
     if (prefix == null || prefix < 0 || prefix > bits) {
       throw FormatException('Invalid CIDR prefix length: "$value"');
     }
@@ -66,6 +73,8 @@ final class Cidr {
 
   /// Number of leading bits that must match.
   final int prefixLength;
+
+  static final RegExp _digits = RegExp(r'^[0-9]{1,3}$');
 
   static bool _isMapped(List<int> raw) {
     if (raw.length != 16) return false;
@@ -138,7 +147,33 @@ final class TrustProxiesMiddleware implements Middleware {
       ForwardedHeader.forwardedHost,
       ForwardedHeader.forwardedPort,
     },
-  }) : _networks = proxies.map(Cidr.parse).toList(growable: false);
+  }) : _networks = proxies.map(Cidr.parse).toList(growable: false),
+       _global = null;
+
+  /// The one the application mounts from `TRUSTED_PROXIES` or
+  /// `middleware.trustProxies()`, as [config]: it steps aside when [global]
+  /// holds another [TrustProxiesMiddleware] by the first request, such as
+  /// one a service provider mounted when it booted. That one alone then
+  /// decides which headers a peer is trusted for.
+  @internal
+  TrustProxiesMiddleware.automatic(
+    TrustProxiesMiddleware config,
+    Iterable<Middleware> Function() global,
+  ) : trustAll = config.trustAll,
+      headers = config.headers,
+      _networks = config._networks,
+      _global = global;
+
+  /// The global middleware, for [TrustProxiesMiddleware.automatic].
+  final Iterable<Middleware> Function()? _global;
+
+  /// Whether another one is in the global stack, read once: the stack is
+  /// settled before the first request.
+  late final bool _yields =
+      _global?.call().any(
+        (m) => m is TrustProxiesMiddleware && !identical(m, this),
+      ) ??
+      false;
 
   /// Every forwarded header Daravel reads: the default.
   static const Set<ForwardedHeader> allHeaders = {
@@ -187,7 +222,17 @@ final class TrustProxiesMiddleware implements Middleware {
   static List<String> parseProxies(Object at) {
     final list = switch (at) {
       final String text => text.split(','),
-      final Iterable<String> items => items.toList(),
+      // Any iterable of strings, an untyped `[]` included.
+      final Iterable<Object?> items => [
+        for (final item in items)
+          item is String
+              ? item
+              : throw ArgumentError.value(
+                  at,
+                  'at',
+                  'A String or a list of Strings',
+                ),
+      ],
       _ => throw ArgumentError.value(at, 'at', 'A String or List<String>'),
     };
     final proxies = [
@@ -273,7 +318,7 @@ final class TrustProxiesMiddleware implements Middleware {
 
   @override
   Future<Response> handle(Request request, Next next) {
-    if (isTrusted(request.remoteAddress)) {
+    if (!_yields && isTrusted(request.remoteAddress)) {
       _apply(request);
       request.applyForwardedId();
     }

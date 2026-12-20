@@ -1037,7 +1037,9 @@ final class Application {
     );
     // Trusted proxies (TRUSTED_PROXIES, or middleware.trustProxies) come
     // before maintenance mode and the application's own middleware, as in
-    // Laravel; one the application mounts itself is not doubled.
+    // Laravel; one the application mounts itself is not doubled, and one a
+    // service provider mounts while booting, after this, is the only one
+    // that applies (the automatic one steps aside at the first request).
     final trustProxies = TrustProxiesMiddleware.fromConfig(
       env,
       at: middleware.trustedProxies,
@@ -1045,7 +1047,9 @@ final class Application {
     );
     if (trustProxies != null &&
         !middleware.global.any((m) => m is TrustProxiesMiddleware)) {
-      middleware.prepend(trustProxies);
+      middleware.prepend(
+        TrustProxiesMiddleware.automatic(trustProxies, () => middleware.global),
+      );
     }
     final metricsConfig = config.section<MetricsConfig>();
     if (metricsConfig.enabled) {
