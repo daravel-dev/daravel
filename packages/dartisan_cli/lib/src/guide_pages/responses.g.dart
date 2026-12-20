@@ -615,6 +615,12 @@ void sessionRoutes(Router router) {
   always publishes again), the rest go out in a later event-loop turn, so
   other work can run. A listener may also `close()` the channel: the rest
   of that publish is dropped.
+- `close()` loses no `publish` that has returned: one still waiting for
+  a later event-loop turn goes out first, in order, and any `publish`
+  after `close()` throws. What listeners published that still waits, and
+  a change waiting for its throttle period, are dropped. A batch is the
+  state whole or not at all: when one of its events throws, none of them
+  is recorded or sent.
 - An event named in `throttle:` goes out at most once per its period while
   anyone subscribes. A change within the period waits, and only the latest
   one is sent at its end. Other events go out at once. When the last

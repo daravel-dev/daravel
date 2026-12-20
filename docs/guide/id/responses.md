@@ -1,4 +1,4 @@
-<!-- source: responses.md sha256:8dc334c79a14 -->
+<!-- source: responses.md sha256:f11df49f0bf8 -->
 # Respons dan resource
 
 Handler bisa mengembalikan `Response.json(data, status: 201)`,
@@ -638,6 +638,13 @@ void sessionRoutes(Router router) {
   lagi), sisanya dikirim di giliran event loop berikutnya, supaya pekerjaan
   lain bisa berjalan. Listener juga boleh memanggil `close()` pada
   channel: sisa `publish` itu dibuang.
+- `close()` tidak menghilangkan `publish` yang sudah kembali: yang masih
+  menunggu giliran event loop berikutnya dikirim lebih dulu, berurutan,
+  dan setiap `publish` sesudah `close()` melempar error. Yang diterbitkan
+  listener dan masih menunggu, serta perubahan yang menunggu periode
+  throttle-nya, dibuang. Satu batch menjadi state seluruhnya atau tidak
+  sama sekali: bila salah satu event-nya melempar error, tidak ada yang
+  dicatat atau dikirim.
 - Event yang namanya ada di `throttle:` dikirim paling banyak sekali per
   periodenya selama ada subscriber. Perubahan di dalam periode itu menunggu,
   dan hanya yang terakhir dikirim di akhir periode. Event lain langsung

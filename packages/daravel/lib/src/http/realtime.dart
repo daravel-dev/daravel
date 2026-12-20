@@ -151,11 +151,20 @@ final class SseStateChannel {
       <String, (_EncodedSseEvent, Object?)>{};
   final Map<String, Timer> _timers = <String, Timer>{};
   final Set<_StateSubscriber> _subscribers = <_StateSubscriber>{};
-  bool _closed = false;
 
-  /// Work published while a fan-out runs (from a listener), done in order
-  /// once it ends.
-  final Queue<void Function()> _queue = Queue<void Function()>();
+  /// [close] was called: a publish from outside throws, one from a
+  /// listener is dropped.
+  bool _closing = false;
+
+  /// The streams have ended.
+  bool _closed = false;
+  Completer<void>? _closeDone;
+
+  /// Work published while a fan-out runs (from a listener) or a cut drain
+  /// waits, done in order once it ends; `outside` when a publish from
+  /// outside a fan-out queued it, which [close] still does.
+  final Queue<(void Function(), bool outside)> _queue =
+      Queue<(void Function(), bool outside)>();
   bool _running = false;
 
   /// A drain cut at [_drainLimit] goes on in a later event-loop turn.
@@ -179,12 +188,15 @@ final class SseStateChannel {
   /// here, even when it goes out after the publish running: one that
   /// throws, to this caller, changes nothing.
   void publish(Iterable<SseEvent> events) {
-    if (_closed) {
+    if (_closing) {
+      if (_running && !_closed) {
+        return; // a listener's, while the channel closes: dropped
+      }
       throw StateError('The state channel is closed.');
     }
     final batch = <String, SseEvent>{};
     for (final event in events) {
-      if (_closed) {
+      if (_closing) {
         return; // closed while [events] was read: nothing more to change
       }
       final name = event.event;
@@ -199,7 +211,7 @@ final class SseStateChannel {
     }
     final changes = <_Change>[];
     for (final MapEntry(key: name, value: event) in batch.entries) {
-      if (_closed) {
+      if (_closing) {
         return; // closed by the Iterable, or by a changeKey
       }
       // Encoded now, once: data changed after publish does not count, and
@@ -207,7 +219,16 @@ final class SseStateChannel {
       // the drain of another publish.
       changes.add(_prepare(name, event));
     }
-    _run(() => _apply(changes));
+    if (_scheduled) {
+      // Queued behind a drain that a changeKey's publish started and that
+      // was cut (one already running had every event encoded): what was
+      // left unencoded as unchanged may be a change by the time it runs. Encoded now, so the data is taken as it is now, and an event
+      // that cannot be encoded throws to this caller, with nothing queued.
+      for (var i = 0; i < changes.length; i++) {
+        changes[i] = changes[i].encoded();
+      }
+    }
+    _run(() => _apply(changes), outside: !_running);
   }
 
   bool _isSent(String name, Object? key) =>
@@ -217,8 +238,8 @@ final class SseStateChannel {
   /// publishes) or a drain cut at [_drainLimit], in the order it came. An
   /// error of [work] is thrown to this caller when [work] runs now; one of
   /// another caller's work goes to the zone, and the rest still runs.
-  void _run(void Function() work) {
-    _queue.add(work);
+  void _run(void Function() work, {bool outside = false}) {
+    _queue.add((work, outside));
     if (_running || _scheduled) {
       return;
     }
@@ -230,7 +251,8 @@ final class SseStateChannel {
     (Object, StackTrace)? failed;
     try {
       for (var done = 0; _queue.isNotEmpty && !_closed; done++) {
-        if (done == _drainLimit) {
+        // Closing, the drain is not cut: no work is queued any more.
+        if (done == _drainLimit && !_closing) {
           _scheduled = true;
           Timer.run(() {
             _scheduled = false;
@@ -240,7 +262,10 @@ final class SseStateChannel {
           });
           break;
         }
-        final next = _queue.removeFirst();
+        final (next, outside) = _queue.removeFirst();
+        if (_closing && !outside) {
+          continue; // a listener's or a throttle's: dropped by close
+        }
         try {
           next();
         } on Object catch (error, stackTrace) {
@@ -253,8 +278,8 @@ final class SseStateChannel {
       }
     } finally {
       _running = false;
-      if (_closed) {
-        _queue.clear();
+      if (_closing && !_closed) {
+        _endStreams();
       }
     }
     if (failed case (final error, final stackTrace)) {
@@ -263,16 +288,24 @@ final class SseStateChannel {
   }
 
   void _apply(List<_Change> changes) {
+    // First what can throw (a key's ==, a frame encoded late), for every
+    // event: a batch that throws records none of them, so the snapshot
+    // never holds what subscribers were not sent. Its names are distinct,
+    // so no event here changes what another one is compared with.
+    final frames = [
+      for (final change in changes)
+        _isSent(change.name, change.key) ? null : change.frame(),
+    ];
     final changed = <_EncodedSseEvent>[];
-    for (final change in changes) {
+    for (final (i, change) in changes.indexed) {
       final _Change(:name, :key) = change;
-      if (_isSent(name, key)) {
+      final frame = frames[i];
+      if (frame == null) {
         // Back to what subscribers have: a waiting change is void.
         _waiting.remove(name);
         _timers.remove(name)?.cancel();
         continue;
       }
-      final frame = change.frame();
       final period = _throttle[name];
       // Set only while someone subscribes: nothing is throttled otherwise.
       final last = _sentAt[name];
@@ -320,22 +353,45 @@ final class SseStateChannel {
   }
 
   /// Ends every subscriber's stream and stops the throttle; [publish]
-  /// throws after.
-  Future<void> close() async {
-    if (_closed) {
-      return;
+  /// throws once it is called.
+  ///
+  /// A publish that returned before is not lost: one that waits behind a
+  /// drain cut at 1,000 publishes goes out first, in order. What a
+  /// listener published that waits, and a change that waits for its
+  /// throttle period, are dropped; so is a listener's publish while they
+  /// go out. Called from a listener, it ends the fan-out under way, then
+  /// does the same once the listener returns.
+  Future<void> close() {
+    if (_closeDone case final done?) {
+      return done.future;
     }
-    _closed = true;
+    final done = _closeDone = Completer<void>();
+    _closing = true;
+    _stopTimers();
+    if (!_running) {
+      _drain();
+    }
+    return done.future;
+  }
+
+  void _stopTimers() {
     for (final timer in _timers.values) {
       timer.cancel();
     }
     _timers.clear();
+  }
+
+  void _endStreams() {
+    _closed = true;
+    _stopTimers();
     _queue.clear();
     final subscribers = [..._subscribers];
     _subscribers.clear();
-    await Future.wait([
-      for (final s in subscribers) (s..handOnHeld()).controller.close(),
-    ]);
+    _closeDone!.complete(
+      Future.wait([
+        for (final s in subscribers) (s..handOnHeld()).controller.close(),
+      ]).then((_) {}),
+    );
   }
 
   /// [event] encoded, with its key.
@@ -378,9 +434,11 @@ final class SseStateChannel {
     // A copy, once: a subscriber cut off as a slow client leaves during
     // the loop.
     final subscribers = [..._subscribers];
+    // Set when this is the fan-out of a publish that close delivers.
+    final closing = _closing;
     for (final frame in frames) {
       for (final subscriber in subscribers) {
-        if (_closed) {
+        if (_closing != closing || _closed) {
           return; // a listener closed the channel
         }
         subscriber.add(frame);
@@ -439,9 +497,15 @@ final class _Change {
     return (frame.encode(), json);
   }
 
+  /// This change with its frame encoded.
+  _Change encoded() => _encoded == null
+      ? _Change(name, key, _event, encode(name, _event))
+      : this;
+
   _EncodedSseEvent frame() {
     // Unencoded and changed only when a changeKey or a toJson published
-    // while this batch was prepared.
+    // while this batch was prepared, and ran to its end: this batch then
+    // runs before publish returns.
     final (text, json) = _encoded ?? encode(name, _event);
     return _EncodedSseEvent(
       json == null ? _event.data : _frozen(jsonDecode(json)),
