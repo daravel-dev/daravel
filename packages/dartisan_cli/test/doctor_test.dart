@@ -5,7 +5,7 @@ import 'package:args/command_runner.dart';
 import 'package:daravel/daravel.dart';
 import 'package:daravel_mysql/daravel_mysql.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
-import 'package:dartisan_cli/src/project_commands.dart' show addressInUse;
+import 'package:dartisan_cli/src/address_in_use.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 

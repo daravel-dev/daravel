@@ -51,9 +51,7 @@ export 'src/new_project.dart';
 export 'src/openapi.dart';
 export 'src/package_registry.dart';
 export 'src/pub_commands.dart';
-// `addressInUse` serves doctor only: a name that general on the barrel
-// would clash with an application's own.
-export 'src/project_commands.dart' hide addressInUse;
+export 'src/project_commands.dart';
 export 'src/stubs.dart';
 export 'src/generator.dart';
 export 'src/global_runner.dart';
