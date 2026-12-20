@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:args/command_runner.dart';
 import 'package:daravel/daravel.dart';
 import 'package:daravel_mysql/daravel_mysql.dart';
 import 'package:daravel_permission/commands.dart';
@@ -909,6 +910,67 @@ void teamTests({String? databaseUrl}) {
     });
   });
 
+  test('a team given to a check, a lookup or a new role is a team key, '
+      'as setPermissionsTeamId takes it: 7-west never reaches the '
+      'database, which may read it as 7', () async {
+    final app = await migrated();
+    await app.run(() async {
+      await Permission.create('publish');
+      final ana = await member('Ana');
+      setPermissionsTeamId(7);
+      final editor = await Role.create('editor');
+      await ana.assignRole(editor);
+      await editor.givePermissionTo('publish');
+      setPermissionsTeamId(null);
+      for (final bad in <Object>['7-west', '0x7', ' 7', 7.0]) {
+        for (final (what, call) in <(String, Future<Object?> Function())>[
+          (
+            'checkPermissionTo',
+            () => ana.checkPermissionTo('publish', team: bad),
+          ),
+          ('hasPermissionTo', () => ana.hasPermissionTo('publish', team: bad)),
+          ('hasRole', () => ana.hasRole('editor', team: bad)),
+          (
+            'hasAnyPermission',
+            () => ana.hasAnyPermission(['publish'], team: bad),
+          ),
+          ('Role.findByName', () => Role.findByName('editor', team: bad)),
+          ('Role.findById', () => Role.findById(editor.key! as int, team: bad)),
+          ('Role.create', () => Role.create('other', team: bad)),
+        ]) {
+          await expectLater(
+            call(),
+            throwsArgumentError,
+            reason: '$what with team $bad',
+          );
+        }
+      }
+      // A key as decimal text, or the team itself, is that team.
+      expect(await ana.checkPermissionTo('publish', team: '7'), isTrue);
+      expect(await ana.hasRole('editor', team: 7), isTrue);
+      expect((await Role.findByName('editor', team: '7')).teamId, 7);
+    });
+  });
+
+  test('--team takes a decimal key only', () async {
+    await migrated();
+    Future<int?> run(List<String> args) => DartisanRunner(
+      () => builder(
+        {'PERMISSION_TEAMS': 'true', 'LOG_LEVEL': 'error'},
+        const [CreatePermissionTables()],
+      ).create(),
+      commands: permissionCommands,
+    ).run(args);
+    for (final team in ['0x7', '7-west', '+7', '-7', '']) {
+      await expectLater(
+        run(['permission:create-role', 'agent', '--team=$team']),
+        throwsA(isA<UsageException>()),
+        reason: team,
+      );
+    }
+    expect(await run(['permission:create-role', 'agent', '--team=7']), 0);
+  });
+
   test('the commands take --team', () async {
     final app = await migrated();
     await app.run(() async {
@@ -1143,6 +1205,18 @@ void teamTests({String? databaseUrl}) {
       final schema = await Schema.builder();
       expect(await schema.hasTable('model_has_roles'), isTrue, reason: 'kept');
       expect(await schema.hasTable('model_has_roles_before_teams'), isTrue);
+      // Refused before any schema change: MySQL commits each one, so a
+      // refusal after them would leave roles and the other pivot half
+      // upgraded.
+      expect(await schema.hasColumn('roles', 'team_id'), isFalse);
+      expect(
+        await schema.hasColumn('model_has_permissions', 'team_id'),
+        isFalse,
+      );
+      expect(
+        await schema.hasTable('model_has_permissions_before_teams'),
+        isFalse,
+      );
     });
   });
 
@@ -1309,8 +1383,113 @@ void teamTests({String? databaseUrl}) {
       final any = ana.hasAnyPermission(['nothing', 'b']);
       setPermissionsTeamId(2);
       expect(await any, isFalse);
+      // Through the Gate, which awaits the user before its hooks run.
+      for (final asked in <Future<bool> Function()>[
+        () => Gate.forUser(ana).allows('b'),
+        () async => !await Gate.forUser(ana).denies('b'),
+        () async => (await Gate.forUser(ana).inspect('b')).allowed,
+        () => Gate.forUser(ana).any(['nothing', 'b']),
+      ]) {
+        setPermissionsTeamId(1);
+        final allowed = asked();
+        setPermissionsTeamId(2);
+        expect(await allowed, isFalse, reason: 'b is team 2\'s');
+      }
+      setPermissionsTeamId(2);
+      expect(await Gate.forUser(ana).allows('b'), isTrue);
     });
   });
+
+  for (final teams in [true, false]) {
+    test('a permission comes only from the roles the model itself holds '
+        '(teams ${teams ? 'on' : 'off'})', () async {
+      final app = await migrated(env: {'PERMISSION_TEAMS': '$teams'});
+      await app.run(() async {
+        await Permission.create('publish');
+        await Permission.create('read');
+        final ana = await member('Ana');
+        final bob = await member('Bob');
+        if (teams) {
+          setPermissionsTeamId(1);
+        }
+        final reader = await Role.create('reader');
+        final editor = await Role.create('editor');
+        await reader.givePermissionTo('read');
+        await editor.givePermissionTo('publish');
+        await ana.assignRole(reader);
+        await bob.assignRole(editor);
+        expect(await ana.checkPermissionTo('read'), isTrue);
+        expect(
+          await ana.checkPermissionTo('publish'),
+          isFalse,
+          reason: 'editor is Bob\'s',
+        );
+        expect(await bob.checkPermissionTo('read'), isFalse);
+        if (teams) {
+          // A role of team 2 given in team 1, as only a row written
+          // outside these methods (a Laravel app on the same tables) can
+          // be: it gives nothing in team 1, as it is not held there.
+          setPermissionsTeamId(2);
+          final other = await Role.create('auditor');
+          await Permission.create('audit');
+          await other.givePermissionTo('audit');
+          final row = (await DB
+              .table('model_has_roles')
+              .where('model_id', ana.key)
+              .first())!;
+          await DB.table('model_has_roles').insert({
+            ...row,
+            'role_id': other.key,
+            'team_id': 1,
+          });
+          await PermissionRegistrar.current.forgetCachedPermissions();
+          setPermissionsTeamId(1);
+          expect(await ana.checkPermissionTo('read'), isTrue);
+          expect(await ana.checkPermissionTo('audit'), isFalse);
+        }
+      });
+    });
+  }
+
+  for (final teams in [true, false]) {
+    test(
+      'a role taken away and given a permission between the reads of a '
+      'check gives the check nothing (teams ${teams ? 'on' : 'off'})',
+      () async {
+        final app = await migrated(env: {'PERMISSION_TEAMS': '$teams'});
+        addTearDown(() => PermissionRegistrar.debugBetweenQueries = null);
+        await app.run(() async {
+          await Permission.create('publish');
+          final ana = await member('Ana');
+          if (teams) {
+            setPermissionsTeamId(1);
+          }
+          final editor = await Role.create('editor');
+          await ana.assignRole(editor);
+          // Another transaction, committed after the roles were read and
+          // before what they give was.
+          PermissionRegistrar.debugBetweenQueries = () async {
+            PermissionRegistrar.debugBetweenQueries = null;
+            await DB.transaction(() async {
+              await ana.removeRole(editor);
+              await editor.givePermissionTo('publish');
+            });
+          };
+          expect(
+            await ana.checkPermissionTo('publish'),
+            isFalse,
+            reason: 'Ana never held editor while it gave publish',
+          );
+          expect(
+            PermissionRegistrar.debugBetweenQueries,
+            isNull,
+            reason: 'the interleaving ran',
+          );
+          expect(await ana.checkPermissionTo('publish'), isFalse);
+        });
+      },
+    );
+  }
 
   test('findOrCreate makes the role in the team current when it was '
       'called', () async {
@@ -1519,6 +1698,19 @@ void teamTests({String? databaseUrl}) {
         ),
       );
       await after.run(() async {
+        final schema = await Schema.builder();
+        // Refused before any schema change: MySQL commits each one, so a
+        // refusal after them would leave roles and the other pivot half
+        // upgraded.
+        expect(await schema.hasColumn('roles', 'team_id'), isFalse);
+        expect(
+          await schema.hasColumn('model_has_permissions', 'team_id'),
+          isFalse,
+        );
+        expect(
+          await schema.hasTable('model_has_permissions_before_teams'),
+          isFalse,
+        );
         expect(await DB.table('model_has_roles_before_teams').count(), 1);
         expect(
           [

@@ -236,7 +236,14 @@ of them (in a test, say), is never seen inside one. `Permission.setTeamId`
 and `Permission.teamId` are the same. A team key is an integer, as the
 team columns are: a text of digits (`'12'`, from a route) is read as one,
 and any other text throws an `ArgumentError` rather than reach the
-database, which could cut `'7-west'` to `7`.
+database, which could cut `'7-west'` to `7`. The same holds for a team
+given as `team:` to a check, a lookup or `Role.create`, and `--team` of
+the commands takes decimal digits only (not `0x7` or `+7`).
+
+Teams keyed by UUIDs (or any other text) are not supported yet: the team
+columns are `unsignedBigInteger`, and changing the migration's column type
+is not enough, since every team key is read as an integer before it
+reaches a query. Map each tenant to an integer key (its row id) for now.
 
 - `Role.create('agent')` makes a role of the current team;
   `Role.create('admin', global: true)` a global one (a null team), which
@@ -256,7 +263,9 @@ database, which could cut `'7-west'` to `7`.
   `Role.findOrCreate`.
 - A check (`hasRole`, `hasAllPermissions`, the gate) looks in the team
   current when it is called, for all it reads: a team set while it runs
-  changes none of it. `team:` checks in another team.
+  changes none of it. For the gate that is when `Gate.allows` (or
+  `denies`, `inspect`, `authorize`, `any`) is called, before it resolves
+  the user. `team:` checks in another team.
 - A `Role` (or an id) given to `hasRole` and its siblings is matched by
   its id: another team's `editor`, or a global `editor` that the team's
   own role of that name shadows, is not the one held. A name is matched
@@ -309,7 +318,8 @@ old table still holds rows and the new one was written to (the
 application ran between the two steps), the migration stops without
 changing anything: merging could give back an assignment taken away
 since. Move the rows that should stay by hand, empty the old table, and
-run it again. A row whose role or permission was deleted since is not
+run it again. Both pivots are checked before any table is changed, so the
+refusal never comes after a schema change MySQL has already committed. A row whose role or permission was deleted since is not
 copied, with a warning that counts them. On SQLite a unique constraint
 written inline in `CREATE TABLE roles` cannot be dropped as an index, so
 the table is rebuilt without it. The migration runs in a transaction on

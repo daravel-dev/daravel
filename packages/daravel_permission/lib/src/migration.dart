@@ -218,6 +218,13 @@ final class AddPermissionTeamFields extends Migration {
       );
     }
     final team = config.teamForeignKey;
+    // Both pivots are checked before anything is changed: MySQL commits
+    // each schema change, and a refusal for the second pivot after the
+    // first was copied (and roles given its column) would leave the
+    // tables half upgraded.
+    for (final pivot in ['model_has_permissions', 'model_has_roles']) {
+      await _refuseUnsure(schema, pivot, team);
+    }
     await _upgradeRoles(schema, team);
     for (final (pivot, shape) in [
       ('model_has_permissions', CreatePermissionTables.modelHasPermissions),
@@ -358,36 +365,27 @@ final class AddPermissionTeamFields extends Migration {
     await schema.table(table, (blueprint) => blueprint.dropUnique(index.name));
   }
 
-  static Future<void> _upgrade(
+  /// Throws when a stopped run left [pivot] in a state the migration will
+  /// not guess about: the renamed copy beside a pivot without the team
+  /// column, or the copy still holding rows while the new pivot was
+  /// written to.
+  static Future<void> _refuseUnsure(
     SchemaBuilder schema,
     String pivot,
     String team,
-    void Function(Blueprint table, {String? team, Object? teamDefault}) shape,
   ) async {
     final before = '${pivot}_before_teams';
-    if (!await schema.hasTable(before)) {
-      if (await schema.hasColumn(pivot, team)) {
-        return;
-      }
-      await _freeNames(schema, pivot, before);
+    if (!await schema.hasTable(before) || !await schema.hasTable(pivot)) {
+      return;
     }
-    if (!await schema.hasTable(pivot)) {
-      await schema.create(
-        pivot,
-        (table) => shape(table, team: team, teamDefault: 1),
-      );
-    } else if (!await schema.hasColumn(pivot, team)) {
+    if (!await schema.hasColumn(pivot, team)) {
       throw StateError(
         'Both $pivot and $before exist, and $pivot has no $team column: '
         'AddPermissionTeamFields does not know which holds the '
         'assignments. Keep the one that does, under the name $before, and '
-        'run it again.',
+        'run it again. Nothing was changed.',
       );
     }
-    await _ensureIndexes(schema, pivot, team);
-    final g = schema.grammar;
-    final key = pivot == 'model_has_roles' ? 'role_id' : 'permission_id';
-    final parent = pivot == 'model_has_roles' ? 'roles' : 'permissions';
     final left = await DB.table(before).count();
     if (left > 0 && await DB.table(pivot).count() > 0) {
       // The old rows were not copied (the copy empties the old table in
@@ -403,6 +401,33 @@ final class AddPermissionTeamFields extends Migration {
         'it again. Nothing was changed.',
       );
     }
+  }
+
+  static Future<void> _upgrade(
+    SchemaBuilder schema,
+    String pivot,
+    String team,
+    void Function(Blueprint table, {String? team, Object? teamDefault}) shape,
+  ) async {
+    final before = '${pivot}_before_teams';
+    if (!await schema.hasTable(before)) {
+      if (await schema.hasColumn(pivot, team)) {
+        return;
+      }
+      await _freeNames(schema, pivot, before);
+    }
+    // Checked again here, for what was written since the check in [up].
+    await _refuseUnsure(schema, pivot, team);
+    if (!await schema.hasTable(pivot)) {
+      await schema.create(
+        pivot,
+        (table) => shape(table, team: team, teamDefault: 1),
+      );
+    }
+    await _ensureIndexes(schema, pivot, team);
+    final g = schema.grammar;
+    final key = pivot == 'model_has_roles' ? 'role_id' : 'permission_id';
+    final parent = pivot == 'model_has_roles' ? 'roles' : 'permissions';
     // The rows are copied and the old table emptied in one transaction: a
     // stop between them leaves both as they were. A row whose role or
     // permission was deleted since (the foreign key was dropped with the

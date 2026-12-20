@@ -56,7 +56,9 @@ final class Role extends Model {
     }
     final registrar = PermissionRegistrar.current;
     final guardName = guard ?? registrar.config.guard;
-    final owner = global ? null : team ?? registrar.getPermissionsTeamId();
+    final owner = global
+        ? null
+        : PermissionRegistrar.teamKey(team) ?? registrar.getPermissionsTeamId();
     if (await _find(name, guardName, owner: _Owner(owner)) != null) {
       throw RoleAlreadyExists(name, guardName);
     }
@@ -106,10 +108,11 @@ final class Role extends Model {
       return query;
     }
     final key = registrar.teamsKey;
-    team ??= registrar.getPermissionsTeamId();
-    return team == null
+    final seen =
+        PermissionRegistrar.teamKey(team) ?? registrar.getPermissionsTeamId();
+    return seen == null
         ? query.whereNull(key)
-        : query.whereNested((q) => q.whereNull(key).orWhere(key, team));
+        : query.whereNested((q) => q.whereNull(key).orWhere(key, seen));
   }
 
   /// The role [name] of [guard] (the configured guard when null); throws
@@ -128,7 +131,9 @@ final class Role extends Model {
     return await _find(
           name,
           guardName,
-          owner: team == null ? null : _Owner(team),
+          owner: team == null
+              ? null
+              : _Owner(PermissionRegistrar.teamKey(team)),
         ) ??
         _missing(guardName, RoleDoesNotExist.named(name, guardName));
   }

@@ -26,15 +26,20 @@ String? _guard(DaravelCommand command) =>
     command.argResults?['guard'] as String?;
 
 const String _teamHelp =
-    'The team, with PERMISSION_TEAMS on (its key; a number or text).';
+    'The team, with PERMISSION_TEAMS on (its key, in decimal digits).';
 
-/// Sets the team `--team` names for the rest of the command.
+/// Sets the team `--team` names for the rest of the command: a key in
+/// decimal digits, as the team columns hold (not `0x7`, `+7` or `7-west`,
+/// which a database might read as another team).
 void _team(DaravelCommand command) {
   final team = command.argResults?['team'] as String?;
   if (team != null) {
-    PermissionRegistrar.current.setPermissionsTeamId(
-      int.tryParse(team) ?? team,
-    );
+    if (!RegExp(r'^[0-9]{1,18}$').hasMatch(team)) {
+      command.usageException(
+        '--team takes a team key in decimal digits; got "$team".',
+      );
+    }
+    PermissionRegistrar.current.setPermissionsTeamId(int.parse(team));
   }
 }
 

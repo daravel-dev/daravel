@@ -1,4 +1,4 @@
-<!-- source: permissions.md sha256:5662ea805424 -->
+<!-- source: permissions.md sha256:71d5f94a6251 -->
 # Role dan permission
 
 `daravel_permission` menyimpan role dan permission di database, di lima
@@ -249,6 +249,15 @@ semua itu (misalnya di test), tidak pernah terlihat di dalamnya.
 bilangan bulat, sesuai kolom team-nya: teks berisi angka (`'12'`, dari
 route) dibaca sebagai bilangan, dan teks lain melempar `ArgumentError`
 alih-alih sampai ke database, yang bisa memotong `'7-west'` menjadi `7`.
+Hal yang sama berlaku untuk team yang diberikan sebagai `team:` ke
+pengecekan, pencarian, atau `Role.create`, dan `--team` pada perintah
+hanya menerima angka desimal (bukan `0x7` atau `+7`).
+
+Team dengan key UUID (atau teks lain) belum didukung: kolom team bertipe
+`unsignedBigInteger`, dan mengganti tipe kolom di migration saja tidak
+cukup, karena setiap key team dibaca sebagai bilangan bulat sebelum sampai
+ke query. Untuk sekarang, petakan setiap tenant ke key bilangan bulat (id
+barisnya).
 
 - `Role.create('agent')` membuat role milik team saat ini;
   `Role.create('admin', global: true)` membuat role global (team null),
@@ -268,8 +277,9 @@ alih-alih sampai ke database, yang bisa memotong `'7-west'` menjadi `7`.
   pengecekan tidak menemukan apa pun. Begitu pula `Role.findOrCreate`.
 - Sebuah pengecekan (`hasRole`, `hasAllPermissions`, gate) melihat di team
   yang berlaku saat dipanggil, untuk semua yang dibacanya: team yang
-  ditetapkan selagi berjalan tidak mengubahnya. `team:` mengecek di team
-  lain.
+  ditetapkan selagi berjalan tidak mengubahnya. Untuk gate, itu saat
+  `Gate.allows` (atau `denies`, `inspect`, `authorize`, `any`) dipanggil,
+  sebelum gate mencari user-nya. `team:` mengecek di team lain.
 - `Role` (atau id) yang diberikan ke `hasRole` dan kerabatnya dicocokkan
   dari id-nya: `editor` milik team lain, atau `editor` global yang
   tertutup oleh role team bernama sama, bukan role yang dimiliki. Nama
@@ -324,6 +334,9 @@ berisi baris dan tabel baru sudah ditulisi (aplikasi berjalan di antara
 dua langkah itu), migration berhenti tanpa mengubah apa pun: menggabungkan
 keduanya bisa mengembalikan pemberian yang sudah dicabut. Pindahkan baris
 yang harus tetap secara manual, kosongkan tabel lama, lalu jalankan lagi.
+Kedua pivot diperiksa sebelum tabel mana pun diubah, sehingga penolakan
+itu tidak pernah datang setelah perubahan schema yang sudah di-commit
+MySQL.
 Baris yang role atau permission-nya sudah dihapus tidak disalin, dengan
 peringatan yang menyebut jumlahnya. Di SQLite, unique constraint yang ditulis inline di
 `CREATE TABLE roles` tidak bisa di-drop sebagai index, jadi tabelnya

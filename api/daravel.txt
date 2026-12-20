@@ -4714,6 +4714,9 @@ member AuthorizationGate.authorize(0) required String
 member AuthorizationGate.authorize(1) optional List<Object?> = const []
 member AuthorizationGate.before method -> void
 member AuthorizationGate.before(0) required FutureOr<Object?> Function(Authenticatable?, String, List<Object?>)
+member AuthorizationGate.beforeWith method <T> -> void
+member AuthorizationGate.beforeWith(0) required T Function()
+member AuthorizationGate.beforeWith(1) required FutureOr<Object?> Function(Authenticatable?, String, List<Object?>, T)
 member AuthorizationGate.check method -> Future<bool>
 member AuthorizationGate.check(0) required Iterable<String>
 member AuthorizationGate.check(1) optional List<Object?> = const []

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:meta/meta.dart';
 import 'package:daravel/daravel.dart';
 
 import 'config.dart';
@@ -94,7 +95,7 @@ final class PermissionRegistrar {
   /// value throws [ArgumentError] rather than reach the database, which
   /// may cut `7-west` to `7`.
   void setPermissionsTeamId(Object? id) {
-    final team = teamKey(id is Model ? id.key : id);
+    final team = teamKey(id);
     final scope = Container.currentOrNull?.currentScope;
     if (scope != null) {
       scope.put<_ScopedTeam>(_ScopedTeam(team));
@@ -114,10 +115,13 @@ final class PermissionRegistrar {
   }
 
   /// [key] as a team key: null, an integer, or a text of decimal digits
-  /// read as one; anything else throws [ArgumentError].
+  /// read as one, or a team [Model], whose key is taken; anything else
+  /// throws [ArgumentError]. Every team a check, lookup or new role is
+  /// given goes through it, as [setPermissionsTeamId]'s does.
   static int? teamKey(Object? key) => switch (key) {
     null => null,
     final int id => id,
+    final Model team => teamKey(team.key),
     final String text when RegExp(r'^[0-9]{1,18}$').hasMatch(text) => int.parse(
       text,
     ),
@@ -473,7 +477,7 @@ final class PermissionRegistrar {
         ? null
         : identical(given, currentTeam)
         ? getPermissionsTeamId()
-        : given;
+        : teamKey(given);
     if (_inTransaction()) {
       // What the transaction wrote, and may still roll back, is neither
       // cached nor read from the cache.
@@ -545,6 +549,12 @@ final class PermissionRegistrar {
     return names;
   }
 
+  /// Runs between the query of a model's roles and that of the
+  /// permissions its roles give, in tests: another transaction committing
+  /// there must not mix the two.
+  @visibleForTesting
+  static Future<void> Function()? debugBetweenQueries;
+
   Future<_Held> _load(
     String type,
     Object id,
@@ -583,21 +593,42 @@ final class PermissionRegistrar {
     }
     final roles = await roleQuery.get();
     final direct = await directQuery.get();
-    final roleIds = [for (final row in roles) row['id']];
-    final viaRoles = roleIds.isEmpty
+    await debugBetweenQueries?.call();
+    // What the roles give, in one statement with the assignment and its
+    // team: from the role ids read above, a transaction committed in
+    // between (the role taken away, then given a permission) would give a
+    // permission the model never held with that role.
+    final viaRolesQuery = DB
+        .table('role_has_permissions')
+        .join(
+          'permissions',
+          'permissions.id',
+          '=',
+          'role_has_permissions.permission_id',
+        )
+        .join('roles', 'roles.id', '=', 'role_has_permissions.role_id')
+        .join(
+          'model_has_roles',
+          'model_has_roles.role_id',
+          '=',
+          'role_has_permissions.role_id',
+        )
+        .where('model_has_roles.model_type', type)
+        .where('model_has_roles.model_id', id)
+        .where('roles.guard_name', guard)
+        .where('permissions.guard_name', guard)
+        .select(['permissions.name']);
+    if (teams) {
+      viaRolesQuery
+        ..where('model_has_roles.$teamsKey', team)
+        ..whereNested(
+          (q) =>
+              q.whereNull('roles.$teamsKey').orWhere('roles.$teamsKey', team),
+        );
+    }
+    final viaRoles = roles.isEmpty
         ? const <Map<String, Object?>>[]
-        : await DB
-              .table('role_has_permissions')
-              .join(
-                'permissions',
-                'permissions.id',
-                '=',
-                'role_has_permissions.permission_id',
-              )
-              .whereIn('role_has_permissions.role_id', roleIds)
-              .where('permissions.guard_name', guard)
-              .select(['permissions.name'])
-              .get();
+        : await viaRolesQuery.get();
     return (
       access: (
         roles: Set.unmodifiable({for (final row in roles) '${row['name']}'}),
