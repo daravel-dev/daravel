@@ -376,18 +376,187 @@ void f(List<int> ids) {
 void f(String sort) {
   Region.query().orderBy(Region.cols.code);
   Region.where(Region.cols.code, 'x');
+  Region.where(sort, 'x');
 }
 ''';
+      // The last call shows the model's static is judged at all.
       expect(
-        lintSource(
-          source,
-          'lib/app/a.dart',
-          rules: const [
-            PreferSqlIdentifier(modelClasses: {'Region'}),
-          ],
-        ),
-        isEmpty,
+        [
+          for (final i in lintSource(
+            source,
+            'lib/app/a.dart',
+            rules: const [
+              PreferSqlIdentifier(modelClasses: {'Region'}),
+            ],
+          ))
+            i.line,
+        ],
+        [4],
       );
+    });
+
+    test('the typed columns of a model imported with a prefix', () {
+      expect(
+        lines('''
+import 'models/post.dart' as models;
+void f(List<int> ids, dynamic other) {
+  DB.table('posts').orderBy(models.Post.cols.title);
+  DB.table('posts').whereIn(models.Post.cols.userId.name, ids);
+  DB.table('posts').where(models.Post.cols.userId.gte(1));
+  DB.table('posts').orderBy(other.Post.cols.title);
+  DB.table('posts').orderBy(models.post.cols.title);
+  DB.table('posts').orderBy(settings.Post.cols.title);
+}
+'''),
+        // `settings` is no import prefix (a getter of another file, say).
+        [6, 7, 8],
+      );
+    });
+
+    test('getters declared to return a SqlIdentifier', () {
+      expect(
+        lines('''
+SqlIdentifier get top => SqlIdentifier('name');
+String get plain => 'name';
+final class Sorter {
+  SqlIdentifier get sort => SqlIdentifier('name');
+  static SqlIdentifier get shared => SqlIdentifier('id');
+  String get other => 'id';
+  void run() {
+    DB.table('users').orderBy(sort).orderBy(this.sort).orderBy(top);
+    DB.table('users').orderBy(Sorter.shared).orderBy(shared);
+    DB.table('users').orderBy(other);
+  }
+}
+void f() => DB.table('users').orderBy(plain);
+'''),
+        [10, 13],
+      );
+    });
+  });
+
+  group('scope order (#737 review)', () {
+    test('a for-in iterable is outside the loop variables', () {
+      expect(
+        lines('''
+const sort = 'name';
+void a(Iterable<String> Function(Object) pick) {
+  for (final sort in pick(DB.table('users').orderBy(sort))) {
+    DB.table('users').orderBy(sort);
+  }
+  for (final (sort, other) in pick(DB.table('users').orderBy(sort))) {
+    DB.table('users').orderBy(sort);
+  }
+  final list = [
+    for (final sort in pick(DB.table('users').orderBy(sort)))
+      DB.table('users').orderBy(sort),
+  ];
+}
+void b(String col, Iterable<SqlIdentifier> Function(Object) pick) {
+  for (final SqlIdentifier col in pick(DB.table('users').orderBy(col))) {
+    DB.table('users').orderBy(col);
+  }
+}
+'''),
+        [4, 7, 11, 15],
+      );
+    });
+
+    test('a switch guard is outside the case body', () {
+      expect(
+        lines('''
+void f(int value, String sort) {
+  switch (value) {
+    case 1 when DB.table('users').orderBy(sort).isEmpty:
+      const sort = 'id';
+      DB.table('users').orderBy(sort);
+  }
+}
+'''),
+        [3],
+      );
+    });
+
+    test('this. and super. parameters are in the initializers only', () {
+      expect(
+        lines('''
+const sort = 'id';
+class Base {
+  Base(String sort);
+}
+class Child extends Base {
+  Child(super.sort, this.col, this.name)
+    : a = DB.table('users').orderBy(sort),
+      b = DB.table('users').orderBy(col),
+      c = DB.table('users').orderBy(name) {
+    DB.table('users').orderBy(sort).orderBy(col);
+  }
+  final SqlIdentifier col;
+  final String name;
+  final Object a, b, c;
+}
+'''),
+        [7, 9],
+      );
+    });
+
+    test('a labeled declaration is in scope', () {
+      expect(
+        lines('''
+const sort = 'id';
+void f(String input) {
+  source: final sort = input;
+  DB.table('users').orderBy(sort);
+}
+'''),
+        [4],
+      );
+    });
+  });
+
+  group('typed column conditions (#737 review)', () {
+    test('only the known conditions of a typed column', () {
+      expect(
+        lines('''
+void f(String sort) {
+  DB.table('posts').orderBy(Post.cols.title.choose(sort));
+  DB.table('posts').where(Post.cols.title.startsWith('a'));
+  DB.table('posts').where(Post.cols.userId.notInValues([1]));
+  DB.table('posts').where(Post.cols.deletedAt.isNull());
+}
+'''),
+        [2],
+      );
+    });
+  });
+
+  group('cost (#737 review)', () {
+    test('a chain of initializers is judged once each', () {
+      final source = StringBuffer('final flag = true;\nfinal a0 = \'id\';\n');
+      for (var i = 1; i <= 30; i++) {
+        source.writeln('final a$i = flag ? a${i - 1} : a${i - 1};');
+      }
+      source.writeln("void f() => DB.table('users').orderBy(a30);");
+      final watch = Stopwatch()..start();
+      expect(lines('$source'), isEmpty);
+      expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+    });
+
+    test('many uses of one name in a long block', () {
+      final source = StringBuffer('void f(String sort, SqlIdentifier ok) {\n');
+      for (var i = 0; i < 24000; i++) {
+        source.writeln("  DB.table('users').orderBy(ok);");
+      }
+      source.writeln("  DB.table('users').orderBy(sort);\n}");
+      for (var i = 0; i < 12000; i++) {
+        source.writeln("void g$i() => DB.table('users').orderBy(top);");
+      }
+      source.writeln("const top = 'name';");
+      final watch = Stopwatch()..start();
+      // Linear in the uses: before scopes were indexed, each lookup scanned
+      // the block and the file again (12 s here, against 1 s).
+      expect(lines('$source'), [24002]);
+      expect(watch.elapsed, lessThan(const Duration(seconds: 5)));
     });
   });
 }

@@ -949,9 +949,10 @@ final class PreferSqlIdentifier extends LintRule {
 /// Judges the column arguments of one unit for [PreferSqlIdentifier]. A
 /// name counts by the declaration it refers to, never by another of the
 /// same name elsewhere in the file (#737): in a resolved unit (the editor
-/// plugin) by its element, in a parsed one (`dartisan lint`) by the
-/// declaration a walk from the use outwards finds first (block, function,
-/// class, file).
+/// plugin) by its element and the framework's types, in a parsed one
+/// (`dartisan lint`) by the declaration a walk from the use outwards finds
+/// first (block, case, loop, function, class, file), in the order Dart
+/// puts them in scope.
 final class _ColumnJudge {
   _ColumnJudge(this.unit) : resolved = unit.declaredFragment != null;
 
@@ -960,9 +961,38 @@ final class _ColumnJudge {
   /// Whether [unit] carries elements and types.
   final bool resolved;
 
-  /// The declarations being judged, so that `final a = b; final b = a;`
-  /// ends.
+  /// The conditions of a typed column (`User.cols.age.gte(18)`): the
+  /// methods of `ModelColumn` and its extensions that give a
+  /// `ColumnPredicate`. A parsed unit has no types, so it goes by these.
+  static const Set<String> _conditions = {
+    'eq',
+    'neq',
+    'inValues',
+    'notInValues',
+    'isNull',
+    'isNotNull',
+    'gt',
+    'gte',
+    'lt',
+    'lte',
+    'between',
+    'notBetween',
+    'like',
+    'startsWith',
+    'endsWith',
+    'contains',
+  };
+
+  /// The judgments made, by declaration or element: each is judged once,
+  /// however many names lead to it.
+  final Map<Object, bool> _judged = {};
+
+  /// The judgments under way, so that `final a = b; final b = a;` ends.
   final Set<Object> _judging = {};
+
+  /// The names each scope declares, by scope and by the part of it a use
+  /// sits in (a constructor's initializers see more than its body).
+  final Map<(AstNode, _ScopePart), Map<String, AstNode>> _scopes = {};
 
   /// In a resolved unit, the initializer of each variable declared in it.
   late final Map<Element, Expression> _initializers = () {
@@ -971,25 +1001,34 @@ final class _ColumnJudge {
     return initializers;
   }();
 
+  /// The prefixes of the unit's imports (`import '...' as models;`).
+  late final Set<String> _importPrefixes = {
+    for (final directive in unit.directives.whereType<ImportDirective>())
+      if (directive.prefix case final prefix?) prefix.name,
+  };
+
   /// Whether [column] is a name written in the code: a literal, a
   /// `const`, a `SqlIdentifier`, a typed column, or a choice between them.
   bool accepted(Expression column) => switch (column) {
     ParenthesizedExpression(:final expression) => accepted(expression),
-    // A typed column, or a condition on one (`User.cols.age.gte(18)`).
+    // A typed column, its name, or a condition on it.
     _ when typedColumn(column) => true,
     _ when typedColumnName(column) => true,
-    MethodInvocation(:final target) when typedColumn(target) => true,
+    MethodInvocation() when _isCondition(column) => true,
     // Closures (`where((q) {...})`), maps (`where({...})`) and raw SQL,
     // which `no_sql_string_interpolation` checks.
     FunctionExpression() || SetOrMapLiteral() || NullLiteral() => true,
     MethodInvocation(:final methodName, :final target) =>
-      PreferSqlIdentifier._isSqlIdentifier(methodName.name, target) ||
+      (PreferSqlIdentifier._isSqlIdentifier(methodName.name, target) &&
+              _madeSqlIdentifier(column)) ||
           methodName.name == 'raw' ||
           methodName.name == 'RawExpression',
-    InstanceCreationExpression(:final constructorName) => const {
-      'SqlIdentifier',
-      'RawExpression',
-    }.contains(constructorName.type.name.lexeme),
+    InstanceCreationExpression(:final constructorName) =>
+      switch (constructorName.type.name.lexeme) {
+        'SqlIdentifier' => _madeSqlIdentifier(column),
+        'RawExpression' => true,
+        _ => false,
+      },
     PostfixExpression(:final operand) => accepted(operand),
     // A choice between accepted names is a whitelist:
     // `sort == 'name' ? 'name' : 'id'`, `switch (sort) {...}`.
@@ -1003,16 +1042,18 @@ final class _ColumnJudge {
     _ => NoSqlStringInterpolation._isConstant(column, _constant),
   };
 
-  /// `User.cols.email`, or `cols.email` inside the model: a column token
+  /// `User.cols.email`, `models.User.cols.email` (a model imported with a
+  /// prefix), or `cols.email` inside the model: a column token
   /// `dartisan model:sync` generated, which `string_column_name`
   /// recommends; the compiler checks its name. `cols` must be the
   /// `static const cols` of a class: in a resolved unit its element, with
-  /// the column a `ModelColumn`; in a parsed one the class's declaration
-  /// in the file, or, for a class declared elsewhere, an UpperCamelCase
-  /// name that nothing in scope declares.
+  /// the column the framework's `ModelColumn`; in a parsed one the class's
+  /// declaration in the file, or, for a class declared elsewhere, an
+  /// UpperCamelCase name that nothing in scope declares (after an import
+  /// prefix, if any).
   bool typedColumn(Expression? expression) {
     final SimpleIdentifier cols;
-    final SimpleIdentifier? owner;
+    final Expression? owner;
     switch (expression) {
       case PropertyAccess(
             target: PrefixedIdentifier(:final prefix, :final identifier),
@@ -1020,6 +1061,12 @@ final class _ColumnJudge {
           when identifier.name == 'cols':
         cols = identifier;
         owner = prefix;
+      case PropertyAccess(
+            target: PropertyAccess(target: final target?, :final propertyName),
+          )
+          when propertyName.name == 'cols':
+        cols = propertyName;
+        owner = target;
       case PropertyAccess(:final SimpleIdentifier target)
           when target.name == 'cols':
         cols = target;
@@ -1031,22 +1078,27 @@ final class _ColumnJudge {
         return false;
     }
     if (resolved) {
-      final field = _variableOf(cols);
-      final type = expression!.staticType;
       // A const field is a static one.
+      final field = _variableOf(cols);
       return field is FieldElement &&
           field.isConst &&
-          (type is InvalidType || type?.element?.name == 'ModelColumn');
+          _isFrameworkType(expression!.staticType, 'ModelColumn');
     }
-    if (owner == null) {
-      return _isStaticConst(_declarationOf('cols', cols));
+    switch (owner) {
+      case null:
+        return _isStaticConst(_declarationOf('cols', cols));
+      case SimpleIdentifier(:final name):
+        final declared = _declarationOf(name, owner);
+        return declared == null
+            ? _isUpperCamelCase(name)
+            : _isStaticConst(_memberOf(declared, 'cols'));
+      case PrefixedIdentifier(:final prefix, :final identifier):
+        return _importPrefixes.contains(prefix.name) &&
+            _declarationOf(prefix.name, prefix) == null &&
+            _isUpperCamelCase(identifier.name);
+      default:
+        return false;
     }
-    final declared = _declarationOf(owner.name, owner);
-    if (declared == null) {
-      final first = owner.name.codeUnitAt(0);
-      return first >= 0x41 && first <= 0x5A;
-    }
-    return _isStaticConst(_memberOf(declared, 'cols'));
   }
 
   /// `User.cols.email.name`, or `cols.email.name` inside the model: the
@@ -1056,6 +1108,19 @@ final class _ColumnJudge {
       expression is PropertyAccess &&
       expression.propertyName.name == 'name' &&
       typedColumn(expression.target);
+
+  /// A condition on a typed column (`User.cols.age.gte(18)`): in a resolved
+  /// unit a call that gives the framework's `ColumnPredicate`, which only
+  /// the framework makes; in a parsed one a known condition of a typed
+  /// column, not any method on it.
+  bool _isCondition(MethodInvocation call) => resolved
+      ? _isFrameworkType(call.staticType, 'ColumnPredicate')
+      : _conditions.contains(call.methodName.name) && typedColumn(call.target);
+
+  /// `SqlIdentifier(x)` or `SqlIdentifier.tryParse(x)`: in a resolved unit
+  /// it must make the framework's `SqlIdentifier`.
+  bool _madeSqlIdentifier(Expression call) =>
+      !resolved || _isFrameworkType(call.staticType, 'SqlIdentifier');
 
   /// A `const` (for interpolation into a column name).
   bool _constant(Identifier name) => resolved
@@ -1068,7 +1133,8 @@ final class _ColumnJudge {
 
   // Resolved units.
 
-  /// The variable (local, parameter, field, top level) [name] reads.
+  /// The variable (local, parameter, field, top level, or the one a getter
+  /// stands for) [name] reads.
   static VariableElement? _variableOf(Expression name) {
     final element = switch (name) {
       SimpleIdentifier() => name.element,
@@ -1087,13 +1153,33 @@ final class _ColumnJudge {
     if (variable == null) {
       return false;
     }
-    if (variable.isConst || variable.type.element?.name == 'SqlIdentifier') {
+    if (variable.isConst || _isFrameworkType(variable.type, 'SqlIdentifier')) {
       return true;
     }
     final initializer = _initializers[variable];
     return variable.isFinal &&
         initializer != null &&
         _once(variable, () => accepted(initializer));
+  }
+
+  /// Whether [type] is (or, through its supertypes or a type parameter's
+  /// bound, is a subtype of) the declaration of `package:daravel` named
+  /// [name]: a class of that name elsewhere does not count, nor does an
+  /// unresolved type.
+  static bool _isFrameworkType(DartType? type, String name) {
+    if (type is TypeParameterType) {
+      return _isFrameworkType(type.bound, name);
+    }
+    final element = type?.element;
+    if (element is! InterfaceElement) {
+      return false;
+    }
+    bool framework(InterfaceElement e) =>
+        e.name == name &&
+        e.library.uri.scheme == 'package' &&
+        e.library.uri.pathSegments.first == 'daravel';
+    return framework(element) ||
+        element.allSupertypes.any((s) => framework(s.element));
   }
 
   // Parsed units.
@@ -1109,14 +1195,26 @@ final class _ColumnJudge {
           (parent.isFinal &&
               initializer != null &&
               _once(declaration, () => accepted(initializer))),
+    // `this.x` without a type has the field's.
+    FieldFormalParameter(type: null, name: final field) && final p =>
+      switch (_memberOf(_enclosingClass(p), field.lexeme)) {
+        VariableDeclaration(:final VariableDeclarationList parent) =>
+          _isSqlIdentifierType(parent.type),
+        _ => false,
+      },
     FormalParameter(:final type) ||
     DeclaredIdentifier(:final type) ||
     DeclaredVariablePattern(:final type) => _isSqlIdentifierType(type),
+    MethodDeclaration(isGetter: true, :final returnType) ||
+    FunctionDeclaration(
+      isGetter: true,
+      :final returnType,
+    ) => _isSqlIdentifierType(returnType),
     _ => false,
   };
 
-  /// The declaration [name] refers to: a name in scope, a static member of
-  /// a class declared in the file (`Defaults.sort`), or a member of the
+  /// The declaration [name] refers to: a name in scope, a member of a
+  /// class declared in the file (`Defaults.sort`), or a member of the
   /// enclosing class (`this.sort`). Any other property (`body.sort`) is
   /// not known without types.
   AstNode? _nameDeclaration(Expression name) {
@@ -1129,8 +1227,7 @@ final class _ColumnJudge {
         final owner = _declarationOf(prefix.name, prefix);
         return owner == null ? null : _memberOf(owner, identifier.name);
       case PropertyAccess(target: ThisExpression(), :final propertyName):
-        final owner = name.thisOrAncestorMatching(_isClass);
-        return owner == null ? null : _memberOf(owner, propertyName.name);
+        return _memberOf(_enclosingClass(name), propertyName.name);
       default:
         return null;
     }
@@ -1138,13 +1235,13 @@ final class _ColumnJudge {
 
   /// The declaration named [name] in scope at [use]: the first scope from
   /// [use] outwards that declares it.
-  static AstNode? _declarationOf(String name, AstNode use) {
+  AstNode? _declarationOf(String name, AstNode use) {
     for (
       AstNode? child = use, node = use.parent;
       node != null;
       child = node, node = node.parent
     ) {
-      final declared = _declaredIn(node, child!, name);
+      final declared = _scopeAt(node, child!)?[name];
       if (declared != null) {
         return declared;
       }
@@ -1152,153 +1249,173 @@ final class _ColumnJudge {
     return null;
   }
 
-  /// The declaration of [name] that [node] puts in scope for its [child].
-  static AstNode? _declaredIn(AstNode node, AstNode child, String name) {
+  /// The names [node] puts in scope for its [child], or `null` for none.
+  Map<String, AstNode>? _scopeAt(AstNode node, AstNode child) {
+    final part = switch (node) {
+      Block() ||
+      SwitchExpressionCase() ||
+      FunctionExpression() ||
+      MethodDeclaration() ||
+      CatchClause() ||
+      CompilationUnit() => _ScopePart.all,
+      ClassDeclaration() ||
+      MixinDeclaration() ||
+      EnumDeclaration() ||
+      ExtensionDeclaration() ||
+      ExtensionTypeDeclaration() => _ScopePart.all,
+      // The guard sees the pattern's variables, not the case body's.
+      SwitchMember() =>
+        child is Statement ? _ScopePart.all : _ScopePart.pattern,
+      // `if (x case final v when ...)`: in the guard and the then branch.
+      IfStatement(:final caseClause?)
+          when child == caseClause || child == node.thenStatement =>
+        _ScopePart.all,
+      IfElement(:final caseClause?)
+          when child == caseClause || child == node.thenElement =>
+        _ScopePart.all,
+      // `this.x` and `super.x` are in scope in the initializers only.
+      ConstructorDeclaration(:final initializers) =>
+        child is ConstructorInitializer && initializers.contains(child)
+            ? _ScopePart.initializers
+            : _ScopePart.all,
+      // A for-in's iterable is outside its variables; a for's condition
+      // and updaters are inside.
+      ForStatement(:final forLoopParts, :final body)
+          when child == body || _inLoopParts(child, forLoopParts) =>
+        _ScopePart.all,
+      ForElement(:final forLoopParts, :final body)
+          when child == body || _inLoopParts(child, forLoopParts) =>
+        _ScopePart.all,
+      _ => null,
+    };
+    if (part == null) {
+      return null;
+    }
+    return _scopes[(node, part)] ??= _declaredIn(node, part);
+  }
+
+  /// Whether [child] is a for's [parts] whose condition and updaters see
+  /// its variables (a for-in's iterable does not).
+  static bool _inLoopParts(AstNode child, ForLoopParts parts) =>
+      child == parts &&
+      (parts is ForPartsWithDeclarations || parts is ForPartsWithPattern);
+
+  /// The names [node] declares, for the [part] of it a use sits in. The
+  /// first declaration of a name wins.
+  Map<String, AstNode> _declaredIn(AstNode node, _ScopePart part) {
+    final names = <String, AstNode>{};
+    void add(Token? name, AstNode declaration) {
+      if (name != null) {
+        names.putIfAbsent(name.lexeme, () => declaration);
+      }
+    }
+
+    void variables(VariableDeclarationList list) {
+      for (final variable in list.variables) {
+        add(variable.name, variable);
+      }
+    }
+
+    void pattern(DartPattern pattern) =>
+        pattern.accept(_PatternVariables(names));
+    void statements(NodeList<Statement> statements) {
+      for (final statement in statements) {
+        switch (statement.unlabeled) {
+          case VariableDeclarationStatement(variables: final list):
+            variables(list);
+          case FunctionDeclarationStatement(:final functionDeclaration):
+            add(functionDeclaration.name, functionDeclaration);
+          case PatternVariableDeclarationStatement(:final declaration):
+            pattern(declaration.pattern);
+          default:
+        }
+      }
+    }
+
+    void parameters(FormalParameterList? list, {bool initializing = false}) {
+      for (final parameter in list?.parameters ?? const <FormalParameter>[]) {
+        if (initializing ||
+            (parameter is! FieldFormalParameter &&
+                parameter is! SuperFormalParameter)) {
+          add(parameter.name, parameter);
+        }
+      }
+    }
+
     switch (node) {
-      case Block(:final statements):
-        return _declaredBy(statements, name);
-      case SwitchMember(:final statements):
-        return _declaredBy(statements, name) ??
-            (node is SwitchPatternCase
-                ? _boundIn(node.guardedPattern.pattern, name)
-                : null);
+      case Block():
+        statements(node.statements);
+      case SwitchMember():
+        // The case body's own declarations come before the pattern's.
+        if (part == _ScopePart.all) {
+          statements(node.statements);
+        }
+        if (node is SwitchPatternCase) {
+          pattern(node.guardedPattern.pattern);
+        }
       case SwitchExpressionCase(:final guardedPattern):
-        return _boundIn(guardedPattern.pattern, name);
-      // `if (x case final v when ...) {...}`: in the guard and the then
-      // branch only.
-      case IfStatement(:final caseClause?)
-          when child == caseClause || child == node.thenStatement:
-        return _boundIn(caseClause.guardedPattern.pattern, name);
-      case IfElement(:final caseClause?)
-          when child == caseClause || child == node.thenElement:
-        return _boundIn(caseClause.guardedPattern.pattern, name);
-      case FunctionExpression(:final parameters):
-        return _parameterOf(parameters, name);
-      case MethodDeclaration(:final parameters):
-        return _parameterOf(parameters, name);
-      case ConstructorDeclaration(:final parameters):
-        return _parameterOf(parameters, name);
+        pattern(guardedPattern.pattern);
+      case IfStatement(:final caseClause?) || IfElement(:final caseClause?):
+        pattern(caseClause.guardedPattern.pattern);
+      case FunctionExpression(parameters: final list) ||
+          MethodDeclaration(parameters: final list):
+        parameters(list);
+      case ConstructorDeclaration(parameters: final list):
+        parameters(list, initializing: part == _ScopePart.initializers);
       case ForStatement(:final forLoopParts) || ForElement(:final forLoopParts):
-        return switch (forLoopParts) {
-          ForEachPartsWithDeclaration(:final loopVariable)
-              when loopVariable.name.lexeme == name =>
-            loopVariable,
-          ForPartsWithDeclarations(:final variables) => _variableIn(
-            variables,
-            name,
-          ),
-          ForEachPartsWithPattern(:final pattern) => _boundIn(pattern, name),
-          ForPartsWithPattern(:final variables) => _boundIn(
-            variables.pattern,
-            name,
-          ),
-          _ => null,
-        };
+        switch (forLoopParts) {
+          case ForEachPartsWithDeclaration(:final loopVariable):
+            add(loopVariable.name, loopVariable);
+          case ForPartsWithDeclarations(variables: final list):
+            variables(list);
+          case ForEachPartsWithPattern(pattern: final p):
+            pattern(p);
+          case ForPartsWithPattern(variables: final declaration):
+            pattern(declaration.pattern);
+          default:
+        }
       case CatchClause(:final exceptionParameter, :final stackTraceParameter):
-        return [
-          exceptionParameter,
-          stackTraceParameter,
-        ].where((p) => p?.name.lexeme == name).firstOrNull;
+        for (final parameter in [exceptionParameter, stackTraceParameter]) {
+          if (parameter != null) {
+            add(parameter.name, parameter);
+          }
+        }
       case ClassDeclaration() ||
           MixinDeclaration() ||
           EnumDeclaration() ||
           ExtensionDeclaration() ||
           ExtensionTypeDeclaration():
-        return _memberOf(node, name);
+        names.addAll(_membersOf(node));
       case CompilationUnit(:final declarations):
         for (final declaration in declarations) {
-          final found = switch (declaration) {
-            TopLevelVariableDeclaration(:final variables) => _variableIn(
-              variables,
-              name,
-            ),
-            _ when _declaredName(declaration) == name => declaration,
-            _ => null,
-          };
-          if (found != null) {
-            return found;
+          switch (declaration) {
+            case TopLevelVariableDeclaration(variables: final list):
+              variables(list);
+            case FunctionDeclaration(:final name) ||
+                MixinDeclaration(:final name) ||
+                TypeAlias(:final name):
+              add(name, declaration);
+            case ClassDeclaration(:final namePart) ||
+                EnumDeclaration(:final namePart) ||
+                ExtensionTypeDeclaration(:final namePart):
+              add(namePart.typeName, declaration);
+            case ExtensionDeclaration(:final name):
+              add(name, declaration);
+            default:
           }
         }
-        return null;
       default:
-        return null;
     }
+    return names;
   }
 
-  /// The name a top-level declaration other than a variable declares.
-  static String? _declaredName(CompilationUnitMember declaration) =>
-      switch (declaration) {
-        FunctionDeclaration(:final name) ||
-        MixinDeclaration(:final name) ||
-        TypeAlias(:final name) => name.lexeme,
-        ClassDeclaration(:final namePart) ||
-        EnumDeclaration(:final namePart) ||
-        ExtensionTypeDeclaration(:final namePart) => namePart.typeName.lexeme,
-        ExtensionDeclaration(:final name) => name?.lexeme,
-        _ => null,
-      };
-
-  /// The local variable or function a statement of a block declares.
-  static AstNode? _declaredBy(NodeList<Statement> statements, String name) {
-    for (final statement in statements) {
-      final found = switch (statement) {
-        VariableDeclarationStatement(:final variables) => _variableIn(
-          variables,
-          name,
-        ),
-        FunctionDeclarationStatement(:final functionDeclaration)
-            when functionDeclaration.name.lexeme == name =>
-          functionDeclaration,
-        PatternVariableDeclarationStatement(:final declaration) => _boundIn(
-          declaration.pattern,
-          name,
-        ),
-        _ => null,
-      };
-      if (found != null) {
-        return found;
-      }
-    }
-    return null;
-  }
-
-  static VariableDeclaration? _variableIn(
-    VariableDeclarationList list,
-    String name,
-  ) => list.variables.where((v) => v.name.lexeme == name).firstOrNull;
-
-  /// A parameter named [name]. A `this.x` or `super.x` parameter is left
-  /// to the field it initializes.
-  static FormalParameter? _parameterOf(
-    FormalParameterList? parameters,
-    String name,
-  ) => parameters?.parameters
-      .where(
-        (p) =>
-            p is! FieldFormalParameter &&
-            p is! SuperFormalParameter &&
-            p.name?.lexeme == name,
-      )
-      .firstOrNull;
-
-  /// The variable a pattern binds as [name].
-  static DeclaredVariablePattern? _boundIn(DartPattern pattern, String name) {
-    final bound = _PatternVariables(name);
-    pattern.accept(bound);
-    return bound.found;
-  }
-
-  static bool _isClass(AstNode node) =>
-      node is ClassDeclaration ||
-      node is MixinDeclaration ||
-      node is EnumDeclaration ||
-      node is ExtensionDeclaration ||
-      node is ExtensionTypeDeclaration;
-
-  /// The member of the class-like [declaration] named [name]: a field, a
-  /// method or accessor, an enum value, or a field its primary constructor
-  /// declares. Any other declaration has none.
-  static AstNode? _memberOf(AstNode declaration, String name) {
+  /// The members of the class-like [declaration]: its fields, methods and
+  /// accessors, enum values, and the fields its primary constructor
+  /// declares.
+  Map<String, AstNode> _membersOf(AstNode declaration) {
+    final names = <String, AstNode>{};
+    void add(Token name, AstNode member) =>
+        names.putIfAbsent(name.lexeme, () => member);
     final (members, constants, namePart) = switch (declaration) {
       ClassDeclaration(:final body, :final namePart) => (
         body.members,
@@ -1320,33 +1437,56 @@ final class _ColumnJudge {
       _ => (null, null, null),
     };
     for (final member in members ?? const <ClassMember>[]) {
-      final found = switch (member) {
-        FieldDeclaration(:final fields) => _variableIn(fields, name),
-        MethodDeclaration(name: final method) when method.lexeme == name =>
-          member,
-        _ => null,
-      };
-      if (found != null) {
-        return found;
+      switch (member) {
+        case FieldDeclaration(:final fields):
+          for (final variable in fields.variables) {
+            add(variable.name, variable);
+          }
+        case MethodDeclaration(:final name):
+          add(name, member);
+        default:
       }
     }
-    final constant = constants?.where((c) => c.name.lexeme == name).firstOrNull;
-    if (constant != null) {
-      return constant;
+    for (final constant in constants ?? const <EnumConstantDeclaration>[]) {
+      add(constant.name, constant);
     }
     if (namePart is PrimaryConstructorDeclaration) {
       // An extension type's representation; a class's `final`/`var` one.
-      return namePart.formalParameters.parameters
-          .where(
-            (p) =>
-                p.name?.lexeme == name &&
-                (declaration is ExtensionTypeDeclaration ||
-                    p.finalKeyword != null ||
-                    p.varKeyword != null),
-          )
-          .firstOrNull;
+      for (final parameter in namePart.formalParameters.parameters) {
+        if (parameter.name case final name?
+            when declaration is ExtensionTypeDeclaration ||
+                parameter.finalKeyword != null ||
+                parameter.varKeyword != null) {
+          add(name, parameter);
+        }
+      }
     }
-    return null;
+    return names;
+  }
+
+  /// The member of the class-like [declaration] named [name]; any other
+  /// declaration has none.
+  AstNode? _memberOf(AstNode? declaration, String name) =>
+      declaration == null || !_isClass(declaration)
+      ? null
+      : (_scopes[(declaration, _ScopePart.all)] ??= _declaredIn(
+          declaration,
+          _ScopePart.all,
+        ))[name];
+
+  static AstNode? _enclosingClass(AstNode node) =>
+      node.thisOrAncestorMatching(_isClass);
+
+  static bool _isClass(AstNode node) =>
+      node is ClassDeclaration ||
+      node is MixinDeclaration ||
+      node is EnumDeclaration ||
+      node is ExtensionDeclaration ||
+      node is ExtensionTypeDeclaration;
+
+  static bool _isUpperCamelCase(String name) {
+    final first = name.codeUnitAt(0);
+    return first >= 0x41 && first <= 0x5A;
   }
 
   /// A `static const` field (a const field is a static one).
@@ -1358,32 +1498,39 @@ final class _ColumnJudge {
   static bool _isSqlIdentifierType(TypeAnnotation? type) =>
       type is NamedType && type.name.lexeme == 'SqlIdentifier';
 
-  /// [judge] for [declaration], or `false` when it is already being judged
-  /// (a declaration that refers to itself through others).
+  /// [judge] for [declaration], once: a judgment made is kept, and one
+  /// under way (a declaration that refers to itself through others) is
+  /// `false`.
   bool _once(Object declaration, bool Function() judge) {
+    final judged = _judged[declaration];
+    if (judged != null) {
+      return judged;
+    }
     if (!_judging.add(declaration)) {
       return false;
     }
     try {
-      return judge();
+      return _judged[declaration] = judge();
     } finally {
       _judging.remove(declaration);
     }
   }
 }
 
-/// Finds the variable a pattern binds under one name.
-final class _PatternVariables extends RecursiveAstVisitor<void> {
-  _PatternVariables(this.name);
+/// The part of a scope a use sits in: a constructor's initializers see its
+/// `this.x` and `super.x` parameters, a switch guard the case's pattern
+/// but not its body.
+enum _ScopePart { all, initializers, pattern }
 
-  final String name;
-  DeclaredVariablePattern? found;
+/// Collects the variables a pattern binds, by name.
+final class _PatternVariables extends RecursiveAstVisitor<void> {
+  _PatternVariables(this.names);
+
+  final Map<String, AstNode> names;
 
   @override
   void visitDeclaredVariablePattern(DeclaredVariablePattern node) {
-    if (node.name.lexeme == name) {
-      found ??= node;
-    }
+    names.putIfAbsent(node.name.lexeme, () => node);
     super.visitDeclaredVariablePattern(node);
   }
 }
