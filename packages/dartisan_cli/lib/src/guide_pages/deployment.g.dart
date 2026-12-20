@@ -951,10 +951,16 @@ one line names them as skipped. Started by its path from another directory,
 application reads `.env`, `storage/` and `public/` from the working
 directory, so `bin/server` and `bin/dartisan` must be started in the bundle
 directory (the units below set `WorkingDirectory`). With `--production` that
-warning fails the gate. The port is only a note when it is in use: on a
+warning fails the gate. A port already in use is only a note: on a
 redeploy the server being replaced still holds it until the restart the
-gate lets through, so `doctor --production` passes. If another program
-holds it, `serve` cannot start and says so.
+gate lets through, so `doctor --production` passes. Doctor cannot tell
+that server from another program on the port. A program that holds it
+alone makes the new `serve` fail at its bind, but only after the command
+above has moved `current` (point it back at the previous release to roll
+back); on Linux, one that binds with `SO_REUSEPORT`, as `serve` does, lets
+the new server start beside it and share its connections, with no error.
+Any other bind error, such as an `APP_HOST` this machine does not have or a
+port it may not bind, stays a warning and fails the gate.
 
 `/etc/systemd/system/api.service`:
 

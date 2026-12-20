@@ -917,18 +917,27 @@ final class DoctorCommand extends DaravelCommand {
           ),
         );
       } on SocketException catch (e) {
-        // A notice, never a failure of `doctor --production`: on a
-        // redeploy the server being replaced holds the port until the
-        // restart the gate allows. Doctor cannot tell that listener from
-        // another program cheaply, and `serve` says so if it cannot bind.
+        final reason = e.osError?.message ?? e.message;
         checks.add(
-          DoctorCheck(
-            CheckStatus.notice,
-            'Port ${serve.host}:${serve.port} is in use',
-            'Expected while the server being replaced still runs; '
-                'otherwise another program holds it and `serve` cannot '
-                'start (${e.osError?.message ?? e.message}).',
-          ),
+          addressInUse(e)
+              // A notice, never a failure of `doctor --production`: on a
+              // redeploy the server being replaced holds the port until
+              // the restart the gate allows, and doctor cannot tell that
+              // listener from another program's.
+              ? DoctorCheck(
+                  CheckStatus.notice,
+                  'Port ${serve.host}:${serve.port} is in use',
+                  'Expected while the server being replaced still runs; '
+                      'otherwise another program holds it ($reason).',
+                )
+              // Any other refusal (an address this machine does not have,
+              // a port it may not bind) refuses `serve` the same way.
+              : DoctorCheck(
+                  CheckStatus.warning,
+                  'Port ${serve.host}:${serve.port} cannot be bound',
+                  '$reason. `serve` cannot listen there either: check '
+                      'APP_HOST and APP_PORT.',
+                ),
         );
       }
       checks.add(bodyLimitsCheck(app, serve));
@@ -1815,6 +1824,26 @@ void removeBundledSqlite(String bundle) {
       file.deleteSync();
     }
   }
+}
+
+/// Whether [error], from binding a server socket, says the address is
+/// already in use (`EADDRINUSE`): errno 98 on Linux and Android, 48 on
+/// macOS and iOS, 10048 (`WSAEADDRINUSE`) on Windows; without an errno,
+/// by its message.
+bool addressInUse(SocketException error) {
+  final os = error.osError;
+  if (os != null && os.errorCode > 0) {
+    return os.errorCode ==
+        (Platform.isWindows
+            ? 10048
+            : Platform.isMacOS || Platform.isIOS
+            ? 48
+            : 98);
+  }
+  final message = '${os?.message ?? ''} ${error.message}'.toLowerCase();
+  return message.contains('address already in use') ||
+      // Windows: "Only one usage of each socket address ...".
+      message.contains('only one usage of each socket address');
 }
 
 /// [directory], normalized, when it is a `dartisan build` bundle; otherwise

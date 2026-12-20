@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/deployment.md`.
 const String pageIdDeployment =
-    r'''<!-- source: deployment.md sha256:06dd1502f117 -->
+    r'''<!-- source: deployment.md sha256:e05f4d4e8972 -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -1016,10 +1016,17 @@ bundle di samping executable-nya, tetapi memberi peringatan: aplikasi
 membaca `.env`, `storage/`, dan `public/` dari working directory, jadi
 `bin/server` dan `bin/dartisan` harus dijalankan di direktori bundle (unit
 di bawah mengatur `WorkingDirectory`). Dengan `--production`, peringatan itu
-menggagalkan gate. Port yang sedang dipakai hanya menjadi catatan: saat
+menggagalkan gate. Port yang sudah dipakai hanya menjadi catatan: saat
 redeploy, server yang akan diganti masih memegangnya sampai restart yang
-diizinkan gate, jadi `doctor --production` tetap lolos. Bila program lain
-yang memegangnya, `serve` tidak bisa start dan menyebutkannya.
+diizinkan gate, jadi `doctor --production` tetap lolos. `doctor` tidak bisa
+membedakan server itu dari program lain di port tersebut. Program yang
+memegangnya sendirian membuat `serve` yang baru gagal saat bind, tetapi
+baru setelah perintah di atas memindahkan `current` (arahkan kembali ke
+rilis sebelumnya untuk rollback); di Linux, program yang bind dengan
+`SO_REUSEPORT`, seperti `serve`, membiarkan server baru start di sampingnya
+dan berbagi koneksi, tanpa error. Error bind lain, misalnya `APP_HOST` yang
+bukan alamat mesin ini atau port yang tidak boleh di-bind, tetap peringatan
+dan menggagalkan gate.
 
 `/etc/systemd/system/api.service`:
 
