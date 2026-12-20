@@ -355,21 +355,34 @@ final class PostgresDriver
     return '$name$tag';
   }
 
+  /// Runs between the statement that sets a connection's tagged name and
+  /// the one that reads its backend back ([_identify]), with a way to run
+  /// SQL on that connection, in tests: a transaction pooler may hand the
+  /// second statement to another backend.
+  @visibleForTesting
+  static Future<void> Function(Future<void> Function(String sql) run)?
+  debugAfterNaming;
+
   /// Tags [connection]'s `application_name` and lists its session: the
   /// backend pid, the backend's start and the name, as the server keeps
   /// them, so that [terminateSession] ends that session only.
   Future<void> _identify(pg.Connection connection) async {
+    final tagged = _names[connection] ??= _taggedName();
     await connection.execute(
       pg.Sql(r"SELECT set_config('application_name', $1, false)"),
-      parameters: [_names[connection] ??= _taggedName()],
+      parameters: [tagged],
     );
+    await debugAfterNaming?.call((sql) => connection.execute(sql).then((_) {}));
     final row = (await connection.execute(
       'SELECT pid, extract(epoch from backend_start)::text, application_name '
       'FROM pg_stat_activity WHERE pid = pg_backend_pid()',
     )).firstOrNull;
-    if (row == null || row.length < 3) {
+    if (row == null || row.length < 3 || row[2] != tagged) {
       // A server that does not show its own backend (a compatible server,
-      // a proxy): the session is not known, and so never ended.
+      // a proxy), or a backend read back under another name than the tag
+      // just set (a transaction pooler handed the read to another
+      // backend): the session is not known, and so never ended.
+      _backends.remove(connection);
       return;
     }
     final known = _backends.containsKey(connection);

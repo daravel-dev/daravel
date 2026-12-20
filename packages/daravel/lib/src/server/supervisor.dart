@@ -288,6 +288,12 @@ final class Supervisor {
   /// How long ending one session may take.
   static const Duration _terminateTimeout = Duration(seconds: 5);
 
+  /// How long more an ending that did not answer in [_terminateTimeout]
+  /// holds the endings queued on its connection name: past it, nothing more
+  /// is ended on that name ([_reassigned]), since what the ending will do is
+  /// not known.
+  static const Duration _settleCap = Duration(seconds: 10);
+
   /// The serve options.
   final ServeOptions options;
 
@@ -932,12 +938,31 @@ final class Supervisor {
               skipped += ids.length - i;
               return;
             }
+            // Settled whenever the ending answers, late or not: a
+            // reassignment told after the wait below is recorded too.
+            late final Future<void> settled;
             try {
               // Asked by the driver right before it ends the session: an
               // ending that outlives the wait below ends nothing once this
               // supervisor has stopped ([_completeDone]).
               final ending = terminate(connection, id, () => !_stopped);
-              final settled = ending.then<void>((_) {}, onError: (_) {});
+              settled = ending.then<void>(
+                (_) {},
+                onError: (Object error) {
+                  if (error is SessionReassignedException) {
+                    _markReassigned(
+                      connection,
+                      'Worker ${worker.index}: session $id of connection '
+                      '$connection now serves another client '
+                      '(${error.message}): a pooler such as PgBouncer in '
+                      'transaction mode seems to be in between, so no '
+                      'session of connection $connection is ended from now '
+                      'on. Set DB_TERMINATE_ORPHANED_SESSIONS=false behind '
+                      'such a pooler.',
+                    );
+                  }
+                },
+              );
               _terminations.add(settled);
               unawaited(
                 settled.whenComplete(() => _terminations.remove(settled)),
@@ -945,17 +970,8 @@ final class Supervisor {
               if (await ending.timeout(_terminateTimeout)) {
                 requested++;
               }
-            } on SessionReassignedException catch (error) {
-              _reassigned.add(connection);
+            } on SessionReassignedException {
               skipped += ids.length - i;
-              logger.warning(
-                'Worker ${worker.index}: session $id of connection '
-                '$connection now serves another client (${error.message}): '
-                'a pooler such as PgBouncer in transaction mode seems to be '
-                'in between, so no session of connection $connection is '
-                'ended from now on. Set DB_TERMINATE_ORPHANED_SESSIONS=false '
-                'behind such a pooler.',
-              );
               return;
             } on TimeoutException {
               final left = ids.length - i - 1;
@@ -968,6 +984,21 @@ final class Supervisor {
                 logger.warning(
                   'Worker ${worker.index}: connection $connection did not '
                   'answer in time; its other $left session(s) are left.',
+                );
+              }
+              // The next ending of this name waits until this one is
+              // settled: two at once on one database, or one after a
+              // reassignment not yet told, is what the queue prevents.
+              try {
+                await settled.timeout(_settleCap);
+              } on TimeoutException {
+                _markReassigned(
+                  connection,
+                  'Worker ${worker.index}: session $id of connection '
+                  '$connection still had no answer '
+                  '${(_terminateTimeout + _settleCap).inSeconds}s after it '
+                  'was asked to end; what it does is not known, so no '
+                  'session of connection $connection is ended from now on.',
                 );
               }
               return;
@@ -990,7 +1021,17 @@ final class Supervisor {
   /// The connection names on which a session changed hands
   /// ([SessionReassignedException]): a pooler is in between, and no
   /// session of theirs is ended for the rest of this supervisor's life.
+  /// So is a name whose ending never answered ([_settleCap]).
   final Set<String> _reassigned = <String>{};
+
+  /// Ends nothing more on [connection], with one warning, [message],
+  /// whenever that is learned (also after the wait for the ending that
+  /// tells it).
+  void _markReassigned(String connection, String message) {
+    if (_reassigned.add(connection)) {
+      logger.warning(message);
+    }
+  }
 
   /// The last session ending queued on each connection name ([_onConnection]).
   final Map<String, Future<void>> _endings = <String, Future<void>>{};

@@ -105,6 +105,17 @@ void main() {
     }
   }, skip: skip);
 
+  test('a backend read back under a name that is not the tag set ends '
+      'nothing: its session is not listed', () async {
+    // A transaction pooler hands the read to another backend, which carries
+    // its own name.
+    PostgresDriver.debugAfterNaming = (run) =>
+        run("SELECT set_config('application_name', 'another client', false)");
+    addTearDown(() => PostgresDriver.debugAfterNaming = null);
+    final driver = await opened(victim);
+    expect(driver.sessionIds(), isEmpty);
+  }, skip: skip);
+
   test('an id whose backend started at another time (its pid given again) '
       'ends nothing', () async {
     final (:pid, :started, :name) = _parts(

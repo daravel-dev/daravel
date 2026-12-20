@@ -583,8 +583,8 @@ void main() {
     expect(atDone, 1);
   }, timeout: const Timeout(Duration(minutes: 1)));
 
-  test('an ending that outlives its 5 s wait ends nothing once the '
-      'supervisor stopped, and done waits for it', () async {
+  test('an ending that outlives its 5 s wait and the 10 s after it ends '
+      'nothing once the supervisor stopped, and done waits for it', () async {
     final gate = Completer<void>();
     bool? mayProceed;
     var hookEnded = false;
@@ -605,9 +605,12 @@ void main() {
     unawaited(supervisor.done.then((_) => doneFirst = !hookEnded));
     // Not awaited: the stop returns with done.
     final stopping = supervisor.stop();
-    // The supervisor gave up on the ending after its 5 s.
+    // The supervisor gave up on the ending after its 5 s and the 10 s it
+    // holds the connection's queue for it.
     await until(
-      () => log.records.any((r) => r.message.contains('no answer within')),
+      () => log.records.any(
+        (r) => r.message.contains('still had no answer 15s after'),
+      ),
       'the ending given up',
     );
     // The ending answers after the supervisor stopped: at done, or, when
@@ -802,6 +805,70 @@ void main() {
     await supervisor.stop();
     expect(ended, hasLength(2), reason: 'both workers held one');
     expect(most, 1);
+  }, timeout: const Timeout(Duration(minutes: 1)));
+
+  /// Two workers holding a session of connection held each, stopped at
+  /// once: their endings queue on the name, the first answering as
+  /// [first] does.
+  Future<List<String>> twoKilledAtOnce(Future<bool> Function() first) async {
+    final asked = <String>[];
+    final supervisor = Supervisor(
+      holdingApp,
+      ServeOptions(
+        host: '127.0.0.1',
+        port: port,
+        isolates: 2,
+        handleSignals: false,
+        shutdownTimeout: const Duration(milliseconds: 500),
+        readyTimeout: const Duration(seconds: 60),
+      ),
+      logger: Logger(handlers: [log]),
+      terminateSession: (connection, id, proceed) {
+        asked.add(id);
+        return asked.length == 1 ? first() : Future.value(true);
+      },
+    );
+    addTearDown(supervisor.stop);
+    addTearDown(
+      () => printOnFailure(
+        log.records.map((r) => '${r.level.name} ${r.message}').join('\n'),
+      ),
+    );
+    await supervisor.start();
+    await reported();
+    await supervisor.stop();
+    return asked;
+  }
+
+  test(
+    'a reassignment told after the 5 s wait is still recorded and '
+    'warned of, and the next ending of that connection waits for it',
+    () async {
+      final asked = await twoKilledAtOnce(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 5500));
+        throw const SessionReassignedException('another client has it now');
+      });
+      expect(
+        asked,
+        hasLength(1),
+        reason: 'the second worker\'s session waited, then was left',
+      );
+      expect(
+        log.records.map((r) => r.message),
+        contains(contains('now serves another client (another client has it')),
+      );
+    },
+    timeout: const Timeout(Duration(minutes: 1)),
+  );
+
+  test('an ending that never answers stops the endings of its connection: '
+      'the next waits for it, then is left', () async {
+    final asked = await twoKilledAtOnce(() => Completer<bool>().future);
+    expect(asked, hasLength(1));
+    expect(
+      log.records.map((r) => r.message),
+      contains(contains('no session of connection held is ended from now on')),
+    );
   }, timeout: const Timeout(Duration(minutes: 1)));
 
   test('serveWith with DB_TERMINATE_ORPHANED_SESSIONS=false gives the '

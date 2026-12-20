@@ -106,6 +106,14 @@ void main() {
     'a worker killed by a rolling restart while a request holds a row lock '
     'in a transaction leaves no session holding it',
     () async {
+      final schema = (await (await db.connection()).select(
+        'SELECT @@performance_schema AS p',
+      )).single['p'];
+      if ('$schema' != '1') {
+        // No tag can be read back: such a session is never killed.
+        markTestSkipped('performance_schema is off');
+        return;
+      }
       final log = MemoryHandler();
       addTearDown(
         () => printOnFailure(

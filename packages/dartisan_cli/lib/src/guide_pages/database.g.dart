@@ -1362,7 +1362,10 @@ server gives a number again once its session is gone:
 - PostgreSQL: each connection adds a tag to its `application_name`
   (`daravel #1f2e3d4c5b6a`, after `applicationName`), kept for the life of
   the connection (a session reset sets it again), and an id holds the
-  backend pid, the backend's start and that name. One statement ends the
+  backend pid, the backend's start and that name, as read back right after
+  the tag was set: a connection whose backend is read back under another
+  name (a transaction pooler handed the read to another backend) is not
+  listed, and never ended. One statement ends the
   backend only when all three still match. A backend that started then but
   carries another name now serves another client, as behind a pooler such
   as PgBouncer: nothing of that connection is ended, then or later, and the
@@ -1370,8 +1373,8 @@ server gives a number again once its session is gone:
   the backend carries now, so no second statement can hold the warning
   back.
 - MySQL and MariaDB: an id holds the connection id, the server's identity
-  (`@@server_uuid`, MariaDB's `@@server_uid`), when the server started, the
-  connection's tag and the user as the process list shows it (a user named
+  (`@@server_uuid`, MariaDB's `@@server_uid`), the connection's tag and
+  the user as the process list shows it (a user named
   `service@tenant` is compared whole). Each connection sends its tag as the
   connection attribute `daravel_tag`. The checks and `KILL CONNECTION` run
   on one connection, held from the first check to the `KILL`, and the
@@ -1379,14 +1382,16 @@ server gives a number again once its session is gone:
   that user holds the id, it carries the tag, and the server is the same.
   The tag can be checked only where the server shows connection attributes
   to the account (`performance_schema`, on by default in MySQL, off in
-  MariaDB): elsewhere the id is `-` in place of the tag, and the server's
-  start stands in for it (ids start again from 1 at each start). An id
-  with neither a tag nor a server identity (a MariaDB before
-  `@@server_uid`, without `performance_schema`) is never killed: two
-  servers started within the same second can hold the same id and user,
-  so ownership cannot be proven, and the driver warns that it left the
-  session. The `KILL` is sent as text, with no prepare, and `proceed` is
-  asked once more as it is written.
+  MariaDB): elsewhere the id is `-` in place of the tag, and such a
+  session is never killed, since after a restart the same id, user and
+  server can name another client's connection; the driver warns that it
+  left the session because its ownership could not be proven. On MariaDB,
+  turn `performance_schema` on (and let the account read it) for killed
+  workers' sessions to be ended. The `KILL` is sent as text, with no
+  prepare, and `proceed` is asked once more as it is written; each check
+  and the `KILL` waits at most the statement timeout (`DB_QUERY_TIMEOUT`)
+  and 5 seconds more, after which the connection is closed rather than
+  interrupted from another one.
 
 So does the server's supervisor (`APP_ISOLATES` above 1). Each HTTP worker
 reports its sessions about once a second. When the supervisor kills a
@@ -1397,9 +1402,17 @@ own, opened then from the application's configuration: one connection per
 database, the sessions ended one after another, also across workers killed
 at once, so plan one connection more than the workers use. A connection
 that does not answer within 5 seconds leaves the other sessions of its
-database. The supervisor's `done` (and its stop) completes once they are
-over; an ending still running then (its 5 seconds passed) is told to end
-nothing, and waited for 5 seconds more; when serving ends, nothing more is ended, and the connections are
+database, and the next ending of that connection waits up to 10 seconds
+more for it: an answer then, a reassignment included, is still taken
+into account; past that nothing more is ended on that connection, with a
+warning. The supervisor's `done` (and its stop) completes once they are
+over; an ending still running then is told to end nothing, and waited for
+5 seconds more. A MySQL or MariaDB ending asks for that right as its
+`KILL` is written; a PostgreSQL one is asked before its statement goes to
+the client, which may send it a moment later, after `done`. That
+statement still ends only the killed worker's own backend (its pid, its
+start and its tag must all match), so nothing else can be ended then.
+When serving ends, nothing more is ended, and the connections are
 closed once the endings under way are done (10 seconds at most). A worker
 reports once more when it stops, after its connections closed, so what
 closed at its drain is not ended; a PostgreSQL `LISTEN` connection is

@@ -575,6 +575,8 @@ const Map<String, String> _knownFutureFields = {
   'server/supervisor.dart:_done': 'completed with no error',
   'server/supervisor.dart:_cleanups':
       'session endings: catchError logs every error, never fails',
+  'server/supervisor.dart:_terminations':
+      'settled futures (errors handled), waited for by done',
   'server/supervisor.dart:_endings':
       'per connection name, the queue\'s tail: errors are caught, never fails',
   'server/supervisor.dart:_ready': 'per worker spawn, one owner',

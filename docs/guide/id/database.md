@@ -1,4 +1,4 @@
-<!-- source: database.md sha256:08c3f4f8d43e -->
+<!-- source: database.md sha256:f38240c74acb -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -1417,7 +1417,10 @@ server memberikan nomor yang sama lagi setelah sesinya selesai:
 - PostgreSQL: setiap koneksi menambahkan tag pada `application_name`-nya
   (`daravel #1f2e3d4c5b6a`, setelah `applicationName`), yang tetap sama
   selama koneksi hidup (reset sesi memasangnya lagi), dan sebuah id memuat
-  pid backend, waktu mulai backend, dan nama itu. Satu statement mengakhiri
+  pid backend, waktu mulai backend, dan nama itu, seperti yang dibaca
+  kembali tepat setelah tag dipasang: koneksi yang backend-nya terbaca
+  dengan nama lain (pooler transaction menyerahkan pembacaan itu ke backend
+  lain) tidak didaftar, dan tidak pernah diakhiri. Satu statement mengakhiri
   backend hanya bila ketiganya masih cocok. Backend yang mulai pada waktu
   itu tetapi kini membawa nama lain sedang melayani klien lain, seperti di
   belakang pooler semacam PgBouncer: tidak ada sesi koneksi itu yang
@@ -1426,8 +1429,7 @@ server memberikan nomor yang sama lagi setelah sesinya selesai:
   backend, sehingga tidak ada statement kedua yang bisa menahan peringatan
   itu.
 - MySQL dan MariaDB: sebuah id memuat id koneksi, identitas server
-  (`@@server_uuid`, di MariaDB `@@server_uid`), waktu server mulai, tag
-  koneksi, dan user seperti yang ditampilkan process list (user bernama
+  (`@@server_uuid`, di MariaDB `@@server_uid`), tag koneksi, dan user seperti yang ditampilkan process list (user bernama
   `service@tenant` dibandingkan utuh). Setiap koneksi mengirim tag-nya
   sebagai connection attribute `daravel_tag`. Pemeriksaan dan
   `KILL CONNECTION` berjalan pada satu koneksi, dipegang dari pemeriksaan
@@ -1436,14 +1438,16 @@ server memberikan nomor yang sama lagi setelah sesinya selesai:
   itu membawa tag-nya, dan servernya sama. Tag hanya bisa diperiksa bila
   server menampilkan connection attribute kepada akun itu
   (`performance_schema`, aktif secara default di MySQL, nonaktif di
-  MariaDB): di tempat lain id berisi `-` sebagai ganti tag, dan waktu
-  server mulai menggantikannya (id dimulai lagi dari 1 setiap kali server
-  mulai). Id tanpa tag dan tanpa identitas server (MariaDB sebelum
-  `@@server_uid`, tanpa `performance_schema`) tidak pernah di-kill: dua
-  server yang mulai pada detik yang sama bisa memegang id dan user yang
-  sama, jadi kepemilikannya tidak bisa dibuktikan, dan driver memberi
-  peringatan bahwa sesi itu dibiarkan. `KILL` dikirim sebagai teks, tanpa
-  prepare, dan `proceed` ditanyakan sekali lagi saat statement itu ditulis.
+  MariaDB): di tempat lain id berisi `-` sebagai ganti tag, dan sesi
+  seperti itu tidak pernah di-kill, karena setelah server restart id, user,
+  dan server yang sama bisa menunjuk koneksi klien lain; driver memberi
+  peringatan bahwa sesi itu dibiarkan karena kepemilikannya tidak bisa
+  dibuktikan. Di MariaDB, aktifkan `performance_schema` (dan izinkan akun
+  membacanya) agar sesi worker yang dibunuh bisa diakhiri. `KILL` dikirim
+  sebagai teks, tanpa prepare, dan `proceed` ditanyakan sekali lagi saat
+  statement itu ditulis; setiap pemeriksaan dan `KILL` menunggu paling lama
+  timeout statement (`DB_QUERY_TIMEOUT`) ditambah 5 detik, lalu koneksinya
+  ditutup alih-alih diinterupsi dari koneksi lain.
 
 Supervisor server (`APP_ISOLATES` lebih dari 1) juga melakukannya. Setiap
 worker HTTP melaporkan sesinya kira-kira sekali per detik. Saat supervisor
@@ -1454,10 +1458,18 @@ sendiri, yang dibuka saat itu dari konfigurasi aplikasi: satu koneksi per
 database, dan sesi-sesinya diakhiri satu per satu, juga lintas worker yang
 dibunuh bersamaan, jadi sediakan satu koneksi lebih banyak daripada yang
 dipakai worker. Koneksi yang tidak menjawab dalam 5 detik membiarkan sesi
-lain dari database-nya. `done` milik supervisor (dan stop-nya) selesai
-setelah semuanya selesai; pengakhiran yang masih berjalan saat itu (5
-detiknya sudah lewat) diminta tidak mengakhiri apa pun, dan ditunggu 5 detik
-lagi; saat serving berakhir, tidak ada lagi yang
+lain dari database-nya, dan pengakhiran berikutnya di koneksi itu menunggu
+hingga 10 detik lagi: jawaban pada waktu itu, termasuk reassignment, tetap
+diperhitungkan; setelahnya tidak ada lagi yang diakhiri di koneksi itu,
+dengan peringatan. `done` milik supervisor (dan stop-nya) selesai setelah
+semuanya selesai; pengakhiran yang masih berjalan saat itu diminta tidak
+mengakhiri apa pun, dan ditunggu 5 detik lagi. Pengakhiran MySQL atau
+MariaDB menanyakannya tepat saat `KILL`-nya ditulis; pengakhiran PostgreSQL
+ditanya sebelum statement-nya diserahkan ke client, yang bisa mengirimnya
+sesaat kemudian, setelah `done`. Statement itu tetap hanya mengakhiri
+backend milik worker yang dibunuh (pid, waktu mulai, dan tag-nya harus
+cocok semua), jadi tidak ada hal lain yang bisa diakhiri saat itu. Saat
+serving berakhir, tidak ada lagi yang
 diakhiri, dan koneksinya ditutup setelah pengakhiran yang sedang berjalan
 selesai (paling lama 10 detik). Worker melapor sekali lagi saat berhenti,
 setelah koneksinya ditutup, sehingga yang sudah tertutup saat drain tidak

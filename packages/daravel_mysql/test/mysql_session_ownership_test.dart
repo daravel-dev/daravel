@@ -2,8 +2,8 @@
 // by the time it is ended: MySQL and MariaDB give ids again from the start
 // after a restart, and another server may answer at the same address. It is
 // killed only while it is still the session reported: the same server, the
-// connection's own tag (or, without performance_schema, the same server
-// run), the same user; the checks and the KILL run on one connection.
+// connection's own tag, the same user; the checks and the KILL run on one
+// connection. Without a tag (performance_schema off) it is never killed.
 @Tags(['integration'])
 library;
 
@@ -38,24 +38,76 @@ DatabaseConfig _databases([String? url]) {
   );
 }
 
-/// A session id: the connection id, the server's identity, its start
-/// (Unix seconds), the connection's tag and the user.
-({String id, String server, String boot, String tag, String user}) _parts(
-  String id,
-) {
+/// A session id: the connection id, the server's identity, the
+/// connection's tag and the user.
+({String id, String server, String tag, String user}) _parts(String id) {
   final parts = id.split(':');
   return (
     id: parts[0],
     server: parts[1],
-    boot: parts[2],
-    tag: parts[3],
-    user: parts.skip(4).join(':'),
+    tag: parts[2],
+    user: parts.skip(3).join(':'),
   );
 }
 
-String _id(
-  ({String id, String server, String boot, String tag, String user}) parts,
-) => '${parts.id}:${parts.server}:${parts.boot}:${parts.tag}:${parts.user}';
+String _id(({String id, String server, String tag, String user}) parts) =>
+    '${parts.id}:${parts.server}:${parts.tag}:${parts.user}';
+
+/// Forwards connections to the server at [_url], and drops the first
+/// packet a client sends that holds [drop]'s text once it is set: the
+/// server never sees it, and never answers. Counts the connections opened
+/// through it.
+final class _Proxy {
+  _Proxy._(this._server, this._target);
+
+  static Future<_Proxy> start() async {
+    final target = Uri.parse(_url!);
+    final proxy = _Proxy._(
+      await ServerSocket.bind(InternetAddress.loopbackIPv4, 0),
+      target,
+    );
+    proxy._server.listen(proxy._forward);
+    return proxy;
+  }
+
+  final ServerSocket _server;
+  final Uri _target;
+  final List<Socket> _sockets = [];
+  int connections = 0;
+  String? drop;
+
+  int get port => _server.port;
+
+  Future<void> _forward(Socket client) async {
+    connections++;
+    final upstream = await Socket.connect(_target.host, _target.port);
+    _sockets.addAll([client, upstream]);
+    upstream.listen(
+      client.add,
+      onDone: client.destroy,
+      onError: (_) => client.destroy(),
+    );
+    client.listen(
+      (data) {
+        final marker = drop;
+        if (marker != null && String.fromCharCodes(data).contains(marker)) {
+          drop = null;
+          return;
+        }
+        upstream.add(data);
+      },
+      onDone: upstream.destroy,
+      onError: (_) => upstream.destroy(),
+    );
+  }
+
+  Future<void> close() async {
+    await _server.close();
+    for (final socket in _sockets) {
+      socket.destroy();
+    }
+  }
+}
 
 DatabaseManager _manager([String? url]) => DatabaseManager(
   _databases(url),
@@ -87,6 +139,18 @@ void main() {
     return (driver as SessionTerminatingDriver).sessionIds().single;
   }
 
+  /// A session of [victim] whose tag the server shows; null, and the test
+  /// skipped, where it does not (performance_schema off): such a session
+  /// is never killed.
+  Future<String?> tagged() async {
+    final id = await session();
+    if (_parts(id).tag == '-') {
+      markTestSkipped('the server does not show connection attributes');
+      return null;
+    }
+    return id;
+  }
+
   Future<bool> alive(String id) async =>
       (await (await killer.connection()).select(
         'SELECT 1 FROM information_schema.PROCESSLIST WHERE ID = ?',
@@ -103,7 +167,7 @@ void main() {
     }
   }
 
-  test('an id is the connection id, the server\'s identity, its start, the '
+  test('an id is the connection id, the server\'s identity, the '
       'connection\'s tag and the user', () async {
     final parts = _parts(await session());
     final db = await victim.connection();
@@ -118,8 +182,6 @@ void main() {
       mariadb ? 'SELECT @@server_uid AS s' : 'SELECT @@server_uuid AS s',
     )).single['s'];
     expect(parts.server, '$server');
-    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    expect(int.parse(parts.boot), lessThanOrEqualTo(now + 2));
     final schema = (await db.select('SELECT @@performance_schema AS p'))
         .single['p'];
     if ('$schema' == '1') {
@@ -150,20 +212,6 @@ void main() {
     }
   }, skip: skip);
 
-  test('an id of another server run (given again after a restart) ends '
-      'nothing, without a tag', () async {
-    final parts = _parts(await session());
-    final earlier = (
-      id: parts.id,
-      server: parts.server,
-      boot: '${int.parse(parts.boot) - 1000}',
-      tag: '-',
-      user: parts.user,
-    );
-    expect(await killer.terminateSession('mysql', _id(earlier)), isFalse);
-    expect(await alive(parts.id), isTrue);
-  }, skip: skip);
-
   test('an id with a tag another connection carries ends nothing', () async {
     final parts = _parts(await session());
     if (parts.tag == '-') {
@@ -173,7 +221,6 @@ void main() {
     final other = (
       id: parts.id,
       server: parts.server,
-      boot: parts.boot,
       tag: 'ffffffffffff',
       user: parts.user,
     );
@@ -186,7 +233,6 @@ void main() {
     final other = (
       id: parts.id,
       server: 'another-server',
-      boot: parts.boot,
       tag: parts.tag,
       user: parts.user,
     );
@@ -199,7 +245,6 @@ void main() {
     final other = (
       id: parts.id,
       server: parts.server,
-      boot: parts.boot,
       tag: parts.tag,
       user: 'someone_else',
     );
@@ -208,13 +253,19 @@ void main() {
   }, skip: skip);
 
   test('its own id ends the session', () async {
-    final own = await session();
+    final own = await tagged();
+    if (own == null) {
+      return;
+    }
     expect(await killer.terminateSession('mysql', own), isTrue);
     await until(() async => !await alive(_parts(own).id), 'it gone');
   }, skip: skip);
 
   test('the driver asks proceed before the KILL: false ends nothing', () async {
-    final own = await session();
+    final own = await tagged();
+    if (own == null) {
+      return;
+    }
     var asked = 0;
     expect(
       await ((await killer.connection()) as SessionTerminatingDriver)
@@ -233,7 +284,10 @@ void main() {
 
   test('the driver asks proceed again right before the KILL: a close during '
       'the checks ends nothing', () async {
-    final own = await session();
+    final own = await tagged();
+    if (own == null) {
+      return;
+    }
     var asked = 0;
     expect(
       await ((await killer.connection()) as SessionTerminatingDriver)
@@ -244,13 +298,10 @@ void main() {
     expect(await alive(_parts(own).id), isTrue);
   }, skip: skip);
 
-  test('an id with neither a tag nor a server identity ends nothing, and '
+  test('an id without a tag ends nothing, even of this very server run, and '
       'says ownership could not be proven', () async {
-    // Two MariaDB servers started within one second, before @@server_uid
-    // and without performance_schema: the same connection id and user,
-    // and nothing else to tell them apart.
-    MySqlDriver.debugNoServerIdentity = true;
-    addTearDown(() => MySqlDriver.debugNoServerIdentity = false);
+    // Without the tag, the same id, user and server may name another
+    // client's connection: the server restarted and gave the id again.
     final warnings = <String>[];
     final warned = DatabaseManager(
       _databases(),
@@ -261,14 +312,13 @@ void main() {
     );
     addTearDown(warned.closeAll);
     final parts = _parts(await session());
-    final unproven = (
+    final untagged = (
       id: parts.id,
-      server: '-',
-      boot: parts.boot,
+      server: parts.server,
       tag: '-',
       user: parts.user,
     );
-    expect(await warned.terminateSession('mysql', _id(unproven)), isFalse);
+    expect(await warned.terminateSession('mysql', _id(untagged)), isFalse);
     expect(await alive(parts.id), isTrue);
     expect(
       warnings,
@@ -278,7 +328,10 @@ void main() {
 
   test('a close while the KILL waits for its turn ends nothing: proceed is '
       'asked once more as the KILL is written', () async {
-    final own = await session();
+    final own = await tagged();
+    if (own == null) {
+      return;
+    }
     var asked = 0;
     // The checks pass; the close comes after the last of them, while the
     // KILL is on its way (it used to be prepared first, and a prepare that
@@ -290,6 +343,99 @@ void main() {
     expect(asked, 3);
     expect(await alive(_parts(own).id), isTrue);
   }, skip: skip);
+
+  group('through a server that stops answering', () {
+    late _Proxy proxy;
+    late DatabaseManager slow;
+    setUp(() async {
+      if (skip != null) {
+        return;
+      }
+      proxy = await _Proxy.start();
+      final config = _databases().connections['mysql']!;
+      slow = DatabaseManager(
+        DatabaseConfig(
+          defaultConnection: 'mysql',
+          connections: {
+            'mysql': ConnectionConfig(
+              driver: 'mysql',
+              host: '127.0.0.1',
+              port: proxy.port,
+              database: config.database,
+              username: config.username,
+              password: config.password,
+              // The client's timeout, which interrupts a statement with a
+              // KILL QUERY from a second connection.
+              options: const {
+                'query_timeout': 1,
+                'statement_timeout_mode': 'client',
+              },
+            ),
+          },
+        ),
+        drivers: {'mysql': MySqlDriver.fromConfig},
+      );
+      // The pool's connection is open, and identified, before the server
+      // stops answering.
+      await (await slow.connection()).select('SELECT 1');
+    });
+    tearDown(() async {
+      if (skip == null) {
+        await slow.closeAll();
+        await proxy.close();
+      }
+    });
+
+    test('a check with no answer closes its connection after the statement '
+        'timeout and 5 s, and sends no KILL QUERY from another', () async {
+      final own = await tagged();
+      if (own == null) {
+        return;
+      }
+      final before = proxy.connections;
+      proxy.drop = 'PROCESSLIST WHERE ID';
+      await expectLater(
+        slow
+            .terminateSession('mysql', own)
+            .timeout(const Duration(seconds: 15)),
+        throwsA(
+          isA<TimeoutException>().having(
+            (e) => e.duration,
+            'the bound, not the test\'s',
+            const Duration(seconds: 6),
+          ),
+        ),
+      );
+      expect(proxy.drop, isNull, reason: 'the check was held back');
+      expect(proxy.connections, before, reason: 'no second connection');
+      expect(await alive(_parts(own).id), isTrue);
+    }, skip: skip);
+
+    test('a KILL with no answer is given up after the statement timeout and '
+        '5 s, its connection closed', () async {
+      final own = await tagged();
+      if (own == null) {
+        return;
+      }
+      final before = proxy.connections;
+      proxy.drop = 'KILL CONNECTION';
+      await expectLater(
+        slow
+            .terminateSession('mysql', own)
+            .timeout(const Duration(seconds: 15)),
+        throwsA(
+          isA<TimeoutException>().having(
+            (e) => e.duration,
+            'the bound',
+            const Duration(seconds: 6),
+          ),
+        ),
+      );
+      expect(proxy.drop, isNull, reason: 'the KILL was held back');
+      expect(proxy.connections, before, reason: 'no second connection');
+      expect(await alive(_parts(own).id), isTrue);
+    }, skip: skip);
+  });
 
   group('with a user that may create users', () {
     final rootSkip =
@@ -333,6 +479,10 @@ void main() {
       await driver.select('SELECT 1');
       final own = (driver as SessionTerminatingDriver).sessionIds().single;
       expect(_parts(own).user, name);
+      if (_parts(own).tag == '-') {
+        markTestSkipped('the server does not show connection attributes');
+        return;
+      }
       expect(await tenantKiller.terminateSession('mysql', own), isTrue);
       await until(() async => !await alive(_parts(own).id), 'it gone');
     }, skip: rootSkip);
@@ -348,8 +498,8 @@ void main() {
       final own = await session();
       expect(await killer.terminateSession('mysql', own), isTrue);
       // The thread that ran the KILL: its last statements (the history
-      // keeps 10 per thread) hold the checks too, the user's and the tag's
-      // (prepared, so without text) and the server's identity.
+      // keeps 10 per thread) hold the checks too, the user's, the tag's
+      // and the server's identity, all as text.
       final killId = _parts(own).id;
       final events = await db.select(
         'SELECT h.EVENT_NAME AS e, h.SQL_TEXT AS q FROM '
@@ -360,14 +510,15 @@ void main() {
       );
       final names = [for (final row in events) '${row['e']}'];
       expect(names.last, 'statement/sql/kill', reason: '$events');
+      final texts = [for (final row in events) '${row['q']}'];
       expect(
-        names.where((name) => name == 'statement/com/Execute'),
-        hasLength(2),
-        reason: 'the user and tag checks, on the same connection: $events',
-      );
-      expect(
-        events.map((row) => row['q']),
-        contains('SELECT @@server_uuid AS s'),
+        texts,
+        containsAll([
+          contains('information_schema.PROCESSLIST WHERE ID = $killId'),
+          contains('session_account_connect_attrs'),
+          'SELECT @@server_uuid AS s',
+        ]),
+        reason: 'the checks, on the same connection: $events',
       );
     }, skip: rootSkip);
   });
