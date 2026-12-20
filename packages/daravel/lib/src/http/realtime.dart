@@ -439,8 +439,9 @@ final class SseStateChannel {
   /// A publish that returned before is not lost: what waits behind the
   /// fan-out running or a drain cut at 1,000 publishes goes out first, in
   /// order, as the latest of each name (at most a batch per name waits). A
-  /// change that waits for its throttle period is dropped, and so is a
-  /// listener's publish while they go out. Called from a listener, it lets
+  /// throttled change whose period has ended and that waits to be sent
+  /// goes out with them; one still within its period is dropped, and so is
+  /// a listener's publish while they go out. Called from a listener, it lets
   /// the fan-out under way reach every subscriber, then does the same once
   /// the listener returns.
   Future<void> close() {

@@ -1470,17 +1470,31 @@ void main() {
           // is queued behind the cut drain.
           ..publish([const SseEvent('2', event: 't')]);
         // Due after the period, before the cut drain goes on: it joins what
-        // waits before the throttled change with itself.
+        // waits before the throttled change with itself, a newer t with it.
         Timer(
           const Duration(milliseconds: 1),
-          () => channel.publish([const SseEvent('x', event: 'm')]),
+          () => channel.publish([
+            const SseEvent('x', event: 'm'),
+            const SseEvent('9', event: 't'),
+          ]),
         );
         channel.publish([const SseEvent('0', event: 'n')]);
         while (last < 3000) {
           await Future<void>.delayed(Duration.zero);
         }
         await Future<void>.delayed(const Duration(milliseconds: 20));
-        expect(seen, contains('t=2'));
+        // t=2 goes out as it waited, before the batch it was queued among:
+        // t=9 is shown only with what was published with it.
+        expect(
+          seen.indexOf('m=x'),
+          lessThan(seen.indexOf('t=9')),
+          reason: 't=9 shown before the state it was published with',
+        );
+        final ts = [
+          for (final s in seen)
+            if (s.startsWith('t=')) s,
+        ];
+        expect(ts, ['t=1', 't=2', 't=9']);
         channel.publish([const SseEvent('3', event: 't')]);
         await Future<void>.delayed(const Duration(milliseconds: 20));
         expect(seen, contains('t=3'));
@@ -1490,7 +1504,8 @@ void main() {
     /// A run of [seed]: publishes of several names from outside and from a
     /// listener, long enough for drains to be cut, a throttled name, and a
     /// close from outside or, for some seeds, from a listener.
-    Future<void> model(int seed) async {
+    /// Whether each subscriber of the run of [seed] was shown states.
+    Future<List<bool>> model(int seed) async {
       final random = Random(seed);
       const names = ['a', 'b', 'c', 'd'];
       final channel = SseStateChannel(
@@ -1498,6 +1513,10 @@ void main() {
       );
       final current = <String, Object?>{};
       final real = <Map<String, Object?>>[{}];
+      // The real state at which each value of the throttled t was
+      // published, in the order they were.
+      final tPublishedAt = <Object?, int>{};
+      final tPublished = <Object?>[];
       var serial = 0;
       final serialOf = <String, int>{};
       final lastOutside = <String, int>{};
@@ -1526,6 +1545,12 @@ void main() {
           }
         }
         real.add({...current});
+        for (final event in events) {
+          if (event.event == 't') {
+            tPublishedAt[event.data] = real.length - 1;
+            tPublished.add(event.data);
+          }
+        }
       }
 
       void publish({required bool outside}) {
@@ -1537,6 +1562,12 @@ void main() {
             channel.publish(events);
           } on StateError {
             real.removeLast();
+            for (final event in events) {
+              if (event.event == 't') {
+                tPublishedAt.remove(event.data);
+                tPublished.removeLast();
+              }
+            }
             closing = true;
           }
           return;
@@ -1549,17 +1580,25 @@ void main() {
 
       final views = <Map<String, Object?>>[];
       final shown = <List<Map<String, Object?>>>[];
+      // Each t a subscriber is shown, with the state of the other names as
+      // it is.
+      final tShown = <List<(Object?, Map<String, Object?>)>>[];
       for (var i = 0; i < 2; i++) {
         final view = <String, Object?>{};
         final seen = <Map<String, Object?>>[];
+        final ts = <(Object?, Map<String, Object?>)>[];
         views.add(view);
         shown.add(seen);
+        tShown.add(ts);
         channel.subscribe().listen((event) {
           view[event.event!] = event.data;
           final state = {
             for (final e in channel.snapshot)
               if (e.event != 't') e.event!: e.data,
           };
+          if (event.event == 't') {
+            ts.add((event.data, state));
+          }
           final mine = {...view}..remove('t');
           if (key(mine) == key(state)) {
             seen.add(state);
@@ -1596,9 +1635,28 @@ void main() {
       await pumpEventQueue();
 
       final snapshot = {for (final e in channel.snapshot) e.event!: e.data};
+      // The newest change of each name, a listener's too, is the state.
+      expect({...snapshot}..remove('t'), current, reason: 'seed $seed');
+      final realKeys = [for (final state in real) key(state)];
       for (var i = 0; i < 2; i++) {
-        expectInOrder(shown[i], real, reason: 'seed $seed, subscriber $i');
-        expect(views[i], snapshot, reason: 'seed $seed, subscriber $i');
+        final reason = 'seed $seed, subscriber $i';
+        expectInOrder(shown[i], real, reason: reason);
+        expect(views[i], snapshot, reason: reason);
+        // Each t shown was published, in order, and goes with a state of
+        // the other names at or after the one it was published at.
+        var at = 0;
+        for (final (t, others) in tShown[i]) {
+          final found = tPublished.indexOf(t, at);
+          expect(found, isNonNegative, reason: '$reason: t=$t out of order');
+          at = found;
+          expect(
+            realKeys.indexOf(key(others), tPublishedAt[t]!),
+            isNonNegative,
+            reason:
+                '$reason: t=$t shown with ${key(others)}, before it was '
+                'published',
+          );
+        }
       }
       // Every publish from outside that returned went out, or a later
       // value of its name did.
@@ -1612,13 +1670,22 @@ void main() {
           reason: 'seed $seed: $name',
         );
       }
+      return [for (final seen in shown) seen.isNotEmpty];
     }
 
     test('model: subscribers see states in the order they were published, '
         'and end on the snapshot', () async {
+      final recorded = [0, 0];
       for (var seed = 0; seed < 80; seed++) {
-        await model(seed);
+        final shown = await model(seed);
+        for (var i = 0; i < 2; i++) {
+          if (shown[i]) {
+            recorded[i]++;
+          }
+        }
       }
+      // Not empty, which any order would pass.
+      expect(recorded, everyElement(greaterThanOrEqualTo(72)));
     });
   });
 }
