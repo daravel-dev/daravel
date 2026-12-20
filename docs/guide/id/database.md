@@ -1,4 +1,4 @@
-<!-- source: database.md sha256:8f8da1d00029 -->
+<!-- source: database.md sha256:3b73d1a2d5ff -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -37,11 +37,32 @@ strict yang dipasang Laravel, `DB_STRICT=false` memasang
 (`INSERT` tanpa nilai untuk kolom `NOT NULL` lalu menyimpan `''` atau `0`
 alih-alih gagal), dan `DB_SQL_MODES` memasang daftar mode yang eksplisit.
 Samakan dengan aplikasi Laravel yang memakai database yang sama.
-`DB_ISOLATION_LEVEL` mengatur isolation level transaksi, dan
-`MySqlDriver(initCommands: [...], onConnectionOpen: ...)` menjalankan
-perintah lain pada setiap koneksi baru. Koneksi yang diterima
-`onConnectionOpen` adalah `MySQLConnection` milik client itu sendiri, yang
-tidak diekspor: biarkan parameter callback tanpa tipe
+`DB_ISOLATION_LEVEL` mengatur isolation level transaksi.
+
+Statement lain yang dibutuhkan session, yang di Laravel ditaruh di
+`'options' => [PDO::MYSQL_ATTR_INIT_COMMAND => ...]`, masuk ke
+`DB_INIT_COMMANDS`: statement yang dipisahkan `;`, dijalankan berurutan
+pada setiap koneksi yang dibuka pool, setelah zona waktu session, lock
+wait, isolation level, dan `sql_mode`:
+
+```dotenv
+DB_INIT_COMMANDS="SET SESSION group_concat_max_len = 1000000; SET SESSION sql_safe_updates = 1"
+```
+
+Koneksi yang ditambahkan dengan `withDatabaseConnection` menerimanya di
+options sebagai list, `options: {'init_commands': ['SET ...', 'SET ...']}`,
+dan di situ sebuah statement boleh berisi `;`; `DB_URL` menerimanya dalam
+bentuk URL-encoded, sebagai `?init_commands=`. `time_zone` atau
+`innodb_lock_wait_timeout` yang di-set olehnya menang atas setting driver
+(lihat [Zona waktu session](#zona-waktu-session) dan
+[Statement timeout](#statement-timeout-di-mysql-dan-mariadb)). Pada mode
+`server` (default), statement timeout dari `DB_QUERY_TIMEOUT`
+(`max_execution_time` di MySQL, `max_statement_time` di MariaDB) dipasang
+setelahnya dan menggantikan nilai darinya: atur lewat `DB_QUERY_TIMEOUT`.
+Di kode, `MySqlDriver(initCommands: [...], onConnectionOpen: ...)`
+melakukan hal yang sama, dengan `onConnectionOpen` paling akhir. Koneksi
+yang diterima `onConnectionOpen` adalah `MySQLConnection` milik client itu
+sendiri, yang tidak diekspor: biarkan parameter callback tanpa tipe
 (`(connection) async { ... }`).
 
 Pengaturan yang dipasang Daravel pada koneksi (`sql_mode`, isolation
@@ -51,7 +72,7 @@ dijalankan aplikasi sendiri tetap menempel pada koneksi pool itu, dan pool
 tidak me-reset koneksi saat dikembalikan: request berikutnya yang
 meminjamnya mendapat nilai tersebut. Batasi ke transaksi (`SET LOCAL` di
 PostgreSQL di dalam `DB.transaction`), atau, di MySQL, pasang di setiap
-koneksi dengan `initCommands` atau `onConnectionOpen`.
+koneksi dengan `DB_INIT_COMMANDS` atau `onConnectionOpen`.
 
 ### Zona waktu session
 

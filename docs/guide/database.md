@@ -34,10 +34,31 @@ as Laravel does with `'strict' => false` (an `INSERT` without a value for
 a `NOT NULL` column then stores `''` or `0` instead of failing), and
 `DB_SQL_MODES` sets an explicit list. Match the Laravel application that
 shares the database. `DB_ISOLATION_LEVEL` sets the transaction isolation
-level, and `MySqlDriver(initCommands: [...], onConnectionOpen: ...)` runs
-anything else on each new connection. The connection `onConnectionOpen`
-gets is the client's own `MySQLConnection`, which is not exported: leave
-the callback's parameter without a type (`(connection) async { ... }`).
+level.
+
+Any other statement a session needs, what Laravel puts in
+`'options' => [PDO::MYSQL_ATTR_INIT_COMMAND => ...]`, goes in
+`DB_INIT_COMMANDS`: statements separated by `;`, run in order on every
+connection the pool opens, after the session time zone, the lock wait,
+the isolation level and `sql_mode`:
+
+```dotenv
+DB_INIT_COMMANDS="SET SESSION group_concat_max_len = 1000000; SET SESSION sql_safe_updates = 1"
+```
+
+A connection added with `withDatabaseConnection` takes them in its
+options as a list, `options: {'init_commands': ['SET ...', 'SET ...']}`,
+where a statement may hold a `;`; `DB_URL` takes them URL-encoded, as
+`?init_commands=`. A `time_zone` or `innodb_lock_wait_timeout` they set
+wins over the driver's (see [Session time zone](#session-time-zone) and
+[Statement timeouts](#statement-timeouts-on-mysql-and-mariadb)). In the
+default `server` mode the statement timeout of `DB_QUERY_TIMEOUT`
+(`max_execution_time` on MySQL, `max_statement_time` on MariaDB) is set
+after them and replaces theirs: set it with `DB_QUERY_TIMEOUT`. In code,
+`MySqlDriver(initCommands: [...], onConnectionOpen: ...)` does the same,
+`onConnectionOpen` last. The connection `onConnectionOpen` gets is the
+client's own `MySQLConnection`, which is not exported: leave the
+callback's parameter without a type (`(connection) async { ... }`).
 
 The settings Daravel puts on a connection (`sql_mode`, isolation level,
 statement and lock timeouts, `search_path`) are set once when the pool
@@ -46,7 +67,7 @@ application runs itself stays on that pooled connection, and the pool does
 not reset a connection when it comes back: the next request that borrows
 it gets the value. Scope it to a transaction instead (`SET LOCAL` on
 PostgreSQL inside `DB.transaction`), or, on MySQL, set it on every
-connection with `initCommands` or `onConnectionOpen`.
+connection with `DB_INIT_COMMANDS` or `onConnectionOpen`.
 
 ### Session time zone
 
