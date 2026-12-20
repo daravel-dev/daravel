@@ -1206,6 +1206,10 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
 
   /// Prepared-statement parameters in the form MySQL stores what Laravel
   /// writes.
+  ///
+  /// A `List<int>` is bytes, as a `Uint8List` is and as SQLite binds it: a
+  /// BINARY, VARBINARY or BLOB column holds them, and a `where` on one
+  /// matches (#522). Other lists and maps are JSON text, for JSON columns.
   static List<Object?>? _normalize(List<Object?> bindings) => bindings.isEmpty
       ? null
       : [
@@ -1214,11 +1218,28 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
               bool() => value ? 1 : 0,
               DateTime() => formatDateTime(value),
               Enum() => value.name,
-              Map<Object?, Object?>() ||
-              List<Object?>() => value is Uint8List ? value : jsonEncode(value),
+              Uint8List() => value,
+              List<int>() => _bytes(value),
+              Map<Object?, Object?>() || List<Object?>() => jsonEncode(value),
               _ => value,
             },
         ];
+
+  /// [list] as bytes; a value outside 0 to 255 is no byte, and
+  /// `Uint8List.fromList` would keep only its low eight bits.
+  static Uint8List _bytes(List<int> list) {
+    for (final value in list) {
+      if (value < 0 || value > 255) {
+        throw ArgumentError.value(
+          list,
+          'binding',
+          'A List<int> is bound as bytes, and $value is not a byte (0 to '
+              '255). Bind JSON as jsonEncode(list).',
+        );
+      }
+    }
+    return Uint8List.fromList(list);
+  }
 
   /// SQL texts of this connection a `prepare` accepted as one statement,
   /// most recently used last. Kept per connection, since `sql_mode`

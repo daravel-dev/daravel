@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
@@ -99,6 +100,64 @@ void binaryColumnTests(DatabaseOpener open) {
       expect(read.getAttr<List<int>>('var_bytes'), uuidBytes);
     },
   );
+
+  test('a List<int> binding is bytes too', () async {
+    if (db.dialectOf() == SqlDialect.postgres) {
+      // package:postgres sends a List<int> as an array: bytea stores its
+      // text. Bind a Uint8List there.
+      markTestSkipped('PostgreSQL: bind a Uint8List');
+      return;
+    }
+    final plain = <int>[...uuidBytes];
+    await db.table('binary_rows').insert({
+      'blob': plain,
+      'fixed_bytes': plain,
+      'var_bytes': <int>[0xC0, 0xFF, 0xEE],
+    });
+    expect(
+      await db.table('binary_rows').where('fixed_bytes', plain).count(),
+      2,
+    );
+    final rows = await db.table('binary_rows').orderBy('id').get();
+    expect(rows.last['blob'], uuidBytes);
+    expect(rows.last['fixed_bytes'], uuidBytes);
+    expect(rows.last['var_bytes'], short);
+  });
+
+  test('MySQL: other lists stay JSON text, and a List<int> that is not '
+      'bytes is refused', () async {
+    if (!mysql) {
+      markTestSkipped('MySQL and MariaDB only');
+      return;
+    }
+    await db.statement('ALTER TABLE binary_rows ADD doc JSON NULL');
+    final decoded = jsonDecode('[1, 2]') as List<Object?>;
+    for (final list in [
+      <Object?>[1, 'a'],
+      decoded,
+      <String>['x'],
+    ]) {
+      await db.table('binary_rows').where('id', 1).update({'doc': list});
+      final doc = (await db.table('binary_rows').where('id', 1).first())!;
+      expect(jsonDecode('${doc['doc']}'), list);
+    }
+    await db.table('binary_rows').where('id', 1).update({
+      'doc': <String, Object?>{},
+    });
+    await db.table('binary_rows').where('id', 1).update({
+      'doc->flags': [1, 2],
+    });
+    final doc = (await db.table('binary_rows').where('id', 1).first())!;
+    expect(jsonDecode('${doc['doc']}'), {
+      'flags': [1, 2],
+    });
+    await expectLater(
+      db.table('binary_rows').where('id', 1).update({
+        'doc': <int>[1, 1000],
+      }),
+      throwsA(predicate((Object e) => '$e'.contains('1000 is not a byte'))),
+    );
+  });
 
   test('a where on bytes finds the row', () async {
     expect(
