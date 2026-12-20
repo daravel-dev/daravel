@@ -580,8 +580,11 @@ databases.
   name is a plain one, a note says it was not copied. A generated column
   of the source is read like any other, so its values reach a plain column
   of the target.
-- **Ids.** Rows keep their primary keys. PostgreSQL sequences continue after
-  the highest copied id, so the next insert does not collide.
+- **Ids.** Rows keep their primary keys. PostgreSQL sequences (of
+  `serial` and identity columns) continue after the highest copied id, so
+  the next insert does not collide; on an empty table at the sequence's
+  own start (`START WITH 1000`), and a descending sequence below the
+  lowest id.
 - **Safety.** A target table that already has rows stops the transfer
   unless `--truncate` replaces them. With `APP_ENV=production` it needs
   `--force`. Rows are read in chunks of `--chunk` (500), paged by

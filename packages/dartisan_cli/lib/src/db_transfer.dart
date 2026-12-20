@@ -304,8 +304,10 @@ final class DatabaseTransfer {
     return t.contains('int') || t.contains('serial');
   }
 
-  /// Continues each PostgreSQL sequence after the copied ids, so the next
-  /// insert does not collide with them.
+  /// Continues each PostgreSQL sequence (of a serial or an identity column)
+  /// after the copied ids, so the next insert does not collide with them:
+  /// on an empty table at the sequence's own start, and on a descending
+  /// sequence below the smallest id.
   Future<void> _resetSequences(
     QueryExecutor executor,
     String table,
@@ -320,10 +322,19 @@ final class DatabaseTransfer {
       if (sequence is! String) {
         continue;
       }
-      await executor.select(
-        'SELECT setval(\$1, COALESCE((SELECT MAX(${_pgQuote(column.name)}) '
-        'FROM ${_pgQuote(table)}), 0) + 1, false)',
+      final own = (await executor.select(
+        'SELECT seqstart AS start, seqincrement AS step FROM pg_sequence '
+        'WHERE seqrelid = \$1::regclass',
         [sequence],
+      )).single;
+      final last =
+          '(SELECT ${(own['step']! as num) < 0 ? 'MIN' : 'MAX'}'
+          '(${_pgQuote(column.name)}) FROM ${_pgQuote(table)})';
+      // Called with the last id: the next one is a step on. Not called
+      // with the start: the next one is the start.
+      await executor.select(
+        'SELECT setval(\$1, COALESCE($last, \$2::bigint), $last IS NOT NULL)',
+        [sequence, own['start']],
       );
     }
   }

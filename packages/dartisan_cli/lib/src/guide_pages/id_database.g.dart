@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/database.md`.
 const String pageIdDatabase =
-    r"""<!-- source: database.md sha256:b087f9aceca1 -->
+    r"""<!-- source: database.md sha256:f0d98b3ab6c2 -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -609,9 +609,11 @@ database.
   di sumber adalah kolom biasa, sebuah catatan menyebut kolom itu tidak
   disalin. Kolom generated di sumber dibaca seperti kolom lain, sehingga
   nilainya sampai ke kolom biasa di target.
-- **Id.** Baris mempertahankan primary key-nya. Sequence PostgreSQL
-  dilanjutkan setelah id tertinggi yang disalin, sehingga insert berikutnya
-  tidak bertabrakan.
+- **Id.** Baris mempertahankan primary key-nya. Sequence PostgreSQL (dari
+  kolom `serial` dan identity) dilanjutkan setelah id tertinggi yang
+  disalin, sehingga insert berikutnya tidak bertabrakan; pada tabel kosong
+  mulai dari start sequence itu sendiri (`START WITH 1000`), dan sequence
+  menurun dilanjutkan di bawah id terendah.
 - **Keamanan.** Tabel target yang sudah berisi baris menghentikan transfer
   kecuali `--truncate` menggantikannya. Dengan `APP_ENV=production`, perlu
   `--force`. Baris dibaca dalam potongan sebesar `--chunk` (500), dipaginasi
