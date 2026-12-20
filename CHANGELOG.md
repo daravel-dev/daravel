@@ -13,6 +13,8 @@ match Laravel more closely.
 
 ## Unreleased
 
+A patch: fixes only, and no new public name. `TrustProxiesMiddleware` with every proxy trusted (`trustAll: true`) now takes the client from the `X-Forwarded-For` hop nearest the peer, as Laravel does for `*`; behind more than one proxy, list their addresses or ranges in `proxies` instead to get the client's address. An IPv4 peer that a dual-stack socket shows as `::ffff:10.0.0.1` now matches IPv4 ranges.
+
 ### Added
 
 ### Changed
@@ -20,6 +22,9 @@ match Laravel more closely.
 **Upgrading can change what an application sees:**
 
 ### Fixed
+
+- `TrustProxiesMiddleware` with every proxy trusted (`trustAll`) takes the client from the hop nearest the peer, as Laravel does: only the peer itself counts as a trusted hop of `X-Forwarded-For`, so `request.ip` is the rightmost address there that is not the peer, and the leftmost only when every hop is the peer.
+- `Cidr` and `TrustProxiesMiddleware`: an IPv4-mapped IPv6 peer or hop (`::ffff:10.0.0.1`, how a dual-stack socket shows an IPv4 client) matches IPv4 ranges, and a `::ffff:0:0/96` range holds IPv4 addresses; other IPv6 ranges, `::/0` too, still hold none.
 
 ## 1.29.1
 
