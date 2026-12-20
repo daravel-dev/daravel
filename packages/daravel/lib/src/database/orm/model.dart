@@ -494,13 +494,13 @@ abstract base class Model implements JsonSerializable, Responsable {
         return false;
       }
       if (modelDefinition.timestamps) {
+        // Each column the model did not set, as Laravel's
+        // updateTimestamps() stamps it: one set, even to null, is kept.
         final now = _now();
-        if (!_attributes.containsKey(modelDefinition.createdAt) ||
-            _attributes[modelDefinition.createdAt] == null) {
+        if (!isDirty(modelDefinition.createdAt)) {
           setAttr(modelDefinition.createdAt, now);
         }
-        if (!_attributes.containsKey(modelDefinition.updatedAt) ||
-            _attributes[modelDefinition.updatedAt] == null) {
+        if (!isDirty(modelDefinition.updatedAt)) {
           setAttr(modelDefinition.updatedAt, now);
         }
       }

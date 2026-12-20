@@ -20,6 +20,17 @@ final class Probe extends Model {
   ModelDefinition<Probe> get modelDefinition => definition;
 }
 
+final class Stamped extends Model {
+  static final ModelDefinition<Stamped> definition = ModelDefinition<Stamped>(
+    table: 'stamped',
+    factory: Stamped.new,
+    guarded: [],
+  );
+
+  @override
+  ModelDefinition<Stamped> get modelDefinition => definition;
+}
+
 /// What a `created` observer saw of a [Watched] model.
 final createdSaw = <Object>[];
 
@@ -69,6 +80,10 @@ void main() {
     await db.statement(
       'CREATE TABLE probes (id INTEGER PRIMARY KEY AUTOINCREMENT, hits, '
       'amount, doc)',
+    );
+    await db.statement(
+      'CREATE TABLE stamped (id INTEGER PRIMARY KEY AUTOINCREMENT, name, '
+      'created_at, updated_at)',
     );
   });
 
@@ -282,6 +297,32 @@ void main() {
   });
 
   group('save()', () {
+    test('that inserts stamps a timestamp only when it was not set, as '
+        'Laravel does: one set to null stays null', () async {
+      final stamped = Stamped.definition.query(db: db);
+      final created = stamped.make({'name': 'Ann'})
+        ..setAttr('created_at', null);
+      await created.save();
+      expect(created.attributes['created_at'], isNull);
+      expect(created.attributes['updated_at'], isNotNull);
+      final updated = stamped.make({'name': 'Bo'})..setAttr('updated_at', null);
+      await updated.save();
+      expect(updated.attributes['updated_at'], isNull);
+      expect(updated.attributes['created_at'], isNotNull);
+      final rows = await db.table('stamped').orderBy('id').get();
+      expect(
+        rows.map((r) => [r['created_at'] == null, r['updated_at'] == null]),
+        [
+          [true, false],
+          [false, true],
+        ],
+      );
+      // Not set at all: both stamped.
+      final plain = await stamped.create({'name': 'Cy'});
+      expect(plain.attributes['created_at'], isNotNull);
+      expect(plain.attributes['updated_at'], isNotNull);
+    });
+
     test('that inserts leaves the changes as they were, as Laravel does: '
         'none for a new model, in a created observer too', () async {
       createdSaw.clear();

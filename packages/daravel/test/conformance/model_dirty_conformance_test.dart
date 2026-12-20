@@ -127,9 +127,6 @@ const _incrementNotSaved =
     'increment() on a model that does not exist and has no key: Laravel '
     'runs it on the whole table and leaves the model as it was; Daravel '
     'throws a StateError (save it first) and writes nothing';
-const _createdAtNull =
-    'Laravel keeps a created_at set to null on insert (it is dirty, so not '
-    'stamped); Daravel stamps a null created_at';
 const _replicateDeletedAt =
     'Daravel\'s replicate() leaves out deleted_at, on a model without soft '
     'deletes too; Laravel leaves out only the key, the timestamps and the '
@@ -241,8 +238,8 @@ final knownDifferences = <String, String>{
   ..._differ('timestamps-insert', _stampHeld, ['attributes', 'original'], [0]),
   ..._differ(
     'timestamps-insert-null-created-at',
-    _createdAtNull,
-    ['attributes', 'original', 'rows'],
+    _stampHeld,
+    ['attributes', 'original'],
     [0],
   ),
   ..._differ('replicate', _replicateDeletedAt, ['attributes'], [0, 1]),

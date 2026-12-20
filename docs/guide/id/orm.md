@@ -1,4 +1,4 @@
-<!-- source: orm.md sha256:2d87485f8c47 -->
+<!-- source: orm.md sha256:c20c6f0021a3 -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -45,7 +45,9 @@ Opsi lain: `primaryKey`, `keyType` (auto-increment, UUID, ULID, string, atau `ma
 nama kolom `createdAt` / `updatedAt` / `deletedAt`, `perPage`, `touches`,
 `withRelations` (`$with` dari Eloquent), dan `morphClass` (nama kelas
 Laravel yang disimpan di kolom polimorfik, `App\Models\User` secara
-default).
+default). Dengan `timestamps`, insert mengisi `createdAt` dan `updatedAt`
+kecuali model sudah men-set-nya, seperti Laravel: yang di-set ke `null`
+tetap `null`.
 
 ## Atribut
 

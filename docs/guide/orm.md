@@ -44,7 +44,9 @@ Other options: `primaryKey`, `keyType` (auto-increment, UUID, ULID, string or `m
 `connection`, `guarded`, `visible`, `appends`, `timestamps` and the
 `createdAt` / `updatedAt` / `deletedAt` column names, `perPage`, `touches`,
 `withRelations` (Eloquent's `$with`) and `morphClass` (the Laravel class
-name stored in polymorphic columns, `App\Models\User` by default).
+name stored in polymorphic columns, `App\Models\User` by default). With
+`timestamps`, an insert stamps `createdAt` and `updatedAt` unless the
+model set them, as Laravel does: one set to `null` stays `null`.
 
 ## Attributes
 
