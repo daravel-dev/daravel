@@ -2,7 +2,9 @@ part of 'application.dart';
 
 /// What an embedded isolate runs next to the HTTP server.
 enum EmbeddedRole {
-  /// `queue:work` on `SERVER_EMBED_QUEUES` (default: the default queue).
+  /// `queue:work` on `SERVER_EMBED_QUEUES` (default: the default queue),
+  /// or one isolate per worker of [EmbeddedWorkers.queueWorkers]
+  /// (`SERVER_EMBED_QUEUE_WORKERS`).
   queue,
 
   /// `schedule:work`.
@@ -24,6 +26,12 @@ enum EmbeddedRole {
 /// [stop] asks each isolate to finish its current job or tick and waits up
 /// to the shutdown timeout before killing it.
 ///
+/// The queue role is one worker on `SERVER_EMBED_QUEUES`, or with
+/// [queueWorkers] (`SERVER_EMBED_QUEUE_WORKERS=webhooks,messages;media*2`)
+/// one isolate per worker of each group, named `queue:1`, `queue:2` and so
+/// on: each is started again, backed off and stopped on its own, as the
+/// one worker is, and all stop within the same timeout (#493).
+///
 /// [Application.serveWith] manages it; custom entrypoints can use it too.
 final class EmbeddedWorkers {
   /// Runs the [roles] (queue worker, scheduler) and the [custom] isolates
@@ -33,13 +41,15 @@ final class EmbeddedWorkers {
     this.factory, {
     required List<EmbeddedRole> roles,
     List<String> custom = const <String>[],
+    List<EmbeddedQueueWorkers> queueWorkers = const <EmbeddedQueueWorkers>[],
     required this.logger,
     this.commandRunner,
     this.coordinator,
     this.crashDelay = defaultCrashDelay,
     this.environment = const <String, String>{},
   }) : roles = List.unmodifiable(roles),
-       custom = List.unmodifiable(custom) {
+       custom = List.unmodifiable(custom),
+       queueWorkers = List.unmodifiable(queueWorkers) {
     // Each isolate is known by its name: a second one would be neither
     // stopped nor waited for.
     final names = <String>{};
@@ -65,6 +75,14 @@ final class EmbeddedWorkers {
 
   /// The roles run.
   final List<EmbeddedRole> roles;
+
+  /// The queue workers of the queue role, one isolate per worker of each
+  /// group (`SERVER_EMBED_QUEUE_WORKERS`); empty for one worker on
+  /// `SERVER_EMBED_QUEUES`.
+  final List<EmbeddedQueueWorkers> queueWorkers;
+
+  // The queues of each queue worker of [queueWorkers], by isolate name.
+  final Map<String, List<String>> _queuesOf = {};
 
   /// The embedded workers registered with
   /// [ApplicationBuilder.withEmbeddedWorker] that run, by name.
@@ -123,9 +141,21 @@ final class EmbeddedWorkers {
       ? const Duration(minutes: 1)
       : Duration(seconds: crashes);
 
-  /// Starts every role in its own isolate.
+  /// Starts every role in its own isolate, and each queue worker of
+  /// [queueWorkers] in one of its own.
   Future<void> start() async {
     for (final role in roles) {
+      if (role == EmbeddedRole.queue && queueWorkers.isNotEmpty) {
+        var number = 0;
+        for (final group in queueWorkers) {
+          for (var i = 0; i < group.processes; i++) {
+            final name = '${role.name}:${++number}';
+            _queuesOf[name] = group.queues;
+            await _spawn(name, role);
+          }
+        }
+        continue;
+      }
       await _spawn(role.name, role);
     }
     for (final name in custom) {
@@ -176,6 +206,7 @@ final class EmbeddedWorkers {
           commandRunner,
           coordinator,
           environment,
+          _queuesOf[name],
         ),
         onExit: control.sendPort,
         debugName: 'daravel-$name',
@@ -239,7 +270,12 @@ final class EmbeddedWorkers {
     });
     _running[name] = _EmbeddedIsolate(isolate, inbox.future, done.future);
     isolate.resume(resume);
-    logger.info('Embedded $name isolate started.');
+    final queues = _queuesOf[name];
+    logger.info(
+      queues == null
+          ? 'Embedded $name isolate started.'
+          : 'Embedded $name isolate started (queues: ${queues.join(',')}).',
+    );
   }
 
   void _exited(String name, EmbeddedRole? role, _EmbeddedOutcome outcome) {
@@ -256,7 +292,10 @@ final class EmbeddedWorkers {
       ..add(now);
     final delay = crashDelay(recent.length);
     final command = switch (role) {
-      EmbeddedRole.queue => 'queue:work',
+      EmbeddedRole.queue => switch (_queuesOf[name]) {
+        final queues? => 'queue:work --queue=${queues.join(',')}',
+        null => 'queue:work',
+      },
       EmbeddedRole.scheduler => 'schedule:work',
       null => 'serve --embed-worker=$name',
     };
@@ -442,6 +481,7 @@ final class _EmbeddedStart {
     this.commands,
     this.coordinator,
     this.environment,
+    this.queues,
   );
 
   final ApplicationFactory factory;
@@ -451,6 +491,8 @@ final class _EmbeddedStart {
   final ScheduleCommandRunner? commands;
   final SendPort? coordinator;
   final Map<String, String> environment;
+  // A worker of SERVER_EMBED_QUEUE_WORKERS: its queues.
+  final List<String>? queues;
 }
 
 Future<void> _embeddedMain(_EmbeddedStart start) async {
@@ -547,16 +589,15 @@ Future<void> _embeddedMain(_EmbeddedStart start) async {
             );
             inbox.listen((_) => worker.stop());
             final queues =
-                booted.env.maybeString('SERVER_EMBED_QUEUES') ??
-                booted.config.section<QueueConfig>().defaultQueue;
-            await worker.run(
-              WorkerOptions(
-                queues: [
-                  for (final queue in queues.split(','))
+                start.queues ??
+                [
+                  for (final queue
+                      in (booted.env.maybeString('SERVER_EMBED_QUEUES') ??
+                              booted.config.section<QueueConfig>().defaultQueue)
+                          .split(','))
                     if (queue.trim().isNotEmpty) queue.trim(),
-                ],
-              ),
-            );
+                ];
+            await worker.run(WorkerOptions(queues: queues));
           case EmbeddedRole.scheduler:
             final scheduler = booted.scheduler(commandRunner: start.commands);
             inbox.listen(

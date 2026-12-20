@@ -677,6 +677,9 @@ ctor Element.new(classes:) optional String?
 ctor Element.new(id:) optional String?
 ctor EmailRule.new const generative
 ctor EmailRule.new(modes:) optional Set<String> = const <String>{}
+ctor EmbeddedQueueWorkers.new generative
+ctor EmbeddedQueueWorkers.new(0) required Iterable<String>
+ctor EmbeddedQueueWorkers.new(processes:) optional int = 1
 ctor EmbeddedWorkers.new generative
 ctor EmbeddedWorkers.new(0) required Application Function()
 ctor EmbeddedWorkers.new(commandRunner:) optional Future<int> Function(String, List<String>)?
@@ -685,6 +688,7 @@ ctor EmbeddedWorkers.new(crashDelay:) optional Duration Function(int) = defaultC
 ctor EmbeddedWorkers.new(custom:) optional List<String> = const <String>[]
 ctor EmbeddedWorkers.new(environment:) optional Map<String, String> = const <String, String>{}
 ctor EmbeddedWorkers.new(logger:) required Logger
+ctor EmbeddedWorkers.new(queueWorkers:) optional List<EmbeddedQueueWorkers> = const <EmbeddedQueueWorkers>[]
 ctor EmbeddedWorkers.new(roles:) required List<EmbeddedRole>
 ctor EmptyBody.new const generative
 ctor EncodingRule.new const generative
@@ -2095,6 +2099,7 @@ ctor ServeOptions.fromEnv factory
 ctor ServeOptions.fromEnv(0) required Env
 ctor ServeOptions.fromEnv(concurrency:) optional HandlerConcurrency?
 ctor ServeOptions.fromEnv(embedQueue:) optional bool?
+ctor ServeOptions.fromEnv(embedQueueWorkers:) optional List<EmbeddedQueueWorkers>?
 ctor ServeOptions.fromEnv(embedScheduler:) optional bool?
 ctor ServeOptions.fromEnv(embedWorkers:) optional List<String>?
 ctor ServeOptions.fromEnv(handleSignals:) optional bool = true
@@ -2109,6 +2114,7 @@ ctor ServeOptions.new(accessLog:) optional bool = true
 ctor ServeOptions.new(concurrency:) optional HandlerConcurrency?
 ctor ServeOptions.new(drainGrace:) optional Duration = const Duration(milliseconds: 250)
 ctor ServeOptions.new(embedQueue:) optional bool = false
+ctor ServeOptions.new(embedQueueWorkers:) optional List<EmbeddedQueueWorkers> = const <EmbeddedQueueWorkers>[]
 ctor ServeOptions.new(embedScheduler:) optional bool = false
 ctor ServeOptions.new(embedWorkers:) optional List<String> = const <String>[]
 ctor ServeOptions.new(handleSignals:) optional bool = true
@@ -2862,6 +2868,7 @@ lib daravel.dart DrainSignal
 lib daravel.dart Ed25519JwtKey
 lib daravel.dart EmailRule
 lib daravel.dart EmbeddedControl
+lib daravel.dart EmbeddedQueueWorkers
 lib daravel.dart EmbeddedRole
 lib daravel.dart EmbeddedWorkerEntry
 lib daravel.dart EmbeddedWorkers
@@ -3875,6 +3882,7 @@ lib http.dart CorsMiddleware
 lib http.dart Csp
 lib http.dart DiskResponses
 lib http.dart DomainPattern
+lib http.dart EmbeddedQueueWorkers
 lib http.dart EmptyBody
 lib http.dart ExceptionHandler
 lib http.dart ExceptionRenderer
@@ -6946,6 +6954,13 @@ member EmailRule.schemaHint getter -> Map<String, Object?>
 member EmbeddedControl.coordinator field final SendPort?
 member EmbeddedControl.messages field final Stream<Object?>
 member EmbeddedControl.stopping getter -> Future<Duration>
+member EmbeddedQueueWorkers.maxProcesses field static const int
+member EmbeddedQueueWorkers.parse static method -> List<EmbeddedQueueWorkers>
+member EmbeddedQueueWorkers.parse(0) required String
+member EmbeddedQueueWorkers.processes field final int
+member EmbeddedQueueWorkers.queues field final List<String>
+member EmbeddedQueueWorkers.toString method -> String
+member EmbeddedQueueWorkers.variable field static const String
 member EmbeddedRole.queue value
 member EmbeddedRole.scheduler value
 member EmbeddedWorkers.commandRunner field var Future<int> Function(String, List<String>)?
@@ -6958,6 +6973,7 @@ member EmbeddedWorkers.environment field final Map<String, String>
 member EmbeddedWorkers.factory field final Application Function()
 member EmbeddedWorkers.logger field final Logger
 member EmbeddedWorkers.maxCrashesPerMinute field static const int
+member EmbeddedWorkers.queueWorkers field final List<EmbeddedQueueWorkers>
 member EmbeddedWorkers.roles field final List<EmbeddedRole>
 member EmbeddedWorkers.send method -> Future<void>
 member EmbeddedWorkers.send(0) required String
@@ -13935,9 +13951,11 @@ member ServeOptions.defaultMaxHeaders field static const int
 member ServeOptions.defaultMaxQueueDelay field static const Duration
 member ServeOptions.drainGrace field final Duration
 member ServeOptions.embedQueue field final bool
+member ServeOptions.embedQueueWorkers field final List<EmbeddedQueueWorkers>
 member ServeOptions.embedScheduler field final bool
 member ServeOptions.embedWorkers field final List<String>
 member ServeOptions.embeddedIsolates getter -> int
+member ServeOptions.embeddedQueueIsolates getter -> int
 member ServeOptions.handleSignals field final bool
 member ServeOptions.host field final String
 member ServeOptions.idleTimeout field final Duration
@@ -15946,6 +15964,7 @@ type Ed25519JwtKey final class extends JwtKey
 type Element final class extends HtmlNode
 type EmailRule final class extends Rule
 type EmbeddedControl final class
+type EmbeddedQueueWorkers final class
 type EmbeddedRole enum
 type EmbeddedWorkerEntry typedef Future<int> Function(Application, EmbeddedControl)
 type EmbeddedWorkers final class

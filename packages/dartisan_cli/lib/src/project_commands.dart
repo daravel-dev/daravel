@@ -1917,25 +1917,33 @@ void removeBundledSqlite(String bundle) {
   }
 }
 
-/// The queues the worker embedded in `serve` consumes: `SERVER_EMBED_QUEUES`
-/// (comma separated), else the default queue, as `embedded_workers.dart`
-/// reads them; empty without `SERVER_EMBED_QUEUE`, and when `serve`
-/// refuses its settings (it does not start, so nothing is embedded; doctor
-/// reports the refusal itself).
+/// The queues the worker embedded in `serve` consumes: those of the
+/// workers of `SERVER_EMBED_QUEUE_WORKERS` when it names any (#493), else
+/// `SERVER_EMBED_QUEUES` (comma separated), else the default queue, as
+/// `embedded_workers.dart` reads them; empty without `SERVER_EMBED_QUEUE`,
+/// and when `serve` refuses its settings (it does not start, so nothing is
+/// embedded; doctor reports the refusal itself).
 List<String> embeddedQueueNames(Env env, QueueConfig queue) =>
     (_serveOptionsOf(env).$1?.embedQueue ?? false)
     ? _embedQueueList(env, queue)
     : const [];
 
+/// The queues of the workers of `SERVER_EMBED_QUEUE_WORKERS`, else
 /// `SERVER_EMBED_QUEUES`, else the default queue, whether or not the queue
 /// worker is embedded: what `serve --embed-queue` would take.
-List<String> _embedQueueList(Env env, QueueConfig queue) => [
-  for (final name
-      in (env.maybeString('SERVER_EMBED_QUEUES') ?? queue.defaultQueue).split(
-        ',',
-      ))
-    if (name.trim().isNotEmpty) name.trim(),
-];
+List<String> _embedQueueList(Env env, QueueConfig queue) {
+  final groups = _serveOptionsOf(env).$1?.embedQueueWorkers ?? const [];
+  if (groups.isNotEmpty) {
+    return {for (final group in groups) ...group.queues}.toList();
+  }
+  return [
+    for (final name
+        in (env.maybeString('SERVER_EMBED_QUEUES') ?? queue.defaultQueue).split(
+          ',',
+        ))
+      if (name.trim().isNotEmpty) name.trim(),
+  ];
+}
 
 /// [duration] for a title: `90 seconds`, `1 minute`, `5 minutes`.
 String _spanOf(Duration duration) {
@@ -2075,8 +2083,13 @@ Future<List<DoctorCheck>> waitingJobsChecks(
     for (final row in waitingRows)
       if (row.ours && !row.paused && !listed.contains(row.name)) row.name,
   ];
-  final suggested =
-      '`SERVER_EMBED_QUEUES=${[...listed, ...unlisted].join(',')}`';
+  final groups = serve?.embedQueueWorkers ?? const <EmbeddedQueueWorkers>[];
+  // With SERVER_EMBED_QUEUE_WORKERS, a worker of its own for the queues it
+  // misses.
+  final suggested = groups.isEmpty
+      ? '`SERVER_EMBED_QUEUES=${[...listed, ...unlisted].join(',')}`'
+      : '`${EmbeddedQueueWorkers.variable}='
+            '${[...groups, unlisted.join(',')].join(';')}`';
   // Workers registered with `withEmbeddedWorker` (Horizon among them) take
   // the queues of their own configuration, which doctor does not read.
   final others = serve?.embedWorkers ?? const <String>[];
@@ -2104,7 +2117,7 @@ Future<List<DoctorCheck>> waitingJobsChecks(
                 'running: check the server log, or add a '
                 '`dartisan queue:work --queue=$name` process.'
           else if (embedOn)
-            'The embedded worker consumes '
+            '${groups.isEmpty ? 'The embedded worker consumes' : 'The embedded workers consume'} '
                 '${embedded.isEmpty ? 'no queue' : '${embedded.join(',')} only'}'
                 ': set $suggested, or run `dartisan queue:work --queue=$name`.'
           else

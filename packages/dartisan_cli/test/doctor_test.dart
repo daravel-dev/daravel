@@ -1607,6 +1607,34 @@ Future<void> main() async {
       }
     });
 
+    test('SERVER_EMBED_QUEUE_WORKERS: its queues, and one more group for '
+        'a queue they miss (#493)', () async {
+      final checks = await checksWith({
+        'SERVER_EMBED_QUEUE': 'true',
+        'SERVER_EMBED_QUEUES': 'default,lifecycle',
+        'SERVER_EMBED_QUEUE_WORKERS': 'default;media*2',
+      });
+      expect(checks.first.detail, contains('behind or not running'));
+      expect(
+        checks.last.detail,
+        allOf(
+          contains('The embedded workers consume default,media only'),
+          contains('`SERVER_EMBED_QUEUE_WORKERS=default;media*2;lifecycle`'),
+        ),
+      );
+      final app = appWith({
+        'SERVER_EMBED_QUEUE': 'true',
+        'SERVER_EMBED_QUEUE_WORKERS': 'a,b;b,c*2',
+      })();
+      await app.boot();
+      addTearDown(app.shutdown);
+      expect(embeddedQueueNames(app.env, app.config.section<QueueConfig>()), [
+        'a',
+        'b',
+        'c',
+      ]);
+    });
+
     test('no embedded worker', () async {
       final checks = await checksWith(const {});
       final detail = checks.last.detail!;

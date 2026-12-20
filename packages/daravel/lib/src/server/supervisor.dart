@@ -770,6 +770,7 @@ final class Supervisor {
           'SERVER_EMBED_QUEUE': '${options.embedQueue}',
           'SERVER_EMBED_SCHEDULER': '${options.embedScheduler}',
           'SERVER_EMBED_WORKERS': options.embedWorkers.join(','),
+          EmbeddedQueueWorkers.variable: options.embedQueueWorkers.join(';'),
         });
       await app.boot();
     } catch (error) {

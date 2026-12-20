@@ -304,6 +304,8 @@ final class Application {
     'SERVER_EMBED_WORKERS': RegExp(
       r'^([a-z0-9][a-z0-9_-]*(,[a-z0-9][a-z0-9_-]*)*)?$',
     ),
+    // Queue names, `,`, `;` and `*N`, as EmbeddedQueueWorkers writes them.
+    EmbeddedQueueWorkers.variable: RegExp(r'^[^\x00-\x1f\x7f]{0,4096}$'),
     'HTTP_MAX_IN_FLIGHT': RegExp(r'^[0-9]{1,18}$'),
     'HTTP_MAX_QUEUE_DELAY': RegExp(r'^[0-9]{1,18}ms$'),
     'HTTP_MAX_CONCURRENCY': RegExp(
@@ -2190,6 +2192,7 @@ final class Application {
         'SERVER_EMBED_QUEUE': '${options.embedQueue}',
         'SERVER_EMBED_SCHEDULER': '${options.embedScheduler}',
         'SERVER_EMBED_WORKERS': options.embedWorkers.join(','),
+        EmbeddedQueueWorkers.variable: options.embedQueueWorkers.join(';'),
         if (maxInFlight != null) 'HTTP_MAX_IN_FLIGHT': '$maxInFlight',
         if (maxQueueDelay != null)
           'HTTP_MAX_QUEUE_DELAY': '${maxQueueDelay.inMilliseconds}ms',
@@ -2278,6 +2281,13 @@ final class Application {
       if (options.embedQueue) EmbeddedRole.queue,
       if (options.embedScheduler) EmbeddedRole.scheduler,
     ];
+    if (options.embedQueueWorkers.isNotEmpty && !options.embedQueue) {
+      probe.logger.warning(
+        '${EmbeddedQueueWorkers.variable} is set, but the embedded queue '
+        'worker is off: set SERVER_EMBED_QUEUE=true or serve --embed-queue '
+        'to run its workers.',
+      );
+    }
     // One coordinator for the whole process: the server's isolates and the
     // embedded workers share its process cache, rate limits and locks.
     final Coordinator? coordinator;
@@ -2342,6 +2352,9 @@ final class Application {
           factory,
           roles: roles,
           custom: options.embedWorkers,
+          queueWorkers: options.embedQueue
+              ? options.embedQueueWorkers
+              : const <EmbeddedQueueWorkers>[],
           logger: probe.logger,
           commandRunner: commandRunner,
           coordinator: coordinator?.listen(),
@@ -2353,6 +2366,7 @@ final class Application {
             'SERVER_EMBED_QUEUE': '${options.embedQueue}',
             'SERVER_EMBED_SCHEDULER': '${options.embedScheduler}',
             'SERVER_EMBED_WORKERS': options.embedWorkers.join(','),
+            EmbeddedQueueWorkers.variable: options.embedQueueWorkers.join(';'),
           },
         );
         if (options.isolates <= 1) {

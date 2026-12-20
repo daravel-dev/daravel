@@ -27,6 +27,89 @@ import 'realtime.dart';
 import 'response.dart';
 import 'websocket_guard.dart';
 
+/// A group of embedded queue workers (`SERVER_EMBED_QUEUE_WORKERS`):
+/// [processes] isolates beside the HTTP server, each a `queue:work` on
+/// [queues] in that order, as one program of Supervisor
+/// (`queue:work --queue=media`, `numprocs=2`) or one supervisor of a
+/// Horizon environment runs them (#493).
+///
+/// One serial worker lets a long job hold back every queue: a group of its
+/// own for the slow queue keeps the others moving, and more than one
+/// process on a queue runs its jobs side by side, each reserved by one
+/// worker (the queue driver reserves a job atomically).
+final class EmbeddedQueueWorkers {
+  /// [processes] workers on [queues].
+  EmbeddedQueueWorkers(Iterable<String> queues, {this.processes = 1})
+    : queues = List.unmodifiable(queues) {
+    if (this.queues.isEmpty) {
+      throw ArgumentError.value(queues, 'queues', 'names no queue');
+    }
+    if (processes < 1 || processes > maxProcesses) {
+      throw ArgumentError.value(
+        processes,
+        'processes',
+        'must be from 1 to $maxProcesses',
+      );
+    }
+  }
+
+  /// The environment variable [parse] reads.
+  static const String variable = 'SERVER_EMBED_QUEUE_WORKERS';
+
+  /// The most processes of one group: a typo (`*200`) rather than a plan.
+  static const int maxProcesses = 64;
+
+  /// Reads `SERVER_EMBED_QUEUE_WORKERS`: groups separated by `;`, each the
+  /// queues of its workers separated by `,`, in the order they are worked,
+  /// and `*N` after them for N workers: `webhooks,messages;media*2` is one
+  /// worker on `webhooks` then `messages`, and two on `media`. Spaces
+  /// around the names are dropped; an empty value is no group. A group
+  /// without a queue, or a count that is not a number from 1 to
+  /// [maxProcesses], is an [ArgumentError] naming the variable.
+  static List<EmbeddedQueueWorkers> parse(String value) {
+    Never refuse(String why) => throw ArgumentError.value(value, variable, why);
+    final groups = <EmbeddedQueueWorkers>[];
+    for (final raw in value.split(';')) {
+      var group = raw.trim();
+      if (group.isEmpty) {
+        continue;
+      }
+      var processes = 1;
+      final star = group.lastIndexOf('*');
+      if (star >= 0) {
+        final count = int.tryParse(group.substring(star + 1).trim());
+        if (count == null || count < 1 || count > maxProcesses) {
+          refuse(
+            'the number after * in "$group" must be from 1 to $maxProcesses',
+          );
+        }
+        processes = count;
+        group = group.substring(0, star);
+      }
+      final queues = [
+        for (final name in group.split(','))
+          if (name.trim().isNotEmpty) name.trim(),
+      ];
+      if (queues.isEmpty || queues.any((name) => name.contains('*'))) {
+        refuse('"$raw" names no queue');
+      }
+      groups.add(EmbeddedQueueWorkers(queues, processes: processes));
+    }
+    return List.unmodifiable(groups);
+  }
+
+  /// The queues each worker works, in that order.
+  final List<String> queues;
+
+  /// How many workers, each in its own isolate.
+  final int processes;
+
+  /// As [parse] reads it: `media*2`, `webhooks,messages`.
+  @override
+  String toString() =>
+      '${queues.join(',')}${processes == 1 ? '' : '*$processes'}';
+}
+
 /// Options for [Application.serve].
 final class ServeOptions {
   /// Options for serving; the defaults come from `.env` through
@@ -44,6 +127,7 @@ final class ServeOptions {
     this.embedQueue = false,
     this.embedScheduler = false,
     this.embedWorkers = const <String>[],
+    this.embedQueueWorkers = const <EmbeddedQueueWorkers>[],
     this.maxInFlight,
     this.maxQueueDelay,
     this.maxConcurrency,
@@ -94,6 +178,7 @@ final class ServeOptions {
     bool? embedQueue,
     bool? embedScheduler,
     List<String>? embedWorkers,
+    List<EmbeddedQueueWorkers>? embedQueueWorkers,
     int? maxInFlight,
     Duration? maxQueueDelay,
     int? maxConcurrency,
@@ -138,6 +223,11 @@ final class ServeOptions {
                 env.list('SERVER_EMBED_WORKERS', const <String>[]))
           if (name.trim().isNotEmpty) name.trim(),
       ],
+      embedQueueWorkers:
+          embedQueueWorkers ??
+          EmbeddedQueueWorkers.parse(
+            env.maybeString(EmbeddedQueueWorkers.variable) ?? '',
+          ),
       maxInFlight: maxInFlight == null
           ? _maxInFlightFromEnv(env)
           : maxInFlight == 0
@@ -338,11 +428,24 @@ final class ServeOptions {
   /// `SERVER_EMBED_WORKERS=a,b`).
   final List<String> embedWorkers;
 
-  /// How many isolates run beside the HTTP server: one for the queue
-  /// worker ([embedQueue]), one for the scheduler ([embedScheduler]) and
-  /// one for each of [embedWorkers].
+  /// The queue workers [embedQueue] runs, each in its own isolate
+  /// (`SERVER_EMBED_QUEUE_WORKERS=webhooks,messages;media*2`): empty for
+  /// the one worker on `SERVER_EMBED_QUEUES` (#493).
+  final List<EmbeddedQueueWorkers> embedQueueWorkers;
+
+  /// The isolates of the embedded queue worker when it runs: one per
+  /// worker of [embedQueueWorkers], else 1.
+  int get embeddedQueueIsolates => embedQueueWorkers.isEmpty
+      ? 1
+      : embedQueueWorkers.fold(0, (sum, group) => sum + group.processes);
+
+  /// How many isolates run beside the HTTP server: the queue workers
+  /// ([embedQueue], [embeddedQueueIsolates]), one for the scheduler
+  /// ([embedScheduler]) and one for each of [embedWorkers].
   int get embeddedIsolates =>
-      (embedQueue ? 1 : 0) + (embedScheduler ? 1 : 0) + embedWorkers.length;
+      (embedQueue ? embeddedQueueIsolates : 0) +
+      (embedScheduler ? 1 : 0) +
+      embedWorkers.length;
 
   /// Load shedding (`HTTP_MAX_IN_FLIGHT`, `serve --max-in-flight`): the
   /// most requests one worker isolate handles at once. Beyond it a request
