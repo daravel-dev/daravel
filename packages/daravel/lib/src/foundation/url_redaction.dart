@@ -55,9 +55,9 @@
 /// - A password holding `@` before a `/` or `?` (`pgsql://u:p@ss/s@h/db`):
 ///   the user info ends at the last `@` of the authority, so only `p` is
 ///   masked; the text is the same as `https://u:p@h/files/a@2x.png`.
-/// - A password of digits whose segment starts with `@` or holds `=`
-///   (`redis://my:1234/@s@h/0`, `redis://my:1234/a=s@h/0`): row 3 reads
-///   neither, so it is not masked.
+/// - A password of digits whose segment starts with `@` or holds `&`, `=`
+///   or `;` (`redis://my:1234/@s@h/0`, `redis://my:1234/a;s@h/0`): row 3
+///   reads none of them, and row 5 needs a `:`, so it is not masked.
 String redactUrlPassword(String url, {bool loneUserIsPassword = false}) {
   final separator = url.indexOf('://');
   final start = separator > 0 && _isScheme(url, separator)
@@ -346,9 +346,9 @@ const Set<String> _exactUrlKeyNames = {'sig', 'key', 'code', 'auth', 'pass'};
 ///   `?token=abc;s` and `?token=abc?s` are masked whole.
 /// - A name is sensitive when it contains one of [names]
 ///   ([isSensitiveKeyName]) or is one of `sig`, `key`, `code`, `auth`,
-///   `pass` whole; array indexes after it are dropped first, and its base
-///   or last bracketed name counts too (`key[]`, `sig[0]`,
-///   `user[key][]`, `key[name]`). It is compared percent-decoded (a broken `%XX` dropped
+///   `pass` whole; so does any part of a bracketed name, its base or a
+///   name in any bracket (`key[]`, `sig[0]`, `key[name]`,
+///   `user[key][name]`). It is compared percent-decoded (a broken `%XX` dropped
 ///   first) and without control characters, punctuation or characters
 ///   outside ASCII, so `t%00oken` and `tok%ZZen` read as `token` and
 ///   `café_token` as `caf_token`; a pair without a raw `=` is decoded
@@ -601,9 +601,9 @@ bool _isTextBoundary(int c) =>
   );
 }
 
-/// Whether [name] is sensitive: whole, or once its trailing array indexes
-/// (`[]`, `[0]`) are dropped, by its base name (`key[name]`) or its last
-/// bracketed name (`user[key][]`).
+/// Whether [name] is sensitive: whole, or by any of its parts, its base
+/// and every bracketed name (`key[]`, `user[key][name]`,
+/// `account[pass][new]`). An array index (`[0]`) names nothing.
 bool _isSensitiveUrlName(String name, List<String> names) {
   bool matches(String value) =>
       isSensitiveKeyName(value, names) ||
@@ -611,34 +611,20 @@ bool _isSensitiveUrlName(String name, List<String> names) {
   if (matches(name)) {
     return true;
   }
-  var end = name.length;
-  while (end > 0 && name.codeUnitAt(end - 1) == 0x5d) {
-    final open = name.lastIndexOf('[', end - 1);
-    if (open < 0 || !_isArrayIndex(name, open + 1, end - 1)) {
-      break;
-    }
-    end = open;
-  }
-  final base = name.indexOf('[');
-  if (base > 0 && matches(name.substring(0, base))) {
-    return true;
-  }
-  if (end == 0 || name.codeUnitAt(end - 1) != 0x5d) {
+  if (!name.contains('[')) {
     return false;
   }
-  final open = name.lastIndexOf('[', end - 1);
-  return open >= 0 && matches(name.substring(open + 1, end - 1));
-}
-
-/// Whether `name[from, to)` is an array index: empty or digits.
-bool _isArrayIndex(String name, int from, int to) {
-  for (var i = from; i < to; i++) {
-    final c = name.codeUnitAt(i);
-    if (c < 0x30 || c > 0x39) {
-      return false;
+  var from = 0;
+  for (var i = 0; i <= name.length; i++) {
+    final c = i < name.length ? name.codeUnitAt(i) : 0x5b;
+    if (c == 0x5b || c == 0x5d) {
+      if (i > from && matches(name.substring(from, i))) {
+        return true;
+      }
+      from = i + 1;
     }
   }
-  return true;
+  return false;
 }
 
 /// How many characters after a broken `%XX` each reading of [raw] drops

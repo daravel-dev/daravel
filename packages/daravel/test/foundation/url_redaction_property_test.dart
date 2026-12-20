@@ -157,7 +157,8 @@ void main() {
 
   test('P4: 20 000 arbitrary strings never throw', () {
     // Non-ASCII (one and two code units), lone and broken `%`, brackets,
-    // and every character the rows and pairs read.
+    // `'`, `(` and `)` (which do not cut a token), and every character the
+    // rows and pairs read.
     const atoms = [
       'a',
       'Z',
@@ -183,6 +184,9 @@ void main() {
       '[::1]',
       ' ',
       '"',
+      "'",
+      '(',
+      ')',
       'é',
       'ß',
       '日',

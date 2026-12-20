@@ -281,11 +281,13 @@ void main() {
         expect(redactUrl(url), expected, reason: url);
         expect(redactUrlPassword(url), expected, reason: url);
       }
-      // A password of digits whose segment starts with `@` or holds `=`
-      // (row 3 reads neither).
+      // A password of digits whose segment starts with `@` or holds `&`,
+      // `=` or `;` (row 3 reads none, and row 5 needs a `:`).
       for (final url in [
         'redis://my:1234/@$secret@h/0',
         'redis://my:1234/a=$secret@h/0',
+        'redis://my:1234/a;$secret@h/0',
+        'redis://my:1234/a&$secret@h/0',
       ]) {
         expect(redactUrl(url), url, reason: url);
         expect(redactUrlPassword(url), url, reason: url);
@@ -330,6 +332,25 @@ void main() {
           'https://h/p?user[key][2][]=***',
         ),
         ('https://h/p?key[name]=$secret', 'https://h/p?key[name]=***'),
+        // A whole name in any bracket, the middle ones too.
+        (
+          'https://h/p?user[key][name]=$secret',
+          'https://h/p?user[key][name]=***',
+        ),
+        (
+          'https://h/p?account[pass][new]=$secret',
+          'https://h/p?account[pass][new]=***',
+        ),
+        ('https://h/p?q[sig][v]=$secret&x=1', 'https://h/p?q[sig][v]=***&x=1'),
+        (
+          'https://h/p?oauth[code][extra]=$secret',
+          'https://h/p?oauth[code][extra]=***',
+        ),
+        (
+          'https://h/p?user%5Bkey%5D%5Bname%5D=$secret',
+          'https://h/p?user%5Bkey%5D%5Bname%5D=***',
+        ),
+        ('https://h/p#a[auth][0][x]=$secret', 'https://h/p#a[auth][0][x]=***'),
         ('https://h/p?token[]=$secret', 'https://h/p?token[]=***'),
       ]) {
         expect(redactUrl(url), expected, reason: url);
@@ -339,6 +360,8 @@ void main() {
         'https://h/p?user[keys][]=1',
         'https://h/p?design[0]=1',
         'https://h/p?a[]=1&b[0]=2',
+        'https://h/p?user[keys][name]=1',
+        'https://h/p?a[keyword][passage][codec]=1',
       ]) {
         expect(redactUrl(url), url, reason: url);
       }
