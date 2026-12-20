@@ -309,9 +309,7 @@ isolate wrote in between, and a lock still busy after the wait throws an
 error that `attempts:` retries. Within one isolate, a query outside a
 transaction waits for that transaction to end, also at most 5 seconds
 (`busy_timeout` in the connection's options, in milliseconds, changes both
-waits). The option `read_only` (`true`) opens the file only to read it:
-a file that does not exist is an error instead of a new database, the
-journal mode is left as it is, and every write fails. `serve` logs a
+waits). `serve` logs a
 warning when it starts several isolates on a SQLite file, and
 `dartisan doctor` notes it; see [Operations](operations.md) for sizing
 PostgreSQL connections.
@@ -487,15 +485,30 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
 ```
 
 - **`--connection`** is the database compared, by connection name or URL.
-  It defaults to the default connection. It is only read: a SQLite file
-  is opened with its journal mode left as it is and every write refused,
-  and one that does not exist is refused (exit 2), not made.
+  It defaults to the default connection. The command only reads it. A
+  SQLite file is not even opened: SQLite writes to a database it only
+  reads (it rolls back the journal a crashed process left, and moves the
+  write-ahead log into the file on close), so the command copies the file
+  with its `-wal` and `-journal` files into a temporary directory and
+  reads the copy. A copy taken while another process writes may be torn:
+  run the command again. A file that does not exist is refused (exit 2),
+  not made. The application boots first, as for every `dartisan`
+  command, so what its providers do at boot (a query on the default
+  connection) has happened before the command starts; the promise covers
+  what `schema:diff` does.
 - **`--scratch`** is where the migrations run, by connection name or URL.
   It must have no table: the command refuses one that has any, or that is
   the database compared, or that is SQLite in memory (`:memory:`, where
-  each connection has a database of its own). It runs the migrations
-  there and drops every table again afterwards, also when a migration
-  throws.
+  each connection has a database of its own). A SQLite scratch database
+  is a new file the command makes: a path where something exists (a
+  file, a link, a `-wal` or `-journal` file) is refused, so that it
+  cannot be the database compared under another name. It runs the
+  migrations there and drops every table again afterwards, also when a
+  migration throws. On PostgreSQL, MySQL and MariaDB, the connection is
+  checked to be in its own database (`current_database()`, `DATABASE()`)
+  before the check that it is empty, before the migrations and before it
+  is emptied; one that is in another database (an `init_commands`
+  `USE`) is refused.
 - **The migrations run in an application of their own**, booted with the
   scratch database as its only connection. A migration that writes
   through `DB`, pushes a job on the `database` queue or fires an event
@@ -505,7 +518,9 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
 - **Without `--scratch`**, the migrations run in a temporary database on
   the compared database's server: `<database>_schema_diff_<suffix>`,
   dropped at the end, also on Ctrl-C or `SIGTERM` (the command then
-  exits 130 or 143). For SQLite it is a temporary file. That needs the
+  exits 130 or 143). For SQLite it is a temporary file. Its connection
+  has the options of the compared database's connection, except
+  `init_commands`, whose `USE` would lead it back there. That needs the
   right to create a database. Without it, pass an empty one with
   `--scratch`. On PostgreSQL the sessions still open on it are ended
   first, so the drop does not wait for them. A temporary database that

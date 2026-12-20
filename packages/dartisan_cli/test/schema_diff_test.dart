@@ -6,6 +6,7 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel_mysql/daravel_mysql.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:path/path.dart' as p;
+import 'package:sqlite3/sqlite3.dart' as raw;
 import 'package:test/test.dart';
 
 /// The issue's table, as the migrations write it: `ts_created_at` without
@@ -792,6 +793,106 @@ void main() {
       expect(File(missing).existsSync(), isFalse);
     });
 
+    test('a SQLite database compared is read from a copy: a hot rollback '
+        'journal and a WAL with committed frames leave its files as they '
+        'were, byte for byte', () async {
+      await onApp(createLiveUsers);
+      final live = p.join(root.path, 'database.sqlite');
+      final states = Directory(p.join(root.path, 'states'))..createSync();
+      // What a process that died in a transaction leaves: pages of the
+      // transaction already in the file, the journal that undoes them.
+      final hot = Directory(p.join(states.path, 'hot'))..createSync();
+      final hotSource = p.join(states.path, 'hot-source.sqlite');
+      File(live).copySync(hotSource);
+      final writer = raw.sqlite3.open(hotSource)
+        ..execute('PRAGMA journal_mode = DELETE')
+        ..execute('CREATE TABLE filler (x BLOB)')
+        ..execute('BEGIN');
+      for (var i = 0; i < 200; i++) {
+        writer.execute('INSERT INTO filler VALUES (zeroblob(4000))');
+      }
+      writer
+        ..execute('COMMIT')
+        ..execute('PRAGMA cache_size = 2')
+        ..execute('BEGIN')
+        ..execute('UPDATE filler SET x = randomblob(4000)');
+      for (final suffix in ['', '-journal']) {
+        File('$hotSource$suffix')
+            .copySync(p.join(hot.path, 'database.sqlite$suffix'));
+      }
+      writer
+        ..execute('ROLLBACK')
+        ..close();
+      expect(
+        File(p.join(hot.path, 'database.sqlite-journal')).lengthSync(),
+        greaterThan(0),
+      );
+      // What a process in WAL mode that died leaves: committed frames in
+      // the -wal file, not yet in the database file.
+      final wal = Directory(p.join(states.path, 'wal'))..createSync();
+      final walSource = p.join(states.path, 'wal-source.sqlite');
+      File(live).copySync(walSource);
+      final walWriter = raw.sqlite3.open(walSource)
+        ..execute('PRAGMA journal_mode = WAL')
+        ..execute('PRAGMA wal_autocheckpoint = 0')
+        ..execute('CREATE TABLE in_wal (id INTEGER)');
+      for (final suffix in ['', '-wal']) {
+        File('$walSource$suffix')
+            .copySync(p.join(wal.path, 'database.sqlite$suffix'));
+      }
+      walWriter.close();
+
+      Map<String, List<int>> files(Directory dir) => {
+        for (final file in dir.listSync().whereType<File>())
+          p.basename(file.path): file.readAsBytesSync(),
+      };
+      for (final (dir, table) in [(hot, 'filler'), (wal, 'in_wal')]) {
+        final before = files(dir);
+        final (code, out, err) = await run([
+          'schema:diff',
+          '--connection=sqlite:${p.join(dir.path, 'database.sqlite')}',
+        ]);
+        expect(code, 1, reason: err);
+        expect(out, contains(table), reason: 'read with its ${dir.path}');
+        expect(files(dir), before, reason: '${dir.path} unchanged');
+      }
+    });
+
+    test(
+      'a SQLite scratch path where something exists is refused: a file, '
+      'a link to the database compared, a hard link, a dangling link',
+      () async {
+        await onApp(createLiveUsers);
+        final live = p.join(root.path, 'database.sqlite');
+        final before = File(live).readAsBytesSync();
+        final empty = p.join(root.path, 'empty.sqlite');
+        File(empty).writeAsBytesSync(const []);
+        final linked = p.join(root.path, 'linked.sqlite');
+        Link(linked).createSync(live);
+        final hard = p.join(root.path, 'hard.sqlite');
+        expect(
+          (await Process.run('ln', [live, hard])).exitCode,
+          0,
+          reason: 'hard link',
+        );
+        final dangling = p.join(root.path, 'dangling.sqlite');
+        Link(dangling).createSync(p.join(root.path, 'nowhere.sqlite'));
+        // A journal SQLite would take as the new file's.
+        final journaled = p.join(root.path, 'journaled.sqlite');
+        File('$journaled-journal').writeAsBytesSync(const [1]);
+        for (final path in [empty, linked, hard, dangling, journaled]) {
+          final (code, _, err) = await run([
+            'schema:diff',
+            '--scratch=sqlite:$path',
+          ]);
+          expect(code, 2, reason: path);
+          expect(err, contains('already exists'), reason: path);
+        }
+        expect(File(live).readAsBytesSync(), before);
+        expect(File(p.join(root.path, 'nowhere.sqlite')).existsSync(), isFalse);
+      },
+    );
+
     test('an in-memory SQLite scratch database is refused', () async {
       await onApp(createLiveUsers);
       final (code, _, err) = await run([
@@ -883,6 +984,45 @@ void main() {
         expect(result, isNot(0));
       });
     }
+
+    test('a signal during the migrations with a drop that fails names the '
+        'temporary database before the exit', () async {
+      await onApp(createLiveUsers);
+      appMigrations = const [...migrations, SignalledMigration()];
+      SignalledMigration.signal = ProcessSignal.sigterm;
+      SignalledMigration.exited = Completer<int>();
+      String? temporary;
+      String? errAtExit;
+      await run(
+        ['schema:diff'],
+        command: () => SchemaDiffCommand(
+          createApp,
+          watchSignals: (onSignal) {
+            SignalledMigration.fire = onSignal;
+            return () async {};
+          },
+          createTemporary: (target, config) async {
+            final (scratch, drop) = await temporaryDatabase(target, config);
+            temporary = scratch.database;
+            return (
+              scratch,
+              () async {
+                await drop();
+                throw StateError('drop refused');
+              },
+            );
+          },
+          exitProcess: (code) {
+            final err = stderr;
+            errAtExit = err is _Capture ? err.text : null;
+            SignalledMigration.exited.complete(code);
+          },
+        ),
+      );
+      expect(await SignalledMigration.exited.future, 143);
+      expect(errAtExit, contains('drop refused'));
+      expect(errAtExit, contains('$temporary was left behind'));
+    });
 
     test('a migration that throws: exit 2 with its error; the temporary '
         'database is gone, and so is a given scratch\'s every table', () async {
@@ -1156,7 +1296,7 @@ void main() {
         '--scratch=sqlite:$other',
       ]);
       expect(busy, 2);
-      expect(busyErr, contains('keep'));
+      expect(busyErr, contains('already exists'));
     });
   });
 
@@ -1275,6 +1415,125 @@ void main() {
         await scratch.closeAll();
         await drop();
       }
+    },
+    skip: mysqlUrl == null || mysqlUrl.isEmpty
+        ? 'DARAVEL_TEST_MYSQL not set'
+        : false,
+  );
+
+  /// An empty database [name] on the server of [mysqlUrl], dropped after
+  /// the test.
+  Future<ConnectionConfig> emptyMySqlDatabase(String name) async {
+    final base = ConnectionConfig.fromUrl(mysqlUrl!);
+    final admin = manager(base);
+    await admin.statement('DROP DATABASE IF EXISTS `$name`');
+    await admin.statement('CREATE DATABASE `$name`');
+    addTearDown(() async {
+      await admin.statement('DROP DATABASE IF EXISTS `$name`');
+      await admin.closeAll();
+    });
+    return ConnectionConfig(
+      driver: base.driver,
+      database: name,
+      host: base.host,
+      port: base.port,
+      username: base.username,
+      password: base.password,
+    );
+  }
+
+  test(
+    "MySQL/MariaDB: the compared connection's init_commands do not reach "
+    'the temporary database',
+    () async {
+      final live = await emptyMySqlDatabase('schema_diff_live_$pid');
+      final config = ConnectionConfig(
+        driver: live.driver,
+        database: live.database,
+        host: live.host,
+        port: live.port,
+        username: live.username,
+        password: live.password,
+        options: {
+          'init_commands': ['USE `${live.database}`'],
+        },
+      );
+      final target = manager(config);
+      addTearDown(target.closeAll);
+      final (scratchConfig, drop) = await temporaryDatabase(target, config);
+      final scratch = manager(scratchConfig);
+      late List<SchemaDifference> differences;
+      try {
+        differences = await SchemaDiff(
+          scratch: scratch,
+          target: target,
+          migrations: migrations,
+        ).run();
+      } finally {
+        await scratch.closeAll();
+        await drop();
+      }
+      expect(
+        differences.map((d) => (d.table, d.kind)),
+        unorderedEquals([
+          ('diff_users', SchemaDifferenceKind.missingTable),
+          ('diff_posts', SchemaDifferenceKind.missingTable),
+        ]),
+      );
+      expect(
+        await SchemaBuilder(await target.executor()).getTables(),
+        isEmpty,
+        reason: 'nothing migrated in the database compared',
+      );
+    },
+    skip: mysqlUrl == null || mysqlUrl.isEmpty
+        ? 'DARAVEL_TEST_MYSQL not set'
+        : false,
+  );
+
+  test(
+    'MySQL/MariaDB: a scratch connection that is in another database than '
+    'its own is refused before anything runs in it',
+    () async {
+      final live = await emptyMySqlDatabase('schema_diff_live_$pid');
+      final own = await emptyMySqlDatabase('schema_diff_own_$pid');
+      final target = manager(live);
+      // Checked first: before the scratch is found to have this table.
+      await target.statement('CREATE TABLE keep (id INTEGER)');
+      final scratch = manager(
+        ConnectionConfig(
+          driver: own.driver,
+          database: own.database,
+          host: own.host,
+          port: own.port,
+          username: own.username,
+          password: own.password,
+          options: {
+            'init_commands': ['USE `${live.database}`'],
+          },
+        ),
+      );
+      addTearDown(() async {
+        await scratch.closeAll();
+        await target.closeAll();
+      });
+      await expectLater(
+        SchemaDiff(
+          scratch: scratch,
+          target: target,
+          migrations: migrations,
+        ).run(),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains(live.database), contains(own.database)),
+          ),
+        ),
+      );
+      expect(await SchemaBuilder(await target.executor()).getTables(), [
+        'keep',
+      ]);
     },
     skip: mysqlUrl == null || mysqlUrl.isEmpty
         ? 'DARAVEL_TEST_MYSQL not set'

@@ -72,9 +72,11 @@ final class PostgresSchemaGrammar extends SchemaGrammar {
 
   @override
   String compileListTables() =>
-      // `_` escaped: a wildcard would leave `pgpayments` out as well.
-      "SELECT tablename AS name FROM pg_tables WHERE schemaname = current_schema() "
-      r"AND tablename NOT LIKE 'pg\_%' ESCAPE '\'";
+      // The system's are told by their schema, not their name: `pg_` is
+      // reserved for schemas, and a table `pg_orders` is the application's.
+      'SELECT tablename AS name FROM pg_tables WHERE schemaname = current_schema() '
+      "AND schemaname NOT IN ('pg_catalog', 'information_schema') "
+      "AND left(schemaname, 3) <> 'pg_'";
 
   /// The columns of a table from `information_schema.columns`, with
   /// `is_generated` and `generation_expression` (null on a column that is

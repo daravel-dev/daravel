@@ -408,7 +408,12 @@ void expressionDefaultTests(DatabaseOpener open) {
   test('getTables lists a table whose name only looks like the system '
       "tables' prefix", () async {
     final postgres = db.config.connections.values.first.driver == 'pgsql';
-    final names = ['pgpayments', 'sqlitedata', if (postgres) 'sqlite_imports'];
+    final names = [
+      'pgpayments',
+      'sqlitedata',
+      // PostgreSQL reserves pg_ for schemas, not tables.
+      if (postgres) ...['sqlite_imports', 'pg_orders'],
+    ];
     for (final name in names) {
       await schema.dropIfExists(name);
       await schema.create(name, (table) => table.id());
@@ -425,6 +430,22 @@ void expressionDefaultTests(DatabaseOpener open) {
       isEmpty,
       reason: "SQLite's own (sqlite_sequence) stay out",
     );
+  });
+
+  test('PostgreSQL: getTables does not depend on '
+      'standard_conforming_strings', () async {
+    if (db.config.connections.values.first.driver != 'pgsql') {
+      markTestSkipped('PostgreSQL only');
+      return;
+    }
+    await schema.dropIfExists('conforming_orders');
+    await schema.create('conforming_orders', (table) => table.id());
+    addTearDown(() => schema.dropIfExists('conforming_orders'));
+    final tables = await db.transaction(() async {
+      await db.statement('SET LOCAL standard_conforming_strings = off');
+      return SchemaBuilder(await db.executor()).getTables();
+    });
+    expect(tables, contains('conforming_orders'));
   });
 
   test('PostgreSQL: an identity column auto-increments', () async {

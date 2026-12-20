@@ -1,4 +1,4 @@
-<!-- source: database.md sha256:6692d4d22d85 -->
+<!-- source: database.md sha256:b087f9aceca1 -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -318,10 +318,7 @@ membaca lalu menulis tidak pernah ditolak karena isolate lain menulis di
 antaranya, dan lock yang masih sibuk setelah masa tunggu melempar error yang
 di-retry oleh `attempts:`. Di dalam satu isolate, query di luar transaksi
 menunggu transaksi itu selesai, juga paling lama 5 detik (`busy_timeout` di
-options koneksi, dalam milidetik, mengubah kedua masa tunggu). Option
-`read_only` (`true`) membuka file hanya untuk dibaca: file yang tidak ada
-menjadi error alih-alih database baru, journal mode-nya dibiarkan, dan
-setiap penulisan gagal. `serve` mencatat warning saat menjalankan
+options koneksi, dalam milidetik, mengubah kedua masa tunggu). `serve` mencatat warning saat menjalankan
 beberapa isolate di atas file SQLite, dan `dartisan doctor` memberi
 catatan; lihat [Operasional](operations.md) untuk menghitung koneksi
 PostgreSQL.
@@ -505,16 +502,31 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
 ```
 
 - **`--connection`** adalah database yang dibandingkan, berupa nama
-  koneksi atau URL. Default-nya koneksi default. Database itu hanya
-  dibaca: file SQLite dibuka dengan journal mode-nya dibiarkan, setiap
-  penulisan ditolak, dan file yang tidak ada ditolak (kode 2), bukan
-  dibuat.
+  koneksi atau URL. Default-nya koneksi default. Command hanya
+  membacanya. File SQLite bahkan tidak dibuka: SQLite menulis ke database
+  yang hanya dibacanya (ia me-rollback journal yang ditinggalkan proses
+  yang crash, dan memindahkan write-ahead log ke file saat ditutup),
+  jadi command menyalin file itu beserta file `-wal` dan `-journal`-nya
+  ke direktori sementara dan membaca salinannya. Salinan yang diambil
+  saat proses lain sedang menulis bisa tidak utuh: jalankan command lagi.
+  File yang tidak ada ditolak (kode 2), bukan dibuat. Aplikasi di-boot
+  lebih dulu, seperti pada setiap command `dartisan`, jadi apa yang
+  dilakukan provider-nya saat boot (query di koneksi default) sudah
+  terjadi sebelum command mulai; janjinya mencakup apa yang dilakukan
+  `schema:diff`.
 - **`--scratch`** adalah tempat migrasi dijalankan, berupa nama koneksi
   atau URL. Database itu harus tidak punya tabel: command menolak yang
   punya tabel, yang sama dengan database yang dibandingkan, atau SQLite
-  di memori (`:memory:`, setiap koneksinya punya database sendiri). Migrasi
-  dijalankan di sana, lalu semua tabel di-drop lagi sesudahnya, juga bila
-  sebuah migrasi melempar error.
+  di memori (`:memory:`, setiap koneksinya punya database sendiri).
+  Database scratch SQLite adalah file baru yang dibuat command: path yang
+  sudah berisi sesuatu (file, link, file `-wal` atau `-journal`) ditolak,
+  sehingga ia tidak bisa menjadi database yang dibandingkan dengan nama
+  lain. Migrasi dijalankan di sana, lalu semua tabel di-drop lagi
+  sesudahnya, juga bila sebuah migrasi melempar error. Di PostgreSQL,
+  MySQL, dan MariaDB, koneksinya diperiksa berada di database-nya sendiri
+  (`current_database()`, `DATABASE()`) sebelum pemeriksaan kosong,
+  sebelum migrasi, dan sebelum dikosongkan; koneksi yang berada di
+  database lain (`USE` di `init_commands`) ditolak.
 - **Migrasi dijalankan dalam aplikasinya sendiri**, yang di-boot dengan
   database scratch sebagai satu-satunya koneksi. Migrasi yang menulis
   lewat `DB`, mendorong job ke queue `database`, atau memicu event yang
@@ -525,7 +537,9 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
   server database yang dibandingkan: `<database>_schema_diff_<suffix>`,
   yang di-drop di akhir, juga saat Ctrl-C atau `SIGTERM` (command lalu
   keluar dengan kode 130 atau 143). Untuk SQLite, itu berupa file
-  sementara. Cara ini butuh hak untuk membuat database. Tanpa hak itu,
+  sementara. Koneksinya memakai options koneksi database yang
+  dibandingkan, kecuali `init_commands`, yang `USE`-nya akan membawanya
+  kembali ke sana. Cara ini butuh hak untuk membuat database. Tanpa hak itu,
   berikan database kosong lewat `--scratch`. Di PostgreSQL, sesi yang
   masih terbuka padanya diakhiri dulu, sehingga drop tidak menunggunya.
   Database sementara yang tidak bisa di-drop (user yang boleh membuat

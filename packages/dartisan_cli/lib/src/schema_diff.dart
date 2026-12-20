@@ -268,6 +268,12 @@ final RegExp _keyword = RegExp(
   caseSensitive: false,
 );
 
+/// The options of the compared database's connection for a temporary
+/// scratch database on its server: without `init_commands`, whose `USE`
+/// would take the scratch connection back to the database compared.
+Map<String, Object?> _scratchOptions(Map<String, Object?> options) =>
+    {...options}..remove('init_commands');
+
 /// A new, empty database on the server of [target] (whose connection is
 /// [config]), with the name of [config]'s database and a suffix of its
 /// own, and what drops it again: where `schema:diff` runs the migrations
@@ -287,7 +293,7 @@ Future<(ConnectionConfig, Future<void> Function())> temporaryDatabase(
       ConnectionConfig(
         driver: 'sqlite',
         database: p.join(dir.path, 'scratch.sqlite'),
-        options: config.options,
+        options: _scratchOptions(config.options),
       ),
       () async {
         if (dir.existsSync()) {
@@ -315,7 +321,7 @@ Future<(ConnectionConfig, Future<void> Function())> temporaryDatabase(
       port: config.port,
       username: config.username,
       password: config.password,
-      options: config.options,
+      options: _scratchOptions(config.options),
     ),
     () async {
       final executor = await target.executor();
@@ -383,7 +389,11 @@ final class SchemaDiff {
   /// run with [scratch] as the container's [DatabaseManager], so one that
   /// writes through `DB` writes there too, never into [target].
   Future<List<SchemaDifference>> run() async {
-    final scratchSchema = SchemaBuilder(await scratch.executor());
+    // One executor for every check: asking [scratch] again would open a
+    // connection while a signal's cleanup drops the database.
+    final scratchExecutor = await scratch.executor();
+    await _inOwnDatabase(scratch, scratchExecutor);
+    final scratchSchema = SchemaBuilder(scratchExecutor);
     final tables = await scratchSchema.getTables();
     if (tables.isNotEmpty) {
       throw StateError(
@@ -395,7 +405,7 @@ final class SchemaDiff {
     final targetExecutor = await target.executor();
     final dialect = SchemaBuilder(targetExecutor).grammar.dialect;
     final (scratchServer, targetServer) = (
-      await _server(scratchSchema.grammar.dialect, await scratch.executor()),
+      await _server(scratchSchema.grammar.dialect, scratchExecutor),
       await _server(dialect, targetExecutor),
     );
     if (scratchServer != targetServer) {
@@ -405,6 +415,7 @@ final class SchemaDiff {
       );
     }
     try {
+      await _inOwnDatabase(scratch, scratchExecutor);
       final run = migrate;
       if (run != null) {
         await run();
@@ -427,6 +438,7 @@ final class SchemaDiff {
       // What failed here is reported: the error of the migrations, or the
       // comparison, stays the one thrown.
       try {
+        await _inOwnDatabase(scratch, scratchExecutor);
         await scratchSchema.dropAllTables().timeout(cleanupTimeout);
       } on Object catch (error) {
         report?.call(
@@ -434,6 +446,34 @@ final class SchemaDiff {
         );
       }
     }
+  }
+}
+
+/// Throws a [StateError] when [executor], of the default connection of
+/// [db], is in another database than the one that connection names: an
+/// `init_commands` `USE live` of a MySQL connection, say. The migrations
+/// would run, and the tables be dropped, there. SQLite has only its file.
+Future<void> _inOwnDatabase(
+  DatabaseManager db, [
+  QueryExecutor? executor,
+]) async {
+  final config = db.config.connections[db.config.defaultConnection];
+  if (config == null || config.driver == 'sqlite') {
+    return;
+  }
+  executor ??= await db.executor();
+  final dialect = SchemaBuilder(executor).grammar.dialect;
+  final actual = (await executor.select(
+    dialect.isMySqlFamily
+        ? 'SELECT DATABASE() AS name'
+        : 'SELECT current_database() AS name',
+  )).single['name'];
+  if ('$actual' != config.database) {
+    throw StateError(
+      'The scratch database ${config.database} is reached in $actual '
+      'instead (an init command of its connection?): refused, since the '
+      'migrations would run there.',
+    );
   }
 }
 
@@ -544,6 +584,24 @@ final class SchemaDiffCommand extends DaravelCommand {
       );
       return 2;
     }
+    if (given != null && given.driver == 'sqlite') {
+      // Only a new file: one that exists may be the database compared
+      // under another name (a link, a hard link).
+      for (final path in [
+        given.database,
+        for (final suffix in _sidecars) '${given.database}$suffix',
+      ]) {
+        if (FileSystemEntity.typeSync(path, followLinks: false) !=
+            FileSystemEntityType.notFound) {
+          stderr.writeln(
+            'The scratch database ${given.database}: $path already exists. '
+            'A SQLite scratch database is a new file, which schema:diff '
+            'makes; leave --scratch out for a temporary one.',
+          );
+          return 2;
+        }
+      }
+    }
     if (given != null && _family(given.driver) != _family(to.driver)) {
       stderr.writeln(
         'The scratch database is ${given.driver} and the database compared '
@@ -552,18 +610,29 @@ final class SchemaDiffCommand extends DaravelCommand {
       return 2;
     }
     final db = app.container.make<DatabaseManager>();
-    // Only read: a SQLite file is opened read-only, so that its journal
-    // mode stays as it is.
-    final target = db.forConnection(
-      'target',
-      to.driver == 'sqlite'
-          ? ConnectionConfig(
-              driver: to.driver,
-              database: to.database,
-              options: {...to.options, 'read_only': true},
-            )
-          : to,
-    );
+    // Never opened: SQLite writes to a file it only reads (it rolls a hot
+    // journal back, checkpoints a WAL on close). Its copy, sidecars
+    // included, is read instead, and written there.
+    Directory? copies;
+    var read = to;
+    if (to.driver == 'sqlite') {
+      final dir = copies = Directory.systemTemp.createTempSync(
+        'daravel_schema_diff_target',
+      );
+      final copy = p.join(dir.path, p.basename(to.database));
+      for (final suffix in ['', ..._sidecars]) {
+        final file = File('${to.database}$suffix');
+        if (file.existsSync()) {
+          file.copySync('$copy$suffix');
+        }
+      }
+      read = ConnectionConfig(
+        driver: to.driver,
+        database: copy,
+        options: to.options,
+      );
+    }
+    final target = db.forConnection('target', read);
     DatabaseManager? scratch;
     Application? scratchApp;
     Future<void>? scratchDown;
@@ -600,6 +669,13 @@ final class SchemaDiffCommand extends DaravelCommand {
       }
       if (drop case final dropping?) {
         dropped = await step('drop the temporary database', dropping);
+        if (!dropped) {
+          // Here, also before the exit of a signal.
+          stderr.writeln(
+            '$name: the temporary database $temporaryName was left behind; '
+            'drop it by hand.',
+          );
+        }
       }
     }();
     var code = 2;
@@ -657,7 +733,10 @@ final class SchemaDiffCommand extends DaravelCommand {
           );
           try {
             await booting.boot();
-            await booting.run(() => booting.container.make<Migrator>().run());
+            await booting.run(() async {
+              await _inOwnDatabase(booting.container.make<DatabaseManager>());
+              await booting.container.make<Migrator>().run();
+            });
           } finally {
             // Down before the scratch database is emptied, also after a
             // migration that failed: what it holds (a lock, an open
@@ -699,18 +778,21 @@ final class SchemaDiffCommand extends DaravelCommand {
       } on Object catch (error) {
         stderr.writeln('$name: could not close the database compared: $error');
       }
+      if (copies case final dir? when dir.existsSync()) {
+        dir.deleteSync(recursive: true);
+      }
     }
     if (!dropped) {
       // Whatever the comparison found: a CI step must not pass with a
-      // database left behind on the server.
-      stderr.writeln(
-        '$name: the temporary database $temporaryName was left behind; '
-        'drop it by hand.',
-      );
+      // database left behind on the server (named by the cleanup).
       return 2;
     }
     return code;
   }
+
+  /// The files SQLite keeps beside a database: its rollback journal and
+  /// its write-ahead log.
+  static const List<String> _sidecars = ['-wal', '-journal'];
 
   /// SQLite in memory: `:memory:`, or a `file:` URI of an in-memory one.
   static bool _inMemory(ConnectionConfig config) =>
