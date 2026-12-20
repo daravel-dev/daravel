@@ -868,6 +868,17 @@ final class DoctorCommand extends DaravelCommand {
       );
     }
     checks.addAll(_clusterChecks(app));
+    // What a server logs as warnings when it starts (#735); a notice here,
+    // so that `--production` does not fail on advice.
+    for (final kept in app.localDisksAcrossInstances()) {
+      checks.add(
+        DoctorCheck(
+          CheckStatus.notice,
+          '${kept.setting} keeps its files on this machine',
+          kept.advice,
+        ),
+      );
+    }
     if (production && processes != null) {
       try {
         checks.addAll(_topologyChecks(app, serve?.isolates, processes, cores));

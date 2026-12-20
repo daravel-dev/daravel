@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/configuration.md`.
 const String pageIdConfiguration =
-    r'''<!-- source: configuration.md sha256:b292d3fc976e -->
+    r'''<!-- source: configuration.md sha256:847449cbdaeb -->
 # Konfigurasi
 
 ## File environment
@@ -132,6 +132,7 @@ setelah boot.
 | `APP_MAINTENANCE_DRIVER`, `APP_MAINTENANCE_STORE` | `file`, `CACHE_STORE` | Tempat `dartisan down` menyimpan mode maintenance: `file` (`storage/framework/down`) atau `cache`, cache store `APP_MAINTENANCE_STORE` yang dipakai bersama oleh beberapa server ([Deployment](deployment.md#beberapa-server)); bila tidak diisi atau kosong, store-nya `CACHE_STORE` (skeleton Laravel memakai `database`). Driver lain, atau store yang tidak dikenal dengan `cache`, menggagalkan boot |
 | `APP_CLUSTERED` | tidak diset | Beberapa instance aplikasi melayani bersama (replika di belakang load balancer). `true`: server tidak mau start selama `CACHE_STORE`, `CACHE_LIMITER`, atau `QUEUE_UNIQUE_LOCK_STORE` bernilai `memory`, `array`, `process`, atau `file`; tidak diset: server production dengan penyimpanan seperti itu mencatat satu peringatan; `false`: tanpa pemeriksaan (tambahan Daravel; [Deployment](deployment.md#beberapa-replika)) |
 | `APP_PROCESSES_ALLOW_UNSHARED_STATE` | `false` | `true` menerima state milik sendiri di setiap proses atau instance, di bawah `APP_PROCESSES` dan `APP_CLUSTERED`, dan membungkam peringatannya |
+| `FILESYSTEM_SHARED_DISKS` | tidak diset | Disk lokal yang direktorinya di-mount setiap instance (nama dipisah koma), dikecualikan dari peringatan tentang disk di satu mesin di bawah `APP_CLUSTERED` (tambahan Daravel; [Deployment](deployment.md#beberapa-replika)) |
 | `SESSION_DRIVER`, `SESSION_LIFETIME`, `SESSION_COOKIE` | `file`, `120`, `<app>_session` | Session, cookie terenkripsi, dan CSRF, dengan `daravel_session` ([Session](sessions.md)) |
 | `COMPAT_LARAVEL_VERSION` | `12` | Versi mayor Laravel (8 sampai 13) yang body error dan validasinya dipakai aplikasi ([Koeksistensi dengan Laravel](laravel-coexistence.md#versi-laravel-yang-lebih-lama)) |
 | `DB_CONNECTION`, `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD` | `sqlite` | `sqlite`, `pgsql`, `mysql`, atau `mariadb` (path di `DB_HOST` berarti Unix socket PostgreSQL) |
