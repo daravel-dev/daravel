@@ -654,14 +654,14 @@ final class NoSqlStringInterpolation extends LintRule {
   @override
   bool appliesTo(String relativePath) => !relativePath.startsWith('lib/src/');
 
+  /// An interpolated name counts as a `const` by the declaration it refers
+  /// to, as [PreferSqlIdentifier] judges it (#737, #875): in a resolved
+  /// unit (the editor plugin) its element, in a parsed one (`dartisan
+  /// lint`) the declaration in scope at the use. A `const` of the same
+  /// name elsewhere in the file does not count.
   @override
   void check(CompilationUnit unit, void Function(AstNode, String) report) {
-    final constants = <String>{};
-    unit.accept(_ConstCollector(constants));
-    bool constant(Identifier name) => constants.contains(switch (name) {
-      PrefixedIdentifier(:final identifier) => identifier.name,
-      _ => name.name,
-    });
+    final constant = _ColumnJudge(unit)._constant;
     void inspect(AstNode node, String callee, NodeList<Argument> arguments) {
       if (arguments.isEmpty) {
         return;
@@ -755,23 +755,6 @@ final class NoSqlStringInterpolation extends LintRule {
     ),
     _ => false,
   };
-}
-
-/// Collects the names of `const` variables (top level, static, local).
-final class _ConstCollector extends RecursiveAstVisitor<void> {
-  _ConstCollector(this.names);
-
-  final Set<String> names;
-
-  @override
-  void visitVariableDeclarationList(VariableDeclarationList node) {
-    if (node.isConst) {
-      for (final variable in node.variables) {
-        names.add(variable.name.lexeme);
-      }
-    }
-    super.visitVariableDeclarationList(node);
-  }
 }
 
 /// `orderBy(request.query('sort'))`: a column name that is not written in
