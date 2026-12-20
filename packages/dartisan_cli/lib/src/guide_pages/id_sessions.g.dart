@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/sessions.md`.
 const String pageIdSessions =
-    r'''<!-- source: sessions.md sha256:55e19bef520c -->
+    r'''<!-- source: sessions.md sha256:6b0d8a757d4a -->
 # Session, cookie, dan CSRF
 
 `daravel_session` memberi route web sebuah session seperti di Laravel: id
@@ -230,10 +230,13 @@ grup melihatnya dan hanya membaca); route di luar grup menyebut
 yang berjalan sebelum routing (middleware global) juga menyebut
 `session.read`. Alias ini mewakili `ReadOnlySessionMiddleware`, jadi
 `.withoutMiddleware(['session.read'])` mengeluarkannya dari grup route
-polling dan membiarkan session milik grup `web`. Cookie remember mengenali
-user untuk request itu tanpa memasukkannya ke session. Perubahan pada
-session read-only hanya berlaku di request itu: dalam mode debug
-(`APP_DEBUG=true`) perubahan melempar `StateError`, agar route tidak
+polling dan membiarkan session milik grup `web`; sebaliknya,
+`.withoutMiddleware(['web'])` atau `.withoutMiddleware(['session'])`
+membiarkan `session.read` tetap ada, dan route tetap punya session read-only
+(sebut `encrypt_cookies` bersamanya, seperti route di luar grup). Cookie
+remember mengenali user untuk request itu tanpa memasukkannya ke session.
+Perubahan pada session read-only hanya berlaku di request itu: dalam mode
+debug (`APP_DEBUG=true`) perubahan melempar `StateError`, agar route tidak
 ditandai read-only karena keliru, dan selain itu perubahan pertama dicatat
 sebagai peringatan. `request.session.isReadOnly` memberi tahu session mana
 yang dimiliki request.
@@ -241,11 +244,14 @@ yang dimiliki request.
 Poll tidak menjaga session tetap hidup: ia tidak memperbarui aktivitas
 terakhir session maupun masa berlaku cookie, jadi user yang hanya melakukan
 polling akan logout `SESSION_LIFETIME` menit setelah request biasa
-terakhirnya. Di route read-only, `guard.login(user)` dan `guard.logout()`
-juga termasuk perubahan: ditolak dalam mode debug, dan selain itu hanya
-berlaku untuk request itu, tanpa mengubah cookie remember maupun remember
-token user di database. Validasi yang gagal di sana menjawab `422`, bukan
-kembali dengan error yang di-flash, karena tidak ada yang di-flash.
+terakhirnya. Logout tidak berfungsi di route read-only: di sana
+`guard.logout()` tidak mengeluarkan user, jadi route logout tidak boleh
+menyebut `session.read`. `guard.login(user)` dan `guard.logout()` di sana
+adalah perubahan seperti yang lain: ditolak dalam mode debug, dan selain itu
+hanya berlaku untuk request itu, tanpa mengubah session, cookie remember,
+maupun remember token user di database. Validasi yang gagal di sana menjawab
+`422`, bukan kembali dengan error yang di-flash, karena tidak ada yang
+di-flash.
 
 ## Cookie
 

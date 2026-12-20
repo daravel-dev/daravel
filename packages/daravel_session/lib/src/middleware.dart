@@ -15,8 +15,9 @@ import 'session.dart';
 /// (decrypted by [EncryptCookiesMiddleware] when that runs first), the
 /// attributes from the handler; the response gets the cookie back, the
 /// previous URL is recorded for `GET` page requests, and 2 requests in 100
-/// sweep expired sessions: in the request for a one-query sweep, detached
-/// from it for a handler that [SweepsInRounds] (the `file` driver).
+/// sweep expired sessions after the response is made: in the request for a
+/// one-query sweep, detached from it for a handler that [SweepsInRounds]
+/// (the `file` driver).
 ///
 /// A request has one session, as a Laravel request has one session store:
 /// when one of these already started it (the `web` group around a route
@@ -31,9 +32,13 @@ import 'session.dart';
 /// cannot undo a logout or a flash that a form made meanwhile (#566). A
 /// route inside the `web` group that names `session.read` gets it: the
 /// group's session middleware sees it among the route's and reads only.
-/// So does a session started before routing (a global middleware): the
-/// route's `session.read` makes it read-only, and the outer one then
-/// saves and sets nothing.
+/// So does a session started before routing (a global middleware): it
+/// decides again once the route is known, after the response, and saves
+/// and sets nothing for a route that names `session.read`, also when the
+/// response came before that middleware ran (a `429` of a throttle named
+/// first, a refused body). A session middleware nested inside it (the
+/// `web` group's) makes it read-only as soon as it runs, so that the CSRF
+/// middleware after it sets no `XSRF-TOKEN` cookie either.
 /// A change to a read-only session stays in the request; in debug mode
 /// (`APP_DEBUG`) it throws a [StateError], so a route is not marked
 /// read-only by mistake, and otherwise the first one is logged as a
@@ -66,8 +71,8 @@ final class StartSessionMiddleware implements RunsBeforeBindings {
     final started = request.sessionOrNull;
     if (started != null) {
       // Started by an outer one, which saves it and sets its cookie unless
-      // this one makes it read-only (the outer one ran before routing).
-      if (readOnly && !started.isReadOnly) {
+      // the route reads only: the outer one ran before routing.
+      if (!started.isReadOnly && _readsOnly(request)) {
         started.makeReadOnly(onWrite: (change) => _onWrite(request, change));
       }
       return next(request);
@@ -87,13 +92,18 @@ final class StartSessionMiddleware implements RunsBeforeBindings {
       session.makeReadOnly(onWrite: (change) => _onWrite(request, change));
       return next(request);
     }
-    await _collectGarbage(manager, config);
 
     final response = await next(request);
-    if (session.isReadOnly) {
-      // A route's `session.read` inside this one, started before routing.
+    // Started before routing (a global middleware), this one did not know
+    // the route. It is bound now, also when the response came before the
+    // route's `session.read` ran.
+    if (session.isReadOnly || _readsOnly(request)) {
+      if (!session.isReadOnly) {
+        session.makeReadOnly(onWrite: (change) => _onWrite(request, change));
+      }
       return response;
     }
+    await _collectGarbage(manager, config);
 
     if (request.method == 'GET' &&
         request.route != null &&

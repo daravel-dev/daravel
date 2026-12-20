@@ -216,21 +216,26 @@ one outside it names `session.read` in place of `session`. A route under a
 session middleware that runs before routing (a global one) names
 `session.read` too. The alias stands for `ReadOnlySessionMiddleware`, so
 `.withoutMiddleware(['session.read'])` takes it out of a group of polling
-routes and leaves the `web` group's session. A remember cookie identifies
-the user for the request without logging them in to the session. A change to
-a read-only session stays in the request: in debug mode (`APP_DEBUG=true`)
-it throws a `StateError`, so a route is not marked read-only by mistake, and
-otherwise the first one is logged as a warning. `request.session.isReadOnly`
-tells which session a request has.
+routes and leaves the `web` group's session; the other way round,
+`.withoutMiddleware(['web'])` or `.withoutMiddleware(['session'])` leaves
+`session.read` in place, and the route keeps a read-only session (name
+`encrypt_cookies` with it, as a route outside the group does). A remember
+cookie identifies the user for the request without logging them in to the
+session. A change to a read-only session stays in the request: in debug mode
+(`APP_DEBUG=true`) it throws a `StateError`, so a route is not marked
+read-only by mistake, and otherwise the first one is logged as a warning.
+`request.session.isReadOnly` tells which session a request has.
 
 A poll does not keep the session alive: it refreshes neither the session's
 last activity nor the cookie's lifetime, so a user who only polls is signed
-out `SESSION_LIFETIME` minutes after their last ordinary request. On a
-read-only route `guard.login(user)` and `guard.logout()` are changes too:
+out `SESSION_LIFETIME` minutes after their last ordinary request. A logout
+does not work on a read-only route: there `guard.logout()` does not log the
+user out, so a logout route must not name `session.read`.
+`guard.login(user)` and `guard.logout()` are changes there like any other:
 refused in debug mode, and otherwise they hold for the request only, leaving
-the remember cookie and the user's remember token in the database as they
-are. A failed validation answers `422` there instead of going back with the
-errors flashed, since nothing is flashed.
+the session, the remember cookie and the user's remember token in the
+database as they are. A failed validation answers `422` there instead of
+going back with the errors flashed, since nothing is flashed.
 
 ## Cookies
 

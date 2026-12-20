@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
@@ -174,6 +175,57 @@ void main() {
                   })
                   .middleware(names);
             }
+            // Under a session started before routing (boot(global:)): a
+            // response that comes before session.read runs, or after it.
+            router.get('/g/throttled', (request) => {'ok': true}).middleware(
+              const ['throttle:1,1', 'session.read'],
+            );
+            router.get('/g/refused', (request) => {'ok': true}).middleware([
+              FunctionalMiddleware(
+                (request, next) async =>
+                    throw const HttpException(403, 'refused'),
+              ),
+              'session.read',
+            ]);
+            router
+                .post('/g/limited', (request) => {'ok': true})
+                .bodyLimit(4)
+                .middleware([
+                  // Reads the body, over the route's limit, before
+                  // session.read runs.
+                  FunctionalMiddleware((request, next) async {
+                    await request.all();
+                    return next(request);
+                  }),
+                  'session.read',
+                ]);
+            router
+                .get('/g/throws', (request) {
+                  request.session.get<int>('n');
+                  throw StateError('handler failed');
+                })
+                .middleware(const ['session.read']);
+            router
+                .get('/g/redirect', (request) => Response.redirect('/page'))
+                .middleware(const ['session.read']);
+            router
+                .get(
+                  '/g/stream',
+                  (request) => Response(
+                    body: StreamBody(Stream.fromIterable([utf8.encode('n=1')])),
+                  ),
+                )
+                .middleware(const ['session.read']);
+            router
+                .get('/status/throttled', (request) => {'ok': true})
+                .middleware(const ['throttle:1,1', 'session.read']);
+            router
+                .get(
+                  '/web-out',
+                  (request) => {'readOnly': request.session.isReadOnly},
+                )
+                .middleware(const ['session.read'])
+                .withoutMiddleware(const ['web']);
             // Bare: each runs its own lottery.
             router.get('/lottery', (request) => {'ok': true}).middleware([
               const StartSessionMiddleware(),
@@ -433,5 +485,88 @@ void main() {
     expect(setCookieNames(poll), isEmpty);
     expect(handler.writes, hasLength(writes));
     expect(handler.stored, stored);
+  });
+
+  group('a session started before routing', () {
+    /// A page that writes, then [request]: it writes nothing and sets no
+    /// cookie.
+    Future<void> expectNoWrite(
+      TestClient browser,
+      Future<TestResponse> Function() request,
+      int status,
+    ) async {
+      (await browser.get('/page')).assertOk();
+      final writes = handler.writes.length;
+      final stored = Map.of(handler.stored);
+      final response = await request();
+      response.assertStatus(status);
+      expect(setCookieNames(response), isEmpty);
+      expect(handler.writes, hasLength(writes));
+      expect(handler.stored, stored);
+    }
+
+    test('a response before session.read runs writes nothing: a throttle '
+        'named first, a middleware that refuses, a body over the '
+        'limit', () async {
+      await boot(global: true, bare: true);
+      final browser = TestClient(app).browser();
+      await expectNoWrite(browser, () => browser.get('/g/throttled'), 200);
+      await expectNoWrite(browser, () => browser.get('/g/throttled'), 429);
+      await expectNoWrite(browser, () => browser.get('/g/refused'), 403);
+      await expectNoWrite(
+        browser,
+        () => browser.post('/g/limited', form: const {'body': 'far too long'}),
+        413,
+      );
+    });
+
+    test('an exception in the handler, a redirect and a streamed response '
+        'write nothing', () async {
+      await boot(global: true, bare: true);
+      final browser = TestClient(app).browser();
+      await expectNoWrite(browser, () => browser.get('/g/throws'), 500);
+      await expectNoWrite(browser, () => browser.get('/g/redirect'), 302);
+      await expectNoWrite(browser, () async {
+        final response = await browser.get('/g/stream');
+        expect(response.body, 'n=1');
+        return response;
+      }, 200);
+      // No sweep for a read-only route, though every lottery wins.
+      expect(handler.sweeps, handler.writes.length);
+    });
+
+    test('inside the web group, the XSRF-TOKEN cookie is not set '
+        'either', () async {
+      await boot(global: true);
+      final browser = TestClient(app).browser();
+      await expectNoWrite(browser, () => browser.get('/status'), 200);
+      await expectNoWrite(browser, () => browser.post('/status/ping'), 200);
+      // A throttle between the CSRF middleware and session.read answers
+      // before session.read runs.
+      await expectNoWrite(browser, () => browser.get('/status/throttled'), 200);
+      await expectNoWrite(browser, () => browser.get('/status/throttled'), 429);
+    });
+
+    test('withoutMiddleware(session.read) leaves it writable', () async {
+      await boot(global: true);
+      final browser = TestClient(app).browser();
+      (await browser.get('/page')).assertOk();
+      final response = await browser.get('/polls/alias');
+      expect(response.jsonMap['readOnly'], isFalse);
+      expect(setCookieNames(response), contains('my_app_session'));
+      expect(handler.stored.values.single, contains('polled'));
+    });
+  });
+
+  test('withoutMiddleware(web) leaves session.read in place', () async {
+    await boot();
+    final browser = TestClient(app).browser();
+    (await browser.get('/page')).assertOk();
+    final writes = handler.writes.length;
+    final response = await browser.get('/web-out');
+    response.assertOk();
+    expect(response.jsonMap['readOnly'], isTrue);
+    expect(setCookieNames(response), isEmpty);
+    expect(handler.writes, hasLength(writes));
   });
 }
