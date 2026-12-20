@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:b82453edab20 -->
+<!-- source: README.md sha256:daf9e1766bb0 -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/svg/daravel-logo-horizontal-on-dark.svg">
