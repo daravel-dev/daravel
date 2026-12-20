@@ -54,18 +54,48 @@ const Duration check = Duration(milliseconds: 40);
 Future<void> after(int checks) =>
     Future<void>.delayed(check * checks + const Duration(milliseconds: 20));
 
+/// The checks started, each a periodic timer.
+final List<Timer> checks = <Timer>[];
+
+/// A test whose checks are kept in [checks].
+void tracked(String name, Future<void> Function() body) => test(
+  name,
+  () => runZoned(
+    body,
+    zoneSpecification: ZoneSpecification(
+      createPeriodicTimer: (self, parent, zone, period, callback) {
+        final timer = parent.createPeriodicTimer(zone, period, callback);
+        checks.add(timer);
+        return timer;
+      },
+    ),
+  ),
+);
+
 void main() {
   // A fake: nothing to close.
   // ignore: close_sinks
   late StallingSocket inner;
   late RequestFramingSocket socket;
 
+  tearDown(() {
+    final started = checks.length;
+    final running = checks.where((check) => check.isActive).length;
+    // Stopped here too, so that a leak fails only its own test.
+    for (final check in checks) {
+      check.cancel();
+    }
+    checks.clear();
+    expect(started, isNonZero, reason: 'a check per write');
+    expect(running, 0, reason: 'every check stops with its write');
+  });
+
   setUp(() {
     inner = StallingSocket();
     socket = RequestFramingSocket(inner, stallCheck: check);
   });
 
-  test('a write that ends in time never asks the socket', () async {
+  tracked('a write that ends in time never asks the socket', () async {
     final flushed = socket.flush();
     inner.flushes.single.complete();
     await flushed;
@@ -74,7 +104,7 @@ void main() {
     expect(inner.destroyed, 0);
   });
 
-  test(
+  tracked(
     'a write under way on a live socket is asked about and goes on',
     () async {
       var ended = false;
@@ -92,7 +122,7 @@ void main() {
     },
   );
 
-  test('a write that fails fails as it did', () async {
+  tracked('a write that fails fails as it did', () async {
     final flushed = socket.flush();
     inner.flushes.single.completeError(const SocketException('broken pipe'));
     await expectLater(
@@ -111,7 +141,7 @@ void main() {
     ('a flush', (Socket s) => s.flush()),
     ('a stream', (Socket s) => s.addStream(const Stream<List<int>>.empty())),
   ]) {
-    test('$name under way when the socket closes under it fails', () async {
+    tracked('$name under way when the socket closes under it fails', () async {
       final written = write(socket);
       final failed = expectLater(written, throwsA(isA<SocketException>()));
       await after(1);
@@ -124,18 +154,21 @@ void main() {
     });
   }
 
-  test('destroying the socket fails every write under way at once', () async {
-    final first = socket.flush();
-    final second = socket.addStream(const Stream<List<int>>.empty());
-    final both = Future.wait([
-      expectLater(first, throwsA(isA<SocketException>())),
-      expectLater(second, throwsA(isA<SocketException>())),
-    ]);
-    socket.destroy();
-    await both.timeout(check ~/ 2);
-    expect(inner.destroyed, 1);
-    expect(inner.peerAsks, 0);
-    await after(3);
-    expect(inner.peerAsks, 0, reason: 'no checks for writes that failed');
-  });
+  tracked(
+    'destroying the socket fails every write under way at once',
+    () async {
+      final first = socket.flush();
+      final second = socket.addStream(const Stream<List<int>>.empty());
+      final both = Future.wait([
+        expectLater(first, throwsA(isA<SocketException>())),
+        expectLater(second, throwsA(isA<SocketException>())),
+      ]);
+      socket.destroy();
+      await both.timeout(check ~/ 2);
+      expect(inner.destroyed, 1);
+      expect(inner.peerAsks, 0);
+      await after(3);
+      expect(inner.peerAsks, 0, reason: 'no checks for writes that failed');
+    },
+  );
 }

@@ -735,8 +735,8 @@ final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
 
   final Socket _inner;
 
-  /// The writes under way, each failed by [_failPending].
-  final Set<Completer<void>> _pending = <Completer<void>>{};
+  /// The writes under way, each with its check, failed by [_failPending].
+  final Map<Completer<void>, Timer> _pending = <Completer<void>, Timer>{};
 
   /// How long a write may take before the socket is checked, and how often
   /// it is checked from then on.
@@ -752,39 +752,30 @@ final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
   /// once it is destroyed, and the response with its slot waited for the
   /// whole drain. A write still under way after [stallCheck] has the socket
   /// asked for its peer every [stallCheck], which a closed socket cannot
-  /// tell; a write that completes in time costs nothing.
+  /// tell; a write that completes in time asks nothing.
   Future<void> _settled(Future<void> write) {
     final settled = Completer<void>();
-    _pending.add(settled);
-    Timer? check;
-    void end() {
-      check?.cancel();
-      _pending.remove(settled);
-    }
-
-    write.then(
-      (_) {
-        end();
-        if (!settled.isCompleted) {
-          settled.complete();
-        }
-      },
-      onError: (Object error, StackTrace stackTrace) {
-        end();
-        if (!settled.isCompleted) {
-          settled.completeError(error, stackTrace);
-        }
-      },
-    );
-    check = Timer.periodic(stallCheck, (_) {
-      if (settled.isCompleted) {
-        // Failed with the others; its write never ends.
-        end();
-      } else if (_closedUnderWrite) {
+    _pending[settled] = Timer.periodic(stallCheck, (_) {
+      if (_closedUnderWrite) {
         _inner.destroy();
         _failPending();
       }
     });
+    write.then(
+      (_) {
+        // Still under way unless failed by [_failPending].
+        if (_pending.remove(settled) case final check?) {
+          check.cancel();
+          settled.complete();
+        }
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        if (_pending.remove(settled) case final check?) {
+          check.cancel();
+          settled.completeError(error, stackTrace);
+        }
+      },
+    );
     return settled.future;
   }
 
@@ -800,16 +791,16 @@ final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
     }
   }
 
-  /// Fails every write under way: its socket is gone.
+  /// Fails every write under way, and stops its check: its socket is
+  /// gone.
   void _failPending() {
-    final pending = _pending.toList();
+    final pending = Map.of(_pending);
     _pending.clear();
-    for (final write in pending) {
-      if (!write.isCompleted) {
-        write.completeError(
-          const SocketException('The connection was closed during a write.'),
-        );
-      }
+    for (final MapEntry(key: write, value: check) in pending.entries) {
+      check.cancel();
+      write.completeError(
+        const SocketException('The connection was closed during a write.'),
+      );
     }
   }
 
