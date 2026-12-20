@@ -152,6 +152,7 @@ final class DatabaseChannelState implements ChannelState {
           args['socket']! as String,
           args['user_id'] as String?,
           args['user_info'],
+          (args['max_members'] as num?)?.toInt() ?? 0,
         );
       case 'leave':
         return _leave(args['channel']! as String, args['socket']! as String);
@@ -209,7 +210,16 @@ final class DatabaseChannelState implements ChannelState {
     String socket,
     String? userId,
     Object? userInfo,
+    int maxMembers,
   ) async {
+    if (userId != null && maxMembers > 0) {
+      // A new user past the limit is refused, nothing written. Not a lock:
+      // two servers may both give away the last place.
+      final users = _users(await _members(channel));
+      if (!users.containsKey(userId) && users.length >= maxMembers) {
+        return {'full': true, 'added': false, 'members': null};
+      }
+    }
     // A connection subscribing to a channel it is on already (Pusher
     // clients may) replaces its row, as Reverb replaces its entry: a
     // second row was never deleted and kept the user present for ever.

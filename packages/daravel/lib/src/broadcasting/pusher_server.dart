@@ -86,8 +86,9 @@ final class PusherServer {
 
   /// Told when a connection, message or subscription is refused, with why:
   /// `connection_quota` (4004), `rate_limit` (4301, `rate_limiting`),
-  /// `client_event_rate` (4301, client events per second) or
-  /// `channel_limit` (4300); the `reverb_rejected_total` metric.
+  /// `client_event_rate` (4301, client events per second),
+  /// `channel_limit` (4300) or `presence_limit` (4300, a full presence
+  /// channel); the `reverb_rejected_total` metric.
   final void Function(String reason)? onRejected;
 
   /// The broadcasting settings.
@@ -889,6 +890,7 @@ final class _Connection {
                 'user_id': userId,
                 'user_info': userInfo,
                 'worker': Isolate.current.debugName,
+                if (presence) 'max_members': _server.config.maxPresenceMembers,
               }))!
               as Map;
     } on Object {
@@ -916,6 +918,22 @@ final class _Connection {
         }
       }
       rethrow;
+    }
+    if (joined['full'] == true) {
+      // A new user of a full presence channel: not joined, so nothing to
+      // leave; the connection stays open, as for the channel limit.
+      _early.remove(channel);
+      if (created != null) {
+        _subscriptions.remove(channel);
+        _members.remove(channel);
+        await created.cancel();
+      }
+      _server._rejected('presence_limit', _app);
+      return _error(
+        4300,
+        'Presence channel is full (at most '
+        '${_server.config.maxPresenceMembers} members)',
+      );
     }
     if (created != null) {
       _server.observer.subscribed(_app.id, channel);

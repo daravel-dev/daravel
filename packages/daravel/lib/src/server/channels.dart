@@ -92,6 +92,7 @@ final class ChannelMembershipService
           args['user_id'] as String?,
           args['user_info'],
           args['worker'] as String?,
+          (args['max_members'] as num?)?.toInt() ?? 0,
         );
       case 'leave':
         return _leave(args['channel']! as String, args['socket']! as String);
@@ -157,7 +158,17 @@ final class ChannelMembershipService
     String? userId,
     Object? userInfo,
     String? worker,
+    int maxMembers,
   ) {
+    if (userId != null && maxMembers > 0) {
+      final users = _presence[channel];
+      if (users != null &&
+          !users.containsKey(userId) &&
+          users.length >= maxMembers) {
+        // A new user past the limit: refused, nothing changed.
+        return {'full': true, 'added': false, 'members': null};
+      }
+    }
     final sockets = _channels.putIfAbsent(channel, () => {});
     final previous = sockets[socket];
     sockets[socket] = (userId, userInfo, worker);

@@ -189,6 +189,76 @@ void main() {
     });
   });
 
+  group('presence members (REVERB_APP_MAX_PRESENCE_MEMBERS)', () {
+    Future<Map<String, Object?>> join(_Client client, String user) {
+      final data = jsonEncode({
+        'user_id': user,
+        'user_info': {'name': 'u$user'},
+      });
+      client.send({
+        'event': 'pusher:subscribe',
+        'data': {
+          'channel': 'presence-room',
+          ...PusherSignature.authorizeChannel(
+            key: appKey,
+            secret: 'daravel-secret',
+            socketId: client.socketId,
+            channel: 'presence-room',
+            channelData: data,
+          ),
+        },
+      });
+      return client.next();
+    }
+
+    test('a new member past it gets 4300, the connection stays open and '
+        'nobody hears of it; another connection of a member joins, and a '
+        'member leaving makes room', () async {
+      await boot({'REVERB_APP_MAX_PRESENCE_MEMBERS': '2'});
+      final one = await connect();
+      final two = await connect();
+      final three = await connect();
+      final oneAgain = await connect();
+      const joined = 'pusher_internal:subscription_succeeded';
+      expect((await join(one, '1'))['event'], joined);
+      expect((await join(two, '2'))['event'], joined);
+      expect((await one.next())['event'], 'pusher_internal:member_added');
+
+      final refused = await join(three, '3');
+      expect(refused['event'], 'pusher:error');
+      expect(jsonDecode(refused['data']! as String), {
+        'code': 4300,
+        'message': 'Presence channel is full (at most 2 members)',
+      });
+      three.send({'event': 'pusher:ping', 'data': <String, Object?>{}});
+      expect((await three.next())['event'], 'pusher:pong');
+      expect(await metrics(), contains('reason="presence_limit"} 1'));
+
+      expect((await join(oneAgain, '1'))['event'], joined);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(one.pending, isEmpty, reason: 'no member_added for 3 or 1');
+
+      // Refused, three is not on the channel: it hears nothing of it.
+      await two.close();
+      expect((await one.next())['event'], 'pusher_internal:member_removed');
+      expect(three.pending, isEmpty);
+      expect((await join(three, '3'))['event'], joined);
+      for (final client in [one, three, oneAgain]) {
+        await client.close();
+      }
+    });
+
+    test("Pusher's 100 members by default; 0 for no limit", () {
+      expect(BroadcastConfig.fromEnv(Env.fromMap({})).maxPresenceMembers, 100);
+      expect(
+        BroadcastConfig.fromEnv(
+          Env.fromMap({'REVERB_APP_MAX_PRESENCE_MEMBERS': '0'}),
+        ).maxPresenceMembers,
+        0,
+      );
+    });
+  });
+
   group('drain', () {
     test('Pusher connections close spread over REVERB_DRAIN_SPREAD', () async {
       await boot({'REVERB_DRAIN_SPREAD': '2s'});
@@ -319,6 +389,10 @@ final class _Client {
   final List<Completer<Map<String, Object?>>> _waiting = [];
   final Completer<void> _done = Completer<void>();
   late final Map<String, Object?> established;
+
+  String get socketId =>
+      (jsonDecode(established['data']! as String) as Map)['socket_id']!
+          as String;
 
   /// Completes when the server closed the connection.
   Future<void> get done => _done.future.timeout(const Duration(seconds: 10));

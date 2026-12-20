@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/broadcasting.md`.
 const String pageIdBroadcasting =
-    r'''<!-- source: broadcasting.md sha256:55d83afa0008 -->
+    r'''<!-- source: broadcasting.md sha256:c1b0e8cef31a -->
 # Broadcasting
 
 Daravel berbicara dengan protokol Pusher, seperti Laravel Reverb, di port
@@ -264,6 +264,7 @@ client tetap di server yang dijangkau WebSocket-nya.
 | `REVERB_MAX_BUFFERED_BYTES` | `1048576` | Berapa banyak yang boleh menunggu dikirim ke satu client; lewat dari itu client ditutup dengan `4100` (over capacity) dan tersambung ulang setelah backoff |
 | `REVERB_APP_MAX_CHANNELS_PER_CONNECTION` | `100` | Jumlah channel yang boleh diikuti satu koneksi sekaligus (`0`: tanpa batas); lewat dari itu `pusher:error` `4300`, koneksi tetap terbuka |
 | `REVERB_APP_CLIENT_EVENTS_PER_SECOND` | `10` | Client event yang boleh dikirim satu koneksi per detik, seperti Pusher Channels (`0`: tanpa batas); lewat dari itu event dibuang dengan `pusher:error` `4301` |
+| `REVERB_APP_MAX_PRESENCE_MEMBERS` | `100` | Jumlah user yang boleh ada di satu presence channel, seperti Pusher Channels (`0`: tanpa batas; Reverb tidak membatasi); user baru lewat dari itu mendapat `pusher:error` `4300` "Presence channel is full", koneksinya tetap terbuka, dan koneksi lain dari member yang sudah ada tetap bisa bergabung. Dengan beberapa server, dua user yang bergabung bersamaan bisa sama-sama mendapat tempat terakhir |
 | `REVERB_APP_VALIDATE_CHANNEL_NAMES` | `true` | Nama channel mengikuti aturan Pusher: paling banyak 164 karakter dari `A-Z a-z 0-9 _ - = @ , . ;`; nama lain mendapat `pusher:error` `4300` |
 | `REVERB_APP_MAX_CONNECTIONS` | tidak ada | Jumlah koneksi yang boleh dibuka aplikasi di server ini, semua worker isolate dihitung (`max_connections` di Reverb); lewat dari itu `pusher:error` `4004` "Application is over connection quota" dan koneksi ditutup sebelum `connection_established` |
 | `REVERB_APP_RATE_LIMITING_ENABLED` | `false` | Membatasi laju pesan tiap koneksi, seperti `rate_limiting` di Reverb: setiap pesan dihitung, termasuk `pusher:ping`; lewat dari batas `pusher:error` `4301` |

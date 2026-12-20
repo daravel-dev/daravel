@@ -88,4 +88,32 @@ void main() {
     expect((await info(respawned))['subscription_count'], 1);
     expect(respawned.instance, 'host:1/daravel-worker-1');
   });
+
+  test('a presence channel holds at most max_members users (#152)', () async {
+    final worker = state('daravel-worker-1');
+    await worker.beat();
+    Future<Map<Object?, Object?>> joined(
+      String socket,
+      String user, {
+      int max = 2,
+    }) async =>
+        (await worker.call('join', {
+              'channel': 'presence-room',
+              'socket': socket,
+              'user_id': user,
+              'user_info': {'name': 'u$user'},
+              'max_members': max,
+            }))!
+            as Map;
+    expect((await joined('s1', '1'))['added'], isTrue);
+    expect((await joined('s2', '2'))['added'], isTrue);
+    final refused = await joined('s3', '3');
+    expect(refused['full'], isTrue);
+    expect((await info(worker))['user_count'], 2);
+    expect((await joined('s4', '1'))['full'], isNot(isTrue));
+    expect((await joined('s5', '5', max: 0))['added'], isTrue);
+    await worker.call('leave', {'channel': 'presence-room', 'socket': 's5'});
+    await worker.call('leave', {'channel': 'presence-room', 'socket': 's2'});
+    expect((await joined('s3', '3'))['added'], isTrue);
+  });
 }

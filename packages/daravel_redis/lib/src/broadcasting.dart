@@ -135,6 +135,15 @@ final class RedisChannelState implements ChannelState {
         final channel = args['channel']! as String;
         final userId = args['user_id'] as String?;
         final socket = args['socket']! as String;
+        final maxMembers = (args['max_members'] as num?)?.toInt() ?? 0;
+        if (userId != null && maxMembers > 0) {
+          // A new user past the limit is refused, nothing written. Not a
+          // lock: two servers may both give away the last place.
+          final users = _users(await _live(channel));
+          if (!users.containsKey(userId) && users.length >= maxMembers) {
+            return {'full': true, 'added': false, 'members': null};
+          }
+        }
         // A connection subscribing again replaces its entry (HSET), and is
         // not announced again, as in Reverb.
         final previous = await client.command([
