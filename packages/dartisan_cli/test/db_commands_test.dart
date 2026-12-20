@@ -40,6 +40,21 @@ void main() {
     expect(await describeTable(db, 'missing'), isNull);
   });
 
+  test('db:table names generated columns (#478)', () async {
+    await db.statement(
+      'CREATE TABLE "gen" ("a" TEXT, '
+      '"b" TEXT GENERATED ALWAYS AS (lower("a")) VIRTUAL, '
+      '"c" INTEGER GENERATED ALWAYS AS (length("a")) STORED)',
+    );
+    final rows = (await describeTable(db, 'gen'))!;
+    expect(rows.map((r) => r[4]), [
+      'Key',
+      '',
+      'virtual generated',
+      'stored generated',
+    ]);
+  });
+
   test('tinker wraps the expression in a booted application scope', () {
     final script = renderTinkerScript([
       'package:blog/app/models/user.dart',
