@@ -1,0 +1,11 @@
+### Added
+
+- A guest that the `auth` middleware refuses is sent to the login page when the request does not expect JSON, as Laravel's `Handler::unauthenticated` does: to the route named `login`, or where `withMiddleware((m) => m.redirectGuestsTo('/login'))` says (a path, or a `String? Function(Request)` whose `null` keeps the `401`). A request that expects JSON keeps the `401` `{"message":"Unauthenticated."}`; an htmx request gets that `401` with an `HX-Redirect` header, so the whole page goes to the login page instead of the form being swapped into a fragment. An `AuthenticationException` thrown elsewhere is rendered the same way, to its own `redirectTo` first. `guestRedirectFor(request)` gives the target (#476).
+- `daravel_session`: the session keeps the URL a guest was going to (`session.intendedUrl`, Laravel's `url.intended`, so a Laravel application sharing the session reads it): the page asked for, with its query string; the page htmx is on (`HX-Current-URL`); for a POST, the page it came from. A URL of another site is never kept. `request.redirectIntended(fallback: '/dashboard')` is Laravel's `redirect()->intended()` for the login route (#476).
+- `HttpException.render(request)`: an HTTP exception can make its own response, as a Laravel exception with a `render` method does; the default renderer asks it after the renderers of `ExceptionHandler.render` (#476).
+
+### Upgrade notes
+
+- Breaking: in an application with a route named `login`, a request to a route behind `auth` that does not expect JSON (no `Accept: application/json`, not an XHR) without a user gets a `302` to that route instead of the `401` JSON. API clients that send `Accept: application/json` are unchanged. To keep the `401` for every request, call `withMiddleware((m) => m.redirectGuestsTo((request) => null))` (#476).
+- Breaking: `HttpException` has a new method, `Response? render(Request request)`. A subclass of yours with a member named `render` must rename it, or override this one (#476).
+- `guestRedirectFor` is a new public name of `package:daravel/daravel.dart`, and `rememberIntendedUrl` of `package:daravel_session/daravel_session.dart`: a file that imports one of them and another library with that name has to hide one of the two (#476).

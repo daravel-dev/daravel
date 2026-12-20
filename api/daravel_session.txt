@@ -83,6 +83,7 @@ lib daravel_session.dart VerifyCsrfTokenMiddleware
 lib daravel_session.dart defaultDontFlash
 lib daravel_session.dart flashableInput
 lib daravel_session.dart redirectInvalidRequest
+lib daravel_session.dart rememberIntendedUrl
 member ArraySessionHandler.destroy method -> Future<void>
 member ArraySessionHandler.destroy(0) required String
 member ArraySessionHandler.gc method -> Future<void>
@@ -153,6 +154,9 @@ member FileSessionHandler.write method -> Future<void>
 member FileSessionHandler.write(0) required String
 member FileSessionHandler.write(1) required String
 member FileSessionHandler.write(request:) optional Request?
+member RequestSession.redirectIntended method -> Response
+member RequestSession.redirectIntended(fallback:) optional String = '/'
+member RequestSession.redirectIntended(status:) optional int = 302
 member RequestSession.session getter -> Session
 member RequestSession.sessionAttribute field static const String
 member RequestSession.sessionOrNull getter -> Session?
@@ -187,6 +191,8 @@ member Session.idLength field static const int
 member Session.increment method -> int
 member Session.increment(0) required String
 member Session.increment(1) optional int = 1
+member Session.intendedUrl getter -> String?
+member Session.intendedUrl= setter String?
 member Session.invalidate method -> Future<void>
 member Session.isStarted getter -> bool
 member Session.isValidId static method -> bool
@@ -313,6 +319,9 @@ top flashableInput(0) required Map<String, Object?>
 top redirectInvalidRequest function -> Future<Response?>
 top redirectInvalidRequest(0) required ValidationException
 top redirectInvalidRequest(1) required Request
+top rememberIntendedUrl function -> Future<Response?>
+top rememberIntendedUrl(0) required AuthenticationException
+top rememberIntendedUrl(1) required Request
 type ArraySessionHandler final class implements SessionHandler
 type CacheSessionHandler final class implements SessionHandler
 type CookieValuePrefix abstract final class
