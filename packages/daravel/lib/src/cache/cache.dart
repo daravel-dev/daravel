@@ -223,9 +223,20 @@ final class Lock {
   /// expired or that another owner took is never extended: false says the
   /// work it guards is no longer protected.
   ///
-  /// A store that does not implement [LockRefreshingCacheStore] (one of
+  /// A time of zero or less is an [ArgumentError], and the lock stays as
+  /// it was: a refresh never frees a lock (that is [release]), whereas
+  /// [acquire] with such a [ttl] takes a lock that is free at once. A
+  /// store that does not implement [LockRefreshingCacheStore] (one of
   /// another package) throws an [UnsupportedError].
   Future<bool> refresh([Duration? ttl]) async {
+    final time = ttl ?? this.ttl;
+    if (time <= Duration.zero) {
+      throw ArgumentError.value(
+        time,
+        'ttl',
+        'A lock is refreshed for a time longer than zero.',
+      );
+    }
     final store = _store;
     if (store is! LockRefreshingCacheStore) {
       throw UnsupportedError(
@@ -233,7 +244,7 @@ final class Lock {
         'not implement LockRefreshingCacheStore.',
       );
     }
-    return store.refreshLock(name, owner, ttl ?? this.ttl);
+    return store.refreshLock(name, owner, time);
   }
 
   /// Releases the lock whoever holds it.

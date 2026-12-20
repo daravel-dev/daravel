@@ -1,4 +1,4 @@
-<!-- source: background.md sha256:9085c80594cf -->
+<!-- source: background.md sha256:87b3e4311c2e -->
 # Cache, event, queue, dan penjadwalan
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#cache-events-queue -->
@@ -85,7 +85,11 @@ baris milik owner ini yang belum kedaluwarsa; `process`: di coordinator;
 `refresh` menjawab `false`, dan tidak memperpanjang apa pun, ketika lock
 sudah kedaluwarsa, sudah dilepas, atau dipegang owner lain. Akhir yang
 baru ditetapkan, bukan ditambahkan: durasi yang lebih pendek mengakhiri
-lock lebih cepat. Lock Laravel tidak punya pemanggilan seperti ini. Store
+lock lebih cepat. Durasi nol atau kurang menghasilkan `ArgumentError` dan
+membiarkan lock seperti semula, karena refresh tidak pernah membebaskan
+lock (itu tugas `release`); `acquire` dengan `ttl` seperti itu tidak
+ditolak, tetapi mengambil lock yang langsung bebas (1 ms di Redis). Lock
+Laravel tidak punya pemanggilan seperti ini. Store
 dari package lain mendapatkannya dengan mengimplementasikan
 `LockRefreshingCacheStore`; tanpanya, `refresh` melempar
 `UnsupportedError`.

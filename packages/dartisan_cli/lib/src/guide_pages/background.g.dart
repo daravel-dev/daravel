@@ -83,7 +83,10 @@ owner that has not expired; `process`: in the coordinator; `file`: under
 the lock file's mutex, both layers), so `refresh` answers `false`, and
 extends nothing, when the lock expired, was released, or another owner
 holds it. The new end is set, not added: a shorter time ends the lock
-sooner. Laravel's locks have no such call. A store of another package
+sooner. A time of zero or less is an `ArgumentError` and leaves the lock
+as it was, since a refresh never frees a lock (`release` does); `acquire`
+with such a `ttl` is not refused, but takes a lock that is free at once
+(1 ms on Redis). Laravel's locks have no such call. A store of another package
 gets it by implementing `LockRefreshingCacheStore`; without it, `refresh`
 throws an `UnsupportedError`.
 

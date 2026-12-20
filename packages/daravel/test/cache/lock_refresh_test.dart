@@ -232,9 +232,11 @@ void main() {
       expect(await store.acquireLock('job', 'a', ten), isTrue);
       await isolates.forceReleaseLock('job');
       expect(await isolates.acquireLock('job', 'b', ten), isTrue);
+      Clock.travel(const Duration(seconds: 5));
       expect(await store.refreshLock('job', 'a', ten), isFalse);
-      Clock.travel(const Duration(seconds: 11));
-      // The lock file kept its end: free now.
+      // 11 s after the acquire: the lock file kept its end and is free. A
+      // file extended by the refresh above would still report `a`.
+      Clock.travel(const Duration(seconds: 6));
       expect(await store.lockOwner('job'), isNull);
     });
   });
@@ -288,6 +290,39 @@ void main() {
       const LockMessage('releaseLock', 'job', owner: 'a').expiresWithCall,
       isFalse,
     );
+  });
+
+  test('Lock.refresh to a time of zero or less is an ArgumentError, and '
+      'the lock stays as it was', () async {
+    final store = MemoryStore();
+    final lock = Lock(store, 'job', owner: 'a');
+    expect(await lock.acquire(), isTrue);
+    for (final ttl in [Duration.zero, const Duration(milliseconds: -1)]) {
+      await expectLater(
+        lock.refresh(ttl),
+        throwsA(
+          isA<ArgumentError>()
+              .having((e) => e.name, 'name', 'ttl')
+              .having(
+                (e) => e.message,
+                'message',
+                'A lock is refreshed for a time longer than zero.',
+              ),
+        ),
+      );
+    }
+    // A lock whose own time is zero, refreshed without one.
+    await expectLater(
+      Lock(store, 'job', owner: 'a', ttl: Duration.zero).refresh(),
+      throwsA(isA<ArgumentError>()),
+    );
+    expect(await store.lockOwner('job'), 'a');
+    // Before the store is asked: one that cannot refresh says so second.
+    await expectLater(
+      Lock(_OldStore(), 'job').refresh(Duration.zero),
+      throwsA(isA<ArgumentError>()),
+    );
+    expect(await lock.refresh(const Duration(milliseconds: 1)), isTrue);
   });
 
   test('Lock.refresh on a store that cannot refresh is an '
