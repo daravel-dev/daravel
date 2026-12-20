@@ -809,6 +809,9 @@ final class MySqlDriver
 
   my.MySQLConnectionPool? _pool;
 
+  /// The pool [connect] is opening, which [close] closes.
+  my.MySQLConnectionPool? _opening;
+
   /// [SqlDialect.mariadb] for a `mariadb` connection, for what MariaDB adds.
   @override
   final SqlDialect dialect;
@@ -905,6 +908,7 @@ final class MySqlDriver
       onConnectionOpen: _configure,
       autoPreparedStatementCacheCapacity: statementCacheSize,
     );
+    _opening = pool;
     try {
       // Fail fast on bad credentials or hosts instead of at the first query.
       // Bounded: mysql_dart 3 opened its socket without a timeout; 4 bounds
@@ -914,6 +918,8 @@ final class MySqlDriver
     } catch (_) {
       await pool.close();
       rethrow;
+    } finally {
+      if (identical(_opening, pool)) _opening = null;
     }
     _pool = pool;
     await _reportSessionOffset(pool);
@@ -985,6 +991,11 @@ final class MySqlDriver
 
   @override
   Future<void> close() async {
+    // Ends a connect() under way, even in a TLS handshake the server never
+    // answers: it fails with the pool's `Connection closed`.
+    final opening = _opening;
+    _opening = null;
+    await opening?.close();
     final pool = _pool;
     _pool = null;
     if (pool == null) {

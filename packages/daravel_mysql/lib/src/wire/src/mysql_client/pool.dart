@@ -96,6 +96,13 @@ class MySQLConnectionPool {
   final Queue<Completer<_PooledConnection>> _waiters = Queue();
   int _pendingConnections = 0;
 
+  /// The connections whose connect() is under way, for [close] to end.
+  final Set<MySQLConnection> _connecting = {};
+
+  /// How many times [close] was called: a connection opened by an attempt
+  /// that began before a close is closed when it comes.
+  int _closes = 0;
+
   /// Creates new pool
   ///
   /// Almost all parameters are identical to [MySQLConnection.createConnection]
@@ -177,7 +184,17 @@ class MySQLConnectionPool {
   }
 
   /// Closes all connections in this pool and frees resources
+  ///
+  /// It also ends the connections being opened, even in a TLS handshake
+  /// the server never answers: what waits for them fails with
+  /// `Connection closed`. The pool can open connections again afterwards.
   Future<void> close() async {
+    _closes++;
+    for (final connection in _connecting.toList()) {
+      try {
+        await connection.close();
+      } catch (_) {}
+    }
     for (final pooled in _allConnections.toList()) {
       try {
         await pooled.connection.close();
@@ -275,6 +292,7 @@ class MySQLConnectionPool {
   Future<_PooledConnection> _createAndTrackConnection() async {
     _pendingConnections++;
     var created = false;
+    final closes = _closes;
     try {
       final conn = await MySQLConnection.createConnection(
         host: host,
@@ -294,7 +312,17 @@ class MySQLConnectionPool {
         zeroDateBehavior: zeroDateBehavior,
       );
 
-      await conn.connect(timeoutMs: timeoutMs);
+      if (closes != _closes) {
+        // The pool was closed during the TCP connect.
+        await conn.close();
+        throw MySQLClientException('Connection closed');
+      }
+      _connecting.add(conn);
+      try {
+        await conn.connect(timeoutMs: timeoutMs);
+      } finally {
+        _connecting.remove(conn);
+      }
       if (timeZone != null) {
         await conn.execute('SET time_zone = :tz', {'tz': timeZone});
       }

@@ -2352,6 +2352,10 @@ class MySQLConnection {
 
   /// Close this connection gracefully
   ///
+  /// Before [connect] has finished, closes the socket: a [connect] under
+  /// way, even in a TLS handshake the server never answers, fails with
+  /// `Connection closed`.
+  ///
   /// This is an error to use this connection after connection has been closed
   Future<void> close() async {
     final packet = MySQLPacket(
@@ -2362,6 +2366,15 @@ class MySQLConnection {
 
     if (_state == _MySQLConnectionState.closed) {
       // Already closed by the driver (cancelled stream, broken connection).
+      return;
+    }
+
+    if (_state == _MySQLConnectionState.fresh ||
+        _state == _MySQLConnectionState.waitInitialHandshake ||
+        _state == _MySQLConnectionState.initialHandshakeResponseSend) {
+      // Not connected yet: nothing to send QUIT on. During the TLS upgrade
+      // _socket is the plain adapter, whose destroy() ends the handshake.
+      _forceClose();
       return;
     }
 
