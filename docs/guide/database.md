@@ -1131,6 +1131,21 @@ as an invalid column is. An update keeps the other keys and the JSON type of the
 value, also on a `NULL` column. A nested path needs its parent on PostgreSQL and
 MySQL, as in Laravel; SQLite creates it.
 
+## Binary columns
+
+A binary column holds bytes and reads as a `Uint8List`, as Laravel's PDO returns
+it: `binary()` (`BLOB`, `BYTEA`), and on MySQL and MariaDB also `BINARY(n)` and
+`VARBINARY(n)`, such as a UUID kept in 16 bytes. Bind bytes as a `Uint8List`:
+
+```dart
+final row = await DB.table('devices').where('uuid', uuidBytes).first();
+final bytes = row!['uuid']! as Uint8List;
+```
+
+Expressions in MySQL's binary character set read as bytes too
+(`UUID_TO_BIN()`, `UNHEX()`, `CAST(... AS BINARY)`); select text instead with
+`BIN_TO_UUID(uuid)`, `HEX(uuid)` or `CAST(col AS CHAR)`.
+
 ## Tables without a sequence
 
 Older schemas often have no auto-increment, and Laravel code writes `MAX(id) + 1`.
