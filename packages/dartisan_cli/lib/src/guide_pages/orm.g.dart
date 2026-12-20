@@ -561,6 +561,29 @@ listed types, where Laravel reads the distinct types from the table.
   its name, in any case except on PostgreSQL, with the model's table or as
   a JSON path into it), throws; other SQL that reaches it, such as
   SQLite's `rowid`, is not seen.
+- A global scope limits which rows a bulk write of a model query touches
+  (`update`, `increment`, `decrement`, `delete`, `forceDelete`, `restore`),
+  not what it writes, and a bulk write fires no model events, as in
+  Laravel: `Post.query().where('id', id).update({'tenant_id': other})`
+  would move a row the tenant sees to another tenant. `bulkWriteGuards:`
+  on the definition see each bulk write first (`write.kind`, the read-only
+  `write.values` with the `updated_at` the model adds, `write.query`) and
+  refuse it by throwing, in which case nothing is written:
+
+  ```dart
+  bulkWriteGuards: [
+    (write) {
+      if (write.writes('tenant_id')) {
+        throw StateError('tenant_id cannot be changed in bulk');
+      }
+    },
+  ],
+  ```
+
+  `withoutGlobalScopes()` does not turn them off. Writes of a model
+  instance (`save`, `update`, `model.increment`) are for observers, and
+  `DB.table(...)` is not a model query: neither runs the guards. Laravel
+  has no equivalent.
 
 ## Laravel equivalents
 

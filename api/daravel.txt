@@ -244,6 +244,10 @@ ctor BroadcastShed.new(reason:) required String
 ctor Broadcaster.new generative
 ctor Broadcaster.new(0) required CoordinatorChannel
 ctor BrowsableQueueDriver.new generative
+ctor BulkWrite.new generative
+ctor BulkWrite.new(0) required BulkWriteKind
+ctor BulkWrite.new(1) required Map<String, Object?>
+ctor BulkWrite.new(2) required ModelQuery<T>
 ctor BytesBody.new const generative
 ctor BytesBody.new(0) required List<int>
 ctor BytesPayload.new const generative
@@ -1372,6 +1376,7 @@ ctor ModelDefinition.new generative
 ctor ModelDefinition.new(accessors:) optional Map<String, Object? Function(T)> = const {}
 ctor ModelDefinition.new(appends:) optional List<String> = const <String>[]
 ctor ModelDefinition.new(attributes:) optional Map<String, Object?> = const <String, Object?>{}
+ctor ModelDefinition.new(bulkWriteGuards:) optional List<FutureOr<void> Function(BulkWrite<T>)> = const []
 ctor ModelDefinition.new(casts:) optional Map<String, Cast> = const <String, Cast>{}
 ctor ModelDefinition.new(connection:) optional String?
 ctor ModelDefinition.new(createdAt:) optional String = 'created_at'
@@ -2695,6 +2700,9 @@ lib daravel.dart Broadcaster
 lib daravel.dart BrowsableQueueDriver
 lib daravel.dart BulkCoordinatorCalls
 lib daravel.dart BulkOverflow
+lib daravel.dart BulkWrite
+lib daravel.dart BulkWriteGuard
+lib daravel.dart BulkWriteKind
 lib daravel.dart BytesBody
 lib daravel.dart BytesPayload
 lib daravel.dart Cache
@@ -3546,6 +3554,9 @@ lib database.dart BelongsToMany
 lib database.dart BetweenWhere
 lib database.dart Blueprint
 lib database.dart BoolCast
+lib database.dart BulkWrite
+lib database.dart BulkWriteGuard
+lib database.dart BulkWriteKind
 lib database.dart Cast
 lib database.dart ColumnDefinition
 lib database.dart ColumnGeneration
@@ -5194,6 +5205,17 @@ member BulkCoordinatorCalls.callBulk(overflow:) optional BulkOverflow = BulkOver
 member BulkCoordinatorCalls.callBulk(timeout:) optional Duration = const Duration(seconds: 1)
 member BulkOverflow.dropOldest value
 member BulkOverflow.refuse value
+member BulkWrite.kind field final BulkWriteKind
+member BulkWrite.query field final ModelQuery<T>
+member BulkWrite.values field final Map<String, Object?>
+member BulkWrite.writes method -> bool
+member BulkWrite.writes(0) required String
+member BulkWriteKind.decrement value
+member BulkWriteKind.delete value
+member BulkWriteKind.forceDelete value
+member BulkWriteKind.increment value
+member BulkWriteKind.restore value
+member BulkWriteKind.update value
 member BytesBody.bytes field final List<int>
 member BytesPayload.bytes field final Uint8List
 member BytesPayload.toWire method -> Object
@@ -9359,6 +9381,7 @@ member ModelColumn.notInValues(0) required Iterable<V>
 member ModelDefinition.accessors field final Map<String, Object? Function(Model)>
 member ModelDefinition.appends field final List<String>
 member ModelDefinition.attributes field final Map<String, Object?>
+member ModelDefinition.bulkWriteGuards field final List<FutureOr<void> Function(BulkWrite<Model>)>
 member ModelDefinition.casts field final Map<String, Cast>
 member ModelDefinition.connection field final String?
 member ModelDefinition.createdAt field final String
@@ -15778,6 +15801,9 @@ type Broadcaster final class
 type BrowsableQueueDriver abstract interface class implements QueueDriver
 type BulkCoordinatorCalls extension on CoordinatorChannel
 type BulkOverflow enum
+type BulkWrite <T extends Model> final class
+type BulkWriteGuard <T extends Model> typedef FutureOr<void> Function(BulkWrite<T>)
+type BulkWriteKind enum
 type BytesBody final class extends ResponseBody
 type BytesPayload final class extends IsolatePayload
 type Cache abstract final class

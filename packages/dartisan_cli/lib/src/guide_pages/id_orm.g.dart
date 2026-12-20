@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/orm.md`.
-const String pageIdOrm = r'''<!-- source: orm.md sha256:d3ff17ba1166 -->
+const String pageIdOrm = r'''<!-- source: orm.md sha256:671fb4d08e07 -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -588,6 +588,31 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   (dengan namanya, huruf besar atau kecil kecuali di PostgreSQL, dengan
   nama tabel model, atau sebagai path JSON ke dalamnya), melempar error;
   SQL lain yang mencapainya, seperti `rowid` di SQLite, tidak terlihat.
+- Global scope membatasi baris mana yang disentuh penulisan massal dari
+  query model (`update`, `increment`, `decrement`, `delete`,
+  `forceDelete`, `restore`), bukan apa yang ditulisnya, dan penulisan
+  massal tidak memicu event model, sama seperti Laravel:
+  `Post.query().where('id', id).update({'tenant_id': other})` akan
+  memindahkan baris yang terlihat oleh tenant ke tenant lain.
+  `bulkWriteGuards:` pada definisi melihat setiap penulisan massal lebih
+  dulu (`write.kind`, `write.values` yang hanya-baca beserta `updated_at`
+  yang ditambahkan model, `write.query`) dan menolaknya dengan melempar
+  error, sehingga tidak ada yang ditulis:
+
+  ```dart
+  bulkWriteGuards: [
+    (write) {
+      if (write.writes('tenant_id')) {
+        throw StateError('tenant_id cannot be changed in bulk');
+      }
+    },
+  ],
+  ```
+
+  `withoutGlobalScopes()` tidak mematikannya. Penulisan instance model
+  (`save`, `update`, `model.increment`) adalah urusan observer, dan
+  `DB.table(...)` bukan query model: keduanya tidak menjalankan guard.
+  Laravel tidak punya padanannya.
 
 ## Padanan Laravel
 
