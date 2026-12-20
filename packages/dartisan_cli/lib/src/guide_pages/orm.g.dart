@@ -286,13 +286,16 @@ the model receives, computed once. A bare column name is read from the
 related table: order by a pivot or intermediate column by its qualified
 name (`role_user.created_at`). An order the selection does not hold (a
 column left out of it, `orderByRaw`) is selected too, under a name starting
-with `__daravel_`, and dropped from the rows. Daravel reserves that prefix:
-a constraint with a limit that selects such a name is refused.
+with `__daravel_`, and dropped from the rows. A raw order may name an alias
+on its own (`orderByRaw('score DESC')`), as PostgreSQL allows; one that uses
+an alias inside an expression (`score * 2`) is refused, since the alias
+cannot be read where the expression is selected. Daravel reserves that
+prefix: a constraint with a limit that selects such a name is refused.
 
 A `DISTINCT` constraint is made distinct first, so it orders only by what
 it selects, by column or by alias (`role_user.created_at` reads the
-`pivot_created_at` it selects); any other order, raw ones included, is
-refused. It breaks ties by the primary key only when it selects the key,
+`pivot_created_at` it selects); any other order, such as a raw
+expression, is refused. It breaks ties by the primary key only when it selects the key,
 under any alias: without it, tied rows of a parent come in no set order.
 The columns the relation matches its rows on (the parent key, the pivot and
 intermediate keys) are selected again after the related model's global

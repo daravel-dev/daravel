@@ -1,3 +1,4 @@
+import '../query_executor.dart';
 import 'query_ast.dart';
 
 /// The limit and offset of an eager-load batch query, applied to each
@@ -65,10 +66,11 @@ final class GroupLimit {
 /// selects every column of, and the name in the rows of each column it
 /// lists. A raw entry is read as a comma-separated list; an expression
 /// that is neither a column nor aliased has a name only the database knows
-/// and is left out.
+/// and is left out. On PostgreSQL ([dialect]) the unquoted names of a raw
+/// entry are read in lower case, as it folds them.
 final class Projection {
   /// Reads [columns], a select list on [table] (empty: every column).
-  Projection(List<Object> columns, this.table) {
+  Projection(List<Object> columns, this.table, {this.dialect}) {
     if (columns.isEmpty) {
       wildcards.add(table);
       return;
@@ -77,13 +79,52 @@ final class Projection {
       switch (column) {
         case SubSelect(:final alias):
           outputs.add(alias);
+          aliases.add(alias);
         case RawExpression(:final sql):
-          parts(sql).forEach(_entry);
+          for (final part in parts(sql, backslashEscapes: _backslashes)) {
+            _entry(folded(part));
+          }
         case String():
           _entry(column);
       }
     }
   }
+
+  /// The database the select list is written for, when known.
+  final SqlDialect? dialect;
+
+  bool get _backslashes =>
+      dialect == SqlDialect.mysql || dialect == SqlDialect.mariadb;
+
+  /// [sql] as the database reads its unquoted names: in lower case on
+  /// PostgreSQL.
+  String folded(String sql) {
+    if (dialect != SqlDialect.postgres) {
+      return sql;
+    }
+    final buffer = StringBuffer();
+    String? quote;
+    for (var i = 0; i < sql.length; i++) {
+      final char = sql[i];
+      if (quote != null) {
+        if (char == quote) {
+          quote = null;
+        }
+        buffer.write(char);
+      } else if (char == "'" || char == '"') {
+        quote = char;
+        buffer.write(char);
+      } else {
+        buffer.write(char.toLowerCase());
+      }
+    }
+    return '$buffer';
+  }
+
+  /// The names of the listed entries that are aliases of an expression or
+  /// of a column of another name (`points * 2 AS score`, a `withCount`
+  /// column), which the database reads in an `ORDER BY` only on their own.
+  final Set<String> aliases = {};
 
   /// The query's table, which a bare name reads from.
   final String table;
@@ -144,8 +185,12 @@ final class Projection {
           _ => null,
         };
     if (aliased != null) {
+      final name = aliased[2]!;
       final source = _reference.firstMatch(aliased[1]!.trim());
-      _output(aliased[2]!, source == null ? null : _qualified(source));
+      _output(name, source == null ? null : _qualified(source));
+      if (source == null || (source[2] ?? source[1]) != name) {
+        aliases.add(name);
+      }
     }
   }
 
@@ -196,8 +241,10 @@ final class Projection {
             !sources.entries.any((e) => e.value == name && e.key != source));
   }
 
-  /// [sql] split at its commas outside parentheses and quotes.
-  static List<String> parts(String sql) {
+  /// [sql] split at its commas outside parentheses, quotes and comments
+  /// (`/* */`, `--`); with [backslashEscapes] (MySQL) a backslash escapes
+  /// the character after it in a quoted string.
+  static List<String> parts(String sql, {bool backslashEscapes = false}) {
     final parts = <String>[];
     var depth = 0;
     var start = 0;
@@ -205,11 +252,19 @@ final class Projection {
     for (var i = 0; i < sql.length; i++) {
       final char = sql[i];
       if (quote != null) {
-        if (char == quote) {
+        if (backslashEscapes && char == r'\' && quote != '`') {
+          i++;
+        } else if (char == quote) {
           quote = null;
         }
       } else if (char == "'" || char == '"' || char == '`') {
         quote = char;
+      } else if (char == '/' && sql.startsWith('/*', i)) {
+        final end = sql.indexOf('*/', i + 2);
+        i = end < 0 ? sql.length : end + 1;
+      } else if (char == '-' && sql.startsWith('--', i)) {
+        final end = sql.indexOf('\n', i);
+        i = end < 0 ? sql.length : end;
       } else if (char == '(') {
         depth++;
       } else if (char == ')') {
@@ -220,5 +275,33 @@ final class Projection {
       }
     }
     return parts..add(sql.substring(start));
+  }
+
+  /// The names [sql] uses on their own (not after a `.`), outside strings:
+  /// an alias among them is read where a column of that name would be.
+  static Set<String> namesIn(String sql) {
+    final names = <String>{};
+    final name = RegExp(r'[A-Za-z_]\w*');
+    for (var i = 0; i < sql.length; i++) {
+      final char = sql[i];
+      if (char == "'") {
+        final end = sql.indexOf("'", i + 1);
+        i = end < 0 ? sql.length : end;
+      } else if (char == '"' || char == '`') {
+        final end = sql.indexOf(char, i + 1);
+        if (end < 0) {
+          break;
+        }
+        if (i == 0 || sql[i - 1] != '.') {
+          names.add(sql.substring(i + 1, end));
+        }
+        i = end;
+      } else if (name.matchAsPrefix(sql, i) case final match?
+          when i == 0 || !RegExp(r'[\w.]').hasMatch(sql[i - 1])) {
+        names.add(match[0]!);
+        i = match.end - 1;
+      }
+    }
+    return names;
   }
 }

@@ -73,6 +73,17 @@ final class QueryBuilder {
   /// The underlying AST (read-only use; mutate through the builder).
   QueryAst get ast => _ast;
 
+  /// The dialect of the connection the query runs on, read from its
+  /// configuration; null for a driver Daravel does not name.
+  @internal
+  SqlDialect? get dialect {
+    try {
+      return _db.dialectOf(_connection);
+    } on UnsupportedError {
+      return null;
+    }
+  }
+
   /// Independent copy of this builder.
   QueryBuilder clone() =>
       QueryBuilder(_db, _ast.table, connection: _connection, ast: _ast.clone());

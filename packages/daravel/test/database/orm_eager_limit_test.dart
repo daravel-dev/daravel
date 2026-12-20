@@ -695,6 +695,43 @@ void eagerLimitTests(DatabaseOpener open) {
       );
     });
 
+    test('a raw order naming an alias of the selection ranks by it', () async {
+      final loaded = await posts({
+        'comments': (q) => q
+            .select(['gl_comments.*'])
+            .selectRaw('points * 2 AS score')
+            .orderByRaw('score DESC')
+            .limit(2),
+      });
+      for (final (i, post) in loaded.indexed) {
+        final p = i + 1;
+        // 10 twice: ties ascending after a raw order.
+        expect(bodies(post, 'comments'), ['p${p}c2', 'p${p}c3']);
+      }
+    });
+
+    test(
+      'a raw order using an alias inside an expression is refused',
+      () async {
+        await expectLater(
+          posts({
+            'comments': (q) => q
+                .select(['gl_comments.*'])
+                .selectRaw('points * 2 AS score')
+                .orderByRaw('score * 2 DESC')
+                .limit(2),
+          }),
+          throwsA(
+            isA<UnsupportedError>().having(
+              (e) => e.message,
+              'message',
+              allOf(contains('score'), contains('alias')),
+            ),
+          ),
+        );
+      },
+    );
+
     test('a raw wildcard is not selected twice with the parent key', () async {
       final (loaded, queries) = await db.captureQueries(
         () => posts({
@@ -1658,6 +1695,52 @@ void groupLimitGrammarTests() {
       expect(read(['users.id', 'comments.id']).holds('id'), isTrue);
     });
 
+    test('commas inside comments and escaped quotes do not split', () {
+      expect(
+        Projection.parts(
+          "a /* x, y */, b -- c, d\n, 'it''s, e', 'f\\', g'",
+          backslashEscapes: true,
+        ),
+        hasLength(4),
+      );
+      // PostgreSQL: a backslash is a character of the string.
+      expect(Projection.parts(r"'C:\', x"), hasLength(2));
+    });
+
+    test('aliases: of an expression or of a column of another name', () {
+      final projection = read([
+        'comments.points AS points',
+        'users.name AS author',
+        SubSelect(QueryAst('votes'), 'votes_count'),
+        const RawExpression('points * 2 score, body AS body'),
+      ]);
+      expect(projection.aliases, {'author', 'votes_count', 'score'});
+    });
+
+    test('the names a raw expression uses on its own', () {
+      expect(
+        Projection.namesIn(
+          "t.score + \"Alias\" - 'lit, x' + x2 * `b`.c + t.\"Q\"",
+        ),
+        {'t', 'Alias', 'x2', 'b'},
+      );
+    });
+
+    test('PostgreSQL folds an unquoted raw name to lower case', () {
+      final projection = Projection(
+        [const RawExpression('points * 2 AS Score, "Mixed" , Body')],
+        'comments',
+        dialect: SqlDialect.postgres,
+      );
+      expect(projection.outputs, {'score', 'Mixed', 'body'});
+      expect(
+        Projection([
+          const RawExpression('points * 2 AS Score'),
+        ], 'comments').outputs,
+        {'Score'},
+      );
+    });
+
     test('nothing listed, `*`, raw or not: every column of the table', () {
       for (final columns in [
         <Object>[],
@@ -1816,6 +1899,22 @@ void windowFunctionRefusalTests() {
     final sql = fake.queries.single;
     expect(sql, contains(r'points * $1 AS weight'));
     expect(sql, isNot(contains(r'points * $2')));
+  });
+
+  test('PostgreSQL: a raw order naming an alias ranks by the alias, not '
+      'a copy of it in the same select list', () async {
+    final (db, fake) = server('pgsql', '16.4');
+    await eagerLoad(
+      db,
+      (q) => q
+          .select(['gl_comments.*'])
+          .selectRaw('points * 2 AS Score')
+          .orderByRaw('SCORE DESC')
+          .limit(2),
+    );
+    final sql = fake.queries.single;
+    expect(sql, isNot(contains('__daravel_order_')));
+    expect(sql, contains('ORDER BY "__daravel_group_source"."score" DESC'));
   });
 
   test('a failed version read is not kept', () async {

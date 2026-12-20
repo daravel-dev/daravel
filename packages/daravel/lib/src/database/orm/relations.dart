@@ -80,7 +80,7 @@ abstract class Relation<R extends Model> {
     if (selected.isEmpty) {
       return;
     }
-    final projection = Projection(selected, table);
+    final projection = Projection(selected, table, dialect: query.dialect);
     final missing = [
       for (final column in columns)
         if (column is String
@@ -124,10 +124,16 @@ abstract class Relation<R extends Model> {
     if (selected.isEmpty) {
       selected.add('$table.*');
     }
-    final selects = Projection(selected, table).outputs;
+    final dialect = query.dialect;
+    final selects = Projection(selected, table, dialect: dialect).outputs;
     final missing = [
       for (final alias in aliases)
-        if (!Projection([alias], table).outputs.every(selects.contains)) alias,
+        if (!Projection(
+          [alias],
+          table,
+          dialect: dialect,
+        ).outputs.every(selects.contains))
+          alias,
     ];
     if (missing.isNotEmpty) {
       query.addSelect(missing);

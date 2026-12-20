@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/orm.md`.
-const String pageIdOrm = r'''<!-- source: orm.md sha256:394a79403d72 -->
+const String pageIdOrm = r'''<!-- source: orm.md sha256:47a86966054f -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -295,13 +295,16 @@ yang diterima model, yang dihitung sekali. Nama kolom tanpa tabel dibaca
 dari tabel relasinya: urutkan menurut kolom pivot atau tabel perantara
 dengan nama lengkapnya (`role_user.created_at`). Urutan yang tidak ada di
 kolom yang dipilih (kolom yang tidak dipilih, `orderByRaw`) ikut dipilih
-dengan nama berawalan `__daravel_`, lalu dibuang dari baris. Daravel
-mencadangkan awalan itu: constraint dengan limit yang memilih nama seperti
-itu ditolak.
+dengan nama berawalan `__daravel_`, lalu dibuang dari baris. Urutan raw
+boleh menyebut alias secara tunggal (`orderByRaw('score DESC')`), seperti
+yang diizinkan PostgreSQL; urutan raw yang memakai alias di dalam ekspresi
+(`score * 2`) ditolak, karena alias itu tidak bisa dibaca di tempat
+ekspresinya dipilih. Daravel mencadangkan awalan itu: constraint dengan
+limit yang memilih nama seperti itu ditolak.
 
 Constraint `DISTINCT` dibuat distinct lebih dulu, jadi hanya bisa diurutkan
 menurut apa yang dipilihnya, menurut kolom atau alias (`role_user.created_at`
-membaca `pivot_created_at` yang dipilihnya); urutan lain, termasuk urutan
+membaca `pivot_created_at` yang dipilihnya); urutan lain, seperti ekspresi
 raw, ditolak. Baris yang seri hanya diurutkan menurut primary key bila
 constraint itu memilih key tersebut, dengan alias apa pun: tanpa key itu,
 baris seri dari satu parent tidak punya urutan tetap. Kolom yang dipakai

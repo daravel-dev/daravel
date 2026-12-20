@@ -327,8 +327,9 @@ abstract class QueryGrammar {
   /// [query] with the bounds of [group] for each parent: its rows, as
   /// written, numbered per parent by the names they have, those of each
   /// parent numbered past the group's offset and up to its offset + limit
-  /// kept, in the order of their number (Laravel's `compileGroupLimit`);
-  /// the query's own limit and offset, when it has any, bound the whole.
+  /// kept, in the order of their number (Laravel's `compileGroupLimit`).
+  /// The query's own limit and offset are the group's (`getPerParent`
+  /// moves them there), so it has none of its own left.
   ///
   /// Numbered over the rows rather than beside the selection: a window
   /// cannot read the select list's aliases, and writing an alias's
@@ -337,7 +338,7 @@ abstract class QueryGrammar {
   /// the one it groups by. A `DISTINCT` query is made distinct first: a
   /// row number would make every row distinct.
   String _groupLimited(QueryAst query, GroupLimit group, Compilation c) {
-    final projection = Projection(query.columns, group.table);
+    final projection = Projection(query.columns, group.table, dialect: dialect);
     for (final name in projection.outputs) {
       if (name.startsWith(GroupLimit.reservedPrefix)) {
         throw UnsupportedError(
@@ -364,7 +365,15 @@ abstract class QueryGrammar {
     for (final order in query.orders) {
       if (order.raw case final raw?) {
         for (final (expression, direction) in _rawOrders(raw)) {
-          final name = hide(expression, 'the raw order (${raw.sql})');
+          final sql = projection.folded(expression.sql.trim());
+          // A name of the rows on its own: ranked by it, as the database
+          // reads an output name in an `ORDER BY`.
+          final name =
+              projection.outputOf(sql) ??
+              hide(
+                _withoutAliases(expression, sql, projection, raw.sql),
+                'the raw order (${raw.sql})',
+              );
           orders.add('${_numbered(name)} $direction');
         }
         continue;
@@ -414,8 +423,7 @@ abstract class QueryGrammar {
       if (limit != null) '$row <= ${c.bind((offset ?? 0) + limit)}',
     ];
     return 'SELECT * FROM ($numbered) AS ${_quote(GroupLimit.tableAlias)} '
-        'WHERE ${bounds.join(' AND ')} ORDER BY $row'
-        '${compileLimitOffset(query.limit, query.offset, c)}';
+        'WHERE ${bounds.join(' AND ')} ORDER BY $row';
   }
 
   /// Ends the rows a group limit numbers so the database computes them
@@ -427,6 +435,29 @@ abstract class QueryGrammar {
     .postgres => ' OFFSET 0',
     .mysql || .mariadb => ' LIMIT 18446744073709551615',
   };
+
+  /// [expression], a part of the raw order [sql] ([folded] as the database
+  /// reads it), when it uses no alias of [projection]: it is selected
+  /// beside the aliases, which the select list cannot read (PostgreSQL and
+  /// MySQL refuse it).
+  static RawExpression _withoutAliases(
+    RawExpression expression,
+    String folded,
+    Projection projection,
+    String sql,
+  ) {
+    for (final name in Projection.namesIn(folded)) {
+      if (projection.aliases.contains(name)) {
+        throw UnsupportedError(
+          'An eager-load constraint with a limit or offset cannot order by '
+          'the raw expression ($sql), which uses the alias [$name] of its '
+          'selection: order by the alias on its own, or repeat what it '
+          'selects.',
+        );
+      }
+    }
+    return expression;
+  }
 
   /// The column [name] of the rows a group limit numbers.
   String _numbered(String name) => wrap('${GroupLimit.sourceAlias}.$name');
