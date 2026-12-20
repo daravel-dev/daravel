@@ -670,13 +670,25 @@ void _checkJpeg(Uint8List bytes) {
 ///   type, a second frame header, a length below 2, no start of image)
 ///   makes every `FF DA` of the whole file count, from its first byte to
 ///   its last, on its frame header candidates (the largest of them, when
-///   there are more): counting more can only refuse.
+///   there are more), each with its MCUs plus the largest restart interval
+///   any `FF DD` defines (at least what rounding them up to any interval
+///   up to it gives): counting more can only refuse.
+/// - A Huffman table (`FF C4`, every one in the walk, every candidate when
+///   all `FF DA` count) whose 17 bytes and values run past its segment
+///   fails the conversion as a damaged file: `package:image` would read
+///   its values from the bytes after it, up to the end of the file, and
+///   build a table of up to 4 080 codes from a segment of 21 bytes (100 000
+///   of them took about 6 s to decode, measured, indicative only). No real
+///   file has one.
 /// - Each scan counts the pixels of the 8 x 8 blocks it goes over: those
 ///   of the components its header names, as many times as it names each,
 ///   padded to whole MCUs as `package:image` lays them out, rounded up to
 ///   whole restart intervals (the decoder goes over every MCU of an
 ///   interval, whatever the size of the frame), and at least the blocks of
-///   [width] x [height] (read from the file's header).
+///   [width] x [height] (read from the file's header). An AC scan of a
+///   progressive frame going more than 63 steps a block (its spectral end
+///   up to 79, the end of the decoder's zigzag table) counts its steps in
+///   63rds.
 /// - A baseline JPEG the decoder decodes again (a second scan after a
 ///   first of every component) counts its first scan once more, and its
 ///   frame as [framePassScans] scans.
@@ -689,6 +701,12 @@ void _checkJpeg(Uint8List bytes) {
 ///   (5 to 12 `FF DA`) stayed under a third of it.
 void _checkJpegScans(Uint8List bytes, int width, int height, int maxPixels) {
   final counted = jpegScanBound(bytes, width, height, maxPixels);
+  if (counted.table >= 0) {
+    throw ImageConversionException(
+      'A Huffman table of the JPEG runs past its segment (at byte '
+      '${counted.table}); it was not converted.',
+    );
+  }
   final again = (counted.decodes - 1) * framePassScans * counted.frame;
   if (counted.cost + again > maxPixels * 16.0) {
     throw ImageTooLargeException(
@@ -774,6 +792,12 @@ void _checkTiffJpegScans(
         page.tileHeight,
         page.tileWidth * page.tileHeight,
       );
+      if (counted.table >= 0) {
+        throw ImageConversionException(
+          'A Huffman table of a JPEG tile of the TIFF runs past its segment '
+          '(at byte ${start + counted.table}); it was not converted.',
+        );
+      }
       scanned +=
           counted.cost + counted.decodes * framePassScans * counted.frame;
       if (scanned > budget) {

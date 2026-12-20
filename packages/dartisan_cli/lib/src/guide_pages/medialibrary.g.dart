@@ -603,20 +603,24 @@ of every component) counts its first scan once more and its frame as three
 scans. The segments are read as the decoder reads them, so what they carry
 (an EXIF thumbnail, a comment) is passed over, up to the end of image:
 what follows it (the video of a motion photo, a second image) is not
-counted. The progressive JPEGs of cameras and encoders have 5 to 12 scans.
-A JPEG-compressed TIFF holds a JPEG stream in each of its tiles or strips,
-which `package:image` decodes with up to 100 scans each: their scans are
-counted the same way, each on its own frame (of at most the tile's pixels,
-which the decoder holds it to), and share that one budget for the whole
-file. Each tile's frame counts as three scans more, since decoding lays
-out, transforms and writes all of its blocks once, and the frames of tiles
-add up where a JPEG file has one: 13 scans of tile-sized grey progressive
-frames fit, where a JPEG file takes 16. A tile that lies outside the bytes
-given, and tiles whose bytes come to more than the file holds (tiles that
-share their bytes), are refused before they are counted. `convertImage`
-and `convertImageSync` given a view of part of a larger buffer decode a
-copy of it, since `package:image` reads some strips (deflate, JPEG) from
-the buffer behind the bytes it is given.
+counted. A Huffman table whose values run past its segment, which the
+decoder would read from the bytes after it (2 MB of such tables took about
+6 seconds), fails the conversion as a damaged file
+(`ImageConversionException`) before it is decoded. The progressive JPEGs
+of cameras and encoders have 5 to 12 scans. A JPEG-compressed TIFF holds a
+JPEG stream in each of its tiles or strips, which `package:image` decodes
+with up to 100 scans each: their scans are counted the same way, each on
+its own frame (of at most the tile's pixels, which the decoder holds it
+to), and share that one budget for the whole file. Each tile's frame
+counts as three scans more, since decoding lays out, transforms and writes
+all of its blocks once, and the frames of tiles add up where a JPEG file
+has one: 13 scans of tile-sized grey progressive frames fit, where a JPEG
+file takes 16. A tile that lies outside the bytes given, and tiles whose
+bytes come to more than the file holds (tiles that share their bytes), are
+refused before they are counted. `convertImage` and `convertImageSync`
+given a view of part of a larger buffer decode a copy of it, since
+`package:image` reads some strips (deflate, JPEG) from the buffer behind
+the bytes it is given.
 
 Conversions keep the metadata `package:image` writes: a JPEG conversion
 the original's EXIF, its GPS position among it, and ICC profile, a TIFF

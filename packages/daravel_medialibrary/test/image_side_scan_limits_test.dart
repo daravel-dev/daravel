@@ -488,8 +488,8 @@ void main() {
       expect(convert(tiny(100, null), {}), isNot(refused));
       expect(convert(tiny(100, 65535), {}), refused);
       expect(convert(tiny(100, 65535), {}, maxPixels: 1000000), refused);
-      // Counted blindly (a DNL the walk does not follow), with the largest
-      // interval any `FF DD` defines.
+      // Counted blindly (a DNL the walk does not follow), each scan its MCU
+      // plus the largest interval any `FF DD` defines.
       final blind = _scansOnly(
         8,
         8,
@@ -499,7 +499,7 @@ void main() {
         restartInterval: 65535,
         beforeScans: const [0xFF, 0xDC, 0x00, 0x04, 0x00, 0x08],
       );
-      expect(jpegScanBound(blind, 8, 8, 40000000).cost, 4 * 65535 * 3072);
+      expect(jpegScanBound(blind, 8, 8, 40000000).cost, 4 * 65536 * 3072);
       expect(convert(blind, {}), refused);
       // At the default limit: 65 535 x 48 blocks a scan allow 3.
       expect(jpegScanBound(tiny(1, 65535), 8, 8, 40000000).cost, 65535 * 3072);
@@ -611,9 +611,17 @@ void main() {
           int count,
           int side,
           List<(int, int)> components,
-          List<int> ids,
-        ) => convert(
-          _scansOnly(side, side, count, components: components, selectors: ids),
+          List<int> ids, {
+          int? interval,
+        }) => convert(
+          _scansOnly(
+            side,
+            side,
+            count,
+            components: components,
+            selectors: ids,
+            restartInterval: interval,
+          ),
           {},
           maxPixels: side * side,
         );
@@ -632,8 +640,172 @@ void main() {
         ];
         expect(scans(4, 96, twice, const [1, 2, 3]), isNot(refused));
         expect(scans(5, 96, twice, const [1, 2, 3]), refused);
+        // With an interval of 65 535, each of its MCUs of up to 16 blocks
+        // counts an interval more: one scan is past the budget.
+        expect(scans(1, 96, twice, const [1, 2, 3], interval: 65535), refused);
       },
     );
+
+    test('the restart interval in force is the last before the scan', () {
+      // 100 scans of an MCU of 48 blocks: an interval of 65 535 is past
+      // the budget, but a second `FF DD` of 0 before the scans ends it.
+      Uint8List tiny(List<int> beforeScans) => _scansOnly(
+        8,
+        8,
+        100,
+        components: const [(1, 0x44), (2, 0x44), (3, 0x44)],
+        selectors: const [1, 2, 3],
+        restartInterval: 65535,
+        beforeScans: beforeScans,
+      );
+      expect(convert(tiny(const []), {}), refused);
+      expect(
+        convert(tiny(const [0xFF, 0xDD, 0x00, 0x04, 0x00, 0x00]), {}),
+        isNot(refused),
+      );
+    });
+
+    test('counted blindly, every scan counts its MCUs plus the largest '
+        'interval: rounding to a larger one can count less', () {
+      // 2 040 x 2 056 grey is 65 535 blocks. The decoder rounds them up to
+      // an interval of 65 534 in force: twice the frame a scan naming it
+      // twice, 8 such scans twice the budget. An interval of 65 535 in a
+      // comment would round them to once.
+      Uint8List scans({List<int> beforeScans = const []}) => _scansOnly(
+        2040,
+        2056,
+        8,
+        selectors: const [1, 1],
+        restartInterval: 65534,
+        segment: (0xFE, const [0xFF, 0xDD, 0x00, 0x04, 0xFF, 0xFF]),
+        beforeScans: beforeScans,
+      );
+      const dnl = [0xFF, 0xDC, 0x00, 0x04, 0x08, 0x08];
+      for (final bytes in [scans(), scans(beforeScans: dnl)]) {
+        final counted = jpegScanBound(bytes, 2040, 2056, 2040 * 2056);
+        expect(counted.cost, greaterThan(1.9 * 16 * 2040 * 2056));
+        expect(convert(bytes, {}, maxPixels: 2040 * 2056), refused);
+      }
+    });
+
+    test(
+      'an AC refinement scan past the 63rd coefficient counts its steps',
+      () {
+        // A spectral end of 79 (the decoder's zigzag table has 80 entries)
+        // goes 79 steps a block where one of 63 goes 63: 12 such scans fit
+        // the budget of 64 x 48, 13 do not; of 63, 16 do.
+        Object? scans(int count, int end) => convert(
+          _scansOnly(64, 48, count, spectral: (1, end, 0x10)),
+          {},
+          maxPixels: 64 * 48,
+        );
+        expect(scans(16, 63), isNot(refused));
+        expect(scans(12, 79), isNot(refused));
+        expect(scans(13, 79), refused);
+        // Past 79 the decoder fails at the first block; counted as 79.
+        expect(scans(12, 200), isNot(refused));
+        expect(scans(13, 200), refused);
+        // A baseline scan goes over all 64 coefficients whatever its end.
+        expect(
+          jpegScanBound(
+            _scansOnly(64, 48, 1, frameMarker: 0xC0, spectral: (1, 79, 0)),
+            64,
+            48,
+            40000000,
+          ).cost,
+          3072,
+        );
+      },
+    );
+
+    test('a Huffman table whose values run past its segment is refused '
+        'before decoding', () {
+      // `package:image` reads a table's values to the end of the file,
+      // not of its segment: a segment of 21 bytes declares 2 040 codes (of
+      // 9 to 16 bits) whose values are the bytes after it, and each makes a
+      // full tree; 100 000 of them took about 6 s to decode.
+      final flood = [
+        for (var i = 0; i < 1000; i++) ...[
+          0xFF, 0xC4, 0x00, 0x13, 0x00, //
+          ...List.filled(8, 0), ...List.filled(8, 255),
+        ],
+      ];
+      final damaged = isA<ImageConversionException>().having(
+        (e) => e.message,
+        'message',
+        contains('Huffman table'),
+      );
+      expect(convert(_scansOnly(8, 8, 1, afterStart: flood), {}), damaged);
+      // One table cut short: its 17 bytes run past the segment.
+      expect(
+        convert(
+          _scansOnly(
+            8,
+            8,
+            1,
+            afterStart: const [0xFF, 0xC4, 0x00, 0x05, 0, 1, 0],
+          ),
+          {},
+        ),
+        damaged,
+      );
+      // Counted blindly, every `FF C4` of the file is read.
+      expect(
+        convert(
+          _scansOnly(
+            8,
+            8,
+            1,
+            afterStart: flood.sublist(0, 21),
+            beforeScans: const [0xFF, 0xDC, 0x00, 0x04, 0x00, 0x08],
+          ),
+          {},
+        ),
+        damaged,
+      );
+      // In the tiles of a TIFF.
+      expect(
+        convert(
+          _jpegTiff(64, 48, [
+            _scansOnly(64, 48, 1, afterStart: flood.sublist(0, 21)),
+          ]),
+          {},
+        ),
+        damaged,
+      );
+      // Tables whose values are inside their segment (four in one, as
+      // encoders write them, and a thousand more) convert.
+      const table = [
+        0x00,
+        1,
+        ...[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        0x00,
+      ];
+      final tables = [
+        0xFF, 0xC4, ..._be16(2 + 4 * table.length), //
+        for (var i = 0; i < 4; i++) ...table,
+        for (var i = 0; i < 1000; i++) ...[
+          0xFF,
+          0xC4,
+          ..._be16(2 + table.length),
+          ...table,
+        ],
+      ];
+      final jpeg = _progressiveJpeg(64, 48, 10);
+      expect(
+        convert(
+          Uint8List.fromList([
+            ...jpeg.sublist(0, 2),
+            ...tables,
+            ...jpeg.sublist(2),
+          ]),
+          {
+            'width': [32],
+          },
+        ),
+        converted,
+      );
+    });
 
     test('a baseline JPEG decoded again counts its first scan and its frame '
         'once more', () {
@@ -661,6 +833,33 @@ void main() {
           40000000,
         ).decodes,
         2,
+      );
+      const app14 = [0xFF, 0xEE, 0x00, 0x02];
+      expect(
+        jpegScanBound(
+          baseline(1, afterFirstScan: app14),
+          64,
+          48,
+          40000000,
+        ).decodes,
+        2,
+      );
+      // A first scan of a single component sampled 2 x 2 is not decoded a
+      // band at a time: once.
+      expect(
+        jpegScanBound(
+          _scansOnly(
+            64,
+            48,
+            2,
+            frameMarker: 0xC0,
+            components: const [(1, 0x22)],
+          ),
+          64,
+          48,
+          40000000,
+        ).decodes,
+        1,
       );
       // Progressive, or a first scan of one of three components, is decoded
       // once.
@@ -888,8 +1087,8 @@ Uint8List _progressiveJpeg(int width, int height, int scans) {
     ])
     // DC: one code of one bit, a difference of 0. AC: one code of one bit,
     // end of block.
-    ..add([0xFF, 0xC4, ..._be16(19), 0x00, 1, ...List.filled(15, 0), 0x00])
-    ..add([0xFF, 0xC4, ..._be16(19), 0x10, 1, ...List.filled(15, 0), 0x00])
+    ..add([0xFF, 0xC4, ..._be16(20), 0x00, 1, ...List.filled(15, 0), 0x00])
+    ..add([0xFF, 0xC4, ..._be16(20), 0x10, 1, ...List.filled(15, 0), 0x00])
     ..add([0xFF, 0xDA, ..._be16(8), 1, 1, 0x00, 0, 0, 0x00])
     ..add(data);
   for (var scan = 1; scan < scans; scan++) {
@@ -922,7 +1121,8 @@ int _indexOf(List<int> bytes, List<int> part) {
 /// scan, [afterFirstScan] (bytes) right after it. The frame header is
 /// [frameMarker] (progressive by default) with [components] (id and
 /// sampling), each scan names [selectors], and a [restartInterval] is
-/// defined (`FF DD`) after the frame header.
+/// defined (`FF DD`) after the frame header. Each scan's spectral
+/// selection and successive approximation are [spectral].
 Uint8List _scansOnly(
   int width,
   int height,
@@ -935,6 +1135,7 @@ Uint8List _scansOnly(
   List<int> selectors = const [1],
   int? restartInterval,
   int frameMarker = 0xC2,
+  (int, int, int) spectral = (0, 0, 0x00),
 }) => Uint8List.fromList([
   0xFF, 0xD8, //
   ...afterStart,
@@ -955,7 +1156,7 @@ Uint8List _scansOnly(
   for (var i = 0; i < scans; i++) ...[
     0xFF, 0xDA, ..._be16(6 + 2 * selectors.length), selectors.length, //
     for (final id in selectors) ...[id, 0x00],
-    0, 0, 0x00,
+    spectral.$1, spectral.$2, spectral.$3,
     if (i == 0) ...afterFirstScan,
   ],
   0xFF, 0xD9,

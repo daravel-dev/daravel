@@ -90,8 +90,10 @@ bool isJpegFrame(int marker) =>
 /// What [jpegScanBound] counts in a JPEG: its [scans], what decoding them
 /// goes over ([cost], in pixels of whole 8 x 8 blocks), the largest frame
 /// it counted them on ([width] x [height], for messages, and [frame], the
-/// pixels of the blocks of all its components), and how many times the
-/// decoder decodes the stream ([decodes]: 2 when it starts over).
+/// pixels of the blocks of all its components), how many times the
+/// decoder decodes the stream ([decodes]: 2 when it starts over), and
+/// where the first Huffman table that runs past its segment starts
+/// ([table], -1 for none).
 typedef JpegScans = ({
   int scans,
   double cost,
@@ -99,6 +101,7 @@ typedef JpegScans = ({
   int height,
   double frame,
   int decodes,
+  int table,
 });
 
 /// The scans the conversion counts in [bytes] before decoding them, and
@@ -123,7 +126,15 @@ typedef JpegScans = ({
 /// lay out, rather than read up to 255 of them. A scan whose header names
 /// a component the frame does not have, or cannot be read, counts all of
 /// the frame's components, or as many times its largest one as it names
-/// (four when unreadable), whichever is more.
+/// (four when unreadable), whichever is more. An AC scan of a progressive
+/// frame whose spectral selection goes more than 63 steps a block (to 79,
+/// the end of the decoder's zigzag table) counts that many 63rds of it.
+///
+/// `package:image` reads the values of a Huffman table (`FF C4`) to the
+/// end of the file, not of its segment, so a segment of 21 bytes may make
+/// it build a table of 4 080 codes from the bytes that follow: [table] is
+/// where the first table whose 17 bytes and values run past its segment
+/// starts. No real file has one.
 ///
 /// A baseline JPEG whose first scan names every component is decoded a
 /// band at a time; a second scan, or EXIF or Adobe data (APP1, APP14)
@@ -137,11 +148,13 @@ typedef JpegScans = ({
 /// first byte to its last, on every frame header candidate (`FF Cn`,
 /// [isJpegFrame]) of at least 1 x 1 and at most [maxPixels] pixels (the
 /// limit its decoder holds a frame to; one past it is refused when it is
-/// read, and is no frame of this stream), with the largest restart
-/// interval any `FF DD` defines: on the one candidate as above, or with
-/// more than one on the largest of them, each scan all of its components
-/// or as many times its largest component as it names. Counting more can
-/// only refuse.
+/// read, and is no frame of this stream), and every `FF C4` read for its
+/// tables. Each scan counts its MCUs (blocks, for one component) plus the
+/// largest restart interval any `FF DD` defines, at least what rounding
+/// them up to any interval up to it gives: on the one candidate as above,
+/// or with more than one on the largest of them, each scan all of its
+/// components or as many times its largest component as it names.
+/// Counting more can only refuse.
 ///
 /// The walk keeps running values only, whatever the number of markers.
 JpegScans jpegScanBound(Uint8List bytes, int width, int height, int maxPixels) {
@@ -159,6 +172,7 @@ JpegScans? _walk(Uint8List bytes, _Frame least, int maxPixels) {
   }
   _Frame? frame;
   var baseline = false;
+  var progressive = false;
   var interval = 0;
   var scans = 0;
   var cost = 0.0;
@@ -167,6 +181,7 @@ JpegScans? _walk(Uint8List bytes, _Frame least, int maxPixels) {
   var first = 0.0;
   var banded = false;
   var again = false;
+  var table = -1;
   walk:
   for (final (:marker, :at, next: _, :length) in jpegSegments(
     bytes,
@@ -183,8 +198,12 @@ JpegScans? _walk(Uint8List bytes, _Frame least, int maxPixels) {
         again = again || banded;
       case >= 0xD0 && <= 0xD7 || 0x01: // RSTn, TEM
       case >= 0xE0 && <= 0xEF || 0xFE: // APPn, COM
-      case 0xDB || 0xC4: // DQT, DHT
+      case 0xDB: // DQT
         break;
+      case 0xC4: // DHT
+        if (table < 0) {
+          table = _tableRunningPast(bytes, ff);
+        }
       case 0xDD: // DRI
         interval = ff + 5 < n ? (bytes[ff + 4] << 8) | bytes[ff + 5] : 0;
       case 0xC0 || 0xC1 || 0xC2: // the frame types converted
@@ -196,13 +215,16 @@ JpegScans? _walk(Uint8List bytes, _Frame least, int maxPixels) {
           return null;
         }
         baseline = marker != 0xC2;
+        progressive = marker == 0xC2;
       case 0xDA:
         final f = frame;
         if (f == null) {
           return null;
         }
         final ids = _scanIds(bytes, ff);
-        final scan = math.max(least.all, f.scan(ids, interval));
+        final scan =
+            math.max(least.all, f.scan(ids, interval)) *
+            (progressive ? _steps(bytes, ff) : 1);
         scans++;
         cost += scan;
         if (scans == 1) {
@@ -223,17 +245,26 @@ JpegScans? _walk(Uint8List bytes, _Frame least, int maxPixels) {
     height: shown.height,
     frame: shown.all,
     decodes: again ? 2 : 1,
+    table: table,
   );
 }
 
 /// Every `FF DA` of [bytes] counted, on every frame header candidate, with
-/// the largest restart interval defined anywhere in them.
+/// the largest restart interval defined anywhere in them, and every
+/// `FF C4` read for its tables.
 JpegScans _countAll(Uint8List bytes, _Frame least, int maxPixels) {
   final n = bytes.length;
   var interval = 0;
-  for (var i = 0; i + 5 < n; i++) {
-    if (bytes[i] == 0xFF && bytes[i + 1] == 0xDD) {
+  var table = -1;
+  for (var i = 0; i + 1 < n; i++) {
+    if (bytes[i] != 0xFF) {
+      continue;
+    }
+    final marker = bytes[i + 1];
+    if (marker == 0xDD && i + 5 < n) {
       interval = math.max(interval, (bytes[i + 4] << 8) | bytes[i + 5]);
+    } else if (marker == 0xC4 && table < 0) {
+      table = _tableRunningPast(bytes, i);
     }
   }
   // The frame candidates: how many, the first, the most all of the
@@ -257,8 +288,8 @@ JpegScans _countAll(Uint8List bytes, _Frame least, int maxPixels) {
     }
     frames++;
     only ??= frame;
-    all = math.max(all, frame.allIn(interval));
-    entry = math.max(entry, frame.entryIn(interval));
+    all = math.max(all, frame.allIn(interval, upTo: true));
+    entry = math.max(entry, frame.entryIn(interval, upTo: true));
     if (frame.all > shown.all) {
       shown = frame;
     }
@@ -272,12 +303,14 @@ JpegScans _countAll(Uint8List bytes, _Frame least, int maxPixels) {
       continue;
     }
     final ids = _scanIds(bytes, i);
-    final scan = math.max(
-      least.all,
-      frames == 1
-          ? only!.scan(ids, interval)
-          : math.max(all, (ids?.length ?? 4) * entry),
-    );
+    final scan =
+        math.max(
+          least.all,
+          frames == 1
+              ? only!.scan(ids, interval, upTo: true)
+              : math.max(all, (ids?.length ?? 4) * entry),
+        ) *
+        _steps(bytes, i);
     scans++;
     cost += scan;
     most = math.max(most, scan);
@@ -291,7 +324,50 @@ JpegScans _countAll(Uint8List bytes, _Frame least, int maxPixels) {
     height: shown.height,
     frame: shown.all,
     decodes: again ? 2 : 1,
+    table: table,
   );
+}
+
+/// Where the first table of the Huffman table segment at [ff] (its `FF`)
+/// whose 17 bytes (class and id, the 16 counts of codes by length) and
+/// values run past the segment starts, as `JpegData._readDHT` reads them;
+/// -1 when all of them fit, or the length is cut off (the walk ends there).
+int _tableRunningPast(Uint8List bytes, int ff) {
+  final n = bytes.length;
+  if (ff + 3 >= n) {
+    return -1;
+  }
+  final end = ff + 2 + ((bytes[ff + 2] << 8) | bytes[ff + 3]);
+  var at = ff + 4;
+  while (at < end) {
+    if (at + 17 > end || at + 17 > n) {
+      return at;
+    }
+    var values = 0;
+    for (var k = 1; k <= 16; k++) {
+      values += bytes[at + k];
+    }
+    if (at + 17 + values > end) {
+      return at;
+    }
+    at += 17 + values;
+  }
+  return -1;
+}
+
+/// How many times the costliest scan of the decoder an AC scan at [ff]
+/// (its `FF`) is: its steps a block (from its spectral start to its end, at
+/// most 79, the end of the decoder's zigzag table) in 63rds, at least 1.
+/// 1 for a DC scan (spectral start 0) or a header cut off.
+double _steps(Uint8List bytes, int ff) {
+  final n = bytes.length;
+  final count = ff + 4 < n ? bytes[ff + 4] : 0;
+  final at = ff + 5 + 2 * count;
+  if (at + 1 >= n || bytes[at] == 0) {
+    return 1;
+  }
+  final steps = math.min(bytes[at + 1], 79) - bytes[at] + 1;
+  return math.max(1, steps / 63);
 }
 
 /// The component ids the scan header at [ff] (its `FF`) names, each entry
@@ -306,9 +382,14 @@ List<int>? _scanIds(Uint8List bytes, int ff) {
   return [for (var k = 0; k < count; k++) bytes[ff + 5 + 2 * k]];
 }
 
-/// [units] rounded up to whole intervals of [interval] (none for 0).
-int _intervals(int units, int interval) =>
-    interval > 0 ? (units + interval - 1) ~/ interval * interval : units;
+/// [units] rounded up to whole intervals of [interval] (none for 0); or,
+/// [upTo], [units] plus [interval]: at least what rounding them up to any
+/// interval up to [interval] gives.
+int _intervals(int units, int interval, {bool upTo = false}) => upTo
+    ? units + interval
+    : interval > 0
+    ? (units + interval - 1) ~/ interval * interval
+    : units;
 
 /// A frame of [width] x [height] with its components' sampling by id, as
 /// the decoder's map keeps them, and the id listed first; or, for a header
@@ -326,6 +407,14 @@ final class _Frame {
     }
     _mcusX = _mcus(this.width, _maxH);
     _mcusY = _mcus(this.height, _maxV);
+    if (_sampling == null) {
+      for (var h = 1; h <= 4; h++) {
+        for (var v = 1; v <= 4; v++) {
+          final blocks = _mcus(this.width, h) * h * _mcus(this.height, v) * v;
+          _most = math.max(_most, blocks);
+        }
+      }
+    }
     all = allIn(0);
   }
 
@@ -378,6 +467,9 @@ final class _Frame {
   var _maxV = 1;
   var _sumHV = 0;
   var _maxHV = 1;
+  // For a frame of unknown sampling, the most blocks any sampling lays out
+  // for one component.
+  var _most = 0;
   late final int _mcusX;
   late final int _mcusY;
 
@@ -388,52 +480,47 @@ final class _Frame {
       (side + 8 * sampling - 1) ~/ (8 * sampling);
 
   /// The pixels of the blocks of every component in a scan with a restart
-  /// interval of [interval].
-  double allIn(int interval) => _sampling == null
+  /// interval of [interval] (any up to it, [upTo]).
+  double allIn(int interval, {bool upTo = false}) => _sampling == null
       ? 4 * entryIn(interval)
-      : _intervals(_mcusX * _mcusY, interval) * _sumHV * 64.0;
+      : _intervals(_mcusX * _mcusY, interval, upTo: upTo) * _sumHV * 64.0;
 
   /// The pixels of the blocks of the largest component in a scan of it
-  /// among others, with a restart interval of [interval]: for a frame of
-  /// unknown sampling, the most of any.
-  double entryIn(int interval) {
-    if (_sampling != null) {
-      return _intervals(_mcusX * _mcusY, interval) * _maxHV * 64.0;
-    }
-    var most = 0;
-    for (var h = 1; h <= 4; h++) {
-      for (var v = 1; v <= 4; v++) {
-        final mcus = _mcus(width, h) * _mcus(height, v);
-        most = math.max(most, _intervals(mcus, interval) * h * v);
-      }
-    }
-    return most * 64.0;
-  }
+  /// among others, with a restart interval of [interval] (any up to it,
+  /// [upTo]): for a frame of unknown sampling, the most of any, plus 16
+  /// blocks an interval (an interval adds less than one to its MCUs, of at
+  /// most 16 blocks each).
+  double entryIn(int interval, {bool upTo = false}) => _sampling == null
+      ? (_most + 16 * interval) * 64.0
+      : _intervals(_mcusX * _mcusY, interval, upTo: upTo) * _maxHV * 64.0;
 
   /// The pixels of the blocks a scan naming [ids] goes over with a restart
-  /// interval of [interval]: a scan of one component its blocks, rounded
-  /// up to the interval, one of more their MCUs, rounded up, times the
-  /// blocks of each id in an MCU, an id named twice counted twice. For
-  /// null, an id the frame does not have, or a frame of unknown sampling,
-  /// all of the components, or the largest as many times as named (4 for
-  /// null), whichever is more.
-  double scan(List<int>? ids, int interval) {
+  /// interval of [interval] (any up to it, [upTo]): a scan of one component
+  /// its blocks, rounded up to the interval, one of more their MCUs,
+  /// rounded up, times the blocks of each id in an MCU, an id named twice
+  /// counted twice. For null, an id the frame does not have, or a frame of
+  /// unknown sampling, all of the components, or the largest as many times
+  /// as named (4 for null), whichever is more.
+  double scan(List<int>? ids, int interval, {bool upTo = false}) {
     final sampling = _sampling;
     if (sampling == null ||
         ids == null ||
         ids.any((id) => !sampling.containsKey(id))) {
-      return math.max(allIn(interval), (ids?.length ?? 4) * entryIn(interval));
+      return math.max(
+        allIn(interval, upTo: upTo),
+        (ids?.length ?? 4) * entryIn(interval, upTo: upTo),
+      );
     }
     if (ids.length == 1) {
       final (h, v) = sampling[ids.single]!;
-      return _intervals(_mcusX * h * _mcusY * v, interval) * 64.0;
+      return _intervals(_mcusX * h * _mcusY * v, interval, upTo: upTo) * 64.0;
     }
     var blocks = 0;
     for (final id in ids) {
       final (h, v) = sampling[id]!;
       blocks += h * v;
     }
-    return _intervals(_mcusX * _mcusY, interval) * blocks * 64.0;
+    return _intervals(_mcusX * _mcusY, interval, upTo: upTo) * blocks * 64.0;
   }
 
   /// Whether a first scan naming [ids] in a baseline frame is decoded a
