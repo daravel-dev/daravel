@@ -208,17 +208,29 @@ router.get('/status', (request) => {
 }).middleware(['session.read']);
 ```
 
-It loads the session and the guard as `session` does, and writes nothing:
-no save, no flash ageing, no session, `XSRF-TOKEN` or queued cookie, no
-previous URL and no garbage collection. A route inside the `web` group
-names `session.read` only (the group's session middleware sees it and reads
-only); one outside it names `session.read` in place of `session`.
-`StartSessionMiddleware(readOnly: true)` is the same middleware. A remember
-cookie identifies the user for the request without logging them in to the
-session. A change to a read-only session stays in the request: in debug mode
-(`APP_DEBUG=true`) it throws a `StateError`, so a route is not marked
-read-only by mistake, and otherwise the first one is logged as a warning.
-`request.session.isReadOnly` tells which session a request has.
+It loads the session and the guard as `session` does, and writes nothing: no
+save, no flash ageing, no session, `XSRF-TOKEN` or queued cookie, no
+previous URL and no garbage collection. A route inside the `web` group names
+`session.read` only (the group's session middleware sees it and reads only);
+one outside it names `session.read` in place of `session`. A route under a
+session middleware that runs before routing (a global one) names
+`session.read` too. The alias stands for `ReadOnlySessionMiddleware`, so
+`.withoutMiddleware(['session.read'])` takes it out of a group of polling
+routes and leaves the `web` group's session. A remember cookie identifies
+the user for the request without logging them in to the session. A change to
+a read-only session stays in the request: in debug mode (`APP_DEBUG=true`)
+it throws a `StateError`, so a route is not marked read-only by mistake, and
+otherwise the first one is logged as a warning. `request.session.isReadOnly`
+tells which session a request has.
+
+A poll does not keep the session alive: it refreshes neither the session's
+last activity nor the cookie's lifetime, so a user who only polls is signed
+out `SESSION_LIFETIME` minutes after their last ordinary request. On a
+read-only route `guard.login(user)` and `guard.logout()` are changes too:
+refused in debug mode, and otherwise they hold for the request only, leaving
+the remember cookie and the user's remember token in the database as they
+are. A failed validation answers `422` there instead of going back with the
+errors flashed, since nothing is flashed.
 
 ## Cookies
 

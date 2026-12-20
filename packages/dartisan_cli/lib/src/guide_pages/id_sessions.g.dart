@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/sessions.md`.
 const String pageIdSessions =
-    r'''<!-- source: sessions.md sha256:97a7bcb2bccb -->
+    r'''<!-- source: sessions.md sha256:55e19bef520c -->
 # Session, cookie, dan CSRF
 
 `daravel_session` memberi route web sebuah session seperti di Laravel: id
@@ -221,18 +221,31 @@ router.get('/status', (request) => {
 }).middleware(['session.read']);
 ```
 
-Middleware ini memuat session dan guard seperti `session`, dan tidak
-menulis apa pun: tidak ada penyimpanan, penuaan flash, cookie session,
-`XSRF-TOKEN` atau cookie antrean, URL sebelumnya, maupun garbage collection.
-Route di dalam grup `web` cukup menyebut `session.read` (middleware session
-milik grup melihatnya dan hanya membaca); route di luar grup menyebut
-`session.read` sebagai ganti `session`. `StartSessionMiddleware(readOnly:
-true)` adalah middleware yang sama. Cookie remember mengenali user untuk
-request itu tanpa memasukkannya ke session. Perubahan pada session read-only
-hanya berlaku di request itu: dalam mode debug (`APP_DEBUG=true`) perubahan
-melempar `StateError`, agar route tidak ditandai read-only karena keliru, dan
-selain itu perubahan pertama dicatat sebagai peringatan.
-`request.session.isReadOnly` memberi tahu session mana yang dimiliki request.
+Middleware ini memuat session dan guard seperti `session`, dan tidak menulis
+apa pun: tidak ada penyimpanan, penuaan flash, cookie session, `XSRF-TOKEN`
+atau cookie antrean, URL sebelumnya, maupun garbage collection. Route di
+dalam grup `web` cukup menyebut `session.read` (middleware session milik
+grup melihatnya dan hanya membaca); route di luar grup menyebut
+`session.read` sebagai ganti `session`. Route di bawah middleware session
+yang berjalan sebelum routing (middleware global) juga menyebut
+`session.read`. Alias ini mewakili `ReadOnlySessionMiddleware`, jadi
+`.withoutMiddleware(['session.read'])` mengeluarkannya dari grup route
+polling dan membiarkan session milik grup `web`. Cookie remember mengenali
+user untuk request itu tanpa memasukkannya ke session. Perubahan pada
+session read-only hanya berlaku di request itu: dalam mode debug
+(`APP_DEBUG=true`) perubahan melempar `StateError`, agar route tidak
+ditandai read-only karena keliru, dan selain itu perubahan pertama dicatat
+sebagai peringatan. `request.session.isReadOnly` memberi tahu session mana
+yang dimiliki request.
+
+Poll tidak menjaga session tetap hidup: ia tidak memperbarui aktivitas
+terakhir session maupun masa berlaku cookie, jadi user yang hanya melakukan
+polling akan logout `SESSION_LIFETIME` menit setelah request biasa
+terakhirnya. Di route read-only, `guard.login(user)` dan `guard.logout()`
+juga termasuk perubahan: ditolak dalam mode debug, dan selain itu hanya
+berlaku untuk request itu, tanpa mengubah cookie remember maupun remember
+token user di database. Validasi yang gagal di sana menjawab `422`, bukan
+kembali dengan error yang di-flash, karena tidak ada yang di-flash.
 
 ## Cookie
 

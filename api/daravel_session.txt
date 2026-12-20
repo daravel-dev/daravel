@@ -16,6 +16,7 @@ ctor FileSessionHandler.new(0) required String
 ctor FileSessionHandler.new(gcBatch:) optional int = 2000
 ctor FileSessionHandler.new(gcBudget:) optional Duration = const Duration(milliseconds: 250)
 ctor FileSessionHandler.new(lifetime:) required Duration
+ctor ReadOnlySessionMiddleware.new const generative
 ctor Session.new generative
 ctor Session.new(encrypter:) optional Encrypter?
 ctor Session.new(handler:) required SessionHandler
@@ -55,7 +56,6 @@ ctor SessionManager.new(0) required SessionConfig
 ctor SessionManager.new(basePath:) required String
 ctor StartSessionMiddleware.new const generative
 ctor StartSessionMiddleware.new(lottery:) optional Random?
-ctor StartSessionMiddleware.new(readOnly:) optional bool = false
 ctor SweepsInRounds.new generative
 ctor TokenMismatchException.new const generative
 ctor VerifyCsrfTokenMiddleware.new const generative
@@ -68,6 +68,7 @@ lib daravel_session.dart CreateSessionsTable
 lib daravel_session.dart DatabaseSessionHandler
 lib daravel_session.dart EncryptCookiesMiddleware
 lib daravel_session.dart FileSessionHandler
+lib daravel_session.dart ReadOnlySessionMiddleware
 lib daravel_session.dart RequestSession
 lib daravel_session.dart Session
 lib daravel_session.dart SessionApplicationBuilder
@@ -325,6 +326,7 @@ type CreateSessionsTable final class extends Migration
 type DatabaseSessionHandler final class implements SessionHandler
 type EncryptCookiesMiddleware final class implements RunsBeforeBindings
 type FileSessionHandler final class implements SweepsInRounds
+type ReadOnlySessionMiddleware final class extends StartSessionMiddleware
 type RequestSession extension on Request
 type Session final class implements SessionStore
 type SessionApplicationBuilder extension on ApplicationBuilder
