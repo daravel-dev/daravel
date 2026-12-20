@@ -113,8 +113,32 @@ _Project _project(String root) => (
 );
 
 /// Why [include] cannot be copied from the project at [root] (null when it
-/// can), and the path it resolves to: the path to copy from.
+/// can), and the path it resolves to: the path to copy from. [project] is
+/// read when not given. A file system error while checking (the project
+/// changing under the check) is a refusal, not an exception.
 ({String? error, String real}) _check(
+  String root,
+  String include, {
+  _Project? project,
+  required List<String> outputs,
+  required String? bundle,
+  required SameEntity same,
+}) {
+  try {
+    return _checkPaths(
+      root,
+      include,
+      project ?? _project(root),
+      outputs: outputs,
+      bundle: bundle,
+      same: same,
+    );
+  } on FileSystemException catch (error) {
+    return (error: 'could not be checked (${_describe(error)}).', real: '');
+  }
+}
+
+({String? error, String real}) _checkPaths(
   String root,
   String include,
   _Project project, {
@@ -129,10 +153,14 @@ _Project _project(String root) => (
   final relative = p.normalize(include);
   final first = p.split(relative).first;
   final source = p.normalize(p.absolute(root, relative));
-  if (FileSystemEntity.typeSync(source) == FileSystemEntityType.notFound) {
+  // Resolving fails for a missing path and a dangling link; it works for
+  // a device, which FileStat reports as notFound (refused below).
+  final String real;
+  try {
+    real = File(source).resolveSymbolicLinksSync();
+  } on FileSystemException {
     return refuse('not found in the project.');
   }
-  final real = File(source).resolveSymbolicLinksSync();
   final realRoot = project.realRoot;
   if (p.equals(realRoot, real)) {
     return refuse('only paths inside the project.');
@@ -155,7 +183,8 @@ _Project _project(String root) => (
     FileSystemEntityType.file,
     FileSystemEntityType.directory,
   ].contains(FileStat.statSync(real).type)) {
-    // A named pipe would block the copy forever.
+    // A named pipe would block the copy forever; FileStat reports a device
+    // as notFound.
     return refuse('not a regular file or directory.');
   }
   if (outputs.any((output) {
@@ -207,7 +236,7 @@ List<String> bundleIncludeErrors(
       if (_check(
             root,
             include,
-            project,
+            project: project,
             outputs: outputs,
             bundle: bundle,
             same: same,
@@ -224,10 +253,6 @@ enum IncludeSkip {
   /// A symbolic link: it may lead out of the project, and `public/storage`
   /// from `storage:link` is created on the server.
   link,
-
-  /// It resolved elsewhere when its turn came (swapped for a link) or was
-  /// gone.
-  moved,
 
   /// Not a regular file or a directory: a named pipe, a socket, a device.
   special,
@@ -250,10 +275,16 @@ typedef BundleIncludeCopy = ({
 /// right before its own copy (copying the ones before it takes time) and
 /// copied from the path that check resolved, into a staging directory
 /// inside [bundle]; it takes its place at the target only when the copy
-/// succeeded, so a failed copy leaves no partial copy there. A failure is
-/// an error, not an exception. Inside an included directory `.env` files
-/// are skipped, and what [IncludeSkip] names is not copied. Empty
-/// directories are kept.
+/// succeeded, so a failed copy leaves no partial copy there. An entry that
+/// changes (into a symbolic link) or vanishes during the copy fails its
+/// include, as `rsync` and `tar` fail. A failure is an error, not an
+/// exception. Inside an included directory `.env` files are skipped, and
+/// what [IncludeSkip] names is not copied. Empty directories are kept.
+///
+/// Only symbolic links are guarded against: a hard link is the file itself
+/// to the OS, so a hard link to `.env` under another name in an included
+/// directory is copied (on Linux `protected_hardlinks` lets only a user
+/// who can read `.env` make one).
 ///
 /// [beforeListing], [beforeEntry] and [beforeSwap] are for tests: they run
 /// before each directory is listed, before each listed entry is copied,
@@ -285,7 +316,6 @@ BundleIncludeCopy copyBundleIncludes(
     final check = _check(
       root,
       include,
-      _project(root),
       outputs: outputs,
       bundle: bundle,
       same: same,
@@ -314,7 +344,7 @@ BundleIncludeCopy copyBundleIncludes(
         beforeListing,
         beforeEntry,
       );
-      _swap(fresh, target, p.join(staging.path, 'old'), beforeSwap);
+      _swap(bundle, fresh, target, p.join(staging.path, 'old'), beforeSwap);
       files += copy.files;
       skipped.addAll(copy.skipped);
     } on _RestoreFailed catch (failure) {
@@ -351,12 +381,12 @@ String _describe(FileSystemException error) =>
 /// Copies [source] (resolved, a file or a directory) to [destination], one
 /// directory listing at a time; [relative] names it in `skipped`.
 ///
-/// Each entry is resolved again when its turn comes and copied only when
-/// that is its own path and it is a regular file or a directory: an entry
-/// swapped for a link since the listing is skipped. A swap between that
-/// check and the copy of the entry itself is not caught: `dart:io` copies
-/// by path and cannot open a file without following a link (the project
-/// is the user's own tree).
+/// Each entry is resolved again when its turn comes: one swapped for a link
+/// since the listing, or gone, throws (the include fails). Only regular
+/// files and directories are copied. A swap between that check and the
+/// copy of the entry itself is not caught: `dart:io` copies by path and
+/// cannot open a file without following a link (the project is the user's
+/// own tree).
 ({int files, List<({String path, IncludeSkip why})> skipped}) _copyInto(
   String source,
   String destination,
@@ -388,35 +418,37 @@ String _describe(FileSystemException error) =>
       beforeEntry?.call(entry.path);
       if (entry is Link) {
         skip(IncludeSkip.link);
-      } else if (!p.equals(_resolved(entry.path), entry.path)) {
-        skip(IncludeSkip.moved);
-      } else {
-        switch (FileStat.statSync(entry.path).type) {
-          case FileSystemEntityType.directory:
-            pending.add(entry.path);
-          case FileSystemEntityType.file:
-            if (!p.split(name).any(_isEnvFile)) {
-              File(entry.path).copySync(p.join(destination, name));
-              files++;
-            }
-          case FileSystemEntityType.notFound:
-            skip(IncludeSkip.moved);
-          default:
-            skip(IncludeSkip.special);
-        }
+        continue;
+      }
+      final type = FileStat.statSync(entry.path).type;
+      final String resolved;
+      try {
+        resolved = File(entry.path).resolveSymbolicLinksSync();
+      } on FileSystemException {
+        throw FileSystemException('Gone while copying', entry.path);
+      }
+      if (!p.equals(resolved, entry.path)) {
+        throw FileSystemException(
+          'Changed while copying (it now leads to $resolved)',
+          entry.path,
+        );
+      }
+      switch (type) {
+        case FileSystemEntityType.directory:
+          pending.add(entry.path);
+        case FileSystemEntityType.file:
+          if (!p.split(name).any(_isEnvFile)) {
+            File(entry.path).copySync(p.join(destination, name));
+            files++;
+          }
+        default:
+          // A pipe or socket; notFound for a path that resolved is a
+          // device.
+          skip(IncludeSkip.special);
       }
     }
   }
   return (files: files, skipped: skipped);
-}
-
-/// [path] resolved, or itself when it vanished since it was listed.
-String _resolved(String path) {
-  try {
-    return File(path).resolveSymbolicLinksSync();
-  } on FileSystemException {
-    return path;
-  }
 }
 
 /// The copy did not take its place and what was at the target could not
@@ -428,15 +460,25 @@ final class _RestoreFailed implements Exception {
   final FileSystemException cause;
 }
 
-/// Puts [fresh] at [target], moving what is there to [old] first and back
-/// when the move of [fresh] fails ([_RestoreFailed] when that fails too).
+/// Puts [fresh] at [target] in [bundle], moving what is there to [old]
+/// first and back when the move of [fresh] fails ([_RestoreFailed] when
+/// that fails too).
+///
+/// The target's directory is checked again first (the bundle may have
+/// changed while the include was copied): it must resolve to its own path
+/// in the bundle, outside the bundle's `bin/` and `lib/`. What changes
+/// between this check and the renames is not caught.
 void _swap(
+  String bundle,
   String fresh,
   String target,
   String old,
   void Function(String fresh)? beforeSwap,
 ) {
-  Directory(p.dirname(target)).createSync(recursive: true);
+  final parent = p.dirname(target);
+  _requireOwnPath(bundle, parent);
+  Directory(parent).createSync(recursive: true);
+  _requireOwnPath(bundle, parent);
   final hadTarget =
       FileSystemEntity.typeSync(target, followLinks: false) !=
       FileSystemEntityType.notFound;
@@ -458,6 +500,23 @@ void _swap(
   }
 }
 
+/// Throws unless [path], a directory in [bundle], resolves to its own path
+/// under the resolved bundle and outside its `bin/` and `lib/`.
+void _requireOwnPath(String bundle, String path) {
+  final realBundle = _realPath(bundle);
+  final real = _realPath(path);
+  final own = p.join(realBundle, p.relative(path, from: bundle));
+  if (!p.equals(real, own) ||
+      _bundleOwnDirectories.any(
+        (name) => _inOrAt(p.join(realBundle, name), real),
+      )) {
+    throw FileSystemException(
+      'The bundle changed during the copy (it now leads to $real)',
+      path,
+    );
+  }
+}
+
 void _rename(String from, String to) {
   switch (FileSystemEntity.typeSync(from, followLinks: false)) {
     case FileSystemEntityType.directory:
@@ -468,6 +527,12 @@ void _rename(String from, String to) {
       File(from).renameSync(to);
   }
 }
+
+/// The first [shown] of [items] joined with commas, and how many more there
+/// are: a tree with many links would otherwise print one endless line.
+String listSome(List<String> items, {int shown = 10}) => items.length <= shown
+    ? items.join(', ')
+    : '${items.take(shown).join(', ')} and ${items.length - shown} more';
 
 /// A reminder when the project has a `public/` directory that [includes]
 /// leaves out: the bundled server would answer 404 for its files. An

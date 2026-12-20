@@ -125,8 +125,10 @@ a link's target itself, or create the link on the server, as
 `storage:link` does for `public/storage`. Named pipes, sockets and
 devices are not copied either. Each path is checked again right before its
 copy, copied aside in the bundle first and moved into place only when the
-copy succeeded: a copy that fails (a full disk) leaves no partial copy and
-fails the build. Empty directories are kept. `dart build` empties the
+copy succeeded: a copy that fails (a full disk, or a file that turns into
+a symbolic link or disappears meanwhile) leaves no partial copy and fails
+the build. Empty directories are kept. Only symbolic links are guarded
+against: a hard link is the file itself and is copied. `dart build` empties the
 output directory first, so a deleted asset does not linger. A project with
 a `public/` directory that is not included gets a reminder.
 

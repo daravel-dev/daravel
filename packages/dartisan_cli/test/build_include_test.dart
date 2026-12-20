@@ -399,10 +399,7 @@ void main() {
     expect(bundleIncludeHint(root.path, const ['public/css']), isNull);
     // Public is public/ where the file system says so: on Windows and
     // macOS by default, not on Linux.
-    final folds = sameEntity(
-      p.join(root.path, 'PUBLIC'),
-      p.join(root.path, 'public'),
-    );
+    final folds = File(p.join(root.path, 'PUBLIC', 'index.html')).existsSync();
     if (folds) {
       expect(bundleIncludeHint(root.path, const ['Public']), isNull);
     } else {
@@ -516,7 +513,7 @@ void main() {
       expect(inBundle('public/id_rsa'), isFalse);
     });
 
-    test('a directory swapped for a link while copying is skipped', () {
+    test('a directory swapped for a link while copying fails the include', () {
       File(p.join(outside.path, 'id_rsa')).writeAsStringSync('key');
       write('public/a/index.html', '<p>');
       write('public/b.css', 'css');
@@ -531,12 +528,10 @@ void main() {
           }
         },
       );
-      expect(result.errors, isEmpty);
-      expect(result.skipped, [
-        (path: p.join('public', 'a', 'id_rsa'), why: IncludeSkip.moved),
-      ]);
-      expect(inBundle('public/a/id_rsa'), isFalse);
-      expect(inBundle('public/b.css'), isTrue);
+      expect(result.errors.single, contains('Changed while copying'));
+      expect(result.errors.single, contains('no partial copy is left'));
+      expect(result.files, 0);
+      expect(Directory(bundle).listSync(), isEmpty);
     });
 
     test('a later include swapped for a link is checked before its copy', () {
@@ -567,7 +562,7 @@ void main() {
       expect(bundleTopLevel(), ['public']);
     });
 
-    test('an entry swapped for a link after the listing is skipped', () {
+    test('an entry swapped for a link after the listing fails the include', () {
       write('config/.env', 'APP_KEY=secret');
       write('config/app.json', '{}');
       final entry = p.join(root.path, 'config', 'app.json');
@@ -581,12 +576,53 @@ void main() {
           }
         },
       );
-      expect(result.errors, isEmpty);
-      expect(result.files, 0);
-      expect(skippedFor(result, IncludeSkip.moved), [
-        p.join('config', 'app.json'),
-      ]);
-      expect(inBundle('config/app.json'), isFalse);
+      expect(result.errors.single, contains('--include config: copy failed'));
+      expect(result.errors.single, contains('Changed while copying'));
+      expect(Directory(bundle).listSync(), isEmpty);
+    });
+
+    test('a bundle directory turned into a link during the copy is not '
+        'written through', () {
+      write('public/css/app.css', 'body{}');
+      File(p.join(outside.path, 'css', 'victim.txt'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync('theirs');
+      Directory(p.join(bundle, 'lib')).createSync(recursive: true);
+      write('assets/css/app.css', 'body{}');
+      write('media/new/css/app.css', 'body{}');
+
+      final result = copy(
+        ['public/css', 'assets/css', 'media/new/css'],
+        // While each include is copied, its parent in the bundle becomes
+        // a link: out of the bundle, and into its lib/.
+        beforeListing: (directory) {
+          if (directory.endsWith(p.join('public', 'css'))) {
+            Link(p.join(bundle, 'public')).createSync(outside.path);
+          } else if (directory.endsWith(p.join('assets', 'css'))) {
+            Link(p.join(bundle, 'assets')).createSync(p.join(bundle, 'lib'));
+          } else if (directory.endsWith(p.join('new', 'css'))) {
+            // media/new does not exist yet: it would be created through
+            // the link.
+            Link(p.join(bundle, 'media')).createSync(outside.path);
+          }
+        },
+      );
+      expect(result.errors, hasLength(3));
+      for (final error in result.errors) {
+        expect(error, contains('The bundle changed during the copy'));
+        expect(error, contains('no partial copy is left'));
+      }
+      expect(
+        File(p.join(outside.path, 'css', 'victim.txt')).readAsStringSync(),
+        'theirs',
+      );
+      expect(
+        File(p.join(outside.path, 'css', 'app.css')).existsSync(),
+        isFalse,
+      );
+      expect(Directory(p.join(outside.path, 'new')).existsSync(), isFalse);
+      expect(Directory(p.join(bundle, 'lib')).listSync(), isEmpty);
+      expect(bundleTopLevel(), ['assets', 'lib', 'media', 'public']);
     });
 
     test('a link below the top level into the bundle own is refused', () {
@@ -670,6 +706,70 @@ void main() {
       expect(Directory(p.join(bundle, 'public', 'keys')).existsSync(), isFalse);
     });
   }, skip: Platform.isWindows ? 'symbolic links need Developer Mode' : false);
+
+  test('an entry gone during the copy fails the include', () {
+    write('data/a.csv', 'a');
+    write('data/b.csv', 'b');
+
+    final result = copy(
+      ['data'],
+      beforeEntry: (path) {
+        final other = p.join(root.path, 'data', 'b.csv');
+        if (p.basename(path) == 'a.csv' && File(other).existsSync()) {
+          File(other).deleteSync();
+        } else if (p.basename(path) == 'b.csv' &&
+            File(p.join(root.path, 'data', 'a.csv')).existsSync()) {
+          File(p.join(root.path, 'data', 'a.csv')).deleteSync();
+        }
+      },
+    );
+    expect(result.errors.single, contains('Gone while copying'));
+    expect(result.errors.single, contains('no partial copy is left'));
+    expect(Directory(bundle).listSync(), isEmpty);
+  });
+
+  test('a file system error while checking is a refusal', () {
+    write('public/index.html', '<p>');
+    final errors = bundleIncludeErrors(root.path, [
+      'public',
+    ], same: (a, b) => throw FileSystemException('Input/output error', a));
+    expect(
+      errors.single,
+      contains('--include public: could not be checked (Input/output error'),
+    );
+  });
+
+  test('a long list of skipped entries is cut short', () {
+    final names = [for (var i = 1; i <= 12; i++) 'public/link$i'];
+    expect(listSome(names.take(10).toList()), names.take(10).join(', '));
+    expect(listSome(names), '${names.take(10).join(', ')} and 2 more');
+  });
+
+  group('device nodes', () {
+    test('a device is not read, inside a directory or as the include', () {
+      write('public/index.html', '<p>');
+      for (final path in ['public/null', 'null']) {
+        final made = Process.runSync('cp', [
+          '-a',
+          '/dev/null',
+          p.join(root.path, path),
+        ]);
+        if (made.exitCode != 0) {
+          markTestSkipped('cannot make a device node here: ${made.stderr}');
+          return;
+        }
+      }
+      final result = copy(['public']);
+      expect(result.errors, isEmpty);
+      expect(skippedFor(result, IncludeSkip.special), [
+        p.join('public', 'null'),
+      ]);
+      expect(
+        bundleIncludeErrors(root.path, ['null']).single,
+        contains('null: not a regular file or directory'),
+      );
+    });
+  }, testOn: 'linux');
 
   group('named pipes', () {
     void mkfifo(String path) {

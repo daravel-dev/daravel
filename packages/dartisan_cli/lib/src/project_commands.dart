@@ -1632,7 +1632,6 @@ final class BuildCommand extends Command<int> {
           'symbolic links; include their target, or create them on the '
               'server (storage:link)',
         ),
-        (IncludeSkip.moved, 'changed or gone while copying'),
         (IncludeSkip.special, 'not regular files: pipes, sockets, devices'),
       ]) {
         final paths = [
@@ -1640,7 +1639,7 @@ final class BuildCommand extends Command<int> {
             if (skip.why == why) skip.path,
         ];
         if (paths.isNotEmpty) {
-          stdout.writeln('Not copied ($label): ${paths.join(', ')}.');
+          stdout.writeln('Not copied ($label): ${listSome(paths)}.');
         }
       }
       if (copy.errors.isNotEmpty) {

@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/deployment.md`.
 const String pageIdDeployment =
-    r'''<!-- source: deployment.md sha256:7d7d01e9da93 -->
+    r'''<!-- source: deployment.md sha256:ad146d548aad -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -137,8 +137,10 @@ dilakukan `storage:link` untuk `public/storage`. Named pipe, socket, dan
 device juga tidak disalin. Setiap path diperiksa lagi tepat sebelum
 disalin, lebih dulu disalin ke tempat sementara di dalam bundle, dan baru
 dipindahkan ke tempatnya kalau penyalinan berhasil: salinan yang gagal
-(disk penuh) tidak meninggalkan salinan setengah jadi dan menggagalkan
-build. Direktori kosong tetap ada. `dart build` mengosongkan direktori
+(disk penuh, atau file yang berubah menjadi symbolic link atau hilang di
+tengah jalan) tidak meninggalkan salinan setengah jadi dan menggagalkan
+build. Direktori kosong tetap ada. Hanya symbolic link yang dijaga: hard
+link adalah file itu sendiri dan ikut disalin. `dart build` mengosongkan direktori
 output lebih dulu, jadi aset yang sudah dihapus tidak tertinggal. Proyek
 yang punya direktori `public/` tetapi tidak menyertakannya mendapat
 pengingat.
