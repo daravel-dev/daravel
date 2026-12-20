@@ -678,6 +678,10 @@ Future<void> f(List<int> ids) async {
     test('accepts the name of a typed column inside the model (#707)', () {
       const source = r'''
 final class Post extends Model {
+  static const cols = (
+    userId: ModelColumn<Post, int>('user_id'),
+    deletedAt: ModelColumn<Post, DateTime?>('deleted_at'),
+  );
   static ModelQuery<Post> byAuthors(List<int> ids) =>
       query().whereIn(cols.userId.name, ids).whereNull(cols.deletedAt.name);
 }

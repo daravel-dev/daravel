@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:daravel_redis/daravel_redis.dart';
 import 'package:test/test.dart';
 
+import 'support/tls.dart';
+
 /// A generous bound for what is to happen at once: only a client that
 /// waits for ever reaches it.
 const Duration _bound = Duration(seconds: 10);
@@ -242,6 +244,10 @@ final class _TlsServer {
   /// handshake waits for [release].
   Future<void> get accepted => _accepted.future;
 
+  /// Completes once this side has finished a handshake.
+  Future<void> get secured => _secured.future;
+  final Completer<void> _secured = Completer<void>();
+
   /// Completes each held handshake.
   void release() {
     for (final raw in _held) {
@@ -254,17 +260,19 @@ final class _TlsServer {
       }
 
       unawaited(
-        SecureSocket.secureServer(raw, _context).then(
-          (socket) => socket.listen(
+        SecureSocket.secureServer(raw, _context).then((socket) {
+          if (!_secured.isCompleted) {
+            _secured.complete();
+          }
+          socket.listen(
             (_) {},
             onDone: () {
               end();
               socket.destroy();
             },
             onError: (Object _) => end(),
-          ),
-          onError: (Object _) => end(),
-        ),
+          );
+        }, onError: (Object _) => end()),
       );
     }
   }
@@ -279,42 +287,6 @@ final class _TlsServer {
     }
     await _server.close();
   }
-}
-
-/// A self-signed certificate for 127.0.0.1 in a new directory, or null
-/// without openssl.
-String? _certificates() {
-  final dir = Directory.systemTemp.createTempSync('daravel_redis_tls_');
-  try {
-    final result = Process.runSync('openssl', [
-      'req',
-      '-x509',
-      '-newkey',
-      'rsa:2048',
-      '-nodes',
-      '-days',
-      '2',
-      '-keyout',
-      '${dir.path}/key.pem',
-      '-out',
-      '${dir.path}/cert.pem',
-      '-subj',
-      '/CN=127.0.0.1',
-      '-addext',
-      'subjectAltName=IP:127.0.0.1',
-      '-addext',
-      'basicConstraints=critical,CA:TRUE',
-      '-addext',
-      'extendedKeyUsage=serverAuth',
-    ]);
-    if (result.exitCode == 0) {
-      return dir.path;
-    }
-  } on ProcessException {
-    // No openssl.
-  }
-  dir.deleteSync(recursive: true);
-  return null;
 }
 
 /// The timers made in the zones of [run], made to last an hour with
@@ -442,8 +414,8 @@ void main() {
     }
   });
 
-  group('a socket that connects after close()', () {
-    final certificates = _certificates();
+  group('close() during a TLS handshake', () {
+    final certificates = selfSignedCertificates();
     if (certificates == null) {
       test('(skipped: openssl is not on the PATH)', () {}, skip: true);
       return;
@@ -471,8 +443,8 @@ void main() {
       return (server, client);
     }
 
-    test('is closed at once, before a handshake that would wait for '
-        'ever', () async {
+    test('ends it at once, and the connection never goes on to '
+        'AUTH', () async {
       final (server, client) = await connecting(password: 'secret');
       final failure = expectLater(
         client.command(['PING']),
@@ -487,6 +459,24 @@ void main() {
         onTimeout: () => fail('the connection went on to AUTH'),
       );
       await server.allClosed('the late connection stayed open');
+    });
+
+    test('just as the handshake completes closes the connection and fails '
+        'the command waiting for it', () async {
+      // The server has finished its side: the client's is done or about
+      // to be, ended by the cancel or closed once its socket is open.
+      final (server, client) = await connecting(password: 'secret');
+      final failure = expectLater(
+        client.command(['PING']),
+        throwsA(_clientClosed),
+      );
+      await server.accepted;
+      server.release();
+      await server.secured.timeout(_bound);
+      await client.close();
+
+      await failure.timeout(_bound);
+      await server.allClosed('the connection stayed open');
     });
 
     test('fails the command waiting for it', () async {
