@@ -1513,18 +1513,29 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
     );
     _pending[id] = call;
     _startSweeper();
-    _target.send(
-      CoordinatorRequest(
-        id: id,
-        service: service,
-        op: op,
-        args: args,
-        replyTo: _replies.sendPort,
-        deadline: args is ExpiringCoordinatorMessage
-            ? DateTime.now().microsecondsSinceEpoch + timeout.inMicroseconds
-            : 0,
-      ),
-    );
+    try {
+      _target.send(
+        CoordinatorRequest(
+          id: id,
+          service: service,
+          op: op,
+          args: args,
+          replyTo: _replies.sendPort,
+          deadline: args is ExpiringCoordinatorMessage
+              ? DateTime.now().microsecondsSinceEpoch + timeout.inMicroseconds
+              : 0,
+        ),
+      );
+    } on Object {
+      // Not sent (an argument that cannot cross isolates, a socket or a
+      // ReceivePort): the caller gets this error, and no call is left to
+      // time out later, unhandled.
+      _pending.remove(id);
+      if (bulk && _bulkInFlight > 0) {
+        _bulkInFlight--;
+      }
+      rethrow;
+    }
     return call.completer.future;
   }
 
