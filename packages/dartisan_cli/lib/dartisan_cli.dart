@@ -413,8 +413,12 @@ abstract class DaravelCommand extends Command<int> {
       // neither runs as before.
       final trapped = trapStopSignals ? shutdownTimeout() : null;
       if (trapStopSignals) {
+        // The first signal stops, the second abandons: counted here, since
+        // the scope may have stopped already (the command returned, or
+        // called stop()), and its drain is no reason to abandon.
+        var signals = 0;
         unwatch = watchStopSignals(
-          () => scope.stopping ? scope.abandon() : scope.stop(),
+          () => ++signals == 1 ? scope.stop() : scope.abandon(),
         );
       }
       final running = app.run<int>(() => body(app));
@@ -456,14 +460,21 @@ abstract class DaravelCommand extends Command<int> {
         }
       }
     } finally {
-      await unwatch?.call();
-      await app.shutdown();
+      try {
+        await unwatch?.call();
+      } finally {
+        await app.shutdown();
+      }
     }
     if (abandoned && trapStopSignals && Zone.current[_inProcess] != true) {
       // What was abandoned may hold a timer or a socket that keeps the
       // process alive, after the application has closed under it. Not
       // under runNamed: the process is the scheduler's (or a test's).
-      await stdout.flush();
+      try {
+        await stdout.flush();
+      } on Object {
+        // A closed pipe: the process ends all the same.
+      }
       exit(code);
     }
     return code;

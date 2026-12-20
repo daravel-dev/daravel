@@ -21,8 +21,19 @@ final class _Timers {
         made.add((duration, timer));
         return timer;
       },
+      createPeriodicTimer: (self, parent, zone, period, callback) {
+        final timer = parent.createPeriodicTimer(zone, period, callback);
+        made.add((period, timer));
+        return timer;
+      },
     ),
   );
+
+  /// Every timer still waiting to fire.
+  Iterable<Timer> get anyActive => [
+    for (final (_, timer) in made)
+      if (timer.isActive) timer,
+  ];
 
   Iterable<Timer> active(Duration duration) => [
     for (final (made, timer) in made)
@@ -138,6 +149,17 @@ void main() {
       expect(runs, 2, reason: 'no run starts once the scope stops');
     });
 
+    test('an onError that throws does not hold the drain', () async {
+      final scope = ShutdownScope(
+        onError: (_, _) => throw StateError('handler broken'),
+      );
+      scope.track(Future<void>.error(StateError('lost')));
+      expect(
+        await scope.drain(timeout: const Duration(hours: 1)).timeout(_bound),
+        isTrue,
+      );
+    });
+
     test('periodic() on a stopped scope runs nothing', () async {
       final scope = ShutdownScope()..stop();
       var runs = 0;
@@ -233,6 +255,21 @@ void main() {
         throwsStateError,
       );
       expect(events, ['closed']);
+    });
+
+    test('a command that uses the scope leaves no timer once it '
+        'returned', () async {
+      final timers = _Timers();
+      final code = await timers.run(
+        () => run((app) {
+          app.shutdownScope
+            ..periodic(const Duration(milliseconds: 10), () {})
+            ..track(Future<void>.delayed(const Duration(milliseconds: 20)));
+          return 0;
+        }),
+      );
+      expect(code, 0);
+      expect(timers.anyActive, isEmpty);
     });
 
     test('a command that tracks nothing and traps no signal does not read '

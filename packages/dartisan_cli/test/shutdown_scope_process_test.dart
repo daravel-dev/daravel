@@ -14,14 +14,16 @@ void main() {
   /// Starts `work` with [arguments] and waits until its periodic task
   /// has run.
   Future<(Process, List<String>)> start({
+    String command = 'work',
     List<String> arguments = const [],
     String timeout = '10s',
+    String readyLine = 'ready',
   }) async {
     final process = await Process.start(
       Platform.resolvedExecutable,
       [
         p.absolute('test', 'fixtures', 'shutdown_scope_in.dart'),
-        'work',
+        command,
         ...arguments,
       ],
       environment: {'SHUTDOWN_TIMEOUT': timeout},
@@ -39,7 +41,7 @@ void main() {
     final ready = Completer<void>();
     void line(String line) {
       output.add(line);
-      if (line == 'ready' && !ready.isCompleted) {
+      if (line == readyLine && !ready.isCompleted) {
         ready.complete();
       }
     }
@@ -112,6 +114,43 @@ void main() {
       final code = await exitOf(process, output);
       expect(code, 1, reason: output.join('\n'));
       expect(output, containsAllInOrder(['request done', 'closed']));
+    },
+  );
+
+  test(
+    'a first signal during the drain after the command returned still '
+    'drains',
+    timeout: const Timeout(Duration(minutes: 4)),
+    () async {
+      final (process, output) = await start(
+        arguments: ['--return-early'],
+        readyLine: 'draining',
+      );
+      process.kill(ProcessSignal.sigterm);
+      final code = await exitOf(process, output);
+      expect(code, 0, reason: output.join('\n'));
+      expect(output, containsAllInOrder(['work done', 'closed']));
+    },
+  );
+
+  test(
+    'withApp without trapStopSignals leaves the signals alone: SIGTERM '
+    'ends the process at once',
+    timeout: const Timeout(Duration(minutes: 4)),
+    () async {
+      final (process, output) = await start(command: 'plain');
+      process.kill(ProcessSignal.sigterm);
+      expect(await exitOf(process, output), -15, reason: output.join('\n'));
+    },
+  );
+
+  test(
+    'a trapping withApp stops watching the signals when it ends',
+    timeout: const Timeout(Duration(minutes: 4)),
+    () async {
+      final (process, output) = await start(command: 'trap-then-wait');
+      process.kill(ProcessSignal.sigterm);
+      expect(await exitOf(process, output), -15, reason: output.join('\n'));
     },
   );
 

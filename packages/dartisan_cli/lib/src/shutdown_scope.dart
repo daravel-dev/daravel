@@ -42,11 +42,17 @@ final class ShutdownScope {
           (_) {},
           onError: (Object error, StackTrace stackTrace) {
             final report = onError;
-            if (report == null) {
-              Zone.root.print('Tracked work failed: $error\n$stackTrace');
-            } else {
-              report(error, stackTrace);
+            if (report != null) {
+              try {
+                report(error, stackTrace);
+                return;
+              } on Object catch (failure) {
+                // The handler failed too: standard error, and the drain
+                // goes on rather than wait for its timeout.
+                Zone.root.print('onError failed: $failure');
+              }
             }
+            Zone.root.print('Tracked work failed: $error\n$stackTrace');
           },
         )
         .whenComplete(() => _work.remove(settled));
