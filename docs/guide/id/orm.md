@@ -1,4 +1,4 @@
-<!-- source: orm.md sha256:a78bbdf9fcb2 -->
+<!-- source: orm.md sha256:26b5506a4167 -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -574,7 +574,9 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   (bukan `saving` dan `saved`), seperti di Laravel, dan menulis baris
   berdasarkan key saat model dibaca atau terakhir disimpan (key yang
   sekarang bila model dibaca tanpa key), tanpa global scope; model yang
-  belum ada ditulis tanpa event.
+  belum ada ditulis berdasarkan key yang dipegangnya, tanpa event, dan
+  model tanpa key melempar `StateError` (simpan dulu) di mana Laravel akan
+  menaikkan setiap baris tabelnya.
   `model.withoutEvents(() => model.increment('views'))` membuatnya senyap.
   Observer `updating` atau `updated` yang meng-increment model yang
   diamatinya perlu bentuk itu, karena tanpa itu ia berjalan lagi untuk

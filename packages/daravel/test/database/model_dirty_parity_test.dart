@@ -74,6 +74,27 @@ void main() {
       expect((await row(1))!['amount'], 2.5);
     });
 
+    test('of a model that does not exist and has no key throws, and '
+        'writes nothing', () async {
+      await db.table('probes').insert({'hits': 1});
+      final probe = probes().make({'hits': 10});
+      await expectLater(
+        probe.increment('hits'),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('save it first'),
+          ),
+        ),
+      );
+      // The model stays as it was: unsaved, its value dirty.
+      expect(probe.exists, isFalse);
+      expect(probe.getAttr<Object?>('hits'), 10);
+      expect(probe.getDirty(), {'hits': 10});
+      expect((await row(1))!['hits'], 1);
+    });
+
     test('of text that is not a number throws, and the row is left as it '
         'was', () async {
       // Hexadecimal, NaN and Infinity are not numbers to PHP, though Dart's

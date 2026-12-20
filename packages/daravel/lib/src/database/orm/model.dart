@@ -698,6 +698,15 @@ abstract base class Model implements JsonSerializable, Responsable {
     Map<String, Object?> extra = const {},
   ]) async {
     if (!exists) {
+      if (this.key == null) {
+        // No row to write: Laravel's query would raise every row of the
+        // table, and a write by the null key raises none while the model
+        // took the value as saved.
+        throw StateError(
+          'increment() of a ${modelDefinition.table} model that does not '
+          'exist and has no key: save it first.',
+        );
+      }
       return _incrementByCurrentKey(column, amount, extra);
     }
     final definition = modelDefinition;

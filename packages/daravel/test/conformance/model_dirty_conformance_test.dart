@@ -128,10 +128,9 @@ const _incrementStamp =
     'Daravel\'s increment() sets updated_at on the model and marks it saved '
     '(#835, beyond Laravel); Laravel writes it to the row only';
 const _incrementNotSaved =
-    'increment() on a model that does not exist: Laravel runs it on the '
-    'whole table, with no key, and leaves the model as it was; Daravel '
-    'writes by the model\'s key (no row here) and the model takes the '
-    'value, saved';
+    'increment() on a model that does not exist and has no key: Laravel '
+    'runs it on the whole table and leaves the model as it was; Daravel '
+    'throws a StateError (save it first) and writes nothing';
 const _createdAtNull =
     'Laravel keeps a created_at set to null on insert (it is dirty, so not '
     'stamped); Daravel stamps a null created_at';
@@ -230,7 +229,17 @@ final knownDifferences = <String, String>{
   ..._differ(
     'increment-not-saved',
     _incrementNotSaved,
-    ['attributes', 'original', ..._dirtiness, 'rows'],
+    [
+      'attributes',
+      'original',
+      ..._dirtiness,
+      'changes',
+      'wasChanged',
+      'exists',
+      'relations',
+      'rows',
+      'error',
+    ],
     [0],
   ),
   ..._differ('touch', _stampHeld, ['attributes', 'original', 'changes'], [0]),
