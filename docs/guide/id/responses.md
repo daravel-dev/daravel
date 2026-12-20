@@ -1,4 +1,4 @@
-<!-- source: responses.md sha256:8bb7361f3d07 -->
+<!-- source: responses.md sha256:a64065ad6bfb -->
 # Respons dan resource
 
 Handler bisa mengembalikan `Response.json(data, status: 201)`,
@@ -723,8 +723,11 @@ text/html`, bukan request JSON) melihat:
 - request: method, URL, header, dan route (nama, path, action,
   parameter); `authorization`, `cookie`, `x-api-key`, dan setiap nama
   sensitif lain ditampilkan sebagai `***`, begitu pula nilai sensitif di
-  query string;
-- query yang dijalankan request (100 pertama), beserta binding, waktu, dan
+  query string dan parameter route yang namanya seperti rahasia
+  (`{token}`, termasuk di path);
+- query yang dijalankan request (100 pertama), beserta tipe dan ukuran
+  setiap binding (`string(12)`, `int`), tidak pernah nilainya, karena
+  password atau token bisa menjadi salah satunya; serta waktu dan
   koneksinya;
 - aplikasi: `APP_NAME`, `APP_ENV`, versi Daravel, Dart, dan sistem (tanpa
   setelan lain dan tanpa nilai environment);
@@ -740,7 +743,11 @@ source-nya. Source, request, query, dan solusi hanya ada di halaman,
 seperti di Laravel, karena body JSON sering berakhir di log klien API;
 tidak ada yang dibaca untuknya. Error HTTP (404,
 403, 422, ...) tetap memakai response-nya sendiri. Halaman paling besar
-256 KiB: laporan yang lebih besar dipangkas. Executable hasil kompilasi
+256 KiB: laporan yang lebih besar dipangkas. Halaman dikirim dengan
+`cache-control: no-store` dan Content-Security-Policy yang hanya
+menjalankan script miliknya sendiri (disebut lewat hash-nya) serta tidak
+mengizinkan `<base>`, pengiriman form, atau framing; tautan `docs` sebuah
+solusi hanya menjadi tautan bila `http:` atau `https:`. Executable hasil kompilasi
 (`dart compile exe`) biasanya tidak punya source untuk dibaca, jadi
 frame-nya tampil tanpa excerpt.
 

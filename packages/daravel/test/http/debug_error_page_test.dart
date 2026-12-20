@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:daravel/daravel.dart';
 import 'package:daravel/src/http/error_report.dart' show DebugQueryLog;
 import 'package:daravel_test/daravel_test.dart';
@@ -9,8 +10,13 @@ import 'package:test/test.dart';
 /// An error that names its own fix.
 final class _SelfHelping implements Exception, ProvidesSolution {
   @override
-  List<Solution> get solutions => const [
-    Solution('Warm the cache', description: 'The cache was cold.'),
+  List<Solution> get solutions => [
+    const Solution('Warm the cache', description: 'The cache was cold.'),
+    Solution(
+      'Not a link',
+      description: 'A docs URI that is not http(s).',
+      docs: Uri.parse('javascript:alert(441)'),
+    ),
   ];
 }
 
@@ -136,6 +142,18 @@ void main() {
               throw StateError('after many queries');
             });
             router.get('/self', (Request request) => throw _SelfHelping());
+            router.get('/bound', (Request request) async {
+              await DB.select('SELECT ? AS secret_441, ? AS n', [
+                // Built here: the page shows this source line.
+                ['\$2y', '\$10\$', 'abcdefghijklmnopqrstuv'].join(),
+                7,
+              ]);
+              throw StateError('after a bound query');
+            });
+            router.get(
+              '/reset/{token}/{page}',
+              (Request request) => throw StateError('in a reset'),
+            );
             router.get('/unbound', (Request request) {
               App.make<_Unbound>();
               return 'unreachable';
@@ -321,6 +339,56 @@ void main() {
       expect(table, contains('dartisan migrate'));
       expect(table, contains('orders_441'));
     });
+
+    test('the page runs only its own script: the policy names its hash, '
+        'and forbids base, forms and framing', () async {
+      final page = await html(await app(), '/boom');
+      final policy = page.headers.first('content-security-policy')!;
+      final script = RegExp(r'<script>([\s\S]*?)</script>')
+          .firstMatch(page.body)![1]!;
+      final hash = base64.encode(sha256.convert(utf8.encode(script)).bytes);
+      expect(policy, contains("script-src 'sha256-$hash'"));
+      expect(policy, isNot(contains("script-src 'unsafe-inline'")));
+      expect(policy, contains("style-src 'unsafe-inline'"));
+      expect(policy, contains("base-uri 'none'"));
+      expect(policy, contains("form-action 'none'"));
+      expect(policy, contains("frame-ancestors 'none'"));
+      expect(policy, startsWith("default-src 'none'"));
+    });
+
+    test(
+      'bindings show as types and lengths, never values; secret route '
+      'parameters are masked; a docs link that is not http(s) is text',
+      () async {
+        final application = await app();
+        final bound = (await html(application, '/bound')).body;
+        expect(bound, contains('SELECT ? AS secret_441, ? AS n'));
+        expect(bound, isNot(contains(r'$2y$10$abcdefghijklmnopqrstuv')));
+        expect(bound, contains('string(29)'));
+        expect(bound, contains('int'));
+        final markdown = _unescape(
+          RegExp(r'<textarea id="markdown"[^>]*>([\s\S]*?)</textarea>')
+              .firstMatch(bound)![1]!,
+        );
+        expect(markdown, isNot(contains(r'$2y$10$')));
+        expect(markdown, contains('string(29)'));
+
+        final reset = (await html(application, '/reset/tok-secret-441/3')).body;
+        expect(reset, isNot(contains('tok-secret-441')));
+        expect(reset, contains('***'));
+        expect(reset, contains('&quot;page&quot;:&quot;3&quot;'));
+
+        final self = (await html(application, '/self')).body;
+        expect(self, contains('javascript:alert(441)'));
+        expect(self, isNot(contains('href="javascript:')));
+        final custom = (await html(application, '/custom')).body;
+        expect(
+          custom,
+          contains('href="https://daravel.dev/docs/errors"'),
+          reason: 'an https link stays a link',
+        );
+      },
+    );
 
     test('the message is escaped, and a huge one keeps the page under '
         '256 KiB', () async {

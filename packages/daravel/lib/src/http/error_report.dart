@@ -391,23 +391,45 @@ final class ErrorReport {
     return path.startsWith(prefix) ? path.substring(prefix.length) : path;
   }
 
-  static Object? _binding(Object? value) => switch (value) {
-    null || bool() || num() => value,
-    Uint8List() => '<${value.length} bytes>',
-    _ => _cut('$value', 200),
+  /// A binding's type and size, never its value: which column a value
+  /// goes to cannot be known, so a password or a token would show.
+  static String _binding(Object? value) => switch (value) {
+    null => 'null',
+    bool() => 'bool',
+    int() => 'int',
+    double() => 'double',
+    String() => 'string(${value.length})',
+    Uint8List() => 'bytes(${value.length})',
+    DateTime() => 'datetime',
+    _ => value.runtimeType.toString(),
   };
 
   static Map<String, Object?> _request(Request request) {
     final route = request.route;
+    // The values of route parameters named like a secret
+    // (`/reset/{token}`): masked in the path too.
+    final secrets = <String>{
+      for (final MapEntry(:key, :value) in request.routeParams.entries)
+        if (isSensitiveKeyName(key) && value.isNotEmpty) ...[
+          value,
+          Uri.encodeComponent(value),
+        ],
+    };
+    String mask(String path) => secrets.isEmpty
+        ? path
+        : [
+            for (final segment in path.split('/'))
+              secrets.contains(segment) ? '***' : segment,
+          ].join('/');
     return <String, Object?>{
       'method': request.methodText,
       // With the query string, its secrets masked (`?token=***`).
       'url': redactUrl(
         request.uri.hasQuery
-            ? '${request.url}?${request.uri.query}'
-            : request.url,
+            ? '${mask(request.url)}?${request.uri.query}'
+            : mask(request.url),
       ),
-      'path': request.path,
+      'path': mask(request.path),
       'id': request.id,
       'headers': <String, Object?>{
         for (final MapEntry(:key, :value) in request.headers.entries)
@@ -419,7 +441,11 @@ final class ErrorReport {
           'path': route.path,
           'methods': route.methods,
           'action': route.actionName,
-          'parameters': request.routeParams,
+          // A parameter named like a secret (`/reset/{token}`) masked.
+          'parameters': <String, Object?>{
+            for (final MapEntry(:key, :value) in request.routeParams.entries)
+              key: isSensitiveKeyName(key) ? '***' : value,
+          },
         },
     };
   }

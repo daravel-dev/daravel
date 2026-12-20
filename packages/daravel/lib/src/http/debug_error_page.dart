@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart' show sha256;
+
 import '../foundation/html_escape.dart';
 import 'error_report.dart';
 import 'headers.dart';
@@ -24,13 +26,19 @@ Response debugErrorPageResponse(ErrorReport report) {
     headers: Headers(<String, Object>{
       'content-type': 'text/html; charset=utf-8',
       'cache-control': 'no-store',
-      'content-security-policy':
-          "default-src 'none'; style-src 'unsafe-inline'; "
-          "script-src 'unsafe-inline'",
+      'content-security-policy': _policy,
     }),
     body: BytesBody(bytes),
   );
 }
+
+/// What the page may load and run: its inline styles, and only its own
+/// script, named by its hash, so that nothing injected into the page runs;
+/// no `<base>`, no form posts, no framing.
+final String _policy =
+    "default-src 'none'; style-src 'unsafe-inline'; "
+    "script-src 'sha256-${base64.encode(sha256.convert(utf8.encode(_script)).bytes)}'; "
+    "base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 /// The report as Markdown: what "Copy as Markdown" puts on the clipboard,
 /// for an issue or an assistant.
@@ -185,8 +193,11 @@ String renderDebugErrorPage(ErrorReport report) {
         out.write('<pre class="command"><code>${e(command)}</code></pre>');
       }
       if (solution.docs case final docs?) {
+        // A link only to a web page: any other scheme is shown as text.
         out.write(
-          '<p><a href="${e(docs)}" rel="noreferrer">${e(docs)}</a></p>',
+          docs.isScheme('http') || docs.isScheme('https')
+              ? '<p><a href="${e(docs)}" rel="noreferrer">${e(docs)}</a></p>'
+              : '<p>${e(docs)}</p>',
         );
       }
       out.write('</div>');

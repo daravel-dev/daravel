@@ -695,9 +695,11 @@ request) sees:
 - the request: method, URL, headers and route (name, path, action,
   parameters); `authorization`, `cookie`, `x-api-key` and every other
   sensitive name are shown as `***`, and so are sensitive values in the
-  query string;
-- the queries the request ran (the first 100), with their bindings, time
-  and connection;
+  query string and route parameters named like a secret (`{token}`, in
+  the path too);
+- the queries the request ran (the first 100), with the type and size of
+  each binding (`string(12)`, `int`), never its value, since a password
+  or a token could be one; their time and connection;
 - the application: `APP_NAME`, `APP_ENV`, the Daravel, Dart and system
   versions (no other setting, and no environment value);
 - the solutions (below);
@@ -712,7 +714,10 @@ request, the queries and the solutions are the page's only, as with
 Laravel, since a JSON body often ends up in an API client's logs; nothing
 is read for it. HTTP errors (404, 403, 422, ...) keep
 their own responses. The page is at most 256 KiB: a larger report is cut
-down. A compiled executable (`dart compile exe`) usually has no sources to
+down. It is sent with `cache-control: no-store` and a Content-Security-Policy
+that runs only its own script (named by its hash) and allows no `<base>`,
+form posts or framing; a solution's `docs` link is a link only when it is
+`http:` or `https:`. A compiled executable (`dart compile exe`) usually has no sources to
 read, so its frames come without excerpts.
 
 Solutions are fixes shown on the page: an exception can name its own
