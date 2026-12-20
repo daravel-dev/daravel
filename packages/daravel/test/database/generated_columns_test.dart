@@ -377,6 +377,240 @@ void main() {
       );
     });
   });
+
+  group('virtualAs and storedAs compile per dialect (#478)', () {
+    const sqlite = SqliteSchemaGrammar();
+    const postgres = PostgresSchemaGrammar();
+    const mysql = MySqlSchemaGrammar();
+    const mariadb = MySqlSchemaGrammar(SqlDialect.mariadb);
+
+    Blueprint nullable() => Blueprint('t')
+      ..string('a')
+      ..string('b').nullable().virtualAs('lower(a)')
+      ..integer('c').unsigned().nullable().storedAs('length(a) + 1');
+    Blueprint stored() => Blueprint('t')
+      ..string('a')
+      ..string('b').nullable().storedAs('lower(a)')
+      ..integer('c').storedAs('length(a)');
+
+    test('the definition keeps the generation, the last call winning', () {
+      final column = Blueprint('t').integer('c').virtualAs('a + 1');
+      expect(
+        column.generation,
+        const ColumnGeneration(
+          type: ColumnGenerationType.virtual,
+          expression: 'a + 1',
+        ),
+      );
+      expect(
+        column.storedAs('a + 2').generation,
+        const ColumnGeneration(
+          type: ColumnGenerationType.stored,
+          expression: 'a + 2',
+        ),
+      );
+      expect(Blueprint('t').integer('c').generation, isNull);
+    });
+
+    test('SQLite: GENERATED ALWAYS AS (...) VIRTUAL or STORED', () {
+      expect(
+        sqlite.compileCreate(nullable()).single,
+        'CREATE TABLE "t" ("a" VARCHAR(255) NOT NULL, '
+        '"b" VARCHAR(255) GENERATED ALWAYS AS (lower(a)) VIRTUAL NULL, '
+        '"c" INTEGER GENERATED ALWAYS AS (length(a) + 1) STORED NULL)',
+      );
+      expect(
+        sqlite.compileCreate(stored()).single,
+        contains(
+          '"c" INTEGER GENERATED ALWAYS AS (length(a)) STORED NOT NULL)',
+        ),
+      );
+    });
+
+    test('PostgreSQL: stored only', () {
+      expect(
+        postgres.compileCreate(stored()).single,
+        'CREATE TABLE "t" ("a" VARCHAR(255) NOT NULL, '
+        '"b" VARCHAR(255) GENERATED ALWAYS AS (lower(a)) STORED NULL, '
+        '"c" INTEGER GENERATED ALWAYS AS (length(a)) STORED NOT NULL)',
+      );
+      expect(
+        () => postgres.compileCreate(nullable()),
+        throwsA(
+          isA<UnsupportedError>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('[b]'), contains('storedAs')),
+          ),
+        ),
+      );
+    });
+
+    test('MySQL: the null clause after the generation', () {
+      expect(
+        mysql.compileCreate(nullable()).single,
+        'CREATE TABLE `t` (`a` VARCHAR(255) NOT NULL, '
+        '`b` VARCHAR(255) GENERATED ALWAYS AS (lower(a)) VIRTUAL, '
+        '`c` INT UNSIGNED GENERATED ALWAYS AS (length(a) + 1) STORED) '
+        'DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci',
+      );
+      expect(
+        mysql.compileCreate(stored()).single,
+        contains('`c` INT GENERATED ALWAYS AS (length(a)) STORED NOT NULL)'),
+      );
+    });
+
+    test('MariaDB: no null clause, and no NOT NULL generated column', () {
+      expect(
+        mariadb.compileCreate(nullable()).single,
+        mysql.compileCreate(nullable()).single,
+      );
+      expect(
+        () => mariadb.compileCreate(stored()),
+        throwsA(
+          isA<UnsupportedError>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('[c]'), contains('nullable()')),
+          ),
+        ),
+      );
+    });
+
+    test('a generated column takes no default', () {
+      for (final grammar in [sqlite, postgres, mysql, mariadb]) {
+        expect(
+          () => grammar.compileCreate(
+            Blueprint('t')..integer('c').nullable().defaultTo(1).storedAs('2'),
+          ),
+          throwsA(
+            isA<ArgumentError>().having(
+              (e) => e.message,
+              'message',
+              contains('[c]'),
+            ),
+          ),
+          reason: '${grammar.dialect}',
+        );
+        expect(
+          () => grammar.compileCreate(
+            Blueprint('t')
+              ..timestamp('at').nullable().useCurrent().storedAs('2'),
+          ),
+          throwsArgumentError,
+          reason: '${grammar.dialect}',
+        );
+      }
+    });
+
+    test('added and changed columns', () {
+      Blueprint add() =>
+          Blueprint('t', alter: true)
+            ..integer('c').nullable().storedAs('a + 1');
+      Blueprint change() =>
+          Blueprint('t', alter: true)
+            ..integer('c').nullable().storedAs('a + 1').change();
+      expect(postgres.compileAlter(add()), [
+        'ALTER TABLE "t" ADD COLUMN "c" INTEGER '
+            'GENERATED ALWAYS AS (a + 1) STORED NULL',
+      ]);
+      expect(mysql.compileAlter(add()), [
+        'ALTER TABLE `t` ADD COLUMN `c` INT GENERATED ALWAYS AS (a + 1) STORED',
+      ]);
+      expect(mysql.compileAlter(change()), [
+        'ALTER TABLE `t` MODIFY `c` INT GENERATED ALWAYS AS (a + 1) STORED',
+      ]);
+      expect(
+        () => postgres.compileAlter(change()),
+        throwsA(
+          isA<UnsupportedError>().having(
+            (e) => e.message,
+            'message',
+            contains('[c]'),
+          ),
+        ),
+      );
+    });
+
+    test('SQLite rebuilds the table for a stored column only', () {
+      const version = SqliteVersion(3, 45, 0);
+      expect(
+        sqlite.requiresRebuild(
+          Blueprint('t', alter: true)
+            ..integer('c').nullable().storedAs('a + 1'),
+          version,
+        ),
+        isTrue,
+      );
+      expect(
+        sqlite.requiresRebuild(
+          Blueprint('t', alter: true)
+            ..integer('c').nullable().virtualAs('a + 1'),
+          version,
+        ),
+        isFalse,
+      );
+    });
+  });
+
+  group('sqlite generated columns from the Blueprint (#478)', () {
+    test('a NOT NULL virtual column is added to a table with rows', () async {
+      await schema.create('t', (t) {
+        t.id();
+        t.string('a');
+      });
+      await db.table('t').insert([
+        {'a': 'x'},
+        {'a': 'yy'},
+      ]);
+      await schema.table('t', (t) => t.integer('n').virtualAs('length(a)'));
+      final columns = await schema.getColumns('t');
+      expect(columns.last.nullable, isFalse);
+      expect(
+        columns.last.generation,
+        const ColumnGeneration(
+          type: ColumnGenerationType.virtual,
+          expression: 'length(a)',
+        ),
+      );
+      expect((await db.table('t').orderBy('id').pluck('n')), [1, 2]);
+    });
+
+    test('a rebuild refuses a default on a generated column', () async {
+      await schema.create('t', (t) {
+        t.id();
+        t.string('a');
+      });
+      await expectLater(
+        schema.table('t', (t) {
+          t.string('a').defaultTo('x').storedAs("'y'").change();
+        }),
+        throwsArgumentError,
+      );
+      expect((await schema.getColumns('t'))[1].generation, isNull);
+    });
+
+    test('a rebuild turns a plain column into a generated one', () async {
+      await schema.create('t', (t) {
+        t.id();
+        t.string('a');
+        t.string('lowered').nullable();
+        t.foreignId('x').nullable();
+      });
+      await db.table('t').insert({'a': 'ABC', 'lowered': 'old'});
+      await schema.table('t', (t) {
+        t.string('lowered').nullable().storedAs('lower(a)').change();
+      });
+      expect((await db.table('t').sole())['lowered'], 'abc');
+      expect(
+        (await schema.getColumns('t'))[2].generation,
+        const ColumnGeneration(
+          type: ColumnGenerationType.stored,
+          expression: 'lower(a)',
+        ),
+      );
+    });
+  });
 }
 
 /// `getColumns`, `hasColumn` and `hasColumns` on a table with generated
@@ -467,6 +701,103 @@ void generatedColumnTests(DatabaseOpener open) {
     if (virtual) {
       expect(row['b'], 'abc');
     }
+  });
+
+  test('virtualAs and storedAs create, add and change them (#478)', () async {
+    // PostgreSQL's columns are stored: Daravel refuses virtualAs there, as
+    // Laravel does.
+    final virtual = dialect != SqlDialect.postgres;
+    await schema.create('gen_cols', (t) {
+      t.id();
+      t.integer('tenant_id');
+      t.string('status', length: 20);
+      final flag = t.tinyInteger('active_flag').nullable();
+      const active = "CASE WHEN status IN ('open', 'pending') THEN 1 END";
+      virtual ? flag.virtualAs(active) : flag.storedAs(active);
+      t.string('status_upper', length: 20).nullable().storedAs('upper(status)');
+      // The issue's case: one open or pending row per tenant, any number of
+      // closed ones, since NULLs do not collide.
+      t.unique(['tenant_id', 'active_flag']);
+    });
+    Future<Map<String, ColumnInfo>> columns() async => {
+      for (final c in await schema.getColumns('gen_cols')) c.name: c,
+    };
+    final created = await columns();
+    expect(
+      created['active_flag']!.generation?.type,
+      virtual ? ColumnGenerationType.virtual : ColumnGenerationType.stored,
+    );
+    expect(
+      created['status_upper']!.generation?.type,
+      ColumnGenerationType.stored,
+    );
+    expect(created['status']!.generation, isNull);
+
+    await db.table('gen_cols').insert([
+      {'tenant_id': 1, 'status': 'open'},
+      {'tenant_id': 1, 'status': 'closed'},
+      {'tenant_id': 1, 'status': 'closed'},
+      {'tenant_id': 2, 'status': 'pending'},
+    ]);
+    await expectLater(
+      db.table('gen_cols').insert({'tenant_id': 1, 'status': 'pending'}),
+      throwsA(isA<UniqueConstraintViolationException>()),
+    );
+    final rows = await db.table('gen_cols').orderBy('id').get();
+    expect(rows.map((r) => r['status_upper']), [
+      'OPEN',
+      'CLOSED',
+      'CLOSED',
+      'PENDING',
+    ]);
+    expect(rows.map((r) => r['active_flag']), [1, null, null, 1]);
+
+    // Added to a table with rows: SQLite adds no stored column with ALTER
+    // TABLE there, so it rebuilds the table.
+    await schema.table('gen_cols', (t) {
+      t.integer('tenant_twice').nullable().storedAs('tenant_id * 2');
+      if (virtual) {
+        t.integer('tenant_next').nullable().virtualAs('tenant_id + 1');
+      }
+    });
+    var added = await db.table('gen_cols').orderBy('id').get();
+    expect(added.map((r) => r['tenant_twice']), [2, 2, 2, 4]);
+    if (virtual) {
+      expect(added.map((r) => r['tenant_next']), [2, 2, 2, 3]);
+    }
+    expect(
+      (await columns())['tenant_twice']!.generation?.type,
+      ColumnGenerationType.stored,
+    );
+    // The unique index is still there.
+    await expectLater(
+      db.table('gen_cols').insert({'tenant_id': 2, 'status': 'open'}),
+      throwsA(isA<UniqueConstraintViolationException>()),
+    );
+
+    if (!virtual) {
+      // PostgreSQL turns no column into a generated one in place.
+      await expectLater(
+        schema.table('gen_cols', (t) {
+          t
+              .integer('tenant_twice')
+              .nullable()
+              .storedAs('tenant_id * 3')
+              .change();
+        }),
+        throwsUnsupportedError,
+      );
+      return;
+    }
+    await schema.table('gen_cols', (t) {
+      t.integer('tenant_next').nullable().virtualAs('tenant_id + 2').change();
+    });
+    added = await db.table('gen_cols').orderBy('id').get();
+    expect(added.map((r) => r['tenant_next']), [3, 3, 3, 4]);
+    expect(
+      (await columns())['tenant_next']!.generation?.type,
+      ColumnGenerationType.virtual,
+    );
   });
 }
 

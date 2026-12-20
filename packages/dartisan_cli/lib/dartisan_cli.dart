@@ -23,6 +23,7 @@ import 'src/cache_commands.dart';
 import 'src/console/brand.dart';
 import 'src/console/console.dart';
 import 'src/console/nudges.dart';
+import 'src/console/prompts.dart';
 import 'src/console/runner_console.dart';
 import 'src/security_audit_command.dart';
 import 'src/adopt_command.dart';
@@ -82,6 +83,7 @@ export 'src/upgrade_command.dart';
 export 'src/console/brand.dart' show sponsorUrl;
 export 'src/console/console.dart';
 export 'src/console/nudges.dart';
+export 'src/console/prompts.dart';
 export 'src/console/runner_console.dart' show DartisanConsole;
 export 'src/console/sponsor.dart';
 
@@ -98,8 +100,8 @@ final class DartisanRunner extends CommandRunner<int> with DartisanConsole {
   /// application [createApp] builds. [console] replaces the one detected
   /// from the terminal and the `--no-color` and `--ansi` flags (tests).
   /// [environment] replaces the process's own (`Platform.environment`) where
-  /// the runner reads [mcpRunCommandVariable] and `mcp:serve` reads
-  /// [mcpBuildLockVariable] (tests).
+  /// the runner reads [mcpRunCommandVariable] and `DARAVEL_DEBUG` and
+  /// `mcp:serve` reads [mcpBuildLockVariable] (tests).
   DartisanRunner(
     AppFactory createApp, {
     List<CommandFactory> commands = const <CommandFactory>[],
@@ -248,10 +250,10 @@ final class DartisanRunner extends CommandRunner<int> with DartisanConsole {
   final Console? _console;
   final Nudges Function(Console console)? _nudges;
 
-  /// Where the runner reads [mcpRunCommandVariable] and `mcp:serve` reads
-  /// [mcpBuildLockVariable]: a read-only view of the environment given to
-  /// the constructor, else the process's own. Other settings come from the
-  /// process's environment.
+  /// Where the runner reads [mcpRunCommandVariable] and `DARAVEL_DEBUG`
+  /// ([execute]) and `mcp:serve` reads [mcpBuildLockVariable]: a read-only
+  /// view of the environment given to the constructor, else the process's
+  /// own. Other settings come from the process's environment.
   Map<String, String> get environment => switch (_environment) {
     final given? => UnmodifiableMapView(given),
     null => Platform.environment,
@@ -351,34 +353,21 @@ final class DartisanRunner extends CommandRunner<int> with DartisanConsole {
     } on UsageException catch (error) {
       stderr.writeln(error);
       return 64;
-    } on DaravelException catch (error, stackTrace) {
-      return _fail(error, stackTrace, args);
-    } on StateError catch (error, stackTrace) {
-      return _fail(error, stackTrace, args);
-    } on ArgumentError catch (error, stackTrace) {
-      return _fail(error, stackTrace, args);
-    } on TimeoutException catch (error, stackTrace) {
-      // `serve --processes`: a child that did not listen in time.
-      return _fail(error, stackTrace, args);
+    } catch (error, stackTrace) {
+      // A framework error, a StateError, an ArgumentError or a timeout
+      // (`serve --processes`: a child that did not listen in time).
+      final report = commandFailureReport(
+        error,
+        stackTrace,
+        args,
+        environment: environment,
+      );
+      if (report == null) {
+        rethrow;
+      }
+      stderr.writeln(report);
+      return 1;
     }
-  }
-
-  static int _fail(Object error, StackTrace stackTrace, List<String> args) {
-    final message = error is DaravelException
-        ? error.message
-        : error is TimeoutException
-        ? error.message ?? '$error'
-        : error is Error
-        ? '$error'.replaceFirst(RegExp(r'^\w+: '), '')
-        : '$error';
-    stderr.writeln('Error: $message');
-    final verbose =
-        args.contains('--verbose') ||
-        (Platform.environment['DARAVEL_DEBUG'] ?? '').toLowerCase() == 'true';
-    if (verbose) {
-      stderr.writeln(stackTrace);
-    }
-    return 1;
   }
 }
 
@@ -404,7 +393,7 @@ void addForceFlag(ArgParser parser) => parser.addFlag(
 );
 
 /// Base class for commands that need the project application.
-abstract class DaravelCommand extends Command<int> {
+abstract class DaravelCommand extends Command<int> with ConsolePrompts {
   /// A command that boots the application [createApp] builds.
   DaravelCommand(this.createApp);
 
@@ -413,8 +402,16 @@ abstract class DaravelCommand extends Command<int> {
 
   /// Boots the application, runs [body] inside a `command` scope and shuts
   /// the application down afterwards.
+  ///
+  /// An application [createApp] returns already booted is used as it is
+  /// and left running: its owner shuts it down. So a test runs a command
+  /// in the test's application (`dartisan` of `package:daravel_test`),
+  /// with its database transaction, fakes and clock.
   Future<int> withApp(FutureOr<int> Function(Application app) body) async {
     final app = createApp();
+    if (app.booted) {
+      return app.run<int>(() => body(app));
+    }
     try {
       await app.boot();
       return await app.run<int>(() => body(app));
@@ -431,11 +428,17 @@ abstract class DaravelCommand extends Command<int> {
   ///
   /// [hint] follows the reason of a failed boot (`run dartisan names:sync
   /// --boot`).
+  ///
+  /// An application [createApp] returns already booted is used as it is
+  /// and left running, as in [withApp].
   Future<int> withAppForInspection(
     FutureOr<int> Function(Application app) body, {
     String? hint,
   }) async {
     final app = createApp();
+    if (app.booted) {
+      return app.run<int>(() => body(app));
+    }
     try {
       try {
         await app.bootForInspection();

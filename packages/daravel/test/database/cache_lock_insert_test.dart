@@ -65,6 +65,28 @@ void cacheLockInsertTests(DatabaseOpener open) {
     expect(await store.get('key'), 1, reason: 'committed');
   });
 
+  test('the owner takes its lock again within the same second (#881): '
+      'MySQL and MariaDB count the rows an UPDATE changed, and this one '
+      'writes the values the row has', () async {
+    Clock.fake(DateTime.utc(2026, 1, 1, 12));
+    addTearDown(Clock.restore);
+    const ten = Duration(seconds: 10);
+    expect(await store.acquireLock('job', 'a', ten), isTrue);
+    expect(await store.acquireLock('job', 'a', ten), isTrue);
+    expect(await store.lockOwner('job'), 'a');
+    // Another owner still does not get it, then does once it expired.
+    expect(await store.acquireLock('job', 'b', ten), isFalse);
+    expect(await store.lockOwner('job'), 'a');
+    Clock.travel(const Duration(seconds: 10));
+    expect(await store.acquireLock('job', 'b', ten), isTrue);
+    expect(await store.lockOwner('job'), 'b');
+    // An expired lock of its own, taken back in the second it ended with
+    // a time of zero: the same values again.
+    Clock.travel(const Duration(seconds: 10));
+    expect(await store.acquireLock('job', 'b', Duration.zero), isTrue);
+    expect(await store.acquireLock('job', 'b', Duration.zero), isTrue);
+  });
+
   test('a key longer than the column is refused, not reported as taken '
       'or cut', () async {
     final long = 'k' * 300;
