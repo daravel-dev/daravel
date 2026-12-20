@@ -1025,14 +1025,23 @@ abstract base class Model implements JsonSerializable, Responsable {
     Map<String, Object?> extra = const {},
   ]) => increment(column, -amount, extra);
 
-  /// Copy without key and timestamps (Laravel `replicate`).
+  /// A copy that does not exist yet (Laravel's `replicate`): the
+  /// attributes without the key, the timestamps, the through key alias of
+  /// a has-many-through read and [except], and the loaded relations.
+  ///
+  /// `deleted_at` is left out only on a model with soft deletes, so the
+  /// copy is not born trashed (Laravel copies it there too); on another
+  /// model it is a column like any other. The relations are copied as
+  /// Laravel's `setRelations($this->relations)` does: the same related
+  /// models, in a map of the copy's own.
   Model replicate({List<String> except = const []}) {
     final copy = modelDefinition.factory()..attachDatabase(_db);
     final skip = {
       modelDefinition.primaryKey,
       modelDefinition.createdAt,
       modelDefinition.updatedAt,
-      modelDefinition.deletedAt,
+      if (modelDefinition.softDeletes) modelDefinition.deletedAt,
+      HasManyThrough.throughKeyAlias,
       ...except,
     };
     for (final entry in _attributes.entries) {
@@ -1040,6 +1049,7 @@ abstract base class Model implements JsonSerializable, Responsable {
         copy._writableAttributes[entry.key] = entry.value;
       }
     }
+    copy._relations = Map<String, Object?>.of(_relations);
     return copy;
   }
 

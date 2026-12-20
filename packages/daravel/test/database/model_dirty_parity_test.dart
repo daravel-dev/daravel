@@ -31,6 +31,20 @@ final class Stamped extends Model {
   ModelDefinition<Stamped> get modelDefinition => definition;
 }
 
+final class SoftProbe extends Model {
+  static final ModelDefinition<SoftProbe> definition =
+      ModelDefinition<SoftProbe>(
+        table: 'probes',
+        factory: SoftProbe.new,
+        timestamps: false,
+        softDeletes: true,
+        guarded: [],
+      );
+
+  @override
+  ModelDefinition<SoftProbe> get modelDefinition => definition;
+}
+
 /// What a `created` observer saw of a [Watched] model.
 final createdSaw = <Object>[];
 
@@ -351,6 +365,52 @@ void main() {
       expect(await probe.save(), isTrue);
       expect(probe.getChanges(), {'hits': 2});
       expect(probe.wasChanged('hits'), isTrue);
+    });
+  });
+
+  group('replicate()', () {
+    test('copies deleted_at of a model without soft deletes, as any other '
+        'column, and the through key alias is left out', () {
+      final probe = Probe.definition.hydrate({
+        'id': 1,
+        'hits': 5,
+        'deleted_at': '2025-01-01 00:00:00',
+        'laravel_through_key': 9,
+      });
+      final copy = probe.replicate();
+      expect(copy.attributes, {'hits': 5, 'deleted_at': '2025-01-01 00:00:00'});
+      expect(copy.exists, isFalse);
+      // A soft-deleting model's copy is not born trashed.
+      final soft = SoftProbe.definition.hydrate({
+        'id': 1,
+        'hits': 5,
+        'deleted_at': '2025-01-01 00:00:00',
+      });
+      expect(soft.replicate().attributes, {'hits': 5});
+    });
+
+    test('copies the loaded relations, shallow: the same related models, '
+        'in a map of its own', () {
+      final probe = Probe.definition.hydrate({'id': 1, 'hits': 5});
+      final owner = Probe.definition.hydrate({'id': 2});
+      final posts = <Probe>[
+        Probe.definition.hydrate({'id': 3}),
+      ];
+      probe
+        ..setRelation('owner', owner)
+        ..setRelation('posts', posts);
+      final copy = probe.replicate();
+      // The maps are apart, before either was read as a whole: a relation
+      // set on one is not on the other.
+      probe.setRelation('later', 2);
+      expect(copy.relationLoaded('later'), isFalse);
+      copy.setRelation('extra', 1);
+      expect(probe.relationLoaded('extra'), isFalse);
+      expect(copy.relations.keys, ['owner', 'posts', 'extra']);
+      expect(identical(copy.related<Probe>('owner'), owner), isTrue);
+      expect(identical(copy.related<List<Probe>>('posts'), posts), isTrue);
+      copy.setRelation('owner', null);
+      expect(identical(probe.related<Probe>('owner'), owner), isTrue);
     });
   });
 }

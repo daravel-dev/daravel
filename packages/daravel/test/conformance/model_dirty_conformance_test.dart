@@ -127,13 +127,6 @@ const _incrementNotSaved =
     'increment() on a model that does not exist and has no key: Laravel '
     'runs it on the whole table and leaves the model as it was; Daravel '
     'throws a StateError (save it first) and writes nothing';
-const _replicateDeletedAt =
-    'Daravel\'s replicate() leaves out deleted_at, on a model without soft '
-    'deletes too; Laravel leaves out only the key, the timestamps and the '
-    'unique ids';
-const _replicateRelations =
-    'Laravel\'s replicate() copies the loaded relations; Daravel\'s does '
-    'not';
 const _stampHeld =
     'Daravel holds the DateTime it stamps on created_at, updated_at and '
     'deleted_at, and a DateTime set on a column without a date cast, until '
@@ -242,10 +235,6 @@ final knownDifferences = <String, String>{
     ['attributes', 'original'],
     [0],
   ),
-  ..._differ('replicate', _replicateDeletedAt, ['attributes'], [0, 1]),
-  ..._differ('replicate', _replicateDeletedAt, ['original', 'rows'], [1]),
-  ..._differ('replicate', _replicateDeletedAt, ['dirty', 'dirtyKeys'], [0]),
-  ..._differ('replicate', _replicateRelations, ['relations'], [0, 1]),
   ..._differ('key-change-increment', _incrementChanges, ['changes'], [0]),
   ..._differ('soft-delete', _stampHeld, ['attributes', 'original'], [0]),
   ..._differ(
