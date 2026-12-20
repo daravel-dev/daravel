@@ -291,34 +291,308 @@ void main() {
     });
   });
 
-  test('random cuts and flipped bytes are a format error or read', () async {
-    final random = Random(719);
-    for (final (name, original) in [
-      ('xlwt', _xlwt),
-      ('sample', sample()),
-      ('padded sample', sample(padTo: 5000)),
-    ]) {
-      for (var round = 0; round < 300; round++) {
-        var bytes = Uint8List.fromList(original);
-        if (random.nextInt(3) == 0) {
-          bytes = bytes.sublist(0, random.nextInt(bytes.length));
-        }
-        for (var flips = random.nextInt(8); flips > 0; flips--) {
-          if (bytes.isEmpty) {
-            break;
+  test(
+    'random cuts and flipped bytes are a format error or read',
+    timeout: const Timeout(Duration(minutes: 2)),
+    () async {
+      final random = Random(719);
+      for (final (name, original) in [
+        ('xlwt', _xlwt),
+        ('sample', sample()),
+        ('padded sample', sample(padTo: 5000)),
+      ]) {
+        for (var round = 0; round < 300; round++) {
+          var bytes = Uint8List.fromList(original);
+          if (random.nextInt(3) == 0) {
+            bytes = bytes.sublist(0, random.nextInt(bytes.length));
           }
-          bytes[random.nextInt(bytes.length)] = random.nextInt(256);
-        }
-        try {
-          await _read(bytes);
-        } on XlsFormatException {
-          // Expected.
-        } on UnsupportedSpreadsheetFormatException {
-          // Expected: a flipped version or a FILEPASS.
-        } on Object catch (error) {
-          fail('$name, round $round: ${error.runtimeType}: $error');
+          for (var flips = random.nextInt(8); flips > 0; flips--) {
+            if (bytes.isEmpty) {
+              break;
+            }
+            bytes[random.nextInt(bytes.length)] = random.nextInt(256);
+          }
+          try {
+            await _read(bytes);
+          } on XlsFormatException {
+            // Expected.
+          } on UnsupportedSpreadsheetFormatException {
+            // Expected: a flipped version or a FILEPASS.
+          } on Object catch (error) {
+            fail('$name, round $round: ${error.runtimeType}: $error');
+          }
         }
       }
+    },
+  );
+
+  _round3();
+}
+
+int _u32(Uint8List bytes, int at) =>
+    ByteData.sublistView(bytes).getUint32(at, Endian.little);
+
+void _setU32(Uint8List bytes, int at, int value) =>
+    ByteData.sublistView(bytes).setUint32(at, value, Endian.little);
+
+/// A Workbook stream whose globals list one BOUNDSHEET per offset that
+/// [offsets] gives (from where the bodies start), then [bodies] sheets
+/// of one cell each.
+Uint8List _sheetsAt(
+  List<int> Function(int bodiesAt, int body) offsets, {
+  required int count,
+  int bodies = 1,
+}) {
+  final body = [...bofRecord(0x10), ...number(0, 0, 1), ...eofRecord()];
+  // Names of one width, so the globals' length does not depend on them.
+  final globalsLength =
+      bofRecord(5).length +
+      count * boundSheet(0, 'S0000').length +
+      eofRecord().length;
+  final at = offsets(globalsLength, body.length);
+  return Uint8List.fromList([
+    ...bofRecord(5),
+    for (var i = 0; i < count; i++)
+      ...boundSheet(at[i], 'S${i.toString().padLeft(4, '0')}'),
+    ...eofRecord(),
+    for (var i = 0; i < bodies; i++) ...body,
+  ]);
+}
+
+/// A version 4 compound file (4096-byte sectors) whose directory holds the
+/// root and [storages] storages, each the left child of the one before:
+/// a tree as deep as it is long. The deepest is an empty `Book` stream,
+/// so a walk that reached it says Excel 5.0/95.
+Uint8List _deepDirectory(int storages) {
+  const size = 4096;
+  const perSector = size ~/ 4;
+  final entries = storages + 1;
+  final dirSectors = (entries * 128 + size - 1) ~/ size;
+  var fatSectors = 1;
+  while (fatSectors * perSector < fatSectors + dirSectors) {
+    fatSectors++;
+  }
+  final file = Uint8List(size * (1 + fatSectors + dirSectors));
+  file.setAll(0, const [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]);
+  final data = ByteData.sublistView(file)
+    ..setUint16(24, 0x3E, Endian.little)
+    ..setUint16(26, 4, Endian.little)
+    ..setUint16(28, 0xFFFE, Endian.little)
+    ..setUint16(30, 12, Endian.little)
+    ..setUint16(32, 6, Endian.little)
+    ..setUint32(44, fatSectors, Endian.little)
+    ..setUint32(48, fatSectors, Endian.little)
+    ..setUint32(56, 4096, Endian.little)
+    ..setUint32(60, 0xFFFFFFFE, Endian.little)
+    ..setUint32(68, 0xFFFFFFFE, Endian.little);
+  for (var i = 0; i < 109; i++) {
+    data.setUint32(76 + i * 4, i < fatSectors ? i : 0xFFFFFFFF, Endian.little);
+  }
+  for (var i = 0; i < fatSectors * perSector; i++) {
+    final int link;
+    if (i < fatSectors) {
+      link = 0xFFFFFFFD;
+    } else if (i < fatSectors + dirSectors) {
+      link = i == fatSectors + dirSectors - 1 ? 0xFFFFFFFE : i + 1;
+    } else {
+      link = 0xFFFFFFFF;
     }
+    data.setUint32(size + i * 4, link, Endian.little);
+  }
+  final dir = size * (1 + fatSectors);
+  for (var i = 0; i < entries; i++) {
+    final at = dir + i * 128;
+    final name = switch (i) {
+      0 => 'Root Entry',
+      _ when i == storages => 'Book',
+      _ => 'S$i',
+    };
+    for (var c = 0; c < name.length; c++) {
+      data.setUint16(at + c * 2, name.codeUnitAt(c), Endian.little);
+    }
+    data
+      ..setUint16(at + 64, (name.length + 1) * 2, Endian.little)
+      ..setUint8(at + 66, i == 0 ? 5 : (i == storages ? 2 : 1))
+      ..setUint32(
+        at + 68,
+        i > 0 && i < storages ? i + 1 : 0xFFFFFFFF,
+        Endian.little,
+      )
+      ..setUint32(at + 72, 0xFFFFFFFF, Endian.little)
+      ..setUint32(at + 76, i == 0 ? 1 : 0xFFFFFFFF, Endian.little)
+      ..setUint32(at + 116, 0xFFFFFFFE, Endian.little);
+  }
+  return file;
+}
+
+void _round3() {
+  group('the sheets the workbook lists', () {
+    // At open: the sheets are checked before any is read.
+    Future<Object> openError(Uint8List stream) async {
+      try {
+        final reader = await XlsReader.open(
+          RandomAccessSource.bytes(compoundFile({'Workbook': stream})),
+        );
+        await reader.close();
+      } on Object catch (error) {
+        return error;
+      }
+      return 'read';
+    }
+
+    test('many at one offset', () async {
+      final stream = _sheetsAt((at, _) => List.filled(2000, at), count: 2000);
+      expect(await openError(stream), isA<XlsFormatException>());
+      // Two are as wrong as many.
+      expect(
+        await openError(_sheetsAt((at, _) => [at, at], count: 2)),
+        isA<XlsFormatException>(),
+      );
+    });
+
+    test('offsets that go back', () async {
+      final stream = _sheetsAt(
+        (at, body) => [at + body, at],
+        count: 2,
+        bodies: 2,
+      );
+      expect(await openError(stream), isA<XlsFormatException>());
+      // In order, the same two sheets read.
+      final ordered = _sheetsAt(
+        (at, body) => [at, at + body],
+        count: 2,
+        bodies: 2,
+      );
+      expect(await openError(ordered), 'read');
+    });
+
+    test('an offset in the globals or at the end of the stream', () async {
+      expect(
+        await openError(_sheetsAt((_, _) => [0], count: 1)),
+        isA<XlsFormatException>(),
+      );
+      // The globals' EOF record.
+      expect(
+        await openError(_sheetsAt((at, _) => [at - 4], count: 1)),
+        isA<XlsFormatException>(),
+      );
+      expect(
+        await openError(_sheetsAt((at, body) => [at + body], count: 1)),
+        isA<XlsFormatException>(),
+      );
+    });
+
+    test('more than ${XlsReader.maxSheets}', () async {
+      Uint8List sheets(int count) => _sheetsAt(
+        (at, body) => [for (var i = 0; i < count; i++) at + i * body],
+        count: count,
+        bodies: count,
+      );
+      expect(
+        await openError(sheets(XlsReader.maxSheets + 1)),
+        isA<XlsFormatException>(),
+      );
+      final reader = await XlsReader.open(
+        RandomAccessSource.bytes(
+          compoundFile({'Workbook': sheets(XlsReader.maxSheets)}),
+        ),
+      );
+      addTearDown(reader.close);
+      expect(reader.sheets, hasLength(XlsReader.maxSheets));
+    });
+  });
+
+  test(
+    'a directory as deep as it is long is walked without recursion',
+    () async {
+      // Deeper than the stack a recursive walk had; the Book stream at the
+      // bottom is found.
+      await expectLater(
+        _read(_deepDirectory(150000)),
+        throwsA(isA<UnsupportedSpreadsheetFormatException>()),
+      );
+    },
+  );
+
+  test('the Workbook stream is found past a sibling before it', () async {
+    // The builder links the root's children by their right links.
+    final file = compoundFile({
+      'Other': List.filled(100, 1),
+      'Workbook': workbookStream([
+        ('S', 0, [label(0, 0, 'x')]),
+      ]),
+    });
+    expect(await _read(file), {
+      'S': [
+        [
+          1,
+          ['x'],
+        ],
+      ],
+    });
+  });
+
+  group('sector chains', () {
+    test('a FAT chain that loops', () async {
+      final file = sample(padTo: 5000);
+      final start = _u32(file, _entryOf(file, 'Workbook') + 116);
+      final fat = (_u32(file, 76) + 1) * 512;
+      _setU32(file, fat + (start + 1) * 4, start);
+      await expectLater(_read(file), _format);
+    });
+
+    test('a mini FAT chain that loops is refused at once', () async {
+      // A small stream, in mini sectors: its second goes back to its first.
+      final file = compoundFile({
+        'Workbook': workbookStream([
+          ('S', 0, [label(0, 0, 'x' * 600)]),
+        ]),
+      });
+      final at = _entryOf(file, 'Workbook');
+      final start = _u32(file, at + 116);
+      final miniFat = (_u32(file, 60) + 1) * 512;
+      _setU32(file, miniFat + (start + 1) * 4, start);
+      // At open, where the stream is read, not later from its repeats.
+      await expectLater(
+        XlsReader.open(RandomAccessSource.bytes(file)),
+        _format,
+      );
+    });
+
+    test('a mini stream cutoff other than 4096', () async {
+      final file = sample();
+      _setU32(file, 56, 8192);
+      await expectLater(_read(file), _format);
+      _setU32(file, 56, 0);
+      await expectLater(_read(file), _format);
+    });
+  });
+
+  group('the cells a read holds', () {
+    // A NUMBER in the last column of a row: 256 cells for 18 bytes, and
+    // the row: 257 against the cap.
+    List<Uint8List> wide(int rows, [int from = 0]) => [
+      for (var row = from; row < from + rows; row++) number(row, 255, 1),
+    ];
+    final rowsAtCap = XlsReader.maxCells ~/ 257;
+
+    test('past the cap in one sheet', () async {
+      await expectLater(_sheet(wide(rowsAtCap + 1)), _format);
+    });
+
+    test('up to it, the sheet reads', () async {
+      expect(await _sheet(wide(rowsAtCap)), hasLength(rowsAtCap));
+    });
+
+    test('across the sheets of one reader', () async {
+      final half = rowsAtCap ~/ 2 + 1;
+      final file = compoundFile({
+        'Workbook': workbookStream([
+          ('A', 0, wide(half)),
+          ('B', 0, wide(half)),
+        ]),
+      });
+      await expectLater(_read(file), _format);
+    });
   });
 }

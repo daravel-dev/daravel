@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/excel.md`.
-const String pageIdExcel = r'''<!-- source: excel.md sha256:12b907815ebf -->
+const String pageIdExcel = r'''<!-- source: excel.md sha256:7b93213f7194 -->
 # Excel dan CSV
 
 `daravel_excel` mengekspor dan mengimpor spreadsheet dengan concern dari
@@ -292,7 +292,11 @@ Berbeda dengan `.xlsx`, `.xls` dibaca ke memori: stream `Workbook`-nya
 utuh (paling banyak 256 MiB, `XlsReader.maxStreamBytes`), dan sel setiap
 sheet sebelum baris pertamanya. Sheet BIFF8 berisi paling banyak 65.536
 baris dengan 256 kolom, dan sel setelah kolom 256 menjadi
-`XlsFormatException`.
+`XlsFormatException`. Begitu juga workbook yang mencantumkan lebih dari
+1.024 sheet (`XlsReader.maxSheets`), atau yang sheet-sheetnya berisi
+lebih dari 4.194.304 sel seluruhnya (`XlsReader.maxCells`, 32 MiB):
+setiap baris dihitung sekali, ditambah selnya sampai sel terakhirnya,
+termasuk sel kosong sebelumnya.
 
 Laravel Excel membaca `.xls` dengan reader `Xls` dari PhpSpreadsheet,
 termasuk file Excel 5.0/95; Daravel membacanya mulai Excel 97.

@@ -55,6 +55,21 @@ final class XlsReader {
   /// claims a huge one.
   static const int maxStreamBytes = 256 * 1024 * 1024;
 
+  /// The most sheets a workbook may list (its BOUNDSHEET records, chart
+  /// and macro sheets included). Excel sets no limit but memory; a
+  /// workbook that lists more is an [XlsFormatException].
+  static const int maxSheets = 1024;
+
+  /// The most cells a reader makes across the sheets it reads, each row
+  /// counted up to its last cell (the empty ones before it included) and
+  /// each row once more: 4,194,304, 32 MiB of cells, such as 65,536 rows
+  /// of 63 columns. A workbook past it is an [XlsFormatException]: one
+  /// NUMBER record of 18 bytes in the last column of a row makes 256.
+  static const int maxCells = 4 * 1024 * 1024;
+
+  /// The cells made so far, against [maxCells].
+  int _cells = 0;
+
   /// Opens the workbook in [source] (closed by [close]). [fileName] goes
   /// into the message of an [UnsupportedSpreadsheetFormatException].
   static Future<XlsReader> open(
@@ -90,6 +105,8 @@ final class XlsReader {
     }
     final sheets = <SheetInfo>[];
     final offsets = Map<SheetInfo, int>.identity();
+    // Every BOUNDSHEET's offset, chart and macro sheets included.
+    final positions = <int>[];
     var shared = const <String>[];
     var date1904 = false;
     var at = first.end;
@@ -102,6 +119,7 @@ final class XlsReader {
       }
       switch (record.type) {
         case _eof:
+          _checkPositions(positions, record.end, stream.length);
           return XlsReader._(source, stream, sheets, offsets, shared, date1904);
         case _filePass:
           throw UnsupportedSpreadsheetFormatException(
@@ -114,6 +132,12 @@ final class XlsReader {
             throw const XlsFormatException('A BOUNDSHEET record is too short.');
           }
           final position = records.uint32(record.start);
+          if (positions.length == maxSheets) {
+            throw const XlsFormatException(
+              'The workbook lists more than $maxSheets sheets.',
+            );
+          }
+          positions.add(position);
           final kind = stream[record.start + 5];
           final name = _shortString(stream, record.start + 6, record.end);
           // 0 a worksheet (or a dialog sheet); 1 a macro sheet, 2 a chart,
@@ -154,6 +178,20 @@ final class XlsReader {
       );
     }
     final rows = SplayTreeMap<int, List<Object?>>();
+    void count(int cells) {
+      _cells += cells;
+      if (_cells > maxCells) {
+        throw const XlsFormatException(
+          'The workbook holds more than $maxCells cells.',
+        );
+      }
+    }
+
+    List<Object?> rowOf(int index) => rows.putIfAbsent(index, () {
+      count(1);
+      return <Object?>[];
+    });
+
     void put(int row, int column, Object? value) {
       // Checked before the row grows: a column of 65,535 would make a row
       // of as many cells.
@@ -163,9 +201,12 @@ final class XlsReader {
           'of a BIFF8 sheet.',
         );
       }
-      final cells = rows.putIfAbsent(row, () => <Object?>[]);
+      final cells = rowOf(row);
       if (value == null) {
         return;
+      }
+      if (cells.length <= column) {
+        count(column + 1 - cells.length);
       }
       while (cells.length <= column) {
         cells.add(null);
@@ -208,7 +249,7 @@ final class XlsReader {
       switch (record.type) {
         case _row:
           _need(record, 2);
-          rows.putIfAbsent(records.uint16(start), () => <Object?>[]);
+          rowOf(records.uint16(start));
         case _number:
           _need(record, 14);
           put(
@@ -285,9 +326,9 @@ final class XlsReader {
               put(row, column, '');
           }
         case _blank:
-          rows.putIfAbsent(records.uint16(start), () => <Object?>[]);
+          rowOf(records.uint16(start));
         case _mulBlank:
-          rows.putIfAbsent(records.uint16(start), () => <Object?>[]);
+          rowOf(records.uint16(start));
       }
     }
     for (final MapEntry(:key, :value) in rows.entries) {
@@ -323,6 +364,23 @@ final class XlsReader {
       position = record.end;
     }
     return null;
+  }
+
+  /// Refuses the sheets' [positions] unless each starts past the globals
+  /// (which end at [globalsEnd]), before the end of the stream ([end]),
+  /// and after the one before: sheets that share their records would be
+  /// read again for each.
+  static void _checkPositions(List<int> positions, int globalsEnd, int end) {
+    var last = globalsEnd - 1;
+    for (final position in positions) {
+      if (position <= last || position >= end) {
+        throw XlsFormatException(
+          'A sheet starts at $position: not after the workbook globals and '
+          'the sheet before it, within the stream of $end bytes.',
+        );
+      }
+      last = position;
+    }
   }
 
   static void _need(_Record record, int length) {

@@ -124,13 +124,21 @@ final class CompoundFile {
       }
     }
 
+    // The size below which a stream is in the mini stream: 4096, which
+    // the format fixes.
+    final miniCutoff = fields.getUint32(56, Endian.little);
+    if (miniCutoff != 4096) {
+      throw XlsFormatException(
+        'The mini stream cutoff is $miniCutoff, not 4096.',
+      );
+    }
     final file = CompoundFile._(
       source,
       sectorSize,
       fat,
       const [],
       const [],
-      fields.getUint32(56, Endian.little),
+      miniCutoff,
       fields.getUint32(60, Endian.little),
       sectors,
     );
@@ -151,20 +159,26 @@ final class CompoundFile {
     if (entries.isEmpty || entries.first.type != 5) {
       throw const XlsFormatException('The compound file has no root entry.');
     }
-    // The root's children: a red-black tree of siblings under its child.
+    // The root's children: a red-black tree of siblings under its child,
+    // in order. Walked with a stack of its own: a hostile tree may be as
+    // deep as it is long.
     final root = <_Entry>[];
     final seen = <int>{};
-    void visit(int id) {
-      if (id < 0 || id >= entries.length || !seen.add(id)) {
-        return;
+    final pending = <int>[];
+    void descend(int id) {
+      // Down the left links from [id].
+      for (var at = id; at >= 0 && at < entries.length && seen.add(at);) {
+        pending.add(at);
+        at = entries[at].left;
       }
-      final entry = entries[id];
-      visit(entry.left);
-      root.add(entry);
-      visit(entry.right);
     }
 
-    visit(entries.first.child);
+    descend(entries.first.child);
+    while (pending.isNotEmpty) {
+      final entry = entries[pending.removeLast()];
+      root.add(entry);
+      descend(entry.right);
+    }
     return CompoundFile._(
       source,
       sectorSize,
@@ -211,8 +225,8 @@ final class CompoundFile {
   Future<Uint8List> _chain(int start, int? size) async {
     final out = BytesBuilder(copy: false);
     final sectors = _sectors < _fat.length ? _sectors : _fat.length;
+    final visited = Uint8List(sectors);
     var current = start;
-    var steps = 0;
     while (current != _endOfChain) {
       if (size != null && out.length >= size) {
         break;
@@ -222,16 +236,18 @@ final class CompoundFile {
           'Sector $current is not in the FAT or past the end of the file.',
         );
       }
-      // The run of consecutive sectors from here.
+      // The run of consecutive sectors from here, each read once at most.
       var run = 1;
       while (_fat[current + run - 1] == current + run &&
           current + run < sectors &&
           (size == null || out.length + (run + 1) * _sectorSize <= size)) {
         run++;
       }
-      steps += run;
-      if (steps > sectors) {
-        throw const XlsFormatException('A chain of sectors loops.');
+      for (var i = current; i < current + run; i++) {
+        if (visited[i] != 0) {
+          throw const XlsFormatException('A chain of sectors loops.');
+        }
+        visited[i] = 1;
       }
       final bytes = await _source.read(
         (current + 1) * _sectorSize,
@@ -266,8 +282,8 @@ final class CompoundFile {
     final links = ByteData.sublistView(miniFat);
     final count = miniFat.length ~/ 4;
     final out = BytesBuilder(copy: false);
+    final visited = Uint8List(count);
     var current = entry.start;
-    var steps = 0;
     while (out.length < entry.size) {
       if (current < 0 ||
           current >= count ||
@@ -276,9 +292,10 @@ final class CompoundFile {
           'Mini sector $current is not in the mini FAT.',
         );
       }
-      if (++steps > count) {
+      if (visited[current] != 0) {
         throw const XlsFormatException('A chain of mini sectors loops.');
       }
+      visited[current] = 1;
       out.add(
         Uint8List.sublistView(container, current * 64, (current + 1) * 64),
       );

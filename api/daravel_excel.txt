@@ -261,6 +261,8 @@ member XlsFormatException.toString method -> String
 member XlsReader.biff5Format field static const String
 member XlsReader.close method -> Future<void>
 member XlsReader.date1904 field final bool
+member XlsReader.maxCells field static const int
+member XlsReader.maxSheets field static const int
 member XlsReader.maxStreamBytes field static const int
 member XlsReader.open static method -> Future<XlsReader>
 member XlsReader.open(0) required RandomAccessSource
