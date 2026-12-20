@@ -353,8 +353,12 @@ extension type const StoreNoteRequestInput(ValidatedData _data)
 input (`input.stars` is an `int?`, converted from `'4'`).
 `dart run bin/dartisan.dart request:sync` rewrites the `<dartisan:input>`
 region after you add, rename or retype a field; `request:sync --check`
-writes nothing and exits 1 when a region is out of date, for CI. An input
-type you declare yourself, without the region, is left as it is.
+writes nothing and exits 1 when a region is out of date, for CI. Each
+`static const x = Field<T>('key')` of the request class gets a getter,
+however `dart format` wraps it. A `Field` it cannot write a getter for (no
+type argument, a key that is not one string literal) is named with the
+reason, and both `request:sync` and `--check` exit 1 until it is fixed. An
+input type you declare yourself, without the region, is left as it is.
 
 `request:sync` only reads and writes sources, so the global `dartisan`
 runs it in the project's own `dartisan_cli` (`dart run

@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/validation.md`.
 const String pageIdValidation =
-    r'''<!-- source: validation.md sha256:f247a0ec0bf8 -->
+    r'''<!-- source: validation.md sha256:72744f28585e -->
 # Validasi
 
 Validasi request secara inline dengan string rule Laravel, atau dengan rule
@@ -373,8 +373,13 @@ bertipe (`input.stars` adalah `int?`, dikonversi dari `'4'`).
 `dart run bin/dartisan.dart request:sync` menulis ulang region
 `<dartisan:input>` setelah Anda menambah, mengganti nama, atau mengubah tipe
 sebuah field; `request:sync --check` tidak menulis apa pun dan keluar dengan
-kode 1 bila ada region yang usang, untuk CI. Input type yang Anda deklarasikan
-sendiri, tanpa region, dibiarkan apa adanya.
+kode 1 bila ada region yang usang, untuk CI. Setiap
+`static const x = Field<T>('key')` di kelas request mendapat getter,
+bagaimanapun `dart format` membungkusnya. `Field` yang tidak bisa dibuatkan
+getter (tanpa argumen tipe, key yang bukan satu string literal) disebutkan
+beserta alasannya, dan `request:sync` maupun `--check` keluar dengan kode 1
+sampai diperbaiki. Input type yang Anda deklarasikan sendiri, tanpa region,
+dibiarkan apa adanya.
 
 `request:sync` hanya membaca dan menulis kode sumber, sehingga `dartisan`
 global menjalankannya di `dartisan_cli` milik proyek (`dart run
