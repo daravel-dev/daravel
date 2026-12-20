@@ -213,13 +213,54 @@ final class DatabaseChannelState implements ChannelState {
     int maxMembers,
   ) async {
     if (userId != null && maxMembers > 0) {
-      // A new user past the limit is refused, nothing written. Not a lock:
-      // two servers may both give away the last place.
-      final users = _users(await _members(channel));
-      if (!users.containsKey(userId) && users.length >= maxMembers) {
-        return {'full': true, 'added': false, 'members': null};
-      }
+      // A new user past the limit is refused, nothing written. The count
+      // and the write hold the channel's lock, so joins at once, on any
+      // server, cannot both take the last place.
+      return db.transaction(
+        () async {
+          await _lockChannel(channel);
+          final users = _users(await _members(channel));
+          if (!users.containsKey(userId) && users.length >= maxMembers) {
+            return {'full': true, 'added': false, 'members': null};
+          }
+          return _write(channel, socket, userId, userInfo);
+        },
+        connection: connection,
+        // MySQL's gap locks deadlock joins on an empty channel; each
+        // deadlock lets one through.
+        attempts: 12,
+      );
     }
+    return _write(channel, socket, userId, userInfo);
+  }
+
+  /// Makes the joins of [channel] wait for each other until the
+  /// transaction ends: an advisory lock on PostgreSQL, the write lock
+  /// SQLite's transactions take, a lock on the channel's rows (and the
+  /// gap where new ones go) elsewhere.
+  Future<void> _lockChannel(String channel) async {
+    switch (db.dialectOf(connection)) {
+      case .postgres:
+        await db.select('SELECT pg_advisory_xact_lock(hashtext(?))', [
+          'daravel_presence:$channel',
+        ], connection);
+      case .sqlite:
+        break;
+      default:
+        await _table('broadcast_members')
+            .where('channel', channel)
+            .select(['id'])
+            .lockForUpdate()
+            .get();
+    }
+  }
+
+  Future<Map<String, Object?>> _write(
+    String channel,
+    String socket,
+    String? userId,
+    Object? userInfo,
+  ) async {
     // A connection subscribing to a channel it is on already (Pusher
     // clients may) replaces its row, as Reverb replaces its entry: a
     // second row was never deleted and kept the user present for ever.

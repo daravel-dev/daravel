@@ -115,5 +115,58 @@ void main() {
     await worker.call('leave', {'channel': 'presence-room', 'socket': 's5'});
     await worker.call('leave', {'channel': 'presence-room', 'socket': 's2'});
     expect((await joined('s3', '3'))['added'], isTrue);
+    // A member is never refused, wherever its entry is in the hash.
+    for (final socket in ['s6', 's7']) {
+      expect((await joined(socket, '1'))['full'], isNot(isTrue));
+      expect((await joined(socket, '3'))['full'], isNot(isTrue));
+    }
+    // The members of a worker that stopped beating do not count.
+    final stopped = state('daravel-worker-9');
+    await stopped.call('join', {
+      'channel': 'presence-other',
+      'socket': 'x1',
+      'user_id': '99',
+      'user_info': null,
+    });
+    final alone =
+        (await worker.call('join', {
+              'channel': 'presence-other',
+              'socket': 'x2',
+              'user_id': '100',
+              'user_info': null,
+              'max_members': 1,
+            }))!
+            as Map;
+    expect(alone['full'], isNot(isTrue));
   });
+
+  test(
+    'joins at once from two workers never pass max_members (#152)',
+    () async {
+      final other = RedisClient(RedisConnectionConfig.fromUrl(url));
+      addTearDown(other.close);
+      final first = state('daravel-worker-1');
+      final second = RedisChannelState(
+        other,
+        server: 'host:1',
+        worker: 'daravel-worker-2',
+        prefix: prefix,
+      );
+      await first.beat();
+      await second.beat();
+      final results = await Future.wait([
+        for (var i = 0; i < 16; i++)
+          (i.isEven ? first : second).call('join', {
+            'channel': 'presence-room',
+            'socket': 's$i',
+            'user_id': '$i',
+            'user_info': {'name': 'u$i'},
+            'max_members': 5,
+          }),
+      ]);
+      expect(results.where((r) => (r! as Map)['full'] == true), hasLength(11));
+      expect((await info(first))['user_count'], 5);
+      expect((await info(first))['subscription_count'], 5);
+    },
+  );
 }

@@ -28,7 +28,7 @@ DatabaseManager sqliteInMemory() => DatabaseManager(
 );
 
 /// `postgres://user:password@host:port/database`.
-DatabaseManager postgresFromUrl(String url) {
+DatabaseManager postgresFromUrl(String url, {int pool = 2}) {
   final uri = Uri.parse(url);
   final user = uri.userInfo.split(':');
   return DatabaseManager(
@@ -42,7 +42,7 @@ DatabaseManager postgresFromUrl(String url) {
           port: uri.hasPort ? uri.port : 5432,
           username: user.first,
           password: user.length > 1 ? Uri.decodeComponent(user[1]) : null,
-          options: const {'pool': 2, 'sslmode': 'disable'},
+          options: {'pool': pool, 'sslmode': 'disable'},
         ),
       },
     ),

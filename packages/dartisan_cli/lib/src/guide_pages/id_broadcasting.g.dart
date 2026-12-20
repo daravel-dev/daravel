@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/broadcasting.md`.
 const String pageIdBroadcasting =
-    r'''<!-- source: broadcasting.md sha256:c13d20879a1b -->
+    r'''<!-- source: broadcasting.md sha256:801940832148 -->
 # Broadcasting
 
 Daravel berbicara dengan protokol Pusher, seperti Laravel Reverb, di port
@@ -264,7 +264,7 @@ client tetap di server yang dijangkau WebSocket-nya.
 | `REVERB_MAX_BUFFERED_BYTES` | `1048576` | Berapa banyak yang boleh menunggu dikirim ke satu client; lewat dari itu client ditutup dengan `4100` (over capacity) dan tersambung ulang setelah backoff |
 | `REVERB_APP_MAX_CHANNELS_PER_CONNECTION` | `100` | Jumlah channel yang boleh diikuti satu koneksi sekaligus (`0`: tanpa batas); lewat dari itu `pusher:error` `4300`, koneksi tetap terbuka |
 | `REVERB_APP_CLIENT_EVENTS_PER_SECOND` | `10` | Client event yang boleh dikirim satu koneksi per detik, seperti Pusher Channels (`0`: tanpa batas); lewat dari itu event dibuang dengan `pusher:error` `4301` |
-| `REVERB_APP_MAX_PRESENCE_MEMBERS` | tidak ada | Jumlah user yang boleh ada di satu presence channel (Reverb tidak membatasi; `100`, sesuai dokumentasi Pusher Channels, disarankan untuk aplikasi publik); user baru lewat dari itu mendapat `pusher:error` `4300` "Presence channel is full", koneksinya tetap terbuka, dan koneksi lain dari member yang sudah ada tetap bisa bergabung. Dengan beberapa server, dua user yang bergabung bersamaan bisa sama-sama mendapat tempat terakhir |
+| `REVERB_APP_MAX_PRESENCE_MEMBERS` | tidak ada | Jumlah user yang boleh ada di satu presence channel (Reverb tidak membatasi; `100`, sesuai dokumentasi Pusher Channels, disarankan untuk aplikasi publik); user baru lewat dari itu mendapat `pusher:error` `4300` "Presence channel is full", koneksinya tetap terbuka, dan koneksi lain dari member yang sudah ada tetap bisa bergabung. Batasnya berlaku di semua server dan isolate: state Redis menghitung dan menulis dalam satu script, state database di bawah kunci pada channel (advisory lock di PostgreSQL, row lock di MySQL dan MariaDB, write lock di SQLite) |
 | `REVERB_APP_MAX_PRESENCE_USER_ID_LENGTH` | tidak ada | `user_id` terpanjang seorang member presence, dalam karakter (disarankan `128` seperti Pusher Channels); yang lebih panjang mendapat `pusher:error` `4300` |
 | `REVERB_APP_MAX_PRESENCE_USER_INFO_BYTES` | tidak ada | `user_info` terbesar seorang member presence, dalam byte JSON (disarankan `1024` seperti Pusher Channels; info setiap member dikirim ke setiap member); yang lebih besar mendapat `pusher:error` `4300` |
 | `REVERB_APP_VALIDATE_CHANNEL_NAMES` | `true` | Nama channel mengikuti aturan Pusher: paling banyak 164 karakter dari `A-Z a-z 0-9 _ - = @ , . ;`; nama lain mendapat `pusher:error` `4300` |

@@ -81,4 +81,37 @@ void main() {
       await contract(state.call);
     });
   });
+
+  // Joins at once: each reads the members, then writes. Without a lock
+  // two of them both see room for one more.
+  group('joins at once never pass the limit', () {
+    final pg = Platform.environment['DARAVEL_TEST_PG'];
+    for (final (name, open) in [
+      ('sqlite', sqliteInMemory),
+      if (pg != null && pg.isNotEmpty)
+        ('pgsql', () => postgresFromUrl(pg, pool: 8)),
+    ]) {
+      test('in the database ($name)', () async {
+        final db = open();
+        addTearDown(db.closeAll);
+        final schema = await freshSchema(db, const [
+          'broadcast_messages',
+          'broadcast_members',
+          'broadcast_servers',
+          'broadcast_cache',
+        ]);
+        await const CreateBroadcastingTables().up(schema);
+        final state = DatabaseChannelState(db, server: 'a');
+        final results = await Future.wait([
+          for (var i = 0; i < 40; i++)
+            state.call('join', join('s$i', '$i', max: 4)),
+        ]);
+        final full = results.where((r) => (r! as Map)['full'] == true);
+        expect(full, hasLength(36));
+        final channel =
+            (await state.call('channel', {'channel': 'presence-room'}))! as Map;
+        expect(channel['user_count'], 4);
+      }, tags: name == 'pgsql' ? 'integration' : null);
+    }
+  });
 }
