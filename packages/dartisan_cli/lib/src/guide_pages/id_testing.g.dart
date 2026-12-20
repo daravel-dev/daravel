@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/testing.md`.
-const String pageIdTesting = r'''<!-- source: testing.md sha256:d95895a3b020 -->
+const String pageIdTesting = r'''<!-- source: testing.md sha256:37856bf4d27b -->
 # Testing
 
 `package:daravel_test` menjalankan aplikasi Anda tanpa membuka socket:
@@ -223,15 +223,25 @@ void main() {
   bisa ditambahkan ke dalamnya (`[...commands, MigrateCommand.new]`).
   Setiap command diberi factory yang mengembalikan aplikasi milik test,
   yang sudah di-boot: `withApp` dari `DaravelCommand` memakai aplikasi yang
-  sudah di-boot dan membiarkannya tetap berjalan (sejak 1.30).
-  `dartisan(app, ...)` mem-boot `app` bila belum, dan tidak pernah
-  mematikannya.
+  sudah di-boot dan membiarkannya tetap berjalan (sejak 1.30), begitu pula
+  `doctor`, `down`, dan `up` (`(createApp) => UpCommand(createApp:
+  createApp)`). `dartisan(app, ...)` mem-boot `app` bila belum, dan tidak
+  pernah mematikannya.
 - Command berjalan di dalam `app.run`. Apa yang ditulisnya ke `stdout`, ke
   `stderr`, dan lewat `print` ditangkap; warna tidak ikut dibandingkan,
-  begitu pula spasi di akhir baris.
-- Usage error (opsi atau command yang tidak ada) menjadi exit code 64
-  dengan usage di stderr, seperti `dartisan`. Exception lain yang dilempar
-  command menggagalkan test dengan stack trace-nya.
+  begitu pula spasi di akhir baris. Hanya yang berjalan di isolate dan
+  zone milik test yang ditangkap: bukan output isolate lain atau proses
+  anak yang dijalankan dengan `inheritStdio`, dan `exit()` mengakhiri
+  seluruh test. Command yang berjalan sampai dihentikan, seperti
+  `queue:work` atau `serve`, tidak diuji dengan cara ini: uji job atau
+  route-nya saja.
+- Exit code dan stderr sama dengan `dartisan`: usage error (opsi atau
+  command yang tidak ada) menjadi exit code 64 dengan usage-nya; error
+  framework (`DaravelException`), `StateError`, `ArgumentError`, atau
+  `TimeoutException` menjadi exit code 1 dengan `Error: ` dan pesannya
+  (beserta stack trace dengan `--verbose` atau `DARAVEL_DEBUG=true`).
+  Exception lain yang dilempar command menggagalkan test dengan stack
+  trace-nya.
 - Pada hasilnya: `assertExitCode(code)`, `assertSuccessful()`,
   `assertFailed()`; `expectsOutput(line)` (satu baris utuh),
   `doesntExpectOutput([line])` (tanpa baris: tidak ada output sama
@@ -262,15 +272,21 @@ Pertanyaan dibaca dari stdin, seperti `ask`, `secret`, `confirm`, dan
 `choice` dari `DaravelCommand` membacanya
 ([dartisan](dartisan.md#command-buatan-sendiri)), begitu pula
 `stdin.readLineSync()` milik command sendiri; bagi command, stdin adalah
-sebuah terminal. Sebuah pertanyaan harus ada di dalam apa yang ditulis
-command sejak jawaban sebelumnya. Pertanyaan yang tidak diharapkan, atau
+sebuah terminal. Pertanyaan yang diajukan adalah prompt yang sedang
+ditunggu command: baris terakhirnya, atau baris di atas prompt tanpa kata
+(`> `). Opsi sebuah choice adalah baris tersendiri di dekat prompt itu
+(opsi yang diharapkan, atau baris dengan penanda daftar seperti
+`[1] admin`), dan pertanyaannya boleh berada di atasnya; kata yang sama di
+baris sebelumnya tidak dihitung. Membaca stdin sebagai stream atau per
+byte menggagalkan test: hanya `readLineSync()` yang mendapat jawabannya.
+Pertanyaan yang tidak diharapkan, atau
 pertanyaan lain, menggagalkan test di tempat pertanyaan itu diajukan,
 meskipun command menangkap kegagalannya; pertanyaan yang diharapkan tetapi
 tidak pernah diajukan menggagalkannya setelah command selesai. Jawaban
 muncul di `output` seperti terminal meng-echo-nya, kecuali jawaban secret.
 `expectsChoice` juga memeriksa bahwa setiap opsi yang diberikan memang
-ditawarkan; `expectsConfirmation` menjawab `yes` atau `no` (default
-`answer: false`).
+ditawarkan sebagai baris tersendiri; `expectsConfirmation` menjawab `yes`
+atau `no` (default `answer: false`).
 
 ## Di dalam proses atau lewat socket
 

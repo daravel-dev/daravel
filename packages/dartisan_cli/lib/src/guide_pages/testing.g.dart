@@ -215,14 +215,24 @@ void main() {
   can be added to it (`[...commands, MigrateCommand.new]`). Each command is
   given a factory that returns the test's application, booted: `withApp`
   of a `DaravelCommand` uses an application that is already booted and
-  leaves it running (since 1.30). `dartisan(app, ...)` boots `app` if it is
-  not, and never shuts it down.
+  leaves it running (since 1.30), and so do `doctor`, `down` and `up`
+  (`(createApp) => UpCommand(createApp: createApp)`). `dartisan(app, ...)`
+  boots `app` if it is not, and never shuts it down.
 - The command runs inside `app.run`. What it writes to `stdout`, to
   `stderr` and with `print` is captured; colours are left out of the
-  comparisons, and so are the blanks at the end of a line.
-- A usage error (an option or a command that does not exist) is exit code
-  64 with the usage on stderr, as with `dartisan`. Any other exception the
-  command throws fails the test with its stack trace.
+  comparisons, and so are the blanks at the end of a line. Only what runs
+  in the test's isolate and zone is captured: not the output of another
+  isolate or of a child process started with `inheritStdio`, and `exit()`
+  ends the test run. A command that runs until it is stopped, such as
+  `queue:work` or `serve`, is not tested this way: test the job or the
+  route instead.
+- The exit code and stderr are those of `dartisan`: a usage error (an
+  option or a command that does not exist) is exit code 64 with the usage;
+  a framework error (`DaravelException`), a `StateError`, an
+  `ArgumentError` or a `TimeoutException` is exit code 1 with `Error: ` and
+  its message (and the stack trace with `--verbose` or
+  `DARAVEL_DEBUG=true`). Any other exception the command throws fails the
+  test with its stack trace.
 - On the result: `assertExitCode(code)`, `assertSuccessful()`,
   `assertFailed()`; `expectsOutput(line)` (a whole line),
   `doesntExpectOutput([line])` (no line given: no output at all),
@@ -251,12 +261,18 @@ it asks them:
 The questions are read from stdin, as `ask`, `secret`, `confirm` and
 `choice` of a `DaravelCommand` read them ([dartisan](dartisan.md#your-own-commands)),
 and so is a command's own `stdin.readLineSync()`; stdin is a terminal for
-the command. A question must be in what the command wrote since the
-previous answer. A question that was not expected, or another one, fails
+the command. The question asked is the prompt the command waits on: its
+last line, or the line above a prompt without words (`> `). A choice's
+options are lines of their own next to that prompt (an expected option,
+or a line with a list marker such as `[1] admin`), and its question may
+stand above them; the same words in an earlier line do not count. Reading
+stdin as a stream or byte by byte fails the test: only `readLineSync()`
+gets the answers. A question that was not expected, or another one, fails
 the test where it is asked, even if the command catches the failure; an
 expected question that was never asked fails it once the command ends. The
 answers show in `output` as a terminal echoes them, a secret's excepted.
-`expectsChoice` also checks that each option given was offered;
+`expectsChoice` also checks that each option given was offered as a line
+of its own;
 `expectsConfirmation` answers `yes` or `no` (`answer: false` by default).
 
 ## In process or over a socket

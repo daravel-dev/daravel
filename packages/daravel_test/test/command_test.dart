@@ -33,7 +33,9 @@ Application build() =>
 /// A command of a project, without `dartisan_cli`: [body] is its run.
 final class Plain extends Command<int> {
   Plain(this.createApp, this.name, this.body) {
-    argParser.addFlag('force', negatable: false);
+    argParser
+      ..addFlag('force', negatable: false)
+      ..addFlag('verbose', negatable: false);
   }
 
   final Application Function() createApp;
@@ -82,6 +84,10 @@ final class NotesCommand extends DaravelCommand {
           return 1;
         }
         await DB.table('notes').delete();
+        return 0;
+      case 'login':
+        final token = secret('Token?');
+        stdout.writeln('${token.length} characters');
         return 0;
       case 'add':
         final text = ask('What does the note say?');
@@ -285,14 +291,55 @@ void main() {
           );
     });
 
-    test('an exception of the command reaches the test', () async {
+    test('an error dartisan reports as one line is exit code 1 with that '
+        'line on stderr, as with dartisan', () async {
+      (await dartisan(
+            app,
+            [
+              plain(
+                'config',
+                (c) => throw ConfigException('APP_KEY is not set.'),
+              ),
+            ],
+            ['config'],
+          ))
+          .assertExitCode(1)
+          .assertFailed()
+          .expectsErrorOutput('Error: APP_KEY is not set.');
+      (await dartisan(
+        app,
+        [plain('state', (c) => throw StateError('no queue'))],
+        ['state'],
+      )).assertExitCode(1).expectsErrorOutput('Error: Bad state: no queue');
+      (await dartisan(
+            app,
+            [plain('arg', (c) => throw ArgumentError('bad --limit'))],
+            ['arg'],
+          ))
+          .assertExitCode(1)
+          .expectsErrorOutput('Error: Invalid argument(s): bad --limit');
+      (await dartisan(
+        app,
+        [plain('late', (c) => throw TimeoutException('no answer in 1s'))],
+        ['late'],
+      )).assertExitCode(1).expectsErrorOutput('Error: no answer in 1s');
+      // --verbose keeps the stack trace, as with dartisan.
+      final verbose = await dartisan(
+        app,
+        [plain('state', (c) => throw StateError('no queue'))],
+        ['state', '--verbose'],
+      );
+      expect(verbose.errorOutput, contains('command_test.dart'));
+    });
+
+    test('any other exception of the command reaches the test', () async {
       await expectLater(
         dartisan(
           app,
-          [plain('boom', (c) => throw StateError('kaboom'))],
+          [plain('boom', (c) => throw const FormatException('kaboom'))],
           ['boom'],
         ),
-        throwsA(isA<StateError>()),
+        throwsA(isA<FormatException>()),
       );
     });
 
@@ -566,7 +613,7 @@ void main() {
                 asking((c) {
                   stdout.write('Your name? ');
                   stdin.readLineSync();
-                  stdout.write('Your age? ');
+                  stdout.write('> ');
                   stdin.readLineSync();
                   return 0;
                 }),
@@ -579,7 +626,204 @@ void main() {
           '`dartisan ask` was expected to ask:\n'
           '  Your name?\n'
           'but it asked:\n'
+          '  >\n',
+        ),
+      );
+    });
+
+    test('a question is the prompt being answered, not an earlier line that '
+        'holds the same words', () async {
+      await expectLater(
+        dartisan(
+          app,
+          [
+            asking((c) {
+              stdout.writeln('Your name? is asked at the end.');
+              stdout.write('Your age? ');
+              stdin.readLineSync();
+              return 0;
+            }),
+          ],
+          ['ask'],
+        ).expectsQuestion('Your name?', 'Ana'),
+        failsWith(
+          '`dartisan ask` was expected to ask:\n'
+          '  Your name?\n'
+          'but it asked:\n'
           '  Your age?\n',
+        ),
+      );
+    });
+
+    test(
+      'a question on the line above a bare prompt is the one asked',
+      () async {
+        String? name;
+        (await dartisan(
+          app,
+          [
+            asking((c) {
+              stdout.writeln('Your name?');
+              stdout.write('> ');
+              name = stdin.readLineSync();
+              return 0;
+            }),
+          ],
+          ['ask'],
+        ).expectsQuestion('Your name?', 'Ana')).assertSuccessful();
+        expect(name, 'Ana');
+      },
+    );
+
+    test('a choice offers its options on lines of their own, under its '
+        'question', () async {
+      // The option only in a banner, not offered.
+      await expectLater(
+        dartisan(
+          app,
+          [
+            asking((c) {
+              stdout.writeln('Kinds: idea, todo');
+              stdout.write('Which kind?\n  [1] idea\n> ');
+              stdin.readLineSync();
+              return 0;
+            }),
+          ],
+          ['ask'],
+        ).expectsChoice('Which kind?', 'idea', ['idea', 'todo']),
+        failsWith(contains('without the option "todo"')),
+      );
+      // An option that is a part of another one's line is not offered.
+      await expectLater(
+        dartisan(
+          app,
+          [
+            asking((c) {
+              stdout.write('Which kind?\n  [1] idea\n  [2] todo later\n> ');
+              stdin.readLineSync();
+              return 0;
+            }),
+          ],
+          ['ask'],
+        ).expectsChoice('Which kind?', 'idea', ['idea', 'todo']),
+        failsWith(contains('without the option "todo"')),
+      );
+      // The question only in a banner, another one over the options.
+      await expectLater(
+        dartisan(
+          app,
+          [
+            asking((c) {
+              stdout.writeln('Which kind? comes next.');
+              stdout.write('Which size?\n  [1] idea\n  [2] todo\n> ');
+              stdin.readLineSync();
+              return 0;
+            }),
+          ],
+          ['ask'],
+        ).expectsChoice('Which kind?', 'idea', ['idea', 'todo']),
+        failsWith(
+          '`dartisan ask` was expected to ask:\n'
+          '  Which kind?\n'
+          'but it asked:\n'
+          '  Which size?\n'
+          '    [1] idea\n'
+          '    [2] todo\n'
+          '  >\n',
+        ),
+      );
+      // An option on a line of its own, but not next to the prompt.
+      await expectLater(
+        dartisan(
+          app,
+          [
+            asking((c) {
+              stdout.writeln('todo');
+              stdout.write('Which kind?\n  [1] idea\n> ');
+              stdin.readLineSync();
+              return 0;
+            }),
+          ],
+          ['ask'],
+        ).expectsChoice('Which kind?', 'idea', ['idea', 'todo']),
+        failsWith(contains('without the option "todo"')),
+      );
+      // The question over the options, under them a prompt with words.
+      (await dartisan(
+            app,
+            [
+              asking((c) {
+                stdout.write(
+                  'Which kind?\n  [1] idea\n  [2] todo\nYour pick: ',
+                );
+                stdin.readLineSync();
+                return 0;
+              }),
+            ],
+            ['ask'],
+          ).expectsChoice('Which kind?', 'idea', ['idea', 'todo']))
+          .assertSuccessful();
+      // Options without a list marker.
+      (await dartisan(
+            app,
+            [
+              asking((c) {
+                stdout.write('Which kind?\nidea\ntodo\n> ');
+                stdin.readLineSync();
+                return 0;
+              }),
+            ],
+            ['ask'],
+          ).expectsChoice('Which kind?', 'idea', ['idea', 'todo']))
+          .assertSuccessful();
+      // Options listed above a prompt that holds the question.
+      (await dartisan(
+            app,
+            [
+              asking((c) {
+                stdout.write('  1) idea\n  2) todo\nWhich kind? ');
+                stdin.readLineSync();
+                return 0;
+              }),
+            ],
+            ['ask'],
+          ).expectsChoice('Which kind?', 'idea', ['idea', 'todo']))
+          .assertSuccessful();
+    });
+
+    test('reading stdin as a stream or byte by byte fails clearly', () async {
+      await expectLater(
+        dartisan(
+          app,
+          [
+            asking((c) async {
+              await stdin.first;
+              return 0;
+            }),
+          ],
+          ['ask'],
+        ),
+        failsWith(
+          '`dartisan ask` read stdin as a stream, which a test does not '
+          'answer: only stdin.readLineSync() gets the answers of '
+          'expectsQuestion and its siblings.',
+        ),
+      );
+      await expectLater(
+        dartisan(
+          app,
+          [
+            asking((c) {
+              stdin.readByteSync();
+              return 0;
+            }),
+          ],
+          ['ask'],
+        ),
+        failsWith(
+          '`dartisan ask` read stdin byte by byte, which a test does not '
+          'answer: only stdin.readLineSync() gets the answers of '
+          'expectsQuestion and its siblings.',
         ),
       );
     });
@@ -689,6 +933,36 @@ void main() {
         ['notes', 'purge', '--force'],
       )).assertSuccessful();
       await assertDatabaseCount('notes', 0);
+    });
+
+    db.test('up runs in the test application and leaves it running', () async {
+      await DB.table('notes').insert({'text': 'kept'});
+      (await db.dartisan(
+        [(createApp) => UpCommand(createApp: createApp)],
+        ['up'],
+      )).assertSuccessful().expectsOutput('Application is already up.');
+      await assertDatabaseCount('notes', 1);
+      expect(db.app.booted, isTrue);
+    });
+
+    db.test(
+      'doctor runs in the test application and leaves it running',
+      () async {
+        await DB.table('notes').insert({'text': 'kept'});
+        final result = await db.dartisan([DoctorCommand.new], ['doctor']);
+        result
+            .expectsOutputToContain('Application boots')
+            .doesntExpectErrorOutput();
+        await assertDatabaseCount('notes', 1);
+      },
+    );
+
+    db.test('answers secret() without showing the answer', () async {
+      final result = await db
+          .dartisan([NotesCommand.new], ['notes', 'login'])
+          .expectsQuestion('Token?', 's3cret');
+      result.assertSuccessful().doesntExpectOutputToContain('s3cret');
+      expect(result.output, 'Token? \n6 characters\n');
     });
 
     db.test('answers the prompts of ConsolePrompts', () async {

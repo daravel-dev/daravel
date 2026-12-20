@@ -286,34 +286,16 @@ final class DartisanRunner extends CommandRunner<int> with DartisanConsole {
     } on UsageException catch (error) {
       stderr.writeln(error);
       return 64;
-    } on DaravelException catch (error, stackTrace) {
-      return _fail(error, stackTrace, args);
-    } on StateError catch (error, stackTrace) {
-      return _fail(error, stackTrace, args);
-    } on ArgumentError catch (error, stackTrace) {
-      return _fail(error, stackTrace, args);
-    } on TimeoutException catch (error, stackTrace) {
-      // `serve --processes`: a child that did not listen in time.
-      return _fail(error, stackTrace, args);
+    } catch (error, stackTrace) {
+      // A framework error, a StateError, an ArgumentError or a timeout
+      // (`serve --processes`: a child that did not listen in time).
+      final report = commandFailureReport(error, stackTrace, args);
+      if (report == null) {
+        rethrow;
+      }
+      stderr.writeln(report);
+      return 1;
     }
-  }
-
-  static int _fail(Object error, StackTrace stackTrace, List<String> args) {
-    final message = error is DaravelException
-        ? error.message
-        : error is TimeoutException
-        ? error.message ?? '$error'
-        : error is Error
-        ? '$error'.replaceFirst(RegExp(r'^\w+: '), '')
-        : '$error';
-    stderr.writeln('Error: $message');
-    final verbose =
-        args.contains('--verbose') ||
-        (Platform.environment['DARAVEL_DEBUG'] ?? '').toLowerCase() == 'true';
-    if (verbose) {
-      stderr.writeln(stackTrace);
-    }
-    return 1;
   }
 }
 

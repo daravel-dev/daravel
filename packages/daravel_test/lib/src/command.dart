@@ -25,10 +25,17 @@ import 'package:test/test.dart';
 /// not, and never shut down here.
 ///
 /// The command runs inside `app.run`. What it writes to `stdout`, to
-/// `stderr` and with `print` is captured instead of shown; a usage error
-/// (an unknown option or command) is exit code 64 with the usage on
-/// stderr, as with `dartisan`. Any other exception the command throws
-/// reaches the test.
+/// `stderr` and with `print` is captured instead of shown. The exit code
+/// and stderr are those of `dartisan`: a usage error (an unknown option or
+/// command) is exit code 64 with the usage; a framework error, a
+/// [StateError], an [ArgumentError] or a [TimeoutException] is exit code 1
+/// with the line of [commandFailureReport]. Any other exception the
+/// command throws reaches the test.
+///
+/// Only what runs in this isolate and zone is captured: not the output of
+/// another isolate or of a child process started with `inheritStdio`, and
+/// `exit()` ends the test run. A command that runs until it is stopped
+/// (`queue:work`, `serve`) is not tested this way.
 ///
 /// Answers to its questions are given before it runs, in the order it
 /// asks them: [PendingCommand.expectsQuestion] and its siblings. Await the
@@ -45,8 +52,11 @@ PendingCommand dartisan(
 /// The questions are read from stdin, as the prompts of `DaravelCommand`
 /// (`ask`, `secret`, `confirm`, `choice`) and a command's own
 /// `stdin.readLineSync()` read them; stdin is a terminal for the command.
-/// Each expected question must be asked, in its order: the question is
-/// looked for in what the command wrote since the previous answer. A
+/// Reading it as a stream or with `readByteSync` fails the test. Each
+/// expected question must be asked, in its order: the question is looked
+/// for in the prompt the command waits on, its last line or the line above
+/// a prompt without words (`> `), and a choice's options are lines of
+/// their own next to it, the question possibly above them. A
 /// question that was not expected, or another one than expected, fails the
 /// test where it is asked; one that was never asked fails it once the
 /// command ends. An answer is shown in the output as a terminal echoes it,
@@ -113,6 +123,14 @@ final class PendingCommand implements Future<CommandResult> {
             } on UsageException catch (error) {
               stderr.writeln(error);
               return 64;
+            } catch (error, stackTrace) {
+              // What `dartisan` reports as one line and exit code 1.
+              final report = commandFailureReport(error, stackTrace, _args);
+              if (report == null) {
+                rethrow;
+              }
+              stderr.writeln(report);
+              return 1;
             }
           }),
           zoneSpecification: ZoneSpecification(
@@ -499,31 +517,40 @@ final class _Answers extends Stream<List<int>> implements Stdin {
   bool get supportsAnsiEscapes => false;
 
   @override
-  int readByteSync() => -1;
+  int readByteSync() => _fail(
+    '`$_name` read stdin byte by byte, which a test does not answer: '
+    '$_lineOnly',
+  );
+
+  static const _lineOnly =
+      'only stdin.readLineSync() gets the answers of expectsQuestion and its '
+      'siblings.';
 
   @override
   String? readLineSync({
     Encoding encoding = systemEncoding,
     bool retainNewlines = false,
   }) {
-    final asked = _plain(_out.takeSinceMark());
+    final prompt = _Prompt(_plain(_out.takeSinceMark()));
     if (pending.isEmpty) {
       _fail(
-        '`$_name` asked a question that was not expected:\n${_indent(asked)}',
+        '`$_name` asked a question that was not expected:\n'
+        '${_indent(prompt.shown(null))}',
       );
     }
     final question = pending.removeAt(0);
-    if (!asked.contains(question.question)) {
+    if (!prompt.asks(question)) {
       _fail(
         '`$_name` was expected to ask:\n${_indent(question.question)}'
-        'but it asked:\n${_indent(asked)}',
+        'but it asked:\n${_indent(prompt.shown(question))}',
       );
     }
     for (final option in question.options) {
-      if (!asked.contains(option)) {
+      if (!prompt.offers(option, question)) {
         _fail(
           '`$_name` asked:\n${_indent(question.question)}'
-          'without the option "$option":\n${_indent(asked)}',
+          'without the option "$option":\n'
+          '${_indent(prompt.shown(question))}',
         );
       }
     }
@@ -545,10 +572,75 @@ final class _Answers extends Stream<List<int>> implements Stdin {
     Function? onError,
     void Function()? onDone,
     bool? cancelOnError,
-  }) => const Stream<List<int>>.empty().listen(
-    onData,
-    onError: onError,
-    onDone: onDone,
-    cancelOnError: cancelOnError,
+  }) => _fail(
+    '`$_name` read stdin as a stream, which a test does not answer: '
+    '$_lineOnly',
   );
+}
+
+/// What a command wrote since the previous answer, read as the prompt it
+/// waits on: its last line. The question is on that line, or, when the
+/// line has no letter or digit (`> `, or nothing after a question that
+/// ended with a newline), on the line above it. Options are lines of their
+/// own right above the prompt line, each an expected option or a line with
+/// a list marker (`[1] idea`), and the question may be on the line above
+/// them.
+final class _Prompt {
+  _Prompt(String text) : _lines = text.split('\n');
+
+  final List<String> _lines;
+
+  int get _at => _lines.length - 1;
+
+  String get _line => _lines[_at];
+
+  static final RegExp _word = RegExp(r'[\p{L}\p{N}]', unicode: true);
+
+  /// A list marker before an option: `[1]`, `(a)`, `1.`, `1)`, `-`, `*`.
+  static final RegExp _marker = RegExp(r'^(\[\w+\]|\(\w+\)|\w+[.)]|[-*•])\s+');
+
+  static String _option(String line) => line.trim().replaceFirst(_marker, '');
+
+  /// The first of the option lines right above the prompt line (the prompt
+  /// line itself when there are none).
+  int _optionsTop(_Question? question) {
+    var top = _at;
+    final options = question?.options ?? const <String>[];
+    bool isOption(String line) =>
+        _marker.hasMatch(line.trim()) || options.contains(line.trim());
+    while (top > 0 && isOption(_lines[top - 1])) {
+      top--;
+    }
+    return top;
+  }
+
+  /// The line above the prompt line, past its options: where a question
+  /// stands over a bare prompt or a list of options.
+  int? _above(_Question? question) {
+    final top = _optionsTop(question);
+    return top > 0 && (top < _at || !_word.hasMatch(_line)) ? top - 1 : null;
+  }
+
+  /// Whether this prompt asks [question].
+  bool asks(_Question question) {
+    if (_line.contains(question.question)) {
+      return true;
+    }
+    final above = _above(question);
+    return above != null && _lines[above].contains(question.question);
+  }
+
+  /// Whether [option] of [question] is offered on a line of its own.
+  bool offers(String option, _Question question) {
+    for (var i = _optionsTop(question); i < _at; i++) {
+      if (_option(_lines[i]) == option) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// The prompt as a failure shows it: from its question to its end.
+  String shown(_Question? question) =>
+      _lines.sublist(_above(question) ?? _at, _at + 1).join('\n');
 }
