@@ -39,6 +39,11 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
 
   String get _viaRememberAttribute => 'daravel.via_remember.$name';
 
+  /// Laravel's `$loggedOut`: set by [logout], so that the rest of the
+  /// request finds no user, not even through a remember cookie a read-only
+  /// session leaves in place.
+  String get _loggedOutAttribute => 'daravel.logged_out.$name';
+
   /// Laravel's `viaRemember()`: this request's user came from the remember
   /// cookie. Kept on the request, because the guard is shared by every
   /// request of the isolate. As in Laravel, it is known once the user was
@@ -59,7 +64,7 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
   @override
   Future<T?> resolveUser(Request request) async {
     final session = Session.current;
-    if (session == null) {
+    if (session == null || request.attributes[_loggedOutAttribute] == true) {
       return null;
     }
     final id = session.get<Object>(sessionKey);
@@ -70,7 +75,11 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
     final remembered = await _userFromRecaller(request);
     if (remembered != null) {
       request.attributes[_viaRememberAttribute] = true;
-      await _updateSession(session, remembered);
+      // A read-only session (a polling route) keeps its id: the user is
+      // known for this request, and the next page logs them in.
+      if (!session.isReadOnly) {
+        await _updateSession(session, remembered);
+      }
     }
     return remembered;
   }
@@ -128,9 +137,14 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
 
   /// Stores [user] in the session and gives it a new id and CSRF token, so
   /// an id fixed before the login is worthless after it.
+  ///
+  /// On a read-only session (`session.read`) it is a write: refused in
+  /// debug mode, otherwise logged, and the user is logged in for this
+  /// request only, without a remember cookie or a new remember token.
   @override
   Future<void> login(T user, {bool remember = false}) async {
     final session = _session;
+    AuthScope.request()?.attributes.remove(_loggedOutAttribute);
     await _updateSession(session, user);
     // Laravel 12 added this entry; older versions keep none on login.
     if (currentLaravelCompat() >= 12) {
@@ -139,7 +153,9 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
         session.put(passwordHashKey, hashPasswordForCookie(password));
       }
     }
-    if (remember) {
+    // A read-only session writes nothing, the user's remember token
+    // included: the login holds for this request only.
+    if (remember && !session.isReadOnly) {
       await _queueRecaller(session, user);
     }
     setUser(user);
@@ -168,11 +184,21 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
 
   /// Forgets the user. Like Laravel's guard this keeps the session itself:
   /// call `session.invalidate()` too on a logout route.
+  ///
+  /// On a read-only session (`session.read`) it is a write like any other:
+  /// refused in debug mode, otherwise logged, and the user is forgotten
+  /// for this request only. The remember cookie and the remember token in
+  /// the database are left as they are.
   @override
   Future<void> logout() async {
     final session = _session;
     final current = await user();
     session.forget(sessionKey);
+    AuthScope.request()?.attributes[_loggedOutAttribute] = true;
+    if (session.isReadOnly) {
+      forgetUser();
+      return;
+    }
     if (AuthScope.request()?.cookie(recallerName) != null) {
       session.queuedCookies[recallerName] = (null, null);
     }
