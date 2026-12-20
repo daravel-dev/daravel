@@ -351,6 +351,8 @@ void main() {
           'https://h/p?user%5Bkey%5D%5Bname%5D=***',
         ),
         ('https://h/p#a[auth][0][x]=$secret', 'https://h/p#a[auth][0][x]=***'),
+        ('https://h/p?user[0][key]=$secret', 'https://h/p?user[0][key]=***'),
+        ('https://h/p?a[x]y[sig]=$secret', 'https://h/p?a[x]y[sig]=***'),
         ('https://h/p?token[]=$secret', 'https://h/p?token[]=***'),
       ]) {
         expect(redactUrl(url), expected, reason: url);
@@ -362,6 +364,15 @@ void main() {
         'https://h/p?a[]=1&b[0]=2',
         'https://h/p?user[keys][name]=1',
         'https://h/p?a[keyword][passage][codec]=1',
+        // Text after a `]` is not a name of its own.
+        'https://h/p?product[id]code=SKU-19',
+        'https://h/p?user[profile]key=1',
+        'https://h/p?pass]age[0]=1',
+        'https://h/p?product%5Bid%5Dcode=SKU-19',
+        'https://h/p?user%5Bprofile%5Dkey=1',
+        'https://h/p?pass%5Dage%5B0%5D=1',
+        'https://h/p#product[id]code=SKU-19',
+        'https://h/p#user[profile]key=1&pass]age[0]=1',
       ]) {
         expect(redactUrl(url), url, reason: url);
       }

@@ -346,9 +346,9 @@ const Set<String> _exactUrlKeyNames = {'sig', 'key', 'code', 'auth', 'pass'};
 ///   `?token=abc;s` and `?token=abc?s` are masked whole.
 /// - A name is sensitive when it contains one of [names]
 ///   ([isSensitiveKeyName]) or is one of `sig`, `key`, `code`, `auth`,
-///   `pass` whole; so does any part of a bracketed name, its base or a
-///   name in any bracket (`key[]`, `sig[0]`, `key[name]`,
-///   `user[key][name]`). It is compared percent-decoded (a broken `%XX` dropped
+///   `pass` whole; so does a bracketed name's base or the name in any of
+///   its brackets (`key[]`, `sig[0]`, `key[name]`, `user[key][name]`),
+///   but not text after a `]` (`product[id]code`). It is compared percent-decoded (a broken `%XX` dropped
 ///   first) and without control characters, punctuation or characters
 ///   outside ASCII, so `t%00oken` and `tok%ZZen` read as `token` and
 ///   `café_token` as `caf_token`; a pair without a raw `=` is decoded
@@ -601,9 +601,11 @@ bool _isTextBoundary(int c) =>
   );
 }
 
-/// Whether [name] is sensitive: whole, or by any of its parts, its base
-/// and every bracketed name (`key[]`, `user[key][name]`,
-/// `account[pass][new]`). An array index (`[0]`) names nothing.
+/// Whether [name] is sensitive: whole, by its base (the text before its
+/// first `[`), or by the name inside any of its brackets (`key[]`,
+/// `user[key][name]`, `account[pass][new]`). Text after a `]` is not a
+/// name of its own (`product[id]code`), and an array index (`[0]`) names
+/// nothing.
 bool _isSensitiveUrlName(String name, List<String> names) {
   bool matches(String value) =>
       isSensitiveKeyName(value, names) ||
@@ -611,18 +613,22 @@ bool _isSensitiveUrlName(String name, List<String> names) {
   if (matches(name)) {
     return true;
   }
-  if (!name.contains('[')) {
+  var open = name.indexOf('[');
+  if (open < 0) {
     return false;
   }
-  var from = 0;
-  for (var i = 0; i <= name.length; i++) {
-    final c = i < name.length ? name.codeUnitAt(i) : 0x5b;
-    if (c == 0x5b || c == 0x5d) {
-      if (i > from && matches(name.substring(from, i))) {
-        return true;
-      }
-      from = i + 1;
+  if (open > 0 && matches(name.substring(0, open))) {
+    return true;
+  }
+  while (open >= 0) {
+    final close = name.indexOf(']', open + 1);
+    if (close < 0) {
+      return false;
     }
+    if (close > open + 1 && matches(name.substring(open + 1, close))) {
+      return true;
+    }
+    open = name.indexOf('[', close + 1);
   }
   return false;
 }
