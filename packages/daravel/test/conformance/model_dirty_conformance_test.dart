@@ -132,9 +132,6 @@ const _incrementNotSaved =
     'whole table, with no key, and leaves the model as it was; Daravel '
     'writes by the model\'s key (no row here) and the model takes the '
     'value, saved';
-const _incrementText =
-    'Daravel\'s increment() needs the column to read as a number and '
-    'throws for the text "5"; PHP adds to a numeric string (6)';
 const _createdAtNull =
     'Laravel keeps a created_at set to null on insert (it is dirty, so not '
     'stamped); Daravel stamps a null created_at';
@@ -158,9 +155,9 @@ const _castSaved =
     'decimal "1.50", a date cast as Y-m-d); Laravel writes the value as '
     'given ("7", "1.5") and a date cast as Y-m-d H:i:s';
 const _incrementDecimal =
-    'Daravel\'s increment() needs the column to read as a number and throws '
-    'for the String a Cast.decimalString gives ("1.50"); PHP adds to the '
-    'decimal text (2.5)';
+    'Daravel\'s increment() of a Cast.decimalString column holds the sum '
+    'as the cast writes it ("2.50"); Laravel holds it as PHP adds it (2.5) '
+    'and casts it to read';
 const _jsonPlainString =
     'Laravel JSON-encodes a string set on a json cast ("hello" is stored as '
     '"\\"hello\\"") and reads the string back; Daravel stores a string as '
@@ -230,22 +227,6 @@ final knownDifferences = <String, String>{
   ..._differ('save-insert', _insertChanges, ['changes', 'wasChanged'], [0]),
   ..._differ('increment', _incrementChanges, ['changes'], [0]),
   ..._differ(
-    'increment-string-value',
-    _incrementText,
-    [
-      'attributes',
-      'original',
-      ..._dirtiness,
-      'changes',
-      'wasChanged',
-      'exists',
-      'relations',
-      'rows',
-      'error',
-    ],
-    [0],
-  ),
-  ..._differ(
     'increment-timestamps',
     _incrementStamp,
     ['attributes', 'original', 'changes'],
@@ -300,17 +281,7 @@ final knownDifferences = <String, String>{
   ..._differ(
     'increment-decimal',
     _incrementDecimal,
-    [
-      'attributes',
-      'original',
-      ..._dirtiness,
-      'changes',
-      'wasChanged',
-      'exists',
-      'relations',
-      'rows',
-      'error',
-    ],
+    ['attributes', 'original', 'changes'],
     [0],
   ),
   ..._differ(

@@ -560,7 +560,11 @@ listed types, where Laravel reads the distinct types from the table.
   exists, incrementing the primary key, or writing it through `extra` (by
   its name, in any case except on PostgreSQL, with the model's table or as
   a JSON path into it), throws; other SQL that reaches it, such as
-  SQLite's `rowid`, is not seen.
+  SQLite's `rowid`, is not seen. The model adds the amount to the value it
+  holds as PHP does: a number, or text that is one (`"5"` gives `6`, and
+  a `Cast.decimalString` such as `"1.50"` is added to as well); other text,
+  hexadecimal and `NaN` included, throws an `ArgumentError` before
+  anything is written.
 
 ## Laravel equivalents
 

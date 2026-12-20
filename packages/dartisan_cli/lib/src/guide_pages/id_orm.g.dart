@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/orm.md`.
-const String pageIdOrm = r'''<!-- source: orm.md sha256:d3ff17ba1166 -->
+const String pageIdOrm = r'''<!-- source: orm.md sha256:f81b8a8fd152 -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -588,6 +588,10 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   (dengan namanya, huruf besar atau kecil kecuali di PostgreSQL, dengan
   nama tabel model, atau sebagai path JSON ke dalamnya), melempar error;
   SQL lain yang mencapainya, seperti `rowid` di SQLite, tidak terlihat.
+  Model menambahkan jumlahnya ke nilai yang dipegangnya seperti PHP: angka,
+  atau teks yang berupa angka (`"5"` menjadi `6`, dan `Cast.decimalString`
+  seperti `"1.50"` juga ditambah); teks lain, termasuk heksadesimal dan
+  `NaN`, melempar `ArgumentError` sebelum apa pun ditulis.
 
 ## Padanan Laravel
 

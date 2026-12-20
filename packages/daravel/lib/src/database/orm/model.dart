@@ -783,7 +783,7 @@ abstract base class Model implements JsonSerializable, Responsable {
       // Read before the map is made writable: a cast or accessor that
       // reads [attributes] must not see it change afterwards.
       final current = _attributes.containsKey(column)
-          ? getAttr<num?>(column)
+          ? _incrementable(column)
           : null;
       if (current == null) {
         // Nothing held to convert: the model takes the amount as is.
@@ -855,6 +855,34 @@ abstract base class Model implements JsonSerializable, Responsable {
     _original = {..._original, column: _attributes[column]};
     return affected;
   }
+
+  /// [column] as [increment] adds to it: a number, or text PHP takes for
+  /// one (`"5"`, `" 1.5 "`, the `"1.50"` of a [Cast.decimalString]), as
+  /// `$model->hits + 1` does in Laravel.
+  num? _incrementable(String column) {
+    final value = getAttr<Object?>(column);
+    if (value == null || value is num) {
+      return value as num?;
+    }
+    if (value is String) {
+      final text = value.trim();
+      if (_numericText.hasMatch(text)) {
+        return int.tryParse(text) ?? double.parse(text);
+      }
+    }
+    throw ArgumentError.value(
+      value,
+      column,
+      'increment() of a value that is not a number',
+    );
+  }
+
+  /// PHP's numeric string, without the white space around it: digits with
+  /// an optional sign, fraction and exponent (not hexadecimal, `NaN` or
+  /// `Infinity`, which Dart's parsers would take).
+  static final RegExp _numericText = RegExp(
+    r'^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$',
+  );
 
   /// [increment] on a model that does not exist: by its current key, with
   /// no event, and the model takes the values.
