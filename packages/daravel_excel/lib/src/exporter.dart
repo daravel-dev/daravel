@@ -80,17 +80,14 @@ Stream<List<int>> _produce(Object export, ExcelType type) async* {
     final layouts = [
       for (final sheet in sheets)
         (
-          sheet is WithStyles ? sheet.styles() : const <Object, CellStyle>{},
-          sheet is WithMergeCells ? sheet.mergeCells() : const <String>[],
+          parseStyles(sheet is WithStyles ? sheet.styles() : const {}),
+          parseMerges(sheet is WithMergeCells ? sheet.mergeCells() : const []),
         ),
     ];
-    for (final (styles, merges) in layouts) {
-      parseStyles(styles);
-      parseMerges(merges);
-    }
     final writer = XlsxWriter();
     for (final (i, sheet) in sheets.indexed) {
-      writer.startSheet(
+      startParsedSheet(
+        writer,
         sheet is WithTitle ? sheet.title() : 'Worksheet',
         formats: sheet is WithColumnFormatting
             ? _byColumn(sheet.columnFormats())
@@ -98,7 +95,7 @@ Stream<List<int>> _produce(Object export, ExcelType type) async* {
         widths: sheet is WithColumnWidths
             ? _byColumn(sheet.columnWidths())
             : const {},
-        styles: layouts[i].$1,
+        rules: layouts[i].$1,
         merges: layouts[i].$2,
       );
       var n = 0;

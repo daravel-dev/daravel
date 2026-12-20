@@ -87,7 +87,7 @@ final class CellStyle {
   /// The font size in points (11 by default).
   final double? fontSize;
 
-  /// The font (Calibri by default).
+  /// The font (Calibri by default), 1 to 31 characters as Excel takes it.
   final String? fontName;
 
   /// The text colour.
@@ -227,7 +227,7 @@ StyleRule _rule(Object key, CellStyle style) {
 }
 
 /// The ranges of [merges] as `A1:C3`, normalised; a single cell, a key
-/// that is no range, or ranges that overlap throw.
+/// that is no range, or ranges that overlap throw a [FormatException].
 List<String> parseMerges(List<String> merges) {
   final ranges = <(int, int, int, int)>[];
   final out = <String>[];
@@ -245,15 +245,16 @@ List<String> parseMerges(List<String> merges) {
     final (top, bottom) = _order(row1, row2);
     final (left, right) = _order(column1, column2);
     if (top == bottom && left == right) {
-      throw ArgumentError.value(merge, 'merge', 'A merge needs two cells');
+      throw FormatException(
+        'A merge needs two cells or more: "$merge" is one.',
+      );
     }
     for (final (t, b, l, r) in ranges) {
       if (top <= b && bottom >= t && left <= r && right >= l) {
-        throw ArgumentError.value(
-          merge,
-          'merge',
-          'It overlaps ${out[ranges.indexOf((t, b, l, r))]}, '
-              'which a spreadsheet application refuses',
+        throw FormatException(
+          'The merge "$merge" overlaps '
+          '${out[ranges.indexOf((t, b, l, r))]}, which a spreadsheet '
+          'application refuses.',
         );
       }
     }
@@ -285,6 +286,14 @@ CellStyle _checked(CellStyle style) {
       size,
       'fontSize',
       'A font size is above 0 and at most 409 points',
+    );
+  }
+  final name = style.fontName;
+  if (name != null && (name.isEmpty || name.length > 31)) {
+    throw ArgumentError.value(
+      name,
+      'fontName',
+      'A font name is 1 to 31 characters, as Excel takes it',
     );
   }
   return style;

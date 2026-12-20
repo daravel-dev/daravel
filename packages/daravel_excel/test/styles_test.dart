@@ -230,6 +230,28 @@ final class Book {
     );
   }
 
+  String xml(String part) => parts[part]!.toXmlString();
+
+  int count(String list) => _list(list).length;
+
+  List<String?> fills() => [
+    for (final fill in _list('fills'))
+      fill.getElement('patternFill')!.getAttribute('patternType'),
+  ];
+
+  Map<String, String> formatIds() => {
+    for (final f in _list('numFmts'))
+      f.getAttribute('numFmtId')!: f.getAttribute('formatCode')!,
+  };
+
+  /// The children of the font of a cell's style [_] (resolved again from
+  /// the cell A1 of sheet 1).
+  List<String> fontChildren(Resolved _) {
+    final xf = _list('cellXfs')[xfOf('A1')];
+    final font = _list('fonts')[int.parse(xf.getAttribute('fontId')!)];
+    return [for (final e in font.childElements) e.localName];
+  }
+
   List<Map<String, String>> cols([int n = 1]) => [
     for (final col in sheet(n).findAllElements('col'))
       {for (final a in col.attributes) a.localName: a.value},
@@ -464,6 +486,26 @@ void main() {
       expect(b.style('A1').format, 'yyyy-mm-dd');
     });
 
+    test('dates and date-times in one styled column', () async {
+      final b = await book(
+        StyledExport(
+          [
+            [DateTime.utc(2026, 1, 2)],
+            [DateTime.utc(2026, 1, 2, 7, 30)],
+            [DateTime.utc(2026, 1, 3)],
+          ],
+          cellStyles: {'A': const CellStyle(bold: true)},
+        ),
+      );
+      expect(b.style('A1').format, 'yyyy-mm-dd');
+      expect(b.style('A2').format, isNot('yyyy-mm-dd'));
+      expect(b.style('A2').format, contains('hh:mm'));
+      expect(b.style('A3').format, 'yyyy-mm-dd');
+      for (final ref in ['A1', 'A2', 'A3']) {
+        expect(b.style(ref).bold, isTrue, reason: ref);
+      }
+    });
+
     test('equal styles share one cell format', () async {
       final b = await book(
         StyledExport(
@@ -531,6 +573,177 @@ void main() {
       expect(b.style('A1', 2).bold, isFalse);
       expect(b.merges(), isEmpty);
       expect(b.merges(2), ['A1:B1']);
+    });
+
+    test('a font name and a number format are escaped', () async {
+      final b = await book(
+        StyledExport(
+          [
+            [1.5],
+          ],
+          cellStyles: {
+            'A1': const CellStyle(fontName: 'A"&<B', numberFormat: '0.00" kg"'),
+          },
+        ),
+      );
+      expect(b.style('A1').font, 'A"&<B');
+      expect(b.style('A1').format, '0.00" kg"');
+      expect(
+        b.xml('xl/styles.xml'),
+        contains('<name val="A&quot;&amp;&lt;B"/>'),
+      );
+    });
+
+    test('custom number formats are numbered from 164', () async {
+      final b = await book(
+        StyledExport(
+          [
+            [1, 2, 3],
+          ],
+          cellStyles: {
+            'A1': const CellStyle(numberFormat: '0.000'),
+            'B1': const CellStyle(numberFormat: '#,##0'),
+            'C1': const CellStyle(numberFormat: '0.0000'),
+          },
+        ),
+      );
+      expect(b.formatIds(), {'164': '0.000', '165': '0.0000'});
+      expect(b.style('B1').format, 'builtin:3');
+    });
+
+    test('a styled boolean keeps its type', () async {
+      final b = await book(
+        StyledExport(
+          [
+            [true],
+          ],
+          cellStyles: {1: const CellStyle(bold: true)},
+        ),
+      );
+      expect(b.cell('A1')!.getAttribute('t'), 'b');
+      expect(b.cell('A1')!.getElement('v')!.innerText, '1');
+      expect(b.style('A1').bold, isTrue);
+    });
+
+    test('fonts, fills and borders are shared each on its own', () async {
+      final b = await book(
+        StyledExport(
+          [
+            ['a', 'b', 'c', 'd'],
+          ],
+          cellStyles: {
+            'A1': const CellStyle(bold: true, fill: 'FF0000'),
+            'B1': const CellStyle(bold: true, fill: '0000FF'),
+            'C1': const CellStyle(bold: true, border: BorderStyle.thin),
+            'D1': const CellStyle(
+              italic: true,
+              fill: 'FF0000',
+              border: BorderStyle.thin,
+            ),
+          },
+        ),
+      );
+      expect(b.count('fonts'), 3);
+      expect(b.count('fills'), 4);
+      expect(b.count('borders'), 2);
+      expect(b.xfCount, 5);
+      expect(b.fills().take(2), ['none', 'gray125']);
+    });
+
+    test('a font\'s children in the order Excel writes them', () async {
+      final b = await book(
+        StyledExport(
+          [
+            ['a'],
+          ],
+          cellStyles: {
+            'A1': const CellStyle(
+              underline: true,
+              fontColor: '112233',
+              italic: true,
+              bold: true,
+              fontSize: 9,
+            ),
+          },
+        ),
+      );
+      expect(b.fontChildren(b.style('A1')), [
+        'b',
+        'i',
+        'u',
+        'sz',
+        'color',
+        'name',
+        'family',
+      ]);
+    });
+
+    test('rows below the last one written are not styled', () async {
+      final b = await book(
+        StyledExport(
+          [
+            ['a'],
+            ['b'],
+          ],
+          cellStyles: {'A1:B5': const CellStyle(fill: 'EEEEEE')},
+          merges: ['A4:B5'],
+        ),
+      );
+      expect(b.style('B2').fill, 'FFEEEEEE');
+      expect(b.sheet().findAllElements('row'), hasLength(2));
+      expect(b.cell('A3'), isNull);
+      expect(b.merges(), ['A4:B5']);
+    });
+
+    test('a column style holds the column format; no style 0', () async {
+      final b = await book(
+        StyledExport(
+          [
+            [1, 2],
+          ],
+          formats: {'A': NumberFormat.number00},
+          cellStyles: {
+            'A': const CellStyle(bold: true),
+            'B': const CellStyle(bold: false),
+          },
+        ),
+      );
+      final cols = b.cols();
+      final a = cols.singleWhere((c) => c['min'] == '1');
+      expect(b.resolve(int.parse(a['style']!)).format, 'builtin:2');
+      expect(b.resolve(int.parse(a['style']!)).bold, isTrue);
+      expect(cols.every((c) => c['style'] != '0'), isTrue);
+    });
+
+    test('row-bound rules come and go as the rows pass', () async {
+      final b = await book(
+        StyledExport(
+          [
+            for (var i = 0; i < 12; i++) ['r$i', i],
+          ],
+          cellStyles: {
+            'B': const CellStyle(bold: true, italic: true),
+            '6:7': const CellStyle(italic: false, fontColor: '00FF00'),
+            '2:3': const CellStyle(underline: true),
+            'A9:C9': const CellStyle(fill: 'ABCDEF'),
+            1: const CellStyle(fontSize: 14),
+          },
+        ),
+      );
+      for (var row = 1; row <= 12; row++) {
+        final a = b.style('A$row');
+        final bb = b.style('B$row');
+        expect(a.size, row == 1 ? '14' : '11', reason: 'A$row');
+        expect(a.underline, row == 2 || row == 3, reason: 'A$row');
+        expect(a.color, row == 6 || row == 7 ? 'FF00FF00' : null);
+        expect(a.fill, row == 9 ? 'FFABCDEF' : null, reason: 'A$row');
+        expect(a.bold, isFalse, reason: 'A$row');
+        expect(bb.bold, isTrue, reason: 'B$row');
+        // '6:7' comes after 'B', so its italic: false wins there.
+        expect(bb.italic, row != 6 && row != 7, reason: 'B$row');
+      }
+      expect(b.cell('C9'), isNotNull);
+      expect(b.cell('C8'), isNull);
     });
 
     test('without styles the parts are as before', () async {
@@ -692,6 +905,29 @@ void main() {
       );
     });
 
+    test('a font name that is empty or longer than 31 characters', () async {
+      for (final name in ['', 'F' * 32]) {
+        await refused(
+          StyledExport(
+            [
+              ['a'],
+            ],
+            cellStyles: {'A1': CellStyle(fontName: name)},
+          ),
+          isA<ArgumentError>(),
+        );
+      }
+      final b = await book(
+        StyledExport(
+          [
+            ['a'],
+          ],
+          cellStyles: {'A1': CellStyle(fontName: 'F' * 31)},
+        ),
+      );
+      expect(b.style('A1').font, 'F' * 31);
+    });
+
     test('a merge of one cell, a bad range, or overlapping merges', () async {
       for (final merges in [
         ['A1'],
@@ -706,7 +942,11 @@ void main() {
           StyledExport([
             ['a'],
           ], merges: merges),
-          anyOf(isA<FormatException>(), isA<ArgumentError>()),
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('"${merges.last}"'),
+          ),
         );
       }
       // Touching is not overlapping.
