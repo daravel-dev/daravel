@@ -66,7 +66,8 @@ final class UrlSigner {
   /// must accept them (a rolling deploy, a possible rollback); Laravel does
   /// not accept them then. Accepting the decoded form is what keeps URLs
   /// signed by 1.28 and earlier working; as a change in what verifies, it
-  /// would only be removed in a major version.
+  /// would be removed only in a minor release, with a breaking upgrade
+  /// note, never in a patch.
   ///
   /// A malformed `base64:` [appKey] throws a [FormatException].
   factory UrlSigner.fromAppKey(

@@ -1,4 +1,4 @@
-<!-- source: database.md sha256:4796fc888c53 -->
+<!-- source: database.md sha256:c6352ae0fe82 -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -12,7 +12,7 @@ Application.configure(basePath: '.')
     .withDatabaseDriver('mariadb', MySqlDriver.fromConfig)
 ```
 
-SQLite dan PostgreSQL sudah tertanam di Daravel 1.x. Lihat [Driver dan
+SQLite dan PostgreSQL untuk saat ini sudah tertanam. Lihat [Driver dan
 koneksi](#driver-dan-koneksi) untuk paket driver dan untuk memakai beberapa
 database sekaligus.
 
@@ -257,9 +257,9 @@ ditulis.
 
 Setiap client database adalah sebuah paket. MySQL dan MariaDB sudah bekerja
 dengan cara ini. Untuk SQLite (`daravel_sqlite`) dan PostgreSQL
-(`daravel_postgres`), paketnya meng-export ulang driver yang masih tertanam
-di 1.x, jadi menambahkannya tidak mengubah apa pun saat ini. Di rilis minor
-1.x berikutnya, `package:daravel` berhenti bergantung pada client database
+(`daravel_postgres`), paketnya meng-export ulang driver yang masih
+tertanam, jadi menambahkannya tidak mengubah apa pun saat ini. Di rilis minor
+1.x mendatang, `package:daravel` berhenti bergantung pada client database
 mana pun, dan driver hanya ada di paket-paket ini; rilis itu menyebutkannya
 di catatan upgrade-nya. Proyek yang sudah bergantung pada paket
 driver-nya lalu bisa upgrade tanpa perubahan, dan tidak lagi mem-build atau

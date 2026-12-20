@@ -391,7 +391,7 @@ lalu menjalankan `test`. Anda me-review diff satu endpoint.
 
 `dartisan daragic:export`, yang menulis struktur aplikasi sebagai berkas
 untuk sebuah generator, sudah deprecated dan akan dihapus di rilis minor
-1.x berikutnya; tool
+1.x mendatang; tool
 `routes`, `schema`, dan `models` menjawab pertanyaan yang sama secara
 langsung.
 ''';

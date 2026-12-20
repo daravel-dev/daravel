@@ -14,7 +14,7 @@ Application.configure(basePath: '.')
     .withDatabaseDriver('mariadb', MySqlDriver.fromConfig)
 ```
 
-SQLite and PostgreSQL are built in through Daravel 1.x. See [Drivers and
+SQLite and PostgreSQL are built in for now. See [Drivers and
 connections](#drivers-and-connections) for the driver packages and for
 using several databases at once.
 
@@ -249,7 +249,7 @@ written.
 
 Each database client is a package. MySQL and MariaDB already work this way.
 For SQLite (`daravel_sqlite`) and PostgreSQL (`daravel_postgres`), the
-packages re-export the drivers that are still built into 1.x, so adding one
+packages re-export the drivers that are still built in, so adding one
 changes nothing today. In a later 1.x minor release, `package:daravel`
 stops depending on any database client, and the drivers live only in these
 packages; that release says so in its upgrade notes. A project that already
