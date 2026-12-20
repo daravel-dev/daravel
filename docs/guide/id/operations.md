@@ -1,4 +1,4 @@
-<!-- source: operations.md sha256:70163c07dd96 -->
+<!-- source: operations.md sha256:e7fd483c1a77 -->
 # Operasional
 
 Menjalankan Daravel di bawah trafik nyata: berapa isolate, berapa koneksi
@@ -445,12 +445,18 @@ keluarnya 1 bila ada pengecekan yang gagal. Setiap jawaban mencakup:
   melapor, dan error terakhirnya (waktu, pesan, dan tipe error, masing-masing
   satu baris). URL dan DSN di dalamnya disensor, tetapi teks lain tidak:
   pesan error yang mengutip rahasia (sebuah key, token di header yang
-  dicetaknya) menampilkannya di sini;
+  dicetaknya) menampilkannya di sini. Jawaban yang tidak memuat semua
+  isolate, karena coordinator tidak menjawab atau karena isolate yang
+  melapor lebih sedikit daripada yang dijalankan proses, menyebutkannya
+  dalam peringatan, dan command lalu ditutup dengan "the answer is
+  incomplete", bukan "All checks passed";
 - `/metrics`, dibaca baik `METRICS_ENABLED` menyajikannya atau tidak: saran
   coordinator dari `coordinator:stats`, request yang ditolak load shedding,
   baris log dan label set yang dibuang, dan worker dengan request in-flight
   tiga kali median. Hanya `METRICS_ENABLED=true` yang menghitung request
-  HTTP.
+  HTTP. Dengan `METRICS_ENABLED=false` dan beberapa isolate, angkanya
+  hanya milik isolate yang menjawab, seperti disebutkan sebuah peringatan:
+  isolate lain hanya menerbitkan angkanya saat metrics menyala.
 
 Sebagian besar baris tabel di atas sesuai dengan salah satu pengecekan ini.
 
@@ -462,7 +468,8 @@ menjawab request yang datang langsung dari mesin ini:
 
 - alamat socket itu sendiri adalah alamat loopback. Alamat client yang
   dilaporkan trusted proxy tidak dibaca;
-- `Host`-nya nama loopback (`localhost`, `127.0.0.1`, `[::1]`);
+- `Host`-nya nama loopback (`localhost`, `127.0.0.1`, `[::1]`). Request
+  tanpa `Host`, atau dengan `Host` kosong, tidak dijawab;
 - request itu tidak melewati proxy: tidak ada header `Forwarded`,
   `X-Forwarded-*`, `X-Real-IP`, `CF-Connecting-IP`, atau yang serupa;
 - `Authorization: Bearer <DOCTOR_LIVE_TOKEN>`, dibandingkan dalam waktu
@@ -478,16 +485,24 @@ alamat loopback, jadi token itulah yang menahan request yang diteruskan
 proxy. Pengecekan lainnya memastikan token yang bocor saja tidak cukup dari
 luar. Tetap blokir path ini di proxy tersebut: `respond /_daravel/* 404` di
 Caddyfile, `location /_daravel/ { return 404; }` di nginx. Load shedding
-tidak pernah menolak endpoint ini, sama seperti `/up`.
+tidak pernah menolak, dan `HTTP_MAX_CONCURRENCY` tidak pernah menahan,
+request yang datang langsung dari mesin ini seperti di atas, sama seperti
+`/up`. Request lain untuk path ini ditolak atau ditahan seperti request
+lainnya, jadi server yang kelebihan beban tidak memberi tahu dari luar
+apakah endpoint ini menyala.
 
 Command ini membaca `DOCTOR_LIVE_TOKEN` dan `APP_PORT` dari `.env` yang
 sama dengan server. Command ini bertanya ke setiap proses `APP_PROCESSES`,
 di port masing-masing. `--url=http://127.0.0.1:8001` dan `--token=...`
-menggantikannya, dan `--json` mencetak jawabannya apa adanya. Utamakan
+menggantikannya, dan `--json` mencetak jawabannya apa adanya, dengan kode
+keluar yang sama: 1 bila ada pengecekan yang gagal. Token yang berisi
+baris baru, karakter kontrol lain, atau karakter non-ASCII ditolak
+sebelum apa pun dikirim, dan tidak pernah dicetak. Utamakan
 `DOCTOR_LIVE_TOKEN` di environment daripada `--token`, yang bisa dilihat
 pengguna lain di mesin ini dalam daftar proses. Command ini menolak `--url`
-yang tidak berada di mesin ini dan tidak mengikuti redirect, jadi token
-tidak pernah dikirim ke tempat lain. Di dalam container, jalankan di dalamnya:
+yang tidak berada di mesin ini, dan `localhost` kecuali setiap alamat
+hasil resolve-nya adalah alamat loopback, serta tidak mengikuti redirect,
+jadi token tidak pernah dikirim ke tempat lain. Di dalam container, jalankan di dalamnya:
 `docker compose exec app bin/dartisan doctor --live`.
 
 ## Graceful shutdown

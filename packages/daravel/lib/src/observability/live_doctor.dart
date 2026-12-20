@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 import 'dart:isolate';
 
 import '../auth/hashing.dart' show constantTimeEquals;
@@ -11,6 +10,7 @@ import '../http/request.dart';
 import '../logging/logger.dart';
 import '../server/coordinator.dart';
 import '../server/worker_reports.dart';
+import '../support/direct_local_request.dart';
 
 /// `DOCTOR_LIVE_*`: the endpoint `dartisan doctor --live` asks a running
 /// server to diagnose itself on (#448). Off unless `DOCTOR_LIVE_TOKEN` is
@@ -79,58 +79,22 @@ enum LiveDoctorAccess {
   hidden,
 }
 
-/// Headers a proxy adds; a request that has one went through one.
-const Set<String> _proxyHeaders = <String>{
-  'forwarded',
-  'x-real-ip',
-  'x-client-ip',
-  'true-client-ip',
-  'cf-connecting-ip',
-  'fastly-client-ip',
-  'x-cluster-client-ip',
-  'x-original-forwarded-for',
-};
-
 /// Whether [request] may read the live diagnosis with [token]
 /// ([LiveDoctorConfig]): the socket's own address is checked, never the
-/// client address a trusted proxy reports.
+/// client address a trusted proxy reports, and a missing or empty `Host`
+/// is not this machine's ([isDirectLocalRequest]).
 LiveDoctorAccess liveDoctorAccess(Request request, String token) {
-  if (!_isLoopback(request.remoteAddress) || !_loopbackHost(request)) {
+  if (!isDirectLocalRequest(
+    request.remoteAddress,
+    request.headers['host'],
+    request.headers.names,
+  )) {
     return LiveDoctorAccess.hidden;
-  }
-  for (final name in request.headers.names) {
-    final lower = name.toLowerCase();
-    if (_proxyHeaders.contains(lower) || lower.startsWith('x-forwarded-')) {
-      return LiveDoctorAccess.hidden;
-    }
   }
   final header = request.headers['authorization'] ?? '';
   return constantTimeEquals(header, 'Bearer $token')
       ? LiveDoctorAccess.granted
       : LiveDoctorAccess.unauthenticated;
-}
-
-bool _isLoopback(String address) {
-  var text = address;
-  if (text.toLowerCase().startsWith('::ffff:')) {
-    text = text.substring(7); // an IPv4 address on an IPv6 socket
-  }
-  return InternetAddress.tryParse(text)?.isLoopback ?? false;
-}
-
-bool _loopbackHost(Request request) {
-  final host = request.headers['host'];
-  if (host == null || host.isEmpty) {
-    return true; // HTTP/1.0 without a Host: only the socket tells
-  }
-  final name = Uri.tryParse('http://$host')?.host.toLowerCase();
-  if (name == null) {
-    return false;
-  }
-  return name == 'localhost' ||
-      _isLoopback(
-        name.startsWith('[') ? name.substring(1, name.length - 1) : name,
-      );
 }
 
 /// The last error records of this isolate's default log channel, newest
@@ -171,10 +135,10 @@ final class RecentErrors implements LogHandler {
       } on Object {
         text = '[unprintable ${value.runtimeType}]';
       }
-      final line = text.split('\n').first;
-      return redactUrlInText(
-        line.length > 300 ? '${line.substring(0, 300)}…' : line,
-      );
+      // Redacted whole, then cut: a cut inside a DSN's password would
+      // leave the URL unrecognised and the start of the password shown.
+      final line = redactUrlInText(text.split('\n').first);
+      return line.length > 300 ? '${line.substring(0, 300)}…' : line;
     }
 
     _records.add(<String, Object?>{
@@ -332,18 +296,24 @@ final class LiveDoctor {
   };
 
   /// Every isolate's report, by name: the others' last published ones
-  /// and this one's now.
-  Future<Map<String, Object?>> reports() async {
+  /// and this one's now; [LiveReports.collected] is false when the
+  /// coordinator did not answer, so only this isolate's report is there.
+  Future<LiveReports> reports() async {
     final remote = channel;
     final all = <String, Object?>{};
+    var collected = true;
     if (remote != null && remote.isRemote) {
       try {
         all.addAll(await WorkerReports(remote).collect(topic));
       } on Object {
-        // The coordinator did not answer: this isolate's own report only.
+        collected = false;
       }
     }
     all[name] = report();
-    return all;
+    return (workers: all, collected: collected);
   }
 }
+
+/// The isolates' reports of [LiveDoctor.reports], by name, and whether the
+/// other isolates' were collected.
+typedef LiveReports = ({Map<String, Object?> workers, bool collected});

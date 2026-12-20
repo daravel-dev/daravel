@@ -618,7 +618,17 @@ final class DoctorCommand extends DaravelCommand {
     } finally {
       await app.shutdown();
     }
-    final token = (results['token'] as String?) ?? configured;
+    // Trimmed, as the server trims DOCTOR_LIVE_TOKEN.
+    final token = ((results['token'] as String?) ?? configured)?.trim();
+    if (token != null && token.isNotEmpty && !_headerSafe(token)) {
+      // Never shown: it is the server's secret.
+      stderr.writeln(
+        'The token holds a character an HTTP header cannot carry (a line '
+        'break, another control character or a non-ASCII one), so it is not '
+        "the server's DOCTOR_LIVE_TOKEN: check the value given.",
+      );
+      return 1;
+    }
     if (token == null || token.isEmpty) {
       stderr.writeln(
         'DOCTOR_LIVE_TOKEN is not set, so the server serves no live '
@@ -638,6 +648,15 @@ final class DoctorCommand extends DaravelCommand {
           '127.0.0.1 or [::1]): the server answers the live diagnosis '
           'nowhere else, and the token is not sent elsewhere.',
         );
+      }
+      if (uri.host.toLowerCase() == 'localhost' &&
+          !await _localhostIsLoopback()) {
+        stderr.writeln(
+          'localhost does not resolve to loopback addresses only here, so '
+          'the token could leave this machine: use --url with 127.0.0.1 or '
+          '[::1].',
+        );
+        return 1;
       }
       targets = [
         uri.path.isEmpty || uri.path == '/'
@@ -667,6 +686,7 @@ final class DoctorCommand extends DaravelCommand {
       ..connectionTimeout = const Duration(seconds: 5)
       ..findProxy = (_) => 'DIRECT';
     var failed = 0;
+    var incomplete = false;
     final answers = <String, Object?>{};
     try {
       for (final base in targets) {
@@ -706,25 +726,29 @@ final class DoctorCommand extends DaravelCommand {
           }
           body = (jsonDecode(text) as Map).cast<String, Object?>();
         } on Object catch (error) {
-          stderr.writeln(
-            'Cannot ask $shown: ${error is TimeoutException ? 'no answer in time' : error}',
-          );
+          // The kind of failure only: an exception's text may quote a
+          // header, the token's included.
+          stderr.writeln('Cannot ask $shown: ${_askFailure(error)}');
           failed++;
           continue;
         }
+        // Evaluated whatever the output: --json exits 1 on a failed check
+        // too.
+        final report = LiveReport(body);
+        final checks = report.checks();
+        failed += checks.where((c) => c.status == .error).length;
+        incomplete = incomplete || !report.complete;
         if (json) {
           answers[shown] = body;
           continue;
         }
         stdout.writeln(targets.length > 1 ? '$shown\n' : '');
-        final checks = LiveReport(body).checks();
         for (final check in checks) {
           stdout.writeln(
             '${check.symbol} ${check.title}'
             '${check.detail == null ? '' : '\n         ${check.detail}'}',
           );
         }
-        failed += checks.where((c) => c.status == .error).length;
       }
     } finally {
       client.close(force: true);
@@ -739,13 +763,46 @@ final class DoctorCommand extends DaravelCommand {
       );
     } else {
       stdout.writeln(
-        failed == 0
-            ? '\nAll checks passed.'
-            : '\n$failed check(s) need attention.',
+        failed > 0
+            ? '\n$failed check(s) need attention.'
+            : incomplete
+            ? '\nNo check failed, but the answer is incomplete: not every '
+                  'isolate reported (see above).'
+            : '\nAll checks passed.',
       );
     }
     return failed == 0 ? 0 : 1;
   }
+
+  /// Whether [token] can go in a header as it is: printable ASCII only.
+  static bool _headerSafe(String token) =>
+      token.codeUnits.every((c) => c >= 0x20 && c < 0x7F);
+
+  /// How `--url` resolves `localhost`, for tests.
+  @visibleForTesting
+  static Future<List<InternetAddress>> Function(String host) lookup =
+      InternetAddress.lookup;
+
+  /// Whether every address `localhost` resolves to here is a loopback one.
+  static Future<bool> _localhostIsLoopback() async {
+    try {
+      final addresses = await lookup('localhost');
+      return addresses.isNotEmpty && addresses.every((a) => a.isLoopback);
+    } on SocketException {
+      return false;
+    }
+  }
+
+  /// What went wrong asking a server, without the exception's text.
+  static String _askFailure(Object error) => switch (error) {
+    TimeoutException() => 'no answer in time',
+    SocketException(:final osError?) => 'cannot connect (${osError.message})',
+    SocketException() => 'cannot connect',
+    HandshakeException() => 'the TLS handshake failed',
+    FormatException() || TypeError() => 'the answer is not a live diagnosis',
+    HttpException() => 'the HTTP exchange failed',
+    _ => 'it failed (${error.runtimeType})',
+  };
 
   static bool _loopbackUri(Uri uri) {
     if (uri.scheme != 'http' && uri.scheme != 'https') {

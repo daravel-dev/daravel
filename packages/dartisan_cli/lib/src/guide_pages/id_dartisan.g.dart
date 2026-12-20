@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/dartisan.md`.
 const String pageIdDartisan =
-    r'''<!-- source: dartisan.md sha256:42cb76df4270 -->
+    r'''<!-- source: dartisan.md sha256:50d03934e15d -->
 # dartisan
 
 `dartisan` adalah `artisan`-nya Daravel. Pasang sekali, lalu pakai di proyek
@@ -183,7 +183,9 @@ alias):
 
 Option yang membawa command yang ditawarkan keluar dari proyek ditolak:
 `route:diff --laravel` (menjalankan `php`; pakai `--laravel-json`) dan
-`security:audit --target` (yang diaudit adalah `APP_URL`). Path yang dibaca
+`security:audit --target` (yang diaudit adalah `APP_URL`). `doctor --token`
+juga ditolak: rahasia yang diberikan dalam tool call berakhir di transkrip,
+dan `doctor --live` membaca `DOCTOR_LIVE_TOKEN` dari `.env`. Path yang dibaca
 atau ditulis command yang ditawarkan (`openapi:generate --output`,
 `security:audit --output`, `route:diff --laravel-json`, berkas yang
 diberikan ke `test`) diselesaikan, termasuk link, dan harus tetap di dalam

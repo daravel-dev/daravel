@@ -67,11 +67,13 @@ void main() {
       expect((await get('/boom')).$1, 500);
     }
     Map<String, Object?> workers = const {};
+    Map<String, Object?> last = const {};
     final deadline = DateTime.now().add(const Duration(seconds: 20));
     while (DateTime.now().isBefore(deadline)) {
       final (status, body) = await get(LiveDoctorConfig.path);
       expect(status, 200);
-      workers = (body!['isolates']! as Map)['workers']! as Map<String, Object?>;
+      last = body!;
+      workers = (body['isolates']! as Map)['workers']! as Map<String, Object?>;
       final errors = workers.values.fold<int>(
         0,
         (sum, report) => sum + ((report! as Map)['errors_total']! as int),
@@ -88,6 +90,12 @@ void main() {
     for (final report in workers.values) {
       expect((report! as Map)['measuring'], isTrue);
     }
+    final isolates = last['isolates']! as Map;
+    expect(isolates['expected'], 2);
+    expect(isolates['collected'], isTrue);
+    // METRICS_ENABLED is off: the other worker never publishes its
+    // numbers, so they are the answering worker's only.
+    expect(last['metrics_scope'], 'worker');
     expect(
       workers.values.fold<int>(
         0,

@@ -1968,8 +1968,20 @@ final class Application {
   Future<Response> _liveDiagnosis(Request request) async {
     final doctor = _liveDoctor!;
     const limit = Duration(seconds: 5);
-    Future<T> bounded<T>(Future<T> work, T Function(Object error) failed) =>
-        work.timeout(limit).catchError((Object error) => failed(error));
+    // Awaited here rather than through catchError: the work's own type
+    // may not admit what [failed] gives (`render()` is a Future<String>,
+    // its failure null), and catchError would throw on that.
+    Future<T> bounded<T>(
+      Future<T> work,
+      T Function(Object error) failed,
+    ) async {
+      try {
+        return await work.timeout(limit);
+      } on Object catch (error) {
+        return failed(error);
+      }
+    }
+
     String failure(Object error) =>
         redactUrlInText(error is TimeoutException ? 'timed out' : '$error');
     final queueNames = (request.uri.queryParameters['queues'] ?? '')
@@ -1979,7 +1991,10 @@ final class Application {
         .take(_liveQueueLimit)
         .toSet();
     final (workers, readiness, database, queues, metricsText) = await (
-      bounded(doctor.reports(), (error) => <String, Object?>{}),
+      bounded<LiveReports>(
+        doctor.reports(),
+        (error) => (workers: <String, Object?>{}, collected: false),
+      ),
       bounded<Map<String, Object?>>(
         _readiness().then((result) => _redactedReadiness(result.body)),
         (error) => <String, Object?>{'error': failure(error)},
@@ -1995,6 +2010,12 @@ final class Application {
       bounded<String?>(container.make<AppMetrics>().render(), (error) => null),
     ).wait;
     final appConfig = config.section<AppConfig>();
+    final configured = env.maybeString('APP_ISOLATES');
+    // The HTTP isolates of this process, each of which reports: a number,
+    // or what `auto` chose (handed to the isolates as a number).
+    final expected = int.tryParse(configured ?? '1') ?? _serverSizing?.isolates;
+    final remote = container.make<CoordinatorChannel>();
+    final metricsEnabled = config.section<MetricsConfig>().enabled;
     return Response.json(
       <String, Object?>{
         'doctor': 1,
@@ -2009,13 +2030,23 @@ final class Application {
           'processors': usableProcessors,
         },
         'isolates': <String, Object?>{
-          'configured': env.maybeString('APP_ISOLATES') ?? '1',
-          'workers': workers,
+          'configured': configured ?? '1',
+          'expected': ?expected,
+          // False when the coordinator did not answer: only the isolate
+          // that answers is in workers.
+          'collected': workers.collected,
+          'workers': workers.workers,
         },
         'readiness': readiness,
         'database': database,
         'queues': queues,
-        'metrics_enabled': config.section<MetricsConfig>().enabled,
+        'metrics_enabled': metricsEnabled,
+        // `process` when the numbers are every isolate's; `worker` when
+        // they are only the answering isolate's: with METRICS_ENABLED
+        // off the other isolates never publish theirs.
+        'metrics_scope': metricsEnabled || !remote.isRemote
+            ? 'process'
+            : 'worker',
         'metrics': metricsText,
       },
       headers: const <String, String>{'cache-control': 'no-store'},

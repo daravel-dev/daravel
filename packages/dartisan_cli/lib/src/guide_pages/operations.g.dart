@@ -426,12 +426,18 @@ line, as `doctor` does. It exits with 1 when a check fails. Each answer covers:
   last minute or two), when it last reported, and its last errors (time,
   message and error type, one line each). URLs and DSNs in them are
   redacted, but other text is not: an error message that quotes a secret
-  (a key, a token in a header it printed) shows it here;
+  (a key, a token in a header it printed) shows it here. An answer that
+  misses isolates, because the coordinator did not answer or because fewer
+  isolates reported than the process runs, says so in a warning, and the
+  command then ends with "the answer is incomplete" instead of "All checks
+  passed";
 - `/metrics`, read whether or not `METRICS_ENABLED` serves it: the
   coordinator advice of `coordinator:stats`, requests shed, log lines and
   label sets dropped, and a worker with three times the median of
   requests in flight. Only `METRICS_ENABLED=true` counts the HTTP
-  requests.
+  requests. With `METRICS_ENABLED=false` and several isolates, the numbers
+  are those of the isolate that answered only, as a warning says: the
+  others publish theirs only when metrics are on.
 
 Most rows of the table above map to one of these checks.
 
@@ -443,7 +449,8 @@ only a request that comes straight from this machine:
 
 - the socket's own address is a loopback address. The client address a
   trusted proxy reports is not read;
-- its `Host` is a loopback name (`localhost`, `127.0.0.1`, `[::1]`);
+- its `Host` is a loopback name (`localhost`, `127.0.0.1`, `[::1]`). A
+  request without a `Host`, or with an empty one, is not answered;
 - it went through no proxy: no `Forwarded`, `X-Forwarded-*`, `X-Real-IP`,
   `CF-Connecting-IP` or similar header;
 - `Authorization: Bearer <DOCTOR_LIVE_TOKEN>`, compared in constant time.
@@ -458,14 +465,21 @@ what keeps out a request the proxy forwards. The other checks make sure
 that a leaked token alone is not enough from outside. Block the path at
 that proxy all the same: `respond /_daravel/* 404` in a Caddyfile,
 `location /_daravel/ { return 404; }` in nginx. Load shedding never
-refuses the endpoint, as with `/up`.
+refuses, and `HTTP_MAX_CONCURRENCY` never holds back, a request that comes
+straight from this machine as above, as with `/up`. Any other request for
+the path is refused or held back as the others are, so an overloaded
+server does not tell from outside whether the endpoint is on.
 
 The command reads `DOCTOR_LIVE_TOKEN` and `APP_PORT` from the same `.env`
 as the server. It asks every process of `APP_PROCESSES`, on its own port.
 `--url=http://127.0.0.1:8001` and `--token=...` override them, and `--json`
-prints the answers as they are. Prefer `DOCTOR_LIVE_TOKEN` in the
+prints the answers as they are, with the same exit code: 1 when a check
+fails. A token with a line break, another control character or a
+non-ASCII character is refused before anything is sent, and never
+printed. Prefer `DOCTOR_LIVE_TOKEN` in the
 environment to `--token`, which other users of the machine can see in the
-process list. The command refuses a `--url` that is not on this machine
+process list. The command refuses a `--url` that is not on this machine,
+and `localhost` unless every address it resolves to is a loopback one,
 and follows no redirect, so the token is never sent elsewhere. In a container, run it
 inside: `docker compose exec app bin/dartisan doctor --live`.
 

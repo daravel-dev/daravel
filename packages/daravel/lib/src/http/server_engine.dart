@@ -12,6 +12,7 @@ import '../foundation/env.dart';
 import '../foundation/processors.dart';
 import '../foundation/shared_result.dart';
 import '../logging/logger.dart';
+import '../support/direct_local_request.dart';
 import '../support/request_id.dart';
 import 'buffered_web_socket.dart';
 import 'concurrency_controller.dart';
@@ -1116,9 +1117,10 @@ final class ServerEngine {
   /// Completes once the server has stopped.
   Future<void> get done => _done.future;
 
-  /// The paths load shedding never refuses: the health probes, `/metrics`
-  /// when it is served, so the refusals can still be scraped while they
-  /// happen, and the live doctor's endpoint when it is on.
+  /// The paths load shedding never refuses: the health probes and
+  /// `/metrics` when it is served, so the refusals can still be scraped
+  /// while they happen. The live doctor's endpoint is not one of them: see
+  /// [_doctorAsked].
   Set<String> _healthPaths() {
     final health = app.healthPath;
     // MetricsConfig's projection: http does not import observability.
@@ -1126,16 +1128,39 @@ final class ServerEngine {
     final metrics = config.get<bool>('metrics.enabled', false)
         ? config.get<String>('metrics.path', '/metrics')
         : null;
-    // And the live doctor's (LiveDoctorConfig.path): it is asked when the
-    // server is in trouble.
-    final doctor = config.get<bool>('doctor_live.enabled', false)
-        ? config.get<String>('doctor_live.path', '/_daravel/doctor')
-        : null;
     return <String>{
       if (health != null) ...[health, '${health == '/' ? '' : health}/ready'],
       ?metrics,
-      ?doctor,
     };
+  }
+
+  /// The live doctor's endpoint (LiveDoctorConfig's projection), or null
+  /// when it is off.
+  late final String? _doctorPath =
+      app.config.get<bool>('doctor_live.enabled', false)
+      ? app.config.get<String>('doctor_live.path', '/_daravel/doctor')
+      : null;
+
+  /// Whether [httpRequest] asks the live doctor's endpoint as the endpoint
+  /// answers it: straight from this machine, for this machine, through no
+  /// proxy (isDirectLocalRequest). Only such a request skips load shedding
+  /// and the concurrency gate, as it is asked when the server is in
+  /// trouble; any other request for the path is shed like the rest, so an
+  /// overloaded server does not tell from elsewhere that the doctor is on.
+  bool _doctorAsked(HttpRequest httpRequest) {
+    final path = _doctorPath;
+    if (path == null || httpRequest.uri.path != path) {
+      return false;
+    }
+    final names = <String>[];
+    httpRequest.headers.forEach((name, _) => names.add(name));
+    // dart:io keeps one Host per request; anything else is no Host.
+    final hosts = httpRequest.headers['host'];
+    return isDirectLocalRequest(
+      httpRequest.connectionInfo?.remoteAddress.address ?? '',
+      hosts != null && hosts.length == 1 ? hosts.single : null,
+      names,
+    );
   }
 
   /// Whether [httpRequest] must be refused: the limit is reached and the
@@ -1149,7 +1174,10 @@ final class ServerEngine {
         (limit != null && _inFlight >= limit) ||
         (delay != null && _queueDelayUs() > delay.inMicroseconds);
     final path = httpRequest.uri.path;
-    return overloaded && !_neverShed.contains(path) && !_isPublish(path);
+    return overloaded &&
+        !_neverShed.contains(path) &&
+        !_isPublish(path) &&
+        !_doctorAsked(httpRequest);
   }
 
   /// A broadcast another server is publishing through this one
@@ -2205,7 +2233,12 @@ final class ServerEngine {
     // The health probes, `/metrics` and a broadcast being published never
     // wait for a handler, as they are never refused.
     final path = httpRequest.uri.path;
-    final gate = _neverShed.contains(path) || _isPublish(path) ? null : _gate;
+    final gate =
+        _neverShed.contains(path) ||
+            _isPublish(path) ||
+            _doctorAsked(httpRequest)
+        ? null
+        : _gate;
     // The closure below lives as long as a WebSocket does: it lets go of
     // the HTTP request once the socket has taken over.
     HttpRequest? raw = httpRequest;

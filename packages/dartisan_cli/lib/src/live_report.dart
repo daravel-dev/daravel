@@ -197,9 +197,39 @@ final class LiveReport {
     }
   }
 
+  /// Whether every isolate of the process is in the answer: the
+  /// coordinator answered, and as many isolates reported as the process
+  /// runs. An incomplete answer passes its checks for the isolates it has
+  /// only.
+  bool get complete {
+    final isolates = _map(body['isolates']);
+    final expected = _num(isolates['expected']);
+    return isolates['collected'] != false &&
+        (expected == null || _map(isolates['workers']).length >= expected);
+  }
+
   Iterable<DoctorCheck> _isolates() sync* {
     final isolates = _map(body['isolates']);
     final workers = _map(isolates['workers']);
+    final expected = _num(isolates['expected']);
+    if (isolates['collected'] == false) {
+      yield DoctorCheck(
+        CheckStatus.warning,
+        'Isolates: only ${body['answered_by']} is in this answer',
+        'The coordinator did not answer, so the other isolates\' reports '
+            'are missing: their event loops and errors are not checked. The '
+            'coordinator may be overloaded or gone; look at the log, and '
+            'ask again.',
+      );
+    } else if (expected != null && workers.length < expected) {
+      yield DoctorCheck(
+        CheckStatus.warning,
+        'Isolates: ${workers.length} of $expected reporting',
+        'An isolate that has not reported since it started is missing: it '
+            'may still be starting, be stuck or have exited. Look at the log, '
+            'and ask again.',
+      );
+    }
     if (workers.isEmpty) {
       return;
     }
@@ -256,6 +286,15 @@ final class LiveReport {
     final text = body['metrics'];
     if (text is! String || text.isEmpty) {
       return;
+    }
+    if (body['metrics_scope'] == 'worker') {
+      yield DoctorCheck(
+        CheckStatus.warning,
+        'Metrics: ${body['answered_by']}\'s numbers only',
+        'With METRICS_ENABLED=false the other isolates do not publish '
+            'theirs, so the counts below miss them. Set METRICS_ENABLED=true '
+            'for the whole process.',
+      );
     }
     for (final advice in CoordinatorReport.parse(text).advice()) {
       yield DoctorCheck(CheckStatus.warning, 'Coordinator', advice);

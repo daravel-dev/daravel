@@ -17,6 +17,7 @@ void main() {
     Future<void> boot(
       Map<String, String> env, {
       List<HealthCheck> checks = const [],
+      CoordinatorChannel? coordinator,
     }) async {
       app = Application.configure(basePath: Directory.systemTemp.path)
           .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:', ...env})
@@ -29,6 +30,9 @@ void main() {
             },
           )
           .create();
+      if (coordinator != null) {
+        app.coordinator = coordinator;
+      }
       await app.boot();
     }
 
@@ -39,11 +43,12 @@ void main() {
       String ip = '127.0.0.1',
       String query = '',
       String method = 'GET',
+      String? host = 'localhost:8000',
     }) => app.handle(
       Request.fake(
         method: method,
         path: '$path$query',
-        headers: headers,
+        headers: {'host': ?host, ...headers},
         ip: ip,
       ),
     );
@@ -133,6 +138,8 @@ void main() {
       final isolates = body['isolates']! as Map<String, Object?>;
       final workers = isolates['workers']! as Map<String, Object?>;
       final own = workers[body['answered_by']]! as Map<String, Object?>;
+      expect(isolates['expected'], 1);
+      expect(isolates['collected'], isTrue);
       expect(own['errors_total'], 1);
       final error = (own['errors']! as List<Object?>).single! as Map;
       expect(error['level'], 'error');
@@ -149,6 +156,8 @@ void main() {
       });
       expect((body['readiness']! as Map)['status'], 'ok');
       expect(body['metrics_enabled'], isFalse);
+      // One isolate: its numbers are the process's.
+      expect(body['metrics_scope'], 'process');
       expect(body['metrics'], isA<String>());
     });
 
@@ -166,6 +175,29 @@ void main() {
       expect(check['ok'], isFalse);
       expect(check['error'], contains('db.internal'));
       expect(check['error'], isNot(contains('hunter2')));
+    });
+
+    test('a coordinator that does not answer makes an answer that says it '
+        'is not complete', () async {
+      await boot({'DOCTOR_LIVE_TOKEN': token}, coordinator: _SilentChannel());
+      final response = await ask();
+      expect(response.status, 200);
+      final body = jsonDecode(await response.bodyText()) as Map;
+      final isolates = body['isolates'] as Map;
+      expect(isolates['collected'], isFalse);
+      expect((isolates['workers'] as Map).keys, [body['answered_by']]);
+    });
+
+    test('a password alone in the user info is redacted too', () async {
+      await boot(
+        {'DOCTOR_LIVE_TOKEN': token},
+        checks: [const _Failing('redis://:s3cret@cache.internal:6379/0')],
+      );
+      final body = jsonDecode(await (await ask()).bodyText()) as Map;
+      final check =
+          ((body['readiness'] as Map)['checks'] as Map)['upstream'] as Map;
+      expect(check['error'], contains('cache.internal'));
+      expect(check['error'], isNot(contains('s3cret')));
     });
 
     test('a wrong or missing token gets a 401 from this machine', () async {
@@ -207,6 +239,10 @@ void main() {
         (await ask(headers: {...bearer, 'host': 'app.example.com'})).status,
         404,
       );
+      // No Host, or an empty one: not this machine's either.
+      expect((await ask(host: null)).status, 404);
+      expect((await ask(host: '')).status, 404);
+      expect((await ask(host: '  ')).status, 404);
       for (final host in ['localhost:8000', '127.0.0.1', '[::1]:8000']) {
         expect(
           (await ask(headers: {...bearer, 'host': host})).status,
@@ -223,7 +259,11 @@ void main() {
           Request.fake(
             path: LiveDoctorConfig.path,
             ip: ip,
-            headers: {'authorization': 'Bearer $token', ...?headers},
+            headers: {
+              'host': '127.0.0.1:8000',
+              'authorization': 'Bearer $token',
+              ...?headers,
+            },
           ),
           token,
         );
@@ -261,6 +301,27 @@ void main() {
     final detail = redacted.records.single['detail']! as String;
     expect(detail, isNot(contains('hunter2')));
     expect(detail, isNot(contains('second line')));
+    // A line cut at 300 characters inside a DSN's password: redacted
+    // first, so not even the start of the password shows.
+    final long = RecentErrors();
+    // `Bad state: ` (11), the prefix, a space and `redis://app:` (12)
+    // leave 6 characters of the password before the cut.
+    final prefix = 'x' * 270;
+    final password = 'p' * 40;
+    Logger(handlers: [long]).error(
+      'failed',
+      error: StateError('$prefix redis://app:$password@cache.internal:6379'),
+    );
+    final cut = long.records.single['detail']! as String;
+    expect(cut, isNot(contains('pppp')));
+    expect(cut.length, lessThanOrEqualTo(301));
+    // A password alone in the user info is masked too.
+    final alone = RecentErrors();
+    Logger(handlers: [alone]).error(
+      'failed',
+      error: StateError('cannot reach redis://:s3cret@cache.internal:6379'),
+    );
+    expect(alone.records.single['detail'], isNot(contains('s3cret')));
   });
 
   test('EventLoopLag sees a handler that holds the event loop', () async {
@@ -275,6 +336,14 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 60));
     expect(lag.peak.inMilliseconds, greaterThanOrEqualTo(150));
     expect(lag.last.inMilliseconds, lessThan(150), reason: 'recovered');
+  });
+
+  test('a coordinator that does not answer leaves only this isolate, and '
+      'says so', () async {
+    final doctor = LiveDoctor(channel: _SilentChannel(), name: 'w0');
+    final reports = await doctor.reports();
+    expect(reports.collected, isFalse);
+    expect(reports.workers.keys, ['w0']);
   });
 
   test('each isolate publishes its report and any of them collects all '
@@ -301,11 +370,30 @@ void main() {
     );
     one.start();
     await Future<void>.delayed(const Duration(milliseconds: 120));
-    final all = await two.reports();
+    final (:workers, :collected) = await two.reports();
+    expect(collected, isTrue);
+    final all = workers;
     expect(all.keys, unorderedEquals(['daravel-worker-0', 'daravel-worker-1']));
     expect((all['daravel-worker-0']! as Map)['errors_total'], 1);
     expect((all['daravel-worker-1']! as Map)['measuring'], isFalse);
   });
+}
+
+/// A coordinator channel in another isolate that never answers.
+final class _SilentChannel implements CoordinatorChannel {
+  @override
+  bool get isRemote => true;
+
+  @override
+  Future<Object?> call(
+    String service,
+    String operation,
+    Map<String, Object?> args, {
+    Duration timeout = const Duration(seconds: 5),
+  }) => Future<Object?>.error(StateError('the coordinator is gone'));
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 final class _Failing implements HealthCheck {

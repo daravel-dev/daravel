@@ -71,6 +71,7 @@ void main() {
         'test $mcpPositional',
       ]);
       expect(of(McpArgumentUse.refused), [
+        'doctor token',
         'route:diff laravel',
         'security:audit target',
       ]);

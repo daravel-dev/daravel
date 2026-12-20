@@ -106,6 +106,40 @@ void main() {
       );
     });
 
+    test('an answer without every isolate is incomplete, and says so', () {
+      expect(LiveReport(answer(), now: now).complete, isTrue);
+      final silent = answer(workers: {'daravel-worker-0': worker()});
+      (silent['isolates']! as Map)['collected'] = false;
+      expect(LiveReport(silent, now: now).complete, isFalse);
+      expect(titles(checks(silent), CheckStatus.warning), [
+        'Isolates: only daravel-worker-0 is in this answer',
+      ]);
+      final missing = answer();
+      (missing['isolates']! as Map)
+        ..['expected'] = 4
+        ..['collected'] = true;
+      expect(LiveReport(missing, now: now).complete, isFalse);
+      expect(titles(checks(missing), CheckStatus.warning), [
+        'Isolates: 2 of 4 reporting',
+      ]);
+      final all = answer();
+      (all['isolates']! as Map)
+        ..['expected'] = 2
+        ..['collected'] = true;
+      expect(LiveReport(all, now: now).complete, isTrue);
+      expect(titles(checks(all), CheckStatus.warning), isEmpty);
+    });
+
+    test("metrics of the answering worker only are labelled so", () {
+      final body = answer(metrics: 'http_requests_total 3\n')
+        ..['metrics_scope'] = 'worker';
+      expect(titles(checks(body), CheckStatus.warning), [
+        "Metrics: daravel-worker-0's numbers only",
+      ]);
+      body['metrics_scope'] = 'process';
+      expect(titles(checks(body), CheckStatus.warning), isEmpty);
+    });
+
     test('a failing readiness check and a database that does not answer '
         'are errors', () {
       final list = checks(
@@ -375,6 +409,100 @@ http_requests_in_flight{worker="c"} 0
       expect(err, contains('answered 302'));
       expect(err, contains('redirect'));
       expect(asked, 0);
+    });
+
+    /// A server on this machine that answers [body] to everything.
+    Future<HttpServer> answering(Map<String, Object?> body) async {
+      final fake = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      fake.listen((request) {
+        request.response
+          ..headers.contentType = ContentType.json
+          ..write(jsonEncode(body))
+          ..close();
+      });
+      addTearDown(fake.close);
+      return fake;
+    }
+
+    test('--json exits 1 when a check fails, as the text does', () async {
+      final fake = await answering(
+        answer(database: {'connection': 'pgsql', 'error': 'refused'}),
+      );
+      for (final json in [true, false]) {
+        final (code, out, _) = await run([
+          '--live',
+          if (json) '--json',
+          '--url=http://127.0.0.1:${fake.port}',
+          '--token=$token',
+        ]);
+        expect(code, 1, reason: 'json: $json');
+        if (json) {
+          expect((jsonDecode(out) as Map)['doctor'], 1);
+        }
+      }
+    });
+
+    test('an incomplete answer does not say that all checks passed', () async {
+      final body = answer(workers: {'daravel-worker-0': worker()});
+      (body['isolates']! as Map)['collected'] = false;
+      final fake = await answering(body);
+      final (code, out, _) = await run([
+        '--live',
+        '--url=http://127.0.0.1:${fake.port}',
+        '--token=$token',
+      ]);
+      expect(code, 0);
+      expect(out, isNot(contains('All checks passed.')));
+      expect(out, contains('the answer is incomplete'));
+    });
+
+    test('a token a header cannot carry is refused, and never shown', () async {
+      for (final bad in ['line\nbreak-$token', 'tökén-$token', 'a\tb$token']) {
+        final (code, out, err) = await run([
+          '--live',
+          '--url=http://127.0.0.1:${engine.port}',
+          // Apart: `--token=` does not take a line break.
+          '--token',
+          bad,
+        ]);
+        expect(code, 1, reason: bad);
+        expect(err, contains('an HTTP header cannot carry'));
+        expect('$out$err', isNot(contains(token)), reason: bad);
+      }
+    });
+
+    test('an answer that is not a diagnosis is said so, its text not '
+        'quoted', () async {
+      final fake = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      fake.listen((request) {
+        request.response
+          ..write('<html>not json</html>')
+          ..close();
+      });
+      addTearDown(fake.close);
+      final (code, _, err) = await run([
+        '--live',
+        '--url=http://127.0.0.1:${fake.port}',
+        '--token=$token',
+      ]);
+      expect(code, 1);
+      expect(err, contains('the answer is not a live diagnosis'));
+      expect(err, isNot(contains('html')));
+    });
+
+    test('localhost that resolves off this machine is refused', () async {
+      addTearDown(() => DoctorCommand.lookup = InternetAddress.lookup);
+      DoctorCommand.lookup = (_) async => [
+        InternetAddress.loopbackIPv4,
+        InternetAddress('203.0.113.9'),
+      ];
+      final (code, _, err) = await run([
+        '--live',
+        '--url=http://localhost:${engine.port}',
+        '--token=$token',
+      ]);
+      expect(code, 1);
+      expect(err, contains('localhost does not resolve to loopback'));
     });
 
     test('a wrong token, no token, a server without the endpoint and a '

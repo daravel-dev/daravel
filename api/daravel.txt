@@ -3039,6 +3039,7 @@ lib daravel.dart ListeningQueryExecutor
 lib daravel.dart LiveDoctor
 lib daravel.dart LiveDoctorAccess
 lib daravel.dart LiveDoctorConfig
+lib daravel.dart LiveReports
 lib daravel.dart LocalCoordinatorChannel
 lib daravel.dart LocalDisk
 lib daravel.dart Lock
@@ -8435,7 +8436,7 @@ member LiveDoctor.isolateName static getter -> String
 member LiveDoctor.lag field final EventLoopLag
 member LiveDoctor.name field final String
 member LiveDoctor.report method -> Map<String, Object?>
-member LiveDoctor.reports method -> Future<Map<String, Object?>>
+member LiveDoctor.reports method -> Future<({bool collected, Map<String, Object?> workers})>
 member LiveDoctor.start method -> void
 member LiveDoctor.stop method -> void
 member LiveDoctor.topic field static const String
@@ -16196,6 +16197,7 @@ type ListeningQueryExecutor final class implements QueryExecutor, UnpreparedExec
 type LiveDoctor final class
 type LiveDoctorAccess enum
 type LiveDoctorConfig final class implements ConfigSection
+type LiveReports typedef ({bool collected, Map<String, Object?> workers})
 type LocalCoordinatorChannel final class implements TypedCoordinatorChannel
 type LocalDisk final class implements Disk
 type Lock final class

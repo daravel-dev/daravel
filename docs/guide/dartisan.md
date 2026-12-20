@@ -174,7 +174,9 @@ command line (global flags, `--` and aliases included):
 
 Options that would take an offered command outside the project are
 refused: `route:diff --laravel` (it runs `php`; pass `--laravel-json`) and
-`security:audit --target` (it audits `APP_URL`). The paths an offered
+`security:audit --target` (it audits `APP_URL`). `doctor --token` is
+refused too: a secret given in a tool call ends up in transcripts, and
+`doctor --live` reads `DOCTOR_LIVE_TOKEN` from `.env`. The paths an offered
 command reads or writes (`openapi:generate --output`,
 `security:audit --output`, `route:diff --laravel-json`, the files given to
 `test`) are resolved, links included, and must stay inside the project; a
