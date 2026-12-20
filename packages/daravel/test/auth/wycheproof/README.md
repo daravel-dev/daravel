@@ -12,5 +12,12 @@ asked of the Dart implementation and 190 of those of `libcrypto` as well;
 the 12 that are not 64 bytes are asked of neither.
 
 `test/auth/es256_test.dart` reads the 262 ECDSA P-256 SHA-256 signatures
-(`r || s`, as a JWS writes them; 173 valid, 89 not) and asks each of
-`libcrypto` and of the Dart implementation (`pointycastle`).
+(`r || s`, as a JWS writes them; 173 valid, 89 not). The Dart
+implementation (`pointycastle`) is asked all 262. `libcrypto` is asked
+all 262 directly: it accepts the 173 valid ones and refuses 13; it gives
+no answer for 71 whose `r` or `s` is out of range or whose length is
+wrong (`es256Verify` refuses those before it asks either implementation)
+and for 5 in range on which OpenSSL reports an error rather than a
+refusal (tcId 169, 205, 208, 222 and 223), which `es256Verify` then asks
+of the Dart implementation, and which it refuses. The tests count each
+of these, and fail when any other call falls back.

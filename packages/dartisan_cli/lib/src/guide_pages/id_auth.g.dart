@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/auth.md`.
-const String pageIdAuth = r'''<!-- source: auth.md sha256:ccd0a52ee56d -->
+const String pageIdAuth = r'''<!-- source: auth.md sha256:8cb60b511d83 -->
 # Autentikasi dan otorisasi
 
 Guard didaftarkan di `bootstrap/app.dart`:
@@ -190,8 +190,10 @@ sistem yang menandatangani dan memverifikasi, sekitar tiga puluh kali lebih
 cepat daripada implementasi Dart (`pointycastle`): sekitar 0,15 ms, bukan
 6 ms, untuk memverifikasi token, begitu pula dengan kunci yang dibaca dari
 PEM, yang kunci publiknya diturunkan OpenSSL. Di tempat lain, atau dengan
-`DARAVEL_NATIVE_CRYPT=false`, implementasi Dart yang bekerja. Keduanya
-menerima dan menolak tanda tangan yang sama. Tanda tangan ECDSA tidak
+`DARAVEL_NATIVE_CRYPT=false`, implementasi Dart yang bekerja. Verifikasi
+memberi jawaban yang sama di kedua cara: untuk sedikit tanda tangan tidak
+sah yang dilaporkan OpenSSL sebagai error alih-alih penolakan (5 dari 262
+vektor Wycheproof), implementasi Dart yang menjawab. Tanda tangan ECDSA tidak
 deterministik: `libcrypto` memakai nonce acak, implementasi Dart nonce
 RFC 6979, sehingga menandatangani klaim yang sama dua kali menghasilkan dua
 token yang sama-sama sah. Bandingkan klaimnya, jangan tokennya.

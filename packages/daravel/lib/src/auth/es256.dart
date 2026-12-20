@@ -17,6 +17,13 @@ import 'p256_encoding.dart';
 @visibleForTesting
 bool es256UseNative = true;
 
+/// Called with `sign`, `verify` or `publicKeyOf` when [NativeEcdsaP256]
+/// was asked and gave no answer, so the Dart implementation answered; not
+/// called where the library is not used at all. Tests count the calls
+/// the library did not answer itself.
+@visibleForTesting
+void Function(String operation)? es256OnFallback;
+
 /// P-256's parameters, made once.
 final ECDomainParameters _curve = ECCurve_secp256r1();
 
@@ -33,6 +40,7 @@ Uint8List es256Sign(List<int> privateKey, List<int> message) {
     if (signature != null) {
       return signature;
     }
+    es256OnFallback?.call('sign');
   }
   final signer = ECDSASigner(SHA256Digest(), HMac(SHA256Digest(), 64))
     ..init(
@@ -55,8 +63,12 @@ Uint8List es256Sign(List<int> privateKey, List<int> message) {
 /// A signature that is not 64 bytes, or whose `r` or `s` is not from 1 to
 /// n - 1, is refused before either implementation is asked. Then
 /// [NativeEcdsaP256] answers where it is available, and the Dart
-/// implementation where it is not or cannot answer: the two answer alike
-/// for every key and signature (the Wycheproof vectors of the tests).
+/// implementation where it is not or cannot answer: OpenSSL reports an
+/// error rather than a refusal for 5 of the 262 Wycheproof vectors (a
+/// point at infinity met while verifying, a public key that shares its x
+/// with the generator), all invalid, which the Dart implementation then
+/// refuses. Of the others, the library accepts the 173 valid ones and
+/// refuses 13; the 71 with r or s out of range never reach it.
 bool es256Verify(List<int> publicKey, List<int> message, List<int> signature) {
   if (!p256SignatureInRange(signature)) {
     return false;
@@ -66,6 +78,7 @@ bool es256Verify(List<int> publicKey, List<int> message, List<int> signature) {
     if (valid != null) {
       return valid;
     }
+    es256OnFallback?.call('verify');
   }
   final point = _curve.curve.createPoint(
     p256Integer(publicKey.sublist(1, 33)),
@@ -91,6 +104,7 @@ Uint8List es256PublicKeyOf(List<int> privateKey) {
     if (point != null) {
       return point;
     }
+    es256OnFallback?.call('publicKeyOf');
   }
   final point = (_curve.G * p256Integer(privateKey))!;
   return Uint8List.fromList([

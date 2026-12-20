@@ -232,9 +232,16 @@ final class Es256JwtKey extends JwtKey {
       if (value is! String) {
         throw FormatException('The JWK has no "$name".');
       }
-      final bytes = base64Url.decode(
-        value.padRight((value.length + 3) ~/ 4 * 4, '='),
-      );
+      final Uint8List bytes;
+      try {
+        bytes = base64Url.decode(
+          value.padRight((value.length + 3) ~/ 4 * 4, '='),
+        );
+      } on FormatException {
+        // A fresh exception: the decoder's quotes the input, which for
+        // "d" is the private key.
+        throw FormatException('The JWK\'s "$name" is not base64url.');
+      }
       if (bytes.length != 32) {
         throw FormatException('The JWK\'s "$name" is not 32 bytes.');
       }

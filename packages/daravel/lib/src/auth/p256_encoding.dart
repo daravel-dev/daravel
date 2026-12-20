@@ -272,7 +272,14 @@ Uint8List _point(List<int> encoded) {
     if (!_sameBytes(algorithm, [0x30, 0x13, ..._ecPublicKeyOid, ..._p256Oid])) {
       throw const FormatException('Not a P-256 (prime256v1) EC private key.');
     }
-    // Attributes or a public key of PKCS#8 v2 may follow; not used.
+    // RFC 5208, section 5: `attributes [0] IMPLICIT` may follow, once, and
+    // nothing else (a public key [1] is version 1's, RFC 5958).
+    if (inner.peek == 0xa0 && inner.read(0xa0) == null) {
+      throw const FormatException('Not a PKCS#8 private key.');
+    }
+    if (!inner.atEnd) {
+      throw const FormatException('Not a PKCS#8 private key.');
+    }
     return _sec1(sec1, curveKnown: true);
   }
   return _sec1(der, curveKnown: false);
@@ -296,26 +303,35 @@ Uint8List _point(List<int> encoded) {
       scalar == null) {
     throw const FormatException('Not a SEC 1 EC private key.');
   }
+  // RFC 5915, section 3: `parameters [0]`, then `publicKey [1]`, each
+  // optional and at most once, and nothing after them.
   var namedCurve = false;
   Uint8List? public;
-  while (!inner.atEnd) {
-    final tag = inner.peek;
-    final value = inner.read(tag);
+  if (inner.peek == 0xa0) {
+    final value = inner.read(0xa0);
     if (value == null) {
       throw const FormatException('Not a SEC 1 EC private key.');
     }
-    if (tag == 0xa0) {
-      if (!_sameBytes(value, _p256Oid)) {
-        throw const FormatException('Not a P-256 (prime256v1) EC private key.');
-      }
-      namedCurve = true;
-    } else if (tag == 0xa1) {
-      final bits = _Der(value).read(0x03);
-      if (bits == null || bits.isEmpty || bits[0] != 0) {
-        throw const FormatException('Not a SEC 1 EC private key.');
-      }
-      public = _point(bits.sublist(1));
+    if (!_sameBytes(value, _p256Oid)) {
+      throw const FormatException('Not a P-256 (prime256v1) EC private key.');
     }
+    namedCurve = true;
+  }
+  if (inner.peek == 0xa1) {
+    final value = inner.read(0xa1);
+    final field = value == null ? null : _Der(value);
+    final bits = field?.read(0x03);
+    if (field == null ||
+        bits == null ||
+        !field.atEnd ||
+        bits.isEmpty ||
+        bits[0] != 0) {
+      throw const FormatException('Not a SEC 1 EC private key.');
+    }
+    public = _point(bits.sublist(1));
+  }
+  if (!inner.atEnd) {
+    throw const FormatException('Not a SEC 1 EC private key.');
   }
   if (!curveKnown && !namedCurve) {
     throw const FormatException(

@@ -425,10 +425,25 @@ final class AuthManager {
         );
       }
       final seed = config.jwtPrivateKey;
+      // A fresh error naming the variable: base64.decode's quotes its
+      // input, which for JWT_PRIVATE_KEY is the private seed.
+      List<int> decode(String name, String value) {
+        try {
+          return base64.decode(value);
+        } on FormatException {
+          throw ConfigException(
+            'JWT_ALGO=EdDSA: $name is not base64. Generate the keys with '
+            '`dartisan jwt:keygen`.',
+          );
+        }
+      }
+
       keys.add(
         Ed25519JwtKey(
-          publicKey: base64.decode(publicKey),
-          seed: seed == null || seed.isEmpty ? null : base64.decode(seed),
+          publicKey: decode('JWT_PUBLIC_KEY', publicKey),
+          seed: seed == null || seed.isEmpty
+              ? null
+              : decode('JWT_PRIVATE_KEY', seed),
           kid: config.jwtKid,
         ),
       );

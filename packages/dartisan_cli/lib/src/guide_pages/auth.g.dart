@@ -178,7 +178,10 @@ The signature is the 64 bytes `r || s` of RFC 7518. On Linux the system's
 implementation (`pointycastle`): about 0.15 ms instead of 6 ms to verify a
 token, and the same with a key read from PEM, whose public key OpenSSL
 derives. Elsewhere, or with `DARAVEL_NATIVE_CRYPT=false`, the Dart
-implementation does. Both accept and refuse the same signatures. ECDSA
+implementation does. Verification gives the same answers either way: for
+the few invalid signatures on which OpenSSL reports an error instead of a
+refusal (5 of the 262 Wycheproof vectors), the Dart implementation
+answers. ECDSA
 signatures are not deterministic: `libcrypto` takes a random nonce, the
 Dart implementation the nonce of RFC 6979, so signing the same claims twice
 gives two tokens, both valid. Compare claims, never tokens.

@@ -167,7 +167,9 @@ final class _Libcrypto {
 /// `r` and `s`. So it answers for exactly the keys and signatures the Dart
 /// implementation is asked about. Its signatures take a random nonce, so
 /// they differ from the Dart implementation's (RFC 6979) for the same
-/// message; both verify alike.
+/// message; both verify alike. On a few invalid signatures (5 of the
+/// Wycheproof vectors) OpenSSL reports an error instead of a refusal, and
+/// [verify] answers null.
 ///
 /// Every call builds its key from the bytes it is given and frees it
 /// before it returns, zeroing the private key's copy; the error queue
