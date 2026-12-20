@@ -554,8 +554,9 @@ final class MySqlDriver
   /// `null` keeps the server's setting.
   final Duration? idleTransactionTimeout;
 
-  /// MySQL connection ids of the pool's open connections, for [sessionIds].
-  final Map<my.MySQLConnection, int> _sessions = <my.MySQLConnection, int>{};
+  /// The session ids of the pool's open connections, for [sessionIds].
+  final Map<my.MySQLConnection, String> _sessions =
+      <my.MySQLConnection, String>{};
 
   /// Statements run on every new connection, after the session settings
   /// (time zone, lock wait, isolation level, `sql_mode`,
@@ -767,10 +768,25 @@ final class MySqlDriver
         onWarning: onWarning,
       );
     }
-    final result = await connection.execute('SELECT CONNECTION_ID() AS id');
-    _sessions[connection] = int.parse('${result.rows.first.colByName('id')}');
+    final row = (await connection.execute(
+      "SELECT CONNECTION_ID() AS id, SUBSTRING_INDEX(USER(), '@', 1) AS user, "
+      'UNIX_TIMESTAMP() AS now',
+    )).rows.first;
+    final uptime = (await connection.execute(
+      "SHOW GLOBAL STATUS LIKE 'Uptime'",
+    )).rows.first.colByName('Value');
+    // When the server started, in Unix seconds: connection ids start again
+    // from 1 at each start, so this tells an id of this run from the same
+    // id of an earlier one.
+    final boot = int.parse('${row.colByName('now')}') - int.parse('$uptime');
+    _sessions[connection] =
+        '${row.colByName('id')}:$boot:${row.colByName('user')}';
     connection.onClose(() => _sessions.remove(connection));
   }
+
+  /// How far apart two reads of the server's start of one run may be
+  /// ([sessionIds]): each reads two clocks of whole seconds.
+  static const int _serverStartSlack = 2;
 
   /// A `SET` whose first assignment is the session's lock wait:
   /// `SET innodb_lock_wait_timeout = 7`, with `SESSION`, `LOCAL`, `@@`,
@@ -799,18 +815,43 @@ final class MySqlDriver
     }
   }
 
+  /// The sessions of the open connections: `<id>:<server start>:<user>`,
+  /// the connection id, when the server started (Unix seconds) and the
+  /// user.
   @override
   List<String> sessionIds() => [
     for (final entry in _sessions.entries)
-      if (entry.key.connected) '${entry.value}',
+      if (entry.key.connected) entry.value,
   ];
 
-  /// `KILL CONNECTION` of [id], from another connection of the pool;
-  /// `false` for an id the server does not know (`ER_NO_SUCH_THREAD`).
+  /// `KILL CONNECTION` of the session [id] ([sessionIds]), from another
+  /// connection of the pool, only while it is still that session: the
+  /// server has not restarted since (a restart gives the ids again from
+  /// the start) and a connection of that user has the id. `false` for an
+  /// id the server does not know, or that names another session.
   @override
   Future<bool> terminateSession(String id) async {
-    final connectionId = int.tryParse(id);
-    if (connectionId == null) {
+    final parts = id.split(':');
+    final connectionId = int.tryParse(parts.first);
+    final boot = parts.length < 3 ? null : int.tryParse(parts[1]);
+    if (connectionId == null || boot == null) {
+      return false;
+    }
+    final user = parts.skip(2).join(':');
+    final rows = await select(
+      'SELECT UNIX_TIMESTAMP() AS now, (SELECT USER FROM '
+      'information_schema.PROCESSLIST WHERE ID = ?) AS user',
+      [connectionId],
+    );
+    final holder = rows.first['user'];
+    if (holder == null || '$holder' != user) {
+      return false;
+    }
+    final status = await select("SHOW GLOBAL STATUS LIKE 'Uptime'");
+    final started =
+        int.parse('${rows.first['now']}') -
+        int.parse('${status.first['Value']}');
+    if ((started - boot).abs() > _serverStartSlack) {
       return false;
     }
     try {

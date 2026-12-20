@@ -186,6 +186,16 @@ void main() {
     expect(db.openSqliteFiles(), isEmpty);
   });
 
+  test('a connection left behind by a closeAll that timed out is no longer '
+      'listed once its close completes', () async {
+    await db.connection('slowlite');
+    await db.closeAll(timeout: const Duration(milliseconds: 20));
+    expect(db.openSqliteFiles(), ['slowlite'], reason: 'still closing');
+    drivers['slowlite']!.release.complete();
+    await Future<void>.delayed(Duration.zero);
+    expect(db.openSqliteFiles(), isEmpty);
+  });
+
   test(
     'terminateSession is false for a driver that cannot end sessions',
     () async {

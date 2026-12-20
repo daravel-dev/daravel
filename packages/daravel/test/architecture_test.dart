@@ -571,6 +571,8 @@ const Map<String, String> _knownFutureFields = {
   'server/coordinator.dart:completer': 'per call, completed by its reply',
   'server/process_supervisor.dart:_done': 'completed with no error',
   'server/supervisor.dart:_done': 'completed with no error',
+  'server/supervisor.dart:_cleanups':
+      'session endings: catchError logs every error, never fails',
   'server/supervisor.dart:_ready': 'per worker spawn, one owner',
   'server/supervisor.dart:exited': 'rolling restart: completed with no error',
   'server/supervisor.dart:replaced':

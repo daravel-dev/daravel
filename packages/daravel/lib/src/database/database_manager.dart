@@ -984,9 +984,14 @@ final class DatabaseManager {
     _closing.addAll(drivers);
     (Object, StackTrace)? failure;
     for (final driver in drivers) {
+      final closed = driver.close();
+      // A close that outlives the timeout still ends: the driver is no
+      // longer listed then.
+      unawaited(
+        closed.then<void>((_) => _closing.remove(driver), onError: (_) {}),
+      );
       try {
-        await driver.close().timeout(timeout);
-        _closing.remove(driver);
+        await closed.timeout(timeout);
         _logger?.debug(
           'Database connection ${_described(driver.name)} closed.',
         );

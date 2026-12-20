@@ -37,6 +37,13 @@ final class _HeldDriver implements SessionTerminatingDriver {
   RawReceivePort? _socket;
   bool _stuck = false;
 
+  /// How many server sessions the pool holds while open.
+  int sessions = 1;
+
+  /// Keeps the isolate alive without holding the connection: it closes at
+  /// the drain, and the worker stays until it is killed.
+  static RawReceivePort? lingering;
+
   /// Fails to close, without keeping its isolate alive: the worker drains
   /// and ends on its own, with the session still listed in its reports.
   void stick() => _stuck = true;
@@ -65,7 +72,11 @@ final class _HeldDriver implements SessionTerminatingDriver {
   }
 
   @override
-  List<String> sessionIds() => [if (_open) 'session-$bootId'];
+  List<String> sessionIds() => [
+    if (_open)
+      for (var i = 0; i < sessions; i++)
+        i == 0 ? 'session-$bootId' : 'session-$bootId-$i',
+  ];
 
   @override
   Future<bool> terminateSession(String id) async {
@@ -140,15 +151,36 @@ ApplicationBuilder _base() =>
               await Completer<void>().future;
               return 'never';
             })
-            // Opens the SQLite file and an in-memory database, and never
-            // answers.
+            // Opens the SQLite file and an in-memory database, and, once
+            // they are reported, blocks its isolate: it never drains, so
+            // they are still open when it is killed.
             ..get('/lite', (_) async {
               final db = App.make<DatabaseManager>();
               await db.connection('lite');
               await db.connection('memory');
-              // Held, so the drain times out and the worker is killed.
+              await Future<void>.delayed(
+                Supervisor.sessionReportInterval +
+                    const Duration(milliseconds: 300),
+              );
+              for (;;) {}
+            })
+            // Opens it and the SQLite file, and never answers, but holds
+            // neither: both close at the drain, and the isolate stays
+            // until it is killed.
+            ..get('/linger', (_) async {
+              final db = App.make<DatabaseManager>();
+              await db.connection('lite');
               await db.connection();
-              _HeldDriver.current!.hold();
+              _HeldDriver.lingering ??= RawReceivePort();
+              await Completer<void>().future;
+              return 'never';
+            })
+            // Holds three sessions of one connection.
+            ..get('/many', (_) async {
+              await App.make<DatabaseManager>().connection();
+              _HeldDriver.current!
+                ..sessions = 3
+                ..hold();
               await Completer<void>().future;
               return 'never';
             })
@@ -491,6 +523,157 @@ void main() {
         'session(s) open; nothing can end them, so their transactions and '
         'locks stay until the process exits.',
       ),
+    );
+  }, timeout: const Timeout(Duration(minutes: 1)));
+
+  test('done completes only once the sessions of a worker killed at the '
+      'stop are ended', () async {
+    var finished = 0;
+    final supervisor = makeSupervisor(
+      terminate: (connection, id) async {
+        await Future<void>.delayed(const Duration(milliseconds: 600));
+        finished++;
+        return true;
+      },
+    );
+    await supervisor.start();
+    request('/hold');
+    await reported();
+    int? atDone;
+    unawaited(supervisor.done.then((_) => atDone = finished));
+    await supervisor.stop();
+    await supervisor.done;
+    expect(atDone, 1);
+  }, timeout: const Timeout(Duration(minutes: 1)));
+
+  test('done completes only once the sessions of a worker killed before it '
+      'was ready are ended', () async {
+    var finished = 0;
+    final supervisor = makeSupervisor(
+      factory: hangingApp,
+      readyTimeout: const Duration(seconds: 3),
+      terminate: (connection, id) async {
+        await Future<void>.delayed(const Duration(seconds: 1));
+        finished++;
+        return true;
+      },
+    );
+    int? atDone;
+    unawaited(supervisor.done.then((_) => atDone = finished));
+    await expectLater(supervisor.start(), throwsA(anything));
+    await supervisor.stop();
+    await supervisor.done;
+    expect(atDone, 1);
+  }, timeout: const Timeout(Duration(minutes: 1)));
+
+  test('a worker that closed its connections at the drain and was killed '
+      'afterwards has none of them ended, and no SQLite warning', () async {
+    addTearDown(() {
+      for (final suffix in ['', '-wal', '-shm']) {
+        final file = File('$liteFile$suffix');
+        if (file.existsSync()) {
+          file.deleteSync();
+        }
+      }
+    });
+    final supervisor = makeSupervisor();
+    await supervisor.start();
+    request('/linger');
+    await reported();
+    await supervisor.rollingRestart();
+    expect(
+      log.records.map((r) => r.message),
+      contains('Killing worker 0 after its drain timed out.'),
+    );
+    await reported();
+    expect(ended, isEmpty, reason: 'its last report came after the close');
+    expect(
+      log.records.map((r) => r.message),
+      isNot(contains(contains('SQLite'))),
+    );
+  }, timeout: const Timeout(Duration(minutes: 1)));
+
+  test('the sessions of one connection are ended one at a time', () async {
+    var inFlight = 0;
+    var most = 0;
+    final supervisor = makeSupervisor(
+      terminate: (connection, id) async {
+        most = max(most, ++inFlight);
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        inFlight--;
+        ended.add('$connection $id');
+        return true;
+      },
+    );
+    await supervisor.start();
+    request('/many');
+    await reported();
+    await supervisor.rollingRestart();
+    await until(() => ended.length == 3, 'the sessions ended');
+    expect(most, 1);
+  }, timeout: const Timeout(Duration(minutes: 1)));
+
+  test('after a session that was not ended in time, the others of its '
+      'connection are not tried', () async {
+    final asked = <String>[];
+    final supervisor = makeSupervisor(
+      terminate: (connection, id) {
+        asked.add(id);
+        return Completer<bool>().future;
+      },
+    );
+    await supervisor.start();
+    request('/many');
+    await reported();
+    await supervisor.rollingRestart();
+    await until(
+      () => log.records.any((r) => r.message.contains('ended 0 of its 3')),
+      'the result',
+    );
+    expect(asked, hasLength(1));
+    expect(
+      log.records.map((r) => r.message),
+      contains(
+        'Worker 0: connection held did not answer in time; its other 2 '
+        'session(s) are left.',
+      ),
+    );
+  }, timeout: const Timeout(Duration(minutes: 1)));
+
+  test('a session that changed hands (a pooler in between) is not ended: '
+      'one warning, and the others of its connection are not tried', () async {
+    final asked = <String>[];
+    final supervisor = makeSupervisor(
+      terminate: (connection, id) async {
+        asked.add(id);
+        throw const SessionReassignedException('another client has it now');
+      },
+    );
+    await supervisor.start();
+    request('/many');
+    await reported();
+    await supervisor.rollingRestart();
+    await until(
+      () => log.records.any((r) => r.message.contains('ended 0 of its 3')),
+      'the result',
+    );
+    expect(asked, hasLength(1));
+    expect(
+      log.records
+          .where((r) => r.message.contains('pooler'))
+          .map((r) => r.message),
+      [
+        'Worker 0: session ${asked.single} of connection held now serves '
+            'another client (another client has it now): a pooler such as '
+            'PgBouncer seems to be in between, so its 3 remaining '
+            'session(s) are left.',
+      ],
+    );
+    expect(
+      log.records.where(
+        (r) => r.level == LogLevel.error && r.message.contains('session'),
+      ),
+      isEmpty,
     );
   }, timeout: const Timeout(Duration(minutes: 1)));
 }

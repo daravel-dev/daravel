@@ -1350,20 +1350,41 @@ so). Set it above the longest pause your own code makes inside a transaction,
 since the server cuts a legitimate one that idles longer.
 
 A supervisor that kills isolates itself can end their sessions at once
-instead: `DB.manager.openSessions()` lists the server's ids of the open
-connections (backend pids, connection ids), which the worker reports
-beforehand, and a driver implementing `SessionTerminatingDriver` (PostgreSQL,
-MySQL and MariaDB) ends one with `terminateSession(id)`
-(`pg_terminate_backend`, `KILL CONNECTION`) from a connection of its own.
-`daravel_horizon` does both.
+instead: `DB.manager.openSessions()` lists the sessions of the open
+connections, which the worker reports beforehand, and a driver implementing
+`SessionTerminatingDriver` (PostgreSQL, MySQL and MariaDB) ends one with
+`terminateSession(id)` (`pg_terminate_backend`, `KILL CONNECTION`) from a
+connection of its own. `daravel_horizon` does both.
+
+An id is ended only while it still names the session reported, since the
+server gives a number again once its session is gone:
+
+- PostgreSQL: each connection adds a tag to its `application_name`
+  (`daravel #1f2e3d4c5b6a`, after `applicationName`), and an id holds the
+  backend pid, the backend's start and that name. One statement ends the
+  backend only when all three still match. A backend that started then but
+  carries another name now serves another client, as behind a pooler such
+  as PgBouncer: nothing of that connection is ended, and the supervisor
+  logs one warning saying so.
+- MySQL and MariaDB: an id holds the connection id, when the server
+  started, and the user. `KILL CONNECTION` runs only when the server has
+  not restarted since (ids start again from 1 at each start) and a
+  connection of that user holds the id. A pooler in between (ProxySQL,
+  MaxScale) is not detected: leave `terminateSession` unset there.
 
 So does the server's supervisor (`APP_ISOLATES` above 1). Each HTTP worker
 reports its sessions about once a second. When the supervisor kills a
 worker (it was not ready within the ready timeout, or its drain in a rolling
 restart or at the stop ran past `SHUTDOWN_TIMEOUT`) or a worker crashes, the
 main isolate ends those sessions from a connection of its own, opened then
-from the application's configuration. A connection opened less than a
-report before the kill is not known, and a SQLite file's lock is released
+from the application's configuration: one connection per database, the
+sessions ended one after another, so plan one connection more than the
+workers use. A connection that does not answer within 5 seconds leaves the
+other sessions of its database. The supervisor's `done` (and its stop)
+completes once they are ended. A worker reports once more when it stops,
+after its connections closed, so what closed at its drain is not ended. A
+connection opened less than a report before the kill is not known, and a
+SQLite file's lock is released
 only by a restart of the process (the supervisor logs a warning naming the
 connection), so `DB_IDLE_TRANSACTION_TIMEOUT` stays useful as a safety
 net. A `Supervisor` you build yourself does this when
