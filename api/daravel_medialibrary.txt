@@ -1,0 +1,468 @@
+ctor Conversion.new generative
+ctor Conversion.new(0) required String
+ctor ConversionQueueFullException.new const generative
+ctor ConversionQueueFullException.new(0) required String
+ctor CreateMediaTable.new const generative
+ctor FileAdder.new generative
+ctor FileAdder.new(0) required InteractsWithMedia
+ctor FileAdder.new(fileName:) required String
+ctor FileAdder.new(mimeType:) required String
+ctor FileAdder.new(read:) required Future<Uint8List> Function()
+ctor FileAdder.new(size:) required int
+ctor FileCannotBeAdded.new generative
+ctor FileCannotBeAdded.new(0) required String
+ctor ImageConversionException.new const generative
+ctor ImageConversionException.new(0) required String
+ctor ImageTooLargeException.new const generative
+ctor ImageTooLargeException.new(0) required String
+ctor InvalidUploadToken.expired generative
+ctor InvalidUploadToken.invalid generative
+ctor InvalidUploadToken.new generative
+ctor InvalidUploadToken.new(0) required String
+ctor InvalidUrl.doesNotStartWithProtocol generative
+ctor InvalidUrl.doesNotStartWithProtocol(0) required String
+ctor InvalidUrl.new generative
+ctor InvalidUrl.new(0) required String
+ctor InvalidUrl.new(1) required String
+ctor Media.new generative
+ctor MediaCleanCommand.new generative
+ctor MediaCleanCommand.new(0) required Application Function()
+ctor MediaCollection.new generative
+ctor MediaCollection.new(0) required String
+ctor MediaLibrary.new generative
+ctor MediaLibraryConfig.fromEnv factory
+ctor MediaLibraryConfig.fromEnv(0) required Env
+ctor MediaLibraryConfig.new const generative
+ctor MediaLibraryConfig.new(checkNameMatchesContent:) optional bool = true
+ctor MediaLibraryConfig.new(conversionTimeout:) optional Duration?
+ctor MediaLibraryConfig.new(disallowedExtensions:) optional List<String> = defaultDisallowedExtensions
+ctor MediaLibraryConfig.new(diskName:) optional String = 'public'
+ctor MediaLibraryConfig.new(downloaderAllowsHttp:) optional bool = false
+ctor MediaLibraryConfig.new(downloaderConnectTimeout:) optional Duration = const Duration(seconds: 10)
+ctor MediaLibraryConfig.new(downloaderTimeout:) optional Duration = const Duration(seconds: 30)
+ctor MediaLibraryConfig.new(maxConcurrentConversions:) optional int = defaultMaxConcurrentConversions
+ctor MediaLibraryConfig.new(maxFileSize:) optional int = 10 * 1024 * 1024
+ctor MediaLibraryConfig.new(maxImageFrames:) optional int = defaultMaxImageFrames
+ctor MediaLibraryConfig.new(maxImagePixels:) optional int = defaultMaxImagePixels
+ctor MediaLibraryConfig.new(maxQueuedConversions:) optional int? = defaultMaxQueuedConversions
+ctor MediaLibraryConfig.new(prefix:) optional String = ''
+ctor MediaLibraryConfig.new(queueConversionsByDefault:) optional bool = true
+ctor MediaLibraryConfig.new(queueName:) optional String?
+ctor MediaLibraryConfig.new(temporaryUrlDefaultLifetime:) optional Duration = const Duration(minutes: 5)
+ctor MediaLibraryConfig.new(versionUrls:) optional bool = false
+ctor MediaObserver.new const generative
+ctor MediaRegenerateCommand.new generative
+ctor MediaRegenerateCommand.new(0) required Application Function()
+ctor MimeTypeNotAllowed.new generative
+ctor MimeTypeNotAllowed.new(0) required String
+ctor MimeTypeNotAllowed.new(1) required List<String>
+ctor PendingFile.new const generative
+ctor PendingFile.new(mimeType:) required String
+ctor PendingFile.new(name:) required String
+ctor PendingFile.new(size:) required int
+ctor PerformConversionsJob.fromJson factory
+ctor PerformConversionsJob.fromJson(0) required Map<String, Object?>
+ctor PerformConversionsJob.new generative
+ctor PerformConversionsJob.new(0) required int
+ctor PerformConversionsJob.new(conversions:) optional List<String>?
+ctor PerformConversionsJob.new(forCheckedUpload:) optional bool = false
+ctor PerformConversionsJob.new(onlyMissing:) optional bool = false
+ctor PresignedMediaUpload.new generative
+ctor PresignedMediaUpload.new(disk:) required String
+ctor PresignedMediaUpload.new(expiresAt:) required DateTime
+ctor PresignedMediaUpload.new(form:) required PresignedPost
+ctor PresignedMediaUpload.new(path:) required String
+ctor PresignedMediaUpload.new(token:) required String
+ctor UnreachableUrl.new generative
+ctor UnreachableUrl.new(0) required String
+ctor UnreachableUrl.new(1) required String
+lib commands.dart MediaCleanCommand
+lib commands.dart MediaRegenerateCommand
+lib commands.dart mediaLibraryCommands
+lib daravel_medialibrary.dart Conversion
+lib daravel_medialibrary.dart ConversionQueueFullException
+lib daravel_medialibrary.dart CreateMediaTable
+lib daravel_medialibrary.dart CropPosition
+lib daravel_medialibrary.dart FileAdder
+lib daravel_medialibrary.dart FileCannotBeAdded
+lib daravel_medialibrary.dart Fit
+lib daravel_medialibrary.dart ImageConversionException
+lib daravel_medialibrary.dart ImageFormat
+lib daravel_medialibrary.dart ImageTooLargeException
+lib daravel_medialibrary.dart InteractsWithMedia
+lib daravel_medialibrary.dart InvalidUploadToken
+lib daravel_medialibrary.dart InvalidUrl
+lib daravel_medialibrary.dart Media
+lib daravel_medialibrary.dart MediaCollection
+lib daravel_medialibrary.dart MediaLibrary
+lib daravel_medialibrary.dart MediaLibraryApplicationBuilder
+lib daravel_medialibrary.dart MediaLibraryConfig
+lib daravel_medialibrary.dart MediaObserver
+lib daravel_medialibrary.dart MimeTypeNotAllowed
+lib daravel_medialibrary.dart PendingFile
+lib daravel_medialibrary.dart PerformConversionsJob
+lib daravel_medialibrary.dart PresignedMediaUpload
+lib daravel_medialibrary.dart UnreachableUrl
+lib daravel_medialibrary.dart activeImageConversions
+lib daravel_medialibrary.dart canConvert
+lib daravel_medialibrary.dart convertImage
+lib daravel_medialibrary.dart convertImageSync
+lib daravel_medialibrary.dart humanReadableFileSize
+lib daravel_medialibrary.dart sanitizeFileName
+member Conversion.blur method -> Conversion
+member Conversion.blur(0) required int
+member Conversion.crop method -> Conversion
+member Conversion.crop(0) required int
+member Conversion.crop(1) required int
+member Conversion.crop(2) optional CropPosition = CropPosition.center
+member Conversion.fileName method -> String
+member Conversion.fileName(0) required String
+member Conversion.fit method -> Conversion
+member Conversion.fit(0) required Fit
+member Conversion.fit(1) optional int?
+member Conversion.fit(2) optional int?
+member Conversion.format method -> Conversion
+member Conversion.format(0) required ImageFormat
+member Conversion.greyscale method -> Conversion
+member Conversion.height method -> Conversion
+member Conversion.height(0) required int
+member Conversion.keepOriginalImageFormat method -> Conversion
+member Conversion.manipulations getter -> Map<String, List<Object?>>
+member Conversion.name field final String
+member Conversion.nonQueued method -> Conversion
+member Conversion.performOnCollections method -> Conversion
+member Conversion.performOnCollections(0) required List<String>
+member Conversion.quality method -> Conversion
+member Conversion.quality(0) required int
+member Conversion.queued method -> Conversion
+member Conversion.resultExtension method -> String
+member Conversion.resultExtension(0) required String
+member Conversion.shouldBePerformedOn method -> bool
+member Conversion.shouldBePerformedOn(0) required String
+member Conversion.shouldBeQueued method -> bool
+member Conversion.shouldBeQueued(0) required bool
+member Conversion.width method -> Conversion
+member Conversion.width(0) required int
+member ConversionQueueFullException.reason field final String
+member ConversionQueueFullException.toString method -> String
+member CreateMediaTable.down method -> Future<void>
+member CreateMediaTable.down(0) required SchemaBuilder
+member CreateMediaTable.name getter -> String
+member CreateMediaTable.up method -> Future<void>
+member CreateMediaTable.up(0) required SchemaBuilder
+member CropPosition.bottom value
+member CropPosition.bottomLeft value
+member CropPosition.bottomRight value
+member CropPosition.center value
+member CropPosition.left value
+member CropPosition.right value
+member CropPosition.top value
+member CropPosition.topLeft value
+member CropPosition.topRight value
+member FileAdder.setOrder method -> FileAdder
+member FileAdder.setOrder(0) required int
+member FileAdder.toMediaCollection method -> Future<Media>
+member FileAdder.toMediaCollection(0) optional String = 'default'
+member FileAdder.toMediaCollection(1) optional String?
+member FileAdder.usingFileName method -> FileAdder
+member FileAdder.usingFileName(0) required String
+member FileAdder.usingName method -> FileAdder
+member FileAdder.usingName(0) required String
+member FileAdder.withCustomProperties method -> FileAdder
+member FileAdder.withCustomProperties(0) required Map<String, Object?>
+member FileAdder.withManipulations method -> FileAdder
+member FileAdder.withManipulations(0) required Map<String, Object?>
+member Fit.contain value
+member Fit.crop value
+member Fit.fill value
+member Fit.fillMax value
+member Fit.max value
+member Fit.stretch value
+member ImageConversionException.message field final String
+member ImageConversionException.toString method -> String
+member ImageFormat.bmp value
+member ImageFormat.extension field final String
+member ImageFormat.fromExtension static method -> ImageFormat?
+member ImageFormat.fromExtension(0) required String
+member ImageFormat.gif value
+member ImageFormat.jpg value
+member ImageFormat.png value
+member ImageFormat.tiff value
+member ImageTooLargeException.toString method -> String
+member InteractsWithMedia.addMedia method -> FileAdder
+member InteractsWithMedia.addMedia(0) required UploadedFile
+member InteractsWithMedia.addMediaCollection method -> MediaCollection
+member InteractsWithMedia.addMediaCollection(0) required String
+member InteractsWithMedia.addMediaConversion method -> Conversion
+member InteractsWithMedia.addMediaConversion(0) required String
+member InteractsWithMedia.addMediaFromBase64 method -> FileAdder
+member InteractsWithMedia.addMediaFromBase64(0) required String
+member InteractsWithMedia.addMediaFromBase64(allowedMimeTypes:) optional List<String> = const []
+member InteractsWithMedia.addMediaFromBase64(fileName:) optional String?
+member InteractsWithMedia.addMediaFromBytes method -> FileAdder
+member InteractsWithMedia.addMediaFromBytes(0) required List<int>
+member InteractsWithMedia.addMediaFromBytes(fileName:) required String
+member InteractsWithMedia.addMediaFromDisk method -> Future<FileAdder>
+member InteractsWithMedia.addMediaFromDisk(0) required String
+member InteractsWithMedia.addMediaFromDisk(disk:) optional String?
+member InteractsWithMedia.addMediaFromPath method -> Future<FileAdder>
+member InteractsWithMedia.addMediaFromPath(0) required String
+member InteractsWithMedia.addMediaFromPresignedUpload method -> Future<FileAdder>
+member InteractsWithMedia.addMediaFromPresignedUpload(0) required String
+member InteractsWithMedia.addMediaFromStream method -> FileAdder
+member InteractsWithMedia.addMediaFromStream(0) required Stream<List<int>>
+member InteractsWithMedia.addMediaFromStream(fileName:) optional String = 'text.txt'
+member InteractsWithMedia.addMediaFromUrl method -> Future<FileAdder>
+member InteractsWithMedia.addMediaFromUrl(0) required String
+member InteractsWithMedia.addMediaFromUrl(allowedMimeTypes:) optional List<String> = const []
+member InteractsWithMedia.addMediaFromUrl(fileName:) optional String?
+member InteractsWithMedia.clearMediaCollection method -> Future<void>
+member InteractsWithMedia.clearMediaCollection(0) optional String = 'default'
+member InteractsWithMedia.clearMediaCollectionExcept method -> Future<void>
+member InteractsWithMedia.clearMediaCollectionExcept(0) required String
+member InteractsWithMedia.clearMediaCollectionExcept(1) required List<Object>
+member InteractsWithMedia.deleteAllMedia method -> Future<void>
+member InteractsWithMedia.deleteMedia method -> Future<void>
+member InteractsWithMedia.deleteMedia(0) required Object
+member InteractsWithMedia.deletePreservingMedia method -> Future<bool>
+member InteractsWithMedia.getFirstMedia method -> Future<Media?>
+member InteractsWithMedia.getFirstMedia(0) optional String = 'default'
+member InteractsWithMedia.getFirstMediaPath method -> Future<String>
+member InteractsWithMedia.getFirstMediaPath(0) optional String = 'default'
+member InteractsWithMedia.getFirstMediaPath(1) optional String = ''
+member InteractsWithMedia.getFirstMediaUrl method -> Future<String>
+member InteractsWithMedia.getFirstMediaUrl(0) optional String = 'default'
+member InteractsWithMedia.getFirstMediaUrl(1) optional String = ''
+member InteractsWithMedia.getLastMedia method -> Future<Media?>
+member InteractsWithMedia.getLastMedia(0) optional String = 'default'
+member InteractsWithMedia.getMedia method -> Future<List<Media>>
+member InteractsWithMedia.getMedia(0) optional String = 'default'
+member InteractsWithMedia.getMedia(1) optional bool Function(Media)?
+member InteractsWithMedia.hasMedia method -> Future<bool>
+member InteractsWithMedia.hasMedia(0) optional String = 'default'
+member InteractsWithMedia.media method -> ModelQuery<Media>
+member InteractsWithMedia.mediaCollection method -> MediaCollection
+member InteractsWithMedia.mediaCollection(0) required String
+member InteractsWithMedia.mediaCollections getter -> List<MediaCollection>
+member InteractsWithMedia.mediaConversions method -> List<Conversion>
+member InteractsWithMedia.mediaConversions(0) optional Media?
+member InteractsWithMedia.mediaRelation static method -> Relation<Model>
+member InteractsWithMedia.registerMediaCollections method -> void
+member InteractsWithMedia.registerMediaConversions method -> void
+member InteractsWithMedia.registerMediaConversions(0) optional Media?
+member InteractsWithMedia.shouldDeletePreservingMedia getter -> bool
+member Media.availableUrl method -> String
+member Media.availableUrl(0) required List<String>
+member Media.bytes method -> Future<List<int>>
+member Media.bytes(0) optional String = ''
+member Media.collectionName getter -> String
+member Media.conversionsDisk getter -> String
+member Media.createdAt getter -> DateTime?
+member Media.customProperties getter -> Map<String, Object?>
+member Media.definition field static final ModelDefinition<Media>
+member Media.directory getter -> String
+member Media.disk getter -> String
+member Media.extension getter -> String
+member Media.fileName getter -> String
+member Media.findByUuid static method -> Future<Media?>
+member Media.findByUuid(0) required String
+member Media.forgetCustomProperty method -> Media
+member Media.forgetCustomProperty(0) required String
+member Media.generatedConversions getter -> Map<String, bool>
+member Media.getCustomProperty method -> Object?
+member Media.getCustomProperty(0) required String
+member Media.getCustomProperty(1) optional Object?
+member Media.hasCustomProperty method -> bool
+member Media.hasCustomProperty(0) required String
+member Media.hasGeneratedConversion method -> bool
+member Media.hasGeneratedConversion(0) required String
+member Media.humanReadableSize getter -> String
+member Media.id getter -> int
+member Media.manipulations getter -> Map<String, Object?>
+member Media.markAsConversionGenerated method -> Media
+member Media.markAsConversionGenerated(0) required String
+member Media.markAsConversionNotGenerated method -> Media
+member Media.markAsConversionNotGenerated(0) required String
+member Media.mimeType getter -> String?
+member Media.modelDefinition getter -> ModelDefinition<Media>
+member Media.modelId getter -> Object
+member Media.modelType getter -> String
+member Media.name getter -> String
+member Media.orderColumn getter -> int?
+member Media.path method -> String
+member Media.path(0) optional String = ''
+member Media.query static method -> ModelQuery<Media>
+member Media.removeFiles method -> Future<void>
+member Media.setCustomProperty method -> Media
+member Media.setCustomProperty(0) required String
+member Media.setCustomProperty(1) required Object?
+member Media.setNewOrder static method -> Future<void>
+member Media.setNewOrder(0) required List<int>
+member Media.setNewOrder(1) optional int = 1
+member Media.size getter -> int
+member Media.temporaryUrl method -> String
+member Media.temporaryUrl(conversion:) optional String = ''
+member Media.temporaryUrl(expiration:) optional DateTime?
+member Media.temporaryUrl(responseContentDisposition:) optional String?
+member Media.temporaryUrl(responseContentType:) optional String?
+member Media.toJson method -> Map<String, Object?>
+member Media.type getter -> String
+member Media.updatedAt getter -> DateTime?
+member Media.url method -> String
+member Media.url(0) optional String = ''
+member Media.uuid getter -> String?
+member MediaCleanCommand.description getter -> String
+member MediaCleanCommand.name getter -> String
+member MediaCleanCommand.run method -> Future<int>
+member MediaCollection.accepts method -> bool
+member MediaCollection.accepts(0) required PendingFile
+member MediaCollection.acceptsAnyMimeType getter -> bool
+member MediaCollection.acceptsFile method -> MediaCollection
+member MediaCollection.acceptsFile(0) required bool Function(PendingFile)
+member MediaCollection.acceptsMimeTypes method -> MediaCollection
+member MediaCollection.acceptsMimeTypes(0) required List<String>
+member MediaCollection.collectionSizeLimit field var int?
+member MediaCollection.conversionsDiskName field var String?
+member MediaCollection.diskName field var String?
+member MediaCollection.fallbackPaths field final Map<String, String>
+member MediaCollection.fallbackUrls field final Map<String, String>
+member MediaCollection.name field final String
+member MediaCollection.onlyKeepLatest method -> MediaCollection
+member MediaCollection.onlyKeepLatest(0) required int
+member MediaCollection.singleFile method -> MediaCollection
+member MediaCollection.storeConversionsOnDisk method -> MediaCollection
+member MediaCollection.storeConversionsOnDisk(0) required String
+member MediaCollection.useDisk method -> MediaCollection
+member MediaCollection.useDisk(0) required String
+member MediaCollection.useFallbackPath method -> MediaCollection
+member MediaCollection.useFallbackPath(0) required String
+member MediaCollection.useFallbackPath(1) optional String = ''
+member MediaCollection.useFallbackUrl method -> MediaCollection
+member MediaCollection.useFallbackUrl(0) required String
+member MediaCollection.useFallbackUrl(1) optional String = ''
+member MediaLibrary.config static getter -> MediaLibraryConfig
+member MediaLibrary.conversionFileName static method -> String
+member MediaLibrary.conversionFileName(0) required Media
+member MediaLibrary.conversionFileName(1) required String
+member MediaLibrary.conversionsOf static method -> List<Conversion>
+member MediaLibrary.conversionsOf(0) required InteractsWithMedia
+member MediaLibrary.conversionsOf(1) required Media
+member MediaLibrary.definitionFor static method -> ModelDefinition<Model>?
+member MediaLibrary.definitionFor(0) required String
+member MediaLibrary.ownerOf static method -> Future<InteractsWithMedia?>
+member MediaLibrary.ownerOf(0) required Media
+member MediaLibrary.performConversions static method -> Future<void>
+member MediaLibrary.performConversions(0) required Media
+member MediaLibrary.performConversions(now:) optional bool = false
+member MediaLibrary.performConversions(only:) optional List<String>?
+member MediaLibrary.performConversions(onlyMissing:) optional bool = false
+member MediaLibrary.performConversions(owner:) optional InteractsWithMedia?
+member MediaLibrary.performConversions(urgent:) optional bool = true
+member MediaLibrary.presignUpload static method -> Future<PresignedMediaUpload>
+member MediaLibrary.presignUpload(disk:) optional String?
+member MediaLibrary.presignUpload(expiresIn:) optional Duration = const Duration(minutes: 15)
+member MediaLibrary.presignUpload(fileName:) required String
+member MediaLibrary.presignUpload(size:) required int
+member MediaLibraryApplicationBuilder.withMediaLibrary method -> ApplicationBuilder
+member MediaLibraryConfig.checkNameMatchesContent field final bool
+member MediaLibraryConfig.conversionTimeout field final Duration?
+member MediaLibraryConfig.defaultDisallowedExtensions field static const List<String>
+member MediaLibraryConfig.defaultMaxConcurrentConversions field static const int
+member MediaLibraryConfig.defaultMaxImageFrames field static const int
+member MediaLibraryConfig.defaultMaxImagePixels field static const int
+member MediaLibraryConfig.defaultMaxQueuedConversions field static const int
+member MediaLibraryConfig.disallowedExtensions field final List<String>
+member MediaLibraryConfig.diskName field final String
+member MediaLibraryConfig.downloaderAllowsHttp field final bool
+member MediaLibraryConfig.downloaderConnectTimeout field final Duration
+member MediaLibraryConfig.downloaderTimeout field final Duration
+member MediaLibraryConfig.key getter -> String
+member MediaLibraryConfig.maxConcurrentConversions field final int
+member MediaLibraryConfig.maxFileSize field final int
+member MediaLibraryConfig.maxImageFrames field final int
+member MediaLibraryConfig.maxImagePixels field final int
+member MediaLibraryConfig.maxQueuedConversions field final int?
+member MediaLibraryConfig.prefix field final String
+member MediaLibraryConfig.queueConversionsByDefault field final bool
+member MediaLibraryConfig.queueName field final String?
+member MediaLibraryConfig.temporaryUrlDefaultLifetime field final Duration
+member MediaLibraryConfig.toMap method -> Map<String, Object?>
+member MediaLibraryConfig.versionUrls field final bool
+member MediaObserver.deleting method -> Future<bool?>
+member MediaObserver.deleting(0) required T
+member MediaObserver.forceDeleting method -> Future<bool?>
+member MediaObserver.forceDeleting(0) required T
+member MediaRegenerateCommand.description getter -> String
+member MediaRegenerateCommand.name getter -> String
+member MediaRegenerateCommand.run method -> Future<int>
+member MimeTypeNotAllowed.allowedMimeTypes field final List<String>
+member MimeTypeNotAllowed.mimeType field final String
+member PendingFile.mimeType field final String
+member PendingFile.name field final String
+member PendingFile.size field final int
+member PerformConversionsJob.conversions field final List<String>?
+member PerformConversionsJob.definition field static const JobDefinition
+member PerformConversionsJob.forCheckedUpload field final bool
+member PerformConversionsJob.handle method -> Future<void>
+member PerformConversionsJob.handle(0) required JobContext
+member PerformConversionsJob.jobName getter -> String
+member PerformConversionsJob.mediaId field final int
+member PerformConversionsJob.name field static const String
+member PerformConversionsJob.onlyMissing field final bool
+member PerformConversionsJob.toJson method -> Map<String, Object?>
+member PerformConversionsJob.tries getter -> int
+member PresignedMediaUpload.disk field final String
+member PresignedMediaUpload.expiresAt field final DateTime
+member PresignedMediaUpload.fields field final Map<String, String>
+member PresignedMediaUpload.path field final String
+member PresignedMediaUpload.toJson method -> Map<String, Object?>
+member PresignedMediaUpload.token field final String
+member PresignedMediaUpload.url field final String
+member UnreachableUrl.reason field final String
+top activeImageConversions getter -> int
+top canConvert function -> bool
+top canConvert(extension:) optional String?
+top canConvert(mimeType:) optional String?
+top convertImage function -> Future<Uint8List>
+top convertImage(0) required Uint8List
+top convertImage(1) required Map<String, List<Object?>>
+top convertImage(maxConcurrent:) optional int = MediaLibraryConfig.defaultMaxConcurrentConversions
+top convertImage(maxFrames:) optional int = MediaLibraryConfig.defaultMaxImageFrames
+top convertImage(maxPixels:) optional int = MediaLibraryConfig.defaultMaxImagePixels
+top convertImageSync function -> Uint8List
+top convertImageSync(0) required Uint8List
+top convertImageSync(1) required Map<String, List<Object?>>
+top convertImageSync(maxFrames:) optional int = MediaLibraryConfig.defaultMaxImageFrames
+top convertImageSync(maxPixels:) optional int = MediaLibraryConfig.defaultMaxImagePixels
+top humanReadableFileSize function -> String
+top humanReadableFileSize(0) required num
+top mediaLibraryCommands const List<Command<int> Function(Application Function())>
+top sanitizeFileName function -> String
+top sanitizeFileName(0) required String
+top sanitizeFileName(disallowed:) optional List<String> = const []
+type Conversion final class
+type ConversionQueueFullException final class extends HttpException
+type CreateMediaTable final class extends Migration
+type CropPosition enum
+type FileAdder final class
+type FileCannotBeAdded final class extends DaravelException
+type Fit enum
+type ImageConversionException final class implements Exception
+type ImageFormat enum
+type ImageTooLargeException final class extends ImageConversionException
+type InteractsWithMedia base mixin on Model
+type InvalidUploadToken final class extends FileCannotBeAdded
+type InvalidUrl final class extends DaravelException
+type Media final class extends Model
+type MediaCleanCommand final class extends DaravelCommand
+type MediaCollection final class
+type MediaLibrary abstract final class
+type MediaLibraryApplicationBuilder extension on ApplicationBuilder
+type MediaLibraryConfig final class implements ConfigSection
+type MediaObserver <T extends Model> final class extends ModelObserver<T>
+type MediaRegenerateCommand final class extends DaravelCommand
+type MimeTypeNotAllowed final class extends FileCannotBeAdded
+type PendingFile final class
+type PerformConversionsJob final class extends Job
+type PresignedMediaUpload final class
+type UnreachableUrl final class extends FileCannotBeAdded

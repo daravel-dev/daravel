@@ -265,6 +265,9 @@ client stays on the server its WebSocket reached.
 
 Client events (`client-*`, Echo's `whisper`) are forwarded only on private
 and presence channels the sender has joined, as Pusher Channels requires.
+One whose `data` nests more than 32 levels deep, or holds a number JSON
+cannot write (`1e999`), is refused with `pusher:error` `4200`; the
+connection stays open.
 
 When a worker isolate crashes, the presence members whose every connection
 it held are announced to the remaining subscribers with
@@ -329,6 +332,29 @@ seconds in the isolate that read it (`REVERB_APPS_CACHE_TTL`). The config
 check refuses duplicate ids or keys and origins that are not host names,
 and warns of secrets under 32 bytes.
 
+Each entry or row is read with the rules Reverb's settings imply. Numbers
+are whole numbers (`60`, or `60.0` as PHP writes a float), or their text
+(`"60"`); `max_message_size` and `activity_timeout` are at least 1;
+`max_connections` of 0 or less is no quota. `rate_limiting.enabled` is
+`true` or `false`, or what the environment's booleans accept (`1`, `0`,
+`"true"`, `"yes"`, `"on"`, `"false"`, `"no"`, `"off"`); when it is on,
+`max_attempts` and `decay_seconds` are at least 1. `encryption_master_key`
+is base64; the config check warns of one in `REVERB_APPS` that is not 32
+bytes (`openssl rand -base64 32`). Reading an entry of `REVERB_APPS` that
+breaks a rule stops the boot with a `ConfigException` naming it.
+
+A `reverb_apps` row that breaks a rule, or whose `allowed_origins` or
+`rate_limiting` is not JSON, is refused when it is read and kept refused
+for `REVERB_APPS_CACHE_TTL`, as a row is kept. The refusal is logged at
+`warning` each time the row is read: once per `REVERB_APPS_CACHE_TTL` in
+each isolate while its clients keep coming, and once more for each lookup
+already reading it. Its clients get `pusher:error` `4100` and are closed
+with `4100`, so they reconnect after a backoff and come back once the row
+is corrected; the HTTP API answers `403`. A fault of the database itself
+(its connection missing or down) is no refusal: the client is closed with
+`1011` and the call answered `500`, and the next one reads the table
+again.
+
 ## A separate WebSocket server
 
 `withBroadcasting()` serves Echo on the HTTP port, which is enough for most
@@ -347,9 +373,13 @@ server (`/app/{key}`, `/apps/{id}/*`, under `REVERB_SERVER_PATH` when set),
 `/up`, `/up/ready` and `/metrics`: no application route, provider route or
 static file. `/broadcasting/auth` stays with the HTTP application
 (`REVERB_SERVER_AUTH=app`, Echo's `authEndpoint`) unless
-`REVERB_SERVER_AUTH=local`. `--debug` logs every frame, with the `auth`
-signature and `channel_data` masked. The application's `SERVER_EMBED_*`
-and `APP_PROCESSES` are for `serve`, not this server.
+`REVERB_SERVER_AUTH=local`. `--debug` logs every frame within the rate
+limit and the size limit, with the `auth` signature, `channel_data`, the
+members of presence channels, the `user_data` of a sign-in and secrets
+masked, also inside `data` sent as JSON text; it looks 32 levels deep and
+shows `[deeper than 32 levels]` for anything deeper, never its value, and
+text that is not JSON as its length. The application's `SERVER_EMBED_*` and `APP_PROCESSES` are for
+`serve`, not this server.
 
 `reverb:restart` writes a time to the queue's signal store
 (`QUEUE_SIGNAL_STORE`, as `queue:restart`); the main isolate of `reverb:start`

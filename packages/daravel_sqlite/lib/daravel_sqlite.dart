@@ -5,11 +5,11 @@
 ///     .withSqlite()
 /// ```
 ///
-/// Through Daravel 1.x the driver is built into `package:daravel`, so this
+/// For now the driver is built into `package:daravel`, so this
 /// package re-exports it and registering it changes nothing. Depending on
-/// it now means the import and the registration stay the same in 2.0, when
-/// the driver moves here and `package:daravel` no longer depends on the
-/// database client.
+/// it now means the import and the registration stay the same in the later
+/// 1.x minor release that moves the driver here, when `package:daravel` no
+/// longer depends on the database client.
 library;
 
 import 'package:daravel/daravel.dart';

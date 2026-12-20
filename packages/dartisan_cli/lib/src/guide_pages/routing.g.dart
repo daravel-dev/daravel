@@ -454,8 +454,8 @@ previous key. `SIGNED_URL_DECODED_KEY=true` signs new URLs in that older
 form, for as long as a server on 1.28 or earlier must accept them (during
 a rolling deploy, or to keep a rollback possible); Laravel does not accept
 them. Accepting the decoded form is what keeps URLs signed by 1.28 and
-earlier working; as a change in what verifies, it would only be removed in
-a major version.
+earlier working; as a change in what verifies, it would be removed only in
+a minor release, with a breaking upgrade note, never in a patch.
 
 ## Route model binding
 
