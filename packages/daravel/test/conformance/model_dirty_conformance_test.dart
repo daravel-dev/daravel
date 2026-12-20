@@ -117,9 +117,6 @@ const _dateOffset =
     'Laravel stores its wall clock in that offset';
 const _dateStorage =
     'Laravel stores a date cast as Y-m-d H:i:s; Daravel as Y-m-d';
-const _cleanSaveChanges =
-    'Daravel\'s save() of a clean model empties getChanges(); Laravel '
-    'leaves the changes of the last write';
 const _insertChanges =
     'Daravel\'s getChanges() after an insert holds every attribute written; '
     'Laravel does not sync the changes on insert, so they stay as they were '
@@ -215,12 +212,6 @@ final knownDifferences = <String, String>{
   ..._differ('datetime-cast-iso-original', _rawCompare, _dirtiness, [0]),
   ..._differ('date-cast', _dateStorage, ['attributes'], [0, 1, 2, 3]),
   ..._differ('date-cast', _dateStorage, ['dirty'], [3]),
-  ..._differ(
-    'save-changes',
-    _cleanSaveChanges,
-    ['changes', 'wasChanged'],
-    [1, 3],
-  ),
   ..._differ('save-insert', _insertChanges, ['changes', 'wasChanged'], [0]),
   ..._differ('increment', _incrementChanges, ['changes'], [0]),
   ..._differ(

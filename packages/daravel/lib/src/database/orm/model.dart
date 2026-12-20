@@ -425,12 +425,13 @@ abstract base class Model implements JsonSerializable, Responsable {
   Map<String, Object?> _changes = const {};
 
   /// Attributes changed by the last `save()`, `increment()` or
-  /// `decrement()`.
+  /// `decrement()` that wrote (a `save()` with nothing dirty keeps them).
   bool wasChanged([String? key]) =>
       key == null ? _changes.isNotEmpty : _changes.containsKey(key);
 
   /// The attributes the last `save()`, `increment()` or `decrement()`
-  /// wrote (Laravel's `getChanges()`): what an `updated` or `created`
+  /// wrote (Laravel's `getChanges()`; a `save()` with nothing dirty keeps
+  /// them): what an `updated` or `created`
   /// observer sees changed. After `save()` [original] already matches
   /// [attributes] when they run; after an increment it still holds the
   /// incremented column's value from before, as in Laravel, and the
@@ -471,7 +472,8 @@ abstract base class Model implements JsonSerializable, Responsable {
     if (exists) {
       final dirty = getDirty();
       if (dirty.isEmpty) {
-        _changes = const {};
+        // Nothing written: the changes stay those of the last write, as
+        // Laravel's save() keeps them.
         return _fire(ModelEvent.saved);
       }
       if (!await _fire(ModelEvent.updating)) {

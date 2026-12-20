@@ -250,4 +250,19 @@ void main() {
       expect(probe.getAttr<Object?>('doc'), isNull);
     });
   });
+
+  group('save()', () {
+    test('that writes nothing keeps the changes of the save before it, as '
+        'Laravel does', () async {
+      final probe = await probes().create({'hits': 1});
+      probe.setAttr('hits', 2);
+      await probe.save();
+      expect(probe.getChanges(), {'hits': 2});
+      // Nothing dirty: no write, and getChanges() still tells what the
+      // last write changed.
+      expect(await probe.save(), isTrue);
+      expect(probe.getChanges(), {'hits': 2});
+      expect(probe.wasChanged('hits'), isTrue);
+    });
+  });
 }
