@@ -1784,10 +1784,18 @@ final class ModelQuery<T extends Model> {
   /// The current time for the timestamp [column]: on the wall clock of
   /// its zone when the model casts it with [Cast.dateTimeIn], as saving a
   /// model writes it, otherwise in UTC.
-  Object? _stamp(String column) => switch (definition.casts[column]) {
-    final ZonedDateTimeCast cast => cast.set(Clock.now()),
-    _ => _timestamp(),
-  };
+  /// With the model's `dateFormat`, in that format.
+  Object? _stamp(String column) =>
+      switch ((definition.casts[column], definition.dateFormat)) {
+        (final ZonedDateTimeCast cast, null) => cast.set(Clock.now()),
+        (final ZonedDateTimeCast cast, final format?) => setWithDateFormat(
+          cast,
+          Clock.now(),
+          format,
+        ),
+        (_, final format?) => formatPhpDate(Clock.now(), format),
+        _ => _timestamp(),
+      };
 
   static String _timestamp() {
     final now = Clock.now().toUtc();

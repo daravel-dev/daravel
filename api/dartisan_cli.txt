@@ -201,6 +201,7 @@ ctor ModelSource.new const generative
 ctor ModelSource.new(authenticatable:) required bool
 ctor ModelSource.new(casts:) required Map<String, String>
 ctor ModelSource.new(className:) required String
+ctor ModelSource.new(dateFormat:) optional String?
 ctor ModelSource.new(defaults:) optional Set<String> = const <String>{}
 ctor ModelSource.new(fillable:) optional List<String> = const <String>[]
 ctor ModelSource.new(guarded:) optional List<String> = const <String>['*']
@@ -1145,6 +1146,7 @@ member ModelShowCommand.run method -> Future<int>
 member ModelSource.authenticatable field final bool
 member ModelSource.casts field final Map<String, String>
 member ModelSource.className field final String
+member ModelSource.dateFormat field final String?
 member ModelSource.defaults field final Set<String>
 member ModelSource.fillable field final List<String>
 member ModelSource.guarded field final List<String>

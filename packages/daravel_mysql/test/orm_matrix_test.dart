@@ -19,6 +19,8 @@ import '../../daravel/test/database/cache_lock_refresh_test.dart'
     show cacheLockRefreshTests;
 import '../../daravel/test/database/cache_store_concurrency_test.dart';
 import '../../daravel/test/database/date_queries_and_guards_test.dart';
+import '../../daravel/test/database/datetime_precision_test.dart'
+    show datetimePrecisionTests;
 import '../../daravel/test/database/generated_columns_test.dart'
     show generatedColumnTests;
 import '../../daravel/test/database/orm_eager_limit_test.dart'
@@ -100,6 +102,10 @@ void main() {
   group('cursor values', () => cursorValueTests(open));
   group('whereLike (#740)', () => whereLikeTests(open));
   group('generated columns (#541, #478)', () => generatedColumnTests(open));
+  group(
+    'fractional-second precision (#839)',
+    () => datetimePrecisionTests(open),
+  );
   group(
     'broadcast scaling',
     () => scalingTests(
