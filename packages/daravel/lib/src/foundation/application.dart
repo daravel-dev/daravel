@@ -1375,6 +1375,7 @@ final class Application {
     commandRunner: commandRunner,
     logger: logger,
     container: container,
+    signalStore: container.make<CacheManager>().store(),
   );
 
   static Future<Authenticatable?> _currentUser(AuthManager auth) async {

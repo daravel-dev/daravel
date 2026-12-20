@@ -554,7 +554,10 @@ const Map<String, String> _knownFutureFields = {
   'queue/queue_manager.dart:_idle': 'completed with no error',
   'schedule/schedule.dart:_ticks': 'the scheduler, one owner',
   'schedule/schedule.dart:_running': 'the scheduler, one owner',
-  'schedule/schedule.dart:_wake': 'completed with no error',
+  'schedule/schedule.dart:_busy':
+      'the sub-minute ticks of the scheduler, one owner; completed with no '
+      'error',
+  'schedule/schedule.dart:_sleepers': 'completed with no error, by stop()',
   'server/broadcast.dart:_leaving':
       '_unregister catches every error: never fails',
   'server/coordinator.dart:completer': 'per call, completed by its reply',

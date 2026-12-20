@@ -1,4 +1,4 @@
-<!-- source: background.md sha256:f25517db8c40 -->
+<!-- source: background.md sha256:2da68ac5123f -->
 # Cache, event, queue, dan penjadwalan
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#cache-events-queue -->
@@ -520,6 +520,66 @@ diterima PHP: `UTC`, `GMT`, `US/Eastern`, ...); nama zona yang tidak dikenal
 melempar exception saat boot, dan `dartisan lint` melaporkannya
 (`invalid_timezone`).
 
+### Task sub-menit
+
+Seperti di Laravel 10.x ke atas, sebuah task bisa berjalan lebih dari sekali
+per menit: `everySecond()`, `everyTwoSeconds()`, `everyFiveSeconds()`,
+`everyTenSeconds()`, `everyFifteenSeconds()`, `everyTwentySeconds()`, dan
+`everyThirtySeconds()`, atau `everySeconds(n)` untuk `n` lain yang membagi
+habis 60 (selain itu `ArgumentError`).
+
+```dart
+schedule.job(const CollectResults()).everyTenSeconds().withoutOverlapping();
+schedule.call(drain).everySeconds(12).named('drain');
+```
+
+Task itu jatuh tempo setiap menit (constraint yang di-set sesudahnya, seperti
+`weekdays()`, mempersempit menitnya), dan run menit itu mengulanginya pada
+detik kelipatan intervalnya (0, 10, 20, ... untuk `everyTenSeconds()`)
+sampai menit berakhir: `schedule:run` yang dijalankan cron bertahan selama
+sisa menit itu, dan `schedule:work` serta `serve --embed-scheduler` berbuat
+sama setiap menit. Run yang mulai terlambat langsung mengambil tick saat
+itu. Filter diperiksa di setiap tick. Task menitan berjalan seperti
+sebelumnya, dan aplikasi tanpa task sub-menit tetap bangun sekali per menit.
+`schedule:list` menampilkan interval di belakang ekspresinya
+(`* * * * * 10s`) dan tick berikutnya.
+
+Tick yang mendapati run sebelumnya dari task itu masih berjalan di scheduler
+yang sama dilewati (`ScheduledTaskSkipped` dengan alasan `overlap`), tidak
+pernah diantrekan: run 25 detik dari task `everyTenSeconds()` melewati dua
+tick dan berjalan lagi di tick berikutnya. Antarproses dan antarserver,
+`withoutOverlapping()` tetap melakukannya, dengan lock-nya diambil untuk
+setiap tick. Dengan `onOneServer()`, server yang mendapat lock menit itu
+menjalankan semua tick menit itu dan server lain berhenti mencoba sampai
+menit berikutnya, seperti di Laravel: satu lock per menit, bukan per tick.
+
+`SIGTERM` (`Scheduler.stop()`) langsung menghentikan pengulangan, tanpa
+menunggu tick berikutnya; tick yang sedang berjalan mendapat drain seperti
+task lain. `dartisan schedule:interrupt` (milik Laravel, untuk deploy)
+membuat run yang sedang berjalan tidak memulai tick lagi sampai menit
+berakhir. Command ini menaruh sinyalnya di cache store default
+(`CACHE_STORE`), yang harus dipakai bersama oleh scheduler (`file` di satu
+mesin, `database`, atau `redis`); command ini menolak `memory` dan
+`process`. Deploy me-restart `schedule:work` dan `serve` seperti biasa;
+`schedule:interrupt` ditujukan untuk `schedule:run` dari cron, yang kalau
+tidak akan mengulang kode lama sampai menit berakhir.
+
+Perbedaan Daravel dari Laravel: setiap task sub-menit menjaga iramanya
+sendiri di samping task lain (Laravel menjalankan event satu menit satu per
+satu, sehingga yang lambat menunda sisanya); tick jatuh pada detik tetap
+dalam menit, sedangkan Laravel menghitung interval dari pemeriksaan
+sebelumnya, sehingga ia menjalankan ulang task yang lambat begitu run-nya
+selesai; tick yang mendapati task masih berjalan di scheduler yang sama
+dilewati walau tanpa `withoutOverlapping()`; dan `everySeconds(n)` bersifat
+public (`repeatEvery()` di Laravel protected) dan hanya menerima pembagi 60
+di bawah 60.
+
+Di test, bekukan jam: dengan `Clock.fake(...)` dan tanpa `clock:` yang
+diberikan ke `Scheduler`, `run()` memajukan waktu beku dari tick ke tick
+alih-alih tidur, setelah tick yang sedang berjalan selesai, sehingga satu
+menit penuh berjalan sekaligus. Task yang memajukan jamnya sendiri
+(`Clock.travel(25.seconds)`) memerankan run yang lambat.
+
 ## Padanan Laravel
 
 Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub.dev.
@@ -531,3 +591,5 @@ Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub
 | `public $deleteWhenMissingModels = true` | `bool get deleteWhenMissingModels => true` | `Job.deleteWhenMissingModels` |  |
 | `#[DebounceFor(60)]` | `Duration? get debounceFor => ...` | `Job.debounceFor` |  |
 | `(new WithoutOverlapping($key))->shared()` | `WithoutOverlapping(key, shared: true)` | `WithoutOverlapping.shared` |  |
+| `->everyTenSeconds() / everySecond()` | `.everyTenSeconds() / .everySecond()` | `ScheduledTask.everySeconds` | Tick pada detik tetap dalam menit; tick yang masih berjalan dilewati. |
+| `php artisan schedule:interrupt` | `dartisan schedule:interrupt` | `Scheduler.interrupt` | Butuh `CACHE_STORE` yang dipakai bersama oleh scheduler. |

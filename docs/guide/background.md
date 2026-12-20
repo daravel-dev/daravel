@@ -482,6 +482,64 @@ the binary (about 0.5 MB, with the alias names PHP accepts: `UTC`, `GMT`,
 `US/Eastern`, ...); an unknown zone name throws at boot, and `dartisan lint`
 reports it (`invalid_timezone`).
 
+### Sub-minute tasks
+
+As in Laravel 10.x and later, a task can run more than once a minute:
+`everySecond()`, `everyTwoSeconds()`, `everyFiveSeconds()`,
+`everyTenSeconds()`, `everyFifteenSeconds()`, `everyTwentySeconds()` and
+`everyThirtySeconds()`, or `everySeconds(n)` for another `n` that divides 60
+(an `ArgumentError` otherwise).
+
+```dart
+schedule.job(const CollectResults()).everyTenSeconds().withoutOverlapping();
+schedule.call(drain).everySeconds(12).named('drain');
+```
+
+The task is due every minute (a constraint set after it, such as
+`weekdays()`, narrows the minutes), and the minute's run repeats it on the
+seconds that are multiples of its interval (0, 10, 20, ... for
+`everyTenSeconds()`) until the minute ends: `schedule:run` started by cron
+stays for the rest of the minute, and `schedule:work` and
+`serve --embed-scheduler` do the same every minute. A run that starts late
+takes the current tick at once. Filters are checked at every tick. Minute
+tasks run as before, and an application without sub-minute tasks still
+wakes once a minute. `schedule:list` shows the interval after the
+expression (`* * * * * 10s`) and the next tick.
+
+A tick that finds the task's previous run still going in the same scheduler
+is skipped (`ScheduledTaskSkipped` with reason `overlap`), never queued: a
+25-second run of an `everyTenSeconds()` task skips two ticks and runs again
+at the next one. Between processes and servers, `withoutOverlapping()` still
+does that, with its lock taken for each tick. With `onOneServer()`, the
+server that takes the minute's lock runs all of that minute's ticks and the
+others stop trying until the next minute, as in Laravel: one lock a minute,
+not one a tick.
+
+`SIGTERM` (`Scheduler.stop()`) ends the repeats at once, without waiting for
+the next tick; the ticks under way get the drain as any task does.
+`dartisan schedule:interrupt` (Laravel's, for a deploy) makes the runs under
+way start no further tick until the minute ends. It leaves its signal in the
+default cache store (`CACHE_STORE`), which the scheduler must share (`file`
+on one machine, `database` or `redis`); the command refuses `memory` and
+`process`. A deploy restarts `schedule:work` and `serve` as usual;
+`schedule:interrupt` is for `schedule:run` from cron, which would otherwise
+repeat the old code until the minute ends.
+
+Where Daravel differs from Laravel: each sub-minute task keeps its own
+cadence beside the other tasks (Laravel runs a minute's events one after the
+other, so a slow one delays the rest); ticks fall on fixed seconds of the
+minute, while Laravel counts the interval from the previous check, so it
+reruns a slow task as soon as the run ends; a tick that finds the task still
+running in the same scheduler is skipped even without
+`withoutOverlapping()`; and `everySeconds(n)` is public (Laravel's
+`repeatEvery()` is protected) and takes only divisors of 60 below 60.
+
+In a test, freeze the clock: with `Clock.fake(...)` and no `clock:` given to
+the `Scheduler`, `run()` travels the frozen time from tick to tick instead of
+sleeping, once the ticks under way have ended, so a whole minute runs at
+once. A task that travels the clock itself (`Clock.travel(25.seconds)`)
+plays a slow run.
+
 ## Laravel equivalents
 
 More of Laravel that this works with, and the API to look up on pub.dev.
@@ -493,3 +551,5 @@ More of Laravel that this works with, and the API to look up on pub.dev.
 | `public $deleteWhenMissingModels = true` | `bool get deleteWhenMissingModels => true` | `Job.deleteWhenMissingModels` |  |
 | `#[DebounceFor(60)]` | `Duration? get debounceFor => ...` | `Job.debounceFor` |  |
 | `(new WithoutOverlapping($key))->shared()` | `WithoutOverlapping(key, shared: true)` | `WithoutOverlapping.shared` |  |
+| `->everyTenSeconds() / everySecond()` | `.everyTenSeconds() / .everySecond()` | `ScheduledTask.everySeconds` | Ticks on fixed seconds of the minute; a tick still running is skipped. |
+| `php artisan schedule:interrupt` | `dartisan schedule:interrupt` | `Scheduler.interrupt` | Needs a `CACHE_STORE` the scheduler shares. |

@@ -544,7 +544,8 @@ final class QueueRestartCommand extends DaravelCommand {
   });
 }
 
-/// `schedule:run` — runs the tasks due this minute.
+/// `schedule:run` — runs the tasks due this minute, and repeats the
+/// sub-minute ones until the minute ends.
 final class ScheduleRunCommand extends DaravelCommand {
   /// The `dartisan schedule:run` command.
   ScheduleRunCommand(super.createApp, this.dartisan);
@@ -611,6 +612,37 @@ final class ScheduleWorkCommand extends DaravelCommand {
     }
     return code;
   }
+}
+
+/// `schedule:interrupt` — ends the sub-minute repeats of the runs under
+/// way (Laravel's, for a deploy).
+final class ScheduleInterruptCommand extends DaravelCommand {
+  /// The `dartisan schedule:interrupt` command.
+  ScheduleInterruptCommand(super.createApp);
+
+  @override
+  String get name => 'schedule:interrupt';
+
+  @override
+  String get description => 'Interrupt the current schedule run.';
+
+  @override
+  Future<int> run() => withApp((app) async {
+    // The signal goes through the default cache store: one in this
+    // process's memory never reaches the scheduler's.
+    final store = App.make<CacheManager>().config.defaultStore;
+    if (const {'memory', 'process', CacheManager.arrayStore}.contains(store)) {
+      stderr.writeln(
+        'schedule:interrupt needs a cache store the scheduler shares: the '
+        '[$store] store lives in each process. Set CACHE_STORE to file, '
+        'database or redis.',
+      );
+      return 1;
+    }
+    await app.scheduler().interrupt();
+    stdout.writeln('Broadcasting schedule interrupt signal.');
+    return 0;
+  });
 }
 
 /// `schedule:clear-cache` — releases the overlap locks left behind.
@@ -683,7 +715,11 @@ final class ScheduleListCommand extends DaravelCommand {
         ],
         for (final task in tasks)
           <String>[
-            task.cron.expression,
+            // A sub-minute task as Laravel lists it: `* * * * * 10s`.
+            [
+              task.cron.expression,
+              if (task.repeatSeconds case final int seconds) '${seconds}s',
+            ].join(' '),
             task.timezoneName,
             task.name,
             due(task.nextRun(now)),

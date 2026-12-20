@@ -475,9 +475,11 @@ sections:
       - { php: "Schedule::command('reports:send')->daily()", dart: "schedule.command('reports:send').daily()", symbol: Schedule.command }
       - { php: "->everyFiveMinutes() / dailyAt('13:00')", dart: ".everyFiveMinutes() / .dailyAt('13:00')", symbol: ScheduledTask.dailyAt }
       - { php: "->withoutOverlapping() / onOneServer()", dart: ".withoutOverlapping() / .onOneServer()", symbol: ScheduledTask.withoutOverlapping }
+      - { php: "->everyTenSeconds() / everySecond()", dart: ".everyTenSeconds() / .everySecond()", symbol: ScheduledTask.everySeconds, note: "Ticks on fixed seconds of the minute; a tick still running is skipped." }
       - { php: "->timezone('America/New_York')", dart: ".timezone('America/New_York')", symbol: ScheduledTask.timezone }
       - { php: "config('app.schedule_timezone')", dart: "SCHEDULE_TIMEZONE", symbol: Schedule.timezone, note: "No fallback to APP_TIMEZONE in 1.x (doctor warns)." }
       - { php: "php artisan schedule:clear-cache", dart: "dartisan schedule:clear-cache", symbol: Scheduler.clearCache }
+      - { php: "php artisan schedule:interrupt", dart: "dartisan schedule:interrupt", symbol: Scheduler.interrupt, note: "Needs a CACHE_STORE the scheduler shares." }
 
   - name: Resources, storage, logging, config
     symbols:

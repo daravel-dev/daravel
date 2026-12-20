@@ -110,6 +110,7 @@ Available commands:
   route:list            List all registered routes.
  schedule
   schedule:clear-cache  Delete the cached mutex files created by scheduler (the overlap locks of withoutOverlapping tasks).
+  schedule:interrupt    Interrupt the current schedule run.
   schedule:list         List all scheduled tasks.
   schedule:run          Run the scheduled commands that are due.
   schedule:work         Start the schedule worker (runs every minute).

@@ -154,6 +154,7 @@ final class DartisanRunner extends CommandRunner<int> with DartisanConsole {
     addCommand(ScheduleRunCommand(createApp, this));
     addCommand(ScheduleWorkCommand(createApp, this));
     addCommand(ScheduleClearCacheCommand(createApp));
+    addCommand(ScheduleInterruptCommand(createApp));
     addCommand(ScheduleListCommand(createApp));
     addCommand(MakeJobCommand());
     addCommand(MakeModelCommand());
