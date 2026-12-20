@@ -898,7 +898,9 @@ choose `request.host`, `request.port` and `fullUrl`:
   give each connection its own `request.ip` and its own rate limit),
   `[2001:db8::7]:443` is `2001:db8::7`, and a hop that is not an address
   is dropped. Such a hop (`unknown`, `_hidden`) hides the hops on its
-  left: the client is then the first trusted hop after it, or the peer.
+  left: the client is the rightmost untrusted address on its right
+  (`unknown, 198.51.100.7` gives `198.51.100.7`), and only when there is
+  none, the first trusted hop after it, or the peer.
   `request.ips` lists the hops read, without their ports.
 - An IPv4 peer on a dual-stack socket (`::ffff:10.0.0.1`) matches IPv4
   ranges, and a range written `::ffff:10.0.0.0/104` (IPv4-mapped, /96 or

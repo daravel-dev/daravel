@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/deployment.md`.
 const String pageIdDeployment =
-    r'''<!-- source: deployment.md sha256:6a2b23022bb1 -->
+    r'''<!-- source: deployment.md sha256:4e70a1b0ba25 -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -954,7 +954,9 @@ sehingga klien bisa memilih `request.host`, `request.port`, dan `fullUrl`:
   setiap koneksi `request.ip` dan batas laju sendiri),
   `[2001:db8::7]:443` adalah `2001:db8::7`, dan hop yang bukan alamat
   dibuang. Hop seperti itu (`unknown`, `_hidden`) menyembunyikan hop di
-  kirinya: klien lalu adalah hop tepercaya pertama sesudahnya, atau peer.
+  kirinya: klien adalah alamat tak tepercaya paling kanan di sebelah
+  kanannya (`unknown, 198.51.100.7` menghasilkan `198.51.100.7`), dan
+  hanya bila tidak ada, hop tepercaya pertama sesudahnya, atau peer.
   `request.ips` berisi hop yang terbaca, tanpa portnya.
 - Peer IPv4 di socket dual-stack (`::ffff:10.0.0.1`) cocok dengan rentang
   IPv4, dan rentang yang ditulis `::ffff:10.0.0.0/104` (IPv4-mapped, /96

@@ -332,7 +332,7 @@ final class TrustProxiesMiddleware implements Middleware {
       final forwarded = request.headers
           .all('x-forwarded-for')
           .expand((value) => value.split(','))
-          .map((value) => value.trim())
+          .map(_phpTrim)
           .where((value) => value.isNotEmpty)
           .toList();
       if (forwarded.isNotEmpty) {
@@ -428,7 +428,25 @@ final class TrustProxiesMiddleware implements Middleware {
   }
 }
 
-/// [value] as a port: one to five digits, at most 65535; null otherwise.
+/// [value] without what PHP's `trim()` takes off both ends: space, tab,
+/// line feed, carriage return, NUL and vertical tab. Dart's `trim()` also
+/// takes off other white space (`\f`, U+00A0, U+2003), which Symfony
+/// leaves on a hop, so the hop is then not an address.
+String _phpTrim(String value) {
+  var start = 0;
+  var end = value.length;
+  while (start < end && _phpSpace(value.codeUnitAt(start))) {
+    start++;
+  }
+  while (end > start && _phpSpace(value.codeUnitAt(end - 1))) {
+    end--;
+  }
+  return value.substring(start, end);
+}
+
+bool _phpSpace(int c) =>
+    c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0D || c == 0x00 || c == 0x0B;
+
 /// [hop] without its port, as Symfony takes it off: `[address]:port` and
 /// `[address]` are the address (up to the first `]`, or without the last
 /// character when there is none), and `a.b.c.d:port` is `a.b.c.d` when the
@@ -450,6 +468,7 @@ String _withoutPort(String hop) {
   return hop;
 }
 
+/// [value] as a port: one to five digits, at most 65535; null otherwise.
 int? _port(String value) {
   if (value.isEmpty || value.length > 5) {
     return null;

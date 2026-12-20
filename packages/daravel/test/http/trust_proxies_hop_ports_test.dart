@@ -142,6 +142,37 @@ void main() {
       expect(request.ips, ['198.51.100.7', '10.0.0.1']);
     });
 
+    test(
+      'only what PHP trim() takes off is taken off a hop (a header holds no '
+      r'CR, LF or NUL): space, \t, \v; other white space makes it no address',
+      () async {
+        for (final hop in [
+          ' 198.51.100.7\t',
+          '\v198.51.100.7 ',
+          '\t\v198.51.100.7',
+        ]) {
+          final request = await through(all, peer: '10.0.0.1', chain: hop);
+          expect(request.ip, '198.51.100.7', reason: hop);
+        }
+        for (final hop in [
+          '198.51.100.7\u00a0',
+          '\u2003198.51.100.7',
+          '198.51.100.7\f',
+          '\u00a0',
+        ]) {
+          final request = await through(
+            all,
+            peer: '10.0.0.1',
+            chain: '203.0.113.9, $hop',
+          );
+          // Not an address and not empty: it hides 203.0.113.9, and is
+          // not listed itself.
+          expect(request.ip, '10.0.0.1', reason: hop);
+          expect(request.ips, ['203.0.113.9', '10.0.0.1'], reason: hop);
+        }
+      },
+    );
+
     test('an empty hop is dropped and hides nothing', () async {
       final request = await through(
         all,
