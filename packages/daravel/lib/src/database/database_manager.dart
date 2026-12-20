@@ -1012,8 +1012,9 @@ final class DatabaseManager {
       return custom(name, connection);
     }
     switch (connection.driver) {
-      // Built in through 1.x; in 2.0 they move to package:daravel_sqlite
-      // and package:daravel_postgres and are registered like MySQL.
+      // Built in for now; a later 1.x minor release moves them to
+      // package:daravel_sqlite and package:daravel_postgres, registered
+      // like MySQL.
       case 'sqlite':
         return SqliteDriver.fromConfig(name, connection);
       case final driver when DatabaseConfig.postgresDrivers.contains(driver):

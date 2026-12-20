@@ -213,11 +213,17 @@ out of the history comes second.
 Daravel follows Laravel's branch model, one branch per major version:
 
 - `main` is where development happens.
-- `1.x` is the 1.x release line. Until work on 2.0 starts, it is fast-forwarded
-  to every `v1.*` release tag (the release workflow does this; not to a
-  pre-release such as `v1.28.0-rc.1`), so `1.x` and `main` hold the same
-  code. Once breaking changes for 2.0 land on `main`, fixes for 1.x are made
-  on `1.x` and merged up into `main`.
+- `1.x` is the release line, and the only one: Daravel stays on 1.x and
+  no 2.0 is planned. It is fast-forwarded to every `v1.*` release tag (the
+  release workflow does this; not to a pre-release such as
+  `v1.28.0-rc.1`), so `1.x` and `main` hold the same code.
+- A breaking change ships only in a 1.x minor release, never in a patch.
+  It comes with a `- Breaking:` note under `### Upgrade notes` of its
+  changelog fragment, a `dart fix` (`fix_data.yaml` in the package's `lib/`)
+  when the change is mechanical, and a deprecation for at least one minor
+  release first when keeping the old API is cheap. Nothing in the release
+  tooling stops a fragment with a `- Breaking:` note from going into a
+  patch release: whoever cuts a patch checks the fragments for one.
 - Releases are tags `vMAJOR.MINOR.PATCH[-pre]`. Pushing one publishes the
   packages to pub.dev (`publish.yml`) and creates the GitHub release with
   the notes of that version from CHANGELOG.md (`release.yml`; of notes

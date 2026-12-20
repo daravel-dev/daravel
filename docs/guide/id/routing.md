@@ -1,4 +1,4 @@
-<!-- source: routing.md sha256:fe9bb2a818a2 -->
+<!-- source: routing.md sha256:568b1cd372ed -->
 # Routing
 
 Route didaftarkan di `routes/api.dart` (di-mount di bawah `/api`) dan
@@ -481,7 +481,8 @@ bentuk lama itu, selama server dengan 1.28 atau sebelumnya masih harus
 menerimanya (saat rolling deploy, atau agar rollback tetap mungkin); Laravel
 tidak menerimanya. Penerimaan bentuk hasil decode inilah yang membuat URL
 yang ditandatangani 1.28 dan sebelumnya tetap lolos; karena mengubah apa yang
-lolos, penerimaan itu hanya akan dihapus di versi mayor.
+lolos, penerimaan itu hanya akan dihapus di rilis minor, dengan catatan
+upgrade breaking, tidak pernah di rilis patch.
 
 ## Route model binding
 

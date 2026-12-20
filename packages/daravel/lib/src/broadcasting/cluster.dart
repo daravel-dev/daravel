@@ -382,12 +382,23 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
         notification,
         connection: connection,
       );
-      wakeups = stream?.listen((_) {
-        final wake = _wake;
-        if (wake != null && !wake.isCompleted) {
-          wake.complete();
-        }
-      });
+      wakeups = stream?.listen(
+        (_) {
+          final wake = _wake;
+          if (wake != null && !wake.isCompleted) {
+            wake.complete();
+          }
+        },
+        // The LISTEN connection could not be opened, or LISTEN failed:
+        // reported, and the loop reads at the pace of [poll] again, as a
+        // server without notifications does.
+        onError: (Object error) {
+          onError?.call(error);
+          final failed = wakeups;
+          wakeups = null;
+          unawaited(failed?.cancel());
+        },
+      );
     } catch (error) {
       onError?.call(error);
     } finally {
