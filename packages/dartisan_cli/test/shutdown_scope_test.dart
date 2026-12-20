@@ -32,9 +32,10 @@ final class _Timers {
 
 /// Runs [body] with the application's scope, as a project's command does.
 final class _ScopedCommand extends DaravelCommand {
-  _ScopedCommand(super.createApp, this.body);
+  _ScopedCommand(super.createApp, this.body, {this.trap = false});
 
   final FutureOr<int> Function(Application app) body;
+  final bool trap;
 
   @override
   String get name => 'scoped';
@@ -43,7 +44,7 @@ final class _ScopedCommand extends DaravelCommand {
   String get description => 'Test.';
 
   @override
-  Future<int> run() => withApp(body);
+  Future<int> run() => withApp(body, trapStopSignals: trap);
 }
 
 void main() {
@@ -172,23 +173,32 @@ void main() {
     });
     tearDown(() => dir.deleteSync(recursive: true));
 
-    Application app({String timeout = '10s'}) =>
-        Application.configure(basePath: dir.path)
-            .withEnv({
-              'APP_ENV': 'testing',
-              'DB_DATABASE': ':memory:',
-              'SHUTDOWN_TIMEOUT': timeout,
-            })
-            .withLogLevel(LogLevel.critical)
-            .withShutdown((_) async => events.add('closed'))
-            .create();
+    Application app({
+      String timeout = '10s',
+      LogLevel level = LogLevel.critical,
+    }) => Application.configure(basePath: dir.path)
+        .withEnv({
+          'APP_ENV': 'testing',
+          'DB_DATABASE': ':memory:',
+          'SHUTDOWN_TIMEOUT': timeout,
+        })
+        .withLogLevel(level)
+        .withShutdown((_) async => events.add('closed'))
+        .create();
 
     Future<int?> run(
       FutureOr<int> Function(Application app) body, {
       String timeout = '10s',
+      LogLevel level = LogLevel.critical,
+      bool trap = false,
     }) =>
-        (CommandRunner<int>('dartisan', 'test')
-              ..addCommand(_ScopedCommand(() => app(timeout: timeout), body)))
+        (CommandRunner<int>('dartisan', 'test')..addCommand(
+              _ScopedCommand(
+                () => app(timeout: timeout, level: level),
+                body,
+                trap: trap,
+              ),
+            ))
             .run(['scoped']);
 
     test('the work still tracked when the command returns ends before the '
@@ -222,6 +232,86 @@ void main() {
         run((app) => throw StateError('broken')),
         throwsStateError,
       );
+      expect(events, ['closed']);
+    });
+
+    test('a command that tracks nothing and traps no signal does not read '
+        'SHUTDOWN_TIMEOUT', () async {
+      expect(await run((app) => 0, timeout: 'not a duration'), 0);
+      expect(events, ['closed']);
+    });
+
+    test('periodic tasks stop with the command, with no work left to '
+        'drain', () async {
+      var ticks = 0;
+      final code = await run((app) async {
+        app.shutdownScope.periodic(
+          const Duration(milliseconds: 10),
+          () => ticks++,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        return 0;
+      });
+      expect(code, 0);
+      final after = ticks;
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(ticks, after, reason: 'a periodic task ran past the command');
+    });
+
+    test('a command that tracks work or traps the signals reads '
+        'SHUTDOWN_TIMEOUT', () async {
+      await expectLater(
+        run((app) {
+          app.shutdownScope.track(
+            Future<void>.delayed(const Duration(milliseconds: 50)),
+          );
+          return 0;
+        }, timeout: 'not a duration'),
+        throwsA(isA<EnvException>()),
+      );
+      var ran = false;
+      await expectLater(
+        run(
+          (app) => (ran = true) ? 0 : 0,
+          timeout: 'not a duration',
+          trap: true,
+        ),
+        throwsA(isA<EnvException>()),
+      );
+      expect(ran, isFalse, reason: 'refused before the command runs');
+    });
+
+    test('on a drain cut at SHUTDOWN_TIMEOUT the error of the command is '
+        'logged', () async {
+      final logged = MemoryHandler();
+      final code = await run(
+        (app) {
+          app.logger.addHandler(logged);
+          app.shutdownScope.track(Completer<void>().future);
+          throw StateError('broken');
+        },
+        timeout: '100ms',
+        level: LogLevel.debug,
+      ).timeout(_bound);
+      expect(code, 1);
+      expect(
+        logged.matching(LogLevel.error).map((record) => record.error),
+        contains(isA<StateError>()),
+      );
+    });
+
+    test('in process under runNamed (the scheduler), a trapping command whose '
+        'drain is cut returns 1 instead of ending the process', () async {
+      final runner = DartisanRunner(
+        () => app(timeout: '100ms'),
+        commands: [
+          (createApp) => _ScopedCommand(createApp, (app) {
+            app.shutdownScope.track(Completer<void>().future);
+            return 0;
+          }, trap: true),
+        ],
+      );
+      expect(await runner.runNamed('scoped', []).timeout(_bound), 1);
       expect(events, ['closed']);
     });
 

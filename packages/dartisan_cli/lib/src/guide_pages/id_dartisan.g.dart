@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/dartisan.md`.
 const String pageIdDartisan =
-    r'''<!-- source: dartisan.md sha256:be7967859cc4 -->
+    r'''<!-- source: dartisan.md sha256:1df9d7d73e76 -->
 # dartisan
 
 `dartisan` adalah `artisan`-nya Daravel. Pasang sekali, lalu pakai di proyek
@@ -409,12 +409,19 @@ Future<int> run() => withApp((app) async {
 Saat command selesai, atau begitu sinyal berhenti datang, command dan
 pekerjaan yang didaftarkannya punya waktu `SHUTDOWN_TIMEOUT` (default 30s)
 untuk selesai. Setelah itu aplikasi di-shutdown. Pekerjaan yang masih
-berjalan saat itu ditinggalkan dan di-log sebagai warning, dan command
-keluar dengan kode 1. Command dengan `trapStopSignals` lalu mengakhiri
+berjalan saat itu ditinggalkan dan di-log sebagai warning, bersama error
+command itu sendiri bila ia melempar error, dan command keluar dengan kode
+1. Rilis berikutnya mungkin memberi drain yang dipaksa kode tersendiri, sama
+dengan milik server. Command dengan `trapStopSignals` lalu mengakhiri
 prosesnya, karena pekerjaan yang ditinggalkan bisa memegang timer atau
-socket yang membuat proses tetap hidup. Sinyal kedua langsung meninggalkan
-pekerjaan itu. Atur `SHUTDOWN_TIMEOUT` di bawah stop timeout service
-manager Anda: Docker menunggu 10s secara default, Kubernetes 30s, dan
-systemd 90s. Command tanpa `trapStopSignals` tetap memakai perilaku default
-sinyal: proses langsung berakhir.
+socket yang membuat proses tetap hidup. Hal ini tidak terjadi bila
+scheduler menjalankannya di dalam prosesnya sendiri (`schedule.command`,
+`DartisanRunner.runNamed`): di sana command mengembalikan 1. Sinyal kedua
+langsung meninggalkan pekerjaan itu. Atur `SHUTDOWN_TIMEOUT` di bawah stop
+timeout service manager Anda: Docker menunggu 10s secara default,
+Kubernetes 30s, dan systemd 90s.
+
+Command yang tidak mendaftarkan apa pun dan tidak menangkap sinyal berjalan
+seperti sebelumnya: ia tidak membaca `SHUTDOWN_TIMEOUT`, dan sinyal langsung
+mengakhiri proses.
 ''';
