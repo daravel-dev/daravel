@@ -338,6 +338,7 @@ sections:
       - { php: "->with(['posts'])", dart: ".with_(['posts'])", symbol: ModelQuery.with_, note: "`with` is a reserved word in Dart." }
       - { php: "->with('posts.comments.author')", dart: ".with_([User.rels.posts.comments.author])", symbol: relationTokenMembers, note: "Daravel-only, opt-in: dartisan model:sync writes a relation path getter per relation (<Model>RelationPath), checked at each step; the path is the string at run time, which stays accepted." }
       - { php: "->with('user:id,name')", dart: ".with_('user:id,name')", symbol: ModelQuery.parseWith, note: "Keys the relation matches on are added when the selection leaves them out." }
+      - { php: "->with(['comments' => fn ($q) => $q->latest()->limit(5)])", dart: ".with_({'comments': (q) => q.latest().limit(5)})", symbol: ModelQuery.with_, note: "The limit and offset apply per parent, as in Laravel 11 (ROW_NUMBER() OVER (PARTITION BY ...)), also on BelongsTo and MorphTo, where Laravel applies them to the whole batch; needs window functions: PostgreSQL, MySQL 8.0.2, MariaDB 10.2, SQLite 3.25." }
       - { php: "->withCount('posts')", dart: ".withCount('posts')", symbol: ModelQuery.withCount }
       - { php: "->withSum('orders', 'total') / withAvg / withMin / withMax / withExists", dart: ".withSum('orders', 'total') / withAvg / withMin / withMax / withExists", symbol: ModelQuery.withExists }
       - { php: "->whereHas('posts', fn)", dart: ".whereHas('posts', (q) {...})", symbol: ModelQuery.whereHas }
