@@ -2097,6 +2097,7 @@ ctor ServeOptions.fromEnv(concurrency:) optional HandlerConcurrency?
 ctor ServeOptions.fromEnv(embedQueue:) optional bool?
 ctor ServeOptions.fromEnv(embedScheduler:) optional bool?
 ctor ServeOptions.fromEnv(embedWorkers:) optional List<String>?
+ctor ServeOptions.fromEnv(handleSignals:) optional bool = true
 ctor ServeOptions.fromEnv(host:) optional String?
 ctor ServeOptions.fromEnv(isolates:) optional int?
 ctor ServeOptions.fromEnv(maxConcurrency:) optional int?
