@@ -933,6 +933,26 @@ outside one). A query already waiting inside the database (on a row lock,
 say) ends only when the database lets it go, so pair this with the
 database's own lock timeout.
 
+Query builders are mutable, as Laravel's are: each `where…` or `orderBy…`
+call on `DB.table(...)`, `Model.query()` or `Model.where(...)` changes the
+builder and returns that same builder, so a call whose result is discarded
+still applies. To branch one base query into two, call `clone()` on a
+`DB.table(...)` builder first. A model query has no `clone()`; start each
+branch from its own `Model.query()`.
+
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#mutable-builder -->
+```dart
+final query = DB.table('posts').where('user_id', 1);
+query.whereNotIn('title', ['Hello']); // result unused, still applies
+final drafts = await query.pluck('title'); // ['Ana draft']
+
+// clone() branches one base query without changing it.
+final base = DB.table('posts').where('user_id', 1).orderBy('id');
+final hello = await base.clone().where('title', 'Hello').pluck('title');
+final all = await base.pluck('title'); // ['Hello', 'Ana draft']
+```
+<!-- /include -->
+
 ### Nested conditions
 
 `whereNested(callback)` puts conditions in parentheses, as Laravel's

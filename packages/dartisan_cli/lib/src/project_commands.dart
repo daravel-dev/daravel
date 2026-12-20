@@ -8,6 +8,7 @@ import 'package:daravel_mysql/daravel_mysql.dart' show MySqlDriver;
 import 'package:path/path.dart' as p;
 
 import '../dartisan_cli.dart';
+import 'address_in_use.dart';
 import 'names_sync.dart';
 import 'region_format.dart';
 
@@ -917,12 +918,27 @@ final class DoctorCommand extends DaravelCommand {
           ),
         );
       } on SocketException catch (e) {
+        final reason = e.osError?.message ?? e.message;
         checks.add(
-          DoctorCheck(
-            CheckStatus.warning,
-            'Port ${serve.host}:${serve.port} is in use',
-            e.message,
-          ),
+          addressInUse(e)
+              // A notice, never a failure of `doctor --production`: on a
+              // redeploy the server being replaced holds the port until
+              // the restart the gate allows, and doctor cannot tell that
+              // listener from another program's.
+              ? DoctorCheck(
+                  CheckStatus.notice,
+                  'Port ${serve.host}:${serve.port} is in use',
+                  'Expected while the server being replaced still runs; '
+                      'otherwise another program holds it ($reason).',
+                )
+              // Any other refusal (an address this machine does not have,
+              // a port it may not bind) refuses `serve` the same way.
+              : DoctorCheck(
+                  CheckStatus.warning,
+                  'Port ${serve.host}:${serve.port} cannot be bound',
+                  '$reason. `serve` cannot listen there either: check '
+                      'APP_HOST and APP_PORT.',
+                ),
         );
       }
       checks.add(bodyLimitsCheck(app, serve));

@@ -1,5 +1,6 @@
 import 'package:daravel/daravel.dart';
 
+import 'conversion.dart';
 import 'media.dart';
 import 'media_library.dart';
 
@@ -72,22 +73,35 @@ final class PerformConversionsJob extends Job {
     if (media == null) {
       return;
     }
-    // The sync driver's name: run as it was dispatched, while the upload
-    // that found room for it is added.
-    if (forCheckedUpload && ctx.connection == 'sync') {
-      await performCheckedUploadJob(
+    try {
+      // The sync driver's name: run as it was dispatched, while the upload
+      // that found room for it is added.
+      if (forCheckedUpload && ctx.connection == 'sync') {
+        await performCheckedUploadJob(
+          media,
+          only: conversions,
+          onlyMissing: onlyMissing,
+        );
+        return;
+      }
+      await MediaLibrary.performConversions(
         media,
         only: conversions,
         onlyMissing: onlyMissing,
+        now: true,
+        urgent: false,
       );
-      return;
+    } on ImageConversionException catch (error) {
+      // The same file fails the same way on every try (an image past the
+      // limits, a damaged file, a defect of the image library met on it):
+      // fail at once instead of three times.
+      if (error is ImageLibraryException) {
+        Log.warning('The image library failed converting a media', {
+          'media_id': mediaId,
+          'error': error.errorType,
+        });
+      }
+      ctx.fail(error);
     }
-    await MediaLibrary.performConversions(
-      media,
-      only: conversions,
-      onlyMissing: onlyMissing,
-      now: true,
-      urgent: false,
-    );
   }
 }
