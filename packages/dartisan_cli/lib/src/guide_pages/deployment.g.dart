@@ -817,10 +817,13 @@ health check). The server speaks plain HTTP; TLS is ended in front of it.
 ## Topology
 
 Run Daravel behind a reverse proxy (Caddy, nginx) that terminates TLS and
-compresses responses, and trust that proxy explicitly:
+compresses responses, and trust that proxy explicitly, for the headers
+it sets (nginx with the usual `proxy_set_header` lines: `for,proto`; see
+[Behind a load balancer](#behind-a-load-balancer) for the others):
 
 ```bash
 TRUSTED_PROXIES=10.0.0.0/8
+TRUSTED_HEADERS=for,proto
 ```
 
 Without it, `X-Forwarded-*` headers are ignored.
@@ -865,12 +868,19 @@ choose `request.host`, `request.port` and `fullUrl`:
   and `-Port`, and keeps the client's `Host`; it passes the client's
   `X-Forwarded-Host` through. Trust the VPC subnets the load balancer runs
   in (`TRUSTED_PROXIES=10.0.0.0/16`) with `TRUSTED_HEADERS=aws-elb`
-  (`for,proto,port`).
+  (`for,proto,port`). Keep its X-Forwarded-For processing mode `append`
+  (`routing.http.xff_header_processing.mode`, the default): `preserve`
+  passes the client's header on unchanged, so the client chooses
+  `request.ip`, and `remove` leaves the ALB's own address. Keep client
+  port preservation (`routing.http.xff_client_port.enabled`) off, the
+  default: with it the hop is `address:port`.
 - **CloudFront in front of an ALB** reaches the application through the
   ALB, which appends CloudFront's address to `X-Forwarded-For` and sets
   `-Proto` and `-Port` for the connection from CloudFront: use
-  `TRUSTED_HEADERS=aws-elb` here too, and an origin protocol policy of
-  HTTPS only, or the scheme is `http`. Trust the ALB subnets as above.
+  `TRUSTED_HEADERS=aws-elb` here too. The scheme is the one from
+  CloudFront to the ALB: with an origin protocol policy of HTTPS only it
+  is always `https`, so make the viewer protocol policy redirect HTTP to
+  HTTPS (or HTTPS only) as well; "Match viewer" gives the viewer's. Trust the ALB subnets as above.
   Trust CloudFront's published ranges as well only if `request.ip` must be
   the viewer's address rather than CloudFront's. Forward the `Host` header
   to the origin, or `request.host` is the ALB's name.

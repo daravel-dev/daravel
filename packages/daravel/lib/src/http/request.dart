@@ -594,7 +594,13 @@ final class Request {
     };
     final query = _copyQuery(queryInput) as Map<String, Object?>;
     for (final name in names) {
-      _without(query, name.split('.'));
+      // As Arr::forget: a top-level key that is the name, dots and all,
+      // before the dots are a path.
+      if (query.containsKey(name)) {
+        query.remove(name);
+      } else {
+        _without(query, name.split('.'));
+      }
     }
     return _withQuery(query);
   }

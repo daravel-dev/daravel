@@ -44,6 +44,32 @@ void main() {
       expect(request.fullUrl, 'https://shop.example.com:8443/orders?page=2');
     });
 
+    test('fullUrlWithoutQuery removes a top-level key with a dot as it is '
+        'before reading the dot as a path, as Arr::forget', () {
+      final request = Request.fake(
+        path: '/x?token.id=1&token[id]=2&token[name]=a',
+      );
+      expect(
+        request.fullUrlWithoutQuery('token.id'),
+        'http://localhost/x?token%5Bid%5D=2&token%5Bname%5D=a',
+      );
+      // Without such a key, the dot is a path.
+      expect(
+        Request.fake(path: '/x?token[id]=2&token[name]=a')
+            .fullUrlWithoutQuery('token.id'),
+        'http://localhost/x?token%5Bname%5D=a',
+      );
+    });
+
+    test('the query is encoded as rawurlencode: only A-Z a-z 0-9 - _ . ~ '
+        'are kept', () {
+      final request = Request.fake(path: '/x');
+      expect(
+        request.fullUrlWithQuery({'q': "it's (a)*! ~-_.", 'k[]': 'é'}),
+        'http://localhost/x?q=it%27s%20%28a%29%2A%21%20~-_.&k%5B%5D=%C3%A9',
+      );
+    });
+
     test('fullUrlWithoutQuery reaches into lists by index, and keeps the '
         'indices of the rest, as Arr::except and http_build_query', () {
       final request = Request.fake(
@@ -504,6 +530,22 @@ void main() {
         expect(body['ip'], '127.0.0.1');
       },
     );
+
+    test('one mounted after the first request is the only one that applies '
+        'from the next', () async {
+      final client = await boot({'TRUSTED_PROXIES': '*'});
+      expect((await where(client))['host'], 'shop.example.com');
+      app.middleware.use([
+        TrustProxiesMiddleware(
+          proxies: ['127.0.0.1'],
+          headers: {ForwardedHeader.forwardedProto},
+        ),
+      ]);
+      final body = await where(client);
+      expect(body['scheme'], 'https');
+      expect(body['host'], 'localhost');
+      expect(body['full'], 'https://localhost/where?a=1');
+    });
 
     test('one a service provider mounts when it boots is the only one that '
         'applies: the automatic one yields to it', () async {

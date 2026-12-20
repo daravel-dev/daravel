@@ -1,4 +1,4 @@
-<!-- source: deployment.md sha256:444a880823ec -->
+<!-- source: deployment.md sha256:6561ab9bc00e -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -867,10 +867,14 @@ depannya.
 ## Topologi
 
 Jalankan Daravel di belakang reverse proxy (Caddy, nginx) yang mengakhiri TLS
-dan mengompresi respons, lalu percayai proxy itu secara eksplisit:
+dan mengompresi respons, lalu percayai proxy itu secara eksplisit, untuk
+header yang diisinya (nginx dengan baris `proxy_set_header` yang biasa:
+`for,proto`; lihat [Di belakang load balancer](#di-belakang-load-balancer)
+untuk yang lain):
 
 ```bash
 TRUSTED_PROXIES=10.0.0.0/8
+TRUSTED_HEADERS=for,proto
 ```
 
 Tanpa itu, header `X-Forwarded-*` diabaikan.
@@ -916,12 +920,20 @@ sehingga klien bisa memilih `request.host`, `request.port`, dan `fullUrl`:
   `X-Forwarded-Proto` dan `-Port`, dan mempertahankan `Host` dari klien;
   `X-Forwarded-Host` dari klien diteruskannya. Percayai subnet VPC tempat
   load balancer berjalan (`TRUSTED_PROXIES=10.0.0.0/16`) dengan
-  `TRUSTED_HEADERS=aws-elb` (`for,proto,port`).
+  `TRUSTED_HEADERS=aws-elb` (`for,proto,port`). Pertahankan mode
+  pemrosesan X-Forwarded-For-nya `append`
+  (`routing.http.xff_header_processing.mode`, default): `preserve`
+  meneruskan header milik klien tanpa diubah, sehingga klien yang memilih
+  `request.ip`, dan `remove` menyisakan alamat ALB sendiri. Biarkan client
+  port preservation (`routing.http.xff_client_port.enabled`) mati,
+  default-nya: bila menyala, hop-nya berbentuk `alamat:port`.
 - **CloudFront di depan ALB** sampai ke aplikasi lewat ALB, yang
   menambahkan alamat CloudFront ke `X-Forwarded-For` serta mengisi
   `-Proto` dan `-Port` untuk koneksi dari CloudFront: pakai juga
-  `TRUSTED_HEADERS=aws-elb` di sini, dan origin protocol policy HTTPS
-  saja, atau skemanya `http`. Percayai subnet ALB seperti di atas.
+  `TRUSTED_HEADERS=aws-elb` di sini. Skemanya adalah skema dari CloudFront
+  ke ALB: dengan origin protocol policy HTTPS saja selalu `https`, jadi
+  buat juga viewer protocol policy mengalihkan HTTP ke HTTPS (atau HTTPS
+  saja); "Match viewer" memberi skema penonton. Percayai subnet ALB seperti di atas.
   Percayai juga rentang CloudFront yang dipublikasikan hanya bila
   `request.ip` harus alamat penonton, bukan alamat CloudFront. Teruskan
   header `Host` ke origin, atau `request.host` menjadi nama ALB.
