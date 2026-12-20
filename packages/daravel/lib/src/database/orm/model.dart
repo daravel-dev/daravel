@@ -424,18 +424,20 @@ abstract base class Model implements JsonSerializable, Responsable {
 
   Map<String, Object?> _changes = const {};
 
-  /// Attributes changed by the last `save()`, `increment()` or
-  /// `decrement()` that wrote (a `save()` with nothing dirty keeps them).
+  /// Whether the last update by `save()`, `increment()` or `decrement()`
+  /// changed [key] (any attribute without it); see [getChanges].
   bool wasChanged([String? key]) =>
       key == null ? _changes.isNotEmpty : _changes.containsKey(key);
 
-  /// The attributes the last `save()`, `increment()` or `decrement()`
-  /// wrote (Laravel's `getChanges()`; a `save()` with nothing dirty keeps
-  /// them): what an `updated` or `created`
-  /// observer sees changed. After `save()` [original] already matches
-  /// [attributes] when they run; after an increment it still holds the
-  /// incremented column's value from before, as in Laravel, and the
-  /// `updated_at` the call wrote.
+  /// The attributes the last update by `save()`, `increment()` or
+  /// `decrement()` wrote (Laravel's `getChanges()`): what an `updated`
+  /// observer sees changed. A `save()` with nothing dirty keeps them, and
+  /// an insert leaves them as they were (none on a new model, so a
+  /// `created` observer reads [attributes], or [wasRecentlyCreated]).
+  /// After `save()` [original] already matches [attributes] when the
+  /// observers run; after an increment it still holds the incremented
+  /// column's value from before, as in Laravel, and the `updated_at` the
+  /// call wrote.
   Map<String, Object?> getChanges() => Map.unmodifiable(_changes);
 
   /// Marks the current attributes as the persisted state.
@@ -534,7 +536,9 @@ abstract base class Model implements JsonSerializable, Responsable {
       }
       exists = true;
       wasRecentlyCreated = true;
-      _changes = Map<String, Object?>.of(_attributes);
+      // The changes stay as they were, as Laravel's insert leaves them
+      // (none for a new model): getChanges() reports updates;
+      // wasRecentlyCreated tells an insert.
       syncOriginal();
       await _fire(ModelEvent.created);
     }

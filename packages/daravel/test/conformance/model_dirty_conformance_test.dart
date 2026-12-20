@@ -117,10 +117,6 @@ const _dateOffset =
     'Laravel stores its wall clock in that offset';
 const _dateStorage =
     'Laravel stores a date cast as Y-m-d H:i:s; Daravel as Y-m-d';
-const _insertChanges =
-    'Daravel\'s getChanges() after an insert holds every attribute written; '
-    'Laravel does not sync the changes on insert, so they stay as they were '
-    '(none on a new model)';
 const _incrementChanges =
     'Daravel\'s increment() names in getChanges() only the columns it '
     'wrote (#835, beyond Laravel); Laravel syncs every dirty attribute';
@@ -212,7 +208,6 @@ final knownDifferences = <String, String>{
   ..._differ('datetime-cast-iso-original', _rawCompare, _dirtiness, [0]),
   ..._differ('date-cast', _dateStorage, ['attributes'], [0, 1, 2, 3]),
   ..._differ('date-cast', _dateStorage, ['dirty'], [3]),
-  ..._differ('save-insert', _insertChanges, ['changes', 'wasChanged'], [0]),
   ..._differ('increment', _incrementChanges, ['changes'], [0]),
   ..._differ(
     'increment-timestamps',
@@ -245,28 +240,15 @@ final knownDifferences = <String, String>{
   ),
   ..._differ('timestamps-insert', _stampHeld, ['attributes', 'original'], [0]),
   ..._differ(
-    'timestamps-insert',
-    _insertChanges,
-    ['changes', 'wasChanged'],
-    [0],
-  ),
-  ..._differ(
     'timestamps-insert-null-created-at',
     _createdAtNull,
     ['attributes', 'original', 'rows'],
-    [0],
-  ),
-  ..._differ(
-    'timestamps-insert-null-created-at',
-    _insertChanges,
-    ['changes', 'wasChanged'],
     [0],
   ),
   ..._differ('replicate', _replicateDeletedAt, ['attributes'], [0, 1]),
   ..._differ('replicate', _replicateDeletedAt, ['original', 'rows'], [1]),
   ..._differ('replicate', _replicateDeletedAt, ['dirty', 'dirtyKeys'], [0]),
   ..._differ('replicate', _replicateRelations, ['relations'], [0, 1]),
-  ..._differ('replicate', _insertChanges, ['changes', 'wasChanged'], [1]),
   ..._differ('key-change-increment', _incrementChanges, ['changes'], [0]),
   ..._differ('soft-delete', _stampHeld, ['attributes', 'original'], [0]),
   ..._differ(

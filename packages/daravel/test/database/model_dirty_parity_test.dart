@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:daravel/daravel.dart';
@@ -17,6 +18,35 @@ final class Probe extends Model {
 
   @override
   ModelDefinition<Probe> get modelDefinition => definition;
+}
+
+/// What a `created` observer saw of a [Watched] model.
+final createdSaw = <Object>[];
+
+final class WatchedObserver extends ModelObserver<Watched> {
+  const WatchedObserver();
+
+  @override
+  FutureOr<bool?> created(Watched model) {
+    createdSaw.add({
+      'changes': model.getChanges(),
+      'wasChanged': model.wasChanged(),
+    });
+    return null;
+  }
+}
+
+final class Watched extends Model {
+  static final ModelDefinition<Watched> definition = ModelDefinition<Watched>(
+    table: 'probes',
+    factory: Watched.new,
+    timestamps: false,
+    guarded: [],
+    observers: const [WatchedObserver()],
+  );
+
+  @override
+  ModelDefinition<Watched> get modelDefinition => definition;
 }
 
 void main() {
@@ -252,6 +282,23 @@ void main() {
   });
 
   group('save()', () {
+    test('that inserts leaves the changes as they were, as Laravel does: '
+        'none for a new model, in a created observer too', () async {
+      createdSaw.clear();
+      final probe = await Watched.definition.query(db: db).create({'hits': 1});
+      expect(probe.wasRecentlyCreated, isTrue);
+      expect(probe.getChanges(), isEmpty);
+      expect(probe.wasChanged(), isFalse);
+      expect(probe.wasChanged('hits'), isFalse);
+      expect(createdSaw, [
+        {'changes': <String, Object?>{}, 'wasChanged': false},
+      ]);
+      // The first update reports what it wrote.
+      probe.setAttr('hits', 2);
+      await probe.save();
+      expect(probe.getChanges(), {'hits': 2});
+    });
+
     test('that writes nothing keeps the changes of the save before it, as '
         'Laravel does', () async {
       final probe = await probes().create({'hits': 1});

@@ -172,8 +172,10 @@ final class ActivityLogObserver<T extends Model> extends ModelObserver<T> {
     if (event != 'created' && event != 'updated') {
       return true;
     }
-    // What Laravel's getDirty() holds during these events.
-    final changed = model.getChanges();
+    // What Laravel's getDirty() holds during these events: every attribute
+    // on `created` (nothing is original yet), what the update wrote on
+    // `updated`.
+    final changed = event == 'created' ? model.attributes : model.getChanges();
     final definition = model.modelDefinition;
     // A restore saves deleted_at alone; `restored` describes it.
     if (definition.softDeletes &&
