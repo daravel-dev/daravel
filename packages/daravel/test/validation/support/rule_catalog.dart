@@ -420,6 +420,7 @@ Map<String, RuleCase> ruleCatalog() => {
   ),
   'min_digits': RuleCase('min_digits:1', value: (i) => i, long: _digits),
   'max_digits': RuleCase('max_digits:6', value: (i) => i, long: _digits),
+  'max_bytes': RuleCase('max_bytes:64', long: _letters),
   'decimal': RuleCase(
     'decimal:2',
     value: (i) => '$i.50',

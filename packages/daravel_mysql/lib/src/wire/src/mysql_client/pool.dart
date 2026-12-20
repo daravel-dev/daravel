@@ -96,6 +96,15 @@ class MySQLConnectionPool {
   final Queue<Completer<_PooledConnection>> _waiters = Queue();
   int _pendingConnections = 0;
 
+  /// The connections being opened, from connect() until they are added to
+  /// the pool (`SET time_zone` and [onConnectionOpen] included), for
+  /// [close] to end.
+  final Set<MySQLConnection> _connecting = {};
+
+  /// How many times [close] was called: a connection opened by an attempt
+  /// that began before a close is closed when it comes.
+  int _closes = 0;
+
   /// Creates new pool
   ///
   /// Almost all parameters are identical to [MySQLConnection.createConnection]
@@ -177,7 +186,20 @@ class MySQLConnectionPool {
   }
 
   /// Closes all connections in this pool and frees resources
+  ///
+  /// It also ends the connections being opened, even in a TLS handshake
+  /// the server never answers: what waits for them fails with
+  /// `Connection closed`. The pool can open connections again afterwards.
   Future<void> close() async {
+    _closes++;
+    for (final connection in _connecting.toList()) {
+      try {
+        await connection.close();
+      } catch (_) {}
+      // After connect(), close() refuses a connection busy with a statement
+      // of its opening: closing its socket fails that statement.
+      connection.getSocket().destroy();
+    }
     for (final pooled in _allConnections.toList()) {
       try {
         await pooled.connection.close();
@@ -275,6 +297,8 @@ class MySQLConnectionPool {
   Future<_PooledConnection> _createAndTrackConnection() async {
     _pendingConnections++;
     var created = false;
+    final closes = _closes;
+    MySQLConnection? opening;
     try {
       final conn = await MySQLConnection.createConnection(
         host: host,
@@ -294,6 +318,12 @@ class MySQLConnectionPool {
         zeroDateBehavior: zeroDateBehavior,
       );
 
+      if (closes != _closes) {
+        // The pool was closed during the TCP connect.
+        await conn.close();
+        throw MySQLClientException('Connection closed');
+      }
+      _connecting.add(opening = conn);
       await conn.connect(timeoutMs: timeoutMs);
       if (timeZone != null) {
         await conn.execute('SET time_zone = :tz', {'tz': timeZone});
@@ -315,6 +345,7 @@ class MySQLConnectionPool {
       created = true;
       return pooled;
     } finally {
+      if (opening != null) _connecting.remove(opening);
       _pendingConnections--;
       // A failed attempt frees its slot without returning a connection; a
       // task waiting for a slot waited forever (after a server restart).

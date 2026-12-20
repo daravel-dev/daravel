@@ -25,7 +25,8 @@ void giveRunnerEnvironment(
   Map<String, String> environment,
 ) => _given[runner] = UnmodifiableMapView(environment);
 
-/// Where [runner] reads `mcpRunCommandVariable` and `mcp:serve` reads
+/// Where [runner] reads `mcpRunCommandVariable` and `DARAVEL_DEBUG` and
+/// `mcp:serve` reads
 /// [mcpBuildLockVariable]: a read-only view of the environment the runner
 /// was given, else the process's own. Other settings come from the
 /// process's environment.

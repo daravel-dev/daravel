@@ -5617,6 +5617,7 @@ member ColumnDefinition.defaultRaw(0) required String
 member ColumnDefinition.defaultTo method -> ColumnDefinition
 member ColumnDefinition.defaultTo(0) required Object?
 member ColumnDefinition.defaultValue getter -> Object?
+member ColumnDefinition.generation getter -> ColumnGeneration?
 member ColumnDefinition.hasDefault getter -> bool
 member ColumnDefinition.hasIndex getter -> bool
 member ColumnDefinition.index method -> ColumnDefinition
@@ -5634,11 +5635,15 @@ member ColumnDefinition.precision field final int?
 member ColumnDefinition.primary method -> ColumnDefinition
 member ColumnDefinition.rawDefault getter -> String?
 member ColumnDefinition.scale field final int?
+member ColumnDefinition.storedAs method -> ColumnDefinition
+member ColumnDefinition.storedAs(0) required String
 member ColumnDefinition.type field final ColumnType
 member ColumnDefinition.unique method -> ColumnDefinition
 member ColumnDefinition.unsigned method -> ColumnDefinition
 member ColumnDefinition.useCurrent method -> ColumnDefinition
 member ColumnDefinition.usesCurrent getter -> bool
+member ColumnDefinition.virtualAs method -> ColumnDefinition
+member ColumnDefinition.virtualAs(0) required String
 member ColumnGeneration.== operator -> bool
 member ColumnGeneration.==(0) required Object
 member ColumnGeneration.expression field final String?
@@ -10134,6 +10139,8 @@ member MySqlSchemaGrammar.dialect field final SqlDialect
 member MySqlSchemaGrammar.enumAsCheck getter -> bool
 member MySqlSchemaGrammar.foreignKeyBindings method -> List<Object?>
 member MySqlSchemaGrammar.foreignKeyBindings(0) required String
+member MySqlSchemaGrammar.nullClause method -> String
+member MySqlSchemaGrammar.nullClause(0) required ColumnDefinition
 member MySqlSchemaGrammar.quoteClose getter -> String
 member MySqlSchemaGrammar.quoteOpen getter -> String
 member MySqlSchemaGrammar.supportsUnsigned getter -> bool
@@ -10633,6 +10640,9 @@ member PostgresSchemaGrammar.compileViewExists method -> String
 member PostgresSchemaGrammar.dialect getter -> SqlDialect
 member PostgresSchemaGrammar.foreignKeyAction method -> String?
 member PostgresSchemaGrammar.foreignKeyAction(0) required String?
+member PostgresSchemaGrammar.generatedClause method -> String
+member PostgresSchemaGrammar.generatedClause(0) required ColumnDefinition
+member PostgresSchemaGrammar.generatedClause(1) required ColumnGeneration
 member PostgresSchemaGrammar.literal method -> String
 member PostgresSchemaGrammar.literal(0) required Object?
 member PostgresSchemaGrammar.tableBindings method -> List<Object?>
@@ -13787,6 +13797,8 @@ member SchemaBuilder.table method -> Future<void>
 member SchemaBuilder.table(0) required String
 member SchemaBuilder.table(1) required void Function(Blueprint)
 member SchemaGrammar.autoIncrementClause abstract getter -> String
+member SchemaGrammar.checkGenerated method -> void
+member SchemaGrammar.checkGenerated(0) required ColumnDefinition
 member SchemaGrammar.columnIndexes method -> List<IndexDefinition>
 member SchemaGrammar.columnIndexes(0) required Blueprint
 member SchemaGrammar.columnInfo abstract method -> ColumnInfo
@@ -13842,9 +13854,14 @@ member SchemaGrammar.foreignKeyBindings method -> List<Object?>
 member SchemaGrammar.foreignKeyBindings(0) required String
 member SchemaGrammar.foreignKeyInfo method -> ForeignKeyInfo
 member SchemaGrammar.foreignKeyInfo(0) required Map<String, Object?>
+member SchemaGrammar.generatedClause method -> String
+member SchemaGrammar.generatedClause(0) required ColumnDefinition
+member SchemaGrammar.generatedClause(1) required ColumnGeneration
 member SchemaGrammar.inlineUnique getter -> bool
 member SchemaGrammar.literal method -> String
 member SchemaGrammar.literal(0) required Object?
+member SchemaGrammar.nullClause method -> String
+member SchemaGrammar.nullClause(0) required ColumnDefinition
 member SchemaGrammar.quoteClose getter -> String
 member SchemaGrammar.quoteOpen getter -> String
 member SchemaGrammar.skipsVectorIndex getter -> bool

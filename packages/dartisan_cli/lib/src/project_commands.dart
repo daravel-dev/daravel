@@ -536,13 +536,20 @@ final class DoctorCommand extends DaravelCommand {
         ),
       );
     }
-    // The pool of DB_POOL_SIZE=auto is the one the server sizes.
-    app.sizeForServing(vmArguments: vmOptions(dartVmOptions));
-    try {
-      await app.boot();
-    } catch (error) {
-      checks.add(DoctorCheck(CheckStatus.error, 'Application boot', '$error'));
-      return checks;
+    // An application that is already booted (a test's, see withApp) is
+    // checked as it is and left running.
+    final owned = !app.booted;
+    if (owned) {
+      // The pool of DB_POOL_SIZE=auto is the one the server sizes.
+      app.sizeForServing(vmArguments: vmOptions(dartVmOptions));
+      try {
+        await app.boot();
+      } catch (error) {
+        checks.add(
+          DoctorCheck(CheckStatus.error, 'Application boot', '$error'),
+        );
+        return checks;
+      }
     }
     try {
       await app.run(() async {
@@ -551,7 +558,9 @@ final class DoctorCommand extends DaravelCommand {
         );
       });
     } finally {
-      await app.shutdown();
+      if (owned) {
+        await app.shutdown();
+      }
     }
     return checks;
   }
@@ -871,6 +880,17 @@ final class DoctorCommand extends DaravelCommand {
       );
     }
     checks.addAll(_clusterChecks(app));
+    // What a server logs as warnings when it starts (#735); a notice here,
+    // so that `--production` does not fail on advice.
+    for (final kept in app.localDisksAcrossInstances()) {
+      checks.add(
+        DoctorCheck(
+          CheckStatus.notice,
+          '${kept.setting} keeps its files on this machine',
+          kept.advice,
+        ),
+      );
+    }
     if (production && processes != null) {
       try {
         checks.addAll(_topologyChecks(app, serve?.isolates, processes, cores));
@@ -3134,7 +3154,8 @@ final class UpCommand extends Command<int> {
 }
 
 /// Runs [body] on the maintenance driver of the application [createApp]
-/// builds in the project's root (booted, then shut down), or on the down
+/// builds in the project's root (booted, then shut down; one it returns
+/// already booted is used and left running, as `withApp` does), or on the down
 /// file of [root] without one. Returns null, after printing why to
 /// stderr, when the driver's store lives in this process's memory or
 /// [body] fails, as Laravel's `down` and `up` print `Failed to ...` and
@@ -3181,8 +3202,11 @@ Future<T?> _withApp<T>(
   String action,
   Future<T> Function(MaintenanceModeDriver mode) body,
 ) async {
+  final owned = !app.booted;
   try {
-    await app.boot();
+    if (owned) {
+      await app.boot();
+    }
     return await app.run<T?>(() async {
       final mode = app.maintenanceMode;
       if (mode is CacheBasedMaintenanceMode &&
@@ -3205,7 +3229,9 @@ Future<T?> _withApp<T>(
       }
     });
   } finally {
-    await app.shutdown();
+    if (owned) {
+      await app.shutdown();
+    }
   }
 }
 
