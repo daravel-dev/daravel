@@ -60,6 +60,9 @@ final class Session implements SessionStore {
   String _format;
   final Map<String, Object?> _attributes = <String, Object?>{};
   bool _started = false;
+  bool _readOnly = false;
+  bool _warned = false;
+  void Function(String change)? _onWrite;
 
   /// The session id (the cookie value).
   @override
@@ -67,6 +70,30 @@ final class Session implements SessionStore {
 
   /// Whether [start] has run.
   bool get isStarted => _started;
+
+  /// Whether the session is read-only (`session.read`, a polling route):
+  /// it is never saved, and a change stays in this request.
+  bool get isReadOnly => _readOnly;
+
+  /// Makes the session read-only after [start]: nothing is written back,
+  /// and each change first calls [onWrite] (which may throw), then stays
+  /// in this request. [StartSessionMiddleware] makes the session of a
+  /// `session.read` route read-only.
+  void makeReadOnly({void Function(String change)? onWrite}) {
+    _readOnly = true;
+    _onWrite = onWrite;
+  }
+
+  /// Called before each change: on a read-only session, the `onWrite` of
+  /// [makeReadOnly] for the first change (each, while it throws).
+  void _writing(String change) {
+    if (!_readOnly || _warned) {
+      return;
+    }
+    // One that throws (debug mode) throws for every change.
+    _onWrite?.call(change);
+    _warned = true;
+  }
 
   /// Every attribute, including the framework's `_token`, `_flash` and
   /// `_previous` entries.
@@ -122,8 +149,12 @@ final class Session implements SessionStore {
     _started = true;
   }
 
-  /// Ages the flash data and writes the attributes back.
+  /// Ages the flash data and writes the attributes back. A read-only
+  /// session ([isReadOnly]) is not saved.
   Future<void> save({Request? request}) async {
+    if (_readOnly) {
+      return;
+    }
     ageFlashData();
     final serialized = _format == 'json'
         ? jsonEncode(_attributes)
@@ -197,7 +228,10 @@ final class Session implements SessionStore {
   void forget(String key) => _remove(key);
 
   /// Removes every value.
-  void flush() => _attributes.clear();
+  void flush() {
+    _writing('flush()');
+    _attributes.clear();
+  }
 
   // -- Flash data -----------------------------------------------------------
 
@@ -268,9 +302,11 @@ final class Session implements SessionStore {
     regenerateToken();
   }
 
-  /// A new id without a new token (Laravel's `migrate`).
+  /// A new id without a new token (Laravel's `migrate`). A read-only
+  /// session destroys nothing.
   Future<void> migrate({bool destroy = false}) async {
-    if (destroy) {
+    _writing('a new id');
+    if (destroy && !_readOnly) {
       await handler.destroy(_id);
     }
     _id = generateId();
@@ -361,6 +397,7 @@ final class Session implements SessionStore {
   }
 
   void _set(String key, Object? value) {
+    _writing("put('$key')");
     final parts = key.split('.');
     Map<Object?, Object?> node = _attributes;
     for (final part in parts.take(parts.length - 1)) {
@@ -377,6 +414,7 @@ final class Session implements SessionStore {
   }
 
   void _remove(String key) {
+    _writing("forget('$key')");
     final parts = key.split('.');
     Map<Object?, Object?> node = _attributes;
     for (final part in parts.take(parts.length - 1)) {

@@ -4,6 +4,7 @@ import 'package:daravel_lints/daravel_lints.dart' show InvalidValidationRule;
 import 'package:test/test.dart';
 
 import 'support/differential.dart';
+import 'support/frozen/frozen.dart' as frozen;
 import 'support/input_path_seed_cases.dart';
 import 'support/rule_catalog.dart';
 
@@ -27,7 +28,13 @@ import 'support/rule_catalog.dart';
 /// `DARAVEL_DIFFERENTIAL_FIRST` (the first one) and
 /// `DARAVEL_DIFFERENTIAL_SEED` run more of them, or others.
 void main() {
-  final catalog = ruleCatalog();
+  // The catalogue less the rules added after the freeze, which the frozen
+  // copy refuses as unknown (in the order the catalogue has without them,
+  // so the generated cases stay those of before).
+  final catalog = {
+    for (final MapEntry(:key, :value) in ruleCatalog().entries)
+      if (!_afterTheFreeze.contains(key)) key: value,
+  };
   final twins = frozenCatalogTwins();
   final stats = DiffStats();
   int setting(String name, int otherwise) =>
@@ -67,10 +74,13 @@ void main() {
   }
 
   test('every rule of the registry is generated, an object with its twin', () {
-    expect(catalog.keys.toSet(), {
-      ...InvalidValidationRule.knownRules,
-      ...objectOnlyRules,
-    });
+    expect(
+      catalog.keys.toSet(),
+      {
+        ...InvalidValidationRule.knownRules,
+        ...objectOnlyRules,
+      }.difference(_afterTheFreeze),
+    );
     final objects = <String>{};
     for (final MapEntry(key: name, value: entry) in catalog.entries) {
       expect(
@@ -86,6 +96,17 @@ void main() {
       }
     }
     expect(twins.keys.toSet(), objects);
+  });
+
+  test('the rules left out are the ones the frozen copy does not know', () {
+    for (final name in _afterTheFreeze) {
+      expect(InvalidValidationRule.knownRules, contains(name));
+      expect(
+        () => frozen.RuleParser.parseOne('$name:1'),
+        throwsArgumentError,
+        reason: '$name is in the frozen copy: drop it from _afterTheFreeze',
+      );
+    }
   });
 
   group('plainKeys renames only the keys the frozen copy reads otherwise', () {
@@ -864,3 +885,8 @@ const int _seed = 20261201;
 /// this number).
 const int _chunks = 12;
 const int _perChunk = 10000;
+
+/// Rules added to the registry after the frozen copy was taken: a leaf
+/// rule on one value, which reads its place in the input as every other
+/// rule does.
+const Set<String> _afterTheFreeze = {'max_bytes'};

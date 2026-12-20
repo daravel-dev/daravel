@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/medialibrary.md`.
 const String pageIdMedialibrary =
-    r'''<!-- source: medialibrary.md sha256:c060be71e9f1 -->
+    r'''<!-- source: medialibrary.md sha256:b621b4e50755 -->
 # Media library
 
 `daravel_medialibrary` melekatkan file ke model, seperti
@@ -107,7 +107,10 @@ gambar menjadi 422.
 fileName: ...)`, `addMediaFromBase64(data)`, dan `addMediaFromUrl(url)`
 menambahkan file dari sumber lain. `toMediaCollection(collection, disk)` menyimpan file di disk
 collection (`useDisk('s3')`), atau di `MEDIA_DISK` bila collection tidak
-memilih disk.
+memilih disk. Setiap instance aplikasi yang berjalan sebagai cluster harus
+melihat disk itu: dengan `APP_CLUSTERED=true`, atau di production bila
+tidak diset, server memperingatkan bila `MEDIA_DISK` menyimpan file-nya di
+satu mesin ([Beberapa replika](deployment.md#beberapa-replika)).
 
 Upload, path lokal, stream, dan file dari disk lain di-stream ke disk,
 tidak pernah ditampung utuh di memori: hanya 64 KiB pertamanya yang
