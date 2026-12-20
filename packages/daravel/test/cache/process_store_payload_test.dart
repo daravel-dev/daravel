@@ -15,6 +15,7 @@
 import 'dart:collection';
 import 'dart:convert';
 
+import 'package:collection/collection.dart';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
@@ -73,8 +74,6 @@ void main() {
       },
       'objects': <String, Object>{'a': 1},
       'keys': <Object?, Object?>{'a': 1},
-      'fixed': List<dynamic>.filled(1, 1),
-      'unmodifiable': List<dynamic>.unmodifiable(<dynamic>[1]),
       'constant': const <String, dynamic>{'a': 1},
       'hash': HashMap<String, dynamic>.of({'a': 1}),
     };
@@ -85,6 +84,92 @@ void main() {
       expect(back.runtimeType, value.runtimeType, reason: key);
       expect(back, value, reason: key);
     }
+  });
+
+  test(
+    'maps of Object? and lists that report List<dynamic> cross as '
+    'JSON: get<T> finds them, as is-checks read Object? as dynamic',
+    () async {
+      final store = ProcessStore(channel);
+      final values = <String, Object>{
+        'objects': <String, Object?>{
+          'a': <Object?>[1, null],
+        },
+        // The VM reports every List<dynamic> as that: a fixed-length or
+        // unmodifiable one cannot be told apart without calling a mutator,
+        // and comes back growable.
+        'fixed': List<dynamic>.filled(1, 1),
+        'unmodifiable': List<dynamic>.unmodifiable(<dynamic>[1]),
+      };
+      await store.putMany(values);
+      for (final MapEntry(:key, :value) in values.entries) {
+        expect(channel.sent[key], isA<String>(), reason: key);
+        expect(await store.get(key), value, reason: key);
+      }
+      expect(
+        await CacheRepository(store).get<Map<String, Object?>>('objects'),
+        values['objects'],
+      );
+    },
+  );
+
+  group('a collection whose meaning JSON would lose crosses as the '
+      'object', () {
+    final equal = [
+      String.fromCharCodes('key'.codeUnits),
+      String.fromCharCodes('key'.codeUnits),
+    ];
+    final cases = <String, Object>{
+      // Two equal strings, two keys: JSON would keep one.
+      'identity': LinkedHashMap<String, dynamic>.identity()
+        ..[equal.first] = 1
+        ..[equal.last] = 2,
+      'case-insensitive': LinkedHashMap<String, dynamic>(
+        equals: (a, b) => a.toLowerCase() == b.toLowerCase(),
+        hashCode: (key) => key.toLowerCase().hashCode,
+      )..['Key'] = 1,
+      // A cast adapter over a List<int>: JSON would give a list that
+      // takes strings.
+      'cast': <int>[1].cast<dynamic>(),
+      'delegating list': DelegatingList<dynamic>(<dynamic>[1]),
+      'delegating map': DelegatingMap<String, dynamic>(<String, dynamic>{
+        'a': 1,
+      }),
+      'nested': <String, dynamic>{
+        'ok': <dynamic>[1],
+        'inner': <dynamic>[
+          <int>[1].cast<dynamic>(),
+        ],
+      },
+    };
+    for (final MapEntry(:key, :value) in cases.entries) {
+      test(key, () async {
+        expect(ProcessStore.isJsonShaped(value), isFalse);
+        final store = ProcessStore(channel);
+        await store.put(key, value);
+        expect(channel.sent[key], same(value));
+        expect((await store.get(key)).runtimeType, value.runtimeType);
+      });
+    }
+
+    test('the identity map keeps both keys', () async {
+      final store = ProcessStore(channel);
+      await store.put('identity', cases['identity']);
+      expect((await store.get('identity'))! as Map, hasLength(2));
+    });
+  });
+
+  test('NaN and infinity are not JSON: they cross as the object', () {
+    for (final value in <Object>[
+      double.nan,
+      double.infinity,
+      <String, dynamic>{'x': double.nan},
+      <dynamic>[double.negativeInfinity],
+    ]) {
+      expect(ProcessStore.isJsonShaped(value), isFalse, reason: '$value');
+      expect(ProcessStore.encodeWire(value), same(value), reason: '$value');
+    }
+    expect(ProcessStore.isJsonShaped(<dynamic>[1.5, -0.0]), isTrue);
   });
 
   test('numbers, booleans and null cross as they are', () async {

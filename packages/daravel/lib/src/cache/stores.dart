@@ -465,8 +465,8 @@ final class LockMessage implements ExpiringCoordinatorMessage {
 /// path too and came back as `Map<String, dynamic>`, which `get<T>` and
 /// `remember<T>` silently missed. Correctness over the gain: such a value
 /// pays the copy on every read from another isolate, and a JSON-shaped
-/// one pays, on every write, the walk that tells them apart (1.6 ms per
-/// MB against 12 ms to encode it, Dart 3.14 AOT, measured). The near cache keeps the wire string and
+/// one pays, on every write, the walk that tells them apart (7 ms per MB
+/// against 16 ms to encode it, Dart 3.14 AOT, measured). The near cache keeps the wire string and
 /// decodes it per read, so every caller gets a fresh JSON-shaped object;
 /// an object is kept as it is, as the memory store keeps it.
 final class ProcessStore
@@ -550,6 +550,76 @@ final class ProcessStore
     _l1[key] = (wire, _l1Clock.elapsedMicroseconds + ttl.inMicroseconds);
   }
 
+  /// Per key, while calls on it wait for the coordinator in this isolate
+  /// (only with a near cache): how many wait, and how many writes started.
+  /// An answer is kept in the near cache only when no write of the key
+  /// started after its call did: the coordinator answers in order, so a
+  /// put answered before a touch, a forget or another write that started
+  /// later would otherwise put back what they changed.
+  final Map<String, (int, int)> _calls = <String, (int, int)>{};
+
+  /// Starts a call on [key], a write when [write]; returns the
+  /// generation to give [_settle]. Without a near cache, 0 and nothing
+  /// kept.
+  int _start(String key, {required bool write}) {
+    if (l1Ttl == null) {
+      return 0;
+    }
+    final (waiting, writes) = _calls[key] ?? (0, 0);
+    final generation = write ? writes + 1 : writes;
+    _calls[key] = (waiting + 1, generation);
+    return generation;
+  }
+
+  /// Ends the call on [key] started at [generation]; whether its answer
+  /// may go to the near cache (no write of the key started since).
+  bool _settle(String key, int generation) {
+    final calls = _calls[key];
+    if (calls == null) {
+      return l1Ttl != null;
+    }
+    final (waiting, writes) = calls;
+    if (waiting <= 1) {
+      _calls.remove(key);
+    } else {
+      _calls[key] = (waiting - 1, writes);
+    }
+    return writes == generation;
+  }
+
+  /// Runs [call], a write of [key] when [write], and keeps what [keep]
+  /// makes of its answer in the near cache unless a later write of the
+  /// key started meanwhile. A write drops the near copy before it starts.
+  Future<Object?> _keyed(
+    String key,
+    Future<Object?> Function() call, {
+    required bool write,
+    void Function(Object? answer)? keep,
+  }) async {
+    if (write) {
+      _l1.remove(key);
+    }
+    final generation = _start(key, write: write);
+    Object? answer;
+    var settled = false;
+    try {
+      answer = await call();
+    } finally {
+      settled = _settle(key, generation);
+    }
+    if (settled && keep != null) {
+      keep(answer);
+    }
+    return answer;
+  }
+
+  /// This store without its near cache, on the same channel and service:
+  /// every read asks the coordinator. This store itself when it keeps no
+  /// near copy ([l1Ttl] null). See [CacheRepository.withoutNearCache].
+  ProcessStore withoutNearCache() => l1Ttl == null
+      ? this
+      : ProcessStore(channel, timeout: timeout, service: service);
+
   /// The form in which [value] crosses to the coordinator: numbers,
   /// booleans and null as they are; a JSON-shaped value ([isJsonShaped]) as
   /// a JSON string (shared between isolates, not copied); anything else as
@@ -566,58 +636,74 @@ final class ProcessStore
         try {
           return jsonEncode(value);
         } on JsonUnsupportedObjectError {
-          return value; // NaN or infinity inside.
+          return value; // Not expected: isJsonShaped took it.
         }
     }
   }
 
-  /// Whether `jsonDecode(jsonEncode(value))` builds back the same runtime
-  /// types: a string, number, boolean or null, or a tree of exactly
-  /// `Map<String, dynamic>` and growable `List<dynamic>` (what `jsonDecode`
-  /// builds) holding those. A typed collection (`Map<String, int>`,
-  /// `List<String>`), an unmodifiable or fixed-length one, or any other
-  /// object is not: JSON would turn it into another type, and `get<T>`
-  /// would miss it. So is a map of another class (a `HashMap`, a
-  /// `SplayTreeMap`, a view). A list of a class of your own that is a
-  /// growable `List<dynamic>` is taken for one and comes back a plain list.
+  /// Whether [value] crosses to the coordinator as JSON: whether
+  /// `jsonDecode(jsonEncode(value))` builds back what `is` checks, and so
+  /// `get<T>` and `remember<T>`, see as the same. That is a string, a
+  /// boolean, null, an integer or a finite double, or a tree holding only
+  /// those of maps and lists of exactly the runtime types `jsonDecode` and
+  /// the ordinary literals `<String, dynamic>{}`, `<String, Object?>{}`,
+  /// `<dynamic>[]` and `<Object?>[]` build (`Object?` and `dynamic` are one
+  /// type to `is`). An allowlist, checked without calling the collection:
+  /// anything else is not, and crosses as the object, its type and
+  /// meaning kept. So is a typed collection (`Map<String, int>`,
+  /// `List<String>`), a constant map, a `HashMap`, a map that compares
+  /// keys by identity or in its own way, a cast adapter, a `Delegating*`
+  /// wrapper or a class of your own, NaN and infinity. The VM reports
+  /// every `List<dynamic>` as that type, so a fixed-length or unmodifiable
+  /// one crosses as JSON and is read back growable.
   ///
-  /// One walk, stopping at the first value that is not; a tree nested more
-  /// than [_jsonDepth] deep (or a cycle) is not either.
+  /// One walk, stopping at the first value that is not: about 7 ms for a
+  /// 1 MB document against 16 ms to encode it (Dart 3.14 AOT, measured). A
+  /// subtree reached through several parents is walked for each, as
+  /// `jsonEncode` encodes it for each (remembering the walked ones doubled
+  /// the walk). A tree nested more than [_jsonDepth] deep (or a cycle) is
+  /// not JSON-shaped either.
   static bool isJsonShaped(Object? value) => _jsonShaped(value, 0);
 
   static const int _jsonDepth = 512;
 
+  // The runtime types of the maps and lists isJsonShaped takes, compared
+  // one by one: a set of types costs as much again.
+  static final Type _decodedMap = jsonDecode('{}').runtimeType;
+  static final Type _dynamicMap = <String, dynamic>{}.runtimeType;
+  static final Type _objectMap = <String, Object?>{}.runtimeType;
+  static final Type _decodedList = jsonDecode('[]').runtimeType;
+  static final Type _dynamicList = <dynamic>[].runtimeType;
+  static final Type _objectList = <Object?>[].runtimeType;
+
   static bool _jsonShaped(Object? value, int depth) {
     switch (value) {
-      case null || String() || num() || bool():
+      case null || String() || int() || bool():
         return true;
-      case LinkedHashMap<String, Object?>() when depth < _jsonDepth:
-        // A map typed `Map<String, V>` for a narrower V, or a constant one,
-        // refuses an empty list of `MapEntry<String, Object?>`.
-        try {
-          value.addEntries(const <MapEntry<String, Object?>>[]);
-        } on TypeError {
-          return false;
-        } on UnsupportedError {
+      case final double number:
+        return number.isFinite;
+      case Map() || List() when depth >= _jsonDepth:
+        // Too deep, or a cycle.
+        return false;
+      case final Map<Object?, Object?> map:
+        final type = map.runtimeType;
+        if (type != _decodedMap && type != _dynamicMap && type != _objectMap) {
           return false;
         }
-        for (final entry in value.values) {
+        for (final entry in map.values) {
           if (!_jsonShaped(entry, depth + 1)) {
             return false;
           }
         }
         return true;
-      case List<Object?>() when depth < _jsonDepth:
-        // A typed, fixed-length or unmodifiable list refuses an empty
-        // `List<Object?>`.
-        try {
-          value.addAll(const <Object?>[]);
-        } on TypeError {
-          return false;
-        } on UnsupportedError {
+      case final List<Object?> list:
+        final type = list.runtimeType;
+        if (type != _decodedList &&
+            type != _dynamicList &&
+            type != _objectList) {
           return false;
         }
-        for (final element in value) {
+        for (final element in list) {
           if (!_jsonShaped(element, depth + 1)) {
             return false;
           }
@@ -635,16 +721,20 @@ final class ProcessStore
 
   @override
   Future<Object?> get(String key) async {
-    if (l1Ttl != null) {
-      final cached = _l1Read(key);
-      if (cached != null) {
-        return cached;
-      }
-    }
     if (l1Ttl == null) {
       return decodeWire(await _call('get', {'key': key}));
     }
-    return decodeWire(_l1Entry(key, await _call('getWithTtl', {'key': key})));
+    final cached = _l1Read(key);
+    if (cached != null) {
+      return cached;
+    }
+    final entry = await _keyed(
+      key,
+      () => _call('getWithTtl', {'key': key}),
+      write: false,
+      keep: (entry) => _l1Entry(key, entry),
+    );
+    return decodeWire(entry is List<Object?> ? entry[0] : null);
   }
 
   /// Keeps an answer of `getWithTtl` (the value and the milliseconds it
@@ -666,11 +756,28 @@ final class ProcessStore
     if (l1Ttl == null) {
       wires = (await _call('many', {'keys': keys}))! as Map<String, Object?>;
     } else {
-      final entries =
-          (await _call('manyWithTtl', {'keys': keys}))! as Map<String, Object?>;
+      final generations = {
+        for (final key in keys) key: _start(key, write: false),
+      };
+      // Keys a write started on while the call waited: not kept.
+      final overtaken = <String>{};
+      final Map<String, Object?> entries;
+      try {
+        entries =
+            (await _call('manyWithTtl', {'keys': keys}))!
+                as Map<String, Object?>;
+      } finally {
+        generations.forEach((key, generation) {
+          if (!_settle(key, generation)) {
+            overtaken.add(key);
+          }
+        });
+      }
       wires = <String, Object?>{
         for (final MapEntry(:key, :value) in entries.entries)
-          key: _l1Entry(key, value),
+          key: overtaken.contains(key)
+              ? (value is List<Object?> ? value[0] : null)
+              : _l1Entry(key, value),
       };
     }
     return <String, Object?>{
@@ -681,38 +788,59 @@ final class ProcessStore
 
   @override
   Future<void> put(String key, Object? value, {Duration? ttl}) async {
-    _l1.remove(key);
     final wire = encodeWire(value);
-    await _call('put', {'key': key, 'value': wire, 'ttl': ttl?.inMilliseconds});
-    _l1Write(key, wire, ttl);
+    await _keyed(
+      key,
+      () =>
+          _call('put', {'key': key, 'value': wire, 'ttl': ttl?.inMilliseconds}),
+      write: true,
+      keep: (_) => _l1Write(key, wire, ttl),
+    );
   }
 
   @override
   Future<void> putMany(Map<String, Object?> values, {Duration? ttl}) async {
-    values.keys.forEach(_l1.remove);
     final wires = <String, Object?>{
       for (final MapEntry(:key, :value) in values.entries)
         key: encodeWire(value),
     };
-    await _call('putMany', {'values': wires, 'ttl': ttl?.inMilliseconds});
-    wires.forEach((key, wire) => _l1Write(key, wire, ttl));
+    values.keys.forEach(_l1.remove);
+    final generations = {
+      for (final key in values.keys) key: _start(key, write: true),
+    };
+    final kept = <String>[];
+    try {
+      await _call('putMany', {'values': wires, 'ttl': ttl?.inMilliseconds});
+    } finally {
+      generations.forEach((key, generation) {
+        if (_settle(key, generation)) {
+          kept.add(key);
+        }
+      });
+    }
+    for (final key in kept) {
+      _l1Write(key, wires[key], ttl);
+    }
   }
 
   @override
-  Future<bool> add(String key, Object? value, {Duration? ttl}) async {
-    _l1.remove(key);
-    return await _call('add', {
-      'key': key,
-      'value': encodeWire(value),
-      'ttl': ttl?.inMilliseconds,
-    }) as bool;
-  }
+  Future<bool> add(String key, Object? value, {Duration? ttl}) async =>
+      await _keyed(
+        key,
+        () => _call('add', {
+          'key': key,
+          'value': encodeWire(value),
+          'ttl': ttl?.inMilliseconds,
+        }),
+        write: true,
+      ) as bool;
 
   @override
-  Future<int> increment(String key, [int by = 1]) async {
-    _l1.remove(key);
-    return await _call('increment', {'key': key, 'by': by}) as int;
-  }
+  Future<int> increment(String key, [int by = 1]) async => await _keyed(
+    key,
+    () => _call('increment', {'key': key, 'by': by}),
+    write: true,
+  ) as int;
 
   @override
   Future<int> decrement(String key, [int by = 1]) => increment(key, -by);
@@ -721,24 +849,25 @@ final class ProcessStore
   /// write. The near copy is dropped, so it never outlives a shorter
   /// expiry.
   @override
-  Future<bool> touch(String key, Duration ttl) async {
-    _l1.remove(key);
-    return await _call('touch', {'key': key, 'ttl': ttl.inMilliseconds})
-        as bool;
-  }
+  Future<bool> touch(String key, Duration ttl) async => await _keyed(
+    key,
+    () => _call('touch', {'key': key, 'ttl': ttl.inMilliseconds}),
+    write: true,
+  ) as bool;
 
   @override
   Future<void> forever(String key, Object? value) => put(key, value);
 
   @override
-  Future<bool> forget(String key) async {
-    _l1.remove(key);
-    return await _call('forget', {'key': key}) as bool;
-  }
+  Future<bool> forget(String key) async =>
+      await _keyed(key, () => _call('forget', {'key': key}), write: true)
+          as bool;
 
   @override
   Future<void> flush() async {
     _l1.clear();
+    // What calls waiting now answer is from before the flush: not kept.
+    _calls.updateAll((_, calls) => (calls.$1, calls.$2 + 1));
     await _call('flush');
   }
 

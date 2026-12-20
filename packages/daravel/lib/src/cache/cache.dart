@@ -415,6 +415,26 @@ final class CacheRepository {
   /// The store's scope.
   StateScope get scope => store.scope;
 
+  /// This cache without the near copy a store keeps in each isolate (the
+  /// `process` store with `CACHE_PROCESS_L1_TTL`): every read asks the
+  /// store that holds the value, so a write or a forget of another isolate
+  /// is seen at once. Sessions of the `cache` driver read through it. The
+  /// repository itself when its store keeps no near copy.
+  CacheRepository withoutNearCache() {
+    final store = this.store;
+    if (store is! ProcessStore || store.l1Ttl == null) {
+      return this;
+    }
+    return CacheRepository(
+      store.withoutNearCache(),
+      prefix: prefix,
+      lockStore: lockStore,
+      lockPrefix: _lockPrefix,
+      onRefreshError: onRefreshError,
+      refreshBackoff: refreshBackoff,
+    );
+  }
+
   String _key(String key) => '$prefix$key';
 
   /// This cache with its entries tagged [names] (Laravel's `Cache::tags`):

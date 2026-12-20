@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
@@ -113,6 +114,122 @@ void main() {
     );
   });
 
+  group('ProcessStore near cache and calls that overlap', () {
+    late Coordinator coordinator;
+    late _HeldChannel channel;
+
+    setUp(() {
+      coordinator = createStandardCoordinator();
+      channel = _HeldChannel(LocalCoordinatorChannel(coordinator));
+    });
+    tearDown(() => coordinator.close());
+
+    test('a shorter touch that starts while a put waits is not undone by '
+        'the put\'s answer', () async {
+      final store = ProcessStore(channel, l1Ttl: const Duration(minutes: 5));
+      final put = store.put('k', 'v', ttl: const Duration(minutes: 10));
+      final touched = store.touch('k', const Duration(milliseconds: 50));
+      // Answered in order: the put, then the touch.
+      await channel.releaseAll();
+      await put;
+      expect(await touched, isTrue);
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      channel.hold = false;
+      expect(await store.get('k'), isNull);
+    });
+
+    test('a forget that starts while a read waits is not undone by the '
+        'read\'s answer', () async {
+      final store = ProcessStore(channel, l1Ttl: const Duration(minutes: 5));
+      channel.hold = false;
+      await ProcessStore(LocalCoordinatorChannel(coordinator)).put('k', 'v');
+      channel.hold = true;
+      final read = store.get('k');
+      final forgot = store.forget('k');
+      await channel.releaseAll();
+      expect(await read, 'v');
+      expect(await forgot, isTrue);
+      channel.hold = false;
+      expect(await store.get('k'), isNull);
+    });
+
+    test('neither does a read of many keys, nor a put of many before a '
+        'flush', () async {
+      final store = ProcessStore(channel, l1Ttl: const Duration(minutes: 5));
+      channel.hold = false;
+      await ProcessStore(LocalCoordinatorChannel(coordinator))
+          .putMany({'a': 1, 'b': 2});
+      channel.hold = true;
+      final read = store.many(['a', 'b']);
+      final forgot = store.forget('a');
+      await channel.releaseAll();
+      expect(await read, {'a': 1, 'b': 2});
+      await forgot;
+      channel
+        ..hold = false
+        ..ops.clear();
+      expect(await store.get('b'), 2);
+      expect(channel.ops, isEmpty, reason: 'b kept from the read');
+      expect(await store.get('a'), isNull);
+      channel.hold = true;
+      final put = store.putMany({'c': 3});
+      final flushed = store.flush();
+      await channel.releaseAll();
+      await put;
+      await flushed;
+      channel.hold = false;
+      expect(await store.get('c'), isNull);
+    });
+
+    test('a call that fails leaves the near cache usable', () async {
+      final store = ProcessStore(channel, l1Ttl: const Duration(minutes: 5));
+      channel.hold = false;
+      channel.failNext = true;
+      await expectLater(store.put('k', 'v'), throwsStateError);
+      await store.put('k', 'w');
+      channel.ops.clear();
+      expect(await store.get('k'), 'w');
+      expect(channel.ops, isEmpty, reason: 'read from the near cache');
+    });
+  });
+
+  group('withoutNearCache', () {
+    late Coordinator coordinator;
+
+    setUp(() => coordinator = createStandardCoordinator());
+    tearDown(() => coordinator.close());
+
+    test('reads past the near copy of this isolate', () async {
+      final near = CacheRepository(
+        ProcessStore(
+          LocalCoordinatorChannel(coordinator),
+          l1Ttl: const Duration(minutes: 5),
+        ),
+        prefix: 'p_',
+      );
+      final elsewhere = CacheRepository(
+        ProcessStore(LocalCoordinatorChannel(coordinator)),
+        prefix: 'p_',
+      );
+      await near.put('session', 'logged in');
+      await elsewhere.forget('session');
+      expect(await near.get<String>('session'), 'logged in');
+      final direct = near.withoutNearCache();
+      expect(await direct.get<String>('session'), isNull);
+      expect(direct.prefix, near.prefix);
+      expect((direct.store as ProcessStore).l1Ttl, isNull);
+    });
+
+    test('is the repository itself without a near cache', () {
+      final plain = CacheRepository(MemoryStore());
+      expect(plain.withoutNearCache(), same(plain));
+      final process = CacheRepository(
+        ProcessStore(LocalCoordinatorChannel(coordinator)),
+      );
+      expect(process.withoutNearCache(), same(process));
+    });
+  });
+
   group('CacheRateLimitStore', () {
     late CacheRateLimitStore limiter;
     const window = Duration(minutes: 1);
@@ -175,4 +292,57 @@ void main() {
     final second = await app.handle(Request.fake(path: '/api/ping'));
     expect((first.status, second.status), (200, 429));
   });
+}
+
+/// Holds every call until [releaseAll], then lets them through in the
+/// order they were made, each answered before the next is sent, as one
+/// coordinator answers the calls of an isolate.
+final class _HeldChannel implements CoordinatorChannel {
+  _HeldChannel(this._inner);
+
+  final CoordinatorChannel _inner;
+  final List<String> ops = [];
+  final List<Future<void> Function()> _held = [];
+  bool hold = true;
+  bool failNext = false;
+
+  @override
+  StateScope get scope => _inner.scope;
+
+  @override
+  bool get isRemote => true;
+
+  @override
+  Future<Object?> call(
+    String service,
+    String op,
+    Map<String, Object?> args, {
+    Duration timeout = const Duration(seconds: 1),
+  }) {
+    ops.add(op);
+    if (failNext) {
+      failNext = false;
+      return Future<Object?>.error(StateError('unsendable'));
+    }
+    if (!hold) {
+      return _inner.call(service, op, args, timeout: timeout);
+    }
+    final answer = Completer<Object?>();
+    _held.add(() async {
+      try {
+        answer.complete(await _inner.call(service, op, args, timeout: timeout));
+      } on Object catch (error, stackTrace) {
+        answer.completeError(error, stackTrace);
+      }
+      // The caller handles this answer before the next one arrives.
+      await Future<void>.delayed(Duration.zero);
+    });
+    return answer.future;
+  }
+
+  Future<void> releaseAll() async {
+    while (_held.isNotEmpty) {
+      await _held.removeAt(0)();
+    }
+  }
 }
