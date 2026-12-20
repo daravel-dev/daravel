@@ -258,10 +258,17 @@ The questions are read from stdin, as `ask`, `secret`, `confirm` and
 `choice` of a `DaravelCommand` read them ([dartisan](dartisan.md#your-own-commands)),
 and so is a command's own `stdin.readLineSync()`; stdin is a terminal for
 the command. The question asked is the prompt the command waits on: its
-last line, or the line above a prompt without words (`> `). A choice's
-options are lines of their own next to that prompt (an expected option,
-or a line with a list marker such as `[1] admin`), and its question may
-stand above them; the same words in an earlier line do not count. Reading
+last line, or the line above a prompt without words (`> `). As in
+Laravel, that line must be the whole question: `expectsQuestion('Name?',
+...)` does not match `Last Name?`. Colours, blanks at either end and what
+`ConsolePrompts` appends (a default such as ` [Ana]`, ` (yes/no) [no]`
+after a confirmation) do not count. A choice's options are lines of their
+own next to that prompt (an expected option, or a line with a list marker
+such as `[1] admin`, `a)` or `-`: digits or a single letter number an
+option), and its question may stand above them; the same words in an
+earlier line do not count. A `confirm` or `choice` that asks again after
+another answer is expected again (`expectsChoice` once for each time it
+is asked). Reading
 stdin as a stream or byte by byte fails the test: only `readLineSync()`
 gets the answers. A question that was not expected, or another one, fails
 the test where it is asked, even if the command catches the failure; an

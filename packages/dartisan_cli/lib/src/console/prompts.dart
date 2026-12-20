@@ -62,7 +62,8 @@ mixin ConsolePrompts {
   /// Asks [question] with numbered [options] and returns the option
   /// chosen, by its text or its number. An empty answer is [defaultValue]
   /// (asked again without one); the end of input is [defaultValue], or a
-  /// [StateError] without one. An answer that is not an option asks again.
+  /// [StateError] without one. An answer that is not an option asks again,
+  /// the question and its options too, as Laravel does.
   ///
   /// No [options], or a [defaultValue] that is not one of them, is an
   /// [ArgumentError].
@@ -77,13 +78,13 @@ mixin ConsolePrompts {
         'is not one of the options',
       );
     }
-    stdout.writeln(
-      defaultValue == null ? question : '$question [$defaultValue]',
-    );
-    for (var i = 0; i < options.length; i++) {
-      stdout.writeln('  [${i + 1}] ${options[i]}');
-    }
     while (true) {
+      stdout.writeln(
+        defaultValue == null ? question : '$question [$defaultValue]',
+      );
+      for (var i = 0; i < options.length; i++) {
+        stdout.writeln('  [${i + 1}] ${options[i]}');
+      }
       stdout.write('> ');
       final line = stdin.readLineSync();
       if (line == null) {

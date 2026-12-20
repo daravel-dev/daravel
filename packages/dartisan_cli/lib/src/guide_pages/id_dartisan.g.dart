@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/dartisan.md`.
 const String pageIdDartisan =
-    r'''<!-- source: dartisan.md sha256:992ecbe161f1 -->
+    r'''<!-- source: dartisan.md sha256:626d0cf3299c -->
 # dartisan
 
 `dartisan` adalah `artisan`-nya Daravel. Pasang sekali, lalu pakai di proyek
@@ -396,7 +396,8 @@ pipe), berarti nilai default: `''` untuk `ask` dan `secret` tanpa default,
 `false` untuk `confirm` kecuali `defaultValue: true`. `confirm` menerima
 `y`, `yes`, `n`, dan `no` dengan huruf besar atau kecil, dan bertanya lagi
 untuk jawaban lain; `choice` menerima sebuah opsi atau nomornya dan
-bertanya lagi untuk jawaban lain, dan tanpa default, akhir input adalah
+bertanya lagi untuk jawaban lain (pertanyaan beserta opsinya juga,
+seperti di Laravel), dan tanpa default, akhir input adalah
 error. `Command<int>` biasa mendapatkannya dengan `with ConsolePrompts`.
 Test menjawabnya dengan `expectsQuestion` dan kawan-kawannya
 ([Testing](testing.md#command-dartisan)).

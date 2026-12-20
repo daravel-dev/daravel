@@ -81,7 +81,10 @@ final class PendingCommand implements Future<CommandResult> {
   }
 
   /// Expects the command to ask [question] next, and answers [answer]
-  /// (Laravel's `expectsQuestion`).
+  /// (Laravel's `expectsQuestion`). As in Laravel, [question] is the whole
+  /// question line: colours, blanks at either end and what
+  /// `ConsolePrompts` appends (` [default]`, ` (yes/no) [no]`) do not
+  /// count. So it is for [expectsConfirmation] and [expectsChoice].
   PendingCommand expectsQuestion(String question, String answer) =>
       _expect(_Question(question, answer));
 
@@ -596,8 +599,26 @@ final class _Prompt {
 
   static final RegExp _word = RegExp(r'[\p{L}\p{N}]', unicode: true);
 
-  /// A list marker before an option: `[1]`, `(a)`, `1.`, `1)`, `-`, `*`.
-  static final RegExp _marker = RegExp(r'^(\[\w+\]|\(\w+\)|\w+[.)]|[-*•])\s+');
+  /// A list marker before an option: `[1]`, `(a)`, `1.`, `b)`, `-`, `*`.
+  /// Only digits or a single letter number an option, so a question such
+  /// as `Done. Continue?` is not one.
+  static final RegExp _marker = RegExp(
+    r'^(\[(\d+|\p{L})\]|\((\d+|\p{L})\)|(\d+|\p{L})[.)]|[-*•])\s+',
+    unicode: true,
+  );
+
+  /// What `ConsolePrompts` writes after a question: a default (`[Ana]`),
+  /// and `(yes/no)` before it for a confirmation.
+  static final RegExp _appended = RegExp(r' (\(yes/no\) )?\[[^\]]*\]$');
+
+  /// Whether [line] is [question], as a whole (Laravel compares the
+  /// question exactly): blanks around it and what `ConsolePrompts` appends
+  /// do not count.
+  static bool _isQuestion(String line, String question) {
+    final shown = line.trim();
+    final expected = question.trim();
+    return shown == expected || shown.replaceFirst(_appended, '') == expected;
+  }
 
   static String _option(String line) => line.trim().replaceFirst(_marker, '');
 
@@ -621,13 +642,14 @@ final class _Prompt {
     return top > 0 && (top < _at || !_word.hasMatch(_line)) ? top - 1 : null;
   }
 
-  /// Whether this prompt asks [question].
+  /// Whether this prompt asks [question]: its line, or the one above it,
+  /// is the question.
   bool asks(_Question question) {
-    if (_line.contains(question.question)) {
+    if (_isQuestion(_line, question.question)) {
       return true;
     }
     final above = _above(question);
-    return above != null && _lines[above].contains(question.question);
+    return above != null && _isQuestion(_lines[above], question.question);
   }
 
   /// Whether [option] of [question] is offered on a line of its own.

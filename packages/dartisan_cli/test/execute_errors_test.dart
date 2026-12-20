@@ -38,7 +38,10 @@ final class _Capture implements Stdout {
 /// same lines as the `dartisan` of daravel_test); any other error is
 /// rethrown with its stack trace.
 void main() {
-  Future<(int, String)> execute(Object error) async {
+  Future<(int, String)> execute(
+    Object error, {
+    Map<String, String>? environment,
+  }) async {
     // A buffer, nothing to close.
     // ignore: close_sinks
     final err = _Capture();
@@ -46,6 +49,7 @@ void main() {
       () => DartisanRunner(
         () => throw StateError('not booted'),
         commands: [(_) => _Throwing(error)],
+        environment: environment,
       ).execute(['throw']),
       stderr: () => err,
     );
@@ -57,6 +61,17 @@ void main() {
       1,
       'Error: Bad state: no queue\n',
     ));
+  });
+
+  test("DARAVEL_DEBUG=true of the runner's environment keeps the stack "
+      'trace', () async {
+    final (code, err) = await execute(
+      StateError('no queue'),
+      environment: {'DARAVEL_DEBUG': 'true'},
+    );
+    expect(code, 1);
+    expect(err, startsWith('Error: Bad state: no queue\n'));
+    expect(err, contains('execute_errors_test.dart'));
   });
 
   test('another error is rethrown', () async {

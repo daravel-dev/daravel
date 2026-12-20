@@ -379,7 +379,8 @@ An empty answer, or the end of input (stdin closed, as in CI or a pipe), is
 the default: `''` for `ask` and `secret` without one, `false` for `confirm`
 unless `defaultValue: true`. `confirm` takes `y`, `yes`, `n` and `no` in any
 case and asks again after anything else; `choice` takes an option or its
-number and asks again after anything else, and without a default the end
+number and asks again after anything else (the question and its options
+too, as Laravel does), and without a default the end
 of input is an error. A plain `Command<int>` gets them with `with
 ConsolePrompts`. A test answers them with `expectsQuestion` and its
 siblings ([Testing](testing.md#commands)).

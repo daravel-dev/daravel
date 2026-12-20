@@ -108,6 +108,23 @@ final class NotesCommand extends DaravelCommand {
   });
 }
 
+/// A plain command that asks with `ConsolePrompts`, as a project command
+/// that mixes them in: [body] is its run.
+final class Prompting extends Command<int> with ConsolePrompts {
+  Prompting(this.body);
+
+  final int Function(Prompting command) body;
+
+  @override
+  String get name => 'prompt';
+
+  @override
+  String get description => 'Asks with ConsolePrompts.';
+
+  @override
+  int run() => body(this);
+}
+
 Matcher failsWith(Object message) =>
     throwsA(isA<TestFailure>().having((e) => e.message, 'message', message));
 
@@ -790,6 +807,183 @@ void main() {
           ).expectsChoice('Which kind?', 'idea', ['idea', 'todo']))
           .assertSuccessful();
     });
+
+    test('a question is the whole prompt line, as in Laravel', () async {
+      Command<int> Function(Application Function()) writes(String prompt) =>
+          asking((c) {
+            stdout.write(prompt);
+            stdin.readLineSync();
+            return 0;
+          });
+      for (final (prompt, expected) in [
+        ('Last Name? ', 'Name?'),
+        ('Username? ', 'Name?'),
+        ('Your name, please? ', 'Your name'),
+        ('Which kind of note?\n  [1] idea\n  [2] todo\n> ', 'Which kind?'),
+        ('Sure about it? (yes/no) [no] ', 'Sure?'),
+      ]) {
+        await expectLater(
+          dartisan(
+            app,
+            [writes(prompt)],
+            ['ask'],
+          ).expectsQuestion(expected, 'x'),
+          failsWith(contains('was expected to ask:\n  $expected\n')),
+          reason: prompt,
+        );
+      }
+      await expectLater(
+        dartisan(
+          app,
+          [writes('Sure about it? (yes/no) [no] ')],
+          ['ask'],
+        ).expectsConfirmation('Sure?'),
+        failsWith(contains('was expected to ask:\n  Sure?\n')),
+      );
+      await expectLater(
+        dartisan(
+          app,
+          [writes('Which kind of note?\n  [1] idea\n  [2] todo\n> ')],
+          ['ask'],
+        ).expectsChoice('Which kind?', 'idea', ['idea', 'todo']),
+        failsWith(contains('was expected to ask:\n  Which kind?\n')),
+      );
+    });
+
+    test('what ConsolePrompts adds to a question does not count', () async {
+      (await dartisan(
+                app,
+                [
+                  (_) => Prompting((c) {
+                    c.ask('Your name?', defaultValue: 'Ana');
+                    c.choice('Which kind?', [
+                      'idea',
+                      'todo',
+                    ], defaultValue: 'todo');
+                    c.confirm('Sure?', defaultValue: true);
+                    return 0;
+                  }),
+                ],
+                ['prompt'],
+              )
+              .expectsQuestion('Your name?', 'Bo')
+              .expectsChoice('Which kind?', 'idea', ['idea', 'todo'])
+              .expectsConfirmation('Sure?', answer: true))
+          .assertSuccessful();
+      // A question that itself ends in brackets is compared as it is.
+      (await dartisan(
+        app,
+        [
+          (_) => Prompting((c) {
+            c.ask('Port [1-65535]');
+            return 0;
+          }),
+        ],
+        ['prompt'],
+      ).expectsQuestion('Port [1-65535]', '80')).assertSuccessful();
+    });
+
+    test('colours and \r\n line ends in a prompt do not count', () async {
+      String? name;
+      String? kind;
+      (await dartisan(
+                app,
+                [
+                  asking((c) {
+                    stdout.write('\x1B[32mYour name?\x1B[0m ');
+                    name = stdin.readLineSync();
+                    stdout.write(
+                      '\x1B[1mWhich kind?\x1B[0m\r\n'
+                      '  \x1B[33m[1]\x1B[0m idea\r\n'
+                      '  \x1B[33m[2]\x1B[0m todo\r\n> ',
+                    );
+                    kind = stdin.readLineSync();
+                    stdout.write('Sure?\r\n> ');
+                    stdin.readLineSync();
+                    return 0;
+                  }),
+                ],
+                ['ask'],
+              )
+              .expectsQuestion('Your name?', 'Ana')
+              .expectsChoice('Which kind?', 'todo', ['idea', 'todo'])
+              .expectsConfirmation('Sure?'))
+          .assertSuccessful();
+      expect(name, 'Ana');
+      expect(kind, 'todo');
+    });
+
+    test('a question with a word and a full stop in front is not an '
+        'option', () async {
+      String? answer;
+      (await dartisan(
+        app,
+        [
+          asking((c) {
+            stdout.writeln('Done. Continue?');
+            stdout.write('> ');
+            answer = stdin.readLineSync();
+            return 0;
+          }),
+        ],
+        ['ask'],
+      ).expectsQuestion('Done. Continue?', 'yes')).assertSuccessful();
+      expect(answer, 'yes');
+      // A single letter is a marker.
+      (await dartisan(
+        app,
+        [
+          asking((c) {
+            stdout.write('Which kind?\n  a) idea\n  b) todo\n> ');
+            stdin.readLineSync();
+            return 0;
+          }),
+        ],
+        ['ask'],
+      ).expectsChoice('Which kind?', 'a', ['idea', 'todo'])).assertSuccessful();
+    });
+
+    test('a confirmation asked again after another answer', () async {
+      bool? sure;
+      (await dartisan(
+                app,
+                [
+                  (_) => Prompting((c) {
+                    sure = c.confirm('Go?');
+                    return 0;
+                  }),
+                ],
+                ['prompt'],
+              )
+              .expectsQuestion('Go?', 'maybe')
+              .expectsConfirmation('Go?', answer: true))
+          .assertSuccessful()
+          .expectsOutputToContain('Please answer yes or no.');
+      expect(sure, isTrue);
+    });
+
+    test(
+      'a choice asked again after an answer that is not an option',
+      () async {
+        String? kind;
+        (await dartisan(
+                  app,
+                  [
+                    (_) => Prompting((c) {
+                      kind = c.choice('Which kind?', ['idea', 'todo']);
+                      return 0;
+                    }),
+                  ],
+                  ['prompt'],
+                )
+                .expectsChoice('Which kind?', 'note', ['idea', 'todo'])
+                .expectsChoice('Which kind?', '', ['idea', 'todo'])
+                .expectsChoice('Which kind?', '2', ['idea', 'todo']))
+            .assertSuccessful()
+            .expectsOutputToContain('"note" is not an option.');
+        expect(kind, 'todo');
+      },
+    );
 
     test('reading stdin as a stream or byte by byte fails clearly', () async {
       await expectLater(

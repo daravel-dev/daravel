@@ -210,7 +210,8 @@ void main() {
       expect(out, 'DB? [b]\n  [1] a\n  [2] b\n> ');
     });
 
-    test('asks again after an answer that is not an option', () {
+    test('asks the question again after an answer that is not an option, '
+        'as Laravel does', () {
       final (answer, out) = _ask([
         'c',
         '3',
@@ -222,10 +223,10 @@ void main() {
       expect(
         out,
         'DB?\n  [1] a\n  [2] b\n> '
-        '"c" is not an option.\n> '
-        '"3" is not an option.\n> '
-        '"0" is not an option.\n> '
-        '> ',
+        '"c" is not an option.\nDB?\n  [1] a\n  [2] b\n> '
+        '"3" is not an option.\nDB?\n  [1] a\n  [2] b\n> '
+        '"0" is not an option.\nDB?\n  [1] a\n  [2] b\n> '
+        'DB?\n  [1] a\n  [2] b\n> ',
       );
     });
 

@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/testing.md`.
-const String pageIdTesting = r'''<!-- source: testing.md sha256:37856bf4d27b -->
+const String pageIdTesting = r'''<!-- source: testing.md sha256:583abe32d485 -->
 # Testing
 
 `package:daravel_test` menjalankan aplikasi Anda tanpa membuka socket:
@@ -274,10 +274,17 @@ Pertanyaan dibaca dari stdin, seperti `ask`, `secret`, `confirm`, dan
 `stdin.readLineSync()` milik command sendiri; bagi command, stdin adalah
 sebuah terminal. Pertanyaan yang diajukan adalah prompt yang sedang
 ditunggu command: baris terakhirnya, atau baris di atas prompt tanpa kata
-(`> `). Opsi sebuah choice adalah baris tersendiri di dekat prompt itu
+(`> `). Seperti di Laravel, baris itu harus berisi pertanyaan secara utuh:
+`expectsQuestion('Name?', ...)` tidak cocok dengan `Last Name?`. Warna,
+spasi di kedua ujung, dan apa yang ditambahkan `ConsolePrompts` (default
+seperti ` [Ana]`, ` (yes/no) [no]` setelah sebuah konfirmasi) tidak
+dihitung. Opsi sebuah choice adalah baris tersendiri di dekat prompt itu
 (opsi yang diharapkan, atau baris dengan penanda daftar seperti
-`[1] admin`), dan pertanyaannya boleh berada di atasnya; kata yang sama di
-baris sebelumnya tidak dihitung. Membaca stdin sebagai stream atau per
+`[1] admin`, `a)`, atau `-`: hanya angka atau satu huruf yang menomori
+opsi), dan pertanyaannya boleh berada di atasnya; kata yang sama di baris
+sebelumnya tidak dihitung. `confirm` atau `choice` yang bertanya lagi
+setelah jawaban lain diharapkan lagi (`expectsChoice` sekali untuk setiap
+kali ia bertanya). Membaca stdin sebagai stream atau per
 byte menggagalkan test: hanya `readLineSync()` yang mendapat jawabannya.
 Pertanyaan yang tidak diharapkan, atau
 pertanyaan lain, menggagalkan test di tempat pertanyaan itu diajukan,

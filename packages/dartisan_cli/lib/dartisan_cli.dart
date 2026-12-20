@@ -100,8 +100,8 @@ final class DartisanRunner extends CommandRunner<int> with DartisanConsole {
   /// application [createApp] builds. [console] replaces the one detected
   /// from the terminal and the `--no-color` and `--ansi` flags (tests).
   /// [environment] replaces the process's own (`Platform.environment`) where
-  /// the runner reads [mcpRunCommandVariable] and `mcp:serve` reads
-  /// [mcpBuildLockVariable] (tests).
+  /// the runner reads [mcpRunCommandVariable] and `DARAVEL_DEBUG` and
+  /// `mcp:serve` reads [mcpBuildLockVariable] (tests).
   DartisanRunner(
     AppFactory createApp, {
     List<CommandFactory> commands = const <CommandFactory>[],
@@ -223,10 +223,10 @@ final class DartisanRunner extends CommandRunner<int> with DartisanConsole {
   final AppFactory _createApp;
   final Map<String, String>? _environment;
 
-  /// Where the runner reads [mcpRunCommandVariable] and `mcp:serve` reads
-  /// [mcpBuildLockVariable]: a read-only view of the environment given to
-  /// the constructor, else the process's own. Other settings come from the
-  /// process's environment.
+  /// Where the runner reads [mcpRunCommandVariable] and `DARAVEL_DEBUG`
+  /// ([execute]) and `mcp:serve` reads [mcpBuildLockVariable]: a read-only
+  /// view of the environment given to the constructor, else the process's
+  /// own. Other settings come from the process's environment.
   Map<String, String> get environment => switch (_environment) {
     final given? => UnmodifiableMapView(given),
     null => Platform.environment,
@@ -289,7 +289,12 @@ final class DartisanRunner extends CommandRunner<int> with DartisanConsole {
     } catch (error, stackTrace) {
       // A framework error, a StateError, an ArgumentError or a timeout
       // (`serve --processes`: a child that did not listen in time).
-      final report = commandFailureReport(error, stackTrace, args);
+      final report = commandFailureReport(
+        error,
+        stackTrace,
+        args,
+        environment: environment,
+      );
       if (report == null) {
         rethrow;
       }
