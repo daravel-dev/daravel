@@ -87,7 +87,8 @@ final class InvalidUrl extends DaravelException {
 }
 
 /// [url] without a user name, password, query or fragment, to repeat in a
-/// message: its scheme, host, port and path as `Uri` reads them. When
+/// message: its scheme, host, port and path as `Uri` reads them, with a
+/// password-shaped `user:pw@` in the path masked ([redactUrl]). When
 /// `Uri` cannot read it, or reads no host in it, nothing after its scheme
 /// is shown (`https://…`, `https:…`), as a user name or password may be
 /// where it fails. Not exported.
@@ -108,9 +109,11 @@ String shownUrl(String url) {
     return uri.path.contains('@') ? '…' : uri.path;
   }
   final host = uri.host.contains(':') ? '[${uri.host}]' : uri.host;
+  // The path through the shared redactor: a password-shaped `user:pw@`
+  // in it (`/app:pw@files/`, a nested URL) is masked like the URL's own.
   return '${uri.hasScheme ? '${uri.scheme}:' : ''}'
       '${uri.hasAuthority ? '//$host${uri.hasPort ? ':${uri.port}' : ''}' : ''}'
-      '${uri.path}';
+      '${redactUrl(uri.path)}';
 }
 
 /// Refuses [mimeType] with [MimeTypeNotAllowed] when [allowed] is not empty

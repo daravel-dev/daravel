@@ -5,6 +5,7 @@ import 'package:args/command_runner.dart';
 import 'package:daravel/daravel.dart';
 import 'package:daravel_mysql/daravel_mysql.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
+import 'package:dartisan_cli/src/address_in_use.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -555,6 +556,170 @@ void main() {
       'HASH_DRIVER': 'pbkdf2',
     });
     expect(code, 0);
+  });
+
+  group('APP_PORT held by another listener', () {
+    late Process holder;
+    late int holderPort;
+
+    // The server being replaced on a redeploy: another process, listening
+    // as `serve` does (`shared: true`). In this process the VM would refuse
+    // the second bind itself, with no errno.
+    setUp(() async {
+      final script = File(p.join(root.path, 'hold_port.dart'))
+        ..writeAsStringSync('''
+import 'dart:io';
+Future<void> main() async {
+  final socket = await ServerSocket.bind('127.0.0.1', 0, shared: true);
+  stdout.writeln(socket.port);
+  await stdin.drain<void>();
+  await socket.close();
+}
+''');
+      holder = await Process.start(Platform.resolvedExecutable, [script.path]);
+      holderPort = int.parse(
+        await holder.stdout
+            .transform(utf8.decoder)
+            .transform(const LineSplitter())
+            .first,
+      );
+    });
+    tearDown(() async {
+      await holder.stdin.close();
+      await holder.exitCode;
+    });
+
+    Map<String, String> envOn(int port) => {
+      'APP_ENV': 'production',
+      'QUEUE_CONNECTION': 'database',
+      'APP_HOST': '127.0.0.1',
+      'APP_PORT': '$port',
+    };
+
+    test('is a notice: doctor --production passes and says so', () async {
+      final output = StringBuffer();
+      final runner = CommandRunner<int>('dartisan', 'test')
+        ..addCommand(DoctorCommand(appWith(envOn(holderPort))));
+      final code = await IOOverrides.runZoned(
+        () => runner.run(['doctor', '--production']),
+        getCurrentDirectory: () => root,
+        stdout: () => _Captured(output),
+      );
+      expect(
+        output.toString(),
+        contains('Port 127.0.0.1:$holderPort is in use'),
+      );
+      expect(code, 0, reason: '$output');
+    });
+
+    test('names both causes', () async {
+      final checks = await inProject(
+        () =>
+            DoctorCommand(appWith(envOn(holderPort)))
+                .diagnose(production: true),
+      );
+      final port = checks.singleWhere(
+        (c) => c.title == 'Port 127.0.0.1:$holderPort is in use',
+      );
+      expect(port.status, CheckStatus.notice);
+      expect(
+        port.detail,
+        allOf(
+          startsWith('Expected while the server being replaced still runs'),
+          contains('otherwise another program holds it'),
+        ),
+      );
+    });
+
+    test('an address this machine does not have fails the gate', () async {
+      // TEST-NET-1 (RFC 5737): never a local address.
+      final env = {...envOn(holderPort), 'APP_HOST': '192.0.2.1'};
+      final output = StringBuffer();
+      final runner = CommandRunner<int>('dartisan', 'test')
+        ..addCommand(DoctorCommand(appWith(env)));
+      final code = await IOOverrides.runZoned(
+        () => runner.run(['doctor', '--production']),
+        getCurrentDirectory: () => root,
+        stdout: () => _Captured(output),
+      );
+      expect(code, 1, reason: '$output');
+      final checks = await inProject(
+        () => DoctorCommand(appWith(env)).diagnose(production: true),
+      );
+      final port = checks.singleWhere((c) => c.title.startsWith('Port '));
+      expect(port.status, CheckStatus.warning);
+      expect(port.title, 'Port 192.0.2.1:$holderPort cannot be bound');
+      expect(port.detail, contains('APP_HOST'));
+      expect(port.detail, isNot(contains('server being replaced')));
+    });
+
+    test('a free port is ok', () async {
+      final free = await ServerSocket.bind('127.0.0.1', 0);
+      final port = free.port;
+      await free.close();
+      final checks = await inProject(
+        () => DoctorCommand(appWith(envOn(port))).diagnose(production: true),
+      );
+      expect(
+        checks.singleWhere((c) => c.title.startsWith('Port ')),
+        isA<DoctorCheck>()
+            .having((c) => c.status, 'status', CheckStatus.ok)
+            .having((c) => c.title, 'title', 'Port 127.0.0.1:$port is free'),
+      );
+    });
+  });
+
+  group('addressInUse', () {
+    SocketException withCode(int code, [String message = 'bind failed']) =>
+        SocketException(
+          'Failed to create server socket',
+          osError: OSError(message, code),
+        );
+
+    test('the address-in-use errno of this platform', () {
+      final code = Platform.isWindows
+          ? 10048
+          : Platform.isMacOS || Platform.isIOS
+          ? 48
+          : 98;
+      expect(addressInUse(withCode(code)), isTrue);
+    });
+
+    test('another errno is not, nor the in-use errno of another platform', () {
+      // EADDRNOTAVAIL and EACCES on Linux.
+      expect(addressInUse(withCode(99)), isFalse);
+      expect(addressInUse(withCode(13)), isFalse);
+      if (Platform.isLinux) {
+        expect(addressInUse(withCode(48)), isFalse);
+        expect(addressInUse(withCode(10048)), isFalse);
+      }
+    });
+
+    test('the message when there is no errno', () {
+      expect(
+        addressInUse(const SocketException('Address already in use')),
+        isTrue,
+      );
+      expect(
+        addressInUse(
+          const SocketException(
+            'Failed',
+            osError: OSError('Address already in use'),
+          ),
+        ),
+        isTrue,
+      );
+      expect(
+        addressInUse(
+          const SocketException(
+            'Only one usage of each socket address (protocol/network '
+            'address/port) is normally permitted.',
+          ),
+        ),
+        isTrue,
+      );
+      expect(addressInUse(const SocketException('Permission denied')), isFalse);
+    });
   });
 
   Future<List<DoctorCheck>> diagnoseProduction(Map<String, String> env) =>

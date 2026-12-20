@@ -66,6 +66,7 @@ member S3Client.backoff(0) required int
 member S3Client.bodyStream method -> Stream<List<int>>
 member S3Client.bodyStream(0) required HttpClientResponse
 member S3Client.bodyStream(1) required Uri
+member S3Client.bodyStream(method:) optional String = 'GET'
 member S3Client.bucket field final String
 member S3Client.close method -> void
 member S3Client.completeMultipartUpload method -> Future<void>
@@ -107,6 +108,7 @@ member S3Client.readBody method -> Future<void>
 member S3Client.readBody(0) required HttpClientResponse
 member S3Client.readBody(1) required void Function(List<int>)
 member S3Client.readBody(2) required Uri
+member S3Client.readBody(method:) optional String = 'GET'
 member S3Client.retries field final int
 member S3Client.retryDelay field final Duration
 member S3Client.send method -> Future<({Uint8List body, HttpClientResponse response})>

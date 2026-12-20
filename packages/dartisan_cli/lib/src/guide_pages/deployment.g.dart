@@ -104,6 +104,47 @@ hooks: SQLite is downloaded (hash-verified) and placed in `bundle/lib/`.
 Copy the whole `bundle/` directory to the server and start `bin/server`.
 (`dart compile exe` cannot be used: it refuses packages with build hooks.)
 
+The bundle holds the executables and their libraries, not the files the
+server reads from disk. `--include` copies those in at the same relative
+path:
+
+```bash
+dart run bin/dartisan.dart build --with-cli \
+  --include public --include database/migrations --include redis/lua
+```
+
+Paths are checked before the compile, and again against the built bundle
+before the copy. These are refused, and a missing path fails the build:
+
+- absolute paths, drive paths such as `C:public`, and paths outside the
+  project, also through a symbolic link;
+- `bin/` and `lib/`, the bundle's own, under any name the file system
+  opens as them (`LIB` on Windows and macOS), and a link to them;
+- `.env` files, also through a symbolic link;
+- a path that holds the build output or lies in it, such as `build`.
+
+Inside an included directory `.env` files are skipped (put `.env` on the
+server) and symbolic links are not copied: the build lists them. Include
+a link's target itself, or create the link on the server, as
+`storage:link` does for `public/storage`. Named pipes, sockets and
+devices are not copied either. Each path is checked again right before its
+copy, copied aside in the bundle first and moved into place only when the
+copy succeeded: a copy that fails (a full disk, or a file found turned
+into a symbolic link or gone when its turn comes) leaves no partial copy
+and fails the build. Empty directories are kept. `dart build` empties the
+output directory first, so a deleted asset does not linger. A project
+with a `public/` directory that is not included gets a reminder.
+
+The build output directory and the directories above it (`build/` in the
+project root included) are trusted: write access to them already allows
+replacing the executable, so the checks on the bundle side (a bundle or a
+target directory that became a symbolic link) are best effort. The rest
+of the project tree is checked before the compile, again before each
+include's copy, and entry by entry; a file swapped for a link between
+its check and its copy is not caught, as `dart:io` copies by path. Only
+symbolic links are guarded against: a hard link is the file itself and
+is copied.
+
 An application on PostgreSQL or MySQL does not need the SQLite library in
 its bundle:
 
@@ -957,7 +998,17 @@ application reads `.env`, `storage/` and `public/` from the working
 directory, so `bin/server` and `bin/dartisan` must be started in the bundle
 directory (the units below set `WorkingDirectory`). With `--production` that
 warning fails the gate. Jobs waiting on the queue (`api-queue` stopped, or
-behind) are a note there: the restart that follows still runs.
+behind) are a note there: the restart that follows still runs. A port
+already in use is only a note too: on a redeploy the server being replaced
+still holds it until the restart the gate lets through, so
+`doctor --production` passes. Doctor cannot tell that server from another
+program on the port. A program that holds it alone makes the new `serve`
+fail at its bind, but only after the command above has moved `current`
+(point it back at the previous release to roll back); on Linux, one that
+binds with `SO_REUSEPORT`, as `serve` does, lets the new server start
+beside it and share its connections, with no error. Any other bind error,
+such as an `APP_HOST` this machine does not have or a port it may not bind,
+stays a warning and fails the gate.
 
 `/etc/systemd/system/api.service`:
 

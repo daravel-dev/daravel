@@ -53,7 +53,7 @@ final class S3Client {
     this.retries = 3,
     this.retryDelay = const Duration(milliseconds: 100),
     HttpClient Function()? httpClient,
-  }) : endpoint = Uri.parse(
+  }) : endpoint = _endpoint(
          endpoint ?? 'https://s3.${signer.region}.amazonaws.com',
        ),
        _httpClient = httpClient ?? HttpClient.new;
@@ -155,11 +155,15 @@ final class S3Client {
       ..connectionTimeout = const Duration(seconds: 30)
       ..idleTimeout = const Duration(seconds: 15);
     HttpClientResponse response;
+    // Whether any attempt got a request from openUrl: from then on the
+    // call may have reached S3, whatever a later attempt does.
+    var opened = false;
     for (var attempt = 0; ; attempt++) {
       HttpClientRequest? request;
       final opening = client.openUrl(method, target);
       try {
         request = await opening.timeout(timeout);
+        opened = true;
         for (final MapEntry(:key, :value) in signed.entries) {
           if (key != 'host') {
             request.headers.set(key, value, preserveHeaderCase: true);
@@ -182,15 +186,21 @@ final class S3Client {
           request.abort();
         }
         throw ConnectionException(
-          'S3 $method $target timed out after ${timeout.inSeconds}s.',
+          'S3 $method ${_shown(target)} timed out after ${_duration(timeout)}.',
           isTimeout: true,
+          method: method,
+          mayHaveBeenSent: opened,
         );
       } on SocketException catch (error) {
         if (attempt < retries) {
           await Future<void>.delayed(backoff(attempt));
           continue;
         }
-        throw ConnectionException('Could not reach $target: ${error.message}');
+        throw ConnectionException(
+          'Could not reach ${_shown(target)}: ${error.message}',
+          method: method,
+          mayHaveBeenSent: opened,
+        );
       } on HttpException catch (error) {
         // A connection closed or reset before any response: nothing was
         // processed, so the call is sent again. Other HttpExceptions (a
@@ -202,13 +212,17 @@ final class S3Client {
           await Future<void>.delayed(backoff(attempt));
           continue;
         }
-        throw ConnectionException('HTTP error for $target: ${error.message}');
+        throw ConnectionException(
+          'HTTP error for ${_shown(target)}: ${error.message}',
+          method: method,
+          mayHaveBeenSent: opened,
+        );
       }
       if (attempt < retries &&
           !accept.contains(response.statusCode) &&
           _retryable(response.statusCode)) {
         // S3 asks for exactly this on 503 SlowDown and 500 InternalError.
-        await _drain(response, target);
+        await _drain(response, target, method);
         await Future<void>.delayed(backoff(attempt));
         continue;
       }
@@ -217,8 +231,8 @@ final class S3Client {
     if (!accept.contains(response.statusCode)) {
       // Reading (or draining) the body returns the connection to the pool.
       final text = method == 'HEAD'
-          ? await _drain(response, target)
-          : await _readText(response, target);
+          ? await _drain(response, target, method)
+          : await _readText(response, target, method);
       throw S3Exception(
         'S3 $method ${key.isEmpty ? bucket : key}: '
         '${xmlValue(text, 'Message') ?? xmlValue(text, 'Code') ?? 'HTTP ${response.statusCode}'}',
@@ -250,7 +264,7 @@ final class S3Client {
       accept: accept,
     );
     final builder = BytesBuilder(copy: false);
-    await readBody(response, builder.add, uri(key, query));
+    await readBody(response, builder.add, uri(key, query), method: method);
     return (response: response, body: builder.takeBytes());
   }
 
@@ -258,42 +272,59 @@ final class S3Client {
   /// quiet for [timeout] (a half-open connection would otherwise hold the
   /// handler, and the socket, for ever) or is cut off. Cancelling a
   /// response body's subscription destroys its socket, so an error here
-  /// never returns the connection to the pool.
-  Stream<List<int>> bodyStream(HttpClientResponse response, Uri target) =>
-      response
-          .timeout(
-            timeout,
-            onTimeout: (sink) => sink.addError(
-              ConnectionException(
-                'S3 response body from $target went quiet for '
-                '${timeout.inSeconds}s.',
-                isTimeout: true,
-              ),
-            ),
-          )
-          .handleError(
-            (Object error) => throw ConnectionException(
-              'S3 response body from $target was cut off: '
-              '${(error as HttpException).message}',
-            ),
-            test: (error) => error is HttpException,
-          );
+  /// never returns the connection to the pool. The exception carries
+  /// [method], the request's, and `mayHaveBeenSent`: an answer came.
+  Stream<List<int>> bodyStream(
+    HttpClientResponse response,
+    Uri target, {
+    String method = 'GET',
+  }) => response
+      .timeout(
+        timeout,
+        onTimeout: (sink) => sink.addError(
+          ConnectionException(
+            'S3 response body from ${_shown(target)} went quiet for '
+            '${_duration(timeout)}.',
+            isTimeout: true,
+            method: method,
+            mayHaveBeenSent: true,
+          ),
+        ),
+      )
+      .handleError(
+        (Object error) => throw ConnectionException(
+          'S3 response body from ${_shown(target)} was cut off: '
+          '${(error as HttpException).message}',
+          method: method,
+          mayHaveBeenSent: true,
+        ),
+        test: (error) => error is HttpException,
+      );
 
   /// Reads [response]'s body through [onChunk] (see [bodyStream]).
   Future<void> readBody(
     HttpClientResponse response,
     void Function(List<int> chunk) onChunk,
-    Uri target,
-  ) => bodyStream(response, target).forEach(onChunk);
+    Uri target, {
+    String method = 'GET',
+  }) => bodyStream(response, target, method: method).forEach(onChunk);
 
-  Future<String> _drain(HttpClientResponse response, Uri target) async {
-    await readBody(response, (_) {}, target);
+  Future<String> _drain(
+    HttpClientResponse response,
+    Uri target,
+    String method,
+  ) async {
+    await readBody(response, (_) {}, target, method: method);
     return '';
   }
 
-  Future<String> _readText(HttpClientResponse response, Uri target) async {
+  Future<String> _readText(
+    HttpClientResponse response,
+    Uri target,
+    String method,
+  ) async {
     final builder = BytesBuilder(copy: false);
-    await readBody(response, builder.add, target);
+    await readBody(response, builder.add, target, method: method);
     return utf8.decode(builder.takeBytes(), allowMalformed: true);
   }
 
@@ -519,3 +550,24 @@ final class S3Client {
     _client = null;
   }
 }
+
+/// The endpoint URL parsed, with malformed values reported through the
+/// shared URL redactor.
+Uri _endpoint(String url) {
+  try {
+    return Uri.parse(url);
+  } on FormatException {
+    throw ConfigException('Malformed S3 endpoint: "${redactUrl(url)}".');
+  }
+}
+
+/// [target] as an error message shows it: the user-info password and the
+/// values of sensitive query parameters (`X-Amz-Security-Token`,
+/// `X-Amz-Signature`, `token`, ...) masked.
+String _shown(Uri target) => redactUrl('$target');
+
+/// [duration] for a message: milliseconds below a second, seconds
+/// otherwise.
+String _duration(Duration duration) => duration < const Duration(seconds: 1)
+    ? '${duration.inMilliseconds}ms'
+    : '${duration.inSeconds}s';
