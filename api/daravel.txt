@@ -12311,7 +12311,7 @@ member Request.queryString(0) required String
 member Request.queryString(1) optional String = ''
 member Request.refusedBodyDiscardBytes field static const int
 member Request.releaseRefusedBody method -> Future<void>
-member Request.remoteAddress field final String
+member Request.remoteAddress getter -> String
 member Request.replace method -> void
 member Request.replace(0) required Map<String, Object?>
 member Request.replaceCookies method -> void
