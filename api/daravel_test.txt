@@ -107,6 +107,7 @@ member LaravelContract.debouncedJobFirstDispatch(1) required String
 member LaravelContract.debouncedJobKey static method -> String
 member LaravelContract.debouncedJobKey(0) required String
 member LaravelContract.debouncedJobKey(1) required String
+member LaravelContract.dottedKeyErrorKey field static const String
 member LaravelContract.emptyKeyDotPath field static const String
 member LaravelContract.emptyKeyErrorKey field static const String
 member LaravelContract.invalidData field static const String
