@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel/src/http/graceful_server_socket.dart';
 import 'package:daravel/src/http/request_framing.dart';
 import 'package:test/test.dart';
 
@@ -149,10 +150,15 @@ void main() {
         server.port,
       );
       addTearDown(client.destroy);
-      final connection = RequestFramingSocket(await accepted);
+      // ignore: close_sinks (destroyed below through its wrapper)
+      final socket = await accepted;
+      final connection = RequestFramingSocket(socket);
       connection.destroy();
+      // dart:io has let go of the socket: it tells nothing any more.
+      expect(() => socket.port, throwsA(isA<SocketException>()));
       expect(connection.remoteAddress.address, '127.0.0.1');
       expect(connection.remotePort, client.port);
+      expect(connection.port, server.port);
     });
 
     test('one closed before it was accepted asks its socket', () async {
@@ -172,6 +178,60 @@ void main() {
       expect(() => connection.remotePort, throwsA(isA<SocketException>()));
     });
 
+    test('ip read after dart:io has let go of a reset connection', () async {
+      final inner = <Socket>[];
+      final listener = await GracefulServerSocket.bind(
+        InternetAddress.loopbackIPv4,
+        0,
+        wrap: (connection) {
+          inner.add(connection);
+          return RequestFramingSocket(connection);
+        },
+      );
+      final server = HttpServer.listenOn(listener);
+      addTearDown(() => server.close(force: true));
+      final clientGone = Completer<void>();
+      final seen = Completer<String>();
+      server.listen((httpRequest) async {
+        final request = Request.fromHttpRequest(httpRequest, id: 'gone');
+        await clientGone.future;
+        // The write fails on the reset connection, and dart:io drops the
+        // socket: from then on it can tell nothing.
+        try {
+          httpRequest.response.write('x' * 65536);
+          await httpRequest.response.close();
+        } on Object {
+          // Expected: the client is gone.
+        }
+        final dropped = Stopwatch()..start();
+        while (!_isDropped(inner.single)) {
+          if (dropped.elapsed > const Duration(seconds: 5)) {
+            seen.completeError(StateError('the socket was never dropped'));
+            return;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        seen.complete(request.ip);
+      });
+      final socket = await Socket.connect(
+        InternetAddress.loopbackIPv4,
+        listener.port,
+      );
+      socket.add(
+        latin1.encode('GET /gone HTTP/1.1\r\nHost: localhost\r\n\r\n'),
+      );
+      await socket.flush();
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      _reset(socket);
+      clientGone.complete();
+      expect(
+        await seen.future.timeout(const Duration(seconds: 10)),
+        '127.0.0.1',
+      );
+    }, skip: _linger);
+
+    // Before its response is written, dart:io still holds the reset
+    // socket, which can no longer tell its peer (the system closes it).
     test('a handler that reads ip once its client has gone', () async {
       final clientGone = Completer<void>();
       final seen = Completer<String>();
@@ -211,17 +271,38 @@ void main() {
       );
       await socket.flush();
       await Future<void>.delayed(const Duration(milliseconds: 200));
-      // A reset, not a FIN: a half-closed connection still tells its peer.
-      // SO_LINGER (SOL_SOCKET 1, option 13 on Linux) on, for 0 seconds.
-      socket.setRawOption(
-        RawSocketOption(1, 13, Uint8List.fromList([1, 0, 0, 0, 0, 0, 0, 0])),
-      );
-      socket.destroy();
+      _reset(socket);
       clientGone.complete();
       expect(
         await seen.future.timeout(const Duration(seconds: 10)),
         '127.0.0.1',
       );
-    });
+    }, skip: _linger);
   });
+}
+
+/// The tests that reset a connection set SO_LINGER with Linux's numbers.
+final Object _linger = Platform.isLinux
+    ? false
+    : 'resets a connection with the SO_LINGER option numbers of Linux';
+
+/// Closes [socket] with a reset, not a FIN (a half-closed connection still
+/// tells its peer): SO_LINGER (SOL_SOCKET 1, option 13 on Linux, a
+/// `struct linger` of two ints) on, for 0 seconds.
+void _reset(Socket socket) {
+  socket.setRawOption(
+    RawSocketOption(1, 13, Uint8List.fromList([1, 0, 0, 0, 0, 0, 0, 0])),
+  );
+  socket.destroy();
+}
+
+/// Whether dart:io has let go of [socket]: it can then tell nothing, not
+/// even its own port.
+bool _isDropped(Socket socket) {
+  try {
+    socket.port;
+    return false;
+  } on SocketException {
+    return true;
+  }
 }
