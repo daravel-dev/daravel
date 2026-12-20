@@ -35,12 +35,18 @@ final class SheetInfo {
 /// number, as Laravel Excel returns it; see [ExcelDate]), booleans as
 /// `bool`, text as `String`, a formula as its cached result.
 final class XlsxReader {
-  XlsxReader._(this._zip, this.sheets, this._shared);
+  XlsxReader._(this._zip, this.sheets, this._shared, this.date1904);
 
   final ZipReader _zip;
 
   /// The workbook's sheets.
   final List<SheetInfo> sheets;
+
+  /// Whether the workbook counts its dates from 1904 (`workbookPr
+  /// date1904`, an option of Excel for Mac): its date serials are then
+  /// 1,462 days lower than in the 1900 system. Pass it to
+  /// [ExcelDate.toDateTime].
+  final bool date1904;
   final List<String> _shared;
 
   /// The largest part loaded whole (workbook, relationships, shared
@@ -81,7 +87,13 @@ final class XlsxReader {
       }
     }
     final sheets = <SheetInfo>[];
+    var date1904 = false;
     await for (final event in _events(zip, 'xl/workbook.xml')) {
+      if (event is XmlStartElementEvent && _local(event.name) == 'workbookPr') {
+        // An xsd:boolean.
+        final value = _attr(event, 'date1904');
+        date1904 = value == '1' || value == 'true';
+      }
       if (event is XmlStartElementEvent && _local(event.name) == 'sheet') {
         final id = _attr(event, 'id');
         final path = id == null ? null : rels[id]?.$2;
@@ -135,7 +147,7 @@ final class XlsxReader {
         }
       }
     }
-    return XlsxReader._(zip, sheets, shared);
+    return XlsxReader._(zip, sheets, shared, date1904);
   }
 
   /// The rows of [sheet], in order, with their row numbers.

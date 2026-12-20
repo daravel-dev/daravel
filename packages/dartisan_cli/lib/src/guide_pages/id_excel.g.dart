@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/excel.md`.
-const String pageIdExcel = r'''<!-- source: excel.md sha256:d9177ab7a00c -->
+const String pageIdExcel = r'''<!-- source: excel.md sha256:12b907815ebf -->
 # Excel dan CSV
 
 `daravel_excel` mengekspor dan mengimpor spreadsheet dengan concern dari
@@ -232,7 +232,11 @@ dilewati dan baris lainnya tetap disimpan.
 
 Sel terbaca sebagai `int`, `double`, `bool`, atau `String`. Sel tanggal
 berupa nomor seri Excel, seperti yang dikembalikan Laravel Excel:
-`ExcelDate.toDateTime` mengubah nomor itu menjadi `DateTime`. Sel formula
+`ExcelDate.toDateTime` mengubah nomor itu menjadi `DateTime`. Workbook
+yang disimpan dengan sistem tanggal 1904 (opsi Excel untuk Mac) menyimpan
+nomor seri 1.462 hari lebih rendah: `XlsxReader.date1904` dan
+`XlsReader.date1904` menandainya, dan `ExcelDate.toDateTime(value,
+date1904: true)` membacanya. Sel formula
 memberi nilai yang dihitung Excel saat file disimpan. Di CSV, `true` dan `false`
 (huruf besar atau kecil) menjadi boolean dan teks berbentuk angka menjadi
 angka kecuali diawali nol (`0123` tetap teks), seperti cara PhpSpreadsheet
@@ -283,6 +287,12 @@ sel error sebagai teksnya (`#DIV/0!`). Worksheet tersembunyi ikut
 dibaca; chart sheet, macro sheet, format, dan style tidak. Daravel
 tidak menulis `.xls`: `Excel.download`, `Excel.store`, dan `Excel.raw`
 dengan `ExcelType.xls` melempar `UnsupportedError`.
+
+Berbeda dengan `.xlsx`, `.xls` dibaca ke memori: stream `Workbook`-nya
+utuh (paling banyak 256 MiB, `XlsReader.maxStreamBytes`), dan sel setiap
+sheet sebelum baris pertamanya. Sheet BIFF8 berisi paling banyak 65.536
+baris dengan 256 kolom, dan sel setelah kolom 256 menjadi
+`XlsFormatException`.
 
 Laravel Excel membaca `.xls` dengan reader `Xls` dari PhpSpreadsheet,
 termasuk file Excel 5.0/95; Daravel membacanya mulai Excel 97.
@@ -379,7 +389,8 @@ AOT, Windows 11, Dart 3.13.4):
 Angka memori adalah puncak seluruh proses, termasuk runtime; nilainya
 tidak bertambah seiring jumlah baris. Pembacaan juga men-stream sheet
 dengan cara yang sama; shared strings sebuah XLSX (teks yang disimpan Excel
-sekali per workbook) disimpan di memori selama workbook dibaca.
+sekali per workbook) disimpan di memori selama workbook dibaca. `.xls`
+tidak di-stream: lihat [Format](#format).
 
 ## File Laravel Excel
 

@@ -32,11 +32,16 @@ final class CompoundFile {
     this._root,
     this._miniCutoff,
     this._miniFatStart,
+    this._sectors,
   );
 
   final RandomAccessSource _source;
   final int _sectorSize;
   final List<int> _fat;
+
+  /// The sectors the file holds: a chain may not go past them, whatever
+  /// room the FAT has.
+  final int _sectors;
   final List<_Entry> _entries;
   final List<_Entry> _root;
   final int _miniCutoff;
@@ -127,14 +132,21 @@ final class CompoundFile {
       const [],
       fields.getUint32(56, Endian.little),
       fields.getUint32(60, Endian.little),
+      sectors,
     );
+    // Version 4 stores a stream's size in 64 bits; version 3 may leave
+    // garbage in the high half.
+    final version4 = fields.getUint16(26, Endian.little) == 4;
     final directory = await file._chain(
       fields.getUint32(48, Endian.little),
       null,
     );
     final entries = <_Entry>[
       for (var at = 0; at + 128 <= directory.length; at += 128)
-        _Entry.parse(ByteData.sublistView(directory, at, at + 128)),
+        _Entry.parse(
+          ByteData.sublistView(directory, at, at + 128),
+          version4: version4,
+        ),
     ];
     if (entries.isEmpty || entries.first.type != 5) {
       throw const XlsFormatException('The compound file has no root entry.');
@@ -161,6 +173,7 @@ final class CompoundFile {
       root,
       file._miniCutoff,
       file._miniFatStart,
+      sectors,
     );
   }
 
@@ -197,7 +210,7 @@ final class CompoundFile {
   /// read at once.
   Future<Uint8List> _chain(int start, int? size) async {
     final out = BytesBuilder(copy: false);
-    final sectors = _fat.length;
+    final sectors = _sectors < _fat.length ? _sectors : _fat.length;
     var current = start;
     var steps = 0;
     while (current != _endOfChain) {
@@ -205,7 +218,9 @@ final class CompoundFile {
         break;
       }
       if (current < 0 || current >= sectors) {
-        throw XlsFormatException('Sector $current is not in the FAT.');
+        throw XlsFormatException(
+          'Sector $current is not in the FAT or past the end of the file.',
+        );
       }
       // The run of consecutive sectors from here.
       var run = 1;
@@ -285,7 +300,7 @@ final class _Entry {
     this.size,
   );
 
-  factory _Entry.parse(ByteData data) {
+  factory _Entry.parse(ByteData data, {required bool version4}) {
     final length = data.getUint16(64, Endian.little);
     final units = <int>[
       for (var i = 0; i + 2 < length && i < 62; i += 2)
@@ -305,10 +320,15 @@ final class _Entry {
       id(76),
       data.getUint32(116, Endian.little),
       // Version 3 files may leave garbage in the high half: only the low
-      // 32 bits count (streams of version 4 are within 4 GiB here too).
-      data.getUint32(120, Endian.little),
+      // 32 bits count. A size of 2^63 or more reads as negative: as large
+      // as can be.
+      version4
+          ? _orMax(data.getUint64(120, Endian.little))
+          : data.getUint32(120, Endian.little),
     );
   }
+
+  static int _orMax(int size) => size < 0 ? 0x7FFFFFFFFFFFFFFF : size;
 
   final String name;
 

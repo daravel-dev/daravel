@@ -229,7 +229,10 @@ saved.
 
 Cells come as `int`, `double`, `bool` or `String`. A date cell is its
 Excel serial number, as Laravel Excel returns it: `ExcelDate.toDateTime`
-turns that number into a `DateTime`. A formula cell gives the
+turns that number into a `DateTime`. A workbook saved with the 1904 date
+system (an option of Excel for Mac) holds serials 1,462 days lower:
+`XlsxReader.date1904` and `XlsReader.date1904` say so, and
+`ExcelDate.toDateTime(value, date1904: true)` reads them. A formula cell gives the
 value Excel computed when the file was saved. In a CSV, `true` and
 `false` (in any case) become booleans and numeric text becomes a number
 unless it has a leading zero (`0123` stays text), as PhpSpreadsheet reads
@@ -277,6 +280,11 @@ boolean, text, a formula's saved result, and an error cell as its text
 formats and styles are not. Daravel does not write `.xls`:
 `Excel.download`, `Excel.store` and `Excel.raw` with `ExcelType.xls`
 throw an `UnsupportedError`.
+
+Unlike a `.xlsx`, a `.xls` is read into memory: its `Workbook` stream
+whole (at most 256 MiB, `XlsReader.maxStreamBytes`), and each sheet's
+cells before its first row. A BIFF8 sheet holds at most 65,536 rows of
+256 columns, and a cell past column 256 is an `XlsFormatException`.
 
 Laravel Excel reads `.xls` with PhpSpreadsheet's `Xls` reader, Excel
 5.0/95 files included; Daravel reads them from Excel 97 on. The
@@ -370,7 +378,8 @@ build, Windows 11, Dart 3.13.4):
 The memory is the process's whole peak, the runtime included; it does not
 grow with the rows. Reading streams a sheet the same way; the shared
 strings of an XLSX (text that Excel stores once per workbook) are held in
-memory while the workbook is read.
+memory while the workbook is read. A `.xls` is not streamed: see
+[Formats](#formats).
 
 ## Laravel Excel files
 

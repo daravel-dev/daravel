@@ -20,6 +20,11 @@ import 'zip.dart';
 /// A workbook saved by Excel 5.0/95 (BIFF5) or encrypted with a password
 /// throws [UnsupportedSpreadsheetFormatException]; a damaged one,
 /// [XlsFormatException].
+///
+/// Unlike [XlsxReader], it reads the `Workbook` stream into memory whole
+/// (at most [maxStreamBytes]), and a sheet's cells before its first row:
+/// a BIFF8 sheet holds at most 65,536 rows of 256 columns, and the file
+/// itself is rarely more than a few megabytes.
 final class XlsReader {
   XlsReader._(
     this._source,
@@ -27,6 +32,7 @@ final class XlsReader {
     this.sheets,
     this._offsets,
     this._shared,
+    this.date1904,
   );
 
   final RandomAccessSource _source;
@@ -39,6 +45,11 @@ final class XlsReader {
   final Map<SheetInfo, int> _offsets;
 
   final List<String> _shared;
+
+  /// Whether the workbook counts its dates from 1904 (an option of Excel
+  /// for Mac): its date serials are then 1,462 days lower than in the
+  /// 1900 system. Pass it to `ExcelDate.toDateTime`.
+  final bool date1904;
 
   /// The largest `Workbook` stream read: a defence against a file that
   /// claims a huge one.
@@ -80,6 +91,7 @@ final class XlsReader {
     final sheets = <SheetInfo>[];
     final offsets = Map<SheetInfo, int>.identity();
     var shared = const <String>[];
+    var date1904 = false;
     var at = first.end;
     while (true) {
       final record = records.next(at);
@@ -90,7 +102,7 @@ final class XlsReader {
       }
       switch (record.type) {
         case _eof:
-          return XlsReader._(source, stream, sheets, offsets, shared);
+          return XlsReader._(source, stream, sheets, offsets, shared, date1904);
         case _filePass:
           throw UnsupportedSpreadsheetFormatException(
             passwordProtectedFormat,
@@ -113,6 +125,9 @@ final class XlsReader {
           }
         case _sst:
           shared = _sharedStrings(records, record);
+        case _dateMode:
+          _need(record, 2);
+          date1904 = records.uint16(record.start) == 1;
       }
       at = records.endWithContinues(record);
     }
@@ -140,6 +155,14 @@ final class XlsReader {
     }
     final rows = SplayTreeMap<int, List<Object?>>();
     void put(int row, int column, Object? value) {
+      // Checked before the row grows: a column of 65,535 would make a row
+      // of as many cells.
+      if (column >= _maxColumns) {
+        throw XlsFormatException(
+          'A cell is in column ${column + 1}, past the $_maxColumns columns '
+          'of a BIFF8 sheet.',
+        );
+      }
       final cells = rows.putIfAbsent(row, () => <Object?>[]);
       if (value == null) {
         return;
@@ -184,6 +207,7 @@ final class XlsReader {
       }
       switch (record.type) {
         case _row:
+          _need(record, 2);
           rows.putIfAbsent(records.uint16(start), () => <Object?>[]);
         case _number:
           _need(record, 14);
@@ -200,9 +224,18 @@ final class XlsReader {
             _rkValue(records.uint32(start + 6)),
           );
         case _mulRk:
+          // The row, the first column, six bytes per cell (a format and
+          // an RK number), the last column.
           final row = records.uint16(start);
           final first = records.uint16(start + 2);
           final count = (record.length - 6) ~/ 6;
+          if (count == 0 ||
+              (record.length - 6) % 6 != 0 ||
+              records.uint16(record.end - 2) != first + count - 1) {
+            throw const XlsFormatException(
+              'A MULRK record\'s cells do not match its columns.',
+            );
+          }
           for (var i = 0; i < count; i++) {
             put(row, first + i, _rkValue(records.uint32(start + 6 + i * 6)));
           }
@@ -308,7 +341,15 @@ final class XlsReader {
     }
     final unique = records.uint32(record.start + 4);
     final strings = _Strings(records.bytes, segments, 8);
-    return [for (var i = 0; i < unique && !strings.atEnd; i++) strings.next()];
+    final out = [
+      for (var i = 0; i < unique && !strings.atEnd; i++) strings.next(),
+    ];
+    if (out.length < unique) {
+      throw XlsFormatException(
+        'The SST record holds ${out.length} of its $unique strings.',
+      );
+    }
+    return out;
   }
 
   /// A ShortXLUnicodeString from [at] to at most [end]: a sheet's name.
@@ -371,6 +412,7 @@ final class XlsReader {
 
 const int _formula = 0x0006;
 const int _eof = 0x000A;
+const int _dateMode = 0x0022;
 const int _filePass = 0x002F;
 const int _continue = 0x003C;
 const int _boundSheet = 0x0085;
@@ -390,6 +432,9 @@ const int _table = 0x0236;
 const int _rk = 0x027E;
 const int _shrFmla = 0x04BC;
 const int _bof = 0x0809;
+
+/// The columns of a BIFF8 sheet: A to IV.
+const int _maxColumns = 256;
 
 /// The records whose first six bytes are a row, a column and a format.
 const Set<int> _cellTypes = {
@@ -532,6 +577,11 @@ final class _Strings {
         }
         _at = _segments[_segment].$1;
         end = _segments[_segment].$2;
+        if (_at >= end) {
+          throw const XlsFormatException(
+            'A string goes on in an empty CONTINUE record.',
+          );
+        }
         wide = _data[_at++] & 0x01 != 0;
       }
       final size = wide ? 2 : 1;
