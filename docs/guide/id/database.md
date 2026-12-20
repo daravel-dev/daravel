@@ -1,4 +1,4 @@
-<!-- source: database.md sha256:f0d98b3ab6c2 -->
+<!-- source: database.md sha256:204fb116d2ee -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -507,17 +507,25 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
   yang hanya dibacanya (ia me-rollback journal yang ditinggalkan proses
   yang crash, dan memindahkan write-ahead log ke file saat ditutup),
   jadi command menyalin file itu beserta file `-wal` dan `-journal`-nya
-  ke direktori sementara dan membaca salinannya. Salinan yang diambil
-  saat proses lain sedang menulis bisa tidak utuh: jalankan command lagi.
-  File yang tidak ada ditolak (kode 2), bukan dibuat. Aplikasi di-boot
+  ke direktori sementara yang hanya bisa dibaca pemiliknya, membaca
+  salinannya, dan menghapusnya di akhir, juga saat Ctrl-C atau `SIGTERM`.
+  Bandingkan dengan database yang sedang diam: bila sebuah file berubah
+  saat disalin (ukuran atau waktunya), command menyalinnya lagi, sekali,
+  dan keluar dengan kode 2 dan pesan "the database changed while it was
+  copied" bila file itu berubah lagi. Penyalinan yang gagal (disk penuh)
+  juga keluar dengan kode 2. File yang tidak ada ditolak (kode 2), bukan
+  dibuat. Aplikasi di-boot
   lebih dulu, seperti pada setiap command `dartisan`, jadi apa yang
   dilakukan provider-nya saat boot (query di koneksi default) sudah
   terjadi sebelum command mulai; janjinya mencakup apa yang dilakukan
   `schema:diff`.
 - **`--scratch`** adalah tempat migrasi dijalankan, berupa nama koneksi
   atau URL. Database itu harus tidak punya tabel: command menolak yang
-  punya tabel, yang sama dengan database yang dibandingkan, atau SQLite
-  di memori (`:memory:`, setiap koneksinya punya database sendiri).
+  punya tabel, yang sama dengan database yang dibandingkan (menurut host
+  dan nama, lalu menurut apa kata server-nya: `system_identifier`
+  PostgreSQL, `@@server_uuid` MySQL, atau `@@hostname` dan `@@port`
+  MariaDB, beserta nama database-nya, sehingga dua nama host dari satu
+  server tidak lolos), atau SQLite di memori (`:memory:`, setiap koneksinya punya database sendiri).
   Database scratch SQLite adalah file baru yang dibuat command: path yang
   sudah berisi sesuatu (file, link, file `-wal` atau `-journal`) ditolak,
   sehingga ia tidak bisa menjadi database yang dibandingkan dengan nama
@@ -539,7 +547,8 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
   keluar dengan kode 130 atau 143). Untuk SQLite, itu berupa file
   sementara. Koneksinya memakai options koneksi database yang
   dibandingkan, kecuali `init_commands`, yang `USE`-nya akan membawanya
-  kembali ke sana. Cara ini butuh hak untuk membuat database. Tanpa hak itu,
+  kembali ke sana, dan di PostgreSQL `search_path` berisi `public`,
+  tempat tabelnya berada. Cara ini butuh hak untuk membuat database. Tanpa hak itu,
   berikan database kosong lewat `--scratch`. Di PostgreSQL, sesi yang
   masih terbuka padanya diakhiri dulu, sehingga drop tidak menunggunya.
   Database sementara yang tidak bisa di-drop (user yang boleh membuat

@@ -489,16 +489,23 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
   SQLite file is not even opened: SQLite writes to a database it only
   reads (it rolls back the journal a crashed process left, and moves the
   write-ahead log into the file on close), so the command copies the file
-  with its `-wal` and `-journal` files into a temporary directory and
-  reads the copy. A copy taken while another process writes may be torn:
-  run the command again. A file that does not exist is refused (exit 2),
-  not made. The application boots first, as for every `dartisan`
+  with its `-wal` and `-journal` files into a temporary directory that
+  only its owner reads, reads the copy, and removes it at the end, also
+  on Ctrl-C or `SIGTERM`. Compare against a quiescent database: when a
+  file changes while it is copied (its size or time), the command copies
+  it again, once, and exits 2 with "the database changed while it was
+  copied" if it changes again. A copy that fails (a full disk) exits 2
+  too. A file that does not exist is refused (exit 2), not made. The application boots first, as for every `dartisan`
   command, so what its providers do at boot (a query on the default
   connection) has happened before the command starts; the promise covers
   what `schema:diff` does.
 - **`--scratch`** is where the migrations run, by connection name or URL.
   It must have no table: the command refuses one that has any, or that is
-  the database compared, or that is SQLite in memory (`:memory:`, where
+  the database compared (by host and name, and then by what the servers
+  say they are: PostgreSQL's `system_identifier`, MySQL's
+  `@@server_uuid` or MariaDB's `@@hostname` and `@@port`, with the
+  database's name, so that two host names of one server do not pass), or
+  that is SQLite in memory (`:memory:`, where
   each connection has a database of its own). A SQLite scratch database
   is a new file the command makes: a path where something exists (a
   file, a link, a `-wal` or `-journal` file) is refused, so that it
@@ -520,7 +527,8 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
   dropped at the end, also on Ctrl-C or `SIGTERM` (the command then
   exits 130 or 143). For SQLite it is a temporary file. Its connection
   has the options of the compared database's connection, except
-  `init_commands`, whose `USE` would lead it back there. That needs the
+  `init_commands`, whose `USE` would lead it back there, and on
+  PostgreSQL a `search_path` of `public`, where its tables are. That needs the
   right to create a database. Without it, pass an empty one with
   `--scratch`. On PostgreSQL the sessions still open on it are ended
   first, so the drop does not wait for them. A temporary database that

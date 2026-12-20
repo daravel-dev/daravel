@@ -312,6 +312,7 @@ ctor SchemaDiff.new(tables:) optional Set<String>?
 ctor SchemaDiff.new(target:) required DatabaseManager
 ctor SchemaDiffCommand.new generative
 ctor SchemaDiffCommand.new(0) required Application Function()
+ctor SchemaDiffCommand.new(copyFile:) optional void Function(String, String)?
 ctor SchemaDiffCommand.new(createTemporary:) optional Future<(ConnectionConfig, Future<void> Function())> Function(DatabaseManager, ConnectionConfig) = temporaryDatabase
 ctor SchemaDiffCommand.new(exitProcess:) optional void Function(int) = exit
 ctor SchemaDiffCommand.new(watchSignals:) optional Future<void> Function() Function(void Function(ProcessSignal))?
@@ -1421,6 +1422,7 @@ member SchemaDiff.run method -> Future<List<SchemaDifference>>
 member SchemaDiff.scratch field final DatabaseManager
 member SchemaDiff.tables field final Set<String>?
 member SchemaDiff.target field final DatabaseManager
+member SchemaDiffCommand.copyFile field final void Function(String, String)
 member SchemaDiffCommand.createTemporary field final Future<(ConnectionConfig, Future<void> Function())> Function(DatabaseManager, ConnectionConfig)
 member SchemaDiffCommand.description getter -> String
 member SchemaDiffCommand.exitProcess field final void Function(int)

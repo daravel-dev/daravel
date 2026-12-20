@@ -893,6 +893,106 @@ void main() {
       },
     );
 
+    test(
+      'a copy that fails exits 2 as such, and leaves no copy behind',
+      () async {
+        await onApp(createLiveUsers);
+        String? copiedTo;
+        final (code, _, err) = await run(
+          ['schema:diff'],
+          command: () => SchemaDiffCommand(
+            createApp,
+            copyFile: (from, to) {
+              copiedTo = to;
+              File(to).writeAsBytesSync(const [1, 2, 3]);
+              throw FileSystemException('No space left on device', to);
+            },
+          ),
+        );
+        expect(code, 2);
+        expect(err, contains('could not copy the database compared'));
+        expect(err, isNot(contains('could not boot')));
+        expect(Directory(p.dirname(copiedTo!)).existsSync(), isFalse);
+      },
+    );
+
+    test('a database that changes while it is copied is copied again; one '
+        'that keeps changing exits 2', () async {
+      await onApp(createLiveUsers);
+      final live = p.join(root.path, 'database.sqlite');
+      var copies = 0;
+      // The first copy sees the file change under it, the second not.
+      final (code, out, err) = await run(
+        ['schema:diff'],
+        command: () => SchemaDiffCommand(
+          createApp,
+          copyFile: (from, to) {
+            File(from).copySync(to);
+            if (copies++ == 0) {
+              File(live).setLastModifiedSync(
+                DateTime.now().add(const Duration(seconds: 5)),
+              );
+            }
+          },
+        ),
+      );
+      expect(code, 1, reason: err);
+      expect(out, contains('3 difference(s)'));
+      expect(copies, 2);
+
+      String? copiedTo;
+      var bump = 10;
+      final (busy, _, busyErr) = await run(
+        ['schema:diff'],
+        command: () => SchemaDiffCommand(
+          createApp,
+          copyFile: (from, to) {
+            copiedTo = to;
+            File(from).copySync(to);
+            File(live).setLastModifiedSync(
+              DateTime.now().add(Duration(seconds: bump++)),
+            );
+          },
+        ),
+      );
+      expect(busy, 2);
+      expect(busyErr, contains('the database changed while it was copied'));
+      expect(Directory(p.dirname(copiedTo!)).existsSync(), isFalse);
+    });
+
+    test('a signal with --scratch removes the copy of a SQLite database '
+        'compared, whose directory only its owner reads', () async {
+      await onApp(createLiveUsers);
+      appMigrations = const [...migrations, SignalledMigration()];
+      SignalledMigration.signal = ProcessSignal.sigint;
+      SignalledMigration.exited = Completer<int>();
+      String? copiedTo;
+      int? mode;
+      bool? copyGoneAtExit;
+      await run(
+        ['schema:diff', '--scratch=sqlite:${p.join(root.path, 'new.sqlite')}'],
+        command: () => SchemaDiffCommand(
+          createApp,
+          watchSignals: (onSignal) {
+            SignalledMigration.fire = onSignal;
+            return () async {};
+          },
+          copyFile: (from, to) {
+            copiedTo = to;
+            mode = FileStat.statSync(p.dirname(to)).mode & 0x1ff;
+            File(from).copySync(to);
+          },
+          exitProcess: (code) {
+            copyGoneAtExit = !Directory(p.dirname(copiedTo!)).existsSync();
+            SignalledMigration.exited.complete(code);
+          },
+        ),
+      );
+      expect(await SignalledMigration.exited.future, 130);
+      expect(copyGoneAtExit, isTrue);
+      expect(mode, 0x1c0, reason: 'rwx------');
+    });
+
     test('an in-memory SQLite scratch database is refused', () async {
       await onApp(createLiveUsers);
       final (code, _, err) = await run([
@@ -1539,6 +1639,66 @@ void main() {
         ? 'DARAVEL_TEST_MYSQL not set'
         : false,
   );
+
+  for (final (variable, label) in [
+    ('DARAVEL_TEST_PG', 'PostgreSQL'),
+    ('DARAVEL_TEST_MYSQL', 'MySQL/MariaDB'),
+  ]) {
+    final url = Platform.environment[variable];
+    test('$label: a scratch that reaches the database compared under another '
+        'name is refused, by what the server says it is', () async {
+      final config = ConnectionConfig.fromUrl(url!);
+      final admin = manager(config);
+      addTearDown(admin.closeAll);
+      // An empty database, reached twice, as two host names would.
+      final (empty, drop) = await temporaryDatabase(admin, config);
+      final scratch = manager(empty);
+      final target = manager(empty);
+      try {
+        await expectLater(
+          SchemaDiff(
+            scratch: scratch,
+            target: target,
+            migrations: migrations,
+          ).run(),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              contains('same database'),
+            ),
+          ),
+        );
+        expect(
+          await SchemaBuilder(await target.executor()).getTables(),
+          isEmpty,
+        );
+      } finally {
+        await scratch.closeAll();
+        await target.closeAll();
+        await drop();
+      }
+    }, skip: url == null || url.isEmpty ? '$variable not set' : false);
+  }
+
+  test("PostgreSQL: the temporary database's connection has its own "
+      'search_path', () async {
+    final config = ConnectionConfig.fromUrl(pgUrl!);
+    final withPath = ConnectionConfig(
+      driver: config.driver,
+      database: config.database,
+      host: config.host,
+      port: config.port,
+      username: config.username,
+      password: config.password,
+      options: {...config.options, 'search_path': 'tenant,public'},
+    );
+    final admin = manager(config);
+    addTearDown(admin.closeAll);
+    final (scratch, drop) = await temporaryDatabase(admin, withPath);
+    addTearDown(drop);
+    expect(scratch.options['search_path'], 'public');
+  }, skip: pgUrl == null || pgUrl.isEmpty ? 'DARAVEL_TEST_PG not set' : false);
 
   final mariadbUrl = Platform.environment['DARAVEL_TEST_MARIADB_URL'];
   test(
