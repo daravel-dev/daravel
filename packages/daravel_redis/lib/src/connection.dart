@@ -21,6 +21,12 @@ import 'resp.dart';
 final class RedisConnection {
   RedisConnection._(this._socket, this.config, {this.onMessage}) {
     _socket.setOption(SocketOption.tcpNoDelay, true);
+    // Once the socket has written, a reset or a failed write completes its
+    // `done` with the error, while the listener below is told of it too (or
+    // of the end of the socket that failed to write): what waited fails
+    // there. Unheard, `done` would carry the error out of the zone as an
+    // uncaught one (#893).
+    unawaited(_socket.done.then<void>((_) {}, onError: (Object _) {}));
     _decoder = RespDecoder(_onValue);
     _subscription = _socket.listen(
       (chunk) {
