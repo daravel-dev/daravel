@@ -131,6 +131,15 @@ message can name a field differently from the server's.
   numeric, or another field of the same type. Numbers compare as exact decimals.
 - **Numbers:** `decimal:2` and `decimal:0,4`, `multiple_of:5`, `min_digits:3`,
   `max_digits:5`.
+- **Bytes (Daravel):** `max_bytes:65535` (`Rules.string().maxBytes(65535)`)
+  limits a string's length once UTF-8 encoded, for a column limited in bytes:
+  a MySQL or MariaDB `TEXT` holds 65,535 bytes, and under `utf8mb4` a
+  character takes 1 to 4. `max` counts characters, so `max:65535` lets
+  through text the column refuses (*Data too long*, a `500` under strict
+  mode) and `max:16383` refuses long ASCII text it would store. Other types
+  pass: their own rules apply. The message names the limit as `:max`
+  (*must not be greater than 65535 bytes*). Laravel has no such rule; an
+  application there writes a custom one.
 - **Conditions:** `required_with_all`, `required_without_all`,
   `required_if_accepted`, `present_if`, `prohibited_if`, `prohibited_unless`,
   `prohibits`.
@@ -436,6 +445,18 @@ router.post('/avatar', (request) async {
 - Types are detected from the content (PDF, images, Office and OpenDocument
   files, archives, text), never from the file name: a text file named
   `photo.png` is not an image.
+- An OLE2 compound file, the container of the binary Office formats, is
+  typed by the streams at the root of its directory, as libmagic types
+  it: a `Workbook` or `Book` stream makes it `application/vnd.ms-excel`
+  (`xls`, so `mimes:xls` takes a legacy Excel workbook as in Laravel),
+  `WordDocument` `application/msword` (`doc`), `PowerPoint Document`
+  `application/vnd.ms-powerpoint` (`ppt`), and an `EncryptedPackage` (a
+  password-protected `.xlsx` or `.docx`) `application/encrypted`. Any
+  other OLE2 file, or one whose directory cannot be read, is
+  `application/x-ole-storage`, which no extension matches. A stream of an
+  embedded object does not count: a Word document holding a workbook is
+  `doc`. The directory is read from the file when it lies past the first
+  64 KiB, 128 sectors at most.
 - Text is told from binary as PHP's `finfo` (libmagic) tells it, from the
   first 64 KiB: UTF-8 (with a character cut at 64 KiB), UTF-16 with a byte
   order mark, and 8-bit text such as Windows-1252, in which Excel on

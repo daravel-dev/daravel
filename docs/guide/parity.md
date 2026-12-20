@@ -368,6 +368,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `->with(['posts'])` | `.with_(['posts'])` | `with` is a reserved word in Dart. |
 | `->with('posts.comments.author')` | `.with_([User.rels.posts.comments.author])` | Daravel-only, opt-in: dartisan model:sync writes a relation path getter per relation (<Model>RelationPath), checked at each step; the path is the string at run time, which stays accepted. |
 | `->with('user:id,name')` | `.with_('user:id,name')` | Keys the relation matches on are added when the selection leaves them out. |
+| `->with(['comments' => fn ($q) => $q->latest()->limit(5)])` | `.with_({'comments': (q) => q.latest().limit(5)})` | The limit and offset apply per parent, as in Laravel 11 (ROW_NUMBER() OVER (PARTITION BY ...)), also on BelongsTo and MorphTo, where Laravel applies them to the whole batch; needs window functions: PostgreSQL, MySQL 8.0.2, MariaDB 10.2, SQLite 3.25. |
 | `->withCount('posts')` | `.withCount('posts')` |  |
 | `->withSum('orders', 'total') / withAvg / withMin / withMax / withExists` | `.withSum('orders', 'total') / withAvg / withMin / withMax / withExists` |  |
 | `->whereHas('posts', fn)` | `.whereHas('posts', (q) {...})` |  |
@@ -480,6 +481,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `Cache::flexible($key, [$fresh, $stale], fn)` | `await Cache.flexible(...)` | **async** |
 | `Cache::tags(['people'])->put($key, $value, $ttl)` | `await Cache.tags(['people']).put(key, value, ttl: ttl)` | **async**; memory, process and redis stores (Laravel's layout on Redis); file and database cannot tag, as in Laravel. |
 | `Cache::lock('name', 10)->get(fn)` | `await Cache.lock('name', ...)` | On the file store the lock holds across processes sharing the directory (a lock file) and across each process's isolates (the coordinator), both taken and released together. |
+| `(none)` | `await Cache.lock('import', ttl: 15.seconds).refresh()` | **async**; Daravel-only: the owner extends its lock, checked and extended in one step in every store; false when it expired or another owner holds it. |
 | `Cache::increment($key) on a value that is not a number` | `await Cache.increment(key)` | **async**; The database store leaves the value alone and throws a StateError, where Laravel's DatabaseStore answers false (an int result cannot); the memory and file stores count it as 0, as Laravel's array and file stores do. Cache values are not interchangeable between Laravel and Daravel (each serializes its own way, so a Laravel counter is not a number here): give each its own CACHE_PREFIX. |
 | `CACHE_STORE=array / Cache::store('array')` | `CACHE_STORE=array / Cache.store('array')` | The memory store (per isolate), unless a store named array is registered. |
 | `SendEmail::dispatch($user)` | `await Queue.dispatch(SendEmail(user))` | **async** |
@@ -554,6 +556,9 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `Http::retry(3, 100, fn ($exception, $request) => ...)` | `Http.retry(3, when: (response, error) => ...)` | Every failed response is retried by default, as in Laravel; when: Http.retryOnConnectionOr5xx leaves other 4xx alone. |
 | `(none)` | `Http.retry(5, backoff: Http.exponentialBackoff(), jitter: 0.2, honorRetryAfter: true)` | Daravel-only: exponential waits, jitter and Retry-After on 429/503. |
 | `Http::fake([...]) / Http::assertSent(...)` | `Http.fake({...}).assertSent(...)` |  |
+| `Http::attach('file', fopen($path, 'r'), 'photo.jpg')->post($url, $data)` | `await Http.attach('file', File(path), filename: 'photo.jpg').post(url, form: data)` | **async**; Streamed: a File or Stream is read as the connection sends it; exact Content-Length when every length is known, else chunked. A request with a Stream part is not retried. |
+| `Http::assertSent(fn ($request) => $request->hasFile('file', $contents, $name))` | `http.assertSent((request) => request.hasFile('file', contents: contents, filename: name))` | The fake reads every part into request.parts (ClientPart). |
+| `Http::sink(storage_path('app/a.pdf'))->get($url)` | `await Http.sinkToFile(File(path)).get(url) / Http.sink(Storage.disk('s3'), path).get(url)` | **async**; Streamed through Disk.putStream or a temporary file, never held whole; only a 2xx body is written (Guzzle writes any), and the timeout and maxResponseSize (32 MiB by default) cover the download. response.bytesWritten gives the size. |
 | `php artisan down --secret / up` | `dartisan down --secret / up` | Same storage/framework/down file; bypass cookie daravel_maintenance. |
 | `APP_MAINTENANCE_DRIVER=cache, APP_MAINTENANCE_STORE=redis` | `APP_MAINTENANCE_DRIVER=cache, APP_MAINTENANCE_STORE=redis` | Laravel's payload under illuminate:foundation:down, after CACHE_PREFIX, with no expiry; servers read it at most once a second, in the background after the first read, keep the last state when the store cannot be read, and answer as down before their first read. |
 | `app()->maintenanceMode()->active()` | `await app.maintenanceMode.active()` | **async**; FileBasedMaintenanceMode or CacheBasedMaintenanceMode. |
@@ -636,6 +641,9 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `->assertJsonMissingPath('data.password')` | `.assertJsonMissingPath('data.password') / .assertJsonPathExists('data.deleted_at')` | assertJsonPath(path, null) also passes when the path is missing, as in Laravel; assertJsonPathExists requires the field, also a null one. |
 | `use RefreshDatabase;` | `refreshDatabase(() => app)` |  |
 | `$this->freezeTime() / travel(5)->minutes()` | `freezeTime() / travel(5.minutes)` |  |
+| `$this->artisan('stock:report', ['--next' => true])->assertExitCode(0)` | `(await db.dartisan(commands, ['stock:report', '--next'])).assertExitCode(0)` | **async**; In the test's application and transaction; dartisan(app, commands, args) without refreshDatabase. |
+| `->expectsQuestion($q, $a) / expectsConfirmation / expectsChoice` | `.expectsQuestion(q, a) / expectsConfirmation / expectsChoice` | Before the await, in the order the command asks. |
+| `->expectsOutput / doesntExpectOutput / expectsOutputToContain / expectsTable / assertSuccessful` | `.expectsOutput / doesntExpectOutput / expectsOutputToContain / expectsTable / assertSuccessful` | After the await; stderr has its own (expectsErrorOutput). |
 
 ## Middleware aliases
 

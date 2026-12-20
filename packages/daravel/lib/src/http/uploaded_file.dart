@@ -88,7 +88,46 @@ final class UploadedFile {
 
   /// The type detected from the content (`getMimeType`), never from the
   /// name: `application/octet-stream` when it cannot be recognised.
-  String get mimeType => _mimeType ??= detectMimeType(_header);
+  String get mimeType => _mimeType ??= _detect();
+
+  String _detect() {
+    final bytes = _bytes;
+    if (bytes != null) {
+      return detectMimeType(
+        _header,
+        readAt: (offset, length) => offset >= bytes.length
+            ? null
+            : Uint8List.sublistView(
+                bytes,
+                offset,
+                min(bytes.length, offset + length),
+              ),
+      );
+    }
+    final file = path;
+    if (file == null) {
+      return detectMimeType(_header);
+    }
+    // Opened only when the header is an OLE2 file whose directory lies past
+    // it, and closed at once.
+    RandomAccessFile? opened;
+    try {
+      return detectMimeType(
+        _header,
+        readAt: (offset, length) {
+          try {
+            final raf = opened ??= File(file).openSync();
+            raf.setPositionSync(offset);
+            return raf.readSync(length);
+          } on FileSystemException {
+            return null;
+          }
+        },
+      );
+    } finally {
+      opened?.closeSync();
+    }
+  }
 
   /// The extension that matches [mimeType] (`guessExtension`), or `null`.
   String? get extension => extensionForMimeType(mimeType);
@@ -202,7 +241,24 @@ final class UploadedFileFactory {
 
 /// Detects a MIME type from the first bytes of a file, never from its name:
 /// `package:mime` signatures plus BMP, SVG, ZIP-based documents (Office Open
-/// XML, OpenDocument) and plain text.
+/// XML, OpenDocument), OLE2 compound files and plain text.
+///
+/// An OLE2 compound file (the container of `.xls`, `.doc`, `.ppt` and of
+/// password-protected Office files) is typed by the names in its
+/// directory, as libmagic's `readcdf.c` does, the first one that says in
+/// directory order among the streams at its root (not storages, nor the
+/// streams of an embedded object): a `Workbook` or `Book` stream is
+/// `application/vnd.ms-excel`, `WordDocument` is `application/msword`,
+/// `PowerPoint Document` is `application/vnd.ms-powerpoint`, and an
+/// `EncryptedPackage` stream is `application/encrypted`. Any other, or one
+/// whose directory cannot be read, is `application/x-ole-storage`. Unlike
+/// libmagic, the summary information is not read, only the root's streams
+/// count and names are compared whole, not as substrings.
+///
+/// The directory may lie past [header]: `readAt(offset, length)` reads
+/// that many bytes from `offset` of the whole file (fewer, or null, past
+/// its end); without [readAt] only what [header] holds is read. At most
+/// 128 sectors of the directory and of the DIFAT are read.
 ///
 /// Text is decided as libmagic (PHP's `finfo`) decides it: UTF-8, UTF-16
 /// with a byte order mark, and 8-bit text such as ISO-8859-1 or
@@ -213,7 +269,10 @@ final class UploadedFileFactory {
 /// page, XML or JSON is `text/csv` when libmagic's CSV test, in the form
 /// every PHP 8.2 to 8.5 build agrees on, calls it CSV, and `text/plain`
 /// otherwise.
-String detectMimeType(List<int> header) {
+String detectMimeType(
+  List<int> header, {
+  List<int>? Function(int offset, int length)? readAt,
+}) {
   if (header.isEmpty) {
     return 'application/x-empty';
   }
@@ -221,6 +280,10 @@ String detectMimeType(List<int> header) {
       header.length >= signature.length &&
       Iterable<int>.generate(signature.length)
           .every((i) => header[i] == signature[i]);
+
+  if (startsWith(_oleSignature)) {
+    return _oleType(header, readAt);
+  }
 
   if (startsWith(const [0x42, 0x4D]) && header.length > 14) {
     return 'image/bmp';
@@ -268,6 +331,145 @@ String detectMimeType(List<int> header) {
     return 'text/csv';
   }
   return 'text/plain';
+}
+
+/// The first eight bytes of an OLE2 compound file (MS-CFB).
+const List<int> _oleSignature = [
+  0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, //
+];
+
+/// The most sectors [_oleType] reads from each chain, the directory's and
+/// the DIFAT's: a file that claims more, or a chain that loops, ends the
+/// walk with what was found.
+const int _oleMaxSectors = 128;
+
+/// The type of the OLE2 compound file starting with [header]: see
+/// [detectMimeType].
+String _oleType(
+  List<int> header,
+  List<int>? Function(int offset, int length)? readAt,
+) {
+  const unknown = 'application/x-ole-storage';
+  if (header.length < 512) {
+    return unknown;
+  }
+  final head = ByteData.sublistView(Uint8List.fromList(header.sublist(0, 512)));
+  int u32(ByteData data, int at) => data.getUint32(at, Endian.little);
+  final shift = head.getUint16(30, Endian.little);
+  if (shift != 9 && shift != 12) {
+    return unknown;
+  }
+  final size = 1 << shift;
+  final perSector = size ~/ 4;
+
+  /// [length] bytes at [offset] of the file, or null when it ends before.
+  ByteData? read(int offset, int length) {
+    List<int>? bytes;
+    if (offset + length <= header.length) {
+      bytes = header.sublist(offset, offset + length);
+    } else {
+      bytes = readAt?.call(offset, length);
+    }
+    if (bytes == null || bytes.length < length) {
+      return null;
+    }
+    return ByteData.sublistView(Uint8List.fromList(bytes));
+  }
+
+  // Regular sector ids stop below 0xFFFFFFFA (MAXREGSECT).
+  bool regular(int sector) => sector < 0xFFFFFFFA;
+  int offsetOf(int sector) => (sector + 1) * size;
+
+  // The FAT's own sectors: 109 in the header, the rest along the DIFAT.
+  final fatSectors = <int>[for (var i = 0; i < 109; i++) u32(head, 76 + i * 4)];
+  var difat = u32(head, 68);
+  for (var n = 0; regular(difat) && n < _oleMaxSectors; n++) {
+    final data = read(offsetOf(difat), size);
+    if (data == null) {
+      break;
+    }
+    for (var i = 0; i < perSector - 1; i++) {
+      fatSectors.add(u32(data, i * 4));
+    }
+    difat = u32(data, size - 4);
+  }
+
+  /// The sector after [sector] in its chain, or null.
+  int? next(int sector) {
+    final index = sector ~/ perSector;
+    if (index >= fatSectors.length || !regular(fatSectors[index])) {
+      return null;
+    }
+    final entry = read(
+      offsetOf(fatSectors[index]) + (sector % perSector) * 4,
+      4,
+    );
+    return entry == null ? null : u32(entry, 0);
+  }
+
+  // Every entry read, by its index: its type, name and red-black tree
+  // links (left sibling, right sibling, child).
+  final entries = <(int, String, int, int, int)>[];
+  final seen = <int>{};
+  var sector = u32(head, 48);
+  while (regular(sector) && seen.length < _oleMaxSectors && seen.add(sector)) {
+    final data = read(offsetOf(sector), size);
+    if (data == null) {
+      break;
+    }
+    for (var at = 0; at + 128 <= size; at += 128) {
+      final length = data.getUint16(at + 64, Endian.little);
+      entries.add((
+        data.getUint8(at + 66),
+        // 1 to 31 characters and the terminating NUL.
+        length >= 4 && length <= 64
+            ? String.fromCharCodes([
+                for (var i = 0; i < length ~/ 2 - 1; i++)
+                  data.getUint16(at + i * 2, Endian.little),
+              ])
+            : '',
+        u32(data, at + 68),
+        u32(data, at + 72),
+        u32(data, at + 76),
+      ));
+    }
+    sector = next(sector) ?? 0xFFFFFFFE;
+  }
+  // The streams at the root (a storage named so is not one, nor is a
+  // stream of an embedded object's storage), in directory order: the tree
+  // under the root's child, walked once per entry.
+  final atRoot = <int>{};
+  if (entries.isNotEmpty && entries.first.$1 == 5) {
+    final pending = [entries.first.$5];
+    while (pending.isNotEmpty) {
+      final index = pending.removeLast();
+      if (index >= entries.length || !atRoot.add(index)) {
+        continue;
+      }
+      final (_, _, left, right, _) = entries[index];
+      pending
+        ..add(left)
+        ..add(right);
+    }
+  }
+  final names = [
+    for (var i = 0; i < entries.length; i++)
+      if (atRoot.contains(i) && entries[i].$1 == 2) entries[i].$2,
+  ];
+  for (final name in names) {
+    switch (name.toLowerCase()) {
+      case 'workbook' || 'book':
+        return 'application/vnd.ms-excel';
+      case 'worddocument':
+        return 'application/msword';
+      case 'powerpoint document':
+        return 'application/vnd.ms-powerpoint';
+    }
+  }
+  if (names.contains('EncryptedPackage')) {
+    return 'application/encrypted';
+  }
+  return unknown;
 }
 
 /// Whether [text] is a whole JSON object or array, as libmagic's `is_json.c`

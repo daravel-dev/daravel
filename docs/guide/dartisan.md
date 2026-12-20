@@ -132,13 +132,32 @@ before moving to a new minor version.
 
 ## Generators
 
-`make:model [-m -f -s -c -p -r --api --all]`, `make:migration`,
+`make:model [-m -f -s -c -p -r --api --all --path]`, `make:migration`,
 `make:seeder`, `make:factory`, `make:controller [--api --resource --model]`,
 `make:request`, `make:middleware`, `make:job`, `make:policy`, `make:event`,
 `make:listener`, `make:resource`, `make:rule`, `make:mail`,
 `make:notification`, `make:observer`, `make:query-filter` (daravel_teorion),
 `make:provider`, `make:command` and `make:test`. Each one writes the file
 from a template and adds it to the matching registry in `bootstrap/`.
+
+Models can live in folders. `make:model Billing/Invoice` writes
+`lib/app/models/billing/invoice.dart`, as Laravel writes
+`app/Models/Billing/Invoice.php`, and `make:model Payment
+--path=lib/app/billing/models` writes into the models folder of a module. Every
+`models` folder under `lib/app` counts: `model:sync` syncs the models of each
+and imports a typed id from another folder relative to the file, the registry
+check of `dartisan lint` wants each model in `bootstrap/models.dart` by its
+path, and `string_column_name` reads their columns. The other generators find a
+model wherever it is (`make:policy InvoicePolicy --model=Invoice`). A job in the
+`jobs` folder of a module (`lib/app/billing/jobs`) is checked against
+`bootstrap/jobs.dart` the same way. Folder names are matched as written, case
+included (`lib/app/Models` is not a models folder), and `--path` must stay inside
+the project: a `..` that leads out is refused. A class name is one model in the
+whole project, since the registry and the barrel import every model: `make:model`
+refuses a class another models folder declares, and `model:sync` and the
+registry check report two files that declare one. A project's own stubs import
+the model with `import '{{ modelImport }}';`; a stub with `{{ modelFile }}`
+after `app/models/` also gets a clean path to a model of a module.
 
 ## AI coding agents (MCP)
 
@@ -361,3 +380,26 @@ final class SendReports extends DaravelCommand {
 
 `dartisan make:command SendReports` writes this and registers it in
 `bootstrap/commands.dart`.
+
+A command asks with `ask`, `secret`, `confirm` and `choice` (Laravel's
+`$this->ask()` and its siblings, since 1.30): the question goes to stdout
+and the answer is a line of stdin.
+
+```dart
+final name = ask('What is the name?', defaultValue: 'Ana');
+final password = secret('Password?'); // not echoed on a terminal
+final role = choice('Which role?', ['admin', 'editor'], defaultValue: 'editor');
+if (!confirm('Create $name as $role?')) {
+  return 1;
+}
+```
+
+An empty answer, or the end of input (stdin closed, as in CI or a pipe), is
+the default: `''` for `ask` and `secret` without one, `false` for `confirm`
+unless `defaultValue: true`. `confirm` takes `y`, `yes`, `n` and `no` in any
+case and asks again after anything else; `choice` takes an option or its
+number and asks again after anything else (the question and its options
+too, as Laravel does), and without a default the end
+of input is an error. A plain `Command<int>` gets them with `with
+ConsolePrompts`. A test answers them with `expectsQuestion` and its
+siblings ([Testing](testing.md#commands)).

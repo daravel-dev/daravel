@@ -535,13 +535,20 @@ final class DoctorCommand extends DaravelCommand {
         ),
       );
     }
-    // The pool of DB_POOL_SIZE=auto is the one the server sizes.
-    app.sizeForServing(vmArguments: vmOptions(dartVmOptions));
-    try {
-      await app.boot();
-    } catch (error) {
-      checks.add(DoctorCheck(CheckStatus.error, 'Application boot', '$error'));
-      return checks;
+    // An application that is already booted (a test's, see withApp) is
+    // checked as it is and left running.
+    final owned = !app.booted;
+    if (owned) {
+      // The pool of DB_POOL_SIZE=auto is the one the server sizes.
+      app.sizeForServing(vmArguments: vmOptions(dartVmOptions));
+      try {
+        await app.boot();
+      } catch (error) {
+        checks.add(
+          DoctorCheck(CheckStatus.error, 'Application boot', '$error'),
+        );
+        return checks;
+      }
     }
     try {
       await app.run(() async {
@@ -550,7 +557,9 @@ final class DoctorCommand extends DaravelCommand {
         );
       });
     } finally {
-      await app.shutdown();
+      if (owned) {
+        await app.shutdown();
+      }
     }
     return checks;
   }
@@ -870,6 +879,17 @@ final class DoctorCommand extends DaravelCommand {
       );
     }
     checks.addAll(_clusterChecks(app));
+    // What a server logs as warnings when it starts (#735); a notice here,
+    // so that `--production` does not fail on advice.
+    for (final kept in app.localDisksAcrossInstances()) {
+      checks.add(
+        DoctorCheck(
+          CheckStatus.notice,
+          '${kept.setting} keeps its files on this machine',
+          kept.advice,
+        ),
+      );
+    }
     if (production && processes != null) {
       try {
         checks.addAll(_topologyChecks(app, serve?.isolates, processes, cores));
@@ -2430,8 +2450,11 @@ regions.''';
       final dryRun = args['dry-run'] as bool;
       final emptied = resetModelRegions(
         Directory(paths.models),
-        only: args.rest.isEmpty ? null : Naming.snake(args.rest.first),
+        only: args.rest.isEmpty
+            ? null
+            : Naming.snake(Naming.baseName(args.rest.first)),
         dryRun: dryRun,
+        files: paths.modelFiles(),
       );
       for (final line in emptied) {
         stdout.writeln('${dryRun ? 'Would empty' : 'Emptied'} $line.');
@@ -2476,12 +2499,35 @@ regions.''';
   Future<int> _sync(Application app) async {
     final paths = ProjectPaths.locate(app.basePath);
     // `model:sync Attempt AttemptItem`: these models only.
-    final only = {for (final name in argResults!.rest) Naming.snake(name)};
-    final dir = Directory(paths.models);
-    if (!dir.existsSync()) {
-      stdout.writeln('No models found in lib/app/models.');
+    final only = {
+      for (final name in argResults!.rest) Naming.snake(Naming.baseName(name)),
+    };
+    // Every models folder under lib/app: lib/app/models, its subfolders,
+    // a module's lib/app/billing/models (#480).
+    final modelFiles = paths.modelFiles();
+    if (modelFiles.isEmpty) {
+      stdout.writeln('No models found in the models folders under lib/app.');
       return 0;
     }
+    // One class in two model files (two modules with an Invoice): the
+    // registry and the barrel do not compile, and a foreign key typed by
+    // that model would not say which (#480).
+    final duplicates = duplicateModelClasses(modelFiles);
+    if (duplicates.isNotEmpty) {
+      for (final MapEntry(key: className, value: files) in duplicates.entries) {
+        stderr.writeln(
+          'The model $className is declared by ${files.length} files: '
+          '${files.map((f) => p.relative(f.path, from: paths.root).replaceAll(r'\', '/')).join(', ')}. '
+          'The model registry and the models barrel import both, so the '
+          'project does not compile: rename one of them.',
+        );
+      }
+      return 1;
+    }
+    // A model file as a path from lib/app/models (`user.dart`,
+    // `../billing/models/invoice.dart`): how model files import each other.
+    String fromModels(File file) =>
+        p.relative(file.path, from: paths.models).replaceAll(r'\', '/');
     final dryRun = argResults!['dry-run'] as bool;
     final check = argResults!['check'] as bool;
     final typedIds = argResults!['typed-ids'] as bool;
@@ -2499,14 +2545,7 @@ regions.''';
             bool typed,
           })
         >[];
-    final files =
-        dir
-            .listSync()
-            .whereType<File>()
-            .where((f) => f.path.endsWith('.dart'))
-            .toList()
-          ..sort((a, b) => a.path.compareTo(b.path));
-    for (final file in files) {
+    for (final file in modelFiles) {
       final source = file.readAsStringSync();
       final model = ModelSource.parse(source);
       if (model == null) {
@@ -2541,7 +2580,7 @@ regions.''';
         table: model.table,
         primaryKey: model.primaryKey,
         idType: representation == null ? null : idTypeName(model.className),
-        file: p.basename(file.path),
+        file: fromModels(file),
       ));
     }
     // Foreign keys are typed, and their notes printed, only in a project
@@ -2577,7 +2616,7 @@ regions.''';
         try {
           foreign = foreignIdTypes(
             model,
-            p.basename(file.path),
+            fromModels(file),
             await Schema.getForeignKeys(model.table),
             byTable,
           );
@@ -2605,6 +2644,7 @@ regions.''';
           updated,
           foreign.files,
           barrel: barrel,
+          from: fromModels(file),
         );
         updated = imported.source;
         for (final added in imported.added) {
@@ -2649,7 +2689,7 @@ regions.''';
     if (unmodelled > 0) {
       stdout.writeln(
         '$unmodelled foreign key(s) reference a table without a model in '
-        'lib/app/models: left untyped.',
+        'the models folders: left untyped.',
       );
     }
     if (withPaths > 0 && !File(paths.modelsBarrel).existsSync()) {
@@ -3131,7 +3171,8 @@ final class UpCommand extends Command<int> {
 }
 
 /// Runs [body] on the maintenance driver of the application [createApp]
-/// builds in the project's root (booted, then shut down), or on the down
+/// builds in the project's root (booted, then shut down; one it returns
+/// already booted is used and left running, as `withApp` does), or on the down
 /// file of [root] without one. Returns null, after printing why to
 /// stderr, when the driver's store lives in this process's memory or
 /// [body] fails, as Laravel's `down` and `up` print `Failed to ...` and
@@ -3178,8 +3219,11 @@ Future<T?> _withApp<T>(
   String action,
   Future<T> Function(MaintenanceModeDriver mode) body,
 ) async {
+  final owned = !app.booted;
   try {
-    await app.boot();
+    if (owned) {
+      await app.boot();
+    }
     return await app.run<T?>(() async {
       final mode = app.maintenanceMode;
       if (mode is CacheBasedMaintenanceMode &&
@@ -3202,7 +3246,9 @@ Future<T?> _withApp<T>(
       }
     });
   } finally {
-    await app.shutdown();
+    if (owned) {
+      await app.shutdown();
+    }
   }
 }
 

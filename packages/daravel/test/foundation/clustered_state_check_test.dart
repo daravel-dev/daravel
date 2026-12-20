@@ -58,6 +58,7 @@ Future<_Outcome> _serve(
   Map<String, String> env, {
   int? isolates,
   int? processes,
+  bool media = false,
 }) async {
   final spy = MemoryHandler();
   Application? probe;
@@ -72,6 +73,11 @@ Future<_Outcome> _serve(
         ...env,
       })
       .withProviders([_SpyProvider(spy)])
+      .withSharedDisk(
+        'MEDIA_DISK',
+        (config) => media ? 'public' : 'none',
+        holds: 'media files',
+      )
       .withShutdown((_) async {
         if (stopBeforeSpawn) {
           stopBeforeSpawn = false;
@@ -448,6 +454,39 @@ void main() {
         expect(outcome.refused, isNull, reason: '$extra');
         expect(outcome.warnings, isEmpty, reason: '$extra');
       }
+    });
+  });
+
+  group('a disk on this machine (#735)', () {
+    test('a server of one process warns once, after the stores pass', () async {
+      final outcome = await _serve({
+        'APP_CLUSTERED': 'true',
+        ..._shared,
+      }, media: true);
+      expect(outcome.refused, isNull);
+      expect(outcome.warnings, [
+        startsWith('APP_CLUSTERED=true with MEDIA_DISK=public, a disk on '),
+      ]);
+    });
+
+    test('the parent of APP_PROCESSES warns once, and a refusal of the '
+        'stores comes first', () async {
+      final outcome = await _serve(
+        {'APP_CLUSTERED': 'true', ..._shared},
+        processes: 2,
+        media: true,
+      );
+      expect(outcome.refused, isNull);
+      expect(outcome.warnings, [
+        startsWith('APP_CLUSTERED=true with MEDIA_DISK=public, a disk on '),
+      ]);
+      final refused = await _serve(
+        {'APP_CLUSTERED': 'true', ..._unshared},
+        processes: 2,
+        media: true,
+      );
+      expect(refused.refused, isNotNull);
+      expect(refused.warnings, isEmpty);
     });
   });
 

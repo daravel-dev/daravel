@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/orm.md`.
-const String pageIdOrm = r'''<!-- source: orm.md sha256:88dd581adef5 -->
+const String pageIdOrm = r'''<!-- source: orm.md sha256:88eabf0a188d -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -292,6 +292,71 @@ Daravel menambahkannya: owner key dari `BelongsTo`, foreign key dari
 `select([...])` di query root. Kolom pivot dari `BelongsToMany` dan key
 perantara dari `HasManyThrough` tetap dipilih, dan kolom-kolomnya diberi
 nama tabel, sehingga `id` tidak pernah ambigu.
+
+### Limit per parent
+
+`limit` atau `offset` di dalam constraint eager load berlaku untuk setiap
+parent, seperti limit di Laravel 11: contoh di atas memuat lima komentar
+terbaru dari setiap post, bukan lima komentar secara total. (Laravel
+menerapkan `offset` tanpa limit ke seluruh batch; Daravel juga
+menerapkannya ke setiap parent.) Baris relasi setiap
+parent diberi nomor dengan `ROW_NUMBER() OVER (PARTITION BY ...)` setelah
+global scope model relasinya diterapkan, menurut urutan constraint, dan
+setiap parent menyimpan baris setelah offset-nya sampai limit-nya. Baris
+yang seri diurutkan menurut primary key model relasinya dengan arah urutan
+terakhir, naik bila tidak ada urutan atau urutan terakhirnya raw
+(`orderByRaw`); constraint yang dikelompokkan (`groupBy`) tidak punya
+pengurut tambahan. Nomor itu tidak pernah sampai ke model: tidak ke
+atributnya, `toJson()`, atau status dirty-nya.
+
+```dart
+// The second and third latest comments of every post.
+await Post.query().with_({
+  'comments': (q) => q.latest().offset(1).limit(2),
+}).get();
+```
+
+Ini berlaku untuk setiap relasi yang memuat banyak parent sekaligus:
+`HasMany`, `HasOne` (juga dengan `ofMany`), `BelongsToMany` beserta
+pivot-nya, `HasManyThrough`, `HasOneThrough`, `MorphMany`, `MorphOne`,
+`MorphToMany`, dan `MorphedByMany`. Daravel juga menerapkannya pada
+`BelongsTo` dan `MorphTo`, yang di Laravel limit-nya berlaku untuk seluruh
+batch: setiap parent-nya punya paling banyak satu model, jadi `offset(1)`
+membuatnya kosong. Query yang bukan eager load, seperti
+`post.relatedQuery('comments').limit(5)`, tetap memakai `LIMIT` biasa.
+
+Baris diberi nomor di atas apa yang dipilih constraint, jadi urutan menurut
+alias dari kolom yang dipilih (`selectRaw('points * 10 AS weight')`, atau
+`points * 10 weight` tanpa `AS`, atau kolom `withCount`) mengurutkan nilai
+yang diterima model, yang dihitung sekali. Nama kolom tanpa tabel dibaca
+dari tabel relasinya: urutkan menurut kolom pivot atau tabel perantara
+dengan nama lengkapnya (`role_user.created_at`). Urutan yang tidak ada di
+kolom yang dipilih (kolom yang tidak dipilih, `orderByRaw`) ikut dipilih
+dengan nama berawalan `__daravel_`, lalu dibuang dari baris. Urutan raw
+boleh menyebut alias secara tunggal (`orderByRaw('score DESC')`), seperti
+yang diizinkan PostgreSQL; urutan raw yang memakai alias di dalam ekspresi
+(`score * 2`) ditolak, karena alias itu tidak bisa dibaca di tempat
+ekspresinya dipilih. Daravel mencadangkan awalan itu: constraint dengan
+limit yang memilih nama seperti itu ditolak.
+
+Constraint `DISTINCT` dibuat distinct lebih dulu, jadi hanya bisa diurutkan
+menurut apa yang dipilihnya, menurut kolom atau alias (`role_user.created_at`
+membaca `pivot_created_at` yang dipilihnya); urutan lain, seperti ekspresi
+raw, ditolak. Baris yang seri hanya diurutkan menurut primary key bila
+constraint itu memilih key tersebut, dengan alias apa pun: tanpa key itu,
+baris seri dari satu parent tidak punya urutan tetap. Kolom yang dipakai
+relasi untuk mencocokkan barisnya (key parent, key pivot, dan key tabel
+perantara) dipilih lagi setelah global scope model relasinya dijalankan,
+walaupun scope itu mengganti kolom yang dipilih. Union atau row lock di
+constraint yang punya limit ditolak dengan `UnsupportedError`.
+
+Fitur ini butuh window function: PostgreSQL, MySQL 8.0.2, MariaDB 10.2,
+atau SQLite 3.25 ke atas. Di server yang lebih lama, eager load melempar
+`UnsupportedError` sebelum query dijalankan, alih-alih mengembalikan
+sebagian baris saja. Versi server dibaca sekali per driver database,
+jadi failover ke server yang lebih lama di belakang driver yang sama tidak
+diperiksa ulang; eager load di dalam transaksi membacanya lewat koneksi
+transaksi itu.
 
 ### Query keberadaan bersarang
 

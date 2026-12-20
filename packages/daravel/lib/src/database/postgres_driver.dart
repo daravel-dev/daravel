@@ -335,6 +335,10 @@ final class PostgresDriver
 
   pg.Pool<Object?>? _pool;
 
+  /// The pool [connect] is opening; [close] lets it go, and [connect]
+  /// closes it when it arrives.
+  pg.Pool<Object?>? _opening;
+
   /// The socket file when [host] is a path (`/cloudsql/project:region:db`),
   /// as libpq and Laravel read it: a directory gets `.s.PGSQL.<port>`
   /// appended. `null` for TCP hosts.
@@ -463,15 +467,25 @@ final class PostgresDriver
         onOpen: _configure,
       ),
     );
+    _opening = pool;
     // Fail fast on bad credentials/hosts instead of at the first query.
     try {
       await pool.execute(pg.Sql('SELECT 1'));
+      if (!identical(_opening, pool)) {
+        // close() came while it connected: package:postgres cannot end a
+        // connect under way, so the pool is closed now it has arrived.
+        throw StateError(
+          'PostgreSQL connection [$name]: Connection closed during connect().',
+        );
+      }
     } catch (_) {
       // A probe that fails after the connection opened (a query timeout on
       // an overloaded server) would leave a live backend in a pool nothing
       // references, and the manager connects again on the next query.
       await pool.close(force: true);
       rethrow;
+    } finally {
+      if (identical(_opening, pool)) _opening = null;
     }
     _pool = pool;
   }
@@ -482,6 +496,9 @@ final class PostgresDriver
 
   @override
   Future<void> close() async {
+    // A connect() under way runs on (up to connectTimeout), then closes its
+    // pool and fails with "Connection closed".
+    _opening = null;
     final pool = _pool;
     _pool = null;
     if (pool == null) {

@@ -15,7 +15,8 @@ import 'store.dart';
 ///
 /// A flush deletes every key its tags list and takes them off the lists;
 /// [flushStale] drops the expired ones from the lists.
-final class RedisTaggedCacheStore implements TaggedCacheStore {
+final class RedisTaggedCacheStore
+    implements TaggedCacheStore, LockRefreshingCacheStore {
   /// The values of [store] tagged with every one of [names].
   RedisTaggedCacheStore(this.store, this.names, {this.prefix = ''})
     : _namespace = sha1
@@ -178,6 +179,10 @@ final class RedisTaggedCacheStore implements TaggedCacheStore {
   @override
   Future<bool> acquireLock(String name, String owner, Duration ttl) =>
       store.acquireLock(name, owner, ttl);
+
+  @override
+  Future<bool> refreshLock(String name, String owner, Duration ttl) =>
+      store.refreshLock(name, owner, ttl);
 
   @override
   Future<bool> releaseLock(String name, String owner) =>

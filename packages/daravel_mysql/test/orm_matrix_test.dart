@@ -15,10 +15,14 @@ import '../../daravel/test/database/cache_counter_values_test.dart'
     show cacheCounterValueTests;
 import '../../daravel/test/database/cache_lock_insert_test.dart'
     show cacheLockInsertTests;
+import '../../daravel/test/database/cache_lock_refresh_test.dart'
+    show cacheLockRefreshTests;
 import '../../daravel/test/database/cache_store_concurrency_test.dart';
 import '../../daravel/test/database/date_queries_and_guards_test.dart';
 import '../../daravel/test/database/generated_columns_test.dart'
     show generatedColumnTests;
+import '../../daravel/test/database/orm_eager_limit_test.dart'
+    show eagerLimitTests;
 import '../../daravel/test/database/or_where_variants_test.dart'
     show orWhereVariantTests;
 import '../../daravel/test/database/orm_polymorphic_test.dart';
@@ -65,6 +69,7 @@ void main() {
       DatabaseManager(config, drivers: const {'mysql': MySqlDriver.fromConfig});
 
   group('polymorphic relations', () => polymorphicTests(open));
+  group('eager-load limit per parent (#869)', () => eagerLimitTests(open));
   group(
     'self relations and aggregates',
     () => selfRelationAndAggregateTests(open),
@@ -74,6 +79,7 @@ void main() {
   group('cache store concurrency', () => cacheStoreConcurrencyTests(open));
   group('cache counter values (LK-1)', () => cacheCounterValueTests(open));
   group('cache lock insert (LK-1)', () => cacheLockInsertTests(open));
+  group('cache lock refresh (#565)', () => cacheLockRefreshTests(open));
   group('date queries and guards', () => dateQueryAndGuardTests(open));
   group('or* where forms (#542)', () => orWhereVariantTests(open));
   group('feature flags (Pennant table)', () => featureDatabaseTests(open));

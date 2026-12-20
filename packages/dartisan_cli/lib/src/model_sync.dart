@@ -1,6 +1,7 @@
 import 'package:analyzer/dart/analysis/utilities.dart';
 import 'package:analyzer/dart/ast/ast.dart';
 import 'package:daravel/daravel.dart';
+import 'package:path/path.dart' as p;
 
 import 'generator.dart';
 import 'region_format.dart';
@@ -1294,11 +1295,18 @@ foreignIdTypes(
 /// name through. Each import added is one line in the import block, at
 /// its sorted place when the block is sorted (`dart:`, `package:`, then
 /// relative, each alphabetically), otherwise after the last import; no
-/// import is removed or moved. `added` names the files imported.
+/// import is removed or moved. `added` names the imports added.
+///
+/// The files of [idTypes], and [from], the file [source] is, are paths
+/// from `lib/app/models`: `assessment.dart`, a subfolder's
+/// `billing/invoice.dart`, a module's `../billing/models/invoice.dart`
+/// (#480). An import is relative to [from], and an import of the file
+/// from `package:` counts too.
 ({String source, List<String> added}) addModelImports(
   String source,
   Map<String, String> idTypes, {
   String? barrel,
+  String from = 'model.dart',
 }) {
   final unit = parseString(content: source, throwIfDiagnostics: false).unit;
   final imports = unit.directives.whereType<ImportDirective>().toList();
@@ -1312,14 +1320,25 @@ foreignIdTypes(
       ),
     },
   );
-  bool modelUri(String uri, String file) =>
-      uri == file ||
-      uri == './$file' ||
-      (uri.startsWith('package:') && uri.endsWith('/app/models/$file'));
+  // Every path from lib/ (`app/models/user.dart`).
+  String fromLib(String fromModels) =>
+      p.posix.normalize(p.posix.join('app/models', fromModels));
+  final directory = p.posix.dirname(fromLib(from));
+  String? imported(String uri) {
+    if (uri.startsWith('package:')) {
+      final slash = uri.indexOf('/');
+      return slash < 0 ? null : uri.substring(slash + 1);
+    }
+    return uri.contains(':')
+        ? null
+        : p.posix.normalize(p.posix.join(directory, uri));
+  }
+
+  bool modelUri(String uri, String file) => imported(uri) == fromLib(file);
   bool exported(String file) =>
       barrel != null &&
       RegExp(
-        "^export\\s+'${RegExp.escape(file)}'\\s*;",
+        "^export\\s+'${RegExp.escape(p.posix.normalize(file))}'\\s*;",
         multiLine: true,
       ).hasMatch(barrel);
   bool sees(String file, String idType) => imports.any((import) {
@@ -1332,7 +1351,7 @@ foreignIdTypes(
   });
   final missing = [
     for (final MapEntry(key: file, value: idType) in idTypes.entries)
-      if (!sees(file, idType)) file,
+      if (!sees(file, idType)) p.posix.relative(fromLib(file), from: directory),
   ]..sort();
   if (missing.isEmpty) {
     return (source: source, added: const []);
