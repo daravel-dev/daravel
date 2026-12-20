@@ -2,6 +2,7 @@ import 'dart:collection';
 import 'dart:math';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel/src/validation/input_path.dart';
 import 'package:daravel/src/validation/key_pattern.dart';
 import 'package:test/test.dart';
 
@@ -22,8 +23,8 @@ import 'package:test/test.dart';
 /// no answer there; this is the rule chosen here.
 ///
 /// What the walk finds is compared with the walk as it was, kept below as
-/// [_leavesBefore], for both of its modes (`distinct` uses the other one,
-/// where a `*` is one key).
+/// [_leavesBefore]. `distinct`, where a `*` is one key, is compared with
+/// [_leavesByKey]: a key that holds a dot is one key there (#832).
 void main() {
   // [depth] lists, one in the other, the innermost holding [leaf]. Built
   // with a loop, not recursion.
@@ -254,17 +255,17 @@ void main() {
       );
     }
 
-    // `distinct:strict` reads the walk where a `*` is one key: a value at
-    // a key that is not a leaf is a duplicate exactly when it is one of
+    // `distinct:strict` reads the leaves where a `*` is one key: a value
+    // at a key that is not a leaf is a duplicate exactly when it is one of
     // the leaves, and a leaf's own value at its own key is not one.
     void sameWithin(Map<String, Object?> data, String pattern) {
-      final before = _leavesBefore(data, pattern, crossDots: false);
+      final before = _leavesByKey(data, pattern);
       const rule = DistinctRule(strict: true);
-      bool duplicate(String attribute, Object? value) =>
+      bool duplicate(InputPath path, Object? value) =>
           rule.passes(
-            ValidationContext(
-              attribute: attribute,
-              pattern: pattern,
+            ValidationContext.at(
+              path: path,
+              rulePattern: PathPattern.parse(pattern),
               value: value,
               present: true,
               data: data,
@@ -274,7 +275,7 @@ void main() {
       final values = before.values.toSet();
       for (final value in _scalars(data)) {
         expect(
-          duplicate('#no such key#', value),
+          duplicate(InputPath.parse('#no such key#'), value),
           values.contains(value),
           reason: 'distinct $pattern, $value in $data',
         );
@@ -612,6 +613,50 @@ Map<String, Object?> _leavesBefore(
   }
 
   walk(data, null, 0);
+  return leaves;
+}
+
+/// The leaves of `Arr::dot` that `distinct` compares, as Laravel finds
+/// them in its data with placeholders: each key of the input one key, so a
+/// part of [pattern] matches a key whole, a `*` any key of one character
+/// or more (`[^.]+` against a key that holds no dot once its dots are
+/// placeholders). Keyed by the path.
+Map<InputPath, Object?> _leavesByKey(
+  Map<String, Object?> data,
+  String pattern,
+) {
+  final parts = [
+    for (final part in pattern.split('.'))
+      RegExp('^${part.split('*').map(RegExp.escape).join(r'[\s\S]+')}\$'),
+  ];
+  final leaves = <InputPath, Object?>{};
+  void walk(Object? node, List<String> path) {
+    final descend = path.length < parts.length;
+    switch (node) {
+      case Map<Object?, Object?>() when node.isNotEmpty:
+        if (descend) {
+          for (final MapEntry(:key, :value) in node.entries) {
+            walk(value, [...path, '$key']);
+          }
+        }
+      case List<Object?>() when node.isNotEmpty:
+        if (descend) {
+          for (var i = 0; i < node.length; i++) {
+            walk(node[i], [...path, '$i']);
+          }
+        }
+      default:
+        // The empty input is one leaf, at the key ``.
+        final keys = path.isEmpty ? [''] : path;
+        if (keys.length == parts.length &&
+            [for (var i = 0; i < keys.length; i++) parts[i].hasMatch(keys[i])]
+                .every((matched) => matched)) {
+          leaves[InputPath([for (final key in keys) PathSegment(key)])] = node;
+        }
+    }
+  }
+
+  walk(data, const []);
   return leaves;
 }
 

@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/migrating-from-laravel.md`.
 const String pageIdMigratingFromLaravel =
-    r'''<!-- source: migrating-from-laravel.md sha256:80d163fbd75e -->
+    r'''<!-- source: migrating-from-laravel.md sha256:0b464909504d -->
 # Migrasi dari Laravel, route demi route
 
 Anda tidak harus menulis ulang aplikasi Laravel sekaligus. Karena Daravel
@@ -390,7 +390,8 @@ membangkitkan model dan form request dengan `run_command`, menulis handler,
 lalu menjalankan `test`. Anda me-review diff satu endpoint.
 
 `dartisan daragic:export`, yang menulis struktur aplikasi sebagai berkas
-untuk sebuah generator, sudah deprecated dan akan dihapus di 2.0; tool
+untuk sebuah generator, sudah deprecated dan akan dihapus di rilis minor
+1.x mendatang; tool
 `routes`, `schema`, dan `models` menjawab pertanyaan yang sama secara
 langsung.
 ''';

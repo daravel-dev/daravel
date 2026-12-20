@@ -288,11 +288,13 @@ final class RedisBroadcastRelay implements BroadcastRelay {
       return;
     }
     await state.beat();
+    // Before the heartbeat: on a client closed meanwhile it throws, and
+    // the start fails with no timer left to keep the process alive.
+    final subscription = _subscription = client.subscribe([_topic]);
     _heartbeat = Timer.periodic(
       const Duration(seconds: 10),
       (_) => unawaited(state.beat().catchError((Object _) {})),
     );
-    final subscription = _subscription = client.subscribe([_topic]);
     subscription.messages.listen((message) {
       final Map<String, Object?> data;
       try {

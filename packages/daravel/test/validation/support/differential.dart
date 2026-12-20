@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel/src/validation/input_path.dart';
+import 'package:daravel/src/validation/key_pattern.dart';
 
 import 'frozen/frozen.dart' as frozen;
 import 'input_path_seed_cases.dart';
@@ -21,6 +23,480 @@ import 'rule_catalog.dart';
 /// same validator through `validate()` (its `ValidationException`), what
 /// an `after` hook is shown and adds with `addError`, and a full probe at
 /// the end of every rule list.
+
+/// [data] with the keys the frozen copy reads otherwise than the
+/// validator does since #832 renamed (each `.` as `·`, each `*` as `∗`),
+/// and the counts of the keys holding a dot or an asterisk that were
+/// [renamed] and [kept]. The frozen copy reads a key otherwise when:
+///
+/// - it holds a dot and a wildcard of a rule key (or of a key below one,
+///   given by `forEachNested`) meets it: the frozen copy reads it as
+///   several levels;
+/// - it holds an asterisk on the path of an attribute with a `confirmed`
+///   rule without a field, the two copies read different values for
+///   `<attribute>_confirmation` (the frozen copy puts keys in place of
+///   the asterisks), and it is one of the fewest such keys whose renaming
+///   makes both resolve the same path;
+/// - it is `*` and on the path of an attribute with a `forEachNested`
+///   rule: the frozen copy re-expands `<attribute>.<key>`, where it is a
+///   wildcard again;
+/// - it holds a dot and is on the path of a leaf whose dotted text a
+///   `distinct` pattern matches in one copy and not in the other, and the
+///   pattern meets an attribute the rule runs on: the frozen copy matches
+///   the dotted text of every leaf.
+///
+/// A rule counts only where it runs: in the arm of `when` or `unless`
+/// that the compared data chooses, and on an attribute the validator does
+/// not skip it for (missing, blank, or null under a `nullable` in the same
+/// rule list).
+///
+/// The renaming is done in rounds on what the last one gave, until a round
+/// finds nothing (a renamed key can change what another rule reads). The
+/// arms are chosen once for those rounds; when the result would choose
+/// other arms, the rounds start again from [data] with its choice. If that
+/// choice is one already tried, the rounds go on from the last result
+/// instead, each choosing the arms on the data it is given: nothing
+/// misread is left, but a key renamed for an arm the compared data no
+/// longer takes can stay renamed.
+///
+/// Every other key is left as it is, so both copies still read it. A
+/// renamed key is renamed in its map wherever that map is held. A map or
+/// list that holds a renamed key, or holds one that does, is copied; any
+/// other is itself. A copy holds the copy of itself where the original
+/// held itself.
+({Map<String, Object?> data, int renamed, int kept}) plainKeys(
+  Map<String, Object?> data,
+  Map<String, List<RuleSpec>> rules,
+) {
+  final inputKeys = (_inputKeys(rules).toList()..sort());
+  String arms(bool Function(String key) holds) =>
+      [for (final key in inputKeys) holds(key) ? '1' : '0'].join();
+
+  // Each arm choice is tried at most once, and there are finitely many,
+  // so this loop ends. If the choice comes back to one already tried, the
+  // rounds go on from that result choosing the arms on the data they are
+  // given, which compares a few more keys renamed and never one misread.
+  final tried = <String>{};
+  var holds = data.containsKey;
+  Map<String, Object?> current;
+  while (true) {
+    tried.add(arms(holds));
+    current = _rounds(data, rules, holds);
+    final now = arms(current.containsKey);
+    if (now == arms(holds)) {
+      break;
+    }
+    if (tried.contains(now)) {
+      current = _rounds(current, rules, null);
+      break;
+    }
+    holds = current.containsKey;
+  }
+  final kept = _dottedKeys(current);
+  return (data: current, renamed: _dottedKeys(data) - kept, kept: kept);
+}
+
+// [plainKeys] with the arms chosen by [holds], or on the data each round
+// is given when it is null. Each round renames only keys that are there
+// and hold a `.` or a `*`, into keys that hold neither, and adds no key;
+// so each round has fewer such keys than the last, and the rounds end.
+Map<String, Object?> _rounds(
+  Map<String, Object?> data,
+  Map<String, List<RuleSpec>> rules,
+  bool Function(String key)? holds,
+) {
+  var current = data;
+  while (true) {
+    final renames = _misread(current, rules, holds ?? current.containsKey);
+    if (renames.isEmpty) {
+      return current;
+    }
+    current = _renamed(current, renames);
+  }
+}
+
+// The keys that hold a `.` or a `*` in [data], each map counted once.
+int _dottedKeys(Map<String, Object?> data) {
+  var count = 0;
+  final seen = Set<Object>.identity()..add(data);
+  final stack = <Object>[data];
+  while (stack.isNotEmpty) {
+    final node = stack.removeLast();
+    final Iterable<Object?> children;
+    if (node is Map<Object?, Object?>) {
+      count += node.keys
+          .where((k) => k is String && (k.contains('.') || k.contains('*')))
+          .length;
+      children = node.values;
+    } else {
+      children = node as List<Object?>;
+    }
+    for (final child in children) {
+      if ((child is Map<Object?, Object?> || child is List<Object?>) &&
+          seen.add(child!)) {
+        stack.add(child);
+      }
+    }
+  }
+  return count;
+}
+
+// The input keys that `when` and `unless` in [rules] test, in every arm.
+Set<String> _inputKeys(Map<String, List<RuleSpec>> rules) {
+  final keys = <String>{};
+  void scan(List<RuleSpec> specs) {
+    for (final spec in specs) {
+      switch (spec) {
+        case Each(rules: final list):
+          scan(list);
+        case EachNested(rules: final map):
+          map.values.forEach(scan);
+        case Conditional(:final inputKey, :final rules, :final otherwise):
+          if (inputKey != null) {
+            keys.add(inputKey);
+          }
+          scan(rules);
+          scan(otherwise);
+        case Dsl() || Twin() || Probe() || EachAgain():
+          break;
+      }
+    }
+  }
+
+  rules.values.forEach(scan);
+  return keys;
+}
+
+// One round of [_rounds]: the keys of [data] to rename, by the map that
+// holds them, with the arms of `when` and `unless` chosen by [holdsKey].
+Map<Object, Set<String>> _misread(
+  Map<String, Object?> data,
+  Map<String, List<RuleSpec>> rules,
+  bool Function(String key) holdsKey,
+) {
+  final patterns = <String>{};
+  final nested = <String>{};
+  // The rule lists that hold `confirmed` or `distinct`, by pattern.
+  final confirmed = <String, List<_RuleList>>{};
+  final distinct = <String, List<_RuleList>>{};
+  void named(String name, String key, _RuleList list) {
+    if (name == 'nullable') {
+      list.nullable = true;
+    } else if (name == 'confirmed') {
+      (confirmed[key] ??= []).add(list);
+    } else if (name == 'distinct' || name.startsWith('distinct:')) {
+      (distinct[key] ??= []).add(list);
+    }
+  }
+
+  // [specs] of the pattern [key], into [list]; [depth] counts the
+  // `forEach` rules they are inside, whose `forEachNested` keys the
+  // validator plans as lists apart.
+  void scan(List<RuleSpec> specs, String key, _RuleList list, int depth) {
+    for (final spec in specs) {
+      switch (spec) {
+        case Dsl(:final text):
+          for (final name in text.split('|')) {
+            named(name, key, list);
+          }
+        case Twin(:final label):
+          named(label.split('#').first, key, list);
+        case Each(rules: final inner):
+          scan(inner, key, list, depth + 1);
+        case EachNested(rules: final map):
+          nested.add(key);
+          for (final MapEntry(key: below, value: inner) in map.entries) {
+            patterns.add('$key.$below');
+            scan(inner, '$key.$below', list.below(depth, below), 0);
+          }
+        case Conditional(
+          :final unless,
+          :final constant,
+          :final inputKey,
+          :final rules,
+          :final otherwise,
+        ):
+          // The arm both copies take on this input: they are given the same
+          // condition ([Conditional.today], [Conditional.before]), and
+          // decide it once, on the whole input.
+          final holds = inputKey == null ? constant : holdsKey(inputKey);
+          scan(holds != unless ? rules : otherwise, key, list, depth);
+        case Probe() || EachAgain():
+          break;
+      }
+    }
+  }
+
+  for (final MapEntry(:key, value: specs) in rules.entries) {
+    patterns.add(key);
+    scan(specs, key, _RuleList(), 0);
+  }
+
+  // Whether the validator runs a rule that is not implicit, such as
+  // `confirmed` or `distinct`, on [path] from one of the [lists] that hold
+  // it: not when the attribute is missing or blank, or null under a
+  // `nullable` in that list.
+  bool runs(InputPath path, List<_RuleList> lists) {
+    final (:found, :value) = path.lookup(data);
+    return found &&
+        !(value is String && value.trim().isEmpty) &&
+        lists.any((list) => value != null || !list.nullable);
+  }
+
+  final renames = Map<Object, Set<String>>.identity();
+  // Renames the keys along [path] that [which] picks, by their place.
+  void mark(InputPath path, bool Function(int at, String key) which) {
+    Object? current = data;
+    for (var i = 0; i < path.length; i++) {
+      final segment = path.segments[i];
+      switch (current) {
+        case final Map<Object?, Object?> map:
+          // A key the rule writes and the input does not hold (a literal
+          // part past the input) is not renamed, and nothing below it is.
+          if (!map.containsKey(segment.key)) {
+            return;
+          }
+          if (which(i, segment.key)) {
+            (renames[map] ??= {}).add(segment.key);
+          }
+          current = map[segment.key];
+        case final List<Object?> list:
+          final index = segment.indexIn(list.length);
+          if (index == null) {
+            return;
+          }
+          current = list[index];
+        default:
+          return;
+      }
+    }
+  }
+
+  String plain(String key) => key.replaceAll('.', '·').replaceAll('*', '∗');
+
+  // `<attribute>_confirmation` of [path] as the frozen copy resolves it,
+  // and as today's validator does.
+  (String, InputPath) confirmation(InputPath path, String written) => (
+    frozen.ValidationContext(
+      attribute: path.dotted,
+      pattern: written,
+      value: null,
+      present: false,
+      data: const {},
+    ).resolve('${path.dotted}_confirmation'),
+    path.parent.child(PathSegment('${path.segments.last.key}_confirmation')),
+  );
+
+  for (final written in patterns) {
+    final pattern = PathPattern.parse(written);
+    for (final path in pattern.expand(data)) {
+      mark(path, (at, key) => pattern.parts[at] == null && key.contains('.'));
+      final holding = confirmed[written];
+      if (holding != null && runs(path, holding)) {
+        final (then, now) = confirmation(path, written);
+        final found = now.lookup(data);
+        final agree =
+            frozen.ValidationContext.exists(data, then) == found.found &&
+            identical(frozen.ValidationContext.dig(data, then), found.value);
+        final starred = [
+          for (var i = 0; i < path.length; i++)
+            if (path.segments[i].key.contains('*')) i,
+        ];
+        if (then != now.dotted && !agree && starred.isNotEmpty) {
+          // The fewest of them whose renaming makes both resolve alike.
+          var pick = starred.toSet();
+          search:
+          for (var size = 1; size < starred.length; size++) {
+            for (final subset in _subsets(starred, size)) {
+              final renamed = InputPath([
+                for (var i = 0; i < path.length; i++)
+                  subset.contains(i)
+                      ? PathSegment(plain(path.segments[i].key))
+                      : path.segments[i],
+              ]);
+              final (then2, now2) = confirmation(renamed, written);
+              if (then2 == now2.dotted) {
+                pick = subset;
+                break search;
+              }
+            }
+          }
+          mark(path, (at, key) => pick.contains(at));
+        }
+      }
+      if (nested.contains(written)) {
+        mark(path, (at, key) => key == '*');
+      }
+    }
+  }
+
+  for (final MapEntry(key: written, value: holding) in distinct.entries) {
+    if (!PathPattern.parse(written)
+        .expand(data)
+        .any((path) => runs(path, holding))) {
+      continue;
+    }
+    final pattern = KeyPattern(written, crossDots: false);
+    final depth = PathPattern.parse(written).parts.length;
+    final keys = <PathSegment>[];
+    final holders = <Map<Object?, Object?>?>[];
+    void leaf() {
+      if (!keys.any((segment) => segment.key.contains('.'))) {
+        return;
+      }
+      final then = pattern.matches(
+        keys.map((segment) => segment.key).join('.'),
+      );
+      final now = pattern.matchesKeys(keys);
+      if (then != now) {
+        for (var i = 0; i < keys.length; i++) {
+          final holder = holders[i];
+          if (holder != null && keys[i].key.contains('.')) {
+            (renames[holder] ??= {}).add(keys[i].key);
+          }
+        }
+      }
+    }
+
+    // The leaves of `Arr::dot` no more levels down than the pattern has
+    // parts, as both copies walk them.
+    void walk(Object? node) {
+      void visit(Map<Object?, Object?>? holder, PathSegment key, Object? v) {
+        keys.add(key);
+        holders.add(holder);
+        final empty = switch (v) {
+          Map<Object?, Object?>() => v.isEmpty,
+          List<Object?>() => v.isEmpty,
+          _ => null,
+        };
+        if (empty ?? true) {
+          leaf();
+        } else if (keys.length < depth) {
+          walk(v);
+        }
+        keys.removeLast();
+        holders.removeLast();
+      }
+
+      switch (node) {
+        case final Map<Object?, Object?> map:
+          for (final MapEntry(:key, value: held) in map.entries) {
+            // Only a String key can be renamed; a key of another type
+            // whose text holds a dot would be found again every round.
+            visit(key is String ? map : null, PathSegment('$key'), held);
+          }
+        case final List<Object?> list:
+          for (var i = 0; i < list.length; i++) {
+            visit(null, PathSegment.element(i), list[i]);
+          }
+      }
+    }
+
+    walk(data);
+  }
+  return renames;
+}
+
+// One rule list as the validator plans it: the rule key's own list (with
+// the arm of `when` or `unless` it takes and what its `forEach` rules
+// give), or the list of one `forEachNested` key. Each level of `forEach`
+// rules has its own `forEachNested` lists.
+final class _RuleList {
+  bool nullable = false;
+  final List<Map<String, _RuleList>> _levels = [];
+
+  _RuleList below(int depth, String key) {
+    while (_levels.length <= depth) {
+      _levels.add({});
+    }
+    return _levels[depth][key] ??= _RuleList();
+  }
+}
+
+// The subsets of [items] with [size] of them, in order.
+Iterable<Set<int>> _subsets(List<int> items, int size, [int from = 0]) sync* {
+  if (size == 0) {
+    yield <int>{};
+    return;
+  }
+  for (var i = from; i <= items.length - size; i++) {
+    for (final rest in _subsets(items, size - 1, i + 1)) {
+      yield {items[i], ...rest};
+    }
+  }
+}
+
+// [data] with the keys of [renames] renamed: the maps and lists that hold
+// one, or hold one that does (a cycle included), are copied; any other is
+// itself. Each copy is recorded before what it holds is copied, so a map
+// or list met again inside itself is its copy there, and the copy ends.
+Map<String, Object?> _renamed(
+  Map<String, Object?> data,
+  Map<Object, Set<String>> renames,
+) {
+  final holdersOf = Map<Object, List<Object>>.identity();
+  final seen = Set<Object>.identity()..add(data);
+  final stack = <Object>[data];
+  while (stack.isNotEmpty) {
+    final node = stack.removeLast();
+    final children = node is Map<Object?, Object?>
+        ? node.values
+        : node as List<Object?>;
+    for (final child in children) {
+      if (child is Map<Object?, Object?> || child is List<Object?>) {
+        (holdersOf[child!] ??= []).add(node);
+        if (seen.add(child)) {
+          stack.add(child);
+        }
+      }
+    }
+  }
+  final dirty = Set<Object>.identity();
+  final pending = [...renames.keys];
+  while (pending.isNotEmpty) {
+    final node = pending.removeLast();
+    if (dirty.add(node)) {
+      pending.addAll(holdersOf[node] ?? const []);
+    }
+  }
+
+  final copies = Map<Object, Object>.identity();
+  Object? copy(Object? value) {
+    if (value == null || !dirty.contains(value)) {
+      return value;
+    }
+    final done = copies[value];
+    if (done != null) {
+      return done;
+    }
+    switch (value) {
+      case final Map<Object?, Object?> map:
+        final out = map is Map<String, Object?>
+            ? <String, Object?>{}
+            : <Object?, Object?>{};
+        copies[map] = out;
+        final names = renames[map] ?? const <String>{};
+        for (final MapEntry(:key, value: held) in map.entries) {
+          final name = key is String && names.contains(key)
+              ? key.replaceAll('.', '·').replaceAll('*', '∗')
+              : key;
+          out[name] = copy(held);
+        }
+        return out;
+      case final List<Object?> list:
+        final out = List<Object?>.of(list);
+        copies[list] = out;
+        for (var i = 0; i < list.length; i++) {
+          out[i] = copy(list[i]);
+        }
+        return out;
+      default:
+        return value;
+    }
+  }
+
+  return copy(data)! as Map<String, Object?>;
+}
 
 /// [value] as text that tells a list from a map, an int from a double and
 /// one key order from another; with [types], the type of each list and map
@@ -532,6 +1008,18 @@ final class DiffCase {
   /// costs a few plain ones, so the generator makes one in four of them.
   final bool deep;
 
+  /// This case on [data] instead.
+  DiffCase withData(Map<String, Object?> data) => DiffCase(
+    kind: kind,
+    data: data,
+    rules: rules,
+    messages: messages,
+    attributes: attributes,
+    stopOnFirstFailure: stopOnFirstFailure,
+    features: features,
+    deep: deep,
+  );
+
   /// This case compared [deep], with a full [Probe] at the end of every
   /// rule list, the lists that `forEach`, `forEachNested`, `when` and
   /// `unless` give included: what every attribute is shown is written
@@ -874,10 +1362,18 @@ final class Differential {
   }
 
   /// Runs [c] on both; where they differ, null when they do not.
+  ///
+  /// The keys of the data that the frozen copy reads otherwise than the
+  /// validator since #832 are renamed first ([plainKeys]): it is no
+  /// reference for them (`wildcard_dotted_keys_test.dart` tests those
+  /// keys). Every other key, one with a dot or an asterisk included, is
+  /// compared as it is. [stats] counts [c] as it was generated.
   Future<String?> compare(DiffCase c, [DiffStats? stats]) async {
-    final now = await today(c);
-    final then = await before(c);
-    stats?.count(c, then);
+    final (:data, :renamed, :kept) = plainKeys(c.data, c.rules);
+    final plain = c.withData(data);
+    final now = await today(plain);
+    final then = await before(plain);
+    stats?.count(c, then, renamed: renamed, kept: kept);
     return now.differsFrom(then);
   }
 
@@ -998,8 +1494,15 @@ final class DiffStats {
   /// The exceptions thrown, by their type.
   final Map<String, int> exceptions = {};
 
-  void count(DiffCase c, Outcome outcome) {
+  /// Keys holding a dot or an asterisk that both copies were given as
+  /// they are, and those renamed first ([plainKeys]).
+  int keptKeys = 0;
+  int renamedKeys = 0;
+
+  void count(DiffCase c, Outcome outcome, {int renamed = 0, int kept = 0}) {
     cases++;
+    renamedKeys += renamed;
+    keptKeys += kept;
     byKind[c.kind] = (byKind[c.kind] ?? 0) + 1;
     for (final feature in c.features) {
       byFeature[feature] = (byFeature[feature] ?? 0) + 1;
@@ -1047,6 +1550,8 @@ final class DiffStats {
         'was shown in $shown\n'
         '  exceptions, the same from both: $exceptions\n'
         '  path API calls compared without a validator: $direct sets\n'
+        '  data keys with a dot or an asterisk: $keptKeys compared as they '
+        'are, $renamedKeys renamed first\n'
         '  by origin: fuzz ${byKind['fuzz'] ?? 0}, seed ${byKind['seed'] ?? 0}, '
         'catalogue ${cases - (byKind['fuzz'] ?? 0) - (byKind['seed'] ?? 0)}\n'
         '  cases (and of them with errors) by what they hold:\n'

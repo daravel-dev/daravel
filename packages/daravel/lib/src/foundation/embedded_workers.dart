@@ -404,6 +404,10 @@ final class EmbeddedControl {
 
   /// Messages from the server: `'stop'` when it shuts down (then
   /// [stopping] completes too), and what [EmbeddedWorkers.send] sends.
+  /// What came before the first listener is kept for it, in order, the
+  /// last 256 at most (past them the oldest is dropped, and a warning
+  /// logged once); once listened to, a broadcast stream: a later listener
+  /// gets none of them, and what comes while nothing listens is dropped.
   final Stream<Object?> messages;
 
   /// The server's coordinator, shared with the HTTP workers (null when the
@@ -417,6 +421,10 @@ final class EmbeddedControl {
   /// server asks it to stop: return from the entry by then.
   Future<Duration> get stopping => _stopping.future;
 }
+
+/// How many messages sent before a custom embedded worker listens are kept
+/// for it ([EmbeddedControl.messages]): the last ones.
+const int _earlyMessageLimit = 256;
 
 /// A message [EmbeddedWorkers.send] wraps, apart from the stop request.
 final class _EmbeddedMessage {
@@ -475,16 +483,53 @@ Future<void> _embeddedMain(_EmbeddedStart start) async {
                 '(withEmbeddedWorker).',
               );
             }
-            final messages = StreamController<Object?>.broadcast();
+            // What comes before the entry first listens is kept for it: a
+            // worker that starts something first (Horizon's master) lost a
+            // `pause` sent meanwhile. Only the last few: one that never
+            // listens must not keep every message it is sent. Later, as on
+            // any broadcast stream, what comes while nothing listens is
+            // dropped.
+            final early = <Object?>[];
+            var listened = false;
+            var overflowed = false;
+            late final StreamController<Object?> messages;
+            messages = StreamController<Object?>.broadcast(
+              onListen: () {
+                if (listened) {
+                  return;
+                }
+                listened = true;
+                early.forEach(messages.add);
+                early.clear();
+              },
+            );
+            void deliver(Object? message) {
+              if (listened) {
+                messages.add(message);
+                return;
+              }
+              if (early.length == _earlyMessageLimit) {
+                early.removeAt(0);
+                if (!overflowed) {
+                  overflowed = true;
+                  booted.logger.warning(
+                    'Embedded ${start.name} does not listen to its '
+                    'messages: only the last $_earlyMessageLimit sent '
+                    'before it does are kept.',
+                  );
+                }
+              }
+              early.add(message);
+            }
             final stopping = Completer<Duration>();
             inbox.listen((message) {
               if (message is int) {
                 if (!stopping.isCompleted) {
                   stopping.complete(Duration(milliseconds: message));
                 }
-                messages.add('stop');
+                deliver('stop');
               } else if (message is _EmbeddedMessage) {
-                messages.add(message.payload);
+                deliver(message.payload);
               }
             });
             final code = await entry(

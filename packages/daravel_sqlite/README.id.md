@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:782ca034fe5f -->
+<!-- source: README.md sha256:6294fd123a59 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_sqlite
@@ -28,13 +28,14 @@ DB_DATABASE=database/database.sqlite   # atau :memory: untuk test
 
 ## Mengapa paket terpisah untuk driver yang sudah dimiliki Daravel
 
-Selama Daravel 1.x, driver SQLite tertanam di `package:daravel`. Paket ini
+Untuk saat ini, driver SQLite tertanam di `package:daravel`. Paket ini
 meng-export ulang driver itu, jadi menambahkannya tidak mengubah apa pun
 saat runtime. `package:daravel_mysql` sudah bekerja dengan cara ini untuk
 MySQL dan MariaDB.
 
-Di Daravel 2.0, core tidak lagi bergantung pada client database mana pun,
-dan driver hanya ada di sini. Proyek yang bergantung pada `daravel_sqlite`
+Di rilis minor Daravel 1.x mendatang, core tidak lagi bergantung pada client
+database mana pun, dan driver hanya ada di sini; rilis itu menyebutkannya di
+catatan upgrade-nya. Proyek yang bergantung pada `daravel_sqlite`
 dan memanggil `.withSqlite()` tetap berjalan tanpa perubahan. Proyek itu
 juga tidak lagi mem-build atau menyertakan client database yang tidak
 dipakainya.

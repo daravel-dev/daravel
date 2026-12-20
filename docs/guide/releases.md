@@ -82,8 +82,15 @@ page.
 
 ## Versioning
 
-- The Dart API follows SemVer: `1.x` releases add features and fix bugs
-  without breaking existing code; breaking changes wait for `2.0`.
+- Daravel stays on `1.x`; no `2.0` is planned. A patch release (`1.29.1`)
+  only fixes bugs and never breaks existing code. A breaking change to the
+  Dart API ships only in a minor release (`1.30.0`), never in a patch, and
+  comes with a `Breaking:` note under "Upgrading can change what an
+  application sees" in that release's changelog entry, a `dart fix`
+  (`fix_data.yaml`) when the change is mechanical, and a deprecation for at
+  least one minor release first when keeping the old API is cheap. An
+  application that takes minor releases only after reading their notes can
+  depend on `>=1.29.0 <1.30.0` instead of `^1.29.0`.
 - The Laravel-facing formats (error and pagination JSON, Sanctum tokens,
   bcrypt hashes, `Crypt` payloads, shared tables) are locked by the
   conformance suite. They change only to match Laravel more closely, and the

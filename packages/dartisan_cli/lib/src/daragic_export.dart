@@ -15,14 +15,14 @@ import '../dartisan_cli.dart';
 /// (BLUEPRINT_DARAGIC §5).
 @Deprecated(
   'daragic is retired: migrate with the MCP workflow (dartisan mcp:serve, '
-  'dartisan adopt, dartisan route:diff). Will be removed in 2.0.0.',
+  'dartisan adopt, dartisan route:diff). Will be removed in a later 1.x minor release.',
 )
 const String damVersion = '1.0';
 
 /// Every DAM section [buildDam] can write, in output order.
 @Deprecated(
   'daragic is retired: migrate with the MCP workflow (dartisan mcp:serve, '
-  'dartisan adopt, dartisan route:diff). Will be removed in 2.0.0.',
+  'dartisan adopt, dartisan route:diff). Will be removed in a later 1.x minor release.',
 )
 const List<String> damSections = [
   'app',
@@ -42,7 +42,7 @@ const List<String> damSections = [
 /// so nothing is dropped silently (BLUEPRINT_DARAGIC §5.1).
 @Deprecated(
   'daragic is retired: migrate with the MCP workflow (dartisan mcp:serve, '
-  'dartisan adopt, dartisan route:diff). Will be removed in 2.0.0.',
+  'dartisan adopt, dartisan route:diff). Will be removed in a later 1.x minor release.',
 )
 const List<String> damUnsupported = [
   'sources: method bodies (controllers, closures, jobs, scopes, accessors) '
@@ -58,7 +58,7 @@ const List<String> damUnsupported = [
 /// [only] limits the sections (`meta` and `report` are always there).
 @Deprecated(
   'daragic is retired: migrate with the MCP workflow (dartisan mcp:serve, '
-  'dartisan adopt, dartisan route:diff). Will be removed in 2.0.0.',
+  'dartisan adopt, dartisan route:diff). Will be removed in a later 1.x minor release.',
 )
 Future<Map<String, Object?>> buildDam(
   Application app, {
@@ -477,7 +477,7 @@ Map<String, Object?> _task(ScheduledTask task) => {
 /// for incremental merges (BLUEPRINT_DARAGIC §5.5).
 @Deprecated(
   'daragic is retired: migrate with the MCP workflow (dartisan mcp:serve, '
-  'dartisan adopt, dartisan route:diff). Will be removed in 2.0.0.',
+  'dartisan adopt, dartisan route:diff). Will be removed in a later 1.x minor release.',
 )
 Map<String, Object?> damLock(Map<String, Object?> dam) {
   String hash(Object? value) =>
@@ -507,7 +507,7 @@ Map<String, Object?> damLock(Map<String, Object?> dam) {
 /// application's DAM (`dam.json`) and `daragic.lock`.
 @Deprecated(
   'daragic is retired: migrate with the MCP workflow (dartisan mcp:serve, '
-  'dartisan adopt, dartisan route:diff). Will be removed in 2.0.0.',
+  'dartisan adopt, dartisan route:diff). Will be removed in a later 1.x minor release.',
 )
 final class DaragicExportCommand extends DaravelCommand {
   /// The `dartisan daragic:export` command.
@@ -525,7 +525,7 @@ final class DaragicExportCommand extends DaravelCommand {
 
   @override
   String get description =>
-      'Deprecated, removed in 2.0: export the application model (DAM).';
+      'Deprecated, removed in a later 1.x minor: export the application model (DAM).';
 
   /// Not listed by `dartisan list` or the help: the command is deprecated.
   @override
@@ -534,7 +534,7 @@ final class DaragicExportCommand extends DaravelCommand {
   @override
   Future<int> run() {
     stderr.writeln(
-      'Warning: daragic:export is deprecated and will be removed in 2.0. '
+      'Warning: daragic:export is deprecated and will be removed in a later 1.x minor release. '
       'Use `dartisan mcp:serve`, `dartisan adopt` and `dartisan route:diff` '
       'instead.',
     );

@@ -1,0 +1,383 @@
+ctor CreatePaymentTables.new const generative
+ctor FakePaymentGateway.new generative
+ctor FakePaymentGateway.new(0) optional String = 'fake'
+ctor InvalidPaymentSignatureException.new const generative
+ctor InvalidPaymentSignatureException.new(0) optional String = 'Invalid payment notification signature.'
+ctor MidtransGateway.new generative
+ctor MidtransGateway.new(name:) optional String = 'midtrans'
+ctor MidtransGateway.new(production:) optional bool = false
+ctor MidtransGateway.new(serverKey:) required String
+ctor Payment.new generative
+ctor PaymentAmountMismatch.new const generative
+ctor PaymentAmountMismatch.new(0) required PaymentRecord
+ctor PaymentAmountMismatch.new(1) required PaymentEvent
+ctor PaymentCheckCommand.new generative
+ctor PaymentCheckCommand.new(0) required Application Function()
+ctor PaymentCheckout.new const generative
+ctor PaymentCheckout.new(gateway:) required String
+ctor PaymentCheckout.new(orderId:) required String
+ctor PaymentCheckout.new(raw:) optional Map<String, Object?> = const {}
+ctor PaymentCheckout.new(redirectUrl:) required String
+ctor PaymentCheckout.new(reference:) required String
+ctor PaymentCheckout.new(token:) optional String?
+ctor PaymentCustomer.new const generative
+ctor PaymentCustomer.new(email:) optional String?
+ctor PaymentCustomer.new(name:) optional String?
+ctor PaymentCustomer.new(phone:) optional String?
+ctor PaymentEvent.new const generative
+ctor PaymentEvent.new(amount:) required num?
+ctor PaymentEvent.new(currency:) optional String?
+ctor PaymentEvent.new(eventId:) required String
+ctor PaymentEvent.new(gateway:) required String
+ctor PaymentEvent.new(occurredAt:) optional DateTime?
+ctor PaymentEvent.new(orderId:) required String
+ctor PaymentEvent.new(paymentType:) optional String?
+ctor PaymentEvent.new(raw:) optional Map<String, Object?> = const {}
+ctor PaymentEvent.new(reference:) optional String?
+ctor PaymentEvent.new(status:) required PaymentStatus?
+ctor PaymentExpired.new const generative
+ctor PaymentExpired.new(0) required PaymentRecord
+ctor PaymentExpired.new(1) required PaymentEvent
+ctor PaymentFailed.new const generative
+ctor PaymentFailed.new(0) required PaymentRecord
+ctor PaymentFailed.new(1) required PaymentEvent
+ctor PaymentGateway.new generative
+ctor PaymentGatewayException.new const generative
+ctor PaymentGatewayException.new(0) required String
+ctor PaymentGatewayException.new(body:) optional String?
+ctor PaymentGatewayException.new(status:) optional int?
+ctor PaymentItem.new const generative
+ctor PaymentItem.new(id:) optional String?
+ctor PaymentItem.new(name:) required String
+ctor PaymentItem.new(price:) required num
+ctor PaymentItem.new(quantity:) optional int = 1
+ctor PaymentManager.new generative
+ctor PaymentManager.new(0) required PaymentsConfig
+ctor PaymentManager.new(gateways:) optional Map<String, PaymentGateway>?
+ctor PaymentPaid.new const generative
+ctor PaymentPaid.new(0) required PaymentRecord
+ctor PaymentPaid.new(1) required PaymentEvent
+ctor PaymentRecord.fromRow factory
+ctor PaymentRecord.fromRow(0) required Map<String, Object?>
+ctor PaymentRecord.new const generative
+ctor PaymentRecord.new(amount:) required num
+ctor PaymentRecord.new(currency:) required String
+ctor PaymentRecord.new(gateway:) required String
+ctor PaymentRecord.new(id:) required Object
+ctor PaymentRecord.new(metadata:) optional Map<String, Object?> = const {}
+ctor PaymentRecord.new(orderId:) required String
+ctor PaymentRecord.new(paidAt:) optional DateTime?
+ctor PaymentRecord.new(paymentType:) optional String?
+ctor PaymentRecord.new(reference:) optional String?
+ctor PaymentRecord.new(status:) required PaymentStatus
+ctor PaymentRefunded.new const generative
+ctor PaymentRefunded.new(0) required PaymentRecord
+ctor PaymentRefunded.new(1) required PaymentEvent
+ctor PaymentRequest.new const generative
+ctor PaymentRequest.new(amount:) required num
+ctor PaymentRequest.new(cancelUrl:) optional String?
+ctor PaymentRequest.new(currency:) optional String = 'IDR'
+ctor PaymentRequest.new(customer:) optional PaymentCustomer?
+ctor PaymentRequest.new(description:) optional String?
+ctor PaymentRequest.new(items:) optional List<PaymentItem> = const []
+ctor PaymentRequest.new(metadata:) optional Map<String, Object?> = const {}
+ctor PaymentRequest.new(methods:) optional List<String> = const []
+ctor PaymentRequest.new(orderId:) required String
+ctor PaymentRequest.new(successUrl:) optional String?
+ctor PaymentsConfig.fromEnv factory
+ctor PaymentsConfig.fromEnv(0) required Env
+ctor PaymentsConfig.new const generative
+ctor PaymentsConfig.new(defaultGateway:) optional String = 'midtrans'
+ctor PaymentsConfig.new(midtransProduction:) optional bool = false
+ctor PaymentsConfig.new(midtransServerKey:) optional String?
+ctor PaymentsConfig.new(stripeSecret:) optional String?
+ctor PaymentsConfig.new(stripeWebhookSecret:) optional String?
+ctor PaymentsConfig.new(xenditSecretKey:) optional String?
+ctor PaymentsConfig.new(xenditWebhookToken:) optional String?
+ctor StripeGateway.new generative
+ctor StripeGateway.new(baseUrl:) optional String = 'https://api.stripe.com'
+ctor StripeGateway.new(name:) optional String = 'stripe'
+ctor StripeGateway.new(secretKey:) required String
+ctor StripeGateway.new(tolerance:) optional Duration = const Duration(minutes: 5)
+ctor StripeGateway.new(webhookSecret:) required String
+ctor XenditGateway.new generative
+ctor XenditGateway.new(baseUrl:) optional String = 'https://api.xendit.co'
+ctor XenditGateway.new(callbackToken:) required String
+ctor XenditGateway.new(name:) optional String = 'xendit'
+ctor XenditGateway.new(secretKey:) required String
+lib commands.dart PaymentCheckCommand
+lib commands.dart paymentCommands
+lib daravel_payments.dart CreatePaymentTables
+lib daravel_payments.dart FakePaymentGateway
+lib daravel_payments.dart InvalidPaymentSignatureException
+lib daravel_payments.dart MidtransGateway
+lib daravel_payments.dart Payment
+lib daravel_payments.dart PaymentAmountMismatch
+lib daravel_payments.dart PaymentCheckout
+lib daravel_payments.dart PaymentCustomer
+lib daravel_payments.dart PaymentEvent
+lib daravel_payments.dart PaymentExpired
+lib daravel_payments.dart PaymentFailed
+lib daravel_payments.dart PaymentGateway
+lib daravel_payments.dart PaymentGatewayException
+lib daravel_payments.dart PaymentItem
+lib daravel_payments.dart PaymentManager
+lib daravel_payments.dart PaymentOutcome
+lib daravel_payments.dart PaymentPaid
+lib daravel_payments.dart PaymentRecord
+lib daravel_payments.dart PaymentRefunded
+lib daravel_payments.dart PaymentRequest
+lib daravel_payments.dart PaymentStatus
+lib daravel_payments.dart PaymentsApplicationBuilder
+lib daravel_payments.dart PaymentsConfig
+lib daravel_payments.dart StripeGateway
+lib daravel_payments.dart XenditGateway
+lib daravel_payments.dart fromMinorUnits
+lib daravel_payments.dart hmacSha256Hex
+lib daravel_payments.dart sha512Hex
+lib daravel_payments.dart toMinorUnits
+lib daravel_payments.dart zeroDecimalCurrencies
+member CreatePaymentTables.down method -> Future<void>
+member CreatePaymentTables.down(0) required SchemaBuilder
+member CreatePaymentTables.name getter -> String
+member CreatePaymentTables.up method -> Future<void>
+member CreatePaymentTables.up(0) required SchemaBuilder
+member FakePaymentGateway.assertCreated method -> void
+member FakePaymentGateway.assertCreated(0) optional bool Function(PaymentRequest)?
+member FakePaymentGateway.assertNothingCreated method -> void
+member FakePaymentGateway.create method -> Future<PaymentCheckout>
+member FakePaymentGateway.create(0) required PaymentRequest
+member FakePaymentGateway.created field final List<PaymentRequest>
+member FakePaymentGateway.event method -> PaymentEvent
+member FakePaymentGateway.event(0) required String
+member FakePaymentGateway.event(1) required PaymentStatus
+member FakePaymentGateway.event(amount:) optional num?
+member FakePaymentGateway.event(eventId:) optional String?
+member FakePaymentGateway.event(paymentType:) optional String = 'fake'
+member FakePaymentGateway.name field final String
+member FakePaymentGateway.named method -> FakePaymentGateway
+member FakePaymentGateway.named(0) required String
+member FakePaymentGateway.parseWebhook method -> Future<PaymentEvent>
+member FakePaymentGateway.parseWebhook(0) required Request
+member FakePaymentGateway.status method -> Future<PaymentEvent>
+member FakePaymentGateway.status(0) required String
+member FakePaymentGateway.status(reference:) optional String?
+member FakePaymentGateway.statuses field final Map<String, PaymentStatus>
+member MidtransGateway.create method -> Future<PaymentCheckout>
+member MidtransGateway.create(0) required PaymentRequest
+member MidtransGateway.hintsPerBatch field static const int
+member MidtransGateway.mapStatus static method -> PaymentStatus?
+member MidtransGateway.mapStatus(0) required String
+member MidtransGateway.mapStatus(1) required String?
+member MidtransGateway.name field final String
+member MidtransGateway.parseWebhook method -> Future<PaymentEvent>
+member MidtransGateway.parseWebhook(0) required Request
+member MidtransGateway.production field final bool
+member MidtransGateway.serverKey field final String
+member MidtransGateway.signatureFor method -> String
+member MidtransGateway.signatureFor(0) required Map<String, Object?>
+member MidtransGateway.status method -> Future<PaymentEvent>
+member MidtransGateway.status(0) required String
+member MidtransGateway.status(reference:) optional String?
+member Payment.checkout static method -> Future<PaymentCheckout>
+member Payment.checkout(0) required PaymentRequest
+member Payment.checkout(gateway:) optional String?
+member Payment.fake static method -> FakePaymentGateway
+member Payment.find static method -> Future<PaymentRecord?>
+member Payment.find(0) required String
+member Payment.gateway static method -> PaymentGateway
+member Payment.gateway(0) optional String?
+member Payment.manager static getter -> PaymentManager
+member Payment.webhookRoutes static method -> void
+member Payment.webhookRoutes(0) required Router
+member Payment.webhookRoutes(middleware:) optional List<Object> = const []
+member Payment.webhookRoutes(path:) optional String = '/payments/webhook'
+member Payment.webhookRoutes(unknownOrderStatus:) optional int = 409
+member PaymentAmountMismatch.event field final PaymentEvent
+member PaymentAmountMismatch.payment field final PaymentRecord
+member PaymentCheckCommand.description getter -> String
+member PaymentCheckCommand.invocation getter -> String
+member PaymentCheckCommand.name getter -> String
+member PaymentCheckCommand.run method -> Future<int>
+member PaymentCheckout.gateway field final String
+member PaymentCheckout.orderId field final String
+member PaymentCheckout.raw field final Map<String, Object?>
+member PaymentCheckout.redirectUrl field final String
+member PaymentCheckout.reference field final String
+member PaymentCheckout.toJson method -> Map<String, Object?>
+member PaymentCheckout.token field final String?
+member PaymentCustomer.email field final String?
+member PaymentCustomer.name field final String?
+member PaymentCustomer.phone field final String?
+member PaymentEvent.amount field final num?
+member PaymentEvent.currency field final String?
+member PaymentEvent.eventId field final String
+member PaymentEvent.gateway field final String
+member PaymentEvent.occurredAt field final DateTime?
+member PaymentEvent.orderId field final String
+member PaymentEvent.paymentType field final String?
+member PaymentEvent.raw field final Map<String, Object?>
+member PaymentEvent.reference field final String?
+member PaymentEvent.status field final PaymentStatus?
+member PaymentExpired.event field final PaymentEvent
+member PaymentExpired.payment field final PaymentRecord
+member PaymentFailed.event field final PaymentEvent
+member PaymentFailed.payment field final PaymentRecord
+member PaymentGateway.create abstract method -> Future<PaymentCheckout>
+member PaymentGateway.create(0) required PaymentRequest
+member PaymentGateway.name abstract getter -> String
+member PaymentGateway.parseWebhook abstract method -> Future<PaymentEvent>
+member PaymentGateway.parseWebhook(0) required Request
+member PaymentGateway.status abstract method -> Future<PaymentEvent>
+member PaymentGateway.status(0) required String
+member PaymentGateway.status(reference:) optional String?
+member PaymentGatewayException.body field final String?
+member PaymentGatewayException.status field final int?
+member PaymentItem.id field final String?
+member PaymentItem.name field final String
+member PaymentItem.price field final num
+member PaymentItem.quantity field final int
+member PaymentManager.apply method -> Future<PaymentOutcome>
+member PaymentManager.apply(0) required PaymentEvent
+member PaymentManager.checkout method -> Future<PaymentCheckout>
+member PaymentManager.checkout(0) required PaymentRequest
+member PaymentManager.checkout(gateway:) optional String?
+member PaymentManager.config field final PaymentsConfig
+member PaymentManager.fake getter -> FakePaymentGateway?
+member PaymentManager.find method -> Future<PaymentRecord?>
+member PaymentManager.find(0) required String
+member PaymentManager.find(gateway:) optional String?
+member PaymentManager.gateway method -> PaymentGateway
+member PaymentManager.gateway(0) optional String?
+member PaymentManager.handleWebhook method -> Future<PaymentOutcome>
+member PaymentManager.handleWebhook(0) required String
+member PaymentManager.handleWebhook(1) required Request
+member PaymentManager.installFake method -> FakePaymentGateway
+member PaymentManager.reconcile method -> Future<PaymentOutcome>
+member PaymentManager.reconcile(0) required String
+member PaymentManager.register method -> void
+member PaymentManager.register(0) required PaymentGateway
+member PaymentManager.removeFake method -> void
+member PaymentManager.transactionsTable field static const String
+member PaymentManager.webhookLogTable field static const String
+member PaymentOutcome.amountMismatch value
+member PaymentOutcome.applied value
+member PaymentOutcome.duplicate value
+member PaymentOutcome.ignored value
+member PaymentOutcome.unchanged value
+member PaymentOutcome.unknownOrder value
+member PaymentPaid.event field final PaymentEvent
+member PaymentPaid.payment field final PaymentRecord
+member PaymentRecord.amount field final num
+member PaymentRecord.currency field final String
+member PaymentRecord.gateway field final String
+member PaymentRecord.id field final Object
+member PaymentRecord.metadata field final Map<String, Object?>
+member PaymentRecord.orderId field final String
+member PaymentRecord.paidAt field final DateTime?
+member PaymentRecord.paymentType field final String?
+member PaymentRecord.reference field final String?
+member PaymentRecord.status field final PaymentStatus
+member PaymentRecord.toJson method -> Map<String, Object?>
+member PaymentRefunded.event field final PaymentEvent
+member PaymentRefunded.payment field final PaymentRecord
+member PaymentRequest.amount field final num
+member PaymentRequest.cancelUrl field final String?
+member PaymentRequest.currency field final String
+member PaymentRequest.customer field final PaymentCustomer?
+member PaymentRequest.description field final String?
+member PaymentRequest.items field final List<PaymentItem>
+member PaymentRequest.metadata field final Map<String, Object?>
+member PaymentRequest.methods field final List<String>
+member PaymentRequest.orderId field final String
+member PaymentRequest.successUrl field final String?
+member PaymentStatus.canMoveTo method -> bool
+member PaymentStatus.canMoveTo(0) required PaymentStatus
+member PaymentStatus.expired value
+member PaymentStatus.failed value
+member PaymentStatus.paid value
+member PaymentStatus.parse static method -> PaymentStatus
+member PaymentStatus.parse(0) required String
+member PaymentStatus.pending value
+member PaymentStatus.refunded value
+member PaymentsApplicationBuilder.withPayments method -> ApplicationBuilder
+member PaymentsApplicationBuilder.withPayments(middleware:) optional List<Object> = const []
+member PaymentsApplicationBuilder.withPayments(unknownOrderStatus:) optional int = 409
+member PaymentsApplicationBuilder.withPayments(webhookPath:) optional String? = '/payments/webhook'
+member PaymentsConfig.defaultGateway field final String
+member PaymentsConfig.key getter -> String
+member PaymentsConfig.midtransProduction field final bool
+member PaymentsConfig.midtransServerKey field final String?
+member PaymentsConfig.stripeSecret field final String?
+member PaymentsConfig.stripeWebhookSecret field final String?
+member PaymentsConfig.toMap method -> Map<String, Object?>
+member PaymentsConfig.xenditSecretKey field final String?
+member PaymentsConfig.xenditWebhookToken field final String?
+member StripeGateway.baseUrl field final String
+member StripeGateway.create method -> Future<PaymentCheckout>
+member StripeGateway.create(0) required PaymentRequest
+member StripeGateway.name field final String
+member StripeGateway.parseWebhook method -> Future<PaymentEvent>
+member StripeGateway.parseWebhook(0) required Request
+member StripeGateway.secretKey field final String
+member StripeGateway.status method -> Future<PaymentEvent>
+member StripeGateway.status(0) required String
+member StripeGateway.status(reference:) optional String?
+member StripeGateway.tolerance field final Duration
+member StripeGateway.verifySignature method -> void
+member StripeGateway.verifySignature(0) required String
+member StripeGateway.verifySignature(1) required String
+member StripeGateway.verifySignature(now:) required DateTime
+member StripeGateway.webhookSecret field final String
+member XenditGateway.baseUrl field final String
+member XenditGateway.callbackToken field final String
+member XenditGateway.create method -> Future<PaymentCheckout>
+member XenditGateway.create(0) required PaymentRequest
+member XenditGateway.mapStatus static method -> PaymentStatus?
+member XenditGateway.mapStatus(0) required String
+member XenditGateway.name field final String
+member XenditGateway.parseWebhook method -> Future<PaymentEvent>
+member XenditGateway.parseWebhook(0) required Request
+member XenditGateway.secretKey field final String
+member XenditGateway.status method -> Future<PaymentEvent>
+member XenditGateway.status(0) required String
+member XenditGateway.status(reference:) optional String?
+top fromMinorUnits function -> num
+top fromMinorUnits(0) required int
+top fromMinorUnits(1) required String
+top hmacSha256Hex function -> String
+top hmacSha256Hex(0) required String
+top hmacSha256Hex(1) required String
+top paymentCommands const List<Command<int> Function(Application Function())>
+top sha512Hex function -> String
+top sha512Hex(0) required String
+top toMinorUnits function -> int
+top toMinorUnits(0) required num
+top toMinorUnits(1) required String
+top zeroDecimalCurrencies const Set<String>
+type CreatePaymentTables final class extends Migration
+type FakePaymentGateway final class implements PaymentGateway
+type InvalidPaymentSignatureException final class extends HttpException
+type MidtransGateway final class implements PaymentGateway
+type Payment abstract final class
+type PaymentAmountMismatch final class
+type PaymentCheckCommand final class extends DaravelCommand
+type PaymentCheckout final class
+type PaymentCustomer final class
+type PaymentEvent final class
+type PaymentExpired final class
+type PaymentFailed final class
+type PaymentGateway abstract interface class
+type PaymentGatewayException final class extends DaravelException
+type PaymentItem final class
+type PaymentManager final class
+type PaymentOutcome enum
+type PaymentPaid final class
+type PaymentRecord final class
+type PaymentRefunded final class
+type PaymentRequest final class
+type PaymentStatus enum
+type PaymentsApplicationBuilder extension on ApplicationBuilder
+type PaymentsConfig final class implements ConfigSection
+type StripeGateway final class implements PaymentGateway
+type XenditGateway final class implements PaymentGateway

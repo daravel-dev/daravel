@@ -382,6 +382,7 @@ the form request with `run_command`, writes the handler, and runs `test`.
 You review a diff of one endpoint.
 
 `dartisan daragic:export`, which wrote the application's structure as a
-file for a generator, is deprecated and will be removed in 2.0; the `routes`,
-`schema` and `models` tools answer the same questions live.
+file for a generator, is deprecated and will be removed in a later 1.x minor
+release; the `routes`, `schema` and `models` tools answer the same questions
+live.
 ''';

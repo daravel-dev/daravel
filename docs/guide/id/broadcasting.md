@@ -1,4 +1,4 @@
-<!-- source: broadcasting.md sha256:63a011a4c814 -->
+<!-- source: broadcasting.md sha256:55d83afa0008 -->
 # Broadcasting
 
 Daravel berbicara dengan protokol Pusher, seperti Laravel Reverb, di port
@@ -270,7 +270,9 @@ client tetap di server yang dijangkau WebSocket-nya.
 
 Client event (`client-*`, `whisper` di Echo) hanya diteruskan di channel
 private dan presence yang sudah diikuti pengirimnya, seperti yang
-disyaratkan Pusher Channels.
+disyaratkan Pusher Channels. Client event yang `data`-nya bersarang lebih
+dari 32 tingkat, atau memuat angka yang tidak bisa ditulis JSON (`1e999`),
+ditolak dengan `pusher:error` `4200`; koneksinya tetap terbuka.
 
 Saat sebuah worker isolate crash, anggota presence yang semua koneksinya
 ada di isolate itu diumumkan ke subscriber lain dengan
@@ -337,6 +339,30 @@ detik di isolate yang membacanya (`REVERB_APPS_CACHE_TTL`). Pemeriksaan
 konfigurasi menolak id atau key ganda dan origin yang bukan nama host, serta
 memperingatkan secret di bawah 32 byte.
 
+Setiap entri atau baris dibaca dengan aturan yang tersirat dari pengaturan
+Reverb. Angka berupa bilangan bulat (`60`, atau `60.0` seperti PHP menulis
+float), atau teksnya (`"60"`); `max_message_size` dan `activity_timeout`
+minimal 1; `max_connections` bernilai 0 atau kurang berarti tanpa kuota.
+`rate_limiting.enabled` bernilai `true` atau `false`, atau yang diterima
+boolean environment (`1`, `0`, `"true"`, `"yes"`, `"on"`, `"false"`, `"no"`,
+`"off"`); bila menyala, `max_attempts` dan `decay_seconds` di dalam
+`rate_limiting` minimal 1. `encryption_master_key` berupa base64;
+pemeriksaan konfigurasi memperingatkan key di `REVERB_APPS` yang bukan 32
+byte (`openssl rand -base64 32`). Membaca entri `REVERB_APPS` yang melanggar
+aturan menghentikan boot dengan `ConfigException` yang menyebutkannya.
+
+Baris `reverb_apps` yang melanggar aturan, atau yang `allowed_origins` atau
+`rate_limiting`-nya bukan JSON, ditolak saat dibaca dan tetap ditolak selama
+`REVERB_APPS_CACHE_TTL`, sama seperti baris disimpan. Penolakan itu dicatat
+di level `warning` setiap kali baris itu dibaca: sekali per
+`REVERB_APPS_CACHE_TTL` di setiap isolate selama kliennya terus datang, dan
+sekali lagi untuk setiap pencarian yang sedang membacanya. Kliennya mendapat
+`pusher:error` `4100` dan ditutup dengan `4100`, sehingga reconnect setelah
+backoff dan kembali begitu baris itu diperbaiki; API HTTP menjawab `403`.
+Gangguan pada database itu sendiri (koneksinya tidak ada atau mati) bukan
+penolakan: klien ditutup dengan `1011` dan panggilan dijawab `500`, dan
+panggilan berikutnya membaca tabel lagi.
+
 ## Server WebSocket tersendiri
 
 `withBroadcasting()` melayani Echo di port HTTP, dan itu cukup untuk
@@ -356,9 +382,14 @@ Pusher-nya (`/app/{key}`, `/apps/{id}/*`, di bawah `REVERB_SERVER_PATH` bila
 di-set), `/up`, `/up/ready`, dan `/metrics`: tanpa route aplikasi, route
 provider, atau file statis. `/broadcasting/auth` tetap dijawab aplikasi HTTP
 (`REVERB_SERVER_AUTH=app`, `authEndpoint` Echo) kecuali
-`REVERB_SERVER_AUTH=local`. `--debug` mencatat setiap frame, dengan
-signature `auth` dan `channel_data` disamarkan. `SERVER_EMBED_*` dan
-`APP_PROCESSES` aplikasi berlaku untuk `serve`, bukan untuk server ini.
+`REVERB_SERVER_AUTH=local`. `--debug` mencatat setiap frame yang masih di
+dalam rate limit dan batas ukuran pesan, dengan signature `auth`,
+`channel_data`, anggota channel presence, `user_data` sign-in, dan secret
+disamarkan, juga di dalam `data` yang dikirim sebagai teks JSON; log itu
+melihat sedalam 32 tingkat dan menampilkan `[deeper than 32 levels]` untuk
+apa pun yang lebih dalam, tidak pernah nilainya, serta teks yang bukan JSON
+sebagai panjangnya. `SERVER_EMBED_*` dan `APP_PROCESSES` aplikasi berlaku untuk
+`serve`, bukan untuk server ini.
 
 `reverb:restart` menulis waktu ke signal store queue (`QUEUE_SIGNAL_STORE`,
 seperti `queue:restart`); isolate utama `reverb:start` membacanya tiap

@@ -1,0 +1,301 @@
+ctor InvalidTimezone.new const generative
+ctor InvalidValidationRule.new const generative
+ctor LintConfig.new generative
+ctor LintConfig.new(disabled:) optional Iterable<String> = const []
+ctor LintConfig.new(enabled:) optional Iterable<String> = const []
+ctor LintConfig.new(source:) optional String?
+ctor LintConfig.new(warnings:) optional List<String> = const []
+ctor LintEdit.new const generative
+ctor LintEdit.new(0) required int
+ctor LintEdit.new(1) required int
+ctor LintEdit.new(2) required String
+ctor LintFix.new const generative
+ctor LintFix.new(0) required String
+ctor LintFix.new(1) required List<LintEdit>
+ctor LintFixMerger.new generative
+ctor LintIssue.new const generative
+ctor LintIssue.new(column:) required int
+ctor LintIssue.new(line:) required int
+ctor LintIssue.new(message:) required String
+ctor LintIssue.new(path:) required String
+ctor LintIssue.new(rule:) required String
+ctor LintRule.new const generative
+ctor ModelColumnIndex.merge factory
+ctor ModelColumnIndex.merge(0) required Iterable<ModelColumnIndex>
+ctor ModelColumnIndex.new generative
+ctor ModelColumnIndex.new(0) required Map<String, Map<String, String>>
+ctor ModelColumnIndex.new(superclasses:) optional Map<String, String> = const {}
+ctor ModelColumnIndex.ofSource factory
+ctor ModelColumnIndex.ofSource(0) required String
+ctor ModelColumnIndex.ofSources factory
+ctor ModelColumnIndex.ofSources(0) required Iterable<String>
+ctor ModelColumnIndex.scan factory
+ctor ModelColumnIndex.scan(0) required String
+ctor NoDartMirrors.new const generative
+ctor NoInlineJsInterpolation.new const generative
+ctor NoMutableStaticInApp.new const generative
+ctor NoPrintInApp.new const generative
+ctor NoSqlStringInterpolation.new const generative
+ctor PreferSqlIdentifier.new const generative
+ctor PreferSqlIdentifier.new(modelClasses:) optional Set<String> = const {}
+ctor StringColumnName.new generative
+ctor StringColumnName.new(0) required ModelColumnIndex
+ctor StringValidationRule.new const generative
+ctor UnawaitedInDbTransaction.new const generative
+lib daravel_lints.dart InvalidTimezone
+lib daravel_lints.dart InvalidValidationRule
+lib daravel_lints.dart LintConfig
+lib daravel_lints.dart LintEdit
+lib daravel_lints.dart LintFix
+lib daravel_lints.dart LintFixMerger
+lib daravel_lints.dart LintIssue
+lib daravel_lints.dart LintRule
+lib daravel_lints.dart ModelColumnIndex
+lib daravel_lints.dart NoDartMirrors
+lib daravel_lints.dart NoInlineJsInterpolation
+lib daravel_lints.dart NoMutableStaticInApp
+lib daravel_lints.dart NoPrintInApp
+lib daravel_lints.dart NoSqlStringInterpolation
+lib daravel_lints.dart PreferSqlIdentifier
+lib daravel_lints.dart StringColumnName
+lib daravel_lints.dart StringValidationRule
+lib daravel_lints.dart UnawaitedInDbTransaction
+lib daravel_lints.dart checkRegistries
+lib daravel_lints.dart daravelName
+lib daravel_lints.dart defaultRules
+lib daravel_lints.dart fixSource
+lib daravel_lints.dart leaveConstantContext
+lib daravel_lints.dart lintConfig
+lib daravel_lints.dart lintDirectories
+lib daravel_lints.dart lintProject
+lib daravel_lints.dart lintSource
+lib daravel_lints.dart optionalRegistryConventions
+lib daravel_lints.dart optionalRules
+lib daravel_lints.dart projectRuleNames
+lib daravel_lints.dart registryConventions
+lib daravel_lints.dart registryRuleName
+lib daravel_lints.dart ruleChainSource
+lib daravel_lints.dart rulesWith
+member InvalidTimezone.appliesTo method -> bool
+member InvalidTimezone.appliesTo(0) required String
+member InvalidTimezone.check method -> void
+member InvalidTimezone.check(0) required CompilationUnit
+member InvalidTimezone.check(1) required void Function(AstNode, String)
+member InvalidTimezone.description getter -> String
+member InvalidTimezone.name getter -> String
+member InvalidTimezone.problemIn static method -> String?
+member InvalidTimezone.problemIn(0) required String
+member InvalidTimezone.zones static getter -> Map<String, String>
+member InvalidValidationRule.appliesTo method -> bool
+member InvalidValidationRule.appliesTo(0) required String
+member InvalidValidationRule.check method -> void
+member InvalidValidationRule.check(0) required CompilationUnit
+member InvalidValidationRule.check(1) required void Function(AstNode, String)
+member InvalidValidationRule.description getter -> String
+member InvalidValidationRule.emailModes field static const Set<String>
+member InvalidValidationRule.forEachRuleString static method -> void
+member InvalidValidationRule.forEachRuleString(0) required CompilationUnit
+member InvalidValidationRule.forEachRuleString(1) required void Function(Expression, String)
+member InvalidValidationRule.integerArguments field static const Set<String>
+member InvalidValidationRule.knownRules field static const Set<String>
+member InvalidValidationRule.name getter -> String
+member InvalidValidationRule.numericArguments field static const Set<String>
+member InvalidValidationRule.problemIn static method -> String?
+member InvalidValidationRule.problemIn(0) required String
+member InvalidValidationRule.requiredArguments field static const Map<String, int>
+member InvalidValidationRule.supportedEncodings field static const Set<String>
+member LintConfig.disabled field final Set<String>
+member LintConfig.enabled field final Set<String>
+member LintConfig.knownNames static getter -> Set<String>
+member LintConfig.registries getter -> bool
+member LintConfig.rules getter -> List<LintRule>
+member LintConfig.rulesIn method -> List<LintRule>
+member LintConfig.rulesIn(0) required String
+member LintConfig.rulesIn(warn:) optional void Function(String)?
+member LintConfig.source field final String?
+member LintConfig.warnings field final List<String>
+member LintConfig.withOverrides method -> LintConfig
+member LintConfig.withOverrides(disable:) optional Iterable<String> = const []
+member LintConfig.withOverrides(enable:) optional Iterable<String> = const []
+member LintEdit.== operator -> bool
+member LintEdit.==(0) required Object
+member LintEdit.hashCode getter -> int
+member LintEdit.length field final int
+member LintEdit.offset field final int
+member LintEdit.replacement field final String
+member LintEdit.toString method -> String
+member LintFix.apply method -> String
+member LintFix.apply(0) required String
+member LintFix.edits field final List<LintEdit>
+member LintFix.message field final String
+member LintFixMerger.add method -> List<LintEdit>?
+member LintFixMerger.add(0) required LintFix
+member LintFixMerger.edits getter -> List<LintEdit>
+member LintIssue.column field final int
+member LintIssue.line field final int
+member LintIssue.message field final String
+member LintIssue.path field final String
+member LintIssue.rule field final String
+member LintIssue.toString method -> String
+member LintRule.appliesTo method -> bool
+member LintRule.appliesTo(0) required String
+member LintRule.check abstract method -> void
+member LintRule.check(0) required CompilationUnit
+member LintRule.check(1) required void Function(AstNode, String)
+member LintRule.checkAt method -> void
+member LintRule.checkAt(0) required CompilationUnit
+member LintRule.checkAt(1) required void Function(int, String)
+member LintRule.description abstract getter -> String
+member LintRule.fixFor method -> LintFix?
+member LintRule.fixFor(0) required CompilationUnit
+member LintRule.fixFor(1) required AstNode
+member LintRule.fixesIn method -> List<LintFix>
+member LintRule.fixesIn(0) required CompilationUnit
+member LintRule.name abstract getter -> String
+member ModelColumnIndex.fieldOf method -> String?
+member ModelColumnIndex.fieldOf(0) required String
+member ModelColumnIndex.fieldOf(1) required String
+member ModelColumnIndex.modelClasses getter -> Set<String>
+member ModelColumnIndex.models getter -> Iterable<String>
+member NoDartMirrors.check method -> void
+member NoDartMirrors.check(0) required CompilationUnit
+member NoDartMirrors.check(1) required void Function(AstNode, String)
+member NoDartMirrors.description getter -> String
+member NoDartMirrors.name getter -> String
+member NoInlineJsInterpolation.appliesTo method -> bool
+member NoInlineJsInterpolation.appliesTo(0) required String
+member NoInlineJsInterpolation.check method -> void
+member NoInlineJsInterpolation.check(0) required CompilationUnit
+member NoInlineJsInterpolation.check(1) required void Function(AstNode, String)
+member NoInlineJsInterpolation.checkAt method -> void
+member NoInlineJsInterpolation.checkAt(0) required CompilationUnit
+member NoInlineJsInterpolation.checkAt(1) required void Function(int, String)
+member NoInlineJsInterpolation.description getter -> String
+member NoInlineJsInterpolation.findIn static method -> Iterable<int>
+member NoInlineJsInterpolation.findIn(0) required String
+member NoInlineJsInterpolation.message field static const String
+member NoInlineJsInterpolation.name getter -> String
+member NoMutableStaticInApp.appliesTo method -> bool
+member NoMutableStaticInApp.appliesTo(0) required String
+member NoMutableStaticInApp.check method -> void
+member NoMutableStaticInApp.check(0) required CompilationUnit
+member NoMutableStaticInApp.check(1) required void Function(AstNode, String)
+member NoMutableStaticInApp.description getter -> String
+member NoMutableStaticInApp.name getter -> String
+member NoMutableStaticInApp.replacement field static const String
+member NoPrintInApp.appliesTo method -> bool
+member NoPrintInApp.appliesTo(0) required String
+member NoPrintInApp.check method -> void
+member NoPrintInApp.check(0) required CompilationUnit
+member NoPrintInApp.check(1) required void Function(AstNode, String)
+member NoPrintInApp.description getter -> String
+member NoPrintInApp.name getter -> String
+member NoSqlStringInterpolation.appliesTo method -> bool
+member NoSqlStringInterpolation.appliesTo(0) required String
+member NoSqlStringInterpolation.check method -> void
+member NoSqlStringInterpolation.check(0) required CompilationUnit
+member NoSqlStringInterpolation.check(1) required void Function(AstNode, String)
+member NoSqlStringInterpolation.description getter -> String
+member NoSqlStringInterpolation.genericSqlMethods field static const Set<String>
+member NoSqlStringInterpolation.name getter -> String
+member NoSqlStringInterpolation.sqlMethods field static const Set<String>
+member PreferSqlIdentifier.appliesTo method -> bool
+member PreferSqlIdentifier.appliesTo(0) required String
+member PreferSqlIdentifier.check method -> void
+member PreferSqlIdentifier.check(0) required CompilationUnit
+member PreferSqlIdentifier.check(1) required void Function(AstNode, String)
+member PreferSqlIdentifier.columnArguments field static const Map<String, List<int>>
+member PreferSqlIdentifier.description getter -> String
+member PreferSqlIdentifier.modelClasses field final Set<String>
+member PreferSqlIdentifier.name getter -> String
+member StringColumnName.appliesTo method -> bool
+member StringColumnName.appliesTo(0) required String
+member StringColumnName.check method -> void
+member StringColumnName.check(0) required CompilationUnit
+member StringColumnName.check(1) required void Function(AstNode, String)
+member StringColumnName.description getter -> String
+member StringColumnName.firstArgument field static const Set<String>
+member StringColumnName.fixFor method -> LintFix?
+member StringColumnName.fixFor(0) required CompilationUnit
+member StringColumnName.fixFor(1) required AstNode
+member StringColumnName.forProject static method -> (StringColumnName, String?)
+member StringColumnName.forProject(0) required String
+member StringColumnName.index field final ModelColumnIndex
+member StringColumnName.listArgument field static const Set<String>
+member StringColumnName.name getter -> String
+member StringValidationRule.appliesTo method -> bool
+member StringValidationRule.appliesTo(0) required String
+member StringValidationRule.check method -> void
+member StringValidationRule.check(0) required CompilationUnit
+member StringValidationRule.check(1) required void Function(AstNode, String)
+member StringValidationRule.description getter -> String
+member StringValidationRule.fixFor method -> LintFix?
+member StringValidationRule.fixFor(0) required CompilationUnit
+member StringValidationRule.fixFor(1) required AstNode
+member StringValidationRule.name getter -> String
+member UnawaitedInDbTransaction.appliesTo method -> bool
+member UnawaitedInDbTransaction.appliesTo(0) required String
+member UnawaitedInDbTransaction.chainMethods field static const Set<String>
+member UnawaitedInDbTransaction.check method -> void
+member UnawaitedInDbTransaction.check(0) required CompilationUnit
+member UnawaitedInDbTransaction.check(1) required void Function(AstNode, String)
+member UnawaitedInDbTransaction.description getter -> String
+member UnawaitedInDbTransaction.isQuery static method -> bool
+member UnawaitedInDbTransaction.isQuery(0) required Expression
+member UnawaitedInDbTransaction.name getter -> String
+member UnawaitedInDbTransaction.queryMethods field static const Set<String>
+top checkRegistries function -> List<LintIssue>
+top checkRegistries(0) required String
+top checkRegistries(calledThrough:) optional Set<String> = const {'database/seeders'}
+top checkRegistries(conventions:) optional Map<String, String> = registryConventions
+top checkRegistries(optional:) optional Map<String, String> = optionalRegistryConventions
+top daravelName function -> ({LintEdit? addImport, String prefix})?
+top daravelName(0) required CompilationUnit
+top daravelName(1) required String
+top defaultRules const List<LintRule>
+top fixSource function -> ({List<String> messages, String source})?
+top fixSource(0) required String
+top fixSource(1) required String
+top fixSource(passes:) optional int = 5
+top fixSource(rules:) optional List<LintRule> = defaultRules
+top leaveConstantContext function -> List<LintEdit>?
+top leaveConstantContext(0) required Expression
+top lintConfig function -> LintConfig
+top lintConfig(0) required String
+top lintDirectories const List<String>
+top lintProject function -> List<LintIssue>
+top lintProject(0) required String
+top lintProject(directories:) optional List<String> = lintDirectories
+top lintProject(registries:) optional bool = true
+top lintProject(rules:) optional List<LintRule> = defaultRules
+top lintSource function -> List<LintIssue>
+top lintSource(0) required String
+top lintSource(1) required String
+top lintSource(rules:) optional List<LintRule> = defaultRules
+top optionalRegistryConventions const Map<String, String>
+top optionalRules const List<LintRule>
+top projectRuleNames const Set<String>
+top registryConventions const Map<String, String>
+top registryRuleName const String
+top ruleChainSource function -> String?
+top ruleChainSource(0) required String
+top rulesWith function -> List<LintRule>
+top rulesWith(0) required Iterable<String>
+type InvalidTimezone final class extends LintRule
+type InvalidValidationRule final class extends LintRule
+type LintConfig final class
+type LintEdit final class
+type LintFix final class
+type LintFixMerger final class
+type LintIssue final class
+type LintRule abstract base class
+type ModelColumnIndex final class
+type NoDartMirrors final class extends LintRule
+type NoInlineJsInterpolation final class extends LintRule
+type NoMutableStaticInApp final class extends LintRule
+type NoPrintInApp final class extends LintRule
+type NoSqlStringInterpolation final class extends LintRule
+type PreferSqlIdentifier final class extends LintRule
+type StringColumnName final class extends LintRule
+type StringValidationRule final class extends LintRule
+type UnawaitedInDbTransaction final class extends LintRule

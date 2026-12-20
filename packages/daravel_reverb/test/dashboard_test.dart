@@ -16,6 +16,7 @@ Application appWith({
   List<Object> middleware = const [],
   List<ServiceProvider> beforeReverb = const [],
   List<ServiceProvider> afterReverb = const [],
+  List<Migration> migrations = const [],
 }) {
   final builder =
       Application.configure(
@@ -41,6 +42,7 @@ Application appWith({
             ...env,
           })
           .withLogLevel(LogLevel.critical)
+          .withMigrations(migrations)
           .withBroadcasting(authMiddleware: const []);
   builder
     ..withProviders(beforeReverb)
@@ -246,6 +248,46 @@ void main() {
     expect(apps.body, isNot(contains(secretA)));
     expect(apps.body, isNot(contains(secretB)));
   }, tags: 'security');
+
+  test('api/apps of the reverb_apps table: a refused row is listed as '
+      'refused, the others as they are', () async {
+    final app = await booted(
+      appWith(
+        env: {'REVERB_APPS_PROVIDER': 'database'},
+        migrations: const [CreateReverbAppsTable()],
+      ),
+    );
+    await app.run(() => App.make<Migrator>().run());
+    await app.run(() async {
+      for (final row in <Map<String, Object?>>[
+        {'app_id': '8', 'key': 'key-c', 'secret': secretB},
+        {
+          'app_id': '9',
+          'key': 'key-d',
+          'secret': secretB,
+          'max_message_size': 0,
+        },
+        {
+          'app_id': '10',
+          'key': 'key-e',
+          'secret': secretB,
+          'allowed_origins': 'example.com,app.example.com',
+        },
+      ]) {
+        await DB.table('reverb_apps').insert(row);
+      }
+    });
+    final apps = await TestClient(app).get('/reverb/api/apps');
+    expect(apps.status, 200);
+    final list = (apps.jsonMap['apps']! as List).cast<Map<String, Object?>>();
+    expect(list.map((x) => x['id']), ['42', '10', '8', '9']);
+    expect(list[2]['refused'], isNull);
+    expect(list[2]['max_message_size'], 10000);
+    expect(list[3]['key'], 'key-d');
+    expect(list[3]['refused'], contains('max_message_size'));
+    expect(list[1]['refused'], contains('not JSON'));
+    expect(apps.body, isNot(contains(secretB)));
+  });
 
   test('outside local, 403 without a callback or gate, mutations '
       'too', () async {

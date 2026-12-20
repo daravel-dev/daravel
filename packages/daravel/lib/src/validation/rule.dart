@@ -109,13 +109,35 @@ final class ValidationContext {
   /// line `validation.attributes.<path>` for the same two paths, in
   /// [locale] and the translator's fallback locale; else the resolved path
   /// with `_` as spaces. A name that is empty or `'0'` is none.
-  String displayName(String attribute) =>
-      _displayName(resolve(attribute), attribute);
+  ///
+  /// The entries of the path as written do not name a resolved path in
+  /// which a key holds a dot: Laravel matches each `*` of such an entry as
+  /// `[^.]*` against the resolved path, whose dots it has written back
+  /// (`getAttributeFromLocalArray`).
+  String displayName(String attribute) {
+    final resolved = _resolved(PathPattern.parse(attribute));
+    return _displayName(
+      resolved.dotted,
+      _holdsDot(resolved) ? resolved.dotted : attribute,
+    );
+  }
 
   /// This context's own [attribute] as its messages show it: as
   /// [displayName], the path as written being the rule key [pattern].
   @internal
-  String get ownDisplayName => _displayName(attribute, pattern);
+  String get ownDisplayName =>
+      _displayName(attribute, matchesRuleKey ? pattern : attribute);
+
+  /// Whether the custom names and messages of the rule key [pattern] are
+  /// this attribute's: not when a key of its path holds a dot, which
+  /// Laravel's `[^.]*` for a `*` does not match once the dot is written
+  /// back (`FormatsMessages::getFromLocalArray` and
+  /// `getAttributeFromLocalArray`, 12.x :100-146, :352-369).
+  @internal
+  bool get matchesRuleKey => !_holdsDot(inputPath);
+
+  static bool _holdsDot(InputPath path) =>
+      path.segments.any((segment) => segment.key.contains('.'));
 
   /// [path] as a message shows it when a rule does not [resolve] its `*`
   /// (`in_array`, `date_equals`): as [displayName], for the path as written
@@ -227,14 +249,19 @@ final class ValidationContext {
   Object? sibling(String key) =>
       inputPath.parent.descend(InputPath.parse(key)).lookup(data).value;
 
-  /// What is at [rendered], the dotted [attribute] with text added to it
-  /// (`<attribute>_confirmation`), as [root] answers for a path written
-  /// that way.
+  /// What is at `<attribute>_confirmation`: the key of this attribute with
+  /// `_confirmation` added, in the map or list that holds it. A key with a
+  /// dot or an asterisk in it is that key, as in Laravel, where it holds
+  /// placeholders (`validateConfirmed`).
   @internal
-  Object? rootOfRendered(String rendered) =>
-      _resolved(PathPattern.legacyOfConcrete(InputPath.legacyReparse(rendered)))
-          .lookup(data)
-          .value;
+  Object? get confirmation {
+    final path = inputPath;
+    final key = path.segments.last.key;
+    return path.parent
+        .child(PathSegment('${key}_confirmation'))
+        .lookup(data)
+        .value;
+  }
 
   /// [segment] as an index of a list of [length]: only the canonical form
   /// of an index that exists (`'1'`, not `'01'`, `'+1'`, `'-1'` or

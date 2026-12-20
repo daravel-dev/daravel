@@ -221,6 +221,27 @@ void main() {
     });
   });
 
+  test('a conversion that cannot be made fails its job once, not three '
+      'times', () async {
+    final app = await migrated({'QUEUE_CONNECTION': 'database'});
+    await app.run(() async {
+      final post = await Post.definition.query().create({'title': 'R'});
+      final media = await post
+          .addMediaFromBytes(jpeg(600, 400), fileName: 'r.jpg')
+          .toMediaCollection();
+      expect(await DB.table('jobs').count(), 1);
+      // The stored original is no image any more when the queued
+      // conversion runs.
+      stored('${media.id}/r.jpg').writeAsStringSync('not an image');
+      var tries = 0;
+      await QueueWorker(Queue.manager)
+          .run(WorkerOptions(stopWhenEmpty: true, onReserved: (_) => tries++));
+      expect(tries, 1, reason: 'not released again');
+      expect(await DB.table('jobs').count(), 0);
+      expect(await DB.table('failed_jobs').count(), 1);
+    });
+  });
+
   test('the image limits are read from MEDIA_MAX_IMAGE_PIXELS, '
       'MEDIA_MAX_IMAGE_FRAMES and MEDIA_MAX_CONCURRENT_CONVERSIONS', () {
     final defaults = MediaLibraryConfig.fromEnv(Env.fromMap(const {}));

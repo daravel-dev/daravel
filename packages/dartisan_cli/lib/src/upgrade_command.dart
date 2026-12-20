@@ -335,7 +335,12 @@ final class UpgradeCommand extends Command<int> {
       );
       return 1;
     }
-    if (!RegExp(r'^\d+\.\d+\.\d+(-[\w.]+)?$').hasMatch(target)) {
+    // What pub takes as a version: build metadata (`1.29.0+build`) and a
+    // hyphen in a pre-release (`1.29.0-beta-1`) are, `_` and an empty
+    // identifier (`1.29.0-rc_1`, `1.29.0-rc.`) are not.
+    try {
+      Version.parse(target);
+    } on FormatException {
       stderr.writeln('"$target" is not a version such as 1.9.0.');
       return 64;
     }

@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/database.md`.
 const String pageIdDatabase =
-    r"""<!-- source: database.md sha256:e44b74f46ddd -->
+    r"""<!-- source: database.md sha256:1b78a933d1f9 -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -17,7 +17,7 @@ Application.configure(basePath: '.')
     .withDatabaseDriver('mariadb', MySqlDriver.fromConfig)
 ```
 
-SQLite dan PostgreSQL sudah tertanam di Daravel 1.x. Lihat [Driver dan
+SQLite dan PostgreSQL untuk saat ini sudah tertanam. Lihat [Driver dan
 koneksi](#driver-dan-koneksi) untuk paket driver dan untuk memakai beberapa
 database sekaligus.
 
@@ -262,10 +262,11 @@ ditulis.
 
 Setiap client database adalah sebuah paket. MySQL dan MariaDB sudah bekerja
 dengan cara ini. Untuk SQLite (`daravel_sqlite`) dan PostgreSQL
-(`daravel_postgres`), paketnya meng-export ulang driver yang masih tertanam
-di 1.x, jadi menambahkannya tidak mengubah apa pun saat ini. Di 2.0,
-`package:daravel` berhenti bergantung pada client database mana pun, dan
-driver hanya ada di paket-paket ini. Proyek yang sudah bergantung pada paket
+(`daravel_postgres`), paketnya meng-export ulang driver yang masih
+tertanam, jadi menambahkannya tidak mengubah apa pun saat ini. Di rilis minor
+1.x mendatang, `package:daravel` berhenti bergantung pada client database
+mana pun, dan driver hanya ada di paket-paket ini; rilis itu menyebutkannya
+di catatan upgrade-nya. Proyek yang sudah bergantung pada paket
 driver-nya lalu bisa upgrade tanpa perubahan, dan tidak lagi mem-build atau
 menyertakan client yang tidak dipakainya.
 
@@ -950,6 +951,27 @@ yang timeout, sehingga tidak pernah menulis ke transaksi di sekitarnya atau
 di luar transaksi). Query yang sudah menunggu di dalam database (misalnya pada row lock) baru
 selesai saat database melepaskannya, jadi pasangkan dengan lock timeout
 dari database itu sendiri.
+
+Query builder bersifat mutable, seperti di Laravel: setiap pemanggilan
+`where…` atau `orderBy…` pada `DB.table(...)`, `Model.query()`, atau
+`Model.where(...)` mengubah builder itu dan mengembalikan builder yang sama,
+sehingga pemanggilan yang hasilnya dibuang tetap berlaku. Untuk
+mencabangkan satu query dasar menjadi dua, panggil `clone()` pada builder
+`DB.table(...)` terlebih dahulu. Query model tidak punya `clone()`; mulai
+setiap cabang dari `Model.query()` masing-masing.
+
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#mutable-builder -->
+```dart
+final query = DB.table('posts').where('user_id', 1);
+query.whereNotIn('title', ['Hello']); // result unused, still applies
+final drafts = await query.pluck('title'); // ['Ana draft']
+
+// clone() branches one base query without changing it.
+final base = DB.table('posts').where('user_id', 1).orderBy('id');
+final hello = await base.clone().where('title', 'Hello').pluck('title');
+final all = await base.pluck('title'); // ['Hello', 'Ana draft']
+```
+<!-- /include -->
 
 ### Kondisi bersarang
 
