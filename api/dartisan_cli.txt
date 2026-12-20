@@ -303,6 +303,7 @@ ctor ScheduleWorkCommand.new generative
 ctor ScheduleWorkCommand.new(0) required Application Function()
 ctor ScheduleWorkCommand.new(1) required DartisanRunner
 ctor SchemaDiff.new generative
+ctor SchemaDiff.new(cleanupTimeout:) optional Duration = const Duration(seconds: 30)
 ctor SchemaDiff.new(migrate:) optional Future<void> Function()?
 ctor SchemaDiff.new(migrations:) required List<Migration>
 ctor SchemaDiff.new(report:) optional void Function(String)?
@@ -1412,6 +1413,7 @@ member ScheduleWorkCommand.dartisan field final DartisanRunner
 member ScheduleWorkCommand.description getter -> String
 member ScheduleWorkCommand.name getter -> String
 member ScheduleWorkCommand.run method -> Future<int>
+member SchemaDiff.cleanupTimeout field final Duration
 member SchemaDiff.migrate field final Future<void> Function()?
 member SchemaDiff.migrations field final List<Migration>
 member SchemaDiff.report field final void Function(String)?

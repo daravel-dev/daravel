@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
@@ -283,7 +284,13 @@ final class SchemaDiff {
     this.tables,
     this.migrate,
     this.report,
+    this.cleanupTimeout = const Duration(seconds: 30),
   });
+
+  /// How long emptying [scratch] afterwards may take: a lock a failed
+  /// migration left (on PostgreSQL) must not hold the command for ever.
+  /// Past it, what was left is reported.
+  final Duration cleanupTimeout;
 
   /// Runs the migrations in [scratch], in place of [Migrator] on it in a
   /// scope where [scratch] is the container's [DatabaseManager]:
@@ -358,7 +365,7 @@ final class SchemaDiff {
       // What failed here is reported: the error of the migrations, or the
       // comparison, stays the one thrown.
       try {
-        await scratchSchema.dropAllTables();
+        await scratchSchema.dropAllTables().timeout(cleanupTimeout);
       } on Object catch (error) {
         report?.call(
           'schema:diff: could not empty the scratch database: $error',
@@ -477,9 +484,23 @@ final class SchemaDiffCommand extends DaravelCommand {
       if (given != null) {
         scratchConfig = given;
       } else {
+        // Watched before the database is created: a signal while it is
+        // being created waits for it, then drops it ([drop] is set as it
+        // comes into being, before anyone else sees it).
+        final created = Completer<void>();
+        unwatch = watchSignals((signal) async {
+          await created.future;
+          await cleanUp();
+          exitProcess(signal == ProcessSignal.sigterm ? 143 : 130);
+        });
+        final creating = createTemporary(target, to)
+            .then((made) {
+              drop = made.$2;
+              return made;
+            })
+            .whenComplete(created.complete);
         try {
-          final (made, dropping) = await createTemporary(target, to);
-          (scratchConfig, drop) = (made, dropping);
+          (scratchConfig, _) = await creating;
         } on Object catch (error) {
           stderr.writeln(
             'Could not create a temporary database on '
@@ -488,10 +509,6 @@ final class SchemaDiffCommand extends DaravelCommand {
           );
           return 2;
         }
-        unwatch = watchSignals((signal) async {
-          await cleanUp();
-          exitProcess(signal == ProcessSignal.sigterm ? 143 : 130);
-        });
       }
       final scratchDb = scratch = db.forConnection('scratch', scratchConfig);
       final only = (r['tables'] as List<String>).toSet();
@@ -513,10 +530,22 @@ final class SchemaDiffCommand extends DaravelCommand {
           booting.container.extend<DatabaseManager>(
             (existing, _) => existing.forConnection('scratch', scratchConfig),
           );
-          await booting.boot();
-          await booting.run(() => booting.container.make<Migrator>().run());
-          await booting.shutdown();
-          scratchApp = null;
+          try {
+            await booting.boot();
+            await booting.run(() => booting.container.make<Migrator>().run());
+          } finally {
+            // Down before the scratch database is emptied, also after a
+            // migration that failed: what it holds (a lock, an open
+            // transaction) must not block that.
+            scratchApp = null;
+            try {
+              await booting.shutdown().timeout(const Duration(seconds: 30));
+            } on Object catch (error) {
+              stderr.writeln(
+                '$name: could not shut the scratch application down: $error',
+              );
+            }
+          }
         },
       ).run();
       if (differences.isEmpty) {

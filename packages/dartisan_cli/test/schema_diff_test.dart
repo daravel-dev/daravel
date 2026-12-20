@@ -606,6 +606,8 @@ void main() {
 
     var appMigrations = migrations;
     var appEnv = const <String, String>{};
+    // The tables of the scratch database when its application shut down.
+    List<String>? scratchTablesAtShutdown;
     setUp(() {
       appMigrations = migrations;
       appEnv = const {};
@@ -621,6 +623,13 @@ void main() {
         .withMigrations(appMigrations)
         .withJobs([JobDefinition('note', (_) => const NoteJob())])
         .withProviders(const [EagerQueueProvider()])
+        .withShutdown((c) async {
+          final db = c.resolved<DatabaseManager>();
+          if (db != null && db.config.defaultConnection == 'scratch') {
+            scratchTablesAtShutdown = await SchemaBuilder(await db.executor())
+                .getTables();
+          }
+        })
         .withEvents(
           (events) => events.listen<Audited>(
             (_) => DB.table('audit').insert({'note': 'listened'}),
@@ -751,6 +760,60 @@ void main() {
       final db = manager(ConnectionConfig(driver: 'sqlite', database: scratch));
       addTearDown(db.closeAll);
       expect(await SchemaBuilder(await db.executor()).getTables(), isEmpty);
+    });
+
+    test('a migration that throws: its application is shut down before the '
+        'scratch database is emptied', () async {
+      await onApp(createLiveUsers);
+      appMigrations = const [...migrations, ThrowingMigration()];
+      scratchTablesAtShutdown = null;
+      final (code, _, err) = await run(['schema:diff']);
+      expect(code, 2);
+      expect(err, contains('migration boom'));
+      expect(
+        scratchTablesAtShutdown,
+        containsAll(['diff_users', 'diff_posts']),
+        reason: 'shut down while the tables were still there',
+      );
+    });
+
+    test('a signal while the temporary database is being created drops it '
+        'once it exists', () async {
+      await onApp(createLiveUsers);
+      void Function(ProcessSignal signal)? fire;
+      var dropped = false;
+      bool? droppedAtExit;
+      final exited = Completer<int>();
+      await run(
+        ['schema:diff'],
+        command: () => SchemaDiffCommand(
+          createApp,
+          watchSignals: (onSignal) {
+            fire = onSignal;
+            return () async {};
+          },
+          exitProcess: (code) {
+            droppedAtExit = dropped;
+            if (!exited.isCompleted) {
+              exited.complete(code);
+            }
+          },
+          createTemporary: (target, config) async {
+            expect(fire, isNotNull, reason: 'watched before creating');
+            fire!(ProcessSignal.sigint);
+            final (scratch, drop) = await temporaryDatabase(target, config);
+            return (
+              scratch,
+              () async {
+                await drop();
+                dropped = true;
+              },
+            );
+          },
+        ),
+      );
+      expect(await exited.future.timeout(const Duration(seconds: 10)), 130);
+      expect(droppedAtExit, isTrue);
     });
 
     test('a drop that fails is reported, and the error of the migration '
@@ -973,6 +1036,65 @@ void main() {
       await scratch.closeAll();
     } on Object {
       // Its session was ended by the drop.
+    }
+  }, skip: pgUrl == null || pgUrl.isEmpty ? 'DARAVEL_TEST_PG not set' : false);
+
+  test('PostgreSQL: a lock the failed migrations left keeps the scratch '
+      'from being emptied for cleanupTimeout at most; the migration\'s '
+      'error stays the one thrown', () async {
+    final config = ConnectionConfig.fromUrl(pgUrl!);
+    final target = manager(config);
+    addTearDown(target.closeAll);
+    final (scratchConfig, drop) = await temporaryDatabase(target, config);
+    final scratch = manager(scratchConfig);
+    final locker = manager(scratchConfig);
+    final release = Completer<void>();
+    final reports = <String>[];
+    Future<void>? holding;
+    try {
+      final diff = SchemaDiff(
+        scratch: scratch,
+        target: target,
+        migrations: const [],
+        cleanupTimeout: const Duration(seconds: 1),
+        report: reports.add,
+        migrate: () async {
+          await scratch.statement('CREATE TABLE "held" ("id" integer)');
+          final locked = Completer<void>();
+          holding = locker.transaction(() async {
+            await locker.statement(
+              'LOCK TABLE "held" IN ACCESS EXCLUSIVE MODE',
+            );
+            locked.complete();
+            await release.future;
+          });
+          await locked.future;
+          throw StateError('migration boom');
+        },
+      );
+      final watch = Stopwatch()..start();
+      await expectLater(
+        diff.run(),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            'migration boom',
+          ),
+        ),
+      );
+      expect(watch.elapsed, lessThan(const Duration(seconds: 10)));
+      expect(reports.join('\n'), contains('could not empty'));
+    } finally {
+      release.complete();
+      await holding;
+      await locker.closeAll();
+      try {
+        await scratch.closeAll();
+      } on Object {
+        // Its pending drop may hold the session.
+      }
+      await drop();
     }
   }, skip: pgUrl == null || pgUrl.isEmpty ? 'DARAVEL_TEST_PG not set' : false);
 
