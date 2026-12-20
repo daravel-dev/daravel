@@ -105,8 +105,9 @@ Object? _forgetPath(Object? value, List<String> parts) {
 /// `APP_ISOLATES=auto` (held to one isolate) and a server of several
 /// (its advice): the `array` driver, and the `cache` driver on a store of
 /// one isolate (`SESSION_STORE=memory`, or `CACHE_STORE=memory` when
-/// `SESSION_STORE` is unset). A driver of [SessionManager.extend] is its
-/// own to say.
+/// `SESSION_STORE` is unset); and in each process, for a server of
+/// several processes (its advice): the `cache` driver on the `process`
+/// store. A driver of [SessionManager.extend] is its own to say.
 Iterable<IsolateScopedSetting> _sessionsInEachIsolate(
   IsolateStateQuery query,
 ) sync* {
@@ -124,18 +125,34 @@ Iterable<IsolateScopedSetting> _sessionsInEachIsolate(
             'SESSION_DRIVER=array keeps sessions in each isolate: $lost Use '
             'the database, file or redis driver, or cache on a store the '
             'isolates share (process, the default).',
+        scope: StateScope.isolate,
       );
-    case 'cache' when query.cacheStoreIsIsolateLocal(config.store):
+    case 'cache':
       final setting = config.store == null
           ? 'SESSION_DRIVER=cache'
           : 'SESSION_STORE=${config.store}';
-      yield (
-        setting: setting,
-        advice:
-            '$setting keeps sessions in a cache store of each isolate: '
-            '$lost Use SESSION_STORE=process (or database or redis), or '
-            'another driver.',
-      );
+      switch (query.cacheStoreScope(config.store)) {
+        case StateScope.isolate:
+          yield (
+            setting: setting,
+            advice:
+                '$setting keeps sessions in a cache store of each isolate: '
+                '$lost Use SESSION_STORE=process (or database or redis), or '
+                'another driver.',
+            scope: StateScope.isolate,
+          );
+        case StateScope.process:
+          yield (
+            setting: setting,
+            advice:
+                '$setting keeps sessions in a cache store of each process: '
+                '$lost Use SESSION_STORE=database or redis, or another '
+                'driver.',
+            scope: StateScope.process,
+          );
+        case StateScope.cluster || null:
+          break;
+      }
   }
 }
 
@@ -164,7 +181,10 @@ extension SessionApplicationBuilder on ApplicationBuilder {
     List<String> dontFlash = const <String>[],
   }) => withConfig<SessionConfig>(SessionConfig.fromEnv)
       .withConfigCheck(SessionConfig.check)
-      .withIsolateState(_sessionsInEachIsolate)
+      .withIsolateState(
+        _sessionsInEachIsolate,
+        settings: const ['SESSION_DRIVER', 'SESSION_STORE'],
+      )
       .withBindings((container) {
         container.singleton<SessionManager>(
           (c) => SessionManager(

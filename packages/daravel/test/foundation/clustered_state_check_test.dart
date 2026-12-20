@@ -52,36 +52,42 @@ final class _BeforeSpawn implements Exception {
 
 late Directory _base;
 
-/// Runs `Application.serveWith` over an application with [env] and stops
-/// it once it listens.
+/// Runs `Application.serveWith` over an application with [env] (and what
+/// [configure] adds) and stops it once it listens. The warnings are those
+/// that name [warnedOf].
 Future<_Outcome> _serve(
   Map<String, String> env, {
   int? isolates,
   int? processes,
+  ApplicationBuilder Function(ApplicationBuilder builder)? configure,
+  String warnedOf = 'APP_CLUSTERED',
 }) async {
   final spy = MemoryHandler();
   Application? probe;
   // With several processes, stop where the supervisor would start them.
   var stopBeforeSpawn = (processes ?? 1) > 1;
-  Application factory() => probe = Application.configure(basePath: _base.path)
-      .withEnv({
-        'APP_KEY': 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
-        'DB_CONNECTION': 'sqlite',
-        'DB_DATABASE': ':memory:',
-        'LOG_CHANNEL': 'null',
-        ...env,
-      })
-      .withProviders([_SpyProvider(spy)])
-      .withShutdown((_) async {
-        if (stopBeforeSpawn) {
-          stopBeforeSpawn = false;
-          throw const _BeforeSpawn();
-        }
-      })
-      .create();
+  Application factory() {
+    final builder = Application.configure(basePath: _base.path)
+        .withEnv({
+          'APP_KEY': 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+          'DB_CONNECTION': 'sqlite',
+          'DB_DATABASE': ':memory:',
+          'LOG_CHANNEL': 'null',
+          ...env,
+        })
+        .withProviders([_SpyProvider(spy)])
+        .withShutdown((_) async {
+          if (stopBeforeSpawn) {
+            stopBeforeSpawn = false;
+            throw const _BeforeSpawn();
+          }
+        });
+    return probe = (configure?.call(builder) ?? builder).create();
+  }
+
   List<String> warnings() => [
     for (final record in spy.matching(LogLevel.warning))
-      if (record.message.contains('APP_CLUSTERED')) record.message,
+      if (record.message.contains(warnedOf)) record.message,
   ];
   final served = Application.serveWith(
     factory,
@@ -391,6 +397,50 @@ void main() {
         throwsA(isA<EnvException>()),
       );
     });
+  });
+
+  group('APP_PROCESSES=2 and state the children would refuse or split', () {
+    test('a lock store of one isolate with several isolates in each child '
+        'is refused before the children start', () async {
+      final outcome = await _serve(
+        {
+          ..._shared,
+          'DB_DATABASE': '${_base.path}/app.sqlite',
+          'QUEUE_UNIQUE_LOCK_STORE': 'shared',
+          'APP_ISOLATES': '3',
+        },
+        processes: 2,
+        configure: (builder) => builder.withBindings(
+          (c) => c.make<CacheManager>().extend(
+            'shared',
+            () => FileStore(_base.path),
+            lockStore: MemoryStore(),
+          ),
+        ),
+      );
+      expect(
+        outcome.refused?.message,
+        contains('QUEUE_UNIQUE_LOCK_STORE=shared keeps unique-job'),
+      );
+    });
+
+    test(
+      'sessions kept in each isolate are told once, by the parent',
+      () async {
+        final outcome = await _serve(
+          {..._shared, 'SESSION_DRIVER': 'array'},
+          processes: 2,
+          warnedOf: 'SESSION_DRIVER',
+        );
+        expect(outcome.refused, isNull);
+        expect(outcome.warnings, [
+          'With 2 processes, SESSION_DRIVER=array keeps sessions in each '
+              'isolate: a login handled by one is unknown to the others, which '
+              'log the user out and refuse its CSRF token. Use the database, '
+              'file or redis driver.',
+        ]);
+      },
+    );
   });
 
   group('APP_PROCESSES=2 and APP_CLUSTERED (#734)', () {

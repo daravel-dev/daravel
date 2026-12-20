@@ -106,6 +106,44 @@ void main() {
     }
   });
 
+  test('several processes: sessions of each isolate or of the process '
+      'store are told; shared ones are not', () async {
+    for (final (env, setting, scope) in [
+      (
+        const {'SESSION_DRIVER': 'array'},
+        'SESSION_DRIVER=array',
+        StateScope.isolate,
+      ),
+      (
+        const {'SESSION_DRIVER': 'cache'},
+        'SESSION_DRIVER=cache',
+        StateScope.process,
+      ),
+      (
+        const {'SESSION_DRIVER': 'cache', 'SESSION_STORE': 'process'},
+        'SESSION_STORE=process',
+        StateScope.process,
+      ),
+    ]) {
+      final app = await _booted(env);
+      final told = app.processLocalState(2);
+      expect(
+        [for (final kept in told) kept.setting],
+        [setting],
+        reason: '$env',
+      );
+      expect(told.single.scope, scope);
+      expect(told.single.advice, startsWith('With 2 processes, $setting '));
+    }
+    for (final env in [
+      const {'SESSION_DRIVER': 'database'},
+      const {'SESSION_DRIVER': 'cache', 'SESSION_STORE': 'database'},
+    ]) {
+      final app = await _booted(env);
+      expect(app.processLocalState(2), isEmpty, reason: '$env');
+    }
+  });
+
   test('a number of isolates: the advice, as for the cache', () async {
     final app = await _booted(const {
       'SESSION_DRIVER': 'array',

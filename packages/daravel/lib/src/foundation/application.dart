@@ -351,21 +351,32 @@ final class Application {
   /// its values in each isolate, or with [locks] its values or its locks
   /// (the lock store of [CacheManager.extend]), as the booted application
   /// builds it. One that cannot be built is not.
-  bool _bootedStoreIsIsolateLocal(String? name, {bool locks = false}) {
+  bool _bootedStoreIsIsolateLocal(String? name, {bool locks = false}) =>
+      _bootedStoreScope(name, locks: locks) == StateScope.isolate;
+
+  /// Where the cache store [name] (the default store when null) keeps its
+  /// values, or with [locks] the narrower of its values and its locks, as
+  /// the booted application builds it; null when it cannot be built.
+  StateScope? _bootedStoreScope(String? name, {bool locks = false}) {
     try {
       final repository = container.make<CacheManager>().store(name);
-      return repository.store.scope == StateScope.isolate ||
-          (locks &&
-              (repository.lockStore ?? repository.store).scope ==
-                  StateScope.isolate);
+      final values = repository.store.scope;
+      if (!locks) {
+        return values;
+      }
+      final held = (repository.lockStore ?? repository.store).scope;
+      return held.index < values.index ? held : values;
     } on Object {
-      return false;
+      return null;
     }
   }
 
   /// The settings of [ApplicationBuilder.withIsolateState], asked with
-  /// [env] before boot ([booted] false) or of the booted application. A
-  /// check that throws names nothing.
+  /// [env] before boot ([booted] false) or of the booted application, of
+  /// either scope, and those the core tells of the session and MCP
+  /// settings no check answers for. A check that throws names itself,
+  /// kept in each isolate: the server is held rather than split what the
+  /// check would have named.
   List<IsolateScopedSetting> _packageIsolateState(
     Env env, {
     required bool booted,
@@ -374,18 +385,43 @@ final class Application {
       env,
       booted ? this : null,
       booted
-          ? (store, locks) => _bootedStoreIsIsolateLocal(store, locks: locks)
-          : (store, _) => _builtInIsolateStore(
-              store ?? CacheConfig.fromEnv(env).defaultStore,
-            ),
+          ? (store, locks) => _bootedStoreScope(store, locks: locks)
+          : (store, _) {
+              try {
+                return _builtInStoreScope(
+                  store ?? CacheConfig.fromEnv(env).defaultStore,
+                );
+              } on Object {
+                return null;
+              }
+            },
     );
+    final registered = _builder._isolateStateChecks;
+    final answered = {for (final check in registered) ...check.settings};
+    final checks = [
+      ...registered,
+      for (final core in _coreIsolateChecks)
+        if (!core.settings.any(answered.contains)) core,
+    ];
     return [
-      for (final check in _builder._isolateStateChecks)
+      for (final (index, registered) in checks.indexed)
         ...() {
           try {
-            return check(query).toList();
-          } on Object {
-            return const <IsolateScopedSetting>[];
+            return registered.check(query).toList();
+          } on Object catch (error) {
+            final name = registered.settings.isEmpty
+                ? '#${index + 1}'
+                : 'for ${registered.settings.join(', ')}';
+            return <IsolateScopedSetting>[
+              (
+                setting: 'withIsolateState check $name (threw $error)',
+                advice:
+                    'The withIsolateState check $name threw $error, so '
+                    'what it would name is taken as kept in each isolate: '
+                    'fix the check, or the package that registers it.',
+                scope: StateScope.isolate,
+              ),
+            ];
           }
         }(),
     ];
@@ -394,14 +430,28 @@ final class Application {
   /// Whether [name] is the built-in `memory` store (`array` too, unless a
   /// store has that name), which keeps its state in each isolate, rather
   /// than a store of [ApplicationBuilder.withCacheStore] of that name.
-  bool _builtInIsolateStore(String name) {
+  bool _builtInIsolateStore(String name) =>
+      _builtInStoreScope(name) == StateScope.isolate;
+
+  /// Where the built-in store [name] keeps its values, before boot: the
+  /// isolate for `memory` (and `array`, unless a store has that name), the
+  /// process for `process`; null for a store of
+  /// [ApplicationBuilder.withCacheStore] of that name, and any other.
+  StateScope? _builtInStoreScope(String name) {
     final stores = _builder._cacheStores.keys;
     final resolved =
         name == CacheManager.arrayStore &&
             !stores.contains(CacheManager.arrayStore)
         ? 'memory'
         : name;
-    return resolved == 'memory' && !stores.contains('memory');
+    if (stores.contains(resolved)) {
+      return null;
+    }
+    return switch (resolved) {
+      'memory' => StateScope.isolate,
+      'process' => StateScope.process,
+      _ => null,
+    };
   }
 
   /// The store of features `PENNANT_STORE` names in [env]: `array` (kept
@@ -445,7 +495,7 @@ final class Application {
         'QUEUE_UNIQUE_LOCK_STORE=${queue.uniqueLockStore}',
       if (pennant == 'array') 'PENNANT_STORE=array',
       for (final kept in _packageIsolateState(read, booted: false))
-        kept.setting,
+        if (kept.scope == StateScope.isolate) kept.setting,
     ];
   }
 
@@ -601,7 +651,8 @@ final class Application {
     final pool = env.maybeString('DB_POOL_SIZE');
     // A server reads an unset APP_ISOLATES as auto.
     final unset = isolates?.trim().isEmpty ?? true;
-    if (!auto(isolates) && !(unset && _sizesServer) && !auto(pool)) {
+    final autoIsolates = auto(isolates) || (unset && _sizesServer);
+    if (!autoIsolates && !auto(pool)) {
       return null;
     }
     // Neither reads a number from `auto`.
@@ -632,7 +683,9 @@ final class Application {
       urlPool:
           url.isNotEmpty &&
           (Uri.tryParse(url)?.queryParameters.containsKey('pool') ?? false),
-      isolateState: _isolateScopedInEnv(read),
+      // Only a number of isolates to choose is held: with a number set,
+      // the checks of withIsolateState are not asked before boot.
+      isolateState: autoIsolates ? _isolateScopedInEnv(read) : const [],
     );
   }
 
@@ -2394,7 +2447,16 @@ final class Application {
         .._ensureProcessesShareState(processCount)
         // Replicas of this supervisor, too: the file store, which its
         // processes share, is not shared with them.
-        .._ensureClusterSharesState();
+        .._ensureClusterSharesState()
+        // What each child would refuse when it starts (a queue or its locks
+        // of one isolate, with the isolates and embedded worker handed to
+        // it), refused here once, rather than children that exit and are
+        // started again until the supervisor gives up.
+        .._ensureServeable(options);
+      // Said once, here, rather than by every child.
+      for (final kept in probe.processLocalState(processCount)) {
+        probe.logger.warning(kept.advice);
+      }
       final logger = probe.logger;
       await probe.shutdown();
       return await ProcessSupervisor(
@@ -2960,6 +3022,7 @@ final class Application {
               '${entries ? 'is' : 'locks are'} kept in each: '
               '${[if (entries) 'a value cached in one is not seen by another', if (locks) 'two of them can hold the same Cache.lock()'].join(', and ')}. Use CACHE_STORE=process on one machine, or '
               'database or redis for several.',
+          scope: StateScope.isolate,
         ),
       // `process` is the coordinator's, whatever store has that name.
       if (limiter != null &&
@@ -2972,6 +3035,7 @@ final class Application {
               'rate limits in each, so a client can get up to $isolates '
               'times its limit. Leave CACHE_LIMITER unset (the coordinator '
               'counts for every isolate) or set it to process.',
+          scope: StateScope.isolate,
         ),
       if (_bootedFeaturesAreIsolateLocal())
         (
@@ -2981,11 +3045,47 @@ final class Application {
               'features in each: one activated for a user in one isolate '
               'can be inactive in another, and a random one changes '
               'between requests. Use PENNANT_STORE=database.',
+          scope: StateScope.isolate,
+        ),
+      for (final kept in _packageIsolateState(env, booted: true))
+        if (kept.scope == StateScope.isolate)
+          (
+            setting: kept.setting,
+            advice: 'With $isolates HTTP isolates, ${kept.advice}',
+            scope: StateScope.isolate,
+          ),
+    ];
+  }
+
+  /// What a server of [processes] processes (`APP_PROCESSES`) is told of
+  /// state a package keeps in each isolate or each process, which then
+  /// differs from process to process: `PENNANT_STORE=array` and the
+  /// settings of the checks of [ApplicationBuilder.withIsolateState]
+  /// (sessions in the `array` driver or the `process` store, MCP sessions
+  /// in the `process` store). Advice, not a refusal: the server logs it
+  /// once, in the process that starts the others, and `dartisan doctor`
+  /// warns of it. The cache settings the server refuses with several
+  /// processes (`CACHE_STORE`, `CACHE_LIMITER`,
+  /// `QUEUE_UNIQUE_LOCK_STORE`) are not here. Empty for one process.
+  List<IsolateScopedSetting> processLocalState(int processes) {
+    if (processes <= 1) {
+      return const [];
+    }
+    return [
+      if (_bootedFeaturesAreIsolateLocal())
+        (
+          setting: 'PENNANT_STORE=array',
+          advice:
+              'With $processes processes, PENNANT_STORE=array keeps '
+              'features in each: one activated for a user in one process '
+              'can be inactive in another. Use PENNANT_STORE=database.',
+          scope: StateScope.isolate,
         ),
       for (final kept in _packageIsolateState(env, booted: true))
         (
           setting: kept.setting,
-          advice: 'With $isolates HTTP isolates, ${kept.advice}',
+          advice: 'With $processes processes, ${kept.advice}',
+          scope: kept.scope,
         ),
     ];
   }
@@ -3102,6 +3202,24 @@ final class Application {
         '${known.isEmpty ? 'none' : known.join(', ')}. Packages register '
         'theirs with ApplicationBuilder.withEmbeddedWorker.',
       );
+    }
+  }
+
+  /// Why `serveWith` would refuse the queue settings with [options] once
+  /// booted (a queue, or the values or locks of `QUEUE_UNIQUE_LOCK_STORE`,
+  /// kept in one isolate, with several isolates or the embedded queue
+  /// worker), or null. With `APP_PROCESSES` the process that starts the
+  /// others refuses it before it starts them. For `dartisan doctor`.
+  String? queueRefusal(ServeOptions options) {
+    try {
+      _ensureQueueServeable(options);
+      return null;
+    } on ConfigException catch (refused) {
+      return refused.message;
+    } on Object {
+      // A queue or store that cannot be built: the boot or the server says
+      // so, not this.
+      return null;
     }
   }
 
@@ -3449,7 +3567,8 @@ final class ApplicationBuilder {
   final List<void Function(Env env, ConfigRepository config)> _configFactories =
       [];
   final List<ConfigCheck> _configChecks = <ConfigCheck>[];
-  final List<IsolateStateCheck> _isolateStateChecks = <IsolateStateCheck>[];
+  final List<_RegisteredIsolateCheck> _isolateStateChecks =
+      <_RegisteredIsolateCheck>[];
   final List<SupervisorHook> _supervisorHooks = <SupervisorHook>[];
   LogLevel? _logLevel;
 
@@ -3473,13 +3592,22 @@ final class ApplicationBuilder {
   }
 
   /// Registers [check], which names the settings of a package whose state
-  /// is kept in each isolate (sessions in memory, a store of its own): a
-  /// server whose `APP_ISOLATES` is `auto` or unset is held to one
-  /// isolate for them, as for `CACHE_STORE=memory`, and one of a number
-  /// of isolates warns of them when it starts (`dartisan doctor` notes
+  /// is kept in each isolate (sessions in memory, a store of its own) or
+  /// in each process: a server whose `APP_ISOLATES` is `auto` or unset is
+  /// held to one isolate for those of the isolate, as for
+  /// `CACHE_STORE=memory`; one of a number of isolates warns of them when
+  /// it starts, one of several processes of both (`dartisan doctor` notes
   /// them). See [IsolateStateQuery] for when it is asked.
-  ApplicationBuilder withIsolateState(IsolateStateCheck check) {
-    _isolateStateChecks.add(check);
+  ///
+  /// [settings] are the environment settings [check] answers for. The core
+  /// tells of `SESSION_DRIVER`, `SESSION_STORE` and `MCP_SESSION_STORE`
+  /// from the environment itself while no check answers for them, so that
+  /// an older session or MCP package, which registers none, is held too.
+  ApplicationBuilder withIsolateState(
+    IsolateStateCheck check, {
+    Iterable<String> settings = const [],
+  }) {
+    _isolateStateChecks.add((check: check, settings: settings.toSet()));
     return this;
   }
 

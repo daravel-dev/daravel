@@ -156,6 +156,66 @@ void main() {
     );
   });
 
+  test('the queue settings serve refuses are an error, as when it '
+      'starts', () async {
+    List<DoctorCheck> refused(List<DoctorCheck> checks) => [
+      for (final c in checks)
+        if (c.title == 'The queue settings are refused') c,
+    ];
+    final memory = refused(
+      await diagnose({'APP_ISOLATES': '2', 'QUEUE_CONNECTION': 'memory'}),
+    );
+    expect(memory.single.status, CheckStatus.error);
+    expect(memory.single.detail, contains('QUEUE_CONNECTION=memory'));
+    // Locks of one isolate behind a store of values shared by name.
+    final locks = await inProject(
+      () => DoctorCommand(
+        () => Application.configure(basePath: root.path)
+            .withEnv({
+              'APP_ENV': 'local',
+              'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+              'APP_PORT': '0',
+              'DB_DATABASE': p.join(root.path, 'database.sqlite'),
+              'APP_ISOLATES': '3',
+              'APP_PROCESSES': '2',
+              'CACHE_STORE': 'database',
+              'CACHE_LIMITER': 'database',
+              'QUEUE_UNIQUE_LOCK_STORE': 'shared',
+            })
+            .withBindings(
+              (c) => c.make<CacheManager>().extend(
+                'shared',
+                () => FileStore(root.path),
+                lockStore: MemoryStore(),
+              ),
+            )
+            .create(),
+      ).diagnose(),
+    );
+    expect(
+      refused(locks).single.detail,
+      contains('QUEUE_UNIQUE_LOCK_STORE=shared keeps unique-job'),
+    );
+    expect(refused(await diagnose({'APP_ISOLATES': '2'})), isEmpty);
+  });
+
+  test('warns of sessions that differ between processes', () async {
+    final checks = await diagnose({
+      'APP_PROCESSES': '2',
+      'SESSION_DRIVER': 'array',
+    });
+    final check = checks.singleWhere(
+      (c) => c.title == 'SESSION_DRIVER=array differs between the 2 processes',
+    );
+    expect(check.status, CheckStatus.warning);
+    expect(check.detail, startsWith('With 2 processes, SESSION_DRIVER=array '));
+    expect(
+      (await diagnose({'APP_PROCESSES': '2', 'SESSION_DRIVER': 'database'}))
+          .where((c) => c.title.contains('differs between')),
+      isEmpty,
+    );
+  });
+
   test('notes a log level below warning, not warning itself', () async {
     expect(
       notices(await diagnose({'LOG_LEVEL': 'info'})),

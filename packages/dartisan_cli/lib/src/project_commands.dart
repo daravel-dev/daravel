@@ -837,6 +837,29 @@ final class DoctorCommand extends DaravelCommand {
           ),
         );
       }
+      // What serve refuses when it starts, in the process that starts the
+      // others with APP_PROCESSES.
+      if (app.queueRefusal(serve) case final refused?) {
+        checks.add(
+          DoctorCheck(
+            CheckStatus.error,
+            'The queue settings are refused',
+            refused,
+          ),
+        );
+      }
+    }
+    // What serve warns of once with APP_PROCESSES.
+    if (processes != null) {
+      for (final kept in app.processLocalState(processes)) {
+        checks.add(
+          DoctorCheck(
+            CheckStatus.warning,
+            '${kept.setting} differs between the $processes processes',
+            kept.advice,
+          ),
+        );
+      }
     }
     final cores = usableProcessors;
     // What auto chose is said in its line, with why.

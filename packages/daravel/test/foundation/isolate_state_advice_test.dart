@@ -40,6 +40,7 @@ void main() {
           'cached in one is not seen by another, and two of them can hold '
           'the same Cache.lock(). Use CACHE_STORE=process on one machine, or '
           'database or redis for several.',
+      scope: StateScope.isolate,
     ));
   });
 
@@ -76,6 +77,7 @@ void main() {
           'each, so a client can get up to 3 times its limit. Leave '
           'CACHE_LIMITER unset (the coordinator counts for every isolate) or '
           'set it to process.',
+      scope: StateScope.isolate,
     ));
   });
 

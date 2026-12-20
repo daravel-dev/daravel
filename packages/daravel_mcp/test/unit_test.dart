@@ -262,19 +262,23 @@ void main() {
         budget: isolateRunBudget(),
       ).isolates;
 
-      Future<Application> served(Map<String, String> env) async {
-        final app =
-            Application.configure(basePath: Directory.systemTemp.path)
-                .withEnv({
-                  'APP_ENV': 'production',
-                  'APP_KEY': 'base64:${'A' * 43}=',
-                  'DB_CONNECTION': 'pgsql',
-                  'LOG_CHANNEL': 'null',
-                  ...env,
-                })
-                .withMcp()
-                .create()
-              ..sizeForServing();
+      Future<Application> served(
+        Map<String, String> env, {
+        void Function(Router router)? routes,
+      }) async {
+        var builder = Application.configure(basePath: Directory.systemTemp.path)
+            .withEnv({
+              'APP_ENV': 'production',
+              'APP_KEY': 'base64:${'A' * 43}=',
+              'DB_CONNECTION': 'pgsql',
+              'LOG_CHANNEL': 'null',
+              ...env,
+            })
+            .withMcp();
+        if (routes != null) {
+          builder = builder.withRouting(api: routes);
+        }
+        final app = builder.create()..sizeForServing();
         await app.boot();
         addTearDown(app.shutdown);
         return app;
@@ -300,6 +304,66 @@ void main() {
         final advice = app.isolateLocalState(4).single;
         expect(advice.setting, 'MCP_SESSION_STORE=memory');
         expect(advice.advice, contains('404'));
+      });
+
+      const memoryEndpoint = "router.mcp('/api/mcp', sessionStore: 'memory')";
+
+      test('a stateful endpoint that names a store of each isolate: held '
+          'after boot', () async {
+        final app = await served(
+          const {},
+          routes: (router) => router
+            ..mcp('/mcp', server: testServer(), sessionStore: 'memory')
+            ..mcp(
+              '/mcp/public',
+              server: testServer(),
+              stateless: true,
+              sessionStore: 'array',
+            ),
+        );
+        expect(app.env.integer('APP_ISOLATES'), auto);
+        expect(app.holdForIsolateState(), [memoryEndpoint]);
+        expect(app.serverSizing!.isolates, 1);
+      }, skip: (auto ?? 1) > 1 ? null : 'one isolate here anyway');
+
+      test('a stateful endpoint that names a store of each isolate: the '
+          'advice to a number of isolates', () async {
+        final app = await served(
+          const {'APP_ISOLATES': '4'},
+          routes: (router) =>
+              router.mcp('/mcp', server: testServer(), sessionStore: 'memory'),
+        );
+        final advice = app.isolateLocalState(4).single;
+        expect(advice.setting, memoryEndpoint);
+        expect(advice.advice, contains('404'));
+      });
+
+      test('several processes: the process store of the stateful endpoints '
+          'is told, not that of stateless ones', () async {
+        final stateful = await served(
+          const {},
+          routes: (router) => router.mcp('/mcp', server: testServer()),
+        );
+        expect(stateful.isolateLocalState(4), isEmpty);
+        expect(
+          [for (final kept in stateful.processLocalState(2)) kept.setting],
+          ['MCP_SESSION_STORE=process'],
+        );
+        final stateless = await served(
+          const {},
+          routes: (router) =>
+              router.mcp('/mcp', server: testServer(), stateless: true),
+        );
+        expect(stateless.processLocalState(2), isEmpty);
+        final shared = await served(
+          const {},
+          routes: (router) => router.mcp(
+            '/mcp',
+            server: testServer(),
+            sessionStore: 'database',
+          ),
+        );
+        expect(shared.processLocalState(2), isEmpty);
       });
     });
   });
