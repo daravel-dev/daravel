@@ -1,4 +1,4 @@
-<!-- source: validation.md sha256:6eb008137ff6 -->
+<!-- source: validation.md sha256:737ae13eccc5 -->
 # Validasi
 
 Validasi request secara inline dengan string rule Laravel, atau dengan rule
@@ -140,6 +140,16 @@ yang berbeda dari pesan server.
   desimal eksak.
 - **Angka:** `decimal:2` dan `decimal:0,4`, `multiple_of:5`, `min_digits:3`,
   `max_digits:5`.
+- **Byte (Daravel):** `max_bytes:65535` (`Rules.string().maxBytes(65535)`)
+  membatasi panjang string setelah di-encode sebagai UTF-8, untuk kolom yang
+  dibatasi dalam byte: `TEXT` MySQL atau MariaDB menampung 65.535 byte, dan
+  di bawah `utf8mb4` satu karakter memakan 1 sampai 4 byte. `max` menghitung
+  karakter, sehingga `max:65535` meloloskan teks yang ditolak kolom (*Data
+  too long*, sebuah `500` dalam mode strict) dan `max:16383` menolak teks
+  ASCII panjang yang sebenarnya muat. Tipe lain lolos: rule mereka sendiri
+  yang berlaku. Pesannya menyebut batasnya sebagai `:max` (*maksimal 65535
+  byte*). Laravel tidak punya rule ini; aplikasi di sana menulis rule
+  kustom.
 - **Kondisi:** `required_with_all`, `required_without_all`,
   `required_if_accepted`, `present_if`, `prohibited_if`, `prohibited_unless`,
   `prohibits`.
