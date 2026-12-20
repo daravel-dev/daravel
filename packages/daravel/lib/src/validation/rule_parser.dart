@@ -118,6 +118,7 @@ abstract final class RuleParser {
       'multiple_of' => Rules.multipleOf(args[0]),
       'min_digits' => Rules.minDigits(integer(0)),
       'max_digits' => Rules.maxDigits(integer(0)),
+      'max_bytes' => Rules.maxBytes(integer(0)),
       'date_equals' => Rules.dateEquals(args[0]),
       'timezone' => Rules.timezone(_timezoneGroup(args)),
       'required_without' => Rules.requiredWithout(args),

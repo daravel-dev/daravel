@@ -632,6 +632,7 @@ final class StorageConfig implements ConfigSection {
     this.publicRoot = 'storage/app/public',
     this.publicUrl = 'http://localhost:8000/storage',
     this.links = const <String, String>{'public/storage': 'storage/app/public'},
+    this.sharedDisks = const <String>{},
   });
 
   /// The settings in `FILESYSTEM_*`.
@@ -645,6 +646,11 @@ final class StorageConfig implements ConfigSection {
       localRoot: env.string('FILESYSTEM_LOCAL_ROOT', 'storage/app/private'),
       publicRoot: env.string('FILESYSTEM_PUBLIC_ROOT', 'storage/app/public'),
       publicUrl: env.string('FILESYSTEM_PUBLIC_URL', '$base/storage'),
+      sharedDisks: {
+        for (final name
+            in (env.maybeString('FILESYSTEM_SHARED_DISKS') ?? '').split(','))
+          if (name.trim().isNotEmpty) name.trim(),
+      },
     );
   }
 
@@ -663,6 +669,12 @@ final class StorageConfig implements ConfigSection {
   /// Symlinks created by `storage:link` (link → target, project-relative).
   final Map<String, String> links;
 
+  /// Disks on this machine whose directory every instance of a clustered
+  /// application mounts (an NFS or EFS volume), from the comma-separated
+  /// `FILESYSTEM_SHARED_DISKS`: `Application.localDisksAcrossInstances`
+  /// leaves them out (#735).
+  final Set<String> sharedDisks;
+
   @override
   String get key => 'filesystems';
 
@@ -674,6 +686,7 @@ final class StorageConfig implements ConfigSection {
       'public': {'driver': 'local', 'root': publicRoot, 'url': publicUrl},
     },
     'links': links,
+    'shared_disks': [...sharedDisks],
   };
 }
 
