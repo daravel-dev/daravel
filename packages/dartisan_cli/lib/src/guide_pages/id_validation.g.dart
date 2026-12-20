@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/validation.md`.
 const String pageIdValidation =
-    r'''<!-- source: validation.md sha256:72744f28585e -->
+    r'''<!-- source: validation.md sha256:6eb008137ff6 -->
 # Validasi
 
 Validasi request secara inline dengan string rule Laravel, atau dengan rule
@@ -159,7 +159,14 @@ yang berbeda dari pesan server.
   seperti Laravel 13: pada `items.*.tags.*`, tag dari semua item dibandingkan,
   dan `1`, `1.0`, `'1.0'`, serta `true` dianggap satu nilai kecuali Anda
   menulis `distinct:strict`; `distinct:ignore_case` mengabaikan huruf besar
-  kecil. `in_array:others.*` membandingkan secara ketat (`1` bukan `'1'`).
+  kecil. `in_array:others.*` membandingkan secara ketat (`1` bukan `'1'`)
+  dengan setiap nilai di bawah pola, dan `*` di sana menerima teks apa pun,
+  termasuk titik. Key data yang memuat titik tetap satu key, seperti di
+  Laravel: `in_array:a.b` membaca key `b` dari `a`, tidak pernah key `a.b`,
+  yang hanya terjangkau oleh `*` (`in_array:a*`), dan
+  `{"a.b": 1, "a": {"b": 2}}` memberi kedua nilainya kepada `in_array:*`.
+  Seperti di Laravel, rule key maupun parameter tidak punya cara untuk
+  meng-escape titik.
 - **Tanggal:** `after`, `after_or_equal`, `before`, `before_or_equal`, dan
   `date_equals` membandingkan nilai dengan tanggal (`after:2026-01-01`),
   tanggal relatif (`after_or_equal:today`), atau field lain
