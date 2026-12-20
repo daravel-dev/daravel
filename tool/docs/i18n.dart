@@ -14,6 +14,13 @@ import 'package:crypto/crypto.dart';
 /// one English page, and of its translation, merge without a conflict in
 /// the stamp: git merges the hashes as it merges the lines they stand for.
 /// The same line changed on both sides still conflicts, as it should.
+/// Equal lines have equal hashes, blank ones included, so git lines up a
+/// stamp as it lines up its page (#873 measured it over random merges and
+/// every diff algorithm). Were a stamp to merge otherwise, the merged
+/// stamp is still compared with the merged page: the result is a conflict
+/// or a translation to stamp again, never a stale one taken for up to
+/// date. A merge conflict left in a translation, its English page or its
+/// stamp is reported, and `--stamp` refuses to stamp over one.
 ///
 /// When the English page changes, the hashes no longer match and the
 /// translation is stale: `--check` fails, naming the first English line
@@ -249,11 +256,25 @@ void _checkGuidePage(TranslationReport report, Directory guide, String page) {
     return;
   }
   final text = translation.readAsStringSync();
-  if (_marker.hasMatch(text) || text.startsWith('<<<<<<< ')) {
+  final lines = text.replaceAll('\r\n', '\n').split('\n');
+  if (_topStamps(lines) case (final hashes, final end) when end > 0) {
+    // A conflict of markers at the top is the old stamp's alone.
+    final rest = conflictLine(lines.sublist(end).join('\n'));
     report.stale.add(
-      '$label: its first line is a stamp of before #873; run '
-      '`dart run tool/docs/generate.dart --carry-stamps`',
+      rest == null || hashes.isEmpty
+          ? '$label: its first line is a stamp of before #873; run '
+                '`dart run tool/docs/generate.dart --carry-stamps`'
+          : _conflictMessage(label, 'the page', end + rest),
     );
+    return;
+  }
+  if (conflictLine(text) case final line?) {
+    report.stale.add(_conflictMessage(label, 'the page', line));
+    return;
+  }
+  final english = File('${guide.path}/$page').readAsStringSync();
+  if (conflictLine(english) case final line?) {
+    report.stale.add(_conflictMessage(label, 'docs/guide/$page', line));
     return;
   }
   final stamp = stampFile(guide, page);
@@ -261,8 +282,12 @@ void _checkGuidePage(TranslationReport report, Directory guide, String page) {
     report.unstamped.add(label);
     return;
   }
-  final english = File('${guide.path}/$page').readAsStringSync();
-  final difference = stampDifference(page, english, stamp.readAsStringSync());
+  final stamped = stamp.readAsStringSync();
+  if (conflictLine(stamped) case final line?) {
+    report.stale.add(_conflictMessage(label, 'its stamp', line));
+    return;
+  }
+  final difference = stampDifference(page, english, stamped);
   if (difference != null) {
     report.stale.add(
       '$label: docs/guide/$page changed since it was translated, '
@@ -306,6 +331,15 @@ void _checkPair(
   }
   final text = translation.readAsStringSync();
   final english = source.readAsStringSync();
+  for (final (what, content) in [
+    ('the page', text),
+    (source.path.replaceAll(r'\', '/'), english),
+  ]) {
+    if (conflictLine(content) case final line?) {
+      report.stale.add(_conflictMessage(label, what, line));
+      return;
+    }
+  }
   final marker = _marker.firstMatch(text);
   if (marker == null) {
     report.unstamped.add(label);
@@ -331,13 +365,28 @@ void _checkPair(
 /// companion file ([stampFile]), for a README (`README.id.md`,
 /// `packages/daravel/README.id.md`, `apps/daravel_starter/README.id.md`)
 /// the marker on its first line.
+///
+/// Throws an [ArgumentError] when either file is missing or holds a merge
+/// conflict: a stamp says the translation was checked.
 String stampTranslation(Directory guide, String path) {
-  if (path.endsWith('README.id.md')) {
-    final translation = File(path);
-    final source = File(path.replaceFirst('README.id.md', 'README.md'));
+  void refuseConflicts(File translation, File source) {
     if (!translation.existsSync() || !source.existsSync()) {
       throw ArgumentError('No ${translation.path} or ${source.path}.');
     }
+    for (final file in [translation, source]) {
+      if (conflictLine(file.readAsStringSync()) case final line?) {
+        throw ArgumentError(
+          '${file.path.replaceAll(r'\', '/')} has a merge conflict (line '
+          '$line); resolve it before stamping.',
+        );
+      }
+    }
+  }
+
+  if (path.endsWith('README.id.md')) {
+    final translation = File(path);
+    final source = File(path.replaceFirst('README.id.md', 'README.md'));
+    refuseConflicts(translation, source);
     final marker = sourceMarker('README.md', source.readAsStringSync());
     final body = translation.readAsStringSync().replaceFirst(_marker, '');
     translation.writeAsStringSync('$marker$body');
@@ -346,9 +395,7 @@ String stampTranslation(Directory guide, String path) {
   final page = path.replaceFirst(RegExp('^id/'), '');
   final translation = File('${guide.path}/id/$page');
   final source = File('${guide.path}/$page');
-  if (!translation.existsSync() || !source.existsSync()) {
-    throw ArgumentError('No ${translation.path} or ${source.path}.');
-  }
+  refuseConflicts(translation, source);
   final stamp = sourceStamp(page, source.readAsStringSync());
   final file = stampFile(guide, page)..parent.createSync(recursive: true);
   file.writeAsStringSync(stamp);
@@ -360,6 +407,50 @@ String stampTranslation(Directory guide, String path) {
 /// `>>>>>>> `).
 final RegExp _conflictLine = RegExp(r'^(<{7} |\|{7}( |$)|={7}$|>{7} )');
 
+/// The number (from 1) of the first line in [text] that opens or closes
+/// a merge conflict (`<<<<<<<`, `>>>>>>>`), or null when there is none.
+/// `=======` alone is not one: a line of `=` is Markdown.
+int? conflictLine(String text) {
+  final marker = RegExp(r'^(<{7}|>{7})( |$)');
+  final lines = text.replaceAll('\r\n', '\n').split('\n');
+  final index = lines.indexWhere(marker.hasMatch);
+  return index == -1 ? null : index + 1;
+}
+
+/// The message for a merge conflict at [line] of [what], a file of the
+/// translation [label].
+String _conflictMessage(String label, String what, int line) =>
+    '$label: $what has a merge conflict (line $line); resolve it, then run '
+    '`dart run tool/docs/generate.dart --stamp=$label`';
+
+/// The stamps of before #873 at the top of a translation's [lines]: the
+/// marker on its first line, or a merge conflict made only of markers
+/// (`(hashes, lines they take)`); `([], 0)` when there are none, and null
+/// for a conflict at the top that holds more than markers.
+(List<String>, int)? _topStamps(List<String> lines) {
+  if (lines.isNotEmpty && lines.first.startsWith('<<<<<<< ')) {
+    final close = lines.indexWhere((l) => l.startsWith('>>>>>>> '));
+    if (close == -1) {
+      return null;
+    }
+    final block = lines.sublist(0, close + 1);
+    if (!block.every(
+      (l) => _conflictLine.hasMatch(l) || _marker.hasMatch('$l\n'),
+    )) {
+      return null;
+    }
+    return (
+      [
+        for (final l in block)
+          if (_marker.firstMatch('$l\n') case final m?) m[2]!,
+      ],
+      close + 1,
+    );
+  }
+  final m = lines.isEmpty ? null : _marker.firstMatch('${lines.first}\n');
+  return m == null ? (const [], 0) : ([m[2]!], 1);
+}
+
 /// Moves the stamps of the guide's translations that are still on their
 /// first line (`<!-- source: x.md sha256:... -->`, before #873) to their
 /// companion files, and returns what it did, page by page.
@@ -370,8 +461,12 @@ final RegExp _conflictLine = RegExp(r'^(<{7} |\|{7}( |$)|={7}$|>{7} )');
 /// it matched its English page on one side: the working tree's, or the
 /// commit of `HEAD`, `MERGE_HEAD`, `REBASE_HEAD` or `CHERRY_PICK_HEAD`
 /// ([englishAt] reads them), since main's side of a merge is always up to
-/// date. A stale one is removed and reported: update that translation,
-/// then stamp it.
+/// date. `HEAD` counts only while a merge, rebase or cherry-pick of the
+/// page is under way: otherwise the working tree's English page is the
+/// one the translation must follow. A stale stamp is removed and
+/// reported: update that translation, then stamp it. A translation with a
+/// conflict left below its stamp is not stamped, nor one whose English
+/// page is gone; a page that fails is reported and the others are carried.
 List<String> carryStamps(
   Directory guide, {
   String? Function(String ref, String path)? englishAt,
@@ -384,56 +479,58 @@ List<String> carryStamps(
   ]..sort((a, b) => a.path.compareTo(b.path));
   for (final translation in pages) {
     final page = translation.uri.pathSegments.last;
-    final lines = translation.readAsStringSync().split('\n');
-    // The stamp lines at the top: a marker, or a conflict of markers.
-    final hashes = <String>[];
-    var end = 0;
-    if (lines.isNotEmpty && lines.first.startsWith('<<<<<<< ')) {
-      final close = lines.indexWhere((l) => l.startsWith('>>>>>>> '));
-      if (close == -1) {
-        continue;
+    try {
+      if (_carry(guide, translation, page, englishAt) case final line?) {
+        done.add(line);
       }
-      final block = lines.sublist(0, close + 1);
-      if (!block.every(
-        (l) => _conflictLine.hasMatch(l) || _marker.hasMatch('$l\n'),
-      )) {
-        done.add('id/$page: a conflict beyond its stamp; resolve it by hand');
-        continue;
-      }
-      for (final l in block) {
-        if (_marker.firstMatch('$l\n') case final m?) {
-          hashes.add(m[2]!);
-        }
-      }
-      end = close + 1;
-    } else {
-      final m = lines.isEmpty ? null : _marker.firstMatch('${lines.first}\n');
-      if (m == null) {
-        continue;
-      }
-      hashes.add(m[2]!);
-      end = 1;
-    }
-    translation.writeAsStringSync(lines.sublist(end).join('\n'));
-    final source = File('${guide.path}/$page');
-    final englishes = [
-      if (source.existsSync()) source.readAsStringSync(),
-      for (final ref in const [
-        'HEAD',
-        'MERGE_HEAD',
-        'REBASE_HEAD',
-        'CHERRY_PICK_HEAD',
-      ])
-        ?englishAt?.call(ref, 'docs/guide/$page'),
-    ];
-    if (englishes.any((english) => hashes.contains(sourceHash(english)))) {
-      done.add(stampTranslation(guide, 'id/$page'));
-    } else {
-      done.add(
-        'id/$page: its old stamp was stale; update it, then run '
-        '`dart run tool/docs/generate.dart --stamp=id/$page`',
-      );
+    } on Object catch (e) {
+      // One page that fails leaves the others to carry.
+      done.add('id/$page: not carried ($e)');
     }
   }
   return done;
+}
+
+/// [carryStamps] for one [translation] of [page]: what it did, or null
+/// when its first line is no stamp of before #873.
+String? _carry(
+  Directory guide,
+  File translation,
+  String page,
+  String? Function(String ref, String path)? englishAt,
+) {
+  final label = 'id/$page';
+  final lines = translation.readAsStringSync().split('\n');
+  final top = _topStamps(lines);
+  if (top == null) {
+    return '$label: a conflict beyond its stamp; resolve it by hand';
+  }
+  final (hashes, end) = top;
+  if (end == 0) {
+    return null;
+  }
+  final source = File('${guide.path}/$page');
+  if (!source.existsSync()) {
+    return '$label: no docs/guide/$page; left as it is';
+  }
+  translation.writeAsStringSync(lines.sublist(end).join('\n'));
+  if (conflictLine(lines.sublist(end).join('\n')) case final line?) {
+    return '$label: conflicts remain in the body (line $line); resolve '
+        'them, then run `dart run tool/docs/generate.dart --stamp=$label`';
+  }
+  final path = 'docs/guide/$page';
+  final operations = [
+    for (final ref in const ['MERGE_HEAD', 'REBASE_HEAD', 'CHERRY_PICK_HEAD'])
+      ?englishAt?.call(ref, path),
+  ];
+  final englishes = [
+    source.readAsStringSync(),
+    ...operations,
+    if (operations.isNotEmpty) ?englishAt?.call('HEAD', path),
+  ];
+  if (englishes.any((english) => hashes.contains(sourceHash(english)))) {
+    return stampTranslation(guide, label);
+  }
+  return '$label: its old stamp was stale; update it, then run '
+      '`dart run tool/docs/generate.dart --stamp=$label`';
 }

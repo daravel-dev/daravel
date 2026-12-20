@@ -192,6 +192,9 @@ out of the history comes second.
   file with the page. Because the stamp is line by line, two pull requests
   that change different sections of one page and of its translation merge
   without a conflict; the same line changed on both sides still conflicts.
+  After resolving a conflict in a translation, its English page or its
+  stamp, check the translation and run `--stamp` again: `--check` reports
+  a conflict line left in any of them, and `--stamp` refuses to stamp one.
   If you cannot write the Indonesian text, say so in the pull request.
   Changes to generated code samples do not count. Pages without a
   translation are only listed, and the site shows them in English with a
@@ -205,8 +208,9 @@ out of the history comes second.
   `dart run tool/docs/generate.dart --carry-stamps`. It resolves conflicts
   that are about that first line only, moves each stamp that was up to date
   on your branch to its companion file, and refreshes the generated files.
-  It lists what it did: a translation it names as stale, or a conflict
-  beyond the stamp, is yours to finish.
+  It lists what it did: a translation it names as stale, one with a
+  conflict left in its body, or a conflict beyond the stamp, is yours to
+  finish.
 - **Domain time** reads `Clock.now()` so tests can freeze it.
 - **Security fixes** get a regression test in
   `packages/daravel/test/security`; report vulnerabilities privately as

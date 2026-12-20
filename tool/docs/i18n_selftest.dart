@@ -204,14 +204,34 @@ void main() {
     translation.writeAsStringSync(
       '<!-- source: page.md sha256:${sourceHash(english)} -->\n$indonesian',
     );
-    source.writeAsStringSync(english.replaceFirst('Intro', 'New intro'));
+    final changed = english.replaceFirst('Intro', 'New intro');
+    source.writeAsStringSync(changed);
+    // No merge under way: the English page of the working tree changed
+    // since HEAD, and the translation follows that one.
     carried = carryStamps(
       guide,
       englishAt: (ref, path) => ref == 'HEAD' ? english : null,
     );
     check(
+      !stamp.existsSync() && carried.single.contains('stale'),
+      'outside a merge, a stamp up to date at HEAD only is not carried: '
+      '$carried',
+    );
+    translation.writeAsStringSync(
+      '<!-- source: page.md sha256:${sourceHash(english)} -->\n$indonesian',
+    );
+    carried = carryStamps(
+      guide,
+      englishAt: (ref, path) => switch (ref) {
+        'HEAD' => english,
+        'MERGE_HEAD' => changed,
+        _ => null,
+      },
+    );
+    check(
       stamp.existsSync() && !carried.single.contains('stale'),
-      'a stamp up to date on the branch (HEAD) is carried: $carried',
+      'during a merge, a stamp up to date on the branch (HEAD) is carried: '
+      '$carried',
     );
     source.writeAsStringSync(english);
     stampTranslation(guide, 'id/page.md');
@@ -227,6 +247,7 @@ void main() {
     );
     translation.writeAsStringSync(indonesian);
 
+    _conflicts(guide, source, translation, stamp, check);
     _merges(temp, check);
   } finally {
     temp.deleteSync(recursive: true);
@@ -237,6 +258,131 @@ void main() {
   } else {
     stdout.writeln('i18n stamps: all checks passed.');
   }
+}
+
+/// A merge conflict left in a page, its English page or its stamp is
+/// reported by `--check` and refused by `--stamp`, and `--carry-stamps`
+/// does not stamp past one.
+void _conflicts(
+  Directory guide,
+  File source,
+  File translation,
+  File stamp,
+  void Function(bool ok, String what) check,
+) {
+  List<String> stale() => checkTranslations(guide, includeReadmes: false).stale;
+  check(
+    conflictLine('# A\n=======\n\ntext\n') == null &&
+        conflictLine('a\n<<<<<<< HEAD\nb\n=======\nc\n>>>>>>> x\n') == 2 &&
+        conflictLine('a\nb\n>>>>>>> x\n') == 3,
+    'conflictLine finds `<<<<<<<` and `>>>>>>>`, not a line of `=`',
+  );
+  stampTranslation(guide, 'id/page.md');
+  final fresh = stamp.readAsStringSync();
+  const body =
+      '<<<<<<< HEAD\nBagian kedua.\n=======\nBagian dua.\n>>>>>>> main\n';
+  translation.writeAsStringSync(
+    indonesian.replaceFirst('Bagian kedua.\n', body),
+  );
+  check(
+    stale().length == 1 &&
+        stale().single.contains('the page has a merge conflict (line 11)') &&
+        stale().single.contains('--stamp=id/page.md'),
+    'a conflict in the page is reported: ${stale()}',
+  );
+  var refused = false;
+  try {
+    stampTranslation(guide, 'id/page.md');
+  } on ArgumentError {
+    refused = true;
+  }
+  check(
+    refused && stamp.readAsStringSync() == fresh,
+    '--stamp refuses a page with a conflict',
+  );
+  translation.writeAsStringSync(indonesian);
+  source.writeAsStringSync(english.replaceFirst('Second section.\n', body));
+  check(
+    stale().length == 1 &&
+        stale().single.contains('docs/guide/page.md has a merge conflict'),
+    'a conflict in the English page is reported: ${stale()}',
+  );
+  refused = false;
+  try {
+    stampTranslation(guide, 'id/page.md');
+  } on ArgumentError {
+    refused = true;
+  }
+  check(
+    refused && stamp.readAsStringSync() == fresh,
+    '--stamp refuses an English page with a conflict',
+  );
+  source.writeAsStringSync(english);
+  stamp.writeAsStringSync(
+    fresh.replaceFirst('\n', '\n<<<<<<< HEAD\n=======\n>>>>>>> main\n'),
+  );
+  check(
+    stale().length == 1 &&
+        stale().single.contains('its stamp has a merge conflict (line 2)'),
+    'a conflict in the stamp says to resolve it, not where it differs: '
+    '${stale()}',
+  );
+  stamp.writeAsStringSync(fresh);
+
+  // --carry-stamps with a conflict below the stamp's.
+  stamp.deleteSync();
+  translation.writeAsStringSync(
+    '<<<<<<< HEAD\n${sourceMarker('page.md', english)}=======\n'
+    '>>>>>>> main\n${indonesian.replaceFirst('Bagian kedua.\n', body)}',
+  );
+  check(
+    stale().length == 1 &&
+        stale().single.contains('the page has a merge conflict (line 15)'),
+    'a conflict below a conflict of old stamps is reported as a conflict, '
+    'not as a stamp to carry: ${stale()}',
+  );
+  var carried = carryStamps(guide);
+  check(
+    !stamp.existsSync() &&
+        carried.single.contains('conflicts remain in the body (line 11)') &&
+        !translation.readAsStringSync().contains('sha256'),
+    '--carry-stamps does not stamp a page with a conflict in its body: '
+    '$carried',
+  );
+  check(
+    stale().length == 1 && stale().single.contains('merge conflict (line 11)'),
+    'and --check reports that conflict: ${stale()}',
+  );
+  // An English page that is gone, and a page that fails: the others are
+  // carried.
+  translation.writeAsStringSync(
+    '${sourceMarker('page.md', english)}$indonesian',
+  );
+  final orphan = File('${guide.path}/id/orphan.md')
+    ..writeAsStringSync('<!-- source: orphan.md sha256:000000000000 -->\nx\n');
+  final failing = File('${guide.path}/id/failing.md')
+    ..writeAsStringSync('<!-- source: failing.md sha256:000000000000 -->\nx\n');
+  File('${guide.path}/failing.md').writeAsStringSync('x\n');
+  carried = carryStamps(
+    guide,
+    englishAt: (ref, path) =>
+        path.endsWith('failing.md') ? throw StateError('boom') : null,
+  );
+  check(
+    carried.length == 3 &&
+        carried[0].startsWith('id/failing.md: not carried') &&
+        carried[1] == 'id/orphan.md: no docs/guide/orphan.md; left as it is' &&
+        stamp.existsSync() &&
+        orphan.readAsStringSync().startsWith('<!-- source:'),
+    'a page that fails, or has no English page, leaves the others: '
+    '$carried',
+  );
+  orphan.deleteSync();
+  failing.deleteSync();
+  File('${guide.path}/failing.md').deleteSync();
+  translation.writeAsStringSync(indonesian);
+  stampTranslation(guide, 'id/page.md');
+  check(stale().isEmpty, 'back to up to date: ${stale()}');
 }
 
 /// Two branches change different sections of the English page and of its
@@ -309,6 +455,44 @@ void _merges(Directory temp, void Function(bool ok, String what) check) {
     'a section changed without its translation is stale: ${stale()}',
   );
   source.writeAsStringSync(before);
+
+  // Each branch adds a paragraph, with its blank lines, in neighbouring
+  // sections: at the end of One and at the start of Two. Git lines up the
+  // hashes as it lines up the English lines they stand for (one hash per
+  // line, blank lines included, so equal lines have equal hashes), so the
+  // stamp merges as the page does: cleanly, and up to date. Were a stamp
+  // to conflict where its page did not, --check would report the conflict
+  // and `--stamp` after resolving it would settle it; never a stale
+  // translation taken for an up-to-date one, since the merged stamp is
+  // compared with the merged English page.
+  git(['checkout', '-qb', 'end-of-one', 'three']);
+  edit(
+    'First, changed.\n',
+    'First, changed.\n\nA new paragraph.\n',
+    'Pertama, ubah.\n',
+    'Pertama, ubah.\n\nParagraf baru.\n',
+  );
+  git(['checkout', '-qb', 'start-of-two', 'three']);
+  edit(
+    '## Two\n\n',
+    '## Two\n\nAnother paragraph.\n\n',
+    '## Dua\n\n',
+    '## Dua\n\nParagraf lain.\n\n',
+  );
+  final neighbours = git(['merge', '-q', '--no-edit', 'end-of-one']);
+  final conflicted =
+      '${git(['diff', '--name-only', '--diff-filter=U']).stdout}';
+  check(
+    neighbours.exitCode == 0 && conflicted.isEmpty,
+    'paragraphs added in neighbouring sections merge cleanly, the stamp '
+    'too: $conflicted',
+  );
+  check(
+    stale().isEmpty &&
+        source.readAsStringSync().contains('A new paragraph.') &&
+        source.readAsStringSync().contains('Another paragraph.'),
+    'and the merged stamp matches the merged page: ${stale()}',
+  );
 
   // The same line on both sides conflicts.
   git(['checkout', '-qb', 'other', 'one']);

@@ -56,7 +56,12 @@ void main(List<String> args) {
   // English page again.
   final stamp = option('stamp');
   if (stamp != null) {
-    stdout.writeln(stampTranslation(guide, stamp));
+    try {
+      stdout.writeln(stampTranslation(guide, stamp));
+    } on ArgumentError catch (e) {
+      stderr.writeln(e.message);
+      exitCode = 1;
+    }
     return;
   }
   // `--carry-stamps`: a branch of before #873, with main merged into it,
