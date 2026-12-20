@@ -220,6 +220,7 @@ final class RouteBindingExplanation {
     this.scoped = false,
     this.withTrashed = false,
     this.refused = false,
+    this.missingHandler = false,
     this.orFail = true,
   });
 
@@ -246,9 +247,13 @@ final class RouteBindingExplanation {
   final bool withTrashed;
 
   /// Whether [value] cannot be the primary key ([column] is it, and an
-  /// integer or typed key does not parse): the binding answers `404`
-  /// without a query.
+  /// integer or typed key does not parse): the model is missing without a
+  /// query, so the route answers `404`, or its [missingHandler] does.
   final bool refused;
+
+  /// Whether the route has a `RouteEntry.missing` handler, which answers
+  /// instead of the `404` when the model is missing.
+  final bool missingHandler;
 
   /// For a `Router.bind` resolver, whether a `null` result answers `404`.
   final bool orFail;
@@ -263,6 +268,7 @@ final class RouteBindingExplanation {
     'scoped': scoped,
     'withTrashed': withTrashed,
     'refused': refused,
+    'missingHandler': missingHandler,
     'orFail': orFail,
   };
 }

@@ -28,6 +28,27 @@ final class Global implements Middleware {
   Future<Response> handle(Request request, Next next) => next(request);
 }
 
+/// Records itself in [trace] each time it runs.
+final class Traced implements Middleware {
+  Traced(this.trace);
+  final List<Object> trace;
+  @override
+  Future<Response> handle(Request request, Next next) {
+    trace.add(this);
+    return next(request);
+  }
+}
+
+/// [Traced] that runs before the bindings.
+final class TracedLogin extends Traced implements RunsBeforeBindings {
+  TracedLogin(super.trace);
+}
+
+/// [Traced] first by priority.
+final class TracedFirst extends Traced {
+  TracedFirst(super.trace);
+}
+
 final class Author extends Model {
   static final ModelDefinition<Author> definition = ModelDefinition<Author>(
     table: 'authors',
@@ -189,6 +210,7 @@ void main() {
           path,
           host: host ?? 'localhost',
         );
+        expect(dispatched, isNotNull, reason: '$path $host');
         expect(explained.route, same(dispatched), reason: '$path $host');
       }
       expect(router.routes, hasLength(7));
@@ -380,6 +402,21 @@ void main() {
       expect(afterFree.last.scoped, isFalse);
     });
 
+    test('a missing() handler answers instead of the 404', () {
+      final (router: _, :kernel) = build((r) {
+        r.bindModel('author', Author.definition);
+        r.get('/m/{author}', (_) => 'x').missing((_) => 'gone');
+        r.get('/n/{author}', (_) => 'x');
+      });
+      final handled = kernel.explain('GET', '/m/ann').bindings.single;
+      expect(handled.refused, isTrue);
+      expect(handled.missingHandler, isTrue);
+      expect(
+        kernel.explain('GET', '/n/ann').bindings.single.missingHandler,
+        isFalse,
+      );
+    });
+
     test('scopeBindings and withoutScopedBindings', () {
       final (router: _, :kernel) = build((r) {
         r
@@ -566,6 +603,182 @@ void main() {
     });
   });
 
+  group('the explanation agrees with a real request', () {
+    late List<Object> trace;
+    late Router router;
+    late HttpKernel kernel;
+
+    setUp(() {
+      trace = [];
+      final registry = MiddlewareRegistry()
+        ..use([Traced(trace), TracedFirst(trace)])
+        ..alias('a', Traced(trace))
+        ..alias('b', Traced(trace))
+        ..alias('c', Traced(trace))
+        ..alias('first', TracedFirst(trace))
+        ..alias('login', TracedLogin(trace))
+        ..group('pair', const <Object>['a', 'b'])
+        ..priority(const [TracedFirst, TracedLogin]);
+      router = Router()
+        ..bind('item', (value, request) {
+          trace.add('bindings');
+          return value;
+        });
+      router.group((r) {
+        r
+            .get('/traced/{item}', (_) => 'ok')
+            .middleware(['c', 'login', 'first', 'a'])
+            .withoutMiddleware(['b']);
+        r.get('/plain', (_) => 'ok').middleware(['c']);
+        r.post('/form', (_) => 'ok');
+      }, middleware: ['pair', 'login']);
+      router.compile(registry);
+      kernel = HttpKernel(
+        router: router,
+        middleware: registry,
+        exceptions: ExceptionHandler(),
+      );
+    });
+
+    /// What [explained] says runs, as the trace records it: the bindings
+    /// layer calls the resolver (which traces) only with a parameter.
+    List<Object> runs(RouteExplanation explained) => [
+      for (final m in explained.middleware)
+        if (m.status == MiddlewareStatus.runs)
+          if (m.origin != MiddlewareOrigin.bindings)
+            m.middleware
+          else if (explained.parameters.isNotEmpty)
+            'bindings',
+    ];
+
+    test('the middleware run in the order explained', () async {
+      for (final path in ['/traced/7', '/plain']) {
+        trace.clear();
+        final response = await kernel.handle(Request.fake(path: path));
+        expect(response.status, 200, reason: path);
+        final explained = kernel.explain('GET', path);
+        expect(trace, isNotEmpty);
+        expect(runs(explained), orderedEquals(trace), reason: path);
+      }
+      // Global, priority, groups, withoutMiddleware and duplicates all
+      // played a part.
+      final explained = kernel.explain('GET', '/traced/7');
+      expect({
+        for (final m in explained.middleware) m.status,
+      }, unorderedEquals(MiddlewareStatus.values));
+      expect({
+        for (final m in explained.middleware) m.origin,
+      }, unorderedEquals(MiddlewareOrigin.values));
+    });
+
+    test('a miss runs the global middleware only, as explained', () async {
+      trace.clear();
+      await kernel.handle(Request.fake(path: '/nothing'));
+      expect(runs(kernel.explain('GET', '/nothing')), orderedEquals(trace));
+    });
+
+    test('404, 405 and OPTIONS: the status and Allow of the kernel', () async {
+      for (final (method, path) in [
+        ('GET', '/nothing'),
+        ('DELETE', '/plain'),
+        ('GET', '/form'),
+        ('OPTIONS', '/plain'),
+        ('POST', '/traced/1'),
+      ]) {
+        final response = await kernel.handle(
+          Request.fake(method: method, path: path),
+        );
+        final explained = kernel.explain(method, path);
+        expect(explained.status, response.status, reason: '$method $path');
+        expect(
+          response.headers['allow'],
+          response.status == 404 ? isNull : explained.allowedMethods.join(', '),
+          reason: '$method $path',
+        );
+      }
+    });
+
+    test('the fallback answers what is explained as fallback', () async {
+      final fallback = Router()..post('/form', (_) => 'form');
+      fallback.fallback((_) => 'fallback');
+      fallback.compile(kernel.middleware);
+      final withFallback = HttpKernel(
+        router: fallback,
+        middleware: kernel.middleware,
+        exceptions: ExceptionHandler(),
+      );
+      for (final (method, path) in [
+        ('GET', '/form'),
+        ('HEAD', '/nothing'),
+        ('PUT', '/form'),
+        ('POST', '/form'),
+      ]) {
+        final response = await withFallback.handle(
+          Request.fake(method: method, path: path),
+        );
+        final explained = withFallback.explain(method, path);
+        final answered = response.status == 200 && method != 'POST';
+        expect(
+          explained.outcome == RouteOutcome.fallback,
+          answered,
+          reason: '$method $path',
+        );
+        if (method == 'GET') {
+          expect(await response.bodyText(), 'fallback');
+        }
+      }
+    });
+
+    test('the upstream answers what is explained as upstream', () async {
+      kernel.unmatched = (request) async => Response.text('upstream');
+      for (final (method, path) in [
+        ('GET', '/nothing'),
+        ('DELETE', '/plain'),
+        ('GET', '/plain'),
+      ]) {
+        final response = await kernel.handle(
+          Request.fake(method: method, path: path),
+        );
+        expect(
+          kernel.explain(method, path).outcome == RouteOutcome.upstream,
+          await response.bodyText() == 'upstream',
+          reason: '$method $path',
+        );
+      }
+    });
+
+    test('a rejected candidate is one the lookup rejects', () {
+      final r = Router()..pattern('id', r'\d+');
+      r.get('/p/{id}', (_) => 'x');
+      r.get('/p/{slug}', (_) => 'x').whereAlpha('slug');
+      r
+          .get('/h/{x}', (_) => 'x')
+          .domain('{org}.example.test')
+          .whereAlpha('org');
+      r.compile(MiddlewareRegistry());
+      for (final (path, host) in [
+        ('/p/a-1', null),
+        ('/h/1', '42.example.test'),
+        ('/h/1', 'other.test'),
+      ]) {
+        expect(r.lookup('GET', path, host: host), isNull);
+        final candidates = r.candidates('GET', path, host: host);
+        expect(candidates, isNotEmpty);
+        for (final c in candidates) {
+          final domain = c.route.domainPattern;
+          final fromHost = host == null ? null : domain?.match(host);
+          expect(
+            c.rejection == RouteRejection.domain
+                ? domain != null && fromHost == null
+                : !c.route.matchesConstraints(c.parameters, r.patterns),
+            isTrue,
+            reason: '$path $host ${c.route}',
+          );
+        }
+      }
+    });
+  });
+
   test('toJson', () {
     final (router: _, :kernel) = build((r) {
       r.bindModel('post', Post.definition);
@@ -612,6 +825,7 @@ void main() {
         'scoped': false,
         'withTrashed': false,
         'refused': false,
+        'missingHandler': false,
         'orFail': true,
       },
     ]);

@@ -577,6 +577,7 @@ final class Router {
             refused:
                 column == definition.primaryKey &&
                 _keyValue(definition, column, value) == null,
+            missingHandler: route.missingHandler != null,
           ),
         );
         previousIsModel = true;
@@ -746,7 +747,17 @@ final class Router {
   RouteMatch<RouteEntry>? _lookupIn(String method, String path, String? host) {
     final match = _trees[method]?.lookup(
       path,
-      accept: (route, params) => _rejection(route, params, host) == null,
+      // The hot path: a bool check that allocates nothing on a rejection
+      // (_rejection is the same check, for candidates).
+      accept: (route, params) {
+        final domain = route.domainPattern;
+        if (domain == null) {
+          return route.matchesConstraints(params, _patterns);
+        }
+        final captured = host == null ? null : domain.match(host);
+        return captured != null &&
+            route.matchesConstraints({...captured, ...params}, _patterns);
+      },
     );
     final domain = match?.value.domainPattern;
     if (match == null || domain == null || domain.names.isEmpty) {
@@ -762,9 +773,10 @@ final class Router {
   /// Why [route], reached by the path with [params], does not answer
   /// [host] (a normalized host name, `null` for none): its domain does not
   /// match, or a parameter fails its constraint; `null` when it answers.
-  /// The one check [lookup] and [candidates] make. A rejection holds the
-  /// parameters checked (the host's too) and the constraint that failed,
-  /// `null` when the domain did not match.
+  /// The check [lookup] makes (without allocating there), with the reason,
+  /// for [candidates]. A rejection holds the parameters checked (the
+  /// host's too) and the constraint that failed, `null` when the domain
+  /// did not match.
   _Rejection? _rejection(
     RouteEntry route,
     Map<String, String> params,

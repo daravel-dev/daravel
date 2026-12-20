@@ -22,7 +22,19 @@ final class Post extends Model {
   ModelDefinition<Post> get modelDefinition => definition;
 }
 
-Application explainedApp() =>
+/// Fails a boot for inspection, as a provider that needs the database
+/// at boot would: route:explain boots as route:list does.
+final class NeedsFullBoot extends ServiceProvider {
+  NeedsFullBoot();
+  @override
+  void boot(Container container) {
+    if (container.make<Application>().inspecting) {
+      throw StateError('booted for inspection');
+    }
+  }
+}
+
+Application explainedApp({bool fallback = false}) =>
     Application.configure(basePath: Directory.systemTemp.path)
         .withEnv({
           'APP_ENV': 'testing',
@@ -30,6 +42,7 @@ Application explainedApp() =>
           'DB_DATABASE': ':memory:',
         })
         .withLogLevel(LogLevel.critical)
+        .withProviders([NeedsFullBoot()])
         .withMiddleware(
           (middleware) => middleware
             ..alias('stamp', const Stamp())
@@ -50,17 +63,25 @@ Application explainedApp() =>
                 .get('/admin', (_) => 'ok')
                 .name('admin')
                 .domain('admin.example.test');
+            if (fallback) {
+              router.fallback((_) => 'fallback');
+            }
           },
         )
         .create();
 
-Future<(int, String, String)> explain(List<String> args) async {
+Future<(int, String, String)> explain(
+  List<String> args, {
+  bool fallback = false,
+}) async {
   // ignore: close_sinks (stdout of the zone, never opened)
   final out = _Capture();
   // ignore: close_sinks (stderr of the zone, never opened)
   final err = _Capture();
   final code = await IOOverrides.runZoned(
-    () => DartisanRunner(explainedApp).execute(['route:explain', ...args]),
+    () =>
+        DartisanRunner(() => explainedApp(fallback: fallback))
+            .execute(['route:explain', ...args]),
     stdout: () => out,
     stderr: () => err,
   );
@@ -96,9 +117,39 @@ void main() {
       'method': 'GET',
       'path': '/posts/12',
       'host': 'example.test',
+      'hostFrom': 'APP_URL',
     });
     expect((json['route']! as Map<String, Object?>)['name'], 'posts.show');
     expect(json['bindings'], hasLength(1));
+  });
+
+  test('the host it assumed, and where from', () async {
+    final (_, fromApp, _) = await explain(['GET', '/posts/12']);
+    expect(fromApp, contains('(host example.test, from APP_URL)'));
+    final (_, fromOption, _) = await explain([
+      'GET',
+      '/admin',
+      '--host=admin.example.test',
+    ]);
+    expect(fromOption, contains('(host admin.example.test, from --host)'));
+    final (_, fromUrl, _) = await explain([
+      'GET',
+      'http://admin.example.test/admin',
+    ]);
+    expect(fromUrl, contains('(host admin.example.test, from the URL)'));
+  });
+
+  test('the fallback route answering: exit 1, and said so', () async {
+    final (code, text, _) = await explain(['GET', '/nowhere'], fallback: true);
+    expect(code, 1);
+    expect(text, contains('answered by the fallback route'));
+    final (json, out, _) = await explain([
+      'GET',
+      '/nowhere',
+      '--json',
+    ], fallback: true);
+    expect(json, 1);
+    expect((jsonDecode(out) as Map<String, Object?>)['outcome'], 'fallback');
   });
 
   test('405: exit 1, the allowed methods and the candidates', () async {
@@ -143,6 +194,7 @@ void main() {
       'method': 'GET',
       'path': '/admin',
       'host': 'admin.example.test',
+      'hostFrom': 'the URL',
     });
   });
 

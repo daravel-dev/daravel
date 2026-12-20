@@ -8,7 +8,9 @@ import '../dartisan_cli.dart';
 /// `dartisan route:explain <METHOD> <path>`: why a request matches a
 /// route, misses (`404`, `405`) or runs the middleware it runs, from the
 /// application's own router and kernel (`HttpKernel.explain`), without
-/// starting a server, running a middleware or querying the database.
+/// starting a server, running a middleware or querying the database. The
+/// application boots as for `route:list`. Exit code 0 when a route answers,
+/// 1 otherwise (the fallback route answering too).
 final class RouteExplainCommand extends DaravelCommand {
   /// The `dartisan route:explain` command.
   RouteExplainCommand(super.createApp) {
@@ -48,40 +50,47 @@ final class RouteExplainCommand extends DaravelCommand {
     if (path == null) {
       usageException('Not a path: $target.');
     }
-    return withAppForInspection((app) {
-      final host =
-          r['host'] as String? ??
-          (isUrl ? url.host : Uri.tryParse(app.router.baseUrl)?.host);
-      final explained = app.kernel.explain(
-        method,
-        path,
-        host: host == null || host.isEmpty ? null : host,
-      );
+    return withApp((app) {
+      final option = r['host'] as String?;
+      final appHost = Uri.tryParse(app.router.baseUrl)?.host;
+      final (host, hostFrom) = option != null && option.isNotEmpty
+          ? (option, '--host')
+          : isUrl
+          ? (url.host, 'the URL')
+          : appHost != null && appHost.isNotEmpty
+          ? (appHost, 'APP_URL')
+          : (null, null);
+      final explained = app.kernel.explain(method, path, host: host);
       if (r['json'] as bool) {
-        stdout.writeln(
-          const JsonEncoder.withIndent('  ').convert(explained.toJson()),
-        );
+        final json = explained.toJson();
+        (json['request']! as Map<String, Object?>)['hostFrom'] = hostFrom;
+        stdout.writeln(const JsonEncoder.withIndent('  ').convert(json));
       } else {
-        stdout.write(renderRouteExplanation(explained));
+        stdout.write(renderRouteExplanation(explained, hostFrom: hostFrom));
       }
       return explained.isMatch ? 0 : 1;
     });
   }
 }
 
-/// [explained] as `dartisan route:explain` prints it.
-String renderRouteExplanation(RouteExplanation explained) {
+/// [explained] as `dartisan route:explain` prints it; [hostFrom] says
+/// where the host was taken from (`--host`, `the URL`, `APP_URL`).
+String renderRouteExplanation(RouteExplanation explained, {String? hostFrom}) {
+  final host = explained.host;
   final out = StringBuffer()
     ..writeln(
       '${explained.method} ${explained.path}'
-      '${explained.host == null ? '' : ' (host ${explained.host})'}',
+      '${host == null ? ' (no host)' : ' (host $host${hostFrom == null ? '' : ', from $hostFrom'})'}',
     );
   final route = explained.route;
   switch (explained.outcome) {
     case RouteOutcome.matched:
       out.writeln('Matched ${route!.routeName ?? 'an unnamed route'}.');
     case RouteOutcome.fallback:
-      out.writeln('No route matches: the fallback route answers.');
+      out.writeln(
+        'No route matches: answered by the fallback route '
+        '(exit code 1, as for a miss).',
+      );
     case RouteOutcome.automaticOptions:
       out.writeln(
         '200: no OPTIONS route; the kernel answers with '
@@ -140,11 +149,19 @@ String renderRouteExplanation(RouteExplanation explained) {
         );
         continue;
       }
+      final whenMissing = b.missingHandler
+          ? "the route's missing() handler answers"
+          : '404';
+      final outcome = b.refused
+          ? ': not a valid key, missing without a query, $whenMissing'
+          : b.missingHandler
+          ? "; when missing, the route's missing() handler answers, not a 404"
+          : '';
       out.writeln(
         '  ${b.parameter} = ${b.value}  -> ${model.morphClass} by ${b.column}'
         '${b.scoped ? ', scoped to the model before it' : ''}'
         '${b.withTrashed ? ', soft deleted included' : ''}'
-        '${b.refused ? ': not a valid key, 404 without a query' : ''}',
+        '$outcome',
       );
     }
   }

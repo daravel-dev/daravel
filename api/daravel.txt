@@ -2012,6 +2012,7 @@ ctor RollingRestart.new(0) required List<WorkerRestartOutcome>
 ctor RollingRestart.new(1) required Duration
 ctor RouteBindingExplanation.new const generative
 ctor RouteBindingExplanation.new(column:) optional String?
+ctor RouteBindingExplanation.new(missingHandler:) optional bool = false
 ctor RouteBindingExplanation.new(model:) optional ModelDefinition<Model>?
 ctor RouteBindingExplanation.new(orFail:) optional bool = true
 ctor RouteBindingExplanation.new(parameter:) required String
@@ -12559,6 +12560,7 @@ member RollingRestart.elapsed field final Duration
 member RollingRestart.summary getter -> String
 member RollingRestart.workers field final List<WorkerRestartOutcome>
 member RouteBindingExplanation.column field final String?
+member RouteBindingExplanation.missingHandler field final bool
 member RouteBindingExplanation.model field final ModelDefinition<Model>?
 member RouteBindingExplanation.orFail field final bool
 member RouteBindingExplanation.parameter field final String
@@ -12593,9 +12595,6 @@ member RouteEntry.domain method -> RouteEntry
 member RouteEntry.domain(0) required String
 member RouteEntry.domainPattern getter -> DomainPattern?
 member RouteEntry.enforcesScopedBindings getter -> bool
-member RouteEntry.failedConstraint method -> ({String parameter, RegExp pattern, String value})?
-member RouteEntry.failedConstraint(0) required Map<String, String>
-member RouteEntry.failedConstraint(1) optional Map<String, RegExp> = const <String, RegExp>{}
 member RouteEntry.formRequest getter -> FormRequest<ValidatedData>?
 member RouteEntry.handler field final FutureOr<Object?> Function(Request)
 member RouteEntry.includesTrashed getter -> bool

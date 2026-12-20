@@ -506,8 +506,9 @@ dart run bin/dartisan.dart route:explain GET https://acme.example.com/exams/7
 For a match it prints the route (name, methods, URI, action, domain), the
 parameters with the constraint each one matched (the route's `where` or a
 router-wide `pattern`), the model bindings that would resolve (the model,
-the column, whether they are scoped or include soft deleted models, and a
-value that cannot be an integer key, which is a 404 before any query) and
+the column, whether they are scoped or include soft deleted models, a
+value that cannot be an integer key, which is missing before any query,
+and whether the route's `missing()` handler answers instead of the 404) and
 every middleware in the order it runs: global, from a group around the
 route (with the middleware group that holds it, such as `web`), the route's
 own, and the bindings; then what `withoutMiddleware` leaves out and what
@@ -518,15 +519,18 @@ value that failed a constraint, or a domain that does not match the host.
 It says whether the fallback route answers (it answers `GET` and `HEAD`
 only) and whether `withUpstream` forwards the request instead.
 
-The exit code is 0 when a route answers and 1 otherwise (the fallback
-route, the automatic `OPTIONS` answer, a `404` or `405`, the upstream), so a
-script or CI step can check a route. `--json` prints the same as JSON, for
-tools; `run_command` of `mcp:serve` offers the command. Without `--host`,
-the host of a URL given as the path counts, else the host of `APP_URL`; a
-query string is ignored.
+The exit code is 0 when a route answers and 1 otherwise: a request the
+fallback route answers counts as a miss (the output says "answered by the
+fallback route"), and so do the automatic `OPTIONS` answer, a `404` or
+`405` and the upstream, so a script or CI step can check a route. `--json`
+prints the same as JSON, for tools; `run_command` of `mcp:serve` offers the
+command. Without `--host`, the host of a URL given as the path counts, else
+the host of `APP_URL`; the output names the host and where it came from,
+and a query string is ignored.
 
-The application boots for inspection, as for `names:sync`: no database
-connection, and nothing runs (no middleware, binding or handler). The
+The application boots as for `route:list`, so the command works wherever
+`route:list` does; nothing runs (no middleware, binding or handler) and no
+query is made. The
 answer comes from the router's own lookup and the kernel's own middleware
 resolution, `HttpKernel.explain(method, path, host:)`, which code can call
 too. The global middleware runs before routing and can change the request

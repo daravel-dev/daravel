@@ -557,12 +557,24 @@ final class RouteEntry {
   bool matchesConstraints(
     Map<String, String> params, [
     Map<String, RegExp> globalPatterns = const <String, RegExp>{},
-  ]) => failedConstraint(params, globalPatterns) == null;
+  ]) {
+    // The lookup's hot path: nothing allocated (failedConstraint is the
+    // same check, for route:explain).
+    for (final entry in params.entries) {
+      final pattern = _wheres[entry.key] ?? globalPatterns[entry.key];
+      if (pattern != null && !pattern.hasMatch(entry.value)) {
+        return false;
+      }
+    }
+    return true;
+  }
 
   /// The first captured parameter that does not satisfy this route's
   /// constraint (or the router-wide [globalPatterns] for an unconstrained
   /// parameter), with its value and that constraint; `null` when every one
-  /// does ([matchesConstraints]).
+  /// does. The same check as [matchesConstraints], which the lookup makes
+  /// without allocating; this one is for `Router.candidates`.
+  @internal
   ({String parameter, String value, RegExp pattern})? failedConstraint(
     Map<String, String> params, [
     Map<String, RegExp> globalPatterns = const <String, RegExp>{},
