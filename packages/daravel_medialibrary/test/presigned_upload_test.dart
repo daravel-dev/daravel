@@ -367,7 +367,7 @@ void main() {
         final held = [
           for (var i = 0; i < 2; i++)
             conversionGate.run<void>(
-              (_) => release.future,
+              () => release.future,
               urgent: true,
               maxConcurrent: 1,
             ),

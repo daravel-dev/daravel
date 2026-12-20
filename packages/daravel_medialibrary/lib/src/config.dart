@@ -16,7 +16,7 @@ final class MediaLibraryConfig implements ConfigSection {
     this.maxImageFrames = defaultMaxImageFrames,
     this.maxConcurrentConversions = defaultMaxConcurrentConversions,
     this.maxQueuedConversions = defaultMaxQueuedConversions,
-    this.conversionTimeout,
+    this.conversionTimeout = defaultConversionTimeout,
     this.downloaderAllowsHttp = false,
     this.downloaderConnectTimeout = const Duration(seconds: 10),
     this.downloaderTimeout = const Duration(seconds: 30),
@@ -43,7 +43,11 @@ final class MediaLibraryConfig implements ConfigSection {
     }
 
     int atLeastOne(String key, int fallback) => atLeast(1, key, fallback);
-    final timeout = atLeast(0, 'MEDIA_CONVERSION_TIMEOUT', 0);
+    final timeout = atLeast(
+      0,
+      'MEDIA_CONVERSION_TIMEOUT',
+      defaultConversionTimeout.inSeconds,
+    );
 
     return MediaLibraryConfig(
       diskName: env.string('MEDIA_DISK', 'public'),
@@ -159,6 +163,15 @@ final class MediaLibraryConfig implements ConfigSection {
   /// `MEDIA_MAX_FILE_SIZE` allows are 640 MiB).
   static const int defaultMaxQueuedConversions = 64;
 
+  /// [conversionTimeout] by default: two minutes, some 30 times what the
+  /// conversions of a media at [defaultMaxImagePixels] took in our
+  /// measurements (2.5 to 3.7 seconds for three to five conversions of a
+  /// 40 MP photo). A backstop for a file whose conversion takes long in a
+  /// way the checks before decoding do not foresee: the worker converting
+  /// it is stopped (its isolate is killed) instead of holding a turn for
+  /// as long as the decoder runs.
+  static const Duration defaultConversionTimeout = Duration(minutes: 2);
+
   /// The most pixels an image may declare for its conversions to run
   /// (`MEDIA_MAX_IMAGE_PIXELS`), read from the file's header before
   /// anything is decoded, and counted as 8-bit RGBA, 4 bytes each: width x
@@ -203,11 +216,14 @@ final class MediaLibraryConfig implements ConfigSection {
   /// refused, as it was not in 1.28: it has no setting of its own.
   final int? maxQueuedConversions;
 
-  /// How long the conversions of one media may take, from the moment they
-  /// ask for a turn, the wait for it and for a worker included
-  /// (`MEDIA_CONVERSION_TIMEOUT`, in seconds; 0, the default, for no
-  /// limit). Past it they fail with a `TimeoutException`, and a worker
-  /// still converting is stopped and replaced.
+  /// How long the conversions of one media may take once they have their
+  /// turn, the wait for a worker of the framework's pool included; the
+  /// wait for the turn is not, [maxQueuedConversions] bounds it
+  /// (`MEDIA_CONVERSION_TIMEOUT`, in seconds, 120 by default
+  /// ([defaultConversionTimeout]); 0, or null in code, for no limit, as
+  /// in 1.29). Past it they fail with a `TimeoutException`, and a
+  /// worker still converting is stopped and replaced. A `convertImage`
+  /// call has no limit.
   final Duration? conversionTimeout;
 
   /// Whether `addMediaFromUrl` downloads `http://` URLs, and follows
