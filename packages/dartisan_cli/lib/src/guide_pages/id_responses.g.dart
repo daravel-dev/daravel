@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/responses.md`.
 const String pageIdResponses =
-    r'''<!-- source: responses.md sha256:93717253cdf4 -->
+    r'''<!-- source: responses.md sha256:8dc334c79a14 -->
 # Respons dan resource
 
 Handler bisa mengembalikan `Response.json(data, status: 201)`,
@@ -631,9 +631,17 @@ void sessionRoutes(Router router) {
   sebelum ada yang berubah, jadi `publish` yang melempar error (event tanpa
   nama, data yang tidak bisa di-encode) membiarkan state seperti semula.
   Data yang diubah setelah `publish` tidak mengubah apa yang dikirim.
+- Yang diterima subscriber dan `snapshot` adalah data seperti saat
+  diterbitkan: string atau angka apa adanya, selain itu sebagai JSON-nya,
+  di-decode dan tidak bisa diubah (objek dengan `toJson()` datang sebagai
+  map-nya).
 - `publish` dari dalam listener sebuah subscriber dikirim setelah
   `publish` yang sedang berjalan sampai ke setiap subscriber, jadi semuanya
-  melihat urutan yang sama. Listener juga boleh memanggil `close()` pada
+  melihat urutan yang sama. `publish` itu tetap diperiksa dan di-encode
+  saat itu juga, dan error-nya dilempar ke listener yang memanggilnya.
+  Setelah 1.000 `publish` berturut-turut (listener yang selalu menerbitkan
+  lagi), sisanya dikirim di giliran event loop berikutnya, supaya pekerjaan
+  lain bisa berjalan. Listener juga boleh memanggil `close()` pada
   channel: sisa `publish` itu dibuang.
 - Event yang namanya ada di `throttle:` dikirim paling banyak sekali per
   periodenya selama ada subscriber. Perubahan di dalam periode itu menunggu,
@@ -652,7 +660,8 @@ setelah 1 MiB dan keluar dari channel. Dengan `maxBufferedBytes: null`,
 channel menyimpan frame terakhir setiap nama untuknya, dan client itu
 menerima state terkini saat membaca lagi, bukan setiap perubahan yang
 terlewat. Tidak ada heartbeat yang ditambahkan di belakangnya selama ia
-di-pause. `close()` menyerahkan yang disimpan sebelum stream berakhir. Byte setiap frame dipakai bersama oleh semua stream dan tidak
+di-pause; heartbeat yang jatuh tempo saat itu dikirim ketika ia membaca
+lagi, jadi idle timeout proxy tidak memutusnya. `close()` menyerahkan yang disimpan sebelum stream berakhir. Byte setiap frame dipakai bersama oleh semua stream dan tidak
 bisa diubah.
 
 Sebuah channel hidup di satu isolate, dan dengan beberapa isolate setiap

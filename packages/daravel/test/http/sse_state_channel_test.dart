@@ -694,4 +694,250 @@ void main() {
     expect(chunks, contains('event: n\ndata: 1\n\n'));
     await client.cancel();
   });
+
+  group('round 4', () {
+    test('a queued batch that cannot be encoded throws to its own '
+        'publisher and records nothing', () async {
+      final channel = SseStateChannel(changeKey: (event) => event.id);
+      addTearDown(channel.close);
+      channel.publish([const SseEvent('ok', event: 'a', id: '1')]);
+      final errors = <Object>[];
+      final seen = collect(channel.subscribe());
+      channel.subscribe().listen((event) {
+        if (event.event != 'm') {
+          return;
+        }
+        // Queued behind the publish running: the first changes a, the
+        // second holds a valid change of n and a change of a that cannot
+        // be encoded.
+        channel.publish([const SseEvent('nine', event: 'a', id: '9')]);
+        try {
+          channel.publish([
+            const SseEvent('x', event: 'n', id: '2'),
+            SseEvent(Object(), event: 'a', id: '1'),
+          ]);
+        } on Object catch (error) {
+          errors.add(error);
+        }
+      });
+      // The snapshot first, in a microtask: m is then handed on inside the
+      // publish.
+      await pumpEventQueue();
+      channel.publish([const SseEvent('go', event: 'm', id: 'm')]);
+      expect(errors.single, isA<JsonUnsupportedObjectError>());
+      expect(seen, ['a=ok', 'm=go', 'a=nine']);
+      expect([for (final e in channel.snapshot) e.event], ['a', 'm']);
+    });
+
+    test('a queued publish that throws does not hold back the ones after '
+        'it, and throws only to its own publisher', () async {
+      final channel = SseStateChannel(
+        changeKey: (event) => event.id == 'touchy' ? const _Touchy() : event.id,
+      );
+      addTearDown(channel.close);
+      channel.publish([const SseEvent('0', event: 'n', id: 'touchy')]);
+      final seen = collect(channel.subscribe());
+      channel.subscribe().listen((event) {
+        if (event.event == 'm') {
+          // Its key is compared with the one n has, which throws.
+          channel
+            ..publish([const SseEvent('1', event: 'n', id: 'x')])
+            ..publish([const SseEvent('ok', event: 'o', id: 'o')]);
+        }
+      });
+      await pumpEventQueue();
+      final errors = <Object>[];
+      var threw = false;
+      runZonedGuarded(() {
+        try {
+          channel.publish([const SseEvent('go', event: 'm', id: 'm')]);
+        } on Object {
+          threw = true;
+        }
+      }, (error, _) => errors.add(error));
+      // Not this publisher's error: to the zone, not to it.
+      expect(threw, isFalse);
+      expect(errors.single, isA<StateError>());
+      expect(seen, ['n=0', 'm=go', 'o=ok']);
+      // Its own item: to the caller.
+      expect(
+        () => channel.publish([const SseEvent('2', event: 'n', id: 'y')]),
+        throwsStateError,
+      );
+    });
+
+    test(
+      'a listener that always publishes again does not hold the isolate',
+      () async {
+        final channel = SseStateChannel();
+        addTearDown(channel.close);
+        var delivered = 0;
+        var lastN = -1;
+        int? otherAfter;
+        channel.subscribe().listen((event) {
+          delivered++;
+          if (event.event != 'n') {
+            otherAfter = lastN;
+            return;
+          }
+          lastN = int.parse(event.data! as String);
+          if (lastN + 1 < 5000) {
+            channel.publish([SseEvent('${lastN + 1}', event: 'n')]);
+          }
+        });
+        // A timer due before the drain is cut: it runs in between.
+        int? tickedAt;
+        Timer.run(() => tickedAt = delivered);
+        channel.publish([const SseEvent('0', event: 'n')]);
+        expect(delivered, lessThan(2000));
+        expect(tickedAt, isNull);
+        // A publish from outside waits behind what was published before it,
+        // the n queued when the drain was cut, and goes before the n published
+        // after it.
+        final before = delivered;
+        channel.publish([const SseEvent('x', event: 'other')]);
+        expect(delivered, before);
+        while (delivered < 5001) {
+          await Future<void>.delayed(Duration.zero);
+        }
+        expect(tickedAt, lessThan(5000));
+        expect(otherAfter, before);
+        expect(channel.snapshot.first.data, '4999');
+      },
+    );
+
+    test('what subscribers and the snapshot get is the data as published, '
+        'which cannot be changed', () async {
+      final channel = SseStateChannel();
+      addTearDown(channel.close);
+      final got = <Object?>[];
+      channel.subscribe().listen((event) => got.add(event.data));
+      final data = <String, Object?>{
+        'a': [1],
+      };
+      channel.publish([SseEvent(data, event: 's')]);
+      (data['a']! as List).add(2);
+      data['b'] = true;
+      expect(got.single, {
+        'a': [1],
+      });
+      expect(channel.snapshot.single.data, {
+        'a': [1],
+      });
+      final frozen = channel.snapshot.single.data! as Map;
+      expect(() => frozen['b'] = 1, throwsUnsupportedError);
+      expect(() => (frozen['a'] as List).add(3), throwsUnsupportedError);
+    });
+
+    test('a heartbeat missed while the response was paused goes out when '
+        'it reads on', () async {
+      final source = StreamController<Object?>();
+      addTearDown(source.close);
+      final chunks = <String>[];
+      final client = sseStream(
+        source.stream,
+        heartbeat: const Duration(milliseconds: 60),
+        endStreamWith: null,
+        maxBufferedBytes: null,
+      ).listen((chunk) => chunks.add(utf8.decode(chunk)));
+      addTearDown(client.cancel);
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      client.pause();
+      // Past the beat at 60 ms and the one at 120 ms.
+      await Future<void>.delayed(const Duration(milliseconds: 140));
+      chunks.clear();
+      client.resume();
+      await Future<void>.delayed(const Duration(milliseconds: 15));
+      expect(chunks, [': keep-alive\n\n']);
+      // Sent: a pause with no beat missed sends nothing on resume.
+      chunks.clear();
+      client.pause();
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      client.resume();
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      expect(chunks, isEmpty);
+    });
+
+    test('a publish made while a cut drain waits is encoded at once, even '
+        'when it looks unchanged', () async {
+      final channel = SseStateChannel(changeKey: (event) => event.id);
+      addTearDown(channel.close);
+      channel.publish([const SseEvent('1', event: 'a', id: 'a1')]);
+      var last = -1;
+      channel.subscribe().listen((event) {
+        if (event.event != 'n') {
+          return;
+        }
+        last = int.parse(event.data! as String);
+        if (last + 1 < 1500) {
+          channel.publish([SseEvent('${last + 1}', event: 'n', id: '$last')]);
+        }
+        if (last == 999) {
+          // Queued with n 1000 when the drain is cut after 1,000.
+          channel.publish([const SseEvent('2', event: 'a', id: 'a2')]);
+        }
+      });
+      await pumpEventQueue();
+      final errors = <Object>[];
+      await runZonedGuarded(() async {
+        channel.publish([const SseEvent('0', event: 'n', id: 'start')]);
+        expect(last, 999);
+        // a1 is what was sent, but a2 goes before it: it is a change.
+        expect(
+          () => channel.publish([SseEvent(Object(), event: 'a', id: 'a1')]),
+          throwsA(isA<JsonUnsupportedObjectError>()),
+        );
+        while (last < 1499) {
+          await Future<void>.delayed(Duration.zero);
+        }
+      }, (error, _) => errors.add(error));
+      expect(errors, isEmpty);
+      expect(channel.snapshot.first.data, '2');
+    });
+
+    test('with a changeKey, an event that did not change is not encoded', () {
+      final channel = SseStateChannel(changeKey: (event) => event.id);
+      addTearDown(channel.close);
+      final counted = _Counted();
+      channel
+        ..publish([SseEvent(counted, event: 'x', id: '1')])
+        ..publish([SseEvent(counted, event: 'x', id: '1')])
+        ..publish([SseEvent(counted, event: 'x', id: '1')]);
+      expect(counted.encoded, 1);
+    });
+
+    test('a batch whose Iterable closes the channel is not encoded', () {
+      final channel = SseStateChannel();
+      final counted = _Counted();
+      Iterable<SseEvent> events() sync* {
+        yield SseEvent(counted, event: 'x');
+        unawaited(channel.close());
+      }
+
+      channel.publish(events());
+      expect(counted.encoded, 0);
+    });
+  });
+}
+
+/// A change key whose == throws.
+final class _Touchy {
+  const _Touchy();
+
+  @override
+  bool operator ==(Object other) => throw StateError('touchy');
+
+  @override
+  int get hashCode => 0;
+}
+
+/// Data that counts how often it is encoded.
+final class _Counted implements JsonSerializable {
+  int encoded = 0;
+
+  @override
+  Object? toJson() {
+    encoded++;
+    return 1;
+  }
 }

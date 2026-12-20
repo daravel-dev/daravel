@@ -112,7 +112,13 @@ final class SseEvent {
 ///
 /// A publish from inside a subscriber's listener goes out once the
 /// current one has reached every subscriber, so all of them see the
-/// changes in the same order.
+/// changes in the same order. Past 1,000 publishes in a row (a
+/// listener that always publishes again), the rest go out in a later
+/// event-loop turn, so other work can run.
+///
+/// What subscribers and [snapshot] get is the data as it was published:
+/// a string or a number as it is, anything else as its JSON, decoded and
+/// unmodifiable.
 ///
 /// A subscriber that stops reading (its subscription paused, as
 /// `Response.sse` with `maxBufferedBytes: null` does for a client that
@@ -152,6 +158,13 @@ final class SseStateChannel {
   final Queue<void Function()> _queue = Queue<void Function()>();
   bool _running = false;
 
+  /// A drain cut at [_drainLimit] goes on in a later event-loop turn.
+  bool _scheduled = false;
+
+  /// The most publishes done in one go before the rest wait for a later
+  /// event-loop turn.
+  static const int _drainLimit = 1000;
+
   /// How many streams from [subscribe] are being listened to.
   int get subscribers => _subscribers.length;
 
@@ -163,7 +176,8 @@ final class SseStateChannel {
   /// every subscriber, now or, if its name is throttled, at the end of its
   /// period. Events have a name (`SseEvent.comment` is refused); a name
   /// given twice keeps the last. The whole batch is checked and encoded
-  /// first: one that throws changes nothing.
+  /// here, even when it goes out after the publish running: one that
+  /// throws, to this caller, changes nothing.
   void publish(Iterable<SseEvent> events) {
     if (_closed) {
       throw StateError('The state channel is closed.');
@@ -183,32 +197,59 @@ final class SseStateChannel {
       }
       batch[name] = event;
     }
-    // Closed after the last event: _run does nothing.
-    final changes = <(String, Object?, _EncodedSseEvent?)>[];
-    batch.forEach((name, event) {
-      final key = _keyOf(event);
+    final changes = <_Change>[];
+    for (final MapEntry(key: name, value: event) in batch.entries) {
+      if (_closed) {
+        return; // closed by the Iterable, or by a changeKey
+      }
       // Encoded now, once: data changed after publish does not count, and
-      // an event that cannot be encoded throws here, not in a timer.
-      final frame = _isSent(name, key) ? null : _encode(event, key);
-      changes.add((name, key, frame));
-    });
-    _run(() => _apply(changes, batch));
+      // an event that cannot be encoded throws here, not in a timer or in
+      // the drain of another publish.
+      changes.add(_prepare(name, event));
+    }
+    _run(() => _apply(changes));
   }
 
   bool _isSent(String name, Object? key) =>
       _sent.containsKey(name) && _sentKeys[name] == key;
 
   /// Does [work] now, or after the fan-out running (when a listener
-  /// publishes), in the order it came.
+  /// publishes) or a drain cut at [_drainLimit], in the order it came. An
+  /// error of [work] is thrown to this caller when [work] runs now; one of
+  /// another caller's work goes to the zone, and the rest still runs.
   void _run(void Function() work) {
     _queue.add(work);
-    if (_running) {
+    if (_running || _scheduled) {
       return;
     }
+    _drain(work);
+  }
+
+  void _drain([void Function()? own]) {
     _running = true;
+    (Object, StackTrace)? failed;
     try {
-      while (_queue.isNotEmpty && !_closed) {
-        _queue.removeFirst()();
+      for (var done = 0; _queue.isNotEmpty && !_closed; done++) {
+        if (done == _drainLimit) {
+          _scheduled = true;
+          Timer.run(() {
+            _scheduled = false;
+            if (!_running) {
+              _drain();
+            }
+          });
+          break;
+        }
+        final next = _queue.removeFirst();
+        try {
+          next();
+        } on Object catch (error, stackTrace) {
+          if (identical(next, own)) {
+            failed = (error, stackTrace);
+          } else {
+            Zone.current.handleUncaughtError(error, stackTrace);
+          }
+        }
       }
     } finally {
       _running = false;
@@ -216,23 +257,22 @@ final class SseStateChannel {
         _queue.clear();
       }
     }
+    if (failed case (final error, final stackTrace)) {
+      Error.throwWithStackTrace(error, stackTrace);
+    }
   }
 
-  void _apply(
-    List<(String, Object?, _EncodedSseEvent?)> changes,
-    Map<String, SseEvent> events,
-  ) {
+  void _apply(List<_Change> changes) {
     final changed = <_EncodedSseEvent>[];
-    for (final (name, key, encoded) in changes) {
+    for (final change in changes) {
+      final _Change(:name, :key) = change;
       if (_isSent(name, key)) {
         // Back to what subscribers have: a waiting change is void.
         _waiting.remove(name);
         _timers.remove(name)?.cancel();
         continue;
       }
-      // Unencoded only when it was sent at publish and a change queued
-      // before it has changed the state since.
-      final frame = encoded ?? _encode(events[name]!, key);
+      final frame = change.frame();
       final period = _throttle[name];
       // Set only while someone subscribes: nothing is throttled otherwise.
       final last = _sentAt[name];
@@ -290,6 +330,7 @@ final class SseStateChannel {
       timer.cancel();
     }
     _timers.clear();
+    _queue.clear();
     final subscribers = [..._subscribers];
     _subscribers.clear();
     await Future.wait([
@@ -297,10 +338,12 @@ final class SseStateChannel {
     ]);
   }
 
-  Object? _keyOf(SseEvent event) {
+  /// [event] encoded, with its key.
+  _Change _prepare(String name, SseEvent event) {
     final changeKey = _changeKey;
     if (changeKey == null) {
-      return event.encode();
+      final encoded = _Change.encode(name, event);
+      return _Change(name, encoded.$1, event, encoded);
     }
     final key = changeKey(event);
     assert(
@@ -308,12 +351,12 @@ final class SseStateChannel {
       'changeKey returned a ${key.runtimeType}, which == compares by '
       'identity: return a string, a number or a record.',
     );
-    return key;
-  }
-
-  _EncodedSseEvent _encode(SseEvent event, Object? key) {
-    final text = key is String && _changeKey == null ? key : event.encode();
-    return _EncodedSseEvent(event, utf8.encode(text).asUnmodifiableView());
+    // Unchanged with nothing queued before it: applied at once, it goes
+    // nowhere, so it is not encoded.
+    if (!_running && !_scheduled && _isSent(name, key)) {
+      return _Change(name, key, event, null);
+    }
+    return _Change(name, key, event, _Change.encode(name, event));
   }
 
   /// Makes [frame] the state of [name] and returns it, for [_fanOut].
@@ -371,6 +414,55 @@ final class SseStateChannel {
   }
 }
 
+/// An event of a publish, encoded: its frame is made only when it is a
+/// change.
+final class _Change {
+  _Change(this.name, this.key, this._event, this._encoded);
+
+  final String name;
+  final Object? key;
+  final SseEvent _event;
+
+  /// The frame's text and the data's JSON (null for a string or a
+  /// number), or null for an event left unencoded as unchanged.
+  final (String, String?)? _encoded;
+
+  /// [event]'s frame as `SseEvent.encode` writes it, and its data's JSON
+  /// (one line), from which the data subscribers get is decoded.
+  static (String, String?) encode(String name, SseEvent event) {
+    final data = event.data;
+    if (data is String || data is num) {
+      return (event.encode(), null);
+    }
+    final json = Response.encodeJson(data);
+    final frame = SseEvent(json, event: name, id: event.id, retry: event.retry);
+    return (frame.encode(), json);
+  }
+
+  _EncodedSseEvent frame() {
+    // Unencoded and changed only when a changeKey or a toJson published
+    // while this batch was prepared.
+    final (text, json) = _encoded ?? encode(name, _event);
+    return _EncodedSseEvent(
+      json == null ? _event.data : _frozen(jsonDecode(json)),
+      event: name,
+      id: _event.id,
+      retry: _event.retry,
+      bytes: utf8.encode(text).asUnmodifiableView(),
+    );
+  }
+
+  static Object? _frozen(Object? value) => switch (value) {
+    final Map<String, Object?> map => Map<String, Object?>.unmodifiable({
+      for (final MapEntry(:key, :value) in map.entries) key: _frozen(value),
+    }),
+    final List<Object?> list => List<Object?>.unmodifiable([
+      for (final item in list) _frozen(item),
+    ]),
+    _ => value,
+  };
+}
+
 /// A stream of a [SseStateChannel]: while its listener has paused it, the
 /// latest frame of each event name waits here instead of every frame in
 /// the controller.
@@ -426,13 +518,13 @@ final class _StateSubscriber {
 /// `sseStream` writes as it is: [bytes] are unmodifiable and shared by
 /// every stream.
 final class _EncodedSseEvent extends SseEvent {
-  _EncodedSseEvent(SseEvent source, this.bytes)
-    : super(
-        source.data,
-        event: source.event,
-        id: source.id,
-        retry: source.retry,
-      );
+  _EncodedSseEvent(
+    super.data, {
+    required String super.event,
+    super.id,
+    super.retry,
+    required this.bytes,
+  });
 
   final List<int> bytes;
 }
@@ -491,6 +583,9 @@ Stream<List<int>> sseStream(
   var closed = false;
   // Bytes handed to the controller that the response has not taken yet.
   var queued = 0;
+  // A heartbeat skipped while the response was paused, and nothing written
+  // since.
+  var missedBeat = false;
   void Function()? stopDraining;
 
   void stopListening() {
@@ -526,6 +621,7 @@ Stream<List<int>> sseStream(
     if (closed) {
       return;
     }
+    missedBeat = false;
     if (event is _EncodedSseEvent) {
       // A state channel's frame, encoded once for every subscriber.
       writeBytes(event.bytes);
@@ -559,10 +655,12 @@ Stream<List<int>> sseStream(
     if (every != null && !closed) {
       timer = Timer(every, () {
         // Not while a response without a byte limit is paused: nothing
-        // would count the heartbeats piling up behind it, and what it
-        // still has to send keeps the connection busy anyway.
+        // would count the heartbeats piling up behind it. It goes out when
+        // the response reads on, unless something else did.
         if (maxBufferedBytes != null || !controller.isPaused) {
           send(const SseEvent.comment('keep-alive'));
+        } else {
+          missedBeat = true;
         }
         beat();
       });
@@ -603,7 +701,15 @@ Stream<List<int>> sseStream(
       });
     },
     onPause: maxBufferedBytes == null ? () => subscription?.pause() : null,
-    onResume: maxBufferedBytes == null ? () => subscription?.resume() : null,
+    onResume: maxBufferedBytes == null
+        ? () {
+            subscription?.resume();
+            if (missedBeat) {
+              send(const SseEvent.comment('keep-alive'));
+              beat();
+            }
+          }
+        : null,
     onCancel: () async {
       // The client disconnected.
       stopListening();

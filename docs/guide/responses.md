@@ -601,10 +601,16 @@ void sessionRoutes(Router router) {
   checked and encoded before anything changes, so a `publish` that throws
   (an event without a name, data that cannot be encoded) leaves the state
   as it was. Data changed after `publish` does not change what is sent.
+- What subscribers and `snapshot` get is the data as it was published: a
+  string or a number as it is, anything else as its JSON, decoded and
+  unmodifiable (an object with `toJson()` comes as its map).
 - A `publish` from inside a subscriber's listener goes out after the
   current one has reached every subscriber, so all of them see the same
-  order. A listener may also `close()` the channel: the rest of that
-  publish is dropped.
+  order. It is still checked and encoded at once, and throws to the
+  listener that called it. After 1,000 publishes in a row (a listener that
+  always publishes again), the rest go out in a later event-loop turn, so
+  other work can run. A listener may also `close()` the channel: the rest
+  of that publish is dropped.
 - An event named in `throttle:` goes out at most once per its period while
   anyone subscribes. A change within the period waits, and only the latest
   one is sent at its end. Other events go out at once. When the last
@@ -621,8 +627,9 @@ A client that stops reading costs one frame per event name. With
 leaves the channel. With `maxBufferedBytes: null`, the channel holds the
 latest frame of each name for it, and it gets the current state when it
 reads on, not every change it missed. No heartbeat is added behind it
-while it is paused. `close()` hands what is held on before the stream
-ends. Each frame's bytes are shared by
+while it is paused; one that fell due then goes out when it reads on, so
+a proxy's idle timeout does not cut it. `close()` hands what is held on
+before the stream ends. Each frame's bytes are shared by
 every stream and cannot be modified.
 
 A channel lives in one isolate, and with several isolates each holds its
