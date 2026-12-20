@@ -14,6 +14,7 @@ import '../database/database_manager.dart';
 import '../database/query/query_builder.dart';
 import '../database/query_executor.dart';
 import '../server/coordinator.dart';
+import '../server/coordinator_ops.dart';
 import 'cache.dart';
 import 'tags.dart';
 
@@ -315,7 +316,7 @@ final class ProcessCacheService
 
   @override
   CoordinatorPriority priorityFor(String op, Object args) =>
-      args is LockMessage || op.endsWith('Lock') || op == 'lockOwner'
+      args is LockMessage || LockOp.names.contains(op)
       ? CoordinatorPriority.critical
       : priority;
 
@@ -340,91 +341,72 @@ final class ProcessCacheService
 
   @override
   Future<Object?> handle(String op, Map<String, Object?> args) async {
-    final key = args['key'] as String? ?? '';
-    final ttlMs = args['ttl'] as int?;
-    final ttl = ttlMs == null ? null : Duration(milliseconds: ttlMs);
-    switch (op) {
-      case 'get':
+    final call =
+        CacheOp.decode(op, args) ??
+        (throw CoordinatorException('Unknown processCache op [$op].'));
+    switch (call) {
+      case CacheGet(:final key):
         return store.get(key);
-      case 'getWithTtl':
+      case CacheGetWithTtl(:final key):
         return store._withTtl(key);
-      case 'many':
-        return store.many((args['keys']! as List<Object?>).cast<String>());
-      case 'manyWithTtl':
-        return <String, Object?>{
-          for (final k in (args['keys']! as List<Object?>).cast<String>())
-            k: store._withTtl(k),
-        };
-      case 'put':
-        await store.put(key, args['value'], ttl: ttl);
+      case CacheMany(:final keys):
+        return store.many(keys);
+      case CacheManyWithTtl(:final keys):
+        return <String, Object?>{for (final k in keys) k: store._withTtl(k)};
+      case CachePut(:final key, :final value, :final ttlMs):
+        await store.put(key, value, ttl: _duration(ttlMs));
         return null;
-      case 'putMany':
-        await store.putMany(args['values']! as Map<String, Object?>, ttl: ttl);
+      case CachePutMany(:final values, :final ttlMs):
+        await store.putMany(values, ttl: _duration(ttlMs));
         return null;
-      case 'add':
-        return store.add(key, args['value'], ttl: ttl);
-      case 'increment':
-        return store.increment(key, args['by'] as int? ?? 1);
-      case 'touch':
-        return store.touch(key, ttl ?? Duration.zero);
-      case 'forget':
+      case CacheAdd(:final key, :final value, :final ttlMs):
+        return store.add(key, value, ttl: _duration(ttlMs));
+      case CacheIncrement(:final key, :final by):
+        return store.increment(key, by);
+      case CacheTouch(:final key, :final ttlMs):
+        return store.touch(key, Duration(milliseconds: ttlMs));
+      case CacheForget(:final key):
         return store.forget(key);
-      case 'flush':
+      case CacheFlush():
         await store.flush();
         return null;
-      case 'flushLocks':
+      case CacheFlushLocks():
         await store.flushLocks();
         return null;
-      case 'pruneExpired':
+      case CachePruneExpired():
         return store.pruneExpired();
-      case 'acquireLock':
-        return store.acquireLockSync(
-          key,
-          args['owner']! as String,
-          Duration(milliseconds: ttlMs ?? 10000),
-        );
-      case 'refreshLock':
-        return store.refreshLockSync(
-          key,
-          args['owner']! as String,
-          Duration(milliseconds: ttlMs ?? 10000),
-        );
-      case 'releaseLock':
-        return store.releaseLockSync(key, args['owner']! as String);
-      case 'forceReleaseLock':
+      case ForceReleaseLock(:final key):
         await store.forceReleaseLock(key);
         return null;
-      case 'lockOwner':
-        return store.lockOwnerSync(key);
-      default:
-        throw CoordinatorException('Unknown processCache op [$op].');
+      case final LockOp lock:
+        return _lock(lock);
     }
   }
+
+  static Duration? _duration(int? ms) =>
+      ms == null ? null : Duration(milliseconds: ms);
 
   /// The lock operations, as [ProcessStore] sends them ([LockMessage]);
   /// [handle] answers them as maps too.
   @override
-  Object? handleTyped(LockMessage message) {
-    final key = message.key;
-    return switch (message.op) {
-      'acquireLock' => store.acquireLockSync(
-        key,
-        message.owner!,
-        Duration(milliseconds: message.ttlMs),
-      ),
-      'refreshLock' => store.refreshLockSync(
-        key,
-        message.owner!,
-        Duration(milliseconds: message.ttlMs),
-      ),
-      'releaseLock' => store.releaseLockSync(key, message.owner!),
-      'forceReleaseLock' => _forceRelease(key),
-      'lockOwner' => store.lockOwnerSync(key),
-      final op => throw CoordinatorException(
-        'Unknown processCache lock op [$op].',
-      ),
-    };
-  }
+  Object? handleTyped(LockMessage message) => _lock(
+    LockOp.of(message) ??
+        (throw CoordinatorException(
+          'Unknown processCache lock op [${message.op}].',
+        )),
+  );
+
+  /// Answers [call] without awaiting anything: a force release as well
+  /// ([_forceRelease]).
+  Object? _lock(LockOp call) => switch (call) {
+    AcquireLock(:final key, :final owner, :final ttlMs) =>
+      store.acquireLockSync(key, owner, Duration(milliseconds: ttlMs)),
+    RefreshLock(:final key, :final owner, :final ttlMs) =>
+      store.refreshLockSync(key, owner, Duration(milliseconds: ttlMs)),
+    ReleaseLock(:final key, :final owner) => store.releaseLockSync(key, owner),
+    ForceReleaseLock(:final key) => _forceRelease(key),
+    LockOwner(:final key) => store.lockOwnerSync(key),
+  };
 
   /// [MemoryStore.forceReleaseLock] removes the lock before its first
   /// await, so the answer needs no Future.
@@ -469,14 +451,14 @@ final class LockMessage implements ExpiringCoordinatorMessage {
   /// stay until its TTL); a release never is.
   @override
   bool get expiresWithCall =>
-      op == 'acquireLock' || op == 'refreshLock' || op == 'lockOwner';
+      op == AcquireLock.op || op == RefreshLock.op || op == LockOwner.op;
 
   /// The same call as the arguments of [ProcessCacheService.handle], for a
   /// channel that is not a [TypedCoordinatorChannel].
   Map<String, Object?> toArgs() => <String, Object?>{
     'key': key,
     if (owner != null) 'owner': owner,
-    if (op == 'acquireLock' || op == 'refreshLock') 'ttl': ttlMs,
+    if (op == AcquireLock.op || op == RefreshLock.op) 'ttl': ttlMs,
   };
 }
 
@@ -551,8 +533,8 @@ final class ProcessStore
   TaggedCacheStore tags(List<String> names, {String prefix = ''}) =>
       TagSetCacheStore(this, names, prefix: prefix);
 
-  Future<Object?> _call(String op, [Map<String, Object?> args = const {}]) =>
-      channel.call(service, op, args, timeout: timeout);
+  Future<Object?> _call(CacheOp call) =>
+      channel.call(service, call.name, call.toArgs(), timeout: timeout);
 
   Object? _l1Read(String key) {
     final entry = _l1[key];
@@ -735,7 +717,7 @@ final class ProcessStore
   @override
   Future<Object?> get(String key) async {
     if (l1Ttl == null) {
-      return decodeWire(await _call('get', {'key': key}));
+      return decodeWire(await _call(CacheGet(key)));
     }
     final cached = _l1Read(key);
     if (cached != null) {
@@ -743,7 +725,7 @@ final class ProcessStore
     }
     final entry = await _keyed(
       key,
-      () => _call('getWithTtl', {'key': key}),
+      () => _call(CacheGetWithTtl(key)),
       write: false,
       keep: (entry, since) => _l1Entry(key, entry, since),
     );
@@ -773,7 +755,7 @@ final class ProcessStore
   Future<Map<String, Object?>> many(List<String> keys) async {
     final Map<String, Object?> wires;
     if (l1Ttl == null) {
-      wires = (await _call('many', {'keys': keys}))! as Map<String, Object?>;
+      wires = (await _call(CacheMany(keys)))! as Map<String, Object?>;
     } else {
       // Each key once: a key named twice is waited for once.
       final unique = keys.toSet();
@@ -786,7 +768,7 @@ final class ProcessStore
       final Map<String, Object?> entries;
       try {
         entries =
-            (await _call('manyWithTtl', {'keys': unique.toList()}))!
+            (await _call(CacheManyWithTtl(unique.toList())))!
                 as Map<String, Object?>;
       } finally {
         generations.forEach((key, generation) {
@@ -813,8 +795,7 @@ final class ProcessStore
     final wire = encodeWire(value);
     await _keyed(
       key,
-      () =>
-          _call('put', {'key': key, 'value': wire, 'ttl': ttl?.inMilliseconds}),
+      () => _call(CachePut(key, wire, ttlMs: ttl?.inMilliseconds)),
       write: true,
       keep: (_, since) => _l1Write(key, wire, since, ttl),
     );
@@ -835,7 +816,7 @@ final class ProcessStore
     };
     final kept = <String>[];
     try {
-      await _call('putMany', {'values': wires, 'ttl': ttl?.inMilliseconds});
+      await _call(CachePutMany(wires, ttlMs: ttl?.inMilliseconds));
     } finally {
       generations.forEach((key, generation) {
         if (_settle(key, generation)) {
@@ -852,20 +833,15 @@ final class ProcessStore
   Future<bool> add(String key, Object? value, {Duration? ttl}) async =>
       await _keyed(
         key,
-        () => _call('add', {
-          'key': key,
-          'value': encodeWire(value),
-          'ttl': ttl?.inMilliseconds,
-        }),
+        () =>
+            _call(CacheAdd(key, encodeWire(value), ttlMs: ttl?.inMilliseconds)),
         write: true,
       ) as bool;
 
   @override
-  Future<int> increment(String key, [int by = 1]) async => await _keyed(
-    key,
-    () => _call('increment', {'key': key, 'by': by}),
-    write: true,
-  ) as int;
+  Future<int> increment(String key, [int by = 1]) async =>
+      await _keyed(key, () => _call(CacheIncrement(key, by)), write: true)
+          as int;
 
   @override
   Future<int> decrement(String key, [int by = 1]) => increment(key, -by);
@@ -876,7 +852,7 @@ final class ProcessStore
   @override
   Future<bool> touch(String key, Duration ttl) async => await _keyed(
     key,
-    () => _call('touch', {'key': key, 'ttl': ttl.inMilliseconds}),
+    () => _call(CacheTouch(key, ttlMs: ttl.inMilliseconds)),
     write: true,
   ) as bool;
 
@@ -885,22 +861,22 @@ final class ProcessStore
 
   @override
   Future<bool> forget(String key) async =>
-      await _keyed(key, () => _call('forget', {'key': key}), write: true)
-          as bool;
+      await _keyed(key, () => _call(CacheForget(key)), write: true) as bool;
 
   @override
   Future<void> flush() async {
     _l1.clear();
     // What calls waiting now answer is from before the flush: not kept.
     _calls.updateAll((_, calls) => (calls.$1, calls.$2 + 1));
-    await _call('flush');
+    await _call(const CacheFlush());
   }
 
   @override
-  Future<void> flushLocks() => _call('flushLocks');
+  Future<void> flushLocks() => _call(const CacheFlushLocks());
 
   @override
-  Future<int> pruneExpired() async => await _call('pruneExpired') as int;
+  Future<int> pruneExpired() async =>
+      await _call(const CachePruneExpired()) as int;
 
   /// Sends a lock call typed, or as a map to a channel that is only a
   /// [CoordinatorChannel].
@@ -931,7 +907,7 @@ final class ProcessStore
     try {
       return await _lock(
         LockMessage(
-          'acquireLock',
+          AcquireLock.op,
           name,
           owner: owner,
           ttlMs: ttl.inMilliseconds,
@@ -940,7 +916,7 @@ final class ProcessStore
     } on CoordinatorTimeoutException {
       unawaited(
         _lock(
-          LockMessage('releaseLock', name, owner: owner),
+          LockMessage(ReleaseLock.op, name, owner: owner),
           wait: lostAcquireReleaseTimeout,
         ).then<void>((_) {}, onError: (Object _) {}),
       );
@@ -954,7 +930,7 @@ final class ProcessStore
   Future<bool> refreshLock(String name, String owner, Duration ttl) async =>
       await _lock(
         LockMessage(
-          'refreshLock',
+          RefreshLock.op,
           name,
           owner: owner,
           ttlMs: ttl.inMilliseconds,
@@ -963,15 +939,15 @@ final class ProcessStore
 
   @override
   Future<bool> releaseLock(String name, String owner) async =>
-      await _lock(LockMessage('releaseLock', name, owner: owner)) as bool;
+      await _lock(LockMessage(ReleaseLock.op, name, owner: owner)) as bool;
 
   @override
   Future<void> forceReleaseLock(String name) =>
-      _lock(LockMessage('forceReleaseLock', name));
+      _lock(LockMessage(ForceReleaseLock.op, name));
 
   @override
   Future<String?> lockOwner(String name) async =>
-      await _lock(LockMessage('lockOwner', name)) as String?;
+      await _lock(LockMessage(LockOwner.op, name)) as String?;
 }
 
 /// JSON files under a directory (scope `cluster` on a shared disk, otherwise

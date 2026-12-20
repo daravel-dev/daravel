@@ -169,6 +169,10 @@ const Map<String, McpArgumentUse> _makeArguments = {
   'all': .value,
   'policy': .value,
   'soft-deletes': .value,
+  // make:model --path: a folder, checked as a path read is (inside the
+  // project, links resolved, passed on resolved); the generator then
+  // takes only a models folder under lib/app (#480).
+  'path': .readsPath,
   'unit': .value,
   mcpPositional: .value,
 };
@@ -305,7 +309,8 @@ Map<String, McpArgumentUse>? mcpArgumentUsesOf(String name) =>
 /// result must lie inside [root]'s own resolved path; that result is the
 /// path returned. Refused before that: an empty value, a NUL, a path
 /// starting with `\\` or `//`, a drive letter without a separator after it
-/// (`C:name`), a `:` elsewhere, a Windows device name (`CON`, `NUL.json`)
+/// (`C:name`), a `:` elsewhere, a `\` outside Windows, a Windows device
+/// name (`CON`, `NUL.json`)
 /// and a part ending in a dot or a space. A path that exists as a link is
 /// refused. When [write]: a file that exists is refused, unless it is
 /// [writeDefault] (the command's own default output, relative to [root]).
@@ -321,6 +326,11 @@ String mcpProjectPath(
   }
   if (value.startsWith(r'\\') || value.startsWith('//')) {
     refuse('a network or device path');
+  }
+  // Not a separator here, so a name to the checks below, but a separator
+  // to a command that treats `\` as one on every system (#480).
+  if (p.style != p.Style.windows && value.contains(r'\')) {
+    refuse('a "\\" in a path, which separates nothing on this system');
   }
   final drive = RegExp('^[A-Za-z]:').hasMatch(value);
   if (drive && (value.length == 2 || (value[2] != r'\' && value[2] != '/'))) {

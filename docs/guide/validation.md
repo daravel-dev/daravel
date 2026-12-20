@@ -445,6 +445,18 @@ router.post('/avatar', (request) async {
 - Types are detected from the content (PDF, images, Office and OpenDocument
   files, archives, text), never from the file name: a text file named
   `photo.png` is not an image.
+- An OLE2 compound file, the container of the binary Office formats, is
+  typed by the streams at the root of its directory, as libmagic types
+  it: a `Workbook` or `Book` stream makes it `application/vnd.ms-excel`
+  (`xls`, so `mimes:xls` takes a legacy Excel workbook as in Laravel),
+  `WordDocument` `application/msword` (`doc`), `PowerPoint Document`
+  `application/vnd.ms-powerpoint` (`ppt`), and an `EncryptedPackage` (a
+  password-protected `.xlsx` or `.docx`) `application/encrypted`. Any
+  other OLE2 file, or one whose directory cannot be read, is
+  `application/x-ole-storage`, which no extension matches. A stream of an
+  embedded object does not count: a Word document holding a workbook is
+  `doc`. The directory is read from the file when it lies past the first
+  64 KiB, 128 sectors at most.
 - Text is told from binary as PHP's `finfo` (libmagic) tells it, from the
   first 64 KiB: UTF-8 (with a character cut at 64 KiB), UTF-16 with a byte
   order mark, and 8-bit text such as Windows-1252, in which Excel on
