@@ -2717,6 +2717,7 @@ lib daravel.dart CallQueuedListener
 lib daravel.dart CallbackAction
 lib daravel.dart CallbackHealthCheck
 lib daravel.dart CanRule
+lib daravel.dart CancellationListener
 lib daravel.dart CancellationToken
 lib daravel.dart Cast
 lib daravel.dart ChannelAuthorizer
@@ -3726,6 +3727,7 @@ lib foundation.dart BindingKey
 lib foundation.dart BindingResolutionException
 lib foundation.dart CacheJwtDenylist
 lib foundation.dart CacheRateLimitStore
+lib foundation.dart CancellationListener
 lib foundation.dart CancellationToken
 lib foundation.dart CircularDependencyException
 lib foundation.dart Clock
@@ -5470,14 +5472,18 @@ member CanRule.arguments field final List<Object?>
 member CanRule.name getter -> String
 member CanRule.passes method -> Future<String?>
 member CanRule.passes(0) required ValidationContext
+member CancellationListener.remove method -> void
 member CancellationToken.cancel method -> void
 member CancellationToken.cancel(0) optional Object?
 member CancellationToken.current static getter -> CancellationToken?
 member CancellationToken.isCancelled getter -> bool
+member CancellationToken.onCancel method -> CancellationListener
+member CancellationToken.onCancel(0) required void Function()
 member CancellationToken.reason getter -> Object?
 member CancellationToken.run method <R> -> R
 member CancellationToken.run(0) required R Function()
 member CancellationToken.throwIfCancelled method -> void
+member CancellationToken.whenCancelled getter -> Future<void>
 member Cast.boolean field static const Cast
 member Cast.custom static method <T> -> Cast
 member Cast.custom(get:) required T? Function(Object?)
@@ -15845,6 +15851,7 @@ type CallQueuedListener final class extends Job
 type CallbackAction final class extends ScheduledAction
 type CallbackHealthCheck final class implements HealthCheck
 type CanRule final class extends Rule
+type CancellationListener final class
 type CancellationToken final class
 type Cast sealed class
 type ChannelAuthorizer typedef FutureOr<Object?> Function(Authenticatable, Map<String, String>)

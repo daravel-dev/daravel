@@ -177,6 +177,13 @@ keep the isolate busy with microtasks, so a timer around that loop (a
 - A `timeout` is cooperative: it marks the job and cancels what checks
   `ctx.cancelled` or the cancellation token, but it does not stop
   CPU-bound synchronous work.
+- Code that waits can give up as soon as the token is cancelled rather
+  than at its own timeout. `token.whenCancelled` is a future that
+  completes on `cancel()`, or at once for a token that is already
+  cancelled. `token.onCancel(callback)` calls back once, in the zone it
+  was added in, and returns a listener to `remove()` when the wait ends
+  first. Prefer it for a wait repeated over the token's life, since the
+  token holds what waits on `whenCancelled` until it is cancelled.
 - A handler doing long synchronous work (rendering a PDF, encoding a large
   JSON) blocks its isolate: its own timeout cannot fire until it returns.
   Under `daravel_horizon` the master judges a worker that runs a job by that
