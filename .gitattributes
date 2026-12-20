@@ -11,3 +11,8 @@
 *.ico binary
 *.jpg binary
 *.svg text eol=lf
+
+# The translations' stamps (#873): one hash per English line, written by
+# `dart run tool/docs/generate.dart --stamp=id/<page>.md`; collapsed in
+# pull request diffs.
+docs/guide/id/.stamps/*.sha256 linguist-generated=true
