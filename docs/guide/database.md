@@ -456,7 +456,7 @@ databases.
   the commit.
 - **Values.** `0`/`1` become booleans on PostgreSQL, JSON documents from
   PostgreSQL become text, and dates become Laravel's `Y-m-d H:i:s` on SQLite
-  and MySQL.
+  and MySQL, so a fraction of a second is not copied there.
 - **Generated columns.** The target computes its own generated columns,
   and the copy writes nothing into them; when the source's column of that
   name is a plain one, a note says it was not copied. A generated column
@@ -1478,6 +1478,8 @@ static final ModelDefinition<Job> definition = ModelDefinition<Job>(
   zone), and to the timestamps the model and its queries write: saving,
   `touch`, `increment`, a query's `update` and soft deletes. The pivot
   timestamps of `belongsToMany` stay in whole seconds.
+- A timestamp the model does not cast is written in the format and stays
+  a `DateTime` on the model, as without `dateFormat`.
 - Reads take any fraction already.
 - Without `dateFormat` nothing changes, so a Laravel app that shares the
   database keeps reading the format it writes.
@@ -1492,7 +1494,8 @@ MySQL and MariaDB. On PostgreSQL, a time or timestamp column's `type` is
 it was `timestamp without time zone` before 1.30.0; other types keep
 `data_type`. `dartisan db:table` shows it, and `dartisan model:sync` warns
 about a column that keeps a fraction while the model's `dateFormat` writes
-none.
+none (on PostgreSQL a time or timestamp without a precision keeps 6
+digits), and about a `time(p)` column, which no date cast writes.
 
 ## Pagination
 

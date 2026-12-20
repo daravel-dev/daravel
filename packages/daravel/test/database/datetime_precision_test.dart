@@ -169,6 +169,48 @@ void main() {
       );
     });
 
+    test('an uncast timestamp stays a DateTime on the model', () async {
+      final now = DateTime.utc(2026, 3, 4, 5, 6, 7, 891, 234);
+      final run = make(_millis);
+      await run.save();
+      // Written in the format, kept on the model as the DateTime, as a
+      // fresh read gives it, so toJson does not depend on the history.
+      expect(run.attributes['created_at'], now);
+      expect(run.attributes['updated_at'], now);
+      expect(run.isDirty(), isFalse);
+      expect(
+        (await db.table('runs').sole())['created_at'],
+        '2026-03-04 05:06:07.891',
+      );
+      Clock.travel(const Duration(milliseconds: 9));
+      await run.touch();
+      expect(run.attributes['updated_at'], isA<DateTime>());
+      expect(
+        (await db.table('runs').sole())['updated_at'],
+        '2026-03-04 05:06:07.900',
+      );
+      Clock.travel(const Duration(milliseconds: 1));
+      await run.increment('hits');
+      expect(run.attributes['updated_at'], isA<DateTime>());
+      expect(
+        (await db.table('runs').sole())['updated_at'],
+        '2026-03-04 05:06:07.901',
+      );
+      Clock.travel(const Duration(milliseconds: 1));
+      await run.delete();
+      expect(run.attributes['deleted_at'], isA<DateTime>());
+      final row = await db.table('runs').sole();
+      expect(row['deleted_at'], '2026-03-04 05:06:07.902');
+      expect(row['updated_at'], '2026-03-04 05:06:07.902');
+      // As a model without a dateFormat holds it.
+      final plain = make(_seconds);
+      await plain.save();
+      expect(plain.attributes['created_at'], isA<DateTime>());
+      final iso = matches(RegExp(r'^\d{4}-\d\d-\d\dT[\d:.]+Z$'));
+      expect(run.toJson()['created_at'], iso);
+      expect(plain.toJson()['created_at'], iso);
+    });
+
     test('microseconds (.u), and the wall clock of a zone', () {
       final run = make(_micros)
         ..setAttr('run_at', DateTime.utc(2026, 1, 2, 3, 4, 5, 123, 456))
@@ -295,11 +337,7 @@ void datetimePrecisionTests(DatabaseOpener open) {
       factory: () => _PreciseRun(definition),
       guarded: const [],
       dateFormat: 'Y-m-d H:i:s.v',
-      casts: {
-        'run_at': Cast.dateTime,
-        'created_at': Cast.dateTime,
-        'updated_at': Cast.dateTime,
-      },
+      casts: {'run_at': Cast.dateTime},
     );
     final run = definition.factory()
       ..attachDatabase(db)
@@ -313,11 +351,64 @@ void datetimePrecisionTests(DatabaseOpener open) {
       read.getAttr<DateTime>('run_at'),
       DateTime.utc(2026, 1, 2, 3, 4, 5, 123),
     );
+    // Uncast, the timestamps are written in the format and stay a
+    // DateTime on the saved model.
     expect(
-      read.getAttr<DateTime>('created_at'),
+      run.attributes['created_at'],
       DateTime.utc(2026, 3, 4, 5, 6, 7, 891),
     );
+    expect(run.attributes['updated_at'], isA<DateTime>());
+    expect(
+      parseDateTime(read.attributes['created_at']),
+      DateTime.utc(2026, 3, 4, 5, 6, 7, 891),
+    );
+    Clock.travel(const Duration(milliseconds: 4));
+    await run.touch();
+    expect(
+      run.attributes['updated_at'],
+      DateTime.utc(2026, 3, 4, 5, 6, 7, 895),
+    );
+    final touched = (await ModelQuery<_PreciseRun>(
+      definition,
+      db: db,
+    ).find(run.key!))!;
+    expect(
+      parseDateTime(touched.attributes['updated_at']),
+      DateTime.utc(2026, 3, 4, 5, 6, 7, 895),
+    );
   });
+
+  test(
+    'PostgreSQL reports time, timestamptz and a default precision',
+    () async {
+      if (db.dialectOf() != SqlDialect.postgres) {
+        markTestSkipped('PostgreSQL only');
+        return;
+      }
+      await schema.create('precise_runs', (t) {
+        t.id();
+        t.dateTime('six_at', precision: null).nullable();
+        t.time('clock', precision: 2).nullable();
+      });
+      await db.statement(
+        'ALTER TABLE precise_runs ADD COLUMN zoned_at timestamptz, '
+        'ADD COLUMN zoned3_at timestamp(3) with time zone, '
+        'ADD COLUMN raw_clock time(4), ADD COLUMN plain_clock time',
+      );
+      final types = {
+        for (final c in await schema.getColumns('precise_runs')) c.name: c.type,
+      };
+      expect(types, {
+        'id': 'bigint',
+        'six_at': 'timestamp without time zone',
+        'clock': 'time(2) without time zone',
+        'zoned_at': 'timestamp with time zone',
+        'zoned3_at': 'timestamp(3) with time zone',
+        'raw_clock': 'time(4) without time zone',
+        'plain_clock': 'time without time zone',
+      });
+    },
+  );
 }
 
 final class _PreciseRun extends Model {

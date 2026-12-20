@@ -55,6 +55,9 @@ void main() {
         'Column [run_at] keeps fractions of a second (datetime(3)), which '
             'the model writes in whole seconds: give it '
             "ModelDefinition(dateFormat: 'Y-m-d H:i:s.v').",
+        'Column [clock] keeps fractions of a second (time(3)): no date '
+            'cast writes a time, so give it the fraction as text '
+            "('10:00:00.123').",
         'Column [micro_at] keeps fractions of a second (timestamp(6)), which '
             'the model writes in whole seconds: give it '
             "ModelDefinition(dateFormat: 'Y-m-d H:i:s.u').",
@@ -79,6 +82,65 @@ void main() {
         ),
       ], SqlDialect.postgres),
       hasLength(2),
+    );
+  });
+
+  test('PostgreSQL without a typmod keeps 6 digits', () {
+    expect(
+      _warnings('', const [
+        ColumnInfo(
+          name: 'run_at',
+          type: 'timestamp without time zone',
+          nullable: true,
+        ),
+        ColumnInfo(
+          name: 'zoned_at',
+          type: 'timestamp with time zone',
+          nullable: true,
+        ),
+        ColumnInfo(name: 'day', type: 'date', nullable: true),
+      ], SqlDialect.postgres),
+      [
+        'Column [run_at] keeps fractions of a second (timestamp without '
+            'time zone), which the model writes in whole seconds: give it '
+            "ModelDefinition(dateFormat: 'Y-m-d H:i:s.u').",
+        'Column [zoned_at] keeps fractions of a second (timestamp with '
+            'time zone), which the model writes in whole seconds: give it '
+            "ModelDefinition(dateFormat: 'Y-m-d H:i:s.u').",
+      ],
+    );
+    // On MySQL a bare timestamp keeps none.
+    expect(
+      _warnings('', const [
+        ColumnInfo(name: 'run_at', type: 'timestamp', nullable: true),
+      ], SqlDialect.mysql),
+      isEmpty,
+    );
+  });
+
+  test('a time column with a fraction warns whatever the dateFormat', () {
+    const message =
+        'Column [clock] keeps fractions of a second (time(3)): no date '
+        'cast writes a time, so give it the fraction as text '
+        "('10:00:00.123').";
+    for (final format in ['', "dateFormat: 'Y-m-d H:i:s.v',"]) {
+      expect(
+        _warnings(format, const [
+          ColumnInfo(name: 'clock', type: 'time(3)', nullable: true),
+          ColumnInfo(name: 'whole', type: 'time', nullable: true),
+        ], SqlDialect.mysql),
+        [message],
+      );
+    }
+    expect(
+      _warnings('', const [
+        ColumnInfo(
+          name: 'clock',
+          type: 'time without time zone',
+          nullable: true,
+        ),
+      ], SqlDialect.postgres),
+      hasLength(1),
     );
   });
 

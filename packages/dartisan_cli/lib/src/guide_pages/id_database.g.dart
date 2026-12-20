@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/database.md`.
 const String pageIdDatabase =
-    r"""<!-- source: database.md sha256:e5a0a2b58150 -->
+    r"""<!-- source: database.md sha256:f91eaafa5b0a -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -481,7 +481,7 @@ database.
   yang saling merujuk tetap tersalin. Definisinya dipulihkan sebelum commit.
 - **Nilai.** `0`/`1` menjadi boolean di PostgreSQL, dokumen JSON dari
   PostgreSQL menjadi teks, dan tanggal menjadi `Y-m-d H:i:s` dari Laravel di
-  SQLite dan MySQL.
+  SQLite dan MySQL, jadi pecahan detik tidak tersalin ke sana.
 - **Kolom generated.** Target menghitung kolom generated-nya sendiri, dan
   penyalinan tidak menulis apa pun ke kolom itu; bila kolom bernama sama
   di sumber adalah kolom biasa, sebuah catatan menyebut kolom itu tidak
@@ -1542,6 +1542,8 @@ static final ModelDefinition<Job> definition = ModelDefinition<Job>(
   serta untuk timestamp yang ditulis model dan query-nya: save, `touch`,
   `increment`, `update` pada query, dan soft delete. Timestamp pivot
   `belongsToMany` tetap dalam detik bulat.
+- Timestamp yang tidak di-cast model ditulis dalam format itu dan tetap
+  `DateTime` di model, seperti tanpa `dateFormat`.
 - Pembacaan sudah menerima pecahan apa pun.
 - Tanpa `dateFormat` tidak ada yang berubah, jadi aplikasi Laravel yang
   berbagi database tetap membaca format yang ditulisnya.
@@ -1556,7 +1558,9 @@ dan MariaDB. Di PostgreSQL, `type` kolom time atau timestamp adalah
 zone`, padahal sebelum 1.30.0 isinya `timestamp without time zone`; tipe
 lain tetap `data_type`. `dartisan db:table` menampilkannya, dan
 `dartisan model:sync` memberi peringatan untuk kolom yang menyimpan
-pecahan sementara `dateFormat` model tidak menulisnya.
+pecahan sementara `dateFormat` model tidak menulisnya (di PostgreSQL,
+time atau timestamp tanpa presisi menyimpan 6 digit), dan untuk kolom
+`time(p)`, yang tidak ditulis cast tanggal mana pun.
 
 ## Paginasi
 

@@ -403,14 +403,24 @@ String _postgresType(String dataType) =>
 /// The precision of a PostgreSQL `time(p)` or `timestamp(p)` type.
 final RegExp _timePrecision = RegExp(r'(?<=^time(?:stamp)?)\(\d\)');
 
-/// The digits of a second a MySQL, MariaDB or PostgreSQL date and time
-/// column keeps (`datetime(3)`, `timestamp(6) with time zone`), or null
-/// for none or another type.
-int? _fractionDigits(String type) {
-  final match = RegExp(r'^(?:datetime|timestamp)\((\d)\)')
-      .firstMatch(type.trim().toLowerCase());
-  final digits = match == null ? 0 : int.parse(match.group(1)!);
-  return digits == 0 ? null : digits;
+/// The digits of a second a MySQL, MariaDB or PostgreSQL column of [type]
+/// keeps, and whether it is a time of day: `datetime(3)`, `time(3)`,
+/// `timestamp(6) with time zone`, and on PostgreSQL a time or timestamp
+/// without a precision, which keeps 6. Null for none or another type.
+({int digits, bool time})? _fraction(String type, SqlDialect dialect) {
+  final text = type.trim().toLowerCase();
+  final match = RegExp(
+    r'^(datetime|timestamp|time)(?:\((\d)\))?(?: with(?:out)? time zone)?$',
+  ).firstMatch(text);
+  if (match == null) {
+    return null;
+  }
+  final digits = match.group(2) != null
+      ? int.parse(match.group(2)!)
+      : dialect == SqlDialect.postgres && match.group(1) != 'datetime'
+      ? 6
+      : 0;
+  return digits == 0 ? null : (digits: digits, time: match.group(1) == 'time');
 }
 
 /// The model's `dateFormat` keeps a fraction of a second: a `v` or `u`
@@ -568,13 +578,20 @@ AccessorPlan planAccessors(
   final warnings = <String>[];
   const readOnly = {'created_at', 'updated_at', 'deleted_at'};
   for (final (:column, :getter, :field) in names) {
-    if (_fractionDigits(column.type) case final digits?
-        when !_keepsFraction(model.dateFormat)) {
-      warnings.add(
-        'Column [${column.name}] keeps fractions of a second '
-        '(${column.type}), which the model writes in whole seconds: give it '
-        "ModelDefinition(dateFormat: 'Y-m-d H:i:s.${digits > 3 ? 'u' : 'v'}').",
-      );
+    switch (_fraction(column.type, dialect)) {
+      case (digits: _, time: true):
+        warnings.add(
+          'Column [${column.name}] keeps fractions of a second '
+          '(${column.type}): no date cast writes a time, so give it the '
+          "fraction as text ('10:00:00.123').",
+        );
+      case (:final digits, time: false) when !_keepsFraction(model.dateFormat):
+        warnings.add(
+          'Column [${column.name}] keeps fractions of a second '
+          '(${column.type}), which the model writes in whole seconds: give '
+          "it ModelDefinition(dateFormat: 'Y-m-d H:i:s.${digits > 3 ? 'u' : 'v'}').",
+        );
+      case _:
     }
     if (getter == null) {
       final camel = Naming.camel(column.name);
