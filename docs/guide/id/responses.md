@@ -1,4 +1,4 @@
-<!-- source: responses.md sha256:a64065ad6bfb -->
+<!-- source: responses.md sha256:69fe188d5738 -->
 # Respons dan resource
 
 Handler bisa mengembalikan `Response.json(data, status: 201)`,
@@ -724,7 +724,10 @@ text/html`, bukan request JSON) melihat:
   parameter); `authorization`, `cookie`, `x-api-key`, dan setiap nama
   sensitif lain ditampilkan sebagai `***`, begitu pula nilai sensitif di
   query string dan parameter route yang namanya seperti rahasia
-  (`{token}`, termasuk di path);
+  (`{token}`): di path dan URL, segmen atau nilai query yang sama dengan
+  rahasia itu disamarkan seluruhnya, dan sebagian segmen hanya bila
+  rahasianya 6 karakter atau lebih, agar rahasia pendek tidak menutupi
+  id, port, atau `api`;
 - query yang dijalankan request (100 pertama), beserta tipe dan ukuran
   setiap binding (`string(12)`, `int`), tidak pernah nilainya, karena
   password atau token bisa menjadi salah satunya; serta waktu dan

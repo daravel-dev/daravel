@@ -699,8 +699,10 @@ request) sees:
 - the request: method, URL, headers and route (name, path, action,
   parameters); `authorization`, `cookie`, `x-api-key` and every other
   sensitive name are shown as `***`, and so are sensitive values in the
-  query string and route parameters named like a secret (`{token}`, in
-  the path too);
+  query string and route parameters named like a secret (`{token}`): in
+  the path and URL, a segment or query value that is one is masked
+  whole, and a part of one only when the secret has 6 characters or
+  more, so a short one does not hide an id, the port or `api`;
 - the queries the request ran (the first 100), with the type and size of
   each binding (`string(12)`, `int`), never its value, since a password
   or a token could be one; their time and connection;

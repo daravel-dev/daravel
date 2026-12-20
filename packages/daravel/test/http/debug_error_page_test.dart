@@ -155,6 +155,10 @@ void main() {
               (Request request) => throw StateError('in a reset'),
             );
             router.get(
+              '/api/short/{id}/{token}',
+              (Request request) => throw StateError('in a short one'),
+            );
+            router.get(
               '/pair/{id}-{token}',
               (Request request) => throw StateError('in a pair'),
             );
@@ -391,9 +395,11 @@ void main() {
         expect(reset, contains('***'));
         expect(reset, contains('&quot;page&quot;:&quot;3&quot;'));
 
-        // Part of a segment, encoded otherwise, or across segments.
+        // Encoded otherwise, across segments, or inside a query value.
         for (final (path, secret) in [
           ('/pair/7-pair-secret-441', 'pair-secret-441'),
+          ('/pair/7-pair%21secret-441', 'pair!secret-441'),
+          ('/reset/tok!secret-441/3?ref=x-tok%21secret-441', 'tok!secret-441'),
           ('/reset/%74ok-secret-441/3', 'tok-secret-441'),
           ('/reset/tok%3Fsecret-441/3', 'tok?secret-441'),
           ('/tree/a-secret/b-secret-441', 'a-secret/b-secret-441'),
@@ -404,6 +410,32 @@ void main() {
           expect(page.body, isNot(contains('secret-441')), reason: path);
           expect(page.body, isNot(contains('%74ok')), reason: path);
           expect(page.body, contains('***'), reason: path);
+        }
+
+        // A short one encoded in the path: its segment, decoded.
+        final encoded = (await html(application, '/reset/a%21b/3')).body;
+        expect(encoded, isNot(contains('a%21b')));
+        expect(encoded, contains('/reset/***/3'));
+
+        // A short secret masks its own segment or value only: not the id,
+        // the port, `api`, a query key or another value.
+        for (final token in ['5', 'a']) {
+          final page = (await TestClient(application).get(
+            '/api/short/15/$token?page=a5&$token=1&next=$token',
+            headers: {
+              ..._headers,
+              'accept': 'text/html,*/*',
+              'host': 'localhost:8085',
+            },
+          )).body;
+          expect(
+            page,
+            contains(
+              'http://localhost:8085/api/short/15/***'
+              '?page=a5&amp;$token=1&amp;next=***',
+            ),
+            reason: token,
+          );
         }
 
         final self = (await html(application, '/self')).body;

@@ -407,36 +407,34 @@ final class ErrorReport {
   static Map<String, Object?> _request(Request request) {
     final route = request.route;
     // The values of route parameters named like a secret
-    // (`/reset/{token}`): masked wherever they show in the path and URL,
-    // raw and percent-encoded, longest first (a wildcard's value holds
-    // `/`).
-    final secrets = <String>{
+    // (`/reset/{token}`), masked in the path and URL by their structure:
+    // a segment or query value that is one, whole, and inside one only
+    // when it is long enough not to hit an id, the port or `api` by
+    // chance (`/x/{id}-{token}`). Never a query key, the host or port.
+    final secrets = <String>[
       for (final MapEntry(:key, :value) in request.routeParams.entries)
-        if (isSensitiveKeyName(key) && value.isNotEmpty) ...[
-          value,
-          Uri.encodeComponent(value),
-          Uri.encodeFull(value),
-        ],
-    }.toList()..sort((a, b) => b.length.compareTo(a.length));
-    String mask(String text) {
-      var masked = text;
-      for (final secret in secrets) {
-        masked = masked.replaceAll(secret, '***');
-      }
-      return masked;
-    }
+        if (isSensitiveKeyName(key) && value.isNotEmpty) value,
+    ]..sort((a, b) => b.length.compareTo(a.length));
+    final redacted = redactUrl(
+      request.uri.hasQuery
+          ? '${request.url}?${request.uri.query}'
+          : request.url,
+    );
+    final question = redacted.indexOf('?');
+    final base = question < 0 ? redacted : redacted.substring(0, question);
+    final at = base.indexOf('/', base.indexOf('://') + 3);
+    final maskedBase = at < 0
+        ? base
+        : '${base.substring(0, at)}${_maskSecretPath(base.substring(at), secrets)}';
 
     return <String, Object?>{
       'method': request.methodText,
       // With the query string, its secrets masked (`?token=***`).
-      'url': mask(
-        redactUrl(
-          request.uri.hasQuery
-              ? '${request.url}?${request.uri.query}'
-              : request.url,
-        ),
-      ),
-      'path': mask(request.path),
+      'url': question < 0
+          ? maskedBase
+          : '$maskedBase?'
+                '${_maskSecretQuery(redacted.substring(question + 1), secrets)}',
+      'path': _maskSecretPath(request.path, secrets),
       'id': request.id,
       'headers': <String, Object?>{
         for (final MapEntry(:key, :value) in request.headers.entries)
@@ -507,5 +505,104 @@ final class ErrorReport {
   static String? _missingTable(String message) {
     final match = _missingTablePattern.firstMatch(message);
     return match == null ? null : match[1] ?? match[2] ?? match[3];
+  }
+}
+
+/// The length from which a secret is masked inside a path segment or
+/// query value, not only as the whole of one: shorter, it would hit
+/// other text by chance (a token `5` in the port, `a` in `api`).
+const int _secretInsideFrom = 6;
+
+/// [path] with [secrets] (longest first) masked as `***`: a run of whole
+/// segments equal to one (a wildcard's value holds `/`), raw or
+/// percent-decoded, and inside a segment one of [_secretInsideFrom]
+/// characters or more.
+String _maskSecretPath(String path, List<String> secrets) {
+  if (secrets.isEmpty) {
+    return path;
+  }
+  final segments = path.split('/');
+  final decoded = [for (final segment in segments) _decode(segment)];
+  for (final secret in secrets) {
+    final parts = secret.split('/');
+    for (var i = 0; i + parts.length <= segments.length; i++) {
+      var whole = true;
+      for (var j = 0; j < parts.length && whole; j++) {
+        whole = decoded[i + j] == parts[j] || segments[i + j] == parts[j];
+      }
+      if (whole) {
+        segments.replaceRange(i, i + parts.length, ['***']);
+        decoded.replaceRange(i, i + parts.length, ['***']);
+      }
+    }
+  }
+  for (var i = 0; i < segments.length; i++) {
+    segments[i] = _maskInside(segments[i], decoded[i], secrets);
+  }
+  return segments.join('/');
+}
+
+/// The query string [query] with the values equal to one of [secrets]
+/// masked, and those holding a long one ([_secretInsideFrom]); keys stay.
+String _maskSecretQuery(String query, List<String> secrets) {
+  if (secrets.isEmpty) {
+    return query;
+  }
+  return query
+      .split('&')
+      .map((pair) {
+        final equals = pair.indexOf('=');
+        if (equals < 0) {
+          return pair;
+        }
+        final value = pair.substring(equals + 1);
+        final plain = _decode(value.replaceAll('+', ' '));
+        final masked = secrets.any((s) => s == plain || s == value)
+            ? '***'
+            : _maskInside(value, plain, secrets);
+        return '${pair.substring(0, equals + 1)}$masked';
+      })
+      .join('&');
+}
+
+String _maskInside(String raw, String decoded, List<String> secrets) {
+  if (raw == '***') {
+    return raw;
+  }
+  var text = raw;
+  var changed = false;
+  for (final secret in secrets) {
+    if (secret.length < _secretInsideFrom) {
+      continue;
+    }
+    for (final form in {secret, Uri.encodeComponent(secret)}) {
+      if (text.contains(form)) {
+        text = text.replaceAll(form, '***');
+        changed = true;
+      }
+    }
+  }
+  if (changed) {
+    return text;
+  }
+  // Encoded otherwise than encodeComponent would (`%74ok`): masked in the
+  // decoded text, encoded again.
+  var plain = decoded;
+  for (final secret in secrets) {
+    if (secret.length >= _secretInsideFrom && plain.contains(secret)) {
+      plain = plain.replaceAll(secret, '\u0000');
+      changed = true;
+    }
+  }
+  return changed ? Uri.encodeComponent(plain).replaceAll('%00', '***') : raw;
+}
+
+String _decode(String text) {
+  try {
+    return Uri.decodeComponent(text);
+  } on ArgumentError {
+    return text;
+  } on FormatException {
+    return text;
   }
 }
