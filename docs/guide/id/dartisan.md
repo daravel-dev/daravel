@@ -1,4 +1,4 @@
-<!-- source: dartisan.md sha256:3b396a020c4e -->
+<!-- source: dartisan.md sha256:be7967859cc4 -->
 # dartisan
 
 `dartisan` adalah `artisan`-nya Daravel. Pasang sekali, lalu pakai di proyek
@@ -371,3 +371,44 @@ final class SendReports extends DaravelCommand {
 
 `dartisan make:command SendReports` menulis ini dan mendaftarkannya di
 `bootstrap/commands.dart`.
+
+### Berhenti dengan rapi
+
+Command yang menjalankan pekerjaan di latar belakang (sinkronisasi
+berkala, worker paralel, request yang masih berjalan setelah kode yang
+memulainya selesai) mendaftarkannya ke `app.shutdownScope`. Dengan begitu
+pekerjaan itu selesai sebelum aplikasi menutup koneksi Redis, database, dan
+broadcasting-nya. Dengan `trapStopSignals: true`, `SIGTERM` (dikirim
+systemd, Docker, dan Kubernetes) dan `SIGINT` (Ctrl+C) menghentikan scope
+alih-alih mengakhiri proses, seperti `$this->trap()` di Laravel:
+
+```dart
+@override
+Future<int> run() => withApp((app) async {
+  final scope = app.shutdownScope;
+  scope.periodic(const Duration(seconds: 5), syncPrices);
+  scope.track(warmCache().timeout(const Duration(seconds: 10)));
+  await scope.stopped; // SIGTERM atau SIGINT
+  return 0;
+}, trapStopSignals: true);
+```
+
+- `track(future)` membiarkan future itu selesai lebih dulu. Error-nya
+  di-log dan tidak diteruskan.
+- `periodic(period, task)` menjalankan `task` setiap `period`, satu per
+  satu, sampai scope berhenti. Yang sedang berjalan saat itu dibiarkan
+  selesai.
+- `stopping` dan `stopped` memberi tahu loop agar tidak memulai pekerjaan
+  baru. `stop()` menghentikan scope dari kode command sendiri.
+
+Saat command selesai, atau begitu sinyal berhenti datang, command dan
+pekerjaan yang didaftarkannya punya waktu `SHUTDOWN_TIMEOUT` (default 30s)
+untuk selesai. Setelah itu aplikasi di-shutdown. Pekerjaan yang masih
+berjalan saat itu ditinggalkan dan di-log sebagai warning, dan command
+keluar dengan kode 1. Command dengan `trapStopSignals` lalu mengakhiri
+prosesnya, karena pekerjaan yang ditinggalkan bisa memegang timer atau
+socket yang membuat proses tetap hidup. Sinyal kedua langsung meninggalkan
+pekerjaan itu. Atur `SHUTDOWN_TIMEOUT` di bawah stop timeout service
+manager Anda: Docker menunggu 10s secara default, Kubernetes 30s, dan
+systemd 90s. Command tanpa `trapStopSignals` tetap memakai perilaku default
+sinyal: proses langsung berakhir.

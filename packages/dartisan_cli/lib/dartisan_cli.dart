@@ -25,6 +25,7 @@ import 'src/console/console.dart';
 import 'src/console/nudges.dart';
 import 'src/console/runner_console.dart';
 import 'src/security_audit_command.dart';
+import 'src/shutdown_scope.dart';
 import 'src/adopt_command.dart';
 import 'src/env_commands.dart';
 import 'src/tinker_command.dart';
@@ -78,6 +79,7 @@ export 'src/e2e.dart';
 export 'src/mcp_server.dart';
 export 'src/guide_pages.g.dart' show guidePages;
 export 'src/redis_install.dart';
+export 'src/shutdown_scope.dart';
 export 'src/upgrade_command.dart';
 export 'src/console/brand.dart' show sponsorUrl;
 export 'src/console/console.dart';
@@ -336,6 +338,22 @@ void addForceFlag(ArgParser parser) => parser.addFlag(
   help: 'Required when APP_ENV=production.',
 );
 
+/// The scope of each application a `withApp` run booted.
+final Expando<ShutdownScope> _shutdownScopes = Expando('shutdownScope');
+
+/// The [ShutdownScope] of a console command (`DaravelCommand.withApp`).
+extension ApplicationShutdownScope on Application {
+  /// The work the command running this application lets finish before the
+  /// application closes its connections. Throws a [StateError] for an
+  /// application that `DaravelCommand.withApp` did not boot.
+  ShutdownScope get shutdownScope =>
+      _shutdownScopes[this] ??
+      (throw StateError(
+        'shutdownScope belongs to an application booted by '
+        'DaravelCommand.withApp.',
+      ));
+}
+
 /// Base class for commands that need the project application.
 abstract class DaravelCommand extends Command<int> {
   /// A command that boots the application [createApp] builds.
@@ -346,14 +364,73 @@ abstract class DaravelCommand extends Command<int> {
 
   /// Boots the application, runs [body] inside a `command` scope and shuts
   /// the application down afterwards.
-  Future<int> withApp(FutureOr<int> Function(Application app) body) async {
+  ///
+  /// Between the two, the work tracked in `app.shutdownScope`
+  /// ([ShutdownScope]) ends: the scope stops when [body] returns, and the
+  /// application closes its connections once that work has ended, or at
+  /// `SHUTDOWN_TIMEOUT` (30s by default). Work still running then is
+  /// abandoned, logged as a warning, and the command returns 1.
+  ///
+  /// With [trapStopSignals], `SIGINT` and, outside Windows, `SIGTERM` stop
+  /// the scope instead of ending the process: [body] sees
+  /// [ShutdownScope.stopping] and [ShutdownScope.stopped], and from the
+  /// signal on it and the tracked work have `SHUTDOWN_TIMEOUT` to end. A
+  /// second signal abandons them at once. Work abandoned may hold the
+  /// process, so a command that traps the signals ends it (`exit(1)`) once
+  /// the application is shut down.
+  Future<int> withApp(
+    FutureOr<int> Function(Application app) body, {
+    bool trapStopSignals = false,
+  }) async {
     final app = createApp();
+    final scope = _shutdownScopes[app] = ShutdownScope(
+      onError: (error, stackTrace) => app.logger.error(
+        '$name: work of the shutdown scope failed.',
+        error: error,
+        stackTrace: stackTrace,
+      ),
+    );
+    Future<void> Function()? unwatch;
+    var abandoned = false;
+    int code;
     try {
       await app.boot();
-      return await app.run<int>(() => body(app));
+      final timeout = app.env.duration(
+        'SHUTDOWN_TIMEOUT',
+        const Duration(seconds: 30),
+      );
+      if (trapStopSignals) {
+        unwatch = watchStopSignals(
+          () => scope.stopping ? scope.abandon() : scope.stop(),
+        );
+      }
+      final running = app.run<int>(() => body(app));
+      // The body counts as work once a signal stopped the scope; its error
+      // is its caller's, not the scope's.
+      final ended = running.then<void>((_) {}, onError: (Object _) {});
+      scope.track(ended);
+      await Future.any([ended, scope.stopped]);
+      if (await scope.drain(timeout: timeout)) {
+        code = await running;
+      } else {
+        abandoned = true;
+        code = 1;
+        app.logger.warning(
+          '$name: ${scope.pending} piece(s) of work still running after '
+          'SHUTDOWN_TIMEOUT (${timeout.inMilliseconds}ms) were abandoned.',
+        );
+      }
     } finally {
+      await unwatch?.call();
       await app.shutdown();
     }
+    if (abandoned && trapStopSignals) {
+      // What was abandoned may hold a timer or a socket that keeps the
+      // process alive, after the application has closed under it.
+      await stdout.flush();
+      exit(code);
+    }
+    return code;
   }
 
   /// As [withApp], for a command that only reads the application's

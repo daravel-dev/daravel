@@ -365,4 +365,43 @@ final class SendReports extends DaravelCommand {
 
 `dartisan make:command SendReports` writes this and registers it in
 `bootstrap/commands.dart`.
+
+### Stopping cleanly
+
+A command that runs background work (a periodic sync, parallel workers,
+requests that go on after the code that started them) registers it with
+`app.shutdownScope`, so that the work ends before the application closes
+its Redis, database and broadcasting connections. With
+`trapStopSignals: true`, `SIGTERM` (sent by systemd, Docker and Kubernetes)
+and `SIGINT` (Ctrl+C) stop the scope instead of ending the process, as
+Laravel's `$this->trap()` does:
+
+```dart
+@override
+Future<int> run() => withApp((app) async {
+  final scope = app.shutdownScope;
+  scope.periodic(const Duration(seconds: 5), syncPrices);
+  scope.track(warmCache().timeout(const Duration(seconds: 10)));
+  await scope.stopped; // SIGTERM or SIGINT
+  return 0;
+}, trapStopSignals: true);
+```
+
+- `track(future)` lets that future finish first. Its error is logged and
+  goes no further.
+- `periodic(period, task)` runs `task` every `period`, one run at a time,
+  until the scope stops. The run going at that moment finishes.
+- `stopping` and `stopped` tell a loop to start no more work. `stop()`
+  stops the scope from the command's own code.
+
+When the command returns, or once a stop signal comes, the command and the
+work it tracked have `SHUTDOWN_TIMEOUT` (30s by default) to end. Then the
+application shuts down. Work still running at that point is abandoned and
+logged as a warning, and the command exits with 1. A command with
+`trapStopSignals` then ends its process, since abandoned work can hold a
+timer or a socket that would keep it alive. A second signal abandons the
+work at once. Set `SHUTDOWN_TIMEOUT` below the stop timeout of your service
+manager: Docker waits 10s by default, Kubernetes 30s and systemd 90s. A
+command without `trapStopSignals` keeps the default behaviour of the
+signals: the process ends at once.
 ''';
