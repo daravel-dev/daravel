@@ -1,4 +1,4 @@
-<!-- source: deployment.md sha256:b776eae2876e -->
+<!-- source: deployment.md sha256:2ccf044c6d0e -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -893,8 +893,10 @@ dengan `ConfigException`.
 `-Port`), atau `aws-elb` untuk `for,proto,port`. Bila tidak diisi, keempatnya
 diambil. Di kode, `withMiddleware` melakukan hal yang sama, seperti
 `$middleware->trustProxies(at:, headers:)` di Laravel; yang diaturnya
-mengalahkan environment, dan `TrustProxiesMiddleware` yang Anda pasang
-sendiri dipakai sebagai gantinya:
+mengalahkan environment (`at: []` tidak memercayai siapa pun), dan
+`TrustProxiesMiddleware` yang Anda pasang sendiri di stack global dipakai
+sebagai gantinya. Request id dari peer tepercaya
+(`REQUEST_ID_TRUST_HEADER`) diambil apa pun isi `TRUSTED_HEADERS`:
 
 ```dart
 .withMiddleware((middleware) {
@@ -915,8 +917,13 @@ sendiri dipakai sebagai gantinya:
   hanya bila `request.ip` harus alamat penonton, bukan alamat CloudFront.
   Teruskan header `Host` ke origin, atau `request.host` menjadi nama ALB.
 - **Satu nginx atau Caddy di mesin yang sama**: `TRUSTED_PROXIES=127.0.0.1`.
-- `*` hanya aman bila tidak ada yang bisa menjangkau aplikasi selain
-  proxy: peer lain bisa mengisi `X-Forwarded-For`-nya sendiri.
+- `*` memercayai peer mana pun yang terhubung, seperti Laravel: hanya
+  peer itu yang dihitung sebagai proxy di `X-Forwarded-For`, jadi klien
+  adalah alamat paling kanan di sana, alamat yang dilihat peer itu.
+  Pakai hanya bila tidak ada yang bisa menjangkau aplikasi selain proxy,
+  karena peer mana pun bisa mengisi skema dan host.
+- Peer IPv4 di socket dual-stack (`::ffff:10.0.0.1`) cocok dengan rentang
+  IPv4.
 
 Dengan proxy dipercaya, `request.url` dan `request.fullUrl` adalah URL yang
 diminta klien: skema, host, dan port dari proxy, dan `fullUrl` dengan

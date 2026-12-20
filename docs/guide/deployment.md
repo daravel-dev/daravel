@@ -838,8 +838,10 @@ value that is not an address or a range stops the boot with a
 or `aws-elb` for `for,proto,port`. Unset, all four are taken. In code,
 `withMiddleware` does the same, as Laravel's
 `$middleware->trustProxies(at:, headers:)`; what it sets wins over the
-environment, and a `TrustProxiesMiddleware` you mount yourself is used
-instead:
+environment (`at: []` trusts none), and a `TrustProxiesMiddleware` you
+mount yourself in the global stack is used instead. A trusted peer's
+request id (`REQUEST_ID_TRUST_HEADER`) is taken whatever
+`TRUSTED_HEADERS` says:
 
 ```dart
 .withMiddleware((middleware) {
@@ -860,8 +862,13 @@ instead:
   Forward the `Host` header to the origin, or `request.host` is the ALB's
   name.
 - **One nginx or Caddy on the same machine**: `TRUSTED_PROXIES=127.0.0.1`.
-- `*` is only safe when nothing but the proxy can reach the application:
-  any other peer could then set its own `X-Forwarded-For`.
+- `*` trusts whichever peer connects, as Laravel does: only that peer
+  counts as a proxy in `X-Forwarded-For`, so the client is the rightmost
+  address there, the one the peer saw. Use it only when nothing but the
+  proxy can reach the application, since any peer may set the scheme and
+  host.
+- An IPv4 peer on a dual-stack socket (`::ffff:10.0.0.1`) matches IPv4
+  ranges.
 
 With the proxy trusted, `request.url` and `request.fullUrl` are the URL the
 client asked for: scheme, host and port from the proxy, and `fullUrl` with

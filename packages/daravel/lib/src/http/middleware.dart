@@ -118,9 +118,11 @@ final class MiddlewareRegistry {
   /// `$middleware->trustProxies(at:, headers:)`: `'*'` for every peer, or
   /// addresses and CIDR ranges (a list, or a comma-separated string). The
   /// application mounts a [TrustProxiesMiddleware] first in the global
-  /// stack (after metrics), unless it mounts one itself. What is not given
-  /// here comes from `TRUSTED_PROXIES` and `TRUSTED_HEADERS`. A bad
-  /// address throws a [FormatException] here.
+  /// stack (after metrics), unless it mounts one itself in the global
+  /// stack: one in a group or on a route runs as well. What is not given
+  /// here comes from `TRUSTED_PROXIES` and `TRUSTED_HEADERS`; an empty
+  /// [at] trusts no proxy, whatever `TRUSTED_PROXIES` says. A bad address
+  /// throws a [FormatException] here.
   void trustProxies({Object? at, Set<ForwardedHeader>? headers}) {
     if (at != null) {
       _trustedProxies = List.unmodifiable(

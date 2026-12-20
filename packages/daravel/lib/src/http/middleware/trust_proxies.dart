@@ -24,8 +24,20 @@ enum ForwardedHeader {
 
 /// An IPv4/IPv6 network in CIDR notation (`10.0.0.0/8`, `::1/128`) or a
 /// single address.
+///
+/// An IPv4-mapped IPv6 address (`::ffff:10.0.0.1`, how a dual-stack socket
+/// shows an IPv4 peer) is its IPv4 address, in a range and in [contains]:
+/// `10.0.0.0/8` holds `::ffff:10.0.0.1`, and `::ffff:10.0.0.0/104` is
+/// `10.0.0.0/8`. Other IPv6 ranges, `::/0` too, hold no IPv4 address:
+/// nor does a mapped range shorter than /96.
 final class Cidr {
-  Cidr._(this._address, this.prefixLength);
+  Cidr._(this._address, this.prefixLength)
+    : _bytes = _isMapped(_address.rawAddress) && prefixLength >= 96
+          ? _address.rawAddress.sublist(12)
+          : _address.rawAddress,
+      _bits = _isMapped(_address.rawAddress) && prefixLength >= 96
+          ? prefixLength - 96
+          : prefixLength;
 
   /// Parses `address[/prefix]`; throws [FormatException] on bad input.
   factory Cidr.parse(String value) {
@@ -47,8 +59,24 @@ final class Cidr {
 
   final InternetAddress _address;
 
+  /// The network's bytes, 4 for an IPv4-mapped one (and its prefix, [_bits],
+  /// counted in them), when its prefix covers the `::ffff:0:0/96` part.
+  final List<int> _bytes;
+  final int _bits;
+
   /// Number of leading bits that must match.
   final int prefixLength;
+
+  static bool _isMapped(List<int> raw) {
+    if (raw.length != 16) return false;
+    for (var i = 0; i < 10; i++) {
+      if (raw[i] != 0) return false;
+    }
+    return raw[10] == 0xff && raw[11] == 0xff;
+  }
+
+  static List<int> _unmapped(List<int> raw) =>
+      _isMapped(raw) ? raw.sublist(12) : raw;
 
   /// Whether [ip] (textual) falls inside this network.
   bool contains(String ip) {
@@ -56,12 +84,13 @@ final class Cidr {
     if (other == null) {
       return false;
     }
-    final a = _address.rawAddress;
-    final b = other.rawAddress;
+    final a = _bytes;
+    // A mapped address meets ranges as its IPv4 address.
+    final b = _unmapped(other.rawAddress);
     if (a.length != b.length) {
       return false;
     }
-    var remaining = prefixLength;
+    var remaining = _bits;
     for (var i = 0; i < a.length && remaining > 0; i++) {
       final take = remaining >= 8 ? 8 : remaining;
       final mask = (0xff << (8 - take)) & 0xff;
@@ -83,7 +112,13 @@ final class Cidr {
 /// the socket address, which makes IP-based rate limiting unspoofable.
 ///
 /// `X-Forwarded-For` is walked from the right: every trusted proxy is
-/// skipped and the first untrusted address is the client.
+/// skipped and the first untrusted address is the client; when every hop
+/// is trusted, the leftmost. With `trustAll` (`*`) only the peer itself
+/// counts as a trusted hop, as in Laravel, which trusts the socket address
+/// for `*`.
+///
+/// The request id of `REQUEST_ID_TRUST_HEADER` is taken from any trusted
+/// peer, whatever [headers] holds.
 ///
 /// With `REQUEST_ID_TRUST_HEADER` set (`X-Request-Id`, say), a trusted
 /// peer's request id in that header becomes [Request.id]
@@ -217,9 +252,24 @@ final class TrustProxiesMiddleware implements Middleware {
 
   final List<Cidr> _networks;
 
-  /// Whether [ip] is a trusted proxy.
+  /// Whether [ip] is a trusted proxy: with [trustAll], every peer.
   bool isTrusted(String ip) =>
       trustAll || _networks.any((network) => network.contains(ip));
+
+  /// Whether the `X-Forwarded-For` hop [ip] is a trusted proxy. With
+  /// [trustAll] only the [peer] itself is, as Laravel puts the socket
+  /// address in place of `*`: the client is the rightmost hop that is not
+  /// the peer, whatever addresses it wrote further left.
+  bool _isTrustedHop(String ip, String peer) {
+    if (!trustAll) {
+      return isTrusted(ip);
+    }
+    try {
+      return Cidr.parse(peer).contains(ip);
+    } on FormatException {
+      return ip.trim() == peer;
+    }
+  }
 
   @override
   Future<Response> handle(Request request, Next next) {
@@ -241,10 +291,11 @@ final class TrustProxiesMiddleware implements Middleware {
           .where((value) => value.isNotEmpty)
           .toList();
       if (forwarded.isNotEmpty) {
-        chain = <String>[...forwarded, request.remoteAddress];
+        final peer = request.remoteAddress;
+        chain = <String>[...forwarded, peer];
         clientIp = forwarded.first;
         for (var i = forwarded.length - 1; i >= 0; i--) {
-          if (!isTrusted(forwarded[i])) {
+          if (!_isTrustedHop(forwarded[i], peer)) {
             clientIp = forwarded[i];
             break;
           }

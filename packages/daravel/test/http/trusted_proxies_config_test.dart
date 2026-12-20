@@ -29,7 +29,7 @@ void main() {
       );
     });
 
-    test('with forwarded scheme, host and port from a trusted proxy', () {
+    test('with forwarded scheme, host and port from a trusted proxy', () async {
       final request = Request.fake(
         path: '/orders?page=2',
         headers: {
@@ -39,7 +39,7 @@ void main() {
         },
       );
       expect(request.fullUrl, 'http://localhost/orders?page=2');
-      TrustProxiesMiddleware(proxies: ['127.0.0.1'])
+      await TrustProxiesMiddleware(proxies: ['127.0.0.1'])
           .handle(request, (r) async => Response.text('ok'));
       expect(request.fullUrl, 'https://shop.example.com:8443/orders?page=2');
     });
@@ -80,6 +80,110 @@ void main() {
         Request.fake(path: '/s?filter[status]=open&filter[user]=7')
             .fullUrlWithoutQuery(['filter.status']),
         'http://localhost/s?filter%5Buser%5D=7',
+      );
+    });
+  });
+
+  group('the X-Forwarded-For chain', () {
+    Future<Request> through(
+      TrustProxiesMiddleware middleware, {
+      required String peer,
+      required String chain,
+    }) async {
+      final request = Request.fake(
+        headers: {'x-forwarded-for': chain, 'x-forwarded-host': 'shop.test'},
+        ip: peer,
+      );
+      await middleware.handle(request, (r) async => Response.text('ok'));
+      return request;
+    }
+
+    final all = TrustProxiesMiddleware(trustAll: true);
+    final tenNet = TrustProxiesMiddleware(proxies: ['10.0.0.0/8']);
+
+    test('with *, only the peer is a trusted hop, as Laravel', () async {
+      var request = await through(
+        all,
+        peer: '10.0.0.1',
+        chain: '1.2.3.4, 203.0.113.9',
+      );
+      expect(request.ip, '203.0.113.9');
+      expect(request.ips, ['1.2.3.4', '203.0.113.9', '10.0.0.1']);
+      // A hop that is the peer itself is skipped.
+      request = await through(
+        all,
+        peer: '10.0.0.1',
+        chain: '1.2.3.4, 10.0.0.1',
+      );
+      expect(request.ip, '1.2.3.4');
+      // Every hop trusted: the first.
+      request = await through(all, peer: '10.0.0.1', chain: '10.0.0.1');
+      expect(request.ip, '10.0.0.1');
+    });
+
+    test('with proxies, the rightmost hop not among them', () async {
+      var request = await through(
+        tenNet,
+        peer: '10.0.0.1',
+        chain: '1.2.3.4, 198.51.100.7, 10.0.0.5, 10.0.0.2',
+      );
+      expect(request.ip, '198.51.100.7');
+      request = await through(
+        tenNet,
+        peer: '10.0.0.1',
+        chain: '10.0.0.7, 10.0.0.5',
+      );
+      expect(request.ip, '10.0.0.7');
+    });
+
+    test('a peer not trusted keeps its own address and host', () async {
+      final request = await through(
+        tenNet,
+        peer: '198.51.100.7',
+        chain: '1.2.3.4, 10.0.0.5',
+      );
+      expect(request.ip, '198.51.100.7');
+      expect(request.ips, ['198.51.100.7']);
+      expect(request.host, 'localhost');
+      expect(request.isFromTrustedProxy, isFalse);
+    });
+
+    test('IPv4-mapped IPv6 peers and hops match IPv4 ranges', () async {
+      var request = await through(
+        tenNet,
+        peer: '::ffff:10.0.0.1',
+        chain: '203.0.113.9, ::ffff:10.0.0.5',
+      );
+      expect(request.isFromTrustedProxy, isTrue);
+      expect(request.ip, '203.0.113.9');
+      expect(request.host, 'shop.test');
+      // With *, a hop that is the mapped peer is the peer.
+      request = await through(
+        all,
+        peer: '::ffff:10.0.0.1',
+        chain: '1.2.3.4, 10.0.0.1',
+      );
+      expect(request.ip, '1.2.3.4');
+    });
+
+    test('Cidr unwraps ::ffff:0:0/96 to IPv4', () {
+      expect(Cidr.parse('10.0.0.0/8').contains('::ffff:10.1.2.3'), isTrue);
+      expect(Cidr.parse('10.0.0.0/8').contains('::ffff:11.1.2.3'), isFalse);
+      expect(Cidr.parse('::ffff:10.0.0.0/104').contains('10.1.2.3'), isTrue);
+      expect(Cidr.parse('::ffff:10.0.0.0/104').contains('11.0.0.1'), isFalse);
+      expect(Cidr.parse('::ffff:0:0/96').contains('8.8.8.8'), isTrue);
+      expect(Cidr.parse('::ffff:10.0.0.1').contains('10.0.0.1'), isTrue);
+      // Other IPv6 ranges still hold no IPv4 address.
+      expect(Cidr.parse('::/0').contains('10.0.0.1'), isFalse);
+      expect(Cidr.parse('::/0').contains('::ffff:10.0.0.1'), isFalse);
+      // Only ::ffff:a.b.c.d is mapped: ::1 and ::a.b.c.d are not IPv4.
+      expect(Cidr.parse('::1').contains('0.0.0.1'), isFalse);
+      expect(Cidr.parse('0.0.0.1').contains('::1'), isFalse);
+      expect(Cidr.parse('::1').contains('::1'), isTrue);
+      expect(Cidr.parse('2001:db8::/32').contains('2001:db8::1'), isTrue);
+      expect(
+        Cidr.parse('::ffff:10.0.0.0/104').toString(),
+        '::ffff:10.0.0.0/104',
       );
     });
   });
@@ -140,9 +244,15 @@ void main() {
         {'TRUSTED_PROXIES': ' '},
       ]) {
         final body = await where(await boot(env));
-        expect(body['trusted'], isFalse);
-        expect(body['scheme'], 'http');
-        expect(body['ip'], '127.0.0.1');
+        // Exactly what the socket says, as without the middleware.
+        expect(body, {
+          'ip': '127.0.0.1',
+          'scheme': 'http',
+          'host': 'localhost',
+          'port': 80,
+          'full': 'http://localhost/where?a=1',
+          'trusted': false,
+        });
         expect(trustCount(app), 0);
         await app.shutdown();
       }
@@ -168,6 +278,33 @@ void main() {
       expect(body['trusted'], isFalse);
       expect(body['host'], 'localhost');
     });
+
+    test('trustProxies(at: []) trusts none, over TRUSTED_PROXIES', () async {
+      final body = await where(
+        await boot({
+          'TRUSTED_PROXIES': '*',
+        }, configure: (m) => m.trustProxies(at: const <String>[])),
+      );
+      expect(body['trusted'], isFalse);
+      expect(body['ip'], '127.0.0.1');
+      expect(trustCount(app), 0);
+    });
+
+    test(
+      'a trusted peer\'s request id whatever TRUSTED_HEADERS says',
+      () async {
+        final client = await boot({
+          'TRUSTED_PROXIES': '127.0.0.1',
+          'TRUSTED_HEADERS': 'proto',
+          'REQUEST_ID_TRUST_HEADER': 'X-Request-Id',
+        }, configure: (m) => m.use([const RequestIdMiddleware()]));
+        final response = await client.get(
+          '/where',
+          headers: {'x-request-id': 'proxy-id-12345'},
+        );
+        expect(response.headers.first('x-request-id'), 'proxy-id-12345');
+      },
+    );
 
     test('* trusts every peer', () async {
       final body = await where(await boot({'TRUSTED_PROXIES': '*'}));
