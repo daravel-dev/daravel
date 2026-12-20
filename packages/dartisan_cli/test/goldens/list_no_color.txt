@@ -107,6 +107,7 @@ Available commands:
   request:sync          Write the typed input of form requests from their Field constants.
  route
   route:diff            Compare the Laravel application's routes with this one's.
+  route:explain         Explain how a request is routed: the route, its parameters, bindings and middleware, or why it misses.
   route:list            List all registered routes.
  schedule
   schedule:clear-cache  Delete the cached mutex files created by scheduler (the overlap locks of withoutOverlapping tasks).
