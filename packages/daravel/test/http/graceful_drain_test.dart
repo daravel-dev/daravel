@@ -107,6 +107,10 @@ Application drainApp() =>
           apiPrefix: '',
           api: (router) => router
             ..get('/ping', (_) => 'pong')
+            ..get('/slow', (_) async {
+              await Future<void>.delayed(const Duration(milliseconds: 800));
+              return 'slow';
+            })
             ..ws('/ws', (socket, _) => socket.add('hello'))
             // Its headers go out at once, its body over half a second.
             ..get(
@@ -238,6 +242,7 @@ void main() {
       Duration drainGrace = const Duration(milliseconds: 250),
       Duration drainDelay = Duration.zero,
       Duration shutdownTimeout = const Duration(seconds: 5),
+      Logger? logger,
     }) async {
       final app = drainApp();
       await app.boot();
@@ -253,7 +258,7 @@ void main() {
           drainDelay: drainDelay,
         ),
         kernel: app.kernel,
-        logger: Logger(minimumLevel: LogLevel.critical),
+        logger: logger ?? Logger(minimumLevel: LogLevel.critical),
       );
       await engine.start();
       return (app, engine);
@@ -283,6 +288,33 @@ void main() {
         Socket.connect(InternetAddress.loopbackIPv4, port),
         throwsA(isA<SocketException>()),
       );
+    });
+
+    test('a drain delay takes at most half the shutdown timeout, with a '
+        'warning at the start: the rest is for the requests', () async {
+      final log = MemoryHandler();
+      final (_, engine) = await serving(
+        drainDelay: const Duration(seconds: 30),
+        drainGrace: Duration.zero,
+        shutdownTimeout: const Duration(seconds: 2),
+        logger: Logger(handlers: [log]),
+      );
+      expect(log.hasLogged(LogLevel.warning, 'SHUTDOWN_DRAIN_DELAY'), isTrue);
+      final port = engine.port!;
+      final watch = Stopwatch()..start();
+      final stopping = engine.stop();
+      // Accepted near the end of the delay: it still has its time.
+      await Future<void>.delayed(const Duration(milliseconds: 700));
+      final late = requestWhen(port, Future.value(), path: '/slow');
+      // Past half the timeout the port is closed.
+      await Future<void>.delayed(const Duration(milliseconds: 700));
+      await expectLater(
+        Socket.connect(InternetAddress.loopbackIPv4, port),
+        throwsA(isA<SocketException>()),
+      );
+      expect(await late, contains('200 OK'));
+      await stopping;
+      expect(watch.elapsed, lessThan(const Duration(seconds: 3)));
     });
 
     test('SHUTDOWN_DRAIN_DELAY sets the delay; none by default', () {

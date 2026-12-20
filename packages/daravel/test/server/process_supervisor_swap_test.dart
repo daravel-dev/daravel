@@ -126,6 +126,7 @@ void main() {
     void Function(SwapOutcome outcome)? onSwap,
     Stream<ProcessSignal> Function(ProcessSignal signal)? watchSignal,
     bool terminal = false,
+    bool Function()? hasTerminal,
   }) => ProcessSupervisor(
     executable: executable,
     arguments: const ['serve'],
@@ -140,7 +141,7 @@ void main() {
     logger: logger ?? Logger(minimumLevel: .critical),
     handleSignals: watchSignal != null,
     watchSignal: watchSignal,
-    hasTerminal: () => terminal,
+    hasTerminal: hasTerminal ?? () => terminal,
     onSwap: onSwap,
     readinessPath: '/up/ready',
     nextExecutable: nextExecutable,
@@ -171,6 +172,7 @@ void main() {
     void Function(SwapOutcome outcome)? onSwap,
     Stream<ProcessSignal> Function(ProcessSignal signal)? watchSignal,
     bool terminal = false,
+    bool Function()? hasTerminal,
   }) async {
     final manager = supervisor(
       readyTimeout: readyTimeout,
@@ -181,6 +183,7 @@ void main() {
       onSwap: onSwap,
       watchSignal: watchSignal,
       terminal: terminal,
+      hasTerminal: hasTerminal,
     );
     addTearDown(manager.stop);
     await manager.start();
@@ -408,6 +411,15 @@ void main() {
     expect(result, isA<SwapRolledBack>());
     expect((result as SwapRolledBack).reason, contains('${port + 3}'));
     expect(result.reason, contains('token'));
+    // The likely causes, besides another server on the port.
+    expect(
+      result.reason,
+      contains(
+        'a custom /up/ready route that does not echo '
+        'x-daravel-process-token',
+      ),
+    );
+    expect(result.reason, contains('older daravel'));
     expect(children[0].signals, isEmpty);
     expect(manager.generation, 0);
   });
@@ -443,6 +455,17 @@ void main() {
       [ProcessSignal.sigterm],
       [ProcessSignal.sigterm],
     ]);
+
+    // stdin that cannot say whether it is a terminal: none, a swap.
+    final unknown = await started(
+      watchSignal: watch,
+      hasTerminal: () => throw const StdinException('no stdin'),
+      onSwap: outcomes.add,
+    );
+    hangup.add(ProcessSignal.sighup);
+    await pumpUntil(() => outcomes.length == 2, timeout: 5);
+    expect(outcomes.last, isA<Swapped>());
+    expect(unknown.generation, 1);
     await hangup.close();
   });
 

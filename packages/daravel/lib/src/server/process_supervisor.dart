@@ -485,7 +485,14 @@ final class ProcessSupervisor {
       _watchSignal(ProcessSignal.sigint).listen((_) => _onSignal('SIGINT')),
     );
     if (!Platform.isWindows) {
-      final swapOnHangup = !_hasTerminal();
+      bool terminal;
+      try {
+        terminal = _hasTerminal();
+      } on Object {
+        // stdin that cannot tell (closed, or not a file): no terminal.
+        terminal = false;
+      }
+      final swapOnHangup = !terminal;
       _signals
         ..add(
           _watchSignal(ProcessSignal.sigterm)
@@ -694,8 +701,9 @@ final class ProcessSupervisor {
             final status = response.statusCode;
             if (response.headers.value(_tokenHeader) != token) {
               last =
-                  'answered $status without its token: another server '
-                  'on the port?';
+                  'answered $status without its token: another server on '
+                  'the port, a custom $path route that does not echo '
+                  '$_tokenHeader, or a release built with an older daravel';
             } else if (status == HttpStatus.ok) {
               return;
             } else {

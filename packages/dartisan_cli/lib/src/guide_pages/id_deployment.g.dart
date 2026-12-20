@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/deployment.md`.
 const String pageIdDeployment =
-    r'''<!-- source: deployment.md sha256:a8bc96a0c4d5 -->
+    r'''<!-- source: deployment.md sha256:324227f2ef5a -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -446,11 +446,18 @@ port-nya tidak pernah dikira proses itu. `SIGHUP` selama swap berjalan
 ditolak dengan peringatan, tidak diantrekan. Dijalankan di terminal,
 `SIGHUP` adalah hangup terminal (sesi ssh ditutup) dan menghentikan
 server seperti `SIGTERM`; swap ditujukan untuk server yang berjalan tanpa
-terminal (systemd, container, `nohup`).
+terminal (systemd, container, `nohup`). Container yang diberi terminal
+(`docker run -t`, Compose `tty: true`) juga memilikinya: di sana `SIGHUP`
+menghentikannya, bukan melakukan swap.
 
 `/up/ready` harus menjawab supervisor tanpa autentikasi dari `127.0.0.1`
 (`APP_HOST`): di balik middleware autentikasi, `401`, `403`, `404`, atau
-redirect membuat setiap swap di-rollback setelah timeout.
+redirect membuat setiap swap di-rollback setelah timeout. Supervisor
+mengirim token-nya di `x-daravel-process-token`, dan route yang ditambahkan
+`withRouting` menjawab dengannya; route `/up/ready` buatan sendiri juga
+harus memantulkannya. Dengan `APP_HOST` yang bukan alamat loopback, token
+itu melintasi jaringan tanpa enkripsi: token hanya membedakan proses anak
+dari server lain, dan tidak memberi hak apa pun.
 
 Selama drain kedua generasi berjalan: apa yang dijalankan
 `SERVER_EMBED_SCHEDULER` dan `SERVER_EMBED_QUEUE` (scheduler, worker
@@ -480,7 +487,10 @@ Isi `SHUTDOWN_DRAIN_DELAY` dengan interval pemeriksaan proxy (`1s` di
 sini): proses lama lalu tetap membuka port-nya selama itu, dengan
 `/up/ready` menjawab `503`, sebelum menutupnya. Tanpanya, request yang
 dikirim proxy tepat saat port ditutup akan di-reset: nginx dan Caddy
-mencoba ulang `GET`, bukan `POST`.
+mencoba ulang `GET`, bukan `POST`. Delay itu diambil dari waktu yang
+dimiliki request yang sedang berjalan dalam `SHUTDOWN_TIMEOUT`, jadi
+paling lama setengahnya (yang lebih panjang dipotong, dengan peringatan
+saat start).
 
 Swap menjalankan executable yang sama dengan argumen yang sama, jadi
 cocok untuk binary AOT di balik symlink (`/srv/app/current/server`): build

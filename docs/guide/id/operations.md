@@ -1,4 +1,4 @@
-<!-- source: operations.md sha256:54b0db336c79 -->
+<!-- source: operations.md sha256:c4412f1d05af -->
 # Operasional
 
 Menjalankan Daravel di bawah trafik nyata: berapa isolate, berapa koneksi
@@ -462,7 +462,15 @@ yang dicoba ulang oleh nginx dan Caddy untuk `GET` tetapi tidak untuk
 menerima koneksi selama itu lebih dulu, dengan readiness gagal dan setiap
 respons memakai `Connection: close`: isi dengan interval pemeriksaannya
 (swap pada [Beberapa proses](deployment.md#berganti-ke-rilis-baru),
-readiness probe Kubernetes). Waktunya termasuk dalam `SHUTDOWN_TIMEOUT`.
+readiness probe Kubernetes). Waktunya diambil dari waktu yang dimiliki
+request yang sedang berjalan dalam `SHUTDOWN_TIMEOUT`, jadi paling lama
+setengahnya (yang lebih panjang dipotong, dengan peringatan saat start).
+Embedded worker sudah berhenti selama delay itu. Delay ini ditujukan untuk
+penghentian dan swap: isolate worker yang dijalankan ulang supervisor
+dengan sendirinya juga melakukan drain dengannya, dan selama itu
+`/up/ready` menjawab `503` dari isolate tersebut dan `200` dari
+saudaranya di port yang sama, sehingga probe melihat readiness
+naik-turun.
 
 Embedded worker (`serve --embed-queue`, `--embed-scheduler`,
 `--embed-worker`) diminta berhenti begitu server mulai drain (saat sinyal

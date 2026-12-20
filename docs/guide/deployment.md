@@ -418,11 +418,18 @@ with its generation's token, so another server on its port is never
 taken for it. A `SIGHUP` during a swap is refused with a warning, not
 queued. Run in a terminal, `SIGHUP` is the terminal's hangup (an ssh
 session closed) and stops the server as `SIGTERM` does; the swap is for a
-server run without one (systemd, a container, `nohup`).
+server run without one (systemd, a container, `nohup`). A container given
+a terminal (`docker run -t`, Compose `tty: true`) has one too: there
+`SIGHUP` stops it instead of swapping.
 
 `/up/ready` must answer the supervisor without authentication from
 `127.0.0.1` (`APP_HOST`): behind an authentication middleware, a `401`,
-`403`, `404` or a redirect rolls every swap back after the timeout.
+`403`, `404` or a redirect rolls every swap back after the timeout. The
+supervisor sends its token in `x-daravel-process-token`, and the route
+`withRouting` adds answers with it; a custom `/up/ready` route must echo
+it too. With an `APP_HOST` that is not a loopback address the token
+crosses the network in clear: it only tells a child from another server,
+and grants nothing.
 
 During the drain both generations run: what `SERVER_EMBED_SCHEDULER` and
 `SERVER_EMBED_QUEUE` start (the scheduler, queue workers) runs in the old
@@ -451,7 +458,9 @@ Set `SHUTDOWN_DRAIN_DELAY` to the proxy's check interval (`1s` here): an
 old process then keeps its port open that long, `/up/ready` answering
 `503`, before it closes it. Without it, a request the proxy sends in the
 moment the port closes is reset: nginx and Caddy retry a `GET`, not a
-`POST`.
+`POST`. The delay comes out of the time the requests in flight have
+within `SHUTDOWN_TIMEOUT`, so it takes at most half of it (a longer one is
+cut, with a warning at the start).
 
 The swap starts the same executable with the same arguments, so it suits
 an AOT binary behind a symlink (`/srv/app/current/server`): build the new

@@ -437,7 +437,13 @@ retry for a `GET` but not for a `POST`. `SHUTDOWN_DRAIN_DELAY` (none by
 default) keeps the port accepting that long first, readiness failing and
 each response with `Connection: close`: set it to the check interval (the
 swap of [Several processes](deployment.md#swapping-to-a-new-release), a
-Kubernetes readiness probe). It counts within `SHUTDOWN_TIMEOUT`.
+Kubernetes readiness probe). It comes out of the time the requests in
+flight have within `SHUTDOWN_TIMEOUT`, so it takes at most half of it (a
+longer one is cut, with a warning at the start). Embedded workers are
+already stopped during it. It is meant for a stop and a swap: a worker
+isolate the supervisor restarts on its own drains with it too, and while
+it does, `/up/ready` answers `503` from that isolate and `200` from its
+siblings on the same port, so a probe sees readiness flap.
 
 Embedded workers (`serve --embed-queue`, `--embed-scheduler`,
 `--embed-worker`) are asked to stop when the server starts draining (on
