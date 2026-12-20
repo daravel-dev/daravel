@@ -1,4 +1,4 @@
-<!-- source: responses.md sha256:df7081eaebda -->
+<!-- source: responses.md sha256:93717253cdf4 -->
 # Respons dan resource
 
 Handler bisa mengembalikan `Response.json(data, status: 201)`,
@@ -621,7 +621,15 @@ void sessionRoutes(Router router) {
   mana pun. Berikan `changeKey:` untuk membandingkan hal lain, misalnya data
   tanpa field yang selalu berubah: `changeKey: (event) => (event.event,
   phaseOf(event))`. Kunci itu dibandingkan dengan `==`, jadi kembalikan
-  string atau record, bukan map.
+  string atau record, bukan map. Nama yang diberikan dua kali dalam satu
+  `publish` memakai yang terakhir. Seluruh daftar diperiksa dan di-encode
+  sebelum ada yang berubah, jadi `publish` yang melempar error (event tanpa
+  nama, data yang tidak bisa di-encode) membiarkan state seperti semula.
+  Data yang diubah setelah `publish` tidak mengubah apa yang dikirim.
+- `publish` dari dalam listener sebuah subscriber dikirim setelah
+  `publish` yang sedang berjalan sampai ke setiap subscriber, jadi semuanya
+  melihat urutan yang sama. Listener juga boleh memanggil `close()` pada
+  channel: sisa `publish` itu dibuang.
 - Event yang namanya ada di `throttle:` dikirim paling banyak sekali per
   periodenya selama ada subscriber. Perubahan di dalam periode itu menunggu,
   dan hanya yang terakhir dikirim di akhir periode. Event lain langsung
@@ -638,7 +646,8 @@ Dengan `maxBufferedBytes` bawaan `Response.sse`, client itu diputus
 setelah 1 MiB dan keluar dari channel. Dengan `maxBufferedBytes: null`,
 channel menyimpan frame terakhir setiap nama untuknya, dan client itu
 menerima state terkini saat membaca lagi, bukan setiap perubahan yang
-terlewat. Byte setiap frame dipakai bersama oleh semua stream dan tidak
+terlewat. Tidak ada heartbeat yang ditambahkan di belakangnya selama ia
+di-pause. `close()` menyerahkan yang disimpan sebelum stream berakhir. Byte setiap frame dipakai bersama oleh semua stream dan tidak
 bisa diubah.
 
 Sebuah channel hidup di satu isolate, dan dengan beberapa isolate setiap

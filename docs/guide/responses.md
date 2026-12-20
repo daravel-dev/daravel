@@ -597,6 +597,14 @@ void sessionRoutes(Router router) {
   `changeKey:` to compare something else, such as the data without a
   volatile field: `changeKey: (event) => (event.event, phaseOf(event))`.
   The key is compared with `==`, so return a string or a record, not a map.
+  A name given twice in one `publish` keeps the last. The whole list is
+  checked and encoded before anything changes, so a `publish` that throws
+  (an event without a name, data that cannot be encoded) leaves the state
+  as it was. Data changed after `publish` does not change what is sent.
+- A `publish` from inside a subscriber's listener goes out after the
+  current one has reached every subscriber, so all of them see the same
+  order. A listener may also `close()` the channel: the rest of that
+  publish is dropped.
 - An event named in `throttle:` goes out at most once per its period while
   anyone subscribes. A change within the period waits, and only the latest
   one is sent at its end. Other events go out at once. When the last
@@ -612,7 +620,9 @@ A client that stops reading costs one frame per event name. With
 `Response.sse`'s default `maxBufferedBytes`, it is cut off past 1 MiB and
 leaves the channel. With `maxBufferedBytes: null`, the channel holds the
 latest frame of each name for it, and it gets the current state when it
-reads on, not every change it missed. Each frame's bytes are shared by
+reads on, not every change it missed. No heartbeat is added behind it
+while it is paused. `close()` hands what is held on before the stream
+ends. Each frame's bytes are shared by
 every stream and cannot be modified.
 
 A channel lives in one isolate, and with several isolates each holds its

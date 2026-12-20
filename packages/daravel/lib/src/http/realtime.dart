@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -109,6 +110,10 @@ final class SseEvent {
 /// [Clock.now]. When the last subscriber leaves, what waits is kept as the
 /// state and the throttle starts afresh.
 ///
+/// A publish from inside a subscriber's listener goes out once the
+/// current one has reached every subscriber, so all of them see the
+/// changes in the same order.
+///
 /// A subscriber that stops reading (its subscription paused, as
 /// `Response.sse` with `maxBufferedBytes: null` does for a client that
 /// falls behind) is held one frame per event name, the latest: when it
@@ -134,10 +139,18 @@ final class SseStateChannel {
   final Map<String, _EncodedSseEvent> _sent = <String, _EncodedSseEvent>{};
   final Map<String, Object?> _sentKeys = <String, Object?>{};
   final Map<String, DateTime> _sentAt = <String, DateTime>{};
-  final Map<String, SseEvent> _waiting = <String, SseEvent>{};
+
+  /// A throttled change, encoded when it was published, with its key.
+  final Map<String, (_EncodedSseEvent, Object?)> _waiting =
+      <String, (_EncodedSseEvent, Object?)>{};
   final Map<String, Timer> _timers = <String, Timer>{};
   final Set<_StateSubscriber> _subscribers = <_StateSubscriber>{};
   bool _closed = false;
+
+  /// Work published while a fan-out runs (from a listener), done in order
+  /// once it ends.
+  final Queue<void Function()> _queue = Queue<void Function()>();
+  bool _running = false;
 
   /// How many streams from [subscribe] are being listened to.
   int get subscribers => _subscribers.length;
@@ -149,13 +162,17 @@ final class SseStateChannel {
   /// Takes [events] as the current state: each one that changed goes to
   /// every subscriber, now or, if its name is throttled, at the end of its
   /// period. Events have a name (`SseEvent.comment` is refused); a name
-  /// given twice keeps the last.
+  /// given twice keeps the last. The whole batch is checked and encoded
+  /// first: one that throws changes nothing.
   void publish(Iterable<SseEvent> events) {
     if (_closed) {
       throw StateError('The state channel is closed.');
     }
-    final changed = <_EncodedSseEvent>[];
+    final batch = <String, SseEvent>{};
     for (final event in events) {
+      if (_closed) {
+        return; // closed while [events] was read: nothing more to change
+      }
       final name = event.event;
       if (name == null) {
         throw ArgumentError.value(
@@ -164,13 +181,58 @@ final class SseStateChannel {
           'A state event needs a name, not a comment',
         );
       }
+      batch[name] = event;
+    }
+    // Closed after the last event: _run does nothing.
+    final changes = <(String, Object?, _EncodedSseEvent?)>[];
+    batch.forEach((name, event) {
       final key = _keyOf(event);
-      if (_sent.containsKey(name) && _sentKeys[name] == key) {
+      // Encoded now, once: data changed after publish does not count, and
+      // an event that cannot be encoded throws here, not in a timer.
+      final frame = _isSent(name, key) ? null : _encode(event, key);
+      changes.add((name, key, frame));
+    });
+    _run(() => _apply(changes, batch));
+  }
+
+  bool _isSent(String name, Object? key) =>
+      _sent.containsKey(name) && _sentKeys[name] == key;
+
+  /// Does [work] now, or after the fan-out running (when a listener
+  /// publishes), in the order it came.
+  void _run(void Function() work) {
+    _queue.add(work);
+    if (_running) {
+      return;
+    }
+    _running = true;
+    try {
+      while (_queue.isNotEmpty && !_closed) {
+        _queue.removeFirst()();
+      }
+    } finally {
+      _running = false;
+      if (_closed) {
+        _queue.clear();
+      }
+    }
+  }
+
+  void _apply(
+    List<(String, Object?, _EncodedSseEvent?)> changes,
+    Map<String, SseEvent> events,
+  ) {
+    final changed = <_EncodedSseEvent>[];
+    for (final (name, key, encoded) in changes) {
+      if (_isSent(name, key)) {
         // Back to what subscribers have: a waiting change is void.
         _waiting.remove(name);
         _timers.remove(name)?.cancel();
         continue;
       }
+      // Unencoded only when it was sent at publish and a change queued
+      // before it has changed the state since.
+      final frame = encoded ?? _encode(events[name]!, key);
       final period = _throttle[name];
       // Set only while someone subscribes: nothing is throttled otherwise.
       final last = _sentAt[name];
@@ -181,12 +243,15 @@ final class SseStateChannel {
           elapsed = Duration.zero;
         }
         if (elapsed < period) {
-          _waiting[name] = event;
-          _timers[name] ??= Timer(period - elapsed, () => _sendWaiting(name));
+          _waiting[name] = (frame, key);
+          _timers[name] ??= Timer(
+            period - elapsed,
+            () => _run(() => _sendWaiting(name)),
+          );
           continue;
         }
       }
-      changed.add(_record(name, event, key));
+      changed.add(_record(name, frame, key));
     }
     _fanOut(changed);
   }
@@ -217,6 +282,9 @@ final class SseStateChannel {
   /// Ends every subscriber's stream and stops the throttle; [publish]
   /// throws after.
   Future<void> close() async {
+    if (_closed) {
+      return;
+    }
     _closed = true;
     for (final timer in _timers.values) {
       timer.cancel();
@@ -224,7 +292,9 @@ final class SseStateChannel {
     _timers.clear();
     final subscribers = [..._subscribers];
     _subscribers.clear();
-    await Future.wait([for (final s in subscribers) s.controller.close()]);
+    await Future.wait([
+      for (final s in subscribers) (s..handOnHeld()).controller.close(),
+    ]);
   }
 
   Object? _keyOf(SseEvent event) {
@@ -241,16 +311,15 @@ final class SseStateChannel {
     return key;
   }
 
-  /// Makes [event] the state of [name] and returns its frame, for
-  /// [_fanOut].
-  _EncodedSseEvent _record(String name, SseEvent event, Object? key) {
+  _EncodedSseEvent _encode(SseEvent event, Object? key) {
+    final text = key is String && _changeKey == null ? key : event.encode();
+    return _EncodedSseEvent(event, utf8.encode(text).asUnmodifiableView());
+  }
+
+  /// Makes [frame] the state of [name] and returns it, for [_fanOut].
+  _EncodedSseEvent _record(String name, _EncodedSseEvent frame, Object? key) {
     _waiting.remove(name);
     _timers.remove(name)?.cancel();
-    final text = key is String && _changeKey == null ? key : event.encode();
-    final frame = _EncodedSseEvent(
-      event,
-      utf8.encode(text).asUnmodifiableView(),
-    );
     _sent[name] = frame;
     _sentKeys[name] = key;
     if (_subscribers.isNotEmpty && _throttle.containsKey(name)) {
@@ -268,6 +337,9 @@ final class SseStateChannel {
     final subscribers = [..._subscribers];
     for (final frame in frames) {
       for (final subscriber in subscribers) {
+        if (_closed) {
+          return; // a listener closed the channel
+        }
         subscriber.add(frame);
       }
     }
@@ -275,9 +347,10 @@ final class SseStateChannel {
 
   void _sendWaiting(String name) {
     _timers.remove(name);
-    final event = _waiting.remove(name);
-    if (event != null && !_closed) {
-      _fanOut([_record(name, event, _keyOf(event))]);
+    final waiting = _waiting.remove(name);
+    if (waiting != null && !_closed) {
+      final (frame, key) = waiting;
+      _fanOut([_record(name, frame, key)]);
     }
   }
 
@@ -291,8 +364,9 @@ final class SseStateChannel {
     }
     _timers.clear();
     _sentAt.clear();
-    for (final entry in _waiting.entries.toList()) {
-      _record(entry.key, entry.value, _keyOf(entry.value));
+    for (final MapEntry(key: name, value: (frame, key))
+        in _waiting.entries.toList()) {
+      _record(name, frame, key);
     }
   }
 }
@@ -307,6 +381,9 @@ final class _StateSubscriber {
   final Map<String, _EncodedSseEvent> _held = <String, _EncodedSseEvent>{};
 
   void add(_EncodedSseEvent frame) {
+    if (controller.isClosed) {
+      return; // left during a fan-out
+    }
     // While something is held, a new frame joins it: sent before what is
     // held, it would be overtaken by an older frame of its name.
     if (!controller.isPaused && _held.isEmpty) {
@@ -330,6 +407,18 @@ final class _StateSubscriber {
       final name = _held.keys.first;
       controller.add(_held.remove(name)!);
     }
+  }
+
+  /// Hands on all that is held, paused or not, before the stream ends: a
+  /// paused listener gets it, then the end, when it reads on.
+  void handOnHeld() {
+    if (controller.isClosed) {
+      return;
+    }
+    // A copy: each frame goes to the listener as it is added.
+    final frames = [..._held.values];
+    _held.clear();
+    frames.forEach(controller.add);
   }
 }
 
@@ -469,7 +558,12 @@ Stream<List<int>> sseStream(
     final every = heartbeat;
     if (every != null && !closed) {
       timer = Timer(every, () {
-        send(const SseEvent.comment('keep-alive'));
+        // Not while a response without a byte limit is paused: nothing
+        // would count the heartbeats piling up behind it, and what it
+        // still has to send keeps the connection busy anyway.
+        if (maxBufferedBytes != null || !controller.isPaused) {
+          send(const SseEvent.comment('keep-alive'));
+        }
         beat();
       });
     }

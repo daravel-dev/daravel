@@ -84,7 +84,8 @@ void main() {
       const SseEvent('x', event: 'state'),
       const SseEvent('y', event: 'state'),
     ]);
-    expect(seen.last, 'state=y');
+    // Only the last: the first was never the state.
+    expect(seen, ['state=y']);
     expect(channel.snapshot.single.data, 'y');
   });
 
@@ -309,14 +310,17 @@ void main() {
         'ends its stream without an error', () async {
       final channel = SseStateChannel();
       final done = Completer<void>();
+      final seen = <String>[];
       final subscription = channel.subscribe().listen(
-        (_) {},
+        (event) => seen.add('${event.event}=${event.data}'),
         onDone: done.complete,
       )..pause();
       channel.publish([const SseEvent('1', event: 'a')]);
       subscription.resume();
       await channel.close();
       await done.future;
+      // Handed on before the end, not dropped.
+      expect(seen, ['a=1']);
       await subscription.cancel();
     });
 
@@ -514,5 +518,180 @@ void main() {
       'event: state\ndata: {"phase":"end"}\n\n',
     );
     expect(session.subscribers, 2);
+  });
+
+  group('publishing again', () {
+    test('from a listener goes out after the current publish, so every '
+        'subscriber sees the same order', () {
+      final channel = SseStateChannel();
+      addTearDown(channel.close);
+      final a = <Object?>[];
+      final b = <Object?>[];
+      channel.subscribe().listen((event) {
+        a.add(event.data);
+        if (event.data == '1') {
+          channel.publish([const SseEvent('2', event: 'n')]);
+        }
+      });
+      channel.subscribe().listen((event) => b.add(event.data));
+      channel.publish([const SseEvent('1', event: 'n')]);
+      expect(a, ['1', '2']);
+      expect(b, ['1', '2']);
+      expect(channel.snapshot.single.data, '2');
+    });
+
+    test('a listener that closes the channel stops the fan-out, without an '
+        'error for the publisher', () async {
+      final channel = SseStateChannel();
+      final a = <Object?>[];
+      final b = <Object?>[];
+      channel.subscribe().listen((event) {
+        a.add(event.data);
+        unawaited(channel.close());
+      });
+      channel.subscribe().listen((event) => b.add(event.data));
+      channel.publish([
+        const SseEvent('1', event: 'n'),
+        const SseEvent('1', event: 'm'),
+      ]);
+      expect(a, ['1']);
+      expect(b, isEmpty);
+      await channel.close();
+    });
+
+    test('a refused batch changes nothing: its valid events are not the '
+        'state', () {
+      final channel = SseStateChannel();
+      addTearDown(channel.close);
+      final seen = collect(channel.subscribe());
+      expect(
+        () => channel.publish([
+          const SseEvent('1', event: 'n'),
+          const SseEvent.comment('not state'),
+        ]),
+        throwsArgumentError,
+      );
+      expect(channel.snapshot, isEmpty);
+      expect(seen, isEmpty);
+      channel.publish([const SseEvent('1', event: 'n')]);
+      expect(seen, ['n=1']);
+    });
+
+    test('an event that cannot be encoded is refused by publish, also when '
+        'it would wait for its throttle', () async {
+      final channel = SseStateChannel(
+        throttle: {'board': const Duration(milliseconds: 40)},
+        changeKey: (event) => identityHashCode(event.data),
+      );
+      addTearDown(channel.close);
+      final seen = collect(channel.subscribe());
+      channel.publish([const SseEvent('ok', event: 'board')]);
+      expect(
+        () => channel.publish([SseEvent(Object(), event: 'board')]),
+        throwsA(isA<JsonUnsupportedObjectError>()),
+      );
+      // Nothing waits: no timer to throw later.
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect(seen, ['board=ok']);
+    });
+
+    test('a throttled change is encoded when published: changing its data '
+        'after changes nothing', () async {
+      final channel = SseStateChannel(
+        throttle: {'board': const Duration(milliseconds: 40)},
+      );
+      addTearDown(channel.close);
+      final chunks = <String>[];
+      final client = sseStream(
+        channel.subscribe(),
+        heartbeat: null,
+        endStreamWith: null,
+      ).listen((chunk) => chunks.add(utf8.decode(chunk)));
+      addTearDown(client.cancel);
+      await pumpEventQueue();
+      channel.publish([
+        SseEvent([1], event: 'board'),
+      ]);
+      final data = [2];
+      channel.publish([SseEvent(data, event: 'board')]);
+      data.add(3);
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect(chunks.last, 'event: board\ndata: [2]\n\n');
+    });
+
+    test('an Iterable that closes the channel while it is read: what comes '
+        'after is dropped, and no timer starts', () {
+      final channel = SseStateChannel(
+        throttle: {'board': const Duration(milliseconds: 40)},
+      );
+      final seen = collect(channel.subscribe());
+      channel.publish([const SseEvent('1', event: 'board')]);
+      Iterable<SseEvent> events() sync* {
+        yield const SseEvent('x', event: 'other');
+        unawaited(channel.close());
+        yield const SseEvent('2', event: 'board');
+      }
+
+      var timers = 0;
+      runZoned(
+        () => channel.publish(events()),
+        zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, duration, callback) {
+            timers++;
+            return parent.createTimer(zone, duration, callback);
+          },
+        ),
+      );
+      expect(timers, 0);
+      expect(seen, ['board=1']);
+      expect([for (final e in channel.snapshot) e.data], ['1']);
+    });
+
+    test('an Iterable that closes the channel after its last event, or '
+        'before an event it would refuse: nothing changes, nothing throws', () {
+      for (final refused in [false, true]) {
+        final channel = SseStateChannel();
+        final seen = collect(channel.subscribe());
+        channel.publish([const SseEvent('1', event: 'board')]);
+        Iterable<SseEvent> events() sync* {
+          yield const SseEvent('2', event: 'board');
+          unawaited(channel.close());
+          if (refused) {
+            // Not read: the channel is closed.
+            yield const SseEvent.comment('never read');
+          }
+        }
+
+        channel.publish(events());
+        expect(seen, ['board=1'], reason: 'refused: $refused');
+        expect([for (final e in channel.snapshot) e.data], ['1']);
+      }
+    });
+  });
+
+  test('behind Response.sse without a byte limit, a paused client does not '
+      'pile up heartbeats', () async {
+    final channel = SseStateChannel();
+    addTearDown(channel.close);
+    final chunks = <String>[];
+    final client = sseStream(
+      channel.subscribe(),
+      heartbeat: const Duration(milliseconds: 20),
+      endStreamWith: null,
+      maxBufferedBytes: null,
+    ).listen((chunk) => chunks.add(utf8.decode(chunk)));
+    await pumpEventQueue();
+    client.pause();
+    channel.publish([const SseEvent('1', event: 'n')]);
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    chunks.clear();
+    client.resume();
+    await pumpEventQueue();
+    expect(
+      chunks.where((c) => c.contains('keep-alive')).length,
+      lessThanOrEqualTo(1),
+    );
+    expect(chunks, contains('event: n\ndata: 1\n\n'));
+    await client.cancel();
   });
 }
