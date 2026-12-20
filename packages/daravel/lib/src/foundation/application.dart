@@ -1238,7 +1238,7 @@ final class Application {
 
     _checkMaintenanceStore(appConfig);
     config.freeze();
-    Container.setRoot(container);
+    Container.pushRoot(container);
     _booted = true;
   }
 
@@ -2998,9 +2998,7 @@ final class Application {
     if (db != null) {
       await db.closeAll();
     }
-    if (Container.rootOrNull == container) {
-      Container.setRoot(null);
-    }
+    Container.removeRoot(container);
     if (_hasLogger) {
       await logger.close();
     }
