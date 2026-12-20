@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/responses.md`.
 const String pageIdResponses =
-    r'''<!-- source: responses.md sha256:ecf0b9ebc89b -->
+    r'''<!-- source: responses.md sha256:feea8687010d -->
 # Respons dan resource
 
 Handler bisa mengembalikan `Response.json(data, status: 201)`,
@@ -641,17 +641,18 @@ void sessionRoutes(Router router) {
   saat itu juga, dan error-nya dilempar ke listener yang memanggilnya.
   Setelah 1.000 `publish` berturut-turut (listener yang selalu menerbitkan
   lagi), sisanya dikirim di giliran event loop berikutnya, supaya pekerjaan
-  lain bisa berjalan. Selama sebuah perubahan menunggu, perubahan
-  berikutnya dengan nama yang sama menggantikannya, jadi yang menunggu
-  paling banyak perubahan terakhir dari setiap nama, selama apa pun
-  listener terus menerbitkan. Perubahan dari listener tidak menggantikan
-  perubahan yang diterbitkan dari luar. Listener juga boleh memanggil
-  `close()` pada channel: sisa `publish` itu dibuang.
+  lain bisa berjalan. `publish` untuk nama yang sudah menunggu
+  menggabungkan semua yang menunggu sejak itu menjadi satu batch, berisi
+  perubahan terakhir dari setiap nama. Subscriber bisa melewatkan state di
+  antaranya, tetapi tidak pernah melihat state yang tidak pernah ada, dan
+  paling banyak satu batch per nama yang menunggu, selama apa pun listener
+  terus menerbitkan. Listener juga boleh memanggil `close()` pada channel:
+  `publish` yang sedang berjalan tetap sampai ke semua subscriber.
 - `close()` tidak menghilangkan `publish` yang sudah kembali: yang masih
-  menunggu giliran event loop berikutnya dikirim lebih dulu, berurutan,
-  dan setiap `publish` sesudah `close()` melempar error. Yang diterbitkan
-  listener dan masih menunggu, serta perubahan yang menunggu periode
-  throttle-nya, dibuang. Satu batch menjadi state seluruhnya atau tidak
+  menunggu dikirim lebih dulu, berurutan, sebagai perubahan terakhir dari
+  setiap nama, dan setiap `publish` dari luar sesudah `close()` melempar
+  error (yang dari listener dibuang). Perubahan yang menunggu periode
+  throttle-nya dibuang. Satu batch menjadi state seluruhnya atau tidak
   sama sekali: bila salah satu event-nya melempar error, tidak ada yang
   dicatat atau dikirim.
 - Event yang namanya ada di `throttle:` dikirim paling banyak sekali per

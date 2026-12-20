@@ -609,15 +609,16 @@ void sessionRoutes(Router router) {
   order. It is still checked and encoded at once, and throws to the
   listener that called it. After 1,000 publishes in a row (a listener that
   always publishes again), the rest go out in a later event-loop turn, so
-  other work can run. While a change waits, a later change of the same
-  name takes its place, so what waits is at most the latest change of
-  each name, however long a listener goes on. A listener's change does
-  not take the place of one published from outside. A listener may also
-  `close()` the channel: the rest of that publish is dropped.
-- `close()` loses no `publish` that has returned: one still waiting for
-  a later event-loop turn goes out first, in order, and any `publish`
-  after `close()` throws. What listeners published that still waits, and
-  a change waiting for its throttle period, are dropped. A batch is the
+  other work can run. A publish of a name that already waits joins what
+  waits from there on into one batch, the latest change of each name.
+  Subscribers may skip states in between, but never see one that was not,
+  and at most a batch per name waits, however long a listener goes on. A
+  listener may also `close()` the channel: the publish under way still
+  reaches every subscriber.
+- `close()` loses no `publish` that has returned: what still waits goes
+  out first, in order, as the latest of each name, and any `publish` from
+  outside after `close()` throws (one from a listener is dropped). A
+  change waiting for its throttle period is dropped. A batch is the
   state whole or not at all: when one of its events throws, none of them
   is recorded or sent.
 - An event named in `throttle:` goes out at most once per its period while

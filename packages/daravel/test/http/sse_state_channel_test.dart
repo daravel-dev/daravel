@@ -541,24 +541,29 @@ void main() {
       expect(channel.snapshot.single.data, '2');
     });
 
-    test('a listener that closes the channel stops the fan-out, without an '
-        'error for the publisher', () async {
-      final channel = SseStateChannel();
-      final a = <Object?>[];
-      final b = <Object?>[];
-      channel.subscribe().listen((event) {
-        a.add(event.data);
-        unawaited(channel.close());
-      });
-      channel.subscribe().listen((event) => b.add(event.data));
-      channel.publish([
-        const SseEvent('1', event: 'n'),
-        const SseEvent('1', event: 'm'),
-      ]);
-      expect(a, ['1']);
-      expect(b, isEmpty);
-      await channel.close();
-    });
+    test(
+      'a listener that closes the channel: the fan-out under way '
+      'reaches every subscriber, without an error for the publisher',
+      () async {
+        final channel = SseStateChannel();
+        final a = <Object?>[];
+        final b = <Object?>[];
+        channel.subscribe().listen((event) {
+          a.add(event.data);
+          unawaited(channel.close());
+        });
+        channel.subscribe().listen((event) => b.add(event.data));
+        channel.publish([
+          const SseEvent('1', event: 'n'),
+          const SseEvent('1', event: 'm'),
+        ]);
+        // Cut, the others would miss what a publish from outside after it
+        // builds on.
+        expect(a, ['1', '1']);
+        expect(b, ['1', '1']);
+        await channel.close();
+      },
+    );
 
     test('a refused batch changes nothing: its valid events are not the '
         'state', () {
@@ -1096,34 +1101,37 @@ void main() {
       ]);
     });
 
-    test('close() from a listener stops its fan-out, and still delivers what '
-        'was accepted from outside before it', () async {
-      final channel = SseStateChannel();
-      final seen = <String>[];
-      Future<void>? closing;
-      channel.subscribe().listen((event) {
-        seen.add('${event.event}=${event.data}');
-        if (event.event != 'n') {
-          return;
+    test(
+      'close() from a listener lets its fan-out end, and still delivers what '
+      'was accepted from outside before it',
+      () async {
+        final channel = SseStateChannel();
+        final seen = <String>[];
+        Future<void>? closing;
+        channel.subscribe().listen((event) {
+          seen.add('${event.event}=${event.data}');
+          if (event.event != 'n') {
+            return;
+          }
+          final n = int.parse(event.data! as String);
+          if (n == 1000) {
+            // Waiting behind it: other, from outside.
+            closing = channel.close();
+            channel.publish([const SseEvent('dropped', event: 'n')]);
+            return;
+          }
+          channel.publish([SseEvent('${n + 1}', event: 'n')]);
+        });
+        await pumpEventQueue();
+        channel.publish([const SseEvent('0', event: 'n')]);
+        channel.publish([const SseEvent('x', event: 'other')]);
+        while (closing == null) {
+          await Future<void>.delayed(Duration.zero);
         }
-        final n = int.parse(event.data! as String);
-        if (n == 1000) {
-          // Waiting behind it: other, from outside.
-          closing = channel.close();
-          channel.publish([const SseEvent('dropped', event: 'n')]);
-          return;
-        }
-        channel.publish([SseEvent('${n + 1}', event: 'n')]);
-      });
-      await pumpEventQueue();
-      channel.publish([const SseEvent('0', event: 'n')]);
-      channel.publish([const SseEvent('x', event: 'other')]);
-      while (closing == null) {
-        await Future<void>.delayed(Duration.zero);
-      }
-      await closing;
-      expect(seen.sublist(seen.length - 2), ['n=1000', 'other=x']);
-    });
+        await closing;
+        expect(seen.sublist(seen.length - 2), ['n=1000', 'other=x']);
+      },
+    );
   });
 
   group('round 6', () {
@@ -1164,32 +1172,42 @@ void main() {
     });
 
     test('a listener that publishes two changes per event keeps the queue '
-        'bounded: what waits is the latest change of each name', () async {
+        'bounded, and every subscriber ends on the snapshot', () async {
       final channel = SseStateChannel();
       addTearDown(channel.close);
       var events = 0;
       var most = 0;
+      final views = [<String, Object?>{}, <String, Object?>{}];
       channel.subscribe().listen((event) {
+        views[0][event.event!] = event.data;
         events++;
         if (events < 6000) {
           channel
-            ..publish([SseEvent('$events', event: 'a')])
-            ..publish([SseEvent('$events', event: 'b')]);
+            ..publish([
+              SseEvent('$events', event: 'a'),
+              SseEvent('$events', event: 'b'),
+            ])
+            ..publish([
+              SseEvent('$events', event: 'b'),
+              SseEvent('$events', event: 'c'),
+            ]);
         }
         most = max(most, channel.queued);
       });
+      channel.subscribe().listen(
+        (event) => views[1][event.event!] = event.data,
+      );
       await pumpEventQueue();
       channel.publish([const SseEvent('0', event: 'a')]);
       while (events < 6000) {
         await Future<void>.delayed(Duration.zero);
       }
       await pumpEventQueue();
-      expect(most, lessThanOrEqualTo(2));
+      // Pending batches share no name: at most one per name.
+      expect(most, lessThanOrEqualTo(3));
       expect(channel.queued, 0);
-      // Every subscriber still ends on the latest state.
-      expect([
-        for (final e in channel.snapshot) e.data,
-      ], everyElement(isNot('0')));
+      final snapshot = {for (final e in channel.snapshot) e.event!: e.data};
+      expect(views, everyElement(snapshot));
     });
 
     test('a batch running is no longer waiting: a change its keys publish '
@@ -1229,35 +1247,378 @@ void main() {
       expect(seen, ['k=0', 'go=go', 'k=1', 'y=y', 'k=2']);
     });
 
-    test('a later change from a listener does not replace a publish from '
-        'outside that waits: close() still sends it', () async {
-      final channel = SseStateChannel();
-      final seen = <String>[];
-      Future<void>? closing;
+    test(
+      'a later change from a listener takes the place of a publish from '
+      'outside that waits, as the latest of its name: close() sends it',
+      () async {
+        final channel = SseStateChannel();
+        final seen = <String>[];
+        Future<void>? closing;
+        channel.subscribe().listen((event) {
+          seen.add('${event.event}=${event.data}');
+          if (event.event != 'n') {
+            return;
+          }
+          final n = int.parse(event.data! as String);
+          if (n < 1000) {
+            channel.publish([SseEvent('${n + 1}', event: 'n')]);
+          }
+          if (n == 1000) {
+            // Queued behind the outside x=out, for the same name.
+            channel.publish([const SseEvent('in', event: 'x')]);
+            closing = channel.close();
+          }
+        });
+        await pumpEventQueue();
+        channel.publish([const SseEvent('0', event: 'n')]);
+        channel.publish([const SseEvent('out', event: 'x')]);
+        while (closing == null) {
+          await Future<void>.delayed(Duration.zero);
+        }
+        await closing;
+        expect(seen, contains('x=in'));
+        expect(seen, isNot(contains('x=out')));
+      },
+    );
+  });
+
+  group('round 7: what waits is collapsed, never split', () {
+    String key(Map<String, Object?> state) =>
+        (state.keys.toList()..sort()).map((k) => '$k=${state[k]}').join(',');
+
+    /// [observed] is [real] with states left out, in order.
+    void expectInOrder(
+      List<Map<String, Object?>> observed,
+      List<Map<String, Object?>> real, {
+      String reason = '',
+    }) {
+      final keys = [for (final state in real) key(state)];
+      var at = 0;
+      for (final state in observed) {
+        final found = keys.indexOf(key(state), at);
+        expect(
+          found,
+          isNonNegative,
+          reason:
+              '$reason: ${key(state)} never was, or came out of order, '
+              'in ${keys.sublist(at)}',
+        );
+        at = found;
+      }
+    }
+
+    /// The states of [channel] a subscriber is shown between batches: the
+    /// snapshot as each frame arrives, recorded once the subscriber's own
+    /// view has caught up with it.
+    List<Map<String, Object?>> boundaries(
+      SseStateChannel channel, {
+      void Function(SseEvent event)? then,
+    }) {
+      final seen = <Map<String, Object?>>[];
+      final view = <String, Object?>{};
       channel.subscribe().listen((event) {
-        seen.add('${event.event}=${event.data}');
-        if (event.event != 'n') {
+        view[event.event!] = event.data;
+        final state = {
+          for (final e in channel.snapshot)
+            if (e.event != 'go') e.event!: e.data,
+        };
+        final mine = {...view}..remove('go');
+        if (key(mine) == key(state) &&
+            (seen.isEmpty || key(seen.last) != key(state))) {
+          seen.add(state);
+        }
+        then?.call(event);
+      });
+      return seen;
+    }
+
+    Future<List<Map<String, Object?>>> queuedFromListener(
+      List<List<SseEvent>> batches,
+    ) async {
+      final channel = SseStateChannel();
+      addTearDown(channel.close);
+      channel.publish([
+        for (final name in ['a', 'b', 'c']) SseEvent('0', event: name),
+      ]);
+      final seen = boundaries(
+        channel,
+        then: (event) {
+          if (event.event == 'go') {
+            batches.forEach(channel.publish);
+          }
+        },
+      );
+      await pumpEventQueue();
+      channel.publish([const SseEvent('go', event: 'go')]);
+      await pumpEventQueue();
+      return seen;
+    }
+
+    Map<String, Object?> state(String a, String b, String c) => {
+      'a': a,
+      'b': b,
+      'c': c,
+    };
+
+    test('[a1 b1] then [a2]: never b1 without a1', () async {
+      final seen = await queuedFromListener([
+        [const SseEvent('1', event: 'a'), const SseEvent('1', event: 'b')],
+        [const SseEvent('2', event: 'a')],
+      ]);
+      expectInOrder(seen, [
+        state('0', '0', '0'),
+        state('1', '1', '0'),
+        state('2', '1', '0'),
+      ]);
+      expect(seen.last, state('2', '1', '0'));
+    });
+
+    test('[a1 b1], [b2], [a2]: never b2 without a1', () async {
+      final seen = await queuedFromListener([
+        [const SseEvent('1', event: 'a'), const SseEvent('1', event: 'b')],
+        [const SseEvent('2', event: 'b')],
+        [const SseEvent('2', event: 'a')],
+      ]);
+      expectInOrder(seen, [
+        state('0', '0', '0'),
+        state('1', '1', '0'),
+        state('1', '2', '0'),
+        state('2', '2', '0'),
+      ]);
+      expect(seen.last, state('2', '2', '0'));
+    });
+
+    test('[a1 b1], [c5], [a2]: a batch of other names between them does '
+        'not go out before what came first', () async {
+      final seen = await queuedFromListener([
+        [const SseEvent('1', event: 'a'), const SseEvent('1', event: 'b')],
+        [const SseEvent('5', event: 'c')],
+        [const SseEvent('2', event: 'a')],
+      ]);
+      expectInOrder(seen, [
+        state('0', '0', '0'),
+        state('1', '1', '0'),
+        state('1', '1', '5'),
+        state('2', '1', '5'),
+      ]);
+      expect(seen.last, state('2', '1', '5'));
+    });
+
+    test('a publish that shares names with two waiting batches joins them '
+        'from the first: what waits keeps no name twice', () async {
+      final channel = SseStateChannel();
+      addTearDown(channel.close);
+      int? waiting;
+      final seen = boundaries(
+        channel,
+        then: (event) {
+          if (event.event != 'go') {
+            return;
+          }
+          channel
+            ..publish([const SseEvent('1', event: 'c')])
+            ..publish([const SseEvent('1', event: 'a')])
+            ..publish([const SseEvent('1', event: 'b')])
+            ..publish([const SseEvent('2', event: 'b')])
+            ..publish([
+              const SseEvent('3', event: 'b'),
+              const SseEvent('2', event: 'a'),
+            ]);
+          waiting = channel.queued;
+        },
+      );
+      await pumpEventQueue();
+      channel.publish([const SseEvent('go', event: 'go')]);
+      await pumpEventQueue();
+      // [c1], then [a1], [b1], [b2] and [b3 a2] as one.
+      expect(waiting, 2);
+      expectInOrder(seen, [
+        {},
+        {'c': '1'},
+        {'c': '1', 'a': '1'},
+        {'c': '1', 'a': '1', 'b': '1'},
+        {'c': '1', 'a': '1', 'b': '2'},
+        {'c': '1', 'a': '2', 'b': '3'},
+      ]);
+      expect(seen.last, {'c': '1', 'a': '2', 'b': '3'});
+    });
+
+    test(
+      'a throttled change waiting among what is joined still goes out',
+      () async {
+        final channel = SseStateChannel(
+          throttle: {'t': const Duration(milliseconds: 1)},
+        );
+        addTearDown(channel.close);
+        final seen = <String>[];
+        var last = 0;
+        channel.subscribe().listen((event) {
+          seen.add('${event.event}=${event.data}');
+          if (event.event == 'n') {
+            last = int.parse(event.data! as String);
+            if (last < 3000) {
+              channel
+                ..publish([SseEvent('${last + 1}', event: 'n')])
+                ..publish([SseEvent('$last', event: 'm')]);
+            }
+          }
+        });
+        await pumpEventQueue();
+        channel
+          ..publish([const SseEvent('1', event: 't')])
+          // Waits for its period, which ends while the chain below runs: it
+          // is queued behind the cut drain.
+          ..publish([const SseEvent('2', event: 't')]);
+        // Due after the period, before the cut drain goes on: it joins what
+        // waits before the throttled change with itself.
+        Timer(
+          const Duration(milliseconds: 1),
+          () => channel.publish([const SseEvent('x', event: 'm')]),
+        );
+        channel.publish([const SseEvent('0', event: 'n')]);
+        while (last < 3000) {
+          await Future<void>.delayed(Duration.zero);
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(seen, contains('t=2'));
+        channel.publish([const SseEvent('3', event: 't')]);
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(seen, contains('t=3'));
+      },
+    );
+
+    /// A run of [seed]: publishes of several names from outside and from a
+    /// listener, long enough for drains to be cut, a throttled name, and a
+    /// close from outside or, for some seeds, from a listener.
+    Future<void> model(int seed) async {
+      final random = Random(seed);
+      const names = ['a', 'b', 'c', 'd'];
+      final channel = SseStateChannel(
+        throttle: {'t': const Duration(milliseconds: 3)},
+      );
+      final current = <String, Object?>{};
+      final real = <Map<String, Object?>>[{}];
+      var serial = 0;
+      final serialOf = <String, int>{};
+      final lastOutside = <String, int>{};
+      var closing = false;
+      Future<void>? closed;
+      var budget = 2500;
+
+      List<SseEvent> batch() {
+        serial++;
+        final picked = <String>{
+          for (var i = 0; i <= random.nextInt(3); i++)
+            random.nextInt(8) == 0 ? 't' : names[random.nextInt(names.length)],
+        };
+        return [for (final name in picked) SseEvent('$serial', event: name)];
+      }
+
+      void accept(List<SseEvent> events, {required bool outside}) {
+        for (final event in events) {
+          final name = event.event!;
+          serialOf['$name=${event.data}'] = int.parse(event.data! as String);
+          if (outside) {
+            lastOutside[name] = int.parse(event.data! as String);
+          }
+          if (name != 't') {
+            current[name] = event.data;
+          }
+        }
+        real.add({...current});
+      }
+
+      void publish({required bool outside}) {
+        final events = batch();
+        if (outside) {
+          // Recorded first: what listeners publish inside it comes after.
+          accept(events, outside: true);
+          try {
+            channel.publish(events);
+          } on StateError {
+            real.removeLast();
+            closing = true;
+          }
           return;
         }
-        final n = int.parse(event.data! as String);
-        if (n < 1000) {
-          channel.publish([SseEvent('${n + 1}', event: 'n')]);
+        if (!closing) {
+          accept(events, outside: false);
         }
-        if (n == 1000) {
-          // Queued behind the outside x=out, for the same name.
-          channel.publish([const SseEvent('in', event: 'x')]);
-          closing = channel.close();
-        }
-      });
-      await pumpEventQueue();
-      channel.publish([const SseEvent('0', event: 'n')]);
-      channel.publish([const SseEvent('out', event: 'x')]);
-      while (closing == null) {
-        await Future<void>.delayed(Duration.zero);
+        channel.publish(events);
       }
-      await closing;
-      expect(seen, contains('x=out'));
-      expect(seen, isNot(contains('x=in')));
+
+      final views = <Map<String, Object?>>[];
+      final shown = <List<Map<String, Object?>>>[];
+      for (var i = 0; i < 2; i++) {
+        final view = <String, Object?>{};
+        final seen = <Map<String, Object?>>[];
+        views.add(view);
+        shown.add(seen);
+        channel.subscribe().listen((event) {
+          view[event.event!] = event.data;
+          final state = {
+            for (final e in channel.snapshot)
+              if (e.event != 't') e.event!: e.data,
+          };
+          final mine = {...view}..remove('t');
+          if (key(mine) == key(state)) {
+            seen.add(state);
+          }
+          if (i != 0) {
+            return;
+          }
+          // The first subscriber's listener publishes again, often enough
+          // for long runs, and may close the channel.
+          if (!closing && seed.isOdd && random.nextInt(3000) == 0) {
+            closing = true;
+            closed = channel.close();
+            return;
+          }
+          for (var n = random.nextInt(3); n > 0 && budget > 0; n--) {
+            budget--;
+            publish(outside: false);
+          }
+        });
+      }
+      await pumpEventQueue();
+      for (var step = 0; step < 60 && !closing; step++) {
+        switch (random.nextInt(10)) {
+          case < 6:
+            publish(outside: true);
+          case < 9:
+            await Future<void>.delayed(Duration.zero);
+          default:
+            await Future<void>.delayed(const Duration(milliseconds: 4));
+        }
+      }
+      closing = true;
+      await (closed ?? channel.close());
+      await pumpEventQueue();
+
+      final snapshot = {for (final e in channel.snapshot) e.event!: e.data};
+      for (var i = 0; i < 2; i++) {
+        expectInOrder(shown[i], real, reason: 'seed $seed, subscriber $i');
+        expect(views[i], snapshot, reason: 'seed $seed, subscriber $i');
+      }
+      // Every publish from outside that returned went out, or a later
+      // value of its name did.
+      for (final MapEntry(key: name, value: last) in lastOutside.entries) {
+        if (name == 't') {
+          continue; // a change waiting for its period is dropped by close
+        }
+        expect(
+          serialOf['$name=${snapshot[name]}'],
+          greaterThanOrEqualTo(last),
+          reason: 'seed $seed: $name',
+        );
+      }
+    }
+
+    test('model: subscribers see states in the order they were published, '
+        'and end on the snapshot', () async {
+      for (var seed = 0; seed < 80; seed++) {
+        await model(seed);
+      }
     });
   });
 }

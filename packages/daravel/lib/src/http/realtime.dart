@@ -116,11 +116,11 @@ final class SseEvent {
 /// current one has reached every subscriber, so all of them see the
 /// changes in the same order. Past 1,000 publishes in a row (a
 /// listener that always publishes again), the rest go out in a later
-/// event-loop turn, so other work can run. While a change waits, a later
-/// change of its name takes its place: what waits is at most the latest
-/// change of each name, however long a listener goes on. A listener's
-/// change does not take the place of one published from outside, which
-/// [close] still sends.
+/// event-loop turn, so other work can run. A publish of a name that
+/// waits joins what waits from there on into one batch, the latest change
+/// of each name: subscribers may skip states in between but never see one
+/// that was not, and at most a batch per name waits, however long a
+/// listener goes on.
 ///
 /// What subscribers and [snapshot] get is the data as it was published:
 /// a string or a number as it is, anything else as its JSON, decoded and
@@ -170,9 +170,12 @@ final class SseStateChannel {
   /// waits, done in order once it ends.
   final Queue<_Queued> _queue = Queue<_Queued>();
 
-  /// The queued batch that holds the change waiting for each name: a later
-  /// change of the name takes its place (see [_coalesce]).
+  /// The queued batch that holds the change waiting for each name (see
+  /// [_coalesce]).
   final Map<String, _Queued> _queuedBy = <String, _Queued>{};
+
+  /// Numbers the batches queued, in order.
+  int _queuedCount = 0;
   bool _running = false;
 
   /// A drain cut at [_drainLimit] goes on in a later event-loop turn.
@@ -198,7 +201,9 @@ final class SseStateChannel {
   /// period. Events have a name (`SseEvent.comment` is refused); a name
   /// given twice keeps the last. The whole batch is checked and encoded
   /// here, even when it goes out after the publish running: one that
-  /// throws, to this caller, changes nothing.
+  /// throws, to this caller, changes nothing. A batch that waits and is
+  /// joined with others (see the class) is applied as one: a `changeKey`
+  /// whose `==` throws then fails every change joined with it.
   void publish(Iterable<SseEvent> events) {
     if (_closing) {
       if (_running && !_closed) {
@@ -241,7 +246,7 @@ final class SseStateChannel {
         changes[i] = changes[i].encoded();
       }
     }
-    _run(_Queued.batch(this, changes, outside: !_running));
+    _run(_Queued.batch(this, changes));
   }
 
   bool _isSent(String name, Object? key) =>
@@ -254,31 +259,68 @@ final class SseStateChannel {
   void _run(_Queued work) {
     if (_running || _scheduled) {
       _coalesce(work);
-      _queue.add(work);
       return;
     }
     _queue.add(work);
     _drain(work);
   }
 
-  /// Keeps one queued change per name, the latest: subscribers get the
-  /// state, not every step to it, so a listener that publishes again on
-  /// each event holds at most one change per name waiting, however long
-  /// it goes on. [work]'s changes take the place of the ones waiting for
-  /// their names, which leave their batches (a batch left empty leaves
-  /// the queue). A listener's change does not take the place of one
-  /// published from outside, which [close] still sends: it waits after it.
+  /// Queues [work], keeping what waits to at most one batch per name:
+  /// subscribers get the state, not every step to it, so a listener that
+  /// publishes again on each event holds at most a batch per name waiting,
+  /// however long it goes on.
+  ///
+  /// A batch that shares a name with one waiting is not split, which would
+  /// show states that never were: the first batch it shares a name with,
+  /// every batch after that one and [work] become one batch at the end of
+  /// the queue, the latest change of each name in it. Subscribers then
+  /// skip the states in between, but see none out of order: the batches
+  /// before that one have no name in common with the ones after, and go
+  /// first as they did. The batches waiting share no name, so there are
+  /// never more than names. A throttled change waiting to be sent among
+  /// them goes before the batch (throttled names keep their own time).
   void _coalesce(_Queued work) {
+    work.number = _queuedCount++;
+    _Queued? first;
     for (final change in work.changes) {
-      final name = change.name;
-      if (_queuedBy[name] case final earlier?
-          when work.outside || !earlier.outside) {
-        earlier.changes.removeWhere((c) => c.name == name);
-        if (earlier.changes.isEmpty) {
-          _queue.remove(earlier);
-        }
+      final waiting = _queuedBy[change.name];
+      if (waiting != null && (first == null || waiting.number < first.number)) {
+        first = waiting;
       }
-      _queuedBy[name] = work;
+    }
+    if (first == null) {
+      _queue.add(work);
+      for (final change in work.changes) {
+        _queuedBy[change.name] = work;
+      }
+      return;
+    }
+    final after = <_Queued>[];
+    while (true) {
+      final last = _queue.removeLast();
+      after.add(last);
+      if (identical(last, first)) {
+        break;
+      }
+    }
+    final changes = <String, _Change>{};
+    for (final queued in after.reversed) {
+      if (queued.isBatch) {
+        for (final change in queued.changes) {
+          changes[change.name] = change;
+        }
+      } else {
+        _queue.add(queued); // a throttled change, sent as it was
+      }
+    }
+    for (final change in work.changes) {
+      changes[change.name] = change;
+    }
+    final merged = _Queued.batch(this, changes.values.toList())
+      ..number = work.number;
+    _queue.add(merged);
+    for (final name in changes.keys) {
+      _queuedBy[name] = merged;
     }
   }
 
@@ -304,9 +346,6 @@ final class SseStateChannel {
           if (identical(_queuedBy[change.name], next)) {
             _queuedBy.remove(change.name);
           }
-        }
-        if (_closing && !next.outside) {
-          continue; // a listener's or a throttle's: dropped by close
         }
         try {
           next.run();
@@ -397,12 +436,13 @@ final class SseStateChannel {
   /// Ends every subscriber's stream and stops the throttle; [publish]
   /// throws once it is called.
   ///
-  /// A publish that returned before is not lost: one that waits behind a
-  /// drain cut at 1,000 publishes goes out first, in order. What a
-  /// listener published that waits, and a change that waits for its
-  /// throttle period, are dropped; so is a listener's publish while they
-  /// go out. Called from a listener, it ends the fan-out under way, then
-  /// does the same once the listener returns.
+  /// A publish that returned before is not lost: what waits behind the
+  /// fan-out running or a drain cut at 1,000 publishes goes out first, in
+  /// order, as the latest of each name (at most a batch per name waits). A
+  /// change that waits for its throttle period is dropped, and so is a
+  /// listener's publish while they go out. Called from a listener, it lets
+  /// the fan-out under way reach every subscriber, then does the same once
+  /// the listener returns.
   Future<void> close() {
     if (_closeDone case final done?) {
       return done.future;
@@ -478,10 +518,9 @@ final class SseStateChannel {
     // the loop.
     final subscribers = [..._subscribers];
     // Set when this is the fan-out of a publish that close delivers.
-    final closing = _closing;
     for (final frame in frames) {
       for (final subscriber in subscribers) {
-        if (_closing != closing || _closed) {
+        if (_closed) {
           return; // a listener closed the channel
         }
         subscriber.add(frame);
@@ -518,20 +557,21 @@ final class SseStateChannel {
 /// Work of a [SseStateChannel] waiting in its queue: a batch of changes
 /// to apply, or a throttled change to send.
 final class _Queued {
-  _Queued(this.run) : changes = const <_Change>[], outside = false;
+  _Queued(this.run) : changes = const <_Change>[], isBatch = false;
 
-  /// [changes] applied by [channel]; [outside] when published from outside
-  /// a fan-out, which [SseStateChannel.close] still sends.
-  _Queued.batch(SseStateChannel channel, this.changes, {required this.outside})
-    : run = (() => channel._apply(changes));
+  /// [changes] applied by [channel].
+  _Queued.batch(SseStateChannel channel, this.changes)
+    : run = (() => channel._apply(changes)),
+      isBatch = true;
 
   final void Function() run;
-
-  /// The changes of a batch, which a later change of the same name takes
-  /// out of it.
   final List<_Change> changes;
 
-  final bool outside;
+  /// A batch of changes, not a throttled change to send.
+  final bool isBatch;
+
+  /// Its place in the order work was queued.
+  int number = 0;
 }
 
 /// An event of a publish, encoded: its frame is made only when it is a
