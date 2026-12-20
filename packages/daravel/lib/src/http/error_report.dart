@@ -173,17 +173,13 @@ final class ErrorFrame {
   /// `file:line`, or [file] alone.
   String get location => line == null ? file : '$file:$line';
 
-  /// The frame for the JSON body.
+  /// The frame for the JSON body: where it is, never its source.
   Map<String, Object?> toJson() => <String, Object?>{
     'file': file,
     'line': line,
     'column': column,
     'member': member,
     'application': application,
-    'excerpt': [
-      for (final (number, code) in excerpt)
-        <String, Object?>{'line': number, 'code': code},
-    ],
   };
 }
 
@@ -342,15 +338,13 @@ final class ErrorReport {
   }
 
   /// The report for the JSON body: Laravel's `file` and `line` (of [top]),
-  /// then `frames`, `request`, `queries`, `solutions` and `app`.
+  /// then `frames`, each a place without its source. The source, the
+  /// request, the queries and the solutions are the page's only: a JSON
+  /// body often ends up in an API client's logs.
   Map<String, Object?> toJson() => <String, Object?>{
     'file': top?.file,
     'line': top?.line,
     'frames': [for (final frame in frames) frame.toJson()],
-    'request': request,
-    'queries': queries,
-    'solutions': [for (final solution in solutions) solution.toJson()],
-    'app': app,
   };
 
   /// A copy with less in it, for a page that came out too large.

@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
@@ -68,10 +67,7 @@ void main() {
       final response = await TestClient(app).get('/call');
       expect(response.status, 500);
       expect(response.body, contains('Could not reach'));
-      // The frames of the debug body carry the source around each line,
-      // and this test's own source holds the URL: the rest is checked.
-      final body = Map.of(response.jsonMap)..remove('frames');
-      expectRedacted(jsonEncode(body));
+      expectRedacted(response.body);
       final logged = logs.records
           .map((r) => '${r.message} ${r.context} ${r.error ?? ''}')
           .join('\n');

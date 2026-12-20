@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/responses.md`.
 const String pageIdResponses =
-    r'''<!-- source: responses.md sha256:6937e843af55 -->
+    r'''<!-- source: responses.md sha256:8bb7361f3d07 -->
 # Respons dan resource
 
 Handler bisa mengembalikan `Response.json(data, status: 201)`,
@@ -739,8 +739,11 @@ text/html`, bukan request JSON) melihat:
 
 Client JSON tetap mendapat key yang sudah ada (`message` tetap `Server
 Error`, dengan `exception`, `error`, dan `trace`) dan juga mendapat `file`
-dan `line` (dari frame aplikasi pertama), `frames` (masing-masing dengan
-`excerpt`), `request`, `queries`, `solutions`, dan `app`. Error HTTP (404,
+dan `line` (dari frame aplikasi pertama) serta `frames`, masing-masing
+berupa lokasi (`file`, `line`, `column`, `member`, `application`) tanpa
+source-nya. Source, request, query, dan solusi hanya ada di halaman,
+seperti di Laravel, karena body JSON sering berakhir di log klien API;
+tidak ada yang dibaca untuknya. Error HTTP (404,
 403, 422, ...) tetap memakai response-nya sendiri. Halaman paling besar
 256 KiB: laporan yang lebih besar dipangkas. Executable hasil kompilasi
 (`dart compile exe`) biasanya tidak punya source untuk dibaca, jadi

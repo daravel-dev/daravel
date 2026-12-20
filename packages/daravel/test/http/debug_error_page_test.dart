@@ -79,6 +79,7 @@ void main() {
       1;
 
   late _CountingLocator locator;
+  var providerCalls = 0;
 
   Future<Application> app({bool debug = true, SourceLocator? sources}) async {
     locator = _CountingLocator(sources ?? const PackageSourceLocator());
@@ -94,12 +95,13 @@ void main() {
           exceptions.sourceLocator = locator;
           exceptions.solution<_Custom>(
             (error, request) => [
-              Solution(
-                'Fix the custom error',
-                description: 'Seen on ${request.path}.',
-                command: 'dartisan custom:fix',
-                docs: Uri.parse('https://daravel.dev/docs/errors'),
-              ),
+              if (++providerCalls > 0)
+                Solution(
+                  'Fix the custom error',
+                  description: 'Seen on ${request.path}.',
+                  command: 'dartisan custom:fix',
+                  docs: Uri.parse('https://daravel.dev/docs/errors'),
+                ),
             ],
           );
           exceptions.solution<_Custom>((error, request) => throw 'broken');
@@ -227,12 +229,24 @@ void main() {
       },
     );
 
-    test('an API client gets the JSON keys it had, and the report in more '
-        'keys', () async {
-      final response = await json(await app(), '/boom');
+    test('an API client gets the JSON keys it had, and the frames as file '
+        'and line: no source, request, queries or solutions', () async {
+      final response = await json(
+        await app(),
+        '/boom?page=2&token=query-token-441',
+      );
       expect(response.status, 500);
       expect(response.headers.first('content-type'), 'application/json');
       final body = response.jsonMap;
+      expect(body.keys, [
+        'message',
+        'exception',
+        'error',
+        'trace',
+        'file',
+        'line',
+        'frames',
+      ]);
       expect(body['message'], 'Server Error');
       expect(body['exception'], 'StateError');
       expect(body['error'], 'Bad state: the widget broke');
@@ -240,28 +254,20 @@ void main() {
       expect(body['file'], endsWith('debug_error_page_test.dart'));
       expect(body['line'], throwLine);
       final frames = (body['frames']! as List).cast<Map<String, Object?>>();
+      for (final frame in frames) {
+        expect(frame.keys, ['file', 'line', 'column', 'member', 'application']);
+      }
       final top = frames.firstWhere((frame) => frame['application'] == true);
       expect(top['line'], throwLine);
       expect(top['member'], isA<String>());
-      final excerpt = (top['excerpt']! as List).cast<Map<String, Object?>>();
-      expect(excerpt, hasLength(15), reason: 'seven lines on each side');
-      expect(
-        excerpt.firstWhere((line) => line['line'] == throwLine)['code'],
-        contains("throw StateError('the widget broke');"),
-      );
-      final request = body['request']! as Map<String, Object?>;
-      expect(request['method'], 'GET');
-      expect(request['path'], '/boom');
-      final headers = request['headers']! as Map<String, Object?>;
-      expect(headers['x-trace'], 'visible-441');
-      expect(headers['authorization'], '***');
-      expect(headers['cookie'], '***');
-      expect(headers['x-api-key'], '***');
-      expect(request['route'], containsPair('name', 'boom'));
-      final queries = (body['queries']! as List).cast<Map<String, Object?>>();
-      expect(queries.single['sql'], 'SELECT 1 AS one_441');
-      expect(body['solutions'], isEmpty);
-      expect(jsonEncode(body), isNot(contains('secret-token-441')));
+      expect(locator.reads, 0, reason: 'no source is read for JSON');
+      final text = jsonEncode(body);
+      expect(text, isNot(contains('SELECT 1 AS one_441')), reason: 'queries');
+      expect(text, isNot(contains('visible-441')), reason: 'the request');
+      expect(text, isNot(contains('Shop441')), reason: 'the application');
+      for (final secret in _secrets) {
+        expect(text, isNot(contains(secret)), reason: secret);
+      }
       expect(
         frames.where(
           (frame) =>
@@ -291,34 +297,29 @@ void main() {
     test('the solutions of the error, of the registered providers and the '
         'built-in ones; a provider that fails is left out', () async {
       final application = await app();
-      final custom = await json(application, '/custom');
-      expect(custom.jsonMap['solutions'], [
-        {
-          'title': 'Fix the custom error',
-          'description': 'Seen on /custom.',
-          'command': 'dartisan custom:fix',
-          'docs': 'https://daravel.dev/docs/errors',
-        },
-      ]);
       final page = (await html(application, '/custom')).body;
       expect(page, contains('Fix the custom error'));
+      expect(page, contains('Seen on /custom.'));
       expect(page, contains('dartisan custom:fix'));
-
-      final self = await json(application, '/self');
+      expect(page, contains('https://daravel.dev/docs/errors'));
+      final calls = providerCalls;
       expect(
-        (self.jsonMap['solutions']! as List).single,
-        containsPair('title', 'Warm the cache'),
+        (await json(application, '/custom')).jsonMap,
+        isNot(contains('solutions')),
+        reason: 'solutions are for the page',
       );
+      expect(providerCalls, calls, reason: 'no provider runs for JSON');
 
-      final unbound = await json(application, '/unbound');
-      final binding = (unbound.jsonMap['solutions']! as List).single as Map;
-      expect(binding['title'], contains('_Unbound'));
-      expect(binding['description'], contains('bootstrap/app.dart'));
+      final self = (await html(application, '/self')).body;
+      expect(self, contains('Warm the cache'));
 
-      final table = await json(application, '/table');
-      final migrate = (table.jsonMap['solutions']! as List).single as Map;
-      expect(migrate['command'], 'dartisan migrate');
-      expect(migrate['description'], contains('orders_441'));
+      final unbound = (await html(application, '/unbound')).body;
+      expect(unbound, contains('_Unbound'));
+      expect(unbound, contains('bootstrap/app.dart'));
+
+      final table = (await html(application, '/table')).body;
+      expect(table, contains('dartisan migrate'));
+      expect(table, contains('orders_441'));
     });
 
     test('the message is escaped, and a huge one keeps the page under '
@@ -358,10 +359,6 @@ void main() {
         expect(page.body, isNot(contains(escapeHtml("throw StateError("))));
         final body = (await json(application, '/boom')).jsonMap;
         expect(body['line'], throwLine);
-        for (final frame
-            in (body['frames']! as List).cast<Map<String, Object?>>()) {
-          expect(frame['excerpt'], isEmpty);
-        }
       }
     });
 

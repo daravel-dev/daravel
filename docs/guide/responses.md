@@ -706,8 +706,11 @@ request) sees:
 
 A JSON client keeps the keys it had (`message` is still `Server Error`,
 with `exception`, `error` and `trace`) and gets `file` and `line` (of the
-first application frame), `frames` (each with `excerpt`), `request`,
-`queries`, `solutions` and `app`. HTTP errors (404, 403, 422, ...) keep
+first application frame) and `frames`, each a place (`file`, `line`,
+`column`, `member`, `application`) without its source. The source, the
+request, the queries and the solutions are the page's only, as with
+Laravel, since a JSON body often ends up in an API client's logs; nothing
+is read for it. HTTP errors (404, 403, 422, ...) keep
 their own responses. The page is at most 256 KiB: a larger report is cut
 down. A compiled executable (`dart compile exe`) usually has no sources to
 read, so its frames come without excerpts.

@@ -203,21 +203,24 @@ final class ExceptionHandler {
     if (!debug) {
       return laravelErrorResponse(payload, status: 500);
     }
+    // The page for a browser; for any other client JSON, which gets the
+    // frames' places only, so nothing is read or gathered for it.
+    final page = request.acceptsHtml && !request.expectsJson;
     ErrorReport? report;
     try {
       report = ErrorReport.build(
         error,
         stackTrace,
         request,
-        sources: sourceLocator,
-        solutions: _solutionsFor(error, request),
-        queries: DebugQueryLog.current(),
+        sources: page ? sourceLocator : const _NoSources(),
+        solutions: page ? _solutionsFor(error, request) : const <Solution>[],
+        queries: page ? DebugQueryLog.current() : null,
       );
     } on Object {
       // The page is a help: a failure building it leaves the trace below.
       report = null;
     }
-    if (report != null && request.acceptsHtml && !request.expectsJson) {
+    if (report != null && page) {
       return debugErrorPageResponse(report);
     }
     payload['exception'] = error.runtimeType.toString();
@@ -267,4 +270,12 @@ Response laravelErrorResponse(
     }),
     body: BytesBody(utf8.encode(encoded)),
   );
+}
+
+/// The sources of no file: the JSON body shows none.
+final class _NoSources implements SourceLocator {
+  const _NoSources();
+
+  @override
+  List<String>? lines(Uri uri) => null;
 }
