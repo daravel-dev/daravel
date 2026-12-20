@@ -7,6 +7,7 @@ import 'dart:math';
 import '../foundation/clock.dart';
 
 import 'package:crypto/crypto.dart' as crypto;
+import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 
 import '../database/database_manager.dart';
@@ -1163,12 +1164,48 @@ final class FileStore
     }
   }
 
+  /// Deletes a file; replaced in tests by one that fails as Windows does
+  /// while another handle has the file open.
+  @visibleForTesting
+  static Future<void> Function(File file) debugDeleteFile = _deleteFile;
+
+  static Future<void> _deleteFile(File file) => file.delete();
+
+  /// Treats this system as Windows for the busy-file retries, in tests.
+  @visibleForTesting
+  static bool debugTreatAsWindows = false;
+
+  /// Deletes [file]. One already gone is not an error. On Windows a file
+  /// another handle has open (a reader in another isolate or process)
+  /// cannot be deleted for that moment: the delete is tried again, as
+  /// [_replace] does, and an error past [_replaceTimeout]. Taken for "already
+  /// gone", it let `forget` answer true and leave the entry (#617).
   static Future<void> _delete(File file) async {
-    try {
-      await file.delete();
-    } on FileSystemException {
-      // Already gone.
+    final waited = Stopwatch()..start();
+    for (var wait = 1; ; wait = min(wait * 2, 20)) {
+      try {
+        await debugDeleteFile(file);
+        return;
+      } on FileSystemException catch (error) {
+        if (!_busy(error)) {
+          // Already gone, or an error that waiting does not change.
+          return;
+        }
+        if (waited.elapsed > _replaceTimeout) {
+          rethrow;
+        }
+      }
+      await Future<void>.delayed(Duration(milliseconds: wait));
     }
+  }
+
+  /// Whether [error] is Windows refusing a file another handle has open
+  /// (`ERROR_ACCESS_DENIED`, 5, or `ERROR_SHARING_VIOLATION`, 32), which
+  /// passes once that handle is closed.
+  static bool _busy(FileSystemException error) {
+    final code = error.osError?.errorCode;
+    return (Platform.isWindows || debugTreatAsWindows) &&
+        (code == 5 || code == 32);
   }
 
   @override
