@@ -87,7 +87,11 @@ void main() {
   late _CountingLocator locator;
   var providerCalls = 0;
 
-  Future<Application> app({bool debug = true, SourceLocator? sources}) async {
+  Future<Application> app({
+    bool debug = true,
+    SourceLocator? sources,
+    Map<String, String> env = const {},
+  }) async {
     locator = _CountingLocator(sources ?? const PackageSourceLocator());
     final app = Application.configure(basePath: Directory.systemTemp.path)
         .withEnv({
@@ -96,6 +100,7 @@ void main() {
           'APP_DEBUG': '$debug',
           'DB_DATABASE': ':memory:',
           'LOG_LEVEL': 'emergency',
+          ...env,
         })
         .withExceptions((exceptions) {
           exceptions.sourceLocator = locator;
@@ -465,14 +470,23 @@ void main() {
       expect(many.bodyBytes.length, lessThanOrEqualTo(256 * 1024));
       expect(many.body, contains('<h2>Stack trace</h2>'));
       expect(many.body, contains('after many queries'));
-      // Too large even compacted: the exception alone.
-      final crowded = await TestClient(application).get(
-        '/boom',
-        headers: {
-          'accept': 'text/html',
-          for (var i = 0; i < 150; i++) 'x-filler-$i': 'z' * 2000,
-        },
-      );
+      // Too large even compacted: the exception alone. The headers that
+      // make it so are above the server's own limits, lifted here.
+      final crowded =
+          await TestClient(
+            await app(
+              env: const {
+                'HTTP_MAX_HEADER_BYTES': '0',
+                'HTTP_MAX_HEADERS': '0',
+              },
+            ),
+          ).get(
+            '/boom',
+            headers: {
+              'accept': 'text/html',
+              for (var i = 0; i < 150; i++) 'x-filler-$i': 'z' * 2000,
+            },
+          );
       expect(crowded.bodyBytes.length, lessThanOrEqualTo(256 * 1024));
       expect(crowded.body, contains('the widget broke'));
     });
