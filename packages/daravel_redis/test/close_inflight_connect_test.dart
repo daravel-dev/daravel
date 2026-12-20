@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:daravel_redis/daravel_redis.dart';
 import 'package:test/test.dart';
 
+import 'support/tls.dart';
+
 /// A generous bound for what is to happen at once: only a client that
 /// waits for ever reaches it.
 const Duration _bound = Duration(seconds: 10);
@@ -281,42 +283,6 @@ final class _TlsServer {
   }
 }
 
-/// A self-signed certificate for 127.0.0.1 in a new directory, or null
-/// without openssl.
-String? _certificates() {
-  final dir = Directory.systemTemp.createTempSync('daravel_redis_tls_');
-  try {
-    final result = Process.runSync('openssl', [
-      'req',
-      '-x509',
-      '-newkey',
-      'rsa:2048',
-      '-nodes',
-      '-days',
-      '2',
-      '-keyout',
-      '${dir.path}/key.pem',
-      '-out',
-      '${dir.path}/cert.pem',
-      '-subj',
-      '/CN=127.0.0.1',
-      '-addext',
-      'subjectAltName=IP:127.0.0.1',
-      '-addext',
-      'basicConstraints=critical,CA:TRUE',
-      '-addext',
-      'extendedKeyUsage=serverAuth',
-    ]);
-    if (result.exitCode == 0) {
-      return dir.path;
-    }
-  } on ProcessException {
-    // No openssl.
-  }
-  dir.deleteSync(recursive: true);
-  return null;
-}
-
 /// The timers made in the zones of [run], made to last an hour with
 /// `stretch` so none fires on its own while a test looks at it.
 final class _Timers {
@@ -443,7 +409,7 @@ void main() {
   });
 
   group('a socket that connects after close()', () {
-    final certificates = _certificates();
+    final certificates = selfSignedCertificates();
     if (certificates == null) {
       test('(skipped: openssl is not on the PATH)', () {}, skip: true);
       return;

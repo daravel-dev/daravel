@@ -86,7 +86,7 @@ Daravel (`dartisan cache:clear`) rather than from Laravel.
 | `REDIS_PREFIX` | `<app>-database-` | Put before every key, Laravel 12's default |
 | `REDIS_CACHE_LOCK_CONNECTION` | `default` | Where cache locks live, as Laravel's `lock_connection` |
 | `REDIS_TLS` | `false` | TLS without `rediss://`; boot warns when a public host goes without it |
-| `REDIS_COMMAND_TIMEOUT`, `REDIS_CONNECT_TIMEOUT` | `1s`, `2s` | A command that times out closes its connection, which reopens on the next one |
+| `REDIS_COMMAND_TIMEOUT`, `REDIS_CONNECT_TIMEOUT` | `1s`, `2s` | A command that times out closes its connection, which reopens on the next one. The connect timeout covers the TLS handshake too, and the client's `close()` ends a connect still under way |
 | `REDIS_MAX_IN_FLIGHT` | `1024` | Commands waiting for replies on one connection; more are refused at once |
 | `REDIS_MODE` | `standalone` | `sentinel` or `cluster`, with `REDIS_NODES` |
 | `REDIS_NODES` | `REDIS_HOST:REDIS_PORT` | `host:port,host:port`: the Sentinels, or the cluster nodes to start from |

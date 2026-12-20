@@ -195,7 +195,7 @@ abstract base class RedisClient {
 
   /// Closes every connection of this client, one still in its handshake
   /// (`AUTH`, `SELECT`, `ROLE`) too, and dials no server afterwards; a
-  /// socket that was still connecting is closed as soon as it connects.
+  /// TCP connect or TLS handshake still under way ends at once.
   /// The commands waiting for them fail with [RedisConnectionException]
   /// (`Client closed.`).
   Future<void> close();
@@ -282,6 +282,10 @@ final class RedisNodeClient extends RedisClient {
   /// ends them all, a handshake still waiting for its reply too.
   final Set<RedisConnection> _connections = {};
 
+  /// Completed by close(): ends the TCP connects and TLS handshakes still
+  /// under way, whose sockets are not open yet.
+  final Completer<void> _closing = Completer<void>();
+
   /// The Sentinels, the last one that answered first.
   final List<RedisNode> _sentinels;
   int _connects = 0;
@@ -335,6 +339,7 @@ final class RedisNodeClient extends RedisClient {
       target,
       onMessage: onMessage,
       connected: _track,
+      cancel: _closing.future,
     );
   }
 
@@ -597,6 +602,9 @@ final class RedisNodeClient extends RedisClient {
   @override
   Future<void> close() async {
     _closed = true;
+    if (!_closing.isCompleted) {
+      _closing.complete();
+    }
     for (final subscription in [..._subscriptions]) {
       await subscription.cancel();
     }

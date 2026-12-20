@@ -1,4 +1,4 @@
-<!-- source: redis.md sha256:37ffbbdb8349 -->
+<!-- source: redis.md sha256:23f26ccda90d -->
 # Redis
 
 Di satu server, Daravel tidak membutuhkan Redis: coordinator, di main
@@ -89,7 +89,7 @@ cache dari Daravel (`dartisan cache:clear`), bukan dari Laravel.
 | `REDIS_PREFIX` | `<app>-database-` | Ditaruh di depan setiap key, default Laravel 12 |
 | `REDIS_CACHE_LOCK_CONNECTION` | `default` | Tempat lock cache disimpan, seperti `lock_connection` dari Laravel |
 | `REDIS_TLS` | `false` | TLS tanpa `rediss://`; boot memberi peringatan bila host publik dijangkau tanpanya |
-| `REDIS_COMMAND_TIMEOUT`, `REDIS_CONNECT_TIMEOUT` | `1s`, `2s` | Perintah yang timeout menutup koneksinya, yang dibuka lagi pada perintah berikutnya |
+| `REDIS_COMMAND_TIMEOUT`, `REDIS_CONNECT_TIMEOUT` | `1s`, `2s` | Perintah yang timeout menutup koneksinya, yang dibuka lagi pada perintah berikutnya. Timeout koneksi juga mencakup handshake TLS, dan `close()` milik client mengakhiri koneksi yang masih dibuka |
 | `REDIS_MAX_IN_FLIGHT` | `1024` | Perintah yang menunggu balasan di satu koneksi; selebihnya langsung ditolak |
 | `REDIS_MODE` | `standalone` | `sentinel` atau `cluster`, bersama `REDIS_NODES` |
 | `REDIS_NODES` | `REDIS_HOST:REDIS_PORT` | `host:port,host:port`: para Sentinel, atau node cluster tempat memulai |
