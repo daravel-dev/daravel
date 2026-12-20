@@ -1135,6 +1135,23 @@ as an invalid column is. An update keeps the other keys and the JSON type of the
 value, also on a `NULL` column. A nested path needs its parent on PostgreSQL and
 MySQL, as in Laravel; SQLite creates it.
 
+## Binary columns
+
+Bind bytes as a `Uint8List`: it is a `BLOB` or `BYTEA` on every driver. On
+PostgreSQL that holds anywhere in a query, also where no column tells the server
+the type, as in `length(?)`. A `binary` column reads back as a `Uint8List`.
+
+```dart
+final id = Uint8List.fromList(uuidBytes);
+await DB.table('devices').insert({'public_id': id});
+await DB.table('devices').where('public_id', id).first();
+```
+
+Do not count on a plain `List<int>` being bytes. On PostgreSQL it is an array,
+as an `int[]` column or `= ANY(?)` needs. Bound to a `bytea` column, it is
+stored as the text `{1,2,200}`. Copy bytes from a list with `Uint8List.fromList`
+first.
+
 ## Tables without a sequence
 
 Older schemas often have no auto-increment, and Laravel code writes `MAX(id) + 1`.

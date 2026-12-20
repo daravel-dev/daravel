@@ -720,6 +720,11 @@ final class _PgExecutor implements QueryExecutor, UnpreparedExecutor {
         // `'infinity'`, quotes included, which PostgreSQL rejects; a typed
         // float8 goes out in binary, where Infinity and NaN are plain values.
         double() when !value.isFinite => pg.TypedValue(pg.Type.double, value),
+        // Only a Uint8List means bytes. Untyped, package:postgres sends it as
+        // `\x...` text, which is a bytea only where the server infers one
+        // from a column; typed, it goes out as a bytea everywhere. A plain
+        // List<int> stays an array, for int[] columns and `= ANY(?)`.
+        Uint8List() => pg.TypedValue(pg.Type.byteArray, value),
         _ => value,
       },
   ];

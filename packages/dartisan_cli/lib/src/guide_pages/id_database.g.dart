@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/database.md`.
 const String pageIdDatabase =
-    r"""<!-- source: database.md sha256:ec8faecade6c -->
+    r"""<!-- source: database.md sha256:cfe1e43131dc -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -1177,6 +1177,24 @@ Path hanya berisi key dan indeks biasa (`items[0]->id`); selain itu adalah error
 sama seperti kolom yang tidak valid. Update mempertahankan key lain dan tipe JSON
 nilainya, juga pada kolom `NULL`. Path bersarang butuh induknya di PostgreSQL dan
 MySQL, sama seperti Laravel; SQLite membuatnya.
+
+## Kolom biner
+
+Bind byte sebagai `Uint8List`: ia menjadi `BLOB` atau `BYTEA` di semua driver.
+Di PostgreSQL itu berlaku di mana pun dalam query, juga di tempat yang tidak
+punya kolom untuk memberi tahu server tipenya, seperti `length(?)`. Kolom
+`binary` terbaca kembali sebagai `Uint8List`.
+
+```dart
+final id = Uint8List.fromList(uuidBytes);
+await DB.table('devices').insert({'public_id': id});
+await DB.table('devices').where('public_id', id).first();
+```
+
+Jangan mengandalkan `List<int>` biasa sebagai byte. Di PostgreSQL ia menjadi
+array, sesuai kebutuhan kolom `int[]` atau `= ANY(?)`. Jika di-bind ke kolom
+`bytea`, yang tersimpan adalah teks `{1,2,200}`. Salin dulu byte dari list
+dengan `Uint8List.fromList`.
 
 ## Tabel tanpa sequence
 
