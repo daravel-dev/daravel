@@ -670,11 +670,14 @@ Laravel-owned one fills in the time, and a row Daravel inserts differs.
 SQLite and MySQL (from 8.0.13) take an expression default only in
 parentheses, so Daravel adds them on those two when the expression needs
 them. That gives `DEFAULT (unix_timestamp())` on MySQL and `DEFAULT
-(CAST(...))` on SQLite. A literal (`0`, `'draft'`, `NULL`), a bare word such
-as `CURRENT_TIMESTAMP` and an expression already in parentheses are written
-as given. So, on MySQL, are the current time with a precision and `ON
-UPDATE` (`CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6)`, `NOW()`).
-PostgreSQL and MariaDB get every expression as given. A SQLite table that
+(CAST(...))` on SQLite. A literal (`0`, `'draft'`, `NULL`) and an
+expression already in parentheses are written as given. So, on SQLite, is
+a bare word such as `CURRENT_DATE`, and a double-quoted string (`"abc"`)
+that an older schema reads back. On MySQL the bare words written as given
+are `NULL`, `TRUE`, `FALSE` and the current time, with a precision and `ON
+UPDATE` (`CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6)`, `NOW()`,
+`LOCALTIME`). `CURRENT_DATE` and `CURRENT_TIME` get parentheses there, as
+MySQL requires. PostgreSQL and MariaDB get every expression as given. A SQLite table that
 is rebuilt for a change keeps an expression default in parentheses too.
 `PRAGMA table_info` reports the default without them, and before this
 release the rebuilt table failed to create.

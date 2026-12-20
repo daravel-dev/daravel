@@ -21,7 +21,16 @@ void main() {
       ("X'00ff'", false, false),
       ('NULL', false, false),
       ('TRUE', false, false),
+      ('FALSE', false, false),
+      ('null', false, false),
       ('CURRENT_TIMESTAMP', false, false),
+      ('LOCALTIME', false, false),
+      ('LOCALTIMESTAMP', false, false),
+      ('CURRENT_DATE', false, true),
+      ('current_time', false, true),
+      ('"abc"', false, true),
+      ('""', false, true),
+      ('"a" || "b"', true, true),
       ('(1 + 2)', false, false),
       ("(strftime('%s', 'now'))", false, false),
       ("('(' || ')')", false, false),
@@ -87,6 +96,31 @@ void main() {
     await db.statement('INSERT INTO "users" DEFAULT VALUES');
     final last = (await db.table('users').orderBy('id').get()).last;
     expect(last['ts_created_at'], isA<int>());
+  });
+
+  test('SQLite: a rebuild keeps a double-quoted default of a legacy '
+      'schema as a literal', () async {
+    final db = sqliteInMemory();
+    addTearDown(db.closeAll);
+    final schema = SchemaBuilder(await db.executor());
+    await db.statement(
+      'CREATE TABLE "legacy" ("id" INTEGER PRIMARY KEY, '
+      '"status" VARCHAR(255) NOT NULL DEFAULT "abc")',
+    );
+    final column = (await schema.getColumns('legacy')).last;
+    expect(column.defaultValue, '"abc"', reason: 'as PRAGMA reports it');
+    // Adding a unique column rebuilds the table from PRAGMA's defaults.
+    await schema.table('legacy', (table) {
+      table.string('email').nullable().unique();
+    });
+    final sql =
+        (await db.select("SELECT sql FROM sqlite_master WHERE name = 'legacy'"))
+                .single['sql']!
+            as String;
+    expect(sql, contains('DEFAULT "abc"'));
+    expect(sql, isNot(contains('("abc")')));
+    await db.statement('INSERT INTO "legacy" DEFAULT VALUES');
+    expect((await db.table('legacy').first())!['status'], 'abc');
   });
 
   test('each grammar writes the default named for it, in parentheses where '
@@ -213,6 +247,7 @@ void expressionDefaultTests(DatabaseOpener open) {
       table.string('label').defaultRaw("lower('ABC')");
       table.integer('total').defaultRaw('(1 + 2)');
       table.string('status').defaultRaw("'draft'");
+      table.date('created_on').nullable().defaultRaw('CURRENT_DATE');
     });
     await db.table('expression_defaults').insert({'name': 'Ana'});
     final row = (await db.table('expression_defaults').first())!;
@@ -222,6 +257,7 @@ void expressionDefaultTests(DatabaseOpener open) {
     expect(row['label'], 'abc');
     expect(row['total'], 3);
     expect(row['status'], 'draft');
+    expect(row['created_on'], isNotNull);
     final columns = {
       for (final column in await schema.getColumns('expression_defaults'))
         column.name: column,

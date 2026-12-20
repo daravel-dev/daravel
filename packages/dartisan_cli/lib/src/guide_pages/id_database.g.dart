@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/database.md`.
 const String pageIdDatabase =
-    r"""<!-- source: database.md sha256:62a07c75339d -->
+    r"""<!-- source: database.md sha256:8ce1fb215542 -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -703,11 +703,14 @@ dimasukkan Daravel berbeda.
 SQLite dan MySQL (sejak 8.0.13) hanya menerima default berupa ekspresi di
 dalam tanda kurung, jadi Daravel menambahkannya di kedua database itu bila
 ekspresinya memerlukannya. Hasilnya `DEFAULT (unix_timestamp())` di MySQL dan
-`DEFAULT (CAST(...))` di SQLite. Literal (`0`, `'draft'`, `NULL`), kata
-tunggal seperti `CURRENT_TIMESTAMP`, dan ekspresi yang sudah di dalam tanda
-kurung ditulis apa adanya. Begitu pula di MySQL, waktu saat ini dengan
-presisi dan `ON UPDATE` (`CURRENT_TIMESTAMP(6) ON UPDATE
-CURRENT_TIMESTAMP(6)`, `NOW()`). PostgreSQL dan MariaDB menerima setiap
+`DEFAULT (CAST(...))` di SQLite. Literal (`0`, `'draft'`, `NULL`) dan
+ekspresi yang sudah di dalam tanda kurung ditulis apa adanya. Begitu pula,
+di SQLite, kata tunggal seperti `CURRENT_DATE` dan string berpetik ganda
+(`"abc"`) yang dibaca kembali dari skema lama. Di MySQL, kata tunggal yang
+ditulis apa adanya hanya `NULL`, `TRUE`, `FALSE`, dan waktu saat ini,
+dengan presisi dan `ON UPDATE` (`CURRENT_TIMESTAMP(6) ON UPDATE
+CURRENT_TIMESTAMP(6)`, `NOW()`, `LOCALTIME`). `CURRENT_DATE` dan
+`CURRENT_TIME` diberi tanda kurung di sana, sesuai syarat MySQL. PostgreSQL dan MariaDB menerima setiap
 ekspresi apa adanya. Tabel SQLite yang dibangun ulang untuk sebuah
 perubahan juga tetap menulis default berupa ekspresi di dalam tanda kurung.
 `PRAGMA table_info` melaporkan default itu tanpa tanda kurung, dan sebelum

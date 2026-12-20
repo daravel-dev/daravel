@@ -229,9 +229,10 @@ final class ColumnDefinition {
   /// SQLite and MySQL take an expression default only in parentheses: on
   /// them, an expression that needs them gets them (`DEFAULT
   /// (unix_timestamp())` on MySQL 8). A literal (`0`, `'draft'`, `NULL`),
-  /// a keyword such as `CURRENT_TIMESTAMP` (with `ON UPDATE ...` on MySQL)
+  /// the current time (`CURRENT_TIMESTAMP`, with `ON UPDATE ...` on MySQL)
   /// and an expression already in parentheses are written as given, as is
-  /// every expression on PostgreSQL and MariaDB.
+  /// every expression on PostgreSQL and MariaDB. MySQL takes
+  /// `CURRENT_DATE` and `CURRENT_TIME` only in parentheses, and gets them.
   ColumnDefinition defaultRaw(
     String expression, {
     String? sqlite,
@@ -1018,26 +1019,41 @@ abstract class SchemaGrammar {
   /// Whether [expression], a raw default, must be put in parentheses after
   /// `DEFAULT` on SQLite, or on MySQL with [mysql]: neither takes an
   /// expression there bare (MySQL from 8.0.13, which added expression
-  /// defaults). Not for a literal (a number, `'text'`, `X'00'`), a bare
-  /// word (`NULL`, `TRUE`, `CURRENT_TIMESTAMP`) or an expression already
-  /// in one pair of parentheses; on MySQL not for the current time either,
-  /// with a precision and `ON UPDATE` (`CURRENT_TIMESTAMP(6) ON UPDATE
-  /// CURRENT_TIMESTAMP(6)`, `NOW()`), which it takes bare. Everything else
-  /// would be refused as a syntax error, so the parentheses change no
-  /// default that worked.
+  /// defaults). Not for a literal (a number, `'text'`, `X'00'`) or an
+  /// expression already in one pair of parentheses. On SQLite not for a
+  /// bare word either (`NULL`, `TRUE`, `CURRENT_DATE`) nor a double-quoted
+  /// string (`"draft"`, which a legacy schema reads back from `PRAGMA
+  /// table_info`). On MySQL the only bare words are `NULL`, `TRUE`, `FALSE`
+  /// and the current time, with a precision and `ON UPDATE`
+  /// (`CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6)`, `NOW()`,
+  /// `LOCALTIME`, `LOCALTIMESTAMP`): `CURRENT_DATE` and `CURRENT_TIME` need
+  /// parentheses there. Everything else would be refused as a syntax
+  /// error, so the parentheses change no default that worked.
   static bool needsDefaultParentheses(String expression, {bool mysql = false}) {
     final text = expression.trim();
     if (text.isEmpty || _wrapped(text) || _literalDefault.hasMatch(text)) {
       return false;
     }
-    return !(mysql && _mysqlCurrentTime.hasMatch(text));
+    if (mysql) {
+      return !_mysqlBareWord.hasMatch(text) &&
+          !_mysqlCurrentTime.hasMatch(text);
+    }
+    return !_sqliteBareWord.hasMatch(text);
   }
 
   static final RegExp _literalDefault = RegExp(
     r'^(?:[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?'
     r"|'(?:[^']|'')*'"
-    r"|[xXbB]'[0-9A-Fa-f]*'"
-    r'|[A-Za-z_][A-Za-z0-9_]*)$',
+    r"|[xXbB]'[0-9A-Fa-f]*')$",
+  );
+
+  static final RegExp _sqliteBareWord = RegExp(
+    r'^(?:[A-Za-z_][A-Za-z0-9_]*|"[^"]*")$',
+  );
+
+  static final RegExp _mysqlBareWord = RegExp(
+    r'^(?:null|true|false)$',
+    caseSensitive: false,
   );
 
   static final RegExp _mysqlCurrentTime = RegExp(
