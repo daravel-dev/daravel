@@ -125,17 +125,21 @@ a link's target itself, or create the link on the server, as
 `storage:link` does for `public/storage`. Named pipes, sockets and
 devices are not copied either. Each path is checked again right before its
 copy, copied aside in the bundle first and moved into place only when the
-copy succeeded: a copy that fails (a full disk, or a file that turns into
-a symbolic link or disappears meanwhile) leaves no partial copy and fails
-the build. Empty directories are kept. Only symbolic links are guarded
-against: a hard link is the file itself and is copied.
+copy succeeded: a copy that fails (a full disk, or a file found turned
+into a symbolic link or gone when its turn comes) leaves no partial copy
+and fails the build. Empty directories are kept. `dart build` empties the
+output directory first, so a deleted asset does not linger. A project
+with a `public/` directory that is not included gets a reminder.
 
-The project tree is treated as untrusted while the build runs; the build
-output directory is trusted, since write access to it already allows
-replacing the executable. The checks on the bundle side (a bundle or a
-target directory that became a symbolic link) are best effort. `dart build` empties the
-output directory first, so a deleted asset does not linger. A project with
-a `public/` directory that is not included gets a reminder.
+The build output directory and the directories above it (`build/` in the
+project root included) are trusted: write access to them already allows
+replacing the executable, so the checks on the bundle side (a bundle or a
+target directory that became a symbolic link) are best effort. The rest
+of the project tree is checked before the compile, again before each
+include's copy, and entry by entry; a file swapped for a link between
+its check and its copy is not caught, as `dart:io` copies by path. Only
+symbolic links are guarded against: a hard link is the file itself and
+is copied.
 
 An application on PostgreSQL or MySQL does not need the SQLite library in
 its bundle:

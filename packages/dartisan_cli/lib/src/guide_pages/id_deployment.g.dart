@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/deployment.md`.
 const String pageIdDeployment =
-    r'''<!-- source: deployment.md sha256:0d6a273877c0 -->
+    r'''<!-- source: deployment.md sha256:d95a9ea95ec7 -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -137,19 +137,22 @@ dilakukan `storage:link` untuk `public/storage`. Named pipe, socket, dan
 device juga tidak disalin. Setiap path diperiksa lagi tepat sebelum
 disalin, lebih dulu disalin ke tempat sementara di dalam bundle, dan baru
 dipindahkan ke tempatnya kalau penyalinan berhasil: salinan yang gagal
-(disk penuh, atau file yang berubah menjadi symbolic link atau hilang di
-tengah jalan) tidak meninggalkan salinan setengah jadi dan menggagalkan
-build. Direktori kosong tetap ada. Hanya symbolic link yang dijaga: hard
-link adalah file itu sendiri dan ikut disalin.
+(disk penuh, atau file yang ternyata sudah menjadi symbolic link atau
+hilang saat gilirannya tiba) tidak meninggalkan salinan setengah jadi dan
+menggagalkan build. Direktori kosong tetap ada. `dart build` mengosongkan
+direktori output lebih dulu, jadi aset yang sudah dihapus tidak
+tertinggal. Proyek yang punya direktori `public/` tetapi tidak
+menyertakannya mendapat pengingat.
 
-Pohon proyek dianggap tidak tepercaya selama build berjalan; direktori
-output build dianggap tepercaya, karena akses tulis ke sana sudah cukup
-untuk mengganti executable. Pemeriksaan di sisi bundle (bundle atau
+Direktori output build dan direktori di atasnya (termasuk `build/` di root
+proyek) dianggap tepercaya: akses tulis ke sana sudah cukup untuk
+mengganti executable, jadi pemeriksaan di sisi bundle (bundle atau
 direktori target yang berubah menjadi symbolic link) bersifat upaya
-terbaik. `dart build` mengosongkan direktori
-output lebih dulu, jadi aset yang sudah dihapus tidak tertinggal. Proyek
-yang punya direktori `public/` tetapi tidak menyertakannya mendapat
-pengingat.
+terbaik. Bagian lain pohon proyek diperiksa sebelum kompilasi, sekali lagi
+sebelum setiap include disalin, dan entri demi entri; file yang ditukar
+dengan link di antara pemeriksaannya dan penyalinannya tidak tertangkap,
+karena `dart:io` menyalin berdasarkan path. Hanya symbolic link yang
+dijaga: hard link adalah file itu sendiri dan ikut disalin.
 
 Aplikasi di PostgreSQL atau MySQL tidak membutuhkan library SQLite di
 bundle-nya:

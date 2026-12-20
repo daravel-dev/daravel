@@ -668,19 +668,20 @@ void main() {
       expect('$entries', endsWith(' and 2 more'));
     });
 
-    test('a bundle that is a symbolic link is refused', () {
+    test('a bundle that is a symbolic link is refused, once', () {
       write('public/index.html', '<p>');
+      write('data/rows.csv', 'a,b');
+      write('notes.txt', 'notes');
       File(p.join(outside.path, 'public', 'keep.txt'))
         ..createSync(recursive: true)
         ..writeAsStringSync('theirs');
       Directory(p.dirname(bundle)).createSync(recursive: true);
       Link(bundle).createSync(outside.path);
 
-      final result = copy(['public']);
-      expect(
-        result.errors.single,
-        '--include public: the bundle $bundle is a symbolic link.',
-      );
+      final result = copy(['public', 'data', 'notes.txt']);
+      expect(result.errors, [
+        '--include: the bundle $bundle is a symbolic link; nothing is copied.',
+      ]);
       expect(
         File(p.join(outside.path, 'public', 'keep.txt')).readAsStringSync(),
         'theirs',

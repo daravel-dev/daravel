@@ -1,13 +1,17 @@
 /// `dartisan build --include`: the checks on the paths and the copy into
 /// the bundle. Not exported by `package:dartisan_cli`.
 ///
-/// The trust boundary is the project tree. It is treated as untrusted
-/// while the build runs: every include is checked before the compile and
-/// again right before its copy, and each entry when its turn comes. The
-/// build output directory is trusted: whoever can write to it during the
-/// build can already replace the compiled executable. The checks on the
-/// bundle side (a linked bundle, a linked parent of a target) are best
-/// effort, not a defence against such a writer.
+/// Trusted: the build output directory and the directories above it
+/// (`build/` in the project root included). Whoever can write to them
+/// during the build can already replace the compiled executable, so the
+/// checks on the bundle side (a linked bundle, a linked parent of a
+/// target) are best effort, not a defence against such a writer.
+///
+/// The rest of the project tree is checked: every include before the
+/// compile and again right before its copy, and each entry of a directory
+/// when its turn comes. A swap between an entry's check and its copy is
+/// not caught: `dart:io` copies by path and cannot open a file without
+/// following a link.
 library;
 
 import 'dart:io';
@@ -206,11 +210,6 @@ _Project _project(String root) => (
     return refuse('holds or lies in the build output (${outputs.join(', ')}).');
   }
   if (bundle != null) {
-    // `dart build cli` replaces a linked bundle with a directory, and fails
-    // on a linked output directory: a link here was made after the build.
-    if (FileSystemEntity.isLinkSync(bundle)) {
-      return refuse('the bundle $bundle is a symbolic link.');
-    }
     final target = p.join(bundle, relative);
     final realParent = _realPath(p.dirname(target));
     if (!p.isWithin(bundle, target) ||
@@ -237,9 +236,10 @@ _Project _project(String root) => (
 /// symbolic link on the way is followed, and refused when it leads outside
 /// the project, to its `bin/`, `lib/` or a `.env` file. A path that is not
 /// a regular file or a directory (a named pipe) is refused. With [bundle]
-/// (the copy, after the build) a path whose top-level name the OS opens as
-/// the bundle's own `bin/` or `lib/`, whose parent resolves into them or
-/// out of the bundle, is refused too.
+/// (the copy, after the build) a bundle that is a symbolic link is refused
+/// once, for all of [includes], and so is a path whose top-level name the
+/// OS opens as the bundle's own `bin/` or `lib/`, or whose parent resolves
+/// into them or out of the bundle.
 List<String> bundleIncludeErrors(
   String root,
   List<String> includes, {
@@ -247,6 +247,13 @@ List<String> bundleIncludeErrors(
   String? bundle,
   SameEntity same = sameEntity,
 }) {
+  // `dart build cli` replaces a linked bundle with a directory and fails
+  // on a linked output directory: a link here was made after the build.
+  if (bundle != null && FileSystemEntity.isLinkSync(bundle)) {
+    return [
+      '--include: the bundle $bundle is a symbolic link; nothing is copied.',
+    ];
+  }
   final project = _project(root);
   return [
     for (final include in includes)
@@ -451,8 +458,7 @@ String _describe(FileSystemException error) =>
 /// since the listing, or gone, throws (the include fails). Only regular
 /// files and directories are copied. A swap between that check and the
 /// copy of the entry itself is not caught: `dart:io` copies by path and
-/// cannot open a file without following a link (the project is the user's
-/// own tree).
+/// cannot open a file without following a link.
 ({int files, Map<IncludeSkip, SkippedEntries> skipped}) _copyInto(
   String source,
   String destination,
