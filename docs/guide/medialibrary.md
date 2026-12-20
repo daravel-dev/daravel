@@ -580,30 +580,39 @@ Within the pixel limit a long side still costs time, since decoding and
 writing go row by row: a PNG of 1 x 40 000 000 pixels took about 20
 seconds. So an image with a side longer than 65 535 pixels (the most a
 JPEG or a GIF can hold) is not converted, whether the file declares it or
-a conversion would make it (`ImageTooLargeException`, before it is
-decoded or made). A progressive JPEG goes over its frame once for each
-scan, so a small file of many scans takes long to decode: a JPEG with more
-scans than its size allows, at most 16 times `MEDIA_MAX_IMAGE_PIXELS`
-pixels scanned, is refused before it is decoded. Each scan counts the
-8 x 8 blocks of the components its header names, each padded to whole
-MCUs as the decoder lays them out, and at least the blocks of the image:
-16 scans of a grey 40 MP image, 64 of a 10 MP one; a scan of all three
-components of a 4:2:0 photo counts one and a half times its pixels. The scans are counted from the
-first one on; what the segments before it carry (an EXIF thumbnail, a
-comment) is passed over. The progressive JPEGs of cameras and encoders
-have 5 to 12 scans. A JPEG-compressed TIFF holds a JPEG stream in each of
-its tiles or strips, which `package:image` decodes with up to 100 scans
-each: their scans are counted the same way, each on its own frame (of at
-most the tile's pixels, which the decoder holds it to), and share that one
-budget for the whole file. Each tile's frame counts as three scans more,
-since decoding lays out, transforms and writes all of its blocks once, and
-the frames of tiles add up where a JPEG file has one: 13 scans of
-tile-sized grey frames fit, where a JPEG file takes 16. A tile that lies outside the bytes given, and
-tiles whose bytes come to more than the file holds (tiles that share their
-bytes), are refused before they are counted. `convertImage` and
-`convertImageSync` given a view of part of a larger buffer decode a copy
-of it, since `package:image` reads some strips (deflate, JPEG) from the
-buffer behind the bytes it is given.
+a conversion would make it (`ImageTooLargeException`, before it is decoded
+or made). A progressive JPEG goes over its frame once for each scan, so a
+small file of many scans takes long to decode: a JPEG with more scans than
+its size allows, at most 16 times `MEDIA_MAX_IMAGE_PIXELS` pixels scanned,
+is refused before it is decoded. Each scan counts the 8 x 8 blocks of the
+components its header names, as many times as it names each, padded to
+whole MCUs as the decoder lays them out, and at least the blocks of the
+image: 16 scans of a grey 40 MP image, 64 of a 10 MP one. A scan of all
+three components of a 4:2:0 photo counts one and a half times its pixels,
+so a 40 MP one in libjpeg's 10 progressive scans fits; a CMYK progressive
+JPEG in libjpeg's 18 scans goes over its pixels 24 times, and fits up to
+about 26.7 MP. With a restart interval, the decoder goes over every MCU of
+an interval whatever the size of the frame, so each scan counts its MCUs
+rounded up to whole intervals; a real file overhangs by less than one. A
+baseline JPEG that the decoder decodes twice (a second scan after a first
+of every component) counts its first scan once more and its frame as three
+scans. The segments are read as the decoder reads them, so what they carry
+(an EXIF thumbnail, a comment) is passed over, up to the end of image:
+what follows it (the video of a motion photo, a second image) is not
+counted. The progressive JPEGs of cameras and encoders have 5 to 12 scans.
+A JPEG-compressed TIFF holds a JPEG stream in each of its tiles or strips,
+which `package:image` decodes with up to 100 scans each: their scans are
+counted the same way, each on its own frame (of at most the tile's pixels,
+which the decoder holds it to), and share that one budget for the whole
+file. Each tile's frame counts as three scans more, since decoding lays
+out, transforms and writes all of its blocks once, and the frames of tiles
+add up where a JPEG file has one: 13 scans of tile-sized grey progressive
+frames fit, where a JPEG file takes 16. A tile that lies outside the bytes
+given, and tiles whose bytes come to more than the file holds (tiles that
+share their bytes), are refused before they are counted. `convertImage`
+and `convertImageSync` given a view of part of a larger buffer decode a
+copy of it, since `package:image` reads some strips (deflate, JPEG) from
+the buffer behind the bytes it is given.
 
 Conversions keep the metadata `package:image` writes: a JPEG conversion
 the original's EXIF, its GPS position among it, and ICC profile, a TIFF

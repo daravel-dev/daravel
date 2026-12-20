@@ -661,32 +661,36 @@ void _checkJpeg(Uint8List bytes) {
 /// many scans takes a long time to decode; the pixel limit does not bound
 /// it.
 ///
-/// - The segments before the first scan are walked by their markers and
-///   lengths ([jpegSegments]), so what APPn and COM carry (an EXIF
-///   thumbnail included) is passed over. From the first `FF DA` (start of
-///   scan) on, every `FF DA` in the bytes counts: an upper bound on the
-///   scans in the file.
-/// - Anything before the first scan that is not a plain segment of a
-///   baseline, extended or progressive JPEG (an unknown marker, another
-///   frame type, a length below 2, no start of image) makes every `FF DA`
-///   of the whole file count, from its first byte: counting more can only
-///   refuse.
-/// - Each scan counts the pixels of the 8 x 8 blocks it goes over
-///   ([jpegScanBound]): those of the components its header names, each
-///   padded to whole MCUs as `package:image` lays them out, and at least
-///   the blocks of [width] x [height] (read from the file's header). The
-///   frame is the one header the walk reads, or, with more frame header
-///   candidates (each `FF Cn`, [isJpegFrame], of at least 1 x 1 and at
-///   most [maxPixels] pixels, the limit decoding is held to), all the
-///   components of the largest of them for every scan: a candidate in
-///   other data (camera maker notes hold some) only tightens the budget.
+/// - The segments are walked by their markers and lengths as the decoder
+///   reads them ([jpegScanBound], [jpegSegments]), from the start of image
+///   to the end of image, so what APPn and COM carry (an EXIF thumbnail
+///   included) is passed over, and what follows the end of image (the
+///   video of a motion photo, a second image) is not read.
+/// - Anything the walk does not follow (an unknown marker, another frame
+///   type, a second frame header, a length below 2, no start of image)
+///   makes every `FF DA` of the whole file count, from its first byte to
+///   its last, on its frame header candidates (the largest of them, when
+///   there are more): counting more can only refuse.
+/// - Each scan counts the pixels of the 8 x 8 blocks it goes over: those
+///   of the components its header names, as many times as it names each,
+///   padded to whole MCUs as `package:image` lays them out, rounded up to
+///   whole restart intervals (the decoder goes over every MCU of an
+///   interval, whatever the size of the frame), and at least the blocks of
+///   [width] x [height] (read from the file's header).
+/// - A baseline JPEG the decoder decodes again (a second scan after a
+///   first of every component) counts its first scan once more, and its
+///   frame as [framePassScans] scans.
 /// - At most `16 x maxPixels` scanned pixels: 16 scans of a grey 40 MP
-///   frame, 64 of a 10 MP one. Measured, the worst file at the limit took
-///   about 3.4 s whatever its size; real progressive JPEGs (5 to 12 `FF DA`)
-///   stayed under a third of it.
+///   frame, 64 of a 10 MP one. Measured (indicative only, on a shared
+///   machine), the costliest files at the limit, 16 AC refinement scans of
+///   a grey 40 MP frame, took about 2.4 to 3.4 s; a frame of 8 x 8 with a
+///   restart interval of 65 535, a baseline 40 MP frame decoded again, or
+///   scans naming a component four times took less. Real progressive JPEGs
+///   (5 to 12 `FF DA`) stayed under a third of it.
 void _checkJpegScans(Uint8List bytes, int width, int height, int maxPixels) {
   final counted = jpegScanBound(bytes, width, height, maxPixels);
-  if (counted.cost > maxPixels * 16.0) {
+  final again = (counted.decodes - 1) * framePassScans * counted.frame;
+  if (counted.cost + again > maxPixels * 16.0) {
     throw ImageTooLargeException(
       'The JPEG holds up to ${counted.scans} scans of ${counted.width} x '
       '${counted.height} pixels, more than its size allows; it was not '
@@ -697,11 +701,11 @@ void _checkJpegScans(Uint8List bytes, int width, int height, int maxPixels) {
 
 /// What decoding a JPEG frame does once with all of its blocks (laying
 /// them out, the inverse transform, writing the pixels) counts as this
-/// many scans of it against the budget of a JPEG-compressed TIFF's tiles.
-/// Measured with `package:image` 4.13.1: about 0.8 us a block, against
-/// about 0.34 us a block for the costliest scans (16 scans of a 40 MP
-/// JPEG at the limit in about 3.4 s).
-const int tileFramePassScans = 3;
+/// many scans of it against the budget of a JPEG-compressed TIFF's tiles,
+/// and of a JPEG decoded again. Measured with `package:image` 4.13.1:
+/// about 0.8 us a block, against about 0.34 us a block for the costliest
+/// scans (16 scans of a 40 MP JPEG at the limit in about 3.4 s).
+const int framePassScans = 3;
 
 /// For a TIFF whose pages are JPEG-compressed (`Compression` 7, or 6 for
 /// old-style JPEG), the scans of every tile or strip, each a JPEG stream
@@ -711,8 +715,9 @@ const int tileFramePassScans = 3;
 /// as [jpegScanBound] counts a JPEG file, on its own frame: at least the
 /// tile's size, and the frame headers of at most the tile's pixels, the
 /// limit its decoder holds a frame to. Each stream's frame counts
-/// [tileFramePassScans] scans more: decoding lays out, transforms and
-/// writes all of its blocks once, whatever its scans. A JPEG file has one
+/// [framePassScans] scans more: decoding lays out, transforms and
+/// writes all of its blocks once, whatever its scans (twice for a stream
+/// decoded again, `JpegScans.decodes`). A JPEG file has one
 /// frame, held to `maxPixels`; the frames of tiles add up, and a tile's
 /// frame may have more blocks than the tile (8 times for a grey 1 x 65 535
 /// in a tile of 256 x 256).
@@ -769,7 +774,8 @@ void _checkTiffJpegScans(
         page.tileHeight,
         page.tileWidth * page.tileHeight,
       );
-      scanned += counted.cost + tileFramePassScans * counted.frame;
+      scanned +=
+          counted.cost + counted.decodes * framePassScans * counted.frame;
       if (scanned > budget) {
         throw ImageTooLargeException(
           'The JPEG tiles of the TIFF hold more scans than its size allows '

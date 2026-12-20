@@ -437,29 +437,303 @@ void main() {
       );
     });
 
+    test('a frame header in a comment after the first scan is passed over '
+        'as decoding passes it; counted blindly, every scan counts all of '
+        'the largest', () {
+      // 64 x 48 in a frame of its own allows 21 scans at a limit of 4 096
+      // pixels (65 536 scanned). A header of 64 x 64 in a comment past the
+      // first scan is passed over with the comment.
+      final header = _frameHeader(64, 64);
+      final comment = [0xFF, 0xFE, ..._be16(2 + header.length), ...header];
+      final scansRefused = isA<ImageTooLargeException>().having(
+        (e) => e.message,
+        'message',
+        contains('scans'),
+      );
+      Object? scans(int count, {List<int> beforeScans = const []}) => convert(
+        _scansOnly(
+          64,
+          48,
+          count,
+          afterFirstScan: comment,
+          beforeScans: beforeScans,
+        ),
+        {},
+        maxPixels: 64 * 64,
+      );
+      expect(scans(21), isNot(scansRefused));
+      expect(scans(22), scansRefused);
+      // A marker the walk does not follow (DNL) before the first scan: every
+      // `FF Cn` of the file counts, and every scan all of the largest, 64 x
+      // 64: 16.
+      const dnl = [0xFF, 0xDC, 0x00, 0x04, 0x00, 0x30];
+      expect(scans(16, beforeScans: dnl), isNot(scansRefused));
+      expect(scans(17, beforeScans: dnl), scansRefused);
+    });
+
+    test('a restart interval makes every scan go over whole intervals of '
+        'MCUs, whatever the size of the frame', () {
+      // 8 x 8 with three components sampled 4 x 4: one MCU of 48 blocks.
+      // The decoder goes over 65 535 MCUs a scan with a restart interval of
+      // 65 535 (blocks past the frame are passed over without error).
+      const sampled = [(1, 0x44), (2, 0x44), (3, 0x44)];
+      Uint8List tiny(int scans, int? interval) => _scansOnly(
+        8,
+        8,
+        scans,
+        components: sampled,
+        selectors: const [1, 2, 3],
+        restartInterval: interval,
+      );
+      expect(convert(tiny(100, null), {}), isNot(refused));
+      expect(convert(tiny(100, 65535), {}), refused);
+      expect(convert(tiny(100, 65535), {}, maxPixels: 1000000), refused);
+      // Counted blindly (a DNL the walk does not follow), with the largest
+      // interval any `FF DD` defines.
+      final blind = _scansOnly(
+        8,
+        8,
+        4,
+        components: sampled,
+        selectors: const [1, 2, 3],
+        restartInterval: 65535,
+        beforeScans: const [0xFF, 0xDC, 0x00, 0x04, 0x00, 0x08],
+      );
+      expect(jpegScanBound(blind, 8, 8, 40000000).cost, 4 * 65535 * 3072);
+      expect(convert(blind, {}), refused);
+      // At the default limit: 65 535 x 48 blocks a scan allow 3.
+      expect(jpegScanBound(tiny(1, 65535), 8, 8, 40000000).cost, 65535 * 3072);
+      expect(convert(tiny(3, 65535), {}), isNot(refused));
+      expect(convert(tiny(4, 65535), {}), refused);
+      // A scan of one component goes over its blocks in intervals.
+      expect(
+        jpegScanBound(
+          _scansOnly(64, 48, 1, restartInterval: 100),
+          64,
+          48,
+          40000000,
+        ).cost,
+        100 * 64,
+      );
+      // Real files overhang by less than an interval: a 4:2:0 photo with an
+      // interval of one row of MCUs (250) counts the same as without one,
+      // and with an interval of 251 within a hundredth.
+      const photo = [(1, 0x22), (2, 0x11), (3, 0x11)];
+      for (final selectors in [
+        const [1, 2, 3],
+        const [1],
+        const [2],
+      ]) {
+        double cost(int? interval) => jpegScanBound(
+          _scansOnly(
+            4000,
+            3000,
+            10,
+            components: photo,
+            selectors: selectors,
+            restartInterval: interval,
+          ),
+          4000,
+          3000,
+          40000000,
+        ).cost;
+        expect(cost(250), cost(null), reason: '$selectors');
+        expect(cost(251) / cost(null), lessThan(1.01), reason: '$selectors');
+      }
+    });
+
+    test('a restart interval in the tiles of a TIFF counts the same', () {
+      final scansRefused = isA<ImageTooLargeException>().having(
+        (e) => e.message,
+        'message',
+        contains('scans'),
+      );
+      // 100 tiles of 64 x 64 in 13 scans each are the budget of a 640 x 640
+      // page; with an interval of 65 535 each scan goes over 65 535 blocks.
+      Uint8List tiff(int? interval, {List<int> selectors = const [1]}) =>
+          _jpegTiff(
+            640,
+            640,
+            [
+              _scansOnly(
+                64,
+                64,
+                13,
+                selectors: selectors,
+                restartInterval: interval,
+              ),
+            ],
+            tileWidth: 64,
+            tileHeight: 64,
+          );
+      expect(
+        convert(tiff(null), {}, maxPixels: 640 * 640),
+        isNot(scansRefused),
+      );
+      expect(convert(tiff(65535), {}, maxPixels: 640 * 640), scansRefused);
+      expect(convert(tiff(65535), {}), scansRefused);
+      expect(convert(tiff(65535, selectors: const [1, 1]), {}), scansRefused);
+    });
+
+    test('a component named more than once in a scan counts each time', () {
+      // 64 x 48 grey at a limit of its pixels allows 16 scans of it; a scan
+      // naming it four times goes over it four times: 4.
+      Object? scans(int count, {List<int> beforeScans = const []}) => convert(
+        _scansOnly(
+          64,
+          48,
+          count,
+          selectors: const [1, 1, 1, 1],
+          beforeScans: beforeScans,
+        ),
+        {},
+        maxPixels: 64 * 48,
+      );
+      expect(scans(4), isNot(refused));
+      expect(scans(5), refused);
+      // Counted blindly (a DNL the walk does not follow) on two frame
+      // header candidates, each scan its largest component as many times
+      // as it is named.
+      final header = _frameHeader(64, 48);
+      final blindly = [
+        0xFF, 0xFE, ..._be16(2 + header.length), ...header, //
+        0xFF, 0xDC, 0x00, 0x04, 0x00, 0x30,
+      ];
+      expect(scans(4, beforeScans: blindly), isNot(refused));
+      expect(scans(5, beforeScans: blindly), refused);
+    });
+
     test(
-      'with a second frame header, every scan counts all of the largest',
+      'a frame header that lists a component more than once: as the '
+      "decoder's map keeps it, or four full components past four entries",
       () {
-        // 64 x 48 in a frame of its own allows 21 scans at a limit of 4 096
-        // pixels (65 536 scanned); with a header of 64 x 64 in a comment
-        // past the first scan (which the decoder skips) every scan counts
-        // 4 096: 16.
-        final header = _frameHeader(64, 64);
-        final comment = [0xFF, 0xFE, ..._be16(2 + header.length), ...header];
-        Object? scans(int count) => convert(
-          _scansOnly(64, 48, count, afterFirstScan: comment),
+        Object? scans(
+          int count,
+          int side,
+          List<(int, int)> components,
+          List<int> ids,
+        ) => convert(
+          _scansOnly(side, side, count, components: components, selectors: ids),
           {},
-          maxPixels: 64 * 64,
+          maxPixels: side * side,
         );
-        final scansRefused = isA<ImageTooLargeException>().having(
-          (e) => e.message,
-          'message',
-          contains('scans'),
-        );
-        expect(scans(16), isNot(scansRefused));
-        expect(scans(17), scansRefused);
+        // Id 1 sampled 1 x 1, then 4 x 4: the decoder keeps the last, so its
+        // blocks are those of 4 x 4 in MCUs of 32 x 32. 40 x 40 pads to
+        // 64 x 64, 4 096 pixels a scan where the frame has 1 600: 6 scans.
+        const resampled = [(1, 0x11), (1, 0x44)];
+        expect(scans(6, 40, resampled, const [1]), isNot(refused));
+        expect(scans(7, 40, resampled, const [1]), refused);
+        // Ids 1, 2, 3, 1, 2, 3: six entries, past the four a frame holds,
+        // count as four components of the most blocks any sampling lays out
+        // (96 x 96 pads to none): a scan goes over four times the frame, 4
+        // scans.
+        const twice = [
+          (1, 0x11), (2, 0x11), (3, 0x11), (1, 0x11), (2, 0x11), (3, 0x11), //
+        ];
+        expect(scans(4, 96, twice, const [1, 2, 3]), isNot(refused));
+        expect(scans(5, 96, twice, const [1, 2, 3]), refused);
       },
     );
+
+    test('a baseline JPEG decoded again counts its first scan and its frame '
+        'once more', () {
+      // A baseline scan of every component is decoded a band at a time; a
+      // second scan makes the decoder start over (as does EXIF or Adobe
+      // data after the first scan): 12 scans, the first again and the frame
+      // as three are the budget.
+      Uint8List baseline(int scans, {List<int> afterFirstScan = const []}) =>
+          _scansOnly(
+            64,
+            48,
+            scans,
+            frameMarker: 0xC0,
+            afterFirstScan: afterFirstScan,
+          );
+      expect(jpegScanBound(baseline(1), 64, 48, 40000000).decodes, 1);
+      expect(jpegScanBound(baseline(2), 64, 48, 40000000).decodes, 2);
+      expect(jpegScanBound(baseline(2), 64, 48, 40000000).cost, 3 * 3072);
+      const app1 = [0xFF, 0xE1, 0x00, 0x02];
+      expect(
+        jpegScanBound(
+          baseline(1, afterFirstScan: app1),
+          64,
+          48,
+          40000000,
+        ).decodes,
+        2,
+      );
+      // Progressive, or a first scan of one of three components, is decoded
+      // once.
+      expect(jpegScanBound(_scansOnly(64, 48, 2), 64, 48, 40000000).decodes, 1);
+      expect(
+        jpegScanBound(
+          _scansOnly(
+            64,
+            48,
+            2,
+            frameMarker: 0xC0,
+            components: const [(1, 0x11), (2, 0x11), (3, 0x11)],
+          ),
+          64,
+          48,
+          40000000,
+        ).decodes,
+        1,
+      );
+      expect(convert(baseline(12), {}, maxPixels: 64 * 48), isNot(refused));
+      expect(convert(baseline(13), {}, maxPixels: 64 * 48), refused);
+      // Counted blindly (a DNL the walk does not follow), a baseline frame
+      // header candidate counts the costliest scan once more.
+      final blind = _scansOnly(
+        64,
+        48,
+        2,
+        frameMarker: 0xC0,
+        beforeScans: const [0xFF, 0xDC, 0x00, 0x04, 0x00, 0x30],
+      );
+      expect(jpegScanBound(blind, 64, 48, 40000000).decodes, 2);
+      expect(jpegScanBound(blind, 64, 48, 40000000).cost, 3 * 3072);
+      // A tile decoded again counts its frame twice: 9 scans, the first
+      // again and the frame as six are the budget of a one-tile page.
+      Object? tile(int scans) =>
+          convert(_jpegTiff(64, 48, [baseline(scans)]), {}, maxPixels: 64 * 48);
+      final scansRefused = isA<ImageTooLargeException>().having(
+        (e) => e.message,
+        'message',
+        contains('scans'),
+      );
+      expect(tile(9), isNot(scansRefused));
+      expect(tile(10), scansRefused);
+    });
+
+    test('the walk ends at the end of image: what follows it (the video of '
+        'a motion photo, a second image) is not counted', () {
+      final photo = img.encodeJpg(img.Image(width: 4000, height: 3000));
+      final alone = jpegScanBound(photo, 4000, 3000, 40000000);
+      for (var megabytes = 1; megabytes <= 4; megabytes++) {
+        final random = Random(megabytes);
+        final bytes = Uint8List.fromList([
+          ...photo,
+          for (var i = 0; i < megabytes << 20; i++) random.nextInt(256),
+        ]);
+        final counted = jpegScanBound(bytes, 4000, 3000, 40000000);
+        expect(counted.scans, alone.scans, reason: '$megabytes MB');
+        expect(counted.cost, alone.cost, reason: '$megabytes MB');
+        expect(
+          convert(bytes, {
+            'width': [32],
+          }),
+          converted,
+          reason: '$megabytes MB',
+        );
+      }
+      // A second JPEG of 100 scans of 8 000 x 5 000 after the first.
+      final second = Uint8List.fromList([
+        ..._scansOnly(8000, 5000, 1),
+        ..._scansOnly(8000, 5000, 100),
+      ]);
+      expect(jpegScanBound(second, 8000, 5000, 40000000).scans, 1);
+    });
 
     test('subsampled components count their blocks rounded to the MCU', () {
       // 64 x 48 with Y sampled 4 x 4: an MCU of 32 x 32, Y padded to
@@ -645,7 +919,10 @@ int _indexOf(List<int> bytes, List<int> part) {
 /// count is checked before anything is decoded. [afterStart] (bytes) goes
 /// right after the start of image, [segment] (a marker and its content)
 /// after the frame header, [beforeScans] (bytes) right before the first
-/// scan, [afterFirstScan] (bytes) right after it.
+/// scan, [afterFirstScan] (bytes) right after it. The frame header is
+/// [frameMarker] (progressive by default) with [components] (id and
+/// sampling), each scan names [selectors], and a [restartInterval] is
+/// defined (`FF DD`) after the frame header.
 Uint8List _scansOnly(
   int width,
   int height,
@@ -656,13 +933,18 @@ Uint8List _scansOnly(
   List<int> afterFirstScan = const [],
   List<(int, int)> components = const [(1, 0x11)],
   List<int> selectors = const [1],
+  int? restartInterval,
+  int frameMarker = 0xC2,
 }) => Uint8List.fromList([
   0xFF, 0xD8, //
   ...afterStart,
   0xFF, 0xDB, ..._be16(67), 0, ...List.filled(64, 1),
-  0xFF, 0xC2, ..._be16(8 + 3 * components.length), 8, //
+  0xFF, frameMarker, ..._be16(8 + 3 * components.length), 8, //
   ..._be16(height), ..._be16(width), components.length,
   for (final (id, sampling) in components) ...[id, sampling, 0],
+  if (restartInterval != null) ...[
+    0xFF, 0xDD, 0x00, 0x04, ..._be16(restartInterval), //
+  ],
   if (segment case (final marker, final content)) ...[
     0xFF,
     marker,

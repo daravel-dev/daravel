@@ -88,181 +88,364 @@ bool isJpegFrame(int marker) =>
     marker != 0xCC;
 
 /// What [jpegScanBound] counts in a JPEG: its [scans], what decoding them
-/// goes over ([cost], in pixels of whole 8 x 8 blocks), and the largest
-/// frame it counted them on ([width] x [height], for messages, and [frame],
-/// the pixels of the blocks of all its components).
+/// goes over ([cost], in pixels of whole 8 x 8 blocks), the largest frame
+/// it counted them on ([width] x [height], for messages, and [frame], the
+/// pixels of the blocks of all its components), and how many times the
+/// decoder decodes the stream ([decodes]: 2 when it starts over).
 typedef JpegScans = ({
   int scans,
   double cost,
   int width,
   int height,
   double frame,
+  int decodes,
 });
 
 /// The scans the conversion counts in [bytes] before decoding them, and
-/// what decoding them goes over, as `package:image` lays out the blocks of
-/// a frame (`JpegFrame.prepare`): each component padded to whole MCUs of
-/// 8 x the largest sampling factors, its blocks those of its own sampling.
+/// what decoding them goes over, as `package:image` 4.13.1 reads a JPEG
+/// (`JpegData`) and lays out the blocks of its frame (`JpegFrame.prepare`):
+/// each component padded to whole MCUs of 8 x the largest sampling
+/// factors, its blocks those of its own sampling.
 ///
-/// The frame is [width] x [height] (read from the header, or a TIFF tile's
-/// size: the least the decoder may go over), and every frame header the
-/// walk reads or the counting passes whose size is at least 1 x 1 and at
-/// most [maxPixels] pixels, the limit its decoder holds a frame to: one
-/// past it is refused when it is read, and is no frame of this stream.
+/// The segments are walked as the decoder reads them, from the start of
+/// image to the end of image (`FF D9`), where the walk ends: what follows
+/// it (the video of a motion photo, a second image) is not read. Each scan
+/// goes over the blocks of the components its header names, each as many
+/// times as it is named, and at least the blocks of [width] x [height]
+/// (read from the header, or a TIFF tile's size: the least the decoder may
+/// go over). With a restart interval in force (`FF DD`, the last before
+/// the scan), the decoder goes over whole intervals of MCUs (of blocks, in
+/// a scan of one component) whatever the size of the frame, so a scan
+/// counts its MCUs rounded up to the interval. A frame header lists its
+/// components as the decoder's map keeps them: the last entry of an id
+/// counts. One listing more than four entries (an id listed more than
+/// once) counts as four components of the most blocks any sampling would
+/// lay out, rather than read up to 255 of them. A scan whose header names
+/// a component the frame does not have, or cannot be read, counts all of
+/// the frame's components, or as many times its largest one as it names
+/// (four when unreadable), whichever is more.
 ///
-/// A scan goes over the blocks of the components its header names, at
-/// least the blocks of [width] x [height]. With more than one frame header
-/// counted (a second frame, or bytes that look like one), or a scan whose
-/// header names a component the frame does not have, every scan counts
-/// all the components of the largest frame.
+/// A baseline JPEG whose first scan names every component is decoded a
+/// band at a time; a second scan, or EXIF or Adobe data (APP1, APP14)
+/// after it, makes the decoder decode the whole stream again: its first
+/// scan counts once more, and [decodes] is 2.
+///
+/// Anything the walk does not follow (no start of image, a length below 2,
+/// a marker other than those of a baseline, extended or progressive JPEG,
+/// a second frame header, a frame header the decoder refuses, a scan
+/// before the frame) makes every `FF DA` of the whole file count, from its
+/// first byte to its last, on every frame header candidate (`FF Cn`,
+/// [isJpegFrame]) of at least 1 x 1 and at most [maxPixels] pixels (the
+/// limit its decoder holds a frame to; one past it is refused when it is
+/// read, and is no frame of this stream), with the largest restart
+/// interval any `FF DD` defines: on the one candidate as above, or with
+/// more than one on the largest of them, each scan all of its components
+/// or as many times its largest component as it names. Counting more can
+/// only refuse.
+///
+/// The walk keeps running values only, whatever the number of markers.
 JpegScans jpegScanBound(Uint8List bytes, int width, int height, int maxPixels) {
-  final n = bytes.length;
-  final least = _Frame(width, height, null);
-  final frames = <_Frame>[];
-  // The components a scan names (null for one whose header cannot be read).
-  final scans = <List<int>?>[];
+  final least = _Frame.grey(width, height);
+  return _walk(bytes, least, maxPixels) ?? _countAll(bytes, least, maxPixels);
+}
 
-  void frameAt(int ff) {
-    if (ff + 8 >= n) {
-      return;
+/// The scans of [bytes] walked as the decoder reads them; null for
+/// anything the walk does not follow.
+JpegScans? _walk(Uint8List bytes, _Frame least, int maxPixels) {
+  final n = bytes.length;
+  final start = jpegMarker(bytes, 0);
+  if (start == null || start.marker != 0xD8) {
+    return null;
+  }
+  _Frame? frame;
+  var baseline = false;
+  var interval = 0;
+  var scans = 0;
+  var cost = 0.0;
+  // The first scan's cost, whether it is decoded a band at a time, and
+  // whether the decoder then starts over.
+  var first = 0.0;
+  var banded = false;
+  var again = false;
+  walk:
+  for (final (:marker, :at, next: _, :length) in jpegSegments(
+    bytes,
+    start.after,
+  )) {
+    if (length != -1 && length < 2) {
+      return null;
+    }
+    final ff = at - 1;
+    switch (marker) {
+      case 0xD9:
+        break walk; // the end of the image
+      case 0xE1 || 0xEE: // APP1, APP14
+        again = again || banded;
+      case >= 0xD0 && <= 0xD7 || 0x01: // RSTn, TEM
+      case >= 0xE0 && <= 0xEF || 0xFE: // APPn, COM
+      case 0xDB || 0xC4: // DQT, DHT
+        break;
+      case 0xDD: // DRI
+        interval = ff + 5 < n ? (bytes[ff + 4] << 8) | bytes[ff + 5] : 0;
+      case 0xC0 || 0xC1 || 0xC2: // the frame types converted
+        if (frame != null) {
+          return null;
+        }
+        frame = _Frame.read(bytes, ff, maxPixels);
+        if (frame == null) {
+          return null;
+        }
+        baseline = marker != 0xC2;
+      case 0xDA:
+        final f = frame;
+        if (f == null) {
+          return null;
+        }
+        final ids = _scanIds(bytes, ff);
+        final scan = math.max(least.all, f.scan(ids, interval));
+        scans++;
+        cost += scan;
+        if (scans == 1) {
+          first = scan;
+          banded = baseline && f.banded(ids);
+        } else {
+          again = again || banded;
+        }
+      default:
+        return null;
+    }
+  }
+  final shown = frame != null && frame.all > least.all ? frame : least;
+  return (
+    scans: scans,
+    cost: again ? cost + first : cost,
+    width: shown.width,
+    height: shown.height,
+    frame: shown.all,
+    decodes: again ? 2 : 1,
+  );
+}
+
+/// Every `FF DA` of [bytes] counted, on every frame header candidate, with
+/// the largest restart interval defined anywhere in them.
+JpegScans _countAll(Uint8List bytes, _Frame least, int maxPixels) {
+  final n = bytes.length;
+  var interval = 0;
+  for (var i = 0; i + 5 < n; i++) {
+    if (bytes[i] == 0xFF && bytes[i + 1] == 0xDD) {
+      interval = math.max(interval, (bytes[i + 4] << 8) | bytes[i + 5]);
+    }
+  }
+  // The frame candidates: how many, the first, the most all of the
+  // components of one and its largest component go over in a scan, the
+  // largest (for messages), and whether one is baseline.
+  var frames = 0;
+  _Frame? only;
+  var all = 0.0;
+  var entry = 0.0;
+  var shown = least;
+  var baseline = false;
+  for (var i = 0; i + 1 < n; i++) {
+    if (bytes[i] != 0xFF || !isJpegFrame(bytes[i + 1])) {
+      continue;
+    }
+    // A fence: only raises the count (in entropy-coded data `FF` is
+    // followed by `00`).
+    final frame = _Frame.read(bytes, i, maxPixels);
+    if (frame == null) {
+      continue;
+    }
+    frames++;
+    only ??= frame;
+    all = math.max(all, frame.allIn(interval));
+    entry = math.max(entry, frame.entryIn(interval));
+    if (frame.all > shown.all) {
+      shown = frame;
+    }
+    baseline = baseline || bytes[i + 1] == 0xC0 || bytes[i + 1] == 0xC1;
+  }
+  var scans = 0;
+  var cost = 0.0;
+  var most = 0.0;
+  for (var i = 0; i + 1 < n; i++) {
+    if (bytes[i] != 0xFF || bytes[i + 1] != 0xDA) {
+      continue;
+    }
+    final ids = _scanIds(bytes, i);
+    final scan = math.max(
+      least.all,
+      frames == 1
+          ? only!.scan(ids, interval)
+          : math.max(all, (ids?.length ?? 4) * entry),
+    );
+    scans++;
+    cost += scan;
+    most = math.max(most, scan);
+  }
+  // A baseline frame may be decoded again, its costliest scan once more.
+  final again = baseline && scans > 0;
+  return (
+    scans: scans,
+    cost: again ? cost + most : cost,
+    width: shown.width,
+    height: shown.height,
+    frame: shown.all,
+    decodes: again ? 2 : 1,
+  );
+}
+
+/// The component ids the scan header at [ff] (its `FF`) names, each entry
+/// as listed; null for one the decoder cannot read (other than 1 to 4
+/// entries, or cut off).
+List<int>? _scanIds(Uint8List bytes, int ff) {
+  final n = bytes.length;
+  final count = ff + 4 < n ? bytes[ff + 4] : 0;
+  if (count < 1 || count > 4 || ff + 4 + 2 * count >= n) {
+    return null;
+  }
+  return [for (var k = 0; k < count; k++) bytes[ff + 5 + 2 * k]];
+}
+
+/// [units] rounded up to whole intervals of [interval] (none for 0).
+int _intervals(int units, int interval) =>
+    interval > 0 ? (units + interval - 1) ~/ interval * interval : units;
+
+/// A frame of [width] x [height] with its components' sampling by id, as
+/// the decoder's map keeps them, and the id listed first; or, for a header
+/// listing more than four entries (null), four components of the most
+/// blocks any sampling would lay out.
+final class _Frame {
+  _Frame._(int width, int height, this._sampling, this._firstId)
+    : width = math.max(1, width),
+      height = math.max(1, height) {
+    for (final (h, v) in _sampling?.values ?? const <(int, int)>[]) {
+      _maxH = math.max(_maxH, h);
+      _maxV = math.max(_maxV, v);
+      _sumHV += h * v;
+      _maxHV = math.max(_maxHV, h * v);
+    }
+    _mcusX = _mcus(this.width, _maxH);
+    _mcusY = _mcus(this.height, _maxV);
+    all = allIn(0);
+  }
+
+  /// One component sampled 1 x 1.
+  _Frame.grey(int width, int height)
+    : this._(width, height, const {-1: (1, 1)}, -1);
+
+  /// The frame header at [ff] (its `FF`), null for one the decoder refuses
+  /// (`JpegData._validateFrame`): a side of 0, more than [maxPixels]
+  /// pixels, no component, or cut off; with at most four entries, also a
+  /// sampling factor outside 1 to 4 (the last entry of an id counts, as in
+  /// the decoder's map).
+  static _Frame? read(Uint8List bytes, int ff, int maxPixels) {
+    final n = bytes.length;
+    if (ff + 9 >= n) {
+      return null;
     }
     final h = (bytes[ff + 5] << 8) | bytes[ff + 6];
     final w = (bytes[ff + 7] << 8) | bytes[ff + 8];
     // Both at most 65 535: the products fit.
     if (w < 1 || h < 1 || w > maxPixels ~/ h) {
-      return;
+      return null;
     }
-    List<(int, int, int)>? components;
-    final count = ff + 9 < n ? bytes[ff + 9] : 0;
-    if (count >= 1 && count <= 4 && ff + 9 + 3 * count < n) {
-      components = [
-        for (var k = 0; k < count; k++)
-          (
-            bytes[ff + 10 + 3 * k],
-            bytes[ff + 11 + 3 * k] >> 4,
-            bytes[ff + 11 + 3 * k] & 0x0F,
-          ),
-      ];
-      if (components.any((c) => c.$2 < 1 || c.$2 > 4 || c.$3 < 1 || c.$3 > 4)) {
-        components = null;
+    final count = bytes[ff + 9];
+    if (count < 1 || ff + 9 + 3 * count >= n) {
+      return null;
+    }
+    if (count > 4) {
+      // Read in full, it would cost up to 255 entries a candidate.
+      return _Frame._(w, h, null, -1);
+    }
+    final sampling = <int, (int, int)>{};
+    for (var k = 0; k < count; k++) {
+      final x = bytes[ff + 11 + 3 * k];
+      sampling[bytes[ff + 10 + 3 * k]] = (x >> 4, x & 0x0F);
+    }
+    for (final (h, v) in sampling.values) {
+      if (h < 1 || h > 4 || v < 1 || v > 4) {
+        return null;
       }
     }
-    frames.add(_Frame(w, h, components));
-  }
-
-  void scanAt(int ff) {
-    final count = ff + 4 < n ? bytes[ff + 4] : 0;
-    scans.add(
-      count >= 1 && count <= 4 && ff + 4 + 2 * count < n
-          ? [for (var k = 0; k < count; k++) bytes[ff + 5 + 2 * k]]
-          : null,
-    );
-  }
-
-  // Where every `FF DA` starts to count: after the first scan's header, or
-  // from the first byte for any marker the walk does not follow.
-  var countFrom = -1;
-  final start = jpegMarker(bytes, 0);
-  if (start == null || start.marker != 0xD8) {
-    countFrom = 0;
-  } else {
-    walk:
-    for (final (:marker, :at, :next, :length) in jpegSegments(
-      bytes,
-      start.after,
-    )) {
-      if (length != -1 && length < 2) {
-        countFrom = 0;
-        break walk;
-      }
-      switch (marker) {
-        case 0xD9:
-          break walk; // the end of the image, before any scan
-        case >= 0xD0 && <= 0xD7 || 0x01: // RSTn, TEM
-        case >= 0xE0 && <= 0xEF || 0xFE: // APPn, COM
-        case 0xDB || 0xC4 || 0xDD: // DQT, DHT, DRI
-          break;
-        case 0xC0 || 0xC1 || 0xC2: // the frame types converted
-          frameAt(at - 1);
-        case 0xDA:
-          scanAt(at - 1);
-          countFrom = next;
-          break walk;
-        default:
-          countFrom = 0;
-          break walk;
-      }
-    }
-  }
-  if (countFrom == 0) {
-    scans.clear();
-  }
-  if (countFrom >= 0) {
-    for (var i = countFrom; i + 1 < n; i++) {
-      if (bytes[i] != 0xFF) {
-        continue;
-      }
-      final marker = bytes[i + 1];
-      if (marker == 0xDA) {
-        scanAt(i);
-      } else if (isJpegFrame(marker)) {
-        // A fence: only raises the count (in entropy-coded data `FF` is
-        // followed by `00`).
-        frameAt(i);
-      }
-    }
-  }
-  var largest = least;
-  for (final frame in frames) {
-    if (frame.all > largest.all) {
-      largest = frame;
-    }
-  }
-  var cost = 0.0;
-  for (final named in scans) {
-    cost += math.max(
-      least.all,
-      frames.length == 1 ? frames.single.named(named) : largest.all,
-    );
-  }
-  return (
-    scans: scans.length,
-    cost: cost,
-    width: largest.width,
-    height: largest.height,
-    frame: largest.all,
-  );
-}
-
-/// A frame of [width] x [height] with [components] (id, horizontal and
-/// vertical sampling), one of 1 x 1 when null.
-final class _Frame {
-  _Frame(this.width, this.height, List<(int, int, int)>? components)
-    : components = components ?? const [(-1, 1, 1)] {
-    final maxH = this.components.fold(1, (m, c) => math.max(m, c.$2));
-    final maxV = this.components.fold(1, (m, c) => math.max(m, c.$3));
-    final mcusX = (math.max(1, width) + 8 * maxH - 1) ~/ (8 * maxH);
-    final mcusY = (math.max(1, height) + 8 * maxV - 1) ~/ (8 * maxV);
-    for (final (id, h, v) in this.components) {
-      _pixels[id] = (_pixels[id] ?? 0) + mcusX * h * 8.0 * mcusY * v * 8;
-    }
-    all = _pixels.values.fold(0.0, (sum, p) => sum + p);
+    return _Frame._(w, h, sampling, bytes[ff + 10]);
   }
 
   final int width;
   final int height;
-  final List<(int, int, int)> components;
-  final Map<int, double> _pixels = {};
+  final Map<int, (int, int)>? _sampling;
+  final int _firstId;
+  var _maxH = 1;
+  var _maxV = 1;
+  var _sumHV = 0;
+  var _maxHV = 1;
+  late final int _mcusX;
+  late final int _mcusY;
 
   /// The pixels of the blocks of every component.
   late final double all;
 
-  /// The pixels of the blocks of the components [ids] names: all of them
-  /// for null, or for an id the frame does not have.
-  double named(List<int>? ids) {
-    if (ids == null || ids.any((id) => !_pixels.containsKey(id))) {
-      return all;
+  static int _mcus(int side, int sampling) =>
+      (side + 8 * sampling - 1) ~/ (8 * sampling);
+
+  /// The pixels of the blocks of every component in a scan with a restart
+  /// interval of [interval].
+  double allIn(int interval) => _sampling == null
+      ? 4 * entryIn(interval)
+      : _intervals(_mcusX * _mcusY, interval) * _sumHV * 64.0;
+
+  /// The pixels of the blocks of the largest component in a scan of it
+  /// among others, with a restart interval of [interval]: for a frame of
+  /// unknown sampling, the most of any.
+  double entryIn(int interval) {
+    if (_sampling != null) {
+      return _intervals(_mcusX * _mcusY, interval) * _maxHV * 64.0;
     }
-    return ids.toSet().fold(0.0, (sum, id) => sum + _pixels[id]!);
+    var most = 0;
+    for (var h = 1; h <= 4; h++) {
+      for (var v = 1; v <= 4; v++) {
+        final mcus = _mcus(width, h) * _mcus(height, v);
+        most = math.max(most, _intervals(mcus, interval) * h * v);
+      }
+    }
+    return most * 64.0;
+  }
+
+  /// The pixels of the blocks a scan naming [ids] goes over with a restart
+  /// interval of [interval]: a scan of one component its blocks, rounded
+  /// up to the interval, one of more their MCUs, rounded up, times the
+  /// blocks of each id in an MCU, an id named twice counted twice. For
+  /// null, an id the frame does not have, or a frame of unknown sampling,
+  /// all of the components, or the largest as many times as named (4 for
+  /// null), whichever is more.
+  double scan(List<int>? ids, int interval) {
+    final sampling = _sampling;
+    if (sampling == null ||
+        ids == null ||
+        ids.any((id) => !sampling.containsKey(id))) {
+      return math.max(allIn(interval), (ids?.length ?? 4) * entryIn(interval));
+    }
+    if (ids.length == 1) {
+      final (h, v) = sampling[ids.single]!;
+      return _intervals(_mcusX * h * _mcusY * v, interval) * 64.0;
+    }
+    var blocks = 0;
+    for (final id in ids) {
+      final (h, v) = sampling[id]!;
+      blocks += h * v;
+    }
+    return _intervals(_mcusX * _mcusY, interval) * blocks * 64.0;
+  }
+
+  /// Whether a first scan naming [ids] in a baseline frame is decoded a
+  /// band at a time: it names as many components as the frame has, and
+  /// more than one, or the first listed is sampled 1 x 1. Always, for a
+  /// frame of unknown sampling.
+  bool banded(List<int>? ids) {
+    final sampling = _sampling;
+    return sampling == null ||
+        ids != null &&
+            ids.every(sampling.containsKey) &&
+            ids.length == sampling.length &&
+            (ids.length > 1 || sampling[_firstId] == (1, 1));
   }
 }

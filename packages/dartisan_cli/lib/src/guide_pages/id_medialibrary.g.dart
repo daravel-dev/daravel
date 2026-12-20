@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/medialibrary.md`.
 const String pageIdMedialibrary =
-    r'''<!-- source: medialibrary.md sha256:70dc208f48a8 -->
+    r'''<!-- source: medialibrary.md sha256:62680766ba8d -->
 # Media library
 
 `daravel_medialibrary` melekatkan file ke model, seperti
@@ -616,12 +616,21 @@ sehingga file kecil dengan banyak scan lama di-decode: JPEG dengan scan
 lebih banyak daripada yang diizinkan ukurannya, paling banyak 16 kali
 `MEDIA_MAX_IMAGE_PIXELS` piksel yang di-scan, ditolak sebelum di-decode.
 Setiap scan menghitung blok 8 x 8 dari komponen yang disebut header-nya,
-masing-masing dibulatkan ke MCU utuh seperti susunan decoder, dan paling
-sedikit blok gambar itu: 16 scan untuk gambar abu-abu 40 MP, 64 untuk
-10 MP; scan atas ketiga komponen foto 4:2:0 dihitung satu setengah kali
-pikselnya.
-Scan dihitung mulai dari scan pertama; isi segmen sebelumnya (thumbnail
-EXIF, komentar) dilewati. JPEG progresif dari kamera dan encoder memiliki
+sebanyak komponen itu disebut, masing-masing dibulatkan ke MCU utuh
+seperti susunan decoder, dan paling sedikit blok gambar itu: 16 scan untuk
+gambar abu-abu 40 MP, 64 untuk 10 MP. Scan atas ketiga komponen foto 4:2:0
+dihitung satu setengah kali pikselnya, sehingga foto 40 MP dengan 10 scan
+progresif libjpeg muat; JPEG progresif CMYK dengan 18 scan libjpeg
+melewati pikselnya 24 kali, dan muat sampai sekitar 26,7 MP. Dengan
+restart interval, decoder melewati setiap MCU dalam satu interval berapa
+pun ukuran frame-nya, sehingga setiap scan menghitung MCU-nya dibulatkan
+ke atas ke interval utuh; pada file sungguhan kelebihannya kurang dari
+satu interval. JPEG baseline yang di-decode dua kali oleh decoder (scan
+kedua setelah scan pertama atas semua komponen) menghitung scan pertamanya
+sekali lagi dan frame-nya sebagai tiga scan. Segmen-segmen dibaca seperti
+decoder membacanya, sehingga isinya (thumbnail EXIF, komentar) dilewati,
+sampai akhir gambar: yang mengikutinya (video dari motion photo, gambar
+kedua) tidak dihitung. JPEG progresif dari kamera dan encoder memiliki
 5 sampai 12 scan. TIFF berkompresi JPEG menyimpan satu stream JPEG di
 setiap tile atau strip-nya, yang di-decode `package:image` dengan paling
 banyak 100 scan masing-masing: scan-nya dihitung dengan cara yang sama,
@@ -630,10 +639,11 @@ batas yang dipakai decoder-nya), dan berbagi satu anggaran itu untuk
 seluruh file. Frame setiap tile dihitung tiga scan lagi, karena decode
 menyusun, mentransformasi, dan menulis semua bloknya sekali, dan frame
 tile-tile itu dijumlahkan sedangkan file JPEG hanya punya satu: 13 scan
-frame abu-abu seukuran tile muat, sedangkan file JPEG mendapat 16. Tile yang terletak di luar byte yang diberikan, dan tile yang
-byte-nya berjumlah lebih dari isi file (tile yang berbagi byte), ditolak
-sebelum dihitung. `convertImage` dan `convertImageSync` yang diberi view
-atas sebagian buffer yang lebih besar men-decode salinannya, karena
+frame progresif abu-abu seukuran tile muat, sedangkan file JPEG mendapat
+16. Tile yang terletak di luar byte yang diberikan, dan tile yang byte-nya
+berjumlah lebih dari isi file (tile yang berbagi byte), ditolak sebelum
+dihitung. `convertImage` dan `convertImageSync` yang diberi view atas
+sebagian buffer yang lebih besar men-decode salinannya, karena
 `package:image` membaca sebagian strip (deflate, JPEG) dari buffer di
 belakang byte yang diberikan.
 
