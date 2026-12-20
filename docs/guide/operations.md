@@ -384,6 +384,8 @@ of every worker are merged.
 | `metrics_series_dropped_total{metric}` | anything above zero: a label of that metric takes unbounded values |
 | `coordinator_queue_lag_seconds`, `coordinator_queue_lag_peak_seconds` | above about 25 ms: messages wait that long in the coordinator's event loop (synchronous services such as rate limits and locks included, which `coordinator_in_flight` does not count), and rate limits, which wait 50 ms, start to fail open |
 | `coordinator_expired_total` | any steady rate: the coordinator dropped rate-limit attempts and lock acquisitions whose callers had already timed out, instead of counting or granting them for nobody |
+| `coordinator_health{state}` | `lagging` or `saturated` for more than a moment: see [How much the coordinator carries](#how-much-the-coordinator-carries) |
+| `coordinator_deferred`, `coordinator_shed_total{service}` | calls put off while the coordinator lags, and calls refused while it is saturated (broadcasts, metrics publishes, worker reports) |
 
 Every metric keeps at most `METRICS_MAX_SERIES` label sets per worker
 (10 000 by default, `0` for no limit). Updates for a new label set beyond
@@ -402,6 +404,50 @@ these from a running server and says what to do: back the rate limiter
 with the cache store (`CACHE_LIMITER=database`), keep hot process cache
 keys in each worker for a moment (`CACHE_PROCESS_L1_TTL=1s`), or move
 that state to Redis (`withRedis()`).
+
+### How much the coordinator carries
+
+One process has one coordinator, on the supervisor's event loop, and it
+answers every isolate of the process one message at a time: the rate
+limits it counts (`CACHE_LIMITER` unset), every read, write and lock of
+the `process` cache store, the revoked token ids of `auth.jwt` kept there,
+presence channels and broadcasts between isolates, and each worker's
+metrics and reports. What it can answer is fixed by that one event loop,
+not by the number of isolates: `APP_ISOLATES` multiplies the messages
+that reach it, not its capacity, and `APP_ISOLATES=auto` starts more
+isolates on a larger machine. With `CACHE_STORE=process` every cache call
+of every isolate is one more message; a server that keeps its cache there
+by default sends more through the coordinator than one on `memory` did.
+Leases take most of the load of larger rate limits off it (a worker counts
+a batch of attempts itself), and `CACHE_PROCESS_L1_TTL` the reads of hot
+cache keys; small limits and writes still go to it one by one.
+
+When it falls behind, it says so and serves the urgent calls first. It
+measures its own event-loop lag every 100 ms
+(`coordinator_queue_lag_seconds`): from `COORDINATOR_LAG_WARN_MS` (5 ms)
+three times in a row it is `lagging`, and from `COORDINATOR_LAG_SHED_MS`
+(50 ms), or with 10 000 calls put off, it is `saturated`
+(`coordinator_health{state}`). Locks, rate limits, the revoked token ids
+and the scrape of `/metrics` are answered at once in every state; reads
+and writes of the `process` cache and presence channels are put off while
+it is saturated; broadcasts, metrics publishes and worker reports are put
+off while it lags (`coordinator_deferred`) and refused while it is
+saturated (`coordinator_shed_total{service}`), and the workers, told of
+the state, fail those at once instead of waiting. A rate-limit attempt or
+lock acquisition that reaches it after its caller gave up is dropped
+(`coordinator_expired_total`). Past that point rate limits are not
+counted: an attempt goes through, with a warning
+(`Rate limiter could not count an attempt`), unless its limit fails
+closed. `dartisan coordinator:stats` shows all of this for a running
+server, with advice.
+
+So when the coordinator lags or is saturated for more than a moment, or
+`coordinator_expired_total` and `coordinator_shed_total` grow steadily,
+move the state off it rather than adding isolates: `CACHE_LIMITER` and
+`CACHE_STORE` on Redis (or `database`), which every isolate and process
+reaches on its own. Several processes (`APP_PROCESSES`) each have a
+coordinator, but they need those stores anyway, as do
+[several replicas](deployment.md#several-replicas).
 
 Database connections are best watched on the database side
 (`pg_stat_activity` on PostgreSQL), against the formula above.

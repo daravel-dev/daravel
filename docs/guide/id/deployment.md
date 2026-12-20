@@ -1,4 +1,4 @@
-<!-- source: deployment.md sha256:f666e8d15da2 -->
+<!-- source: deployment.md sha256:f458eabfe0c3 -->
 # Deployment
 
 ## Konsep & Arsitektur Ahead-of-Time (AOT) Native Bundle
@@ -263,7 +263,9 @@ dihasilkan men-set `PORT=8080` sebagai default yang bisa ditimpa platform.
 
 `APP_ISOLATES=N` (atau `serve --isolates=N`) menjalankan supervisor dan N
 worker isolate yang berbagi satu port. State per proses (rate limit,
-penyimpanan cache `process`, lock, metrik) melewati coordinator. Mulailah
+penyimpanan cache `process`, lock, metrik) melewati coordinator, satu per
+proses, berapa pun jumlah isolate-nya
+([seberapa banyak yang dipikulnya](operations.md#seberapa-banyak-yang-dipikul-coordinator)). Mulailah
 dengan satu isolate per vCPU, dalam batas
 [yang dijalankan VM pada saat yang sama](#isolate-yang-berjalan-pada-saat-yang-sama),
 lalu ukur (lihat [Performa](performance.md)).

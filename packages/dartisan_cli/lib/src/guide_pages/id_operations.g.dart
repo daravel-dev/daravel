@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/operations.md`.
 const String pageIdOperations =
-    r'''<!-- source: operations.md sha256:735a15c18e01 -->
+    r'''<!-- source: operations.md sha256:5ffd2d026193 -->
 # Operasional
 
 Menjalankan Daravel di bawah trafik nyata: berapa isolate, berapa koneksi
@@ -408,6 +408,8 @@ setiap worker digabungkan.
 | `metrics_series_dropped_total{metric}` | nilai apa pun di atas nol: sebuah label dari metrik itu menerima nilai yang tidak terbatas |
 | `coordinator_queue_lag_seconds`, `coordinator_queue_lag_peak_seconds` | di atas sekitar 25 ms: pesan menunggu selama itu di event loop coordinator (termasuk service sinkron seperti rate limit dan lock, yang tidak dihitung `coordinator_in_flight`), dan rate limit, yang menunggu 50 ms, mulai fail-open |
 | `coordinator_expired_total` | laju yang terus-menerus: coordinator membuang percobaan rate limit dan pengambilan lock yang pemanggilnya sudah timeout, alih-alih menghitung atau memberikannya padahal tidak ada lagi yang menunggu |
+| `coordinator_health{state}` | `lagging` atau `saturated` lebih dari sesaat: lihat [Seberapa banyak yang dipikul coordinator](#seberapa-banyak-yang-dipikul-coordinator) |
+| `coordinator_deferred`, `coordinator_shed_total{service}` | panggilan yang ditunda selama coordinator tertinggal, dan panggilan yang ditolak selama coordinator jenuh (broadcast, publish metrik, laporan worker) |
 
 Setiap metrik menyimpan paling banyak `METRICS_MAX_SERIES` set label per
 worker (10 000 secara default, `0` berarti tanpa batas). Update untuk set
@@ -428,6 +430,53 @@ pakai cache store untuk rate limiter (`CACHE_LIMITER=database`), simpan
 key cache process yang sering dibaca di setiap worker sebentar
 (`CACHE_PROCESS_L1_TTL=1s`), atau pindahkan state itu ke Redis
 (`withRedis()`).
+
+### Seberapa banyak yang dipikul coordinator
+
+Satu proses punya satu coordinator, di event loop supervisor, dan
+coordinator itu menjawab setiap isolate proses tersebut satu pesan demi
+satu pesan: rate limit yang dihitungnya (`CACHE_LIMITER` tidak di-set),
+setiap pembacaan, penulisan, dan lock dari cache store `process`, id token
+`auth.jwt` yang dicabut dan disimpan di sana, presence channel dan
+broadcast antar-isolate, serta metrik dan laporan setiap worker. Yang
+sanggup dijawabnya ditentukan oleh satu event loop itu, bukan oleh jumlah
+isolate: `APP_ISOLATES` melipatgandakan pesan yang sampai kepadanya, bukan
+kapasitasnya, dan `APP_ISOLATES=auto` menjalankan lebih banyak isolate di
+mesin yang lebih besar. Dengan `CACHE_STORE=process`, setiap panggilan
+cache dari setiap isolate menjadi satu pesan lagi; server yang secara
+default menyimpan cache-nya di sana mengirim lebih banyak lewat
+coordinator daripada yang memakai `memory`. Lease mengambil sebagian besar
+beban rate limit yang lebih besar darinya (worker menghitung sekumpulan
+percobaan sendiri), dan `CACHE_PROCESS_L1_TTL` mengambil pembacaan key
+cache yang sering dibaca; limit kecil dan penulisan tetap sampai kepadanya
+satu per satu.
+
+Saat tertinggal, coordinator memberitahukannya dan melayani panggilan yang
+mendesak lebih dulu. Ia mengukur lag event loop-nya sendiri setiap 100 ms
+(`coordinator_queue_lag_seconds`): mulai `COORDINATOR_LAG_WARN_MS` (5 ms)
+tiga kali berturut-turut ia `lagging`, dan mulai `COORDINATOR_LAG_SHED_MS`
+(50 ms), atau dengan 10 000 panggilan yang ditunda, ia `saturated`
+(`coordinator_health{state}`). Lock, rate limit, id token yang dicabut,
+dan scrape `/metrics` dijawab seketika di setiap keadaan; pembacaan dan
+penulisan cache `process` serta presence channel ditunda selama ia jenuh;
+broadcast, publish metrik, dan laporan worker ditunda selama ia tertinggal
+(`coordinator_deferred`) dan ditolak selama ia jenuh
+(`coordinator_shed_total{service}`), dan worker, yang diberi tahu
+keadaannya, langsung menggagalkan panggilan itu alih-alih menunggu.
+Percobaan rate limit atau pengambilan lock yang sampai setelah pemanggilnya
+menyerah dibuang (`coordinator_expired_total`). Melewati titik itu, rate
+limit tidak dihitung: percobaan diloloskan, dengan warning
+(`Rate limiter could not count an attempt`), kecuali limit-nya fail
+closed. `dartisan coordinator:stats` menampilkan semua ini untuk server
+yang sedang berjalan, beserta sarannya.
+
+Jadi, saat coordinator tertinggal atau jenuh lebih dari sesaat, atau
+`coordinator_expired_total` dan `coordinator_shed_total` terus naik,
+pindahkan state itu darinya alih-alih menambah isolate: `CACHE_LIMITER`
+dan `CACHE_STORE` di Redis (atau `database`), yang dijangkau setiap
+isolate dan proses sendiri-sendiri. Beberapa proses (`APP_PROCESSES`)
+masing-masing punya coordinator, tetapi tetap membutuhkan store itu,
+begitu pula [beberapa replika](deployment.md#beberapa-replika).
 
 Koneksi database paling baik dipantau dari sisi database
 (`pg_stat_activity` di PostgreSQL), dibandingkan dengan rumus di atas.
