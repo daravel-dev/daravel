@@ -639,6 +639,9 @@ final class DoctorCommand extends DaravelCommand {
       return 1;
     }
     final List<Uri> targets;
+    // The addresses `localhost` was checked to resolve to: the client
+    // connects to them, not to what a second lookup would give.
+    List<InternetAddress>? pinned;
     final given = results['url'] as String?;
     if (given != null) {
       final uri = Uri.tryParse(given);
@@ -650,7 +653,7 @@ final class DoctorCommand extends DaravelCommand {
         );
       }
       if (uri.host.toLowerCase() == 'localhost' &&
-          !await _localhostIsLoopback()) {
+          (pinned = await _localhostLoopback()) == null) {
         stderr.writeln(
           'localhost does not resolve to loopback addresses only here, so '
           'the token could leave this machine: use --url with 127.0.0.1 or '
@@ -685,6 +688,10 @@ final class DoctorCommand extends DaravelCommand {
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 5)
       ..findProxy = (_) => 'DIRECT';
+    if (pinned case final addresses?) {
+      client.connectionFactory = (uri, _, _) =>
+          _pinnedConnection(uri, addresses);
+    }
     var failed = 0;
     var incomplete = false;
     final answers = <String, Object?>{};
@@ -695,7 +702,13 @@ final class DoctorCommand extends DaravelCommand {
             : base.replace(
                 queryParameters: {...base.queryParameters, 'queues': queues},
               );
-        final shown = target.replace(query: '').toString();
+        // Without user info or query: either may hold a secret.
+        final shown = Uri(
+          scheme: target.scheme,
+          host: target.host,
+          port: target.port,
+          path: target.path,
+        ).toString();
         final Map<String, Object?> body;
         try {
           final request = await client
@@ -783,14 +796,62 @@ final class DoctorCommand extends DaravelCommand {
   static Future<List<InternetAddress>> Function(String host) lookup =
       InternetAddress.lookup;
 
-  /// Whether every address `localhost` resolves to here is a loopback one.
-  static Future<bool> _localhostIsLoopback() async {
+  /// The addresses `localhost` resolves to here, or null unless there is
+  /// one and every one is a loopback address.
+  static Future<List<InternetAddress>?> _localhostLoopback() async {
     try {
       final addresses = await lookup('localhost');
-      return addresses.isNotEmpty && addresses.every((a) => a.isLoopback);
+      return addresses.isNotEmpty && addresses.every((a) => a.isLoopback)
+          ? addresses
+          : null;
     } on SocketException {
-      return false;
+      return null;
     }
+  }
+
+  /// A connection to [uri]'s port at the first of [addresses] that takes
+  /// it, with TLS over it for https (the certificate checked against
+  /// [uri]'s host): `localhost` is not looked up again, so the token goes
+  /// only to an address that was checked.
+  static Future<ConnectionTask<Socket>> _pinnedConnection(
+    Uri uri,
+    List<InternetAddress> addresses,
+  ) async {
+    var cancelled = false;
+    Future<Socket> connect() async {
+      Socket? socket;
+      SocketException? failure;
+      for (final address in addresses) {
+        if (cancelled) {
+          break;
+        }
+        try {
+          socket = await Socket.connect(
+            address,
+            uri.port,
+            timeout: const Duration(seconds: 5),
+          );
+          break;
+        } on SocketException catch (error) {
+          failure = error;
+        }
+      }
+      if (socket == null || cancelled) {
+        socket?.destroy();
+        throw failure ?? const SocketException('Connection cancelled');
+      }
+      if (uri.scheme != 'https') {
+        return socket;
+      }
+      try {
+        return await SecureSocket.secure(socket, host: uri.host);
+      } on Object {
+        socket.destroy();
+        rethrow;
+      }
+    }
+
+    return ConnectionTask.fromSocket(connect(), () => cancelled = true);
   }
 
   /// What went wrong asking a server, without the exception's text.

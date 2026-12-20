@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:isolate';
 
+import 'package:meta/meta.dart' show internal;
+
 import '../auth/hashing.dart' show constantTimeEquals;
 import '../foundation/config.dart';
 import '../foundation/env.dart';
@@ -125,21 +127,8 @@ final class RecentErrors implements LogHandler {
     }
     _total++;
     final error = record.error;
-    String? firstLine(Object? value) {
-      if (value == null) {
-        return null;
-      }
-      String text;
-      try {
-        text = '$value';
-      } on Object {
-        text = '[unprintable ${value.runtimeType}]';
-      }
-      // Redacted whole, then cut: a cut inside a DSN's password would
-      // leave the URL unrecognised and the start of the password shown.
-      final line = redactUrlInText(text.split('\n').first);
-      return line.length > 300 ? '${line.substring(0, 300)}…' : line;
-    }
+    String? firstLine(Object? value) =>
+        value == null ? null : diagnosisLine(value);
 
     _records.add(<String, Object?>{
       'time': record.time.toUtc().toIso8601String(),
@@ -155,6 +144,22 @@ final class RecentErrors implements LogHandler {
 
   @override
   Future<void> close() async {}
+}
+
+/// [value] as the live diagnosis shows an error: its first line, an
+/// address or DSN in it redacted, then cut to 300 characters.
+@internal
+String diagnosisLine(Object value) {
+  String text;
+  try {
+    text = '$value';
+  } on Object {
+    text = '[unprintable ${value.runtimeType}]';
+  }
+  // Redacted whole, then cut: a cut inside a DSN's password would leave
+  // the URL unrecognised and the start of the password shown.
+  final line = redactUrlInText(text.split('\n').first);
+  return line.length > 300 ? '${line.substring(0, 300)}…' : line;
 }
 
 /// Measures how late this isolate's event loop runs a timer: a handler
