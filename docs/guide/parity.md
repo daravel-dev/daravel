@@ -636,6 +636,9 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `->assertJsonMissingPath('data.password')` | `.assertJsonMissingPath('data.password') / .assertJsonPathExists('data.deleted_at')` | assertJsonPath(path, null) also passes when the path is missing, as in Laravel; assertJsonPathExists requires the field, also a null one. |
 | `use RefreshDatabase;` | `refreshDatabase(() => app)` |  |
 | `$this->freezeTime() / travel(5)->minutes()` | `freezeTime() / travel(5.minutes)` |  |
+| `$this->artisan('stock:report', ['--next' => true])->assertExitCode(0)` | `(await db.dartisan(commands, ['stock:report', '--next'])).assertExitCode(0)` | **async**; In the test's application and transaction; dartisan(app, commands, args) without refreshDatabase. |
+| `->expectsQuestion($q, $a) / expectsConfirmation / expectsChoice` | `.expectsQuestion(q, a) / expectsConfirmation / expectsChoice` | Before the await, in the order the command asks. |
+| `->expectsOutput / doesntExpectOutput / expectsOutputToContain / expectsTable / assertSuccessful` | `.expectsOutput / doesntExpectOutput / expectsOutputToContain / expectsTable / assertSuccessful` | After the await; stderr has its own (expectsErrorOutput). |
 
 ## Middleware aliases
 

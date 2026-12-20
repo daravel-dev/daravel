@@ -586,6 +586,9 @@ sections:
       - { php: "->assertJsonMissingPath('data.password')", dart: ".assertJsonMissingPath('data.password') / .assertJsonPathExists('data.deleted_at')", symbol: TestResponse.assertJsonMissingPath, note: "assertJsonPath(path, null) also passes when the path is missing, as in Laravel; assertJsonPathExists requires the field, also a null one." }
       - { php: "use RefreshDatabase;", dart: "refreshDatabase(() => app)", symbol: refreshDatabase }
       - { php: "$this->freezeTime() / travel(5)->minutes()", dart: "freezeTime() / travel(5.minutes)", symbol: freezeTime }
+      - { php: "$this->artisan('stock:report', ['--next' => true])->assertExitCode(0)", dart: "(await db.dartisan(commands, ['stock:report', '--next'])).assertExitCode(0)", symbol: DatabaseTestHarness.dartisan, async: true, note: "In the test's application and transaction; dartisan(app, commands, args) without refreshDatabase." }
+      - { php: "->expectsQuestion($q, $a) / expectsConfirmation / expectsChoice", dart: ".expectsQuestion(q, a) / expectsConfirmation / expectsChoice", symbol: PendingCommand.expectsQuestion, note: "Before the await, in the order the command asks." }
+      - { php: "->expectsOutput / doesntExpectOutput / expectsOutputToContain / expectsTable / assertSuccessful", dart: ".expectsOutput / doesntExpectOutput / expectsOutputToContain / expectsTable / assertSuccessful", symbol: CommandResult.expectsTable, note: "After the await; stderr has its own (expectsErrorOutput)." }
 
 middlewareAliases:
   auth: auth
