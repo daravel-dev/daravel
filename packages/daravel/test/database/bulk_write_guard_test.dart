@@ -30,6 +30,47 @@ final class Post extends Model {
   ModelDefinition<Post> get modelDefinition => Post.definition;
 }
 
+/// A member whose posts are a relation.
+final class Member extends Model {
+  static final ModelDefinition<Member> definition = ModelDefinition<Member>(
+    table: 'guarded_members',
+    factory: Member.new,
+    guarded: [],
+    relations: {
+      'posts': () =>
+          HasMany<Post>(() => Post.definition, foreignKey: 'member_id'),
+    },
+  );
+
+  @override
+  ModelDefinition<Member> get modelDefinition => Member.definition;
+}
+
+/// How many rows each bulk write of [Counted] would reach, read by its
+/// async guard with a query of its own.
+final List<int> counted = [];
+
+/// A guard that queries before it lets the write through, and refuses a
+/// write of `title` to `refused`.
+final class Counted extends Model {
+  static final ModelDefinition<Counted> definition = ModelDefinition<Counted>(
+    table: 'guarded_posts',
+    factory: Counted.new,
+    guarded: [],
+    bulkWriteGuards: [
+      (write) async {
+        counted.add(await write.query.count());
+        if (write.values['title'] == 'refused') {
+          throw StateError('refused');
+        }
+      },
+    ],
+  );
+
+  @override
+  ModelDefinition<Counted> get modelDefinition => Counted.definition;
+}
+
 /// A guard that refuses every bulk write, after an await.
 final class Locked extends Model {
   static final ModelDefinition<Locked> definition = ModelDefinition<Locked>(
@@ -68,19 +109,27 @@ void bulkWriteGuardTests(DatabaseOpener open) {
     db = open();
     currentTenant = 1;
     seen.clear();
-    final schema = await freshSchema(db, ['guarded_posts']);
+    counted.clear();
+    final schema = await freshSchema(db, ['guarded_posts', 'guarded_members']);
+    await schema.create('guarded_members', (t) {
+      t.id();
+      t.string('name');
+      t.timestamps();
+    });
     await schema.create('guarded_posts', (t) {
       t.id();
+      t.integer('member_id').nullable();
       t.integer('tenant_id');
       t.string('title');
       t.integer('views').defaultTo(0);
       t.timestamps();
       t.softDeletes();
     });
+    await db.table('guarded_members').insert({'name': 'ana'});
     await db.table('guarded_posts').insert([
-      {'tenant_id': 1, 'title': 'a'},
-      {'tenant_id': 1, 'title': 'b'},
-      {'tenant_id': 2, 'title': 'c'},
+      {'member_id': 1, 'tenant_id': 1, 'title': 'a'},
+      {'member_id': 1, 'tenant_id': 1, 'title': 'b'},
+      {'member_id': null, 'tenant_id': 2, 'title': 'c'},
     ]);
   });
   tearDown(() => db.closeAll());
@@ -101,14 +150,73 @@ void bulkWriteGuardTests(DatabaseOpener open) {
     expect(await db.table('guarded_posts').where('tenant_id', 2).count(), 1);
   });
 
+  test('another spelling of the column is refused too: case, spaces, a '
+      'JSON path into it', () async {
+    final before = await rows();
+    for (final key in ['Tenant_ID', ' tenant_id ', 'GUARDED_POSTS.tenant_id']) {
+      await expectLater(
+        posts().update({key: 2}),
+        throwsA(isA<StateError>()),
+        reason: key,
+      );
+    }
+    await expectLater(
+      posts().increment(' Tenant_Id '),
+      throwsA(isA<StateError>()),
+    );
+    expect(await rows(), before);
+  });
+
+  test('a bulk update through a relation passes through the guards', () async {
+    final ana = await Member.definition.query(db: db).findOrFail(1);
+    await expectLater(
+      ana.relatedQuery<Post>('posts').update({'tenant_id': 2}),
+      throwsA(isA<StateError>()),
+    );
+    expect(await db.table('guarded_posts').where('tenant_id', 2).count(), 1);
+    expect(await ana.relatedQuery<Post>('posts').update({'title': 'x'}), 2);
+    expect(seen.last.kind, BulkWriteKind.update);
+  });
+
   test('a bulk update of other columns runs; the guard sees what is '
-      'written, updated_at included', () async {
+      'written, updated_at included, as it is stored', () async {
     expect(await posts().update({'title': 'x'}), 2);
     final write = seen.single;
     expect(write.kind, BulkWriteKind.update);
     expect(write.values.keys, unorderedEquals(['title', 'updated_at']));
     expect(() => write.values['title'] = 'y', throwsUnsupportedError);
     expect([for (final row in await rows()) row['title']], ['x', 'x', 'c']);
+    // The values seen are the ones written: both rows hold them.
+    expect(
+      await db
+          .table('guarded_posts')
+          .where('title', write.values['title'])
+          .where('updated_at', write.values['updated_at'])
+          .count(),
+      2,
+    );
+  });
+
+  test('in a transaction, a guard that throws rolls back what came before; '
+      'an async guard that queries runs on the transaction', () async {
+    ModelQuery<Counted> query() => Counted.definition.query(db: db);
+    await expectLater(
+      db.transaction(() async {
+        await query().where('id', 1).update({'title': 'first'});
+        await query().where('id', 2).update({'title': 'refused'});
+      }),
+      throwsA(isA<StateError>()),
+    );
+    expect([for (final row in await rows()) row['title']], ['a', 'b', 'c']);
+    expect(counted, [1, 1]);
+
+    await db.transaction(() async {
+      await query().where('id', 1).delete();
+      // The guard's own query sees the transaction's delete.
+      await query().update({'title': 'y'});
+    });
+    expect(counted.sublist(2), [1, 2]);
+    expect([for (final row in await rows()) row['title']], ['y', 'y']);
   });
 
   test('increment and decrement of the column are refused; of another '
@@ -177,13 +285,29 @@ void bulkWriteGuardTests(DatabaseOpener open) {
     expect(await rows(), before);
   });
 
-  test('BulkWrite.writes reads the column with or without its table', () {
-    final write = BulkWrite<Post>(BulkWriteKind.update, {
-      'guarded_posts.tenant_id': 2,
-      'title': 'x',
-    }, Post.definition.query(db: db));
-    expect(write.writes('tenant_id'), isTrue);
-    expect(write.writes('title'), isTrue);
-    expect(write.writes('views'), isFalse);
+  test('BulkWrite.writes reads the column as the database does: with or '
+      'without its table, trimmed, without case, a JSON path naming the '
+      'column it is in', () {
+    bool writes(String key, String column) => BulkWrite<Post>(
+      BulkWriteKind.update,
+      {key: 2},
+      Post.definition.query(db: db),
+    ).writes(column);
+    for (final key in [
+      'tenant_id',
+      'guarded_posts.tenant_id',
+      'Tenant_ID',
+      ' tenant_id ',
+      'tenant_id->x',
+      'posts.Tenant_ID',
+      ' app . posts . tenant_id ',
+    ]) {
+      expect(writes(key, 'tenant_id'), isTrue, reason: key);
+    }
+    expect(writes('meta->a.tenant_id', 'meta'), isTrue);
+    expect(writes('meta->a.tenant_id', 'tenant_id'), isFalse);
+    expect(writes('settings->tenant', 'settings'), isTrue);
+    expect(writes('tenant', 'tenant_id'), isFalse);
+    expect(writes('tenant_id', ' Posts.TENANT_ID '), isTrue);
   });
 }

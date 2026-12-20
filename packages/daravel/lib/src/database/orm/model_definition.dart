@@ -3,6 +3,7 @@ import 'dart:async';
 import '../../foundation/ids.dart';
 import '../database_manager.dart';
 import 'casts.dart';
+import 'column_names.dart';
 import 'keys.dart';
 import 'model.dart';
 import 'model_query.dart';
@@ -29,7 +30,9 @@ enum BulkWriteKind {
   /// `decrement(column, amount)`.
   decrement,
 
-  /// `delete()`: a soft delete for a model that soft deletes.
+  /// `delete()`, soft or hard: for a model that soft deletes it writes the
+  /// timestamps (`deleted_at`, `updated_at`), otherwise its values are
+  /// empty.
   delete,
 
   /// `forceDelete()`.
@@ -55,13 +58,24 @@ final class BulkWrite<T extends Model> {
   /// the timestamps they set; empty for a hard delete.
   final Map<String, Object?> values;
 
-  /// The query that writes: its global scopes are applied to the rows it
-  /// touches, unless it took them off.
+  /// The query as it was called: its global scopes are applied to the
+  /// rows it touches, unless it took them off. Its trash filter is not the
+  /// one that writes for [BulkWriteKind.forceDelete] (soft deleted rows
+  /// too) and [BulkWriteKind.restore] (soft deleted rows only).
   final ModelQuery<T> query;
 
-  /// Whether the write sets [column] (`tenant_id`, `posts.tenant_id`).
-  bool writes(String column) =>
-      values.keys.any((key) => key == column || key.split('.').last == column);
+  /// Whether the write sets [column], as the database reads the keys of
+  /// [values]: trimmed, with or without a table (`posts.tenant_id`), a
+  /// JSON path into it naming the column it is in (`settings->tenant`
+  /// writes `settings`; `meta->a.tenant_id` writes `meta`), and without
+  /// case. Case is ignored on PostgreSQL too, where a quoted `Tenant_ID`
+  /// is another column: a guard that refuses a column also refuses its
+  /// other spellings. Only the column part of [column] is compared.
+  bool writes(String column) {
+    String normal(String name) => columnNameParts(name).last.toLowerCase();
+    final target = normal(column);
+    return values.keys.any((key) => normal(key) == target);
+  }
 }
 
 /// Checks a bulk write before it reaches the database: throw to refuse it

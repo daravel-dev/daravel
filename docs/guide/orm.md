@@ -576,10 +576,21 @@ listed types, where Laravel reads the distinct types from the table.
   ],
   ```
 
-  `withoutGlobalScopes()` does not turn them off. Writes of a model
-  instance (`save`, `update`, `model.increment`) are for observers, and
-  `DB.table(...)` is not a model query: neither runs the guards. Laravel
-  has no equivalent.
+  `write.kind` is `delete` for a soft delete (its values are the
+  timestamps) and for a hard one (no values). `write.query` is the query
+  as it was called: `forceDelete` also reaches soft deleted rows and
+  `restore` only those, whatever its trash filter says. `write.writes(column)`
+  reads a key as the database does: trimmed, with or without its table,
+  without case (on PostgreSQL too, where a quoted `Tenant_ID` is another
+  column, so the guard refuses rather than misses it), and a JSON path
+  names the column it is in (`meta->a.tenant_id` writes `meta`). A guard
+  runs in the caller's transaction, and one that throws there rolls it
+  back with the rest. `withoutGlobalScopes()` does not turn the guards
+  off, and a relation's query (`user.relatedQuery<Post>('posts')`) runs
+  them too. Writes of a model instance (`save`, `update`,
+  `model.increment`) are for observers, and `DB.table(...)` and the query
+  builder under a model query (`query.builder.update(...)`) are not model
+  queries: none of them runs the guards. Laravel has no equivalent.
 
 ## Laravel equivalents
 

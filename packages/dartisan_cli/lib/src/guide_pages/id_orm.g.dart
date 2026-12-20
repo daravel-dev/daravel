@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/orm.md`.
-const String pageIdOrm = r'''<!-- source: orm.md sha256:671fb4d08e07 -->
+const String pageIdOrm = r'''<!-- source: orm.md sha256:67def658ca5b -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -609,10 +609,23 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   ],
   ```
 
-  `withoutGlobalScopes()` tidak mematikannya. Penulisan instance model
-  (`save`, `update`, `model.increment`) adalah urusan observer, dan
-  `DB.table(...)` bukan query model: keduanya tidak menjalankan guard.
-  Laravel tidak punya padanannya.
+  `write.kind` bernilai `delete` untuk soft delete (nilainya adalah
+  timestamp) maupun hard delete (tanpa nilai). `write.query` adalah query
+  sebagaimana dipanggil: `forceDelete` juga mencapai baris yang di-soft
+  delete dan `restore` hanya baris itu, apa pun filter trash-nya.
+  `write.writes(column)` membaca key seperti database membacanya:
+  dipangkas spasinya, dengan atau tanpa nama tabel, tanpa membedakan huruf
+  besar-kecil (di PostgreSQL juga, tempat `Tenant_ID` yang dikutip adalah
+  kolom lain, sehingga guard menolaknya alih-alih melewatkannya), dan path
+  JSON menunjuk kolom tempat ia berada (`meta->a.tenant_id` menulis
+  `meta`). Guard berjalan di dalam transaksi pemanggil, dan guard yang
+  melempar error di sana ikut membatalkannya. `withoutGlobalScopes()`
+  tidak mematikan guard, dan query relasi
+  (`user.relatedQuery<Post>('posts')`) juga menjalankannya. Penulisan
+  instance model (`save`, `update`, `model.increment`) adalah urusan
+  observer, sedangkan `DB.table(...)` dan query builder di bawah query
+  model (`query.builder.update(...)`) bukan query model: semuanya tidak
+  menjalankan guard. Laravel tidak punya padanannya.
 
 ## Padanan Laravel
 
