@@ -30,6 +30,7 @@ import 'package:path/path.dart' as p;
 import 'package:timezone/data/latest_all.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
 
+import 'src/column_conditions.dart';
 import 'src/ignore_comments.dart';
 import 'src/lint_fix.dart';
 import 'src/model_columns.dart';
@@ -961,28 +962,6 @@ final class _ColumnJudge {
   /// Whether [unit] carries elements and types.
   final bool resolved;
 
-  /// The conditions of a typed column (`User.cols.age.gte(18)`): the
-  /// methods of `ModelColumn` and its extensions that give a
-  /// `ColumnPredicate`. A parsed unit has no types, so it goes by these.
-  static const Set<String> _conditions = {
-    'eq',
-    'neq',
-    'inValues',
-    'notInValues',
-    'isNull',
-    'isNotNull',
-    'gt',
-    'gte',
-    'lt',
-    'lte',
-    'between',
-    'notBetween',
-    'like',
-    'startsWith',
-    'endsWith',
-    'contains',
-  };
-
   /// The judgments made, by declaration or element: each is judged once,
   /// however many names lead to it.
   final Map<Object, bool> _judged = {};
@@ -1115,7 +1094,8 @@ final class _ColumnJudge {
   /// column, not any method on it.
   bool _isCondition(MethodInvocation call) => resolved
       ? _isFrameworkType(call.staticType, 'ColumnPredicate')
-      : _conditions.contains(call.methodName.name) && typedColumn(call.target);
+      : typedColumnConditions.contains(call.methodName.name) &&
+            typedColumn(call.target);
 
   /// `SqlIdentifier(x)` or `SqlIdentifier.tryParse(x)`: in a resolved unit
   /// it must make the framework's `SqlIdentifier`.
