@@ -32,9 +32,11 @@ lib conformance.dart isLaravelLengthAwarePaginator
 lib conformance.dart isLaravelPaginatedResource
 lib conformance.dart isLaravelValidationError
 lib conformance.dart laravelValidationMessages
+lib daravel_test.dart CommandResult
 lib daravel_test.dart CookieJar
 lib daravel_test.dart DatabaseTestHarness
 lib daravel_test.dart FakeDnsResolver
+lib daravel_test.dart PendingCommand
 lib daravel_test.dart ResponseCookie
 lib daravel_test.dart TestAppFactory
 lib daravel_test.dart TestClient
@@ -49,6 +51,7 @@ lib daravel_test.dart assertModelMissing
 lib daravel_test.dart assertNotSoftDeleted
 lib daravel_test.dart assertSoftDeleted
 lib daravel_test.dart bootTestApp
+lib daravel_test.dart dartisan
 lib daravel_test.dart encryptCookieValue
 lib daravel_test.dart expectFormRequestTyped
 lib daravel_test.dart expectLintClean
@@ -63,6 +66,30 @@ lib daravel_test.dart testEnv
 lib daravel_test.dart travel
 lib daravel_test.dart travelBack
 lib daravel_test.dart travelTo
+member CommandResult.assertExitCode method -> CommandResult
+member CommandResult.assertExitCode(0) required int
+member CommandResult.assertFailed method -> CommandResult
+member CommandResult.assertSuccessful method -> CommandResult
+member CommandResult.doesntExpectErrorOutput method -> CommandResult
+member CommandResult.doesntExpectErrorOutput(0) optional String?
+member CommandResult.doesntExpectOutput method -> CommandResult
+member CommandResult.doesntExpectOutput(0) optional String?
+member CommandResult.doesntExpectOutputToContain method -> CommandResult
+member CommandResult.doesntExpectOutputToContain(0) required String
+member CommandResult.errorOutput field final String
+member CommandResult.exitCode field final int
+member CommandResult.expectsErrorOutput method -> CommandResult
+member CommandResult.expectsErrorOutput(0) required String
+member CommandResult.expectsErrorOutputToContain method -> CommandResult
+member CommandResult.expectsErrorOutputToContain(0) required String
+member CommandResult.expectsOutput method -> CommandResult
+member CommandResult.expectsOutput(0) required String
+member CommandResult.expectsOutputToContain method -> CommandResult
+member CommandResult.expectsOutputToContain(0) required String
+member CommandResult.expectsTable method -> CommandResult
+member CommandResult.expectsTable(0) required List<String>
+member CommandResult.expectsTable(1) required List<List<Object?>>
+member CommandResult.output field final String
 member CookieJar.[] operator -> String?
 member CookieJar.[](0) required String
 member CookieJar.all getter -> Map<String, String>
@@ -80,6 +107,9 @@ member CookieJar.receive(0) required Iterable<String>
 member CookieJar.receive(1) required Uri
 member DatabaseTestHarness.app getter -> Application
 member DatabaseTestHarness.client getter -> TestClient
+member DatabaseTestHarness.dartisan method -> PendingCommand
+member DatabaseTestHarness.dartisan(0) required List<Command<int> Function(Application Function())>
+member DatabaseTestHarness.dartisan(1) required List<String>
 member DatabaseTestHarness.seed field final bool
 member DatabaseTestHarness.test method -> void
 member DatabaseTestHarness.test(0) required String
@@ -155,6 +185,28 @@ member LaravelContract.urlWindow(1) required int
 member LaravelContract.urlWindow(onEachSide:) optional int = 3
 member LaravelContract.validationSummary static method -> String
 member LaravelContract.validationSummary(0) required List<String>
+member PendingCommand.asStream method -> Stream<CommandResult>
+member PendingCommand.catchError method -> Future<CommandResult>
+member PendingCommand.catchError(0) required Function
+member PendingCommand.catchError(test:) optional bool Function(Object)?
+member PendingCommand.expectsChoice method -> PendingCommand
+member PendingCommand.expectsChoice(0) required String
+member PendingCommand.expectsChoice(1) required String
+member PendingCommand.expectsChoice(2) optional List<String> = const <String>[]
+member PendingCommand.expectsConfirmation method -> PendingCommand
+member PendingCommand.expectsConfirmation(0) required String
+member PendingCommand.expectsConfirmation(answer:) optional bool = false
+member PendingCommand.expectsQuestion method -> PendingCommand
+member PendingCommand.expectsQuestion(0) required String
+member PendingCommand.expectsQuestion(1) required String
+member PendingCommand.then method <R> -> Future<R>
+member PendingCommand.then(0) required FutureOr<R> Function(CommandResult)
+member PendingCommand.then(onError:) optional Function?
+member PendingCommand.timeout method -> Future<CommandResult>
+member PendingCommand.timeout(0) required Duration
+member PendingCommand.timeout(onTimeout:) optional FutureOr<CommandResult> Function()?
+member PendingCommand.whenComplete method -> Future<CommandResult>
+member PendingCommand.whenComplete(0) required FutureOr<void> Function()
 member ResponseCookie.expired getter -> bool
 member ResponseCookie.expires field final DateTime?
 member ResponseCookie.expiresAt method -> DateTime?
@@ -375,6 +427,10 @@ top bootTestApp function -> Future<Application>
 top bootTestApp(0) required Application Function({String? basePath, Map<String, String>? env})
 top bootTestApp(basePath:) optional String?
 top bootTestApp(env:) optional Map<String, String> = const <String, String>{}
+top dartisan function -> PendingCommand
+top dartisan(0) required Application
+top dartisan(1) required List<Command<int> Function(Application Function())>
+top dartisan(2) required List<String>
 top encryptCookieValue function -> Future<String>
 top encryptCookieValue(0) required String
 top encryptCookieValue(1) required String
@@ -418,10 +474,12 @@ top travel(0) required Duration
 top travelBack function -> void
 top travelTo function -> DateTime
 top travelTo(0) required DateTime
+type CommandResult final class
 type CookieJar final class
 type DatabaseTestHarness final class
 type FakeDnsResolver final class implements DnsResolver
 type LaravelContract abstract final class
+type PendingCommand final class implements Future<CommandResult>
 type ResponseCookie final class
 type TestAppFactory typedef Application Function({String? basePath, Map<String, String>? env})
 type TestClient final class
