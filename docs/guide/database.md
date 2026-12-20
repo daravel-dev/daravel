@@ -1353,6 +1353,18 @@ MySQL and MariaDB) ends one with `terminateSession(id)`
 (`pg_terminate_backend`, `KILL CONNECTION`) from a connection of its own.
 `daravel_horizon` does both.
 
+So does the server's supervisor (`APP_ISOLATES` above 1). Each HTTP worker
+reports its sessions about once a second. When the supervisor kills a
+worker (it was not ready within the ready timeout, or its drain in a rolling
+restart or at the stop ran past `SHUTDOWN_TIMEOUT`) or a worker crashes, the
+main isolate ends those sessions from a connection of its own, opened then
+from the application's configuration. A connection opened less than a
+report before the kill is not known, and a SQLite file's lock is released
+only by a restart of the process, so `DB_IDLE_TRANSACTION_TIMEOUT` stays
+useful as a safety net. A `Supervisor` you build yourself does this when
+given `terminateSession` (`DatabaseManager.terminateSession`); without it,
+it logs a warning.
+
 ## Listening to queries
 
 `DB.listen((QueryExecuted query) { ... })` is called after every query of

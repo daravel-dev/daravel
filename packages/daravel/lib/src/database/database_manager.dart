@@ -92,12 +92,42 @@ final class DatabaseManager {
   /// The server sessions the open connections hold, by connection name, for
   /// the drivers that can end them from elsewhere
   /// ([SessionTerminatingDriver]); connections not opened yet and other
-  /// drivers are left out.
-  Map<String, List<String>> openSessions() => <String, List<String>>{
-    for (final MapEntry(:key, :value) in _connections.entries)
-      if (value case final SessionTerminatingDriver driver)
-        if (driver.sessionIds() case final ids when ids.isNotEmpty) key: ids,
-  };
+  /// drivers are left out. A connection [closeAll] is closing, or left
+  /// behind when it did not close in time, is still listed while its
+  /// sessions are open: a transaction it holds keeps them (#207).
+  Map<String, List<String>> openSessions() {
+    final sessions = <String, List<String>>{};
+    void add(String name, DatabaseDriver driver) {
+      if (driver case final SessionTerminatingDriver terminating) {
+        final ids = terminating.sessionIds();
+        if (ids.isNotEmpty) {
+          (sessions[name] ??= <String>[]).addAll(ids);
+        }
+      }
+    }
+
+    _connections.forEach(add);
+    for (final driver in _closing) {
+      add(driver.name, driver);
+    }
+    return sessions;
+  }
+
+  /// The drivers [closeAll] is closing, or left behind (their close timed
+  /// out or failed): their sessions may still be open ([openSessions]).
+  final Set<DatabaseDriver> _closing = <DatabaseDriver>{};
+
+  /// Ends the server session [id] of the connection named [connection]
+  /// ([openSessions] of another manager, such as a killed worker's) from
+  /// this manager's own connection of that name: `pg_terminate_backend`,
+  /// `KILL CONNECTION`. True when the server ended it; false for a session
+  /// already gone, or a driver that cannot end sessions
+  /// ([SessionTerminatingDriver]).
+  Future<bool> terminateSession(String connection, String id) async {
+    final driver = await this.connection(connection);
+    return driver is SessionTerminatingDriver &&
+        await driver.terminateSession(id);
+  }
 
   /// A connection in logs: its name, then its driver (`[sqlite] (pgsql)`
   /// when `DB_URL` gives the connection named `sqlite` a PostgreSQL URL).
@@ -935,10 +965,12 @@ final class DatabaseManager {
   Future<void> closeAll({Duration timeout = closeTimeout}) async {
     final drivers = List<DatabaseDriver>.of(_connections.values);
     _connections.clear();
+    _closing.addAll(drivers);
     (Object, StackTrace)? failure;
     for (final driver in drivers) {
       try {
         await driver.close().timeout(timeout);
+        _closing.remove(driver);
         _logger?.debug(
           'Database connection ${_described(driver.name)} closed.',
         );

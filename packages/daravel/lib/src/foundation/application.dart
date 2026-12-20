@@ -2325,6 +2325,15 @@ final class Application {
                   ),
             );
     Supervisor? supervisor;
+    // Ends the database sessions of a worker the supervisor kills (#207):
+    // a manager of this isolate's own, opened when first needed.
+    DatabaseManager? sessionEnder;
+    Future<bool> endSession(String connection, String id) =>
+        (sessionEnder ??= DatabaseManager(
+          probe.config.section<DatabaseConfig>(),
+          logger: probe.logger,
+          drivers: probe._builder._databaseDrivers,
+        )).terminateSession(connection, id);
     Future<void> Function()? stopWatchingParent;
     // The probe is shut down once, whichever way serving ends; serve()
     // closes it itself.
@@ -2411,6 +2420,9 @@ final class Application {
         // closed below.
         ownsCoordinator: false,
         onStopping: embedded == null ? null : () => unawaited(stopEmbedded()),
+        terminateSession: probe.config.hasSection<DatabaseConfig>()
+            ? endSession
+            : null,
       );
       if (hooks.isEmpty) {
         return await started.run();
@@ -2498,6 +2510,16 @@ final class Application {
       } on Object catch (error, stackTrace) {
         probe.logger.error(
           'Stopping the supervisor failed',
+          error: error,
+          stackTrace: stackTrace,
+        );
+      }
+      try {
+        await sessionEnder?.closeAll();
+      } on Object catch (error, stackTrace) {
+        probe.logger.error(
+          'Closing the connections that end killed workers\' sessions '
+          'failed',
           error: error,
           stackTrace: stackTrace,
         );

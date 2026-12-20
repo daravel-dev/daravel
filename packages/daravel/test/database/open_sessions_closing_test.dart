@@ -1,0 +1,144 @@
+// #207: the sessions a worker reports to its supervisor include those of a
+// connection closeAll is still closing (a pool waits for a connection in a
+// transaction): killed then, the worker's sessions must still be known.
+import 'dart:async';
+
+import 'package:daravel/daravel.dart';
+import 'package:test/test.dart';
+
+/// A connection with server session [id] from [connect] to the end of
+/// [close], which waits for [release].
+final class _Driver implements SessionTerminatingDriver {
+  _Driver(this.name, this.id);
+
+  @override
+  final String name;
+  final String id;
+  final Completer<void> release = Completer<void>();
+  final List<String> terminated = [];
+  bool _open = false;
+
+  @override
+  bool get isConnected => _open;
+
+  @override
+  SqlDialect get dialect => SqlDialect.postgres;
+
+  @override
+  Future<void> connect() async => _open = true;
+
+  @override
+  Future<void> close() async {
+    await release.future;
+    _open = false;
+  }
+
+  @override
+  List<String> sessionIds() => [if (_open) id];
+
+  @override
+  Future<bool> terminateSession(String id) async {
+    terminated.add(id);
+    return true;
+  }
+
+  @override
+  Future<List<Map<String, Object?>>> select(
+    String sql, [
+    List<Object?> bindings = const [],
+  ]) async => const [];
+
+  @override
+  Future<int> execute(String sql, [List<Object?> bindings = const []]) async =>
+      0;
+
+  @override
+  Future<Object?> insertGetId(
+    String sql, [
+    List<Object?> bindings = const [],
+    String? sequence,
+  ]) async => null;
+
+  @override
+  Future<T> transaction<T>(Future<T> Function(QueryExecutor tx) body) =>
+      body(this);
+}
+
+void main() {
+  final drivers = <String, _Driver>{};
+  late DatabaseManager db;
+  setUp(() {
+    drivers.clear();
+    db = DatabaseManager(
+      DatabaseConfig(
+        defaultConnection: 'a',
+        connections: {
+          'a': ConnectionConfig(driver: 'fake', database: 'app'),
+          'b': ConnectionConfig(driver: 'fake', database: 'app'),
+          'lite': ConnectionConfig(driver: 'sqlite', database: ':memory:'),
+        },
+      ),
+      drivers: {'fake': (name, _) => drivers[name] = _Driver(name, 'id-$name')},
+    );
+  });
+
+  test('a connection closeAll is closing keeps its sessions listed until '
+      'it has closed', () async {
+    await db.connection('a');
+    await db.connection('b');
+    expect(db.openSessions(), {
+      'a': ['id-a'],
+      'b': ['id-b'],
+    });
+    final closing = db.closeAll(timeout: const Duration(seconds: 5));
+    await Future<void>.delayed(Duration.zero);
+    expect(db.openSessions(), {
+      'a': ['id-a'],
+      'b': ['id-b'],
+    }, reason: 'still closing');
+    drivers['a']!.release.complete();
+    await Future<void>.delayed(Duration.zero);
+    expect(db.openSessions(), {
+      'b': ['id-b'],
+    });
+    drivers['b']!.release.complete();
+    await closing;
+    expect(db.openSessions(), isEmpty);
+  });
+
+  test('a connection left behind by a closeAll that timed out stays '
+      'listed while its session is open', () async {
+    await db.connection('a');
+    await db.closeAll(timeout: const Duration(milliseconds: 20));
+    expect(db.openSessions(), {
+      'a': ['id-a'],
+    });
+  });
+
+  test('a reopened connection and the one still closing are listed '
+      'together', () async {
+    await db.connection('a');
+    unawaited(db.closeAll(timeout: const Duration(seconds: 5)));
+    await Future<void>.delayed(Duration.zero);
+    final first = drivers['a']!;
+    await db.connection('a');
+    expect(db.openSessions(), {
+      'a': ['id-a', 'id-a'],
+    });
+    first.release.complete();
+  });
+
+  test('terminateSession ends it from this manager\'s connection of that '
+      'name', () async {
+    expect(await db.terminateSession('b', '42'), isTrue);
+    expect(drivers['b']!.terminated, ['42']);
+  });
+
+  test(
+    'terminateSession is false for a driver that cannot end sessions',
+    () async {
+      addTearDown(db.closeAll);
+      expect(await db.terminateSession('lite', '42'), isFalse);
+    },
+  );
+}

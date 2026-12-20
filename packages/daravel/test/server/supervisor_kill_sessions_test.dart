@@ -1,0 +1,397 @@
+// #207: killing a worker isolate leaves its sockets open for as long as
+// the process lives, and its database sessions with their transactions and
+// locks. Workers report their sessions; the supervisor ends those of a
+// worker it kills or that dies without draining. The database here is a
+// fake driver whose session is "open" until it closes; the PostgreSQL and
+// MySQL locks themselves are in daravel_mysql's
+// supervisor_kill_sessions_test.dart.
+import 'dart:async';
+import 'dart:io';
+import 'dart:isolate';
+import 'dart:math';
+
+import 'package:daravel/daravel.dart';
+import 'package:test/test.dart';
+
+import 'support/free_port.dart';
+
+/// Set per isolate: each worker's session id differs.
+final String bootId = '${Random().nextInt(1 << 32)}';
+
+/// A connection whose server session is open from [connect] to [close].
+/// One [held] in a transaction keeps its isolate alive, as its socket does,
+/// and fails to close: the worker then reports that it drained, and stays
+/// until it is killed.
+final class _HeldDriver implements SessionTerminatingDriver {
+  _HeldDriver(this.name);
+
+  static _HeldDriver? current;
+
+  /// What [terminateSession] was asked, in the isolate it ran in.
+  static final List<String> terminated = [];
+
+  @override
+  final String name;
+
+  bool _open = false;
+  RawReceivePort? _socket;
+  bool _stuck = false;
+
+  /// Fails to close, without keeping its isolate alive: the worker drains
+  /// and ends on its own, with the session still listed in its reports.
+  void stick() => _stuck = true;
+
+  /// Held in a transaction that never ends.
+  void hold() => _socket ??= RawReceivePort();
+
+  @override
+  bool get isConnected => _open;
+
+  @override
+  SqlDialect get dialect => SqlDialect.postgres;
+
+  @override
+  Future<void> connect() async {
+    _open = true;
+    current = this;
+  }
+
+  @override
+  Future<void> close() async {
+    if (_socket != null || _stuck) {
+      throw StateError('a transaction holds the connection');
+    }
+    _open = false;
+  }
+
+  @override
+  List<String> sessionIds() => [if (_open) 'session-$bootId'];
+
+  @override
+  Future<bool> terminateSession(String id) async {
+    terminated.add('$name $id');
+    return true;
+  }
+
+  @override
+  Future<List<Map<String, Object?>>> select(
+    String sql, [
+    List<Object?> bindings = const [],
+  ]) async => const [];
+
+  @override
+  Future<int> execute(String sql, [List<Object?> bindings = const []]) async =>
+      0;
+
+  @override
+  Future<Object?> insertGetId(
+    String sql, [
+    List<Object?> bindings = const [],
+    String? sequence,
+  ]) async => null;
+
+  @override
+  Future<T> transaction<T>(Future<T> Function(QueryExecutor tx) body) =>
+      body(this);
+}
+
+DatabaseConfig _databases(Env _) => DatabaseConfig(
+  defaultConnection: 'held',
+  connections: {'held': ConnectionConfig(driver: 'held', database: 'app')},
+);
+
+/// Opens the connection while it boots, then never finishes booting.
+final class _HangingBoot extends ServiceProvider {
+  @override
+  Future<void> boot(Container container) async {
+    await container.make<DatabaseManager>().connection();
+    await Completer<void>().future;
+  }
+}
+
+ApplicationBuilder _base() =>
+    Application.configure(basePath: Directory.systemTemp.path)
+        .withEnv(const {'APP_ENV': 'testing'})
+        .withConfig<DatabaseConfig>(_databases)
+        .withDatabaseDriver('held', (name, _) => _HeldDriver(name))
+        .withLogLevel(LogLevel.critical)
+        .withRouting(
+          apiPrefix: '',
+          api: (router) => router
+            // Opens it, and it will not close.
+            ..get('/stuck', (_) async {
+              await App.make<DatabaseManager>().connection();
+              _HeldDriver.current!.stick();
+              return 'stuck';
+            })
+            // Opens it and never answers, holding it ("in a transaction").
+            ..get('/hold', (_) async {
+              await App.make<DatabaseManager>().connection();
+              _HeldDriver.current!.hold();
+              await Completer<void>().future;
+              return 'never';
+            })
+            // The isolate dies, holding nothing.
+            ..get('/die', (_) async {
+              Isolate.current.kill(priority: Isolate.immediate);
+              return 'never';
+            })
+            // Opens it, then the isolate dies.
+            ..get('/crash', (_) async {
+              await App.make<DatabaseManager>().connection();
+              Isolate.current.kill(priority: Isolate.immediate);
+              return 'never';
+            }),
+        );
+
+Application workerApp() => _base().create();
+
+/// The supervisor `serveWith` started, from its hook.
+Supervisor? hooked;
+
+/// Through `serveWith`, which ends the sessions with a database manager
+/// of the main isolate, from the application's own configuration.
+Application servedApp() => _base()
+    .withEnv(const {'APP_ENV': 'testing', 'SHUTDOWN_TIMEOUT': '500ms'})
+    .withSupervisorHook((_, supervisor) {
+      hooked = supervisor;
+      return null;
+    })
+    .create();
+
+Application hangingApp() => _base().withProviders([_HangingBoot()]).create();
+
+/// What the supervisor was asked to end.
+final List<String> ended = [];
+
+Future<bool> endSession(String connection, String id) async {
+  ended.add('$connection $id');
+  return true;
+}
+
+void main() {
+  late int port;
+  late MemoryHandler log;
+  setUp(() async {
+    port = await freePort();
+    ended.clear();
+    log = MemoryHandler();
+  });
+
+  Supervisor makeSupervisor({
+    Application Function() factory = workerApp,
+    bool terminates = true,
+    Future<bool> Function(String connection, String id)? terminate,
+    Duration readyTimeout = const Duration(seconds: 60),
+  }) {
+    final started = Supervisor(
+      factory,
+      ServeOptions(
+        host: '127.0.0.1',
+        port: port,
+        isolates: 1,
+        handleSignals: false,
+        shutdownTimeout: const Duration(milliseconds: 500),
+        readyTimeout: readyTimeout,
+      ),
+      logger: Logger(handlers: [log]),
+      terminateSession: terminates ? terminate ?? endSession : null,
+    );
+    addTearDown(started.stop);
+    addTearDown(
+      () => printOnFailure(
+        log.records.map((r) => '${r.level.name} ${r.message}').join('\n'),
+      ),
+    );
+    return started;
+  }
+
+  /// Requests [path] without waiting for an answer that may never come.
+  void request(String path) {
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+    unawaited(
+      client
+          .get('127.0.0.1', port, path)
+          .then((request) => request.close())
+          .then<void>((response) => response.drain<void>(), onError: (_) {}),
+    );
+  }
+
+  /// Waits past a session report ([Supervisor.sessionReportInterval]).
+  Future<void> reported() => Future<void>.delayed(
+    Supervisor.sessionReportInterval + const Duration(milliseconds: 700),
+  );
+
+  Future<void> until(bool Function() done, String what) async {
+    final deadline = DateTime.now().add(const Duration(seconds: 20));
+    while (!done()) {
+      if (DateTime.now().isAfter(deadline)) {
+        fail('timed out waiting for $what');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+  }
+
+  /// Waits until a worker has been ready [times] times in all.
+  Future<void> readyAgain({int times = 2}) => until(
+    () =>
+        log.records
+            .where((r) => r.message.contains(' ready on port '))
+            .length >=
+        times,
+    'a replacement ready',
+  );
+
+  test('a worker killed when its drain timed out in a rolling restart has '
+      'the session it held ended', () async {
+    final supervisor = makeSupervisor();
+    await supervisor.start();
+    request('/hold');
+    await reported();
+    await supervisor.rollingRestart();
+    await until(() => ended.isNotEmpty, 'the session ended');
+    expect(ended, [startsWith('held session-')]);
+    expect(
+      log.records.map((r) => r.message),
+      contains(
+        'Worker 0 killed after its drain timed out: ended 1 of its 1 '
+        'database session(s).',
+      ),
+    );
+
+    // Its replacement drains in time and ends on its own: what it still
+    // lists is not open any more (its sockets are closed).
+    ended.clear();
+    await readyAgain();
+    request('/stuck');
+    await reported();
+    await supervisor.rollingRestart();
+    await readyAgain(times: 3);
+    await reported();
+    expect(ended, isEmpty, reason: 'the kill was the replaced worker\'s');
+  }, timeout: const Timeout(Duration(minutes: 1)));
+
+  test('a worker killed when the stop timed out has the session it held '
+      'ended', () async {
+    final supervisor = makeSupervisor();
+    await supervisor.start();
+    request('/hold');
+    await reported();
+    await supervisor.stop();
+    expect(ended, [startsWith('held session-')]);
+  }, timeout: const Timeout(Duration(minutes: 1)));
+
+  test('a worker killed when it was not ready in time has the session it '
+      'opened while it booted ended', () async {
+    final supervisor = makeSupervisor(
+      factory: hangingApp,
+      readyTimeout: const Duration(seconds: 3),
+    );
+    await expectLater(supervisor.start(), throwsA(anything));
+    await until(() => ended.isNotEmpty, 'the session ended');
+    expect(ended, [startsWith('held session-')]);
+  }, timeout: const Timeout(Duration(minutes: 1)));
+
+  test('a worker that crashed has its session ended', () async {
+    final supervisor = makeSupervisor();
+    await supervisor.start();
+    request('/hold');
+    await reported();
+    final held = List.of(ended);
+    request('/crash');
+    await until(() => ended.isNotEmpty, 'the session ended');
+    expect(held, isEmpty);
+    expect(ended, [startsWith('held session-')]);
+  }, timeout: const Timeout(Duration(minutes: 1)));
+
+  test('serveWith ends a killed worker\'s sessions through the '
+      'application\'s own database driver', () async {
+    hooked = null;
+    _HeldDriver.terminated.clear();
+    final served = Application.serveWith(
+      servedApp,
+      host: '127.0.0.1',
+      port: port,
+      isolates: 2,
+    );
+    await until(() => hooked != null, 'the supervisor');
+    request('/hold');
+    await reported();
+    await hooked!.rollingRestart();
+    await until(() => _HeldDriver.terminated.isNotEmpty, 'the session ended');
+    expect(_HeldDriver.terminated, [startsWith('held session-')]);
+    await hooked!.stop();
+    expect(await served, 0);
+  }, timeout: const Timeout(Duration(minutes: 1)));
+
+  test('a worker that drained in time and ended on its own has none of its '
+      'sessions ended', () async {
+    final supervisor = makeSupervisor();
+    await supervisor.start();
+    request('/stuck');
+    await reported();
+    // Its failed close is also reported as a failed replacement; the
+    // round's result is not what this test is about.
+    await supervisor.rollingRestart();
+    await readyAgain();
+    expect(
+      log.records.map((r) => r.message),
+      isNot(contains(contains('Killing worker'))),
+      reason: 'drained, not killed',
+    );
+    // Its replacement dies holding nothing: what the drained worker
+    // reported is not the replacement's.
+    request('/die');
+    await until(
+      () => log.records.any((r) => r.message.contains('exited unexpectedly')),
+      'the crash',
+    );
+    await reported();
+    expect(ended, isEmpty);
+  }, timeout: const Timeout(Duration(minutes: 1)));
+
+  test('a session that cannot be ended is logged as an error', () async {
+    final supervisor = makeSupervisor(
+      terminate: (_, _) async => throw StateError('server gone'),
+    );
+    await supervisor.start();
+    request('/hold');
+    await reported();
+    await supervisor.rollingRestart();
+    await until(
+      () => log.records.any((r) => r.message.contains('ended 0 of its 1')),
+      'the result',
+    );
+    expect(
+      log.records.where((r) => r.level == LogLevel.error).map((r) => r.message),
+      contains(
+        allOf(
+          startsWith('Could not end session session-'),
+          endsWith('(held) of worker 0: Bad state: server gone'),
+        ),
+      ),
+    );
+  }, timeout: const Timeout(Duration(minutes: 1)));
+
+  test('without terminateSession a killed worker\'s sessions are named in a '
+      'warning', () async {
+    final supervisor = makeSupervisor(terminates: false);
+    await supervisor.start();
+    request('/hold');
+    await reported();
+    await supervisor.rollingRestart();
+    await until(
+      () => log.records.any((r) => r.message.contains('nothing can end them')),
+      'the warning',
+    );
+    expect(
+      log.records.map((r) => r.message),
+      contains(
+        'Worker 0 killed after its drain timed out with 1 database '
+        'session(s) open; nothing can end them, so their transactions and '
+        'locks stay until the process exits.',
+      ),
+    );
+  }, timeout: const Timeout(Duration(minutes: 1)));
+}

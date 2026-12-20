@@ -49,7 +49,15 @@ const Map<String, Set<String>> allowedDependencies = {
   },
   // Password hashing runs on a bounded compute pool (#163).
   'auth': {'foundation', 'http', 'database', 'concurrency'},
-  'server': {'foundation', 'http', 'cache', 'logging', 'observability'},
+  // The supervisor ends a killed worker's database sessions (#207).
+  'server': {
+    'foundation',
+    'http',
+    'cache',
+    'logging',
+    'observability',
+    'database',
+  },
   'cache': {'foundation', 'database', 'server'},
   'events': {'foundation', 'queue'},
   'queue': {
@@ -484,7 +492,10 @@ const Map<String, (int, String)> _knownLongLived = {
         "channels' timeout sweep runs detached",
   ),
   'server/process_supervisor.dart': (5, 'the process supervisor'),
-  'server/supervisor.dart': (7, 'the isolate supervisor'),
+  'server/supervisor.dart': (
+    8,
+    'the isolate supervisor; a worker\'s session reports until it drains',
+  ),
   'support/facades.dart': (1, 'DB.listen, a call'),
   'validation/dns.dart': (
     1,
