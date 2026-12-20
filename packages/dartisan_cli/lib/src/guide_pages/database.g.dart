@@ -250,10 +250,11 @@ written.
 Each database client is a package. MySQL and MariaDB already work this way.
 For SQLite (`daravel_sqlite`) and PostgreSQL (`daravel_postgres`), the
 packages re-export the drivers that are still built into 1.x, so adding one
-changes nothing today. In 2.0, `package:daravel` stops depending on any
-database client, and the drivers live only in these packages. A project
-that already depends on its driver package then upgrades without changes,
-and no longer builds or ships the clients it does not use.
+changes nothing today. In a later 1.x minor release, `package:daravel`
+stops depending on any database client, and the drivers live only in these
+packages; that release says so in its upgrade notes. A project that already
+depends on its driver package then upgrades without changes, and no longer
+builds or ships the clients it does not use.
 
 `dartisan db:install` adds a driver package, registers it and documents its
 settings:

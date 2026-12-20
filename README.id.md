@@ -93,8 +93,10 @@ dipasang.
 > **Status.** Daravel stabil sejak `1.0.0`; rilis saat ini adalah
 > `<!-- release -->1.29.1<!-- /release -->`, dipublikasikan di
 > [pub.dev](https://pub.dev/packages/daravel) oleh publisher terverifikasi
-> `framework.daravel.dev`. API Dart mengikuti SemVer di lini `1.x`; format yang berhadapan
-> dengan Laravel dikunci oleh suite konformansi.
+> `framework.daravel.dev`. Daravel tetap di `1.x`: rilis patch tidak pernah merusak kode,
+> dan perubahan yang merusak API Dart hanya datang di rilis minor, dengan catatan upgrade dan
+> `dart fix` bila perubahannya mekanis; format yang berhadapan dengan Laravel dikunci oleh
+> suite konformansi.
 
 ## Mengapa Daravel?
 
@@ -749,7 +751,7 @@ created lib/app/http/resources/post_resource.dart
 | **1.28** | Dirilis di `1.28.0`: kolom, relasi, dan request bertipe (`Model.cols`, `Model.rels`, `createWith`, `FormRequest<T>` dan `request:sync`, `Mw.*`, `Routes.*` dan `names:sync`), vector rerank SIMD di Scout, `daravel_mcp` (server `laravel/mcp` lewat Streamable HTTP & stdio), `daravel_horizon` (supervisor queue berbasis isolate & dashboard), `daravel_reverb` & `daravel_reverb_client` (server Pusher mandiri & client Echo Dart/Flutter), `daravel_lints_plugin` (plugin analyzer IDE langsung) | ✅ selesai |
 | **1.29** | Dirilis di `1.29.0`: load shedding aktif secara default di produksi dan `HTTP_MAX_CONCURRENCY`, graceful shutdown yang menunggu request yang sedang berjalan, group middleware `api` yang terdaftar di setiap route API dan group `web` di setiap route web kecuali ada route web yang sudah menjalankan salah satu middleware-nya, mode maintenance di cache store bersama, W3C Trace Context, upload langsung ke S3 dan temporary URL di media library, client MySQL dan MariaDB disertakan di dalam `daravel_mysql`, Zstandard di `daravel_teobiefy`, EdDSA lewat `libcrypto` sistem di Linux, dan JSON yang ditulis langsung sebagai byte UTF-8 (`paginateJson`, `streamJson`) | ✅ selesai |
 | **DX & Tooling** | Codegen `part` bebas boilerplate (`*.daravel.dart`) agar file model/request tetap bersih, *primary constructors* di stub, migrasi otomatis `fix_data.yaml`, serta `dartisan` & launcher MCP ber-cache yang menyala di bawah satu detik | direncanakan |
-| **Runtime & Ekosistem** | Client `Http` keluar v2 berbasis stream (stream, multipart & rantai `CancellationToken` ujung-ke-ujung untuk proxy AI/LLM), `daravel_otel` (OpenTelemetry `traceparent`), `daravel_socialite`, `daravel_telescope`, dan pemisahan driver micro-kernel murni (`2.0`) | direncanakan |
+| **Runtime & Ekosistem** | Client `Http` keluar v2 berbasis stream (stream, multipart & rantai `CancellationToken` ujung-ke-ujung untuk proxy AI/LLM), `daravel_otel` (OpenTelemetry `traceparent`), `daravel_socialite`, `daravel_telescope`, dan pemisahan driver micro-kernel murni (rilis minor `1.x` berikutnya) | direncanakan |
 
 ## Dokumentasi
 
