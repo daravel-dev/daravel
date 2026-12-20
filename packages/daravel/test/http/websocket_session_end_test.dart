@@ -672,9 +672,17 @@ void main() {
               client.pauseReading();
             }
             var reading = !paused;
+            // When each step happened (#808: on macOS the client once got
+            // none of what was queued; the timeline says which wait ran
+            // long).
+            final clock = Stopwatch()..start();
+            final timeline = <String>[];
+            void mark(String what) => timeline.add('${clock.elapsed} $what');
+            addTearDown(() => printOnFailure(timeline.join('\n')));
             void read() {
               if (!reading) {
                 reading = true;
+                mark('the client reads');
                 client.resumeReading();
               }
             }
@@ -691,16 +699,19 @@ void main() {
               await Future<void>.delayed(const Duration(milliseconds: 200));
             }
             // 5 MiB in fragments, under the message limit: past the bound.
+            mark('sending');
             final heldBack = await sendFragmented(
               client,
               80,
               enough: () => readSinceDone() - before >= bound,
             );
+            mark('sent (held back: $heldBack)');
             if (waitFirst) {
               // Sent once the close is queued, all of it is counted: the
               // server reads on (the session's end does not stop it, only
               // the grace does) to the bound, and no further.
               await untilRead(before, bound);
+              mark('the server read ${readSinceDone() - before} bytes');
               expect(readSinceDone() - before, bound);
               // Still sending once the server stopped there (with smaller
               // buffers than Linux's what is past the bound is still in
@@ -723,6 +734,7 @@ void main() {
             }
             read();
             final (bytes, close) = await drain(client);
+            mark('drained: $bytes bytes, close $close');
             expect(bytes, 12 * (64 << 10), reason: 'everything queued');
             expect(close, 1000);
             if (!waitFirst) {
