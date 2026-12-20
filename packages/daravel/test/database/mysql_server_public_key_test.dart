@@ -239,6 +239,89 @@ void main() {
     );
   });
 
+  test("a blank server_public_key in DB_URL is refused: it never removes "
+      'the pin', () {
+    for (final value in ['', '%20', '%20%09']) {
+      for (final env in [
+        {
+          'DB_URL': 'mysql://u@h/db?server_public_key=$value',
+          'DB_MYSQL_SERVER_PUBLIC_KEY': '/etc/mysql/public_key.pem',
+        },
+        {'DB_URL': 'mysql://u@h/db?server_public_key=$value'},
+      ]) {
+        expect(
+          () => config(env),
+          throwsA(
+            isA<ConfigException>().having(
+              (e) => e.message,
+              'message',
+              allOf(contains('server_public_key'), isNot(contains('u@h'))),
+            ),
+          ),
+          reason: '$value $env',
+        );
+      }
+      expect(
+        () =>
+            ConnectionConfig.fromUrl('mysql://u@h/db?server_public_key=$value'),
+        throwsA(isA<ConfigException>()),
+        reason: value,
+      );
+    }
+  });
+
+  test("DB_URL's public_key_retrieval is read by publicKeyRetrievalOption, "
+      'as written', () {
+    for (final value in ['null', '0x1', '1.0', '2']) {
+      final set = config({
+        'DB_URL': 'mysql://u@h/db?public_key_retrieval=$value',
+        'DB_MYSQL_PUBLIC_KEY_RETRIEVAL': 'false',
+      });
+      final option = set.connections['mysql']!.options['public_key_retrieval'];
+      expect(option, value, reason: value);
+      expect(
+        () => DatabaseConfig.publicKeyRetrievalOption(
+          option,
+          connection: 'mysql',
+        ),
+        throwsA(isA<ConfigException>()),
+        reason: value,
+      );
+    }
+    final off = config(const {
+      'DB_URL': 'mysql://u@h/db?public_key_retrieval=false',
+    });
+    expect(off.connections['mysql']!.options['public_key_retrieval'], 'false');
+  });
+
+  test('a PostgreSQL DB_URL keeps the CA of the connection it replaces when '
+      'its own has none', () {
+    final set = config(const {
+      'DB_CONNECTION': 'mysql',
+      'DB_URL': 'postgres://u@db/shop?sslmode=require',
+      'MYSQL_ATTR_SSL_CA': '/etc/ssl/db-ca.pem',
+    });
+    final connection = set.connections['mysql']!;
+    expect(connection.driver, 'pgsql');
+    expect(connection.options['sslrootcert'], '/etc/ssl/db-ca.pem');
+    // So require with a CA is refused as before, not left unchecked.
+    expect(
+      () => PostgresDriver.sslModeFor(connection),
+      throwsA(isA<ConfigException>()),
+    );
+    // Its own CA wins.
+    final own = config(const {
+      'DB_CONNECTION': 'mysql',
+      'DB_URL': 'postgres://u@db/shop',
+      'MYSQL_ATTR_SSL_CA': '/etc/ssl/db-ca.pem',
+      'DB_SSLROOTCERT': '/etc/ssl/pg-ca.pem',
+    });
+    expect(
+      own.connections['mysql']!.options['sslrootcert'],
+      '/etc/ssl/pg-ca.pem',
+    );
+  });
+
   test('publicKeyRetrievalOption reads a boolean, unset or blank is null', () {
     bool? of(Object? value) =>
         DatabaseConfig.publicKeyRetrievalOption(value, connection: 'mysql');

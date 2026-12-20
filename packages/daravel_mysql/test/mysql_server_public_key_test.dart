@@ -92,7 +92,16 @@ void main() {
         database: 'd',
         serverPublicKey: _otherKey,
       ).serverPublicKey,
-      _otherKey,
+      _otherKey.trim(),
+    );
+    // The key block alone is kept: text around it, a second block after.
+    expect(
+      MySqlDriver(
+        host: 'h',
+        database: 'd',
+        serverPublicKey: 'the server key:\n$_otherKey\n$_otherKey',
+      ).serverPublicKey,
+      _otherKey.trim(),
     );
     expect(
       () => buildCachingSha2EncryptedPassword(

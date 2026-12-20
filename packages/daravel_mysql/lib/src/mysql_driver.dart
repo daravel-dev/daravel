@@ -60,7 +60,7 @@ final class MySqlDriver
     this.verifyServerCertificate = true,
     this.securityContext,
     this.sslCa,
-    this.serverPublicKey,
+    String? serverPublicKey,
     this.allowPublicKeyRetrieval,
     this.collation = 'utf8mb4_unicode_ci',
     this.timeZone,
@@ -77,11 +77,14 @@ final class MySqlDriver
     this.onWarning,
     this.statementCacheSize = defaultStatementCacheSize,
     this.metrics,
-  }) {
-    // The rules of DB_MYSQL_SERVER_PUBLIC_KEY, for a key given here too.
-    if (serverPublicKey case final pem?) {
-      DatabaseConfig.serverPublicKeyPem(pem, connection: name);
-    }
+  }) : // The rules of DB_MYSQL_SERVER_PUBLIC_KEY, for a key given here too,
+       // and its block alone kept, as the client is to read it.
+       serverPublicKey = serverPublicKey == null
+           ? null
+           : DatabaseConfig.serverPublicKeyPem(
+               serverPublicKey,
+               connection: name,
+             ) {
     if (statementCacheSize < 1) {
       throw ArgumentError.value(
         statementCacheSize,

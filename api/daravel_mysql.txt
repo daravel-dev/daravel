@@ -12,6 +12,7 @@ ctor MySqlDriver.fromConfig(0) required String
 ctor MySqlDriver.fromConfig(1) required ConnectionConfig
 ctor MySqlDriver.fromConfig(onWarning:) optional void Function(String)?
 ctor MySqlDriver.new generative
+ctor MySqlDriver.new(allowPublicKeyRetrieval:) optional bool?
 ctor MySqlDriver.new(collation:) optional String = 'utf8mb4_unicode_ci'
 ctor MySqlDriver.new(connectTimeout:) optional Duration = const Duration(seconds: 10)
 ctor MySqlDriver.new(database:) required String
@@ -31,6 +32,7 @@ ctor MySqlDriver.new(port:) optional int = 3306
 ctor MySqlDriver.new(queryTimeout:) optional Duration? = const Duration(seconds: 30)
 ctor MySqlDriver.new(secure:) optional bool = false
 ctor MySqlDriver.new(securityContext:) optional SecurityContext?
+ctor MySqlDriver.new(serverPublicKey:) optional String?
 ctor MySqlDriver.new(sslCa:) optional String?
 ctor MySqlDriver.new(statementCacheSize:) optional int = defaultStatementCacheSize
 ctor MySqlDriver.new(statementTimeoutMode:) optional StatementTimeoutMode = StatementTimeoutMode.server
@@ -53,6 +55,7 @@ member MySQLException.message field final String
 member MySQLException.toString method -> String
 member MySQLServerException.errorCode field final int
 member MySQLServerException.toString method -> String
+member MySqlDriver.allowPublicKeyRetrieval field final bool?
 member MySqlDriver.backstopGrace field static const Duration
 member MySqlDriver.changesSplitting static method -> bool
 member MySqlDriver.changesSplitting(0) required String
@@ -108,11 +111,13 @@ member MySqlDriver.password field final String?
 member MySqlDriver.port field final int
 member MySqlDriver.probeGrace field static const Duration
 member MySqlDriver.queryTimeout field final Duration?
+member MySqlDriver.retrievesServerPublicKey getter -> bool
 member MySqlDriver.secure field final bool
 member MySqlDriver.securityContext field final SecurityContext?
 member MySqlDriver.select method -> Future<List<Map<String, Object?>>>
 member MySqlDriver.select(0) required String
 member MySqlDriver.select(1) optional List<Object?> = const []
+member MySqlDriver.serverPublicKey field final String?
 member MySqlDriver.serverSideTimeouts getter -> bool
 member MySqlDriver.sessionIds method -> List<String>
 member MySqlDriver.sessionOffsetOf static method -> int?

@@ -73,12 +73,32 @@ final class ConnectionConfig {
           key: key == 'pool' && DatabaseConfig.pooledDrivers.contains(driver)
               ? int.tryParse(value) ?? value
               // A path as written, as fromUrl keeps it: `00123` is a file
-              // name, and `null` must not remove the pin of the env.
+              // name, and `null` must not remove the pin of the env; a
+              // blank one is refused.
               : key == 'server_public_key'
+              ? _urlKeyPath(value)
+              // Read by publicKeyRetrievalOption, which refuses `null`,
+              // `0x1` and `1.0` rather than reading them as PHP would.
+              : key == 'public_key_retrieval'
               ? value
               : _native(value),
       },
     );
+  }
+
+  /// A `server_public_key` of `DB_URL`, as written; a blank one is a
+  /// [ConfigException], since it would read as no key and remove the pin
+  /// of `DB_MYSQL_SERVER_PUBLIC_KEY`. The URL is not quoted: it may hold
+  /// a password.
+  static String _urlKeyPath(String value) {
+    if (value.trim().isEmpty) {
+      throw const ConfigException(
+        'server_public_key in DB_URL is empty: give the path of the '
+        "server's public key, or leave it out to keep "
+        'DB_MYSQL_SERVER_PUBLIC_KEY.',
+      );
+    }
+    return value;
   }
 
   /// The driver [url]'s scheme names, as [withUrl] reads it (`postgres`
@@ -202,7 +222,10 @@ final class ConnectionConfig {
             final text => int.tryParse(text) ?? text,
           },
           'init_commands': ?query['init_commands'],
-          'server_public_key': ?query['server_public_key'],
+          'server_public_key': ?switch (query['server_public_key']) {
+            null => null,
+            final path => _urlKeyPath(path),
+          },
           'public_key_retrieval': ?query['public_key_retrieval'],
         },
       },
@@ -593,7 +616,7 @@ final class DatabaseConfig implements ConfigSection {
                       final driver?
                           when driver != value.driver &&
                               connections.containsKey(driver) =>
-                        connections[driver]!,
+                        _keepingCa(connections[driver]!, value),
                       _ => value,
                     }).withUrl(
                       url,
@@ -601,6 +624,31 @@ final class DatabaseConfig implements ConfigSection {
                       pool: env.integer('DB_POOL_SIZE', 10),
                     ),
             },
+    );
+  }
+
+  /// [target] with the CA of [replaced] when it has none of its own: a
+  /// URL of another driver keeps the CA the connection it replaces was
+  /// given (`MYSQL_ATTR_SSL_CA` for a PostgreSQL URL on the `mysql`
+  /// connection), as before it took that driver's settings. Without it,
+  /// `sslmode=require` would encrypt without the check the CA asks for.
+  static ConnectionConfig _keepingCa(
+    ConnectionConfig target,
+    ConnectionConfig replaced,
+  ) {
+    bool blank(Object? value) => value?.toString().trim().isEmpty ?? true;
+    final ca = replaced.options['sslrootcert'];
+    if (blank(ca) || !blank(target.options['sslrootcert'])) {
+      return target;
+    }
+    return ConnectionConfig(
+      driver: target.driver,
+      database: target.database,
+      host: target.host,
+      port: target.port,
+      username: target.username,
+      password: target.password,
+      options: {...target.options, 'sslrootcert': ca},
     );
   }
 
