@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/orm.md`.
-const String pageIdOrm = r'''<!-- source: orm.md sha256:54ae0a83b309 -->
+const String pageIdOrm = r'''<!-- source: orm.md sha256:ea9cc71ff781 -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -134,6 +134,11 @@ nilai yang dibaca dalam bentuk lain bukan perubahan:
   dibaca cast (`1` dibaca, `true` di-set).
 - Tanpa cast, angka dibandingkan lewat teks PHP-nya: `5` dan `"5"` sama,
   `"05"`, `" 5"`, dan `"5.0"` tidak.
+
+Dua batasan mengikutinya, seperti di Laravel: `Cast.decimal` mengabaikan
+perubahan yang lebih kecil dari `4 * 2^-52`, dan karena cast membandingkan
+apa yang dibacanya, `Cast.integer` atas nilai tersimpan `5.5` sama dengan
+`5`.
 
 `getChanges()` dan `wasChanged()` melaporkan update terakhir: `save()`
 tanpa yang dirty mempertahankannya, dan insert membiarkannya kosong pada

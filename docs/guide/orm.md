@@ -125,6 +125,10 @@ another form is not a change:
 - Without a cast, numbers compare by their PHP text: `5` and `"5"` are
   equal, `"05"`, `" 5"` and `"5.0"` are not.
 
+Two limits follow, as in Laravel: `Cast.decimal` ignores a change smaller
+than `4 * 2^-52`, and since a cast compares what it reads, `Cast.integer`
+over a stored `5.5` equals `5`.
+
 `getChanges()` and `wasChanged()` report the last update: a `save()` with
 nothing dirty keeps them, and an insert leaves them empty on a new model,
 so a `created` observer reads `attributes` (or `wasRecentlyCreated`).

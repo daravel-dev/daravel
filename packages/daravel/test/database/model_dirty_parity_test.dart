@@ -481,6 +481,8 @@ void main() {
       expectDirty('count', '5', 5, false);
       expectDirty('count', '5', '5', false);
       expectDirty('count', '5', 6, true);
+      // As read: an integer cast over a stored 5.5 is 5.
+      expectDirty('count', 5.5, 5, false);
     });
 
     test('a float cast compares within 4 PHP_FLOAT_EPSILON', () {
