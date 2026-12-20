@@ -1,4 +1,4 @@
-<!-- source: sessions.md sha256:f717ac241562 -->
+<!-- source: sessions.md sha256:1cafc8cf3183 -->
 # Session, cookie, dan CSRF
 
 `daravel_session` memberi route web sebuah session seperti di Laravel: id
@@ -160,7 +160,9 @@ session, dan entry-nya kedaluwarsa bersama session. Di penyimpanan
 lain. Sesi yang disimpan di setiap isolate (`SESSION_DRIVER=array`, atau
 driver `cache` di penyimpanan `memory`) menahan `APP_ISOLATES` yang tidak
 diisi pada satu isolate, dan server dengan beberapa isolate memberi
-warning ([Operasional](operations.md#app_isolatesauto)). Laravel menyediakan
+warning; dengan `APP_PROCESSES` di atas 1 server juga memberi warning untuk
+driver `cache` di penyimpanan `process`, yang disimpan tiap proses
+([Operasional](operations.md#app_isolatesauto)). Laravel menyediakan
 handler yang sama (`CacheBasedSessionHandler`) melalui driver `apc`,
 `memcached`, `dynamodb`, dan `redis`.
 

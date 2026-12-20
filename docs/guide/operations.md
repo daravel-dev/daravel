@@ -71,11 +71,16 @@ where the configuration only works in one isolate.
   works. A typed collection (`Map<String, int>`, `List<String>`) crosses
   as the object, copied, and is copied again on every read from another
   isolate: JSON would give it back as `Map<String, dynamic>`, and
-  `Cache.get<Map<String, int>>` and `remember` would miss it. Telling the
-  two apart is one walk that checks the runtime type of every map and list
-  against an allowlist and stops at the first other one: for a 1 MB
-  document about 7 ms against 16 ms to encode it (Dart 3.14 AOT), which a
-  JSON-shaped value pays on every write. For a large
+  `Cache.get<Map<String, int>>` and `remember` would miss it. A
+  fixed-length or unmodifiable `List<dynamic>` cannot be told from a
+  growable one by its type and comes back growable. A tree that reaches
+  one collection twice crosses as the object too (JSON would make two
+  copies; so the two places stay one object), and so does one of more than
+  1 048 576 values (`ProcessStore.jsonShapedValues`). Telling them apart is
+  one walk that visits each value once, checks the runtime type of every
+  map and list against an allowlist and stops at the first other one: for
+  a 1 MB document about 7 ms against 13 ms to encode it (Dart 3.14 AOT),
+  which a JSON-shaped value pays on every write. For a large
   value read often, build it as `Map<String, dynamic>` (or `toJson()` it)
   to keep the shared string. Application code that sends
   its own messages between isolates (a custom coordinator service, a
@@ -99,7 +104,8 @@ processor, shared by the processes of `APP_PROCESSES`, and held to
   `APP_ENV=testing`), and what packages name with `withIsolateState`:
   `SESSION_DRIVER=array` and the `cache` driver on such a store
   (daravel_session: a login in one isolate would be unknown to the
-  others), `MCP_SESSION_STORE=memory` (daravel_mcp),
+  others), `MCP_SESSION_STORE=memory` and a stateful `router.mcp`
+  endpoint whose `sessionStore` is such a store (daravel_mcp),
 - the memory limit of the container, counting 256 MiB for each isolate (a
   rule of thumb, not a promise that they fit),
 - the isolates the Dart VM runs at a time (the flags of `DART_VM_OPTIONS`,
@@ -140,23 +146,45 @@ connection that is SQLite only in the configuration (`withDatabaseConnection`
 or `withConfig`): `(SQLite: one isolate writes; seen once booted, …)`,
 where a number of isolates with SQLite in memory is still refused.
 
-A package whose state is kept in each isolate says so with
-`withIsolateState`, rather than the framework naming its settings:
+A package whose state is kept in each isolate, or in each process, says
+so with `withIsolateState`, rather than the framework naming its
+settings:
 
 ```dart
-builder.withIsolateState((query) => [
-  if (query.cacheStoreIsIsolateLocal(query.env.maybeString('WIDGET_STORE')))
-    (
-      setting: 'WIDGET_STORE=${query.env.maybeString('WIDGET_STORE')}',
-      advice: 'WIDGET_STORE keeps widgets in each isolate. Use process.',
-    ),
-]);
+builder.withIsolateState(
+  (query) {
+    final store = query.env.maybeString('WIDGET_STORE');
+    return [
+      if (query.cacheStoreScope(store) case final scope?
+          when scope != StateScope.cluster)
+        (
+          setting: 'WIDGET_STORE=$store',
+          advice: 'WIDGET_STORE=$store keeps widgets in each ${scope.name}. '
+              'Use database or redis.',
+          scope: scope,
+        ),
+    ];
+  },
+  settings: const ['WIDGET_STORE'],
+);
 ```
 
-It is asked before boot from the environment (`query.app` is null) and once
-booted; what it names holds `auto` to 1, and a number of isolates logs its
-advice when the server starts (`dartisan doctor` notes it), as for the
-cache.
+What it names with `scope: StateScope.isolate` holds `auto` to 1, and a
+number of isolates logs its advice when the server starts; with
+`APP_PROCESSES` above 1 the process that starts the others logs, once, the
+advice of both scopes, as the processes then differ (`dartisan doctor`
+notes the first and warns of the second). A check is a pure query: it may
+be asked before boot from the environment (`query.app` is null), once
+booted, several times or not at all, as the settings and the command
+require, so it must not start or set up anything. One that throws holds
+the server to one isolate, as if it named a setting of each isolate, and
+the start line names it with what it threw:
+`(withIsolateState check for WIDGET_STORE (threw …) keeps its state in each
+isolate)`. `settings` are the variables the check answers for: the core
+reads `SESSION_DRIVER`, `SESSION_STORE` and `MCP_SESSION_STORE` from the
+environment itself while no check answers for them, so an older
+daravel_session or daravel_mcp, which registers none, is held too (from
+the environment only: upgrade them together with daravel).
 
 Before an application relies on `auto` (any `APP_ISOLATES` above 1), check:
 

@@ -148,7 +148,9 @@ session. On the `process` store it reads past the near copy of
 `CACHE_PROCESS_L1_TTL`: a logout in one isolate is seen at once in the
 others. Sessions kept in each isolate (`SESSION_DRIVER=array`, or the
 `cache` driver on the `memory` store) hold an unset `APP_ISOLATES` to one
-isolate, and a server of several warns of them ([Operations](operations.md#app_isolatesauto)). Laravel offers the same handler (`CacheBasedSessionHandler`) through
+isolate, and a server of several warns of them; with `APP_PROCESSES` above
+1 the server also warns of the `cache` driver on the `process` store, which
+each process keeps ([Operations](operations.md#app_isolatesauto)). Laravel offers the same handler (`CacheBasedSessionHandler`) through
 its `apc`, `memcached`, `dynamodb` and `redis` drivers.
 
 ## The session

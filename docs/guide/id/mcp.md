@@ -1,4 +1,4 @@
-<!-- source: mcp.md sha256:0cdfff863915 -->
+<!-- source: mcp.md sha256:c288b0bf12f7 -->
 # Server MCP (daravel_mcp)
 
 [Model Context Protocol](https://modelcontextprotocol.io) memungkinkan
@@ -283,7 +283,10 @@ user yang diautentikasinya adalah user yang dilihat handler.
   (`process`, dipakai bersama oleh setiap isolate `serve --isolates=N`;
   `database` atau `redis` antar-server; `memory` menahan `APP_ISOLATES`
   yang tidak diisi pada satu isolate, dan server dengan beberapa isolate
-  memberi warning; dibaca melewati salinan dekat `CACHE_PROCESS_L1_TTL`,
+  memberi warning, begitu pula untuk `sessionStore` milik endpoint yang
+  disimpan di setiap isolate; dengan `APP_PROCESSES` di atas 1 server
+  memberi warning untuk `process`, yang session-nya disimpan tiap proses;
+  dibaca melewati salinan dekat `CACHE_PROCESS_L1_TTL`,
   sehingga session yang diakhiri di satu isolate langsung hilang di isolate
   lain) selama `MCP_SESSION_TTL` sejak
   request terakhirnya. Session terikat ke user yang memulainya: request user

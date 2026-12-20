@@ -3,7 +3,7 @@
 
 /// `docs/guide/id/operations.md`.
 const String pageIdOperations =
-    r'''<!-- source: operations.md sha256:1033e3e042ae -->
+    r'''<!-- source: operations.md sha256:f5ca74726347 -->
 # Operasional
 
 Menjalankan Daravel di bawah trafik nyata: berapa isolate, berapa koneksi
@@ -84,11 +84,17 @@ hanya berjalan di satu isolate.
   sebagai objek, disalin, dan disalin lagi pada setiap pembacaan dari
   isolate lain: JSON akan mengembalikannya sebagai `Map<String, dynamic>`,
   dan `Cache.get<Map<String, int>>` serta `remember` akan melewatkannya.
-  Membedakan keduanya cukup satu penelusuran yang mencocokkan tipe runtime
-  setiap map dan list dengan allowlist dan berhenti di yang pertama tidak
-  cocok: untuk dokumen 1 MB sekitar 7 ms dibanding 16 ms untuk
-  meng-encode-nya (Dart 3.14 AOT), yang dibayar nilai berbentuk JSON pada
-  setiap penulisan. Untuk nilai besar yang sering dibaca, bangun sebagai
+  `List<dynamic>` yang panjangnya tetap atau tidak bisa diubah tidak bisa
+  dibedakan dari yang growable lewat tipenya, dan kembali sebagai
+  growable. Pohon yang mencapai satu koleksi dua kali juga berpindah
+  sebagai objek (JSON akan membuat dua salinan; jadi kedua tempat tetap
+  satu objek), begitu pula pohon dengan lebih dari 1 048 576 nilai
+  (`ProcessStore.jsonShapedValues`). Membedakan semuanya cukup satu
+  penelusuran yang mengunjungi setiap nilai sekali, mencocokkan tipe
+  runtime setiap map dan list dengan allowlist dan berhenti di yang
+  pertama tidak cocok: untuk dokumen 1 MB sekitar 7 ms dibanding 13 ms
+  untuk meng-encode-nya (Dart 3.14 AOT), yang dibayar nilai berbentuk JSON
+  pada setiap penulisan. Untuk nilai besar yang sering dibaca, bangun sebagai
   `Map<String, dynamic>` (atau `toJson()` dulu) agar tetap memakai string
   bersama. Kode aplikasi yang mengirim pesan
   sendiri antar isolate (coordinator service kustom, tugas compute)
@@ -113,7 +119,9 @@ setiap prosesor yang boleh dipakai, dibagi di antara proses
   default saat `APP_ENV=testing`), dan apa yang disebut package lewat
   `withIsolateState`: `SESSION_DRIVER=array` dan driver `cache` di
   penyimpanan seperti itu (daravel_session: login di satu isolate tidak
-  dikenal isolate lain), `MCP_SESSION_STORE=memory` (daravel_mcp),
+  dikenal isolate lain), `MCP_SESSION_STORE=memory` dan endpoint
+  `router.mcp` stateful yang `sessionStore`-nya penyimpanan seperti itu
+  (daravel_mcp),
 - batas memori container, dengan hitungan 256 MiB per isolate (patokan
   kasar, bukan jaminan bahwa semuanya muat),
 - jumlah isolate yang dijalankan Dart VM pada saat yang sama (flag di
@@ -159,23 +167,46 @@ isolate; seen once booted, so the database pool and hashing were sized for
 writes; seen once booted, …)`, sedangkan angka isolate dengan SQLite di
 memori tetap ditolak.
 
-Package yang state-nya disimpan di setiap isolate menyatakannya lewat
-`withIsolateState`, bukan framework yang menyebut setting-nya:
+Package yang state-nya disimpan di setiap isolate, atau di setiap proses,
+menyatakannya lewat `withIsolateState`, bukan framework yang menyebut
+setting-nya:
 
 ```dart
-builder.withIsolateState((query) => [
-  if (query.cacheStoreIsIsolateLocal(query.env.maybeString('WIDGET_STORE')))
-    (
-      setting: 'WIDGET_STORE=${query.env.maybeString('WIDGET_STORE')}',
-      advice: 'WIDGET_STORE keeps widgets in each isolate. Use process.',
-    ),
-]);
+builder.withIsolateState(
+  (query) {
+    final store = query.env.maybeString('WIDGET_STORE');
+    return [
+      if (query.cacheStoreScope(store) case final scope?
+          when scope != StateScope.cluster)
+        (
+          setting: 'WIDGET_STORE=$store',
+          advice: 'WIDGET_STORE=$store keeps widgets in each ${scope.name}. '
+              'Use database or redis.',
+          scope: scope,
+        ),
+    ];
+  },
+  settings: const ['WIDGET_STORE'],
+);
 ```
 
-Ia ditanya sebelum boot dari environment (`query.app` bernilai null) dan
-sesudah boot; apa yang disebutnya menahan `auto` pada 1, dan dengan angka
-isolate server mencatat sarannya saat start (`dartisan doctor` juga),
-sama seperti untuk cache.
+Apa yang disebutnya dengan `scope: StateScope.isolate` menahan `auto` pada
+1, dan dengan angka isolate server mencatat sarannya saat start; dengan
+`APP_PROCESSES` di atas 1, proses yang menjalankan proses lain mencatat,
+sekali, saran kedua scope, karena proses-prosesnya lalu berbeda
+(`dartisan doctor` mencatat yang pertama dan memperingatkan yang kedua).
+Check adalah query murni: ia bisa ditanya sebelum boot dari environment
+(`query.app` bernilai null), sesudah boot, beberapa kali atau tidak sama
+sekali, sesuai setting dan command, jadi ia tidak boleh memulai atau
+menyiapkan apa pun. Check yang melempar error menahan server pada satu
+isolate, seolah ia menyebut setting milik setiap isolate, dan baris start
+menyebutnya beserta error-nya: `(withIsolateState check for WIDGET_STORE
+(threw …) keeps its state in each isolate)`. `settings` adalah variabel
+yang dijawab check itu: core membaca sendiri `SESSION_DRIVER`,
+`SESSION_STORE` dan `MCP_SESSION_STORE` dari environment selama belum ada
+check yang menjawabnya, sehingga daravel_session atau daravel_mcp versi
+lama, yang tidak mendaftarkan check, tetap ditahan (hanya dari
+environment: upgrade keduanya bersama daravel).
 
 Sebelum aplikasi mengandalkan `auto` (`APP_ISOLATES` berapa pun di atas 1),
 periksa:

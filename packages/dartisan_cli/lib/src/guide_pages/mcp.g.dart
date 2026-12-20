@@ -280,7 +280,9 @@ one handlers see.
   store `MCP_SESSION_STORE` (`process`, shared by every isolate of
   `serve --isolates=N`; `database` or `redis` across servers; `memory`
   holds an unset `APP_ISOLATES` to one isolate, and a server of several
-  warns of it; read past the near copy of `CACHE_PROCESS_L1_TTL`, so a
+  warns of it, as of an endpoint's own `sessionStore` of each isolate;
+  with `APP_PROCESSES` above 1 the server warns of `process`, whose
+  sessions each process keeps; read past the near copy of `CACHE_PROCESS_L1_TTL`, so a
   session ended in one isolate is gone at once in the others) for
   `MCP_SESSION_TTL` after its last request. It is bound to the user who
   started it: another user's request with it is a 403. A request without the
