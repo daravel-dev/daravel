@@ -236,6 +236,33 @@ void main() {
     expect(remote.pending, 0);
   });
 
+  test('a long run of waiting calls that cannot be sent fails each in one '
+      'loop, the stack not growing with the run', () async {
+    const run = 100000;
+    final remote = channel(window: 1, buffer: run + 2);
+    final port = ReceivePort();
+    addTearDown(port.close);
+    const timeout = Duration(seconds: 60);
+    final first = remote.callBulk('held', 'x', {'n': 0}, timeout: timeout);
+    await until(() => held.received.length == 1, 'the window');
+    var failed = 0;
+    final failures = [
+      for (var i = 0; i < run; i++)
+        remote
+            .callBulk('held', 'x', {'n': port}, timeout: timeout)
+            .then<void>((_) {}, onError: (Object _) => failed++),
+    ];
+    final next = remote.callBulk('held', 'x', {'n': 1}, timeout: timeout);
+    held.hold = false;
+    held.releaseAll();
+    expect(await first, 0);
+    await Future.wait(failures);
+    expect(failed, run);
+    expect(await next, 1);
+    expect(remote.bulkInFlight, 0);
+    expect(remote.pending, 0);
+  });
+
   test('a full buffer refuses a new call, or drops the oldest waiting one '
       '(its future fails)', () async {
     final refusing = channel(window: 1, buffer: 2);

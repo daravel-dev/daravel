@@ -172,6 +172,43 @@ void main() {
     expect(ProcessStore.isJsonShaped(<dynamic>[1.5, -0.0]), isTrue);
   });
 
+  test('a collection reached twice crosses as the object: the two places '
+      'stay one object', () {
+    final shared = <String, dynamic>{'plan': 'pro'};
+    final twice = <String, dynamic>{'owner': shared, 'billing': shared};
+    final list = <dynamic>[1];
+    final listed = <dynamic>[list, list];
+    for (final value in <Object>[twice, listed]) {
+      expect(ProcessStore.isJsonShaped(value), isFalse, reason: '$value');
+      expect(ProcessStore.encodeWire(value), same(value), reason: '$value');
+    }
+    // Equal but distinct collections are JSON.
+    expect(
+      ProcessStore.isJsonShaped(<String, dynamic>{
+        'owner': <String, dynamic>{'plan': 'pro'},
+        'billing': <String, dynamic>{'plan': 'pro'},
+      }),
+      isTrue,
+    );
+  });
+
+  test('a small graph that doubles at each level is told at once', () {
+    Object value = <dynamic>[1];
+    for (var i = 0; i < 30; i++) {
+      value = <dynamic>[value, value];
+    }
+    final watch = Stopwatch()..start();
+    expect(ProcessStore.isJsonShaped(value), isFalse);
+    expect(watch.elapsed, lessThan(const Duration(seconds: 1)));
+  });
+
+  test('a tree of more values than the walk visits crosses as the object', () {
+    final big = List<dynamic>.filled(ProcessStore.jsonShapedValues, 0).toList();
+    expect(ProcessStore.isJsonShaped(big), isFalse);
+    expect(ProcessStore.encodeWire(big), same(big));
+    expect(ProcessStore.isJsonShaped(big.sublist(1)), isTrue);
+  });
+
   test('numbers, booleans and null cross as they are', () async {
     final store = ProcessStore(channel);
     await store.put('int', 7);

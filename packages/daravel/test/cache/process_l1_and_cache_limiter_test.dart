@@ -193,6 +193,73 @@ void main() {
     });
   });
 
+  group('ProcessStore near cache: duplicate keys and late answers', () {
+    late Coordinator coordinator;
+
+    setUp(() => coordinator = createStandardCoordinator());
+    tearDown(() => coordinator.close());
+
+    test(
+      'a key named twice in many or putMany leaves nothing waiting',
+      () async {
+        final store = ProcessStore(
+          LocalCoordinatorChannel(coordinator),
+          l1Ttl: const Duration(minutes: 5),
+        );
+        await ProcessStore(LocalCoordinatorChannel(coordinator))
+            .put('customer:42', 'Ada');
+        expect(await store.many(['customer:42', 'customer:42', 'other']), {
+          'customer:42': 'Ada',
+          'other': null,
+        });
+        expect(store.keysWaiting, 0);
+        // Equal keys that are not identical, in a map that tells them apart.
+        final a = String.fromCharCodes('key'.codeUnits);
+        final b = String.fromCharCodes('key'.codeUnits);
+        expect(identical(a, b), isFalse);
+        final values = Map<String, Object?>.identity()
+          ..[a] = 1
+          ..[b] = 2;
+        await store.putMany(values);
+        expect(store.keysWaiting, 0);
+        expect(await store.get('key'), 2);
+      },
+    );
+
+    test('an answer that arrives late is kept only for what the value has '
+        'left counted from when the call went', () async {
+      const late = Duration(milliseconds: 150);
+      const ttl = Duration(milliseconds: 100);
+      final channel = _LateChannel(LocalCoordinatorChannel(coordinator));
+      final store = ProcessStore(channel, l1Ttl: const Duration(minutes: 5));
+      final elsewhere = ProcessStore(LocalCoordinatorChannel(coordinator));
+
+      // get: the coordinator says 100 ms left; the answer is handled
+      // 150 ms later.
+      await elsewhere.put('read', 'v', ttl: ttl);
+      channel.late = late;
+      expect(await store.get('read'), 'v');
+      channel.late = Duration.zero;
+      expect(await store.get('read'), isNull, reason: 'get');
+
+      await elsewhere.putMany({'a': 1, 'b': 2}, ttl: ttl);
+      channel.late = late;
+      expect(await store.many(['a', 'b']), {'a': 1, 'b': 2});
+      channel.late = Duration.zero;
+      expect(await store.get('a'), isNull, reason: 'many');
+
+      channel.late = late;
+      await store.put('written', 'v', ttl: ttl);
+      channel.late = Duration.zero;
+      expect(await store.get('written'), isNull, reason: 'put');
+
+      channel.late = late;
+      await store.putMany({'c': 3}, ttl: ttl);
+      channel.late = Duration.zero;
+      expect(await store.get('c'), isNull, reason: 'putMany');
+    });
+  });
+
   group('withoutNearCache', () {
     late Coordinator coordinator;
 
@@ -218,6 +285,41 @@ void main() {
       expect(await direct.get<String>('session'), isNull);
       expect(direct.prefix, near.prefix);
       expect((direct.store as ProcessStore).l1Ttl, isNull);
+    });
+
+    test('on a tagged repository, reads tag ids and values past the near '
+        'copy', () async {
+      final near = CacheRepository(
+        ProcessStore(
+          LocalCoordinatorChannel(coordinator),
+          l1Ttl: const Duration(minutes: 5),
+        ),
+        prefix: 'p_',
+      );
+      final elsewhere = CacheRepository(
+        ProcessStore(LocalCoordinatorChannel(coordinator)),
+        prefix: 'p_',
+      );
+      await near.tags(['accounts']).put('42', 'open');
+      expect(await near.tags(['accounts']).get<String>('42'), 'open');
+      // Another isolate flushes the tag, then writes under its new id.
+      await elsewhere.tags(['accounts']).flush();
+      await elsewhere.tags(['accounts']).put('42', 'closed');
+      expect(
+        await near.tags(['accounts']).get<String>('42'),
+        'open',
+        reason: 'the near copy',
+      );
+      final direct = near.tags(['accounts']).withoutNearCache();
+      expect(await direct.get<String>('42'), 'closed');
+      expect(
+        await near.withoutNearCache().tags(['accounts']).get<String>('42'),
+        'closed',
+      );
+      final tagged = direct.store as TagSetCacheStore;
+      expect((tagged.store as ProcessStore).l1Ttl, isNull);
+      expect(tagged.names, ['accounts']);
+      expect(tagged.prefix, 'p_');
     });
 
     test('is the repository itself without a near cache', () {
@@ -297,6 +399,36 @@ void main() {
 /// Holds every call until [releaseAll], then lets them through in the
 /// order they were made, each answered before the next is sent, as one
 /// coordinator answers the calls of an isolate.
+/// Asks the coordinator at once but hands its answer over [late] later:
+/// an isolate busy with other work when the reply came.
+final class _LateChannel implements CoordinatorChannel {
+  _LateChannel(this._inner);
+
+  final CoordinatorChannel _inner;
+  Duration late = Duration.zero;
+
+  @override
+  StateScope get scope => _inner.scope;
+
+  @override
+  bool get isRemote => true;
+
+  @override
+  Future<Object?> call(
+    String service,
+    String op,
+    Map<String, Object?> args, {
+    Duration timeout = const Duration(seconds: 1),
+  }) async {
+    final delay = late;
+    final answer = await _inner.call(service, op, args, timeout: timeout);
+    if (delay > Duration.zero) {
+      await Future<void>.delayed(delay);
+    }
+    return answer;
+  }
+}
+
 final class _HeldChannel implements CoordinatorChannel {
   _HeldChannel(this._inner);
 

@@ -418,15 +418,32 @@ final class CacheRepository {
   /// This cache without the near copy a store keeps in each isolate (the
   /// `process` store with `CACHE_PROCESS_L1_TTL`): every read asks the
   /// store that holds the value, so a write or a forget of another isolate
-  /// is seen at once. Sessions of the `cache` driver read through it. The
-  /// repository itself when its store keeps no near copy.
+  /// is seen at once. Sessions of the `cache` driver read through it. On
+  /// a tagged repository ([tags]) the tags' ids are read past it too, so a
+  /// flush of the tags elsewhere is seen at once; the order of `tags` and
+  /// `withoutNearCache` does not matter. The repository itself when its
+  /// store keeps no near copy.
   CacheRepository withoutNearCache() {
-    final store = this.store;
-    if (store is! ProcessStore || store.l1Ttl == null) {
-      return this;
+    final CacheStore direct;
+    switch (store) {
+      case final ProcessStore store when store.l1Ttl != null:
+        direct = store.withoutNearCache();
+      case TagSetCacheStore(
+            store: final ProcessStore inner,
+            :final names,
+            prefix: final tagPrefix,
+          )
+          when inner.l1Ttl != null:
+        direct = TagSetCacheStore(
+          inner.withoutNearCache(),
+          names,
+          prefix: tagPrefix,
+        );
+      default:
+        return this;
     }
     return CacheRepository(
-      store.withoutNearCache(),
+      direct,
       prefix: prefix,
       lockStore: lockStore,
       lockPrefix: _lockPrefix,

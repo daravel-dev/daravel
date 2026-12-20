@@ -1366,10 +1366,19 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
   int get _refillAt => bulkWindow < 2 ? 1 : bulkWindow ~/ 2;
 
   /// Sends as many waiting bulk calls as there is credit for: one as it
-  /// is, several as one [CoordinatorBatch].
+  /// is, several as one [CoordinatorBatch]. A call that cannot be sent
+  /// gives its credit back, and the next waiting ones go in the same loop
+  /// (not a call deeper per failure: thousands of unsendable calls in a
+  /// row do not grow the stack).
   void _sendWaiting() {
+    while (_sendWaitingOnce()) {}
+  }
+
+  /// One round of [_sendWaiting]: whether a call failed to go, so that
+  /// credit came back for the calls still waiting.
+  bool _sendWaitingOnce() {
     if (_closed || _bulkWaiting.isEmpty) {
-      return;
+      return false;
     }
     final now = _clock.elapsedMicroseconds;
     final requests = <CoordinatorRequest>[];
@@ -1408,13 +1417,13 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
       );
     }
     if (requests.isEmpty) {
-      return;
+      return false;
     }
     if (requests.length > 1) {
       try {
         _target.send(CoordinatorBatch(requests, _replies.sendPort));
         _bulkBatches++;
-        return;
+        return false;
       } on Object {
         // A call of the batch cannot cross isolates, and the batch was not
         // sent: each goes on its own, so only that call fails.
@@ -1432,9 +1441,7 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
         _pending.remove(request.id)?.completer.completeError(error, stackTrace);
       }
     }
-    if (failed) {
-      _sendWaiting();
-    }
+    return failed;
   }
 
   /// Completes once no bulk call waits or is unanswered (each answered,
