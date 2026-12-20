@@ -1,8 +1,9 @@
 import 'dart:io';
 
 /// A self-signed certificate for 127.0.0.1 (`cert.pem`, `key.pem`) in a new
-/// directory, or null without openssl.
-String? selfSignedCertificates() {
+/// directory, or null without openssl; for another name with
+/// [subjectAltName] (`DNS:redis.invalid`).
+String? selfSignedCertificates({String subjectAltName = 'IP:127.0.0.1'}) {
   final dir = Directory.systemTemp.createTempSync('daravel_redis_tls_');
   try {
     final result = Process.runSync('openssl', [
@@ -20,7 +21,7 @@ String? selfSignedCertificates() {
       '-subj',
       '/CN=127.0.0.1',
       '-addext',
-      'subjectAltName=IP:127.0.0.1',
+      'subjectAltName=$subjectAltName',
       '-addext',
       'basicConstraints=critical,CA:TRUE',
       '-addext',

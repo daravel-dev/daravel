@@ -282,9 +282,10 @@ final class RedisNodeClient extends RedisClient {
   /// ends them all, a handshake still waiting for its reply too.
   final Set<RedisConnection> _connections = {};
 
-  /// Completed by close(): ends the TCP connects and TLS handshakes still
-  /// under way, whose sockets are not open yet.
-  final Completer<void> _closing = Completer<void>();
+  /// One for each connect under way, completed by close() to end its TCP
+  /// connect or TLS handshake (its socket is not open yet). One for each:
+  /// a listener on a future of the client's life would stay for ever.
+  final Set<Completer<void>> _cancels = {};
 
   /// The Sentinels, the last one that answered first.
   final List<RedisNode> _sentinels;
@@ -325,8 +326,8 @@ final class RedisNodeClient extends RedisClient {
     }
   }
 
-  /// Opens a connection to [target], which close() ends from the moment
-  /// its socket is open.
+  /// Opens a connection to [target], which close() ends at once, while it
+  /// connects too.
   Future<RedisConnection> _dial(
     RedisConnectionConfig target, {
     void Function(List<Object?> message)? onMessage,
@@ -335,12 +336,18 @@ final class RedisNodeClient extends RedisClient {
       // No connection more: neither the next Sentinel nor the master.
       throw const RedisConnectionException('Client closed.');
     }
-    return RedisConnection.open(
-      target,
-      onMessage: onMessage,
-      connected: _track,
-      cancel: _closing.future,
-    );
+    final cancel = Completer<void>();
+    _cancels.add(cancel);
+    try {
+      return await RedisConnection.open(
+        target,
+        onMessage: onMessage,
+        connected: _track,
+        cancel: cancel.future,
+      );
+    } finally {
+      _cancels.remove(cancel);
+    }
   }
 
   void _track(RedisConnection connection) {
@@ -602,8 +609,10 @@ final class RedisNodeClient extends RedisClient {
   @override
   Future<void> close() async {
     _closed = true;
-    if (!_closing.isCompleted) {
-      _closing.complete();
+    for (final cancel in [..._cancels]) {
+      if (!cancel.isCompleted) {
+        cancel.complete();
+      }
     }
     for (final subscription in [..._subscriptions]) {
       await subscription.cancel();

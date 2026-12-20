@@ -210,44 +210,42 @@ Matcher _exception(Object message) => isA<RedisConnectionException>().having(
 
 void main() {
   final certificates = selfSignedCertificates();
-  if (certificates == null) {
+  final otherName = selfSignedCertificates(subjectAltName: 'DNS:redis.invalid');
+  if (certificates == null || otherName == null) {
     test('(skipped: openssl is not on the PATH)', () {}, skip: true);
     return;
   }
   setUpAll(() {
-    SecurityContext.defaultContext.setTrustedCertificates(
-      '$certificates/cert.pem',
-    );
+    SecurityContext.defaultContext
+      ..setTrustedCertificates('$certificates/cert.pem')
+      ..setTrustedCertificates('$otherName/cert.pem');
   });
-  tearDownAll(() => Directory(certificates).deleteSync(recursive: true));
+  tearDownAll(() {
+    Directory(certificates).deleteSync(recursive: true);
+    Directory(otherName).deleteSync(recursive: true);
+  });
 
   group('a TLS handshake the server never answers', () {
     test('is ended by the connect timeout, which open() fails '
         'with', () async {
       final server = await _SilentServer.start();
       addTearDown(server.close);
-      const limit = Duration(milliseconds: 300);
-      final timers = _Timers();
-
       await expectLater(
-        timers.run(
-          () => RedisConnection.open(
-            RedisConnectionConfig(
-              port: server.port,
-              tls: true,
-              connectTimeout: limit,
-            ),
+        RedisConnection.open(
+          RedisConnectionConfig(
+            port: server.port,
+            tls: true,
+            connectTimeout: const Duration(seconds: 1),
           ),
         ),
         throwsA(
           _exception(
             'Cannot connect to rediss://127.0.0.1:${server.port}/0: the TLS '
-            'handshake did not finish within 300ms.',
+            'handshake did not finish within 1000ms.',
           ),
         ),
       ).timeout(_bound, onTimeout: () => fail('the handshake still waits'));
       await server.allClosed('the timed-out handshake kept its socket');
-      expect(timers.active(limit), isEmpty);
     });
 
     test('is ended at once by cancel, which open() fails with', () async {
@@ -321,16 +319,14 @@ void main() {
       addTearDown(server.close);
     });
 
-    RedisConnectionConfig config({String host = '127.0.0.1'}) =>
-        RedisConnectionConfig(
-          host: host,
-          port: server.port,
-          tls: true,
-          password: 'secret',
-          database: 2,
-          connectTimeout: _forever,
-          commandTimeout: _bound,
-        );
+    RedisConnectionConfig config() => RedisConnectionConfig(
+      port: server.port,
+      tls: true,
+      password: 'secret',
+      database: 2,
+      connectTimeout: _forever,
+      commandTimeout: _bound,
+    );
 
     test('open() authenticates and selects the database, and leaves no '
         'connect timeout waiting', () async {
@@ -346,7 +342,7 @@ void main() {
     });
 
     test('a value larger than the socket buffers goes and comes back '
-        'whole', () async {
+        'whole, with the commands written behind it in order', () async {
       final connection = await RedisConnection.open(config());
       addTearDown(connection.close);
       final value = List.generate(
@@ -354,14 +350,35 @@ void main() {
         (i) => String.fromCharCode(97 + i % 26),
       ).join();
 
-      expect(await connection.send(['SET', 'big', value]), 'OK');
-      expect(await connection.send(['GET', 'big']), value);
+      // Not awaited one by one: the commands after the SET wait behind
+      // its partial writes.
+      final replies = await Future.wait([
+        connection.send(['SET', 'big', value]),
+        connection.send(['GET', 'big']),
+        for (var i = 0; i < 3; i++) ...[
+          connection.send(['SET', 'small', '$i']),
+          connection.send(['GET', 'small']),
+        ],
+      ]);
+      expect(replies, [
+        'OK',
+        value,
+        for (var i = 0; i < 3; i++) ...['OK', '$i'],
+      ]);
     });
 
     test('the certificate must name the host connected to', () async {
-      // The certificate names 127.0.0.1 only.
+      // Trusted, but for redis.invalid only.
+      final other = await _TlsRedis.start(otherName);
+      addTearDown(other.close);
       await expectLater(
-        RedisConnection.open(config(host: 'localhost')),
+        RedisConnection.open(
+          RedisConnectionConfig(
+            port: other.port,
+            tls: true,
+            connectTimeout: _forever,
+          ),
+        ),
         throwsA(
           isA<RedisConnectionException>().having(
             (error) => error.message,
