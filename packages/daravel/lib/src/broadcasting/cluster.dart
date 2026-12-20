@@ -389,9 +389,15 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
             wake.complete();
           }
         },
-        // A lost LISTEN connection: reported, and the loop goes on reading
-        // once a second, as it does in case a notification was missed.
-        onError: (Object error) => onError?.call(error),
+        // The LISTEN connection could not be opened, or LISTEN failed:
+        // reported, and the loop reads at the pace of [poll] again, as a
+        // server without notifications does.
+        onError: (Object error) {
+          onError?.call(error);
+          final failed = wakeups;
+          wakeups = null;
+          unawaited(failed?.cancel());
+        },
       );
     } catch (error) {
       onError?.call(error);

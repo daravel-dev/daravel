@@ -114,6 +114,25 @@ final class ReverbConfig implements ConfigSection {
     ];
   }
 
+  /// `rate_limiting.enabled` as the environment's booleans are read: `true`,
+  /// `1`, `"true"`, `"yes"`, `"on"` turn it on; `false`, `0`, `"false"`,
+  /// `"no"`, `"off"`, `"null"`, `""` and none leave it off. Anything else
+  /// is refused: `"enabled": "true"` used to leave it off without a word.
+  static bool _enabled(Object? value, String where) => switch (value) {
+    null || false || 0 => false,
+    true || 1 => true,
+    final String text => switch (text.trim().toLowerCase()) {
+      'true' || '1' || 'yes' || 'on' => true,
+      'false' || '0' || 'no' || 'off' || 'null' || '' => false,
+      _ => throw ConfigException(
+        '$where: "rate_limiting.enabled" is true or false, not "$text".',
+      ),
+    },
+    final other => throw ConfigException(
+      '$where: "rate_limiting.enabled" is true or false, not $other.',
+    ),
+  };
+
   /// The application of one entry ([where] names it in errors): of
   /// `REVERB_APPS`, or a `reverb_apps` row with JSON columns decoded.
   static BroadcastApp appFromMap(Map<String, Object?> entry, String where) {
@@ -122,22 +141,35 @@ final class ReverbConfig implements ConfigSection {
       final int n => '$n',
       _ => throw ConfigException('$where needs "$name".'),
     };
-    // [least]: a size or a timeout of 0 or less would refuse every message
-    // or ping without a pause, a negative count would mean nothing.
-    int number(String name, int fallback, {required int least}) {
-      final value = switch (entry[name]) {
+    // A whole number, or its text ("60"); [least], when given, refuses
+    // what never worked: a size or a timeout below 1 refused every message
+    // or pinged without a pause, and a rate limit or window below 1 never
+    // let a message through or never applied.
+    int whole(
+      Map<String, Object?> from,
+      String name,
+      String shown,
+      int fallback, {
+      int? least,
+    }) {
+      final value = switch (from[name]) {
         null => fallback,
         final int n => n,
-        final String s when int.tryParse(s) != null => int.parse(s),
+        final String s when int.tryParse(s.trim()) != null => int.parse(
+          s.trim(),
+        ),
         final other => throw ConfigException(
-          '$where: "$name" is a number, not $other.',
+          '$where: "$shown" is a whole number, not $other.',
         ),
       };
-      if (value < least) {
-        throw ConfigException('$where: "$name" must be at least $least.');
+      if (least != null && value < least) {
+        throw ConfigException('$where: "$shown" must be at least $least.');
       }
       return value;
     }
+
+    int number(String name, int fallback, {int? least}) =>
+        whole(entry, name, name, fallback, least: least);
 
     final origins = switch (entry['allowed_origins']) {
       null => const ['*'],
@@ -149,17 +181,11 @@ final class ReverbConfig implements ConfigSection {
     };
     final limit = entry['rate_limiting'];
     final BroadcastRateLimit? rateLimiting;
-    if (limit is Map<String, Object?> && limit['enabled'] == true) {
-      // A whole number of at least 1, or absent: `decay_seconds: 0` made
-      // the limit never apply, and a string was quietly the default.
-      int attempt(String name, int fallback) => switch (limit[name]) {
-        null => fallback,
-        final int n when n >= 1 => n,
-        final other => throw ConfigException(
-          '$where: "rate_limiting.$name" must be a whole number of at '
-          'least 1, not $other.',
-        ),
-      };
+    if (limit is Map<String, Object?> && _enabled(limit['enabled'], where)) {
+      // `decay_seconds: 0` made the limit never apply, and a string was
+      // quietly the default.
+      int attempt(String name, int fallback) =>
+          whole(limit, name, 'rate_limiting.$name', fallback, least: 1);
       rateLimiting = BroadcastRateLimit(
         maxAttempts: attempt('max_attempts', 60),
         decay: Duration(seconds: attempt('decay_seconds', 60)),
@@ -190,7 +216,8 @@ final class ReverbConfig implements ConfigSection {
       key: text('key'),
       secret: text('secret'),
       allowedOrigins: origins,
-      maxConnections: number('max_connections', 0, least: 0),
+      // 0, or less, is no quota.
+      maxConnections: number('max_connections', 0),
       maxMessageSize: number('max_message_size', 10000, least: 1),
       activityTimeout: number('activity_timeout', 30, least: 1),
       encryptionMasterKey: masterKey,

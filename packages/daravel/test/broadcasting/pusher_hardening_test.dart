@@ -17,15 +17,21 @@ void main() {
   late Broadcaster broadcaster;
   late HttpServer http;
   late _Recorder recorder;
+  late PusherServer pusher;
   final lines = <String>[];
 
-  Future<void> serve(BroadcastConfig config) async {
+  Future<void> serve(
+    BroadcastConfig config, {
+    BroadcastAppProvider? apps,
+    void Function(String line)? log,
+  }) async {
     recorder = _Recorder();
-    final pusher = PusherServer(
+    pusher = PusherServer(
       config,
       broadcaster,
       LocalCoordinatorChannel(coordinator),
-      observer: PusherObservers([recorder, PusherFrameLog(lines.add)]),
+      apps: apps,
+      observer: PusherObservers([recorder, PusherFrameLog(log ?? lines.add)]),
     );
     http = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     http.listen((request) async {
@@ -99,7 +105,127 @@ void main() {
     await client.socket.close();
   });
 
+  test('a number JSON cannot write (1e999) is logged as text, and the '
+      'client gets its pong', () async {
+    await serve(
+      const BroadcastConfig(appId: '1', appKey: 'key', appSecret: 'secret'),
+    );
+    final client = await connect();
+    client.socket.add('{"event":"pusher:ping","data":1e999}');
+    expect((await client.next())['event'], 'pusher:pong');
+    expect(lines.where((l) => l.contains('"data":"Infinity"')), hasLength(1));
+    await client.socket.close();
+  });
+
+  test('a frame log whose log throws does not close the connection', () async {
+    await serve(
+      const BroadcastConfig(appId: '1', appKey: 'key', appSecret: 'secret'),
+      log: (_) => throw StateError('log down'),
+    );
+    final client = await connect();
+    client.ping();
+    expect((await client.next())['event'], 'pusher:pong');
+    client.ping();
+    expect((await client.next())['event'], 'pusher:pong');
+    await client.socket.close();
+  });
+
+  test('an application whose settings are refused: the client gets 4003, '
+      'the HTTP API a 403, without a log line', () async {
+    final errors = <Object>[];
+    await serve(
+      const BroadcastConfig(appId: '1', appKey: 'key', appSecret: 'secret'),
+      apps: const _Refusing(),
+    );
+    final socket = await WebSocket.connect(
+      'ws://127.0.0.1:${http.port}/app/key',
+    );
+    final frames = <Object?>[];
+    await socket.listen(frames.add, onError: errors.add).asFuture<void>();
+    await socket.close();
+    expect(socket.closeCode, 4003);
+    expect(frames, hasLength(1));
+    expect(
+      _code(jsonDecode(frames.single! as String) as Map<String, Object?>),
+      4003,
+    );
+    final response = await pusher.events(
+      Request.fake(method: 'POST', path: '/apps/1/events', json: {}),
+      '1',
+    );
+    expect(response.status, 403);
+    expect(
+      utf8.decode(await response.bodyBytes()),
+      contains('settings are refused'),
+    );
+    expect(errors, isEmpty);
+  });
+
   group('PusherFrameLog.mask', () {
+    test('never throws, and shows what it cannot read as a placeholder', () {
+      expect(
+        PusherFrameLog.mask(
+          '{"data":[1e999,-1e999],"deep":${'[' * 40}1e999'
+          '${']' * 40}}',
+        ),
+        allOf(
+          contains('"Infinity"'),
+          contains('"-Infinity"'),
+          contains('[deeper than 32 levels]'),
+        ),
+      );
+      expect(
+        PusherFrameLog.mask(jsonEncode({'data': '[1e999]'})),
+        contains('Infinity'),
+      );
+      // Not JSON: its length, never its text (it could hold a secret).
+      expect(
+        PusherFrameLog.mask('{"auth":"s3cret" oops'),
+        '[not JSON, 21 characters]',
+      );
+      expect(
+        PusherFrameLog.mask(
+          jsonEncode({'event': 'client-x', 'data': '{"auth":"s3cret"'}),
+        ),
+        allOf(isNot(contains('s3cret')), contains('[not JSON, 16 characters]')),
+      );
+      expect(PusherFrameLog.mask([1, 2, 3]), '[binary frame, 3 bytes]');
+    });
+
+    test('presence members and sign-in user data are masked', () {
+      final shown = [
+        jsonEncode({
+          'event': 'pusher_internal:subscription_succeeded',
+          'channel': 'presence-chat.1',
+          'data': jsonEncode({
+            'presence': {
+              'ids': ['1'],
+              'hash': {
+                '1': {'email': 'teo-s3cret@example.com'},
+              },
+              'count': 1,
+            },
+          }),
+        }),
+        jsonEncode({
+          'event': 'pusher_internal:member_added',
+          'channel': 'presence-chat.1',
+          'data': jsonEncode({
+            'user_id': '2',
+            'user_info': {'email': 'ana-s3cret@example.com'},
+          }),
+        }),
+        jsonEncode({
+          'event': 'pusher:signin',
+          'data': {'auth': 'k:sig', 'user_data': '{"id":"s3cret"}'},
+        }),
+      ].map(PusherFrameLog.mask);
+      for (final line in shown) {
+        expect(line, isNot(contains('s3cret')));
+        expect(line, contains('***'));
+      }
+    });
+
     test('a secret inside data that is JSON text after white space, or an '
         'array, is masked', () {
       for (final data in [
@@ -135,6 +261,19 @@ void main() {
 int _code(Map<String, Object?> frame) {
   expect(frame['event'], 'pusher:error');
   return (jsonDecode(frame['data']! as String) as Map)['code']! as int;
+}
+
+/// Finds every application and refuses its settings.
+final class _Refusing implements BroadcastAppProvider {
+  const _Refusing();
+
+  @override
+  BroadcastApp? byKey(String key) =>
+      throw const ConfigException('reverb_apps row 1: refused');
+
+  @override
+  BroadcastApp? byId(String id) =>
+      throw const ConfigException('reverb_apps row 1: refused');
 }
 
 final class _Recorder extends PusherObserver {

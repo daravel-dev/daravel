@@ -7,8 +7,9 @@ import 'package:test/test.dart';
 import '../database/support/test_databases.dart';
 
 /// The database relay of several servers, when the stream that wakes it
-/// (PostgreSQL's `LISTEN`) fails: the error is reported, and the relay goes
-/// on reading. Here SQLite with a `LISTEN` the test controls.
+/// (PostgreSQL's `LISTEN`) fails: the error is reported, the stream let go,
+/// and the relay goes on reading. Here SQLite with a `LISTEN` the test
+/// controls.
 void main() {
   late Directory dir;
   late Application app;
@@ -69,6 +70,9 @@ void main() {
       }
       expect(errors, [isA<SocketException>()]);
       expect(delivered, ['x\n{"event":"e"}']);
+      // The failed stream is let go: the relay reads at the pace of poll,
+      // as one without notifications, not once a second for good.
+      expect(listens.last.hasListener, isFalse);
       await reader.close();
       await sender.close();
     });

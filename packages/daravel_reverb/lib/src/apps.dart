@@ -49,6 +49,7 @@ abstract final class ReverbApps {
       connection: connection,
       ttl: config.section<ReverbConfig>().appsCacheTtl,
       settings: settings.serves ? BroadcastApp.fromConfig(settings) : null,
+      onRefused: c.make<Logger>().warning,
     );
   };
 }
@@ -65,6 +66,12 @@ abstract final class ReverbApps {
 /// can have (empty, over 128 characters, or outside `[A-Za-z0-9._-]`) is
 /// refused without a query or an entry. Frames are bounded by `REVERB_APP_MAX_MESSAGE_SIZE`
 /// (the table is not read at boot), each app's `max_message_size` below it.
+///
+/// A row whose settings cannot work ([ReverbConfig.appFromMap] throws a
+/// [ConfigException]) is kept [ttl] as well, refused: [byKey] and [byId]
+/// throw that exception again without a query, which the Pusher server
+/// answers with Pusher's "application disabled" (4003, or 403 on the HTTP
+/// API), and [onRefused] is told once per read.
 final class DatabaseAppProvider implements BroadcastAppProvider {
   /// The provider reading [table] on [connection] of [database].
   DatabaseAppProvider(
@@ -74,7 +81,12 @@ final class DatabaseAppProvider implements BroadcastAppProvider {
     this.ttl = const Duration(seconds: 60),
     this.settings,
     this.maxEntries = 1024,
+    this.onRefused,
   });
+
+  /// Told, once each time the row is read, why a row is refused (the
+  /// application's logger at `warning` in [ReverbApps.database]).
+  final void Function(String message)? onRefused;
 
   /// The most lookups kept at once.
   final int maxEntries;
@@ -97,7 +109,11 @@ final class DatabaseAppProvider implements BroadcastAppProvider {
   /// The application of the `REVERB_APP_*` settings, served without a row.
   final BroadcastApp? settings;
 
-  final Map<String, ({BroadcastApp? app, DateTime until})> _cache = {};
+  final Map<
+    String,
+    ({BroadcastApp? app, ConfigException? refused, DateTime until})
+  >
+  _cache = {};
 
   @override
   FutureOr<BroadcastApp?> byKey(String key) =>
@@ -121,19 +137,36 @@ final class DatabaseAppProvider implements BroadcastAppProvider {
     final kept = _cache[cacheKey];
     final now = Clock.now();
     if (kept != null && now.isBefore(kept.until)) {
+      final refused = kept.refused;
+      if (refused != null) {
+        throw refused;
+      }
       return kept.app;
     }
-    return _read(column, value).then((app) {
-      _keep(cacheKey, (app: app, until: now.add(ttl)), now);
-      return app;
-    });
+    return _read(column, value).then(
+      (app) {
+        _keep(cacheKey, (app: app, refused: null, until: now.add(ttl)), now);
+        return app;
+      },
+      onError: (Object error, StackTrace stack) {
+        if (error is! ConfigException) {
+          Error.throwWithStackTrace(error, stack);
+        }
+        _keep(cacheKey, (app: null, refused: error, until: now.add(ttl)), now);
+        onRefused?.call(
+          'Reverb application refused for ${ttl.inSeconds} s: '
+          '${error.message}',
+        );
+        throw error;
+      },
+    );
   }
 
   /// Keeps [entry], making room first: the expired lookups, then the
   /// oldest (a map keeps insertion order; a key kept again moves last).
   void _keep(
     String key,
-    ({BroadcastApp? app, DateTime until}) entry,
+    ({BroadcastApp? app, ConfigException? refused, DateTime until}) entry,
     DateTime now,
   ) {
     _cache.remove(key);

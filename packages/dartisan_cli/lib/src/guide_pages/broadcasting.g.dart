@@ -265,6 +265,9 @@ client stays on the server its WebSocket reached.
 
 Client events (`client-*`, Echo's `whisper`) are forwarded only on private
 and presence channels the sender has joined, as Pusher Channels requires.
+One whose `data` nests more than 32 levels deep, or holds a number JSON
+cannot write (`1e999`), is refused with `pusher:error` `4200`; the
+connection stays open.
 
 When a worker isolate crashes, the presence members whose every connection
 it held are announced to the remaining subscribers with
@@ -327,15 +330,22 @@ application of `REVERB_APP_*`; with `REVERB_APPS_PROVIDER=database` they
 come from a `reverb_apps` table (`CreateReverbAppsTable`), each row kept 60
 seconds in the isolate that read it (`REVERB_APPS_CACHE_TTL`). The config
 check refuses duplicate ids or keys and origins that are not host names,
-and warns of secrets under 32 bytes. It also refuses settings that cannot
-work: a `max_message_size` or `activity_timeout` below 1, a
-`max_connections` below 0 (0 is no quota), under a `rate_limiting` with
-`enabled: true` a `max_attempts` or `decay_seconds` that is not a whole
-number of at least 1 (a string such as `"60"` included), and an
-`encryption_master_key` that is not 32 bytes in base64 (`openssl rand
--base64 32`). An entry of `REVERB_APPS` that holds one stops the boot with
-a `ConfigException`; a `reverb_apps` row is refused when it is read, so
-connections with its key fail until it is corrected.
+and warns of secrets under 32 bytes.
+
+Each entry or row is read with the rules Reverb's settings imply. Numbers
+are whole numbers, or their text (`"60"`); `max_message_size` and
+`activity_timeout` are at least 1; `max_connections` of 0 or less is no
+quota. `rate_limiting.enabled` is `true` or `false`, or what the
+environment's booleans accept (`1`, `0`, `"true"`, `"yes"`, `"on"`,
+`"false"`, `"no"`, `"off"`); when it is on, `max_attempts` and
+`decay_seconds` are at least 1. `encryption_master_key` is 32 bytes in
+base64 (`openssl rand -base64 32`). Reading an entry of `REVERB_APPS`
+that breaks a rule stops the boot with a `ConfigException` naming it. A
+`reverb_apps` row that breaks one is refused when it is read, logged once
+at `warning`, and kept refused for `REVERB_APPS_CACHE_TTL`, as a row is
+kept: its clients get `pusher:error` `4003` (application disabled) and are
+closed with `4003`, after which Pusher clients do not reconnect, and the
+HTTP API answers `403`.
 
 ## A separate WebSocket server
 
@@ -356,10 +366,11 @@ server (`/app/{key}`, `/apps/{id}/*`, under `REVERB_SERVER_PATH` when set),
 static file. `/broadcasting/auth` stays with the HTTP application
 (`REVERB_SERVER_AUTH=app`, Echo's `authEndpoint`) unless
 `REVERB_SERVER_AUTH=local`. `--debug` logs every frame within the rate
-limit and the size limit, with the `auth` signature, `channel_data` and
-secrets masked, also inside `data` sent as JSON text; it looks 32 levels
-deep and shows `[deeper than 32 levels]` for anything deeper, never its
-value. The application's `SERVER_EMBED_*` and `APP_PROCESSES` are for
+limit and the size limit, with the `auth` signature, `channel_data`, the
+members of presence channels, the `user_data` of a sign-in and secrets
+masked, also inside `data` sent as JSON text; it looks 32 levels deep and
+shows `[deeper than 32 levels]` for anything deeper, never its value, and
+text that is not JSON as its length. The application's `SERVER_EMBED_*` and `APP_PROCESSES` are for
 `serve`, not this server.
 
 `reverb:restart` writes a time to the queue's signal store

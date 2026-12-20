@@ -918,21 +918,69 @@ void main() {
   }, tags: 'security');
 
   test(
-    'the HTTP API: a socket_id that is not a string is a 422, not a 500',
+    'the HTTP API: a socket_id that is not a socket id is a 422, not a 500',
     () async {
-      final (single, _) = await api('POST', '/apps/$appId/events', {
+      for (final socketId in <Object>[5, 'abc', '1.2.3', '1\n2', ' 1.2']) {
+        final (single, _) = await api('POST', '/apps/$appId/events', {
+          'name': 'e',
+          'channel': 'news',
+          'data': '{}',
+          'socket_id': socketId,
+        });
+        expect(single, 422, reason: '$socketId');
+        final (batch, _) = await api('POST', '/apps/$appId/batch_events', {
+          'batch': [
+            {
+              'name': 'e',
+              'channel': 'news',
+              'data': '{}',
+              'socket_id': socketId,
+            },
+          ],
+        });
+        expect(batch, 422, reason: '$socketId');
+      }
+      final (ok, _) = await api('POST', '/apps/$appId/events', {
         'name': 'e',
         'channel': 'news',
         'data': '{}',
-        'socket_id': 5,
+        'socket_id': '123.456',
       });
-      expect(single, 422);
-      final (batch, _) = await api('POST', '/apps/$appId/batch_events', {
-        'batch': [
-          {'name': 'e', 'channel': 'news', 'data': '{}', 'socket_id': 5},
-        ],
-      });
-      expect(batch, 422);
+      expect(ok, 200);
+    },
+    tags: 'security',
+  );
+
+  test(
+    'a client event whose data JSON cannot write back (1e999, or nested '
+    'over 32 levels) is refused with 4200, and the connection stays',
+    () async {
+      final client = await connect();
+      final (_, body) = await authorize(
+        client.socketId,
+        'private-orders.7',
+        token: 'user-1',
+      );
+      await client.subscribe('private-orders.7', auth: body['auth']! as String);
+      for (final data in [
+        '{"n":1e999}',
+        '[-1e999]',
+        '${'[' * 40}1${']' * 40}',
+      ]) {
+        client.socket.add(
+          '{"event":"client-typing","channel":"private-orders.7","data":$data}',
+        );
+        final error = await client.next();
+        expect(error['event'], 'pusher:error', reason: data);
+        expect(
+          jsonDecode(error['data']! as String),
+          containsPair('code', 4200),
+          reason: data,
+        );
+      }
+      client.send({'event': 'pusher:ping', 'data': <String, Object?>{}});
+      expect(await client.next(), {'event': 'pusher:pong'});
+      await client.close();
     },
     tags: 'security',
   );

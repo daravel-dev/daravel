@@ -161,6 +161,20 @@ void main() {
       expect(errors, isEmpty);
     });
 
+    test('a join that landed although its reply timed out is left, the '
+        'leave tried twice, so no member stays behind', () async {
+      final client = await connect();
+      await client.next();
+      channel
+        ..landNext('channels', 'join')
+        ..failNext('channels', 'leave');
+      client.subscribe('news');
+      await client.ended;
+      await Future.wait(sessions);
+      expect((await info('news'))['occupied'], isFalse);
+      expect(errors, isEmpty);
+    });
+
     test('a message on a channel topic that is no envelope is dropped; the '
         'connection goes on', () async {
       inRequestScopes = true;
@@ -269,6 +283,12 @@ final class _FaultyChannel implements CoordinatorChannel {
 
   void failNext(String service, String op) => _once.add((service, op));
 
+  /// The next [op] of [service] is made, and its reply times out: a call
+  /// that landed late.
+  void landNext(String service, String op) => _landing.add((service, op));
+
+  final List<(String, String)> _landing = [];
+
   void failAlways(String service, String op, {required String channel}) =>
       _always.add((service, op, channel));
 
@@ -287,6 +307,10 @@ final class _FaultyChannel implements CoordinatorChannel {
   }) async {
     if (_once.remove((service, op)) ||
         _always.contains((service, op, args['channel']))) {
+      throw CoordinatorTimeoutException(service, timeout);
+    }
+    if (_landing.remove((service, op))) {
+      await _inner.call(service, op, args, timeout: timeout);
       throw CoordinatorTimeoutException(service, timeout);
     }
     return _inner.call(service, op, args, timeout: timeout);

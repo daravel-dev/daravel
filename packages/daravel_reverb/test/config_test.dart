@@ -114,22 +114,30 @@ void main() {
       'secret': 's',
       ...extra,
     };
+    Map<String, Object?> limited(Map<String, Object?> limit) => app({
+      'rate_limiting': {'enabled': true, ...limit},
+    });
     for (final (entry, named) in <(Map<String, Object?>, String)>[
       (app({'max_message_size': 0}), 'max_message_size'),
       (app({'max_message_size': '-1'}), 'max_message_size'),
+      (app({'max_message_size': 'ten'}), 'max_message_size'),
       (app({'activity_timeout': 0}), 'activity_timeout'),
-      (app({'max_connections': -1}), 'max_connections'),
+      (limited({'decay_seconds': 0}), 'rate_limiting.decay_seconds'),
+      (limited({'decay_seconds': '0'}), 'rate_limiting.decay_seconds'),
+      (limited({'max_attempts': -5}), 'rate_limiting.max_attempts'),
+      (limited({'max_attempts': 'sixty'}), 'rate_limiting.max_attempts'),
+      (limited({'max_attempts': 60.5}), 'rate_limiting.max_attempts'),
       (
         app({
-          'rate_limiting': {'enabled': true, 'decay_seconds': 0},
+          'rate_limiting': {'enabled': 'maybe'},
         }),
-        'decay_seconds',
+        'rate_limiting.enabled',
       ),
       (
         app({
-          'rate_limiting': {'enabled': true, 'max_attempts': '60'},
+          'rate_limiting': {'enabled': 2},
         }),
-        'max_attempts',
+        'rate_limiting.enabled',
       ),
       (
         app({'encryption_master_key': base64.encode(List.filled(16, 1))}),
@@ -148,18 +156,77 @@ void main() {
         reason: '$entry',
       );
     }
-    // What stays accepted: numbers as strings at the top level (env JSON),
-    // a 32-byte key, rate limiting with its defaults.
+  });
+
+  test('settings that worked keep working', () {
+    Map<String, Object?> app(Map<String, Object?> extra) => {
+      'app_id': 'a',
+      'key': 'k',
+      'secret': 's',
+      ...extra,
+    };
+    // Numbers as text, at the top level and in rate_limiting; a negative
+    // quota is no quota, as 0; a 32-byte key.
     final ok = ReverbConfig.appFromMap(
       app({
         'max_message_size': '20000',
+        'max_connections': -1,
         'encryption_master_key': base64.encode(List.filled(32, 1)),
-        'rate_limiting': {'enabled': true},
+        'rate_limiting': {
+          'enabled': true,
+          'max_attempts': '90',
+          'decay_seconds': ' 30 ',
+        },
       }),
       'REVERB_APPS[0]',
     );
     expect(ok.maxMessageSize, 20000);
-    expect(ok.rateLimiting?.maxAttempts, 60);
+    expect(ok.maxConnections, -1);
+    expect(ok.rateLimiting?.maxAttempts, 90);
+    expect(ok.rateLimiting?.decay, const Duration(seconds: 30));
+    expect(
+      ReverbConfig.appFromMap(
+        app({
+          'rate_limiting': {'enabled': true},
+        }),
+        'REVERB_APPS[0]',
+      ).rateLimiting?.maxAttempts,
+      60,
+    );
+    // `enabled` as the environment's booleans; off ignores the rest.
+    for (final on in <Object>[true, 1, 'true', '1', 'yes', 'on', ' TRUE ']) {
+      expect(
+        ReverbConfig.appFromMap(
+          app({
+            'rate_limiting': {'enabled': on},
+          }),
+          'REVERB_APPS[0]',
+        ).rateLimiting,
+        isNotNull,
+        reason: '$on',
+      );
+    }
+    for (final off in <Object?>[
+      null,
+      false,
+      0,
+      'false',
+      '0',
+      'no',
+      'off',
+      '',
+    ]) {
+      expect(
+        ReverbConfig.appFromMap(
+          app({
+            'rate_limiting': {'enabled': off, 'decay_seconds': 0},
+          }),
+          'REVERB_APPS[0]',
+        ).rateLimiting,
+        isNull,
+        reason: '$off',
+      );
+    }
   });
 
   test('check: unique ids and keys, origins, short secrets', () {

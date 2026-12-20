@@ -123,8 +123,10 @@ void main() {
           addTearDown(watcher.stop);
           await polls();
           await request(2);
-          // The request is seen and the wait (250 ms) begins.
+          // The request is seen and the wait (250 ms) begins: no polls
+          // meanwhile, so the test cannot pass without it.
           await polls();
+          expect(watcher.watching, isFalse, reason: 'the request was seen');
           watcher.stop();
           await Future<void>.delayed(const Duration(milliseconds: 400));
           expect(app.restartRequested, isFalse);

@@ -158,6 +158,53 @@ void main() {
       expect(queries, 1);
     });
 
+    test('a refused row is kept for the TTL: told once, thrown again '
+        'without a query', () async {
+      freezeTime();
+      await app.run(
+        () => DB.table('reverb_apps').insert({
+          'app_id': '8',
+          'key': 'key-bad',
+          'secret': secret,
+          'max_message_size': 0,
+        }),
+      );
+      final told = <String>[];
+      final refusing = DatabaseAppProvider(
+        app.container.make<DatabaseManager>(),
+        onRefused: told.add,
+      );
+      var queries = 0;
+      final stop = app.container.make<DatabaseManager>().listen(
+        (_) => queries++,
+      );
+      addTearDown(stop);
+      final refused = throwsA(
+        isA<ConfigException>().having(
+          (e) => e.message,
+          'message',
+          contains('max_message_size'),
+        ),
+      );
+      for (var i = 0; i < 3; i++) {
+        await expectLater(() async => refusing.byKey('key-bad'), refused);
+        await expectLater(() async => refusing.byId('8'), refused);
+      }
+      expect(queries, 2, reason: 'one read by key, one by id');
+      expect(told, hasLength(2));
+      expect(told.first, contains('reverb_apps row 8'));
+      // Corrected, it is served once the TTL is over.
+      await app.run(
+        () => DB.table('reverb_apps').where('app_id', '8').update({
+          'max_message_size': 5000,
+        }),
+      );
+      await expectLater(() async => refusing.byKey('key-bad'), refused);
+      travel(const Duration(seconds: 61));
+      expect((await refusing.byKey('key-bad'))?.maxMessageSize, 5000);
+      expect(told, hasLength(2));
+    });
+
     test('at most maxEntries lookups are kept, however many keys clients '
         'try', () async {
       freezeTime();

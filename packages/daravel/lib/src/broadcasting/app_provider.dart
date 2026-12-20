@@ -103,6 +103,11 @@ final class BroadcastApp {
 /// The default ([SingleAppProvider]) serves the one application of the
 /// `REVERB_APP_*` settings; `withBroadcasting(apps:)` gives another, such
 /// as one reading a table of tenants.
+///
+/// A provider that finds the application but refuses its settings throws
+/// a `ConfigException`: the client gets Pusher's `4003` (application
+/// disabled) and the HTTP API call a `403`, without a log line per
+/// connection, so the provider reports it itself.
 abstract interface class BroadcastAppProvider {
   /// The application with this [key], or null (the client gets `4001`).
   FutureOr<BroadcastApp?> byKey(String key);
