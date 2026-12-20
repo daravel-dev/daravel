@@ -353,6 +353,21 @@ void main() {
         ('https://h/p#a[auth][0][x]=$secret', 'https://h/p#a[auth][0][x]=***'),
         ('https://h/p?user[0][key]=$secret', 'https://h/p?user[0][key]=***'),
         ('https://h/p?a[x]y[sig]=$secret', 'https://h/p?a[x]y[sig]=***'),
+        // Each `]` closes the nearest `[` before it.
+        (
+          'https://h/p?user[foo[key][0]=$secret',
+          'https://h/p?user[foo[key][0]=***',
+        ),
+        ('https://h/p?user[foo[key]=$secret', 'https://h/p?user[foo[key]=***'),
+        ('https://h/p?a[b[sig]=$secret&x=1', 'https://h/p?a[b[sig]=***&x=1'),
+        ('https://h/p?a[[code]]=$secret', 'https://h/p?a[[code]]=***'),
+        ('https://h/p?x[y[z[auth]=$secret', 'https://h/p?x[y[z[auth]=***'),
+        ('https://h/p?a[b[pass][c]=$secret', 'https://h/p?a[b[pass][c]=***'),
+        (
+          'https://h/p?user%5Bfoo%5Bkey%5D%5B0%5D=$secret',
+          'https://h/p?user%5Bfoo%5Bkey%5D%5B0%5D=***',
+        ),
+        ('https://h/p#user[foo[key]=$secret', 'https://h/p#user[foo[key]=***'),
         ('https://h/p?token[]=$secret', 'https://h/p?token[]=***'),
       ]) {
         expect(redactUrl(url), expected, reason: url);
@@ -373,6 +388,8 @@ void main() {
         'https://h/p?pass%5Dage%5B0%5D=1',
         'https://h/p#product[id]code=SKU-19',
         'https://h/p#user[profile]key=1&pass]age[0]=1',
+        'https://h/p?user[foo[keys]=1',
+        'https://h/p?a]key[0]=1',
       ]) {
         expect(redactUrl(url), url, reason: url);
       }

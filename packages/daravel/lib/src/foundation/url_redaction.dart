@@ -603,7 +603,8 @@ bool _isTextBoundary(int c) =>
 
 /// Whether [name] is sensitive: whole, by its base (the text before its
 /// first `[`), or by the name inside any of its brackets (`key[]`,
-/// `user[key][name]`, `account[pass][new]`). Text after a `]` is not a
+/// `user[key][name]`, `account[pass][new]`), each `]` closing the
+/// nearest `[` before it (`user[foo[key]`). Text after a `]` is not a
 /// name of its own (`product[id]code`), and an array index (`[0]`) names
 /// nothing.
 bool _isSensitiveUrlName(String name, List<String> names) {
@@ -613,22 +614,26 @@ bool _isSensitiveUrlName(String name, List<String> names) {
   if (matches(name)) {
     return true;
   }
-  var open = name.indexOf('[');
+  final open = name.indexOf('[');
   if (open < 0) {
     return false;
   }
   if (open > 0 && matches(name.substring(0, open))) {
     return true;
   }
-  while (open >= 0) {
-    final close = name.indexOf(']', open + 1);
-    if (close < 0) {
-      return false;
+  // Each `]` closes the nearest `[` before it, so `user[foo[key]` names
+  // `key`; a `]` with no `[` open closes nothing.
+  var last = -1;
+  for (var i = open; i < name.length; i++) {
+    final c = name.codeUnitAt(i);
+    if (c == 0x5b) {
+      last = i;
+    } else if (c == 0x5d && last >= 0) {
+      if (i > last + 1 && matches(name.substring(last + 1, i))) {
+        return true;
+      }
+      last = -1;
     }
-    if (close > open + 1 && matches(name.substring(open + 1, close))) {
-      return true;
-    }
-    open = name.indexOf('[', close + 1);
   }
   return false;
 }
