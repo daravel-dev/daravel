@@ -48,6 +48,15 @@ abstract final class LaravelContract {
   /// :1547-1560, `src/Illuminate/Support/Str.php` :519-551).
   static const String emptyKeyDotPath = '.allowed.0.code';
 
+  /// The error key of a failure under a wildcard whose data key holds a
+  /// dot (`{"items": {"a.b": {"role": "admin"}}}` against
+  /// `items.*.role`): `Validator::parseData` replaces the `.` and `*` of
+  /// every data key with placeholders, so `a.b` is one key that the `*`
+  /// matches, and `addFailure` writes the dot back in the key of the
+  /// message (`replacePlaceholderInString`, `laravel/framework` 12.x
+  /// `src/Illuminate/Validation/Validator.php` :394-447, :1034-1057).
+  static const String dottedKeyErrorKey = 'items.a.b.role';
+
   /// `AbstractRouteCollection::handleMatchedRoute` (404).
   static String routeNotFound(String path) =>
       'The route $path could not be found.';

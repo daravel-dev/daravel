@@ -201,12 +201,11 @@ void main() {
     });
   });
 
-  test('a dotted data key still reads as levels (closed in 1.28.0)', () async {
-    // Locks the behavior as it is: Laravel treats `a.b` as one key here
-    // (placeholders, `Validator::parseData`); this version still looks
-    // `items.a.b.role` up as three levels, finds nothing, and the rule is
-    // not run. Closed in 1.28.0 with structured input paths.
-    final validator = Validator(
+  test('a dotted data key under a wildcard is one key (#832)', () async {
+    // Laravel treats `a.b` as one key here (placeholders,
+    // `Validator::parseData`): the rule runs on it, and validated() keeps
+    // the key as sent.
+    final failing = Validator(
       {
         'items': {
           'a.b': {'role': 'admin'},
@@ -214,8 +213,21 @@ void main() {
       },
       {'items.*.role': 'in:member'},
     );
-    expect(await validator.run(), isEmpty);
-    expect(validator.validated().toMap(), isEmpty);
+    expect((await failing.run()).keys, ['items.a.b.role']);
+    final passing = Validator(
+      {
+        'items': {
+          'a.b': {'role': 'member'},
+        },
+      },
+      {'items.*.role': 'in:member'},
+    );
+    expect(await passing.run(), isEmpty);
+    expect(passing.validated().toMap(), {
+      'items': {
+        'a.b': {'role': 'member'},
+      },
+    });
   });
 
   group('through HTTP', () {
@@ -421,7 +433,6 @@ void main() {
     '500 seeded inputs of odd keys: the result is bounded by the input, '
     'nothing but a 422 is thrown, and what comes out passed its rule',
     () async {
-      // Keys with a `.` or `*` are left out: they are closed in 1.28.0.
       const odd = [
         '-1',
         '0',
@@ -436,6 +447,10 @@ void main() {
         '',
         ' ',
         'x',
+        'a.b',
+        '.',
+        '*',
+        'x.*',
       ];
       for (var seed = 0; seed < 500; seed++) {
         final random = Random(seed);

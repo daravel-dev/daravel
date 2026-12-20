@@ -220,29 +220,47 @@ It adds a `daravel` server to `.mcp.json` (other servers are kept; `--force`
 replaces an existing `daravel` entry) and writes the Daravel conventions
 between `<!-- daravel:guidelines -->` markers in `AGENTS.md`. Running it
 again after an upgrade refreshes that section and leaves the rest of the
-file alone. Claude Code reads `.mcp.json` from the project; to register the
-server by hand instead:
+file alone.
+
+The server starts through `tool/dartisan_mcp.dart`, a launcher that
+`mcp:install` writes. `dart run bin/dartisan.dart` compiles the whole CLI
+and runs the build hooks on every start, which can take minutes on Windows,
+past an MCP client's connect timeout. The launcher imports `dart:io` only.
+It builds `bin/dartisan.dart` with `dart build cli` into
+`.dart_tool/dartisan_mcp/` when `pubspec.yaml`, `pubspec.lock` or a Dart
+file under `bin`, `bootstrap`, `config`, `database`, `lib` or `routes`
+changed since the last build started, then starts `mcp:serve` from that
+binary: about a second when nothing changed. A path dependency outside the
+project is not watched: after changing one, run
+`dart tool/dartisan_mcp.dart --build`. A folder the launcher cannot read
+is named on stderr, and changes inside it do not trigger a build; the
+other folders still do. `mcp:install` compiles it once
+right away and exits with 1 when that build fails (`--no-build` leaves the
+build to the first start). A build counts only once it is complete; a
+failed one is removed, and the launcher serves from the last complete
+build, or with `dart run` when there is none (what `dart run` prints
+before the server answers then goes to stderr). Two clients that start at
+once each build into a folder of their own, and neither removes the build
+the other serves. An entry still at the earlier `dart run` default is
+replaced, and `--force` also rewrites an edited launcher.
+
+Claude Code reads `.mcp.json` from the project; to register the server by
+hand instead:
 
 ```bash
-claude mcp add daravel -- dart run bin/dartisan.dart mcp:serve
+claude mcp add daravel -- dart tool/dartisan_mcp.dart
 ```
 
-On Windows, `dart run` compiles the CLI at each start, which can take
-minutes in a larger project, longer than MCP clients wait for a server.
-Build the CLI once and register the binary for this machine only, so it
-stays out of the shared `.mcp.json`:
-
-```bash
-dart build cli -t bin/dartisan.dart -o build/mcp
-claude mcp add daravel --scope local -- "<project>/build/mcp/bundle/bin/dartisan.exe" mcp:serve
-```
-
-The binary reports the routes and models it was built with: build it again
-after a dependency, route or model changes. `dart build cli` deletes its
-output folder first, which Windows refuses while a client still runs the
-binary, so stop the clients first, or build into a new folder and register
-the binary there. A local registration of the same name is removed first:
-`claude mcp remove daravel --scope local`.
+On Windows, where `dart run` can take minutes, the launcher matters most.
+Each build goes into a new folder. The launcher and the server it starts
+both hold a lock on that build: once the server is serving, the build
+stays as long as it runs, even when the launcher is killed. A launcher
+killed while its server is still starting can lose the build to the
+cleanup of a build that finishes then. The next successful build removes
+the older builds no running server holds, and keeps the others for a later
+build. Ctrl+C stops the server (on Windows by ending it); a client
+that ends the launcher another way ends the server when it closes the
+server's input.
 
 The `.mcp.json` entry, which other MCP clients read too:
 
@@ -251,7 +269,7 @@ The `.mcp.json` entry, which other MCP clients read too:
   "mcpServers": {
     "daravel": {
       "command": "dart",
-      "args": ["run", "bin/dartisan.dart", "mcp:serve"]
+      "args": ["tool/dartisan_mcp.dart"]
     }
   }
 }
@@ -277,8 +295,9 @@ server in the container instead:
 
 It also adds the custom command `.ddev/commands/web/dartisan` when it is
 missing, so `ddev dartisan migrate` and the other commands run in the
-container too. An entry still at the host default (`dart run ...`) is
-replaced, because it cannot work there. An entry you changed is kept.
+container too. An entry still at a host default (the launcher's
+`dart tool/dartisan_mcp.dart`, or the earlier `dart run ...`) is replaced,
+because it cannot work there. An entry you changed is kept.
 After adding DDEV to an existing project, run
 `ddev dartisan mcp:install` again. `dartisan new --mcp` runs before DDEV
 is configured, so it writes the host entry.

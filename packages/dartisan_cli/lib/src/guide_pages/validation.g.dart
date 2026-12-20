@@ -81,7 +81,9 @@ A message shows the first name it finds for its field:
 
 For a field of a wildcard rule, both read the entry under the key of the
 item (`items.0.price`) and, without one, the entry under the rule key
-(`items.*.price`). A name that is empty or `'0'` counts as not given, as in
+(`items.*.price`), unless the key of the item holds a dot: Laravel matches
+the `*` of a rule key against no dot, so `items.*.price` does not name
+`items.a.b.price`. A name that is empty or `'0'` counts as not given, as in
 Laravel. The other field a rule names (`:other` of `same`, `:values` of
 `required_with`, `:date` of `after`) is shown the same way. See
 [Localization](localization.md) for registering lines.
@@ -115,7 +117,12 @@ message can name a field differently from the server's.
 - `confirmed` looks for `{field}_confirmation`.
 - `bail` stops at the first failure of a field.
 - Nested data uses dot paths and `*` wildcards. A `*` also matches an
-  empty key, reported as an empty segment (`.role` for `{"": {"role": …}}`).
+  empty key, reported as an empty segment (`.role` for `{"": {"role": …}}`),
+  and a key that holds a dot or an asterisk as one key, reported with its
+  dots as they are (`items.a.b.role` for `{"items": {"a.b": {"role": …}}}`);
+  `validated()` keeps it as sent. A custom message of the rule key
+  (`items.*.role.in`) does not apply to a key that holds a dot, as in
+  Laravel; one of the field (`items.a.b.role.in`) does.
 - `validated()` keeps each level as it was sent: a JSON object stays a map
   with its keys (also when they are numbers), a list stays a list. Under an
   `array` rule, `list()` reads a map keyed `"0"`, `"1"`, ... in order as a

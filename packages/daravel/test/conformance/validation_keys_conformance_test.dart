@@ -7,8 +7,22 @@ import 'package:test/test.dart';
 
 /// An empty key of the data is a key, as in Laravel: `Arr::dot` writes it
 /// as an empty segment, a rule's `*` matches it, and nothing under it
-/// stands in for a named field.
+/// stands in for a named field. A data key that holds a dot is one key as
+/// well, which a rule's `*` matches whole.
 void main() {
+  test('a wildcard matches a data key that holds a dot', () async {
+    final validator = Validator(
+      {
+        'items': {
+          'a.b': {'role': 'admin'},
+        },
+      },
+      {'items.*.role': 'in:member'},
+    );
+    final errors = await validator.run();
+    expect(errors.keys, [LaravelContract.dottedKeyErrorKey]);
+  });
+
   test('a top-level wildcard matches an empty data key', () async {
     final validator = Validator(
       {

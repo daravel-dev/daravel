@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:args/command_runner.dart';
@@ -466,15 +468,27 @@ void main() {
       expect((await child(['migrate:fresh'])).$1, 0);
     });
 
-    test('dartisan test starts dart test without the variable', () {
+    test('dartisan test starts dart test without the MCP variables', () {
       expect(
         TestCommand.testEnvironment({
           'PATH': '/bin',
           mcpRunCommandVariable: '1',
+          mcpBuildLockVariable: '/app/.dart_tool/dartisan_mcp/build-1/.lock',
           'APP_ENV': 'local',
         }),
         {'PATH': '/bin', 'APP_ENV': 'local'},
       );
+    });
+
+    test('the runner offers the environment it was given, read-only', () {
+      final given = {mcpRunCommandVariable: '1'};
+      final environment = DartisanRunner(
+        () => project(),
+        environment: given,
+      ).environment;
+      expect(environment, given);
+      expect(() => environment['X'] = 'y', throwsUnsupportedError);
+      expect(given, {mcpRunCommandVariable: '1'});
     });
   });
 
@@ -497,6 +511,157 @@ void main() {
       });
     }
   });
+
+  group('mcp:serve under the launcher', () {
+    /// A script that takes a lock on the file `args[0]` in a separate
+    /// process (on POSIX a process does not conflict with its own locks):
+    /// `shared`, `exclusive`, or `hold` (exclusive, kept until its stdin
+    /// closes). It says `locked` or `busy`.
+    String probe() {
+      final probe = File(p.join(root.path, 'lock_probe.dart'));
+      if (!probe.existsSync()) {
+        probe.writeAsStringSync('''
+import 'dart:io';
+
+Future<void> main(List<String> args) async {
+  final shared = args[1] == 'shared';
+  final file = File(
+    args[0],
+  ).openSync(mode: shared ? FileMode.read : FileMode.append);
+  try {
+    file.lockSync(shared ? FileLock.shared : FileLock.exclusive);
+    stdout.write('locked');
+  } on FileSystemException {
+    stdout.write('busy');
+  }
+  await stdout.flush();
+  if (args[1] == 'hold') {
+    await stdin.drain<void>();
+  }
+  file.closeSync();
+}
+''');
+      }
+      return probe.path;
+    }
+
+    /// Whether a separate process could take an exclusive lock on [path],
+    /// or a shared one when [shared].
+    Future<bool> unlocked(String path, {bool shared = false}) async {
+      final run = await Process.run(Platform.resolvedExecutable, [
+        probe(),
+        path,
+        if (shared) 'shared' else 'exclusive',
+      ]);
+      expect(run.stdout, anyOf('locked', 'busy'), reason: '${run.stderr}');
+      return run.stdout == 'locked';
+    }
+
+    /// Runs `mcp:serve` with [environment] until [input] closes; its
+    /// protocol output goes to [output].
+    Future<int> serve(
+      Map<String, String> environment,
+      Stream<List<int>> input,
+      _Protocol output,
+    ) => IOOverrides.runZoned(
+      () => DartisanRunner(
+        () => project(env: 'local'),
+        environment: environment,
+      ).execute(['mcp:serve']),
+      getCurrentDirectory: () => root,
+      stdin: () => _Input(input),
+      stdout: () => output,
+      stderr: () => _Silent(),
+    );
+
+    /// Sends a ping and waits for its answer: the server is serving.
+    Future<void> ping(
+      StreamController<List<int>> input,
+      _Protocol output,
+    ) async {
+      input.add(utf8.encode('{"jsonrpc":"2.0","id":1,"method":"ping"}\n'));
+      for (var i = 0; i < 500 && output.buffer.isEmpty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect('${output.buffer}', contains('"id":1'));
+    }
+
+    test('holds the build lock file the launcher names while it serves, '
+        'shared: beside the launcher\'s own lock, never against it', () async {
+      final lock = File(p.join(root.path, '.lock'))..createSync();
+      final input = StreamController<List<int>>();
+      final output = _Protocol();
+      final served = serve(
+        {mcpBuildLockVariable: lock.path},
+        input.stream,
+        output,
+      );
+      await ping(input, output);
+      // Only a shared lock lets the launcher, which already holds one,
+      // and the server hold the build together.
+      expect(await unlocked(lock.path, shared: true), isTrue);
+      expect(await unlocked(lock.path), isFalse);
+      await input.close();
+      expect(await served, 0);
+      expect(await unlocked(lock.path), isTrue);
+    }, timeout: const Timeout(Duration(minutes: 2)));
+
+    /// Whether this process has [path] open (Linux, where /proc/self/fd
+    /// lists the open files).
+    bool openHere(String path) {
+      final target = File(path).resolveSymbolicLinksSync();
+      // Not followed: an entry can be a directory open for a moment.
+      return Directory('/proc/self/fd').listSync(followLinks: false).any((fd) {
+        try {
+          return Link(fd.path).targetSync() == target;
+        } on FileSystemException {
+          return false;
+        }
+      });
+    }
+
+    test('starts all the same when another process holds that file '
+        'exclusively, and keeps it neither open nor locked', () async {
+      final lock = File(p.join(root.path, '.lock'))..createSync();
+      final holder = await Process.start(Platform.resolvedExecutable, [
+        probe(),
+        lock.path,
+        'hold',
+      ]);
+      addTearDown(holder.kill);
+      unawaited(holder.stderr.drain<void>());
+      expect(await holder.stdout.transform(utf8.decoder).first, 'locked');
+      final input = StreamController<List<int>>();
+      final output = _Protocol();
+      final served = serve(
+        {mcpBuildLockVariable: lock.path},
+        input.stream,
+        output,
+      );
+      await ping(input, output);
+      await holder.stdin.close();
+      expect(await holder.exitCode, 0);
+      if (Platform.isLinux) {
+        expect(openHere(lock.path), isFalse, reason: 'its handle is closed');
+      }
+      expect(await unlocked(lock.path), isTrue, reason: 'it holds no lock');
+      await input.close();
+      expect(await served, 0);
+    }, timeout: const Timeout(Duration(minutes: 2)));
+
+    test('starts all the same when that file cannot be opened', () async {
+      final input = StreamController<List<int>>();
+      final output = _Protocol();
+      final served = serve(
+        {mcpBuildLockVariable: p.join(root.path, 'gone', '.lock')},
+        input.stream,
+        output,
+      );
+      await ping(input, output);
+      await input.close();
+      expect(await served, 0);
+    });
+  });
 }
 
 final class _Silent implements Stdout {
@@ -518,6 +683,46 @@ final class _Capture implements Stdout {
 
   @override
   void writeln([Object? object = '']) => buffer.writeln(object);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+/// The process's stdin, as [stream].
+final class _Input extends Stream<List<int>> implements Stdin {
+  _Input(this.stream);
+
+  final Stream<List<int>> stream;
+
+  @override
+  StreamSubscription<List<int>> listen(
+    void Function(List<int> event)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) => stream.listen(
+    onData,
+    onError: onError,
+    onDone: onDone,
+    cancelOnError: cancelOnError,
+  );
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+/// The protocol channel of `mcp:serve`: what it writes, flushed at once.
+final class _Protocol implements Stdout {
+  final StringBuffer buffer = StringBuffer();
+
+  @override
+  void write(Object? object) => buffer.write(object);
+
+  @override
+  void writeln([Object? object = '']) => buffer.writeln(object);
+
+  @override
+  Future<void> flush() async {}
 
   @override
   dynamic noSuchMethod(Invocation invocation) => null;

@@ -103,6 +103,72 @@ Future<int> _stopCounter(Application app, EmbeddedControl control) async {
   return 0;
 }
 
+Future<int> _get(Application app, String key) async =>
+    (await app.container.make<CoordinatorChannel>().call('tally', 'get', {
+          'key': key,
+        }))!
+        as int;
+
+/// Waits until the test hit [key] (tallied once it sent what it wanted to
+/// come first: its messages are in this isolate's inbox before the answer
+/// that shows the key).
+Future<void> _untilHit(Application app, String key) async {
+  while (await _get(app, key) == 0) {
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+  }
+}
+
+/// Listens to [control]'s messages, tallying each under [prefix] with its
+/// place among those [got] holds.
+StreamSubscription<Object?> _counting(
+  Application app,
+  EmbeddedControl control,
+  String prefix,
+  List<Future<int>> got,
+) => control.messages.listen((message) {
+  if (message != 'stop') {
+    got.add(_hit(app, '$prefix:$message:${got.length}'));
+  }
+});
+
+/// Listens to its messages only once the test sent some (as a worker that
+/// starts something of its own first, such as Horizon's master); stops
+/// listening, then listens again, when the test says so.
+Future<int> _lateListener(Application app, EmbeddedControl control) async {
+  await _hit(app, 'late:entered');
+  await _untilHit(app, 'late:sent');
+  final got = <Future<int>>[];
+  var listening = _counting(app, control, 'late', got);
+  await _untilHit(app, 'late:cancel');
+  await listening.cancel();
+  await _hit(app, 'late:cancelled');
+  await _untilHit(app, 'late:relisten');
+  listening = _counting(app, control, 'again', got);
+  await _hit(app, 'late:listening');
+  await control.stopping;
+  await listening.cancel();
+  await Future.wait(got);
+  return 0;
+}
+
+/// Listens only once the test sent more than it keeps, then counts.
+Future<int> _floodedListener(Application app, EmbeddedControl control) async {
+  await _hit(app, 'flood:entered');
+  await _untilHit(app, 'flood:sent');
+  final got = <Future<int>>[];
+  final listening = _counting(app, control, 'flood', got);
+  await control.stopping;
+  await listening.cancel();
+  await Future.wait(got);
+  return 0;
+}
+
+/// With the `late` and `flood` workers too.
+Application lateApp() => _base()
+    .withEmbeddedWorker('late', _lateListener)
+    .withEmbeddedWorker('flood', _floodedListener)
+    .create();
+
 /// Returns at once: a restart the worker asks for.
 Future<int> _quitter(Application app, EmbeddedControl control) async => 0;
 
@@ -240,6 +306,103 @@ void main() {
       await until(() async => tally.counts['message:ping'] == 1, 'the message');
       await embedded.stop(timeout: const Duration(seconds: 10));
       expect(tally.counts['started'], 2, reason: 'no respawn after stop');
+    },
+  );
+
+  /// A supervisor running the [name] worker of [lateApp], tallying into
+  /// what it returns.
+  Future<(TallyService, EmbeddedWorkers)> startLate(String name) async {
+    final tally = TallyService();
+    final coordinator = createStandardCoordinator()..register(tally);
+    addTearDown(coordinator.close);
+    final embedded = EmbeddedWorkers(
+      lateApp,
+      roles: const [],
+      custom: [name],
+      logger: Logger(minimumLevel: LogLevel.critical),
+      coordinator: coordinator.listen(),
+    );
+    await embedded.start();
+    addTearDown(() => embedded.stop(timeout: const Duration(seconds: 10)));
+    await until(
+      () async => tally.counts['$name:entered'] == 1,
+      'the worker to start',
+    );
+    return (tally, embedded);
+  }
+
+  /// What [tally] counted under [prefixes].
+  Map<String, int> counted(TallyService tally, List<String> prefixes) => {
+    for (final MapEntry(:key, :value) in tally.counts.entries)
+      if (prefixes.any((prefix) => key.startsWith('$prefix:'))) key: value,
+  };
+
+  test(
+    'a message sent before a custom embedded worker listens reaches its '
+    'first listener once, in order; a later listener gets none of them, '
+    'nor what came while nothing listened',
+    timeout: const Timeout(Duration(minutes: 2)),
+    () async {
+      final (tally, embedded) = await startLate('late');
+      void hit(String key) => tally.handle('hit', {'key': key});
+      await embedded.send('late', 'first');
+      await embedded.send('late', 'second');
+      hit('late:sent');
+      await until(
+        () async => tally.counts['late:second:1'] == 1,
+        'the early messages',
+      );
+      hit('late:cancel');
+      await until(
+        () async => tally.counts['late:cancelled'] == 1,
+        'the first listener to cancel',
+      );
+      await embedded.send('late', 'unheard');
+      hit('late:relisten');
+      await until(
+        () async => tally.counts['late:listening'] == 1,
+        'the second listener',
+      );
+      await embedded.send('late', 'after');
+      await until(
+        () async => tally.counts['again:after:2'] == 1,
+        'a message to the second listener',
+      );
+      await embedded.stop(timeout: const Duration(seconds: 10));
+      expect(counted(tally, ['late', 'again']), {
+        'late:entered': 1,
+        'late:sent': 1,
+        'late:first:0': 1,
+        'late:second:1': 1,
+        'late:cancel': 1,
+        'late:cancelled': 1,
+        'late:relisten': 1,
+        'late:listening': 1,
+        'again:after:2': 1,
+      });
+    },
+  );
+
+  test(
+    'of the messages sent before a custom embedded worker listens, the '
+    'last 256 are kept',
+    timeout: const Timeout(Duration(minutes: 2)),
+    () async {
+      final (tally, embedded) = await startLate('flood');
+      for (var i = 0; i <= 256; i++) {
+        await embedded.send('flood', 'm$i');
+      }
+      tally.handle('hit', {'key': 'flood:sent'});
+      await until(
+        () async => tally.counts['flood:m256:255'] == 1,
+        'the kept messages',
+      );
+      await embedded.stop(timeout: const Duration(seconds: 10));
+      expect(counted(tally, ['flood']), {
+        'flood:entered': 1,
+        'flood:sent': 1,
+        for (var i = 1; i <= 256; i++) 'flood:m$i:${i - 1}': 1,
+      });
     },
   );
 

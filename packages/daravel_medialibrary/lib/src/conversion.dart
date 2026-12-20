@@ -10,6 +10,7 @@ import 'package:image/image.dart' as img;
 import 'config.dart';
 import 'conversion_gate.dart';
 import 'image_checks.dart';
+import 'image_guard.dart';
 
 /// How [Conversion.fit] fits an image into a box (spatie/image's `Fit`).
 enum Fit {
@@ -260,6 +261,22 @@ final class ImageTooLargeException extends ImageConversionException {
   String toString() => 'ImageTooLargeException: $message';
 }
 
+/// Thrown when the image library throws an [Error] reading, decoding,
+/// manipulating or encoding a file (a defect of it, met on this file): the
+/// file is not converted, and its conversion job fails at once instead of
+/// trying again.
+final class ImageLibraryException extends ImageConversionException {
+  /// The library threw [errorType] with [detail].
+  const ImageLibraryException(this.errorType, String detail)
+    : super('The image library failed ($errorType): $detail');
+
+  /// The type of what the library threw, as `RangeError`.
+  final String errorType;
+
+  @override
+  String toString() => 'ImageLibraryException: $message';
+}
+
 /// How many conversion turns of this isolate are running right now: calls
 /// of [convertImage], and the media whose conversions the media library
 /// makes together; those waiting for their turn are not counted.
@@ -317,7 +334,7 @@ Future<Uint8List> convertImage(
     throw RangeError.range(maxConcurrent, 1, null, 'maxConcurrent');
   }
   return conversionGate.run(
-    (_) async {
+    () async {
       final [converted] = await Concurrency.runBytes([
         _task(bytes, manipulations, maxPixels, maxFrames),
       ]);
@@ -356,11 +373,13 @@ typedef ConvertedImages = ({
 /// They take one turn among the [maxConcurrent] of this isolate, in the
 /// urgent lane when [urgent] and the background lane otherwise. When
 /// [maxQueue] media already wait for a turn, the call fails at once with a
-/// [ConversionQueueFullException]; [timeout] runs from the call, the wait
-/// for a turn and for a worker included, and past it the call fails with
-/// a `TimeoutException` (a worker still converting is stopped). A
-/// conversion that fails ends the others: what was made before it comes
-/// back with the failure.
+/// [ConversionQueueFullException]. [timeout] runs once the turn is given,
+/// and bounds the conversions alone (the wait for a worker of the
+/// framework's pool included, not the wait for a turn, which
+/// [maxQueue] bounds): past it the call fails with a `TimeoutException`,
+/// and the worker converting is stopped and replaced. A conversion that
+/// fails ends the others: what was made before it comes back with the
+/// failure.
 Future<ConvertedImages> convertImages(
   Uint8List bytes,
   List<Map<String, List<Object?>>> manipulations, {
@@ -375,10 +394,10 @@ Future<ConvertedImages> convertImages(
     throw RangeError.range(maxConcurrent, 1, null, 'maxConcurrent');
   }
   return conversionGate.run(
-    (remaining) async {
+    () async {
       final [(made, error, stack)] = await Concurrency.run([
         _batchTask(bytes, manipulations, maxPixels, maxFrames),
-      ], timeout: remaining);
+      ], timeout: timeout);
       return (
         converted: [
           for (final image in made) image.materialize().asUint8List(),
@@ -391,7 +410,6 @@ Future<ConvertedImages> convertImages(
     urgent: urgent,
     maxConcurrent: maxConcurrent,
     maxQueue: maxQueue,
-    timeout: timeout,
   );
 }
 
@@ -543,7 +561,15 @@ Uint8List convertImageSync(
 
 /// The image in [bytes], checked and decoded as [convertImageSync] says,
 /// with its EXIF rotation applied.
-img.Image _decode(Uint8List bytes, int maxPixels, int maxFrames) {
+img.Image _decode(Uint8List given, int maxPixels, int maxFrames) {
+  // package:image reads some parts of a file (a TIFF's deflate or JPEG
+  // strips) as views of the buffer behind the bytes it is given: a view of
+  // part of a larger buffer is copied, so nothing past it is read.
+  final bytes =
+      given.offsetInBytes != 0 ||
+          given.lengthInBytes != given.buffer.lengthInBytes
+      ? Uint8List.fromList(given)
+      : given;
   final img.Image? decoded;
   try {
     final decoder = checkedImageDecoder(
@@ -552,7 +578,7 @@ img.Image _decode(Uint8List bytes, int maxPixels, int maxFrames) {
       maxFrames: maxFrames,
     );
     _imageDecodes++;
-    decoded = decoder.decode(bytes);
+    decoded = guardImageCall(() => decoder.decode(bytes), maxPixels: maxPixels);
   } on img.ImageException catch (error) {
     // Bad data, or a size past the decoder's own limit that the header
     // does not tell (a TIFF tile, samples beyond four a pixel).
@@ -561,15 +587,16 @@ img.Image _decode(Uint8List bytes, int maxPixels, int maxFrames) {
   if (decoded == null) {
     throw const ImageConversionException('The file is not a known image.');
   }
+  final image = decoded;
   // Camera photos carry their rotation in EXIF; apply it, as Spatie's
   // drivers do on load. bakeOrientation copies the image even when there
   // is nothing to turn, which would double the memory of the conversion.
-  final exif = decoded.exif.imageIfd;
+  final exif = image.exif.imageIfd;
   if (exif.hasOrientation && exif.orientation != 1) {
-    return img.bakeOrientation(decoded);
+    return guardImageCall(() => img.bakeOrientation(image));
   }
   exif.orientation = null;
-  return decoded;
+  return image;
 }
 
 /// [manipulations] applied to [image] and encoded. When [shared], [image]
@@ -589,18 +616,16 @@ Uint8List _convert(
     _Pixels(image, shared: shared),
     manipulations,
   );
-  try {
-    return switch (ImageFormat.fromExtension(format)) {
+  return guardImageCall(
+    () => switch (ImageFormat.fromExtension(format)) {
       ImageFormat.png => img.encodePng(result),
       ImageFormat.gif => img.encodeGif(result),
       ImageFormat.bmp => img.encodeBmp(result),
       ImageFormat.tiff => img.encodeTiff(result),
       // GD's default JPEG quality when none is set.
       ImageFormat.jpg || null => img.encodeJpg(result, quality: quality ?? 75),
-    };
-  } on img.ImageException catch (error) {
-    throw ImageConversionException(error.message);
-  }
+    },
+  );
 }
 
 /// [manipulations] applied to [picture], in their order, with the quality
@@ -709,42 +734,53 @@ final class _Pixels implements _Picture<_Pixels> {
 
   @override
   _Pixels resize(int width, int height) => _Pixels(
-    img.copyResize(
-      image,
-      width: width,
-      height: height,
-      interpolation: img.Interpolation.cubic,
+    guardImageCall(
+      () => img.copyResize(
+        image,
+        width: width,
+        height: height,
+        interpolation: img.Interpolation.cubic,
+      ),
     ),
   );
 
   @override
-  _Pixels crop(int x, int y, int width, int height) =>
-      _Pixels(img.copyCrop(image, x: x, y: y, width: width, height: height));
+  _Pixels crop(int x, int y, int width, int height) => _Pixels(
+    guardImageCall(
+      () => img.copyCrop(image, x: x, y: y, width: width, height: height),
+    ),
+  );
 
   @override
-  _Pixels onCanvas(int width, int height) {
-    final canvas = img.Image(
-      width: width,
-      height: height,
-      numChannels: math.max(3, image.numChannels),
-    );
-    img.fill(canvas, color: img.ColorRgba8(255, 255, 255, 255));
-    return _Pixels(
-      img.compositeImage(
+  _Pixels onCanvas(int width, int height) => _Pixels(
+    guardImageCall(() {
+      final canvas = img.Image(
+        width: width,
+        height: height,
+        numChannels: math.max(3, image.numChannels),
+      );
+      img.fill(canvas, color: img.ColorRgba8(255, 255, 255, 255));
+      return img.compositeImage(
         canvas,
         image,
         dstX: (width - image.width) ~/ 2,
         dstY: (height - image.height) ~/ 2,
-      ),
-    );
-  }
+      );
+    }),
+  );
 
   // grayscale and gaussianBlur change the image they are given.
   @override
-  _Pixels greyscale() => _Pixels(img.grayscale(_own));
+  _Pixels greyscale() {
+    final own = _own;
+    return _Pixels(guardImageCall(() => img.grayscale(own)));
+  }
 
   @override
-  _Pixels blur(int radius) => _Pixels(img.gaussianBlur(_own, radius: radius));
+  _Pixels blur(int radius) {
+    final own = _own;
+    return _Pixels(guardImageCall(() => img.gaussianBlur(own, radius: radius)));
+  }
 }
 
 /// The size of an image the manipulations make, and the memory
@@ -805,7 +841,8 @@ final class _Plan implements _Picture<_Plan> {
 
   final int maxPixels;
 
-  /// The image [made] next, refused past [maxPixels].
+  /// The image [made] next, refused past [maxPixels] or with a side longer
+  /// than [maxImageSide].
   _Plan _made(_Plan made) {
     final area = made.width.toDouble() * made.height * made.frames;
     final counted = area * math.max(1, made.pixelBytes / 4);
@@ -819,6 +856,13 @@ final class _Plan implements _Picture<_Plan> {
         '${made.height} pixels'
         '${made.frames > 1 ? ' in ${made.frames} frames' : ''}$memory, past '
         'the limit of $maxPixels pixels (MEDIA_MAX_IMAGE_PIXELS); it was not '
+        'converted.',
+      );
+    }
+    if (made.width > maxImageSide || made.height > maxImageSide) {
+      throw ImageTooLargeException(
+        'The conversion would make an image of ${made.width} x '
+        '${made.height} pixels, a side longer than $maxImageSide; it was not '
         'converted.',
       );
     }
