@@ -253,10 +253,12 @@ selected, and their columns are qualified, so `id` is never ambiguous.
 A `limit` or `offset` inside an eager-load constraint applies to each
 parent, as in Laravel 11: the example above loads the five latest comments
 of every post, not five comments in total. The related rows of each parent
-are numbered with `ROW_NUMBER() OVER (PARTITION BY ...)` in the
-constraint's order, ties going by the related model's primary key in the
-direction of the last order (ascending without one), and each parent keeps
-the rows past its offset up to its limit. The number never reaches the
+are numbered with `ROW_NUMBER() OVER (PARTITION BY ...)` once the related
+model's global scopes are applied, in the constraint's order, and each
+parent keeps the rows past its offset up to its limit. Ties go by the
+related model's primary key in the direction of the last order, ascending
+when there is none or the last one is raw (`orderByRaw`); a grouped
+constraint (`groupBy`) has no tiebreak. The number never reaches the
 models: not their attributes, `toJson()` or dirty state.
 
 ```dart
@@ -268,17 +270,26 @@ await Post.query().with_({
 
 This holds for every relation that loads many parents at once: `HasMany`,
 `HasOne` (with `ofMany` too), `BelongsToMany` with its pivot,
-`HasManyThrough`, `HasOneThrough`, `MorphMany`, `MorphOne`, `MorphToMany`,
-`MorphedByMany`, and also `BelongsTo` and `MorphTo`, whose parents have at
-most one model each (`offset(1)` leaves them empty). A query that is not
+`HasManyThrough`, `HasOneThrough`, `MorphMany`, `MorphOne`, `MorphToMany`
+and `MorphedByMany`. Daravel also applies it to `BelongsTo` and `MorphTo`,
+where Laravel applies the limit to the whole batch: their parents have at
+most one model each, so `offset(1)` leaves them empty. A query that is not
 an eager load, such as `post.relatedQuery('comments').limit(5)`, keeps its
 plain `LIMIT`.
 
-It needs window functions: PostgreSQL, MySQL 8.0, MariaDB 10.2 or SQLite
+Inside the numbering, an order by an alias of the selection
+(`selectRaw('points * 10 AS weight')`, a `withCount` column) reads what the
+alias selects, and a bare column name is read from the related table:
+order by a pivot or intermediate column by its qualified name
+(`role_user.created_at`). A `DISTINCT` constraint is made distinct first
+and then orders by column names only. A union or a row lock in a
+constraint with a limit is refused with an `UnsupportedError`.
+
+It needs window functions: PostgreSQL, MySQL 8.0.2, MariaDB 10.2 or SQLite
 3.25 and later. On an older server the eager load throws an
 `UnsupportedError` before the query runs, instead of returning some of
-the rows. `QueryBuilder.groupLimit(5, 'post_id')` applies a limit per value
-of a column to any query, as Laravel's `groupLimit` does.
+the rows. The server version is read once per database driver, so a
+failover to an older server behind the same driver is not checked again.
 
 ### Nested existence queries
 

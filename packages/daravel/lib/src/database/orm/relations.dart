@@ -106,27 +106,27 @@ abstract class Relation<R extends Model> {
 
   static final RegExp _bare = RegExp(r'^\w+$');
 
-  /// Applies the limit and offset an eager-load constraint set on [query]
-  /// to each parent instead of the whole batch, as Laravel 11+ does: a
-  /// [GroupLimit] on [partition] (the column holding the parent's key),
-  /// ties in the constraint's order broken by [key] in the direction of
-  /// its last order (ascending without one), so each parent always gets
-  /// the same rows. A query without a limit or offset is left alone.
-  static void _limitPerParent(
+  /// Adds each `column as alias` of [aliases] that [query] does not select
+  /// yet, whatever else it selects: the keys a joined relation matches its
+  /// rows on (`pivot_user_id`, `laravel_through_key`), which a constraint
+  /// selecting `roles.*` would otherwise drop. A query selecting every
+  /// column (none listed) selects [table]'s first.
+  static void _keepAliases(
     QueryBuilder query,
-    String partition,
-    String key,
+    String table,
+    List<String> aliases,
   ) {
-    final ast = query.ast;
-    if (ast.limit == null && ast.offset == null) {
-      return;
+    final selected = query.ast.columns;
+    if (selected.isEmpty) {
+      selected.add('$table.*');
     }
-    final last = ast.orders.lastOrNull;
-    query.orderBy(
-      key,
-      last == null || last.raw != null ? 'asc' : last.direction,
-    );
-    ast.groupLimit = GroupLimit(partition);
+    final missing = [
+      for (final alias in aliases)
+        if (!selected.contains(alias)) alias,
+    ];
+    if (missing.isNotEmpty) {
+      query.addSelect(missing);
+    }
   }
 
   /// [correlated] against the parent table as [parentTable] names it (an
@@ -306,12 +306,12 @@ class HasMany<R extends Model> extends Relation<R> {
       final query = related.query(db: db).whereIn(foreignKey, batch);
       constraint?.call(query as ModelQuery<Model>);
       Relation.keepColumns(query.builder, query.tableName, matchColumns);
-      Relation._limitPerParent(
-        query.builder,
-        '${query.tableName}.$foreignKey',
-        '${query.tableName}.${related.primaryKey}',
-      );
-      for (final model in await query.get()) {
+      for (final model in await query.getPerParent(
+        partition: '${query.tableName}.$foreignKey',
+        partitionOutput: foreignKey,
+        key: '${query.tableName}.${related.primaryKey}',
+        keyOutput: related.primaryKey,
+      )) {
         grouped
             .putIfAbsent(model.attributes[foreignKey], () => <R>[])
             .add(model);
@@ -508,12 +508,12 @@ final class BelongsTo<R extends Model> extends Relation<R> {
       final query = related.query(db: db).whereIn(ownerKey, batch);
       constraint?.call(query as ModelQuery<Model>);
       Relation.keepColumns(query.builder, query.tableName, matchColumns);
-      Relation._limitPerParent(
-        query.builder,
-        '${query.tableName}.$ownerKey',
-        '${query.tableName}.${related.primaryKey}',
-      );
-      for (final model in await query.get()) {
+      for (final model in await query.getPerParent(
+        partition: '${query.tableName}.$ownerKey',
+        partitionOutput: ownerKey,
+        key: '${query.tableName}.${related.primaryKey}',
+        keyOutput: related.primaryKey,
+      )) {
         byKey[model.attributes[ownerKey]] = model;
       }
     }
@@ -651,13 +651,13 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
       constraint?.call(query as ModelQuery<Model>);
       // As Laravel's shouldSelect: the pivot columns whatever was selected.
       Relation.qualifySelect(query.builder, related.table);
-      Relation.keepColumns(query.builder, related.table, _pivotSelect);
-      Relation._limitPerParent(
-        query.builder,
-        '$pivotTable.$foreignPivotKey',
-        '${related.table}.${related.primaryKey}',
-      );
-      for (final model in await query.get()) {
+      Relation._keepAliases(query.builder, related.table, _pivotSelect);
+      for (final model in await query.getPerParent(
+        partition: '$pivotTable.$foreignPivotKey',
+        partitionOutput: 'pivot_$foreignPivotKey',
+        key: '${related.table}.${related.primaryKey}',
+        keyOutput: related.primaryKey,
+      )) {
         grouped
             .putIfAbsent(model.pivot?[foreignPivotKey], () => <R>[])
             .add(model);
@@ -885,15 +885,15 @@ class HasManyThrough<R extends Model> extends Relation<R> {
       final query = _base(db).whereIn('$throughTable.$firstKey', batch);
       constraint?.call(query as ModelQuery<Model>);
       Relation.qualifySelect(query.builder, related.table);
-      Relation.keepColumns(query.builder, related.table, [
+      Relation._keepAliases(query.builder, related.table, [
         '$throughTable.$firstKey as $throughKeyAlias',
       ]);
-      Relation._limitPerParent(
-        query.builder,
-        '$throughTable.$firstKey',
-        '${related.table}.${related.primaryKey}',
-      );
-      for (final model in await query.get()) {
+      for (final model in await query.getPerParent(
+        partition: '$throughTable.$firstKey',
+        partitionOutput: throughKeyAlias,
+        key: '${related.table}.${related.primaryKey}',
+        keyOutput: related.primaryKey,
+      )) {
         grouped
             .putIfAbsent(model.attributes[throughKeyAlias], () => <R>[])
             .add(model);
@@ -1180,12 +1180,12 @@ final class MorphTo extends Relation<Model> {
         final query = definition.query(db: db).whereIn(key, batch);
         constraint?.call(query);
         Relation.keepColumns(query.builder, query.tableName, [key]);
-        Relation._limitPerParent(
-          query.builder,
-          '${query.tableName}.$key',
-          '${query.tableName}.${definition.primaryKey}',
-        );
-        for (final model in await query.get()) {
+        for (final model in await query.getPerParent(
+          partition: '${query.tableName}.$key',
+          partitionOutput: key,
+          key: '${query.tableName}.${definition.primaryKey}',
+          keyOutput: definition.primaryKey,
+        )) {
           byKey['${model.attributes[key]}'] = model;
         }
       }

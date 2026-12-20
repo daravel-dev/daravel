@@ -1,3 +1,7 @@
+import 'package:meta/meta.dart';
+
+import 'group_limit.dart';
+
 part 'sql_types.dart';
 
 /// A subquery in the select list: `(SELECT ...) AS alias`, or
@@ -382,24 +386,6 @@ final class UnionClause {
   final bool all;
 }
 
-/// The column a query's limit and offset apply per value of (Laravel's
-/// `groupLimit`): `ROW_NUMBER() OVER (PARTITION BY column ORDER BY ...)` in
-/// a subquery, the query's orders inside the window, and the row number
-/// ([rowNumberColumn]) filtered and dropped from the rows read.
-final class GroupLimit {
-  /// The limit and offset of the query apply to each value of [column].
-  const GroupLimit(this.column);
-
-  /// The column partitioning the rows (`comments.post_id`).
-  final String column;
-
-  /// The row number column the subquery adds, as Laravel names it.
-  static const String rowNumberColumn = 'laravel_row';
-
-  /// The alias of the subquery, as Laravel names it.
-  static const String tableAlias = 'laravel_table';
-}
-
 /// Aggregate request (`count`, `sum`...).
 final class AggregateClause {
   /// An aggregate [function] over [column].
@@ -453,7 +439,9 @@ final class QueryAst {
   /// The rows skipped, or null for none.
   int? offset;
 
-  /// The column [limit] and [offset] apply per value of, when they do.
+  /// The per-parent bounds of an eager-load batch query, which replace
+  /// [limit] and [offset] (internal to eager loading).
+  @internal
   GroupLimit? groupLimit;
 
   /// The row lock.

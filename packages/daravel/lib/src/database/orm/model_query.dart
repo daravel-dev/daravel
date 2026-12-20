@@ -1,9 +1,12 @@
 import 'dart:async';
 
+import 'package:meta/meta.dart';
+
 import '../../foundation/clock.dart';
 
 import '../../foundation/container.dart';
 import '../database_manager.dart';
+import '../query/group_limit.dart';
 import '../query/paginator.dart';
 import '../query/query_ast.dart';
 import '../query/query_builder.dart';
@@ -1356,6 +1359,78 @@ final class ModelQuery<T extends Model> {
   Future<ModelCollection<T>> get() async {
     final scoped = _applyScopes();
     return scoped._hydrateAll(await scoped._compiled().get());
+  }
+
+  /// [get] for an eager-load batch of many parents: a limit or offset the
+  /// query has, once its global scopes are applied, holds for each value
+  /// of [partition] (the column holding the parent's key, [partitionOutput]
+  /// in the rows) instead of the whole batch, as in Laravel 11. Ties in
+  /// the query's order go by [key] ([keyOutput] in the rows) in the
+  /// direction of its last order. A union or a row lock with a limit is
+  /// refused before the query runs.
+  @internal
+  Future<ModelCollection<T>> getPerParent({
+    required String partition,
+    required String partitionOutput,
+    required String key,
+    required String keyOutput,
+  }) async {
+    final scoped = _applyScopes();
+    final query = scoped._compiled();
+    final ast = query.ast;
+    if (ast.limit != null || ast.offset != null) {
+      if (ast.unions.isNotEmpty || ast.lock != LockMode.none) {
+        throw UnsupportedError(
+          'An eager-load constraint of [${definition.table}] with a limit or '
+          'offset, which applies to each parent, cannot also use '
+          '${ast.unions.isNotEmpty ? 'a union' : 'a row lock'}.',
+        );
+      }
+      if (ast.joins.isNotEmpty) {
+        // `*` would select the joined tables' columns too, and a derived
+        // table refuses two columns of one name (`id`).
+        final columns = ast.columns;
+        if (columns.isEmpty) {
+          columns.add('$tableName.*');
+        } else {
+          for (var i = 0; i < columns.length; i++) {
+            if (columns[i] == '*') {
+              columns[i] = '$tableName.*';
+            }
+          }
+        }
+      }
+      ast.groupLimit = GroupLimit(
+        column: partition,
+        outputColumn: partitionOutput,
+        table: tableName,
+        key: _rowsHaveKey(ast, key, keyOutput) ? key : null,
+        keyOutput: keyOutput,
+        limit: ast.limit,
+        offset: ast.offset,
+      );
+      ast
+        ..limit = null
+        ..offset = null;
+    }
+    return scoped._hydrateAll(await query.get());
+  }
+
+  /// Whether the rows of [ast] hold the related key, so ties can go by it:
+  /// not those of a grouped query, nor of a `DISTINCT` one that does not
+  /// select it.
+  bool _rowsHaveKey(QueryAst ast, String key, String keyOutput) {
+    if (ast.groups.isNotEmpty) {
+      return false;
+    }
+    if (!ast.distinct) {
+      return true;
+    }
+    final columns = ast.columns;
+    return columns.isEmpty ||
+        columns.any(
+          (c) => c == '*' || c == '$tableName.*' || c == keyOutput || c == key,
+        );
   }
 
   /// The first model, or null.

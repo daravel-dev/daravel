@@ -5,12 +5,14 @@ import 'dart:async';
 import 'package:meta/meta.dart';
 
 import '../../foundation/clock.dart';
+import '../../foundation/shared_result.dart';
 import '../../http/response.dart' show Response;
 import '../../http/http_exceptions.dart';
 import '../../http/response.dart' show jsonArrayBytes;
 import '../database_manager.dart';
 import '../column_rows.dart';
 import '../query_executor.dart';
+import 'group_limit.dart';
 import 'paginator.dart';
 import 'query_ast.dart';
 import 'query_grammar.dart';
@@ -1066,21 +1068,6 @@ final class QueryBuilder {
   /// Laravel's alias of [offset].
   QueryBuilder skip(int value) => offset(value);
 
-  /// At most [value] rows for each value of [column], after the query's
-  /// [offset] skipped for each of them, in the query's order (Laravel's
-  /// `groupLimit`; eager loads apply a constraint's limit this way). A
-  /// negative [value] removes the limit.
-  ///
-  /// The rows are numbered with `ROW_NUMBER() OVER (PARTITION BY column
-  /// ORDER BY ...)` in a subquery, so the database needs window functions:
-  /// PostgreSQL, MySQL 8.0, MariaDB 10.2 or SQLite 3.25 and later. Running
-  /// it on an older server throws an [UnsupportedError] before the query
-  /// is sent. The number is dropped from the rows read.
-  QueryBuilder groupLimit(int value, String column) {
-    _ast.groupLimit = GroupLimit(column);
-    return limit(value);
-  }
-
   /// The rows of page [page] (from 1) of [perPage] rows. The offset is
   /// bounded by [Pagination.maxOffset]; [perPage] is taken as it is, as in
   /// Laravel (0 is `LIMIT 0`, a negative one no limit).
@@ -1171,8 +1158,8 @@ final class QueryBuilder {
 
   Future<List<Map<String, Object?>>> _get({required bool positional}) async {
     final executor = await _db.executor(_connection);
-    final grouped =
-        _ast.groupLimit != null && (_ast.limit != null || _ast.offset != null);
+    // An eager load's limit per parent (ModelQuery.getPerParent).
+    final grouped = _ast.groupLimit != null;
     if (grouped) {
       await _requireWindowFunctions(executor);
     }
@@ -1197,40 +1184,50 @@ final class QueryBuilder {
 
   static final RegExp _mariaDbPrefix = RegExp(r'^5\.5\.5-');
 
-  /// The server version of each connection, read once by
-  /// [_requireWindowFunctions].
-  static final Expando<String> _serverVersions = Expando('server version');
+  /// The server version of each driver, read once: the first read is
+  /// shared by the queries that need it meanwhile (a [SharedResult], so a
+  /// failure reaches each of them whatever its zone), and forgotten when it
+  /// fails. It is not read again for the driver's later connections (a
+  /// failover behind the same driver keeps the first answer).
+  static final Expando<SharedResult<String>> _serverVersions = Expando(
+    'server version',
+  );
 
   /// Throws an [UnsupportedError] when the server of [executor] has no
-  /// window functions, which a [groupLimit] needs; PostgreSQL always has.
+  /// window functions, which an eager load's limit per parent needs;
+  /// PostgreSQL always has them.
   Future<void> _requireWindowFunctions(QueryExecutor executor) async {
     final dialect = executor.dialect;
     if (dialect == .postgres) {
       return;
     }
     final driver = await _db.connection(_connection);
-    var version = _serverVersions[driver];
-    if (version == null) {
-      final rows = await executor.select(
-        dialect == .sqlite
-            ? 'SELECT sqlite_version() AS v'
-            : 'SELECT VERSION() AS v',
-      );
-      version = _serverVersions[driver] = '${rows.first['v']}';
+    final pending = _serverVersions[driver] ??= SharedResult(
+      () async =>
+          '${(await executor.select(dialect == .sqlite ? 'SELECT sqlite_version() AS v' : 'SELECT VERSION() AS v')).first['v']}',
+    );
+    final String version;
+    try {
+      version = await pending.value;
+    } on Object {
+      if (identical(_serverVersions[driver], pending)) {
+        _serverVersions[driver] = null;
+      }
+      rethrow;
     }
     final needed = _windowFunctionsNeed(dialect, version);
     if (needed != null) {
       throw UnsupportedError(
-        'A limit or offset per group (groupLimit, or a limit or offset in '
-        'an eager-load constraint, applied per parent) needs window '
-        'functions, which this server ($version) does not have: $needed or '
-        'later. Upgrade the server, or eager load without the limit and '
-        "keep the first models of each parent's relation in Dart.",
+        'A limit or offset in an eager-load constraint applies to each '
+        'parent through window functions, which this server ($version) '
+        'does not have: it needs $needed or later. Upgrade the server, or '
+        "eager load without the limit and keep the first models of each "
+        "parent's relation in Dart.",
       );
     }
   }
 
-  /// The server a [groupLimit] needs (`MySQL 8.0.2`), when [version] (as
+  /// The server a limit per parent needs (`MySQL 8.0.2`), when [version] (as
   /// `VERSION()` or `sqlite_version()` gives it) of a [dialect] server has
   /// no window functions; null when it has them or cannot be read.
   static String? _windowFunctionsNeed(SqlDialect dialect, String version) {

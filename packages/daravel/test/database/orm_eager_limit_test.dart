@@ -1,4 +1,9 @@
+import 'dart:async';
+
 import 'package:daravel/daravel.dart';
+// The per-parent bounds are internal to eager loading; the grammar
+// snapshots build them directly.
+import 'package:daravel/src/database/query/group_limit.dart';
 import 'package:test/test.dart';
 
 import 'support/test_databases.dart';
@@ -63,18 +68,29 @@ final class GlPost extends Model {
           BelongsTo<GlUser>(() => GlUser.definition, foreignKey: 'user_id'),
       'comments': () =>
           HasMany<GlComment>(() => GlComment.definition, foreignKey: 'post_id'),
+      'scopedComments': () => HasMany<GlScopedComment>(
+        () => GlScopedComment.definition,
+        foreignKey: 'post_id',
+      ),
+      'limitedComments': () => HasMany<GlLimitedComment>(
+        () => GlLimitedComment.definition,
+        foreignKey: 'post_id',
+      ),
+      'rows': () =>
+          HasMany<GlRow>(() => GlRow.definition, foreignKey: 'post_id'),
       'oneComment': () =>
           HasOne<GlComment>(() => GlComment.definition, foreignKey: 'post_id'),
       'topComment': () => HasOne<GlComment>(
         () => GlComment.definition,
         foreignKey: 'post_id',
-      ).ofMany('rank', 'max'),
+      ).ofMany('points', 'max'),
       'tags': () => BelongsToMany<GlTag>(
         () => GlTag.definition,
         pivotTable: 'gl_post_tag',
         foreignPivotKey: 'post_id',
         relatedPivotKey: 'tag_id',
         withPivot: ['note'],
+        withTimestamps: true,
       ),
       'notes': () =>
           MorphMany<GlNote>(() => GlNote.definition, morphName: 'notable'),
@@ -120,9 +136,68 @@ final class GlComment extends Model {
         factory: GlComment.new,
         guarded: [],
         timestamps: false,
+        relations: {
+          'votes': () => HasMany<GlVote>(
+            () => GlVote.definition,
+            foreignKey: 'comment_id',
+          ),
+        },
       );
   @override
   ModelDefinition<GlComment> get modelDefinition => GlComment.definition;
+}
+
+/// The comments, ordered by a global scope.
+final class GlScopedComment extends Model {
+  static final ModelDefinition<GlScopedComment> definition =
+      ModelDefinition<GlScopedComment>(
+        table: 'gl_comments',
+        factory: GlScopedComment.new,
+        guarded: [],
+        timestamps: false,
+        globalScopes: [(q) => q.orderBy('points', 'desc')],
+      );
+  @override
+  ModelDefinition<GlScopedComment> get modelDefinition =>
+      GlScopedComment.definition;
+}
+
+/// The comments, limited by a global scope.
+final class GlLimitedComment extends Model {
+  static final ModelDefinition<GlLimitedComment> definition =
+      ModelDefinition<GlLimitedComment>(
+        table: 'gl_comments',
+        factory: GlLimitedComment.new,
+        guarded: [],
+        timestamps: false,
+        globalScopes: [(q) => q.orderBy('id').limit(1)],
+      );
+  @override
+  ModelDefinition<GlLimitedComment> get modelDefinition =>
+      GlLimitedComment.definition;
+}
+
+final class GlVote extends Model {
+  static final ModelDefinition<GlVote> definition = ModelDefinition<GlVote>(
+    table: 'gl_votes',
+    factory: GlVote.new,
+    guarded: [],
+    timestamps: false,
+  );
+  @override
+  ModelDefinition<GlVote> get modelDefinition => GlVote.definition;
+}
+
+/// A table with a real `laravel_row` column.
+final class GlRow extends Model {
+  static final ModelDefinition<GlRow> definition = ModelDefinition<GlRow>(
+    table: 'gl_rows',
+    factory: GlRow.new,
+    guarded: [],
+    timestamps: false,
+  );
+  @override
+  ModelDefinition<GlRow> get modelDefinition => GlRow.definition;
 }
 
 final class GlTag extends Model {
@@ -165,11 +240,19 @@ const List<String> _tables = [
   'gl_posts',
   'gl_videos',
   'gl_comments',
+  'gl_votes',
+  'gl_rows',
   'gl_tags',
   'gl_post_tag',
   'gl_notes',
   'gl_labelables',
 ];
+
+/// Points of comments 1 to 5 of a post: ties on 5 and on 1.
+const List<int> _points = [2, 5, 5, 1, 1];
+
+/// Votes of comments 1 to 5 of a post: a tie on 3.
+const List<int> _votes = [0, 2, 1, 3, 3];
 
 /// Three countries of two users each; each user writes two posts, so post
 /// `p` is user `(p + 1) ~/ 2`'s and country `c` holds posts `4c - 3` to
@@ -200,16 +283,27 @@ Future<DatabaseManager> _database(DatabaseOpener open) async {
     t.id();
     t.integer('post_id');
     t.string('body');
-    t.integer('rank');
+    t.integer('points');
+  });
+  await schema.create('gl_votes', (t) {
+    t.id();
+    t.integer('comment_id');
+  });
+  await schema.create('gl_rows', (t) {
+    t.id();
+    t.integer('post_id');
+    t.integer('laravel_row');
   });
   await schema.create('gl_tags', (t) {
     t.id();
     t.string('name');
+    t.timestamp('created_at');
   });
   await schema.create('gl_post_tag', (t) {
     t.integer('post_id');
     t.integer('tag_id');
     t.string('note');
+    t.timestamps();
   });
   await schema.create('gl_notes', (t) {
     t.id();
@@ -221,75 +315,75 @@ Future<DatabaseManager> _database(DatabaseOpener open) async {
     t.morphs('labelable');
   });
 
-  for (var c = 1; c <= 3; c++) {
-    await db.table('gl_countries').insert({'name': 'country$c'});
-  }
-  for (var u = 1; u <= 6; u++) {
-    await db.table('gl_users').insert({
-      'country_id': (u + 1) ~/ 2,
-      'name': 'user$u',
-    });
-  }
-  for (var p = 1; p <= 12; p++) {
-    await db.table('gl_posts').insert({
-      'user_id': (p + 1) ~/ 2,
-      'title': 'post$p',
-    });
-  }
-  for (var v = 1; v <= 3; v++) {
-    await db.table('gl_videos').insert({'title': 'video$v'});
-  }
-  // Interleaved, so one post's comments do not have consecutive ids. Ranks
-  // 2, 5, 5, 1, 3: a tie on 5.
-  const ranks = [2, 5, 5, 1, 3];
-  for (var i = 1; i <= 5; i++) {
-    for (var p = 1; p <= 3; p++) {
-      await db.table('gl_comments').insert({
-        'post_id': p,
-        'body': 'p${p}c$i',
-        'rank': ranks[i - 1],
-      });
-    }
-  }
-  // Names b, a, b, c, a: ties on a and b.
-  for (final name in ['b', 'a', 'b', 'c', 'a']) {
-    await db.table('gl_tags').insert({'name': name});
-  }
-  for (var t = 1; t <= 5; t++) {
-    for (var p = 1; p <= 3; p++) {
-      await db.table('gl_post_tag').insert({
-        'post_id': p,
-        'tag_id': t,
-        'note': 'p${p}t$t',
-      });
-      await db.table('gl_labelables').insert({
-        'tag_id': t,
-        'labelable_type': GlPost.definition.morphClass,
-        'labelable_id': p,
-      });
-    }
-  }
-  for (var v = 1; v <= 3; v++) {
-    await db.table('gl_labelables').insert({
-      'tag_id': 1,
-      'labelable_type': GlVideo.definition.morphClass,
-      'labelable_id': v,
-    });
-  }
-  for (var i = 1; i <= 4; i++) {
-    for (var p = 1; p <= 3; p++) {
-      for (final (prefix, type) in [
-        ('pn', GlPost.definition.morphClass),
-        ('vn', GlVideo.definition.morphClass),
-      ]) {
-        await db.table('gl_notes').insert({
-          'notable_type': type,
-          'notable_id': p,
-          'body': '$prefix$p-$i',
-        });
-      }
-    }
-  }
+  await db.table('gl_countries').insert([
+    for (var c = 1; c <= 3; c++) {'name': 'country$c'},
+  ]);
+  await db.table('gl_users').insert([
+    for (var u = 1; u <= 6; u++) {'country_id': (u + 1) ~/ 2, 'name': 'user$u'},
+  ]);
+  await db.table('gl_posts').insert([
+    for (var p = 1; p <= 12; p++) {'user_id': (p + 1) ~/ 2, 'title': 'post$p'},
+  ]);
+  await db.table('gl_videos').insert([
+    for (var v = 1; v <= 3; v++) {'title': 'video$v'},
+  ]);
+  // Interleaved, so one post's comments do not have consecutive ids:
+  // comment i of post p has id 3 * (i - 1) + p.
+  await db.table('gl_comments').insert([
+    for (var i = 1; i <= 5; i++)
+      for (var p = 1; p <= 3; p++)
+        {'post_id': p, 'body': 'p${p}c$i', 'points': _points[i - 1]},
+  ]);
+  await db.table('gl_votes').insert([
+    for (var i = 1; i <= 5; i++)
+      for (var p = 1; p <= 3; p++)
+        for (var v = 0; v < _votes[i - 1]; v++) {'comment_id': 3 * (i - 1) + p},
+  ]);
+  await db.table('gl_rows').insert([
+    for (var i = 1; i <= 3; i++)
+      for (var p = 1; p <= 3; p++) {'post_id': p, 'laravel_row': 100 * p + i},
+  ]);
+  // Names b, a, b, c, a: ties on a and b. Created in the reverse order of
+  // their ids, and attached to posts in their order.
+  await db.table('gl_tags').insert([
+    for (final (i, name) in ['b', 'a', 'b', 'c', 'a'].indexed)
+      {'name': name, 'created_at': '2026-01-0${5 - i} 00:00:00'},
+  ]);
+  await db.table('gl_post_tag').insert([
+    for (var t = 1; t <= 5; t++)
+      for (var p = 1; p <= 3; p++)
+        {
+          'post_id': p,
+          'tag_id': t,
+          'note': 'p${p}t$t',
+          'created_at': '2026-02-0$t 00:00:00',
+          'updated_at': '2026-02-0$t 00:00:00',
+        },
+  ]);
+  await db.table('gl_labelables').insert([
+    for (var t = 1; t <= 5; t++)
+      for (var p = 1; p <= 3; p++)
+        {
+          'tag_id': t,
+          'labelable_type': GlPost.definition.morphClass,
+          'labelable_id': p,
+        },
+    for (var v = 1; v <= 3; v++)
+      {
+        'tag_id': 1,
+        'labelable_type': GlVideo.definition.morphClass,
+        'labelable_id': v,
+      },
+  ]);
+  await db.table('gl_notes').insert([
+    for (var i = 1; i <= 4; i++)
+      for (var p = 1; p <= 3; p++)
+        for (final (prefix, type) in [
+          ('pn', GlPost.definition.morphClass),
+          ('vn', GlVideo.definition.morphClass),
+        ])
+          {'notable_type': type, 'notable_id': p, 'body': '$prefix$p-$i'},
+  ]);
   return db;
 }
 
@@ -328,54 +422,64 @@ void eagerLimitTests(DatabaseOpener open) {
     for (final m in parent.related<List<Model>>(relation)) m.getAttr<int>('id'),
   ];
 
+  /// Expects the [relation] of posts 1 to 3 to be comments [numbers] of each.
+  Future<void> expectComments(
+    String relation,
+    RelationConstraint? constraint,
+    List<int> numbers,
+  ) async {
+    final loaded = await posts({relation: constraint});
+    for (final (i, post) in loaded.indexed) {
+      final p = i + 1;
+      expect(bodies(post, relation), [
+        for (final n in numbers) 'p${p}c$n',
+      ], reason: 'post $p');
+    }
+  }
+
   group('HasMany', () {
     test('a limit applies per parent, in the constraint order, ties by '
         'the related key in the direction of the last order', () async {
-      final loaded = await posts({
-        'comments': (q) => q.orderBy('rank', 'desc').limit(2),
-      });
-      for (final (i, post) in loaded.indexed) {
-        final p = i + 1;
-        expect(bodies(post, 'comments'), ['p${p}c3', 'p${p}c2']);
-      }
+      await expectComments(
+        'comments',
+        (q) => q.orderBy('points', 'desc').limit(2),
+        [3, 2],
+      );
     });
 
     test('ascending order: ties by the related key ascending', () async {
-      final loaded = await posts({
-        'comments': (q) => q.orderBy('rank').limit(2),
-      });
-      for (final (i, post) in loaded.indexed) {
-        final p = i + 1;
-        expect(bodies(post, 'comments'), ['p${p}c4', 'p${p}c1']);
-      }
+      await expectComments('comments', (q) => q.orderBy('points').limit(2), [
+        4,
+        5,
+      ]);
     });
 
     test('an offset with a limit skips per parent', () async {
-      final loaded = await posts({
-        'comments': (q) => q.orderBy('rank', 'desc').offset(1).limit(2),
-      });
-      for (final (i, post) in loaded.indexed) {
-        final p = i + 1;
-        expect(bodies(post, 'comments'), ['p${p}c2', 'p${p}c5']);
-      }
+      await expectComments(
+        'comments',
+        (q) => q.orderBy('points', 'desc').offset(1).limit(2),
+        [2, 1],
+      );
     });
 
     test('an offset alone skips per parent and keeps the rest', () async {
-      final loaded = await posts({
-        'comments': (q) => q.orderBy('rank', 'desc').offset(3),
-      });
-      for (final (i, post) in loaded.indexed) {
-        final p = i + 1;
-        expect(bodies(post, 'comments'), ['p${p}c1', 'p${p}c4']);
-      }
+      await expectComments(
+        'comments',
+        (q) => q.orderBy('points', 'desc').offset(3),
+        [5, 4],
+      );
     });
 
     test('without an order, by the related key', () async {
-      final loaded = await posts({'comments': (q) => q.limit(2)});
-      for (final (i, post) in loaded.indexed) {
-        final p = i + 1;
-        expect(bodies(post, 'comments'), ['p${p}c1', 'p${p}c2']);
-      }
+      await expectComments('comments', (q) => q.limit(2), [1, 2]);
+    });
+
+    test('a raw order: ties by the related key ascending', () async {
+      await expectComments(
+        'comments',
+        (q) => q.orderByRaw('points DESC').limit(2),
+        [2, 3],
+      );
     });
 
     test('limit(0) loads nothing for any parent', () async {
@@ -387,7 +491,7 @@ void eagerLimitTests(DatabaseOpener open) {
 
     test('with selected columns, ordered by one left out', () async {
       final loaded = await posts({
-        'comments:id,body': (q) => q.orderBy('rank', 'desc').limit(1),
+        'comments:id,body': (q) => q.orderBy('points', 'desc').limit(1),
       });
       for (final (i, post) in loaded.indexed) {
         final p = i + 1;
@@ -398,12 +502,156 @@ void eagerLimitTests(DatabaseOpener open) {
     });
 
     test('with other conditions in the constraint', () async {
+      await expectComments(
+        'comments',
+        (q) => q.where('points', '<', 5).orderBy('points').limit(2),
+        [4, 5],
+      );
+    });
+
+    test('ordered by an alias of the select list', () async {
       final loaded = await posts({
-        'comments': (q) => q.where('rank', '<', 5).orderBy('rank').limit(2),
+        'comments': (q) => q
+            .select(['gl_comments.*'])
+            .selectRaw('points * 10 AS weight')
+            .orderBy('weight', 'desc')
+            .limit(2),
       });
       for (final (i, post) in loaded.indexed) {
         final p = i + 1;
-        expect(bodies(post, 'comments'), ['p${p}c4', 'p${p}c1']);
+        expect(bodies(post, 'comments'), ['p${p}c3', 'p${p}c2']);
+        expect(
+          post.related<List<Model>>('comments').first.getAttr<int>('weight'),
+          50,
+        );
+      }
+    });
+
+    test('ordered by a withCount column', () async {
+      final loaded = await posts({
+        'comments': (q) =>
+            q.withCount('votes').orderBy('votes_count', 'desc').limit(1),
+      });
+      for (final (i, post) in loaded.indexed) {
+        final p = i + 1;
+        expect(bodies(post, 'comments'), ['p${p}c5']);
+        final comment = post.related<List<Model>>('comments').single;
+        expect(comment.getAttr<int>('votes_count'), 3);
+      }
+    });
+
+    test('joined, without a selection: the related columns only, a bare '
+        'order read from the related table', () async {
+      final loaded = await posts({
+        'comments': (q) => q
+            .join('gl_posts', 'gl_posts.id', '=', 'gl_comments.post_id')
+            .orderBy('id', 'desc')
+            .limit(2),
+      });
+      for (final (i, post) in loaded.indexed) {
+        final p = i + 1;
+        final comments = post.related<List<Model>>('comments');
+        expect(bodies(post, 'comments'), ['p${p}c5', 'p${p}c4']);
+        expect(comments.first.getAttr<int>('id'), 12 + p);
+        expect(comments.first.attributes, isNot(contains('title')));
+      }
+    });
+
+    test('DISTINCT rows are made distinct before they are numbered', () {
+      return expectComments(
+        'comments',
+        (q) => q
+            // Five labels per post, and more for videos of the same id: each
+            // comment comes back several times before DISTINCT.
+            .join(
+              'gl_labelables',
+              'gl_labelables.labelable_id',
+              '=',
+              'gl_comments.post_id',
+            )
+            .select(['gl_comments.*'])
+            .distinct()
+            .orderBy('gl_comments.points', 'desc')
+            .limit(3),
+        [3, 2, 1],
+      );
+    });
+
+    test('DISTINCT without the key selected: no tiebreak on it', () async {
+      final loaded = await posts({
+        'comments': (q) => q
+            .select(['gl_comments.post_id', 'gl_comments.points'])
+            .distinct()
+            .orderBy('points', 'desc')
+            .limit(2),
+      });
+      for (final post in loaded) {
+        final comments = post.related<List<Model>>('comments');
+        expect([for (final c in comments) c.getAttr<int>('points')], [5, 2]);
+      }
+    });
+
+    test('a grouped constraint: no tiebreak on the key', () async {
+      final (loaded, queries) = await db.captureQueries(
+        () => posts({
+          'comments': (q) => q
+              .select(['post_id', 'points'])
+              .groupBy(['post_id', 'points'])
+              .havingRaw('COUNT(*) > ?', [1])
+              .orderBy('points', 'desc')
+              .offset(1)
+              .limit(1),
+        }),
+      );
+      for (final post in loaded) {
+        final comments = post.related<List<Model>>('comments');
+        expect([for (final c in comments) c.getAttr<int>('points')], [1]);
+      }
+      // An ungrouped `id` in the window: PostgreSQL and strict MySQL refuse
+      // it, which SQLite does not show.
+      expect(queries.last.sql, contains('ROW_NUMBER'));
+      expect(queries.last.sql, isNot(matches(RegExp(r'gl_comments.?\..?id'))));
+    });
+
+    test('a global scope\'s order comes before the tiebreak', () async {
+      await expectComments('scopedComments', (q) => q.limit(2), [3, 2]);
+    });
+
+    test('a global scope\'s limit applies per parent too', () async {
+      await expectComments('limitedComments', null, [1]);
+    });
+
+    test('a real laravel_row column is read and kept', () async {
+      final loaded = await posts({
+        'rows': (q) => q.orderBy('id', 'desc').limit(1),
+      });
+      for (final (i, post) in loaded.indexed) {
+        final p = i + 1;
+        final row = post.related<List<Model>>('rows').single;
+        expect(row.getAttr<int>('laravel_row'), 100 * p + 3);
+        expect(row.attributes, isNot(contains(GroupLimit.rowNumberColumn)));
+      }
+    });
+
+    test('a union or a row lock with a limit is refused before the query '
+        'runs', () async {
+      for (final RelationConstraint constraint in [
+        (q) => q.limit(1).builder.union(db.table('gl_comments')),
+        (q) => q.lockForUpdate().limit(1),
+      ]) {
+        final (_, queries) = await db.captureQueries(
+          () => expectLater(
+            posts({'comments': constraint}),
+            throwsA(
+              isA<UnsupportedError>().having(
+                (e) => e.message,
+                'message',
+                contains('applies to each parent'),
+              ),
+            ),
+          ),
+        );
+        expect(queries, hasLength(1), reason: 'only the posts were read');
       }
     });
 
@@ -424,12 +672,53 @@ void eagerLimitTests(DatabaseOpener open) {
         expect(ids(users.single, 'posts'), [4 * c - 1]);
       }
     });
+
+    test('a collection load with a constraint', () async {
+      final loaded = await GlPost.definition
+          .query(db: db)
+          .whereIn('id', [1, 2, 3])
+          .orderBy('id')
+          .get();
+      await loaded.load(<String, RelationConstraint>{
+        'comments': (q) => q.orderBy('points', 'desc').limit(1),
+      });
+      for (final (i, post) in loaded.indexed) {
+        expect(bodies(post, 'comments'), ['p${i + 1}c3']);
+      }
+    });
+
+    test('501 parents, over two batches of keys', () async {
+      final first = await db.table('gl_posts').max('id') as int;
+      await db.table('gl_posts').insert([
+        for (var i = 1; i <= 501; i++) {'user_id': 6, 'title': 'bulk$i'},
+      ]);
+      final rows = [
+        for (var p = first + 1; p <= first + 501; p++)
+          for (final points in [1, 2])
+            {'post_id': p, 'body': 'b$p-$points', 'points': points},
+      ];
+      for (var i = 0; i < rows.length; i += 200) {
+        final end = i + 200 > rows.length ? rows.length : i + 200;
+        await db.table('gl_comments').insert(rows.sublist(i, end));
+      }
+      final bulk = await GlPost.definition
+          .query(db: db)
+          .where('id', '>', first)
+          .with_(<String, RelationConstraint>{
+            'comments': (q) => q.orderBy('points', 'desc').limit(1),
+          })
+          .get();
+      expect(bulk, hasLength(501));
+      for (final post in bulk) {
+        expect(bodies(post, 'comments'), ['b${post.key}-2']);
+      }
+    });
   });
 
   group('HasOne', () {
     test('an offset picks the next row of every parent', () async {
       final loaded = await posts({
-        'oneComment': (q) => q.orderBy('rank', 'desc').offset(1),
+        'oneComment': (q) => q.orderBy('points', 'desc').offset(1),
       });
       for (final (i, post) in loaded.indexed) {
         final p = i + 1;
@@ -444,7 +733,7 @@ void eagerLimitTests(DatabaseOpener open) {
       final loaded = await posts({'topComment': (q) => q.limit(1)});
       for (final (i, post) in loaded.indexed) {
         final p = i + 1;
-        // Rank 5 twice: the larger key, as ofMany breaks ties.
+        // Points 5 twice: the larger key, as ofMany breaks ties.
         expect(
           post.related<Model?>('topComment')?.getAttr<String>('body'),
           'p${p}c3',
@@ -465,8 +754,8 @@ void eagerLimitTests(DatabaseOpener open) {
           ['p${p}t2', 'p${p}t5', 'p${p}t1'],
         );
         for (final tag in tags) {
-          expect(tag.attributes, isNot(contains('laravel_row')));
-          expect(tag.pivot, isNot(contains('laravel_row')));
+          expect(tag.attributes, isNot(contains(GroupLimit.rowNumberColumn)));
+          expect(tag.pivot, isNot(contains(GroupLimit.rowNumberColumn)));
         }
       }
     });
@@ -478,6 +767,72 @@ void eagerLimitTests(DatabaseOpener open) {
       for (final post in loaded) {
         // c(4), b(3), b(1), a(5), a(2): ties by key descending.
         expect(ids(post, 'tags'), [3, 1]);
+      }
+    });
+
+    test('a bare column the pivot also has is the related table\'s', () async {
+      final loaded = await posts({
+        'tags': (q) => q.orderBy('created_at').limit(2),
+      });
+      for (final post in loaded) {
+        expect(ids(post, 'tags'), [5, 4]);
+      }
+    });
+
+    test(
+      'an explicit wildcard keeps the pivot, with and without a limit',
+      () async {
+        for (final (RelationConstraint constraint, expected) in [
+          ((q) => q.select(['gl_tags.*']).orderBy('id').limit(2), [1, 2]),
+          ((q) => q.select(['gl_tags.*']).orderBy('id'), [1, 2, 3, 4, 5]),
+        ]) {
+          final loaded = await posts({'tags': constraint});
+          for (final (i, post) in loaded.indexed) {
+            final p = i + 1;
+            expect(ids(post, 'tags'), expected);
+            expect(
+              post.related<List<Model>>('tags').first.pivot?['note'],
+              'p${p}t1',
+            );
+          }
+        }
+      },
+    );
+
+    test('DISTINCT, by the pivot key of each parent', () async {
+      final loaded = await posts({
+        'tags': (q) => q.distinct().orderBy('name').limit(2),
+      });
+      for (final post in loaded) {
+        expect(ids(post, 'tags'), [2, 5]);
+      }
+    });
+
+    test(
+      'a constraint selecting no column list keeps the related columns',
+      () async {
+        final loaded = await posts({
+          'tags': (q) => q.select([]).orderBy('id', 'desc').limit(1),
+        });
+        for (final (i, post) in loaded.indexed) {
+          expect(ids(post, 'tags'), [5]);
+          expect(
+            post.related<List<Model>>('tags').single.pivot?['note'],
+            'p${i + 1}t5',
+          );
+        }
+      },
+    );
+
+    test('a joined `*` reads only the related table\'s columns', () async {
+      final loaded = await posts({
+        'tags': (q) => q.select(['*']).orderBy('id').limit(1),
+      });
+      for (final (i, post) in loaded.indexed) {
+        final tag = post.related<List<Model>>('tags').single;
+        expect(tag.getAttr<int>('id'), 1);
+        expect(tag.attributes, isNot(contains('note')));
+        expect(tag.pivot?['note'], 'p${i + 1}t1');
       }
     });
 
@@ -499,7 +854,7 @@ void eagerLimitTests(DatabaseOpener open) {
     test('MorphedByMany: per parent', () async {
       final tags = await GlTag.definition.query(db: db).orderBy('id').with_(
         <String, RelationConstraint>{
-          'labeledPosts': (q) => q.orderBy('gl_posts.id', 'desc').limit(2),
+          'labeledPosts': (q) => q.orderBy('id', 'desc').limit(2),
         },
       ).get();
       expect(tags, hasLength(5));
@@ -510,12 +865,13 @@ void eagerLimitTests(DatabaseOpener open) {
   });
 
   group('HasManyThrough / HasOneThrough', () {
-    test('a limit and offset apply per parent', () async {
+    test('a limit and offset apply per parent; a bare id is the related '
+        'table\'s', () async {
       final countries = await GlCountry.definition
           .query(db: db)
           .orderBy('id')
           .with_(<String, RelationConstraint>{
-            'posts': (q) => q.orderBy('gl_posts.id', 'desc').offset(1).limit(2),
+            'posts': (q) => q.orderBy('id', 'desc').offset(1).limit(2),
           })
           .get();
       for (final (i, country) in countries.indexed) {
@@ -523,8 +879,34 @@ void eagerLimitTests(DatabaseOpener open) {
         expect(ids(country, 'posts'), [4 * c - 1, 4 * c - 2]);
         for (final post in country.related<List<Model>>('posts')) {
           expect(post.attributes[HasManyThrough.throughKeyAlias], c);
-          expect(post.attributes, isNot(contains('laravel_row')));
+          expect(post.attributes, isNot(contains(GroupLimit.rowNumberColumn)));
         }
+      }
+    });
+
+    test('an explicit wildcard keeps the intermediate key', () async {
+      final countries = await GlCountry.definition
+          .query(db: db)
+          .orderBy('id')
+          .with_(<String, RelationConstraint>{
+            'posts': (q) => q.select(['gl_posts.*']).orderBy('id').limit(1),
+          })
+          .get();
+      for (final (i, country) in countries.indexed) {
+        expect(ids(country, 'posts'), [4 * (i + 1) - 3]);
+      }
+    });
+
+    test('DISTINCT, by the intermediate key of each parent', () async {
+      final countries = await GlCountry.definition
+          .query(db: db)
+          .orderBy('id')
+          .with_(<String, RelationConstraint>{
+            'posts': (q) => q.distinct().orderBy('id').limit(1),
+          })
+          .get();
+      for (final (i, country) in countries.indexed) {
+        expect(ids(country, 'posts'), [4 * (i + 1) - 3]);
       }
     });
 
@@ -533,7 +915,7 @@ void eagerLimitTests(DatabaseOpener open) {
           .query(db: db)
           .orderBy('id')
           .with_(<String, RelationConstraint>{
-            'onePost': (q) => q.orderBy('gl_posts.id').offset(2),
+            'onePost': (q) => q.orderBy('id').offset(2),
           })
           .get();
       for (final (i, country) in countries.indexed) {
@@ -573,14 +955,22 @@ void eagerLimitTests(DatabaseOpener open) {
       }
     });
 
-    test('MorphTo: a limit of one keeps every owner, an offset none', () async {
+    test('MorphTo: a limit of one keeps every owner of its own type, an '
+        'offset none', () async {
       final notes = await GlNote.definition.query(db: db).orderBy('id').with_(
         <String, RelationConstraint>{'notable': (q) => q.limit(1)},
       ).get();
       expect(notes, hasLength(24));
       for (final note in notes) {
         final owner = note.related<Model?>('notable');
-        expect(owner?.getAttr<int>('id'), note.getAttr<int>('notable_id'));
+        final id = note.getAttr<int>('notable_id');
+        if (note.getAttr<String>('body').startsWith('pn')) {
+          expect(owner, isA<GlPost>());
+          expect(owner?.getAttr<String>('title'), 'post$id');
+        } else {
+          expect(owner, isA<GlVideo>());
+          expect(owner?.getAttr<String>('title'), 'video$id');
+        }
       }
       final skipped = await GlNote.definition.query(db: db).with_(
         <String, RelationConstraint>{'notable': (q) => q.offset(1)},
@@ -601,16 +991,39 @@ void eagerLimitTests(DatabaseOpener open) {
     });
   });
 
+  group('DISTINCT on owners', () {
+    test('BelongsTo and MorphTo keep the owner of every parent', () async {
+      final loaded = await posts({'author': (q) => q.distinct().limit(1)});
+      expect(
+        [for (final p in loaded) p.related<Model?>('author')?.key],
+        [1, 1, 2],
+      );
+      final notes = await GlNote.definition.query(db: db).with_(
+        <String, RelationConstraint>{'notable': (q) => q.distinct().limit(1)},
+      ).get();
+      for (final note in notes) {
+        expect(
+          note.related<Model?>('notable')?.key,
+          note.getAttr<int>('notable_id'),
+        );
+      }
+    });
+  });
+
   group('the row number column', () {
     test('never reaches attributes, toJson, original or dirty state', () async {
       final loaded = await posts({
-        'comments': (q) => q.orderBy('rank', 'desc').limit(2),
+        'comments': (q) => q.orderBy('points', 'desc').limit(2),
       });
       for (final post in loaded) {
         for (final comment in post.related<List<Model>>('comments')) {
-          expect(comment.attributes, isNot(contains('laravel_row')));
-          expect(comment.original, isNot(contains('laravel_row')));
-          expect(comment.toJson(), isNot(contains('laravel_row')));
+          for (final keys in [
+            comment.attributes.keys,
+            comment.original.keys,
+            comment.toJson().keys,
+          ]) {
+            expect(keys, isNot(contains(GroupLimit.rowNumberColumn)));
+          }
           expect(comment.isDirty(), isFalse);
         }
       }
@@ -633,7 +1046,7 @@ void eagerLimitTests(DatabaseOpener open) {
       'an eager load without a limit or offset reads no row number',
       () async {
         final (loaded, queries) = await db.captureQueries(
-          () => posts({'comments': (q) => q.orderBy('rank', 'desc')}),
+          () => posts({'comments': (q) => q.orderBy('points', 'desc')}),
         );
         expect(loaded.first.related<List<Model>>('comments'), hasLength(5));
         expect(queries, hasLength(2));
@@ -650,101 +1063,122 @@ void eagerLimitTests(DatabaseOpener open) {
   });
 }
 
-/// The SQL of a group limit on every dialect, as Laravel 11's grammars
-/// write it (`laravel_row`, `laravel_table`).
+/// The SQL of the per-parent bounds on every dialect.
 void groupLimitGrammarTests() {
-  late DatabaseManager db;
+  QueryAst comments({bool distinct = false}) {
+    final ast = QueryAst('comments')
+      ..distinct = distinct
+      ..groupLimit = const GroupLimit(
+        column: 'comments.post_id',
+        outputColumn: 'post_id',
+        table: 'comments',
+        key: 'comments.id',
+        keyOutput: 'id',
+        limit: 2,
+        offset: 1,
+      );
+    ast.columns.addAll([
+      'comments.*',
+      const RawExpression('points * ? AS weight', [10]),
+    ]);
+    ast.wheres.add(const BasicWhere('approved', '=', true));
+    ast.orders.addAll(const [
+      OrderClause('weight', 'DESC'),
+      OrderClause('points', 'ASC'),
+    ]);
+    return ast;
+  }
 
-  setUp(() {
-    db = DatabaseManager(
-      const DatabaseConfig(
-        defaultConnection: 'sqlite',
-        connections: {
-          'sqlite': ConnectionConfig(driver: 'sqlite', database: ':memory:'),
-          'pgsql': ConnectionConfig(driver: 'pgsql', database: 'x'),
-          'mysql': ConnectionConfig(driver: 'mysql', database: 'x'),
-          'mariadb': ConnectionConfig(driver: 'mariadb', database: 'x'),
-        },
-      ),
-    );
-  });
-  tearDown(() => db.closeAll());
-
-  QueryBuilder query(String connection) => db
-      .table('comments', connection: connection)
-      .where('approved', true)
-      .orderBy('rank', 'desc')
-      .orderByRaw('length(body) > ?', [3])
-      .offset(1)
-      .groupLimit(2, 'post_id');
-
-  test('SQLite', () {
+  test('SQLite: aliases resolved, bare names qualified, the key last', () {
+    final compiled = const SqliteQueryGrammar().compileSelect(comments());
     expect(
-      query('sqlite').toSql(),
-      'SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY "post_id" '
-      'ORDER BY "rank" DESC, length(body) > ?) AS "laravel_row" FROM '
-      '"comments" WHERE "approved" = ?) AS "laravel_table" WHERE '
-      '"laravel_row" > ? AND "laravel_row" <= ? ORDER BY "laravel_row"',
+      compiled.sql,
+      'SELECT * FROM (SELECT "comments".*, points * ? AS weight, '
+      'ROW_NUMBER() OVER (PARTITION BY "comments"."post_id" ORDER BY '
+      'points * ? DESC, "comments"."points" ASC, "comments"."id" ASC) AS '
+      '"__daravel_group_row" FROM "comments" WHERE "approved" = ?) AS '
+      '"__daravel_group" WHERE "__daravel_group_row" > ? AND '
+      '"__daravel_group_row" <= ? ORDER BY "__daravel_group_row"',
     );
-    expect(query('sqlite').getBindings(), [3, true, 1, 3]);
+    expect(compiled.bindings, [10, 10, true, 1, 3]);
   });
 
   test('PostgreSQL numbers the placeholders in order', () {
     expect(
-      query('pgsql').toSql(),
-      'SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY "post_id" '
-      r'ORDER BY "rank" DESC, length(body) > $1) AS "laravel_row" FROM '
-      r'"comments" WHERE "approved" = $2) AS "laravel_table" WHERE '
-      r'"laravel_row" > $3 AND "laravel_row" <= $4 ORDER BY "laravel_row"',
+      const PostgresQueryGrammar().compileSelect(comments()).sql,
+      r'SELECT * FROM (SELECT "comments".*, points * $1 AS weight, '
+      r'ROW_NUMBER() OVER (PARTITION BY "comments"."post_id" ORDER BY '
+      r'points * $2 DESC, "comments"."points" ASC, "comments"."id" ASC) AS '
+      r'"__daravel_group_row" FROM "comments" WHERE "approved" = $3) AS '
+      r'"__daravel_group" WHERE "__daravel_group_row" > $4 AND '
+      r'"__daravel_group_row" <= $5 ORDER BY "__daravel_group_row"',
     );
   });
 
   test('MySQL and MariaDB', () {
-    for (final connection in ['mysql', 'mariadb']) {
+    for (final grammar in const [
+      MySqlQueryGrammar(),
+      MySqlQueryGrammar(SqlDialect.mariadb),
+    ]) {
       expect(
-        query(connection).toSql(),
-        'SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY `post_id` '
-        'ORDER BY `rank` DESC, length(body) > ?) AS `laravel_row` FROM '
-        '`comments` WHERE `approved` = ?) AS `laravel_table` WHERE '
-        '`laravel_row` > ? AND `laravel_row` <= ? ORDER BY `laravel_row`',
+        grammar.compileSelect(comments()).sql,
+        'SELECT * FROM (SELECT `comments`.*, points * ? AS weight, '
+        'ROW_NUMBER() OVER (PARTITION BY `comments`.`post_id` ORDER BY '
+        'points * ? DESC, `comments`.`points` ASC, `comments`.`id` ASC) AS '
+        '`__daravel_group_row` FROM `comments` WHERE `approved` = ?) AS '
+        '`__daravel_group` WHERE `__daravel_group_row` > ? AND '
+        '`__daravel_group_row` <= ? ORDER BY `__daravel_group_row`',
       );
     }
   });
 
-  test('a limit alone, without an order, selected columns', () {
+  test('DISTINCT: numbered over the distinct rows, by their names', () {
+    final ast = comments(distinct: true)..columns.removeLast();
+    ast.orders
+      ..clear()
+      ..add(const OrderClause('comments.points', 'DESC'));
     expect(
-      db
-          .table('comments')
-          .select(['id', 'body'])
-          .groupLimit(3, 'comments.post_id')
-          .toSql(),
-      'SELECT * FROM (SELECT "id", "body", ROW_NUMBER() OVER (PARTITION BY '
-      '"comments"."post_id") AS "laravel_row" FROM "comments") AS '
-      '"laravel_table" WHERE "laravel_row" <= ? ORDER BY "laravel_row"',
+      const SqliteQueryGrammar().compileSelect(ast).sql,
+      'SELECT * FROM (SELECT "__daravel_group_source".*, ROW_NUMBER() OVER '
+      '(PARTITION BY "__daravel_group_source"."post_id" ORDER BY '
+      '"__daravel_group_source"."points" DESC, "__daravel_group_source"."id" '
+      'DESC) AS "__daravel_group_row" FROM (SELECT DISTINCT "comments".* '
+      'FROM "comments" WHERE "approved" = ?) AS "__daravel_group_source") '
+      'AS "__daravel_group" WHERE "__daravel_group_row" > ? AND '
+      '"__daravel_group_row" <= ? ORDER BY "__daravel_group_row"',
     );
   });
 
-  test('a negative value removes the limit, and with it the group limit', () {
+  test('DISTINCT refuses a raw order', () {
+    final ast = comments(distinct: true);
+    ast.orders.add(OrderClause('', '', raw: RawExpression('random()')));
     expect(
-      db.table('comments').groupLimit(-1, 'post_id').toSql(),
-      'SELECT * FROM "comments"',
+      () => const SqliteQueryGrammar().compileSelect(ast),
+      throwsA(isA<UnsupportedError>()),
     );
   });
 
-  test('an aggregate ignores the group limit, as it ignores a limit', () async {
-    await db.statement('CREATE TABLE comments (post_id INTEGER)');
-    await db.table('comments').insert([
-      for (final post in [1, 1, 1, 2, 2]) {'post_id': post},
-    ]);
-    expect(await db.table('comments').groupLimit(1, 'post_id').count(), 5);
-    expect(await db.table('comments').groupLimit(1, 'post_id').get(), [
-      {'post_id': 1},
-      {'post_id': 2},
-    ]);
+  test('a raw select of several columns is not taken for an alias', () {
+    final ast = QueryAst('comments')
+      ..groupLimit = const GroupLimit(
+        column: 'comments.post_id',
+        outputColumn: 'post_id',
+        table: 'comments',
+        key: null,
+        keyOutput: 'id',
+        limit: 1,
+      );
+    ast.columns.add(const RawExpression('id, points AS weight'));
+    ast.orders.add(const OrderClause('weight', 'DESC'));
+    expect(
+      const SqliteQueryGrammar().compileSelect(ast).sql,
+      contains('ORDER BY "comments"."weight" DESC)'),
+    );
   });
 }
 
-/// A server that reports [version] and records every other query.
+/// A server that reports [version] (to the version function of its
+/// dialect only) and records every other query.
 final class _VersionDriver implements DatabaseDriver {
   _VersionDriver(this.dialect, this.version);
 
@@ -754,6 +1188,7 @@ final class _VersionDriver implements DatabaseDriver {
   final SqlDialect dialect;
   final String version;
   int versionQueries = 0;
+  bool failVersion = false;
   final List<String> queries = [];
 
   @override
@@ -767,8 +1202,16 @@ final class _VersionDriver implements DatabaseDriver {
     String sql, [
     List<Object?> bindings = const <Object?>[],
   ]) async {
-    if (sql.toLowerCase().contains('version()')) {
+    // A gap, so concurrent loads overlap.
+    await Future<void>.delayed(Duration.zero);
+    final asked = dialect == SqlDialect.sqlite
+        ? 'SELECT sqlite_version() AS v'
+        : 'SELECT VERSION() AS v';
+    if (sql == asked) {
       versionQueries++;
+      if (failVersion) {
+        throw StateError('connection lost');
+      }
       return [
         {'v': version},
       ];
@@ -819,11 +1262,14 @@ void windowFunctionRefusalTests() {
     return (db, fake);
   }
 
-  Future<void> eagerLoad(DatabaseManager db) async {
+  Future<void> eagerLoad(
+    DatabaseManager db, [
+    RelationConstraint? constraint,
+  ]) async {
     final post = GlPost.definition.newInstance({'id': 1}, db)..exists = true;
     await GlPost.definition
         .query(db: db)
-        .loadRelationsOn([post], {'comments': (q) => q.limit(2)});
+        .loadRelationsOn([post], {'comments': constraint ?? (q) => q.limit(2)});
   }
 
   for (final (driver, version) in [
@@ -850,11 +1296,21 @@ void windowFunctionRefusalTests() {
     });
   }
 
-  test('a group limit whose limit was removed runs on an old server', () async {
+  test('an eager load without a limit runs on an old server', () async {
     final (db, fake) = server('sqlite', '3.24.0');
-    await db.table('comments').groupLimit(-1, 'post_id').get();
+    await eagerLoad(db, (q) => q.orderBy('id'));
     expect(fake.versionQueries, 0);
-    expect(fake.queries, ['SELECT * FROM "comments"']);
+    expect(fake.queries.single, isNot(contains('ROW_NUMBER')));
+  });
+
+  test('a failed version read is not kept', () async {
+    final (db, fake) = server('mysql', '8.0.36');
+    fake.failVersion = true;
+    await expectLater(eagerLoad(db), throwsA(isA<StateError>()));
+    fake.failVersion = false;
+    await eagerLoad(db);
+    expect(fake.versionQueries, 2);
+    expect(fake.queries, hasLength(1));
   });
 
   for (final (driver, version, probes) in [
@@ -868,12 +1324,13 @@ void windowFunctionRefusalTests() {
     ('sqlite', '3.46.1', 1),
     ('pgsql', '9.6', 0),
   ]) {
-    test('$driver $version: runs, asking the version at most once', () async {
+    test('$driver $version: runs, the version read once for concurrent '
+        'loads', () async {
       final (db, fake) = server(driver, version);
-      await eagerLoad(db);
+      await Future.wait([eagerLoad(db), eagerLoad(db), eagerLoad(db)]);
       await eagerLoad(db);
       expect(fake.versionQueries, probes);
-      expect(fake.queries, hasLength(2));
+      expect(fake.queries, hasLength(4));
       expect(fake.queries.first, contains('ROW_NUMBER() OVER'));
     });
   }

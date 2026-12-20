@@ -2,7 +2,7 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/orm.md`.
-const String pageIdOrm = r'''<!-- source: orm.md sha256:625768a27382 -->
+const String pageIdOrm = r'''<!-- source: orm.md sha256:11bd4087222c -->
 # ORM
 
 Model mengikuti API Eloquent. Karena Dart tidak punya property ajaib, setiap
@@ -261,12 +261,14 @@ nama tabel, sehingga `id` tidak pernah ambigu.
 `limit` atau `offset` di dalam constraint eager load berlaku untuk setiap
 parent, seperti di Laravel 11: contoh di atas memuat lima komentar terbaru
 dari setiap post, bukan lima komentar secara total. Baris relasi setiap
-parent diberi nomor dengan `ROW_NUMBER() OVER (PARTITION BY ...)` menurut
-urutan constraint, baris yang seri diurutkan menurut primary key model
-relasinya dengan arah urutan terakhir (naik bila tidak ada urutan), dan
-setiap parent menyimpan baris setelah offset-nya sampai limit-nya. Nomor
-itu tidak pernah sampai ke model: tidak ke atributnya, `toJson()`, atau
-status dirty-nya.
+parent diberi nomor dengan `ROW_NUMBER() OVER (PARTITION BY ...)` setelah
+global scope model relasinya diterapkan, menurut urutan constraint, dan
+setiap parent menyimpan baris setelah offset-nya sampai limit-nya. Baris
+yang seri diurutkan menurut primary key model relasinya dengan arah urutan
+terakhir, naik bila tidak ada urutan atau urutan terakhirnya raw
+(`orderByRaw`); constraint yang dikelompokkan (`groupBy`) tidak punya
+pengurut tambahan. Nomor itu tidak pernah sampai ke model: tidak ke
+atributnya, `toJson()`, atau status dirty-nya.
 
 ```dart
 // The second and third latest comments of every post.
@@ -278,17 +280,26 @@ await Post.query().with_({
 Ini berlaku untuk setiap relasi yang memuat banyak parent sekaligus:
 `HasMany`, `HasOne` (juga dengan `ofMany`), `BelongsToMany` beserta
 pivot-nya, `HasManyThrough`, `HasOneThrough`, `MorphMany`, `MorphOne`,
-`MorphToMany`, `MorphedByMany`, serta `BelongsTo` dan `MorphTo`, yang
-setiap parent-nya punya paling banyak satu model (`offset(1)` membuatnya
-kosong). Query yang bukan eager load, seperti
+`MorphToMany`, dan `MorphedByMany`. Daravel juga menerapkannya pada
+`BelongsTo` dan `MorphTo`, yang di Laravel limit-nya berlaku untuk seluruh
+batch: setiap parent-nya punya paling banyak satu model, jadi `offset(1)`
+membuatnya kosong. Query yang bukan eager load, seperti
 `post.relatedQuery('comments').limit(5)`, tetap memakai `LIMIT` biasa.
 
-Fitur ini butuh window function: PostgreSQL, MySQL 8.0, MariaDB 10.2, atau
-SQLite 3.25 ke atas. Di server yang lebih lama, eager load melempar
+Di dalam penomoran, urutan menurut alias dari kolom yang dipilih
+(`selectRaw('points * 10 AS weight')`, kolom `withCount`) membaca ekspresi
+yang dipilih alias itu, dan nama kolom tanpa tabel dibaca dari tabel
+relasinya: urutkan menurut kolom pivot atau tabel perantara dengan nama
+lengkapnya (`role_user.created_at`). Constraint `DISTINCT` dibuat distinct
+lebih dulu, lalu hanya bisa diurutkan menurut nama kolom. Union atau row
+lock di constraint yang punya limit ditolak dengan `UnsupportedError`.
+
+Fitur ini butuh window function: PostgreSQL, MySQL 8.0.2, MariaDB 10.2,
+atau SQLite 3.25 ke atas. Di server yang lebih lama, eager load melempar
 `UnsupportedError` sebelum query dijalankan, alih-alih mengembalikan
-sebagian baris saja. `QueryBuilder.groupLimit(5, 'post_id')` menerapkan
-limit per nilai sebuah kolom pada query apa pun, seperti `groupLimit` di
-Laravel.
+sebagian baris saja. Versi server dibaca sekali per driver database,
+jadi failover ke server yang lebih lama di belakang driver yang sama tidak
+diperiksa ulang.
 
 ### Query keberadaan bersarang
 
