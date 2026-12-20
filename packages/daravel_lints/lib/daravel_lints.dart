@@ -24,16 +24,22 @@ import 'package:analyzer/dart/analysis/utilities.dart';
 import 'package:analyzer/dart/ast/ast.dart';
 import 'package:analyzer/dart/ast/token.dart';
 import 'package:analyzer/dart/ast/visitor.dart';
+import 'package:analyzer/dart/element/element.dart';
 import 'package:analyzer/dart/element/type.dart';
 import 'package:path/path.dart' as p;
 import 'package:timezone/data/latest_all.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
 
+import 'src/app_folders.dart';
+import 'src/column_conditions.dart';
+import 'src/column_judge_work.dart';
 import 'src/ignore_comments.dart';
+import 'src/lint_config.dart' show registryRuleName;
 import 'src/lint_fix.dart';
 import 'src/model_columns.dart';
 import 'src/rule_chain.dart';
 
+export 'src/app_folders.dart';
 export 'src/lint_config.dart';
 export 'src/lint_fix.dart';
 export 'src/model_columns.dart';
@@ -651,16 +657,20 @@ final class NoSqlStringInterpolation extends LintRule {
   @override
   bool appliesTo(String relativePath) => !relativePath.startsWith('lib/src/');
 
+  /// An interpolated name counts as a `const` by the declaration it refers
+  /// to, as [PreferSqlIdentifier] judges it (#737, #875): in a resolved
+  /// unit (the editor plugin) its element, in a parsed one (`dartisan
+  /// lint`) the declaration in scope at the use. A `const` of the same
+  /// name elsewhere in the file does not count.
   @override
   void check(CompilationUnit unit, void Function(AstNode, String) report) {
-    final constants = <String>{};
-    unit.accept(_ConstCollector(constants));
+    final constant = _ColumnJudge(unit)._constant;
     void inspect(AstNode node, String callee, NodeList<Argument> arguments) {
       if (arguments.isEmpty) {
         return;
       }
       final sql = arguments.first.argumentExpression;
-      if (_interpolates(sql, constants)) {
+      if (_interpolates(sql, constant)) {
         report(
           sql,
           'SQL passed to $callee is built with interpolation/concatenation; '
@@ -704,67 +714,50 @@ final class NoSqlStringInterpolation extends LintRule {
     _ => false,
   };
 
-  /// Literals and `const` names declared in this file: SQL built only from
-  /// them is compile-time text and cannot carry input.
-  static bool _isConstant(Expression expression, Set<String> constants) =>
-      switch (expression) {
-        StringLiteral() => !_interpolates(expression, constants),
-        IntegerLiteral() || DoubleLiteral() || BooleanLiteral() => true,
-        SimpleIdentifier(:final name) => constants.contains(name),
-        PrefixedIdentifier(:final identifier) => constants.contains(
-          identifier.name,
-        ),
-        ParenthesizedExpression(:final expression) => _isConstant(
-          expression,
-          constants,
-        ),
-        _ => false,
-      };
+  /// Literals and the names [constant] takes for `const`s: SQL built only
+  /// from them is compile-time text and cannot carry input.
+  static bool _isConstant(
+    Expression expression,
+    bool Function(Identifier name) constant,
+  ) => switch (expression) {
+    StringLiteral() => !_interpolates(expression, constant),
+    IntegerLiteral() || DoubleLiteral() || BooleanLiteral() => true,
+    Identifier() => constant(expression),
+    ParenthesizedExpression(:final expression) => _isConstant(
+      expression,
+      constant,
+    ),
+    _ => false,
+  };
 
-  static bool _interpolates(Expression expression, Set<String> constants) =>
-      switch (expression) {
-        StringInterpolation(:final elements) =>
-          elements.whereType<InterpolationExpression>().any(
-            (element) => !_isConstant(element.expression, constants),
-          ),
-        AdjacentStrings(:final strings) => strings.any(
-          (string) => _interpolates(string, constants),
-        ),
-        BinaryExpression(
-          :final operator,
-          :final leftOperand,
-          :final rightOperand,
-        ) =>
-          operator.type == TokenType.PLUS &&
-              ((leftOperand is StringLiteral ||
-                          rightOperand is StringLiteral) &&
-                      !(_isConstant(leftOperand, constants) &&
-                          _isConstant(rightOperand, constants)) ||
-                  _interpolates(leftOperand, constants) ||
-                  _interpolates(rightOperand, constants)),
-        ParenthesizedExpression(:final expression) => _interpolates(
-          expression,
-          constants,
-        ),
-        _ => false,
-      };
-}
-
-/// Collects the names of `const` variables (top level, static, local).
-final class _ConstCollector extends RecursiveAstVisitor<void> {
-  _ConstCollector(this.names);
-
-  final Set<String> names;
-
-  @override
-  void visitVariableDeclarationList(VariableDeclarationList node) {
-    if (node.isConst) {
-      for (final variable in node.variables) {
-        names.add(variable.name.lexeme);
-      }
-    }
-    super.visitVariableDeclarationList(node);
-  }
+  static bool _interpolates(
+    Expression expression,
+    bool Function(Identifier name) constant,
+  ) => switch (expression) {
+    StringInterpolation(:final elements) =>
+      elements.whereType<InterpolationExpression>().any(
+        (element) => !_isConstant(element.expression, constant),
+      ),
+    AdjacentStrings(:final strings) => strings.any(
+      (string) => _interpolates(string, constant),
+    ),
+    BinaryExpression(
+      :final operator,
+      :final leftOperand,
+      :final rightOperand,
+    ) =>
+      operator.type == TokenType.PLUS &&
+          ((leftOperand is StringLiteral || rightOperand is StringLiteral) &&
+                  !(_isConstant(leftOperand, constant) &&
+                      _isConstant(rightOperand, constant)) ||
+              _interpolates(leftOperand, constant) ||
+              _interpolates(rightOperand, constant)),
+    ParenthesizedExpression(:final expression) => _interpolates(
+      expression,
+      constant,
+    ),
+    _ => false,
+  };
 }
 
 /// `orderBy(request.query('sort'))`: a column name that is not written in
@@ -779,7 +772,8 @@ final class _ConstCollector extends RecursiveAstVisitor<void> {
 /// or, in a test, `expectLintClean(null, ['prefer_sql_identifier'])`.
 ///
 /// With [modelClasses] (the project's models: `dartisan lint` reads them
-/// from `lib/app/models`, the editor plugin from the resolved classes) a
+/// from the `models` folders under `lib/app`, the editor plugin from the
+/// resolved classes) a
 /// query that starts at a model's static (`Region.where(sort)`, the
 /// passthrough `make:model` writes) is judged too, at the caller (#322).
 final class PreferSqlIdentifier extends LintRule {
@@ -862,10 +856,7 @@ final class PreferSqlIdentifier extends LintRule {
 
   @override
   void check(CompilationUnit unit, void Function(AstNode, String) report) {
-    final constants = <String>{};
-    unit.accept(_ConstCollector(constants));
-    final identifiers = <String>{};
-    unit.accept(_SqlIdentifierCollector(identifiers));
+    final columns = _ColumnJudge(unit);
     void inspect(Expression column, String method) {
       if (column is ListLiteral) {
         for (final element in column.elements) {
@@ -875,7 +866,7 @@ final class PreferSqlIdentifier extends LintRule {
         }
         return;
       }
-      if (!_accepted(column, constants, identifiers)) {
+      if (!columns.accepted(column)) {
         report(
           column,
           'Column passed to $method is computed; make it a '
@@ -891,8 +882,15 @@ final class PreferSqlIdentifier extends LintRule {
           final method = node.methodName.name;
           final positions = columnArguments[method];
           final target = node.realTarget;
-          final modelStatic =
-              target is SimpleIdentifier && modelClasses.contains(target.name);
+          // `Region.where(sort)`, or `models.Region.where(sort)` through an
+          // import prefix.
+          final modelStatic = switch (target) {
+            SimpleIdentifier(:final name) => modelClasses.contains(name),
+            PrefixedIdentifier(:final prefix, :final identifier) =>
+              modelClasses.contains(identifier.name) &&
+                  columns.isImportPrefix(prefix),
+            _ => false,
+          };
           if (positions == null ||
               !(modelStatic ||
                   NoSqlStringInterpolation._isDbReceiver(target)) ||
@@ -935,126 +933,687 @@ final class PreferSqlIdentifier extends LintRule {
     }
     return regions;
   }
+}
 
-  /// `User.cols.email`, or `cols.email` inside the model: a column token
-  /// `dartisan model:sync` generated, which `string_column_name`
-  /// recommends; the compiler checks its name.
-  static bool _isTypedColumn(Expression? expression) => switch (expression) {
-    PropertyAccess(:final target) =>
-      (target is PrefixedIdentifier && target.identifier.name == 'cols') ||
-          (target is SimpleIdentifier && target.name == 'cols'),
-    PrefixedIdentifier(:final prefix) => prefix.name == 'cols',
-    _ => false,
+/// Judges the column arguments of one unit for [PreferSqlIdentifier]. A
+/// name counts by the declaration it refers to, never by another of the
+/// same name elsewhere in the file (#737): in a resolved unit (the editor
+/// plugin) by its element and the framework's types, in a parsed one
+/// (`dartisan lint`) by the declaration a walk from the use outwards finds
+/// first (block, case, loop, function, class, file), in the order Dart
+/// puts them in scope.
+final class _ColumnJudge {
+  _ColumnJudge(this.unit) : resolved = unit.declaredFragment != null;
+
+  final CompilationUnit unit;
+
+  /// Whether [unit] carries elements and types.
+  final bool resolved;
+
+  /// The judgments made, by declaration or element: each is judged once,
+  /// however many names lead to it.
+  final Map<Object, bool> _judged = {};
+
+  /// The judgments under way, so that `final a = b; final b = a;` ends.
+  final Set<Object> _judging = {};
+
+  /// The names each scope declares, by scope and by the part of it a use
+  /// sits in (a constructor's initializers see more than its body).
+  final Map<(AstNode, _ScopePart), Map<String, AstNode>> _scopes = {};
+
+  /// In a resolved unit, the initializer of each variable declared in it.
+  late final Map<Element, Expression> _initializers = () {
+    final initializers = <Element, Expression>{};
+    unit.accept(_InitializerCollector(initializers));
+    return initializers;
+  }();
+
+  /// The prefixes of the unit's imports (`import '...' as models;`).
+  late final Set<String> _importPrefixes = {
+    for (final directive in unit.directives.whereType<ImportDirective>())
+      if (directive.prefix case final prefix?) prefix.name,
   };
 
-  /// `User.cols.email.name`, or `cols.email.name` inside the model: the
-  /// typed column's name, which `whereIn`, `whereNull` and the like take
-  /// as they take a `String` (#707). In a resolved unit (the editor
-  /// plugin) the column must also be a `ModelColumn`; `dartisan lint`
-  /// parses without types and goes by the shape alone.
-  static bool _isTypedColumnName(Expression expression) {
-    if (expression is! PropertyAccess ||
-        expression.propertyName.name != 'name') {
-      return false;
-    }
-    final column = expression.target;
-    if (!_isTypedColumn(column)) {
-      return false;
-    }
-    final type = column?.staticType;
-    return type == null ||
-        type is InvalidType ||
-        type.element?.name == 'ModelColumn';
-  }
-
-  static bool _accepted(
-    Expression column,
-    Set<String> constants,
-    Set<String> identifiers,
-  ) => switch (column) {
-    ParenthesizedExpression(:final expression) => _accepted(
-      expression,
-      constants,
-      identifiers,
+  /// Whether [column] is a name written in the code: a literal, a
+  /// `const`, a `SqlIdentifier`, a typed column, or a choice between them.
+  bool accepted(Expression column) => switch (column) {
+    ParenthesizedExpression(:final expression) => accepted(expression),
+    // A typed column, or its name.
+    _ when typedColumn(column) => true,
+    _ when typedColumnName(column) => true,
+    // A method on a typed column counts only as one of its conditions,
+    // never as raw SQL or anything else.
+    MethodInvocation(:final target) when _onColumn(target) => _isCondition(
+      column,
     ),
-    // A typed column, or a condition on one (`User.cols.age.gte(18)`).
-    _ when _isTypedColumn(column) => true,
-    _ when _isTypedColumnName(column) => true,
-    MethodInvocation(:final target) when _isTypedColumn(target) => true,
+    // In a resolved unit, a predicate made elsewhere (a variable, a
+    // parameter, a helper's result) is trusted: only the framework makes
+    // one, and its column was judged where it was made.
+    _ when resolved && _isFrameworkType(column.staticType, 'ColumnPredicate') =>
+      true,
     // Closures (`where((q) {...})`), maps (`where({...})`) and raw SQL,
     // which `no_sql_string_interpolation` checks.
     FunctionExpression() || SetOrMapLiteral() || NullLiteral() => true,
+    // In a resolved unit, what the call makes: the framework's
+    // `SqlIdentifier` (through a prefix or a typedef too) or raw SQL.
+    MethodInvocation() || InstanceCreationExpression() when resolved =>
+      _isFrameworkType(column.staticType, 'SqlIdentifier') ||
+          _isFrameworkType(column.staticType, 'RawExpression'),
     MethodInvocation(:final methodName, :final target) =>
-      _isSqlIdentifier(methodName.name, target) ||
+      _parsedSqlIdentifier(methodName.name, target) ||
           methodName.name == 'raw' ||
           methodName.name == 'RawExpression',
     InstanceCreationExpression(:final constructorName) => const {
       'SqlIdentifier',
       'RawExpression',
     }.contains(constructorName.type.name.lexeme),
-    PostfixExpression(:final operand) => _accepted(
-      operand,
-      constants,
-      identifiers,
-    ),
+    PostfixExpression(:final operand) => accepted(operand),
     // A choice between accepted names is a whitelist:
     // `sort == 'name' ? 'name' : 'id'`, `switch (sort) {...}`.
     ConditionalExpression(:final thenExpression, :final elseExpression) =>
-      _accepted(thenExpression, constants, identifiers) &&
-          _accepted(elseExpression, constants, identifiers),
+      accepted(thenExpression) && accepted(elseExpression),
     SwitchExpression(:final cases) => cases.every(
-      (c) => _accepted(c.expression, constants, identifiers),
+      (c) => accepted(c.expression),
     ),
-    SimpleIdentifier(:final name) =>
-      constants.contains(name) || identifiers.contains(name),
-    PrefixedIdentifier(:final identifier) =>
-      constants.contains(identifier.name) ||
-          identifiers.contains(identifier.name),
-    PropertyAccess(:final propertyName) =>
-      constants.contains(propertyName.name) ||
-          identifiers.contains(propertyName.name),
-    _ => NoSqlStringInterpolation._isConstant(column, constants),
+    SimpleIdentifier() || PrefixedIdentifier() || PropertyAccess() =>
+      resolved ? _acceptedVariable(_variableOf(column)) : _acceptedName(column),
+    _ => NoSqlStringInterpolation._isConstant(column, _constant),
   };
 
-  /// `SqlIdentifier(x)` or `SqlIdentifier.tryParse(x)`.
-  static bool _isSqlIdentifier(String method, Expression? target) =>
-      (target == null && method == 'SqlIdentifier') ||
-      (target is SimpleIdentifier &&
-          target.name == 'SqlIdentifier' &&
-          method == 'tryParse');
-}
-
-/// Collects the names of variables, fields and parameters that hold a
-/// `SqlIdentifier`: typed so, or initialized with `SqlIdentifier(...)`.
-final class _SqlIdentifierCollector extends RecursiveAstVisitor<void> {
-  _SqlIdentifierCollector(this.names);
-
-  final Set<String> names;
-
-  static bool _typed(TypeAnnotation? type) =>
-      type is NamedType && type.name.lexeme == 'SqlIdentifier';
-
-  @override
-  void visitVariableDeclarationList(VariableDeclarationList node) {
-    for (final variable in node.variables) {
-      final initializer = variable.initializer;
-      if (_typed(node.type) ||
-          ((node.isFinal || node.isConst) &&
-              initializer != null &&
-              PreferSqlIdentifier._accepted(initializer, const {}, names))) {
-        names.add(variable.name.lexeme);
-      }
+  /// `User.cols.email`, `models.User.cols.email` (a model imported with a
+  /// prefix), or `cols.email` inside the model: a column token
+  /// `dartisan model:sync` generated, which `string_column_name`
+  /// recommends; the compiler checks its name. `cols` must be the
+  /// `static const cols` of a class: in a resolved unit its element, with
+  /// the column the framework's `ModelColumn`; in a parsed one the class's
+  /// declaration in the file, or, for a class declared elsewhere, an
+  /// UpperCamelCase name that nothing in scope declares (after an import
+  /// prefix, if any).
+  bool typedColumn(Expression? expression) {
+    final access = _colsAccess(expression);
+    if (access == null) {
+      return false;
     }
-    super.visitVariableDeclarationList(node);
+    final (cols, owner) = access;
+    if (resolved) {
+      // A const field is a static one.
+      final field = _variableOf(cols);
+      return field is FieldElement &&
+          field.isConst &&
+          _isFrameworkType(expression!.staticType, 'ModelColumn');
+    }
+    switch (owner) {
+      case null:
+        return _isStaticConst(_declarationOf('cols', cols));
+      case SimpleIdentifier(:final name):
+        final declared = _declarationOf(name, owner);
+        return declared == null
+            ? _isUpperCamelCase(name)
+            : _isStaticConst(_memberOf(declared, 'cols'));
+      case PrefixedIdentifier(:final prefix, :final identifier):
+        return isImportPrefix(prefix) && _isUpperCamelCase(identifier.name);
+      default:
+        return false;
+    }
   }
 
-  @override
-  void visitRegularFormalParameter(RegularFormalParameter node) {
-    final name = node.name;
-    if (name != null && _typed(node.type)) {
-      names.add(name.lexeme);
+  /// The `cols` of a column access shaped like a typed column (`X.cols.c`,
+  /// `p.X.cols.c`, `cols.c`) and what holds it (`null` for a bare `cols`),
+  /// whether or not that holder is trusted.
+  static (SimpleIdentifier, Expression?)? _colsAccess(Expression? expression) =>
+      switch (expression) {
+        PropertyAccess(
+          target: PrefixedIdentifier(:final prefix, :final identifier),
+        )
+            when identifier.name == 'cols' =>
+          (identifier, prefix),
+        PropertyAccess(
+          target: PropertyAccess(target: final target?, :final propertyName),
+        )
+            when propertyName.name == 'cols' =>
+          (propertyName, target),
+        PropertyAccess(:final SimpleIdentifier target)
+            when target.name == 'cols' =>
+          (target, null),
+        PrefixedIdentifier(:final prefix) when prefix.name == 'cols' => (
+          prefix,
+          null,
+        ),
+        _ => null,
+      };
+
+  /// Whether [target] is a column, trusted or not: in a resolved unit one
+  /// typed the framework's `ModelColumn`, in a parsed one shaped so.
+  bool _onColumn(Expression? target) => resolved
+      ? _isFrameworkType(target?.staticType, 'ModelColumn')
+      : _colsAccess(target) != null;
+
+  /// Whether [name] is the prefix of one of the unit's imports, not hidden
+  /// by a declaration in scope.
+  bool isImportPrefix(SimpleIdentifier name) => resolved
+      ? name.element is PrefixElement
+      : _importPrefixes.contains(name.name) &&
+            _declarationOf(name.name, name) == null;
+
+  /// `SqlIdentifier(x)` or `SqlIdentifier.tryParse(x)` in a parsed unit,
+  /// also through an import prefix (`d.SqlIdentifier(x)`).
+  bool _parsedSqlIdentifier(String method, Expression? target) =>
+      switch (target) {
+        null => method == 'SqlIdentifier',
+        SimpleIdentifier(name: 'SqlIdentifier') => method == 'tryParse',
+        SimpleIdentifier() =>
+          method == 'SqlIdentifier' && isImportPrefix(target),
+        PrefixedIdentifier(
+          :final prefix,
+          identifier: SimpleIdentifier(name: 'SqlIdentifier'),
+        ) =>
+          method == 'tryParse' && isImportPrefix(prefix),
+        _ => false,
+      };
+
+  /// `User.cols.email.name`, or `cols.email.name` inside the model: the
+  /// typed column's name, which `whereIn`, `whereNull` and the like take
+  /// as they take a `String` (#707).
+  bool typedColumnName(Expression expression) =>
+      expression is PropertyAccess &&
+      expression.propertyName.name == 'name' &&
+      typedColumn(expression.target);
+
+  /// A condition on a trusted typed column (`User.cols.age.gte(18)`): in a
+  /// resolved unit a call that gives the framework's `ColumnPredicate`, in
+  /// a parsed one a known condition, not any method on it.
+  bool _isCondition(MethodInvocation call) =>
+      typedColumn(call.target) &&
+      (resolved
+          ? _isFrameworkType(call.staticType, 'ColumnPredicate')
+          : typedColumnConditions.contains(call.methodName.name));
+
+  /// A `const` (for interpolation into a column name).
+  bool _constant(Identifier name) => resolved
+      ? _variableOf(name)?.isConst ?? false
+      : switch (_nameDeclaration(name)) {
+          VariableDeclaration(:final VariableDeclarationList parent) =>
+            parent.isConst,
+          _ => false,
+        };
+
+  // Resolved units.
+
+  /// The variable (local, parameter, field, top level, or the one a getter
+  /// stands for) [name] reads.
+  static VariableElement? _variableOf(Expression name) {
+    final element = switch (name) {
+      SimpleIdentifier() => name.element,
+      PrefixedIdentifier(:final identifier) => identifier.element,
+      PropertyAccess(:final propertyName) => propertyName.element,
+      _ => null,
+    };
+    return switch (element) {
+      PropertyAccessorElement(:final variable) => variable,
+      final VariableElement variable => variable,
+      _ => null,
+    };
+  }
+
+  bool _acceptedVariable(VariableElement? variable) {
+    if (variable == null) {
+      return false;
     }
-    super.visitRegularFormalParameter(node);
+    if (variable.isConst || _isFrameworkType(variable.type, 'SqlIdentifier')) {
+      return true;
+    }
+    final initializer = _initializers[variable];
+    return variable.isFinal &&
+        initializer != null &&
+        _once(variable, () => accepted(initializer));
+  }
+
+  /// Whether [type] is (or, through its supertypes or a type parameter's
+  /// bound, is a subtype of) the declaration of `package:daravel` named
+  /// [name]: a class of that name elsewhere does not count, nor does an
+  /// unresolved type.
+  static bool _isFrameworkType(DartType? type, String name) {
+    // Invalid code can make a bound loop (through an alias the analyzer
+    // does not untangle): a bound seen twice is no type.
+    final seen = <TypeParameterElement>{};
+    var walked = type;
+    while (walked is TypeParameterType) {
+      if (!seen.add(walked.element)) {
+        return false;
+      }
+      walked = walked.bound;
+    }
+    final element = walked?.element;
+    if (element is! InterfaceElement) {
+      return false;
+    }
+    bool framework(InterfaceElement e) =>
+        e.name == name &&
+        e.library.uri.scheme == 'package' &&
+        e.library.uri.pathSegments.first == 'daravel';
+    return framework(element) ||
+        element.allSupertypes.any((s) => framework(s.element));
+  }
+
+  // Parsed units.
+
+  bool _acceptedName(Expression name) => switch (_nameDeclaration(name)) {
+    VariableDeclaration(
+          :final VariableDeclarationList parent,
+          :final initializer,
+        ) &&
+        final declaration =>
+      parent.isConst ||
+          _isSqlIdentifierType(parent.type) ||
+          (parent.isFinal &&
+              initializer != null &&
+              _once(declaration, () => accepted(initializer))),
+    // `this.x` without a type has the field's.
+    FieldFormalParameter(type: null, name: final field) && final p =>
+      switch (_memberOf(_enclosingClass(p), field.lexeme)) {
+        VariableDeclaration(:final VariableDeclarationList parent) =>
+          _isSqlIdentifierType(parent.type),
+        _ => false,
+      },
+    FormalParameter(:final type) ||
+    DeclaredIdentifier(:final type) ||
+    DeclaredVariablePattern(:final type) => _isSqlIdentifierType(type),
+    MethodDeclaration(isGetter: true, :final returnType) ||
+    FunctionDeclaration(
+      isGetter: true,
+      :final returnType,
+    ) => _isSqlIdentifierType(returnType),
+    _ => false,
+  };
+
+  /// The declaration [name] refers to: a name in scope, a member of a
+  /// class declared in the file (`Defaults.sort`), or a member of the
+  /// enclosing class (`this.sort`). Any other property (`body.sort`) is
+  /// not known without types.
+  AstNode? _nameDeclaration(Expression name) {
+    switch (name) {
+      case SimpleIdentifier():
+        return _declarationOf(name.name, name);
+      case PrefixedIdentifier(:final prefix, :final identifier):
+        // A class's member (only a static one compiles read through the
+        // class), or a member of the class a variable is declared with
+        // (`Options options` → `options.sort`) when the file declares it.
+        final owner = _declarationOf(prefix.name, prefix);
+        final type = switch (owner) {
+          VariableDeclaration(:final VariableDeclarationList parent) =>
+            parent.type,
+          FormalParameter(:final type) ||
+          DeclaredIdentifier(:final type) => type,
+          _ => null,
+        };
+        return switch (type) {
+          NamedType(importPrefix: null, :final name) => _memberOf(
+            _declarationOf(name.lexeme, type),
+            identifier.name,
+          ),
+          _ when owner != null => _memberOf(owner, identifier.name),
+          _ => null,
+        };
+      case PropertyAccess(target: ThisExpression(), :final propertyName):
+        return _memberOf(_enclosingClass(name), propertyName.name);
+      default:
+        return null;
+    }
+  }
+
+  /// The declaration named [name] in scope at [use]: the first scope from
+  /// [use] outwards that declares it.
+  AstNode? _declarationOf(String name, AstNode use) {
+    for (
+      AstNode? child = use, node = use.parent;
+      node != null;
+      child = node, node = node.parent
+    ) {
+      final declared = _scopeAt(node, child!)?[name];
+      if (declared != null) {
+        return declared;
+      }
+    }
+    return null;
+  }
+
+  /// The names [node] puts in scope for its [child], or `null` for none.
+  Map<String, AstNode>? _scopeAt(AstNode node, AstNode child) {
+    final part = switch (node) {
+      Block() ||
+      SwitchExpressionCase() ||
+      FunctionExpression() ||
+      MethodDeclaration() ||
+      CatchClause() ||
+      CompilationUnit() => _ScopePart.all,
+      ClassDeclaration() ||
+      MixinDeclaration() ||
+      EnumDeclaration() ||
+      ExtensionDeclaration() ||
+      ExtensionTypeDeclaration() => _ScopePart.all,
+      // The guard sees the pattern's variables, not the case body's.
+      SwitchMember() =>
+        child is Statement ? _ScopePart.all : _ScopePart.pattern,
+      // `if (x case final v when ...)`: in the guard and the then branch.
+      IfStatement(:final caseClause?)
+          when child == caseClause || child == node.thenStatement =>
+        _ScopePart.all,
+      IfElement(:final caseClause?)
+          when child == caseClause || child == node.thenElement =>
+        _ScopePart.all,
+      // `this.x` and `super.x` are in scope in the initializers only.
+      ConstructorDeclaration() || PrimaryConstructorBody() =>
+        child is ConstructorInitializer
+            ? _ScopePart.initializers
+            : _ScopePart.all,
+      // A non-static, non-late field initializer sees the primary
+      // constructor's parameters, as its initializers do.
+      FieldDeclaration(isStatic: false, :final fields)
+          when !fields.isLate && _primaryConstructorOf(node) != null =>
+        _ScopePart.initializers,
+      // A for-in's iterable is outside its variables; a for's condition
+      // and updaters are inside.
+      ForStatement(:final forLoopParts, :final body)
+          when child == body || _inLoopParts(child, forLoopParts) =>
+        _ScopePart.all,
+      ForElement(:final forLoopParts, :final body)
+          when child == body || _inLoopParts(child, forLoopParts) =>
+        _ScopePart.all,
+      _ => null,
+    };
+    if (part == null) {
+      return null;
+    }
+    // A primary constructor's body and the fields see its parameters.
+    final scope = switch (node) {
+      PrimaryConstructorBody(:final declaration) => declaration,
+      FieldDeclaration() => _primaryConstructorOf(node),
+      _ => node,
+    };
+    if (scope == null) {
+      return null;
+    }
+    return _scopes[(scope, part)] ??= _declaredIn(scope, part);
+  }
+
+  /// The primary constructor of the class [member] is in, if any.
+  static PrimaryConstructorDeclaration? _primaryConstructorOf(AstNode member) =>
+      switch (member.parent?.parent) {
+        ClassDeclaration(:final PrimaryConstructorDeclaration namePart) ||
+        EnumDeclaration(:final PrimaryConstructorDeclaration namePart) ||
+        ExtensionTypeDeclaration(
+          :final PrimaryConstructorDeclaration namePart,
+        ) => namePart,
+        _ => null,
+      };
+
+  /// Whether [child] is a for's [parts] whose condition and updaters see
+  /// its variables (a for-in's iterable does not).
+  static bool _inLoopParts(AstNode child, ForLoopParts parts) =>
+      child == parts &&
+      (parts is ForPartsWithDeclarations || parts is ForPartsWithPattern);
+
+  /// The names [node] declares, for the [part] of it a use sits in. The
+  /// first declaration of a name wins.
+  Map<String, AstNode> _declaredIn(AstNode node, _ScopePart part) {
+    final names = <String, AstNode>{};
+    void add(Token? name, AstNode declaration) {
+      if (name != null) {
+        ColumnJudgeWork.names++;
+        names.putIfAbsent(name.lexeme, () => declaration);
+      }
+    }
+
+    void variables(VariableDeclarationList list) {
+      for (final variable in list.variables) {
+        add(variable.name, variable);
+      }
+    }
+
+    void pattern(DartPattern pattern) =>
+        pattern.accept(_PatternVariables(names));
+    void statements(NodeList<Statement> statements) {
+      for (final statement in statements) {
+        switch (statement.unlabeled) {
+          case VariableDeclarationStatement(variables: final list):
+            variables(list);
+          case FunctionDeclarationStatement(:final functionDeclaration):
+            add(functionDeclaration.name, functionDeclaration);
+          case PatternVariableDeclarationStatement(:final declaration):
+            pattern(declaration.pattern);
+          default:
+        }
+      }
+    }
+
+    void parameters(FormalParameterList? list, {bool initializing = false}) {
+      for (final parameter in list?.parameters ?? const <FormalParameter>[]) {
+        if (initializing ||
+            (parameter is! FieldFormalParameter &&
+                parameter is! SuperFormalParameter)) {
+          add(parameter.name, parameter);
+        }
+      }
+    }
+
+    switch (node) {
+      case Block():
+        statements(node.statements);
+      case SwitchMember():
+        // The case body's own declarations come before the pattern's.
+        if (part == _ScopePart.all) {
+          statements(node.statements);
+        }
+        if (node is SwitchPatternCase) {
+          pattern(node.guardedPattern.pattern);
+        }
+      case SwitchExpressionCase(:final guardedPattern):
+        pattern(guardedPattern.pattern);
+      case IfStatement(:final caseClause?) || IfElement(:final caseClause?):
+        pattern(caseClause.guardedPattern.pattern);
+      case FunctionExpression(parameters: final list) ||
+          MethodDeclaration(parameters: final list):
+        parameters(list);
+      case ConstructorDeclaration(parameters: final list) ||
+          PrimaryConstructorDeclaration(formalParameters: final list):
+        parameters(list, initializing: part == _ScopePart.initializers);
+      case ForStatement(:final forLoopParts) || ForElement(:final forLoopParts):
+        switch (forLoopParts) {
+          case ForEachPartsWithDeclaration(:final loopVariable):
+            add(loopVariable.name, loopVariable);
+          case ForPartsWithDeclarations(variables: final list):
+            variables(list);
+          case ForEachPartsWithPattern(pattern: final p):
+            pattern(p);
+          case ForPartsWithPattern(variables: final declaration):
+            pattern(declaration.pattern);
+          default:
+        }
+      case CatchClause(:final exceptionParameter, :final stackTraceParameter):
+        for (final parameter in [exceptionParameter, stackTraceParameter]) {
+          if (parameter != null) {
+            add(parameter.name, parameter);
+          }
+        }
+      case ClassDeclaration() ||
+          MixinDeclaration() ||
+          EnumDeclaration() ||
+          ExtensionDeclaration() ||
+          ExtensionTypeDeclaration():
+        names.addAll(_membersOf(node));
+      case CompilationUnit(:final declarations):
+        for (final declaration in declarations) {
+          switch (declaration) {
+            case TopLevelVariableDeclaration(variables: final list):
+              variables(list);
+            // A setter is no name to read: a getter of that name is.
+            case FunctionDeclaration(isSetter: true):
+              break;
+            case FunctionDeclaration(:final name) ||
+                MixinDeclaration(:final name) ||
+                TypeAlias(:final name):
+              add(name, declaration);
+            case ClassDeclaration(:final namePart) ||
+                EnumDeclaration(:final namePart) ||
+                ExtensionTypeDeclaration(:final namePart):
+              add(namePart.typeName, declaration);
+            case ExtensionDeclaration(:final name):
+              add(name, declaration);
+            default:
+          }
+        }
+      default:
+    }
+    return names;
+  }
+
+  /// The members of the class-like [declaration]: its fields, methods and
+  /// accessors, enum values, and the fields its primary constructor
+  /// declares.
+  Map<String, AstNode> _membersOf(AstNode declaration) {
+    final names = <String, AstNode>{};
+    void add(Token name, AstNode member) {
+      ColumnJudgeWork.names++;
+      names.putIfAbsent(name.lexeme, () => member);
+    }
+
+    final (members, constants, namePart) = switch (declaration) {
+      ClassDeclaration(:final body, :final namePart) => (
+        body.members,
+        null,
+        namePart,
+      ),
+      MixinDeclaration(:final body) ||
+      ExtensionDeclaration(:final body) => (body.members, null, null),
+      EnumDeclaration(:final body, :final namePart) => (
+        body.members,
+        body.constants,
+        namePart,
+      ),
+      ExtensionTypeDeclaration(:final body, :final namePart) => (
+        body.members,
+        null,
+        namePart,
+      ),
+      _ => (null, null, null),
+    };
+    for (final member in members ?? const <ClassMember>[]) {
+      switch (member) {
+        case FieldDeclaration(:final fields):
+          for (final variable in fields.variables) {
+            add(variable.name, variable);
+          }
+        // A setter is no name to read: a getter of that name is.
+        case MethodDeclaration(isSetter: true):
+          break;
+        case MethodDeclaration(:final name):
+          add(name, member);
+        default:
+      }
+    }
+    for (final constant in constants ?? const <EnumConstantDeclaration>[]) {
+      add(constant.name, constant);
+    }
+    if (namePart is PrimaryConstructorDeclaration) {
+      // An extension type's representation; a class's `final`/`var` one.
+      for (final parameter in namePart.formalParameters.parameters) {
+        if (parameter.name case final name?
+            when declaration is ExtensionTypeDeclaration ||
+                parameter.finalKeyword != null ||
+                parameter.varKeyword != null) {
+          add(name, parameter);
+        }
+      }
+    }
+    return names;
+  }
+
+  /// The member of the class-like [declaration] named [name]; any other
+  /// declaration has none.
+  AstNode? _memberOf(AstNode? declaration, String name) =>
+      declaration == null || !_isClass(declaration)
+      ? null
+      : (_scopes[(declaration, _ScopePart.all)] ??= _declaredIn(
+          declaration,
+          _ScopePart.all,
+        ))[name];
+
+  static AstNode? _enclosingClass(AstNode node) =>
+      node.thisOrAncestorMatching(_isClass);
+
+  static bool _isClass(AstNode node) =>
+      node is ClassDeclaration ||
+      node is MixinDeclaration ||
+      node is EnumDeclaration ||
+      node is ExtensionDeclaration ||
+      node is ExtensionTypeDeclaration;
+
+  static bool _isUpperCamelCase(String name) {
+    final first = name.codeUnitAt(0);
+    return first >= 0x41 && first <= 0x5A;
+  }
+
+  /// A `static const` field (a const field is a static one).
+  static bool _isStaticConst(AstNode? declaration) =>
+      declaration is VariableDeclaration &&
+      declaration.isConst &&
+      declaration.parent?.parent is FieldDeclaration;
+
+  static bool _isSqlIdentifierType(TypeAnnotation? type) =>
+      type is NamedType && type.name.lexeme == 'SqlIdentifier';
+
+  /// [judge] for [declaration], once: a judgment made is kept, and one
+  /// under way (a declaration that refers to itself through others) is
+  /// `false`.
+  bool _once(Object declaration, bool Function() judge) {
+    final judged = _judged[declaration];
+    if (judged != null) {
+      return judged;
+    }
+    if (!_judging.add(declaration)) {
+      return false;
+    }
+    try {
+      ColumnJudgeWork.judgments++;
+      return _judged[declaration] = judge();
+    } finally {
+      _judging.remove(declaration);
+    }
+  }
+}
+
+/// The part of a scope a use sits in: a constructor's initializers see its
+/// `this.x` and `super.x` parameters, a switch guard the case's pattern
+/// but not its body.
+enum _ScopePart { all, initializers, pattern }
+
+/// Collects the variables a pattern binds, by name.
+final class _PatternVariables extends RecursiveAstVisitor<void> {
+  _PatternVariables(this.names);
+
+  final Map<String, AstNode> names;
+
+  @override
+  void visitDeclaredVariablePattern(DeclaredVariablePattern node) {
+    names.putIfAbsent(node.name.lexeme, () => node);
+    super.visitDeclaredVariablePattern(node);
+  }
+}
+
+/// Collects the initializer of each variable a resolved unit declares.
+final class _InitializerCollector extends RecursiveAstVisitor<void> {
+  _InitializerCollector(this.initializers);
+
+  final Map<Element, Expression> initializers;
+
+  @override
+  void visitVariableDeclaration(VariableDeclaration node) {
+    final element = node.declaredFragment?.element;
+    final initializer = node.initializer;
+    if (element != null && initializer != null) {
+      initializers[element] = initializer;
+    }
+    super.visitVariableDeclaration(node);
   }
 }
 
@@ -1133,6 +1692,7 @@ final class InvalidValidationRule extends LintRule {
     'multiple_of',
     'min_digits',
     'max_digits',
+    'max_bytes',
     'date_equals',
     'timezone',
     'required_with_all',
@@ -1224,6 +1784,7 @@ final class InvalidValidationRule extends LintRule {
     'size': 1,
     'digits': 1,
     'digits_between': 2,
+    'max_bytes': 1,
     'in': 1,
     'not_in': 1,
     'same': 1,
@@ -1250,6 +1811,7 @@ final class InvalidValidationRule extends LintRule {
   static const Set<String> integerArguments = <String>{
     'digits',
     'digits_between',
+    'max_bytes',
     'password',
   };
 
@@ -2095,6 +2657,12 @@ const Map<String, String> registryConventions = <String, String>{
 
 /// Convention folders checked only when their registry exists: projects
 /// created before `bootstrap/models.dart` (1.3) have no model registry.
+///
+/// A folder `lib/app/<name>` of either map stands for every `<name>`
+/// folder under `lib/app` ([appFolderFiles]): `lib/app/models/billing/`
+/// and a module's `lib/app/billing/models/` too (#480). A file there is
+/// registered when the registry imports its path (`package:app/app/billing/models/invoice.dart`
+/// or `../lib/app/billing/models/invoice.dart`).
 const Map<String, String> optionalRegistryConventions = <String, String>{
   'lib/app/models': 'bootstrap/models.dart',
 };
@@ -2125,32 +2693,45 @@ List<LintIssue> checkRegistries(
     ...conventions.entries,
     ...optional.entries.where((e) => File(p.join(root, e.value)).existsSync()),
   ]) {
-    final dir = Directory(p.join(root, entry.key));
     final registry = File(p.join(root, entry.value));
-    if (!dir.existsSync()) {
-      continue;
+    // `lib/app/models` stands for every `models` folder under `lib/app`.
+    final appFolder = RegExp(r'^lib/app/([^/]+)$').firstMatch(entry.key)?[1];
+    final List<File> candidates;
+    if (appFolder != null) {
+      candidates = appFolderFiles(root, appFolder);
+    } else {
+      final dir = Directory(p.join(root, entry.key));
+      if (!dir.existsSync()) {
+        continue;
+      }
+      candidates = dir
+          .listSync()
+          .whereType<File>()
+          .where((f) => f.path.endsWith('.dart'))
+          .toList();
     }
     final registered = registry.existsSync() ? registry.readAsStringSync() : '';
     // A file that declares no class (the models barrel, which only
     // exports) has nothing to register.
-    final files = dir
-        .listSync()
-        .whereType<File>()
-        .where(
-          (f) =>
-              f.path.endsWith('.dart') &&
-              _declaresClass.hasMatch(f.readAsStringSync()),
-        )
-        .toList();
-    final sources = {
-      for (final f in files) p.basename(f.path): f.readAsStringSync(),
-    };
+    final files = [
+      for (final f in candidates)
+        if (_declaresClass.hasMatch(f.readAsStringSync())) f,
+    ];
+    // What the registry must import: under lib/app the path from lib/
+    // (`app/billing/models/invoice.dart`), elsewhere the file's name.
+    String nameOf(File file) => appFolder == null
+        ? p.basename(file.path)
+        : p
+              .relative(file.path, from: p.join(root, 'lib'))
+              .replaceAll(r'\', '/');
+    final sources = {for (final f in files) nameOf(f): f.readAsStringSync()};
     bool imports(String source, String name) =>
         RegExp('[\'"](?:\\./|[^\'"]*/)?${RegExp.escape(name)}[\'"]')
             .hasMatch(source);
     final reached = {
       for (final name in sources.keys)
-        if (registered.contains('/$name\'')) name,
+        if (registered.contains('/$name\'') || registered.contains('/$name"'))
+          name,
     };
     // Seeders a reached seeder imports run through it.
     final queue = calledThrough.contains(entry.key) ? [...reached] : <String>[];
@@ -2163,16 +2744,42 @@ List<LintIssue> checkRegistries(
         }
       }
     }
+    // Two model files declaring one class: the registry and the barrel,
+    // which import both, do not compile (#480).
+    if (appFolder == 'models') {
+      for (final MapEntry(key: className, value: twice)
+          in duplicateModelClasses(files).entries) {
+        final named = [
+          for (final file in twice)
+            p.relative(file.path, from: root).replaceAll(r'\', '/'),
+        ];
+        for (final path in named.skip(1)) {
+          issues.add(
+            LintIssue(
+              rule: registryRuleName,
+              message:
+                  '$path declares the model $className, as ${named.first} '
+                  'does; ${entry.value} and the models barrel import both, '
+                  'so the name is ambiguous and the project does not '
+                  'compile. Rename one of them.',
+              path: path,
+              line: 1,
+              column: 1,
+            ),
+          );
+        }
+      }
+    }
     for (final file in files) {
-      final name = p.basename(file.path);
-      if (!reached.contains(name)) {
+      final path = p.relative(file.path, from: root).replaceAll(r'\', '/');
+      if (!reached.contains(nameOf(file))) {
         issues.add(
           LintIssue(
             rule: 'registry_entry_missing',
             message:
-                '${entry.key}/$name is not imported by ${entry.value}; '
+                '$path is not imported by ${entry.value}; '
                 'it will never run. Add it to the registry (dartisan make:* does this).',
-            path: p.relative(file.path, from: root).replaceAll(r'\', '/'),
+            path: path,
             line: 1,
             column: 1,
           ),

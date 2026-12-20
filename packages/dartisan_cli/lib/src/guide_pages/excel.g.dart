@@ -339,9 +339,10 @@ To answer a 422 instead, validate as the route above does:
 
 - `mimes(['xlsx', 'csv', 'txt'])` reads the content, so an OLE2 file (a
   `.xls`, a password-protected workbook) is refused whatever it is
-  called, renamed `.xlsx` included. Daravel recognises no type in an
-  OLE2 file, so `mimes:xlsx,xls` ported from Laravel refuses a `.xls`
-  too, with the rule's message instead of the exception's.
+  called, renamed `.xlsx` included: its type is `xls`, `doc`, `ppt` or
+  none (see [File uploads](validation.md#file-uploads)). `mimes:xlsx,xls`
+  ported from Laravel lets a `.xls` through, as in Laravel, to the
+  exception above.
 - `extensions(['xlsx', 'csv', 'tsv', 'txt'])` reads the client's file
   name, and refuses text that `mimes` lets through as `txt` when its
   name says another type: `.md`, or a `.xls` that holds text.
