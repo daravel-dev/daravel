@@ -1,6 +1,6 @@
 name: daravel_postgres
 description: PostgreSQL driver for Daravel. Depend on it to choose PostgreSQL explicitly; in a later 1.x minor release the driver lives only here.
-version: 1.29.1
+version: 1.29.2
 homepage: https://daravel.dev
 repository: https://github.com/daravel-dev/daravel/tree/main/packages/daravel_postgres
 issue_tracker: https://github.com/daravel-dev/daravel/issues
@@ -19,7 +19,7 @@ environment:
 resolution: workspace
 
 dependencies:
-  daravel: ^1.29.1
+  daravel: ^1.29.2
 
 dev_dependencies:
   test: ^1.33.0

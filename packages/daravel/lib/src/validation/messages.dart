@@ -116,6 +116,7 @@ abstract final class ValidationMessages {
       'decimal': 'The :attribute field must have :decimal decimal places.',
       'enum': 'The selected :attribute is invalid.',
       'max_digits': 'The :attribute field must not have more than :max digits.',
+      'max_bytes': 'The :attribute field must not be greater than :max bytes.',
       'min_digits': 'The :attribute field must have at least :min digits.',
       'multiple_of': 'The :attribute field must be a multiple of :value.',
       'present_if':
@@ -294,6 +295,7 @@ abstract final class ValidationMessages {
       'enum': 'Kolom :attribute yang dipilih tidak valid.',
       'max_digits':
           'Kolom :attribute tidak boleh memiliki lebih dari :max digit.',
+      'max_bytes': 'Kolom :attribute maksimal :max byte.',
       'min_digits':
           'Kolom :attribute harus memiliki sekurang-kurangnya :min digit.',
       'multiple_of': 'Kolom :attribute harus kelipatan dari :value.',

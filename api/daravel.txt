@@ -330,11 +330,18 @@ ctor CircularDependencyException.new(0) required List<BindingKey>
 ctor ClientDisconnectedException.new const generative
 ctor ClientDisconnectedException.new(0) optional String = 'Client Closed Request'
 ctor ClientDisconnectedException.new(1) optional Object?
+ctor ClientPart.new const generative
+ctor ClientPart.new(0) required String
+ctor ClientPart.new(1) required List<int>
+ctor ClientPart.new(contentType:) optional String?
+ctor ClientPart.new(filename:) optional String?
+ctor ClientPart.new(headers:) optional Map<String, String> = const {}
 ctor ClientRequest.new generative
 ctor ClientRequest.new(0) required String
 ctor ClientRequest.new(1) required Uri
 ctor ClientRequest.new(2) required Headers
 ctor ClientRequest.new(3) required String
+ctor ClientRequest.new(parts:) optional List<ClientPart> = const []
 ctor ClientResponse.fake factory
 ctor ClientResponse.fake(0) required Object?
 ctor ClientResponse.fake(headers:) optional Map<String, String> = const {}
@@ -343,6 +350,7 @@ ctor ClientResponse.new generative
 ctor ClientResponse.new(0) required int
 ctor ClientResponse.new(1) required String
 ctor ClientResponse.new(bodyBytes:) optional Uint8List?
+ctor ClientResponse.new(bytesWritten:) optional int?
 ctor ClientResponse.new(headers:) optional Headers?
 ctor Clock.new generative
 ctor ClosureGuard.new generative
@@ -2517,6 +2525,7 @@ ctor WorkerDrained.new(0) required int
 ctor WorkerFailed.new const generative
 ctor WorkerFailed.new(0) required int
 ctor WorkerFailed.new(1) required String
+ctor WorkerFailed.new(generation:) optional int?
 ctor WorkerOptions.new const generative
 ctor WorkerOptions.new(backoff:) optional List<Duration>?
 ctor WorkerOptions.new(connection:) optional String?
@@ -2728,6 +2737,7 @@ lib daravel.dart Channels
 lib daravel.dart Cidr
 lib daravel.dart CircularDependencyException
 lib daravel.dart ClientDisconnectedException
+lib daravel.dart ClientPart
 lib daravel.dart ClientRequest
 lib daravel.dart ClientResponse
 lib daravel.dart Clock
@@ -3880,6 +3890,7 @@ lib http.dart CacheBasedMaintenanceMode
 lib http.dart CacheHeadersMiddleware
 lib http.dart Cidr
 lib http.dart ClientDisconnectedException
+lib http.dart ClientPart
 lib http.dart ClientRequest
 lib http.dart ClientResponse
 lib http.dart CompressResponseMiddleware
@@ -5550,19 +5561,34 @@ member Cidr.prefixLength field final int
 member Cidr.toString method -> String
 member CircularDependencyException.path field final List<BindingKey>
 member ClientDisconnectedException.cause field final Object?
+member ClientPart.bytes field final List<int>
+member ClientPart.contentType field final String?
+member ClientPart.filename field final String?
+member ClientPart.headers field final Map<String, String>
+member ClientPart.isFile getter -> bool
+member ClientPart.name field final String
+member ClientPart.text getter -> String
+member ClientPart.toString method -> String
 member ClientRequest.body field final String
 member ClientRequest.data method -> Map<String, Object?>
+member ClientRequest.hasFile method -> bool
+member ClientRequest.hasFile(0) required String
+member ClientRequest.hasFile(contents:) optional Object?
+member ClientRequest.hasFile(filename:) optional String?
 member ClientRequest.header method -> String?
 member ClientRequest.header(0) required String
 member ClientRequest.headers field final Headers
 member ClientRequest.isJson getter -> bool
+member ClientRequest.isMultipart getter -> bool
 member ClientRequest.json method -> Object?
 member ClientRequest.json(0) optional String?
 member ClientRequest.method field final String
+member ClientRequest.parts field final List<ClientPart>
 member ClientRequest.toString method -> String
 member ClientRequest.url field final Uri
 member ClientResponse.body field final String
 member ClientResponse.bodyBytes getter -> Uint8List
+member ClientResponse.bytesWritten field final int?
 member ClientResponse.clientError getter -> bool
 member ClientResponse.failed getter -> bool
 member ClientResponse.header method -> String?
@@ -5617,6 +5643,7 @@ member ColumnDefinition.defaultRaw(0) required String
 member ColumnDefinition.defaultTo method -> ColumnDefinition
 member ColumnDefinition.defaultTo(0) required Object?
 member ColumnDefinition.defaultValue getter -> Object?
+member ColumnDefinition.generation getter -> ColumnGeneration?
 member ColumnDefinition.hasDefault getter -> bool
 member ColumnDefinition.hasIndex getter -> bool
 member ColumnDefinition.index method -> ColumnDefinition
@@ -5634,11 +5661,15 @@ member ColumnDefinition.precision field final int?
 member ColumnDefinition.primary method -> ColumnDefinition
 member ColumnDefinition.rawDefault getter -> String?
 member ColumnDefinition.scale field final int?
+member ColumnDefinition.storedAs method -> ColumnDefinition
+member ColumnDefinition.storedAs(0) required String
 member ColumnDefinition.type field final ColumnType
 member ColumnDefinition.unique method -> ColumnDefinition
 member ColumnDefinition.unsigned method -> ColumnDefinition
 member ColumnDefinition.useCurrent method -> ColumnDefinition
 member ColumnDefinition.usesCurrent getter -> bool
+member ColumnDefinition.virtualAs method -> ColumnDefinition
+member ColumnDefinition.virtualAs(0) required String
 member ColumnGeneration.== operator -> bool
 member ColumnGeneration.==(0) required Object
 member ColumnGeneration.expression field final String?
@@ -7756,6 +7787,13 @@ member HtmxRequest.isHtmx getter -> bool
 member HtmxRequest.isHtmxBoosted getter -> bool
 member Http.acceptJson static method -> PendingRequest
 member Http.asForm static method -> PendingRequest
+member Http.attach static method -> PendingRequest
+member Http.attach(0) required String
+member Http.attach(1) required Object
+member Http.attach(contentType:) optional String?
+member Http.attach(filename:) optional String?
+member Http.attach(headers:) optional Map<String, String> = const {}
+member Http.attach(length:) optional int?
 member Http.backoffSequence static method -> Duration Function(int)
 member Http.backoffSequence(0) required List<Duration>
 member Http.baseUrl static method -> PendingRequest
@@ -7817,6 +7855,11 @@ member Http.retryOnConnectionOr5xx(0) required ClientResponse?
 member Http.retryOnConnectionOr5xx(1) required Object?
 member Http.sequence static method -> ResponseSequence
 member Http.sequence(0) required List<ClientResponse>
+member Http.sink static method -> PendingRequest
+member Http.sink(0) required Disk
+member Http.sink(1) required String
+member Http.sinkToFile static method -> PendingRequest
+member Http.sinkToFile(0) required File
 member Http.timeout static method -> PendingRequest
 member Http.timeout(0) required Duration
 member Http.withBasicAuth static method -> PendingRequest
@@ -10134,6 +10177,8 @@ member MySqlSchemaGrammar.dialect field final SqlDialect
 member MySqlSchemaGrammar.enumAsCheck getter -> bool
 member MySqlSchemaGrammar.foreignKeyBindings method -> List<Object?>
 member MySqlSchemaGrammar.foreignKeyBindings(0) required String
+member MySqlSchemaGrammar.nullClause method -> String
+member MySqlSchemaGrammar.nullClause(0) required ColumnDefinition
 member MySqlSchemaGrammar.quoteClose getter -> String
 member MySqlSchemaGrammar.quoteOpen getter -> String
 member MySqlSchemaGrammar.supportsUnsigned getter -> bool
@@ -10385,6 +10430,13 @@ member PendingRequest.accept(0) required String
 member PendingRequest.acceptJson method -> PendingRequest
 member PendingRequest.asForm method -> PendingRequest
 member PendingRequest.asJson method -> PendingRequest
+member PendingRequest.attach method -> PendingRequest
+member PendingRequest.attach(0) required String
+member PendingRequest.attach(1) required Object
+member PendingRequest.attach(contentType:) optional String?
+member PendingRequest.attach(filename:) optional String?
+member PendingRequest.attach(headers:) optional Map<String, String> = const {}
+member PendingRequest.attach(length:) optional int?
 member PendingRequest.baseUrl method -> PendingRequest
 member PendingRequest.baseUrl(0) required String
 member PendingRequest.delete method -> Future<ClientResponse>
@@ -10429,6 +10481,11 @@ member PendingRequest.send(body:) optional String?
 member PendingRequest.send(form:) optional Map<String, String>?
 member PendingRequest.send(json:) optional Object?
 member PendingRequest.send(query:) optional Map<String, Object?>?
+member PendingRequest.sink method -> PendingRequest
+member PendingRequest.sink(0) required Disk
+member PendingRequest.sink(1) required String
+member PendingRequest.sinkToFile method -> PendingRequest
+member PendingRequest.sinkToFile(0) required File
 member PendingRequest.timeout method -> PendingRequest
 member PendingRequest.timeout(0) required Duration
 member PendingRequest.withBasicAuth method -> PendingRequest
@@ -10633,6 +10690,9 @@ member PostgresSchemaGrammar.compileViewExists method -> String
 member PostgresSchemaGrammar.dialect getter -> SqlDialect
 member PostgresSchemaGrammar.foreignKeyAction method -> String?
 member PostgresSchemaGrammar.foreignKeyAction(0) required String?
+member PostgresSchemaGrammar.generatedClause method -> String
+member PostgresSchemaGrammar.generatedClause(0) required ColumnDefinition
+member PostgresSchemaGrammar.generatedClause(1) required ColumnGeneration
 member PostgresSchemaGrammar.literal method -> String
 member PostgresSchemaGrammar.literal(0) required Object?
 member PostgresSchemaGrammar.tableBindings method -> List<Object?>
@@ -13787,6 +13847,8 @@ member SchemaBuilder.table method -> Future<void>
 member SchemaBuilder.table(0) required String
 member SchemaBuilder.table(1) required void Function(Blueprint)
 member SchemaGrammar.autoIncrementClause abstract getter -> String
+member SchemaGrammar.checkGenerated method -> void
+member SchemaGrammar.checkGenerated(0) required ColumnDefinition
 member SchemaGrammar.columnIndexes method -> List<IndexDefinition>
 member SchemaGrammar.columnIndexes(0) required Blueprint
 member SchemaGrammar.columnInfo abstract method -> ColumnInfo
@@ -13842,9 +13904,14 @@ member SchemaGrammar.foreignKeyBindings method -> List<Object?>
 member SchemaGrammar.foreignKeyBindings(0) required String
 member SchemaGrammar.foreignKeyInfo method -> ForeignKeyInfo
 member SchemaGrammar.foreignKeyInfo(0) required Map<String, Object?>
+member SchemaGrammar.generatedClause method -> String
+member SchemaGrammar.generatedClause(0) required ColumnDefinition
+member SchemaGrammar.generatedClause(1) required ColumnGeneration
 member SchemaGrammar.inlineUnique getter -> bool
 member SchemaGrammar.literal method -> String
 member SchemaGrammar.literal(0) required Object?
+member SchemaGrammar.nullClause method -> String
+member SchemaGrammar.nullClause(0) required ColumnDefinition
 member SchemaGrammar.quoteClose getter -> String
 member SchemaGrammar.quoteOpen getter -> String
 member SchemaGrammar.skipsVectorIndex getter -> bool
@@ -15093,6 +15160,7 @@ member WorkerAwareService.forgetWorker abstract method -> void
 member WorkerAwareService.forgetWorker(0) required String
 member WorkerDrained.index field final int
 member WorkerFailed.error field final String
+member WorkerFailed.generation field final int?
 member WorkerFailed.index field final int
 member WorkerOptions.backoff field final List<Duration>?
 member WorkerOptions.connection field final String?
@@ -15273,6 +15341,7 @@ top describeRelation function -> Map<String, Object?>
 top describeRelation(0) required Relation<Model>
 top detectMimeType function -> String
 top detectMimeType(0) required List<int>
+top detectMimeType(readAt:) optional List<int>? Function(int, int)?
 top div function -> Element
 top div(0) required List<Object?>
 top div(attributes:) optional Map<String, Object?> = const {}
@@ -15839,6 +15908,7 @@ type Channels abstract final class
 type Cidr final class
 type CircularDependencyException final class extends DaravelException
 type ClientDisconnectedException final class extends HttpException
+type ClientPart final class
 type ClientRequest final class
 type ClientResponse final class
 type Clock abstract final class

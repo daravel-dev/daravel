@@ -13,6 +13,7 @@ import '../database/database_manager.dart';
 import '../database/query/query_builder.dart';
 import '../database/query_executor.dart';
 import '../server/coordinator.dart';
+import '../server/coordinator_ops.dart';
 import 'cache.dart';
 import 'tags.dart';
 
@@ -32,6 +33,7 @@ final class MemoryStore
         TouchableCacheStore,
         TaggableCacheStore,
         LockFlushingCacheStore,
+        LockRefreshingCacheStore,
         PrunableCacheStore {
   /// A store keeping at most [maxEntries] values; [clock] is for tests.
   MemoryStore({
@@ -234,6 +236,24 @@ final class MemoryStore
   }
 
   @override
+  Future<bool> refreshLock(String name, String owner, Duration ttl) async =>
+      refreshLockSync(name, owner, ttl);
+
+  /// Makes the lock [name] last [ttl] from now if [owner] holds it and it
+  /// has not expired, synchronously.
+  bool refreshLockSync(String name, String owner, Duration ttl) {
+    final existing = _locks[name];
+    final now = _now;
+    if (existing == null ||
+        existing.owner != owner ||
+        existing.expiresAt <= now) {
+      return false;
+    }
+    _locks[name] = (owner: owner, expiresAt: now + ttl.inMilliseconds);
+    return true;
+  }
+
+  @override
   Future<bool> releaseLock(String name, String owner) async =>
       releaseLockSync(name, owner);
 
@@ -294,7 +314,7 @@ final class ProcessCacheService
 
   @override
   CoordinatorPriority priorityFor(String op, Object args) =>
-      args is LockMessage || op.endsWith('Lock') || op == 'lockOwner'
+      args is LockMessage || LockOp.names.contains(op)
       ? CoordinatorPriority.critical
       : priority;
 
@@ -319,78 +339,70 @@ final class ProcessCacheService
 
   @override
   Future<Object?> handle(String op, Map<String, Object?> args) async {
-    final key = args['key'] as String? ?? '';
-    final ttlMs = args['ttl'] as int?;
-    final ttl = ttlMs == null ? null : Duration(milliseconds: ttlMs);
-    switch (op) {
-      case 'get':
+    final call =
+        CacheOp.decode(op, args) ??
+        (throw CoordinatorException('Unknown processCache op [$op].'));
+    switch (call) {
+      case CacheGet(:final key):
         return store.get(key);
-      case 'getWithTtl':
+      case CacheGetWithTtl(:final key):
         return store._withTtl(key);
-      case 'many':
-        return store.many((args['keys']! as List<Object?>).cast<String>());
-      case 'manyWithTtl':
-        return <String, Object?>{
-          for (final k in (args['keys']! as List<Object?>).cast<String>())
-            k: store._withTtl(k),
-        };
-      case 'put':
-        await store.put(key, args['value'], ttl: ttl);
+      case CacheMany(:final keys):
+        return store.many(keys);
+      case CacheManyWithTtl(:final keys):
+        return <String, Object?>{for (final k in keys) k: store._withTtl(k)};
+      case CachePut(:final key, :final value, :final ttlMs):
+        await store.put(key, value, ttl: _duration(ttlMs));
         return null;
-      case 'putMany':
-        await store.putMany(args['values']! as Map<String, Object?>, ttl: ttl);
+      case CachePutMany(:final values, :final ttlMs):
+        await store.putMany(values, ttl: _duration(ttlMs));
         return null;
-      case 'add':
-        return store.add(key, args['value'], ttl: ttl);
-      case 'increment':
-        return store.increment(key, args['by'] as int? ?? 1);
-      case 'forget':
+      case CacheAdd(:final key, :final value, :final ttlMs):
+        return store.add(key, value, ttl: _duration(ttlMs));
+      case CacheIncrement(:final key, :final by):
+        return store.increment(key, by);
+      case CacheForget(:final key):
         return store.forget(key);
-      case 'flush':
+      case CacheFlush():
         await store.flush();
         return null;
-      case 'flushLocks':
+      case CacheFlushLocks():
         await store.flushLocks();
         return null;
-      case 'pruneExpired':
+      case CachePruneExpired():
         return store.pruneExpired();
-      case 'acquireLock':
-        return store.acquireLockSync(
-          key,
-          args['owner']! as String,
-          Duration(milliseconds: ttlMs ?? 10000),
-        );
-      case 'releaseLock':
-        return store.releaseLockSync(key, args['owner']! as String);
-      case 'forceReleaseLock':
+      case ForceReleaseLock(:final key):
         await store.forceReleaseLock(key);
         return null;
-      case 'lockOwner':
-        return store.lockOwnerSync(key);
-      default:
-        throw CoordinatorException('Unknown processCache op [$op].');
+      case final LockOp lock:
+        return _lock(lock);
     }
   }
+
+  static Duration? _duration(int? ms) =>
+      ms == null ? null : Duration(milliseconds: ms);
 
   /// The lock operations, as [ProcessStore] sends them ([LockMessage]);
   /// [handle] answers them as maps too.
   @override
-  Object? handleTyped(LockMessage message) {
-    final key = message.key;
-    return switch (message.op) {
-      'acquireLock' => store.acquireLockSync(
-        key,
-        message.owner!,
-        Duration(milliseconds: message.ttlMs),
-      ),
-      'releaseLock' => store.releaseLockSync(key, message.owner!),
-      'forceReleaseLock' => _forceRelease(key),
-      'lockOwner' => store.lockOwnerSync(key),
-      final op => throw CoordinatorException(
-        'Unknown processCache lock op [$op].',
-      ),
-    };
-  }
+  Object? handleTyped(LockMessage message) => _lock(
+    LockOp.of(message) ??
+        (throw CoordinatorException(
+          'Unknown processCache lock op [${message.op}].',
+        )),
+  );
+
+  /// Answers [call] without awaiting anything: a force release as well
+  /// ([_forceRelease]).
+  Object? _lock(LockOp call) => switch (call) {
+    AcquireLock(:final key, :final owner, :final ttlMs) =>
+      store.acquireLockSync(key, owner, Duration(milliseconds: ttlMs)),
+    RefreshLock(:final key, :final owner, :final ttlMs) =>
+      store.refreshLockSync(key, owner, Duration(milliseconds: ttlMs)),
+    ReleaseLock(:final key, :final owner) => store.releaseLockSync(key, owner),
+    ForceReleaseLock(:final key) => _forceRelease(key),
+    LockOwner(:final key) => store.lockOwnerSync(key),
+  };
 
   /// [MemoryStore.forceReleaseLock] removes the lock before its first
   /// await, so the answer needs no Future.
@@ -415,29 +427,34 @@ final class LockMessage implements ExpiringCoordinatorMessage {
   /// A call of [op] on the lock [key].
   const LockMessage(this.op, this.key, {this.owner, this.ttlMs = 0});
 
-  /// `acquireLock`, `releaseLock`, `forceReleaseLock` or `lockOwner`.
+  /// `acquireLock`, `refreshLock`, `releaseLock`, `forceReleaseLock` or
+  /// `lockOwner`.
   final String op;
 
   /// The lock's name.
   final String key;
 
-  /// Who takes or releases the lock (`acquireLock`, `releaseLock`).
+  /// Who takes, refreshes or releases the lock (`acquireLock`,
+  /// `refreshLock`, `releaseLock`).
   final String? owner;
 
-  /// How long an `acquireLock` holds the lock, in milliseconds.
+  /// How long an `acquireLock` or a `refreshLock` holds the lock, in
+  /// milliseconds.
   final int ttlMs;
 
-  /// An acquisition or an owner lookup the caller gave up on is dropped (a
-  /// lock taken for nobody would stay until its TTL); a release never is.
+  /// An acquisition, a refresh or an owner lookup the caller gave up on is
+  /// dropped (a lock taken or extended for a caller told it failed would
+  /// stay until its TTL); a release never is.
   @override
-  bool get expiresWithCall => op == 'acquireLock' || op == 'lockOwner';
+  bool get expiresWithCall =>
+      op == AcquireLock.op || op == RefreshLock.op || op == LockOwner.op;
 
   /// The same call as the arguments of [ProcessCacheService.handle], for a
   /// channel that is not a [TypedCoordinatorChannel].
   Map<String, Object?> toArgs() => <String, Object?>{
     'key': key,
     if (owner != null) 'owner': owner,
-    if (op == 'acquireLock') 'ttl': ttlMs,
+    if (op == AcquireLock.op || op == RefreshLock.op) 'ttl': ttlMs,
   };
 }
 
@@ -459,7 +476,11 @@ final class LockMessage implements ExpiringCoordinatorMessage {
 /// object it is, copied, as before. The near cache keeps the wire string
 /// and decodes it per read, so every caller gets a fresh object.
 final class ProcessStore
-    implements TaggableCacheStore, LockFlushingCacheStore, PrunableCacheStore {
+    implements
+        TaggableCacheStore,
+        LockFlushingCacheStore,
+        LockRefreshingCacheStore,
+        PrunableCacheStore {
   /// Values held by the coordinator through [channel], with an optional
   /// per-isolate copy kept for [l1Ttl].
   ProcessStore(
@@ -499,8 +520,8 @@ final class ProcessStore
   TaggedCacheStore tags(List<String> names, {String prefix = ''}) =>
       TagSetCacheStore(this, names, prefix: prefix);
 
-  Future<Object?> _call(String op, [Map<String, Object?> args = const {}]) =>
-      channel.call(service, op, args, timeout: timeout);
+  Future<Object?> _call(CacheOp call) =>
+      channel.call(service, call.name, call.toArgs(), timeout: timeout);
 
   Object? _l1Read(String key) {
     final entry = _l1[key];
@@ -566,9 +587,9 @@ final class ProcessStore
       }
     }
     if (l1Ttl == null) {
-      return decodeWire(await _call('get', {'key': key}));
+      return decodeWire(await _call(CacheGet(key)));
     }
-    return decodeWire(_l1Entry(key, await _call('getWithTtl', {'key': key})));
+    return decodeWire(_l1Entry(key, await _call(CacheGetWithTtl(key))));
   }
 
   /// Keeps an answer of `getWithTtl` (the value and the milliseconds it
@@ -588,10 +609,10 @@ final class ProcessStore
   Future<Map<String, Object?>> many(List<String> keys) async {
     final Map<String, Object?> wires;
     if (l1Ttl == null) {
-      wires = (await _call('many', {'keys': keys}))! as Map<String, Object?>;
+      wires = (await _call(CacheMany(keys)))! as Map<String, Object?>;
     } else {
       final entries =
-          (await _call('manyWithTtl', {'keys': keys}))! as Map<String, Object?>;
+          (await _call(CacheManyWithTtl(keys)))! as Map<String, Object?>;
       wires = <String, Object?>{
         for (final MapEntry(:key, :value) in entries.entries)
           key: _l1Entry(key, value),
@@ -607,7 +628,7 @@ final class ProcessStore
   Future<void> put(String key, Object? value, {Duration? ttl}) async {
     _l1.remove(key);
     final wire = encodeWire(value);
-    await _call('put', {'key': key, 'value': wire, 'ttl': ttl?.inMilliseconds});
+    await _call(CachePut(key, wire, ttlMs: ttl?.inMilliseconds));
     _l1Write(key, wire, ttl);
   }
 
@@ -618,24 +639,22 @@ final class ProcessStore
       for (final MapEntry(:key, :value) in values.entries)
         key: encodeWire(value),
     };
-    await _call('putMany', {'values': wires, 'ttl': ttl?.inMilliseconds});
+    await _call(CachePutMany(wires, ttlMs: ttl?.inMilliseconds));
     wires.forEach((key, wire) => _l1Write(key, wire, ttl));
   }
 
   @override
   Future<bool> add(String key, Object? value, {Duration? ttl}) async {
     _l1.remove(key);
-    return await _call('add', {
-      'key': key,
-      'value': encodeWire(value),
-      'ttl': ttl?.inMilliseconds,
-    }) as bool;
+    return await _call(
+      CacheAdd(key, encodeWire(value), ttlMs: ttl?.inMilliseconds),
+    ) as bool;
   }
 
   @override
   Future<int> increment(String key, [int by = 1]) async {
     _l1.remove(key);
-    return await _call('increment', {'key': key, 'by': by}) as int;
+    return await _call(CacheIncrement(key, by)) as int;
   }
 
   @override
@@ -647,20 +666,21 @@ final class ProcessStore
   @override
   Future<bool> forget(String key) async {
     _l1.remove(key);
-    return await _call('forget', {'key': key}) as bool;
+    return await _call(CacheForget(key)) as bool;
   }
 
   @override
   Future<void> flush() async {
     _l1.clear();
-    await _call('flush');
+    await _call(const CacheFlush());
   }
 
   @override
-  Future<void> flushLocks() => _call('flushLocks');
+  Future<void> flushLocks() => _call(const CacheFlushLocks());
 
   @override
-  Future<int> pruneExpired() async => await _call('pruneExpired') as int;
+  Future<int> pruneExpired() async =>
+      await _call(const CachePruneExpired()) as int;
 
   /// Sends a lock call typed, or as a map to a channel that is only a
   /// [CoordinatorChannel].
@@ -691,7 +711,7 @@ final class ProcessStore
     try {
       return await _lock(
         LockMessage(
-          'acquireLock',
+          AcquireLock.op,
           name,
           owner: owner,
           ttlMs: ttl.inMilliseconds,
@@ -700,7 +720,7 @@ final class ProcessStore
     } on CoordinatorTimeoutException {
       unawaited(
         _lock(
-          LockMessage('releaseLock', name, owner: owner),
+          LockMessage(ReleaseLock.op, name, owner: owner),
           wait: lostAcquireReleaseTimeout,
         ).then<void>((_) {}, onError: (Object _) {}),
       );
@@ -708,17 +728,30 @@ final class ProcessStore
     }
   }
 
+  /// Refreshes the lock in the coordinator, or throws when it does not
+  /// answer (a refresh it answers late is dropped, not applied).
+  @override
+  Future<bool> refreshLock(String name, String owner, Duration ttl) async =>
+      await _lock(
+        LockMessage(
+          RefreshLock.op,
+          name,
+          owner: owner,
+          ttlMs: ttl.inMilliseconds,
+        ),
+      ) as bool;
+
   @override
   Future<bool> releaseLock(String name, String owner) async =>
-      await _lock(LockMessage('releaseLock', name, owner: owner)) as bool;
+      await _lock(LockMessage(ReleaseLock.op, name, owner: owner)) as bool;
 
   @override
   Future<void> forceReleaseLock(String name) =>
-      _lock(LockMessage('forceReleaseLock', name));
+      _lock(LockMessage(ForceReleaseLock.op, name));
 
   @override
   Future<String?> lockOwner(String name) async =>
-      await _lock(LockMessage('lockOwner', name)) as String?;
+      await _lock(LockMessage(LockOwner.op, name)) as String?;
 }
 
 /// JSON files under a directory (scope `cluster` on a shared disk, otherwise
@@ -730,7 +763,11 @@ final class ProcessStore
 /// (`dartisan cache:prune-expired`), and by a background prune that a write
 /// starts at most once per [pruneInterval]. [flush] keeps the locks.
 final class FileStore
-    implements TouchableCacheStore, LockFlushingCacheStore, PrunableCacheStore {
+    implements
+        TouchableCacheStore,
+        LockFlushingCacheStore,
+        LockRefreshingCacheStore,
+        PrunableCacheStore {
   /// A store of one file per key in [directory].
   FileStore(
     this.directory, {
@@ -1414,26 +1451,87 @@ final class FileStore
             current.expiresAt > _now) {
           return false;
         }
-        final payload = jsonEncode({
-          'o': owner,
-          'e': _now + ttl.inMilliseconds,
-          // The name, so flushLocks can free the coordinator layer too.
-          'n': name,
-        });
-        for (var attempt = 1; ; attempt++) {
-          final temp = File('${file.path}.${_tempSuffix()}.tmp');
-          try {
-            await file.parent.create(recursive: true);
-            await temp.writeAsString(payload);
-            await _replace(temp, file);
-            return true;
-          } on FileSystemException {
-            await _delete(temp);
-            if (attempt >= _attempts) {
-              rethrow;
-            }
-          }
+        await _writeLockFile(file, name, owner, ttl);
+        return true;
+      });
+
+  /// Writes the lock file of [name] for [owner], ending [ttl] from now:
+  /// whole, by a rename. Under the lock's mutex.
+  Future<void> _writeLockFile(
+    File file,
+    String name,
+    String owner,
+    Duration ttl,
+  ) async {
+    final payload = jsonEncode({
+      'o': owner,
+      'e': _now + ttl.inMilliseconds,
+      // The name, so flushLocks can free the coordinator layer too.
+      'n': name,
+    });
+    for (var attempt = 1; ; attempt++) {
+      final temp = File('${file.path}.${_tempSuffix()}.tmp');
+      try {
+        await file.parent.create(recursive: true);
+        await temp.writeAsString(payload);
+        await _replace(temp, file);
+        return;
+      } on FileSystemException {
+        await _delete(temp);
+        if (attempt >= _attempts) {
+          rethrow;
         }
+      }
+    }
+  }
+
+  /// Refreshes [isolateLocks] first, then the lock file, as
+  /// [acquireLock] takes them; refreshed only when both were [owner]'s and
+  /// live. When the lock file is not (another process took it after it
+  /// expired, or freed it by force), the first layer is released again,
+  /// so it does not keep the isolates of this process out for nobody. A
+  /// first layer that cannot refresh (a store of another package) is an
+  /// [UnsupportedError].
+  @override
+  Future<bool> refreshLock(String name, String owner, Duration ttl) async {
+    final first = isolateLocks;
+    if (first != null) {
+      if (first is! LockRefreshingCacheStore) {
+        throw UnsupportedError(
+          'The ${first.runtimeType} store of the isolates cannot refresh a '
+          'lock: it does not implement LockRefreshingCacheStore.',
+        );
+      }
+      if (!await first.refreshLock(name, owner, ttl)) {
+        return false;
+      }
+    }
+    final bool refreshed;
+    try {
+      refreshed = await _refreshFileLock(name, owner, ttl);
+    } on Object {
+      await _releaseFirst(first, name, owner);
+      rethrow;
+    }
+    if (!refreshed) {
+      await _releaseFirst(first, name, owner);
+    }
+    return refreshed;
+  }
+
+  /// Compare-and-extend under the lock's mutex: only a live lock file of
+  /// [owner] gets the new end.
+  Future<bool> _refreshFileLock(String name, String owner, Duration ttl) =>
+      _lockExclusive(name, () async {
+        final file = File(_lockPath(name));
+        final current = await _readLock(file);
+        if (current == null ||
+            current.owner != owner ||
+            current.expiresAt <= _now) {
+          return false;
+        }
+        await _writeLockFile(file, name, owner, ttl);
+        return true;
       });
 
   /// The lock in [file], or null when there is none. A file that is empty
@@ -1515,6 +1613,7 @@ final class DatabaseStore
         TouchableCacheStore,
         WindowCounterStore,
         LockFlushingCacheStore,
+        LockRefreshingCacheStore,
         PrunableCacheStore {
   /// A store in the [table] (`cache`) of [db], shared with Laravel's
   /// database cache.
@@ -1985,6 +2084,26 @@ final class DatabaseStore
         .where('key', name)
         .where('owner', owner)
         .exists();
+  }
+
+  /// One `UPDATE` of the row that [owner] holds and that has not
+  /// expired. MySQL and MariaDB count the rows it changed, not those it
+  /// found: a refresh to the end the row already has (within the same
+  /// second) changes none, so a row of [owner] with exactly that end
+  /// counts as refreshed too.
+  @override
+  Future<bool> refreshLock(String name, String owner, Duration ttl) async {
+    final now = _now;
+    final expiration = now + (ttl.inMilliseconds / 1000).ceil();
+    QueryBuilder held() => db
+        .table(lockTable, connection: connection)
+        .where('key', name)
+        .where('owner', owner)
+        .where('expiration', '>', now);
+    if (await held().update(<String, Object?>{'expiration': expiration}) > 0) {
+      return true;
+    }
+    return held().where('expiration', expiration).exists();
   }
 
   @override

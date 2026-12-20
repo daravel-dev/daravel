@@ -1,4 +1,4 @@
-<!-- source: excel.md sha256:7b93213f7194 -->
+<!-- source: excel.md sha256:9713e435473a -->
 # Excel dan CSV
 
 `daravel_excel` mengekspor dan mengimpor spreadsheet dengan concern dari
@@ -155,13 +155,13 @@ final class StudentsImport
 void importRoutes(Router router) {
   router.post('/students/import', (request) async {
     final data = await request.validate({
-      // mimes reads the content: csv for most comma CSVs, txt for others
-      // (semicolons, tabs, two columns, under three lines), none of these
-      // for a .xls. extensions reads the name.
+      // mimes reads the content: xls for a .xls workbook, csv for most
+      // comma CSVs, txt for others (semicolons, tabs, two columns, under
+      // three lines). extensions reads the name.
       'spreadsheet': Rules.required()
           .file()
-          .mimes(['xlsx', 'csv', 'txt'])
-          .extensions(['xlsx', 'csv', 'tsv', 'txt']),
+          .mimes(['xlsx', 'xls', 'csv', 'txt'])
+          .extensions(['xlsx', 'xls', 'csv', 'tsv', 'txt']),
     });
     await Excel.import(StudentsImport(1), data.file('spreadsheet'));
     return {'message': 'Imported.'};
@@ -179,10 +179,10 @@ tiga baris, adalah teks biasa (`txt`). Aturan lengkapnya ada di [Upload
 file](validation.md#upload-file). Rule-nya mencantumkan `txt` di samping
 `csv`, karena `mimes:xlsx,csv` saja menolak CSV seperti itu.
 `extensions` membaca nama file dari client, sehingga teks bernama `.md`
-atau `.xls` juga ditolak. `mimes` tidak mengenali jenis apa pun di
-workbook `.xls`, jadi route ini menolaknya; [Format](#format) menunjukkan
-cara menerimanya. File teks bernama `.xlsx` lolos kedua rule lalu gagal
-saat dibaca, dengan `ZipFormatException`.
+juga ditolak. `mimes` memberi workbook `.xls` tipe `xls` dari isinya,
+sehingga route ini menerimanya apa pun namanya (lihat [Format](#format)).
+Teks bernama `.xls` atau `.xlsx` lolos kedua rule lalu gagal saat
+dibaca, dengan `XlsFormatException` atau `ZipFormatException`.
 
 `WithHeadingRow` memberi key pada setiap baris dari sel baris pertama,
 di-slug dengan `_` (`Full Name` → `full_name`); heading kosong memakai
@@ -310,17 +310,18 @@ workbook` dan meminta password dihapus sebelum disimpan sebagai
 
 Untuk menjawab 422, validasi seperti route di atas:
 
-- `mimes(['xlsx', 'csv', 'txt'])` membaca isi file. Daravel belum
-  mengenali jenis apa pun di file OLE2, jadi `mimes` menolak semuanya,
-  termasuk workbook `.xls`, apa pun namanya; `mimes:xlsx,xls` yang
-  di-port dari Laravel juga menolak `.xls`. Untuk menerima upload
-  `.xls`, jangan pakai `mimes` dan validasi namanya dengan
-  `extensions(['xlsx', 'xls', 'csv', 'tsv', 'txt'])`. Import lalu
-  melempar exception untuk apa yang tidak bisa dibacanya, seperti di
-  atas.
-- `extensions(['xlsx', 'csv', 'tsv', 'txt'])` membaca nama file dari
-  client, dan menolak teks yang lolos `mimes` sebagai `txt` bila
-  namanya menyebut jenis lain: `.md`, atau `.xls` yang berisi teks.
+- `mimes(['xlsx', 'xls', 'csv', 'txt'])` membaca isi file. File OLE2
+  yang punya stream `Workbook` atau `Book` bertipe `xls` apa pun namanya,
+  termasuk yang diganti namanya menjadi `.xlsx` (lihat [Upload
+  file](validation.md#upload-file)), sehingga `mimes:xlsx,xls` yang
+  di-port dari Laravel menerima workbook `.xls`, seperti di Laravel.
+  `.xlsx` yang dilindungi password, `.doc`, dan `.ppt` ditolak; workbook
+  Excel 5.0/95, atau `.xls` yang berpassword, bertipe `xls` dan sampai ke
+  exception di atas.
+- `extensions(['xlsx', 'xls', 'csv', 'tsv', 'txt'])` membaca nama file
+  dari client, dan menolak teks yang lolos `mimes` sebagai `txt` bila
+  namanya menyebut jenis lain, misalnya `.md`. Teks bernama `.xls` lolos
+  kedua rule lalu melempar `XlsFormatException` saat dibaca.
 
 Aplikasi yang lebih suka pesan exception dapat menangkapnya, lalu
 melempar

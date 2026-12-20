@@ -7,5 +7,5 @@
 
 - `XlsReader` and `XlsFormatException` are new public names of `package:daravel_excel/daravel_excel.dart`: a file that imports one of them and another library with one of those names has to hide one of the two.
 - Breaking: `ExcelType` has a new value, `xls`. A `switch` over `ExcelType` without a default case no longer compiles: add a case for `ExcelType.xls`.
-- A `.xls` workbook (an OLE2 file with a `Workbook` stream) that `Excel.import` and `Excel.toArray` refused with `UnsupportedSpreadsheetFormatException` is now read. Code that caught the exception to tell users to save as `.xlsx` no longer sees it for those files; the validation rule `mimes` still refuses them, since it recognises no type in an OLE2 file.
+- A `.xls` workbook (an OLE2 file with a `Workbook` stream) that `Excel.import` and `Excel.toArray` refused with `UnsupportedSpreadsheetFormatException` is now read. Code that caught the exception to tell users to save as `.xlsx` no longer sees it for those files. The validation rule `mimes` types them `xls`, so `mimes:xlsx,xls` as a Laravel application writes it takes them, and a rule without `xls` refuses them.
 - `XlsxReader.open` throws a `ZipFormatException` naming `XlsReader` for a `.xls` workbook, instead of an `UnsupportedSpreadsheetFormatException`; for another OLE2 file it throws that exception as before.

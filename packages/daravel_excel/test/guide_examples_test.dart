@@ -11,6 +11,8 @@ import 'package:daravel_excel/daravel_excel.dart';
 import 'package:daravel_test/daravel_test.dart';
 import 'package:test/test.dart';
 
+import 'support/xls_builder.dart';
+
 // -- Models, with the members `make:model` and `model:sync` write that the
 // -- examples use ------------------------------------------------------------
 
@@ -210,13 +212,13 @@ final class StudentsImport
 void importRoutes(Router router) {
   router.post('/students/import', (request) async {
     final data = await request.validate({
-      // mimes reads the content: csv for most comma CSVs, txt for others
-      // (semicolons, tabs, two columns, under three lines), none of these
-      // for a .xls. extensions reads the name.
+      // mimes reads the content: xls for a .xls workbook, csv for most
+      // comma CSVs, txt for others (semicolons, tabs, two columns, under
+      // three lines). extensions reads the name.
       'spreadsheet': Rules.required()
           .file()
-          .mimes(['xlsx', 'csv', 'txt'])
-          .extensions(['xlsx', 'csv', 'tsv', 'txt']),
+          .mimes(['xlsx', 'xls', 'csv', 'txt'])
+          .extensions(['xlsx', 'xls', 'csv', 'tsv', 'txt']),
     });
     await Excel.import(StudentsImport(1), data.file('spreadsheet'));
     return {'message': 'Imported.'};
@@ -502,31 +504,59 @@ void main() {
       expect(await app.run(() => Student.query().count()), 1);
     });
 
-    test('refuses a legacy .xls upload by its content (#719)', () async {
-      // The OLE2 signature: what Excel 97-2003 saves, whatever the name.
-      final xls = Uint8List(512)
+    test('takes a .xls workbook by its content, whatever its name', () async {
+      final names = ['students.xls', 'students.xlsx'];
+      for (var i = 0; i < names.length; i++) {
+        final xls = xlsFile([
+          (
+            'Students',
+            0,
+            [
+              label(0, 0, 'NISN'),
+              label(0, 1, 'Full Name'),
+              label(1, 0, '005123456$i'),
+              label(1, 1, 'Siti'),
+            ],
+          ),
+        ]);
+        (await client.post(
+          '/students/import',
+          files: {'spreadsheet': UploadedFile.fromBytes(xls, name: names[i])},
+        )).assertOk();
+      }
+      expect(await app.run(() => Student.query().count()), 2);
+    });
+
+    test('refuses an OLE2 file that is not a workbook', () async {
+      // The OLE2 signature alone: no Workbook stream can be read.
+      final ole2 = Uint8List(512)
         ..setAll(0, [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]);
       for (final name in ['students.xls', 'students.xlsx', 'students.csv']) {
         (await client.post(
           '/students/import',
-          files: {'spreadsheet': UploadedFile.fromBytes(xls, name: name)},
+          files: {'spreadsheet': UploadedFile.fromBytes(ole2, name: name)},
         )).assertJsonValidationErrors(['spreadsheet']);
       }
       expect(await app.run(() => Student.query().count()), 0);
     });
 
-    test('refuses text of another name: .md, .xls (#719)', () async {
-      for (final name in ['students.md', 'students.xls']) {
-        (await client.post(
-          '/students/import',
-          files: {
-            'spreadsheet': UploadedFile.fromBytes(
-              utf8.encode('NISN,Full Name\n0051234567,Siti\n'),
-              name: name,
-            ),
-          },
-        )).assertJsonValidationErrors(['spreadsheet']);
-      }
+    test('refuses text named .md, and reads text named .xls', () async {
+      final csv = utf8.encode('NISN,Full Name\n0051234567,Siti\n');
+      (await client.post(
+        '/students/import',
+        files: {
+          'spreadsheet': UploadedFile.fromBytes(csv, name: 'students.md'),
+        },
+      )).assertJsonValidationErrors(['spreadsheet']);
+      // Text passes mimes as txt and extensions by its name, then fails
+      // when read, since a .xls has to be an OLE2 file.
+      final response = await client.post(
+        '/students/import',
+        files: {
+          'spreadsheet': UploadedFile.fromBytes(csv, name: 'students.xls'),
+        },
+      );
+      expect(response.status, 500);
       expect(await app.run(() => Student.query().count()), 0);
     });
 

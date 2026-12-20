@@ -153,13 +153,13 @@ final class StudentsImport
 void importRoutes(Router router) {
   router.post('/students/import', (request) async {
     final data = await request.validate({
-      // mimes reads the content: csv for most comma CSVs, txt for others
-      // (semicolons, tabs, two columns, under three lines), none of these
-      // for a .xls. extensions reads the name.
+      // mimes reads the content: xls for a .xls workbook, csv for most
+      // comma CSVs, txt for others (semicolons, tabs, two columns, under
+      // three lines). extensions reads the name.
       'spreadsheet': Rules.required()
           .file()
-          .mimes(['xlsx', 'csv', 'txt'])
-          .extensions(['xlsx', 'csv', 'tsv', 'txt']),
+          .mimes(['xlsx', 'xls', 'csv', 'txt'])
+          .extensions(['xlsx', 'xls', 'csv', 'tsv', 'txt']),
     });
     await Excel.import(StudentsImport(1), data.file('spreadsheet'));
     return {'message': 'Imported.'};
@@ -176,11 +176,11 @@ is usually `csv`; one split by semicolons or tabs, or of two columns or
 of fewer than three lines, is plain text (`txt`). The exact rule is
 under [File uploads](validation.md#file-uploads). The rule lists `txt`
 beside `csv`, since `mimes:xlsx,csv` alone refuses such a CSV.
-`extensions` reads the client's file name, so text named `.md` or `.xls`
-is refused too. `mimes` recognises no type in a `.xls` workbook, so this
-route refuses one; [Formats](#formats) shows how to take them. A text
-file named `.xlsx` passes both rules and then fails when read, with a
-`ZipFormatException`.
+`extensions` reads the client's file name, so text named `.md` is
+refused too. `mimes` types a `.xls` workbook `xls` by its content, so the
+route takes one whatever it is called (see [Formats](#formats)). Text
+named `.xls` or `.xlsx` passes both rules and then fails when read, with
+an `XlsFormatException` or a `ZipFormatException`.
 
 `WithHeadingRow` keys each row by the first row's cells, slugged with `_`
 (`Full Name` → `full_name`); an empty heading is keyed by its column index.
@@ -301,16 +301,17 @@ workbook` and asks to remove the password before saving it as `.xlsx`.
 
 To answer a 422 instead, validate as the route above does:
 
-- `mimes(['xlsx', 'csv', 'txt'])` reads the content. Daravel recognises
-  no type in an OLE2 file yet, so `mimes` refuses every one of them, a
-  `.xls` workbook included, whatever it is called; `mimes:xlsx,xls`
-  ported from Laravel refuses a `.xls` too. To take `.xls` uploads,
-  leave `mimes` out and validate the name with `extensions(['xlsx',
-  'xls', 'csv', 'tsv', 'txt'])`. The import then throws for what it
-  cannot read, as above.
-- `extensions(['xlsx', 'csv', 'tsv', 'txt'])` reads the client's file
-  name, and refuses text that `mimes` lets through as `txt` when its
-  name says another type: `.md`, or a `.xls` that holds text.
+- `mimes(['xlsx', 'xls', 'csv', 'txt'])` reads the content. An OLE2 file
+  with a `Workbook` or `Book` stream is `xls` whatever it is called,
+  renamed `.xlsx` included (see [File uploads](validation.md#file-uploads)),
+  so `mimes:xlsx,xls` ported from Laravel takes a `.xls` workbook, as in
+  Laravel. A password-protected `.xlsx`, a `.doc` and a `.ppt` are
+  refused; a workbook of Excel 5.0/95, or a `.xls` with a password, is
+  `xls` and reaches the exception above.
+- `extensions(['xlsx', 'xls', 'csv', 'tsv', 'txt'])` reads the client's
+  file name, and refuses text that `mimes` lets through as `txt` when its
+  name says another type, such as `.md`. Text named `.xls` passes both
+  rules and throws `XlsFormatException` when read.
 
 An application that prefers the exception's message can catch it and
 throw `ValidationException.withMessages({'spreadsheet': [e.message]})`.

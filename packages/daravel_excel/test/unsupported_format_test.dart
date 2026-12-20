@@ -419,27 +419,27 @@ void main() {
     }
   });
 
-  test('validation refuses .xls by its content, and by its name', () async {
+  test('validation types a .xls by its content, and reads its name', () async {
     Future<bool> passes(UploadedFile file, RuleBuilder rule) async =>
         (await app.run(() => Validator({'f': file}, {'f': rule}).run()))
             .isEmpty;
     final csv = utf8.encode('a,b\n1,2\n');
     final content = Rules.required().file().mimes(['xlsx', 'csv', 'txt']);
+    // `mimes:xlsx,xls`, as a Laravel application writes it.
+    final laravel = Rules.required().file().mimes(['xlsx', 'xls']);
     expect(
       await passes(UploadedFile.fromBytes(csv, name: 'p.csv'), content),
       isTrue,
     );
+    final workbook = File('test/fixtures/xlwt_workbook.xls').readAsBytesSync();
     for (final name in ['p.xls', 'p.xlsx', 'p.csv']) {
-      final file = UploadedFile.fromBytes(ole2(), name: name);
+      // An OLE2 file with a Workbook stream is `xls`, whatever its name.
+      final file = UploadedFile.fromBytes(workbook, name: name);
       expect(await passes(file, content), isFalse, reason: name);
+      expect(await passes(file, laravel), isTrue, reason: name);
       final locked = UploadedFile.fromBytes(encrypted(), name: name);
       expect(await passes(locked, content), isFalse, reason: name);
-      // Daravel recognises no type in an OLE2 file: `mimes:xlsx,xls`, as
-      // a Laravel application writes it, refuses it as well.
-      expect(
-        await passes(file, Rules.required().file().mimes(['xlsx', 'xls'])),
-        isFalse,
-      );
+      expect(await passes(locked, laravel), isFalse, reason: name);
     }
     // Text named .xls passes `mimes` (it is text), not `extensions`.
     final named = UploadedFile.fromBytes(csv, name: 'p.xls');
