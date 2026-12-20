@@ -15,14 +15,23 @@ void main() {
     region: 'us-east-1',
   );
 
-  S3Client client(String endpoint, {int retries = 0}) => S3Client(
+  /// The timeout of a client whose attempt must be refused, not time out:
+  /// Windows retries a connection to a closed loopback port for about two
+  /// seconds before it refuses it, where Linux and macOS refuse at once.
+  const refusal = Duration(seconds: 15);
+
+  S3Client client(
+    String endpoint, {
+    int retries = 0,
+    Duration timeout = const Duration(milliseconds: 300),
+  }) => S3Client(
     signer: signer,
     bucket: 'b',
     endpoint: endpoint,
     pathStyle: true,
     retries: retries,
     retryDelay: Duration.zero,
-    timeout: const Duration(milliseconds: 300),
+    timeout: timeout,
   );
 
   /// A server that hands each connection to [onSocket].
@@ -56,8 +65,12 @@ void main() {
   /// A client whose attempts connect, in turn, as [plan] says: `drop` to
   /// a server that reads the request and closes the connection, `refuse`
   /// to a port nobody listens on, `stall` never. It retries once per
-  /// further step, without delay.
-  Future<S3Client> planned(List<String> plan) async {
+  /// further step, without delay, and times out after [timeout] ([refusal]
+  /// when a step is `refuse`).
+  Future<S3Client> planned(
+    List<String> plan, {
+    Duration timeout = const Duration(milliseconds: 300),
+  }) async {
     final port = await serve(
       (socket) => socket.listen((_) => socket.destroy(), onError: (_) {}),
     );
@@ -69,7 +82,7 @@ void main() {
       pathStyle: true,
       retries: plan.length - 1,
       retryDelay: Duration.zero,
-      timeout: const Duration(milliseconds: 300),
+      timeout: timeout,
       httpClient: () => HttpClient()
         ..connectionFactory = (uri, proxyHost, proxyPort) =>
             switch (plan[attempt++]) {
@@ -85,12 +98,12 @@ void main() {
   }
 
   test('refused before the request opened: not sent', () async {
-    // Nothing listens on port 1: refused at once.
-    final s3 = client('http://127.0.0.1:1');
+    // Nothing listens on port 1: refused.
+    final s3 = client('http://127.0.0.1:1', timeout: refusal);
     addTearDown(s3.close);
     expect(
       await failure(s3.send('PUT', 'k', body: [1])),
-      fields(method: 'PUT', sent: false),
+      fields(method: 'PUT', sent: false, arm: 'Could not reach'),
     );
   });
 
@@ -120,7 +133,7 @@ void main() {
 
   group('an earlier attempt that opened makes the call sent', () {
     test('then refused', () async {
-      final s3 = await planned(['drop', 'refuse']);
+      final s3 = await planned(['drop', 'refuse'], timeout: refusal);
       expect(
         await failure(s3.send('POST', 'k', body: [1])),
         fields(method: 'POST', sent: true, arm: 'Could not reach'),
@@ -136,7 +149,7 @@ void main() {
     });
 
     test('refused, then dropped after it opened', () async {
-      final s3 = await planned(['refuse', 'drop']);
+      final s3 = await planned(['refuse', 'drop'], timeout: refusal);
       expect(
         await failure(s3.send('POST', 'k', body: [1])),
         fields(method: 'POST', sent: true, arm: 'HTTP error for'),
@@ -144,7 +157,7 @@ void main() {
     });
 
     test('no attempt opened: not sent', () async {
-      final s3 = await planned(['refuse', 'refuse']);
+      final s3 = await planned(['refuse', 'refuse'], timeout: refusal);
       expect(
         await failure(s3.send('POST', 'k', body: [1])),
         fields(method: 'POST', sent: false, arm: 'Could not reach'),
