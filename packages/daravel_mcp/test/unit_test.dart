@@ -338,6 +338,38 @@ void main() {
       expect(await one.run(() => store().find(session.id!)), isNull);
     });
 
+    test('a session ended in another isolate is gone at once, past the '
+        'near cache of the process store', () async {
+      final coordinator = createStandardCoordinator();
+      addTearDown(coordinator.close);
+      final server = testServer();
+      // Two isolates: each a process store with its near copy
+      // (CACHE_PROCESS_L1_TTL), on one coordinator.
+      McpSessionStore isolate() => McpSessionStore(
+        server,
+        cache: CacheRepository(
+          ProcessStore(
+            LocalCoordinatorChannel(coordinator),
+            l1Ttl: const Duration(minutes: 5),
+          ),
+        ),
+        ttl: const Duration(minutes: 5),
+      );
+      final one = isolate();
+      final two = isolate();
+      final session = McpSession.fresh(
+        server,
+        id: McpSessionStore.newId(),
+        principal: 'Member:1',
+      );
+      // The save leaves its near copy in this isolate.
+      await one.save(session);
+      expect((await two.find(session.id!))?.principal, 'Member:1');
+      expect(await two.delete(session.id!), isTrue);
+      expect(await one.find(session.id!), isNull);
+      expect((one.cache.store as ProcessStore).l1Ttl, isNull);
+    });
+
     test('session ids are 256-bit and never stored as keys', () async {
       final ids = {for (var i = 0; i < 100; i++) McpSessionStore.newId()};
       expect(ids, hasLength(100));
