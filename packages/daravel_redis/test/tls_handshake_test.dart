@@ -59,6 +59,29 @@ final class _SilentServer {
   /// Completes once a client's handshake has begun: its first bytes came.
   Future<void> get handshaking => _hello.future.timeout(_bound);
 
+  /// Completes once every connection made before the call is accepted:
+  /// they are accepted before the probe it opens, then closes.
+  Future<void> acceptedAll() async {
+    final probe = await Socket.connect(InternetAddress.loopbackIPv4, port);
+    bool accepted(Socket socket) {
+      try {
+        return socket.remotePort == probe.port;
+      } on SocketException {
+        // Closed by the client before its accept was handled.
+        return false;
+      }
+    }
+
+    final deadline = DateTime.now().add(_bound);
+    while (!_sockets.any(accepted)) {
+      if (DateTime.now().isAfter(deadline)) {
+        fail('the probe was not accepted');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    probe.destroy();
+  }
+
   /// Completes once the client closed every connection it opened here.
   Future<void> allClosed(String reason) =>
       Future.wait(_ended).timeout(_bound, onTimeout: () => fail(reason));
@@ -70,6 +93,21 @@ final class _SilentServer {
     await _server.close();
   }
 }
+
+/// Runs [body] in a zone where the timer of [duration] fires as it is made:
+/// a connect timeout reached before the connect could finish.
+R _expired<R>(Duration duration, R Function() body) => runZoned(
+  body,
+  zoneSpecification: ZoneSpecification(
+    createTimer: (self, parent, zone, made, callback) {
+      if (made != duration) {
+        return parent.createTimer(zone, made, callback);
+      }
+      zone.run(callback);
+      return parent.createTimer(zone, Duration.zero, () {});
+    },
+  ),
+);
 
 /// A fake Redis over TLS. `AUTH`, `SELECT`, `SET` and `LPUSH` get `+OK`,
 /// `GET` what was set; `BLPOP` gets no reply.
@@ -310,6 +348,59 @@ void main() {
       );
       await server.allClosed('close() left the handshake open');
     });
+  });
+
+  group('the TCP connect', () {
+    // Unique, so only the connect timeout is made to expire.
+    const limit = Duration(milliseconds: 7001);
+
+    for (final tls in [false, true]) {
+      final scheme = tls ? 'rediss' : 'redis';
+      test('reaching the connect timeout fails with the step it was in '
+          '($scheme)', () async {
+        final server = await _SilentServer.start();
+        addTearDown(server.close);
+        await expectLater(
+          _expired(
+            limit,
+            () => RedisConnection.open(
+              RedisConnectionConfig(
+                port: server.port,
+                tls: tls,
+                connectTimeout: limit,
+              ),
+            ),
+          ),
+          throwsA(
+            _exception(
+              'Cannot connect to $scheme://127.0.0.1:${server.port}/0: the '
+              'TCP connect did not finish within 7001ms.',
+            ),
+          ),
+        );
+        await server.acceptedAll();
+        await server.allClosed('the timed-out connect kept its socket');
+      });
+
+      test('cancelled before it finishes, fails and leaves no socket '
+          '($scheme)', () async {
+        final server = await _SilentServer.start();
+        addTearDown(server.close);
+        await expectLater(
+          RedisConnection.open(
+            RedisConnectionConfig(
+              port: server.port,
+              tls: tls,
+              connectTimeout: _forever,
+            ),
+            cancel: Future<void>.value(),
+          ),
+          throwsA(_exception('Connection closed.')),
+        );
+        await server.acceptedAll();
+        await server.allClosed('the cancelled connect kept its socket');
+      });
+    }
   });
 
   group('over TLS', () {

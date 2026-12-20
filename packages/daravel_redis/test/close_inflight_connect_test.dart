@@ -244,6 +244,10 @@ final class _TlsServer {
   /// handshake waits for [release].
   Future<void> get accepted => _accepted.future;
 
+  /// Completes once this side has finished a handshake.
+  Future<void> get secured => _secured.future;
+  final Completer<void> _secured = Completer<void>();
+
   /// Completes each held handshake.
   void release() {
     for (final raw in _held) {
@@ -256,17 +260,19 @@ final class _TlsServer {
       }
 
       unawaited(
-        SecureSocket.secureServer(raw, _context).then(
-          (socket) => socket.listen(
+        SecureSocket.secureServer(raw, _context).then((socket) {
+          if (!_secured.isCompleted) {
+            _secured.complete();
+          }
+          socket.listen(
             (_) {},
             onDone: () {
               end();
               socket.destroy();
             },
             onError: (Object _) => end(),
-          ),
-          onError: (Object _) => end(),
-        ),
+          );
+        }, onError: (Object _) => end()),
       );
     }
   }
@@ -408,7 +414,7 @@ void main() {
     }
   });
 
-  group('a socket that connects after close()', () {
+  group('close() during a TLS handshake', () {
     final certificates = selfSignedCertificates();
     if (certificates == null) {
       test('(skipped: openssl is not on the PATH)', () {}, skip: true);
@@ -437,8 +443,8 @@ void main() {
       return (server, client);
     }
 
-    test('is closed at once, before a handshake that would wait for '
-        'ever', () async {
+    test('ends it at once, and the connection never goes on to '
+        'AUTH', () async {
       final (server, client) = await connecting(password: 'secret');
       final failure = expectLater(
         client.command(['PING']),
@@ -453,6 +459,24 @@ void main() {
         onTimeout: () => fail('the connection went on to AUTH'),
       );
       await server.allClosed('the late connection stayed open');
+    });
+
+    test('just as the handshake completes closes the connection and fails '
+        'the command waiting for it', () async {
+      // The server has finished its side: the client's is done or about
+      // to be, ended by the cancel or closed once its socket is open.
+      final (server, client) = await connecting(password: 'secret');
+      final failure = expectLater(
+        client.command(['PING']),
+        throwsA(_clientClosed),
+      );
+      await server.accepted;
+      server.release();
+      await server.secured.timeout(_bound);
+      await client.close();
+
+      await failure.timeout(_bound);
+      await server.allClosed('the connection stayed open');
     });
 
     test('fails the command waiting for it', () async {
