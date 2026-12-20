@@ -698,7 +698,8 @@ final class Router {
       route.matchesConstraints(params, _patterns);
 
   RouteMatch<RouteEntry>? _lookupIn(String method, String path, String? host) {
-    final match = _trees[method]?.lookup(
+    // The router's predicates only read the map.
+    final match = _trees[method]?.lookupTrusted(
       path,
       accept: host == null
           ? _acceptWithoutHost
