@@ -19,6 +19,7 @@ environment:
 resolution: workspace
 
 dependencies:
+  args: ^2.6.0
   collection: ^1.19.1
   crypto: ^3.0.7
   daravel: ^1.29.1
@@ -27,4 +28,5 @@ dependencies:
   test: ^1.33.0
 
 dev_dependencies:
+  dartisan_cli: ^1.29.1
   lints: ^6.0.0

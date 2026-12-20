@@ -277,6 +277,7 @@ void main() {
     ('decimal:1,3', 'Rules.decimal(1, 3)', Rules.decimal(1, 3)),
     ('min_digits:3', 'Rules.minDigits(3)', Rules.minDigits(3)),
     ('max_digits:5', 'Rules.maxDigits(5)', Rules.maxDigits(5)),
+    ('max_bytes:65535', 'Rules.maxBytes(65535)', Rules.maxBytes(65535)),
     ('digits:4', 'Rules.digits(4)', Rules.digits(4)),
     (
       'digits_between:2,6',
