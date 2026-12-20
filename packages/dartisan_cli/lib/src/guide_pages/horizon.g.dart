@@ -415,8 +415,12 @@ and at `/horizon/{tab}` (`dashboard`, `monitoring`, `metrics`, `workload`,
 `pending`, `completed`, `silenced`, `failed`), and its JSON API under
 `/horizon/api`. `dartisan horizon --dashboard=[host]:port` serves these
 routes, and only these, from the process that runs Horizon; the host is
-`127.0.0.1` when left out. With `HORIZON_ENABLED=false` every route is a
-404.
+`127.0.0.1` when left out. That server applies the request limits and
+timeouts `serve` reads from the environment (`HTTP_MAX_HEADERS`,
+`HTTP_MAX_QUEUE_DELAY`, `HTTP_REQUEST_TIMEOUT` and the others of
+[Configuration](configuration.md#common-variables)), and a value `serve`
+refuses stops the command before its supervisors start. With
+`HORIZON_ENABLED=false` every route is a 404.
 
 ### Who may open it
 

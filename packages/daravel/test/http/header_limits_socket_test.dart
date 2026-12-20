@@ -196,6 +196,20 @@ void main() {
     );
   });
 
+  test('fromEnv: handleSignals, for a listener that leaves signals to its '
+      'command (#807)', () {
+    final env = Env.fromMap(const {'HTTP_MAX_HEADERS': '7'});
+    expect(ServeOptions.fromEnv(env).handleSignals, isTrue);
+    final options = ServeOptions.fromEnv(
+      env,
+      host: '127.0.0.1',
+      port: 0,
+      handleSignals: false,
+    );
+    expect(options.handleSignals, isFalse);
+    expect(options.maxHeaders, 7);
+  });
+
   test('a WebSocket handshake above the limit is refused before the '
       'upgrade', () async {
     final engine = await serve(options(maxHeaderLineBytes: 100));
