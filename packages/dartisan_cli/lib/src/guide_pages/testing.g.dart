@@ -26,7 +26,8 @@ const String pageTesting = r'''# Testing
   `withSession`, `withCookie`, `followingRedirects()`,
   `withHeaders`, `withoutExceptionHandling()`.
 - `TestResponse` assertions: status helpers, `assertJson`,
-  `assertExactJson`, `assertJsonPath`, `assertJsonStructure`,
+  `assertExactJson`, `assertJsonPath`, `assertJsonPathExists`,
+  `assertJsonMissingPath`, `assertJsonStructure`,
   `assertJsonValidationErrors`, headers, cookies, `assertRedirect`, the
   session (`assertSessionHas`, `assertSessionHasErrors`) and the guards
   (`assertAuthenticated`, `assertGuest`).
@@ -118,6 +119,34 @@ connection, also the one named `mysql`, into SQLite in memory):
 Other `DB_*` values a server connection reads (`DB_PORT`,
 `DB_USERNAME`, `DB_PASSWORD`) come from `.env`, `.env.testing` or the
 process environment unless `env` gives them.
+
+## JSON paths
+
+`assertJsonPath`, `assertJsonPathExists`, `assertJsonMissingPath`,
+`assertJsonCount` and `assertJsonStructure` take a dot-notation path: each
+segment is a key of an object or an index of a list (`data.items.0.id`).
+
+As in Laravel, `assertJsonPath(path, null)` also passes when nothing is
+at the path, so it does not notice a field the API stopped sending. To
+pin the field, add `assertJsonPathExists`, which passes for a present
+`null` and fails for a missing one; `assertJsonMissingPath` is its
+opposite:
+
+<!-- include: packages/daravel_test/test/json_path_test.dart#json-paths -->
+```dart
+response
+    .assertJsonPathExists('data.deleted_at') // present, even when null
+    .assertJsonPath('data.deleted_at', null)
+    .assertJsonMissingPath('data.password'); // absent
+```
+<!-- /include -->
+
+When a path leads nowhere, the failure names the segment and what was
+there: `key [deleted_at] is missing at [data] (keys there: id, title)`,
+`index [2] is out of range at [data.tags] (list length 2)`, `[first] is
+not a list index at [items] (list length 2)`, or `[name] cannot be read at
+[data.author]: it is null, not an object or a list`. It names at most 20
+keys.
 
 ## Web routes: cookies, session and CSRF
 
@@ -274,4 +303,5 @@ More of Laravel that this works with, and the API to look up on pub.dev.
 | :-- | :-- | :-- | :-- |
 | `$this->actingAs($user)` | `client.actingAs(user)` | `TestClient.actingAs` |  |
 | `->assertOk() / assertCreated() / assertUnprocessable()` | `.assertOk() / .assertCreated() / .assertUnprocessable()` | `TestResponse.assertUnprocessable` |  |
+| `->assertJsonMissingPath('data.password')` | `.assertJsonMissingPath('data.password')` | `TestResponse.assertJsonMissingPath` | `.assertJsonPathExists('data.deleted_at')` requires a field, also a `null` one, which `assertJsonPath(path, null)` does not. |
 ''';
